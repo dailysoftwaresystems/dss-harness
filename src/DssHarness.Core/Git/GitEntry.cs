@@ -31,6 +31,11 @@ public sealed record GitEntry(string Mode, string Type, string ObjectId)
     public bool IsSubmodule => Type == "commit";
 }
 
+/// <summary>A file a commit holds, by its path from the repository's root, with its entry.</summary>
+/// <param name="Name">The file's path, from the repository's root.</param>
+/// <param name="Entry">Its entry: its mode, which says whether it can be run and whether it is a symbolic link, and its object.</param>
+public sealed record GitTreeFile(GitName Name, GitEntry Entry);
+
 /// <summary>What <c>git check-attr</c> answers for an attribute that is not given a value of its own.</summary>
 public static class GitAttributes
 {

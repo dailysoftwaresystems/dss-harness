@@ -68,7 +68,7 @@ internal static class FlowWeighing
                 ? (planned, null)
                 : (null, weighed.Outcome.Succeeded ? new CommandOutcome(HarnessExit.InternalError, weighed.Outcome.Message) : weighed.Outcome);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return (null, new CommandOutcome(ex.ExitCode, ex.Message));
         }

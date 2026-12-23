@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Web;
 using DssHarness.Core.Web.Index;
 using DssHarness.Core.Web.Search;
@@ -619,6 +620,7 @@ public sealed class HarnessWebSearchTests
         var both = await Assert.ThrowsAsync<AggregateException>(() => search.SearchAsync(rig.Step([source]), "x", null, 1, TestContext.Current.CancellationToken));
 
         Assert.Equal([typeof(InvalidCastException), typeof(IOException)], both.InnerExceptions.Select(inner => inner.GetType()));
+        Assert.Equal(new KnownCauses.EndBeside(both.InnerExceptions[0], rig.Records.AnsweredFails), KnownCauses.KeptBeside(both));
         Assert.Equal(until, rig.Pace.Held("alpha")?.Until);
     }
 
@@ -715,7 +717,11 @@ public sealed class HarnessWebSearchTests
         public WebSearchAnswer Read(WebSearchSource source, WebSearchFound found, WebSearchResponse response) => read is null ? throw new InvalidCastException("a defect of the kind") : read(response);
     }
 
-    /// <summary>Two sources' defects in one search are both raised, never the first alone.</summary>
+    /// <summary>
+    /// Two sources' defects in one search are both raised, never the first alone: each part as it was raised, by the one
+    /// maker of several raised together, which every reader of what was raised together reads each part back from - red
+    /// where they are flattened into a bare AggregateException, which reads back as one.
+    /// </summary>
     [Fact]
     public async Task EverySourcesDefect_IsRaised()
     {
@@ -724,6 +730,7 @@ public sealed class HarnessWebSearchTests
         var every = await Assert.ThrowsAsync<AggregateException>(() => rig.SearchAsync(rig.Step([Source("alpha", Alpha), Source("beta", Beta)]), "x"));
 
         Assert.Equal(["a defect of alpha.example.test", "a defect of beta.example.test"], every.InnerExceptions.Select(inner => inner.Message).Order(StringComparer.Ordinal));
+        Assert.Equal<Exception>(every.InnerExceptions, KnownCauses.EachKept(every));
     }
 
     /// <summary>A defect never hides what failed recording an answer: both are raised, the defect first.</summary>
@@ -736,6 +743,29 @@ public sealed class HarnessWebSearchTests
         var both = await Assert.ThrowsAsync<AggregateException>(() => rig.SearchAsync(rig.Step([Source("alpha", Alpha)]), "x"));
 
         Assert.Equal([typeof(InvalidCastException), typeof(IOException)], both.InnerExceptions.Select(inner => inner.GetType()));
+        Assert.Equal(new KnownCauses.EndBeside(both.InnerExceptions[0], rig.Records.AnsweredFails), KnownCauses.KeptBeside(both));
+    }
+
+    /// <summary>
+    /// A place the harness cannot look into, met recording an answer, ends the search naming it though a refusal carries it -
+    /// never told as a source's part that failed on this machine, which hides the place - and where every source's part met
+    /// it, the first is raised as it came, never the parts' failures together as a defect.
+    /// </summary>
+    /// <param name="sources">How many sources the search asks.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task APlaceARefusalCarries_EndsTheSearch_HoweverManySourcesMetIt(int sources)
+    {
+        using var rig = new Rig(_ => Json(Found));
+        var untold = new UntoldPathException("/tree/locked/x", "/tree/locked", "is a directory this process may not look in");
+        rig.Records.AnsweredFails = KnownCauses.Refusal(untold);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => rig.SearchAsync(rig.Step([.. new[] { Source("alpha", Alpha), Source("beta", Beta) }.Take(sources)]), "x"));
+
+        Assert.Same(rig.Records.AnsweredFails, raised);
+        Assert.Equal((HarnessExit.Refused, untold), (raised.ExitCode, raised.Untold));
     }
 
     /// <summary>
@@ -772,7 +802,7 @@ public sealed class HarnessWebSearchTests
         var runner = NSubstitute.Substitute.For<Core.Processes.IProcessRunner>();
         var answers = tokens.Select(token => Task.FromResult(new Core.Processes.ProcessResult(0, token + "\n", string.Empty, TimeSpan.Zero, TimedOut: false))).ToArray();
 
-        NSubstitute.SubstituteExtensions.Returns(runner.FindExecutable(Core.Ci.GhProcess.Executable), Core.Ci.GhProcess.Executable);
+        NSubstitute.SubstituteExtensions.Returns(runner.Locate(Core.Ci.GhProcess.Executable), HostDoubles.Found(Core.Ci.GhProcess.Executable));
         NSubstitute.SubstituteExtensions.Returns(runner.RunAsync(NSubstitute.Arg.Do<Core.Processes.ProcessRequest>(asked.Add), NSubstitute.Arg.Any<CancellationToken>()), answers[0], answers[1..]);
 
         return (new Core.Ci.GhProcess(runner, Core.Git.GitLocalVariables.Fixed([]), _ => null), asked);
@@ -1690,8 +1720,8 @@ public sealed class HarnessWebSearchTests
         public WebSearchStep Signed(WebSearchSource source, string token, Core.Ci.GhLogins logins)
         {
             var mask = new GrowingMask(new Core.Runners.ActionValues(
-                new Dictionary<string, string>(StringComparer.Ordinal),
-                source.Credential!.Forms(token).Select((form, at) => (form, at)).ToDictionary(pair => $"began-{pair.at}", pair => pair.form, StringComparer.Ordinal)));
+                new EnvironmentVariables(),
+                new EnvironmentVariables(source.Credential!.Forms(token).Select((form, at) => KeyValuePair.Create($"began-{at}", form)))));
 
             return Step(
                 [source],

@@ -2,9 +2,17 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Output;
+
+/// <summary>
+/// A list a record keeps that a document leaves out where it is empty (<see cref="ReportJson.Options"/>), as a member that is
+/// null is: its reader reads it so.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class LeftOutWhereEmptyAttribute : Attribute;
 
 /// <summary>
 /// How every command's <c>--json</c> document is written: a ledger, the legs, the tools, the anchors, the worktrees and
@@ -25,7 +33,23 @@ public static class ReportJson
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { LeaveOutEmpty } },
     });
+
+    /// <summary>Leaves out each list its record marks (<see cref="LeftOutWhereEmptyAttribute"/>) where it is empty.</summary>
+    private static void LeaveOutEmpty(JsonTypeInfo type)
+    {
+        foreach (var property in type.Properties.Where(property => property.AttributeProvider?.IsDefined(typeof(LeftOutWhereEmptyAttribute), inherit: false) == true))
+        {
+            property.ShouldSerialize = (_, value) => value is System.Collections.ICollection { Count: > 0 };
+        }
+    }
+
+    /// <summary>
+    /// The same, one object to a line: a record a run appends as it goes, each line in the shape a document gives the same
+    /// object (<see cref="Execution.LedgerReport.OutageJson"/>).
+    /// </summary>
+    public static JsonSerializerOptions LineOptions { get; } = new(Options) { WriteIndented = false };
 
     /// <summary>
     /// The document a command whose document carries the code it exits with and the line it ends on only where it stops -

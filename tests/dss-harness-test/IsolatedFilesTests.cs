@@ -86,6 +86,33 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// A path that is no whole one is never named, whether isolated work's view is held or not: refused before anything is
+    /// walked, in the whole file system's words, as the whole file system refuses it - never read against whatever directory
+    /// is current.
+    /// </summary>
+    [Fact]
+    public void APathThatIsNoWholeOne_IsRefusedAName_HeldOrNot()
+    {
+        using var temp = new TempDirectory();
+        var files = new IsolatedFiles(new HarnessFactory().FileSystem);
+        const string Refusal = "'x' is no whole path, which is read against whatever directory is current, so it is never opened (Parameter 'path')";
+
+        Assert.Equal(((string?)"path", Refusal), Refused());
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            Assert.Equal(((string?)"path", Refusal), Refused());
+        }
+
+        (string?, string) Refused()
+        {
+            var refused = Assert.Throws<ArgumentException>(() => files.FinalPathAt("x"));
+
+            return (refused.ParamName, refused.Message);
+        }
+    }
+
+    /// <summary>
     /// Nothing in a hidden place is listed, whichever name of what holds it is asked of: by any list, and where a directory
     /// cannot be read, nobody is told of one that is hidden. All else is as it is.
     /// </summary>
@@ -145,8 +172,9 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
-    /// What is copied is what was opened, held to what is hidden before a byte of it is copied, as what is read is: whatever
-    /// its way led to when it was asked about, nothing is written of one that is hidden. Any other is copied as it is.
+    /// What is copied is what was opened, checked to be what the walk judged before a byte of it is copied, as what is read
+    /// is: one swapped for another - a hidden one - as it was opened is raised as moved while it was judged, and nothing is
+    /// written of it. Any other is copied as it is.
     /// </summary>
     [Fact]
     public void WhatIsCopied_IsWhatWasOpened_HeldToWhatIsHidden()
@@ -166,8 +194,9 @@ public sealed class IsolatedFilesTests
 
         using var held = TestIsolation.Hiding(temp.Combine("secrets"));
 
-        Assert.Throws<FileNotFoundException>(() => files.CopyFile(plain, temp.Combine("copy")));
-        Assert.Throws<FileNotFoundException>(() => files.CopyToTemporaryFile(plain));
+        var moved = $"Where '{plain}' leads cannot be told: '{LinkPaths.Resolve(plain)}' moved while it was judged.";
+        Assert.Equal(moved, Assert.Throws<IOException>(() => files.CopyFile(plain, temp.Combine("copy"))).Message);
+        Assert.Equal(moved, Assert.Throws<IOException>(() => files.CopyToTemporaryFile(plain)).Message);
         Assert.False(File.Exists(temp.Combine("copy")));
         Assert.Equal(2, opened.Count);
         Assert.All(opened, handle => Assert.True(handle.IsClosed));
@@ -189,8 +218,9 @@ public sealed class IsolatedFilesTests
 
     /// <summary>
     /// The name the system gives what is at a path, and where its links lead, are told by what the system reached as it was
-    /// asked, whatever the way led to when it was asked about: one that comes to a hidden place is no file, and a path's
-    /// links lead no further than where it was told they did. With no isolation held, each is as the system says.
+    /// asked, whatever the way led to when it was asked about: a name the system gives that leads to another - a hidden one
+    /// - is refused, and a path's links lead no further than where it was told they did. With no isolation held, each is as
+    /// the system says.
     /// </summary>
     [Fact]
     public void WhereTheSystemLeads_IsToldByWhatItReached()
@@ -202,7 +232,9 @@ public sealed class IsolatedFilesTests
 
         using (TestIsolation.Hiding(temp.Combine("secrets")))
         {
-            Assert.Throws<FileNotFoundException>(() => files.FinalPathAt(file));
+            Assert.Equal(
+                $"'{secret}', the name the system gives, is not taken: another is there.",
+                Assert.Throws<IOException>(() => files.FinalPathAt(file)).Message);
             Assert.Equal(LinkPaths.Resolve(file), files.ResolveLinks(file));
 
             using (PhaseIsolation.Leave())
@@ -213,15 +245,42 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// Where the system opens a place, asked of isolated work's view: with no isolation held, the whole file system's answer;
+    /// held, the name the system gives what the walk holds there (FinalPathAt), and none where the place is hidden or
+    /// nothing is there, as the system opens nothing there for a process the isolation holds (IsolatedFiles.OpensAt). Red
+    /// where the held view answers as the whole file system does: a hidden place named, or one that is not there.
+    /// </summary>
+    [Fact]
+    public void WhereTheSystemOpensAPlace_IsWhatTheHeldViewReaches_NothingWhereItIsHiddenOrAbsent()
+    {
+        using var temp = new TempDirectory();
+        var secret = temp.WriteFile(Path.Combine("secrets", "key.env"), "key");
+        var file = temp.WriteFile(Path.Combine("dir", "file.txt"), "plain");
+        var absent = temp.Combine("dir", "none.txt");
+        var files = new IsolatedFiles(new OpensElsewhere());
+
+        Assert.Equal<string?>([OpensElsewhere.At(file), OpensElsewhere.At(secret)], new[] { file, secret }.Select(files.OpensAt));
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            var named = files.FinalPathAt(file);
+
+            Assert.NotEqual(OpensElsewhere.At(file), named);
+            Assert.Equal<string?>([named, null, null], new[] { file, secret, absent }.Select(files.OpensAt));
+        }
+    }
+
+    /// <summary>
     /// A link that says what is no UTF-8 cannot be followed by the tool, so nothing through it is there while isolated, and
-    /// what is asked through it raises as the walk by paths raises, naming the link alone - never read as a hidden place,
-    /// which the system, following the bytes, does not hide: the runtime reads such a name with a stand-in for each byte it
+    /// what is asked through it is untold as a resolution with nothing hidden raises it, naming the link alone - never read as a hidden place,
+    /// which the system, following the bytes, does not hide, nor as one that is not: whether what is through it is hidden is
+    /// raised the same, as where it leads cannot be told. The runtime reads such a name with a stand-in for each byte it
     /// cannot, which names another path than the one the system follows. It stands as long as what it says, byte for byte.
     /// On Windows a link says UTF-16, which spells each name it can (<see cref="WindowsLinksTests.ALinkOnThisMachine_IsReadAsItSaysIt"/>).
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void ALinkThatSaysNoUtf8_CannotBeFollowed_AndIsNoHiddenPlace()
+    public void ALinkThatSaysNoUtf8_LeadsWhereNothingIsTold()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A link on Windows says UTF-16, never bytes; see the test of what a link on this machine says.");
 
@@ -243,17 +302,23 @@ public sealed class IsolatedFilesTests
 
             using (TestIsolation.Hiding(temp.Combine("secrets")))
             {
-                var nowhere = $"The link at '{Path.Combine(LinkPaths.Resolve(temp.Path), "data")}' leads to no place that can be followed.";
+                string Nowhere(string asked)
+                    => $"Where '{asked}' leads cannot be told past '{Path.Combine(LinkPaths.Resolve(temp.Path), "data")}', which is a link that leads to no place that can be followed.";
+
+                var key = Path.Combine(data, "key.env");
 
                 Assert.False(files.DirectoryExists(data));
                 Assert.False(files.FileExists(Path.Combine(data, "key.env")));
-                Assert.False(files.IsHidden(Path.Combine(data, "key.env")));
-                Assert.Equal(nowhere, Assert.Throws<IOException>(() => files.OpenRead(Path.Combine(data, "key.env"))).Message);
-                Assert.Equal(nowhere, Assert.Throws<IOException>(() => files.EnumerateFiles(data, recursive: true)).Message);
-                Assert.Equal(nowhere, Assert.Throws<IOException>(() => files.ResolveLinks(Path.Combine(data, "key.env"))).Message);
+                Assert.Equal(Nowhere(key), Assert.Throws<UntoldPathException>(() => files.IsHidden(key)).Message);
+                Assert.Equal(Nowhere(key), Assert.Throws<UntoldPathException>(() => files.OpenRead(key)).Message);
+                Assert.Equal(Nowhere(data), Assert.Throws<UntoldPathException>(() => files.EnumerateFiles(data, recursive: true)).Message);
+                Assert.Equal(Nowhere(key), Assert.Throws<UntoldPathException>(() => files.ResolveLinks(key)).Message);
+
+                // Never answered as nothing held, which would let a deletion go on to stop part-way.
+                Assert.Equal(Nowhere(data), Assert.Throws<UntoldPathException>(() => files.FindHeld(data, TestContext.Current.CancellationToken)).Message);
             }
 
-            Assert.Throws<IOException>(() => LinkPaths.Resolve(Path.Combine(data, "key.env")));
+            Assert.Throws<UntoldPathException>(() => LinkPaths.Resolve(Path.Combine(data, "key.env")));
         }
         finally
         {
@@ -384,7 +449,10 @@ public sealed class IsolatedFilesTests
         static byte[] Under(byte[] directory, byte[] name) => [.. directory, (byte)'/', .. name];
     }
 
-    /// <summary>A file is held to what was opened, before any of it is read: whatever its way led to when it was asked about.</summary>
+    /// <summary>
+    /// A file opened is checked to be what the walk judged, before any of it is read: one swapped for another - a hidden one
+    /// - as it was opened is raised as moved while it was judged, and let go.
+    /// </summary>
     [Fact]
     public void WhatWasOpened_IsWhatIsHeldToWhatIsHidden()
     {
@@ -396,7 +464,9 @@ public sealed class IsolatedFilesTests
 
         using var held = TestIsolation.Hiding(temp.Combine("secrets"));
 
-        Assert.Throws<FileNotFoundException>(() => files.OpenRead(plain));
+        Assert.Equal(
+            $"Where '{plain}' leads cannot be told: '{LinkPaths.Resolve(plain)}' moved while it was judged.",
+            Assert.Throws<IOException>(() => files.OpenRead(plain)).Message);
         Assert.True(opened!.IsClosed);
     }
 
@@ -422,6 +492,61 @@ public sealed class IsolatedFilesTests
         Assert.Equal(temp.Combine("secrets", "out", "x"), files.ResolveLinks(temp.Combine("way", "out", "x")));
         Assert.False(files.FileExists(temp.Combine("way", "out", "x")));
         Assert.False(files.IsLink(temp.Combine("secrets", "out")));
+    }
+
+    /// <summary>
+    /// Where the system opens a path handed it as it stands is walked as a path asked about is: on Linux and macOS a
+    /// <c>..</c> after a link taken from where the link leads, on Windows off the text first; and a hidden place ends the
+    /// walk, a link in it not followed, the rest of the path as it is spelt from there on - but where a <c>..</c> is still
+    /// to be taken past it, placed nowhere, as a link asked about is not. Each directory a name is looked up in on the way
+    /// is told, a <c>..</c> looking nothing up.
+    /// </summary>
+    [Fact]
+    public void WhereTheSystemOpensAPathHandedItAsItStands_IsWalkedAsAPathIs_ToAHiddenPlace()
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var through = string.Join('/', "way", "out", "x");
+        var back = string.Join('/', "secrets", "out", "..", "x");
+
+        Directory.CreateDirectory(temp.Combine("plain", "deep"));
+        Directory.CreateDirectory(temp.Combine("secrets"));
+        TestLinks.DirectoryLink(temp.Combine("secrets", "out"), temp.Combine("plain", "deep"));
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("secrets"));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(temp.Combine("up"), string.Join('/', "secrets", "..", "plain"));
+        }
+
+        Assert.Equal(temp.Combine("plain", "deep", "x"), files.Opened(through, temp.Path).Path);
+        Assert.Equal(OperatingSystem.IsWindows() ? temp.Combine("secrets", "x") : temp.Combine("plain", "x"), files.Opened(back, temp.Path).Path);
+
+        using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+        Assert.Equal(temp.Combine("secrets", "out", "x"), files.Opened(through, temp.Path).Path);
+
+        // Each directory a name is looked up in on the way, the link's own names among them, up to the hidden place.
+        Assert.Equal([.. LinkPathsTests.LookedUpIn(temp.Combine("way")), .. LinkPathsTests.LookedUpIn(temp.Combine("secrets"))], files.Opened(through, temp.Path).LookedIn.Select(directory => directory.Text));
+
+        // A '..' looks nothing up: the directory it leaves is asked no name.
+        Assert.Equal(
+            OperatingSystem.IsWindows() ? LinkPathsTests.LookedUpIn(temp.Combine("plain", "x")) : [.. LinkPathsTests.LookedUpIn(temp.Combine("plain", "deep")), temp.Combine("plain")],
+            files.Opened(string.Join('/', "plain", "deep", "..", "x"), temp.Path).LookedIn.Select(directory => directory.Text));
+
+        // A '..' still to be taken past a hidden place leads where only what lies in it could tell: placed nowhere where the
+        // system opens the path; in the hidden place where a link is asked about, its other names past it as they are spelt.
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(temp.Combine("secrets", "x"), files.Opened(back, temp.Path).Path);
+        }
+        else
+        {
+            Assert.Equal(
+                $"'{back}' goes on by '..' past '{temp.Combine("secrets")}', a hidden place, and where it then leads cannot be told.",
+                Assert.Throws<IOException>(() => files.Opened(back, temp.Path)).Message);
+            Assert.Equal(temp.Combine("secrets", "plain"), files.ResolveLinks(temp.Combine("up")));
+        }
     }
 
     /// <summary>
@@ -580,11 +705,13 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
-    /// What this process may not look up counts as nothing where a directory is added up while isolated, as it does in any
-    /// other: a file in it, a directory in it that cannot be listed, and the directory itself.
+    /// What this process may not look up below a directory counts as nothing where the directory is added up while isolated,
+    /// as it does in any other - a file in it, a directory in it that cannot be listed - while the directory itself, when it
+    /// may not be looked at, is raised, as the whole file system raises it: a failed look is never a size of nothing. Red
+    /// where the measure answers the directory's own failure as nothing.
     /// </summary>
     [Fact]
-    public void WhatMayNotBeLookedUp_CountsAsNothing_WhileIsolated()
+    public void WhatMayNotBeLookedUpBelowADirectory_CountsAsNothing_AndTheDirectoryItself_IsRaised_WhileIsolated()
     {
         using var temp = new TempDirectory();
         var refused = temp.WriteFile("refused.txt", "refused");
@@ -596,8 +723,31 @@ public sealed class IsolatedFilesTests
 
         using var held = TestIsolation.Hiding(temp.Combine("secrets"), temp.Combine("whole", "secrets"));
 
-        Assert.Equal((4, 0), (files.DirectorySize(temp.Path), files.DirectorySize(temp.Combine("whole"))));
+        Assert.Equal(4, files.DirectorySize(temp.Path));
+        Assert.Equal(temp.Combine("whole"), Assert.Throws<UnauthorizedAccessException>(() => files.DirectorySize(temp.Combine("whole"))).Message);
         Assert.Contains(refused, refusing.Refused);
+    }
+
+    /// <summary>
+    /// A directory whose open is refused while what it is may still be told - its standing read, no handle held to list it by -
+    /// is raised as one that may not be read where it is added up while isolated, as the whole file system raises it: what
+    /// it holds is never told to be nothing. Red where a directory that cannot be held is measured as nothing.
+    /// </summary>
+    [Fact]
+    public void ADirectoryWhoseOpenIsRefused_WhileItsStandingReads_IsRaised_NeverMeasuredAsNothing_WhileIsolated()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("whole", "app.cpp"), "main");
+        var files = new IsolatedFiles(new HeldThrough(
+            new PhysicalFileSystem(new HarnessFactory().FilePermissions),
+            new DssHarness.Tests.Refusing { Unpassed = "whole" }));
+
+        using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+        Assert.Equal(PathKind.Directory, files.KindOf(temp.Combine("whole")));
+        Assert.Equal(
+            $"Access to the path '{temp.Combine("whole")}' is denied.",
+            Assert.Throws<UnauthorizedAccessException>(() => files.DirectorySize(temp.Combine("whole"))).Message);
     }
 
     /// <summary>
@@ -648,7 +798,7 @@ public sealed class IsolatedFilesTests
         var files = new IsolatedFiles(asked);
         var profile = new IsolationProfile([], written ? [new IsolatedWrite(Tree, Directory: true, Writable: true)] : []) { Reads = written ? [] : [Tree] };
 
-        using var held = PhaseIsolation.Enter(new ProcessIsolation(new PassThroughMechanism(), profile));
+        using var held = PhaseIsolation.Enter(new ProcessIsolation(new PassThroughMechanism(), profile), WindowsDouble.Disks());
 
         foreach (var elsewhere in new[] { @"\\machine.invalid\other", @"\\other.invalid\share", @"\\?\UNC\machine.invalid\other", @"\\?\Mup\machine.invalid\share", @"\\?\GLOBALROOT\Device\Mup\machine.invalid\share" })
         {
@@ -688,6 +838,267 @@ public sealed class IsolatedFilesTests
         Assert.False(files.DirectoryExists(temp.Combine("a")));
         Assert.False(files.IsHidden(temp.Combine("a", "x")));
         Assert.Equal(PathKind.Link, files.KindOf(temp.Combine("a")));
+    }
+
+    /// <summary>
+    /// Whether a place is hidden is never answered "not hidden" where the walk to it cannot tell where it leads: what the
+    /// walk raised leaves as it raised it - here that the name the system keeps for a directory on the way cannot be asked,
+    /// a short name or another spelling of a hidden one as far as the walk can tell - for the caller to take as hidden or
+    /// refuse, naming it. Only links that lead round to each other lead nowhere, where nothing is hidden
+    /// (<see cref="LinksThatLeadRound_AreNoFile_WhileIsolated"/>); a place beside, and a hidden one, are told as ever.
+    /// </summary>
+    [Fact]
+    public void WhetherAPlaceIsHidden_IsRaised_WhereTheWalkToItCannotTellWhereItLeads()
+    {
+        using var temp = new TempDirectory();
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), new Unkept("kept")));
+
+        temp.WriteFile(Path.Combine("kept", "key.env"), "key");
+        Assert.False(files.IsHidden(temp.Combine("kept", "key.env")));
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            Assert.Equal(Unkept.Untold, Assert.Throws<IOException>(() => files.IsHidden(temp.Combine("kept", "key.env"))).Message);
+            Assert.Equal(Unkept.Untold, Assert.Throws<IOException>(() => files.IsHidden(temp.Combine("kept"))).Message);
+            Assert.False(files.IsHidden(temp.Combine("key.env")));
+            Assert.True(files.IsHidden(temp.Combine("secrets", "key.env")));
+        }
+    }
+
+    /// <summary>
+    /// On Linux a directory this process may list but not search through hides from it whether a link is in it, which the
+    /// system may follow for another: whether a place in it is hidden is raised while isolated, naming the directory and
+    /// the name it may not look up - never answered "not hidden" (<see cref="WhetherAPlaceIsHidden_IsRaised_WhereTheWalkToItCannotTellWhereItLeads"/>).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void OnLinux_WhetherAPlaceIsHidden_InADirectoryThisProcessMayNotSearch_IsRaised()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux holds a directory it may not search, to look a name up in it; macOS refuses the open itself.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var above = temp.Combine("unsearchable");
+        var inside = temp.WriteFile(Path.Combine("unsearchable", "in"), "in");
+
+        File.SetUnixFileMode(above, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(inside), "This user reads past a directory's permissions.");
+            Assert.False(files.IsHidden(inside));
+
+            using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+            Assert.Equal(
+                $"Where '{inside}' leads cannot be told past '{Path.Combine(LinkPaths.Resolve(temp.Path), "unsearchable")}', which is a directory this process may not look up 'in' in, so whether a link is there cannot be told.",
+                Assert.Throws<UntoldPathException>(() => files.IsHidden(inside)).Message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(above, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A place past which the walk cannot see - on Linux a directory this process may list but not search - is answered
+    /// while isolated as the whole file system answers this process for the same place, by one contract: no file and no
+    /// directory past it, nothing counted in a measure of what is past it, a link that leads through it no directory in a
+    /// list; and what is there itself, and where it leads, raised by both, naming the place - never answered by the one and
+    /// raised by the other.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void OnLinux_AnUntoldPlace_IsAnsweredWhileIsolated_AsTheWholeFileSystemAnswersIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux holds a directory it may not search, to look a name up in it; macOS refuses the open itself.");
+
+        using var temp = new TempDirectory();
+        var whole = new PhysicalFileSystem(new HarnessFactory().FilePermissions);
+        var isolated = new IsolatedFiles(whole);
+        var unsearchable = temp.Combine("unsearchable");
+        var inside = temp.WriteFile(Path.Combine("unsearchable", "in.txt"), "in");
+        var below = Directory.CreateDirectory(Path.Combine(unsearchable, "below")).FullName;
+        var plain = temp.WriteFile(Path.Combine("listed", "plain.txt"), "plain");
+        var through = temp.Combine("listed", "through");
+
+        File.CreateSymbolicLink(through, below);
+        File.SetUnixFileMode(unsearchable, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(inside), "This user reads past a directory's permissions.");
+
+            var place = Path.Combine(LinkPaths.Resolve(temp.Path), "unsearchable");
+
+            using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+            Assert.Equal((place, place), (Assert.Throws<UntoldPathException>(() => whole.ResolveLinks(inside)).Place, Assert.Throws<UntoldPathException>(() => isolated.ResolveLinks(inside)).Place));
+            Assert.Equal(place, Assert.Throws<UntoldPathException>(() => isolated.KindOf(inside)).Place);
+            Assert.Throws<UnauthorizedAccessException>(() => whole.KindOf(inside));
+            Assert.Equal((false, false), (whole.FileExists(inside), isolated.FileExists(inside)));
+            Assert.Equal((false, false), (whole.DirectoryExists(below), isolated.DirectoryExists(below)));
+            Assert.Throws<UnauthorizedAccessException>(() => whole.DirectorySize(below));
+            Assert.Equal(place, Assert.Throws<UntoldPathException>(() => isolated.DirectorySize(below)).Place);
+            Assert.Equal(
+                [plain, through],
+                whole.EnumerateFiles(temp.Combine("listed"), recursive: false).Order(StringComparer.Ordinal));
+            Assert.Equal(
+                [plain, through],
+                isolated.EnumerateFiles(temp.Combine("listed"), recursive: false).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            File.SetUnixFileMode(unsearchable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A directory this process may list and not search (mode <c>r--</c>), in which no name can be looked up - its
+    /// <c>..</c> among them - never ends a walk that goes into it: the directory it is in is kept held while the walk is
+    /// below it, so the walk comes back out and meets every entry past it, nothing below it entered; and a measure of the
+    /// tree counts while isolated what the whole file system counts. Linux and macOS each list such a directory through
+    /// the descriptor held, no name looked up in it, and go on past it alike.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ADirectoryThatMayBeListedAndNotSearched_NeverEndsAWalk_NorAMeasureWhileIsolated()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user from searching it on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var whole = new PhysicalFileSystem(new HarnessFactory().FilePermissions);
+        var isolated = new IsolatedFiles(whole);
+        var (tree, closed) = ATreeWithADirectoryThatMayOnlyBeListed(temp);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(Path.Combine(closed, "in.txt")), "This user reads past a directory's permissions.");
+
+            var met = new List<string>();
+            var entered = new List<string>();
+
+            using (var top = HeldDirectory.Hold(HeldDirectory.SystemNative, tree, tree, make: false))
+            {
+                foreach (var step in HeldDirectory.Walk(top, (_, _) => true, TestContext.Current.CancellationToken))
+                {
+                    var relative = Path.Join(step.Relative, step.Entry.Said);
+
+                    if (step.Kind == HeldWalkKind.Met)
+                    {
+                        met.Add(relative);
+                    }
+                    else if (step.Kind == HeldWalkKind.Entering)
+                    {
+                        entered.Add(relative);
+                    }
+                }
+            }
+
+            Assert.Contains("first.txt", met);
+            Assert.Contains(Path.Join("after", "last.txt"), met);
+            Assert.DoesNotContain(Path.Join("closed", "below"), entered);
+
+            using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+            Assert.Equal(whole.DirectorySize(tree), isolated.DirectorySize(tree));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// On Linux and macOS, which list a directory this process may not search, such a directory in a tree is listed while
+    /// isolated as the whole file system lists it - its own files, and every file past it - never the list ended at it, as
+    /// the walk comes back out of it (<see cref="ADirectoryThatMayBeListedAndNotSearched_NeverEndsAWalk_NorAMeasureWhileIsolated"/>):
+    /// listed through the descriptor held, never by a name looked up in it, which the system would refuse.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ADirectoryThatMayBeListedAndNotSearched_IsListedWhileIsolated_AsTheWholeFileSystemListsIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user from searching it on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var whole = new PhysicalFileSystem(new HarnessFactory().FilePermissions);
+        var isolated = new IsolatedFiles(whole);
+        var (tree, closed) = ATreeWithADirectoryThatMayOnlyBeListed(temp);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(Path.Combine(closed, "in.txt")), "This user reads past a directory's permissions.");
+
+            var listed = whole.EnumerateReachableFiles(tree, (_, _) => { }).Order(StringComparer.Ordinal).ToList();
+
+            using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+            Assert.Contains(Path.Combine(closed, "in.txt"), listed);
+            Assert.Contains(Path.Combine(tree, "after", "last.txt"), listed);
+            Assert.Equal(listed, isolated.EnumerateReachableFiles(tree, (_, _) => { }).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// On Linux and macOS a directory this process may pass through and not list (mode <c>--x</c>) is refused a listing while
+    /// isolated as the whole file system refuses it, its access denied, naming the directory - never the link under
+    /// <c>/proc</c> Linux lists the descriptor held by, nor a bad descriptor, which macOS answers a read of one held to
+    /// search alone (<c>O_SEARCH</c>).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ADirectoryThatMayOnlyBePassedThrough_IsRefusedAListing_AsTheWholeFileSystemRefusesIt_NamingIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user from listing it on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var whole = new PhysicalFileSystem(new HarnessFactory().FilePermissions);
+        var isolated = new IsolatedFiles(whole);
+        var passed = temp.Combine("passed");
+        temp.WriteFile(Path.Combine("passed", "file.txt"), "file");
+
+        File.SetUnixFileMode(passed, UnixFileMode.UserExecute);
+
+        try
+        {
+            var refusedWhole = Record.Exception(() => whole.EnumerateFiles(passed, recursive: false).ToList());
+
+            Assert.SkipWhen(refusedWhole is null, "This process lists what it may not, as root does.");
+            Assert.IsType<UnauthorizedAccessException>(refusedWhole);
+
+            using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+            var refused = Assert.Throws<UnauthorizedAccessException>(() => isolated.EnumerateFiles(passed, recursive: false).ToList());
+
+            Assert.Contains($"{Path.DirectorySeparatorChar}passed'", refused.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.SetUnixFileMode(passed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A tree whose directory <c>closed</c> this process may list and not search (mode <c>r--</c>), holding a file and a
+    /// directory, beside a file and a directory past it: the tree and that directory. The caller gives its mode back.
+    /// </summary>
+    [UnsupportedOSPlatform("windows")]
+    private static (string Tree, string Closed) ATreeWithADirectoryThatMayOnlyBeListed(TempDirectory temp)
+    {
+        temp.WriteFile(Path.Combine("tree", "first.txt"), "first");
+        temp.WriteFile(Path.Combine("tree", "closed", "in.txt"), "in");
+        temp.WriteFile(Path.Combine("tree", "after", "last.txt"), "the last");
+        Directory.CreateDirectory(temp.Combine("tree", "closed", "below"));
+
+        var closed = temp.Combine("tree", "closed");
+        File.SetUnixFileMode(closed, UnixFileMode.UserRead);
+
+        return (temp.Combine("tree"), closed);
     }
 
     /// <summary>
@@ -782,44 +1193,48 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
-    /// What is asked of a path is asked of what the walk to it judged and holds, never of the path again: where a link is put
-    /// in the place of a directory on the way between the two - to a hidden place, or on Windows to another machine, which
-    /// nothing then reaches - whether a file is there, how it stands and when it was written, what is in it and what the
-    /// directory lists are what the directory that was judged holds. No link to another machine is made on disk, not even to
-    /// one that is not there: the link of that case leads to an empty directory of the test's own, and says a share only as
-    /// the system is asked what it leads to, and a root on another machine is refused before anything is asked of it.
+    /// A link put in the place of a directory on the way as the walk takes it - to a hidden place, or on Windows to another
+    /// machine, which nothing then reaches - is met by the pass that checks every place the walk took before it answers: the
+    /// directory the walk took is no longer at its name, so whatever is asked through it is raised as moved while it was
+    /// judged, and whether a file is there answered as no file, never read of the directory moved aside. No link to another
+    /// machine is made on disk, not even to one that is not there: the link of that case leads to an empty directory of the
+    /// test's own, and says a share only as the system is asked what it leads to, and a root on another machine is refused
+    /// before anything is asked of it.
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void WhatIsAsked_IsAskedOfWhatWasJudged_ThoughALinkIsPutOnTheWayBetween(bool toAnotherMachine)
+    public void ALinkPutOnTheWayAsTheWalkTakesIt_IsRaisedAsMoved_NothingAnsweredOfIt(bool toAnotherMachine)
     {
         Assert.SkipWhen(toAnotherMachine && !OperatingSystem.IsWindows(), "Only Windows spells another machine in what a link says it leads to; see the case of a hidden place.");
 
         using var temp = new TempDirectory();
         var (way, moved) = (temp.Combine("way"), temp.Combine("moved"));
         var plain = temp.WriteFile(Path.Combine("way", "plain.txt"), "plain");
-        var written = File.GetLastWriteTimeUtc(plain);
+        var placed = LinkPaths.Resolve(way);
 
         temp.WriteFile(Path.Combine("secrets", "key.env"), "key");
         Directory.CreateDirectory(temp.Combine("empty"));
 
         var saying = new Saying(way, toAnotherMachine ? @"\\machine.invalid\share\way" : null);
-        var swapping = new Swapping(way, Swap, saying);
+        var swapping = new Swapping(saying);
         var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), swapping));
 
         using var held = TestIsolation.Hiding(temp.Combine("secrets"));
 
-        Assert.Equal([plain], Asked(() => files.EnumerateFiles(way, recursive: true).ToList()));
-        Assert.True(Asked(() => files.FileExists(plain)));
-        Assert.Equal((5L, written), Asked(() => files.StandingOf(plain) is { } standing ? (standing.Length, standing.Written) : default));
-        Assert.Equal(written, Asked(() => files.LastWriteTimeUtc(plain)));
-        Assert.Equal("plain", Asked(() => files.ReadAllText(plain)));
+        Assert.Equal(Moved(way), Asked(() => Assert.Throws<IOException>(() => files.EnumerateFiles(way, recursive: true).ToList()).Message));
+        Assert.False(Asked(() => files.FileExists(plain)));
+        Assert.Equal(Moved(plain), Asked(() => Assert.Throws<IOException>(() => files.StandingOf(plain)).Message));
+        Assert.Equal(Moved(plain), Asked(() => Assert.Throws<IOException>(() => files.LastWriteTimeUtc(plain)).Message));
+        Assert.Equal(Moved(plain), Asked(() => Assert.Throws<IOException>(() => files.ReadAllText(plain)).Message));
 
         // Asked once the link is there, it is what the walk meets: one that says another machine is hidden as it is spelt, and its root never held.
         Swap();
         Assert.Equal((false, PathKind.Link), (files.DirectoryExists(way), files.KindOf(way)));
         Assert.DoesNotContain(saying.Roots, root => root.StartsWith(@"\\", StringComparison.Ordinal));
+
+        // What the walk raises where the directory it took is no longer at its name, as the path asked is told.
+        string Moved(string asked) => $"Where '{asked}' leads cannot be told: '{placed}' moved while it was judged.";
 
         // The directory moved aside, and a link put in its place: to a hidden place, or to one that only says another machine.
         void Swap()
@@ -828,10 +1243,10 @@ public sealed class IsolatedFilesTests
             TestLinks.DirectoryLink(way, toAnotherMachine ? temp.Combine("empty") : temp.Combine("secrets"));
         }
 
-        // The question asked with the link put on the way as it walked; the directory put back in its place after.
+        // The question asked with the link put on the way as the walk opened it to pass; the directory put back in its place after.
         T Asked<T>(Func<T> question)
         {
-            swapping.Arm();
+            swapping.Arm(way, Swap, afterThePass: false);
 
             try
             {
@@ -847,15 +1262,100 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
-    /// On Linux a directory this process may pass through but not list is walked through while isolated, as the system
-    /// walks it: what is in it is there. macOS has no open that holds a directory it may not read, and Windows passes one
-    /// with no access to list it (<see cref="AFileOpenedSharingNothing_IsThere_WhileIsolated"/>).
+    /// What is asked of a path is asked of what the walk to it judged and holds, never of the path again: where a link is put
+    /// in the place of a directory on the way once the pass that checks every place the walk took has checked it - to a
+    /// hidden place, or on Windows to another machine, which nothing then reaches - whether a file is there, how it stands and
+    /// when it was written, and what the directory lists are what the directory that was judged holds; and where another file
+    /// is put in the place of the one read once the pass has checked it, what is read is the file the walk opened. No link to
+    /// another machine is made on disk, as in <see cref="ALinkPutOnTheWayAsTheWalkTakesIt_IsRaisedAsMoved_NothingAnsweredOfIt"/>.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatIsAsked_IsAskedOfWhatWasJudged_ThoughALinkIsPutOnTheWayOnceThePassHasCheckedIt(bool toAnotherMachine)
+    {
+        Assert.SkipWhen(toAnotherMachine && !OperatingSystem.IsWindows(), "Only Windows spells another machine in what a link says it leads to; see the case of a hidden place.");
+
+        using var temp = new TempDirectory();
+        var (way, moved, aside) = (temp.Combine("way"), temp.Combine("moved"), temp.Combine("aside.txt"));
+        var plain = temp.WriteFile(Path.Combine("way", "plain.txt"), "plain");
+        var written = File.GetLastWriteTimeUtc(plain);
+        var secret = temp.WriteFile(Path.Combine("secrets", "key.env"), "key");
+
+        Directory.CreateDirectory(temp.Combine("empty"));
+
+        var saying = new Saying(way, toAnotherMachine ? @"\\machine.invalid\share\way" : null);
+        var swapping = new Swapping(saying);
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), swapping));
+
+        using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+        Assert.Equal([plain], Asked(way, Swap, Back, () => files.EnumerateFiles(way, recursive: true).ToList()));
+        Assert.True(Asked(way, Swap, Back, () => files.FileExists(plain)));
+        Assert.Equal((5L, written), Asked(way, Swap, Back, () => files.StandingOf(plain) is { } standing ? (standing.Length, standing.Written) : default));
+        Assert.Equal(written, Asked(way, Swap, Back, () => files.LastWriteTimeUtc(plain)));
+
+        // The file read is opened before the pass, which checks it last: another put at its name then is never what is read.
+        Assert.Equal("plain", Asked(plain, SwapTheFile, PutTheFileBack, () => files.ReadAllText(plain)));
+
+        // Asked once the link is there, it is what the walk meets: one that says another machine is hidden as it is spelt, and its root never held.
+        Swap();
+        Assert.Equal((false, PathKind.Link), (files.DirectoryExists(way), files.KindOf(way)));
+        Assert.DoesNotContain(saying.Roots, root => root.StartsWith(@"\\", StringComparison.Ordinal));
+
+        // The directory moved aside, and a link put in its place: to a hidden place, or to one that only says another machine.
+        void Swap()
+        {
+            Directory.Move(way, moved);
+            TestLinks.DirectoryLink(way, toAnotherMachine ? temp.Combine("empty") : temp.Combine("secrets"));
+        }
+
+        void Back()
+        {
+            TestLinks.RemoveDirectoryLink(way);
+            Directory.Move(moved, way);
+        }
+
+        // The file moved aside, open as it is, and a copy of the hidden one put at its name.
+        void SwapTheFile()
+        {
+            File.Move(plain, aside);
+            File.Copy(secret, plain);
+        }
+
+        void PutTheFileBack()
+        {
+            File.Delete(plain);
+            File.Move(aside, plain);
+        }
+
+        // The question asked with the swap made as the pass has told the entry at 'at' from every other; put back after.
+        T Asked<T>(string at, Action swap, Action back, Func<T> question)
+        {
+            swapping.Arm(at, swap, afterThePass: true);
+
+            try
+            {
+                return question();
+            }
+            finally
+            {
+                Assert.True(swapping.Swapped);
+                back();
+            }
+        }
+    }
+
+    /// <summary>
+    /// On Linux and macOS a directory this process may pass through but not list is walked through while isolated, as the
+    /// system walks it - held for searching alone, by <c>O_PATH</c> on Linux and <c>O_SEARCH</c> on macOS: what is in it is
+    /// there. Windows passes one with no access to list it (<see cref="AFileOpenedSharingNothing_IsThere_WhileIsolated"/>).
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void ADirectoryThatMayOnlyBePassedThrough_IsWalkedThrough_OnLinux()
+    public void ADirectoryThatMayOnlyBePassedThrough_IsWalkedThrough_OnLinuxAndMacOS()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux holds a directory to pass through it alone; see the test of a file opened sharing nothing.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user from listing it on Linux and macOS alone; see the test of a file opened sharing nothing.");
 
         using var temp = new TempDirectory();
         var files = new HarnessFactory().FileSystem;
@@ -986,7 +1486,12 @@ public sealed class IsolatedFilesTests
 
         public override SafeFileHandle OpenAnchor(string path) => base.OpenAnchor(Add(path));
 
-        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => base.OpenToPass(parent, name, Add(path));
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path)
+        {
+            Add(path.Text);
+
+            return base.OpenToPass(parent, name, path);
+        }
 
         public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => base.OpenDirectory(parent, name, Add(path));
 
@@ -996,11 +1501,23 @@ public sealed class IsolatedFilesTests
 
         public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path) => base.OpenFile(parent, name, Add(path));
 
-        public override LinkTarget? LinkAt(SafeFileHandle parent, string name, string path) => base.LinkAt(parent, name, Add(path));
+        public override LinkTarget? LinkAt(SafeFileHandle parent, string name, WalkedPath path)
+        {
+            Add(path.Text);
+
+            return base.LinkAt(parent, name, path);
+        }
 
         public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path) => base.StandingAt(parent, name, Add(path));
 
         public override string NameAt(SafeFileHandle parent, string name, string path) => base.NameAt(parent, name, Add(path));
+
+        public override string KeptNameAt(SafeFileHandle parent, string name, WalkedPath path)
+        {
+            Add(path.Text);
+
+            return base.KeptNameAt(parent, name, path);
+        }
 
         public override HeldEntry? HeldAt(SafeFileHandle parent, string name, bool isDirectory, string path) => base.HeldAt(parent, name, isDirectory, Add(path));
 
@@ -1076,38 +1593,53 @@ public sealed class IsolatedFilesTests
         {
             Of.Add(anchor);
 
-            throw new IOException(anchor);
+            throw new DirectoryNotFoundException(anchor);
         }
     }
 
     /// <summary>
-    /// This system's way of acting on held directories, but that once armed, as soon as it has opened <paramref name="at"/> to
-    /// pass through it, <paramref name="swap"/> runs, once; every other call is passed on to <paramref name="system"/>.
+    /// This system's way of acting on held directories, but that once armed, a swap runs once: as soon as the place it was
+    /// armed at is opened to pass through it - as the walk takes it - or as soon as that entry is told from every other
+    /// without opening it, which the walk asks of nothing and its checking pass asks of each place last - once the pass has
+    /// checked it. Every other call is passed on to <paramref name="system"/>.
     /// </summary>
-    /// <param name="at">The directory whose opening to pass through sets <paramref name="swap"/> off.</param>
-    /// <param name="swap">What runs once it is opened.</param>
     /// <param name="system">The way every call is passed on to; this system's own where left out.</param>
-    private sealed class Swapping(string at, Action swap, IHeldNative? system = null) : PassThroughNative(system)
+    private sealed class Swapping(IHeldNative? system = null) : PassThroughNative(system)
     {
-        private bool _armed;
+        private (string At, Action Swap, bool AfterThePass)? _armed;
 
         /// <summary>Whether it ran since it was last armed.</summary>
         public bool Swapped { get; private set; }
 
-        /// <summary>Has it run as soon as the directory is next opened to pass through.</summary>
-        public void Arm() => (_armed, Swapped) = (true, false);
+        /// <summary>
+        /// Has <paramref name="swap"/> run as soon as <paramref name="at"/> is next opened to pass through it, or where
+        /// <paramref name="afterThePass"/> says so, as soon as it is next told from every other without opening it.
+        /// </summary>
+        public void Arm(string at, Action swap, bool afterThePass) => (_armed, Swapped) = ((at, swap, afterThePass), false);
 
-        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path)
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path)
         {
             var opened = base.OpenToPass(parent, name, path);
 
-            if (_armed && path == at)
-            {
-                (_armed, Swapped) = (false, true);
-                swap();
-            }
-
+            Swap(path, afterThePass: false);
             return opened;
+        }
+
+        public override byte[]? EntryIdentityOf(SafeFileHandle parent, string name, WalkedPath path)
+        {
+            var identity = base.EntryIdentityOf(parent, name, path);
+
+            Swap(path, afterThePass: true);
+            return identity;
+        }
+
+        private void Swap(WalkedPath path, bool afterThePass)
+        {
+            if (_armed is { } armed && armed.AfterThePass == afterThePass && path.Text == armed.At)
+            {
+                (_armed, Swapped) = (null, true);
+                armed.Swap();
+            }
         }
     }
 
@@ -1139,29 +1671,29 @@ public sealed class IsolatedFilesTests
             // Spelt as Windows spells a share: by its text alone, so that nothing the code under test decides can reach a machine.
             if (path.StartsWith(@"\\", StringComparison.Ordinal) || (home is not null && !string.Equals(path, home, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new IOException($"'{path}' is on another machine, which no test holds.");
+                throw new DirectoryNotFoundException($"'{path}' is on another machine, which no test holds.");
             }
 
             return base.OpenAnchor(path);
         }
 
-        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path)
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path)
         {
-            if (nowhere is not null && (path == nowhere || path.StartsWith(nowhere + "/", StringComparison.Ordinal)))
+            if (nowhere is not null && (path.Text == nowhere || path.Text.StartsWith(nowhere + "/", StringComparison.Ordinal)))
             {
-                Passes.Add(path);
+                Passes.Add(path.Text);
 
-                throw new IOException($"'{path}' is a place no test reaches.");
+                throw new IOException($"'{path.Text}' is a place no test reaches.");
             }
 
             return base.OpenToPass(parent, name, path);
         }
 
-        public override LinkTarget? LinkAt(SafeFileHandle parent, string name, string path)
+        public override LinkTarget? LinkAt(SafeFileHandle parent, string name, WalkedPath path)
         {
             var said = base.LinkAt(parent, name, path);
 
-            return path == at && elsewhere is not null && said is not null ? new LinkTarget(elsewhere, kind) : said;
+            return path.Text == at && elsewhere is not null && said is not null ? new LinkTarget(elsewhere, kind) : said;
         }
     }
 
@@ -1193,21 +1725,21 @@ public sealed class IsolatedFilesTests
             var home = Path.GetPathRoot(temp.Path)!;
             var saying = new Saying(way, @"Z:\way", home);
 
-            // The test's own drive is a disk's, as the system would say; a letter the double answers nothing for is another machine's.
-            var files = new IsolatedFiles(
-                new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), saying),
-                letter => letter == "Z:" ? linked : letter.Equals(home[..2], StringComparison.OrdinalIgnoreCase) ? @"\Device\HarddiskVolume3" : null);
+            // The test's own drive is a disk's, as the system would say; a letter the double answers nothing for is another
+            // machine's. The double is the held isolation's, the one every path read while it is held is judged by.
+            var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), saying));
 
-            using var held = TestIsolation.Hiding();
+            using var held = TestIsolation.Hiding(new WindowsDouble { Devices = { ["Z:"] = linked, [home[..2]] = @"\Device\HarddiskVolume3" } });
 
-            // Each question holds the tree's root once; the letter's root: never asked for where it is mapped to a share,
-            // asked for - and refused by the double - where it is a volume's.
+            // Each question holds the tree's root - held, held again to walk back the name the system gives it, and again by
+            // the pass that checks what the walk took - and no other but the letter's: never asked for where it is mapped to
+            // a share, asked for - and refused by the double - where it is a volume's.
             Assert.False(files.DirectoryExists(way));
-            Assert.Equal(mapped ? [home] : [home, @"Z:\"], saying.Roots);
+            Assert.Equal(mapped ? [home] : [home, @"Z:\"], saying.Roots.Distinct(StringComparer.Ordinal));
 
             saying.Roots.Clear();
             Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateFiles(way, recursive: true).ToList());
-            Assert.Equal(mapped ? [home] : [home, @"Z:\"], saying.Roots);
+            Assert.Equal(mapped ? [home] : [home, @"Z:\"], saying.Roots.Distinct(StringComparer.Ordinal));
             Assert.Empty(saying.Passes);
         }
         finally
@@ -1300,6 +1832,19 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// This system's file system, save that it says the system opens every place elsewhere (<see cref="At"/>): so what the
+    /// whole file system answers of where a place opens is told apart from what a held view's walk reaches.
+    /// </summary>
+    private sealed class OpensElsewhere() : PassThroughFileSystem(new PhysicalFileSystem(new HarnessFactory().FilePermissions))
+    {
+        /// <summary>Where this says the system opens <paramref name="path"/>.</summary>
+        /// <param name="path">The place asked.</param>
+        public static string At(string path) => $"{path}.elsewhere";
+
+        public override string? OpensAt(string path) => At(path);
+    }
+
+    /// <summary>
     /// A file system whose links lead from <paramref name="from"/> to <paramref name="to"/> as it is asked to follow them, as
     /// one put on the way after the walk to it would: what is held there is named so too.
     /// </summary>
@@ -1312,11 +1857,22 @@ public sealed class IsolatedFilesTests
         public override string ResolveLinks(string path) => path == from ? to : base.ResolveLinks(path);
     }
 
+    /// <summary>This system's way of acting on held directories, but that the name a directory keeps for each entry <paramref name="entry"/> cannot be asked.</summary>
+    /// <param name="entry">The entry's name, in whichever directory it is.</param>
+    private sealed class Unkept(string entry) : PassThroughNative
+    {
+        /// <summary>What asking it raises.</summary>
+        public const string Untold = "The name kept for this entry cannot be asked.";
+
+        public override string KeptNameAt(SafeFileHandle parent, string name, WalkedPath path)
+            => string.Equals(name, entry, StringComparison.Ordinal) ? throw new IOException(Untold) : base.KeptNameAt(parent, name, path);
+    }
+
     /// <summary>This system's way of acting on held directories, but that it names what it reached by <paramref name="from"/> as <paramref name="to"/>.</summary>
     private sealed class Renaming(string from, string to) : PassThroughNative
     {
         public override string NameAt(SafeFileHandle parent, string name, string path) => path == from ? to : base.NameAt(parent, name, path);
 
-        public override string FinalPathOf(SafeFileHandle handle, string path) => path == from ? to : base.FinalPathOf(handle, path);
+        public override string FinalPathOf(SafeFileHandle handle, WalkedPath path) => path.Text == from ? to : base.FinalPathOf(handle, path);
     }
 }

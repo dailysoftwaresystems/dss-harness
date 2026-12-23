@@ -107,13 +107,12 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// The credential slots, as absolute directories of the main checkout: no file tool reads or writes
 /// one. <c>HarnessLayout.SecretSlots</c> names them.
 /// </param>
-/// <param name="ClaudeCodeDirectories">
-/// Every Claude Code directory a client of this run uses, and the tool's own process's: no file tool of
-/// an agent reads or writes one.
-/// </param>
-/// <param name="CredentialPlaces">
-/// Every place the user keeps credentials in on this machine (<c>Isolation.UserCredentials</c>): no file tool of an
-/// agent reads or writes one, and no isolated command reads one but the files each leaves read.
+/// <param name="Hidden">
+/// Every Claude Code directory on this machine - each a client of this run reads among them, and the tool's own
+/// process's - and every place the user keeps credentials in on this machine, as their one owner reads them once for the
+/// launch (<c>Isolation.HiddenGroundReader</c>): no file tool of an agent reads or writes one, and no isolated command
+/// reads one but the files each leaves read; one of either no reader can tell refuses all
+/// (<c>Isolation.HiddenGround.Refusing</c>).
 /// </param>
 /// <param name="Restrictions">
 /// Every restriction that applies to this agent, all applied together: the configuration's, the
@@ -147,7 +146,7 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// holds on where nothing is said).
 /// </param>
 /// <param name="ProtectedPaths">
-/// Whether Claude Code's protected paths are refused on every client
+/// Whether the protected paths - those Claude Code guards, and this tool's own besides - are refused on every client
 /// (<c>agentPolicy.protectedPaths</c>, which the configuration holds on where nothing is said).
 /// </param>
 /// <param name="StateDirectories">
@@ -164,8 +163,7 @@ public sealed record AgentPolicyGround(
     IReadOnlyList<string> ReadRoots,
     IReadOnlyList<string> WritableRoots,
     IReadOnlyList<string> SlotDirectories,
-    IReadOnlyList<string> ClaudeCodeDirectories,
-    IReadOnlyList<Isolation.HiddenPlace> CredentialPlaces,
+    Isolation.HiddenGround Hidden,
     IReadOnlyList<AgentRestriction> Restrictions,
     IReadOnlyList<AgentCapability> Capabilities,
     IReadOnlyList<string>? WebDomains,
@@ -192,16 +190,27 @@ public sealed record AgentPolicyGround(
 
     /// <summary>
     /// Every tree the agent touches - its worktree and the main checkout it was made from, or the main checkout alone -
-    /// whose git's own files no write of an agent's reaches under the worktree rules, wherever the agent's own roots stand:
+    /// whose git's own files no write of an agent's reaches, whatever any switch says, wherever the agent's own roots stand:
     /// a worktree's own <c>.git</c> is a file, and the hooks every worktree runs are the main checkout's. Null where they
     /// are the agent's roots alone.
     /// </summary>
     public IReadOnlyList<string>? Trees { get; init; }
 
     /// <summary>
+    /// The credential slots of the trees the agent touches beside the main checkout's (<see cref="SlotDirectories"/>), its
+    /// worktree's: no file tool reads or writes one, for what an agent put there would be taken for a key. Apart from the
+    /// main checkout's, which are the ones the keys are read from and an isolation hides: a worktree's hold git's own
+    /// placeholders alone, and a command of the tree finds them as git left them.
+    /// </summary>
+    public IReadOnlyList<string> TreeSlots { get; init; } = [];
+
+    /// <summary>
     /// The run's directory the launch works for, whose temp (<c>.orchestrators/&lt;run&gt;/temp/</c>, named by
     /// <see cref="Repository.HarnessLayout.OrchestratorTempDirectoryName"/>) keeps every temporary directory the run's
-    /// launches and their children use, held for the run's life: null for a side-task's ground, which belongs to no run.
+    /// launches and their children use, held for the run's life: null for a side-task's ground, which belongs to no run,
+    /// and for a reporter's or an analyst's (<see cref="Orchestration.Flow.RecordsAgentRunner"/>), whose launch keeps
+    /// its temporary directory in its own call's directory, the place held made while it works - never in the run's temp,
+    /// which a write of the launch would make again over a run deleted.
     /// </summary>
     public string? RunDirectory { get; init; }
 

@@ -30,7 +30,7 @@ public sealed class UnshardedLegsTests : IDisposable
     [Fact]
     public void Legs_that_run_one_command_by_one_setting_are_one_ways()
         => Assert.Equal(
-            ["release, debug, mac: rspec in 6", "windows: py in 2", "own: rspec in 4"],
+            ["release, debug, mac: rspec in 6", "windows: rspec in 2", "own: rspec in 4"],
             Unsharded(("release", 2), ("windows", 2), ("DEBUG", 6), ("own", 4), ("debug", 3), ("mac", 2)));
 
     /// <summary>
@@ -142,7 +142,7 @@ public sealed class UnshardedLegsTests : IDisposable
               "name": "app", "type": "dotnet", "path": "app.csproj",
               "test": {
                 "all": { "runner": "rspec", "args": ["-q"], "successPattern": "passed" },
-                "windows": { "runner": "py", "args": ["-m", "pytest"] }
+                "windows": { "runner": "rspec", "args": ["--tag", "windows"] }
               }
             },
             { "name": "none", "type": "dotnet", "path": "none.csproj" }

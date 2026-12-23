@@ -49,8 +49,7 @@
       "required": [
         "found",
         "where",
-        "file",
-        "text"
+        "file"
       ],
       "properties": {
         "found": {
@@ -59,7 +58,7 @@
         },
         "where": {
           "type": "string",
-          "description": "Where the plan is.",
+          "description": "Where the plan is; the planner reads it there.",
           "enum": [
             "none",
             "request",
@@ -70,10 +69,6 @@
         "file": {
           "type": "string",
           "description": "The path of the file that holds the plan: one inside the repository that the request names, or the run's plan input, as the prompt gives its path; empty where it is not in a file."
-        },
-        "text": {
-          "type": "string",
-          "description": "The plan as the request states it, word for word, where it is in the request's own text; empty otherwise."
         }
       },
       "description": "The implementation plan the request brings, if it brings one."
@@ -146,7 +141,10 @@
           "means",
           "options",
           "recommended",
-          "why"
+          "why",
+          "type",
+          "days",
+          "workaround"
         ],
         "properties": {
           "question": {
@@ -174,12 +172,58 @@
             }
           },
           "recommended": {
-            "type": "string",
-            "description": "The choice you recommend, word for word as it stands among the options, chosen by the bar your task gives for recommendations."
+            "type": "integer",
+            "minimum": 1,
+            "description": "The choice you recommend, by its place among the options, 1 for the first, chosen by the bar your task gives for recommendations."
           },
           "why": {
             "type": "string",
             "description": "Why that one: which point of the bar decides it, what it costs and what it risks."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "yesNo",
+              "how"
+            ],
+            "description": "yesNo where you propose one thing and ask whether to do it: the options are then two, the first beginning with yes and the second with no, each saying what it leads to. how for every other question."
+          },
+          "days": {
+            "type": "number",
+            "minimum": 0,
+            "description": "How many of a person's working days the choice you recommend takes - of a yesNo question what the yes takes, whichever you recommend -, a fraction where it is less than one; 0 where it makes no work."
+          },
+          "workaround": {
+            "description": "One quick win beside the choices, where a sensible one exists: a workaround, shown as one, with what it leaves unsolved. Null where none is sensible, and for a yesNo question; never one of the options, and never what you recommend.",
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "does",
+                  "days",
+                  "leaves"
+                ],
+                "properties": {
+                  "does": {
+                    "type": "string",
+                    "description": "What it does."
+                  },
+                  "days": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "How many of a person's working days it takes."
+                  },
+                  "leaves": {
+                    "type": "string",
+                    "description": "What it leaves unsolved."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }
@@ -214,8 +258,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

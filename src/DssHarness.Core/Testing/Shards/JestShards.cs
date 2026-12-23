@@ -15,7 +15,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// reports of a project's whole run was measured, on Node.js 22.12.0, and the rest was not. A path given to jest is a
 /// regular expression whose case is ignored, found anywhere in a file's path, and one that is no expression has it run
 /// every test; <c>--runTestsByPath</c> takes each as the path it is, of the files its configuration holds, and passes
-/// over any other without a word, which is caught by what it reports. It reads no file of them. What chooses tests by
+/// over any other without a word, which is caught by what it reports. It reads no file of them. One that begins with
+/// <c>-</c> or <c>@</c> is given from <c>./</c>, which it resolves to the same file (<c>findTestsByPaths</c>): a lone
+/// <c>--</c> is not relied on, which a package manager that starts jest may take for its own. What chooses tests by
 /// what changed, or by what they import, is asked before the paths and has them passed over. A listing keeps what the
 /// command's own paths, its filter module and its projects choose, and jest 30 writes one to <c>--outputFile</c>. A
 /// file that two projects hold is listed once, and reported by each.
@@ -53,6 +55,7 @@ public sealed class JestShards : ITestShardStrategy
             + "--snapshotSerializers --testMatch --testPathIgnorePatterns --testPathPatterns --testRegex --transformIgnorePatterns "
             + "--unmockedModulePathPatterns --watchPathIgnorePatterns"),
         Named = RunnerOptions.Camel,
+        Place = TargetPlace.Path,
     };
 
     private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
@@ -81,14 +84,12 @@ public sealed class JestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jest];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("jest reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <inheritdoc/>
     public string? Untold => "jest ends with one code wherever its run failed, and its report says that as one success, false wherever a test failed, so neither tells a run that failed by its red tests alone from one that failed beside them too";
@@ -100,10 +101,6 @@ public sealed class JestShards : ITestShardStrategy
 
         return StartOf(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Jest's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsNode(program, "jest");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -129,7 +126,7 @@ public sealed class JestShards : ITestShardStrategy
         var answer = await tests.Ask(start.Giving(tests.Command, asked), cancellationToken).ConfigureAwait(false);
 
         // What a configuration prints, or a package manager, is beside the one line jest writes its list on.
-        var lists = answer.Output.Split('\n').Select(PathsOf).OfType<IReadOnlyList<string>>().ToList();
+        var lists = Processes.LineSplitter.LinesOf(answer.Output).Select(PathsOf).OfType<IReadOnlyList<string>>().ToList();
 
         return answer.ExitCode == 0 && lists is [var paths]
             ? new TestListing(new SourceFiles(tests.Files, tests.Start).Units(paths))
@@ -150,7 +147,7 @@ public sealed class JestShards : ITestShardStrategy
         return GivenText.Runs(
             Runner,
             units,
-            unit => unit.Given!,
+            unit => Options.Placed(unit.Given!),
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             paths =>
             {

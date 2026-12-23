@@ -3,6 +3,7 @@ using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -16,7 +17,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Tree">The tree the legs work in: the worktree of the agent the step works in, or the main checkout.</param>
 /// <param name="StepDirectory">The step's own directory, where the group of what its legs start bound is recorded while anything is in it.</param>
 /// <param name="Records">
-/// Where the ledger is kept, as the legs' run goes and whole as it ends, with each red leg's failing log where
+/// Where the ledger is kept, as the legs' run begins and whole as it ends, with each red leg's failing log where
 /// <paramref name="RedLogs"/> says so: the step's own directory for a leg step, a leg tool's call's own folder in it
 /// (<see cref="Agents.AgentLegCalls.RecordsOf"/>) for an agent's call.
 /// </param>
@@ -33,6 +34,20 @@ namespace DssHarness.Core.Orchestration.Flow;
 public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainCheckout, string Tree, string StepDirectory, string Records, bool RedLogs, string Refused, string Command)
 {
     /// <summary>
+    /// The step's attempt the legs are run for, which the ledger names, so what an attempt before left in the step's
+    /// directory is never read as this one's (<see cref="FlowStepLedgers"/>); null for a leg tool's call, whose ledger stands
+    /// in a folder of the call's own.
+    /// </summary>
+    public int? Attempt { get; init; }
+
+    /// <summary>
+    /// Whether what the tree held as the legs ran is kept beside their ledger (<see cref="LegTreeStand"/>): legs that test an
+    /// agent's worktree, whose green run shows a cell of its closing record while the tree is as it was, and an agent's own
+    /// builds, whose leavings are no edit of it.
+    /// </summary>
+    public bool KeepsTree { get; init; }
+
+    /// <summary>
     /// What a leg's work writes inside the tool's state beside its tree and its records, by the tree the leg works in -
     /// the workers a sweep makes its arms in; nothing for every other step.
     /// </summary>
@@ -44,9 +59,10 @@ public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainChecko
     /// there are none to give (<see cref="FlowGraphSyncs.DeclarationsAsync"/>) - each place joined only where its file
     /// holds what the leg built (<see cref="WorkedTree.Built"/>): a leg step's whose legs run in the tree the step works
     /// in; none for every other - a sweep on a copy of a commit, which no graph of the run is of, and a leg tool's call -
-    /// whose digests' places stay with no declaration.
+    /// whose digests' places stay with no declaration. The step disposes what it answers once every place was asked: it holds
+    /// the graph until then.
     /// </summary>
-    public Func<IReadOnlyList<string>, CancellationToken, Task<Func<string, int, EnclosingDeclaration?>?>>? Declarations { get; init; }
+    public Func<IReadOnlyList<string>, CancellationToken, Task<GraphDeclarations?>>? Declarations { get; init; }
 }
 
 /// <summary>What a step's legs came to: their run, or the isolation's refusal and nothing run, and the isolation the work was decided under.</summary>
@@ -66,28 +82,29 @@ public sealed record FlowStepLegsRan(LegRunResult? Result, string? Refusal, Json
 /// command over the run, a resume's first among them, ends it, and for a side-task the next run-side-task of it or
 /// list-side-tasks (<see cref="ChildSessions.SweepAsync(Agents.SideTasks.SideTaskLayout, string)"/>); and
 /// the ledger, as <c>--json</c> gives it, kept where the step keeps the run's records - written as the legs' run begins,
-/// naming the run and its directory of records, again as each leg ends with the lines so far, and whole as it ends, so a
-/// crash while the legs work leaves the step where their run stands (<see cref="LegStepRunner.CutAccountOf"/>) - with each
-/// red leg's failing log where the step works in an agent's worktree. Each write as the run goes is a record of its
-/// progress, never a reason to lose it: one the file system refuses is said once and the legs work on; the write at the
-/// run's end is the one that must succeed.
+/// naming the run and its directory of records, whose own record holds each leg's line as it ends (<see cref="RunLog"/>),
+/// and whole as it ends, so a crash while the legs work leaves the step where their run stands
+/// (<see cref="LegStepRunner.CutAccountOf"/>) - with each red leg's failing log where the step works in an agent's
+/// worktree. The write as the run begins is never a reason to lose it: one the file system refuses is said and the legs
+/// work on; the write at the run's end is the one that must succeed.
 /// </summary>
 /// <param name="fileSystem">Keeps the ledger and the red logs.</param>
-/// <param name="output">Says a write of the ledger the file system refused as the legs' run went.</param>
+/// <param name="output">Says a write of the ledger the file system refused as the legs' run began.</param>
 /// <param name="children">Records in the step's directory the group of what its legs start bound, while anything is in it.</param>
 /// <param name="isolation">Decides the isolation the work of the step's legs is held inside.</param>
-public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, IAgentIsolation isolation)
+/// <param name="git">Reads what the tree holds, where a request keeps it; null where none is asked to.</param>
+public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, IAgentIsolation isolation, Git.IGitClient? git = null)
 {
     /// <summary>
     /// Runs a step's legs by <paramref name="legs"/>, handed the isolation each leg this machine runs is held inside and the
     /// watch its use case tells of the legs: the isolation decided first, the legs under the step's process scope, the
-    /// ledger kept as <paramref name="request"/> says - as their run goes, and whole as it ends.
+    /// ledger kept as <paramref name="request"/> says - as their run begins, and whole as it ends.
     /// </summary>
     /// <param name="request">The step's tree, its directories and how its isolation's refusal names it.</param>
     /// <param name="watch">Told all the legs' use case says of them, as it says it; none where the step hears nothing of them.</param>
     /// <param name="legs">
     /// Runs the legs through the step's use case, handed the isolation of each leg's work and the watch the use case is to
-    /// tell - which keeps the ledger as the run goes, and tells <paramref name="watch"/> all it is told.
+    /// tell - which writes the ledger as the run begins, and tells <paramref name="watch"/> all it is told.
     /// </param>
     /// <param name="cancellationToken">Stops the decision of the isolation; the legs are stopped by what <paramref name="legs"/> was given.</param>
     public async Task<FlowStepLegsRan> RunAsync(FlowStepLegsRequest request, ILegRunWatch? watch, Func<ILegIsolation, ILegRunWatch, Task<LegRunResult>> legs, CancellationToken cancellationToken)
@@ -103,28 +120,43 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
         }
 
         LegRunResult result;
+        LegTreeStand? stood = null;
+
+        if (request.KeepsTree && git is not null)
+        {
+            // What an attempt before kept of its tree is never read as this one's.
+            fileSystem.DeleteFile(LegTreeStand.FileIn(request.Records));
+            stood = await LegTreeStand.OfAsync(git, request.Tree, cancellationToken).ConfigureAwait(false);
+        }
 
         // What its legs start here is apart from the engine's terminal, so a first interruption typed there leaves it
-        // running for the pause to wait out; and the group of each phase - a set-up's up line apart - a leg's keep-awake and
+        // running for the pause to wait out; and the group of each phase - a set-up's up command apart - a leg's keep-awake and
         // what carries a leg to a host is recorded in the step's directory while anything is in it - a side-task's own, for
         // its leg tools' calls - so what a killed engine left is ended by the next command over the run, a resume's first
         // among them, and what a killed side-task left by the next run-side-task of it or list-side-tasks.
         using (ProcessScope.Enter(new ProcessScope(() => children.For(request.StepDirectory))))
         {
-            var kept = new LedgerKept(fileSystem, output, request, watch);
+            var kept = new LedgerBegun(fileSystem, output, request, watch);
 
             result = await legs(new StepLegIsolation(isolation, request.Config, request.MainCheckout, request.Tree, request.WritesBeside), kept).ConfigureAwait(false);
         }
 
         result = await DeclaredAsync(result, request.Declarations, cancellationToken).ConfigureAwait(false);
-        Keep(result, request.Records, request.RedLogs);
+
+        if (request.KeepsTree && git is not null && !result.Cancelled)
+        {
+            await LegTreeStand.KeepAsync(fileSystem, git, request.Tree, request.Records, stood, await LegTreeStand.OfAsync(git, request.Tree, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+        }
+
+        Keep(result, request);
 
         return new FlowStepLegsRan(result, null, held.Record.ToOutput());
     }
 
     /// <summary>
     /// Whether something other than the legs ended <paramref name="result"/>: it was cut off, it reached no leg's line, or
-    /// it was stopped by a refusal of the run or with a leg it placed left with no line. Its ledger then holds only what
+    /// it was stopped by an end raised (<see cref="LegRunResult.EndedBy"/>) - a file every run decides by that the disk would
+    /// not give (16) among them - by a refusal of the run or with a leg it placed left with no line. Its ledger then holds only what
     /// its legs reached, which says nothing of what ended it; a run its legs ended - none could run, another run owns its
     /// records - is read by its legs' verdicts like any other.
     /// </summary>
@@ -139,7 +171,7 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         return result.Cancelled
             || lines.Count == 0
-            || result.Stopped && (HarnessExit.RefusesTheRun(result.ExitCode) || placed.Any(leg => !lines.Any(line => line.Leg == leg)));
+            || result.Stopped && (result.EndedBy is not null || HarnessExit.RefusesTheRun(result.ExitCode) || placed.Any(leg => !lines.Any(line => line.Leg == leg)));
     }
 
     /// <summary>
@@ -157,7 +189,7 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
     /// </summary>
     private async Task<LegRunResult> DeclaredAsync(
         LegRunResult result,
-        Func<IReadOnlyList<string>, CancellationToken, Task<Func<string, int, EnclosingDeclaration?>?>>? declarations,
+        Func<IReadOnlyList<string>, CancellationToken, Task<GraphDeclarations?>>? declarations,
         CancellationToken cancellationToken)
     {
         if (declarations is null || result.Cancelled)
@@ -178,7 +210,15 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
             var asked = named.Select(red => (red.Line, Places: Proven(red.Line, red.Tree, red.Files, before).ToList())).ToList();
             var files = asked.SelectMany(red => red.Places.Select(place => place.File)).Distinct(StringComparer.Ordinal).ToList();
 
-            if (files.Count == 0 || await declarations(files, cancellationToken).ConfigureAwait(false) is not { } declarationAt)
+            if (files.Count == 0)
+            {
+                return result;
+            }
+
+            // What the graph answers holds it until every place was asked of it.
+            using var declared = await declarations(files, cancellationToken).ConfigureAwait(false);
+
+            if (declared is null)
             {
                 return result;
             }
@@ -193,7 +233,7 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
             return result with
             {
                 Report = result.Report.WithDigests(line => joined.TryGetValue(line, out var held)
-                    ? line.Digest!.Declared((file, at) => held.Contains(file) ? declarationAt(file, at) : null)
+                    ? line.Digest!.Declared((file, at) => held.Contains(file) ? declared.At(file, at) : null)
                     : line.Digest),
             };
         }
@@ -234,7 +274,7 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
             {
                 held[place] = await FileContentHash.OfAsync(fileSystem, Path.Combine(place.Tree, place.File), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception unread) when (unread is IOException or UnauthorizedAccessException)
+            catch (Exception unread) when (KnownCauses.FileFailure(unread))
             {
                 held[place] = null;
             }
@@ -244,17 +284,19 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
     }
 
     /// <summary>
-    /// Keeps what the legs reached in <paramref name="records"/>: the ledger, as <c>--json</c> gives it; and, where
-    /// <paramref name="redLogs"/>, for each red leg, the log of its phase that did not pass - and of each shard of its tests
+    /// Keeps what the legs reached where <paramref name="request"/> says: the ledger, as <c>--json</c> gives it, with the attempt it
+    /// is of; and, where it keeps the red logs (<see cref="FlowStepLegsRequest.RedLogs"/>), for each red leg, the log of its phase that did not pass - and of each shard of its tests
     /// that did not - whole, as it is on this machine (<see cref="LedgerLine.FailingLogs"/>), a host's brought back by its
-    /// run.
+    /// run, with the stamps of its lines where it has them (<see cref="PhaseLogs.ClockOf"/>).
     /// </summary>
-    private void Keep(LegRunResult result, string records, bool redLogs)
+    private void Keep(LegRunResult result, FlowStepLegsRequest request)
     {
-        fileSystem.CreateDirectory(records);
-        fileSystem.WriteAllTextAtomic(Path.Combine(records, OrchestratorLayout.StepLedgerFileName), result.ToDocument(path => path) + "\n");
+        var records = request.Records;
 
-        if (!redLogs)
+        fileSystem.CreateDirectory(records);
+        fileSystem.WriteAllTextAtomic(Path.Combine(records, OrchestratorLayout.StepLedgerFileName), result.ToDocument(path => path, request.Attempt) + "\n", CancellationToken.None);
+
+        if (!request.RedLogs)
         {
             return;
         }
@@ -266,10 +308,20 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         foreach (var line in result.Report.Lines.Where(line => FlowLegVerdicts.ClassOf(line.Verdict) == FlowLegClass.Red))
         {
-            foreach (var failing in line.FailingLogs.Where(failing => fileSystem.FileExists(failing.File)))
+            foreach (var failing in line.FailingLogs.Where(failing => fileSystem.IsFileOrUnlooked(failing.File)))
             {
                 fileSystem.CreateDirectory(logs);
-                fileSystem.CopyFile(failing.File, PhaseLogs.OfLeg(logs, line.Leg, failing.Phase), overwrite: true);
+
+                var kept = PhaseLogs.OfLeg(logs, line.Leg, failing.Phase);
+
+                fileSystem.CopyFile(failing.File, kept, overwrite: true);
+
+                // When each line was written goes with the lines; a log an earlier release's host ran, or whose stamps could
+                // not be kept, has none.
+                if (PhaseLogs.ClockOf(failing.File) is var clock && fileSystem.IsFileOrUnlooked(clock))
+                {
+                    fileSystem.CopyFile(clock, PhaseLogs.ClockOf(kept), overwrite: true);
+                }
             }
         }
     }
@@ -295,39 +347,79 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         var kept = PhaseLogs.OfLeg(Path.Combine(request.Records, OrchestratorLayout.StepLogsDirectoryName), line.Leg, log.Phase);
 
-        return request.RedLogs && fileSystem.FileExists(kept) ? kept
-            : fileSystem.FileExists(log.File) ? log.File
+        return request.RedLogs && fileSystem.IsFileOrUnlooked(kept) ? kept
+            : fileSystem.IsFileOrUnlooked(log.File) ? log.File
             : null;
     }
 
     /// <summary>
-    /// The ledger a step keeps as its legs' run goes, written where the step keeps its records whenever the run tells
-    /// something it holds: as the run claims its directory of records - the run and that directory named, no leg yet -
-    /// and as each leg ends, with every line so far. Each is the ledger as <c>--json</c> gives it of a run something other
-    /// than its legs ended (<see cref="LedgerReport.ToJson(int, string, string?, Func{string, string}?, RunId?, string?)"/>):
-    /// incomplete, no verdict of its own, saying its legs were still running - what it is where a crash leaves it, the one
-    /// time it is read so (<see cref="LegStepRunner.CutAccountOf"/>); the run's end writes it whole over it. Everything it is
-    /// told goes on to the step's own watch, as it was told.
+    /// A red leg's log of a phase it did not pass as its entry says it (<see cref="RedLog"/>): the log <see cref="LogOf"/>
+    /// finds, named for its reader by <paramref name="named"/>, with its whole as it is on this machine - none where it is not
+    /// here, or its reader names it by nothing - and the id the root's items are read by, where its reader gives one: a leg
+    /// tool's answer, which keeps the digest whole as the entry is made, by the log's id where the answer names one, else the
+    /// digest's own (<see cref="Agents.Runtime.KeptResults.HandDigest"/>); a leg step's output by the entry's own name
+    /// (<see cref="Agents.Runtime.KeptResults.EntryId"/>), each conversation it is handed to keeping the digest then. Null where
+    /// the reader gives no id and no log is named.
+    /// </summary>
+    /// <param name="line">The red leg's line.</param>
+    /// <param name="phase">The phase it did not pass.</param>
+    /// <param name="request">Where the step keeps its records.</param>
+    /// <param name="named">What the log is named by for its reader, given its path; null where it is named by nothing.</param>
+    /// <param name="read">
+    /// The id its reader's <c>read_result</c> reads the digest whose root is handed by, given the log's path - null where no
+    /// log is named - and the digest (<see cref="RedLog.Read"/>); none where the reader gives none.
+    /// </param>
+    public RedLog? RedLogOf(LedgerLine line, string? phase, FlowStepLegsRequest request, Func<string, string?> named, Func<string?, ResultDigest, string?>? read = null)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+
+        var log = LogOf(line, phase, request);
+        var red = log is null ? null : RedLog.Of(named(log), WholeLog.Of(fileSystem, log));
+
+        return read is null ? red
+            : (red ?? RedLog.None) with { Read = digest => read(red is null ? null : log, digest) };
+    }
+
+    /// <summary>
+    /// Writes the ledger a step keeps as its legs' run claims its directory of records: the run, that directory and the step's attempt named, no
+    /// leg, as <c>--json</c> gives a run something other than its legs ended
+    /// (<see cref="LedgerReport.ToJson(int, string, string?, Func{string, string}?, RunId?, string?, IReadOnlyList{string}?, HarnessException?, int?)"/>) -
+    /// what it is where a crash leaves it, and enough: what each leg reached is the run's own record's
+    /// (<see cref="RunLog"/>), a line as each ends, so nothing here is written again until the run's end writes the ledger
+    /// whole over it. Everything it is told goes on to the step's own watch, as it was told.
     /// </summary>
     /// <param name="fileSystem">Writes the ledger.</param>
-    /// <param name="output">Says, once, that the file system refused a write of the ledger.</param>
-    /// <param name="request">Where the step keeps the ledger, the <c>durationWarningFactor</c> its lines are marked by, and what the step's lines are said as.</param>
+    /// <param name="output">Says that the file system refused the write.</param>
+    /// <param name="request">Where the step keeps the ledger, and what the step's lines are said as.</param>
     /// <param name="watch">The step's own watch, told all this is told; none where nothing else is.</param>
-    private sealed class LedgerKept(IFileSystem fileSystem, IHarnessOutput output, FlowStepLegsRequest request, ILegRunWatch? watch) : ILegRunWatch
+    private sealed class LedgerBegun(IFileSystem fileSystem, IHarnessOutput output, FlowStepLegsRequest request, ILegRunWatch? watch) : ILegRunWatch
     {
-        private readonly Lock _gate = new();
-        private readonly List<LegEntry> _ended = [];
-        private RunId? _run;
-        private string? _runDirectory;
-        private bool _refusalSaid;
-
         /// <inheritdoc/>
+        /// <remarks>
+        /// A write the file system refuses - the disk full, access to the step's directory refused - is an account a crash
+        /// would leave that is not kept, never a reason to lose the run, whose end writes the ledger whole: said, and the legs
+        /// work on. Another program's hold on the file is no refusal: the write waits it out (<see cref="IFileSystem.WriteAtomic"/>).
+        /// </remarks>
         public void Began(RunId run, string runDirectory)
         {
-            lock (_gate)
+            var ledger = Path.Combine(request.Records, OrchestratorLayout.StepLedgerFileName);
+
+            try
             {
-                (_run, _runDirectory) = (run, runDirectory);
-                Write();
+                fileSystem.CreateDirectory(request.Records);
+                fileSystem.WriteAllTextAtomic(
+                    ledger,
+                    LedgerReport.From([], durationWarningFactor: 0)
+                        .ToJson(HarnessExit.Incomplete, $"its legs were still running: what each reached is in its run's own record, {RunLog.FileName}", runDirectory, run: run, attempt: request.Attempt)
+                    + "\n",
+                    CancellationToken.None);
+            }
+            catch (Exception refused) when (KnownCauses.FileFailure(refused))
+            {
+                output.Warn(
+                    request.Command,
+                    $"the ledger '{ledger}' was not written as the legs' run began: {ReportText.Sentence(refused.Message)} The legs work on; a crash "
+                    + "before their run ends leaves no account of them, and their run's end writes it whole.");
             }
 
             watch?.Began(run, runDirectory);
@@ -340,54 +432,16 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
         public void CopyMade(string leg) => watch?.CopyMade(leg);
 
         /// <inheritdoc/>
-        public void Ended(LegEntry line)
-        {
-            ArgumentNullException.ThrowIfNull(line);
+        public void HostRunNamed(string leg, HostId host, RunId run, string tree) => watch?.HostRunNamed(leg, host, run, tree);
 
-            lock (_gate)
-            {
-                _ended.Add(line);
-                Write();
-            }
+        /// <inheritdoc/>
+        public void Ended(LegEntry line) => watch?.Ended(line);
 
-            watch?.Ended(line);
-        }
+        /// <inheritdoc/>
+        public void OutagesKept(string leg, string record) => watch?.OutagesKept(leg, record);
 
         /// <inheritdoc/>
         public void Admitting(string leg, string asking, AdmissionTold told) => watch?.Admitting(leg, asking, told);
-
-        /// <summary>
-        /// The ledger as it stands, written whole and at once over what was there: one writer at a time, under the gate. A
-        /// write the file system refuses - the disk full, access to the step's directory refused - is a record of the run's
-        /// progress that was not kept, never a reason to lose the run, whose end writes the ledger whole: said once, however
-        /// many writes meet it, and the legs work on. Another program's hold on the file is no refusal: the write waits it
-        /// out (<see cref="IFileSystem.WriteAtomic"/>).
-        /// </summary>
-        private void Write()
-        {
-            var ledger = Path.Combine(request.Records, OrchestratorLayout.StepLedgerFileName);
-
-            try
-            {
-                fileSystem.CreateDirectory(request.Records);
-                fileSystem.WriteAllTextAtomic(
-                    ledger,
-                    LedgerReport.From([.. _ended], request.Config.Defaults.DurationWarningFactor)
-                        .ToJson(HarnessExit.Incomplete, $"its legs were still running: {ReportText.Counted(_ended.Count, "leg")} had ended", _runDirectory, run: _run)
-                    + "\n");
-            }
-            catch (Exception refused) when (refused is IOException or UnauthorizedAccessException)
-            {
-                if (!_refusalSaid)
-                {
-                    _refusalSaid = true;
-                    output.Warn(
-                        request.Command,
-                        $"the ledger '{ledger}' was not written as the legs' run went: {refused.Message.TrimEnd('.')}. The legs work on; a crash "
-                        + "before their run ends finds it as it last stood, and their run's end writes it whole.");
-                }
-            }
-        }
     }
 
     /// <summary>The isolation of the work of one leg of the step, from the leg's own ground (<see cref="ExecutionGrounds.OfLeg"/>).</summary>

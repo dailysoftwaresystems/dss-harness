@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
 
@@ -124,7 +125,7 @@ public static class WorkflowStepTypes
         new("when", "an expression that says whether the step runs at all") { Reading = KeyReading.Expression },
         new("onFailure", "what a failure nothing handles does: stop, pause, continue, or recover - give it to the workflow's recover; absent, its group's, and at the top pause where the run's workflow declares a recover, else stop; never back to the step itself, which says retries"),
         new("retries", "retries the step is given where it ends incomplete - a reasoning step also where its agent failed, on each model it may use; absent, maxRetries"),
-        new("always", "run even where the dependencies did not reach this step, once a session after the rest of it - one in a group's visit that has ended once in that visit - its when read then, never at a session's start or at an answer, so one whose failure ended the run is decided anew by the next session's run of it, and one whose failure asks is run once by a retry answered; one whose question is open - of its failure, or of its ending at a handler's or the recovery's bound - is left to its answer, drawn again by no session beside it"),
+        new("always", "run even where the dependencies did not reach this step - in a run a failure ended, whatever it left unfinished of them - once a session after the rest of it - one in a group's visit that has ended once in that visit - its when read then, never at a session's start or at an answer, so one whose failure ended the run is decided anew by the next session's run of it, and one whose failure asks is run once by a retry answered; one whose question is open - of its failure, or of its ending at a handler's or the recovery's bound - is left to its answer, drawn again by no session beside it"),
         new("alone", "run with nothing beside it"),
         new("skippable", "a question about the step's failure offers skip, which ends it skipped and lets what depends on it go on"),
         new("answers", "answers this step gives to question kinds, beforehand") { Keys = AnswerKeys },
@@ -199,7 +200,7 @@ public static class WorkflowStepTypes
                 new("restrictions", "restrictions the agent works under, beyond the workflow's own"),
                 new("search", "the sources of agentWebSearch the step's web_search asks, by name or tag, in the order its answer gives them; absent, agentWebSearch.defaults"),
                 new("graph", $"the step's use of the run's codebase graph: off, map (the run's repository map and its context pack pushed into its first message, its one way to see the graph) or tools (the graph tool, whose map and pack serve their pages when asked, from page 1 - nothing pushed unless graphPromptTokens says a size); absent, tools where a graph is made upstream and its agent reads - for a step of the recovery, where one of the run has ended done - map where one is and its agent does not, off where none is; a step that goes on with another's work uses that step's"),
-                new("graphFrom", $"where the step's context pack starts from: {WorkflowStep.GraphFromTask} (the default: what its task names, and the working sets of the work the run holds for it), {WorkflowStep.GraphFromChanges} (what its work item changed itself, or for a step of no item what its tree holds differently from its base), or the reason step - of its own scope or one around it - whose working set seeds it, its instance in the step's own work item and iteration; a step named {string.Join(" or ", WorkflowStep.GraphFromWords)} cannot be named as a seed; a step that goes on with another's work may say it, for its pack is its own"),
+                new("graphFrom", $"where the step's context pack starts from: {WorkflowStep.GraphFromTask} (the default: what its task names, and the working sets of the work the run holds for it), {WorkflowStep.GraphFromChanges} (what its work item changed itself, or for a step of no item what its tree holds differently from its base), or the reason step - of its own scope or one around it - whose working set seeds it, its instance in the step's own work item and iteration; a step named {ReportText.Listed(WorkflowStep.GraphFromWords, "or")} cannot be named as a seed; a step that goes on with another's work may say it, for its pack is its own"),
                 new("graphPromptTokens", $"the size of the first page of the step's context pack pushed into its first message, in estimated tokens, from 0 (none pushed) to {WorkflowStep.MostGraphPromptTokens}; absent, {WorkflowStep.DefaultGraphPromptTokens} for a step at graph: map and 0 for one at tools, which asks the graph tool's pack for its pages from page 1, {WorkflowStep.DefaultGraphPromptTokens} a page where it pushes none; 0 on a step at map gives it no pack; nothing the pack reaches is left out: what passes the first page is on the pages after it, which the graph tool's pack operation reads by page; a step that goes on with another's work may say its own"),
                 new("graphReads", "whether the step's reads are narrowed to the graph: narrow (the default) or guide; the narrowing holds only a step given the tool (graph: tools)"),
                 new("writes", "the paths a writing step may write, each read from its worktree's root as a work item's ownedPaths are: a path names that one path, and what is beneath it only where it names a directory - one the run's start tree holds, or one ending in a separator - and a pattern is anchored at the root, ** for any depth; a write refused beneath an entry that names a file, or at a depth an entry of one name no longer reaches, says how to write what it meant") { Reading = KeyReading.ListOrExpression },
@@ -207,13 +208,14 @@ public static class WorkflowStepTypes
                 new("askRounds", "how often a step that asks may ask before it goes on with what it has, from 1 to 5; absent, 2"),
                 new("backoffSeconds", $"seconds the step waits before it is tried again after its agent failed, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, the workflow's backoffSeconds"),
                 new("onPreExisting", $"the step of the flow's top level that triages each issue this step reports as there before the run; one that says raised: {WorkflowStep.RaisedByPreExisting}"),
-                new("raised", $"{WorkflowStep.RaisedByPreExisting}: the step is raised once for each issue a step reports as there before the run, and never scheduled"),
-                new("onAddress", $"{WorkflowStep.Recover}: an issue the step decides to fix is given to the workflow's recover, which fixes it at its root; required beside raised"),
+                new("filesIssues", "the step's agent files, changes and closes the issues the repository keeps for later, with file_issue, amend_issue and close_issue, and search_issues gives it those too; it takes access: write, a step that goes on with this one's work is given the same and names it not, and where the repository keeps no anchor registry with citationRoots nothing is given"),
+                new("raised", $"{WorkflowStep.RaisedByPreExisting}: the step is raised once for each issue a step reports as there before the run, and never scheduled; {WorkflowStep.RaisedByPlan}: it is raised once for each question answered {FlowQuestions.Plan}, and its answer - a title, days and a plan - is written to a file the person is given"),
+                new("onAddress", $"{WorkflowStep.Recover}: an issue the step decides to fix is given to the workflow's recover, which fixes it at its root; required beside raised: {WorkflowStep.RaisedByPreExisting}"),
             ],
             ["commit"],
             null,
             "IAgentClient; a read-only one that begins work first makes its agent (IAgentService.CreateAsync, a tree of its own), and each brings that tree to the main checkout's HEAD, or to the commit it names (IAgentService.ReadyAsync)",
-            ["read main", "write the tree of the agent it works in"],
+            ["read main where it names no commit", "write the tree of the agent it works in"],
             "maxReasoningAgents"),
         new("build", [.. LegKeys, KeepGoingKey], [], "red", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
         new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false, proved: true)),
@@ -249,10 +251,10 @@ public static class WorkflowStepTypes
             LegsOutput(arms: false)) { JudgesAnswer = ShardFormStepRunner.FormKey },
         new(
             "create-agent",
-            [new("agent", "the agent definition, as agents/<name>.md in the workflow's directory") { Required = true }, new("empty", "make the agent with nothing handed to it")],
+            [new("agent", "the agent definition, as agents/<name>.md in the workflow's directory") { Required = true }, new("empty", "make the agent with nothing handed to it"), new("takesIssues", "the step starts once each issue met that was there before the run is decided, by its triage or by a person, and its fix has ended; the agent it makes then holds, to be folded, each a person answered to file, and the step's filed says each by its issue and the id it is filed under. A step of the flow's top level, in a workflow with a step raised by pre-existing issues")],
             [],
             null,
-            "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync",
+            "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync, FlowIssues",
             ["write main"],
             "an open-agent slot"),
         new("fold", FoldKeys, [], null, "FoldStepRunner: IAgentService.FoldAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges", ["write main", "write the agent's tree"], null, FoldOutput),
@@ -305,10 +307,10 @@ public static class WorkflowStepTypes
             ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList), ("existingTests", ListOf(Text)))) { ChecksAsOutput = true, JudgesAnswer = "items" },
         new(
             "anchor-balance",
-            [new("base", "the commit it measures from"), new("rows", "the row ids it is held to; absent, the whole tree") { Reading = KeyReading.ListOrExpression }, new("failOn", "what a red finding does: red (the default) or never")],
+            [new("base", "the commit it measures from"), new("rows", "the row ids it is held to; absent, the whole tree") { Reading = KeyReading.ListOrExpression }, new("letWaiting", "whether an anchor opened that says what is in the way of doing it now and what would lift it counts against nothing, as an issue an agent files with both does; absent, every one opened counts, as check-anchor-balance counts it"), new("failOn", "what a red finding does: red (the default) or never")],
             ["base"],
             "red",
-            "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorReports.BalanceFindings",
+            "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorBalanceReport.LettingWaiting, AnchorReports.BalanceFindings",
             ["read main"],
             null,
             AnchorOutput),
@@ -335,7 +337,7 @@ public static class WorkflowStepTypes
             ],
             ["base"],
             "red",
-            "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync",
+            "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync, AgentValuePlaces.In",
             ["read main", "read the agent's tree where in names one"],
             null,
             ClassClosureOutput) { JudgesAnswer = "record" },
@@ -353,6 +355,21 @@ public static class WorkflowStepTypes
             ["read main"],
             null,
             RouteOutput),
+        new(
+            ReviewDeltaStepRunner.StepType,
+            [
+                new("review", "the group beside it whose steps are the review's aspects, each step named as the findings name its aspect; the group waits for this step") { Required = true },
+                new("within", "the paths of the work, written out or as an expression yielding them") { Required = true, Reading = KeyReading.ListOrExpression },
+                new("findings", "an expression yielding the findings of the round before, each naming its aspect; it reads nothing in a first round") { Required = true, Reading = KeyReading.Expression },
+                new("classes", "an expression yielding the classes the work's plan declares, whose homes and sites the closure aspect is asked for") { Required = true, Reading = KeyReading.Expression },
+                new("record", "an expression yielding the closing record its builder answered, whose homes and sites the closure aspect is asked for too") { Required = true, Reading = KeyReading.Expression },
+            ],
+            [],
+            null,
+            "ReviewDeltaStepRunner: IGitClient.ListNamesChangedBetweenAsync, ICodebaseGraphService.CompareAsync, OrchestrationStore.ReadAgent",
+            ["read main"],
+            null,
+            ReviewDeltaOutput),
         new(
             "ci-read",
             [new("branch", "the branch it reads"), new("limit", "how many of the branch's runs it looks at"), new("failOn", "what a red leg does: never (the default) or red")],
@@ -414,6 +431,7 @@ public static class WorkflowStepTypes
             "pause",
             [
                 new("question", "the question it puts to a person") { Required = true },
+                new("questionType", "yesNo where it is answered yes or no, how where it is answered by one of its options; absent, how"),
                 new("options", "the answers it offers"),
                 new("text", "the options that need a text with them"),
                 new("person", "only a person may answer, and no configuration answers beforehand"),
@@ -449,6 +467,19 @@ public static class WorkflowStepTypes
     /// </summary>
     public static IReadOnlySet<string> LegSteps { get; } = All.Where(type => type.AnswersLegs).Select(type => type.Type).ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Whether a step of <paramref name="type"/> may write the files of the agent's tree it runs in, as what it holds while it
+    /// runs says (<see cref="StepType.ClaimsOf"/>). A build or a test writes what it makes and no file of the work. A reason
+    /// step's writes are its calls', and a fold writes there only what it merged, which its ledger says: neither is told by this.
+    /// </summary>
+    /// <param name="type">The step type.</param>
+    internal static bool WritesItsAgentsTree(string type) => TreeWriters.Contains(type);
+
+    private static readonly IReadOnlySet<string> TreeWriters = All
+        .Where(type => type.Type is not ("reason" or "fold" or "delete-agent") && type.ClaimsOf.Any(claim => claim.StartsWith("write(tree)", StringComparison.Ordinal) || claim is "write the agent's tree" or "write its target"))
+        .Select(type => type.Type)
+        .ToHashSet(StringComparer.Ordinal);
+
     /// <summary>The <c>failOn</c> a <c>graphify-codebase</c> step fails under where its graph has files it could not read.</summary>
     public const string GraphIncomplete = "incomplete";
 
@@ -471,6 +502,15 @@ public static class WorkflowStepTypes
     /// <param name="step">A step of a workflow.</param>
     public static TimeSpan? CommandLimitOf(WorkflowStep step)
         => TimeLimitOf(step) is { } minutes ? TimeSpan.FromMinutes(minutes) : null;
+
+    /// <summary>Whether a red finding of <paramref name="step"/> fails it: what its <c>failOn</c> says, else its type's own.</summary>
+    /// <param name="step">The step.</param>
+    public static bool FailsOnRed(WorkflowStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        return (step.FailOn ?? Find(step.Type ?? string.Empty)?.FailOnDefault) == "red";
+    }
 
     /// <summary>The type <paramref name="type"/> names, or <see langword="null"/> where none does.</summary>
     /// <param name="type">The value of a step's <c>type</c> key.</param>
@@ -508,7 +548,7 @@ public static class WorkflowStepTypes
         return step.Type == "create-agent"
             || (step.Type == "reason"
                 && step.Access != "write"
-                && (step.Resume is null || string.Equals(step.Resume, step.Name, StringComparison.Ordinal)));
+                && (step.Resume is null || ResumeChain.ResumesItself(step)));
     }
 
     /// <summary>
@@ -577,11 +617,11 @@ public static class WorkflowStepTypes
     /// <summary>The keys only a <c>test</c> takes, beyond the leg keys.</summary>
     private static IReadOnlyList<KeyDescription> TestKeys =>
     [
-        new("filter", "the test units it runs, each a value its legs' runner's filter option takes - a test class, a test name, a ctest name pattern - written out, or an expression that yields them, read where the step starts: the tests any of them names run, the units joined by the test invocation's filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, where it declares none - each after a filterArg of its own where nothing joins them; a filter that reads no unit runs no test, and the step ends skipped, saying so; absent, every test of its legs runs") { Reading = KeyReading.ListOrExpression },
+        new("filter", "the test units it runs, read by who wrote them: written out as a list, a person's, each a value its legs' runner's filter option takes - a test class, a test name, a ctest name pattern - given it as written, the tests any of them names run, the units joined by the test invocation's filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, where it declares none - each after a filterArg of its own where nothing joins them; or an expression read where the step starts, whose names - an agent's - are each found as written in what each leg's runner lists after its build, a unit's name or a test's, never read as a pattern nor given to the runner as text; a filter that reads no unit runs no test, and the step ends skipped, saying so; absent, every test of its legs runs") { Reading = KeyReading.ListOrExpression },
         new("filterWhen", "an expression that says whether the filter is given - or, beside a filterFrom other than named, whether the units it says are chosen: where it reads false, every test of the step's legs runs; absent, the filter is given") { Reading = KeyReading.Expression },
-        new("filterFrom", "where the step's units come from, a template filled where it starts to one word. named: its filter, as written or as its expression yields, and none where it says none - the default. changes: what the work item its in names changed itself, found by the engine from the run's codebase graph and matched to what each leg's runner lists, a doubt adding tests and never removing one, kept under the item in the run's record of affected tests, merged and never shrunk. both: the two together. items: what every work item of the run kept there, together, leg by leg - a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no choice for, its line saying which item and why. Absent, named, so a flow that says nothing runs as it did before"),
-        new("affected", "the key of the run's record of affected tests (affected-tests.json) the step keeps its filter's units under, a template: written whole before its legs run, the key's entry replaced - none where its filterWhen read false - and removed where the step is skipped by its when or runs for a work item a plan update takes back, and how each came out on each leg kept there as a step of a work item ends, which the gate reads as the item's own result; beside filterFrom changes or both, the step keeps what it chose under its work item instead, merged and never shrunk, even for an item a plan update takes back, whose undo is still its change, and the key names the entry for a reader; run.affectedTests reads every unit kept, each once; given only beside filter or filterFrom changes or both"),
-        new("noTests", "why the step runs no test where its filter reads no unit - or its item's changes reach no test and nothing is in doubt, after the engine's own sentence of what they reached, or the run's items kept nothing - a template: its record says it as the step ends skipped; given only beside filter or a filterFrom other than named"),
+        new("filterFrom", "where the step's units come from, a template filled where it starts to one word. named: its filter - a list as written, given each leg's runner, or the names its expression yields, found in each leg's listing - and none where it says none - the default. changes: what the work item its in names changed itself, found by the engine from the run's codebase graph and matched to what each leg's runner lists, what could not be told said and choosing none, kept under the item in the run's record of affected tests, merged and never shrunk, the step failing 12 where another owner's step filled that key. both: the two together, a list as written given each leg's runner in a listing of its own, whose units run beside what the changes chose. items: what every work item of the run kept there, together, leg by leg - a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no choice for, its line saying which item and why. Absent, named, so a flow that says nothing runs as it did before"),
+        new("affected", "the key of the run's record of affected tests (affected-tests.jsonl) the step keeps its filter's units under, a template: written before its legs run, joined to what the key kept before - where its filterWhen read false, or it gives no filter, saying that it ran every test of its legs, so the gate runs every leg whole for it - and removed where the step is skipped by its when, its own entry alone - a key another work item's entry holds, or one a step of no work item kept where the step is of a work item, or the reverse, failing the step 12, naming both, whichever came first, for an entry holds one owner's units - its owner the work item it was kept for is one with as the run's steps read them now, and one a release from 0.6.21 to 0.7.2 kept the owner's of the step that kept it - kept for a work item a plan update takes back too, whose undo is still its change - and how each came out on each leg kept there as a step of a work item ends, which the gate reads as the item's own result, the attempt's own entry of the step's record saying keptNowhere, with why, beside its output and never in it, where its entry was taken out while it ran or the key is another owner's since; beside filterFrom changes or both, the step keeps what it chose under its work item instead - where its filterWhen read false, that it ran every test of its legs, each leg it ran kept as that leg's whole choice - merged and never shrunk, even for an item a plan update takes back, whose undo is still its change, and the key names the entry for a reader; run.affectedTests reads every unit kept, each once, a name as its text and a filter a person wrote as {\"filter\": text}, and of an entry whose step ran every test of its legs, or whose units no one knows the giver of, why which tests it selects is not known as {\"unknown\": text}, every one the record said kept for the run's whole life, so a step's filter that reads one runs every leg whole though the entry is removed since; given only beside filter or filterFrom changes or both"),
+        new("noTests", "why the step runs no test where its filter reads no unit - or its item's changes reach no test, after the engine's own sentence of what they reached, or the run's items kept nothing - a template: its record says it as the step ends skipped; given only beside filter or a filterFrom other than named"),
         new("exclude", "tests it leaves out, by name"),
         new("labels", "labels it selects its tests by"),
         new("skipBuild", "skip the build and test what is there"),
@@ -589,8 +629,10 @@ public static class WorkflowStepTypes
         new(ShardSplit.IsolatedKey, $"reserved, beside {ShardSplit.ShardsKey} alone, and refused whatever it says: it {ShardSplit.IsolatedUnsupported}"),
     ];
 
-    /// <summary>The run step's <c>inputs</c> map.</summary>
-    private static KeyDescription RunInputs => new("inputs", "the values it hands its runner's inputs");
+    /// <summary>The run step's <c>inputs</c> map, each given by what its template reads (<see cref="WorkflowValidator.AgentMadeInputs"/>).</summary>
+    private static KeyDescription RunInputs => new(
+        "inputs",
+        "the values it hands its runner's inputs, each a template; one that reads what an agent may have produced - a step's output, the work item of a forEach over one or of the work-item group, a used workflow's input filled from one, the run's record of affected tests or its texts - is held as an agent's run_runner call's value is: given only to an input that declares a kind, never over a value the runner's .env or secrets supply, each path it names held to the places an agent's own call's are in the tree its legs run in - inside the tree is not enough. One that reads only text it writes, the run's inputs, params, name, standing and counts, its later filterFrom (run.laterFilterFrom) and the run facts is held as a person's --input is");
 
     /// <summary>The key a step that builds its legs takes - <c>build</c>, <c>test</c> and <c>run</c> - as their commands take <c>--keep-going</c>.</summary>
     private static KeyDescription KeepGoingKey => new("keepGoing", "its builds of its legs go on past the units that fail to build, as --keep-going has them, so each red leg's entry in the step's red names, in failedUnits, every unit its build failed - by source and step, with what its line said of them - and {run.red} says that line's words");
@@ -675,8 +717,11 @@ public static class WorkflowStepTypes
     /// <summary>
     /// What a step that runs legs answers - <c>build</c>, <c>test</c>, <c>run</c>, <c>shard-form</c> and, naming each red
     /// entry's <paramref name="arms"/>, <c>check-mutations</c>: whether it passed, the command's exit code, each leg's verdict,
-    /// the red legs alone with the digest of the phase that did not pass - where one was read - and, where it holds
-    /// typed errors, only the lines no parser held as the tail, and the log the phase wrote where this machine holds it,
+    /// the red legs alone with the digest of the phase that did not pass - where one was read - and the phase's
+    /// last lines as the tail, empty where the digest holds a typed error or failure and the phase's log is one read away, the
+    /// lines no parser held rows of its root then - the whole log alone as the tail, no digest, where the digest
+    /// was read from it alone and it costs a model less - beside a digest, the id a conversation handed the entry reads each
+    /// item of it by (<c>read</c>) - and the log the phase wrote where this machine holds it,
     /// whose lines the digest's ranges number, and where the run's records are; and, only of a red leg whose tests ran in
     /// shards, each shard that did not pass, and its whole command where they did and were not shown to run what it does.
     /// A test step's, which <paramref name="proved"/> its red legs, says of each red entry each red test with its verdict, its
@@ -691,7 +736,7 @@ public static class WorkflowStepTypes
             ("verdicts", ListOf(ObjectOf(("leg", Text), ("verdict", Text)))),
             ("red", ListOf(ObjectOf(
             [
-                ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull),
+                ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("read", Text), ("log", TextOrNull),
                 .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)],
                 .. proved ? new[] { ("beyond", TextOrNull), ("tests", ProvedTestsOutput) } : [],
             ]))),
@@ -705,12 +750,14 @@ public static class WorkflowStepTypes
         ]);
 
     /// <summary>
-    /// What a red entry's digest holds, as a model reads it: the counts by severity and outcome over the whole output,
-    /// the first problem said whole - its stack rendered to its frames in the tree with its causes under it, its log
-    /// range one read away - the next distinct problems to four in all, an error one line each and a test failure with
-    /// its rendered stack, the rest - what the four do not say - counted by code and by file, and the lines no parser
-    /// held; the first problem's message said once, in its saying, and a member that says nothing - a count of none, an
-    /// empty list, a null - left out. Null where the phase's output was never digested.
+    /// What a red entry's digest holds, as a model reads it - its root: the counts by severity and outcome over the whole
+    /// output, the first problem said whole - the declaration enclosing its place where the tree's graph holds one (<c>symbol</c>), its
+    /// stack rendered to its frames in the tree with its causes under it, its log range one read away, named by its item's id - and one short row for every other item the digest holds, none left out: its id, its kind, its one
+    /// line, the place of its level 0 where a failure names no file, and its log range (<see cref="Results.ResultDigest.ItemIds"/>);
+    /// what an earlier release's digest left out where it left any; each fact once, in one member - a row's line saying no
+    /// kind again, the first problem's message its own member -
+    /// and a member that says nothing - a count of none, an empty list, a null - left out. Null where the phase's output was
+    /// never digested.
     /// </summary>
     private static string DigestOutput => ObjectOrNullOf(
         ("errors", WholeNumber),
@@ -720,12 +767,9 @@ public static class WorkflowStepTypes
         ("errored", WholeNumber),
         ("timedOut", WholeNumber),
         ("crashed", WholeNumber),
-        ("first", ObjectOrNullOf(("kind", Text), ("tool", TextOrNull), ("framework", TextOrNull), ("id", TextOrNull), ("outcome", TextOrNull), ("code", TextOrNull), ("severity", TextOrNull), ("file", TextOrNull), ("line", WholeNumberOrNull), ("column", WholeNumberOrNull), ("count", WholeNumber), ("log", WholeNumbersOrNull), ("stack", ListOf(Text)), ("said", Text))),
-        ("diagnostics", ListOf(ObjectOf(("said", Text), ("count", WholeNumber), ("log", WholeNumbersOrNull)))),
-        ("failures", ListOf(ObjectOf(("framework", Text), ("id", Text), ("message", TextOrNull), ("file", TextOrNull), ("line", WholeNumberOrNull), ("outcome", Text), ("stack", ListOf(Text))))),
-        ("byCode", ListOf(ObjectOf(("of", Text), ("count", WholeNumber)))),
-        ("byFile", ListOf(ObjectOf(("of", Text), ("count", WholeNumber)))),
-        ("unparsed", ListOf(Text)));
+        ("first", ObjectOrNullOf(("item", Text), ("kind", Text), ("tool", TextOrNull), ("framework", TextOrNull), ("id", TextOrNull), ("outcome", TextOrNull), ("code", TextOrNull), ("severity", TextOrNull), ("file", TextOrNull), ("line", WholeNumberOrNull), ("column", WholeNumberOrNull), ("symbol", TextOrNull), ("count", WholeNumber), ("log", WholeNumbersOrNull), ("stack", ListOf(Text)), ("message", Text))),
+        ("items", ListOf(ObjectOf(("id", Text), ("kind", Text), ("said", Text), ("at", Text), ("log", WholeNumbersOrNull)))),
+        ("leftOut", ObjectOf(("diagnostics", WholeNumber), ("failures", WholeNumber), ("unparsed", WholeNumber))));
 
     /// <summary>
     /// What a step that runs the agents' work answers of the operating system's isolation it ran under: the mode, and the
@@ -739,8 +783,10 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What a sync of the codebase graph answers: the graph's directory, the view it synced and the commit and dirtiness
-    /// of its tree, how many files it keeps, read, reused and removed, the nodes and edges, each implementation's part,
-    /// every file it holds no declaration of with its state and why, and how long it took.
+    /// of its tree, how many files it keeps, read, reused and removed, the nodes and edges, the edges of each kind, each
+    /// implementation's part, every file it holds no declaration of with its state and why, what its
+    /// sync did whole though it was told its change, with why - none of a step's, whose sync lists the whole tree and is told no change -
+    /// and how long it took.
     /// </summary>
     private static string GraphifyOutput => ObjectOf(
         ("graph", Text),
@@ -753,8 +799,10 @@ public static class WorkflowStepTypes
         ("removed", WholeNumber),
         ("nodes", WholeNumber),
         ("edges", WholeNumber),
+        ("edgeKinds", ListOf(ObjectOf(("kind", Text), ("count", WholeNumber)))),
         ("languages", ListOf(ObjectOf(("language", Text), ("files", WholeNumber), ("nodes", WholeNumber)))),
         ("skipped", ListOf(ObjectOf(("path", Text), ("state", Text), ("why", TextOrNull)))),
+        ("notes", ListOf(Text)),
         ("seconds", Number));
 
     /// <summary>What an anchor check answers: whether it passed, and each finding as a line the check prints.</summary>
@@ -762,7 +810,7 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What a class-closure check answers: whether every class of the item is closed by its record, each problem as a
-    /// line, the hotspots among its homes, each home's touches, and the record it judged, as it read it - what the run's
+    /// line, the hotspots among its homes, each home's touches, what the record's searches could not tell, and the record it judged, as it read it - what the run's
     /// words and its report gather of the item (<see cref="FlowClosureRecords"/>).
     /// </summary>
     private static string ClassClosureOutput => ObjectOf(
@@ -770,6 +818,7 @@ public static class WorkflowStepTypes
         ("problems", ListOf(Text)),
         ("hotspots", ListOf(ObjectOf(("class", Text), ("path", Text), ("touches", WholeNumber)))),
         ("touches", ListOf(ObjectOf(("class", Text), ("path", Text), ("byOthers", WholeNumber), ("all", WholeNumber)))),
+        ("untold", ListOf(Text)),
         ("record", UntypedList));
 
     /// <summary>
@@ -784,6 +833,20 @@ public static class WorkflowStepTypes
         ("homeAudit", ListOf(SendBackOutput)),
         ("reopened", ListOf(ObjectOf((FindingRoutes.ClassMember, Text), (FindingRoutes.RoundsMember, WholeNumber)))));
 
+    /// <summary>
+    /// What telling a round of a review what it reads answers: whether it is the first, the commit it was told at, the aspects
+    /// it needs, what each of those is asked, why each other is not, each change nothing tells the aspect of, and the commit
+    /// each aspect last read.
+    /// </summary>
+    private static string ReviewDeltaOutput => ObjectOf(
+        ("first", Flag),
+        ("commit", Text),
+        ("aspects", ListOf(Text)),
+        ("asks", ListOf(ObjectOf(("aspect", Text), ("why", ListOf(Text)), ("since", TextOrNull), ("findings", UntypedList)))),
+        ("left", ListOf(ObjectOf(("aspect", Text), ("why", Text)))),
+        ("untold", ListOf(Text)),
+        ("read", ListOf(ObjectOf(("aspect", Text), ("commit", Text)))));
+
     /// <summary>One class sent back by the route: the class, how many rounds reopened it, the worst severity of its findings, and its findings.</summary>
     private static string SendBackOutput => ObjectOf((FindingRoutes.SendBackMember, Text), (FindingRoutes.RoundsMember, WholeNumber), ("severity", Text), ("findings", UntypedList));
 
@@ -793,12 +856,12 @@ public static class WorkflowStepTypes
     /// <summary>How many touches name a home a hotspot, where a workflow says nothing.</summary>
     public const int DefaultHotspot = 5;
 
-    /// <summary>What a wait for the checks answers: whether they passed, the commit, each check, the red ones with their logs, and those still pending or unsettled.</summary>
+    /// <summary>What a wait for the checks answers: whether they passed, the commit, each check, the red ones with their logs and, beside a digest, the id a conversation handed the entry reads its items by, and those still pending or unsettled.</summary>
     private static string CiWaitOutput => ObjectOf(
         ("passed", Flag),
         ("commit", Text),
         ("checks", ListOf(ObjectOf(("name", Text), ("state", Text), ("conclusion", TextOrNull), ("url", Text)))),
-        ("red", ListOf(ObjectOf(("name", Text), ("job", TextOrNull), ("workflow", TextOrNull), ("step", TextOrNull), ("leg", TextOrNull), ("overran", Flag), ("url", Text), ("failing", ListOf(Text)), ("log", TextOrNull), ("lines", WholeNumberOrNull), ("digest", DigestOutput), ("conclusion", TextOrNull), ("description", TextOrNull), ("unread", TextOrNull)))),
+        ("red", ListOf(ObjectOf(("name", Text), ("job", TextOrNull), ("workflow", TextOrNull), ("step", TextOrNull), ("leg", TextOrNull), ("overran", Flag), ("url", Text), ("failing", ListOf(Text)), ("log", TextOrNull), ("lines", WholeNumberOrNull), ("digest", DigestOutput), ("read", Text), ("conclusion", TextOrNull), ("description", TextOrNull), ("unread", TextOrNull)))),
         ("pending", UntypedList),
         ("unsettled", UntypedList));
 
@@ -864,7 +927,8 @@ public static class WorkflowStepTypes
     /// <summary>
     /// What a test step's red entry says of each red test its proof judged (<see cref="RedProof.Tell"/>): the test, its
     /// unit, verdict, owner and why, whether it is red only in the combined code, each work item that selected it with what
-    /// selected it and how it came out in its own run, and what the run's red results say of it.
+    /// selected it and how it came out in its own run - and why that is not known, where it is not - and what the run's red
+    /// results say of it.
     /// </summary>
     private static string ProvedTestsOutput => ListOf(ObjectOf(
         ("test", Text),
@@ -873,7 +937,7 @@ public static class WorkflowStepTypes
         ("owner", TextOrNull),
         ("why", Text),
         ("combinedOnly", Flag),
-        ("selectedBy", ListOf(ObjectOf(("item", Text), ("name", Text), ("source", Text), ("path", ListOf(Text)), ("came", TextOrNull), ("verdict", TextOrNull)))),
+        ("selectedBy", ListOf(ObjectOf(("item", Text), ("name", Text), ("source", Text), ("path", ListOf(Text)), ("came", TextOrNull), ("verdict", TextOrNull), ("why", TextOrNull)))),
         ("said", Text)));
 
     /// <summary>A schema of an object holding exactly <paramref name="properties"/>, each named and none other, as the subset closes every object.</summary>
@@ -890,7 +954,7 @@ public static class WorkflowStepTypes
     public static IReadOnlyList<KeyDescription> AnswerKeys =>
     [
         new("answer", "the answer, spelled as the question's options spell it") { Required = true },
-        new("times", "how often more, retry or compact is given, from 1 to 20, before the question is asked of a person - or answered then"),
-        new("then", "the answer given once times are spent, one that ends the matter: accept, allow, merge, stay, skip, fail or abort"),
+        new("times", $"how often {string.Join(", ", WorkflowValidator.GoesOn.SkipLast(1))} or {WorkflowValidator.GoesOn[^1]} is given at one bound, from 1 to 20, before the question is asked of a person - or answered then; a handler's is counted over all its visits, whatever instance of its source asks"),
+        new("then", "the answer given once times are spent, one that ends the matter: accept, allow, merge, no, skip, fail or abort"),
     ];
 }

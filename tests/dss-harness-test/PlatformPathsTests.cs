@@ -199,6 +199,32 @@ public sealed class PlatformPathsTests
         => Assert.Equal(stays, PlatformPaths.StaysWhereItStarts(path, windows));
 
     /// <summary>
+    /// What a symbolic link on Windows says from where it is is read as Windows follows it, on every system: from the root
+    /// the link's directory is on where a separator of either kind comes first, its names at either separator, <c>.</c> and
+    /// empty ones dropped, each <c>..</c> taken off with the name before it, and those past its own names counted, each to
+    /// take a name off the link's directory. Red where a <c>..</c> past its own names is lost, or a path from the root of no
+    /// drive is read from the link's directory.
+    /// </summary>
+    [Theory]
+    [InlineData("a", false, new[] { "a" }, 0)]
+    [InlineData(@"..\a", false, new[] { "a" }, 1)]
+    [InlineData(@"..\..\a\.\b\..\c", false, new[] { "a", "c" }, 2)]
+    [InlineData(@"a\..\..\b", false, new[] { "b" }, 1)]
+    [InlineData(@"way\..\deep\..", false, new string[0], 0)]
+    [InlineData(@"a\\b\", false, new[] { "a", "b" }, 0)]
+    [InlineData("a/../../b", false, new[] { "b" }, 1)]
+    [InlineData(@"\x\y", true, new[] { "x", "y" }, 0)]
+    [InlineData("/x", true, new[] { "x" }, 0)]
+    public void WhatALinkOnWindowsSaysFromWhereItIs_IsReadAsWindowsFollowsIt(string said, bool fromRoot, string[] names, int climbs)
+    {
+        var read = PlatformPaths.WindowsLinkSays(said);
+
+        Assert.Equal(fromRoot, read.FromRoot);
+        Assert.Equal(names, read.Names);
+        Assert.Equal(climbs, read.Climbs);
+    }
+
+    /// <summary>
     /// A path is made whole as its system makes a whole path of its text: on Windows from a drive's root or a share's, a
     /// device's prefix naming either read as the place it names, each separator a backslash, its parts walked, a part a
     /// separator follows that ends in one dot after anything but another losing that dot, and its last part trimmed of its
@@ -247,6 +273,80 @@ public sealed class PlatformPathsTests
     [InlineData("x", false, null)]
     public void APathMadeWhole_IsAsItsSystemMakesAWholePathOfItsText(string path, bool windows, string? whole)
         => Assert.Equal(whole, PlatformPaths.MadeWhole(path, windows, directory: false));
+
+    /// <summary>
+    /// A path tidied of what its system takes for no part of it is one text for each spelling of one path, read as either
+    /// system reads it on every system: whole where it is, and where it is not from where it starts, with nothing of this
+    /// process's own directory or drive put before it. One Windows reads from a place its text cannot tell is as spelt.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\c\bin\gcc.exe", true, @"C:\c\bin\gcc.exe")]
+    [InlineData("C:/c/./lib/../bin//gcc.exe", true, @"C:\c\bin\gcc.exe")]
+    [InlineData("/opt/gcc/bin/../bin//gcc", true, @"\opt\gcc\bin\gcc")]
+    [InlineData("tools/../../gcc", true, @"..\gcc")]
+    [InlineData("C:tools/../gcc", true, @"C:tools\..\gcc")]
+    [InlineData("//./pipe/x", true, @"\\.\pipe\x")]
+    [InlineData("/opt/gcc/bin/../bin//gcc", false, "/opt/gcc/bin/gcc")]
+    [InlineData(@"C:\c\bin\gcc.exe", false, @"C:\c\bin\gcc.exe")]
+    [InlineData("C:/c//bin/./gcc.exe", false, "C:/c/bin/gcc.exe")]
+    [InlineData("tools/../../gcc", false, "../gcc")]
+    public void APathTidied_IsOneTextForEachSpellingOfIt_AsItsSystemReadsIt(string path, bool windows, string tidied)
+        => Assert.Equal(tidied, PlatformPaths.Tidied(path, windows));
+
+    /// <summary>
+    /// Every place a path may be read as, made whole: the one place where it makes one; a form Windows reads as another place
+    /// both its names as spelt, as a program joining a name to it reaches them, and that text as Windows reads it whole -
+    /// a last name ending in a space or a dot, by a device's prefix too; none where no reading can be told - no whole path,
+    /// or a device that is no drive and no share. Read as either system reads it, on every system.
+    /// </summary>
+    [Theory]
+    [InlineData("C:/w/feat ", true, new[] { @"C:\w\feat ", @"C:\w\feat" })]
+    [InlineData(@"\\?\C:\w\x.", true, new[] { @"C:\w\x.", @"C:\w\x" })]
+    [InlineData(@"C:\w\feat", true, new[] { @"C:\w\feat" })]
+    [InlineData("feat ", true, null)]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\x", true, null)]
+    [InlineData("/w/feat ", false, new[] { "/w/feat " })]
+    [InlineData("feat", false, null)]
+    public void EveryReadingOfAPlace_IsItsOneWholePath_OrBothWhereWindowsReadsItAsAnother(string path, bool windows, string[]? readings)
+        => Assert.Equal(readings, PlatformPaths.Readings(path, windows, directory: true));
+
+    /// <summary>
+    /// The one reading of a place that is refused where it is none hands back the place made whole and no why, or no place
+    /// and why in the one reading's words; and every refusal of such a place says, in one shape, what names it, why, and
+    /// what no one can do therefore - by default that no place of it can be told; and a remedy puts a directory where every
+    /// reader can tell it in the words of the system it is read on.
+    /// </summary>
+    [Fact]
+    public void TryMadeWhole_HandsBackThePlaceOrWhy_AndUntoldSaysEveryRefusalInOneShape()
+    {
+        var whole = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "x"));
+
+        Assert.Equal(
+            (true, (string?)whole, (string?)null),
+            (PlatformPaths.TryMadeWhole(whole, OperatingSystem.IsWindows(), directory: true, out var made, out var why), made, why));
+        Assert.Equal(
+            (false, (string?)null, (string?)"which is no whole path, read from wherever each program reading it starts"),
+            (PlatformPaths.TryMadeWhole("x", OperatingSystem.IsWindows(), directory: true, out made, out why), made, why));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                (false, (string?)null, (string?)"which Windows reads as another place wherever it is read whole"),
+                (PlatformPaths.TryMadeWhole(@"C:\x\gh ", windows: true, directory: true, out made, out why), made, why));
+        }
+
+        Assert.Equal("the entry 'x', which is no whole path, so no place of it can be told", PlatformPaths.Untold("the entry 'x'", "which is no whole path"));
+        Assert.Equal("the entry 'x', why, so it cannot be hidden", PlatformPaths.Untold("the entry 'x'", "why", "it cannot be hidden"));
+        Assert.Equal(
+            [
+                "a directory on a drive or a share whose names Windows keeps as they are spelt", "a directory a whole path names",
+                "a whole path on a drive or a share whose names Windows keeps as they are spelt", "a whole path",
+            ],
+            [
+                PlatformPaths.WholePlace(windows: true, directory: true), PlatformPaths.WholePlace(windows: false, directory: true),
+                PlatformPaths.WholePlace(windows: true, directory: false), PlatformPaths.WholePlace(windows: false, directory: false),
+            ]);
+    }
 
     /// <summary>
     /// What a path on a drive or a share is made whole as is what Windows itself makes of it, its separator at the end left

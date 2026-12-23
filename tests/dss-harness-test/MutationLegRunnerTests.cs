@@ -696,11 +696,11 @@ public sealed partial class MutationLegRunnerTests
 
         Assert.Equal(
             [
-                (LegVerdict.Violated, "the text in 'texts/depth.after' occurs 0 time(s) in 'src/budget.hpp', where it must occur exactly once"),
-                (LegVerdict.Violated, "the text in 'texts/twice.before' occurs 2 time(s) in 'src/fixture.cpp', where it must occur exactly once"),
-                (LegVerdict.Violated, "the text in 'texts/depth.after' occurs 0 time(s) in 'src/budget.hpp', where it must occur exactly once"),
-                (LegVerdict.Violated, "the text in 'texts/twice.before' occurs 0 time(s) in 'src/budget.hpp', where it must occur exactly once"),
-                (LegVerdict.Violated, "the text in 'texts/twice.before' occurs 2 time(s) in 'src/fixture.cpp', where it must occur exactly once"),
+                (LegVerdict.Violated, "the text in 'texts/depth.after' stands nowhere in 'src/budget.hpp'"),
+                (LegVerdict.Violated, "the text in 'texts/twice.before' stands twice in 'src/fixture.cpp', not once"),
+                (LegVerdict.Violated, "the text in 'texts/depth.after' stands nowhere in 'src/budget.hpp'"),
+                (LegVerdict.Violated, "the text in 'texts/twice.before' stands nowhere in 'src/budget.hpp'"),
+                (LegVerdict.Violated, "the text in 'texts/twice.before' stands twice in 'src/fixture.cpp', not once"),
             ],
             entry.Arms.Select(arm => (arm.Verdict, arm.Detail)));
         Assert.DoesNotContain(sweep.Builder.Builds, build => build.Leg.Contains("/arms/", StringComparison.Ordinal));
@@ -876,6 +876,189 @@ public sealed partial class MutationLegRunnerTests
             entry.Arms.Select(arm => (arm.Verdict, arm.Detail)));
         sweep.AssertEverySiteAsTheTreeHoldsIt();
         Assert.Equal([sweep.Worker(1), sweep.Worker(2)], sweep.Copies.Released.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A path whose destination could not be told, met inside an arm, ends the sweep as a refusal of the run, naming the
+    /// place the walk could not see past - the harness could not run there, never the arm failing nor a defect - once its
+    /// site is put back and its worker given up.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPathInsideAnArm_EndsTheSweepRefused_NamingThePlace_OnceItsSiteIsPutBack()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var untold = new UntoldPathException("/tree/.mutations/w1/locked/x", "/tree/.mutations/w1/locked", "is a directory this process may not look in");
+        var refused = KnownCauses.Refusal(untold).Message;
+        sweep.Builder.Throws = request => request.Leg == "native/arms/depth-type" ? untold : null;
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal((HarnessExit.Refused, refused), (entry.EndsTheRun?.ExitCode, entry.EndsTheRun?.Message));
+        Assert.Same(untold, entry.EndsTheRun?.InnerException);
+        Assert.Equal(
+            [(LegVerdict.Stopped, $"a refusal of the run ended the sweep while it was driven, and each site was put back as it was: {refused.TrimEnd('.')}")],
+            entry.Arms.Select(arm => (arm.Verdict, arm.Detail)));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+        Assert.Equal([sweep.Worker(1)], sweep.Copies.Released);
+    }
+
+    /// <summary>
+    /// A place the walk could not see past, met beside the stop at an arm's run's bound - its slot given back as it ended -
+    /// ends the sweep as a refusal of the run, naming the place, once the arm's line is kept saying the stop and the place
+    /// after it (ArmRunResult.EndsTheRun). Red where the run's refusal is dropped with the stop it was met beside.
+    /// </summary>
+    [Fact]
+    public async Task APlaceMetBesideAnArmsStopAtItsBound_EndsTheSweepRefused_OnceTheArmsLineIsKept()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var untold = new UntoldPathException("/tree/.mutations/w1/locked/x", "/tree/.mutations/w1/locked", "is a directory this process may not look in");
+        var refusal = KnownCauses.Refusal(untold);
+        var bound = new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run");
+        sweep.Tests.Answer = request => request.Leg == "native/arms/charge-bound" ? ArmRun.StoppedAt(bound, refusal.Message) : Tests.Judged(request);
+        sweep.Tests.EndsTheRun = request => request.Leg == "native/arms/charge-bound" ? refusal : null;
+
+        var entry = await sweep.RunAsync([ChargeBound]).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Same(refusal, entry.EndsTheRun);
+        Assert.Equal(
+            [(LegVerdict.Unattributed, $"ran past 10x the unmutated run, 1m40s, and was stopped. Then, met beside it: {refusal.Message}")],
+            entry.Arms.Select(arm => (arm.Verdict, arm.Detail)));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+    }
+
+    /// <summary>
+    /// A build its floor stopped beside a place the walk could not see past - an arm's, or a worker's of the unmutated tree -
+    /// carries the place (BuildResult.EndsTheRun), and the sweep keeps the line of what it was built for, stopped, then ends
+    /// refused naming the place, as an arm's bound's stop beside one does - never dropping it. Red where a sweep reads such a
+    /// build by its verdict alone.
+    /// </summary>
+    /// <param name="leg">The build that met the place: an arm's, or a worker's.</param>
+    [Theory]
+    [InlineData("native/arms/depth-type")]
+    [InlineData("native/workers/1")]
+    public async Task ABuildItsFloorStoppedBesideAPlace_EndsTheSweepRefused_OnceItsLineIsKept(string leg)
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var untold = new UntoldPathException("/tree/.mutations/w1/locked/x", "/tree/.mutations/w1/locked", "is a directory this process may not look in");
+        var refusal = KnownCauses.Refusal(untold);
+        var why = "stopped with 1 GiB free on '/data', under the 2 GiB admission.minFreeGiB keeps free for every leg there";
+        sweep.Builder.Answer = request => request.Leg == leg ? ReachedVerdict.Of(LegVerdict.Stopped, $"{why}. Then, met beside it: {refusal.Message}") : null;
+        sweep.Builder.EndsTheRun = request => request.Leg == leg ? refusal : null;
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal((HarnessExit.Refused, untold.Place), (entry.EndsTheRun?.ExitCode, entry.EndsTheRun?.Untold?.Place));
+        Assert.Single(entry.Arms);
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+    }
+
+    /// <summary>
+    /// An arm's end that began as a failure or as a not-admitted, kept beside a place the walk could not see past met on the
+    /// way out of it - its build's, or its machine's answer's - is the arm's line, read by that end alone
+    /// (Verdicts.ForFailure), the place said after its words; and the place then ends the sweep refused, naming it, once the
+    /// line is kept (KnownCauses.RefusalAfterTheLine) - decided by the end the arm began as, as a leg's executor decides a
+    /// leg's (KnownCauses.RefusalBegun), never by the type the two were raised together as, which beside a place is a
+    /// refusal; a build not let start, beside a place too, is no observation of the arm, and its record holds what it held.
+    /// Red where the sweep reads the whole as a refusal of the run and stops the arm, drops the place with the arm's line, or
+    /// keeps a not-admitted beside a place as an observation.
+    /// </summary>
+    /// <param name="met">Where the arm's end was raised: its build, or its machine's answer to its ask.</param>
+    /// <param name="began">The end it began as: a failure, or a build not let start.</param>
+    [Theory]
+    [InlineData("build", "failed")]
+    [InlineData("build", "not-admitted")]
+    [InlineData("admission", "failed")]
+    public async Task AnArmsEndBesideAPlace_IsTheArmsLine_ThePlaceEndingTheSweepAfterIt(string met, string began)
+    {
+        const string Unrecorded = "what it wrote could not be recorded.";
+        var untold = new UntoldPathException("/tree/.mutations/w1/locked/x", "/tree/.mutations/w1/locked", "is a directory this process may not look in");
+        var refusal = KnownCauses.Refusal(untold);
+        Exception end = began == "failed"
+            ? new HarnessException(HarnessExit.CommandFailed, Unrecorded)
+            : new ProcessSlotRefusedException("native/arms/depth-type", "build", "not admitted after 1 minute(s)");
+        Exception raised = KnownCauses.BesideFailure(end, untold);
+        var kept = new Kept();
+        using var sweep = new Sweep
+        {
+            Workers = 1,
+            Sink = kept,
+            Admit = met == "admission" ? unit => unit.Unit == "depth-type" ? throw raised : (Admission?)null : _ => null,
+        };
+        sweep.Builder.Throws = request => met == "build" && request.Leg == "native/arms/depth-type" ? raised : null;
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal((HarnessExit.Refused, refusal.Message, untold.Place), (entry.EndsTheRun?.ExitCode, entry.EndsTheRun?.Message, entry.EndsTheRun?.Untold?.Place));
+        Assert.Equal(
+            [(began == "failed" ? LegVerdict.Failed : LegVerdict.NotAdmitted, KnownCauses.Then(end.Message, refusal.Message))],
+            entry.Arms.Select(arm => (arm.Verdict, arm.Detail)));
+
+        // A build not let start is no observation of the arm, whatever was met beside it: its record holds what it held.
+        (string, string)[] recorded = began == "failed" ? [("depth-type", "failed")] : [];
+
+        Assert.Equal(recorded, kept.Judgements.Select(judged => (judged.Arm, judged.Verdict.Verdict)));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+    }
+
+    /// <summary>
+    /// What ends a worker's making, a control's build and run, or the sweep from outside every worker's handling - its
+    /// claim - where it began as a failure kept beside a place the walk could not see past, is that unit's line on the
+    /// leg's, read by the failure alone (Verdicts.ForFailure), the place said after its words; and the place then ends the
+    /// sweep refused, naming it, once the leg's line is kept (KnownCauses.RefusalAfterTheLine) - decided by the end it began
+    /// as (KnownCauses.RefusalBegun), never by the type the two were raised together as. Red where the sweep reads the whole
+    /// as a refusal of the run, the unit's line lost, or drops the place with the line.
+    /// </summary>
+    /// <param name="unit">What met it: a worker's making, a control's build and run, or the sweep's claim.</param>
+    [Theory]
+    [InlineData("worker")]
+    [InlineData("control")]
+    [InlineData("claim")]
+    public async Task AUnitsFailureBesideAPlace_IsItsLineOnTheLegs_ThePlaceEndingTheSweepAfterIt(string unit)
+    {
+        const string Unrecorded = "what it wrote could not be recorded.";
+        var untold = new UntoldPathException("/tree/.mutations/w1/locked/x", "/tree/.mutations/w1/locked", "is a directory this process may not look in");
+        var refusal = KnownCauses.Refusal(untold);
+        Exception raised = KnownCauses.BesideFailure(new HarnessException(HarnessExit.CommandFailed, Unrecorded), untold);
+        using var sweep = new Sweep { Workers = 1 };
+        sweep.Builder.Throws = request => unit == "worker" && request.Leg == "native/workers/1" ? raised : null;
+        sweep.Tests.Before = (request, _) => unit == "control" && request.Bound is null ? throw raised : Task.CompletedTask;
+        sweep.Copies.ClaimThrows = _ => unit == "claim" ? raised : null;
+        var said = KnownCauses.Then(Unrecorded, refusal.Message).TrimEnd('.');
+
+        var entry = await sweep.RunAsync([ChargeBound]).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal((HarnessExit.Refused, refusal.Message, untold.Place), (entry.EndsTheRun?.ExitCode, entry.EndsTheRun?.Message, entry.EndsTheRun?.Untold?.Place));
+        Assert.Equal(
+            (
+                LegVerdict.Failed,
+                unit switch
+                {
+                    "worker" => $"worker 1: {said}; 1 arm(s): 1 stopped",
+                    "control" => $"the unmutated fixture_tests could not be built and run: {said}; 1 arm(s): 1 stopped",
+                    _ => $"{said}; 1 arm(s): 1 stopped",
+                }),
+            (entry.Verdict, entry.Detail));
+    }
+
+    /// <summary>
+    /// A path whose destination could not be told, met as a worker is made, is no failure of that worker's to retire it
+    /// for: it ends the sweep as a refusal of the run, naming the place the walk could not see past - no worker's line, nor
+    /// the sweep's own failure, said for it.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPathAsAWorkerIsMade_EndsTheSweepRefused_NeverRetiresTheWorkerAlone()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var untold = new UntoldPathException("/tree/.mutations/w1/locked/x", "/tree/.mutations/w1/locked", "is a directory this process may not look in");
+        sweep.Builder.Throws = request => request.Leg == "native/workers/1" ? untold : null;
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (entry.EndsTheRun?.ExitCode, entry.EndsTheRun?.Message));
+        Assert.Same(untold, entry.EndsTheRun?.InnerException);
+
+        // No worker's line, nor a failure of the sweep's own: the place alone ends it, read by the end it began as.
+        Assert.Equal((LegVerdict.Stopped, "1 arm(s): 1 stopped"), (entry.Verdict, entry.Detail));
     }
 
     /// <summary>
@@ -1149,8 +1332,9 @@ public sealed partial class MutationLegRunnerTests
     }
 
     /// <summary>
-    /// A cancellation nobody asked of the sweep - a wait inside a build giving up - is a failure as any other nobody
-    /// named, never a stop: the arm is poisoned, saying what was raised.
+    /// A cancellation nobody asked of the sweep - a wait inside a build giving up - is the system's abort of a call, a
+    /// failure of a file as a full disk is (KnownCauses.FileFailure), never a stop: the arm is file-failed in its own words,
+    /// the verdict what it means (16) gives, never poisoned, nor failed as the wrapped command's failing is.
     /// </summary>
     [Fact]
     public async Task ACancellationNobodyAskedOfTheSweep_IsAFailure_NeverAStop()
@@ -1161,7 +1345,29 @@ public sealed partial class MutationLegRunnerTests
         var entry = await sweep.RunAsync([DepthType]);
 
         Assert.Equal(
-            (LegVerdict.Poisoned, "the sweep could not judge this arm, OperationCanceledException: a wait inside the build gave up"),
+            (LegVerdict.FileFailed, "a wait inside the build gave up"),
+            (entry.Arms[0].Verdict, entry.Arms[0].Detail));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+    }
+
+    /// <summary>
+    /// A defect an arm's work ended in, kept beside a failure met on the way out of it, poisons the arm as a leg's line says
+    /// it: the defect by its own type and words, what was met said after them in its own words (KnownCauses.Words) - a full
+    /// disk no defect's "Unexpected" - never the type the two were raised together as (MutationLegRunner's failure reading,
+    /// Verdicts.Unnamed).
+    /// </summary>
+    [Fact]
+    public async Task AnArmsDefectKeptBesideAFailureMet_IsPoisonedByItsOwnType_WhatWasMetAfterIt()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        sweep.Builder.Throws = request => request.Leg == "native/arms/depth-type"
+            ? KnownCauses.BesideFailure(new InvalidOperationException("the report vanished"), new IOException("the temporary could not be removed"))
+            : null;
+
+        var entry = await sweep.RunAsync([DepthType]);
+
+        Assert.Equal(
+            (LegVerdict.Poisoned, "the sweep could not judge this arm, InvalidOperationException: the report vanished. Then, met beside it: the temporary could not be removed"),
             (entry.Arms[0].Verdict, entry.Arms[0].Detail));
         sweep.AssertEverySiteAsTheTreeHoldsIt();
     }
@@ -1187,7 +1393,7 @@ public sealed partial class MutationLegRunnerTests
         var entry = await sweep.RunAsync([ChargeBound], cancellationToken: stop.Token);
 
         Assert.Equal(
-            (LegVerdict.Poisoned, "the sweep could not judge this arm, IOException: The pipe is being closed"),
+            (LegVerdict.FileFailed, "The pipe is being closed."),
             (entry.Arms[0].Verdict, entry.Arms[0].Detail));
         sweep.AssertEverySiteAsTheTreeHoldsIt();
     }
@@ -1341,8 +1547,8 @@ public sealed partial class MutationLegRunnerTests
     }
 
     /// <summary>
-    /// A worker whose making ends in a failure nobody named - the disk full as its copy is written, or as its build
-    /// records what it built - is retired alone, saying what failed: the other worker drives every arm, and the leg says
+    /// A worker whose making ends in a failure - the disk full as its copy is written, or as its build records what it
+    /// built, file-failed in the disk's words - is retired alone, saying what failed: the other worker drives every arm, and the leg says
     /// it ran with fewer. Where no worker could be made, their failures are the leg's own, and each arm is stopped. A tree
     /// edited between the sweep's reading and a worker's copy is that worker's alone too, said as the sync says it.
     /// </summary>
@@ -1355,7 +1561,7 @@ public sealed partial class MutationLegRunnerTests
         var fewer = await one.RunAsync([ChargeBound, DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            (LegVerdict.Passed, "2 arm(s): 2 passed; worker 2: it could not be made, IOException: There is not enough space on the disk, so it drove no arm"),
+            (LegVerdict.Passed, "2 arm(s): 2 passed; worker 2: There is not enough space on the disk, so it drove no arm"),
             (fewer.Verdict, fewer.Detail));
         Assert.All(fewer.Arms, arm => Assert.Equal((LegVerdict.Passed, 1), (arm.Verdict, arm.Worker)));
         Assert.Equal([one.Worker(1), one.Worker(2)], one.Copies.Released.Order(StringComparer.Ordinal));
@@ -1378,7 +1584,7 @@ public sealed partial class MutationLegRunnerTests
         var neither = await none.RunAsync([ChargeBound, DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            (LegVerdict.Poisoned, "worker 1: it could not be made, UnauthorizedAccessException: Access to the path is denied; worker 2: it could not be made, IOException: There is not enough space on the disk; 2 arm(s): 2 stopped"),
+            (LegVerdict.FileFailed, "worker 1: Access to the path is denied; worker 2: There is not enough space on the disk; 2 arm(s): 2 stopped"),
             (neither.Verdict, neither.Detail));
 
         const string Moved = "local: 'src/fixture.cpp' changed after the tree was read for this command, so that copy cannot be made the tree that was read. Let the tree settle, then run again.";
@@ -1396,7 +1602,7 @@ public sealed partial class MutationLegRunnerTests
 
         var unmade = await alone.RunAsync([ChargeBound]).WaitAsync(Patience, TestContext.Current.CancellationToken);
 
-        Assert.Equal((Verdicts.ForRefusal(LegExit.InputsMoved), $"worker 1: {Moved}; 1 arm(s): 1 stopped"), (unmade.Verdict, unmade.Detail));
+        Assert.Equal((Verdicts.ForRefusal(LegExit.InputsMoved), $"worker 1: {Moved.TrimEnd('.')}; 1 arm(s): 1 stopped"), (unmade.Verdict, unmade.Detail));
     }
 
     /// <summary>
@@ -1423,13 +1629,15 @@ public sealed partial class MutationLegRunnerTests
     }
 
     /// <summary>
-    /// A site or a text an arm's pre-flight cannot read - held by another process, the disk gone - poisons that arm
-    /// alone, saying why: nothing of it was built or written, so its worker is not retired, and drives the next arm.
+    /// A site or a text an arm's pre-flight cannot read - held by another process, this user not let read it - is a file
+    /// failure the harness met: that arm alone is file-failed (16), saying why, never poisoned as a defect; nothing of it was
+    /// built or written, so its worker is not retired, and drives the next arm - as architecture says. Red where the failure
+    /// is made poisoned by hand, or architecture says otherwise.
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AFileAPreflightCannotRead_PoisonsItsArm_AndItsWorkerDrivesTheNext(bool denied)
+    public async Task AFileAPreflightCannotRead_IsItsArmFileFailed_AndItsWorkerDrivesTheNext(bool denied)
     {
         using var sweep = new Sweep { Workers = 1 };
         RecordingWrites writes = null!;
@@ -1440,8 +1648,8 @@ public sealed partial class MutationLegRunnerTests
         Assert.Equal(
             [
                 ("charge-bound", LegVerdict.Passed, "ran 3 case(s), 1 red as declared, and said its diagnostic"),
-                ("depth-type", LegVerdict.Poisoned, "a file its pre-flight reads could not be read, so nothing of the arm was built or written: 'budget.hpp' is held by another process"),
-                ("charge-floor", LegVerdict.Poisoned, "a file its pre-flight reads could not be read, so nothing of the arm was built or written: 'floor.after' is held by another process"),
+                ("depth-type", LegVerdict.FileFailed, "a file its pre-flight reads could not be read, so nothing of the arm was built or written: 'budget.hpp' is held by another process"),
+                ("charge-floor", LegVerdict.FileFailed, "a file its pre-flight reads could not be read, so nothing of the arm was built or written: 'floor.after' is held by another process"),
             ],
             entry.Arms.Select(arm => (arm.Arm, arm.Verdict, arm.Detail)));
         Assert.All(entry.Arms, arm => Assert.Equal(1, arm.Worker));
@@ -1449,11 +1657,101 @@ public sealed partial class MutationLegRunnerTests
 
         // Written twice, both for the arm that was driven: mutated, and put back.
         Assert.Equal(2, writes.Written.Count);
+        Assert.Contains(
+            Prose.Words(
+                "A file its pre-flight could not read, before anything was written, is such a failure of a file too (`file-failed`, "
+                + "never made `poisoned` by hand), so its worker, as it was, drives the next arm."),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A control that ends in a failure nobody named is the leg's own, as a leg's work ending so is: only its binary's
-    /// arms are stopped, saying why, and every other arm is still driven.
+    /// A site of an arm reached through a link in its worker's copy, met by its pre-flight's read, is the leg's own work, as
+    /// a link in any leg's place is (the worker's sites said through <c>KnownCauses.InALegsPlace</c>): that arm alone failed
+    /// (20), in the link's words, never file-failed (16) nor poisoned; nothing of it was written, so its worker is not
+    /// retired, and drives the next arm. Red where a read of the worker's copy is said in the code of a file failure the
+    /// harness met.
+    /// </summary>
+    [Fact]
+    public async Task ASiteReachedThroughALinkInItsWorker_IsItsArmFailed_AndItsWorkerDrivesTheNext()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var linked = new LinkedSite(sweep.Harness.FileSystem, "budget.hpp", written: false);
+        sweep.SiteFiles = linked;
+
+        var entry = await sweep.RunAsync([DepthType, ChargeBound]);
+        var link = linked.Met!.Message;
+
+        Assert.Equal(
+            [
+                ("charge-bound", LegVerdict.Passed, "ran 3 case(s), 1 red as declared, and said its diagnostic"),
+                ("depth-type", LegVerdict.Failed, $"a file its pre-flight reads could not be read, so nothing of the arm was built or written: {link}"),
+            ],
+            entry.Arms.Select(arm => (arm.Arm, arm.Verdict, arm.Detail)).OrderBy(arm => arm.Arm, StringComparer.Ordinal));
+        Assert.All(entry.Arms, arm => Assert.Equal(1, arm.Worker));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+        Assert.Contains(
+            "every read and write of an arm's sites and texts there is said by the one owner of a failure in a leg's place "
+                + "(`WorkerSite`, through `KnownCauses.InALegsPlace`), so a link met on its way - the worker's own builds put it there - "
+                + "fails the arm (`failed`, `20`) at its pre-flight's read, any other failure there is `file-failed` "
+                + "(`16`), and its worker drives the next arm",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A link the worker's own builds put on the way to a site, met by the write of its mutation, stays there: putting the
+    /// site back meets it again, and so does reading it back, so the site is not put back as it was, and the arm is
+    /// poisoned - the link's words in its line, for the writing back and the reading back both - its worker retired, since
+    /// nothing vouches for its copy; never failed (20) with its worker driving the next. Red where a site whose writing back
+    /// failed is not weighed as a site not put back, or a problem of the two is left unsaid.
+    /// </summary>
+    [Fact]
+    public async Task ASiteWrittenThroughALinkThatStays_PoisonsItsArm_AndRetiresItsWorker()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var linked = new LinkedSite(sweep.Harness.FileSystem, "budget.hpp", written: true, stays: true);
+        sweep.SiteFiles = linked;
+
+        var entry = await sweep.RunAsync([DepthType]);
+
+        Assert.Equal(
+            (LegVerdict.Poisoned, "a site could not be put back as it was, so its worker drives no other arm: "
+                + $"writing 'src/budget.hpp' back failed: {linked.MetWriting!.Message.TrimEnd('.')}; "
+                + $"'src/budget.hpp' could not be read back: {linked.MetReading!.Message.TrimEnd('.')}"),
+            (entry.Arms.Single().Verdict, entry.Arms.Single().Detail));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+        Assert.Contains(
+            "a link met writing a site stays on its way, so putting the site back meets it again, and the arm is `poisoned`, its "
+                + "worker retired, the link's words in its line.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A site put back that cannot then be read back - a link met on its way, said by the worker's sites as the leg failing
+    /// - is a site not put back as it was, which poisons its arm and retires its worker whatever met it: nothing vouches
+    /// for the copy, so the read is said among what is wrong, never raised past the putting back. Red where the read back
+    /// takes only a failure of a file's own type, letting what the worker's sites raise escape.
+    /// </summary>
+    [Fact]
+    public async Task ASiteReadBackThroughALink_PoisonsItsArm_AsAnySiteNotPutBackDoes()
+    {
+        using var sweep = new Sweep { Workers = 1 };
+        var linked = new LinkedSite(sweep.Harness.FileSystem, "budget.hpp", written: false, at: 2);
+        sweep.SiteFiles = linked;
+
+        var entry = await sweep.RunAsync([DepthType]);
+
+        Assert.Equal(
+            (LegVerdict.Poisoned, $"a site could not be put back as it was, so its worker drives no other arm: 'src/budget.hpp' could not be read back: {linked.Met!.Message}"),
+            (entry.Arms.Single().Verdict, entry.Arms.Single().Detail));
+        sweep.AssertEverySiteAsTheTreeHoldsIt();
+    }
+
+    /// <summary>
+    /// A control that ends in a failure - a directory the disk would not make, file-failed in its own words - is the leg's own,
+    /// as a leg's work ending so is: only its binary's arms are stopped, saying why, and every other arm is still driven.
     /// </summary>
     [Fact]
     public async Task AControlEndingInAFailureNobodyNamed_IsTheLegsOwn_AndStopsOnlyItsBinarysArms()
@@ -1464,7 +1762,7 @@ public sealed partial class MutationLegRunnerTests
         var entry = await sweep.RunAsync([ChargeBound, DepthType, ChargeFloor]);
 
         Assert.Equal(
-            (LegVerdict.Poisoned, "the unmutated fixture_tests could not be built and run, IOException: The report's directory could not be made; 3 arm(s): 2 stopped, 1 passed"),
+            (LegVerdict.FileFailed, "the unmutated fixture_tests could not be built and run: The report's directory could not be made; 3 arm(s): 2 stopped, 1 passed"),
             (entry.Verdict, entry.Detail));
         Assert.Equal(
             [
@@ -1561,13 +1859,13 @@ public sealed partial class MutationLegRunnerTests
     [Fact]
     public async Task AHeldWorker_IsTaken_WhereTheSweepForces()
     {
-        using var sweep = new Sweep { Workers = 1, Force = true };
+        using var sweep = new Sweep { Workers = 1, Force = LockForce.Given };
         sweep.Copies.Taken.Add(sweep.Worker(1));
 
         var entry = await sweep.RunAsync([DepthType]);
 
         Assert.Equal(LegVerdict.Passed, entry.Verdict);
-        Assert.Equal([(sweep.Worker(1), true)], sweep.Copies.Claimed);
+        Assert.Equal([(sweep.Worker(1), LockForce.Given)], sweep.Copies.Claimed);
     }
 
     /// <summary>
@@ -2901,7 +3199,7 @@ public sealed partial class MutationLegRunnerTests
         var entry = await sweep.RunAsync([ChargeBound, DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken);
 
         Assert.NotEqual(LegVerdict.Passed, entry.Verdict);
-        Assert.StartsWith("worker 1: it could not be made", entry.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("worker 1: the disk is full; ", entry.Detail, StringComparison.Ordinal);
         Assert.Contains("nothing of it was verified, since its first worker was not made", entry.Detail, StringComparison.Ordinal);
         Assert.Equal([sweep.Worker(1)], sweep.Copies.Claimed.Select(claim => claim.Worker));
         Assert.Null(entry.PendingSweep);
@@ -3181,8 +3479,135 @@ public sealed partial class MutationLegRunnerTests
     }
 
     /// <summary>
+    /// A worker beyond <c>mutations.workers</c> whose removal fails is said and left, read by the end the removal began as
+    /// (KnownCauses.RefusalBegun), as every unit of the sweep is: a failure of a file alone is said and the sweep goes on; one
+    /// kept beside a place the walk could not see past is said, and the place then ends the sweep refused naming it, never
+    /// lost in the warning; and a place held made once that was removed - a refusal of the run - ends it refused in its own
+    /// words, never said as a worker left, as a failure met at what every run decides by (KnownCauses.InAFileEveryRunDecidesBy)
+    /// ends it in its own code; and a stop the removal began as, a failure of a file met beside it - which the two come to,
+    /// 130, by the one reader of an end - passes by as it was raised, never said as a worker left. Red where the removal is
+    /// read by the type it was raised together as, where the place beside the failure is dropped with it, or where a stop
+    /// the removal began as is taken for a worker left.
+    /// </summary>
+    /// <param name="raised">What the removal raised: a failure alone, one beside a place, a place removed, a stop with a failure beside it, or a failure met at what every run decides by.</param>
+    [Theory]
+    [InlineData("failure")]
+    [InlineData("beside")]
+    [InlineData("removed")]
+    [InlineData("stopped")]
+    [InlineData("every run")]
+    public async Task AWorkerBeyondTheCapThatCannotBeRemoved_IsSaid_ARefusalOfTheRunAmongItEndingTheSweep(string raised)
+    {
+        var full = new IOException("There is not enough space on the disk.");
+        var untold = new UntoldPathException("/tree/.mutations/w3/locked/x", "/tree/.mutations/w3/locked", "is a directory this process may not look in");
+        var removed = new PlaceRemovedException("/runs/r1", "/runs/r1/workers");
+        Exception thrown = raised switch
+        {
+            "failure" => full,
+            "beside" => KnownCauses.BesideFailure(full, untold),
+            "stopped" => KnownCauses.Together([new OperationCanceledException("stopped", new CancellationToken(canceled: true)), full]),
+            "every run" => KnownCauses.InAFileEveryRunDecidesBy(full, why => $"The workers' record could not be written: {why}"),
+            _ => removed,
+        };
+        using var sweep = new Sweep { Workers = 2 };
+        sweep.Copies.Listed.AddRange([sweep.Copy(1, CopyOrigin.Made), sweep.Copy(2, CopyOrigin.Made), sweep.Copy(3, CopyOrigin.Made)]);
+        sweep.Copies.RemoveThrows = worker => worker == sweep.Worker(3) ? thrown : null;
+
+        LegEntry? entry = null;
+        var escaped = await Record.ExceptionAsync(async () => entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, TestContext.Current.CancellationToken));
+        var said = sweep.Harness.StandardOutput.ToString() + sweep.Harness.StandardError;
+        var warned = $"native: worker 3, '{sweep.Worker(3)}', is beyond the 2 worker(s) a sweep runs, and could not be removed: ";
+
+        // What escaped the sweep is read as the leg's executor reads it: the refusal of the run it began as.
+        var ending = escaped is null ? null : KnownCauses.RefusalBegun(escaped);
+
+        Assert.Empty(sweep.Copies.Removed);
+
+        if (raised == "stopped")
+        {
+            // The stop the removal began as is no worker left: never said as one, and it ends the sweep as it was raised,
+            // before any worker is planned - so no line of the leg is said.
+            Assert.Same(thrown, escaped);
+            Assert.Equal(HarnessExit.Cancelled, KnownCauses.MeaningAmong(escaped!).ExitCode);
+            Assert.Null(entry);
+            Assert.DoesNotContain(warned, said, StringComparison.Ordinal);
+            Assert.Contains(
+                "never lost in the warning; a stop the removal began as, or a defect among what it raised (`KnownCauses.MeaningAmong`: "
+                    + "130, 70), is no worker left, and ends the sweep as it ends any.",
+                Prose.Document("docs", "architecture.md"),
+                StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal(
+            raised switch
+            {
+                "failure" => (true, true, (int?)null, (string?)null, (string?)null),
+                "beside" => (true, false, HarnessExit.Refused, KnownCauses.Refusal(untold).Message, untold.Place),
+                "every run" => (false, false, HarnessExit.FileFailed, thrown.Message, null),
+                _ => (false, false, HarnessExit.Refused, removed.Message, null),
+            },
+            (said.Contains(warned + DssHarness.Core.Output.ReportText.Sentence(thrown.Message), StringComparison.Ordinal), entry is not null, ending?.ExitCode, ending?.Message, ending?.Untold?.Place));
+    }
+
+    /// <summary>
+    /// A removal beyond <c>mutations.workers</c> that began as a failure of a file, with the sweep's own stop met beside it,
+    /// is said as a worker left - the one reader of an end reads it by the failure it began as - and the sweep still ends
+    /// at its stop: it looks at the stop once the removal is done, so no other worker beyond the cap is removed and none is
+    /// planned, the stop escaping as the stop it is. Red where the sweep goes on past the removal without looking at its
+    /// stop, removing the next worker.
+    /// </summary>
+    [Fact]
+    public async Task AStopMetBesideAFailedRemovalBeyondTheCap_IsSaidWithTheWorkerLeft_AndEndsTheSweepAtItsNextLook()
+    {
+        var full = new IOException("There is not enough space on the disk.");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var sweep = new Sweep { Workers = 2 };
+        Exception? thrown = null;
+        sweep.Copies.Listed.AddRange([sweep.Copy(1, CopyOrigin.Made), sweep.Copy(2, CopyOrigin.Made), sweep.Copy(3, CopyOrigin.Made), sweep.Copy(4, CopyOrigin.Made)]);
+        sweep.Copies.RemoveThrows = worker =>
+        {
+            if (worker != sweep.Worker(3))
+            {
+                return null;
+            }
+
+            stop.Cancel();
+            thrown = KnownCauses.Together([full, new OperationCanceledException("stopped", stop.Token)]);
+            return thrown;
+        };
+
+        LegEntry? entry = null;
+        var escaped = await Record.ExceptionAsync(async () => entry = await sweep.RunAsync([DepthType], cancellationToken: stop.Token).WaitAsync(Patience, TestContext.Current.CancellationToken));
+        var said = sweep.Harness.StandardOutput.ToString() + sweep.Harness.StandardError;
+
+        // Read by the failure it began as, the removal is a worker left, said whole.
+        Assert.Equal(HarnessExit.FileFailed, KnownCauses.MeaningAmong(thrown!).ExitCode);
+        Assert.Contains(
+            $"native: worker 3, '{sweep.Worker(3)}', is beyond the 2 worker(s) a sweep runs, and could not be removed: "
+                + DssHarness.Core.Output.ReportText.Sentence(thrown!.Message),
+            said,
+            StringComparison.Ordinal);
+
+        // The stop ends the sweep at its look once the removal is done: worker 4 is not removed, no line is said.
+        var stopped = Assert.IsType<OperationCanceledException>(escaped);
+        Assert.Equal(stop.Token, stopped.CancellationToken);
+        Assert.Null(entry);
+        Assert.Empty(sweep.Copies.Removed);
+        Assert.DoesNotContain(sweep.Worker(4), said, StringComparison.Ordinal);
+        Assert.Contains(
+            "A stop met beside a failure the removal began as is said with that failure as a worker left, and ends the sweep as "
+                + "the sweep looks at its stop once each removal is done, before another worker is removed or any planned.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A worker an earlier sweep left beyond <c>mutations.workers</c> is removed before the sweep plans, so lowering it frees
-    /// the room it held - unless a live sweep holds it, or no sync made it, which is said and left.
+    /// the room it held - unless a live sweep holds it, no sync made it, or whether a sweep holds it cannot be told - its
+    /// claim does not read (<see cref="WorkerLeft.Untold"/>) - or its files could not be counted, which is said and left, the
+    /// sweep going on without it. Red where a claim that does not read ends the sweep, and where a worker that could not be
+    /// counted is removed.
     /// </summary>
     [Fact]
     public async Task WorkersBeyondTheCap_AreRemoved_UnlessHeldOrSomebodys()
@@ -3195,8 +3620,11 @@ public sealed partial class MutationLegRunnerTests
             sweep.Copy(3, CopyOrigin.Made),
             sweep.Copy(4, CopyOrigin.Unmarked),
             sweep.Copy(5, CopyOrigin.Made),
+            sweep.Copy(6, CopyOrigin.Made),
+            sweep.Copy(7, CopyOrigin.Made) with { Found = new HostCopyFound("uncounted", sweep.Worker(7), CopyOrigin.Made, Unmeasured: new CopyUnmeasured(HarnessExit.FileFailed, "the disk would not say.")) },
         ]);
         sweep.Copies.Held[sweep.Worker(5)] = Copies.Holder;
+        sweep.Copies.Untellable[sweep.Worker(6)] = new HarnessException(HarnessExit.Refused, "Its claim file does not read.");
 
         await sweep.RunAsync([DepthType]);
 
@@ -3209,12 +3637,198 @@ public sealed partial class MutationLegRunnerTests
             said,
             StringComparison.Ordinal);
         Assert.Contains($"native: worker 5, '{sweep.Worker(5)}', is beyond the 2 worker(s) a sweep runs, and was left: {Copies.Holder}", said, StringComparison.Ordinal);
+        Assert.Contains($"native: worker 6, '{sweep.Worker(6)}', is beyond the 2 worker(s) a sweep runs, and was left: Its claim file does not read.", said, StringComparison.Ordinal);
+        Assert.Contains($"native: worker 7, '{sweep.Worker(7)}', is beyond the 2 worker(s) a sweep runs, and was left: what it holds could not be measured: the disk would not say.", said, StringComparison.Ordinal);
 
         // A claim a dead sweep left on a worker beyond the cap is released, and said, before the worker is removed or kept.
         Assert.Contains(sweep.Worker(3), sweep.Copies.Abandoned);
         Assert.Contains(sweep.Worker(5), sweep.Copies.Abandoned);
         Assert.DoesNotContain(sweep.Worker(4), sweep.Copies.Abandoned);
     }
+
+    /// <summary>
+    /// A worker beyond <c>mutations.workers</c> whose removal stops part way lies aside, where no listing of workers finds it:
+    /// the next sweep finishes it, frees its room and says so, with nothing of it left - and asides of another variant's
+    /// workers stay for that variant's. Over the real copies. Red where a sweep removes only the workers it lists.
+    /// </summary>
+    [Fact]
+    public async Task AWorkerBeyondTheCapWhoseRemovalStoppedPartWay_IsFinishedByTheNextSweep()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var sweep = new Sweep { Workers = 1 };
+        var worker = sweep.Worker(3);
+        var aside = RemovalAside.Of(worker);
+        var others = RemovalAside.Of(MutationWorkers.Of(sweep.Tree, new VariantKey("x86_64", "gcc", "release", null)).PathOf(3));
+
+        await SyncKit.Transport(sweep.Harness).CreateRootAsync(worker, CopyMark.Complete, cancellationToken);
+        Directory.CreateDirectory(Path.Combine(worker, "build"));
+        File.WriteAllText(Path.Combine(worker, "build", "held.o"), "held open");
+        Directory.CreateDirectory(others);
+
+        sweep.Copies.Kept = Real(sweep, new HostCopiesTests.HoldsOpen(sweep.Harness.FileSystem, "build"));
+        await sweep.RunAsync([DepthType]).WaitAsync(Patience, cancellationToken);
+
+        Assert.Equal((false, true), (Directory.Exists(worker), Directory.Exists(aside)));
+        Assert.Contains(
+            $"native: worker 3, '{worker}', is beyond the 1 worker(s) a sweep runs, and could not be removed: '{worker}' could not be removed whole: ",
+            sweep.Harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+
+        var bytes = sweep.Harness.FileSystem.DirectorySize(aside);
+
+        sweep.Copies.Kept = Real(sweep);
+        await sweep.RunAsync([DepthType]).WaitAsync(Patience, cancellationToken);
+
+        Assert.Equal((false, false, true), (Directory.Exists(worker), Directory.Exists(aside), Directory.Exists(others)));
+        Assert.Contains(
+            $"native: removed '{aside}', {DiskSpace.Size(bytes)}, which a removal of a worker left aside",
+            sweep.Harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "what a removal that stopped part way left aside of any worker of the family - which no listing of workers finds - is "
+                + $"removed before them, and said (`{nameof(IWorkerCopies)}.{nameof(IWorkerCopies.FinishRemovalsAsync)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a removal left aside that still cannot be removed is said and left, and the sweep goes on: it drives its arms, and
+    /// the aside stays for the next. Red where it ends the sweep, or is passed over unsaid.
+    /// </summary>
+    [Fact]
+    public async Task WhatARemovalOfAWorkerLeftAsideThatCannotBeRemoved_IsSaidAndLeft_TheSweepGoingOn()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var sweep = new Sweep { Workers = 1 };
+        var aside = RemovalAside.Of(sweep.Worker(3));
+
+        Directory.CreateDirectory(aside);
+        sweep.Copies.Kept = Real(sweep, new HostCopiesTests.HoldsOpen(sweep.Harness.FileSystem, Path.GetFileName(aside)));
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, cancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, entry.Verdict);
+        Assert.True(Directory.Exists(aside));
+        Assert.Contains(
+            $"native: '{aside}' was left: what a removal left aside could not be removed: The process cannot access '{aside}' because it is being used by another process.",
+            sweep.Harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A place the walk could not see past, met at the second of what removals of a family's workers left aside, refuses the
+    /// sweep naming it once the first, which had gone, is said - before any worker is planned or made. Red where what the
+    /// removal answered with is read for what went and what was left alone: the sweep goes on past the place.
+    /// </summary>
+    [Fact]
+    public async Task APlaceMetAtTheSecondOfWhatRemovalsOfWorkersLeftAside_RefusesTheSweep_OnceTheFirstIsSaid()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var sweep = new Sweep { Workers = 1 };
+        var (first, second) = (RemovalAside.Of(sweep.Worker(3)), RemovalAside.Of(sweep.Worker(4)));
+
+        foreach (var aside in new[] { first, second })
+        {
+            Directory.CreateDirectory(aside);
+            File.WriteAllText(Path.Combine(aside, "held.o"), "held open");
+        }
+
+        var bytes = sweep.Harness.FileSystem.DirectorySize(first);
+        var disk = new UntoldOn(sweep.Harness.FileSystem, nameof(IFileSystem.DeleteDirectory), second);
+
+        sweep.Copies.Kept = Real(sweep, disk);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => sweep.RunAsync([DepthType]).WaitAsync(Patience, cancellationToken));
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(Assert.Single(disk.Raised)).Message), (refused.ExitCode, refused.Message));
+        Assert.Contains(
+            $"native: removed '{first}', {DiskSpace.Size(bytes)}, which a removal of a worker left aside",
+            sweep.Harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+        Assert.Equal((false, true), (Directory.Exists(first), Directory.Exists(second)));
+        Assert.Empty(sweep.Copies.Synced);
+    }
+
+    /// <summary>
+    /// Where the disk will not say what removals of a family's workers left aside, the sweep warns of it and goes on: it drives
+    /// its arms, and what was left aside stays for the next. Red where that listing's failure ends the sweep.
+    /// </summary>
+    [Fact]
+    public async Task WhatRemovalsOfWorkersLeftAsideThatCannotBeListed_IsWarnedOf_TheSweepGoingOn()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var sweep = new Sweep { Workers = 1 };
+        var aside = RemovalAside.Of(sweep.Worker(3));
+
+        Directory.CreateDirectory(aside);
+
+        // Once: the sweep lists its workers in the same directory after it.
+        sweep.Copies.Kept = Real(sweep, new CannotList(sweep.Harness.FileSystem, Path.GetDirectoryName(aside)!, denied: true) { Times = 1 });
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, cancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, entry.Verdict);
+        Assert.True(Directory.Exists(aside));
+        Assert.Contains(
+            "native: what removals of its workers left aside, and could not be removed: the disk would not say.",
+            sweep.Harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A worker beyond <c>mutations.workers</c> kept by its own run lock - a run works in it, or that lock does not read - is
+    /// that worker's own fact, whatever its code: said and left whole, the next worker beyond removed and the sweep going on,
+    /// as one a sweep's claim keeps is. Over the real copies. Red where the refusal, 13, ends the sweep and the run.
+    /// </summary>
+    /// <param name="held">Whether a run holds it; otherwise its lock does not read.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWorkerBeyondTheCapItsOwnRunLockKeeps_IsSaidAndLeft_TheSweepGoingOn(bool held)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var sweep = new Sweep { Workers = 1 };
+        var (kept, free) = (sweep.Worker(3), sweep.Worker(4));
+        var own = new HarnessLayout(kept, kept);
+
+        await SyncKit.Transport(sweep.Harness).CreateRootAsync(kept, CopyMark.Complete, cancellationToken);
+        await SyncKit.Transport(sweep.Harness).CreateRootAsync(free, CopyMark.Complete, cancellationToken);
+
+        await using var run = held
+            ? await sweep.Harness.RunLock.AcquireAsync(own, DssHarness.Core.Legs.LegCopies.Whole(kept, "build"), cancellationToken)
+            : null;
+
+        if (!held)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(own.LockFile)!);
+            File.WriteAllText(own.LockFile, "not json");
+        }
+
+        var why = held
+            ? DssHarness.Core.Legs.LegCopies.SaidHeld(DssHarness.Core.Legs.LegCopies.HeldInIt(sweep.Harness.RunLock, kept)!)
+            : Assert.Throws<HarnessException>(() => DssHarness.Core.Legs.LegCopies.HeldInIt(sweep.Harness.RunLock, kept)).Message;
+
+        sweep.Copies.Kept = Real(sweep);
+
+        var entry = await sweep.RunAsync([DepthType]).WaitAsync(Patience, cancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, true, false), (entry.Verdict, Directory.Exists(kept), Directory.Exists(free)));
+        Assert.Contains(
+            $"native: worker 3, '{kept}', is beyond the 1 worker(s) a sweep runs, and was left: {DssHarness.Core.Output.ReportText.Sentence(why)}",
+            sweep.Harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains($"native: removed worker 4, '{free}', ", sweep.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The workers' real copies of <paramref name="sweep"/>'s tree, kept on <paramref name="disk"/>, or on this machine's.</summary>
+    private static WorkerCopies Real(Sweep sweep, IFileSystem? disk = null)
+        => new(
+            SyncKit.Service(sweep.Harness),
+            SyncKit.Transport(sweep.Harness, disk),
+            disk ?? sweep.Harness.FileSystem,
+            sweep.Harness.Output,
+            sweep.Harness.Identity,
+            MutationService.CommandName);
 
     /// <summary>
     /// A sweep in a WSL distribution runs as many workers as a sweep anywhere: as many as it has arms and
@@ -3375,7 +3989,7 @@ public sealed partial class MutationLegRunnerTests
 
         Assert.Equal(
             [
-                (LegVerdict.Violated, "the text in 'texts/twice.before' occurs 2 time(s) in 'src/fixture.cpp', where it must occur exactly once"),
+                (LegVerdict.Violated, "the text in 'texts/twice.before' stands twice in 'src/fixture.cpp', not once"),
                 (LegVerdict.Violated, "the text in 'texts/floor.before' is the text in 'texts/floor.before', so replacing one with the other changes nothing in 'src/fixture.cpp'"),
                 (LegVerdict.Violated, "the text in 'texts/charge.same' overlaps the text in 'texts/charge.before' in 'src/fixture.cpp', where the texts of one file are replaced together and no two share a byte of it"),
             ],
@@ -3685,8 +4299,8 @@ public sealed partial class MutationLegRunnerTests
 
     /// <summary>
     /// A mutation that cannot be written - the disk full under it - leaves a site holding part of it: so the site counts
-    /// as written from before the write, and is put back and checked as one that was. The arm ends in the failure, and
-    /// its worker's copy is as the tree holds it.
+    /// as written from before the write, and is put back and checked as one that was. The arm ends in the failure,
+    /// file-failed in the disk's words, and its worker's copy is as the tree holds it.
     /// </summary>
     [Fact]
     public async Task AMutationThatCannotBeWritten_IsPutBackAsOneThatWas()
@@ -3698,7 +4312,7 @@ public sealed partial class MutationLegRunnerTests
         var entry = await sweep.RunAsync([ChargeBound]);
 
         Assert.Equal(
-            (LegVerdict.Poisoned, "the sweep could not judge this arm, IOException: the disk is full"),
+            (LegVerdict.FileFailed, "the disk is full."),
             (entry.Arms[0].Verdict, entry.Arms[0].Detail));
 
         // The write that failed, and the one that put the site back.
@@ -3836,7 +4450,7 @@ public sealed partial class MutationLegRunnerTests
 
         public long? ExpectedBuildBytes { get; init; }
 
-        public bool Force { get; init; }
+        public LockForce Force { get; init; }
 
         public HostId Host { get; init; } = HostId.Local;
 
@@ -3890,7 +4504,7 @@ public sealed partial class MutationLegRunnerTests
         /// <summary>The run the sweep was last run under.</summary>
         public RunId? Run { get; private set; }
 
-        public Dictionary<string, string> HostEnv { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public EnvironmentVariables HostEnv { get; } = new();
 
         public Func<UnitAdmission, Admission?> Admit { get; init; } = _ => null;
 
@@ -3997,6 +4611,7 @@ public sealed partial class MutationLegRunnerTests
             };
 
             var plainSites = new WorkerSite(SiteFiles ?? Harness.FileSystem, _clock);
+            Copies.Asking = Force;
             var runner = new MutationLegRunner(
                 Reader,
                 Copies,
@@ -4006,6 +4621,7 @@ public sealed partial class MutationLegRunnerTests
                 Ctests,
                 Budget,
                 Files ?? Harness.FileSystem,
+                Harness.Platform,
                 Harness.Output,
                 _clock,
                 MutationService.CommandName);
@@ -4029,7 +4645,6 @@ public sealed partial class MutationLegRunnerTests
                     SweptIn = SweptIn,
                     ExpectedBuildBytes = ExpectedBuildBytes,
                     ExpectedBuildSource = ExpectedBuildBytes is null ? string.Empty : "as declared",
-                    Force = Force,
                 },
                 work,
                 cancellationToken ?? TestContext.Current.CancellationToken);
@@ -4104,10 +4719,19 @@ public sealed partial class MutationLegRunnerTests
 
         public List<WorkerCopy> Listed { get; } = [];
 
+        /// <summary>
+        /// The real copies the workers kept in the tree are listed, asked about and removed through, where a test gives them;
+        /// what the test says otherwise.
+        /// </summary>
+        public IWorkerCopies? Kept { get; set; }
+
         /// <summary>Each worker synced, with the reading it was made from and the variant it was synced for, in the order synced.</summary>
         public ConcurrentQueue<(SyncSource Reading, string Worker)> Synced { get; } = new();
 
-        public ConcurrentQueue<(string Worker, bool Force)> Claimed { get; } = new();
+        public ConcurrentQueue<(string Worker, LockForce Force)> Claimed { get; } = new();
+
+        /// <summary>What the sweep's --force-lock comes to, as the copies were made with it.</summary>
+        public LockForce Asking { get; set; }
 
         public ConcurrentQueue<string> Released { get; } = new();
 
@@ -4116,6 +4740,9 @@ public sealed partial class MutationLegRunnerTests
         public ConcurrentQueue<string> Abandoned { get; } = new();
 
         public Dictionary<string, string> Held { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>What asking whether a sweep holds a worker raises, by the worker, where it raises anything: its claim does not read.</summary>
+        public Dictionary<string, Exception> Untellable { get; } = new(StringComparer.Ordinal);
 
         public HashSet<string> Taken { get; } = new(StringComparer.Ordinal);
 
@@ -4132,8 +4759,11 @@ public sealed partial class MutationLegRunnerTests
         public Task<IReadOnlyList<WorkerCopy>> ListAsync(WorkerFamily family, CancellationToken cancellationToken)
         {
             Families.Enqueue(family);
-            return Task.FromResult<IReadOnlyList<WorkerCopy>>([.. Listed]);
+            return Kept?.ListAsync(family, cancellationToken) ?? Task.FromResult<IReadOnlyList<WorkerCopy>>([.. Listed]);
         }
+
+        public Task<WorkersRemoval> FinishRemovalsAsync(WorkerFamily family, CancellationToken cancellationToken)
+            => Kept?.FinishRemovalsAsync(family, cancellationToken) ?? Task.FromResult(WorkersRemoval.None);
 
         public LogOwner? ReleaseAbandoned(string worker)
         {
@@ -4141,8 +4771,9 @@ public sealed partial class MutationLegRunnerTests
             return null;
         }
 
-        public LogClaim Claim(string worker, RunId runId, bool force)
+        public LogClaim Claim(string worker, RunId runId)
         {
+            var force = Asking;
             Claimed.Enqueue((worker, force));
 
             if (ClaimThrows(worker) is { } failure)
@@ -4150,14 +4781,17 @@ public sealed partial class MutationLegRunnerTests
                 throw failure;
             }
 
-            return Taken.Contains(worker) && !force
+            return Taken.Contains(worker) && force != LockForce.Given
                 ? new LogClaim(false, null, worker + MutationWorkers.ClaimSuffix) { HeldBy = Holder }
                 : new LogClaim(true, null, worker + MutationWorkers.ClaimSuffix);
         }
 
         public void Release(string worker, RunId runId) => Released.Enqueue(worker);
 
-        public string? HeldBy(string worker) => Held.GetValueOrDefault(worker);
+        public string? HeldBy(string worker)
+            => Kept is { } real ? real.HeldBy(worker)
+                : Untellable.TryGetValue(worker, out var raised) ? throw raised
+                : Held.GetValueOrDefault(worker);
 
         /// <summary>What git keeps of the tree's history in a worker made new, and how many times it was asked.</summary>
         public long History { get; set; }
@@ -4261,8 +4895,21 @@ public sealed partial class MutationLegRunnerTests
             FetchedGiven.Enqueue((worker, fetched));
         }
 
+        /// <summary>What removing a worker raises, where it raises anything: nothing is removed then.</summary>
+        public Func<string, Exception?> RemoveThrows { get; set; } = _ => null;
+
         public Task<CopyRemoval> RemoveAsync(string worker, CancellationToken cancellationToken)
         {
+            if (Kept is { } real)
+            {
+                return real.RemoveAsync(worker, cancellationToken);
+            }
+
+            if (RemoveThrows(worker) is { } thrown)
+            {
+                throw thrown;
+            }
+
             Removed.Enqueue(worker);
             return Task.FromResult(CopyRemoval.Removed);
         }
@@ -4294,6 +4941,9 @@ public sealed partial class MutationLegRunnerTests
         public bool AsksForSlots { get; set; }
 
         public Func<BuildRequest, Exception?> Throws { get; set; } = _ => null;
+
+        /// <summary>The refusal of the run a build carries, as one its floor stopped beside a place does (<see cref="BuildResult.EndsTheRun"/>).</summary>
+        public Func<BuildRequest, HarnessException?> EndsTheRun { get; set; } = _ => null;
 
         /// <summary>What a build that fails printed, where not the failed step a build of the fixture prints.</summary>
         public Func<BuildRequest, PhaseOutput?> Output { get; set; } = _ => null;
@@ -4364,7 +5014,7 @@ public sealed partial class MutationLegRunnerTests
                 phases = [new PhaseResult(request.Leg, CMakeAdapter.BuildPhase, 0, PhaseStop.None, 0, null, TimeSpan.Zero, TimeSpan.FromSeconds(90), true, [], Path.Combine(directory, "build.log"), PhaseOutput.Of("built"))];
             }
 
-            return new BuildResult(verdict, directory, phases, RebuiltFromClean(request), null);
+            return new BuildResult(verdict, directory, phases, RebuiltFromClean(request), null) { EndsTheRun = EndsTheRun(request) };
         }
 
         /// <summary>What reading a build's graph raises, or <see langword="null"/> where it is read.</summary>
@@ -4521,12 +5171,15 @@ public sealed partial class MutationLegRunnerTests
         /// <summary>How far a run's clocks disagreed, past its tolerance, or <see langword="null"/> where they did not.</summary>
         public Func<ArmRunRequest, TimeSpan?> SteppedBy { get; set; } = _ => null;
 
+        /// <summary>The refusal of the run a run met beside its stop at its bound, or <see langword="null"/> where it met none.</summary>
+        public Func<ArmRunRequest, HarnessException?> EndsTheRun { get; set; } = _ => null;
+
         public async Task<ArmRunResult> RunAsync(ArmRunRequest request, CancellationToken cancellationToken)
         {
             Runs.Enqueue(request);
             await Before(request, cancellationToken);
 
-            return new ArmRunResult(Answer(request), Took) { SteppedBy = SteppedBy(request) };
+            return new ArmRunResult(Answer(request), Took) { SteppedBy = SteppedBy(request), EndsTheRun = EndsTheRun(request) };
         }
 
         /// <summary>What the binary built in the request's worker says, read from the worker's source as it stands.</summary>
@@ -4679,6 +5332,49 @@ public sealed partial class MutationLegRunnerTests
             }
 
             return base.WriteAsync(worker, path, contents, stamp, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A file system that meets a link on the way to a file named <paramref name="name"/> the <paramref name="at"/>th time
+    /// it is asked to open one - to write it where <paramref name="written"/>, else to read it - and at no other, or, where
+    /// it <paramref name="stays"/>, at that time and every one after, and every open of it to read or write once it was met:
+    /// as a worker's copy whose own build put a link there does, which no open of the file gets past.
+    /// </summary>
+    private sealed class LinkedSite(IFileSystem inner, string name, bool written, int at = 1, bool stays = false) : PassThroughFileSystem(inner)
+    {
+        private int _asked;
+
+        /// <summary>The link met, once it was: the last time where it stays.</summary>
+        public LinkOnTheWayException? Met { get; private set; }
+
+        /// <summary>The link met the last time the file was opened to write it, where it was.</summary>
+        public LinkOnTheWayException? MetWriting { get; private set; }
+
+        /// <summary>The link met the last time the file was opened to read it, where it was.</summary>
+        public LinkOnTheWayException? MetReading { get; private set; }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            if (asked is not null && Path.GetFileName(asked) == name
+                && ((stays && Met is not null)
+                    || (make == written && Interlocked.Increment(ref _asked) is var count && (stays ? count >= at : count == at))))
+            {
+                Met = new LinkOnTheWayException(directory, asked);
+
+                if (make)
+                {
+                    MetWriting = Met;
+                }
+                else
+                {
+                    MetReading = Met;
+                }
+
+                throw Met;
+            }
+
+            return base.Hold(anchor, directory, make, asked);
         }
     }
 

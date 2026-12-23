@@ -361,6 +361,7 @@ public sealed class CMakeBuildsTests
             new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
             (directory ?? temp.Path) + Path.DirectorySeparatorChar,
             [.. files.Select(Path.GetFullPath)],
-            paths);
+            paths,
+            harness.Platform.Current);
     }
 }

@@ -1,4 +1,6 @@
+using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -18,7 +20,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// and runs nothing: the ids are written to a file of the listing's own, one a line, the module's dotted path from the top
 /// level, the classes and the method, so what a test module prints as it is imported is never taken for one. An id given as
 /// an argument runs that test alone, and several are alternatives; <c>-k</c> narrows what they choose, as it narrowed the
-/// listing. Where the command discovers its tests - <c>discover</c> first, or no test named - a shard is given the ids in
+/// listing. A shard's are given after a lone <c>--</c>, which unittest's parser takes nothing after for an option and which
+/// keeps an id first from being read as <c>discover</c>; it reads no file of arguments (read in Python's source). Where the command discovers its tests - <c>discover</c> first, or no test named - a shard is given the ids in
 /// place of the discovery and its options, and the program puts the discovery's top level first on Python's path, as the
 /// discovery did, so each id is imported as the listing named it.
 /// </para>
@@ -60,6 +63,7 @@ public sealed class UnittestShards : ITestShardStrategy
     {
         Valued = RunnerOptions.Set("-k -p --pattern -s --start-directory -t --top-level-directory --durations"),
         Flags = RunnerOptions.Set("-v --verbose -q --quiet -b --buffer -c --catch -f --failfast --locals -h --help"),
+        Place = TargetPlace.AfterEnds,
     };
 
     private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
@@ -79,20 +83,10 @@ public sealed class UnittestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Unittest];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("unittest reads a name as a pattern matched anywhere in a test's dotted name, which is not read here");
-
-    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests) => StartOf(tests.Command) is not null;
-
-    /// <inheritdoc/>
-    /// <remarks>Python, which starts it as a module (<see cref="PythonStart.Reads"/>).</remarks>
-    public bool Reads(string program) => PythonStart.Reads(program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -111,7 +105,7 @@ public sealed class UnittestShards : ITestShardStrategy
 
         var start = StartOf(tests.Command)!;
         var list = Path.Combine(tests.Results, ListName);
-        var environment = new Dictionary<string, string>(tests.Command.Environment, StringComparer.OrdinalIgnoreCase)
+        var environment = new EnvironmentVariables(tests.Command.Environment)
         {
             [ShardReporters.ReportVariable] = list,
             [ListVariable] = "1",
@@ -122,7 +116,7 @@ public sealed class UnittestShards : ITestShardStrategy
         var answer = await tests.Ask(Asked(tests.Command, start, start.Own, environment), cancellationToken).ConfigureAwait(false);
 
         // The program writes the file whatever it found; none where unittest could not read the command.
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"unittest did not list the tests it would run: {answer.Said}. No test was run.");
         }
@@ -144,7 +138,7 @@ public sealed class UnittestShards : ITestShardStrategy
         return GivenText.Runs(
             Runner,
             units,
-            unit => unit.Tests[0].Given,
+            unit => Options.Placed(unit.Tests[0].Given),
             GivenText.RoomOf(tests.Command) - GivenText.LengthOf(ShardReporters.TextOf(ShardReporters.Unittest)),
             ids =>
             {
@@ -152,7 +146,7 @@ public sealed class UnittestShards : ITestShardStrategy
                 var start = StartOf(run.Command)!;
                 var words = Options.Read(start.Own);
                 var report = Path.Combine(run.Results, ReportName);
-                var environment = new Dictionary<string, string>(run.Command.Environment, StringComparer.OrdinalIgnoreCase)
+                var environment = new EnvironmentVariables(run.Command.Environment)
                 {
                     [ShardReporters.ReportVariable] = report,
                 };
@@ -177,8 +171,8 @@ public sealed class UnittestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        // A dotted id would be split at its last dot for a class and a name: the whole is the id.
-        return [test.Full];
+        // The id is its class and its name joined, where its report writes the two apart.
+        return [test.Joined];
     }
 
     /// <inheritdoc/>
@@ -200,6 +194,18 @@ public sealed class UnittestShards : ITestShardStrategy
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 
         return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// None but for a test whose class or name code makes: an id is
+    /// its test's file, types and name, so a test named whole that no unit is of is not listed.
+    /// </remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+
+        return ask.Unheld.Any(test => test.Name is null || test.Groups?.Contains(null) == true) ? ask.UnknownTo(this, listing) : [];
     }
 
     /// <summary>
@@ -226,7 +232,7 @@ public sealed class UnittestShards : ITestShardStrategy
             return [];
         }
 
-        var whole = path.Replace('\\', '/');
+        var whole = CodeGraphIds.Slashed(path);
         var dotted = (whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3] : whole).Replace('/', '.');
         var asked = string.Join('.', [dotted, .. types, name]);
         var slices = new TextSlices(asked);
@@ -319,6 +325,6 @@ public sealed class UnittestShards : ITestShardStrategy
     /// <param name="start">How it starts the module.</param>
     /// <param name="own">The module's arguments.</param>
     /// <param name="environment">The environment it runs with.</param>
-    private static TestCommand Asked(TestCommand command, RunnerStart start, IReadOnlyList<string> own, IReadOnlyDictionary<string, string> environment)
+    private static TestCommand Asked(TestCommand command, RunnerStart start, IReadOnlyList<string> own, EnvironmentVariables environment)
         => command with { Arguments = [.. PythonStart.OptionsOf(start), Code, ShardReporters.TextOf(ShardReporters.Unittest), .. own], Environment = environment };
 }

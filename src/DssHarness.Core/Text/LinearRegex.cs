@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Text;
 
@@ -121,7 +122,7 @@ public static class LinearRegex
         {
             refusal = Constructs.TryGetValue(ex.Message, out var construct)
                 ? $"The pattern '{named}' holds {construct}, which .NET's linear-time matcher lacks."
-                : $"The pattern '{named}' is refused by .NET's linear-time matcher: {ex.Message}";
+                : $"The pattern '{named}' is refused by .NET's linear-time matcher: {ReportText.Sentence(ex.Message)}";
             return false;
         }
     }
@@ -309,7 +310,7 @@ public static class LinearRegex
             lacked.Add(nameof(RegexOptions.ECMAScript));
         }
 
-        return lacked.Count == 0 ? null : string.Join(" and ", lacked);
+        return lacked.Count == 0 ? null : ReportText.Listed(lacked, "and");
     }
 
     /// <summary>

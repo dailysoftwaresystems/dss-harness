@@ -91,9 +91,29 @@ public sealed class ListedExtractorTests : CodeGraphExtractorContractTests<Liste
         => Assert.Same(FileExtract.Empty, Extractor.Extract(new CodeFileInput(path, "text\n")));
 
     /// <summary>
-    /// The first line of a file with no extension, whose name says nothing, says what runs it: past <c>env</c>, its options
-    /// and the variables it sets, whatever the program's version, and the program itself where nothing is known of it. No
-    /// other line says it, and none of a file with an extension.
+    /// A snapshot a test runner finds by the name of its test - a name the snapshots limit lists, in any case - is data
+    /// whatever its first line says: one that begins with a #! line is no code, so a change of it affects no test but those of
+    /// what reads it. Red where a snapshot's first line is read for what runs it, as a script's is.
+    /// </summary>
+    /// <param name="path">The snapshot.</param>
+    [Theory]
+    [InlineData("Tests/Gen.verified.txt")]
+    [InlineData("Tests/Gen.VERIFIED.TXT")]
+    [InlineData("__snapshots__/cart.test.js.snap")]
+    public void ASnapshot_IsNoCode_WhateverItsFirstLineSays(string path)
+    {
+        Assert.Same(FileExtract.Empty, Extractor.Extract(new CodeFileInput(path, "#!/bin/bash\necho made\n")));
+        Assert.Equal(
+            "a snapshot a test runner finds by the name of its test (.snap, *.verified.txt): data, which nothing is seen to read, whatever its first line says",
+            Extractor.Help.DoesNotSee.Single(limit => limit.Name == "snapshots").Says);
+    }
+
+    /// <summary>
+    /// The first line of a file whose name says nothing - with no extension, or one that says no language, as a .txt or a
+    /// .conf - says what runs it: past <c>env</c>, its options and the variables it sets, whatever the program's version, and
+    /// the program itself where nothing is known of it - nix by every name its package installs it under (ProgramTable's nix
+    /// row). No other line says it, and none of a file whose extension says a language. Red where an extension that says no
+    /// language is read as one that says none is no code.
     /// </summary>
     [Theory]
     [InlineData("tool", "#!/bin/sh\nset -e\n", "shell")]
@@ -101,12 +121,20 @@ public sealed class ListedExtractorTests : CodeGraphExtractorContractTests<Liste
     [InlineData("tool", "#!/usr/bin/env NODE_ENV=test node", "JavaScript")]
     [InlineData("tool", "#!/usr/local/bin/python3.12 -u\n", "Python")]
     [InlineData("tool", "#!/opt/shop/runs-it --fast\n", "runs-it")]
+    [InlineData("tool", "#!/usr/bin/env nix-build\n", "Nix")]
+    [InlineData("tool", "#!/nix/var/nix/profiles/default/bin/nix-instantiate --eval\n", "Nix")]
+    [InlineData("tool", "#!/usr/bin/env nix-shell\n", "Nix")]
     [InlineData(".hook", "#!/bin/bash\n", "shell")]
     [InlineData("Makefile", "#!/bin/bash\n", "Make")]
     [InlineData("tool", "#!\n", null)]
     [InlineData("tool", "#!/usr/bin/env\n", null)]
     [InlineData("tool", "\n#!/bin/sh\n", null)]
-    [InlineData("tool.txt", "#!/bin/sh\n", null)]
+    [InlineData("tool.txt", "#!/bin/sh\n", "shell")]
+    [InlineData("site.conf", "#!/usr/bin/env python3\n", "Python")]
+    [InlineData("site.conf", "listen 80;\n", null)]
+    [InlineData("orders.sql", "#!/bin/sh\n", "PL/SQL or SQL")]
+    [InlineData("verified.txt", "#!/bin/sh\n", "shell")]
+    [InlineData(".snap", "#!/bin/sh\n", "shell")]
     public void AFirstLine_SaysWhatRunsAFileWithNoExtension(string path, string text, string? language)
         => Assert.Equal(language, Extractor.Extract(new CodeFileInput(path, text)).Unread);
 

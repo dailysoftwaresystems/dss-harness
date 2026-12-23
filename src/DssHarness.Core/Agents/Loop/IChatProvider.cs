@@ -95,9 +95,9 @@ public interface IChatProvider
 /// asks this request for JSON alone, offering no tool; one whose wire holds every answer to it asks it as any other.
 /// </param>
 /// <param name="CreditToken">
-/// The credit a declined request left, sent back with the same request on the next model where one came and the move
-/// changed nothing but the model; null otherwise. Where the provider answers this request with a failure naming the
-/// token, the same request is sent again without it.
+/// The credit a declined request left, sent back with that request alone, sent again on the next model where one came and
+/// the move changed nothing but the model; null otherwise, on every other request. Where the provider refuses it
+/// (<see cref="ChatFailureKind.CreditRefused"/>), the same request is sent again without it.
 /// </param>
 /// <param name="FirstEffort">
 /// The level a provider that caches the conversation is sent top-level, where a fallback move has changed the level
@@ -225,7 +225,14 @@ public sealed record ChatTurn(
     AgentUsage Usage,
     string StopReason,
     string? Category = null,
-    AgentFallbackCredit? Credit = null);
+    AgentFallbackCredit? Credit = null)
+{
+    /// <summary>
+    /// The turn's answer where it is not the whole of <see cref="Text"/>: on a request that held the answer to a schema, the
+    /// last of several texts, for one before it may be an answer the model left unfinished. Null where the text is the answer.
+    /// </summary>
+    public string? Answer { get; init; }
+}
 
 /// <summary>One call a turn made.</summary>
 /// <param name="Id">The call's id, as the provider named it.</param>
@@ -265,8 +272,9 @@ public enum ChatFailureKind
 
     /// <summary>
     /// The provider will not serve the request's model to the key's account - one it does not give that account, one the
-    /// account is not set up for - which no try mends and nothing of the request's would: where the run had no answer yet,
-    /// it never began.
+    /// account is not set up for - which no try mends and nothing of the request's would: an entry the run moved to is passed
+    /// over for the one after it, the ending moved on from standing where none is left; met on the run's first entry before
+    /// any answer, the run never began; and met once the entry answered, it fails the run.
     /// </summary>
     Unserved,
 
@@ -281,6 +289,21 @@ public enum ChatFailureKind
     /// refused so fails the step, said in the provider's own words.
     /// </summary>
     SchemaRefused,
+
+    /// <summary>
+    /// The model ended its answer with nothing that matches the schema the request held it to
+    /// (<see cref="ChatRequest.Schema"/>), the request itself taken - no failure of the step's: what it wrote is thrown
+    /// away, and the loop goes on as past a refused schema, the envelope said in words from then on, but for this run
+    /// alone - the next run's answer may match it.
+    /// </summary>
+    SchemaUnmet,
+
+    /// <summary>
+    /// The provider refused the credit the request sent back (<see cref="ChatRequest.CreditToken"/>) and nothing else of it -
+    /// no failure of the step's, and none of the model's: the loop sends the same request again without the credit, no try of
+    /// the service's.
+    /// </summary>
+    CreditRefused,
 }
 
 /// <summary>A request's failure, as the provider classes it.</summary>
@@ -290,10 +313,16 @@ public enum ChatFailureKind
 /// <param name="Lifts">When the account's limit lifts, where the provider said.</param>
 /// <param name="BalanceSpent">Whether what is spent is the account's balance, which time alone does not give back.</param>
 /// <param name="Category">What a declined request was of, where the provider names it.</param>
+/// <param name="CreditUnread">
+/// Whether what failed for now is the reading of the credit the request sent back (<see cref="ChatRequest.CreditToken"/>)
+/// alone: waited out with the credit kept, and past the client's tries the same request is sent without it, for nothing but
+/// the credit failed.
+/// </param>
 public sealed record ChatFailure(
     ChatFailureKind Kind,
     string Message,
     TimeSpan? RetryAfter = null,
     DateTimeOffset? Lifts = null,
     bool BalanceSpent = false,
-    string? Category = null);
+    string? Category = null,
+    bool CreditUnread = false);

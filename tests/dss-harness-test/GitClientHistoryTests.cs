@@ -42,7 +42,7 @@ public sealed class GitClientHistoryTests
         var git = Path.Combine(tree, ".git");
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
-        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
         List<string> between, worked;
         List<GitCommitEntry> logged;
         IReadOnlyList<GitBlameLine> blamed;
@@ -107,9 +107,10 @@ public sealed class GitClientHistoryTests
         var child = new GitClient(
             harness.ProcessRunner,
             Substitute.For<IHarnessOutput>(),
+            WindowsDouble.Disks(),
             localVariables: harness.LocalVariables,
             pins: pins,
-            mirrors: new GitMirrors(harness.FileSystem),
+            mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()),
             filtersRun: false);
         IReadOnlyList<GitStatusEntry> status;
         List<string> worked;
@@ -368,7 +369,7 @@ public sealed class GitClientHistoryTests
         var second = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
 
         var processes = new CountingProcesses(harness.ProcessRunner);
-        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        var git = new GitClient(processes, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables);
         var whole = await BlameAsync(git, temp.Path, second!, "a.txt", null, null);
         var ranged = await BlameAsync(git, temp.Path, second!, "a.txt", 2, 2);
 
@@ -383,6 +384,40 @@ public sealed class GitClientHistoryTests
         var blames = processes.Started.Where(request => request.Arguments.Contains("blame")).ToList();
         Assert.Equal(2, blames.Count);
         Assert.All(blames, request => Assert.Equal((true, StreamKept.Tail), (request.OutputLog is not null, request.OutputKept)));
+    }
+
+    /// <summary>
+    /// What the caller's own work raises as a question hands it git's answer - a file it could not write, as a copy of a
+    /// commit's files fails on a full disk - reaches the caller as it was raised, by every question that hands its answer on
+    /// as it is read: the files of a commit, the log, a diff and a blame. Red where it is worded as the question's scratch
+    /// that could not be written (GitClient.HandingAsync, by GitClient.TheirsAsync).
+    /// </summary>
+    [Fact]
+    public async Task WhatTheCallersWorkRaises_ReachesItAsItWasRaised_FromEveryQuestionThatHandsItsAnswerOn()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        temp.WriteFile("a.txt", "one\n");
+        await harness.CommitAllAsync(temp.Path, "first", Token);
+        var first = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token))!;
+        temp.WriteFile("a.txt", "two\n");
+        await harness.CommitAllAsync(temp.Path, "second", Token);
+        var head = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token))!;
+        var git = harness.GitClient;
+        var full = new IOException("The disk is full.");
+        Func<Task>[] questions =
+        [
+            () => git.ReadBlobsAtCommitAsync(temp.Path, head, ["a.txt"], (_, _, _) => throw full, Token),
+            () => git.LogAsync(temp.Path, null, head, [], (_, _) => throw full, Token),
+            () => git.DiffAsync(temp.Path, first, head, [], _ => true, (_, _) => throw full, Token),
+            () => git.BlameAsync(temp.Path, head, "a.txt", null, null, (_, _) => throw full, Token),
+        ];
+
+        foreach (var question in questions)
+        {
+            Assert.Same(full, await Record.ExceptionAsync(question));
+        }
     }
 
     /// <summary>
@@ -402,7 +437,7 @@ public sealed class GitClientHistoryTests
         await harness.CommitAllAsync(temp.Path, "files", Token);
         var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
         var processes = new CountingProcesses(harness.ProcessRunner);
-        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        var git = new GitClient(processes, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables);
         var handed = new List<(string, byte[])>();
 
         await git.ReadBlobsAtCommitAsync(temp.Path, head!, ["data.bin", "src/naïve name.txt", "crlf.txt"], async (path, stream, token) =>
@@ -471,7 +506,7 @@ public sealed class GitClientHistoryTests
         Assert.Matches("clean filter '(boom|a.b=c)' failed", running.Message);
         File.Delete(Path.Combine(temp.Path, ".git", "served"));
 
-        var none = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, filtersRun: false);
+        var none = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, filtersRun: false);
         var status = await none.ReadStatusAsync(temp.Path, Token);
 
         Assert.Equal(
@@ -521,6 +556,24 @@ public sealed class GitClientHistoryTests
         Assert.Equal(4, reads);
         Assert.Equal(GitBatchAnswers.Block, answer.LargestAsked);
         Assert.Equal(header.Length + 1 + handed, answer.Given);
+    }
+
+    /// <summary>
+    /// A batch answer's header names an object only where its id is whole as git names one - 40 lowercase hexadecimal
+    /// digits or 64, as its one owner tells (GitObjectId.IsWhole) - and anything else heading an answer - an id in
+    /// capitals, one digit short, none at all - names nothing, as git's own '&lt;name&gt; missing' does.
+    /// </summary>
+    [Theory]
+    [InlineData(40, '0', true)]
+    [InlineData(64, 'a', true)]
+    [InlineData(40, 'A', false)]
+    [InlineData(39, '0', false)]
+    [InlineData(0, '0', false)]
+    public async Task ABatchAnswersHeader_NamesAnObjectOnlyByItsWholeId(int digits, char digit, bool names)
+    {
+        var answers = new GitBatchAnswers(new StringReader($"{new string(digit, digits)} blob 3\nabc\n"));
+
+        Assert.Equal<(string, long)?>(names ? ("blob", 3) : null, await answers.NextAsync(Token));
     }
 
     /// <summary>
@@ -575,6 +628,175 @@ public sealed class GitClientHistoryTests
                 : at <= header.Length + size ? 'a'
                 : at == header.Length + size + 1 ? '\n'
                 : -1;
+    }
+
+    /// <summary>
+    /// A pack stopped as git writes it ends as the stop it is, though the file still held bytes back that a full disk refuses
+    /// as it closes: the pack is abandoned, and what closing it met is no failure to say over the stop. Red where the
+    /// file's closing raises over what ended the pack (GitClient.PackHistoryAsync).
+    /// </summary>
+    [Fact]
+    public async Task APackStoppedAsItIsWritten_EndsAsTheStop_WhateverClosingItsFileMeets()
+    {
+        using var temp = new TempDirectory();
+        using var stop = new CancellationTokenSource();
+        var harness = new HarnessFactory();
+        var full = new ProcessRunnerTests.DiskFull();
+        var files = new WritingTo(harness.FileSystem, new BufferedStream(full, 4096));
+        var git = new GitClient(
+            new PackingRunner(stream =>
+            {
+                stream.Write("PACK"u8);
+                stop.Cancel();
+                stop.Token.ThrowIfCancellationRequested();
+            }),
+            harness.Output,
+            WindowsDouble.Disks(),
+            localVariables: GitLocalVariables.Fixed(["GIT_DIR"]),
+            fileSystem: files);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => git.PackHistoryAsync(
+            temp.Path,
+            new GitHistoryWanted(new string('c', 40), Whole: false, GitHistoryWanted.DefaultObjectFormat, []),
+            null,
+            temp.Combine("packs"),
+            stop.Token));
+
+        // What was held back was tried as the file closed, and refused there.
+        Assert.Equal(1, full.Writes);
+    }
+
+    /// <summary>
+    /// A pack whose file cannot be opened, or cannot be put at its name once written, is the harness's own file failure (16),
+    /// naming the file it was written to, as one the disk cannot hold is; and one git ended short of the checksum every pack
+    /// ends with is no pack, said so with how many bytes came - git's failure, as the command it is (20). Red where either
+    /// file's failure escaped as it was raised, or a pack cut short was taken (GitClient.PackHistoryAsync).
+    /// </summary>
+    /// <param name="refused">What is refused: the file's opening, its putting at the pack's name, or nothing of a pack cut short.</param>
+    [Theory]
+    [InlineData("open")]
+    [InlineData("rename")]
+    [InlineData("short")]
+    public async Task APackThatCannotBeOpenedOrPutAtItsName_IsTheHarnesssOwnFileFailure_AndOneCutShortIsNone(string refused)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var git = new GitClient(
+            new PackingRunner(stream => stream.Write(refused == "short" ? "PACK"u8 : "PACK, its header, and a checksum of its own"u8)),
+            harness.Output,
+            WindowsDouble.Disks(),
+            localVariables: GitLocalVariables.Fixed(["GIT_DIR"]),
+            fileSystem: new PackRefused(harness.FileSystem, refused));
+        var commit = new string('c', 40);
+        var packs = temp.Combine("packs");
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(() => git.PackHistoryAsync(
+            temp.Path,
+            new GitHistoryWanted(commit, Whole: false, GitHistoryWanted.DefaultObjectFormat, []),
+            null,
+            packs,
+            Token));
+
+        Assert.Equal(
+            refused == "short"
+                ? (HarnessExit.CommandFailed, $"git packed {commit} for a copy of '{temp.Path}' and wrote no whole pack: 4 byte(s).")
+                : (HarnessExit.FileFailed, $"{commit} could not be packed for a copy of '{temp.Path}': '{Path.Combine(packs, "history.pack.writing")}' could not be written: {PackRefused.Said}"),
+            (failed.ExitCode, failed.Message));
+        Assert.DoesNotContain(Directory.GetFiles(packs), file => file.EndsWith(".pack", StringComparison.Ordinal));
+    }
+
+    /// <summary>A file system that will not open a pack's file, or put it at the pack's name, as <paramref name="refused"/> says.</summary>
+    private sealed class PackRefused(DssHarness.Core.FileSystem.IFileSystem inner, string refused) : PassThroughFileSystem(inner)
+    {
+        public const string Said = "The file is held by another process.";
+
+        public override Stream OpenToWrite(string path) => refused == "open" ? throw new IOException(Said) : base.OpenToWrite(path);
+
+        public override Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
+            => refused == "rename" ? Task.FromException(new IOException(Said)) : base.ReplaceFileAsync(source, destination, cancellationToken);
+    }
+
+    /// <summary>
+    /// A pack is named by the checksum it ends with, counted by its bytes and written whole, whatever the writes git's output
+    /// arrives in are cut into: one large one, one whose last is a single byte, one parting the checksum, and many of one
+    /// byte each. Red where the last bytes kept are not the pack's last (GitClient.PackWriting).
+    /// </summary>
+    /// <param name="last">How many bytes each write after the first holds, in order.</param>
+    [Theory]
+    [InlineData(new int[0])]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 13 })]
+    [InlineData(new[] { 70_000, 7 })]
+    [InlineData(new[] { 30, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 })]
+    public async Task APack_IsNamedByTheChecksumItEndsWith_HoweverItsWritesAreCut(int[] last)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+
+        // Each byte of the checksum its own, and none of it met before it: no other part of the pack reads as its name.
+        byte[] checksum = [.. Enumerable.Range(1, 20).Select(value => (byte)(0xE0 + value - 1))];
+        byte[] pack = [.. "PACK\0\0\0\u0002\0\0\0\u0001"u8, .. Enumerable.Range(0, 100_000).Select(value => (byte)(value % 200)), .. checksum];
+        var git = new GitClient(
+            new PackingRunner(stream =>
+            {
+                var at = pack.Length - last.Sum();
+
+                stream.Write(pack, 0, at);
+
+                foreach (var count in last)
+                {
+                    stream.Write(pack, at, count);
+                    at += count;
+                }
+            }),
+            harness.Output,
+            WindowsDouble.Disks(),
+            localVariables: GitLocalVariables.Fixed(["GIT_DIR"]),
+            fileSystem: harness.FileSystem);
+        var packs = temp.Combine("packs");
+        var name = Convert.ToHexStringLower(checksum);
+        var made = await git.PackHistoryAsync(
+            temp.Path,
+            new GitHistoryWanted(new string('c', 40), Whole: false, GitHistoryWanted.DefaultObjectFormat, []),
+            null,
+            packs,
+            Token);
+
+        Assert.Equal(new GitHistoryPack(Path.Combine(packs, $"history-{name}.pack"), name, pack.Length), made);
+        Assert.Equal(pack, await File.ReadAllBytesAsync(made.File, Token));
+        Assert.Equal([made.File], Directory.GetFiles(packs));
+    }
+
+    /// <summary>A git whose packing writes what it is given to the stream the packing names, and whose every other command answers nothing.</summary>
+    /// <param name="pack">Writes the pack.</param>
+    private sealed class PackingRunner(Action<Stream> pack) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request.StandardOutputTo is { } stream)
+            {
+                try
+                {
+                    pack(stream);
+                }
+                catch (OperationCanceledException ex)
+                {
+                    return Task.FromException<ProcessResult>(ex);
+                }
+            }
+
+            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
+    }
+
+    /// <summary>The real file system, save that every file opened to be written is <paramref name="stream"/>.</summary>
+    private sealed class WritingTo(DssHarness.Core.FileSystem.IFileSystem inner, Stream stream) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenToWrite(string path) => stream;
     }
 
     /// <summary>The lines of a diff that remove or add a line: not its parts' headers.</summary>

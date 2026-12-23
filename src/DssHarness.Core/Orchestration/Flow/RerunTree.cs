@@ -79,7 +79,10 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// <param name="without">What the item changed itself, its sides among it (<see cref="ItemChanges.OfAsync"/>).</param>
     /// <param name="rules">The repository's rules of an anchor id, which an anchor registry's rows are taken out by.</param>
     /// <param name="cancellationToken">Stops the making, the reads and the writes between paths.</param>
-    /// <exception cref="HarnessException">The copy could not be made, or git could not list what differs from the commit.</exception>
+    /// <exception cref="HarnessException">
+    /// The copy could not be made - by the code its making answered, a place the walk could not see past that stopped it
+    /// part way (13) kept as the cause - or git could not list what differs from the commit.
+    /// </exception>
     public Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, ItemOwnChanges without, AnchorIdRules rules, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(without);
@@ -100,7 +103,10 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// <param name="without">What each item changed itself, its sides among it.</param>
     /// <param name="rules">The repository's rules of an anchor id, which an anchor registry's rows are taken out by.</param>
     /// <param name="cancellationToken">Stops the making, the reads and the writes between paths.</param>
-    /// <exception cref="HarnessException">The copy could not be made, or git could not list what differs from the commit.</exception>
+    /// <exception cref="HarnessException">
+    /// The copy could not be made - by the code its making answered, a place the walk could not see past that stopped it
+    /// part way (13) kept as the cause - or git could not list what differs from the commit.
+    /// </exception>
     public async Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, IReadOnlyList<ItemOwnChanges> without, AnchorIdRules rules, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
@@ -125,7 +131,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         var sides = new Dictionary<string, List<(string Item, ItemFileSides Side)>>(StringComparer.Ordinal);
 
         foreach (var (item, side) in without
-            .SelectMany(item => item.Sides.Select((side, at) => (Item: item.Item, Side: side, At: at)))
+            .SelectMany(item => item.Sides.Select((side, at) => (Item: item.Spelling, Side: side, At: at)))
             .OrderByDescending(each => each.Side.Place)
             .ThenByDescending(each => each.At)
             .Select(each => (each.Item, each.Side)))
@@ -215,7 +221,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             copy,
             taken,
             [.. untaken.OrderBy(path => path.Path, StringComparer.Ordinal)],
-            untold.Count == 0 ? null : string.Join("; ", untold));
+            untold.Count == 0 ? null : ReportText.Apart(untold));
     }
 
     /// <summary>
@@ -243,7 +249,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         {
             var file = Path.Combine(directory, lookup.Name);
 
-            if (fileSystem.FileExists(file))
+            if (fileSystem.IsFileOrUnlooked(file))
             {
                 if (!GoesOn(lookup, file))
                 {
@@ -263,9 +269,9 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         {
             var file = Path.Combine(directory, lookup.Name);
 
-            if (fileSystem.FileExists(file))
+            if (fileSystem.IsFileOrUnlooked(file))
             {
-                return (Path.GetRelativePath(root, file).Replace('\\', '/'), imported);
+                return (PathContainment.Forward(Path.GetRelativePath(root, file)), imported);
             }
 
             if (string.Equals(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), root, platform.PathComparison))
@@ -287,7 +293,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         {
             return lookup.GoesOn(() => fileSystem.ReadAllText(file));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return true;
         }
@@ -338,6 +344,11 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// <param name="agent">The agent whose tree's copy it is; null for the main tree's.</param>
     /// <param name="cancellationToken">The step's stop, which ends the wait for the main tree's lock alone.</param>
     /// <exception cref="OperationCanceledException">The stop ended the wait, and nothing was taken away.</exception>
+    /// <exception cref="HarnessException">
+    /// The taking away stopped part way at a place the walk could not see past (<see cref="CommandOutcome.Untold"/>): raised
+    /// in the removal's own code and words - what it left, the place, and how to finish it - the place carried on
+    /// (<see cref="KnownCauses.RefusalOf"/>), never said as a copy left, to end the step naming the place.
+    /// </exception>
     public async Task<string?> TakeAwayAsync(OrchestratorLayout layout, string main, string? agent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
@@ -350,15 +361,20 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         {
             try
             {
-                if (!fileSystem.DirectoryExists(copy) && await worktrees.FindCopyAsync(main, copy, CancellationToken.None).ConfigureAwait(false) is null)
+                if (!fileSystem.StandsAtNameOrUnlooked(copy) && await worktrees.FindCopyAsync(main, copy, CancellationToken.None).ConfigureAwait(false) is null)
                 {
                     return null;
                 }
 
                 var removed = await worktrees.RemoveCopyAsync(main, copy).ConfigureAwait(false);
+
+                // A place that stopped the removal part way is raised in its own words - what it left, the place, and how to
+                // finish it - the place carried on.
+                removed.Outcome.RaiseUntold();
+
                 left = removed.Succeeded ? null : removed.Outcome.Message.TrimEnd('.');
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode) && ex.Untold is null)
             {
                 left = $"whether git records a copy there could not be told: {ex.Message.TrimEnd('.')}";
             }
@@ -422,9 +438,9 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
 
             if (!made.Succeeded)
             {
-                throw new HarnessException(
-                    made.Outcome.ExitCode,
-                    $"The copy red tests are run again in could not be made of commit {ReportText.Commit(commit)}: {made.Outcome.Message.TrimEnd('.')}.");
+                throw KnownCauses.RefusalOf(
+                    made.Outcome,
+                    $"The copy red tests are run again in could not be made of commit {ReportText.Commit(commit)}: {ReportText.Sentence(made.Outcome.Message)}");
             }
         }
     }
@@ -434,7 +450,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// <paramref name="keepIn"/> where a side is to be taken out of it, so the take-out reads the run's own copy and never the
     /// tree again - or null for no file there, a directory or what lies below a link among it; or why it cannot be read.
     /// </summary>
-    private async Task<(ViewFile? Held, string? Unread)> HeldAsync(string tree, string path, string? keepIn, CancellationToken cancellationToken)
+    internal async Task<(ViewFile? Held, string? Unread)> HeldAsync(string tree, string path, string? keepIn, CancellationToken cancellationToken)
     {
         var file = Path.Combine(tree, path);
 
@@ -469,11 +485,11 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
                 var kept = Path.Combine(keepIn, Guid.NewGuid().ToString("N"));
                 FileContent copied = default;
 
-                fileSystem.WriteAtomic(kept, into => copied = VerifiedFileCopy.Hashed(read, into, cancellationToken));
+                fileSystem.WriteAtomic(kept, into => copied = VerifiedFileCopy.Hashed(read, into, cancellationToken), cancellationToken);
                 return (new ViewFile(kept, copied.Content, executable), null);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return (null, $"the tree's '{path}' could not be read: {ex.Message.TrimEnd('.')}");
         }
@@ -502,7 +518,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             {
                 await git.CheckOutAtAsync(copy, commit, checkedOut, cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {
                 untaken.AddRange(checkedOut.Select(path => new RerunUntaken(path, $"the copy's '{path}' could not be put back as its commit holds it: {ex.Message.TrimEnd('.')}")));
             }
@@ -530,9 +546,9 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             }
 
             UnfollowedFiles.Delete(fileSystem, copy, file);
-            fileSystem.RemoveEmptiedDirectories(copy, Path.GetDirectoryName(file), platform.PathComparison);
+            fileSystem.RemoveEmptiedDirectories(copy, Path.GetDirectoryName(file));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             untaken.Add(new RerunUntaken(path, $"the copy's '{path}' could not be removed: {ex.Message.TrimEnd('.')}"));
         }
@@ -562,14 +578,14 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             else if (kind == PathKind.Directory)
             {
                 // A directory the removals emptied, standing where the file goes, makes room for it.
-                fileSystem.RemoveEmptiedDirectories(copy, file, platform.PathComparison);
+                fileSystem.RemoveEmptiedDirectories(copy, file);
             }
 
             _ = holds.Root is { } root
                 ? await VerifiedFileCopy.CopyUnfollowedAsync(fileSystem, root, holds.File, copy, file, holds.Digest, cancellationToken).ConfigureAwait(false)
                 : await VerifiedFileCopy.RewriteUnfollowedAsync(fileSystem, holds.File, copy, file, holds.Digest, holds.Executable, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             untaken.Add(new RerunUntaken(path, $"the copy's '{path}' could not be written: {ex.Message.TrimEnd('.')}"));
         }

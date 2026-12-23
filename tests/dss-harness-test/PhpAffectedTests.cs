@@ -76,7 +76,7 @@ public sealed class PhpAffectedTests
 
         Assert.Equal(
             [
-                Path("schemas/a.json", 3), Path("b/b.json", 4), Path("data", 5, within: "**/c.json"), Path("d", 6, beside: true, within: "**/*.json"),
+                Path("schemas/a.json", 3, open: true), Path("b/b.json", 4, open: true), Path("data", 5, within: "**/c.json"), Path("d", 6, beside: true, within: "**/*.json"),
                 Path("logs", 7, within: "**"), Path(".", 8, beside: true, within: "**/*Test.php"), Path("k", 10, within: "**/k.json"),
             ],
             extract.Paths);
@@ -90,7 +90,7 @@ public sealed class PhpAffectedTests
         // The variable a ${name} reads by its name is no constant of the code's.
         Assert.Equal(["getcwd", "Name"], extract.References.Select(reference => reference.Name));
 
-        static ExtractPath Path(string names, int line, bool beside = false, string? within = null) => new(names, line) { Node = "php:computed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, bool beside = false, string? within = null, bool open = false) => new(names, line) { Node = "php:computed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -126,13 +126,13 @@ public sealed class PhpAffectedTests
         Assert.Equal(
             [
                 Path("cases", 6, "**", beside: true), Path("b", 7, "**"), Path("c/c", 8, "**"), Path("fixtures", 9, "**"), Path("lang/en", 10, "*"), Path("views", 11, "**"),
-                Path("sql", 12, "*.sql", beside: true), Path("pages", 13, "*.yaml"), Path("img", 14, "**/*.*"),
+                Path("sql", 12, "*.sql", beside: true), Path("pages", 13, "*.yaml", open: true), Path("img", 14, "**/*.*"),
                 Path(".", 15, "**", beside: true), Path("..", 16, "**", beside: true), Path("lang", 17, "*.php"),
             ],
             extract.Paths);
         Assert.All(Joined(extract), literal => Assert.True(literal.Joined, literal.Value));
 
-        static ExtractPath Path(string names, int line, string within, bool beside = false) => new(names, line) { Node = "php:App.listed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, string within, bool beside = false, bool open = false) => new(names, line) { Node = "php:App.listed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -196,7 +196,7 @@ public sealed class PhpAffectedTests
             extract.Imports);
         Assert.Equal([new ExtractPath("commands", 5) { Beside = true, Within = "**/*.php" }], extract.Paths);
         Assert.Equal([("/commands/", true), (".php", true)], Joined(extract));
-        Assert.Equal([new ExtractDynamic(5, "an inclusion of a file whose path the code computes", PhpReading.UnfollowedInclude) { Reflects = true }], extract.Dynamic);
+        Assert.Equal([new ExtractDynamic(5, "an inclusion of a file whose path the code computes", PhpReading.UnfollowedInclude)], extract.Dynamic);
 
         Assert.Equal(
             [("file:lib/a.php", 4, CodeConfidences.Unique)],
@@ -263,7 +263,7 @@ public sealed class PhpAffectedTests
     /// <summary>
     /// An attribute is the class's the file says it names - by a <c>use</c> of it, under another name, in a group or of the
     /// namespace above it, or written out - and says what PHPUnit's or PHP's of its last name says only where it is that
-    /// one: another library's, the global namespace's and the file's own namespace's each hand their test on, and no more.
+    /// one: another library's, the global namespace's and the file's own namespace's say nothing of it.
     /// One the file says nothing of is told by its name.
     /// </summary>
     [Fact]
@@ -302,7 +302,6 @@ public sealed class PhpAffectedTests
         Assert.Equal(
             [Row("testRouted"), Row("testUnits", tags: "a,small,T-1,b,c"), Row("testOthers"), Row("testWritten"), Row("testUnsaid", title: "Is told by its name", tags: "large")],
             RunnerTestRow.Of(extract));
-        Assert.Equal(["testRouted", "testOthers", "testWritten", "others", "prepares"], extract.Nodes.Where(node => node.Found).Select(node => node.Name));
         Assert.DoesNotContain(extract.Nodes, node => node.WithHolder);
         Assert.Equal(
             [("overrides", CodeEdgeKinds.Overrides)],
@@ -310,63 +309,6 @@ public sealed class PhpAffectedTests
 
         static RunnerTestRow Row(string name, string? title = null, string? tags = null)
             => new($"php:Tests.CartTest.{name}", CodeTestFrameworks.PhpUnit, name, Title: title, ByType: true, Tags: tags);
-    }
-
-    /// <summary>
-    /// An annotation is read in the one comment PHP gives of its declaration - the last that <c>/**</c> and white space
-    /// begin, above its attributes or below them - by the class it names, where the file says which. One whose name the
-    /// file says nothing of, and a note, a documentation's tag or a word only describes by, hands nothing on, whatever
-    /// follows it; nor does a name that does not begin its line, or that anything but its arguments follows.
-    /// </summary>
-    [Theory]
-    [InlineData("/** @Route */", true)]
-    [InlineData("/** @Route (\"/a\") */", true)]
-    [InlineData("/** @\\Route */", true)]
-    [InlineData("/** @OA\\Get */", true)]
-    [InlineData("/** @Author */", true)]
-    [InlineData("/** @Deprecated */", true)]
-    [InlineData("/** @Target(\"CLASS\") */", false)]
-    [InlineData("/** @On(\"CLASS\") */", false)]
-    [InlineData("/** @\\Deprecated */", false)]
-    [InlineData("/** @NoDiscard */", false)]
-    [InlineData("/** @Copyright */", false)]
-    [InlineData("/** @InheritDoc */", false)]
-    [InlineData("/** @SuppressWarnings(PHPMD) */", false)]
-    [InlineData("/** @TODO */", false)]
-    [InlineData("/** @TODO (A-1) write it */", false)]
-    [InlineData("/** @Todo(A-1) */", false)]
-    [InlineData("/** @FIXME */", false)]
-    [InlineData("/** @XXX */", false)]
-    [InlineData("/** @HACK */", false)]
-    [InlineData("/** @NOTE */", false)]
-    [InlineData("/** Ask @Route */", false)]
-    [InlineData("/** @Route is one. */", false)]
-    [InlineData("/** @route */", false)]
-    [InlineData("/**@Route */", false)]
-    [InlineData("/*  @Route */", false)]
-    [InlineData("//  @Route", false)]
-    [InlineData("#   @Route", false)]
-    [InlineData("/** @Route */\n/** Runs. */", false)]
-    [InlineData("/** Runs. */\n/** @Route */\n// Once.", true)]
-    [InlineData("/** @Route */\n#[Pure]", true)]
-    [InlineData("/** @Route */\n#[Pure]\n/** Runs. */", false)]
-    [InlineData("/** Runs. */\n#[Pure]\n/** @Route */", true)]
-    [InlineData("/** @Route */\n\n#[Pure]\n\n", true)]
-    public void AnAnnotation_IsOneOfItsDocumentation_ByTheClassItNames(string above, bool found)
-    {
-        var extract = Read("src/a.php", $$"""
-            <?php
-            namespace App;
-            use Acme\{Author, Deprecated};
-            use Doctrine\Common\Annotations\Annotation\Target as On;
-            use JetBrains\PhpStorm\Pure;
-            use OpenApi\Annotations as OA;
-
-            {{above}}
-            function a() {}
-            """);
-
-        Assert.Equal(found, Assert.Single(extract.Nodes, node => node.Name == "a").Found);
     }
 
     /// <summary>
@@ -501,29 +443,6 @@ public sealed class PhpAffectedTests
     }
 
     /// <summary>
-    /// No value is made of an interface, a trait or an abstract class itself, and one is of any other class, whatever else
-    /// it says, and of an enum.
-    /// </summary>
-    [Fact]
-    public void ATypeNoValueIsMadeOf_SaysSo()
-    {
-        var extract = Read("src/types.php", """
-            <?php
-            interface Opens {}
-            trait Keeps {}
-            abstract class Base {}
-            abstract readonly class Held {}
-            enum Suit { case Hearts; }
-            class Plain extends Base {}
-            final readonly class Last {}
-            """);
-
-        Assert.Equal(
-            [("Opens", true), ("Keeps", true), ("Base", true), ("Held", true), ("Suit", false), ("Plain", false), ("Last", false)],
-            extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Type).Select(node => (node.Name, node.Unmade)));
-    }
-
-    /// <summary>
     /// A class that extends a TestCase, or is named for a test and extends a class, is a test class others are built on;
     /// any other that extends a class may be one, and so may its tests, which the linker finds to be where a test class is
     /// among its bases, in whatever file; a trait's are a test class's that uses it. A class that extends none, an interface
@@ -606,7 +525,8 @@ public sealed class PhpAffectedTests
     /// <summary>
     /// What PHP, PHPUnit and Laravel call with no name of it written runs with its type: a constructor, a destructor and
     /// every other method whose name begins with <c>__</c>, anywhere; a method of PHP's own interfaces, in a type built on
-    /// another or a trait; what stands around a class's tests, by its name or its mark; and a trait's method named for it.
+    /// another or a trait; what stands around a class's tests, by its name or its mark; and a trait's method named for it, by PHP's
+    /// rule of a class's name - the letters A to Z alone in any case, so <c>bootäpfel</c> is not named for <c>Äpfel</c>.
     /// </summary>
     [Fact]
     public void WhatRunsWithItsType_SaysSo()
@@ -637,6 +557,11 @@ public sealed class PhpAffectedTests
                 public function database(): void {}
                 public function seed(): void {}
             }
+            trait Äpfel
+            {
+                public function bootÄPFEL(): void {}
+                public function bootäpfel(): void {}
+            }
             class Plain
             {
                 public function __toString(): string { return ''; }
@@ -649,62 +574,9 @@ public sealed class PhpAffectedTests
         Assert.Equal(
             [
                 "php:Built.__construct", "php:Built.__destruct", "php:Built.__get", "php:Built.setUpBeforeClass", "php:Built.SetUp", "php:Built.prepare", "php:Built.done",
-                "php:Built.offsetGet", "php:Counted.count", "php:Database.setUpDatabase", "php:Database.getIterator", "php:Database.tearDown", "php:Plain.__toString",
+                "php:Built.offsetGet", "php:Counted.count", "php:Database.setUpDatabase", "php:Database.getIterator", "php:Database.tearDown", "php:Äpfel.bootÄPFEL", "php:Plain.__toString",
             ],
             extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()));
-    }
-
-    /// <summary>
-    /// A class, a method or a function an attribute marks, or an annotation written as a class's name, is found by code that
-    /// does not name it - one named as PHPUnit's is, whose value stands in parentheses, among them; but not for PHP's own
-    /// attributes, PHPUnit's and PhpStorm's, a documentation's tag, an annotation that only describes, nor a word of the
-    /// comment's own.
-    /// </summary>
-    [Fact]
-    public void AMarkThatHandsADeclarationOn_SaysItIsFound_AndOneThatDescribesItDoesNot()
-    {
-        var extract = Read("src/Run.php", """
-            <?php
-            namespace App;
-            use JetBrains\PhpStorm\Pure;
-            use PHPUnit\Framework\Attributes\CoversNothing;
-            use Symfony\Component\Routing\Attribute\Route;
-
-            #[AsCommand('run')]
-            class Run
-            {
-                #[\Override, Route('/a')]
-                public function attributed() {}
-                /** @Route("/b") */
-                public function annotated() {}
-                /**
-                 * @ORM\PostLoad
-                 */
-                public function loaded() {}
-                #[Pure] #[\ReturnTypeWillChange]
-                public function pure() {}
-                #[CoversNothing, Test, DataProvider('rows')]
-                public function tested() {}
-                /** @Group("admins") */
-                public function grouped() {}
-                /** @internal */
-                public function inner() {}
-                /** Ask @Someone */
-                public function asked() {}
-                /** @Someone of the team wrote this. */
-                public function written() {}
-                /** @SuppressWarnings(PHPMD) */
-                public function quiet() {}
-            }
-            #[\Attribute(\Attribute::TARGET_CLASS)]
-            class Marked {}
-            #[Listens]
-            function heard() {}
-            """);
-
-        Assert.Equal(
-            ["php:App.Run", "php:App.Run.attributed", "php:App.Run.annotated", "php:App.Run.loaded", "php:App.Run.grouped", "php:App.heard"],
-            extract.Nodes.Where(node => node.Found).Select(node => node.Id.Whole()));
     }
 
     /// <summary>
@@ -749,11 +621,11 @@ public sealed class PhpAffectedTests
 
         Assert.Equal(
             [
-                .. Enumerable.Range(4, 9).Select(line => (line, PhpReading.VariableCall, true)),
-                .. Enumerable.Range(13, 5).Select(line => (line, PhpReading.Reflection, true)),
-                .. Enumerable.Range(19, 5).Select(line => (line, PhpReading.VariableCall, false)),
+                .. Enumerable.Range(4, 9).Select(line => (line, PhpReading.VariableCall)),
+                .. Enumerable.Range(13, 5).Select(line => (line, PhpReading.Reflection)),
+                .. Enumerable.Range(19, 5).Select(line => (line, PhpReading.VariableCall)),
             ],
-            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind, dynamic.Reflects)));
+            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind)));
         Assert.Equal("a property the code names by the variable $n", extract.Dynamic[4].Why);
         Assert.Equal("a property the code names in braces", extract.Dynamic[5].Why);
         Assert.Equal("a new ReflectionClass, which looks into what is declared", extract.Dynamic[9].Why);
@@ -791,7 +663,7 @@ public sealed class PhpAffectedTests
         Assert.Equal(
             [
                 new ExtractDynamic(6, "a call through call_user_func", PhpReading.VariableCall),
-                new ExtractDynamic(7, "a call of method_exists of a name the code computes", PhpReading.Reflection) { Reflects = true },
+                new ExtractDynamic(7, "a call of method_exists of a name the code computes", PhpReading.Reflection),
                 new ExtractDynamic(8, "a call through call_user_func_array", PhpReading.VariableCall),
             ],
             extract.Dynamic);
@@ -878,8 +750,8 @@ public sealed class PhpAffectedTests
         Assert.Equal(["add", "with", "group"], Calls(extract, "'Cart'.'adds'"));
         Assert.Equal(["expect", "stay", "depends"], Calls(extract, "'Cart'.\"of $kind\".'stays'"));
         Assert.Equal(
-            [(16, PhpReading.Reflection, true), (17, PhpReading.Reflection, true)],
-            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind, dynamic.Reflects)));
+            [(16, PhpReading.Reflection), (17, PhpReading.Reflection)],
+            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind)));
         CodeGraphContract.Signed(new PhpExtractor(), extract, "tests/CartTest.php");
         Assert.Null(extract.Problem("php", CodeFileText.Lines(Text).Count));
 
@@ -1151,7 +1023,7 @@ public sealed class PhpAffectedTests
     {
         var help = new PhpExtractor().Help;
 
-        Assert.Equal(7, new PhpExtractor().Version);
+        Assert.Equal(9, new PhpExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
@@ -1226,5 +1098,5 @@ public sealed class PhpAffectedTests
 
     /// <summary>The files linked together, each read by PHP's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))]));
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))], TreeRoots.Any));
 }

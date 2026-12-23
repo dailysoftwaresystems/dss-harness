@@ -8,8 +8,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// The run one operation's command reached, once it did: told by the commands of a run (<see cref="FlowService"/>) the
 /// moment the run's record is there for them - a resume's or an answer's run found, a start's run made - and read by what
 /// the operation leaves at its end (<see cref="FlowOutputLogs"/>), however the command then ended, a defect it threw
-/// included, where nothing else would say which run a start without <c>--run</c> named; and the masks each session of the
-/// run the command drove kept its records through (<see cref="SessionMasks"/>), which the output logs are masked by.
+/// included, where nothing else would say which run a start without <c>--run</c> named; and the masks the output logs are
+/// masked by (<see cref="SessionMasks"/>): the command's own, built as it read the repository's configuration, and those each
+/// session of the run it drove kept its records through.
 /// </summary>
 /// <remarks>One per operation, as every service of an operation is; what it holds is that operation's alone.</remarks>
 public sealed class FlowRunReached
@@ -17,6 +18,9 @@ public sealed class FlowRunReached
     private readonly Lock _gate = new();
     private readonly List<SessionMasks> _sessions = [];
     private (HarnessLayout Repository, OrchestratorLayout Run)? _reached;
+
+    /// <summary>Whether the operation leaves output logs at its end, so its command builds a mask for them before it does anything of a run.</summary>
+    public bool LeavesLogs { get; init; }
 
     /// <summary>The repository and the run the command reached; null until it reached one.</summary>
     public (HarnessLayout Repository, OrchestratorLayout Run)? Reached
@@ -44,8 +48,8 @@ public sealed class FlowRunReached
         }
     }
 
-    /// <summary>Tells that a session the command drove keeps its records through <paramref name="masks"/>, from its beginning.</summary>
-    /// <param name="masks">The session's masks.</param>
+    /// <summary>Tells that the command, or a session it drove from its beginning, keeps what it leaves through <paramref name="masks"/>.</summary>
+    /// <param name="masks">The masks.</param>
     public void Masked(SessionMasks masks)
     {
         ArgumentNullException.ThrowIfNull(masks);
@@ -57,9 +61,9 @@ public sealed class FlowRunReached
     }
 
     /// <summary>
-    /// What the command's sessions masked their records of: every secret each held, as one mask - null where they held none
-    /// - and, where no session could build the mask of the secrets its configuration appoints, why; null where the command
-    /// began no session, so no record of it was masked of anything.
+    /// What the command and its sessions masked: every secret each held, as one mask - null where they held none - and, where
+    /// none could build the mask of the secrets its configuration appoints, why; null where the command ended before it read
+    /// a configuration.
     /// </summary>
     public (ActionValues? Mask, string? Unbuilt)? Masks()
     {

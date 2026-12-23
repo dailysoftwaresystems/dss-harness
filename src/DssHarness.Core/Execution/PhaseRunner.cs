@@ -40,6 +40,19 @@ public sealed record PhaseRequest
     public IReadOnlyDictionary<string, string?> Environment { get; init; }
         = new Dictionary<string, string?>(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The parsers the phase's log is read by (<see cref="PhaseParsers"/>), as its caller chose them: kept with the record of
+    /// the phase, for whoever reads its log while it runs or after. <see langword="null"/> where its caller chose none, and
+    /// what its log says of its tests is then untold.
+    /// </summary>
+    public IReadOnlyList<IResultParser>? Reads { get; init; }
+
+    /// <summary>
+    /// Which of its leg's tests the phase runs, and the result files it leaves, for whoever counts them from the record of
+    /// the phase; <see langword="null"/> where it runs none as the leg's.
+    /// </summary>
+    public PhaseTests? Tests { get; init; }
+
     /// <summary>Directories put around the PATH the command runs with, and looks its program up on: raised ahead of it, or appended.</summary>
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
@@ -190,6 +203,26 @@ public sealed record PhaseRequest
     /// as on every other way out. <see langword="null"/> where nothing is told.
     /// </summary>
     public Func<Admission?, CancellationToken, Task>? Starting { get; init; }
+
+    /// <summary>
+    /// Told what the phase says beside its log that could not be told - a line of its child's output echoed where verbose, a
+    /// warning, what giving its process slot back says - and why, each in the order it was said, once the phase has ended
+    /// however it ended: for work that goes on whatever telling a line raises, as the bringing down of a set-up does.
+    /// <see langword="null"/> raises them together once the phase has ended, a place above the others, beside what ended it where something did. Either way
+    /// no such line ends the phase part way: its child runs on, its log is kept whole, and its slot is given back. Given, it
+    /// is told as well what the phase's own files could not hold - its log above all: its directory, its making, its header,
+    /// a line of the child's or how it ended - once each file, with why, from the first that could not be written: the child
+    /// runs all the same, and the phase's result is what its exit and its output say. <see langword="null"/> has such a
+    /// failure be the phase's own, raised where it is met, for a phase nobody could read is no evidence.
+    /// </summary>
+    public Action<string, Exception>? Unsaid { get; init; }
+
+    /// <summary>
+    /// Told the phase's result as soon as it has one, before its process slot is given back and what could not be told is
+    /// answered - either of which may raise in its place, where nothing takes what it says (<see cref="Unsaid"/>): for a
+    /// caller that says how its program ended whatever was met after it. <see langword="null"/> where nothing is told.
+    /// </summary>
+    public Action<PhaseResult>? Ended { get; init; }
 }
 
 /// <summary>
@@ -231,7 +264,8 @@ public sealed class PhaseRunner(
 
     /// <summary>
     /// The wall clock, read as a phase starts and ends so a step in it can be told from the phase's
-    /// own duration: the system's, unless a test needs one that steps.
+    /// own duration: the system's, unless a test needs one that steps. Its timestamps are the monotonic
+    /// clock's, which each write to a phase's log is stamped with (<see cref="PhaseClock"/>).
     /// </summary>
     private readonly TimeProvider _wallClock = wallClock ?? TimeProvider.System;
 
@@ -256,43 +290,129 @@ public sealed class PhaseRunner(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var (success, timings) = Patterns(request.Leg, request.Phase, request.SuccessPattern, request.TimingPatterns);
+        var patterns = Patterns(request.Leg, request.Phase, request.SuccessPattern, request.TimingPatterns);
 
         // The phase's process slot, where it takes one: before anything of it is written, so a phase its machine does not let
         // start leaves no log, and given back on every way out of here.
-        using var slot = request.ProcessSlot is { } take ? await take(cancellationToken).ConfigureAwait(false) : null;
+        var slot = request.ProcessSlot is { } take ? await take(cancellationToken).ConfigureAwait(false) : null;
+        var said = new LinesSaid(request);
+
+        // What ended the phase, where something did: what a line of it that could not be told raised is raised beside it.
+        Exception? ending = null;
+
+        // Who is told of it beside its log, while the work it is part of holds one; and whether it was told that it began.
+        var watch = PhaseWatch.Current;
+        var watched = false;
+
+        try
+        {
+            var result = await RunAsync(
+                    request,
+                    patterns,
+                    slot,
+                    said,
+                    (logged, stamped, from) =>
+                    {
+                        watched = watch is not null;
+                        watch?.Began(request, logged, stamped, from);
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            watched = false;
+            watch?.Ended(request, result.Stopped == PhaseStop.None ? result.ExitCode : null, result.Stopped, result.Duration);
+
+            request.Ended?.Invoke(result);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            ending = ex;
+
+            if (watched)
+            {
+                watch!.Cut(request);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (slot is not null)
+            {
+                said.Say(() => "what giving its process slot back said", slot.Dispose, slot: true);
+            }
+
+            said.Ended(ending);
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="request"/> as <see cref="RunAsync(PhaseRequest, CancellationToken)"/> does, by its compiled
+    /// <paramref name="patterns"/>, <paramref name="slot"/> held: each line it says beside its log told through
+    /// <paramref name="said"/>, which raises none of them while it runs; <paramref name="began"/> is told once its log is open,
+    /// its header written, whether that log and its stamp record took what they were given, and where in the log the child's lines begin.
+    /// </summary>
+    private async Task<PhaseResult> RunAsync(
+        PhaseRequest request,
+        (Regex? Success, IReadOnlyList<(string Pattern, Regex Regex)> Timings) patterns,
+        Admission? slot,
+        LinesSaid said,
+        Action<bool, bool, long> began,
+        CancellationToken cancellationToken)
+    {
+        var (success, timings) = patterns;
 
         if (slot?.Refusal is { } refusal)
         {
             throw new ProcessSlotRefusedException(request.Leg, request.Phase, refusal);
         }
 
-        var directory = Path.GetDirectoryName(Path.GetFullPath(request.LogFile));
-        if (!string.IsNullOrEmpty(directory))
-        {
-            _fileSystem.CreateDirectory(directory);
-        }
+        // Its files, each made and written through one hand (KeptFile): its log; what the child writes to stderr, kept apart
+        // beside the log where the phase asks, as the log is kept and closed by the same exit line, for the log weaves the two
+        // streams in an order two pipes read apart give no ground to trust; and its timing record.
+        using var log = new KeptFile(request, "its log", request.LogFile, said);
 
-        // FileShare.ReadWrite, and flushed per line: a phase that hangs must have a readable log
-        // while it is hanging, which is the only evidence of what it was doing.
-        await using var log = new StreamWriter(
-            new FileStream(request.LogFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite),
-            Utf8NoBom)
-        {
-            AutoFlush = true,
-            NewLine = LogLineEnding,
-        };
+        string Printed() => $"what '{request.Phase}' printed";
 
-        // What the child writes to stderr, kept apart beside the log where the phase asks, as the log is kept and closed by
-        // the same exit line: the log weaves the two streams in an order two pipes read apart give no ground to trust.
-        var errorsFile = request.ErrorsApart ? PhaseLogs.ErrorsOf(request.LogFile) : null;
-        await using var errorsApart = errorsFile is null
-            ? null
-            : new StreamWriter(new FileStream(errorsFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), Utf8NoBom)
+        log.Open(
+            Printed,
+            () =>
             {
-                AutoFlush = true,
-                NewLine = LogLineEnding,
-            };
+                var directory = Path.GetDirectoryName(Path.GetFullPath(request.LogFile));
+
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    _fileSystem.CreateDirectory(directory);
+                }
+
+                return _fileSystem.OpenToWrite(request.LogFile);
+            });
+
+        var errorsFile = request.ErrorsApart ? PhaseLogs.ErrorsOf(request.LogFile) : null;
+        using var errorsApart = errorsFile is null ? null : new KeptFile(request, "the log of its error output", errorsFile, said);
+
+        errorsApart?.Open(Printed, () => _fileSystem.OpenToWrite(errorsFile!));
+
+        // When each write to the log was made, for whatever asks how long a line of it has stood. No evidence of the phase:
+        // where it cannot be written the phase goes on and says so, and what reads it says the times untold.
+        var clockFile = PhaseLogs.ClockOf(request.LogFile);
+        using var stamps = new KeptFile(request, "its stamp record", clockFile, said, StampsUnwritten);
+
+        string Stamped() => $"when '{request.Phase}' printed its lines";
+
+        void StampsUnwritten(string what, Exception why) => Warn($"{request.Leg}: {what}: {ReportText.Sentence(why.Message)}");
+
+        stamps.Open(Stamped, () => _fileSystem.OpenToWrite(clockFile));
+
+        // Said under the gate, once the log took a write whole: one that ended the log's writing has no place in it to stamp.
+        void Stamp()
+        {
+            if (log.Whole)
+            {
+                stamps.Write(Stamped, record => PhaseClock.Write(record.BaseStream, log.At, PhaseClock.Now(_wallClock)));
+            }
+        }
 
         var gate = new Lock();
         // Silence is the child's, so the clock is told when the child starts. Everything before that
@@ -304,19 +424,29 @@ public sealed class PhaseRunner(
         // Every timing mark goes to the record beside the log as it is found, and nothing of them is held: a pattern that
         // matches every line of a flood costs the record its lines and the phase nothing.
         var timingRecord = timings.Count == 0 ? null : PhaseTimings.RecordOf(request.LogFile);
-        await using var marks = timingRecord is null
-            ? null
-            : new FileStream(timingRecord, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-        var reading = new Reading(success, timings, marks is null ? null : new JsonLineWriter(marks));
+        using var marks = timingRecord is null ? null : new KeptFile(request, "its timing record", timingRecord, said);
+
+        string Marked() => $"what the timing patterns of '{request.Phase}' matched";
+
+        marks?.Open(Marked, () => _fileSystem.OpenToWrite(timingRecord!));
+
+        var reading = new Reading(success, timings, marks is null ? null : mark => marks.Write(Marked, record => new JsonLineWriter(record.BaseStream).Write(mark)));
         var callback = new LineCallback(request.OnLine);
         var errorCallback = request.OnErrorLine is { } errors ? new LineCallback(errors) : callback;
 
         // Where the child's own lines begin: what is above is the header this run wrote, and a header
         // that echoes the command line contains the pattern whenever the command does.
-        var start = WriteHeader(log, gate, request, _wallClock.GetUtcNow());
+        var start = WriteHeader(log, Printed, gate, request, _wallClock.GetUtcNow(), Stamp);
+
+        began(log.Whole, stamps.Whole, start);
+
+        // How many lines it has printed: what names the one its echo could not tell, or its log does not hold.
+        var printed = 0L;
 
         void Line(string raw, bool error)
         {
+            long at;
+
             clock.Saw();
 
             // Redacted before the line reaches anything that keeps or shows it, not after. A phase
@@ -330,11 +460,13 @@ public sealed class PhaseRunner(
 
             lock (gate)
             {
-                log.WriteLine(line);
+                at = ++printed;
+                log.Write(From, writer => writer.WriteLine(line));
+                Stamp();
 
                 if (error)
                 {
-                    errorsApart?.WriteLine(line);
+                    errorsApart?.Write(From, writer => writer.WriteLine(line));
                 }
 
                 // Read as it is kept, and now: a phase stopped for stalling, or one whose child printed
@@ -356,8 +488,10 @@ public sealed class PhaseRunner(
             // reads a log has to know about it.
             if (_output.IsVerbose)
             {
-                _output.Publish(new PhaseLine(request.Leg, request.Phase, line, error));
+                said.Echo(at, log, error, () => _output.Publish(new PhaseLine(request.Leg, request.Phase, line, error)));
             }
+
+            string From() => string.Create(CultureInfo.InvariantCulture, $"what '{request.Phase}' printed from its line {at} on");
         }
 
         var processRequest = new ProcessRequest
@@ -382,11 +516,9 @@ public sealed class PhaseRunner(
             CutLine = request.Mask is { } cutting ? cutting.Cut : null,
 
             // A line past the longest string .NET makes is read in pieces, and said: never matched in pieces unseen.
-            OnLineInPieces = () => _output.Warn(
-                request.Phase,
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"{request.Leg}: a line of its output ran past the longest text .NET holds ({ProcessRunner.LongestLine:N0} characters), and was kept and matched in pieces")),
+            OnLineInPieces = () => Warn(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{request.Leg}: a line of its output ran past the longest text .NET holds ({ProcessRunner.LongestLine:N0} characters), and was kept and matched in pieces")),
 
             // A wall-clock bound only where the phase declares one of its own; the stall bound below
             // is the one in force otherwise, for the reason the class remarks give.
@@ -394,7 +526,7 @@ public sealed class PhaseRunner(
 
             // On Windows ended with the process that runs it, however that process ends (ProcessRequest.Bound says how it
             // goes elsewhere): a dispatcher killed where it stood left its legs' test runners running for minutes, each
-            // holding a heavy leg's room. A set-up's up line is left out: what it brings up is shared, and outlives the run
+            // holding a heavy leg's room. A set-up's up command is left out: what it brings up is shared, and outlives the run
             // on purpose.
             Bound = !request.LeftRunning,
             Contained = request.Contained,
@@ -421,7 +553,7 @@ public sealed class PhaseRunner(
                 request.StallSeconds,
                 clock,
                 request.Leg,
-                line => _output.Warn(request.Phase, line),
+                Warn,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -432,7 +564,7 @@ public sealed class PhaseRunner(
         // where the child's output did is never taken for all that process went on to write.
         if (result.OutputHeld is { } held)
         {
-            _output.Warn(request.Phase, $"{request.Leg}: {held}");
+            Warn($"{request.Leg}: {held}");
         }
 
         // Both readings cover the same window, so what they disagree by is the clock's own movement:
@@ -445,20 +577,23 @@ public sealed class PhaseRunner(
 
         // What closes the child's own lines in the log, which the log is held to wherever they are read back: it says
         // how the phase ended and, to the tick, how long it ran, so a log another phase wrote since does not hold it.
-        var exit = $"# exit {(result.TimedOut ? "(stopped)" : result.ExitCode.ToString(CultureInfo.InvariantCulture))} after {clock.Elapsed}";
+        var exit = PhaseExitLine.Of(result.TimedOut ? null : result.ExitCode, clock.Elapsed);
 
         lock (gate)
         {
             // Where the child's own lines end: what follows is the exit line this run writes - in what it wrote to stderr
             // kept apart, too.
-            end = log.BaseStream.Position;
-            log.WriteLine(exit);
-            errorsEnd = errorsApart?.BaseStream.Position;
-            errorsApart?.WriteLine(exit);
+            end = log.At;
+            log.Write(Ended, writer => writer.WriteLine(exit));
+            Stamp();
+            errorsEnd = errorsApart?.At;
+            errorsApart?.Write(Ended, writer => writer.WriteLine(exit));
 
             // Every mark found is in the record, for whatever reads them back.
-            marks?.Flush();
+            marks?.Write(Marked, record => record.BaseStream.Flush());
         }
+
+        string Ended() => $"how '{request.Phase}' ended";
 
         // Now that the log is whole, its exit line included: a reader's failure is its own, and the
         // record of the phase it was reading is kept all the same.
@@ -494,6 +629,8 @@ public sealed class PhaseRunner(
             Uncontained = result.Uncontained,
             WorkingDirectory = request.WorkingDirectory,
         };
+
+        void Warn(string line) => said.Say(() => $"'{line}'", () => _output.Warn(request.Phase, line));
     }
 
     /// <summary>
@@ -542,14 +679,24 @@ public sealed class PhaseRunner(
                 : stall.IsCancellationRequested ? PhaseStop.Silence
                 : PhaseStop.WallClock);
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (stall.IsCancellationRequested && !cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(ex))
         {
             // The bound fired, and the runner stopped the child and its descendants. The exit code
             // is meaningless, which is what a stopped phase reports; the lines the child wrote
             // before it went quiet were kept as they arrived, and what the stop could not reach or end,
-            // said as the run was read, is kept in the phase's result.
+            // said as the run was read, is kept in the phase's result. What a line handler raised beside the stop - the
+            // runner says it after the stop of a run its caller stopped - is this phase's own failure, never the caller's
+            // stop: raised alone, as it is where the bound never fired. A defect beside the bound's stop is no stop here
+            // (KnownCauses.StoppedWithoutDefect): raised as it came, the defect it is, the stop said beside it.
+            if (KnownCauses.KeptBeside(ex) is not null)
+            {
+                var met = KnownCauses.EachKept(ex).Skip(1).ToList();
+
+                ExceptionDispatchInfo.Throw(met.Count == 1 ? met[0] : KnownCauses.Together(met));
+            }
+
             return (
-                new ProcessResult(-1, string.Empty, string.Empty, clock.Elapsed, TimedOut: true) { Uncontained = (ex as ProcessStoppedException)?.Uncontained },
+                new ProcessResult(-1, string.Empty, string.Empty, clock.Elapsed, TimedOut: true) { Uncontained = (KnownCauses.FirstEnd(ex) as ProcessStoppedException)?.Uncontained },
                 PhaseStop.Silence);
         }
         finally
@@ -582,24 +729,30 @@ public sealed class PhaseRunner(
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (finished.IsCancellationRequested)
         {
             // The phase finished, so there is nothing left to bound.
         }
     }
 
-    /// <summary>Writes the log's header, and says where in the log the line after it begins.</summary>
-    private static long WriteHeader(StreamWriter log, Lock gate, PhaseRequest request, DateTimeOffset started)
+    /// <summary>Writes the log's header, stamped by <paramref name="stamp"/>, and says where in the log the line after it begins; what the log then does not hold is what <paramref name="printed"/> names.</summary>
+    private static long WriteHeader(KeptFile log, Func<string> printed, Lock gate, PhaseRequest request, DateTimeOffset started, Action stamp)
     {
         // Written for whoever reads the log, and deliberately never matched against: this is the
         // text a success pattern would otherwise witness itself in.
         lock (gate)
         {
-            log.WriteLine($"# leg {request.Leg}, phase {request.Phase}");
-            log.WriteLine($"# command {request.FileName} {string.Join(' ', request.Arguments)}");
-            log.WriteLine($"# started {started:u}");
+            log.Write(
+                printed,
+                writer =>
+                {
+                    writer.WriteLine($"# leg {request.Leg}, phase {request.Phase}");
+                    writer.WriteLine($"# command {request.FileName} {string.Join(' ', request.Arguments)}");
+                    writer.WriteLine($"# started {started:u}");
+                });
+            stamp();
 
-            return log.BaseStream.Position;
+            return log.At;
         }
     }
 
@@ -642,6 +795,179 @@ public sealed class PhaseRunner(
         return LinearRegex.TryCompile(pattern, RegexOptions.Multiline, out var regex, out var refusal)
             ? regex
             : throw new HarnessException(HarnessExit.ConfigInvalid, $"'{pattern}' is not {what}: {refusal}");
+    }
+
+    /// <summary>
+    /// A file a phase writes as its child runs - its log, what the child wrote to stderr kept apart beside it, its timing
+    /// record, its stamps - made and written through one hand (<see cref="Write"/>): the first of its writes that fails, its making among
+    /// them, ends the writing of it. Where the phase's request takes what could not be told
+    /// (<see cref="PhaseRequest.Unsaid"/>) what the file does not hold is kept for it, once, with why (<see cref="LinesSaid"/>),
+    /// and the phase goes on as though the file held it; else the failure is raised where it is met, as the phase's own -
+    /// save of a file that is no evidence of the phase, whose failure is told <paramref name="aside"/> and ends nothing.
+    /// Used by one thread at a time: each write the child's lines make, under the phase's gate.
+    /// </summary>
+    /// <param name="request">The phase.</param>
+    /// <param name="called">What the file is to the phase, as what it does not hold names it.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="said">Keeps what it does not hold, where the request takes it.</param>
+    /// <param name="aside">Told what it does not hold, and why, where the request does not take it; <see langword="null"/> where that is the phase's own failure.</param>
+    private sealed class KeptFile(PhaseRequest request, string called, string path, LinesSaid said, Action<string, Exception>? aside = null) : IDisposable
+    {
+        private StreamWriter? _writer;
+        private bool _ended;
+
+        /// <summary>The file's name.</summary>
+        public string Name { get; } = Path.GetFileName(path);
+
+        /// <summary>Whether it holds everything it was given.</summary>
+        public bool Whole => !_ended;
+
+        /// <summary>
+        /// Where its next write goes, 0 where it was never made: what reads one that is not whole back holds it to what closes
+        /// the child's lines (<see cref="PhaseOutput.InLog"/>), which it does not hold, so it is said unread, never read short.
+        /// </summary>
+        public long At => _writer?.BaseStream.Position ?? 0;
+
+        /// <summary>Makes it by <paramref name="open"/>; what it then does not hold, where that fails, is what <paramref name="what"/> names.</summary>
+        public void Open(Func<string> what, Func<Stream> open)
+            => Did(
+                what,
+
+                // Read as it grows, and flushed per line: a phase that hangs must have a readable log
+                // while it is hanging, which is the only evidence of what it was doing.
+                () => _writer = new StreamWriter(open(), Utf8NoBom)
+                {
+                    AutoFlush = true,
+                    NewLine = LogLineEnding,
+                });
+
+        /// <summary>
+        /// Writes it by <paramref name="write"/>; nothing is written to one whose writing ended. What it does not hold from a
+        /// write that fails on is what <paramref name="what"/> names.
+        /// </summary>
+        public void Write(Func<string> what, Action<StreamWriter> write) => Did(what, () => write(_writer!));
+
+        private void Did(Func<string> what, Action act)
+        {
+            if (_ended)
+            {
+                return;
+            }
+
+            // Ended until it is done, so whatever it raises, kept or let through, ends the writing of the file.
+            _ended = true;
+
+            string Unheld() => $"{what()}, which {called} '{Name}' does not hold";
+
+            if (request.Unsaid is not null)
+            {
+                if (!said.Say(Unheld, act))
+                {
+                    return;
+                }
+            }
+            else
+            {
+                try
+                {
+                    act();
+                }
+                catch (Exception ex) when (aside is not null && KnownCauses.FileFailure(ex))
+                {
+                    aside(Unheld(), ex);
+
+                    return;
+                }
+            }
+
+            _ended = false;
+        }
+
+        /// <summary>
+        /// Closes it: one whose closing fails does not hold how its phase ended. One whose writing ended already is closed, and
+        /// what its closing raises says nothing more than what ended its writing, which is said or raised: a stream that could
+        /// not be written cannot be flushed as it closes either.
+        /// </summary>
+        public void Dispose()
+        {
+            if (_writer is not { } writer)
+            {
+                return;
+            }
+
+            if (!_ended)
+            {
+                Did(() => $"how '{request.Phase}' ended", writer.Dispose);
+
+                return;
+            }
+
+            try
+            {
+                writer.Dispose();
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // Said, or raised, by what ended its writing.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Tells each line a phase says beside its log - its child's output echoed, its warnings - raising none of them while the
+    /// phase runs: one that cannot be told is kept with what it was by the one keeper of it (<see cref="UntoldLines"/>), and
+    /// answered once the phase has ended (<see cref="Ended"/>). What one of the phase's files does not hold is kept so too,
+    /// where its request takes what could not be told (<see cref="KeptFile"/>).
+    /// </summary>
+    /// <remarks>
+    /// Let through, the echo's failure made the runner hand the phase no more lines of that stream, its log, its witness and
+    /// its silence clock among what read none, as a line callback's did (<see cref="LineCallback"/>); and a warning's, said
+    /// as the phase ends, kept the log from its exit line and the phase's result from its caller.
+    /// </remarks>
+    private sealed class LinesSaid(PhaseRequest request)
+    {
+        private readonly UntoldLines _untold = new();
+
+        /// <summary>
+        /// Says what <paramref name="said"/> names by <paramref name="say"/>, keeping what that raises - where
+        /// <paramref name="slot"/>, as what giving the phase's process slot back met; whether it was said.
+        /// </summary>
+        public bool Say(Func<string> said, Action say, bool slot = false) => _untold.Say(said, say, slot);
+
+        /// <summary>
+        /// Echoes line <paramref name="at"/> of the child's output - of its error output where <paramref name="error"/> - by
+        /// <paramref name="echo"/>, called from both streams' threads: one that cannot be ends that stream's echo
+        /// (<see cref="Echoes"/>), each line of the output in <paramref name="log"/> whatever became of it - said so only of
+        /// a log that held every one (<see cref="KeptFile.Whole"/>), as it stands once the phase has ended.
+        /// </summary>
+        public void Echo(long at, KeptFile log, bool error, Action echo)
+            => _untold.Echo(
+                error,
+                () => string.Create(CultureInfo.InvariantCulture, $"line {at} of what '{request.Phase}' printed{(error ? " to its error output" : string.Empty)}, echoed no further{(log.Whole ? $", each line in its log '{log.Name}'" : string.Empty)}"),
+                echo);
+
+        /// <summary>
+        /// Answers each line that could not be told, once the phase has ended: told its request's (<see cref="PhaseRequest.Unsaid"/>),
+        /// where it takes them, else every one raised together beside <paramref name="ending"/> where that ended the phase, each
+        /// place first and each carried with what it was (<see cref="UntoldLines.Met"/>), so none is said as another.
+        /// </summary>
+        public void Ended(Exception? ending)
+        {
+            if (request.Unsaid is { } told)
+            {
+                foreach (var (said, why) in _untold.Taken())
+                {
+                    told(said, why);
+                }
+
+                return;
+            }
+
+            if (_untold.Met(ending) is { } met)
+            {
+                ExceptionDispatchInfo.Throw(met);
+            }
+        }
     }
 
     /// <summary>
@@ -703,13 +1029,13 @@ public sealed class PhaseRunner(
     /// </remarks>
     /// <param name="success">The success pattern, or <see langword="null"/> where the phase declares none.</param>
     /// <param name="timings">The timing patterns.</param>
-    /// <param name="record">Where each timing mark is written as it is found; <see langword="null"/> where the phase declares no timing pattern.</param>
-    private sealed class Reading(Regex? success, IReadOnlyList<(string Pattern, Regex Regex)> timings, JsonLineWriter? record)
+    /// <param name="record">Writes each timing mark to the record as it is found; <see langword="null"/> where the phase declares no timing pattern.</param>
+    private sealed class Reading(Regex? success, IReadOnlyList<(string Pattern, Regex Regex)> timings, Action<PhaseTimings.Mark>? record)
     {
         private readonly LastLinesRing _last = new(PhaseResult.TailRoom);
         private bool _witnessed;
 
-        /// <summary>How many timing marks were written to the record, every pattern's together.</summary>
+        /// <summary>How many timing marks were found, every pattern's together: a record that does not hold each is said unread (<see cref="PhaseTimings"/>), never read short.</summary>
         public long Marks { get; private set; }
 
         /// <summary>The last lines read, in the order they came.</summary>
@@ -752,7 +1078,7 @@ public sealed class PhaseRunner(
                 foreach (var match in timings[index].Regex.Matches(line).Cast<Match>())
                 {
                     var value = match.Groups.Count > 1 && match.Groups[1].Success ? match.Groups[1].Value : match.Value;
-                    record!.Write(new PhaseTimings.Mark(index, match.Value, value));
+                    record!(new PhaseTimings.Mark(index, match.Value, value));
                     Marks++;
                 }
             }

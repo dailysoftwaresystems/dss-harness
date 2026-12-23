@@ -10,7 +10,8 @@ namespace DssHarness.Core.Orchestration;
 /// and a side-task's, <see cref="ChildSessions.SweepAsync(Agents.SideTasks.SideTaskLayout, string)"/>), and the one writer
 /// of what its documents say of them: <c>ended</c>, written into every document the operation answers with - its own, and
 /// the stopped form of it where it stopped or threw after a sweep - by its session, so no command over an orchestrator or
-/// a side-task, one added later included, answers without it.
+/// a side-task, one added later included, answers without it. Beside them, the records those sweeps removed, which no
+/// document names: what a refusal over a record a sweep kept says was changed first (<see cref="ChildSweep.Refusal"/>).
 /// </summary>
 /// <remarks>
 /// One per operation, as every service of an operation is. Where a sweep ended nothing, no document has <c>ended</c>, and
@@ -25,6 +26,8 @@ public sealed class EndedChildSessions : IDocumentFacts
 
     private readonly List<EndedChildSession> _ended = [];
 
+    private readonly List<string> _removed = [];
+
     /// <summary>Each session or group ended so far, in the order it was ended.</summary>
     public IReadOnlyList<EndedChildSession> All
     {
@@ -33,6 +36,18 @@ public sealed class EndedChildSessions : IDocumentFacts
             lock (_gate)
             {
                 return [.. _ended];
+            }
+        }
+    }
+
+    /// <summary>Each record removed so far - of a session or a group ended, or of one holding nothing any more - in the order it was removed.</summary>
+    public IReadOnlyList<string> Removed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _removed];
             }
         }
     }
@@ -105,6 +120,18 @@ public sealed class EndedChildSessions : IDocumentFacts
         lock (_gate)
         {
             _ended.Add(session);
+        }
+    }
+
+    /// <summary>Keeps a record a sweep of this operation removed.</summary>
+    /// <param name="file">The record's path.</param>
+    internal void Removing(string file)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+        lock (_gate)
+        {
+            _removed.Add(file);
         }
     }
 }

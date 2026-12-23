@@ -153,7 +153,7 @@ public sealed class ShardReporterTests : IDisposable
             """);
 
         var ran = await harness.ProcessRunner.RunAsync(
-            new ProcessRequest { FileName = harness.ProcessRunner.FindExecutable("node")!, Arguments = ["driver.mjs", "events.jsonl", "report.json"], WorkingDirectory = _temp.Path },
+            new ProcessRequest { FileName = harness.ProcessRunner.Locate("node").Path!, Arguments = ["driver.mjs", "events.jsonl", "report.json"], WorkingDirectory = _temp.Path },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(0, ran.ExitCode);
@@ -162,11 +162,69 @@ public sealed class ShardReporterTests : IDisposable
 
         Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(_temp.Combine("report.json")), tests.Add));
         Assert.Equal(
-            [("adds", true), ("fails", true), ("is a todo", false), ("is pending by option", false), ("skips itself", false)],
-            tests.Where(test => test.Name is "adds" or "fails" or "is a todo" or "is pending by option" or "skips itself").Select(test => (test.Name, test.Ran)).Distinct().OrderBy(test => test.Name, StringComparer.Ordinal));
-        Assert.DoesNotContain(tests, test => !test.Loaded && (test.Name is "cart" or "when empty" || test.Name.EndsWith(".mjs", StringComparison.Ordinal)));
+            [("cart > adds", true), ("cart > fails", true), ("cart > skips itself", false), ("cart > when empty > is a todo", false), ("cart > when empty > is pending by option", false)],
+            tests.Where(test => test.Name.StartsWith("cart > ", StringComparison.Ordinal) && test.Name.Split(" > ")[^1] is ("adds" or "fails" or "is a todo" or "is pending by option" or "skips itself"))
+                .Select(test => (test.Name, test.Ran)).OrderBy(test => test.Name, StringComparer.Ordinal));
+
+        // The same run's own JUnit report of Node's names each of its tests alike.
+        var own = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(ShardFixtures.Text("node", "junit.xml"))), own.Add));
+        Assert.Equal(own.Select(test => test.Name).Where(name => name.StartsWith("cart > ", StringComparison.Ordinal)), tests.Select(test => test.Name).Where(name => name.StartsWith("cart > ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(tests, test => !test.Loaded && (test.Name is "cart" or "when empty" or "cart > when empty" || test.Name.EndsWith(".mjs", StringComparison.Ordinal)));
         Assert.All(tests.Where(test => test.Loaded), test => Assert.Equal((test.Source, false), (test.Name, test.Ran)));
         Assert.All(tests, test => Assert.EndsWith(".mjs", test.Source, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A test that holds subtests is told by node:test's reporter as the test Node counts it, behind its own subtests, with a
+    /// failure of its own though each of them passed; a <c>describe</c> is not. The events are those Node.js tells of the two:
+    /// the type of a suite's end is <c>suite</c>, and of a test's it is another or none.
+    /// </summary>
+    [Fact]
+    public async Task Nodes_reporter_tells_a_test_that_holds_subtests_and_no_suite()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a run of the reporter the harness gives Node", "node");
+
+        _temp.WriteFile("reporter.mjs", ShardReporters.TextOf(ShardReporters.Node));
+        _temp.WriteFile(
+            "driver.mjs",
+            """
+            import reporter from './reporter.mjs';
+            import { writeFileSync } from 'node:fs';
+
+            const file = '/w/test/a.mjs';
+            const start = (name, nesting) => ({ type: 'test:start', data: { name, nesting, file } });
+            const end = (type, name, nesting, details) => ({ type, data: { name, nesting, file, details: { duration_ms: 1, ...details } } });
+            const events = [
+              start('own', 0), start('fine', 1), end('test:pass', 'fine', 1, { type: 'test' }), end('test:fail', 'own', 0, { type: 'test', error: { message: 'of its own' } }),
+              start('cart', 0), start('adds', 1), end('test:pass', 'adds', 1, {}), end('test:pass', 'cart', 0, {}),
+              start('group', 0), start('in', 1), end('test:pass', 'in', 1, {}), end('test:pass', 'group', 0, { type: 'suite' }),
+            ];
+            let written = '';
+
+            for await (const chunk of reporter((async function* () { yield* events; })())) {
+              written += chunk;
+            }
+
+            writeFileSync(process.argv[2], written);
+
+            """);
+
+        var ran = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = harness.ProcessRunner.Locate("node").Path!, Arguments = ["driver.mjs", "report.json"], WorkingDirectory = _temp.Path },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, ran.ExitCode);
+
+        var tests = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(_temp.Combine("report.json")), tests.Add));
+        Assert.Equal(
+            [("own > fine", false), ("own", true), ("cart > adds", false), ("cart", false), ("group > in", false)],
+            tests.Where(test => !test.Loaded).Select(test => (test.Name, test.Red)));
     }
 
     /// <summary>
@@ -202,7 +260,7 @@ public sealed class ShardReporterTests : IDisposable
             """);
 
         var ran = await harness.ProcessRunner.RunAsync(
-            new ProcessRequest { FileName = harness.ProcessRunner.FindExecutable("node")!, Arguments = ["driver.mjs", "report.json"], WorkingDirectory = _temp.Path },
+            new ProcessRequest { FileName = harness.ProcessRunner.Locate("node").Path!, Arguments = ["driver.mjs", "report.json"], WorkingDirectory = _temp.Path },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(0, ran.ExitCode);
@@ -251,7 +309,7 @@ public sealed class ShardReporterTests : IDisposable
         var ran = await harness.ProcessRunner.RunAsync(
             new ProcessRequest
             {
-                FileName = harness.ProcessRunner.FindExecutable("node")!,
+                FileName = harness.ProcessRunner.Locate("node").Path!,
                 Arguments = ["driver.cjs", "events.jsonl"],
                 WorkingDirectory = _temp.Path,
                 Environment = new Dictionary<string, string?> { [ShardReporters.ReportVariable] = report },
@@ -271,7 +329,8 @@ public sealed class ShardReporterTests : IDisposable
 
     /// <summary>
     /// unittest's program, run by Python over a project whose module prints as it is imported: told to list, it writes each
-    /// test's id to the file the variable names, and nothing of what was printed; told to run them, it writes one report
+    /// test's id to the file the variable names, and nothing of what was printed; told to run them after a lone <c>--</c>, as a
+    /// shard is given them, it writes one report
     /// where a class whose <c>setUpClass</c> skips tells each of its tests skipped, and a test whose subtest skips is its own
     /// outcome, with no test of the subtest's own.
     /// </summary>
@@ -279,7 +338,7 @@ public sealed class ShardReporterTests : IDisposable
     public async Task Unittests_program_lists_and_reports_each_test_as_unittest_ran_it()
     {
         var harness = new HarnessFactory();
-        var python = harness.ProcessRunner.FindExecutable("python3") ?? harness.ProcessRunner.FindExecutable("python");
+        var python = harness.ProcessRunner.Locate("python3").Path ?? harness.ProcessRunner.Locate("python").Path;
 
         BuildTools.Need(harness.ProcessRunner, "a run of the program the harness gives unittest", python is null ? "python3" : Path.GetFileName(python));
 
@@ -321,6 +380,7 @@ public sealed class ShardReporterTests : IDisposable
         var run = await RunAsync(
             new Dictionary<string, string?> { [ShardReporters.ReportVariable] = report, [UnittestShards.TopLevelVariable] = _temp.Path },
             "-v",
+            "--",
             "tests.test_cart.Cart.test_adds",
             "tests.test_cart.Cart.test_sizes",
             "tests.test_cart.Store.test_keeps");

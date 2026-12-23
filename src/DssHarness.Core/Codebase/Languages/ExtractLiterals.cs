@@ -19,7 +19,14 @@ internal sealed class ExtractLiterals
     /// path the code makes there where <paramref name="joined"/> (<see cref="ExtractLiteralPlace.Joined"/>): kept where it
     /// holds a character.
     /// </summary>
-    public void Add(string value, int line, QualifiedName? node, bool joined = false)
+    public void Add(string value, int line, QualifiedName? node, bool joined = false) => _ = Place(value, line, node, joined);
+
+    /// <summary>
+    /// Keeps the literal <paramref name="value"/> as <see cref="Add"/> does, and answers where its place is kept, for the
+    /// reader to say later what its code reads the file it names into (<see cref="Bind"/>); <see langword="null"/> where it
+    /// is not kept, holding no character.
+    /// </summary>
+    public (int Literal, int Place)? Place(string value, int line, QualifiedName? node, bool joined = false)
     {
         ArgumentNullException.ThrowIfNull(value);
 
@@ -27,7 +34,7 @@ internal sealed class ExtractLiterals
 
         if (value.Length == 0)
         {
-            return;
+            return null;
         }
 
         if (!_at.TryGetValue(value, out var at))
@@ -37,9 +44,21 @@ internal sealed class ExtractLiterals
         }
 
         _kept[at].Places.Add(new ExtractLiteralPlace(line) { Node = node, Joined = joined });
+        return (at, _kept[at].Places.Count - 1);
     }
 
-    /// <summary>Every place of each of <paramref name="literals"/>, kept as <see cref="Add"/> keeps one: what merging another extract's literals into these does.</summary>
+    /// <summary>Says of the place kept at <paramref name="place"/> (<see cref="Place"/>) the type its code reads the file it names into.</summary>
+    public void Bind((int Literal, int Place) place, ExtractBinding binds)
+    {
+        var places = _kept[place.Literal].Places;
+        places[place.Place] = places[place.Place] with { Binds = binds };
+    }
+
+    /// <summary>
+    /// Every place of each of <paramref name="literals"/>, kept as <see cref="Add"/> keeps one, with the type it binds what it
+    /// reads to: what merging another extract's literals into these does, its references already placed where they stand
+    /// among the merged extract's (<see cref="FileExtract.Placed"/>).
+    /// </summary>
     /// <param name="literals">An extract's literals, or none.</param>
     public void AddAll(IReadOnlyList<ExtractLiteral>? literals)
     {
@@ -47,7 +66,10 @@ internal sealed class ExtractLiterals
         {
             foreach (var place in literal.Places)
             {
-                Add(literal.Value, place.Line, place.Node, place.Joined);
+                if (Place(literal.Value, place.Line, place.Node, place.Joined) is { } kept && place.Binds is { } binds)
+                {
+                    Bind(kept, binds);
+                }
             }
         }
     }

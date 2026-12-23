@@ -14,7 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The live check of the web search's sources (slice 22b3): each built-in source, and the two of part 03's worked example,
+/// The live check of the web search's sources: each built-in source, and two a person configured (<see cref="WorkedExample"/>),
 /// asked one real query through the tool runtime's <c>web_search</c> - the harness's own search and fetch, over the
 /// network - its answer read, and its outcome in the step's <c>web.jsonl</c>, kept under the directory the person names.
 /// </summary>
@@ -113,7 +113,7 @@ public sealed class WebSearchLiveTests
     }
 
     /// <summary>
-    /// Part 03's worked example - the Federal Register's JSON API and digital.gov's guidance by its sitemap - beside the
+    /// A worked example of sources a person configures - the Federal Register's JSON API and digital.gov's guidance by its sitemap - beside the
     /// built-ins, each sitemap source's <c>maxPages</c> small enough that its first index is read in minutes.
     /// </summary>
     private static AgentWebSearchConfig WorkedExample()

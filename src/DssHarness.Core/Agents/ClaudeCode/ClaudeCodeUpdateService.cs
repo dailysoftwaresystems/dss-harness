@@ -88,8 +88,8 @@ public sealed class ClaudeCodeUpdateService(
     TimeProvider? clock = null,
     Output.IHarnessOutput? output = null)
 {
-    /// <summary>The version this tool needs: the stable channel's on the day the client was built, by its number and never a channel's name.</summary>
-    public const string Needed = "2.1.287";
+    /// <summary>The version this tool needs, the oldest it takes: one the probe recorded and seen running every model <c>init</c> writes, by its number and never a channel's name.</summary>
+    public const string Needed = "2.1.331";
 
     /// <summary>The name in the tool's own environment that turns installing and updating off.</summary>
     public const string UpdatesVariable = "DISABLE_UPDATES";
@@ -326,7 +326,7 @@ public sealed class ClaudeCodeUpdateService(
                     + $"program from under it. Nothing was changed; with every session of Claude Code ended, run it by hand: {InstallCommand()}");
             }
 
-            var sessions = await _install.SessionsAsync(table.Processes, root, _platform.PathComparison, tell, cancellationToken).ConfigureAwait(false);
+            var sessions = await _install.SessionsAsync(table.Processes, root, _platform.PathComparison, _platform.Current == PlatformId.Windows, tell, cancellationToken).ConfigureAwait(false);
             var running = _updates.Running(table, sessions.Counts, _process.CurrentId);
 
             if (running.Count > 0)

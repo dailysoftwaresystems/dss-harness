@@ -32,7 +32,11 @@ internal static class AffectedBy
 /// <param name="By">How it leads to that test: one of <see cref="AffectedBy"/>.</param>
 /// <param name="Path">The file.</param>
 /// <param name="Test">The test: its file, a space and its name; <see langword="null"/> for a file that leads to none.</param>
-internal sealed record AffectedChange(string By, string Path, string? Test);
+/// <param name="Bound">
+/// Whether what leads to the test is bound by its language or its build - an import, an <c>#embed</c>, a project - so the change
+/// selects it; else a text that may be a path, or a name, leads there, which the graph shows and which selects none.
+/// </param>
+internal sealed record AffectedChange(string By, string Path, string? Test, bool Bound = false);
 
 /// <summary>
 /// What a change of one kind of file the graph reads selects: one for each implementation, found by its type, so a kind
@@ -66,8 +70,8 @@ internal abstract class AffectedFixture
 }
 
 /// <summary>
-/// A language of code: what its code reads, in each way it can, is its test's - or, of a kind of file that holds no test,
-/// the test's that makes what does. Each test reads in one way alone, and one reads nothing.
+/// A language of code: what its code reads, in each way it can, leads to its test - or, of a kind of file that holds no test,
+/// to the test that makes what does - and selects it only where the language binds the file (<see cref="Binds"/>). Each test reads in one way alone, and one reads nothing.
 /// </summary>
 internal abstract class AffectedCodeFixture : AffectedFixture
 {
@@ -95,11 +99,14 @@ internal abstract class AffectedCodeFixture : AffectedFixture
         new(AffectedBy.Folder, "data/folder/read.json", Test(AffectedBy.Folder)),
         new(AffectedBy.Pattern, "data/pattern/read.txt", Test(AffectedBy.Pattern)),
         new(AffectedBy.Pattern, "data/pattern/other.md", null),
-        new(AffectedBy.Embedded, "data/embedded.json", Embeds ? Test(AffectedBy.Embedded) : null),
+        new(AffectedBy.Embedded, "data/embedded.json", Embeds ? Test(AffectedBy.Embedded) : null, Binds),
     ];
 
     /// <summary>Whether what is built of its files can hold others.</summary>
     protected virtual bool Embeds => true;
+
+    /// <summary>Whether its language itself takes in what it embeds, by an import or an <c>#embed</c>, rather than its code by a name.</summary>
+    protected virtual bool Binds => false;
 
     /// <summary>Its code and its tests. A helper puts the name its caller gives it after where the program runs, which no code says.</summary>
     protected abstract IReadOnlyList<(string Path, string Text)> Code { get; }
@@ -113,7 +120,7 @@ internal abstract class AffectedCodeFixture : AffectedFixture
     protected static string Named(string by) => char.ToUpperInvariant(by[0]) + by[1..];
 }
 
-/// <summary>A kind of document or data: what a file a test reads names is that test's too.</summary>
+/// <summary>A kind of document or data: what a file names that a test reads by its path, a text of the test's, which selects none.</summary>
 internal abstract class AffectedLinkFixture : AffectedFixture
 {
     /// <inheritdoc/>
@@ -134,9 +141,15 @@ internal abstract class AffectedLinkFixture : AffectedFixture
     /// <inheritdoc/>
     public sealed override IReadOnlyList<AffectedChange> Changes =>
     [
-        new(AffectedBy.Link, $"docs/{To.Name}", "tests/LinkTests.cs Reads"),
+        new(AffectedBy.Link, $"docs/{To.Name}", ToReaches),
         new(AffectedBy.Link, "docs/other.txt", null),
     ];
+
+    /// <summary>
+    /// The test a change of <see cref="To"/> leads to: the one that reads <see cref="From"/>, which takes in what it names -
+    /// but where <see cref="From"/> only links to it, as a document does, and what reads it reads its own text alone.
+    /// </summary>
+    protected virtual string? ToReaches => "tests/LinkTests.cs Reads";
 
     /// <summary>A file of its kind, by its name alone, that names <see cref="To"/>.</summary>
     protected abstract (string Name, string Text) From { get; }
@@ -161,9 +174,9 @@ internal abstract class AffectedProjectFixture : AffectedFixture
     /// <inheritdoc/>
     public sealed override IReadOnlyList<AffectedChange> Changes =>
     [
-        new(AffectedBy.Project, $"a/{Of("A").Name}", Test("A")),
-        new(AffectedBy.Project, $"b/{Of("B").Name}", Test("B")),
-        new(AffectedBy.Link, BuiltWith.Path, Test("A")),
+        new(AffectedBy.Project, $"a/{Of("A").Name}", Test("A"), Bound: true),
+        new(AffectedBy.Project, $"b/{Of("B").Name}", Test("B"), Bound: true),
+        new(AffectedBy.Link, BuiltWith.Path, Test("A"), Bound: true),
         .. Other.Changes,
     ];
 

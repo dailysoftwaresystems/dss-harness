@@ -2,7 +2,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -14,6 +18,98 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class ProcessIdentityTests
 {
+    /// <summary>
+    /// Two WSL distributions imported from one export share their <c>machine-id</c>, and are two systems: each one's identity
+    /// carries the identifier its root file system gives itself, which each import has of its own, so a holder of one is
+    /// never judged by the other's process table - an ended id of the other's stands - though WSL attached both, at their
+    /// starts, as one device. Every process of one distribution reads that alike, whatever started it - an ssh session,
+    /// <c>sudo</c>, <c>cron</c> - and so does one after a restart that attached its root as another device, so they are
+    /// one system, each taking back the others' ended holds; told by the device, a record of the earlier start was
+    /// another system's to the later one. A Linux system WSL's marks do not name, and Windows, are the machine id alone.
+    /// </summary>
+    [Fact]
+    public void TwoWslDistributionsSharingOneMachineId_AreTwoSystems_AndEachDistributionsProcessesOne_ThroughEveryRestart()
+    {
+        var shared = new MachineIdentity("0f1e2d3c4b5a69788796a5b4c3d2e1f0", null);
+        var linux = Substitute.For<IHostPlatform>();
+        linux.Current.Returns(PlatformId.Linux);
+        linux.MachineId.Returns(shared);
+        var windows = Substitute.For<IHostPlatform>();
+        windows.Current.Returns(PlatformId.Windows);
+        windows.MachineId.Returns(shared);
+        var disk = new HarnessFactory().FileSystem;
+        static string Mounted(string root)
+            => "1 0 0:1 / / rw - rootfs rootfs rw\n"
+                + $"25 1 8:48 / / rw,relatime shared:1 - ext4 {root} rw,discard,errors=remount-ro,data=ordered\n"
+                + "70 25 0:70 / /mnt/d rw,noatime - 9p drvfs rw,aname=drvfs;path=D:\\;uid=1000\n";
+        ProcessIdentity In(IHostPlatform platform, string mounts, string root, string? marker = WslKernel.InteropMarker)
+            => new(platform, new WindowsDriveMountsTests.Kernel(disk, mounts, marker, stateDirectory: false, rootId: () => root));
+
+        var ubuntu = In(linux, Mounted("/dev/sdc"), "3d1f0a7c9e2b4d68");
+        var overSsh = In(linux, Mounted("/dev/sdc"), "3d1f0a7c9e2b4d68");
+        var restarted = In(linux, Mounted("/dev/sdd"), "3d1f0a7c9e2b4d68");
+        var clone = In(linux, Mounted("/dev/sdc"), "a5e7c3b1d9f20846");
+
+        Assert.Equal("0f1e2d3c4b5a69788796a5b4c3d2e1f0/3d1f0a7c9e2b4d68", ubuntu.CurrentSystem);
+        Assert.Equal(ubuntu.CurrentSystem, overSsh.CurrentSystem);
+        Assert.False(overSsh.Stands(Environment.MachineName, int.MaxValue - 11, "never-started", ubuntu.CurrentSystem));
+        Assert.Equal(ubuntu.CurrentSystem, restarted.CurrentSystem);
+        Assert.False(restarted.Stands(Environment.MachineName, int.MaxValue - 11, "never-started", ubuntu.CurrentSystem));
+        Assert.NotEqual(ubuntu.CurrentSystem, clone.CurrentSystem);
+        Assert.False(clone.IsHere(Environment.MachineName, ubuntu.CurrentSystem));
+        Assert.True(clone.Stands(Environment.MachineName, int.MaxValue - 11, "never-started", ubuntu.CurrentSystem));
+        Assert.Equal(shared.Id, In(linux, "25 1 259:2 / / rw,relatime - ext4 /dev/nvme0n1p2 rw\n", "3d1f0a7c9e2b4d68", marker: null).CurrentSystem);
+        Assert.Equal(shared.Id, In(windows, Mounted("/dev/sdc"), "3d1f0a7c9e2b4d68").CurrentSystem);
+    }
+
+    /// <summary>
+    /// A WSL distribution whose root file system will not give its identifier, and a Linux system none of WSL's other marks
+    /// names whose table of mounts cannot be read - the last mark that would say - have no identity to record: each ends as
+    /// a file failure the harness met (16), the end of every run, in words that name what was asked - the root's identifier,
+    /// with the system's words of why, or the table - never told by the <c>machine-id</c> alone, which reads a
+    /// distribution's records as its clone's and its clone's as its own. A record read under its claim says it in those
+    /// words, never as its claim's failure: raised as the system's bare words, the claim's catch said them as its own.
+    /// </summary>
+    [Fact]
+    public void ASystemWhoseIdentityCannotBeRead_EndsAsAFileFailure_NeverAsTheMachineIdAlone()
+    {
+        var linux = Substitute.For<IHostPlatform>();
+        linux.Current.Returns(PlatformId.Linux);
+        linux.MachineId.Returns(new MachineIdentity("0f1e2d3c4b5a69788796a5b4c3d2e1f0", null));
+        var disk = new HarnessFactory().FileSystem;
+        var unanswered = new ProcessIdentity(linux, new WindowsDriveMountsTests.Kernel(
+            disk, "25 1 8:48 / / rw,relatime - ext4 /dev/sdc rw\n", WslKernel.InteropMarker, stateDirectory: false, rootId: () => throw new IOException("'/': Function not implemented")));
+        var unlisted = new ProcessIdentity(linux, new Unlisted(disk));
+
+        const string untold = "This system's identity - which tells it from the other systems of its machine - cannot be told: ";
+        var rootUnread = untold + "the identifier of its root file system ('/') could not be read: '/': Function not implemented.";
+        var rootFailure = Assert.Throws<HarnessException>(() => unanswered.CurrentSystem);
+        var tableFailure = Assert.Throws<HarnessException>(() => unlisted.CurrentSystem);
+        using var temp = new TempDirectory();
+        var record = temp.Combine("record.json");
+        using var mutex = SystemsClaimTests.MutexOf(record);
+        var claimed = Assert.Throws<HarnessException>(() => new SystemsClaim(disk, unanswered).Take(mutex, _ => { }, TimeProvider.System, TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.FileFailed, true, rootUnread), (rootFailure.ExitCode, rootFailure.EndsEveryRun, rootFailure.Message));
+        Assert.Equal(
+            (HarnessExit.FileFailed, true, untold + $"what is mounted here could not be read from '{WindowsDriveMounts.MountsFile}', and none of WSL's other marks is here, so whether it is a WSL distribution cannot be told."),
+            (tableFailure.ExitCode, tableFailure.EndsEveryRun, tableFailure.Message));
+        Assert.Equal(rootUnread, claimed.Message);
+    }
+
+    /// <summary>The real file system, except that what is mounted cannot be read and none of WSL's marks is there.</summary>
+    private sealed class Unlisted(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path)
+            => path == WindowsDriveMounts.MountsFile ? throw new UnauthorizedAccessException($"Access to the path '{path}' is denied.") : base.OpenRead(path);
+
+        public override bool FileExists(string path)
+            => path is not (WslKernel.InteropMarker or WslKernel.LateInteropMarker) && base.FileExists(path);
+
+        public override bool DirectoryExists(string path)
+            => path != WslKernel.StateDirectory && base.DirectoryExists(path);
+    }
+
     [Fact]
     public void ThisProcess_IsAliveUnderItsOwnStamp()
     {
@@ -223,6 +319,84 @@ public sealed class ProcessIdentityTests
             return unchecked((int)0xC0000022);
         }));
         Assert.Single(rooms);
+    }
+
+    /// <summary>
+    /// Every record of a process another may judge is judged whole, by the system it records where it records one: one of
+    /// another system under this machine's name stands, named as that system's, and is never ended from here; one of this
+    /// system under any name is judged by this system's process table; one that records none by its machine's name, as a
+    /// build before systems were recorded wrote. Two records name one system by the systems both record, else by names.
+    /// </summary>
+    [Fact]
+    public async Task EveryRecordOfAProcess_IsJudgedByTheSystemItRecords()
+    {
+        var identity = Identity();
+        var (machine, system, gone) = (identity.CurrentMachine, identity.CurrentSystem, int.MaxValue - 1);
+        IRecordedProcess[] Records(string name, string? its) =>
+        [
+            new LogOwner(name, gone, "r", DateTimeOffset.UnixEpoch, "s") { System = its },
+            new LockHolder(name, gone, "r", DateTimeOffset.UnixEpoch, "test", "s") { System = its },
+            new ClaimHolder(name, gone, "s", its ?? "unrecorded"),
+            new DssHarness.Core.Sync.HistoryPacks.Owner(name, gone, "s") { System = its },
+            new DssHarness.Core.Runs.RunStopRequest(DssHarness.Core.Runs.RunStopRequest.Version, DateTimeOffset.UnixEpoch, name, gone, "s") { System = its },
+            new DssHarness.Core.Git.GitWorkRecord(name, gone, "s", [], null, its),
+            new DssHarness.Core.Orchestration.ChildSessionOwner(name, gone, "s") { System = its },
+            new DssHarness.Core.Orchestration.Flow.RunOwner(name, gone, DateTimeOffset.UnixEpoch, "s", its),
+            new DssHarness.Core.Hosts.HostRunAsker(name, gone, "s", its),
+        ];
+
+        foreach (var other in Records(machine, "another-system"))
+        {
+            Assert.Equal(
+                (true, false, $"pid {gone} in another system", ProcessEnded.Elsewhere),
+                (identity.Stands(other), identity.IsHere(other), identity.Name(other), (await identity.EndWhereItStandsAsync(other, TimeSpan.Zero, TestContext.Current.CancellationToken)).How));
+        }
+
+        foreach (var own in Records("a-name-this-machine-once-had", system))
+        {
+            Assert.Equal((false, true, $"pid {gone}"), (identity.Stands(own), identity.IsHere(own), identity.Name(own)));
+        }
+
+        // A claim on the record of holds always records its system.
+        foreach (var (named, elsewhere) in Records(machine, null).Where(record => record is not ClaimHolder).Zip(Records("another-machine", null).Where(record => record is not ClaimHolder)))
+        {
+            Assert.Equal((false, $"pid {gone}"), (identity.Stands(named), identity.Name(named)));
+            Assert.Equal((true, $"pid {gone} on another machine"), (identity.Stands(elsewhere), identity.Name(elsewhere)));
+        }
+
+        // A flow's owner records the system its engine runs on.
+        var harness = new HarnessFactory();
+        Assert.Equal(
+            (machine, system),
+            (new DssHarness.Core.Orchestration.Flow.ProcessOwner(new DssHarness.Core.Orchestration.OrchestrationStore(harness.FileSystem, harness.Output), identity).Mine() is var mine
+                ? (mine.Machine, mine.System)
+                : default));
+
+        Assert.Equal(
+            (false, true, true, true),
+            (ProcessHolders.SameSystem(Records(machine, "a")[0], Records(machine, "b")[0]),
+                ProcessHolders.SameSystem(Records(machine, "a")[0], Records(machine.ToUpperInvariant(), "A")[0]),
+                ProcessHolders.SameSystem(Records(machine, null)[0], Records(machine.ToLowerInvariant(), "b")[0]),
+                ProcessHolders.SameSystem(Records(machine, "a")[0], Records(machine, "a")[0])));
+    }
+
+    /// <summary>
+    /// A flow's owner naming this process's id on this system under another stamp - an engine that ended with its owner file
+    /// standing, whose id this process then got - is not this very process: the owner reads it as another's
+    /// (ProcessOwner.IsMine, which a run's resume asks of its owner and of the session a request was handed to, and a side
+    /// task's owner of its own), and this process's own record as its own. Red where an owner is read as this process's by
+    /// its id alone: a request handed to the ended engine read as left here, and its run's owner as this one.
+    /// </summary>
+    [Fact]
+    public void AFlowsOwnerNamingThisProcesssIdUnderAnotherStamp_IsNotThisProcesssOwn()
+    {
+        var identity = Identity();
+        Assert.SkipWhen(identity.Current is null, "This system gives a process no stamp, so an ended process of this id cannot be told from this one.");
+        var harness = new HarnessFactory();
+        var owner = new DssHarness.Core.Orchestration.Flow.ProcessOwner(new DssHarness.Core.Orchestration.OrchestrationStore(harness.FileSystem, harness.Output), identity);
+        var mine = owner.Mine();
+
+        Assert.Equal((true, false), (owner.IsMine(mine), owner.IsMine(mine with { Stamp = "stamp-of-an-ended-engine" })));
     }
 
     private static IProcessIdentity Identity() => new ProcessIdentity(new HostPlatform());

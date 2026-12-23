@@ -7,11 +7,13 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -24,6 +26,54 @@ namespace DssHarness.Tests;
 public sealed class AgentIsolationTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// A git directory whose common directory file names a place the system takes no file by - a name longer than it holds -
+    /// leads nowhere it can be told, as one naming text no path holds or links that lead round does: the one rule of the
+    /// asker's path (<see cref="KnownCauses.TheAskersPath"/>) tells it, never a spelling of its own that leaves such a name
+    /// out and raises it as the machine's failure to look. Red where the reading spells the rule by hand.
+    /// </summary>
+    [Fact]
+    public void ACommonDirectoryFileNamingANameTheSystemTakesNoFileBy_LeadsNowhere_ByTheOneRule()
+    {
+        using var temp = new TempDirectory();
+        var git = temp.Combine("repo.git");
+        Directory.CreateDirectory(git);
+        File.WriteAllText(Path.Combine(git, AgentIsolation.CommonDirectoryFile), "far\n");
+        var far = Path.Combine(git, "far");
+        var files = new ResolvedRaising(new HarnessFactory().FileSystem, far, new PathTooLongException("the name is longer than this system holds."));
+
+        Assert.False(AgentIsolation.LeadsToItself(files, git));
+    }
+
+    /// <summary>The real file system, save that resolving where <paramref name="path"/> leads raises <paramref name="raised"/>.</summary>
+    private sealed class ResolvedRaising(IFileSystem inner, string path, Exception raised) : PassThroughFileSystem(inner)
+    {
+        public override string ResolveLinks(string asked)
+            => string.Equals(Path.TrimEndingDirectorySeparator(asked), path, StringComparison.Ordinal) ? throw raised : base.ResolveLinks(asked);
+    }
+
+    /// <summary>
+    /// Git's file that leads a git directory to its common one is named in one place (<see cref="AgentIsolation.CommonDirectoryFile"/>),
+    /// the name git writes, and a linked worktree's stamp is read from it: told where the git directory holds it, none where
+    /// it does not. Red where the stamp named a file of its own spelling that git never writes, and no linked worktree was
+    /// ever told again.
+    /// </summary>
+    [Fact]
+    public void GitsCommonDirectoryFile_IsNamedOnce_ALinkedWorktreesStampReadFromIt()
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var linked = temp.Combine("linked");
+        var none = temp.Combine("none");
+        Directory.CreateDirectory(linked);
+        Directory.CreateDirectory(none);
+        File.WriteAllText(Path.Combine(linked, "commondir"), "../..\n");
+
+        Assert.Equal(("commondir", "commondir"), (AgentIsolation.CommonDirectoryFile, WorktreeStamp.FileOf(ownRepository: false)));
+        Assert.NotNull(WorktreeStamp.Of(files, linked, ownRepository: false));
+        Assert.Null(WorktreeStamp.Of(files, none, ownRepository: false));
+    }
 
     /// <summary>
     /// A launch's gits run with a bare repository used only where it is named (<see cref="AgentIsolation.GitVariables"/>),
@@ -131,9 +181,9 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var layout = new HarnessLayout(kit.Main, kit.Main);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => name == "GIT_CONFIG_COUNT" ? "two" : null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => name == "GIT_CONFIG_COUNT" ? "two" : null);
 
-        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         Assert.Equal(
             (true, "GIT_CONFIG_COUNT is 'two', which git reads as no count of the pairs it is set on its command line, and refuses to run", "set GIT_CONFIG_COUNT and the pairs it counts as git reads them, or unset it, before the tool starts"),
@@ -281,7 +331,7 @@ public sealed class AgentIsolationTests
         var recordFile = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
         var identity = new ProcessIdentity(new HostPlatform());
         var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, identity, recordFile));
-        var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var ground = AgentStepGround.Of(
             config,
@@ -289,8 +339,7 @@ public sealed class AgentIsolationTests
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            [claude],
-            []);
+            new HiddenGround([claude], [], []));
 
         // The lock an earlier git left of a place whose git directory is gone, and one of a place whose directory stands - in
         // the account's isolation directory an earlier launch made.
@@ -443,7 +492,7 @@ public sealed class AgentIsolationTests
         Directory.CreateDirectory(work);
         var launch = Path.Combine(kit.Layout.Directory, "steps", "think");
         var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()));
-        var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var ground = AgentStepGround.Of(
             config,
@@ -451,8 +500,7 @@ public sealed class AgentIsolationTests
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            [],
-            []);
+            HiddenGround.None);
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, launch, Token);
 
@@ -513,7 +561,7 @@ public sealed class AgentIsolationTests
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var claude = Directory.CreateDirectory(Path.Combine(home.Path, ".claude")).FullName;
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         var hidden = isolation.Hidden(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, kit.Main);
 
@@ -522,9 +570,40 @@ public sealed class AgentIsolationTests
                 .. HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Select(slot => new IsolatedPath(slot, Directory: true)),
                 new IsolatedPath(claude, Directory: true),
                 new IsolatedPath(claude + ".json", Directory: false),
-                .. UserCredentials.Of(new HarnessConfig(), home.Path, new HostPlatform().Current, _ => null).Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
+                .. UserCredentials.Of(new HarnessConfig(), home.Path, new HostPlatform().Current, _ => null, new SystemKept(null)).Cast<HiddenPlace>().Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
             ],
             hidden);
+    }
+
+    /// <summary>
+    /// What the isolation hides is handed back by the spellings it judged each place by, the one owner's answer
+    /// (<see cref="PlaceSpellings.All"/>), so whoever reads them - a pull, judging a host's mounts against them - spells none
+    /// again: a place the user keeps credentials in through a link on its way is handed as the place the system opens, where
+    /// the link leads, and never as the link spells it.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheIsolationHides_IsHandedBackByTheSpellingsItJudgedEachPlaceBy()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var kept = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var real = Directory.CreateDirectory(Path.Combine(kept.Path, "real")).FullName;
+        var linked = Path.Combine(kept.Path, "linked");
+        TestLinks.DirectoryLink(linked, real);
+        await File.WriteAllTextAsync(Path.Combine(real, "credentials"), "secret", Token);
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
+            kit.Harness.GitClient,
+            kit.Harness.FileSystem,
+            new HomedPlatform(home.Path),
+            name => name == "AWS_SHARED_CREDENTIALS_FILE" ? Path.Combine(linked, "credentials") : null);
+
+        var hidden = isolation.Hidden(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, kit.Main);
+
+        Assert.Equal(
+            [new IsolatedPath(Path.Combine(real, "credentials"), Directory: false)],
+            hidden.Where(place => place.Path.StartsWith(kept.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -547,12 +626,12 @@ public sealed class AgentIsolationTests
         var claude = Directory.CreateDirectory(Path.Combine(home.Path, ".claude")).FullName;
         await File.WriteAllTextAsync(claude + ".json", "{}", Token);
         var mechanism = new PassThroughMechanism { OwnTemp = ownTemp, AnchorCost = "read alone" };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(mechanism)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(mechanism)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
         var directory = SideTaskLayout.Of(layout, "one").Directory;
 
-        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [claude], []), kit.Main, directory, Token);
+        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, new HiddenGround([claude], [], [])), kit.Main, directory, Token);
 
         var root = IsolationRoot(home.Path);
         var slots = HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)).ToList();
@@ -591,10 +670,10 @@ public sealed class AgentIsolationTests
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var records = SideTaskLayout.Of(layout, "one").Directory;
 
         // Hooks run from elsewhere, and a file included only on another branch, which includes another in turn: the common
@@ -639,11 +718,11 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var records = SideTaskLayout.Of(layout, "one").Directory;
         var git = Path.Combine(kit.Main, ".git");
         var pointer = Path.Combine(git, AgentIsolation.CommonDirectoryFile);
-        AgentIsolation Isolation() => new(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        AgentIsolation Isolation() => IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         using var first = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
@@ -675,6 +754,63 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// A main checkout's commondir is read as git reads it, made whole by the one reading of a directory: on Windows one
+    /// naming its own git directory with a space at its end names another place - git joins objects and refs to the
+    /// directory of that name, while every reader handed it whole reads the git directory itself - so it leads git
+    /// elsewhere, and keeps the launch from any isolation with its own remedy; never taken for one naming itself.
+    /// </summary>
+    [Fact]
+    public async Task AMainCheckoutsCommondirNamingItselfWithASpaceAtItsEnd_LeadsElsewhere_OnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a directory whose last name ends in a space as another place.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var git = Path.Combine(kit.Main, ".git");
+        var pointer = Path.Combine(git, AgentIsolation.CommonDirectoryFile);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        await File.WriteAllTextAsync(pointer, git.Replace('\\', '/') + " ", Token);
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        Assert.Equal(
+            ($"'{pointer}' leads git to another repository's own files, where a main checkout's git directory holds none but one naming itself - something made it",
+                $"look at where '{pointer}' leads, and remove it"),
+            (places.Unread, places.Remedy));
+    }
+
+    /// <summary>
+    /// A main checkout's commondir naming a place past one the walk cannot see past is never said to lead git to another
+    /// repository's own files - nothing says where it leads - but raised as the walk raised it, naming the place.
+    /// </summary>
+    [Fact]
+    public async Task AMainCheckoutsCommondirUntoldPastAPlace_IsRaisedAsGitsPlacesAreFound_NeverSaidToLeadElsewhere()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var walled = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var named = Path.Combine(walled.Path, ".git");
+        await File.WriteAllTextAsync(Path.Combine(kit.Main, ".git", AgentIsolation.CommonDirectoryFile), named, Token);
+        var untold = new UntoldPast(kit.Harness.FileSystem, walled.Path);
+        var platform = new HomedPlatform(home.Path);
+        var isolation = new AgentIsolation(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
+            kit.Harness.GitClient,
+            untold,
+            platform,
+            WindowsDouble.Disks(),
+            hidden: new HiddenGroundReader(untold, platform, keys: null, _ => null));
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => isolation.GitPlacesAsync([kit.Main], Token));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(named), raised.Message);
+    }
+
+    /// <summary>
     /// A main checkout whose repository keeps its refs in a reftable is made no commondir of its own - any file there,
     /// whatever it holds, breaks every commit git makes on a branch - the path held sealed with no file there: git commits
     /// on a branch inside the isolation, and a replacement made in the reftable while it ran is answered once it has, as
@@ -696,8 +832,8 @@ public sealed class AgentIsolationTests
         await harness.RunGitAsync(main, ["commit", "--quiet", "--allow-empty", "-m", "base"], Token);
         var config = new HarnessConfig();
         var layout = new HarnessLayout(main, main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var git = Path.Combine(main, ".git");
         var pointer = Path.Combine(git, AgentIsolation.CommonDirectoryFile);
 
@@ -742,8 +878,8 @@ public sealed class AgentIsolationTests
 
         var config = new HarnessConfig();
         var layout = new HarnessLayout(main, main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var pointer = Path.Combine(main, ".git", AgentIsolation.CommonDirectoryFile);
 
         await File.WriteAllTextAsync(pointer, AgentIsolation.ItsOwnDirectory, Token);
@@ -775,8 +911,8 @@ public sealed class AgentIsolationTests
 
         var config = new HarnessConfig();
         var layout = new HarnessLayout(main, main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("bubblewrap", "0.9.0") { HoldsAnAbsentFile = false })), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("bubblewrap", "0.9.0") { HoldsAnAbsentFile = false })), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var pointer = Path.Combine(main, ".git", AgentIsolation.CommonDirectoryFile);
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, main, SideTaskLayout.Of(layout, "one").Directory, Token);
@@ -804,8 +940,8 @@ public sealed class AgentIsolationTests
 
         var config = new HarnessConfig();
         var layout = new HarnessLayout(main, main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), name => name == UserState.Variable ? "state" : null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), name => name == UserState.Variable ? "state" : null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
@@ -835,8 +971,8 @@ public sealed class AgentIsolationTests
         var layout = new HarnessLayout(main, main);
         var host = HostDoubles.Platform(new HostPlatform().Current, home: home.Path);
         host.AccountHome.Returns((string?)null);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, host, _ => null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, host, _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
@@ -863,17 +999,16 @@ public sealed class AgentIsolationTests
         await kit.Harness.RunGitAsync(kit.Main, ["worktree", "add", "--quiet", inside, "-b", "inside"], Token);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var step = AgentStepGround.Of(
             config,
             definition: null,
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, kit.Layout.WorkDirectory("a1"), kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            [],
-            []);
+            HiddenGround.None);
 
-        using var sideTask = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var sideTask = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         using var inWorktree = await isolation.ForLaunchAsync(config, step, kit.Main, Path.Combine(kit.Layout.Directory, "steps", "think"), Token);
 
         _ = await kit.CreateAgentAsync("a2");
@@ -901,15 +1036,14 @@ public sealed class AgentIsolationTests
         var layout = new HarnessLayout(kit.Main, kit.Main);
         var git = Path.Combine(kit.Main, ".git");
         var linked = Assert.Single(Directory.GetDirectories(Path.Combine(git, "worktrees")));
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var step = AgentStepGround.Of(
             config,
             definition: null,
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, kit.Layout.WorkDirectory("a1"), kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            [],
-            []);
+            HiddenGround.None);
         static string Said(string place, string how) => $"'{place}' {how} while it ran: the state of an operation under way, which git's next continue outside - the user's, an editor's - goes on with as it lies, running each exec line its todo holds - so nothing goes on over the trees; look at what it holds, and remove it - never continue the operation, nor abort it, which puts the branch where the state says";
 
         using var hooks = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false), kit.Main, Token);
@@ -946,11 +1080,11 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var records = SideTaskLayout.Of(layout, "one").Directory;
         var git = Path.Combine(kit.Main, ".git");
         var opened = new OpeningFileSystem(kit.Harness.FileSystem);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, opened, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, opened, new HomedPlatform(home.Path), _ => null);
         var replaced = (await kit.Harness.RunGitAsync(kit.Main, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
         await kit.Harness.RunGitAsync(kit.Main, ["commit", "--quiet", "--allow-empty", "-m", "in its place"], Token);
         var inItsPlace = (await kit.Harness.RunGitAsync(kit.Main, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
@@ -972,7 +1106,7 @@ public sealed class AgentIsolationTests
         await kit.Harness.RunGitAsync(kit.Main, ["replace", "-f", replaced, movedTo], Token);
 
         Assert.Equal(said, await moving.AfterwardAsync(Token));
-        Assert.DoesNotContain(opened.Opened, path => Path.GetFileName(path) == "packed-refs" || path.Contains(Path.Combine(".git", "refs"), StringComparison.Ordinal));
+        Assert.DoesNotContain(opened.OpenedFiles, path => Path.GetFileName(path) == "packed-refs" || path.Contains(Path.Combine(".git", "refs"), StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -999,7 +1133,7 @@ public sealed class AgentIsolationTests
         await harness.RunGitAsync(main, ["worktree", "add", "--quiet", linkedTree, "-b", "linked"], Token);
         var git = Path.Combine(main, ".git");
         var config = new HarnessConfig();
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var replaced = (await harness.RunGitAsync(main, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
 
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, main, linkedTree), main, Token);
@@ -1012,10 +1146,31 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// An isolation is never made without the one reader of the hidden places: none it could make for itself reads the slot,
+    /// whose Claude Code directory it would then leave reached.
+    /// </summary>
+    [Fact]
+    public void AnIsolation_IsNeverMadeWithoutTheReaderOfTheHiddenPlaces()
+    {
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+
+        var refused = Assert.Throws<ArgumentNullException>(() => new AgentIsolation(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
+            Substitute.For<IGitClient>(),
+            files,
+            new HostPlatform(),
+            WindowsDouble.Disks(),
+            hidden: null!));
+
+        Assert.Equal("hidden", refused.ParamName);
+    }
+
+    /// <summary>
     /// The Claude Code directories an agent's launch and the tool's executions of its work are kept from are one list:
     /// Claude Code's own default in the home, the tool's own, and the one the slot holds for the claude-code client's
     /// logins - each hidden from a leg's work, beside the directory the mirrors' locks are kept in, which no work may
-    /// open.
+    /// open. The launch reads them, and the tool's own directory, through its isolation's one reader, with the environment
+    /// that reader carries, never this process's.
     /// </summary>
     [Fact]
     public async Task EveryClaudeCodeDirectory_IsHiddenFromALaunchAndAnExecutionAlike()
@@ -1031,15 +1186,236 @@ public sealed class AgentIsolationTests
         kit.Harness.FilePermissions.ProtectSecret(slot);
         var platform = new HomedPlatform(home.Path);
         var keys = new Core.Secrets.AgentKeyStore(kit.Harness.FileSystem, kit.Harness.FilePermissions, platform);
-        var directories = new ClaudeCodeDirectories(kit.Harness.FileSystem, platform, keys, name => name == "CLAUDE_CONFIG_DIR" ? own : null);
+        string? Variable(string name) => name == "CLAUDE_CONFIG_DIR" ? own : null;
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, keys, Variable);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, platform, _ => null, claudeCode: directories);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, platform, WindowsDouble.Disks(), hidden: reader);
 
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
-        Assert.Equal([dot, own, login], directories.Of(config, kit.Main));
+        var hidden = await reader.OfAsync(config, kit.Main, Token);
+        Assert.Equal([dot, own, login], hidden.ClaudeCodeDirectories);
+        Assert.Empty(hidden.Unplaced);
         Assert.Equal([dot, own, login, GitWorkRecords.LocksIn(AccountRoot(home.Path))], legs.Profile!.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)).Select(place => place.Path));
-        Assert.Contains(login, new ReasonLaunch(kit.Harness.FileSystem, platform, keys, null, isolation).ClaudeDirectories(config, new HarnessLayout(kit.Main, kit.Main)));
+        var launch = new ReasonLaunch(kit.Harness.FileSystem, keys, null, isolation);
+        Assert.Equal(own, launch.ToolClaudeDirectory);
+        Assert.Equal([dot, own, login], (await launch.HiddenAsync(config, new HarnessLayout(kit.Main, kit.Main), Token)).ClaudeCodeDirectories);
+    }
+
+    /// <summary>
+    /// On Windows every Claude Code directory is made whole as a place the user keeps credentials in is, a directory as
+    /// Claude Code reads it, a name joined after its last: the tool's own CLAUDE_CONFIG_DIR of 'C:\x\claude ' and the slot's
+    /// 'C:\x\claude..', whose last names that join keeps and every reader handed them whole trims, are given as they are
+    /// spelt, no reader able to tell them, each in words that name its variable or the slot's name - neither hidden, an
+    /// execution of the agents' work refused over the first, and a launch's ground holding the slot's among the places the
+    /// user keeps credentials in, which refuses the launch - while 'C:\x\claude.' is the directory 'C:\x\claude', as Claude
+    /// Code reads it.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AClaudeCodeDirectoryWindowsReadsAsAnother_IsUnplaced_NamingItsVariableOrTheSlotsName()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows trims a name's dots and spaces.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var slot = Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "claude.env");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "claude.env"), "CLAUDE_CONFIG_DIR=C:\\x\\claude..\n");
+        kit.Harness.FilePermissions.ProtectSecret(slot);
+        var platform = new HomedPlatform(home.Path);
+        var keys = new Core.Secrets.AgentKeyStore(kit.Harness.FileSystem, kit.Harness.FilePermissions, platform);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        var dot = Path.Combine(home.Path, ".claude");
+        const string Own = @"C:\x\claude ";
+        const string Slot = @"C:\x\claude..";
+        const string OwnWhy = @"CLAUDE_CONFIG_DIR names 'C:\x\claude ', which Windows reads as another place wherever it is read whole, so Claude Code's login and settings there cannot be hidden";
+        const string SlotWhy = @"the slot's CLAUDE_CONFIG_DIR names 'C:\x\claude..', which Windows reads as another place wherever it is read whole, so Claude Code's login and settings there cannot be hidden";
+        const string Remedy = "set CLAUDE_CONFIG_DIR to a whole path on a drive or a share whose names Windows keeps as they are spelt before this tool starts, or unset it";
+        const string SlotRemedy = "set the slot's CLAUDE_CONFIG_DIR to a whole path on a drive or a share whose names Windows keeps as they are spelt, or remove it from the slot";
+        string? Variable(string name) => name == "CLAUDE_CONFIG_DIR" ? Own : null;
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, keys, Variable);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, platform, WindowsDouble.Disks(), hidden: reader);
+        var launch = new ReasonLaunch(kit.Harness.FileSystem, keys, null, isolation);
+        var placed = await new HiddenGroundReader(kit.Harness.FileSystem, platform, keys: null, name => name == "CLAUDE_CONFIG_DIR" ? @"C:\x\claude." : null).OfAsync(config, kit.Main, Token);
+
+        using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        var hidden = await reader.OfAsync(config, kit.Main, Token);
+        Assert.Equal([dot], hidden.ClaudeCodeDirectories);
+        Assert.Equal([new UnplacedPlace(Own, OwnWhy, Remedy), new UnplacedPlace(Slot, SlotWhy, SlotRemedy)], hidden.Unplaced);
+        Assert.Equal(
+            (true, $"'step' is refused: {OwnWhy}, and under either mode of agentPolicy.isolation nothing the agents wrote is built, tested or run here; {Remedy}"),
+            (legs.Refused, legs.Refusal("'step'")));
+        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        Assert.Equal(
+            (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {OwnWhy}, and no read may reach a place the isolation hides; {Remedy}."),
+            (pulled.ExitCode, pulled.Message));
+        Assert.Equal([new UnplacedPlace(Own, OwnWhy, Remedy), new UnplacedPlace(Slot, SlotWhy, SlotRemedy)], (await launch.HiddenAsync(config, layout, Token)).Unplaced);
+        Assert.Equal([dot], (await launch.HiddenAsync(config, layout, Token)).ClaudeCodeDirectories);
+        Assert.Equal([dot, @"C:\x\claude"], placed.ClaudeCodeDirectories);
+        Assert.Empty(placed.Unplaced);
+    }
+
+    /// <summary>
+    /// Claude Code's own directory in a home no reader can tell is read below the home, as the system the platform answers
+    /// for reads it, whichever this machine is - and so is every place the user keeps credentials in there, both halves of
+    /// the ground read alike: said as the home - the home's words and that system's remedy for the home, never a variable's -
+    /// and kept apart among the places no reader can tell, never dropped nor hidden.
+    /// </summary>
+    [Theory]
+    [InlineData(PlatformId.Windows, "move the account's profile folder to a whole path on a drive or a share whose names Windows keeps as they are spelt")]
+    [InlineData(PlatformId.Linux, "set HOME to a whole path before this tool starts, or unset it so the account's home is read")]
+    public async Task TheHomesClaudeCodeDirectory_InAHomeNoReaderCanTell_IsSaidAsTheHome(PlatformId system, string remedy)
+    {
+        var reader = new HiddenGroundReader(new HarnessFactory().FileSystem, new HomedPlatform("home", current: system), keys: null, _ => null);
+
+        // Joined below the home as that system joins a name, whichever this machine is.
+        var separator = system == PlatformId.Windows ? '\\' : '/';
+        var spelt = $"home{separator}.claude";
+        var ssh = $"home{separator}.ssh";
+
+        var ground = await reader.OfAsync(new HarnessConfig(), "main", Token);
+
+        Assert.Equal(
+            new UnplacedPlace(spelt, "the home is 'home', which is no whole path, read from wherever each program reading it starts, so Claude Code's login and settings there cannot be hidden", remedy),
+            Assert.Single(ground.Unplaced, place => place.Spelt == spelt));
+        Assert.Equal(
+            new UnplacedPlace(ssh, "the home is 'home', which is no whole path, read from wherever each program reading it starts, so ssh's keys there cannot be hidden", remedy),
+            Assert.Single(ground.Unplaced, place => place.Spelt == ssh));
+        Assert.Empty(ground.ClaudeCodeDirectories);
+    }
+
+    /// <summary>
+    /// A Claude Code directory spelt in another letter case than another is one place on Windows alone, read and hidden once;
+    /// on macOS and Linux both are read and both hidden, for a case-sensitive volume, or a Linux directory, holds them as
+    /// two, and taking them for one would leave one of them open to the agents' work.
+    /// </summary>
+    [Theory]
+    [InlineData(PlatformId.Windows, 1)]
+    [InlineData(PlatformId.MacOs, 2)]
+    [InlineData(PlatformId.Linux, 2)]
+    public async Task AClaudeCodeDirectorySpeltInAnotherCase_IsOneOnWindowsAlone_ReadAndHiddenAlike(PlatformId system, int kept)
+    {
+        Assert.SkipUnless((system == PlatformId.Windows) == OperatingSystem.IsWindows(), "A path of this machine is a whole path only to a system of its own family: Windows reads none from '/' whole, Linux and macOS none from a drive.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var dot = Directory.CreateDirectory(Path.Combine(home.Path, ".claude")).FullName;
+        var other = Path.Combine(home.Path, ".CLAUDE");
+        Directory.CreateDirectory(other);
+        var platform = new HomedPlatform(home.Path, current: system);
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, keys: null, name => name == "CLAUDE_CONFIG_DIR" ? other : null);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, platform, WindowsDouble.Disks(), hidden: reader);
+
+        using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        var each = new[] { dot, other }.Take(kept).ToList();
+        Assert.Equal(each, (await reader.OfAsync(config, kit.Main, Token)).ClaudeCodeDirectories);
+        Assert.Equal(each, legs.Profile!.Hidden.Select(place => place.Path).Where(path => string.Equals(Path.GetFileName(path), ".claude", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// The Claude Code directories are held once by the rule of the system the platform answers for, whatever machine reads
+    /// them: one spelt in another letter case than the home's is that very place on Windows, read once, and another on Linux
+    /// and macOS, read as two. None of them needs to be there.
+    /// </summary>
+    [Theory]
+    [InlineData(PlatformId.Windows, @"C:\Users\u", @"C:\Users\u\.CLAUDE", new[] { @"C:\Users\u\.claude" })]
+    [InlineData(PlatformId.Linux, "/home/u", "/home/u/.CLAUDE", new[] { "/home/u/.claude", "/home/u/.CLAUDE" })]
+    [InlineData(PlatformId.MacOs, "/Users/u", "/Users/u/.CLAUDE", new[] { "/Users/u/.claude", "/Users/u/.CLAUDE" })]
+    public async Task AClaudeCodeDirectorySpeltInAnotherCase_IsReadOnceByThePlatformsRule_OnAnyMachine(PlatformId system, string home, string other, string[] read)
+    {
+        var reader = new HiddenGroundReader(new PhysicalFileSystem(FilePermissionsFactory.Create()), new HomedPlatform(home, current: system), keys: null, name => name == "CLAUDE_CONFIG_DIR" ? other : null);
+
+        Assert.Equal(read, (await reader.OfAsync(new HarnessConfig(), home, Token)).ClaudeCodeDirectories);
+    }
+
+    /// <summary>
+    /// A Claude Code directory whose value is no whole path - the tool's own CLAUDE_CONFIG_DIR, the slot's - is one no reader
+    /// can tell, each program reading it reading it from wherever it starts, a launch's from its own directory: it is given
+    /// as it is spelt, in words that name its variable or the slot's name, never hidden, and an execution of the agents' work
+    /// is refused over it under either mode; a launch's decision says the same why and its remedy, and no notice.
+    /// </summary>
+    [Fact]
+    public async Task AClaudeCodeDirectoryThatIsNoWholePath_IsUnplaced_NamingItsVariableOrTheSlotsName()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var slot = Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "claude.env");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "claude.env"), "CLAUDE_CONFIG_DIR=claude-login\n");
+        kit.Harness.FilePermissions.ProtectSecret(slot);
+        var platform = new HomedPlatform(home.Path);
+        var keys = new Core.Secrets.AgentKeyStore(kit.Harness.FileSystem, kit.Harness.FilePermissions, platform);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        const string OwnWhy = "CLAUDE_CONFIG_DIR names 'tool-claude', which is no whole path, read from wherever each program reading it starts, so Claude Code's login and settings there cannot be hidden";
+        const string SlotWhy = "the slot's CLAUDE_CONFIG_DIR names 'claude-login', which is no whole path, read from wherever each program reading it starts, so Claude Code's login and settings there cannot be hidden";
+        var whole = OperatingSystem.IsWindows() ? "a whole path on a drive or a share whose names Windows keeps as they are spelt" : "a whole path";
+        var remedy = $"set CLAUDE_CONFIG_DIR to {whole} before this tool starts, or unset it";
+        var slotRemedy = $"set the slot's CLAUDE_CONFIG_DIR to {whole}, or remove it from the slot";
+        string? Variable(string name) => name == "CLAUDE_CONFIG_DIR" ? "tool-claude" : null;
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, keys, Variable);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, platform, WindowsDouble.Disks(), hidden: reader);
+
+        using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        var hidden = await reader.OfAsync(config, kit.Main, Token);
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+
+        using var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, hidden), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+
+        Assert.Equal([Path.Combine(home.Path, ".claude")], hidden.ClaudeCodeDirectories);
+        Assert.Equal([new UnplacedPlace("tool-claude", OwnWhy, remedy), new UnplacedPlace("claude-login", SlotWhy, slotRemedy)], hidden.Unplaced);
+        Assert.Equal(
+            (true, $"'step' is refused: {OwnWhy}, and under either mode of agentPolicy.isolation nothing the agents wrote is built, tested or run here; {remedy}"),
+            (legs.Refused, legs.Refusal("'step'")));
+        Assert.Equal((true, OwnWhy, remedy, (string?)null), (launched.Mechanism is null, launched.Record.None, launched.Remedy, launched.Notice));
+        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        Assert.Equal(
+            (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {OwnWhy}, and no read may reach a place the isolation hides; {remedy}."),
+            (pulled.ExitCode, pulled.Message));
+    }
+
+    /// <summary>
+    /// The places an agent's ground keeps each action from, as their one owner reads them, keep each placed one in its list
+    /// - a Claude Code directory as its whole path, a place the user keeps credentials in whole with what stays read - and
+    /// every one no reader can tell apart, the user's credentials' first, then the Claude Code directories': the first of
+    /// them refuses every one who asks; a ground whose every place is placed refuses none.
+    /// </summary>
+    [Fact]
+    public void TheHiddenGround_KeepsEveryPlaceNoReaderCanTellApart_TheUsersCredentialsFirst()
+    {
+        var claude = new HiddenPlace("/home/dev/.claude", Directory: true);
+        var ssh = new HiddenPlace("/home/dev/.ssh", Directory: true) { Readable = ["/home/dev/.ssh/known_hosts"] };
+        var own = new UnplacedPlace("tool-claude", "CLAUDE_CONFIG_DIR names 'tool-claude'", "set CLAUDE_CONFIG_DIR to a whole path before this tool starts, or unset it");
+        var gnupg = new UnplacedPlace("gnupg", "GNUPGHOME names 'gnupg'", "set GNUPGHOME to a whole path before this tool starts, or unset it");
+
+        var ground = HiddenGround.Of([claude, own], [ssh, gnupg]);
+
+        Assert.Equal(["/home/dev/.claude"], ground.ClaudeCodeDirectories);
+        Assert.Equal([ssh], ground.CredentialPlaces);
+        Assert.Equal([gnupg, own], ground.Unplaced);
+        Assert.Same(gnupg, ground.Refusing);
+        Assert.Same(own, HiddenGround.Of([claude, own], [ssh]).Refusing);
+        Assert.Null(HiddenGround.Of([claude], [ssh]).Refusing);
+        Assert.Null(HiddenGround.None.Refusing);
+    }
+
+    /// <summary>
+    /// What the isolation hides is never built from a ground holding a place no reader can tell: that place would be left
+    /// out of it, so the one builder of the list refuses, naming why, rather than drop it.
+    /// </summary>
+    [Fact]
+    public void WhatTheIsolationHides_IsNeverBuiltFromAGroundHoldingAPlaceNoReaderCanTell()
+    {
+        var ground = HiddenGround.Of([], [new UnplacedPlace("gnupg", "GNUPGHOME names 'gnupg'", "set GNUPGHOME to a whole path before this tool starts, or unset it")]);
+
+        var refusal = Assert.Throws<InvalidOperationException>(() => IsolationHidden.Places([], ground));
+
+        Assert.Equal("A ground holding a place no reader can tell was asked for what it hides: GNUPGHOME names 'gnupg'.", refusal.Message);
     }
 
     /// <summary>
@@ -1058,11 +1434,11 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// On Linux, where <c>XDG_CACHE_HOME</c> places Playwright's browsers and the isolation moves it, the browsers the user
-    /// installed are read where they are, a leg's work told so; not where the variable names others already, nor
-    /// where there are none, nor on another system, whose Playwright keeps them where nothing is moved.
+    /// installed are read where they are; not where the variable names others already, nor where there are none, nor on
+    /// another system, whose Playwright keeps them where nothing is moved.
     /// </summary>
     [Fact]
-    public async Task PlaywrightsBrowsers_AreReadWhereTheUserInstalledThem_OnLinux()
+    public void PlaywrightsBrowsers_AreReadWhereTheUserInstalledThem_OnLinux()
     {
         var home = Path.GetFullPath("/h");
         var xdg = Path.GetFullPath("/x");
@@ -1074,13 +1450,23 @@ public sealed class AgentIsolationTests
         Assert.Empty(IsolationCaches.Installed(home, PlatformId.Linux, name => name == IsolationCaches.PlaywrightBrowsersVariable ? "/elsewhere" : null, There));
         Assert.Empty(IsolationCaches.Installed(home, PlatformId.Linux, _ => null, _ => false));
         Assert.Empty(IsolationCaches.Installed(home, PlatformId.MacOs, _ => null, There));
+    }
+
+    /// <summary>
+    /// A leg's work on Linux is told where the Playwright browsers the user installed are, under the home the platform
+    /// answers: a directory of this machine's, read as Linux reads a home.
+    /// </summary>
+    [Fact]
+    public async Task OnLinux_ALegsWork_IsToldWhereThePlaywrightBrowsersTheUserInstalledAre()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Linux reads a home from / alone, and every directory of this machine's is spelt from a drive, which it reads as no whole path.");
 
         using var temp = new TempDirectory();
         using var user = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var installed = Directory.CreateDirectory(Path.Combine(user.Path, ".cache", "ms-playwright")).FullName;
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, HostDoubles.Platform(PlatformId.Linux, home: user.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, HostDoubles.Platform(PlatformId.Linux, home: user.Path), _ => null);
 
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
@@ -1100,8 +1486,8 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         await kit.Harness.RunGitAsync(kit.Main, ["config", "include.path", "~/not-there.config"], Token);
         await kit.Harness.RunGitAsync(kit.Main, ["config", "includeIf.onbranch:elsewhere.path", "../shared.config"], Token);
         var target = Path.Combine(kit.Main, "shared.config");
@@ -1158,7 +1544,7 @@ public sealed class AgentIsolationTests
         var main = Directory.CreateDirectory(temp.Combine("main")).FullName;
         await harness.InitializeGitRepositoryAsync(main, Token);
         var respelt = temp.Combine("MAIN");
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         var places = await isolation.GitPlacesAsync([respelt], Token);
 
@@ -1213,7 +1599,7 @@ public sealed class AgentIsolationTests
         var below = Directory.CreateDirectory(Path.Combine(kit.Main, "below", "deeper")).FullName;
         await kit.Harness.RunGitAsync(kit.Main, ["config", "include.path", "shared.config"], Token);
         await File.WriteAllTextAsync(Path.Combine(kit.Main, ".git", "shared.config"), string.Empty, Token);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         var places = await isolation.GitPlacesAsync([below], Token);
 
@@ -1250,7 +1636,7 @@ public sealed class AgentIsolationTests
         await File.WriteAllTextAsync(Path.Combine(git, "modules", "m", "worktrees", "w", "config.worktree"), "[include]\n\tpath = w.inc\n", Token);
         await File.WriteAllTextAsync(Path.Combine(git, "worktrees", "linked", "config.worktree"), "[include]\n\tpath = linked.inc\n", Token);
         Module(Path.Combine(git, "modules", "m", "objects", "fake"), "[include]\n\tpath = never.inc\n");
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         string[] named =
         [
             whole,
@@ -1291,7 +1677,7 @@ public sealed class AgentIsolationTests
         var plain = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "modules", "plain")).FullName;
         await File.WriteAllTextAsync(Path.Combine(plain, "HEAD"), "ref: refs/heads/main\n", Token);
         await File.WriteAllBytesAsync(Path.Combine(plain, "config"), [.. "[user]\n\tname = "u8, 0xE9, (byte)'\n'], Token);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         Assert.Null((await isolation.GitPlacesAsync([kit.Main], Token)).Unread);
 
@@ -1328,7 +1714,7 @@ public sealed class AgentIsolationTests
         var configuration = Path.Combine(module, "config");
         await File.WriteAllTextAsync(Path.Combine(module, "HEAD"), "ref: refs/heads/main\n", Token);
         var witness = TestLinks.Witnessed(configuration);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         var places = await isolation.GitPlacesAsync([kit.Main], Token);
 
@@ -1355,9 +1741,9 @@ public sealed class AgentIsolationTests
         var linked = Path.Combine(kit.Main, HarnessLayout.SideTasksDirectoryName);
         Directory.Delete(linked, recursive: true);
         TestLinks.DirectoryLink(linked, elsewhere);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
-        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         Assert.Equal(
             (true, $"'{linked}' is a link inside a place the agent writes, on the way to '{linked}', which a command could replace with one leading elsewhere", $"replace the link '{linked}' with the directory or file it leads to"),
@@ -1381,10 +1767,10 @@ public sealed class AgentIsolationTests
         var folding = new FoldingFileSystem(kit.Harness.FileSystem);
 
         AgentIsolation IsolationFor(bool holdsEveryCase)
-            => new(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0", holdsEveryCase))), kit.Harness.GitClient, folding, new HomedPlatform(home.Path), _ => null);
+            => IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0", holdsEveryCase))), kit.Harness.GitClient, folding, new HomedPlatform(home.Path), _ => null);
 
-        using var one = await IsolationFor(holdsEveryCase: false).ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
-        using var every = await IsolationFor(holdsEveryCase: true).ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var one = await IsolationFor(holdsEveryCase: false).ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var every = await IsolationFor(holdsEveryCase: true).ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         Assert.Null(one.Mechanism);
         Assert.Matches("^'.+' stands on a file system that ignores letter case, where test's rules hold the one spelling they are made at$", one.Record.None);
@@ -1393,20 +1779,685 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
-    /// git's answer of where a tree keeps its files is read only where every line is a whole path - git before 2.31
-    /// answers its own option back as a line - and the configuration files git reads are the origins of its list, whole.
+    /// Under required, a hidden place a link leads onto a drive of the Windows machine, in a WSL distribution whose rules hold
+    /// one spelling - ~/.aws, as Docker Desktop makes it - is held by each mount that reaches it made anew without it: the
+    /// drive's, down the way to it, every other name there read, a link made again as a link; and that of a folder of the
+    /// drive; another drive's left as it is. It is said once, naming the link. A Claude Code launch's own process is given the
+    /// same. Red where such a home was refused.
     /// </summary>
     [Fact]
-    public void GitsAnswers_AreReadWholeOnly_AndItsConfigurationFilesByTheirOrigins()
+    public async Task AHiddenPlaceALinkLeadsOntoAWindowsDrive_IsLeftOutOfEveryMountThatReachesIt_AndSaid()
+    {
+        // Nor macOS: its own disk ignores letter case, so the test's repository, not the hidden place, is what is refused there.
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var mnt = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var root = kit.Harness.FileSystem.FinalPathAt(mnt.Path);
+        var (drive, folder, other) = (Path.Combine(root, "c"), Path.Combine(root, "users"), Path.Combine(root, "d"));
+        var aws = Path.Combine(drive, "Users", "u", ".aws");
+
+        foreach (var directory in new[] { aws, Path.Combine(drive, "Users", "u", "sdk"), Path.Combine(drive, "tools"), Path.Combine(folder, "u", ".aws"), Path.Combine(other, "work") })
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        TestLinks.DirectoryLink(Path.Combine(drive, "Documents and Settings"), Path.Combine(drive, "Users"));
+        TestLinks.DirectoryLink(home.Combine(".aws"), aws);
+
+        // That machine tells its letters, so the other drive is known to open nothing hidden, and nothing is said of it.
+        var files = new WindowsDrive(kit.Harness.FileSystem, drive, folder, other);
+        var windowsUser = WindowsUser(files, profile: null);
+        var isolation = OnADrive(files, home, windowsUser: windowsUser);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        using var isolated = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        var profile = Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile;
+
+        Assert.Equal([drive, folder], profile.Hollowed.Select(mount => mount.Point));
+        Assert.Equal(
+            [
+                new(Path.Combine(drive, "Documents and Settings"), HollowedAs.Link, Path.Combine(drive, "Users")),
+                new(Path.Combine(drive, "Users"), HollowedAs.Way, null),
+                new(Path.Combine(drive, "Users", "u"), HollowedAs.Way, null),
+                new(Path.Combine(drive, "Users", "u", "sdk"), HollowedAs.Read, null),
+                new(Path.Combine(drive, "tools"), HollowedAs.Read, null),
+            ],
+            profile.Hollowed[0].Entries.OrderBy(entry => entry.Path, StringComparer.Ordinal));
+        Assert.Equal([new(Path.Combine(folder, "u"), HollowedAs.Way, null)], profile.Hollowed[1].Entries);
+        Assert.Equal([aws, Path.Combine(folder, "u", ".aws")], profile.Hidden.Select(place => place.Path).Where(place => IsolationProfile.Covers(root, place)));
+        Assert.Equal(
+            [$"'{home.Combine(".aws")}' leads to '{aws}', on a Windows drive, which finds a name in any case: the agents' work reads the drive without it, under no name of it"],
+            isolated.HiddenOnADrive);
+
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        var hidden = HiddenGround.Of([], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null, new SystemKept(null)));
+        var ground = SideTaskPolicy.Ground(layout, config, hidden with { WindowsUser = await windowsUser.OfAsync(config, Token) });
+        using var launch = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+
+        Assert.Equal([drive, folder], Assert.IsType<ProcessIsolation>(launch.ForClaudeCode).Profile.Hollowed.Select(mount => mount.Point));
+        Assert.Equal(isolated.HiddenOnADrive, launch.HiddenOnADrive);
+    }
+
+    /// <summary>
+    /// A hidden place on a drive of the Windows machine that cannot be held as surely, or whose drive the work writes, leaves
+    /// the execution with no isolation, naming the link and where it leads: a place the work writes is on the drive; the table
+    /// of mounts could not be read, or does not say what one mounts; the place is on a disk of another kind; it is named there
+    /// itself, with no link; and under preferred, whose work goes on as before, saying it runs with none.
+    /// </summary>
+    /// <param name="why">What keeps it from being held.</param>
+    [Theory]
+    [InlineData("written there")]
+    [InlineData("unread")]
+    [InlineData("unsaid")]
+    [InlineData("another disk")]
+    [InlineData("named there")]
+    [InlineData("preferred")]
+    public async Task AHiddenPlaceOnAWindowsDriveThatCannotBeLeftOut_LeavesTheExecutionWithNoIsolation_NamingTheLink(string why)
+    {
+        // Nor macOS: its own disk ignores letter case, so the test's repository, not the hidden place, is what is refused there.
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var mnt = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var drive = Path.Combine(kit.Harness.FileSystem.FinalPathAt(mnt.Path), "c");
+        var aws = Directory.CreateDirectory(Path.Combine(drive, ".aws")).FullName;
+        var made = Directory.CreateDirectory(Path.Combine(drive, "made")).FullName;
+        File.WriteAllText(Path.Combine(aws, "credentials"), "secret");
+        TestLinks.DirectoryLink(home.Combine(".aws"), aws);
+        var files = new WindowsDrive(kit.Harness.FileSystem, drive)
+        {
+            Table = why switch
+            {
+                "unread" => _ => throw new UnauthorizedAccessException("Access to the path is denied."),
+                "unsaid" => table => table + "70 25 0:70 / /mnt/x rw,noatime - virtiofs drvfsX rw\n",
+                "another disk" => _ => $"25 1 8:32 / / rw,relatime - ext4 /dev/sdc rw\n50 25 8:48 / {drive} rw - vfat /dev/sdb1 rw\n",
+                _ => table => table,
+            },
+        };
+        var isolation = OnADrive(files, home, name => why == "named there" && name == "AWS_SHARED_CREDENTIALS_FILE" ? Path.Combine(aws, "credentials") : null);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = why == "preferred" ? AgentIsolationMode.Preferred : AgentIsolationMode.Required } };
+        var ground = ExecutionGrounds.OfLegs(config, kit.Main, kit.Main);
+
+        using var isolated = await isolation.ForExecutionAsync(config, why == "written there" ? ground with { WritableRoots = [.. ground.WritableRoots, made] } : ground, kit.Main, Token);
+
+        Assert.Null(isolated.ForProcess);
+        Assert.Equal(
+            ($"'{home.Combine(".aws")}' leads to '{aws}', which stands on a file system that ignores letter case, where test's rules hold the one spelling they are made at",
+                "keep the trees and every guarded place on a file system that tells letter case apart - WSL's own, not a Windows drive under /mnt"),
+            (isolated.Without, isolated.Remedy));
+        Assert.Empty(isolated.HiddenOnADrive);
+        Assert.Equal(why != "preferred", isolated.Refused);
+        Assert.Equal(why == "preferred", isolated.Notice is not null);
+    }
+
+    /// <summary>
+    /// In a WSL distribution whose home has no link onto the Windows machine's drive, what that machine's user keeps
+    /// credentials in is hidden from the agents' work all the same, under either mode, by the drive's mount made anew
+    /// without it - ssh's known_hosts and config read again - beside a place of this user's a link leads there, where one
+    /// does; and nothing is said of it. Red where only a place a link leads to was hidden, and where preferred hid none.
+    /// </summary>
+    /// <param name="mode">The mode.</param>
+    /// <param name="linked">Whether this user's ~/.azure is a link onto the drive.</param>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required, false)]
+    [InlineData(AgentIsolationMode.Preferred, false)]
+    [InlineData(AgentIsolationMode.Required, true)]
+    public async Task WhatTheWindowsMachinesUserKeepsCredentialsIn_IsHiddenUnderEitherMode_WithNoLinkToIt(string mode, bool linked)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var mnt = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var drive = Path.Combine(kit.Harness.FileSystem.FinalPathAt(mnt.Path), "c");
+        var user = Path.Combine(drive, "Users", "u");
+        string[] there = [.. new[] { ".aws", ".azure", ".claude", ".ssh", Path.Combine("AppData", "Roaming", "gcloud") }.Select(name => Path.Combine(user, name))];
+
+        foreach (var directory in there.Append(Path.Combine(user, "sdk")))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        if (linked)
+        {
+            TestLinks.DirectoryLink(home.Combine(".azure"), there[1]);
+        }
+
+        var files = new WindowsDrive(kit.Harness.FileSystem, drive);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = mode } };
+        using var isolated = await OnADrive(files, home, windowsUser: WindowsUser(files, @"C:\Users\u")).ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        var profile = Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile;
+        var entries = Assert.Single(profile.Hollowed).Entries.Select(entry => (Path.GetRelativePath(user, entry.Path), entry.As)).ToList();
+
+        Assert.Equal(there.Order(StringComparer.Ordinal), profile.Hidden.Select(place => place.Path).Where(place => IsolationProfile.Covers(drive, place)).Order(StringComparer.Ordinal));
+        Assert.Contains(("sdk", HollowedAs.Read), entries);
+        Assert.Contains((Path.Combine("AppData", "Roaming"), HollowedAs.Way), entries);
+        Assert.DoesNotContain(entries, entry => entry.Item1.StartsWith(".", StringComparison.Ordinal) && !entry.Item1.StartsWith("..", StringComparison.Ordinal) && entry.Item1 != ".");
+        Assert.Equal([Path.Combine(there[3], "known_hosts"), Path.Combine(there[3], "config")], profile.Reopened.Where(file => IsolationProfile.Covers(drive, file)));
+        Assert.Equal((linked ? 1 : 0, null), (isolated.HiddenOnADrive.Count, isolated.Record.Readable));
+    }
+
+    /// <summary>
+    /// A hidden place whose link leads to where nothing is - ~/.aws as Docker Desktop leaves it once its target is gone - fails
+    /// no work and refuses none, under either mode: no rule is laid where nothing is, for bubblewrap starts nothing over one;
+    /// on the Windows machine's drive what comes to be there is not there inside, or said to be read where the work writes on that drive, and
+    /// elsewhere it is said, naming the link. Red where File.Exists, which is true of such a link, had a rule laid at where it leads.
+    /// </summary>
+    /// <param name="where">Where the link leads.</param>
+    /// <param name="mode">The mode.</param>
+    [Theory]
+    [InlineData("the drive", AgentIsolationMode.Required)]
+    [InlineData("the drive", AgentIsolationMode.Preferred)]
+    [InlineData("the drive, written", AgentIsolationMode.Required)]
+    [InlineData("the home", AgentIsolationMode.Required)]
+    [InlineData("the home", AgentIsolationMode.Preferred)]
+    public async Task AHiddenPlaceALinkLeadsToWhereNothingIs_FailsNoWork_AndIsHiddenOrSaid(string where, string mode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\", @"D:\");
+        var beside = on.File(0, "Users", "v", "doc");
+        var led = where == "the home" ? on.Home.Combine("gone", "aws") : Path.Combine(on.Points[0], "Users", "v", "gone");
+        var link = on.Home.Combine(".aws");
+        File.CreateSymbolicLink(link, led);
+
+        using var isolated = await on.IsolatedAsync(mode, writable: where == "the drive, written" ? Path.GetDirectoryName(on.File(0, "made", "file")) : null);
+        var profile = Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile;
+
+        Assert.DoesNotContain(profile.Hidden, place => place.Path == led);
+        Assert.DoesNotContain(led, new Bubblewrap("bwrap", "0.8.0", []).Command(profile, "program", []).Arguments);
+
+        // This test's home is in the system's temporary directory, which the child sees its own in the place of.
+        if (where != "the home")
+        {
+            Assert.Equal(where == "the drive" ? "none" : "read", on.Inside(isolated, Path.Combine(led, "credentials")));
+        }
+
+        Assert.Equal("read", on.Inside(isolated, beside));
+        Assert.Null(isolated.Notice);
+
+        if (where == "the drive")
+        {
+            Assert.Empty(isolated.HiddenOnADrive);
+        }
+        else
+        {
+            Assert.StartsWith($"nothing is at '{led}', where '{link}' leads, and the agents' work can read what comes to be there while it runs: ", Assert.Single(isolated.HiddenOnADrive), StringComparison.Ordinal);
+            Assert.Equal(isolated.HiddenOnADrive, isolated.Record.Readable);
+        }
+    }
+
+    /// <summary>
+    /// What the Windows machine's user keeps credentials in that cannot be hidden - the work writes on that drive, a mount
+    /// does not say what it mounts, or the drive holds more names than the mechanism's command line takes - leaves the work
+    /// isolated as it was, under either mode, and is said as it starts and in its record, naming what stays readable and why.
+    /// </summary>
+    /// <param name="why">What keeps it from being hidden.</param>
+    /// <param name="mode">The mode.</param>
+    [Theory]
+    [InlineData("written there", AgentIsolationMode.Required)]
+    [InlineData("written there", AgentIsolationMode.Preferred)]
+    [InlineData("unsaid", AgentIsolationMode.Required)]
+    [InlineData("too many", AgentIsolationMode.Required)]
+    public async Task WhatTheWindowsMachinesUserKeepsCredentialsIn_ThatCannotBeHidden_IsSaid_AndTheWorkIsIsolatedAsBefore(string why, string mode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var mnt = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var drive = Path.Combine(kit.Harness.FileSystem.FinalPathAt(mnt.Path), "c");
+        var aws = Directory.CreateDirectory(Path.Combine(drive, "Users", "u", ".aws")).FullName;
+        var made = Directory.CreateDirectory(Path.Combine(drive, "made")).FullName;
+        var files = new WindowsDrive(kit.Harness.FileSystem, drive)
+        {
+            Table = table => why == "unsaid" ? table + "70 25 0:70 / /mnt/x rw,noatime - virtiofs drvfsX rw\n" : table,
+        };
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = mode } };
+        var ground = ExecutionGrounds.OfLegs(config, kit.Main, kit.Main);
+        var isolation = OnADrive(files, home, windowsUser: WindowsUser(files, @"C:\Users\u"), mostArguments: why == "too many" ? -1 : null);
+        using var isolated = await isolation.ForExecutionAsync(config, why == "written there" ? ground with { WritableRoots = [.. ground.WritableRoots, made] } : ground, kit.Main, Token);
+
+        // A mount that does not say what it mounts gives up itself alone: what the drive's opens is hidden all the same.
+        Assert.Equal(why == "unsaid" ? [drive] : [], Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile.Hollowed.Select(mount => mount.Point));
+        Assert.Null(isolated.Notice);
+        Assert.StartsWith(
+            why switch
+            {
+                "unsaid" => "the agents' work may read more of what the Windows machine's user keeps credentials in than what is hidden from it: '/mnt/x' mounts",
+                "written there" => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}': the work writes '{made}', on a mount that reaches them",
+                _ => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}': the directories on the way to them hold more names than test takes on one command line",
+            },
+            Assert.Single(isolated.HiddenOnADrive),
+            StringComparison.Ordinal);
+
+        // In the record too, which a commit's and a push's step answers with and nothing else of theirs says it.
+        Assert.Equal(isolated.HiddenOnADrive, isolated.Record.Readable);
+        Assert.Equal(isolated.HiddenOnADrive[0], isolated.Record.ToOutput()["readable"]![0]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A hidden place on the Windows machine's drive that its own rule holds - its name has no letters, or its directory tells
+    /// letter case apart - stays hidden where the drive's mount is made anew for the Windows machine's user's places, by
+    /// whatever names it: a link of this user's, or agentPolicy.hiddenPlaces. Red where the mount made anew bound it back.
+    /// </summary>
+    /// <param name="how">What names the place, and why its own rule holds it.</param>
+    /// <param name="mode">The mode.</param>
+    [Theory]
+    [InlineData("a link to a name of digits", AgentIsolationMode.Required)]
+    [InlineData("a link to a name of digits", AgentIsolationMode.Preferred)]
+    [InlineData("hiddenPlaces", AgentIsolationMode.Required)]
+    [InlineData("a directory that tells case apart", AgentIsolationMode.Preferred)]
+    public async Task APlaceItsOwnRuleHidOnAWindowsDrive_StaysHidden_WhereTheDrivesMountIsMadeAnew(string how, string mode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\");
+        var keys = on.File(0, "keys", how == "a directory that tells case apart" ? "Kube" : "2024", "config");
+        var place = Path.GetDirectoryName(keys)!;
+        var secret = on.File(0, "Users", "u", ".ssh", "id_ed25519");
+        var beside = on.File(0, "keys", "readme");
+        on.Files.TellsCaseApart = Path.GetDirectoryName(place);
+
+        if (how != "hiddenPlaces")
+        {
+            TestLinks.DirectoryLink(on.Home.Combine(".kube"), place);
+        }
+
+        using var isolated = await on.IsolatedAsync(mode, how == "hiddenPlaces" ? [place + "/"] : null);
+
+        Assert.Equal(("none", "none", "read"), (on.Inside(isolated, keys), on.Inside(isolated, secret), on.Inside(isolated, beside)));
+    }
+
+    /// <summary>
+    /// What a mount of the Windows machine's files does not open of a hidden place is left as it is, though it ends as one
+    /// does: an SDK's folder at a drive's root, a file at another drive's, and a mount inside the tree the work writes, which
+    /// stays written. Red where a place was told by the end of its path.
+    /// </summary>
+    [Fact]
+    public async Task WhatOnlyEndsAsAHiddenPlaceDoes_OnAWindowsDrive_IsReadAndWrittenAsBefore()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\", @"D:\", @"D:\work");
+        string[] secrets = [on.File(0, "Users", "u", ".docker", "config.json"), on.File(0, "Users", "u", "AppData", "Roaming", "gcloud", "credentials.db")];
+        string[] others = [on.File(0, "gcloud", "bin", "gcloud"), on.File(1, "config.json"), on.File(1, "gcloud", "sdk")];
+        var written = on.File(2, "config.json");
+
+        using var isolated = await on.IsolatedAsync(AgentIsolationMode.Required);
+
+        Assert.All(secrets, secret => Assert.Equal("none", on.Inside(isolated, secret)));
+        Assert.All(others, other => Assert.Equal("read", on.Inside(isolated, other)));
+        Assert.Equal("written", on.Inside(isolated, written));
+    }
+
+    /// <summary>
+    /// A mount of a drive letter the Windows machine put over a hidden place, or over a folder inside one, opens it, as that
+    /// machine tells its letters: it is hidden there too. Red where no mount's own point was ever taken for the place.
+    /// </summary>
+    /// <param name="over">The place the letter stands for, below the user's profile.</param>
+    [Theory]
+    [InlineData(@".ssh")]
+    [InlineData(@".ssh\old")]
+    public async Task AMountOfALetterOverAHiddenPlace_IsHiddenToo(string over)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\", @"S:\");
+        on.Letters.Devices["S:"] = $@"\??\C:\Users\u\{over}";
+        var secret = on.File(0, "Users", "u", ".ssh", "id_ed25519");
+        _ = on.File(0, "Users", "u", ".ssh", "old", "id_ed25519");
+        var again = on.File(1, "id_ed25519");
+
+        using var isolated = await on.IsolatedAsync(AgentIsolationMode.Required);
+
+        Assert.Equal(("none", "none"), (on.Inside(isolated, secret), on.Inside(isolated, again)));
+    }
+
+    /// <summary>
+    /// An entry on the way that this process may not read - a link it may not follow, a file it may not even look at, as
+    /// C:\'s own pagefile.sys - is left out alone: every place is still hidden and every other name read. Red where one such
+    /// entry kept every place from being hidden.
+    /// </summary>
+    /// <param name="unread">What may not be read.</param>
+    [Theory]
+    [InlineData("Documents and Settings")]
+    [InlineData("pagefile.sys")]
+    public async Task AnEntryOnTheWayThatMayNotBeRead_IsLeftOutAlone(string unread)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\");
+        var secret = on.File(0, "Users", "u", ".aws", "credentials");
+        var sdk = on.File(0, "sdk", "sdk.h");
+        var entry = Path.Combine(on.Points[0], unread);
+
+        if (unread == "pagefile.sys")
+        {
+            _ = on.File(0, unread);
+        }
+        else
+        {
+            TestLinks.DirectoryLink(entry, Path.Combine(on.Points[0], "Users"));
+        }
+
+        on.Files.Unread = entry;
+
+        using var isolated = await on.IsolatedAsync(AgentIsolationMode.Required);
+
+        Assert.Equal(("none", "read", "none"), (on.Inside(isolated, secret), on.Inside(isolated, sdk), on.Inside(isolated, entry)));
+    }
+
+    /// <summary>
+    /// A WSL distribution's files over directories of a test's own, each standing for a place of the Windows machine mounted
+    /// there, the third of them inside the repository's main checkout; and what a command bubblewrap starts sees of a file.
+    /// </summary>
+    private sealed class OnWindowsFiles : IDisposable
+    {
+        private readonly TempDirectory _temp;
+        private readonly TempDirectory _mnt;
+
+        public TempDirectory Home { get; } = new();
+
+        public required OrchestrationKit Kit { get; init; }
+
+        public required IReadOnlyList<string> Points { get; init; }
+
+        public required WindowsDrive Files { get; init; }
+
+        /// <summary>What each drive letter of the Windows machine stands for: a disk of its own until a test says otherwise.</summary>
+        public WindowsDouble Letters { get; } = WindowsDouble.Disks();
+
+        public static async Task<OnWindowsFiles> PrepareAsync(params string[] places)
+        {
+            // The mounts outside the system's temporary directory, which the child sees its own in the place of.
+            var temp = new TempDirectory();
+            var mnt = RealIsolation.Home();
+            var kit = await OrchestrationKit.PrepareAsync(temp);
+            var root = kit.Harness.FileSystem.FinalPathAt(mnt.Path);
+            string[] points = [.. places.Select((_, at) => at == 2 ? Path.Combine(kit.Main, "win") : Path.Combine(root, $"m{at}"))];
+
+            foreach (var point in points)
+            {
+                Directory.CreateDirectory(point);
+            }
+
+            return new OnWindowsFiles(temp, mnt) { Kit = kit, Points = points, Files = new WindowsDrive(kit.Harness.FileSystem, points) { Places = places } };
+        }
+
+        private OnWindowsFiles(TempDirectory temp, TempDirectory mnt) => (_temp, _mnt) = (temp, mnt);
+
+        /// <summary>A file made at <paramref name="names"/> below the mount at <paramref name="point"/>.</summary>
+        public string File(int point, params string[] names)
+        {
+            var file = Path.Combine([Points[point], .. names]);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            System.IO.File.WriteAllText(file, "text");
+
+            return file;
+        }
+
+        public async Task<ExecutionIsolation> IsolatedAsync(string mode, List<string>? hiddenPlaces = null, string? writable = null)
+        {
+            var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = mode, HiddenPlaces = hiddenPlaces } };
+            var windows = new SyncKit.WindowsHostSaying(new WindowsHostTold("windows", null, null) { Profile = @"C:\Users\u", Letters = Letters });
+            var user = new WindowsUserPlaces(Files, new HomedPlatform("home", current: PlatformId.Linux), windows);
+            var ground = ExecutionGrounds.OfLegs(config, Kit.Main, Kit.Main);
+
+            return await OnADrive(Files, Home, windowsUser: user).ForExecutionAsync(
+                config,
+                writable is null ? ground : ground with { WritableRoots = [.. ground.WritableRoots, writable] },
+                Kit.Main,
+                Token);
+        }
+
+        /// <summary>
+        /// What a command bubblewrap starts in <paramref name="isolated"/> sees at <paramref name="file"/>: <c>none</c>,
+        /// <c>read</c> or <c>written</c>, by the last thing its command line lays at the file or above it.
+        /// </summary>
+        public string Inside(ExecutionIsolation isolated, string file)
+        {
+            var line = new Bubblewrap("bwrap", "0.8.0", []).Command(Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile, "program", []).Arguments;
+            var seen = "none";
+
+            for (var at = 0; at < line.Count && line[at] != "--"; at++)
+            {
+                switch (line[at])
+                {
+                    case "--ro-bind" or "--ro-bind-try" or "--bind" or "--bind-try":
+                        seen = IsolationProfile.Covers(line[at + 2], file) ? (line[at + 1] == "/dev/null" ? "none" : line[at].StartsWith("--ro", StringComparison.Ordinal) ? "read" : "written") : seen;
+                        at += 2;
+                        break;
+                    case "--tmpfs":
+                        seen = IsolationProfile.Covers(line[at + 1], file) ? "none" : seen;
+                        at++;
+                        break;
+                    case "--symlink":
+                        seen = line[at + 2] == file ? "read" : seen;
+                        at += 2;
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            return seen;
+        }
+
+        public void Dispose()
+        {
+            _temp.Dispose();
+            _mnt.Dispose();
+            Home.Dispose();
+        }
+    }
+
+    /// <summary>The places of the Windows machine's user, where that machine names <paramref name="profile"/> as theirs.</summary>
+    internal static WindowsUserPlaces WindowsUser(IFileSystem files, string? profile)
+        => new(files, new HomedPlatform("home", current: PlatformId.Linux), new SyncKit.WindowsHostSaying(new WindowsHostTold("windows", null, null) { Profile = profile }));
+
+    /// <summary>An isolation over a mechanism whose rules hold one spelling, on a machine whose files are <paramref name="files"/>.</summary>
+    private static AgentIsolation OnADrive(IFileSystem files, TempDirectory home, Func<string, string?>? environment = null, WindowsUserPlaces? windowsUser = null, int? mostArguments = null)
+        => IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0", holdsEveryCase: false) { HoldsAnAbsentFile = false, MostArguments = mostArguments })),
+            new HarnessFactory().GitClient,
+            files,
+            new HomedPlatform(home.Path),
+            environment ?? (_ => null),
+            windowsUser: windowsUser);
+
+    /// <summary>
+    /// git's answer of where a tree keeps its files is read only where every line is a whole path, by the one reading of a
+    /// place: git before 2.31 knows no <c>--path-format=absolute</c> and answers it back as a line of its own, every place
+    /// after it a line late and relative, and a line beginning with a space is no whole path either - read as git spells
+    /// it, never trimmed into another - each refused naming the line, with no setting to move it.
+    /// </summary>
+    /// <param name="older">Whether git answers as one before 2.31 does; else a line of its answer begins with a space.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerOfGitThatIsNoWholePath_IsRefusedNamingIt_NeverTrimmed(bool older)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var tree = temp.Path;
+        var whole = Path.Combine(tree, ".git");
+        string[] answered = older
+            ? ["--path-format=absolute", ".git", ".git", ".git/hooks", ".git/reftable", tree]
+            : [whole, $" {whole}", Path.Combine(whole, "hooks"), Path.Combine(whole, "reftable"), tree];
+        var git = Substitute.For<IGitClient>();
+        git.RunAsync(tree, Arg.Any<IReadOnlyList<string>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(new GitCommandResult(0, string.Join('\n', answered) + "\n", string.Empty));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, new HarnessFactory().FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([tree], Token);
+
+        Assert.Equal(
+            ($"git answered '{(older ? "--path-format=absolute" : $" {whole}")}' for where '{tree}' keeps its own files, which is no whole path", (string?)null),
+            (places.Unread, places.Remedy));
+    }
+
+    /// <summary>
+    /// Each line of git's answer of where a tree keeps its files is asked for, says what it names and what moves it - a
+    /// setting, and the variable in its stead where one is - from one list, in the order git is asked, a refusal saying to set
+    /// what moves it in one sentence; and the configuration files git reads are the origins of its list, each once, as git
+    /// printed them.
+    /// </summary>
+    [Fact]
+    public void GitsAnswers_SayWhatTheyName_AndItsConfigurationFilesByTheirOrigins()
     {
         var tree = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "tree"));
-        var whole = Path.Combine(tree, ".git");
 
-        Assert.Equal("--path-format=absolute", AgentIsolation.Unwhole(["--path-format=absolute", whole, whole]));
-        Assert.Null(AgentIsolation.Unwhole([whole, $" {whole} "]));
         Assert.Equal(
-            [Path.Combine(tree, ".git", "config"), Path.Combine(tree, "shared.gitconfig")],
-            AgentIsolation.ConfigurationFiles($"file:.git/config\0core.bare\nfalse\0command line:\0a.b\nc\0file:{Path.Combine(tree, "shared.gitconfig")}\0x.y\nz\0file:.git/config\0core.x\ny\0", tree));
+            [
+                ("--git-dir", "its git directory", "the gitdir its .git file names, or GIT_DIR"),
+                ("--git-common-dir", "its common directory", "the commondir its git directory holds, or GIT_COMMON_DIR"),
+                ("--git-path hooks", "the hooks git runs", "core.hooksPath"),
+                ("--git-path reftable", "its reftable", "the gitdir its .git file names, or GIT_DIR"),
+                ("--show-toplevel", "its work tree", "core.worktree, or GIT_WORK_TREE"),
+            ],
+            GitAnswer.All.Select(answer => (string.Join(' ', answer.Asked), answer.What, answer.Moves)));
+        Assert.Equal(
+            ["set core.hooksPath to x", "set core.worktree, or GIT_WORK_TREE, to x"],
+            [GitAnswer.Hooks.SetTo("x"), GitAnswer.WorkTree.SetTo("x")]);
+        Assert.Equal(
+            [".git/config", Path.Combine(tree, "shared.gitconfig")],
+            AgentIsolation.ConfigurationOrigins($"file:.git/config\0core.bare\nfalse\0command line:\0a.b\nc\0file:{Path.Combine(tree, "shared.gitconfig")}\0x.y\nz\0file:.git/config\0core.x\ny\0"));
+    }
+
+    /// <summary>
+    /// The directory git runs hooks from is read as git spells it, never trimmed: core.hooksPath naming one whose last name
+    /// ends in a space is that place on Linux and macOS, which keep every name as it is spelt; on Windows - where every
+    /// reader handed it whole reads the directory without the space, while git joins each hook's name after it - it keeps
+    /// the launch from any isolation, naming what git answered, why and the setting that moves it.
+    /// </summary>
+    [Fact]
+    public async Task TheHooksDirectoryGitAnswers_IsReadAsGitSpellsIt_AndOneWindowsReadsAsAnotherIsRefused_NamingTheSetting()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var other = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.RunGitAsync(kit.Main, ["config", "core.hooksPath", Path.Combine(other.Path, "hooks ").Replace('\\', '/')], Token);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var answered = (await kit.Harness.RunGitAsync(kit.Main, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"], Token)).OutputLines[0];
+            Assert.EndsWith("hooks ", answered, StringComparison.Ordinal);
+            Assert.Equal(
+                (
+                    $"git answered '{answered}' for the hooks git runs of '{kit.Main}', which Windows reads as another place wherever it is read whole, so what git runs and reads there could not be held from the work",
+                    "set core.hooksPath to a directory on a drive or a share whose names Windows keeps as they are spelt"),
+                (places.Unread, places.Remedy));
+        }
+        else
+        {
+            Assert.Null(places.Unread);
+            Assert.Equal(
+                [("hooks ", true)],
+                places.Places.Where(place => Path.GetFileName(Path.GetDirectoryName(place.Path)) == Path.GetFileName(other.Path)).Select(place => (Path.GetFileName(place.Path), place.Directory)));
+        }
+    }
+
+    /// <summary>
+    /// On Windows the places below APPDATA are hidden in the folder the system keeps for it too - which the platform
+    /// answers, and GnuPG may read whatever the variable names - by an isolation, an execution and a launch's ground alike.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ThePlacesBelowAppData_AreHiddenInTheFolderTheSystemKeepsForItToo()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps a folder of its own for APPDATA's place.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var kept = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var keys = Directory.CreateDirectory(Path.Combine(kept.Path, "gnupg", "private-keys-v1.d")).FullName;
+        var platform = new HomedPlatform(home.Path, roaming: kept.Path);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, new Core.Secrets.AgentKeyStore(kit.Harness.FileSystem, kit.Harness.FilePermissions, platform), _ => null);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, platform, WindowsDouble.Disks(), reader);
+        var launch = new ReasonLaunch(kit.Harness.FileSystem, new Core.Secrets.AgentKeyStore(kit.Harness.FileSystem, kit.Harness.FilePermissions, platform), null, isolation);
+        string[] gnupg = [keys, Path.Combine(kept.Path, "gnupg", "secring.gpg")];
+
+        IEnumerable<string> InKept(IEnumerable<string> places) => places.Where(place => place.StartsWith(kept.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+
+        using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept(isolation.Hidden(config, kit.Main).Select(place => place.Path)));
+        Assert.Contains(new IsolatedPath(keys, Directory: true), leg.Profile!.Hidden);
+        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept((await launch.HiddenAsync(config, new HarnessLayout(kit.Main, kit.Main), Token)).CredentialPlaces.Select(place => place.Path)));
+    }
+
+    /// <summary>
+    /// A worktree git lists is read as git prints it, through the one parser, its place made whole as a directory, as every
+    /// program joining a name to it reads it: one no reader can tell - no whole path on every system, and on Windows one
+    /// whose last name ends in a space, which Windows reads as another place - keeps the launch from any isolation, naming
+    /// it as git printed it, why and how to move it, for its .git file, which says where its git directory is, could not be
+    /// held from the work: never trimmed into another place.
+    /// </summary>
+    [Fact]
+    public async Task AWorktreeGitListsThatNoReaderCanTell_IsRefused_NamingIt()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        ListingAlso? listing = null;
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => listing = new ListingAlso(inner));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        List<(string Printed, string Why, string Remedy)> rows = [("elsewhere", "which is no whole path, read from wherever each program reading it starts", "run a git that answers it as a whole path")];
+
+        if (OperatingSystem.IsWindows())
+        {
+            rows.Add((
+                $"{temp.Path.Replace('\\', '/')}/feat ",
+                "which Windows reads as another place wherever it is read whole",
+                "move that worktree, by git worktree move, to a directory on a drive or a share whose names Windows keeps as they are spelt"));
+        }
+
+        foreach (var (printed, why, remedy) in rows)
+        {
+            listing!.Also = $"worktree {printed}\nHEAD {new string('a', 40)}\ndetached\n\n";
+
+            var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+            Assert.Equal(
+                ($"git lists the worktree '{printed}' of '{kit.Main}', {why}, so its .git file, which says where its git directory is, could not be held from the work", remedy),
+                (places.Unread, places.Remedy));
+        }
+    }
+
+    /// <summary>
+    /// A configuration file git says it reads is read as git printed it, never trimmed, and made whole by the one reading of
+    /// a file: on Windows one on a device that is no drive and no share keeps the launch from any isolation, naming it as git
+    /// printed it, why and how to move it, for what it says could not be held from the work - never held as another place.
+    /// </summary>
+    [Fact]
+    public async Task AConfigurationFileGitReadsThatNoReaderCanTell_IsRefused_NamingIt_OnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows names a device that is no drive and no share by a whole path.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => new ConfigurationAlso(inner, "file:\\\\.\\pipe\\cfg\0a.b\nc\0"));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        Assert.Equal(
+            ($"git answered '\\\\.\\pipe\\cfg' for a configuration file it reads in '{kit.Main}', on a device that is no drive and no share, whose place "
+                + "its text cannot tell, so what it says could not be held from the work",
+                "move that configuration file to a directory on a drive or a share whose names Windows keeps as they are spelt"),
+            (places.Unread, places.Remedy));
     }
 
     /// <summary>
@@ -1419,8 +2470,8 @@ public sealed class AgentIsolationTests
     {
         using var temp = new TempDirectory();
         var platform = new FixedIsolationPlatform(IsolationAvailability.None("bubblewrap is not here", "install it"));
-        var isolation = new AgentIsolation(platform, new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null);
-        var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], [], [], [], [AgentCapability.Read], null, null, ReporterRoot: temp.Path, WorktreeRules: true, ProtectedPaths: true, []);
+        var isolation = IsolationOver.Environment(platform, new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null);
+        var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], HiddenGround.None, [], [AgentCapability.Read], null, null, ReporterRoot: temp.Path, WorktreeRules: true, ProtectedPaths: true, []);
 
         var isolated = await isolation.ForLaunchAsync(new HarnessConfig(), ground, temp.Path, temp.Path, Token);
 
@@ -1429,6 +2480,51 @@ public sealed class AgentIsolationTests
             (isolated.Notice, isolated.ForClaudeCode));
         Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { None = "bubblewrap is not here" }, isolated.Record);
         Assert.Equal([temp.Path], platform.Probed);
+    }
+
+    /// <summary>
+    /// An agent's repository, over the real git and one set of pins for the isolation and for git, as the tool runs: after its
+    /// first isolated execution - which pins its git directories and makes the empty worktrees/ it seals - the tool still finds
+    /// the agent's tree and its main checkout, and a second execution is held as the first was. Red where the mirror took that
+    /// empty directory for the records of linked worktrees and refused git's listing: under required, no agent's tree built.
+    /// Every other row here gives the isolation a git with no pins, which no mirror stands before.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsRepository_IsStillLocated_AndHeldAgain_AfterItsFirstIsolatedExecution()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        var tree = Path.Combine(main, "trees", "o1", "a");
+        Directory.CreateDirectory(Path.GetDirectoryName(tree)!);
+        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(harness.GitClient, harness.FileSystem)
+            .MakeAsync(main, DssHarness.Core.Worktrees.WorktreeAddress.Nested("o1", "a"), tree, Token)).Failure);
+        Assert.False(Directory.Exists(Path.Combine(tree, ".git", "worktrees")));
+
+        var pins = new GitDirectoryPins();
+        var git = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins);
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
+            git,
+            harness.FileSystem,
+            new HomedPlatform(home.Path),
+            _ => null,
+            pins);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+
+        for (var execution = 1; execution <= 2; execution++)
+        {
+            using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, main, tree), main, Token);
+
+            Assert.Equal((execution, null, true), (execution, held.Without, held.ForProcess is not null));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(tree, ".git", "worktrees")));
+
+            // Asked first by whatever loads the tree's configuration, the leg's build among it.
+            Assert.Equal(tree, (await git.GetMainWorktreeAsync(tree, Token))?.Path);
+            Assert.Equal([tree], (await git.ListWorktreesAsync(tree, Token)).Placed.Select(worktree => worktree.Path));
+        }
     }
 
     /// <summary>
@@ -1449,7 +2545,7 @@ public sealed class AgentIsolationTests
         Directory.CreateDirectory(Path.GetDirectoryName(recordFile)!);
         File.WriteAllText(recordFile, "{");
         var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), recordFile));
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var ground = AgentStepGround.Of(
             config,
@@ -1457,12 +2553,11 @@ public sealed class AgentIsolationTests
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            [],
-            []);
+            HiddenGround.None);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => isolation.ForLaunchAsync(config, ground, kit.Main, Path.Combine(kit.Layout.Directory, "steps", "think"), Token));
 
-        Assert.Equal((HarnessExit.Refused, GitWorkRecords.Unread(recordFile, refused.InnerException!)), (refused.ExitCode, refused.Message));
+        Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.Unread(recordFile, refused.InnerException!), GitWorkRecords.Remove)), (refused.ExitCode, refused.Message));
         Assert.Equal("{", File.ReadAllText(recordFile));
         Assert.Null(pins.Of(worktree));
         Assert.Null(pins.Of(kit.Main));
@@ -1484,13 +2579,13 @@ public sealed class AgentIsolationTests
         Directory.CreateDirectory(Path.GetDirectoryName(recordFile)!);
         File.WriteAllText(recordFile, "{");
         var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), recordFile));
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var temps = Path.Combine(IsolationRoot(home.Path), IsolationCaches.TempDirectory);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token));
 
-        Assert.Equal((HarnessExit.Refused, GitWorkRecords.Unread(recordFile, refused.InnerException!)), (refused.ExitCode, refused.Message));
+        Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.Unread(recordFile, refused.InnerException!), GitWorkRecords.Remove)), (refused.ExitCode, refused.Message));
         Assert.Equal("{", File.ReadAllText(recordFile));
         Assert.Null(pins.Of(kit.Main));
         Assert.True(Directory.Exists(temps), "the execution made its temporary directory under the isolation's own");
@@ -1510,8 +2605,8 @@ public sealed class AgentIsolationTests
         var file = Path.Combine(temp.Path, "isolation", GitWorkRecords.FileName);
         var identity = new ProcessIdentity(new HostPlatform());
         var pins = new GitDirectoryPins(new GitWorkRecords(new HarnessFactory().FileSystem, identity, file));
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.None("bubblewrap is not here", "install it")), new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null, pins);
-        var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], [], [], [], AgentPolicyGround.EveryCapability, null, null, null, WorktreeRules: true, ProtectedPaths: true, []);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.None("bubblewrap is not here", "install it")), new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null, pins);
+        var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], HiddenGround.None, [], AgentPolicyGround.EveryCapability, null, null, null, WorktreeRules: true, ProtectedPaths: true, []);
 
         var required = await isolation.ForLaunchAsync(new HarnessConfig(), ground, temp.Path, temp.Path, Token);
         var record = Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(new HarnessFactory().FileSystem, file)!.Records);
@@ -1535,9 +2630,9 @@ public sealed class AgentIsolationTests
         // Under preferred the notice never tells the person to set what is set: the configuration's own way past is left
         // out of the remedies, and where it was the only one the notice names none.
         var preferredConfig = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
-        var both = await new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.None("MXC does not run sh", "update Windows, or " + IsolationPlatform.PreferredRemedy)), new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null)
+        var both = await IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.None("MXC does not run sh", "update Windows, or " + IsolationPlatform.PreferredRemedy)), new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null)
             .ForLaunchAsync(preferredConfig, ground, temp.Path, temp.Path, Token);
-        var alone = await new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.None("no sandbox here", IsolationPlatform.PreferredRemedy)), new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null)
+        var alone = await IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.None("no sandbox here", IsolationPlatform.PreferredRemedy)), new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null)
             .ForLaunchAsync(preferredConfig, ground, temp.Path, temp.Path, Token);
 
         Assert.Equal("agentPolicy.isolation is \"preferred\" and MXC does not run sh, so the agent runs with no isolation of the operating system's; update Windows", both.Notice);
@@ -1545,6 +2640,34 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             (true, false),
             (new ExecutionIsolation(IsolatedExecution.Legs, "Preferred", null, null, "none here", "install one").Refused, new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Preferred, null, null, "none here", "install one").Refused));
+    }
+
+    /// <summary>
+    /// A record naming this process's id on this system under another stamp - left by an ended launch's process whose id
+    /// this one then got - is not this process's own (ProcessHolders.IsThisProcess, whose stamp clause decides it): this
+    /// process's record is written apart from it, holding only what this process seals, and the ended one is dropped as no
+    /// longer standing. Red where the stamp is no part of the rule: the ended process's sealed directory was united into this
+    /// one's, sealed for as long as this process runs.
+    /// </summary>
+    [Fact]
+    public void ARecordNamingThisProcesssIdUnderAnotherStamp_IsNeverUnitedWithThisProcesssOwn()
+    {
+        using var temp = new TempDirectory();
+        var identity = new ProcessIdentity(new HostPlatform());
+        Assert.SkipWhen(identity.Current is null, "This system gives a process no stamp, so an ended process of this id cannot be told from this one.");
+        var fileSystem = new HarnessFactory().FileSystem;
+        var file = Path.Combine(temp.Path, GitWorkRecords.FileName);
+        var ended = Path.Combine(temp.Path, "ended.git");
+        var sealedHere = Path.Combine(temp.Path, "mine.git");
+
+        JsonStateFile.Write(fileSystem, file, new GitWorkRecordFile([new GitWorkRecord(identity.CurrentMachine, identity.CurrentId, "stamp-of-an-ended-launch", [ended], null, identity.CurrentSystem)]), Token);
+
+        new GitWorkRecords(fileSystem, identity, file).Record([sealedHere], writes: null);
+
+        var record = Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(fileSystem, file)!.Records);
+
+        Assert.Equal(identity.Current, record.ProcessStamp);
+        Assert.Equal([sealedHere], record.Sealed);
     }
 
     /// <summary>The mode is required where nothing is said, and any word but the two it takes is a problem of the configuration.</summary>
@@ -1620,12 +2743,12 @@ public sealed class AgentIsolationTests
         await File.WriteAllTextAsync(Path.Combine(ssh, "known_hosts"), "known", Token);
         await File.WriteAllTextAsync(netrc, "secret", Token);
         var mechanism = new PassThroughMechanism();
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(mechanism)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(mechanism)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var credentials = UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null);
+        var credentials = UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null, new SystemKept(null));
 
-        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], credentials), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.Of([], credentials)), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         var slots = HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)).ToList();
         IReadOnlyList<IsolatedPath> hidden = [.. slots, new(ssh, Directory: true), new(aws, Directory: true), new(netrc, Directory: false), new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true)];
@@ -1652,8 +2775,8 @@ public sealed class AgentIsolationTests
         var keys = Path.Combine(kit.Main, "keys");
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { HiddenPlaces = [token, keys + Path.DirectorySeparatorChar] } };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.Of([], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null, new SystemKept(null))));
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
@@ -1676,8 +2799,8 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { HiddenPlaces = [temp.Path] } };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
-        var ground = SideTaskPolicy.Ground(layout, config, [], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.Of([], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null, new SystemKept(null))));
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
@@ -1693,7 +2816,8 @@ public sealed class AgentIsolationTests
     /// place no reader can tell - refuses every execution of the agents' work under either mode, whether a mechanism is
     /// there or not, for that place could be hidden by none: a leg's work and the repository's hooks alike, each refusal
     /// saying the variable, what it holds, and the remedy, and nothing recorded as run without the isolation. A launch's
-    /// decision says the same and says no notice, for no launch of an agent over it begins (AgentRunner refuses its step).
+    /// decision says the same and says no notice, for no launch of an agent over it begins (AgentRunner refuses its step);
+    /// and what a pull or the serving host asks the isolation to keep its reads from is refused the same, with nothing read.
     /// </summary>
     [Theory]
     [InlineData(AgentIsolationMode.Required, true)]
@@ -1713,10 +2837,10 @@ public sealed class AgentIsolationTests
         var availability = mechanism ? IsolationAvailability.Of(new PassThroughMechanism()) : IsolationAvailability.None("bubblewrap is not here", "install it");
         var records = Path.Combine(home.Path, "records", GitWorkRecords.FileName);
         var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), records));
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(availability), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), Variable, pins);
-        var ground = SideTaskPolicy.Ground(layout, config, [], UserCredentials.Of(config, home.Path, new HostPlatform().Current, Variable));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(availability), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), Variable, pins);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.Of([], UserCredentials.Of(config, home.Path, new HostPlatform().Current, Variable, new SystemKept(null))));
         const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
-        const string Remedy = "set the variable to a place on a drive or a share whose names Windows keeps as they are spelt, or unset it, before this tool starts";
+        const string Remedy = "set GNUPGHOME to a whole path on a drive or a share whose names Windows keeps as they are spelt before this tool starts, or unset it";
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
@@ -1729,10 +2853,60 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             (true, $"'step' is refused: {Why}, and under either mode of agentPolicy.isolation no hook of the repository's runs over the agents' work here; {Remedy}", (string?)null),
             (hooks.Refused, hooks.Refusal("'step'"), hooks.Notice));
+        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        Assert.Equal(
+            (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {Why}, and no read may reach a place the isolation hides; {Remedy}."),
+            (pulled.ExitCode, pulled.Message));
         Assert.False(File.Exists(records));
+    }
 
-        // Nor is it handed to what hides places from the tool's own reads, which could not tell it either.
-        Assert.DoesNotContain(isolation.Hidden(config, kit.Main), place => place.Path.StartsWith(@"\\?\Volume", StringComparison.Ordinal));
+    /// <summary>
+    /// A place the user keeps credentials in whose spellings cannot all be told - one in a home folder on another machine's
+    /// share behind a mapped letter, whose root this account may not list, or one a link leads to a drive's folder this
+    /// account may not list - can be hidden from nothing: the isolation's start refuses it under either mode, naming it and
+    /// why, so no launch begins and no execution runs, and a pull - the host serving its copy here, or through a host's
+    /// mounts - asks the isolation what it hides and is refused alike, before anything is read.
+    /// </summary>
+    [Theory]
+    [InlineData("GH_CONFIG_DIR", @"H:\AppData\Roaming\GitHub CLI", @"\\fs\users$\u")]
+    [InlineData("AWS_SHARED_CREDENTIALS_FILE", @"C:\Users\u\.aws\credentials", @"D:\sync")]
+    public async Task APlaceWhoseSpellingsCannotAllBeTold_IsRefusedByTheIsolationsStart_AndByAPull(string variable, string place, string untold)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a place through a mapped letter and spells one by its short names.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        string? Variable(string name) => name == variable ? place : null;
+        const string Denied = "this account may not list the folder holding it";
+        var windows = WindowsDouble.Disks();
+        windows.Devices["H:"] = @"\Device\LanmanRedirector\;H:0000000000012345\fs\users$\u";
+        windows.Untold[untold] = Denied;
+        var files = new LinkedAt(kit.Harness.FileSystem, @"C:\Users\u\.aws", @"D:\sync\aws");
+        var platform = new HomedPlatform(home.Path);
+        var isolation = new AgentIsolation(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
+            kit.Harness.GitClient,
+            files,
+            platform,
+            windows,
+            new HiddenGroundReader(files, platform, keys: null, Variable));
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.Of([], UserCredentials.Of(config, home.Path, new HostPlatform().Current, Variable, new SystemKept(null))));
+        UnplacedPlace? unplaced = new(place, $"the short name of '{untold}', on the way to the hidden place '{place}', cannot be told: {Denied}", PlaceSpellings.Remedy);
+
+        using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+
+        Assert.Equal((true, unplaced, (string?)null), (isolated.Mechanism is null, isolated.Unplaced, isolated.Notice));
+        Assert.Equal(
+            (true, $"'step' is refused: {unplaced.Why}, and under either mode of agentPolicy.isolation nothing the agents wrote is built, tested or run here; {unplaced.Remedy}"),
+            (legs.Refused, legs.Refusal("'step'")));
+        Assert.Equal(
+            (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {unplaced.Why}, and no read may reach a place the isolation hides; {unplaced.Remedy}."),
+            (pulled.ExitCode, pulled.Message));
     }
 
     /// <summary>
@@ -1754,7 +2928,7 @@ public sealed class AgentIsolationTests
         await File.WriteAllTextAsync(socket, string.Empty, Token);
         var variables = new Dictionary<string, string>(StringComparer.Ordinal) { [AgentIsolation.SshAgentSocketVariable] = socket, ["GNUPGHOME"] = elsewhere.Path };
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => variables.GetValueOrDefault(name));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => variables.GetValueOrDefault(name));
 
         using var push = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: true), kit.Main, Token);
         using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
@@ -1772,6 +2946,32 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// An isolation given a reader of the hidden places reads this machine's environment through it alone - the user's SSH
+    /// agent a push reaches is the one the reader's environment names - the only environment an isolation is given, so the
+    /// places the user keeps credentials in and every other place the isolation reads are never read apart.
+    /// </summary>
+    [Fact]
+    public async Task AnIsolationGivenAReaderOfTheHiddenPlaces_ReadsThisMachinesEnvironmentThroughIt()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var ssh = Directory.CreateDirectory(Path.Combine(home.Path, ".ssh")).FullName;
+        var socket = Path.Combine(ssh, "agent.sock");
+        await File.WriteAllTextAsync(socket, string.Empty, Token);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var platform = new HomedPlatform(home.Path);
+        var mechanism = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()));
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, keys: null, name => name == AgentIsolation.SshAgentSocketVariable ? socket : null);
+        var isolation = new AgentIsolation(mechanism, kit.Harness.GitClient, kit.Harness.FileSystem, platform, WindowsDouble.Disks(), hidden: reader);
+
+        using var push = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: true), kit.Main, Token);
+
+        Assert.Equal([socket], push.Profile!.Sockets);
+        Assert.Equal(new KeyValuePair<string, string>(AgentIsolation.SshAgentSocketVariable, socket), push.Profile.Environment[^1]);
+    }
+
+    /// <summary>
     /// An operation's state of two hundred megabytes is hashed whole as it streams: left as it was, it is no change, and
     /// one byte more is. Red with <c>OperationStateBound</c>, which read a state past 64 MiB as unread - a text no other
     /// equals - so the decision said it changed when nothing did.
@@ -1784,7 +2984,7 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var git = Path.Combine(kit.Main, ".git");
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var rebase = Directory.CreateDirectory(Path.Combine(git, "rebase-merge")).FullName;
         var todo = Path.Combine(rebase, "git-rebase-todo");
 
@@ -1815,10 +3015,10 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var records = SideTaskLayout.Of(layout, "one").Directory;
         var pointer = Path.Combine(kit.Main, ".git", AgentIsolation.CommonDirectoryFile);
-        AgentIsolation Isolation() => new(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        AgentIsolation Isolation() => IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         await File.WriteAllTextAsync(pointer, AgentIsolation.ItsOwnDirectory + new string('\n', 5000), Token);
         using var named = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
@@ -1844,7 +3044,7 @@ public sealed class AgentIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
         var records = SideTaskLayout.Of(layout, "one").Directory;
         var clock = new TimerClock();
         var holding = false;
@@ -1862,7 +3062,7 @@ public sealed class AgentIsolationTests
                 return result;
             },
         };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, clock: clock);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, clock: clock);
         var told = new System.Collections.Concurrent.ConcurrentQueue<DssHarness.Core.Waiting.WaitTold>();
 
         using var launched = await isolation.ForLaunchAsync(config, ground, kit.Main, records, Token);
@@ -1878,6 +3078,46 @@ public sealed class AgentIsolationTests
 
         Assert.Null(await afterward.WaitAsync(ClockDrive.Within, Token));
         Assert.Contains("git to list the replacements of", Assert.Single(told).Subject, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What the git listing a repository's replacements once the work has run said it left, as the caller's stop ended it, is
+    /// raised on with that stop, past the wait on it, never a bare stop in its place. Red where the wait's stop is raised bare
+    /// (AgentIsolation's look at the replacements, WaitEnd.Stopped).
+    /// </summary>
+    [Fact]
+    public async Task AReplacementsListingTheCallersStopEnded_RaisesTheStopWithWhatItLeft()
+    {
+        const string Left = "'x.part-1', the temporary copy made for 'x', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        var ground = SideTaskPolicy.Ground(layout, config, HiddenGround.None);
+        var records = SideTaskLayout.Of(layout, "one").Directory;
+        var holding = false;
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            // Once the launch is made, the listing runs until the caller's stop ends it, and leaves something on its way out.
+            RunInstead = (arguments, token) => Volatile.Read(ref holding) && arguments.Contains("for-each-ref") ? StoppedAsync(token) : Task.FromResult<GitCommandResult?>(null),
+        };
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        using var launched = await isolation.ForLaunchAsync(config, ground, kit.Main, records, Token);
+        Volatile.Write(ref holding, true);
+        var afterward = launched.AfterwardAsync(stop.Token);
+        await stop.CancelAsync();
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => afterward);
+        Assert.Equal((Left, (string?)null, stop.Token), (raised.Left, raised.Undone, raised.CancellationToken));
+
+        static async Task<GitCommandResult?> StoppedAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw new StoppedLeavingException(Left, token);
+        }
     }
 
     /// <summary>The isolation's own directory under a test's home, as this machine places it.</summary>
@@ -1909,15 +3149,35 @@ public sealed class AgentIsolationTests
             => (program, [.. arguments, "inside"]);
     }
 
+    /// <summary>
+    /// Runs every program through <paramref name="inner"/>, and git's list of its configuration with its origins with
+    /// <paramref name="also"/> printed after what git printed, as git would print one more entry of its own form.
+    /// </summary>
+    private sealed class ConfigurationAlso(IProcessRunner inner, string also) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            var result = await inner.RunAsync(request, cancellationToken);
+
+            return request.Arguments is ["config", "--list", "--show-origin", "--includes", "-z"]
+                ? result with { StandardOutput = result.StandardOutput + also }
+                : result;
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
     /// <summary>The machine's file system, keeping every path it was asked to open for reading.</summary>
     private sealed class OpeningFileSystem(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         /// <summary>Every path opened for reading, in order.</summary>
-        public List<string> Opened { get; } = [];
+        public List<string> OpenedFiles { get; } = [];
 
         public override Stream OpenRead(string path)
         {
-            Opened.Add(path);
+            OpenedFiles.Add(path);
             return base.OpenRead(path);
         }
     }
@@ -1932,5 +3192,55 @@ public sealed class AgentIsolationTests
         /// <summary>The path with every letter of its last name's case turned.</summary>
         private static string Turned(string path)
             => Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, new string([.. Path.GetFileName(path).Select(letter => char.IsUpper(letter) ? char.ToLowerInvariant(letter) : char.ToUpperInvariant(letter))]));
+    }
+
+    /// <summary>
+    /// This machine's files as a WSL distribution has them: the drive <c>C:</c> mounted at the first of
+    /// <paramref name="points"/>, its <c>Users</c> at the second and the drive <c>D:</c> at the third, every name below one
+    /// found in any case.
+    /// </summary>
+    internal sealed class WindowsDrive(IFileSystem inner, params string[] points) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What the table of mounts is read as, from what it says.</summary>
+        public Func<string, string> Table { get; init; } = table => table;
+
+        /// <summary>The place of the Windows machine mounted at each point, in their order; the drives and the folder this double says where left out.</summary>
+        public IReadOnlyList<string> Places { get; init; } = [@"C:\", @"C:\Users", @"D:\"];
+
+        /// <summary>A directory whose names tell letter case apart, as Windows lets one; none where null.</summary>
+        public string? TellsCaseApart { get; set; }
+
+        /// <summary>An entry this process may not look at, nor read as a link: asking what it is fails; none where null.</summary>
+        public string? Unread { get; set; }
+
+        public override Stream OpenRead(string path) => path == WindowsDriveMounts.MountsFile ? Reading(Table(Mounts())) : base.OpenRead(path);
+
+        public override string? SymbolicLinkTarget(string path) => path == Unread ? throw Denied() : base.SymbolicLinkTarget(path);
+
+        public override PathKind KindOf(string path) => path == Unread && !base.IsLink(path) ? throw Denied() : base.KindOf(path);
+
+        private static UnauthorizedAccessException Denied() => new("Access to the path is denied.");
+
+        public override bool DirectoryExists(string path) => base.DirectoryExists(path) || (Folds(path) && base.DirectoryExists(Turned(path)));
+
+        public override bool FileExists(string path) => base.FileExists(path) || (Folds(path) && base.FileExists(Turned(path)));
+
+        private bool Folds(string path) => path != Unread && Path.GetDirectoryName(path) is { } above && above != TellsCaseApart && points.Any(point => IsolationProfile.Covers(point, above));
+
+        private string Mounts()
+        {
+            return "25 1 8:32 / / rw,relatime - ext4 /dev/sdc rw\n"
+                + string.Concat(points.Select((point, at) => $"{50 + at} 25 0:{50 + at} / {point} rw,noatime - 9p {Places[at].Replace(@"\", @"\134", StringComparison.Ordinal)} rw,aname=drvfs;path={Places[at]}\n"));
+        }
+
+        private static string Turned(string path)
+            => Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, new string([.. Path.GetFileName(path).Select(letter => char.IsUpper(letter) ? char.ToLowerInvariant(letter) : char.ToUpperInvariant(letter))]));
+    }
+
+    /// <summary>This machine's files, where every place below <paramref name="link"/> is opened through a link leading to <paramref name="target"/>.</summary>
+    private sealed class LinkedAt(IFileSystem inner, string link, string target) : PassThroughFileSystem(inner)
+    {
+        public override string FinalPathAt(string directory)
+            => directory.StartsWith(link, StringComparison.OrdinalIgnoreCase) ? target + directory[link.Length..] : base.FinalPathAt(directory);
     }
 }

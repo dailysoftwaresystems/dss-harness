@@ -88,7 +88,7 @@ internal sealed class RecordSink(ArmVerdictRecord record, string leg, IHarnessOu
                     _unrecorded = unread.Note(held);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
             {
                 var why = ex.Message.TrimEnd('.');
 
@@ -120,7 +120,7 @@ internal sealed class RecordSink(ArmVerdictRecord record, string leg, IHarnessOu
                     _unrecorded = unread.Note(held);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
             {
                 var why = ex.Message.TrimEnd('.');
 

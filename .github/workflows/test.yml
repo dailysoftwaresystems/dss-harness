@@ -56,8 +56,9 @@ jobs:
 
       - name: Restore test times
         # What each test class took when each runner last ran it, a file a runner, as the times job of
-        # the run that saved them last kept them. None the first time, and the deal then weighs a class
-        # by the tests it holds.
+        # the run that saved them last kept them. None the first time, nor once GitHub has let every entry
+        # go, as it does with one no run read for a week: the deal then reads the times the repository
+        # holds (.github/test-times).
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
@@ -67,22 +68,26 @@ jobs:
       - name: Deal
         # The classes are dealt out heaviest first, each to the shard lightest so far, so a runner's
         # shards together run every class once. A class weighs the seconds its tests took when that
-        # runner last ran them: how many tests a class holds says nothing of how long they run - a
+        # runner last ran them, or, where no run's times were kept, the seconds the repository's own file
+        # of times gives it: how many tests a class holds says nothing of how long they run - a
         # class of rebases or of flows runs a minute a test where another runs a millisecond, and dealt
         # by counts the heavy ones met in one shard, which ran past the step's limit while another of
         # the same runner ended in twenty minutes. A class the runner never timed weighs its tests and
         # one more for itself, at the seconds a test of the classes it timed took on average; where it
-        # timed none, counts alone. The suite's two listings - its classes, and its tests by name - name
+        # timed none, counts alone. The repository's file is an aid and no more: a line of it that is no
+        # seconds and a class is passed over, one of a class that is gone weighs nothing, and with no such
+        # file, or none of it read, the deal is by counts. The suite's two listings - its classes, and its tests by name - name
         # the same classes, or a class would go undealt; and each runner's shards hold every class once,
         # each shard one at least, or the deal fails rather than leave a class to run twice or never.
         id: deal
         shell: bash
         env:
-          # Shards per runner, from how long one run of the whole suite takes there: Linux holds
-          # it in one shard; Windows x86_64 in two; Windows arm64 in three, since that runner's
-          # speed wanders threefold between runs; macOS arm64 in three, and macOS x86_64, by far
-          # the slowest, in eight. GitHub runs only so many macOS jobs at once and queues the
-          # rest, so a macOS shard added shortens each shard more than it does the leg.
+          # Shards per runner, from how long one run of the whole suite is reckoned to take there:
+          # some forty minutes a shard are aimed at, which leaves a class that wanders its room: Windows
+          # arm64, whose speed wanders threefold between runs, and macOS x86_64, by far the slowest,
+          # take the most. GitHub runs only so many jobs of an organisation at once, and far fewer
+          # on macOS - 50 on the Enterprise plan, 5 on the plans below it - and queues the rest: past
+          # that number a macOS shard added shortens each shard and not the run.
           #
           # A class is atomic to a shard. One class whose every test runs for minutes on the slow
           # runners, as the implementation flow's do, still weighs what many of the suite's other
@@ -92,12 +97,12 @@ jobs:
           # step's limit, the answer is more shards here, or that battery split again - never a
           # longer limit.
           RUNNERS: |
-            ubuntu-latest 1           # Linux x86_64
-            ubuntu-24.04-arm 1        # Linux arm64
-            windows-latest 2          # Windows x86_64
-            windows-11-vs2026-arm 3   # Windows arm64
-            macos-26-intel 8          # macOS x86_64
-            macos-latest 3            # macOS arm64
+            ubuntu-latest 4           # Linux x86_64
+            ubuntu-24.04-arm 4        # Linux arm64
+            windows-latest 8          # Windows x86_64
+            windows-11-vs2026-arm 16  # Windows arm64
+            macos-26-intel 16         # macOS x86_64
+            macos-latest 8            # macOS arm64
         run: |
           set -eo pipefail
           suite=./build/bin/dss-harness-test/release/dss-harness-test
@@ -131,14 +136,18 @@ jobs:
               '' | 0* | *[!0-9]*) echo "::error::Runner $os is given '$shards' shards; a runner takes one or more."; exit 1 ;;
             esac
 
-            # The times the runner's classes took, as the times job last kept them; none for a runner
-            # never timed. Every file reaches awk as an operand, which it opens as named and fails on
+            # The times the runner's classes took, as the times job last kept them; as the repository
+            # holds them where it kept none; and none for a runner timed in neither. Every file reaches awk as an operand, which it opens as named and fails on
             # where it cannot, and every number through its environment: never through -v, which reads
             # the escapes in a value.
-            if [ -f "$RUNNER_TEMP/test-times/$os.txt" ]; then
+            if [ -s "$RUNNER_TEMP/test-times/$os.txt" ]; then
               cp "$RUNNER_TEMP/test-times/$os.txt" "$deal/times/$os.txt"
+              by="the times the last run kept"
+            elif grep -sE '^[0-9]+(\.[0-9]+)? [A-Za-z_][A-Za-z0-9_.+`]*$' ".github/test-times/$os.txt" > "$deal/times/$os.txt"; then
+              by="the times the repository holds"
             else
               : > "$deal/times/$os.txt"
+              by="the tests each class holds"
             fi
 
             mkdir -p "$deal/shards/$os"
@@ -179,7 +188,7 @@ jobs:
               exit 1
             fi
 
-            echo "$os: $(for shard in $(seq "$shards"); do wc -l < "$deal/shards/$os/$shard.txt" | tr -d ' '; done | paste -sd ' ' -) of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes."
+            echo "$os: $(for shard in $(seq "$shards"); do wc -l < "$deal/shards/$os/$shard.txt" | tr -d ' '; done | paste -sd ' ' -) of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes, dealt by $by."
           done <<< "$RUNNERS"
 
           echo "matrix={\"include\":[$matrix]}" >> "$GITHUB_OUTPUT"
@@ -428,6 +437,15 @@ jobs:
 
             echo "$os: $(wc -l < "$RUNNER_TEMP/test-times/$os.txt" | tr -d ' ') of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes timed."
           done
+
+      - name: Hand on the times
+        # The same files, for whoever makes the repository's own anew from them: see docs/releasing.md.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-times
+          path: ${{ runner.temp }}/test-times
+          if-no-files-found: error
+          overwrite: true
 
       - name: Save test times
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

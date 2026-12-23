@@ -60,13 +60,22 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     private readonly IHostPlatform _platform = platform;
     private readonly IFilePermissions _filePermissions = filePermissions;
 
+    /// <summary>Where <paramref name="program"/> is, as a phase of the build starts it: what a compiler a cache names is held to, and whose SDK a build's <c>dotnet</c> is.</summary>
+    /// <param name="program">The name, or path, the phase starts it by.</param>
+    /// <param name="search">Where the phase looks for it.</param>
+    public ProgramLocation Starts(string program, PathSearch search)
+    {
+        ArgumentNullException.ThrowIfNull(search);
+        return search.Find(_platform, _filePermissions, program);
+    }
+
     /// <summary>Reads what a build directory was configured for, or null when it holds no record.</summary>
     /// <param name="buildDirectory">The directory to read.</param>
     public BuildDirectoryRecord? Read(string buildDirectory)
     {
         var cache = Path.Combine(buildDirectory, CMakeCacheFileName);
 
-        if (!_fileSystem.FileExists(cache))
+        if (!_fileSystem.IsFileOrUnlooked(cache))
         {
             return null;
         }
@@ -148,6 +157,12 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     /// <param name="expectedBuildType">The build type this leg builds, or null when it names none.</param>
     /// <param name="search">Where the build's phases look for a compiler named by its name.</param>
     /// <exception cref="HarnessException">The directory belongs to a different build.</exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the tree it recorded, or <paramref name="sourceDirectory"/>, leads could not be told past a place: never
+    /// compared as written.
+    /// </exception>
+    /// <exception cref="IOException">The way of either could not be walked for a reason that says nothing of where it leads.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not walk the way of either.</exception>
     public void Check(
         string buildDirectory,
         string sourceDirectory,
@@ -235,24 +250,15 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     /// written, the same tree was refused as another; and a host answering another machine, which writes both
     /// spellings of its home as <c>~</c>, then named one path twice in the refusal.
     /// </remarks>
+    /// <exception cref="UntoldPathException">
+    /// Where either leads could not be told past a place the walk could not see past: never compared as written, which would
+    /// take the tree for another's by what cannot be told, and the build that asked refuses the run naming the place.
+    /// </exception>
+    /// <exception cref="IOException">The way of either could not be walked for a reason that says nothing of where it leads.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not walk the way of either.</exception>
     private bool SameTree(string recorded, string sourceDirectory)
         => Whole(recorded, sourceDirectory) is { } whole
-            && string.Equals(Followed(whole), Followed(Path.GetFullPath(sourceDirectory)), _platform.PathComparison);
-
-    /// <summary><paramref name="full"/> with every link along it followed where the links can be read.</summary>
-    private string Followed(string full)
-    {
-        try
-        {
-            full = _fileSystem.ResolveLinks(full);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Compared as written: a link nobody may read still names somewhere.
-        }
-
-        return Path.TrimEndingDirectorySeparator(full);
-    }
+            && PathContainment.LeadToOnePlaceOrAsWritten(_fileSystem, whole, Path.GetFullPath(sourceDirectory), _platform.PathComparison);
 
     /// <summary>
     /// Whether a directory's recorded compiler is <paramref name="expected"/>: the same program, and
@@ -297,7 +303,7 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             return true;
         }
 
-        var found = search.Find(_platform, _filePermissions, expected);
+        var found = Starts(expected, search);
 
         if (found.Found is ProgramFound.OnPath or ProgramFound.OffPath && found.Path is { Length: > 0 } path)
         {

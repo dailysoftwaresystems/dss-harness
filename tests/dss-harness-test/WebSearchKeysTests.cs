@@ -102,7 +102,7 @@ public sealed class WebSearchKeysTests
     {
         var runner = Substitute.For<IProcessRunner>();
 
-        runner.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>()).Returns(Task.FromResult(answer));
 
         return new WebSearchKeys(AgentKeyStoreTests.Store().Store, new GhProcess(runner, GitLocalVariables.Fixed([]), _ => null));

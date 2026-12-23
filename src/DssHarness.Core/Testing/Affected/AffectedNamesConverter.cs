@@ -6,7 +6,7 @@ namespace DssHarness.Core.Testing.Affected;
 /// <summary>
 /// Reads and writes the names a runner prints before a test's own (<see cref="AffectedTest.Groups"/>), a
 /// <see langword="null"/> item among them where code makes a name: what that one member declares, and the one list of a
-/// record that holds a null item on purpose. Every other list refuses one (<see cref="Configuration.NonNullListConverter"/>),
+/// record that holds a null item on purpose. Every other list refuses one (<see cref="Configuration.NonNullLists"/>),
 /// so a lost value is never read in as a name nobody wrote; here a null is the graph's own word for "code makes it".
 /// </summary>
 internal sealed class AffectedNamesConverter : JsonConverter<IReadOnlyList<string?>>

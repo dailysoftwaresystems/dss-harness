@@ -19,8 +19,7 @@ namespace DssHarness.Tests;
 /// the graph finds no test in it; or that the strategy holds its test by its file, whose units then all run (<c>byFile</c>:
 /// code makes the test's name). A strategy that can tell no unit by any test says so and why (<c>none</c>), and is held to
 /// answer none for every test of its project, so that one that starts to guess is red. So a printed name is held to the
-/// runner, a declaration to the graph, and the strategy to both. Whether its units run programs nothing says which unit runs
-/// (<see cref="ITestShardStrategy.RunsPrograms"/>) is its fixture's word too (<c>runsPrograms</c>, false where it says none).
+/// runner, a declaration to the graph, and the strategy to both.
 /// </remarks>
 public sealed class AffectedStrategyTests
 {
@@ -60,9 +59,6 @@ public sealed class AffectedStrategyTests
 
         var fixture = Fixture.Read(holds);
 
-        Assert.True(
-            strategy.RunsPrograms == fixture.RunsPrograms,
-            $"{strategy.Runner} ({name}) says its units {(strategy.RunsPrograms ? "run" : "do not run")} programs, and its fixture that they {(fixture.RunsPrograms ? "do" : "do not")}.");
         var lister = (IListsItsFixture)Activator.CreateInstance(listers[0])!;
         IReadOnlyList<(string Path, string Text)> project;
         TestListing listing;
@@ -115,6 +111,12 @@ public sealed class AffectedStrategyTests
                 wrong.Add($"{said}: held, and of [{string.Join(", ", flattened.Frameworks)}], none of which {strategy.Runner} names");
             }
         }
+
+        // The units it cannot tell are named where a test reached is held by none, and no other is: a
+        // file unit that holds no test is told by its file.
+        Assert.Equal(
+            fixture.Units.Where(unit => unit.Unheld is not null && unit.Unit != unit.File).Select(unit => unit.Unit).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
+            strategy.MayHold(listing, new UntoldAsk([.. tests.Select(AffectedTest.Of)], [.. tests.Select(AffectedTest.Of)], [])).Select(one => one.Unit.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
 
         // A unit the strategy can tell is held by a test the graph finds where it is declared: one the graph finds none at
         // would hold no test of any change, and nothing would show it.
@@ -171,8 +173,7 @@ public sealed class AffectedStrategyTests
     /// <summary>A fixture's <c>holds.json</c>.</summary>
     /// <param name="None">Why the strategy can tell no unit by any test; <see langword="null"/> where it tells them.</param>
     /// <param name="Units">Each unit the runner listed, where it is declared, in its order.</param>
-    /// <param name="RunsPrograms">Whether its units run programs nothing says which unit runs.</param>
-    private sealed record Fixture(string? None, IReadOnlyList<Declaration> Units, bool RunsPrograms)
+    private sealed record Fixture(string? None, IReadOnlyList<Declaration> Units)
     {
         /// <summary>The fixture at <paramref name="holds"/>.</summary>
         public static Fixture Read(string holds)
@@ -188,8 +189,7 @@ public sealed class AffectedStrategyTests
                     unit.TryGetProperty("line", out var line) ? line.GetInt32() : null,
                     unit.TryGetProperty("type", out var type) ? type.GetString() : null,
                     unit.TryGetProperty("unheld", out var unheld) ? unheld.GetString() : null,
-                    unit.TryGetProperty("byFile", out var byFile) && byFile.GetBoolean()))],
-                root.TryGetProperty("runsPrograms", out var runs) && runs.GetBoolean());
+                    unit.TryGetProperty("byFile", out var byFile) && byFile.GetBoolean()))]);
         }
     }
 

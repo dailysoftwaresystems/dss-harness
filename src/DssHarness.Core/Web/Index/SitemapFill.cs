@@ -244,13 +244,7 @@ public sealed class SitemapFill
                 return;
             }
 
-            index.Refresh();
-
-            // Written anew once lines replaced and gone outnumber the lines kept, so the file grows with the site, not with its reads.
-            if (index.Lines - index.Held - index.Failed > Math.Max(index.Held + index.Failed, MostStaleLines))
-            {
-                _state = index.Compact() with { Known = _state.Known, FillStartedAt = _state.FillStartedAt };
-            }
+            CompactWhereDue();
 
             // The site failed the listing: asked again by the next search. A listing short by a rule - the site's, the
             // protocol's - that lists nothing, and nothing held: asked again when the index is old, or at once under settings
@@ -352,6 +346,7 @@ public sealed class SitemapFill
             string? firstDenied = null;
             var elsewhere = 0;
             var refused = 0;
+            var unasked = new SortedDictionary<string, int>(StringComparer.Ordinal);
             var protocol = new List<string>();
             string? firstProblem = null;
 
@@ -412,7 +407,13 @@ public sealed class SitemapFill
 
                     if (!Readable(address, robots))
                     {
-                        if (OnSite(address))
+                        // A page no pattern can be asked of is said, its cause with it: no rule of the site's or the source's left it out.
+                        if (settings.Unasked(address) is { } cause)
+                        {
+                            unasked[cause] = unasked.GetValueOrDefault(cause) + 1;
+                            Note(address, $"no page: {SitemapSettings.UnaskedSaid(cause)}");
+                        }
+                        else if (OnSite(address))
                         {
                             refused++;
                         }
@@ -442,7 +443,8 @@ public sealed class SitemapFill
 
             problems.AddRange(protocol);
 
-            // Nothing to read, where none is listed: said as what kept each listed page from the fill, beside what was not read.
+            // Where the listing is whole and none of what it lists is kept: nothing to read, said alone, as what kept each listed
+            // page from the fill.
             if (problems.Count == 0)
             {
                 return new Listing(pages, null, Failed: false, pages.Count == 0 ? NoPage() : null);
@@ -452,16 +454,15 @@ public sealed class SitemapFill
             {
                 problems.Add("the pages it holds that the rest list are kept");
             }
-            else if (unread + denied < read)
-            {
-                problems.Add($"and {NoPage()}");
-            }
 
-            return new Listing(pages, string.Join("; ", problems), Failed: firstProblem is not null, null);
+            // Where a sitemap was read and none of what they list is kept: what kept each listed page from the fill, said after
+            // what kept its listing from being whole through the owner of a clause after words.
+            var none = pages.Count == 0 && unread + denied < read ? NoPage() : null;
+            return new Listing(pages, ReportText.ClauseAfter(ReportText.Apart(problems), none), Failed: firstProblem is not null, null);
 
             string NoPage()
             {
-                if (elsewhere + refused == 0)
+                if (elsewhere + refused + unasked.Values.Sum() == 0)
                 {
                     return "its sitemaps list no page";
                 }
@@ -478,7 +479,25 @@ public sealed class SitemapFill
                     why.Add($"{refused.ToString(CultureInfo.InvariantCulture)} left unread by its robots.txt or the source's include and exclude");
                 }
 
-                return $"its sitemaps list {ReportText.Counted(elsewhere + refused, "page")}, none the source may read: {string.Join(", ", why)}";
+                why.AddRange(unasked.Select(each => $"{each.Value.ToString(CultureInfo.InvariantCulture)} whose paths no pattern reads ({each.Key})"));
+
+                return $"its sitemaps list {ReportText.Counted(elsewhere + refused + unasked.Values.Sum(), "page")}, none the source may read: {string.Join(", ", why)}";
+            }
+        }
+
+        /// <summary>
+        /// Writes the index's pages' file anew where it is due, read up to its end first: once lines replaced and gone
+        /// outnumber the lines kept and <see cref="MostStaleLines"/>, so the file grows with the site, not with its reads, and
+        /// where a line of it is damaged (<see cref="WebIndex.Damaged"/>) - before the pages are read, so the pages after that
+        /// line, none of the index's, are asked again and read where a search reads them.
+        /// </summary>
+        private void CompactWhereDue()
+        {
+            index.Refresh();
+
+            if (index.Damaged || index.Lines - index.Held - index.Failed > Math.Max(index.Held + index.Failed, MostStaleLines))
+            {
+                _state = index.Compact() with { Known = _state.Known, FillStartedAt = _state.FillStartedAt };
             }
         }
 
@@ -488,7 +507,7 @@ public sealed class SitemapFill
         /// </summary>
         private async Task<bool> PagesAsync(RobotsTxt robots, Listing listing)
         {
-            index.Refresh();
+            CompactWhereDue();
 
             var held = index.Pages();
             var failed = index.Failures();
@@ -523,7 +542,7 @@ public sealed class SitemapFill
 
             foreach (var (address, lastModified) in moved.Concat(unread).Concat(aged).Concat(again).ToList())
             {
-                if (await AskAsync(address, new WebFetchAsk { Html = WebFetchHtml.Parts }, page => Readable(page, robots)).ConfigureAwait(false) is not { } fetched)
+                if (await AskAsync(address, new WebFetchAsk { Html = WebFetchHtml.Parts }, page => Readable(page, robots), settings.Unasked).ConfigureAwait(false) is not { } fetched)
                 {
                     return false;
                 }
@@ -578,18 +597,24 @@ public sealed class SitemapFill
 
         /// <summary>
         /// Asks <paramref name="address"/>, each address of it - the first and each redirect - held to <paramref name="readable"/>
-        /// where it is given, then asked in its turn; and records what it came to. <see langword="null"/> where the fill ends
-        /// held off: the site asked to be left alone, or said its requests are spent for longer than the fill's crawl delay,
-        /// or the source's turn on this machine is spent.
+        /// where it is given - one it refuses whose path no pattern reads refused with the cause <paramref name="unasked"/>
+        /// says (<see cref="SitemapSettings.Unasked"/>) - then asked in its turn; and records what it came to.
+        /// <see langword="null"/> where the fill ends held off: the site asked to be left alone, or said its requests are spent
+        /// for longer than the fill's crawl delay, or the source's turn on this machine is spent.
         /// </summary>
-        private async Task<WebFetched?> AskAsync(string address, WebFetchAsk ask, Func<string, bool>? readable)
+        private async Task<WebFetched?> AskAsync(string address, WebFetchAsk ask, Func<string, bool>? readable, Func<string, string?>? unasked = null)
         {
             string? heldFor = null;
 
             var turn = gate with
             {
                 Decide = asked => readable is not null && !readable(asked)
-                    ? Task.FromResult<AgentPolicyAnswer>(new AgentPolicyAnswer.Denied(RobotsRule, AgentPolicySource.Builtin, $"'{asked}' is an address the site's robots.txt or the source's include and exclude leave unread"))
+                    ? Task.FromResult<AgentPolicyAnswer>(new AgentPolicyAnswer.Denied(
+                        RobotsRule,
+                        AgentPolicySource.Builtin,
+                        unasked?.Invoke(asked) is { } cause
+                            ? $"'{asked}' is left unread: {SitemapSettings.UnaskedSaid(cause)}"
+                            : $"'{asked}' is an address the site's robots.txt or the source's include and exclude leave unread"))
                     : gate.Decide(asked),
                 Pace = async stop =>
                 {

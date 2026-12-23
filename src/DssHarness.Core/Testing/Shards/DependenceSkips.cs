@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -50,7 +51,7 @@ internal static class DependenceSkips
                 }
             }
         }
-        catch (Exception ex) when (ex is LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is LinkOnTheWayException or NotSupportedException)
         {
             return ([.. wanted], $"its log '{log}', by which a test skipped for want of one another shard runs is told, could not be read: {ex.Message.TrimEnd('.')}");
         }

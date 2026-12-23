@@ -30,8 +30,19 @@ namespace DssHarness.Core.Runs;
 /// <param name="hostCommands">Runs the host's agent.</param>
 /// <param name="output">Where what the host prints is relayed, and its warnings said.</param>
 /// <param name="fileSystem">Where the lines after a host's failure line are held (<see cref="HeldLines"/>); the machine's own where none is given.</param>
-/// <param name="clock">Times the pause before a start once more; the system's where none is given.</param>
-public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOutput output, IFileSystem? fileSystem = null, TimeProvider? clock = null)
+/// <param name="clock">Times the pause before a start once more, and the waits before each try of an ssh host lost; the system's where none is given.</param>
+/// <param name="wakeWindow">Keeps a try of an ssh host lost for the host's wake window; <see langword="null"/> where none is kept.</param>
+/// <param name="identity">
+/// This process, which a run held on an ssh host names as the one that asked it, and how it tells which runs held there a
+/// process of this machine's left as it ended; this machine's own where none is given.
+/// </param>
+public sealed class RemoteLegRunner(
+    IHostCommandRunner hostCommands,
+    IHarnessOutput output,
+    IFileSystem? fileSystem = null,
+    TimeProvider? clock = null,
+    SshWakeWindow? wakeWindow = null,
+    IProcessIdentity? identity = null)
 {
     /// <summary>
     /// The option that tells a DssHarness to run every selected leg on the machine it is running on,
@@ -49,6 +60,8 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     private readonly IHarnessOutput _output = output;
     private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create());
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly HostAgentCall _calls = new(hostCommands, clock ?? TimeProvider.System, wakeWindow);
+    private readonly IProcessIdentity _identity = identity ?? new ProcessIdentity(new HostPlatform());
 
     /// <summary>
     /// Runs <paramref name="commandName"/> for one leg on its host, and returns its entry. A leg of <paramref name="run"/>
@@ -82,21 +95,39 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// Answers the leg's process there how many of the leg's shards may run at once, which it asks before it starts any
     /// (<see cref="HostAgentRequest.AsksForShards"/>); <see langword="null"/> where it asks nothing.
     /// </param>
-    /// <param name="cancellationToken">Stops the command on the host as well as here.</param>
+    /// <param name="onOutage">
+    /// Told each try made of an ssh host lost under the leg's work, as it is made (<see cref="HostOutages"/>); <see langword="null"/>
+    /// where nothing is told.
+    /// </param>
+    /// <param name="onHostRun">
+    /// Told the run the host runs the leg under as its command there names it, once each start of it; <see langword="null"/>
+    /// where nothing is told.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Stops the command on the host as well as here. What the host had answered by the stop is read all the same - the leg's
+    /// line, and a refusal that ended the host's run - and the run ends as a stop does, the refusal said beside it.
+    /// </param>
     /// <returns>
     /// The leg's line from the host's ledger; or, where the host's DssHarness failed as a defect with no line for the leg,
-    /// a <c>poisoned</c> line naming the host, the code and what it said. A DssHarness there that failed so before
+    /// a <c>poisoned</c> line naming the host, the code and what it said; or, where it ended with no line on the machine's
+    /// failure there (<see cref="LegExit.UnmeasuredAtAHost"/>), an <c>unmeasured</c> line naming the same, the command never
+    /// started again. A DssHarness there that failed so before
     /// anything ran is started once more first, for each cause not met before, and the line says what each such start said
     /// (<see cref="LegEntry.Retried"/>), <paramref name="earlier"/>'s first, whatever the leg then reached.
     /// </returns>
     /// <exception cref="HarnessException">
     /// The host could not be reached - its transport would not start - or never reported how the
     /// command finished, or reported a ledger this build cannot read, or ended its command with no line
-    /// for the leg and a code that is neither a refusal of the run nor a defect of its own. None is a
+    /// for the leg and a code that is neither a refusal of the run, the machine's failure there nor a defect of its own. None is a
     /// verdict about the code, so none is reported as one. Or the command refused the whole run there
     /// with no line for the leg, which is raised as that refusal, with what the host said; one that
     /// came with the leg's line is carried on it (<see cref="LegEntry.EndsTheRun"/>), and ends the run
-    /// once the line is recorded. Each says what every start that failed before anything ran said, as the line would.
+    /// once the line is recorded; and one the host met beside a stop of its run there is either, in the refusal's own code
+    /// (<see cref="LedgerDocument.MetBesideTheStop"/>). Each says what every start that failed before anything ran said, as the
+    /// line would.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// The run was stopped here before the host had answered with the leg's line or a refusal of the run.
     /// </exception>
     public async Task<LegEntry> RunAsync(
         string commandName,
@@ -108,6 +139,8 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         Action<IReadOnlyList<SetUps.SetUpFact>>? setUpsLeftRunning = null,
         HostRestarts? earlier = null,
         DispatchedShards? shards = null,
+        Action<HostOutage>? onOutage = null,
+        Action<RunId>? onHostRun = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandName);
@@ -119,7 +152,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                 commandName,
                 leg,
                 session,
-                [commandName, "--legs", leg.Name, "--json", HereOption, leg.Host.Host.ToString(), .. Verbosity, .. arguments],
+                [commandName, .. Valued(Legs.LegSelection.Option, leg.Name), "--json", .. Valued(HereOption, leg.Host.Host.ToString()), .. Verbosity, .. arguments],
                 run,
                 priority,
                 onNote,
@@ -128,6 +161,8 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                 again: "its start there once more",
                 earlier ?? HostRestarts.None,
                 answer => Read(answer, leg, session.Connection, commandName, setUpsLeftRunning),
+                onOutage,
+                onHostRun,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -142,12 +177,14 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="commandName">The command to check there, which is the one running here.</param>
     /// <param name="leg">The placed leg, whose work another machine's process runs.</param>
     /// <param name="arguments">The command's own options, then those that have it check and run nothing.</param>
+    /// <param name="onOutage">Told each try made of an ssh host lost under the check, as it is made; <see langword="null"/> where nothing is told.</param>
     /// <param name="cancellationToken">Stops the check on the host as well as here.</param>
     /// <returns>
     /// What each start of the check that failed as a defect before anything ran said (<see cref="HostCheck.Restarts"/>),
-    /// which the leg's line says whatever the leg then reaches; and, where the host's DssHarness failed so again, started
-    /// once more as a run of the leg is, the leg's <c>poisoned</c> line, naming the host, the
-    /// code and what each start said, as the leg's run there would have ended - none where the host refused nothing.
+    /// which the leg's line says whatever the leg then reaches; and the line the leg ends with, naming the host, the code
+    /// and what each start said, as the leg's run there would have ended: <c>poisoned</c> where the host's DssHarness
+    /// failed so again, started once more as a run of the leg is, and <c>unmeasured</c> where the check ended on what that
+    /// machine could not do (<see cref="LegExit.UnmeasuredAtAHost"/>) - none where the host refused nothing.
     /// </returns>
     /// <exception cref="HarnessException">
     /// The host refused - raised as the refusal of the leg's run there would have been, with the host's code and words, so
@@ -159,6 +196,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         string commandName,
         PlacedLeg leg,
         IReadOnlyList<HostArgument> arguments,
+        Action<HostOutage>? onOutage = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandName);
@@ -167,16 +205,16 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
 
         var session = SessionOf(leg);
 
-        // Answered by its exit code and, where it refused, its failure line: it keeps no run and writes no ledger, so what
+        // Answered by its exit code and, where it refused, its failure line: it keeps no run directory and writes no ledger, so what
         // it writes to standard output is never read as one. It runs nothing, so a start that failed is always one before
         // anything ran there, started once more as a run of the leg would be. Told what the leg's run there would be told
         // beside its command line - its distributions among it, which its run lines may name - so it refuses what that run
         // would, and nothing it would not.
-        var (poisoned, restarts) = await StartedOnceMoreAsync(
+        var (ended, restarts) = await StartedOnceMoreAsync(
                 commandName,
                 leg,
                 session,
-                [commandName, "--legs", leg.Name, HereOption, leg.Host.Host.ToString(), .. Verbosity, .. arguments],
+                [commandName, .. Valued(Legs.LegSelection.Option, leg.Name), .. Valued(HereOption, leg.Host.Host.ToString()), .. Verbosity, .. arguments],
                 run: null,
                 priority: null,
                 onNote: null,
@@ -185,36 +223,25 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                 again: "its check there once more",
                 HostRestarts.None,
                 answer => Checked(answer, leg, session.Connection, commandName),
+                onOutage,
+                onHostRun: null,
                 cancellationToken)
             .ConfigureAwait(false);
 
-        return new HostCheck(poisoned is null ? null : restarts.On(poisoned), restarts);
+        return new HostCheck(ended is null ? null : restarts.On(ended), restarts);
     }
 
     /// <summary>
-    /// What one start of a host's check of <paramref name="leg"/> came to: nothing where it refused nothing, and the leg's
-    /// <c>poisoned</c> line where the host's DssHarness failed as a defect.
+    /// What one start of a host's check of <paramref name="leg"/> came to: nothing where it refused nothing, and otherwise
+    /// what a run of the leg ending so with no line comes to, read by the one reading of a host's code with no line for the
+    /// leg (<see cref="Read"/>) - the leg's <c>poisoned</c> line where the host's DssHarness failed as a defect, its
+    /// <c>unmeasured</c> one where the check ended on what that machine could not do (<see cref="LegExit.UnmeasuredAtAHost"/>),
+    /// the refusal of the run, or a host that said nothing of the check - in the check's own words where those say it was
+    /// checked, never run.
     /// </summary>
     /// <exception cref="HarnessException">The host refused the run, or ended the check some other way.</exception>
     private static LegEntry? Checked(HostAnswer answer, PlacedLeg leg, HostConnection connection, string commandName)
-    {
-        if (answer.Finished == HarnessExit.Success)
-        {
-            return null;
-        }
-
-        if (answer.Finished == HarnessExit.InternalError)
-        {
-            return Read(answer, leg, connection, commandName);
-        }
-
-        throw HarnessExit.RefusesTheRun(answer.Finished)
-            ? Refusal(leg, commandName, answer.Finished, answer.Failure)
-            : new HarnessException(
-                HarnessExit.HostUnavailable,
-                $"{leg.Host.Host} checked '{commandName}' for leg '{leg.Name}' and exited {answer.Finished}, "
-                + (answer.Failure is null ? "so nothing there said what happened." : $"saying: {answer.Failure}"));
-    }
+        => answer.Finished == HarnessExit.Success ? null : Read(answer, leg, connection, commandName, check: true);
 
     /// <summary>
     /// Waits until <paramref name="agent"/>, which serves a command of <paramref name="leg"/>'s in its WSL distribution that
@@ -271,6 +298,12 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// </summary>
     private IReadOnlyList<HostArgument> Verbosity => _output.IsVerbose ? [HostAgentProtocol.VerboseOption] : [];
 
+    /// <summary>
+    /// <paramref name="option"/> given <paramref name="value"/> on the command the host runs - the leg it runs, the host it runs
+    /// it as - as one word (<see cref="ToolCommandLine.Valued"/>).
+    /// </summary>
+    private static IEnumerable<HostArgument> Valued(string option, string value) => ToolCommandLine.Valued(option, value).Select(HostArgument.Of);
+
     /// <summary>The session the survey opened to <paramref name="leg"/>'s host.</summary>
     /// <exception cref="HarnessException">The host was not reached, so nothing of the leg can be asked of it.</exception>
     private static HostSession SessionOf(PlacedLeg leg)
@@ -298,8 +331,16 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="again">What the warning before a start once more says is waited for: <c>its start there once more</c>.</param>
     /// <param name="earlier">What each earlier start of the leg's work there that failed so said, before these starts.</param>
     /// <param name="read">What the last start's answer comes to; what it raises says what each start that failed so said.</param>
-    /// <param name="cancellationToken">Stops the command on the host as well as here.</param>
+    /// <param name="onOutage">Told each try made of an ssh host lost under a start, as it is made; <see langword="null"/> where nothing is told.</param>
+    /// <param name="onHostRun">Told the host's own run as the command names it; <see langword="null"/> where nothing is told.</param>
+    /// <param name="cancellationToken">
+    /// Stops the command on the host as well as here, and no start follows the stop; an answer that held the leg's line by
+    /// then is read all the same.
+    /// </param>
     /// <returns>What <paramref name="read"/> made of the answer, and what each start that failed so said, in order.</returns>
+    /// <exception cref="OperationCanceledException">
+    /// The run was stopped here before the host had answered with the leg's line or a refusal of the run.
+    /// </exception>
     /// <exception cref="HarnessException">
     /// As <see cref="AskAsync"/>, or as <paramref name="read"/> raises; saying what each start that failed so said, earlier
     /// ones first, wherever one did.
@@ -317,6 +358,8 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         string again,
         HostRestarts earlier,
         Func<HostAnswer, T> read,
+        Action<HostOutage>? onOutage,
+        Action<RunId>? onHostRun,
         CancellationToken cancellationToken)
     {
         // What each start that failed before anything ran said, in order: said on whatever the leg then reaches - its line,
@@ -340,7 +383,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                             restarts = restarts.Then(last.SaidAsItStarted(leg));
                         }
 
-                        last = await AskAsync(commandName, leg, session, commandLine, run, priority, onNote, shards, writesLedger, token).ConfigureAwait(false);
+                        last = await AskAsync(commandName, leg, session, commandLine, run, priority, onNote, shards, writesLedger, onOutage, onHostRun, token).ConfigureAwait(false);
 
                         return last.FailedBeforeAnythingRan
                             ? new RetryTry<HostAnswer>.Failed(last.SaidAsItStarted(leg), last.Cause)
@@ -350,20 +393,31 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            cancellationToken.ThrowIfCancellationRequested();
+            // Its answer, or the last start's, whose cause was met before.
+            var answer = ended.Value ?? last;
 
-            // Its answer, or the last start's, whose cause was met before: read as the leg's line it comes to.
-            return (read(ended.Value ?? last!), restarts);
+            // Stopped here meanwhile, the leg ends with no line - but where the host had answered with the leg's, or that its
+            // run was refused: what its work there reached, or took away, or was refused for, is said all the same, and the run
+            // still ends as a stop does (KnownCauses.EndsOfTheRun).
+            if (answer is not { SaysItsEnd: true })
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            // Read as the leg's line it comes to.
+            return (read(answer!), restarts);
         }
-        catch (HarnessException ex) when (restarts.Any)
+        catch (Exception ex) when (restarts.On(ex) is { } said)
         {
-            throw restarts.On(ex);
+            throw said;
         }
     }
 
     /// <summary>
-    /// Starts <paramref name="commandLine"/> for one leg on its host once, in its copy of the leg's tree, relaying what it
-    /// prints, and answers how it finished, what it said as it failed and what of its own it said on the way.
+    /// Starts <paramref name="commandLine"/> for one leg on its host, in its copy of the leg's tree, relaying what it prints,
+    /// and answers how it finished, what it said as it failed and what of its own it said on the way. On an ssh host the run
+    /// is held there, apart from its connection, and taken up again on each connection lost (<see cref="HostAgentCall"/>):
+    /// started once, and started again from its start only where the host made sure nothing of it runs.
     /// </summary>
     /// <param name="commandName">The command started there, which is the one running here.</param>
     /// <param name="leg">The placed leg.</param>
@@ -374,9 +428,12 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="onNote">Told each whole note the command writes while it runs; <see langword="null"/> where this reads none.</param>
     /// <param name="shards">Answers how many of the leg's shards may run at once; <see langword="null"/> where the command asks nothing.</param>
     /// <param name="writesLedger">Whether the command was asked for its ledger (<c>--json</c>), which its standard output then is.</param>
+    /// <param name="onOutage">Told each try made of an ssh host lost under the run, as it is made; <see langword="null"/> where nothing is told.</param>
+    /// <param name="onHostRun">Told the host's own run as the command names it; <see langword="null"/> where nothing is told.</param>
     /// <param name="cancellationToken">Stops the command on the host as well as here.</param>
     /// <exception cref="HarnessException">
-    /// The host never reported how the command finished, or reported a ledger this build cannot read.
+    /// The host never reported how the command finished, or reported a ledger this build cannot read, or was lost on every
+    /// try the schedule gives.
     /// </exception>
     private async Task<HostAnswer> AskAsync(
         string commandName,
@@ -388,179 +445,353 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         Action<string, string>? onNote,
         DispatchedShards? shards,
         bool writesLedger,
+        Action<HostOutage>? onOutage,
+        Action<RunId>? onHostRun,
         CancellationToken cancellationToken)
     {
-        var nonce = HostAgentProtocol.NewNonce();
+        IReadOnlyList<string> agent = _output.IsVerbose
+            ? [HostAgentProtocol.CommandName, HostAgentProtocol.VerboseOption]
+            : [HostAgentProtocol.CommandName];
 
-        var request = new HostAgentRequest
+        // Held on an ssh host, which a connection, ssh or the machine can be lost under while the work goes on: taken up again
+        // where it is. A WSL distribution runs on this machine, whose connection to it is no network's.
+        if (session.Connection.Host.Kind == HostKind.Ssh)
         {
-            Kind = HostAgentRequestKind.Run,
-            Directory = leg.HostTreeRoot,
-            Arguments = [.. commandLine],
-            Nonce = nonce,
-            RunId = run?.Value,
-            Priority = priority,
-            ShardsAtOnce = leg.ShardsAtOnce,
-            AsksForShards = shards is { ForShards: true },
-            AsksForSlots = shards?.Programs is not null,
+            var called = await _calls.RunAsync(
+                    new HeldRunPlan(
+                        session.Connection,
+                        session.ToolPath,
+                        agent,
+                        new HostWorkOwner(leg.Name),
+                        new HostWork(writesLedger ? $"its run on {leg.Host.Host}" : $"its check on {leg.Host.Host}"),
+                        line => _output.Warn(commandName, line),
+                        outage => onOutage?.Invoke(outage),
+                        writesLedger ? HostOutageStage.Run : HostOutageStage.Check),
+                    start => Begin(start.HoldSeconds, start.ClearBuildDirectory, start.Input.Answer),
+                    cancellationToken)
+                .ConfigureAwait(false);
 
-            // The drive a WSL distribution's disk grows on, which the leg's build fills, and which only this machine sees.
-            DiskImageDrive = leg.Host.Host.Kind == HostKind.Wsl ? leg.Host.DiskImageSpace?.Filesystem : null,
+            using var reached = called.Reader;
+            reached.Ending();
 
-            // What this machine's settings file declared of its admission as the leg's work began, which holds a WSL leg's
-            // build to its floor: the one reading its slot was admitted by, and the distribution's own file another machine's.
-            MachineAdmission = leg.Host.Host.Kind == HostKind.Wsl ? leg.AdmittedBy?.SettingsFile : null,
+            return reached.Answered(called.Result);
+        }
 
-            // The distribution each WSL item read here names, which the leg's run lines may name there, where no item is.
-            Distributions = leg.Distributions
-                .Where(told => told.Value is { Length: > 0 })
-                .ToDictionary(told => told.Key, told => told.Value!, StringComparer.OrdinalIgnoreCase),
-        };
-
-        var ledger = new System.Text.StringBuilder();
         var answers = new ChildLines();
-        var lines = new HostAgentLines(nonce, shards is null ? onNote : (kind, text) =>
-        {
-            if (kind == ShardsNote.Kind)
-            {
-                shards.Told(text, (ask, answer) => answers.Write(HostAgentProtocol.AnswerLine(nonce, ask, answer)));
-            }
-            else
-            {
-                onNote?.Invoke(kind, text);
-            }
-        });
-
-        // The lines from the last failure line on, as they would be shown, held until the host has finished: see below.
-        using var held = new HeldLines(_fileSystem, _output.RawError, why => _output.Warn(commandName, $"{leg.Name}: {why}"));
-
-        // The host's own run, which its command names as it begins: said once, as this leg's, and never relayed.
-        RunId? hostRun = null;
-
-        // A transport that will not start leaves the host unavailable, raised as that by the runner
-        // that starts it.
-        var running = _hostCommands.RunAsync(
-                session.Connection,
-                new HostCommand
-                {
-                    Program = session.ToolPath,
-                    Arguments = _output.IsVerbose
-                        ? [HostAgentProtocol.CommandName, HostAgentProtocol.VerboseOption]
-                        : [HostAgentProtocol.CommandName],
-                    StandardInput = HostAgentProtocol.Input(request),
-                    HoldStandardInputOpen = true,
-                    StandardInputBeat = HostAgentProtocol.BeatOf(request),
-                    StandardInputLines = shards is null ? null : answers,
-
-                    // Bound as a local leg's phase is: what reaches the host ends with this process on Windows, and
-                    // under a run's machine step is out of reach of the engine's terminal and recorded while it runs,
-                    // so a safe pause leaves the host's leg running and a killed engine leaves nothing unrecorded.
-                    Bound = true,
-
-                    // What the host's command prints is relayed line by line, under --verbose every line of
-                    // every step, and the end of it is all the result keeps; its ledger arrives whole, a
-                    // line at a time, and is kept below.
-                    ErrorKept = StreamKept.Tail,
-
-                    // Kept rather than echoed: the host writes its ledger to standard output, and
-                    // this end reports one ledger for the whole run rather than one per machine.
-                    OnOutputLine = line =>
-                    {
-                        if (lines.Output(line))
-                        {
-                            ledger.AppendLine(line);
-                        }
-                    },
-                    OnErrorLine = line =>
-                    {
-                        if (!lines.Error(line))
-                        {
-                            return;
-                        }
-
-                        // Under the name the configuration declares, before it is either kept or shown: ssh
-                        // names the address it dialled, one the host's name resolved to, and the kept copy is
-                        // the one that reaches the leg's reason, the ledger and --json.
-                        line = HostProbes.AsConfigured(line, session.Connection);
-
-                        // The host's own run line, said here as this leg's - its leg before it, its host after it - and
-                        // never relayed: one command says one run of its own, not two. Any later one is a program's own
-                        // output - a suite that runs this tool prints one - and is relayed as it comes, below.
-                        if (hostRun is null && RunLine.TryRead(line, commandName, out var begun))
-                        {
-                            hostRun = begun;
-                            _output.Info(commandName, RunLine.OfLeg(leg.Name, begun, leg.Host.Host));
-                            return;
-                        }
-
-                        // Kept, from the last failure line to the end: a command that refuses before any leg has a
-                        // verdict leaves no entry, and its failure is then all it said about why - from its failure
-                        // line on, because a message runs over several lines and git's own fix is on the last of them.
-                        // The host's agent fails in the same form under its own name, when it could not start the
-                        // command at all. Held rather than shown until it is known to be no conclusion of the host's:
-                        // a failure line followed by another, which the command's own work printed, or one before a
-                        // command that ended well, which ends without one. Every line after it is held, however many:
-                        // a failure line a step printed is followed by the rest of the run, and is known to be none
-                        // only by what follows it, never by how much does.
-                        if (FailureLine.TryRead(line, commandName, out var said)
-                            || FailureLine.TryRead(line, HostAgentProtocol.CommandName, out said))
-                        {
-                            held.Begin(line, said);
-                        }
-                        else
-                        {
-                            held.Add(line);
-                        }
-                    },
-                },
-                cancellationToken)
-            .SayingUnreached(leg.Name, line => _output.Warn(commandName, line));
+        using var attempt = Begin(holdSeconds: 0, clearBuildDirectory: false, answers.Write);
         ProcessResult result;
 
         try
         {
-            result = await running.ConfigureAwait(false);
+            // A transport that will not start leaves the host unavailable, raised as that by the runner that starts it.
+            result = await _hostCommands.RunAsync(
+                    session.Connection,
+                    new HostCommand
+                    {
+                        Program = session.ToolPath,
+                        Arguments = agent,
+                        StandardInput = HostAgentProtocol.Input(attempt.Request),
+                        HoldStandardInputOpen = true,
+                        StandardInputBeat = HostAgentProtocol.BeatOf(attempt.Request),
+                        StandardInputLines = shards is null ? null : answers,
+
+                        // Bound as a local leg's phase is: what reaches the host ends with this process on Windows, and
+                        // under a run's machine step is out of reach of the engine's terminal and recorded while it runs,
+                        // so a safe pause leaves the host's leg running and a killed engine leaves nothing unrecorded.
+                        Bound = true,
+
+                        // What the host's command prints is relayed line by line, under --verbose every line of
+                        // every step, and the end of it is all the result keeps; its ledger arrives whole, a
+                        // line at a time, and is kept by the attempt.
+                        ErrorKept = StreamKept.Tail,
+                        OnOutputLine = attempt.Output,
+                        OnErrorLine = attempt.Error,
+                    },
+                    cancellationToken)
+                .SayingUnreached(leg.Name, line => _output.Warn(commandName, line))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && attempt.SaysItsEnd)
+        {
+            // The stop ended the connection once the host had answered, all it wrote read: what it answered with is kept
+            // as what is answered before the stop is (StartedOnceMoreAsync).
+            return attempt.Answered(null);
         }
         finally
         {
-            // Said before whatever ended the wait is: all that the command started had ended before it said it had finished.
-            if (lines.Finished is not null)
+            attempt.Ending();
+        }
+
+        return attempt.Answered(result);
+
+        Attempt Begin(int holdSeconds, bool clearBuildDirectory, Action<string> answer)
+        {
+            var nonce = HostAgentProtocol.NewNonce();
+
+            var request = new HostAgentRequest
             {
-                shards?.CommandFinished();
+                Kind = HostAgentRequestKind.Run,
+                Directory = leg.HostTreeRoot,
+                Arguments = [.. commandLine],
+                Nonce = nonce,
+                RunId = run?.Value,
+                Priority = priority,
+                ShardsAtOnce = leg.ShardsAtOnce,
+                AsksForShards = shards is { ForShards: true },
+                AsksForSlots = shards?.Programs is not null,
+                WaitsForLocks = leg.WaitsForLocks,
+                HoldSeconds = holdSeconds,
+                ClearBuildDirectory = clearBuildDirectory,
+
+                // Held on the host: the process that asks it, so a run this machine leaves there - its process killed outright -
+                // is told from a live one's; the room its build fills; and the runs the survey found there left so, each of
+                // which the host stops at once where it is in that room, before this one starts.
+                Asker = holdSeconds > 0 ? new HostRunAsker(_identity.CurrentMachine, _identity.CurrentId, _identity.Current, _identity.CurrentSystem) : null,
+                Room = holdSeconds > 0 ? leg.BuildDirectory : null,
+                Left = holdSeconds > 0 ? [.. leg.Host.Held.Where(held => !Asks(held.Asker)).Select(held => held.Nonce)] : [],
+
+                // The drive a WSL distribution's disk grows on, which the leg's build fills, and which only this machine sees.
+                DiskImageDrive = leg.Host.Host.Kind == HostKind.Wsl ? leg.Host.DiskImage?.Space?.Filesystem : null,
+
+                // What this machine's settings file declared of its admission as the leg's work began, which holds a WSL leg's
+                // build to its floor: the one reading its slot was admitted by, and the distribution's own file another machine's.
+                MachineAdmission = leg.Host.Host.Kind == HostKind.Wsl ? leg.AdmittedBy?.SettingsFile : null,
+
+                // The distribution each WSL item read here names, which the leg's run lines may name there, where no item is.
+                Distributions = leg.Distributions
+                    .Where(told => told.Value is { Length: > 0 })
+                    .ToDictionary(told => told.Key, told => told.Value!, StringComparer.OrdinalIgnoreCase),
+            };
+
+            return new Attempt(this, commandName, leg, session.Connection, request, answer, onNote, onHostRun, shards, writesLedger);
+        }
+    }
+
+    /// <summary>
+    /// Whether the process that asked a run held on a host still stands for it: a process of another machine always, since
+    /// nothing here can ask that machine; one of this machine's while it runs (<see cref="ProcessHolders.Stands(IProcessIdentity, IRecordedProcess)"/>).
+    /// </summary>
+    private bool Asks(HostRunAsker asker) => _identity.Stands(asker);
+
+    /// <summary>
+    /// One start of a leg's command on its host, as this machine reads it, through every connection that relays it: the
+    /// agent's lines read, notes handed on, the ledger kept, the host's own run said as this leg's, and its failure held
+    /// until it is known to be the command's conclusion.
+    /// </summary>
+    private sealed class Attempt : IHeldRunReader
+    {
+        private readonly RemoteLegRunner _runner;
+        private readonly string _commandName;
+        private readonly PlacedLeg _leg;
+        private readonly HostConnection _connection;
+        private readonly DispatchedShards? _shards;
+        private readonly bool _writesLedger;
+        private readonly System.Text.StringBuilder _ledger = new();
+        private readonly HostAgentLines _lines;
+
+        // The lines from the last failure line on, as they would be shown, held until the host has finished: see Error.
+        private readonly HeldLines _held;
+
+        // The host's own run, which its command names as it begins: said once, as this leg's, and never relayed.
+        private RunId? _hostRun;
+
+        // Told that run as it is named.
+        private readonly Action<RunId>? _onHostRun;
+
+        // Whether the run's keeper failed as a defect, which the agent relaying it said.
+        private bool _crashed;
+
+        public Attempt(
+            RemoteLegRunner runner,
+            string commandName,
+            PlacedLeg leg,
+            HostConnection connection,
+            HostAgentRequest request,
+            Action<string> answer,
+            Action<string, string>? onNote,
+            Action<RunId>? onHostRun,
+            DispatchedShards? shards,
+            bool writesLedger)
+        {
+            _onHostRun = onHostRun;
+            _runner = runner;
+            _commandName = commandName;
+            _leg = leg;
+            _connection = connection;
+            _shards = shards;
+            _writesLedger = writesLedger;
+            Request = request;
+
+            var nonce = request.Nonce!;
+
+            _lines = new HostAgentLines(nonce, shards is null ? onNote : (kind, text) =>
+            {
+                if (kind == ShardsNote.Kind)
+                {
+                    shards.Told(text, (ask, said) => answer(HostAgentProtocol.AnswerLine(nonce, ask, said)));
+                }
+                else
+                {
+                    onNote?.Invoke(kind, text);
+                }
+            });
+            _held = new HeldLines(runner._fileSystem, runner._output.RawError, why => runner._output.Warn(commandName, $"{leg.Name}: {why}"));
+        }
+
+        public HostAgentRequest Request { get; }
+
+        public int? Finished => _crashed ? HarnessExit.InternalError : _lines.Finished;
+
+        /// <summary>Kept rather than echoed: the host writes its ledger to standard output, and this end reports one ledger for the whole run rather than one per machine.</summary>
+        public void Output(string line)
+        {
+            if (_lines.Output(line))
+            {
+                _ledger.AppendLine(line);
             }
         }
 
-        // A command that ended badly ends on its failure line, with what follows it, and that is the host's conclusion:
-        // this machine says how the leg ended itself - by the leg's own line where the host's ledger has an entry for
-        // it, and in the refusal raised from what the host said where the host refused the run, with a line or with
-        // none - so it is never shown. Shown as well, it was said twice, and a host's summary of its one leg read as
-        // this run's. Anything else held is shown, late, read back in order from where it was held.
-        if (lines.Finished is null or HarnessExit.Success)
+        public void Error(string line)
         {
-            held.Show();
+            if (!_lines.Error(line))
+            {
+                return;
+            }
+
+            // Under the name the configuration declares, before it is either kept or shown: ssh names the address it
+            // dialled, one the host's name resolved to, and the kept copy is the one that reaches the leg's reason, the
+            // ledger and --json.
+            line = HostProbes.AsConfigured(line, _connection);
+
+            // The host's own run line, said here as this leg's - its leg before it, its host after it - and never relayed:
+            // one command says one run of its own, not two. Any later one is a program's own output - a suite that runs
+            // this tool prints one - and is relayed as it comes, below.
+            if (_hostRun is null && RunLine.TryRead(line, _commandName, out var begun))
+            {
+                _hostRun = begun;
+                _runner._output.Info(_commandName, RunLine.OfLeg(_leg.Name, begun, _leg.Host.Host));
+                _onHostRun?.Invoke(begun);
+                return;
+            }
+
+            // Kept, from the last failure line to the end: a command that refuses before any leg has a verdict leaves no
+            // entry, and its failure is then all it said about why - from its failure line on, because a message runs over
+            // several lines and git's own fix is on the last of them. The host's agent fails in the same form under its own
+            // name, when it could not start the command at all. Held rather than shown until it is known to be no
+            // conclusion of the host's: a failure line followed by another, which the command's own work printed, or one
+            // before a command that ended well, which ends without one. Every line after it is held, however many: a
+            // failure line a step printed is followed by the rest of the run, and is known to be none only by what follows
+            // it, never by how much does.
+            if (FailureLine.TryRead(line, _commandName, out var said)
+                || FailureLine.TryRead(line, HostAgentProtocol.CommandName, out said))
+            {
+                _held.Begin(line, said);
+            }
+            else
+            {
+                _held.Add(line);
+            }
         }
 
-        if (HostProbes.BeatLost(result) is { } unheard)
+        public void Crashed(string failure)
         {
-            _output.Warn(commandName, $"{leg.Host.Host}: {unheard}");
+            _crashed = true;
+            _held.Begin(FailureLine.For(HostAgentProtocol.KeeperCommandName, failure), failure);
         }
 
-        if (lines.Finished is not { } finished)
+        public void Left(bool stopped)
         {
-            // Never a failed verdict: the command may not have run, or run only in part, and
-            // reporting that as a red leg would blame the code for a connection.
-            throw new HarnessException(
-                HarnessExit.HostUnavailable,
-                $"{leg.Host.Host}: {HostProbes.NeverFinished($"'{commandName}' for leg '{leg.Name}'", result, session.Connection)}");
+            _held.Show();
+
+            // Nothing of it runs any more, the host made sure: none of the shards it was let run runs either.
+            if (stopped)
+            {
+                _shards?.CommandFinished();
+            }
         }
 
-        return new HostAnswer(
-            writesLedger ? Parse(ledger.ToString(), leg, commandName) : null,
-            finished,
-            held.Failure(),
-            hostRun,
-            lines.Noted,
-            held.Cause);
+        /// <summary>
+        /// Said before whatever ended the wait is: all that the command started had ended before it said it had finished, so
+        /// none of the shards it was let run runs any more.
+        /// </summary>
+        public void Ending()
+        {
+            if (Finished is not null)
+            {
+                _shards?.CommandFinished();
+            }
+        }
+
+        /// <summary>
+        /// Whether the host has answered whole with what is read though the run was stopped here
+        /// (<see cref="HostAnswer.Says"/>): how its command finished, and a ledger that reads. A ledger a stop's end of the
+        /// connection cut short says nothing of it.
+        /// </summary>
+        public bool SaysItsEnd
+        {
+            get
+            {
+                if (Finished is not { } finished)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    return HostAnswer.Says(_writesLedger ? Parse(_ledger.ToString(), _leg, _commandName) : null, finished);
+                }
+                catch (HarnessException cut) when (cut.ExitCode == HarnessExit.HostUnavailable)
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>How the command finished, once its connections have ended.</summary>
+        /// <param name="result">
+        /// What the last connection came to; <see langword="null"/> where a stop here ended it once the host had answered
+        /// (<see cref="SaysItsEnd"/>), which hands back no result.
+        /// </param>
+        /// <exception cref="HarnessException">The host never said how the command finished, or wrote a ledger this build cannot read.</exception>
+        public HostAnswer Answered(ProcessResult? result)
+        {
+            // A command that ended badly ends on its failure line, with what follows it, and that is the host's conclusion:
+            // this machine says how the leg ended itself - by the leg's own line where the host's ledger has an entry for
+            // it, and in the refusal raised from what the host said where the host refused the run, with a line or with
+            // none - so it is never shown. Shown as well, it was said twice, and a host's summary of its one leg read as
+            // this run's. Anything else held is shown, late, read back in order from where it was held.
+            if (Finished is null or HarnessExit.Success)
+            {
+                _held.Show();
+            }
+
+            if (result is not null && HostProbes.BeatLost(result) is { } unheard)
+            {
+                _runner._output.Warn(_commandName, $"{_leg.Host.Host}: {unheard}");
+            }
+
+            if (Finished is not { } finished)
+            {
+                ArgumentNullException.ThrowIfNull(result);
+
+                // Never a failed verdict: the command may not have run, or run only in part, and reporting that as a red
+                // leg would blame the code for a connection.
+                throw new HarnessException(
+                    HarnessExit.HostUnavailable,
+                    $"{_leg.Host.Host}: {HostProbes.NeverFinished($"'{_commandName}' for leg '{_leg.Name}'", result, _connection)}");
+            }
+
+            return new HostAnswer(
+                _writesLedger ? Parse(_ledger.ToString(), _leg, _commandName) : null,
+                finished,
+                _held.Failure(),
+                _hostRun,
+                _lines.Noted,
+                _held.Cause,
+                _crashed);
+        }
+
+        public void Dispose() => _held.Dispose();
     }
 
     /// <summary>The ledger the host wrote, or <see langword="null"/> where it wrote none.</summary>
@@ -592,7 +823,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         {
             throw new HarnessException(
                 HarnessExit.HostUnavailable,
-                $"{leg.Host.Host} answered '{commandName}' with a ledger this build cannot read: {ex.Message}");
+                $"{leg.Host.Host} answered '{commandName}' with a ledger this build cannot read: {ReportText.Sentence(ex.Message)}");
         }
     }
 
@@ -602,18 +833,24 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="connection">The connection the host answered over.</param>
     /// <param name="commandName">The command the host ran.</param>
     /// <param name="setUpsLeftRunning">Told each set-up the leg left running there where it ended with no line.</param>
+    /// <param name="check">
+    /// Whether the host ran the leg's check before admission, which writes no ledger: a host that said nothing of it is then
+    /// said to have checked the command, never to have run it.
+    /// </param>
     /// <exception cref="HarnessException">
     /// The host wrote no entry for the leg. A refusal of the whole run there is raised as that same
-    /// refusal; anything else but a defect of the host's own DssHarness as a host that said nothing about
-    /// the leg. A refusal that came with an entry is no exception here: the entry carries it, and so is a
-    /// defect, which is the leg's <c>poisoned</c> line.
+    /// refusal; anything else as a host that said nothing about the leg, but a defect of the host's own DssHarness and the
+    /// machine's failure there - an exit of 3 or 16 (<see cref="LegExit.UnmeasuredAtAHost"/>) - which are returned, never
+    /// raised, as the leg's <c>poisoned</c> and <c>unmeasured</c> lines. A refusal that came with an entry is no exception
+    /// here: the entry carries it.
     /// </exception>
     private static LegEntry Read(
         HostAnswer answer,
         PlacedLeg leg,
         HostConnection connection,
         string commandName,
-        Action<IReadOnlyList<SetUps.SetUpFact>>? setUpsLeftRunning = null)
+        Action<IReadOnlyList<SetUps.SetUpFact>>? setUpsLeftRunning = null,
+        bool check = false)
     {
         var (ledger, exitCode, failure) = (answer.Ledger, answer.Finished, answer.Failure);
         var entry = ledger?.Legs?.FirstOrDefault();
@@ -632,9 +869,9 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
             // this machine stops the run; read as a host that could not be reached, it became a
             // skipped leg and a run that merely looked incomplete, with its reason and its fix left
             // behind on the host's error stream.
-            if (HarnessExit.RefusesTheRun(exitCode))
+            if ((HarnessExit.RefusesTheRun(exitCode) || Ended().Stopped) && KnownCauses.EndOfAHostsRun(Ended()) is { } refused)
             {
-                throw Refusal(leg, commandName, exitCode, failure);
+                throw refused;
             }
 
             // A defect of the host's own DssHarness is the harness failing, which is what poisoned means: read as a host
@@ -655,6 +892,24 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                 };
             }
 
+            // The machine's failure there before the leg had its line - a file of its copy that could not be read, written
+            // or removed, a child whose output could be read no more, a file its DssHarness met that the disk or the system
+            // refused - is the leg's: unmeasured, as the same failure here
+            // makes it, by the one reading of a host's code for it, which a host's agent's requests are read by too
+            // (LegExit.UnmeasuredAtAHost). Read as a host that could not be reached, the leg was skipped for an outage
+            // that never was.
+            if (LegExit.UnmeasuredAtAHost(exitCode))
+            {
+                return new LegEntry
+                {
+                    Leg = leg.Name,
+                    Verdict = LegVerdict.Unmeasured,
+                    Detail = $"{leg.Host.Host} ran '{commandName}' for leg '{leg.Name}', and it ended on what that machine could not "
+                        + $"do before the leg had its line: it exited {exitCode}, {Saying(failure)}",
+                    Emulated = leg.Emulated,
+                };
+            }
+
             // The exit code is named because it may be the only thing the host did say. A copy with
             // no configuration, a command line the host refused, a request its agent turned away
             // before starting the command: each ends with its own code and no line for this leg - a
@@ -662,8 +917,9 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
             // the same shrug.
             throw new HarnessException(
                 HarnessExit.HostUnavailable,
-                $"{leg.Host.Host} ran '{commandName}' for leg '{leg.Name}' and exited {exitCode} without "
-                + "a ledger entry for it, "
+                (check
+                    ? $"{leg.Host.Host} checked '{commandName}' for leg '{leg.Name}' and exited {exitCode}, "
+                    : $"{leg.Host.Host} ran '{commandName}' for leg '{leg.Name}' and exited {exitCode} without a ledger entry for it, ")
                 + (failure is null ? "so nothing there said what happened." : $"saying: {failure}"));
         }
 
@@ -680,27 +936,51 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         {
             throw new HarnessException(
                 HarnessExit.HostUnavailable,
-                $"{leg.Host.Host} answered '{commandName}' with a ledger this build cannot read: {ex.Message}");
+                $"{leg.Host.Host} answered '{commandName}' with a ledger this build cannot read: {ReportText.Sentence(ex.Message)}");
+        }
+
+        // Why a leg did not run there is that host's reason, and is named by the host this machine knows: the host places the leg
+        // on itself, and has no name for itself but "this machine".
+        var detail = line.Detail.Length > 0 && (Verdicts.IsSkip(line.Verdict) || line.Verdict is LegVerdict.RefusedLocked or LegVerdict.LogHeld or LegVerdict.NotAdmitted)
+            ? $"{leg.Host.Host}: {line.Detail}"
+            : line.Detail;
+
+        // A defect ends no run by itself (KnownCauses.EndOfAHostsRun), and the leg keeps its verdict beside each the host met
+        // once it had its line, this run its own end: the line was written once the leg's work was over, and nothing of that
+        // work is in doubt for what its host met after it. Each is said on that line, which nothing else would say, in order:
+        // - a defect the host's command met in its own ends, which its document says (LedgerDocument.MetAtItsEnd) - whatever
+        //   the verdict, a poisoned one among them, whose 70 is the same code - unless the run ended on a defect with no verdict
+        //   of its own, whose last line says it already, after what its legs came to (CommandSession.Concluded);
+        // - what ended a run that names no verdict on a defect, as the host said it - what it met beside the defect among it,
+        //   a claim left there;
+        // - what its keeper failed on, whatever verdict the document names: written whole before the keeper failed, it says
+        //   nothing of that.
+        var endedOnADefect = !answer.Crashed && exitCode == HarnessExit.InternalError && ledger!.Verdict is null;
+
+        if (!endedOnADefect && ledger!.MetAtItsEnd is { Count: > 0 } metAtItsEnd)
+        {
+            detail = Then(detail, [.. metAtItsEnd.Select(defect => $"{leg.Host.Host}: {HostProbes.AsConfigured(defect, connection)}")]);
+        }
+
+        if (answer.Crashed || endedOnADefect)
+        {
+            detail = Then(detail, [Ended().Said]);
         }
 
         return line with
         {
             Leg = leg.Name,
 
-            // A refusal of the run the host made once the leg had its line - a sweep that had judged arms by then - is
-            // this run's refusal as one with no line is: the line is this leg's, and the refusal ends the run after it,
-            // in the host's own words. The host's document says which it is - written where something other than its
-            // legs ended the run, it names no verdict of its own - and the code it ended with is then the refusal's. A
+            // What ended the host's run once the leg had its line - a sweep that had judged arms by then, a clean that had
+            // removed the leg's workers - is this run's end as one with no line is: the line is this leg's, and the end
+            // ends the run after it, in the host's own code and words. The host's document says which it is - written
+            // where something other than its legs ended the run, it names no verdict of its own - and the code it ended
+            // with is then that end's, read by the one rule the host's run was ended by (KnownCauses.EndOfAHostsRun). A
             // run that reported on its legs names its verdict, and a refusal's code there is that verdict's own: a leg
             // left for a lock held there, which is this leg's line and ends no run.
-            EndsTheRun = ledger!.Verdict is null && HarnessExit.RefusesTheRun(exitCode) ? Refusal(leg, commandName, exitCode, failure) : null,
+            EndsTheRun = ledger!.Verdict is null ? KnownCauses.EndOfAHostsRun(Ended()) : null,
 
-            // Why a leg did not run there is that host's reason, and is named by the host this
-            // machine knows: the host places the leg on itself, and has no name for itself but
-            // "this machine".
-            Detail = line.Detail.Length > 0 && (Verdicts.IsSkip(line.Verdict) || line.Verdict is LegVerdict.RefusedLocked or LegVerdict.LogHeld or LegVerdict.NotAdmitted)
-                ? $"{leg.Host.Host}: {line.Detail}"
-                : line.Detail,
+            Detail = detail,
             Emulated = leg.Emulated,
 
             // The host ran the leg under a run of its own, whose records are there: named so the
@@ -711,13 +991,17 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
             // it as this run's own id is cited.
             HostRunId = ledger.RunId is { } id && RunId.TryParse(id, out var under) ? under : null,
         };
-    }
 
-    /// <summary>A host's refusal of the whole run, as this run's: the code it ended with, and what it said.</summary>
-    private static HarnessException Refusal(PlacedLeg leg, string commandName, int exitCode, string? failure)
-        => new(
-            exitCode,
-            $"{leg.Host.Host} refused '{commandName}' for leg '{leg.Name}': " + (failure ?? $"it exited {exitCode} and said nothing more"));
+        // What ended the host's whole run, in the code it exited with and what it said - or, of one stopped there that met a
+        // refusal beside the stop, that refusal, in its own code and words: the stop there ends no run here by itself.
+        HostsEnd Ended() => exitCode == HarnessExit.Cancelled && ledger?.MetBesideTheStop is { } met
+            ? new(leg.Host.Host.ToString(), commandName, met.ExitCode, HostProbes.AsConfigured(met.Said, connection), [leg.Name], Stopped: true)
+            : new(leg.Host.Host.ToString(), commandName, exitCode, failure, [leg.Name]);
+
+        // The line's words, then each met beside them; the first of those alone where the line says nothing.
+        static string Then(string words, IReadOnlyList<string> met)
+            => words.Length > 0 ? KnownCauses.ThenEach(words, met) : KnownCauses.ThenEach(met[0], met.Skip(1));
+    }
 
     /// <summary>What a host's command said as it failed, closing a sentence: <c>saying: ...</c>, or that it said nothing more.</summary>
     private static string Saying(string? failure) => failure is null ? "and said nothing more" : $"saying: {failure}";
@@ -731,8 +1015,24 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="HostRun">The run its command named as it began, where it named one.</param>
     /// <param name="Noted">Whether it wrote any note of its work.</param>
     /// <param name="Said">What its failure line itself said, the first line of <paramref name="Failure"/>; <see langword="null"/> where it wrote none.</param>
-    private sealed record HostAnswer(LedgerDocument? Ledger, int Finished, string? Failure, RunId? HostRun, bool Noted, string? Said)
+    /// <param name="Crashed">
+    /// Whether the run's keeper there failed as a defect, which <paramref name="Failure"/> then says: the code alone does not
+    /// tell it, since a run that reported a poisoned leg ends in the same one.
+    /// </param>
+    private sealed record HostAnswer(LedgerDocument? Ledger, int Finished, string? Failure, RunId? HostRun, bool Noted, string? Said, bool Crashed)
     {
+        /// <summary>Whether the host answered with what a stop met here meanwhile does not take back (<see cref="Says"/>).</summary>
+        public bool SaysItsEnd => Says(Ledger, Finished);
+
+        /// <summary>
+        /// Whether a host's answer is read though the run was stopped here by then: it holds the leg's line, or says what refused
+        /// the host's run, by the code it ended in or beside a stop there. Anything else says of the leg only that it has no line.
+        /// </summary>
+        /// <param name="ledger">The ledger the host wrote, where it wrote one.</param>
+        /// <param name="finished">The code its command ended with.</param>
+        public static bool Says(LedgerDocument? ledger, int finished)
+            => ledger is { Legs.Count: > 0 } or { MetBesideTheStop: not null } || HarnessExit.RefusesTheRun(finished);
+
         /// <summary>
         /// What the start failed of: the code it ended with and what its failure line said. Two starts that fail of the
         /// same cause are the same failure, whatever the lines after it - a stack's addresses, a dump's name - say.

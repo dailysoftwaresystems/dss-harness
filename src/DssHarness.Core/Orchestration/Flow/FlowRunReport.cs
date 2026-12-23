@@ -25,12 +25,18 @@ public sealed record FlowReportThresholds(
     int GraphPageDepth = 3)
 {
     /// <summary>
+    /// The least <c>top</c> may be - in <c>defaults.report</c>, in <c>--top</c>, and in an agent's <c>harness_read</c> of the
+    /// report, whose schema says it: the first of a list is 1.
+    /// </summary>
+    public const int LeastTop = 1;
+
+    /// <summary>
     /// Each key of <c>defaults.report</c>, with its shipped value and the values it takes, as help says them - read from
     /// this record's own defaults and <see cref="Problem"/>'s bounds, never written twice.
     /// </summary>
     public static IReadOnlyList<(string Key, string Default, string Takes)> Keys { get; } =
     [
-        ("top", new FlowReportThresholds().Top.ToString(CultureInfo.InvariantCulture), "a count from 1"),
+        ("top", new FlowReportThresholds().Top.ToString(CultureInfo.InvariantCulture), $"a count from {LeastTop.ToString(CultureInfo.InvariantCulture)}"),
         ("queueSharePercent", new FlowReportThresholds().QueueSharePercent.ToString(CultureInfo.InvariantCulture), "a percent from 0 to 100"),
         ("cacheSharePercent", new FlowReportThresholds().CacheSharePercent.ToString(CultureInfo.InvariantCulture), "a percent from 0 to 100"),
         ("cacheInputTokens", new FlowReportThresholds().CacheInputTokens.ToString(CultureInfo.InvariantCulture), "a count of tokens from 0"),
@@ -39,7 +45,7 @@ public sealed record FlowReportThresholds(
 
     /// <summary>What is wrong with these thresholds; null when nothing is.</summary>
     public string? Problem()
-        => Top < 1 ? $"top is {Top.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
+        => Top < LeastTop ? $"top is {Top.ToString(CultureInfo.InvariantCulture)}, and the first is {LeastTop.ToString(CultureInfo.InvariantCulture)}"
             : QueueSharePercent is < 0 or > 100 || double.IsNaN(QueueSharePercent) ? $"a queue share of {QueueSharePercent.ToString(CultureInfo.InvariantCulture)}%"
             : CacheSharePercent is < 0 or > 100 || double.IsNaN(CacheSharePercent) ? $"a cache share of {CacheSharePercent.ToString(CultureInfo.InvariantCulture)}%"
             : CacheInputTokens < 0 ? $"a cache token bound of {CacheInputTokens.ToString(CultureInfo.InvariantCulture)}"
@@ -63,18 +69,18 @@ public sealed record FlowReportThresholds(
 }
 
 /// <summary>
-/// The records a report is built from, and nothing else: the run's state in one file, its questions and answers, its
+/// The records a report is built from, and nothing else: the run's state, its questions and answers, its
 /// plan updates, its events, the closure ledgers of its item agents, the issues it owed a later round and the
 /// definition it ran - all read from the run's own directory, never asked of a model or a host - with what its engine is
 /// doing as the reader read them, and how the reader asked for it.
 /// </summary>
 /// <param name="Layout">The run's own paths, where its records and its handoffs are.</param>
-/// <param name="Flow">The run's state, <c>flow.json</c>.</param>
+/// <param name="Flow">The run's state whole, <c>flow.json</c> and <c>steps.jsonl</c>.</param>
 /// <param name="Questions">The run's questions and answers; null where the run holds none.</param>
 /// <param name="Updates">The run's plan updates; null where the run holds none.</param>
 /// <param name="Events">The run's events, in the order they were written.</param>
 /// <param name="Ledgers">Each item agent's closure ledger, by its agent; empty where the run holds none.</param>
-/// <param name="Definition">The definition the run ran, frozen as it began; null where it cannot be read - the report then names no critical path, and says why.</param>
+/// <param name="Definition">The definition the run ran, frozen as it began; null where it cannot be read - the report then names no critical path, and says why, as it does where a step's record names none of its steps (<see cref="FlowPlaced"/>).</param>
 /// <param name="Thresholds">The thresholds its signals are computed by (<see cref="FlowReportThresholds.Of"/>).</param>
 /// <param name="EventsSetAside">
 /// What the events file's reader set aside, in its own words (<see cref="FlowEventLog.Read"/>): a torn last line - a writer
@@ -83,18 +89,20 @@ public sealed record FlowReportThresholds(
 /// </param>
 /// <param name="By">What the dollars are grouped by: <c>model</c> (where null), <c>provider</c>, <c>step</c>, <c>agent</c> or <c>type</c>.</param>
 /// <param name="Steps">The instances whose rows alone the steps table keeps; null for every one.</param>
-/// <param name="NextRound">The issues the run owed a later round, <c>next-round.json</c>, each with the item that settled it; null where the run owed none.</param>
-/// <param name="DefinitionWhy">Why the definition could not be read, where the file is there and does not read; null where it reads or is not there.</param>
+/// <param name="NextRound">The issues the run owed a later round, <c>next-round.jsonl</c>, each with the item that settled it; null where the run owed none.</param>
+/// <param name="DefinitionWhy">Why the definition was not read, where the file is there and does not read or could not be read at all, by which (<see cref="StoreUnread"/>); null where it reads or is not there.</param>
 /// <param name="Engine">
 /// What the run's engine is doing as the report is asked for (<see cref="OrchestratorService.EngineOf(OrchestrationStore, FlowRunOwner, OrchestratorLayout)"/>),
 /// which the next step of each open question is named by (<see cref="FlowAnswerRules.NextStepOf"/>): the read and the
 /// analysis read it as they read the records; none for the report a session's end writes, for that session is leaving
 /// the run - and none where it is left out.
 /// </param>
-/// <param name="Affected">The run's record of affected tests, <c>affected-tests.json</c>; null where the run keeps none, or it does not read.</param>
-/// <param name="AffectedWhy">Why the record of affected tests could not be read, where the file is there and does not read; null where it reads or is not there.</param>
+/// <param name="Affected">The run's record of affected tests, <c>affected-tests.jsonl</c>; null where the run keeps none, or it does not read.</param>
+/// <param name="AffectedUnread">The file the record of affected tests stands in, with why it was not read, where it is there and does not read or could not be read at all, by which (<see cref="StoreUnread"/>); null where it reads or is not there.</param>
 /// <param name="Proofs">Each test step's proof of who broke its red tests (<c>proof.json</c>), in the order the run made the steps; null where none was read.</param>
-/// <param name="ProofsUnread">Each proof that is there and does not read, with why; null where none is.</param>
+/// <param name="ProofsUnread">Each proof that is there and was not read - it does not read, or could not be read at all - with why, by which (<see cref="StoreUnread"/>); null where none is.</param>
+/// <param name="LedgersUnread">Each item agent whose closure ledger was not read, a link standing at its place, with the link's refusal: nothing looked at through it; null where none is.</param>
+/// <param name="ProofsBehind">Each test step behind a link on the way to its agent's place, by its instance, with the link's refusal: whether it kept a proof was not looked at; null where none is.</param>
 public sealed record FlowRunReportSource(
     OrchestratorLayout Layout,
     FlowFile Flow,
@@ -108,12 +116,14 @@ public sealed record FlowRunReportSource(
     string? By = null,
     IReadOnlySet<string>? Steps = null,
     FlowNextRoundFile? NextRound = null,
-    string? DefinitionWhy = null,
+    StoreUnread? DefinitionWhy = null,
     FlowEngineState? Engine = null,
     FlowAffectedTestsFile? Affected = null,
-    string? AffectedWhy = null,
+    (string File, StoreUnread Why)? AffectedUnread = null,
     IReadOnlyList<FlowProof>? Proofs = null,
-    IReadOnlyList<(string File, string Why)>? ProofsUnread = null)
+    IReadOnlyList<(string File, StoreUnread Why)>? ProofsUnread = null,
+    IReadOnlyList<(string Agent, string Why)>? LedgersUnread = null,
+    IReadOnlyList<(string Instance, string Why)>? ProofsBehind = null)
 {
     /// <summary>What the run's engine is doing, none where the source names none.</summary>
     public FlowEngineState EngineOrNone => Engine ?? FlowEngineState.NoEngine;
@@ -122,11 +132,12 @@ public sealed record FlowRunReportSource(
 /// <summary>
 /// The report of a run, built from its records alone (<see cref="FlowRunReport.Of"/>): what the run was and how it
 /// stands, what it spent, one row per step with its waits and its run, the chain of steps a faster run must shorten,
-/// every failed attempt, every question a person answered, what its reviews converged to and the deterministic flags
-/// a reader starts from. The same records give the same bytes, the run's engine doing the same (each open question's next
+/// what ended each attempt of a step that ran more than one, every failed attempt, every attempt's answer kept nowhere in the run's record of affected tests - or what it would keep,
+/// where its runner did not end within the drain's bound - every question a person
+/// answered, what its reviews converged to and the deterministic flags a reader starts from. The same records give the same bytes, the run's engine doing the same (each open question's next
 /// step reads it, <see cref="FlowRunReportSource.Engine"/>) - the steps in the order the run made them, every row of
-/// a list with an id of its own (<c>id</c>: a step's and a link's its instance, a failed attempt's
-/// <c>&lt;instance&gt;@&lt;attempt&gt;</c>, a signal's <c>&lt;kind&gt;#&lt;n&gt;</c>, a question's its own, a dollars
+/// a list with an id of its own (<c>id</c>: a step's and a link's its instance, an attempt's and an answer kept
+/// nowhere's <c>&lt;instance&gt;@&lt;attempt&gt;</c>, a signal's <c>&lt;kind&gt;#&lt;n&gt;</c>, a question's its own, a dollars
 /// group's its name, a convergence row's its list, the item, step or agent that said it and what it is of), every number in one fixed form, times as the
 /// records keep them - and the report never says now: a run still going is said so at the time of its last record,
 /// marked partial. Every form - text, JSON, Markdown - holds every section. No step type writes it and no model words it; the session's end writes it
@@ -152,26 +163,54 @@ public static partial class FlowRunReport
         var partial = source.Flow.Status is "Running";
         var notes = new JsonArray();
 
+        // Every row names its step by its whole spelling, as every answer of the run does: the run's instances - and what
+        // its plan updates link - read once.
+        var ids = FlowInstanceTree.Of(source.Flow, source.Updates);
+
         if (source.EventsSetAside is { } setAside)
         {
             notes.Add($"'{source.Layout.EventsFile}' was not read whole: {setAside}; the report is as of the event before it");
         }
 
+        // A record not read is said as the store tells it: one that does not read, or one this process could not read at all.
         if (source.Definition is null)
         {
             notes.Add(source.DefinitionWhy is { } why
-                ? $"'{source.Layout.DefinitionFile}' does not read: {why} - so the report names no critical path: the steps' dependencies are the definition's"
+                ? $"'{source.Layout.DefinitionFile}' {why.How}: {why.Why} - so the report names no critical path: the steps' dependencies are the definition's"
                 : $"'{source.Layout.DefinitionFile}' is not there, so the report names no critical path: the steps' dependencies are the definition's");
         }
 
-        if (source.AffectedWhy is { } unread)
+        var (placed, misplaced) = source.Definition is { } definition ? FlowPlaced.OrWhy(source.Flow, definition, source.Layout) : default;
+
+        if (misplaced is not null)
         {
-            notes.Add($"'{source.Layout.AffectedTestsFile}' does not read: {unread} - so the report says nothing of the tests the run's work items affected");
+            notes.Add($"{misplaced} - so the report names no critical path: the steps' dependencies are the definition's");
+        }
+
+        if (source.AffectedUnread is { } unread)
+        {
+            notes.Add($"'{unread.File}' {unread.Why.How}: {unread.Why.Why} - so the report says nothing of the tests the run's work items affected");
         }
 
         foreach (var (file, why) in source.ProofsUnread ?? [])
         {
-            notes.Add($"'{file}' does not read: {why} - so the report says nothing of who broke the red tests it proved");
+            notes.Add($"'{file}' {why.How}: {why.Why} - so the report says nothing of who broke the red tests it proved");
+        }
+
+        // Once for each link, the steps behind it named: whether one kept a proof was not looked at, and is never said to be.
+        foreach (var behind in (source.ProofsBehind ?? []).GroupBy(step => step.Why, StringComparer.Ordinal))
+        {
+            notes.Add($"whether {string.Join(", ", behind.Select(step => $"'{ids.Spelt(step.Instance)}'"))} kept a {OrchestratorLayout.ProofFileName} was not looked at: {behind.Key} - so the report says nothing of who broke the red tests of {(behind.Count() == 1 ? "that step" : "those steps")}");
+        }
+
+        foreach (var (agent, why) in source.LedgersUnread ?? [])
+        {
+            notes.Add($"the closure ledger of agent '{agent}' was not read: {why} - so the report's convergence and its reopened-twice signal leave its item out");
+        }
+
+        if (GraphPartial(steps, ids) is { Count: > 0 } partialGraphs)
+        {
+            notes.Add($"the codebase graph figures of {string.Join(", ", partialGraphs.Select(step => $"'{step}'"))} are partial - not every graph record of theirs was read, as each step's own graph says - so the run's graph totals are partial too");
         }
 
         return new JsonObject
@@ -183,15 +222,19 @@ public static partial class FlowRunReport
             ["partial"] = partial,
             ["at"] = at is { } when ? FlowTimeConverter.Written(when) : null,
             ["notes"] = notes,
+            ["blocking"] = new JsonArray([.. FlowBlocker.Holding(source.Flow, ids).Select(blocker => blocker.ToJson())]),
+            ["critical"] = new JsonArray([.. FlowBlocker.Critical(source.Flow).Select(critical => critical.ToJson())]),
             ["theRun"] = TheRun(source, at),
             ["totals"] = Totals(source),
-            ["steps"] = new JsonArray([.. steps.Where(step => source.Steps is null || source.Steps.Contains(step.Instance)).Select(step => RowOf(step, source.Questions))]),
-            ["criticalPath"] = CriticalPathOf(source, steps, at),
+            ["steps"] = new JsonArray([.. steps.Where(step => source.Steps is null || source.Steps.Contains(step.Instance)).Select(step => RowOf(step, source.Questions, ids))]),
+            ["criticalPath"] = placed is null ? [] : CriticalPathOf(placed, ids, at),
+            ["attempts"] = new JsonArray([.. AttemptsOf(steps, ids)]),
             ["errors"] = new JsonArray([.. ErrorsOf(source)]),
+            ["keptNowhere"] = new JsonArray([.. KeptNowhereOf(source)]),
             ["people"] = new JsonArray([.. PeopleOf(source, at)]),
-            ["convergence"] = ConvergenceOf(source),
+            ["convergence"] = ConvergenceOf(source, ids, notes),
             ["affectedTests"] = AffectedOf(source.Affected),
-            ["whoBrokeIt"] = WhoBrokeItOf(source.Proofs),
+            ["whoBrokeIt"] = WhoBrokeItOf(source.Proofs, ids),
             ["signals"] = new JsonArray([.. Numbered(SignalsOf(source, steps, thresholds, at)).Select(signal => new JsonObject
             {
                 ["id"] = signal.Id,
@@ -199,7 +242,7 @@ public static partial class FlowRunReport
                 ["steps"] = new JsonArray([.. signal.Steps.Select(id => JsonValue.Create(id))]),
                 ["said"] = signal.Said,
             })]),
-            ["updates"] = source.Updates is null ? [] : new JsonArray([.. source.Updates.Updates.Select(UpdateOf)]),
+            ["updates"] = source.Updates is null ? [] : new JsonArray([.. source.Updates.Updates.Select(update => FlowReports.UpdateOf(update, ids))]),
             ["leftForAPerson"] = new JsonArray([.. LeftForAPerson(source).Select(line => JsonValue.Create(line))]),
         };
     }
@@ -296,6 +339,16 @@ public static partial class FlowRunReport
             yield return new("notes", [.. notes.Select(note => note!.GetValue<string>())]);
         }
 
+        if (report["blocking"] is JsonArray { Count: > 0 } blocking)
+        {
+            yield return new("blocking the work", [.. blocking.Select(held => FlowBlocker.FromJson(held!).Whole())]);
+        }
+
+        if (report["critical"] is JsonArray { Count: > 0 } fixedNow)
+        {
+            yield return new("critical, and fixed at once", [.. fixedNow.Select(held => FlowBlocker.FromJson(held!).Whole())]);
+        }
+
         yield return new("the run", [.. ((JsonObject)report["theRun"]!).Where(member => member.Value is not null).Select(member => $"{member.Key}: {SaidAs(member.Key, member.Value)}")]);
 
         var totals = (JsonObject)report["totals"]!;
@@ -314,6 +367,10 @@ public static partial class FlowRunReport
                     totalsSaid.AddRange(dollars["groups"]!.AsArray().Select(group => $"  {group!["group"]!.GetValue<string>()}: {UsdOf(group["usd"]!.GetValue<double>())}, {TokensOf(group["tokens"]!.AsValue())}"));
                     break;
 
+                case JsonObject graph when key == "graph":
+                    totalsSaid.Add($"graph: {GraphSaid(graph)}");
+                    break;
+
                 default:
                     totalsSaid.Add($"{key}: {SaidAs(key, value)}");
                     break;
@@ -330,9 +387,19 @@ public static partial class FlowRunReport
             yield return new("critical path (what a faster run must shorten)", [.. critical.Select(link => $"{link!["step"]!.GetValue<string>()}: {SecondsSaid(link["seconds"]!.GetValue<double>())}" + (link["waited"] is { } waited ? $", waited {waited.GetValue<string>()}" : string.Empty))]);
         }
 
+        if (report["attempts"] is JsonArray { Count: > 0 } attempts)
+        {
+            yield return new("attempts of the steps that ran more than once", [.. attempts.Select(attempt => AttemptSaid(attempt!))]);
+        }
+
         if (report["errors"] is JsonArray { Count: > 0 } errors)
         {
             yield return new("errors", [.. errors.Select(error => ErrorSaid(error!))]);
+        }
+
+        if (report["keptNowhere"] is JsonArray { Count: > 0 } nowhere)
+        {
+            yield return new("kept nowhere", [.. nowhere.Select(said => $"{said!["id"]!.GetValue<string>()}: {said["said"]!.GetValue<string>()}")]);
         }
 
         if (report["people"] is JsonArray { Count: > 0 } people)
@@ -345,8 +412,8 @@ public static partial class FlowRunReport
         converged.AddRange((convergence["loopsLeft"]?.AsArray() ?? []).Select(loop => $"{loop!["step"]!.GetValue<string>()} left {loop["left"]?.GetValue<string>()}"));
         converged.AddRange((convergence["classesClosed"]?.AsArray() ?? []).Select(closed => $"'{Said(closed!["class"])}': {Said(closed["claim"])}"));
         converged.AddRange((convergence["items"]?.AsArray() ?? []).Select(item => $"item {FlowClosureItem.In(item).Said()}"));
-        converged.AddRange((convergence["classesReopened"]?.AsArray() ?? []).Select(reopened => $"'{Said(reopened!["class"])}', reopened {Said(reopened["reopens"])} time(s)"));
-        converged.AddRange((convergence["hotspots"]?.AsArray() ?? []).Select(hotspot => $"'{Said(hotspot!["class"])}' home '{Said(hotspot["path"])}', touched {Said(hotspot["touches"])} time(s)"));
+        converged.AddRange((convergence["classesReopened"]?.AsArray() ?? []).Select(reopened => $"'{Said(reopened!["class"])}', reopened {ReportText.Times(Whole(reopened["reopens"]))}"));
+        converged.AddRange((convergence["hotspots"]?.AsArray() ?? []).Select(hotspot => $"'{Said(hotspot!["class"])}' home '{Said(hotspot["path"])}', touched {ReportText.Times(Whole(hotspot["touches"]))}"));
         converged.AddRange((convergence["nextRound"]?.AsArray() ?? []).Select(issue => $"issue {Said(issue!["said"])}"));
 
         if (converged.Count > 0)
@@ -361,13 +428,13 @@ public static partial class FlowRunReport
             foreach (var entry in affected["entries"]!.AsArray())
             {
                 told.Add(entry!["said"]!.GetValue<string>());
-                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, and a unit a leg's runner lists for it was chosen for no change and no doubt"));
+                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, and a unit a leg's runner lists for it was chosen for no change"));
             }
 
             var all = affected["totals"]!;
             told.Add(
-                $"in all, {Said(all["entries"])} entr(ies): unit(s) chosen for the changes {Said(all["changes"])}, for a doubt {Said(all["doubt"])}, "
-                + $"named {Said(all["named"])}; leg(s) run whole {Said(all["wholeLegs"])}; change(s) that reach no test {Said(all["untested"])}; "
+                $"in all, {Said(all["entries"])} entr(ies): unit(s) chosen for the changes {Said(all["changes"])}, "
+                + $"named {Said(all["named"])}, listed under a filter as a person wrote it {Said(all["filter"])}; leg(s) run whole {Said(all["wholeLegs"])}; change(s) that reach no test {Said(all["untested"])}; "
                 + $"unit(s) named and run nowhere {Said(all["nowhere"])}; unit(s) the graph missed {Said(all["missed"])}");
             yield return new("affected tests", told);
         }
@@ -430,15 +497,15 @@ public static partial class FlowRunReport
         {
             ["entries"] = new JsonArray([.. entries.Select(entry => (JsonNode)new JsonObject
             {
-                ["id"] = entry.Key,
+                ["id"] = entry.KeySaid,
                 ["said"] = entry.Told(),
                 ["legs"] = new JsonArray([.. (entry.Legs ?? []).Select(leg => (JsonNode)new JsonObject
                 {
                     ["id"] = leg.Leg,
                     ["listed"] = leg.Listed,
                     ["changes"] = Chosen(leg, Testing.Affected.AffectedSources.Changes),
-                    ["doubt"] = Chosen(leg, Testing.Affected.AffectedSources.Doubt),
                     ["named"] = Chosen(leg, Testing.Affected.AffectedSources.Named),
+                    ["filter"] = Chosen(leg, Testing.Affected.AffectedSources.Filter),
                     ["whole"] = leg.WholeBecause,
                 })]),
                 ["untested"] = entry.Untested.Count,
@@ -449,8 +516,8 @@ public static partial class FlowRunReport
             {
                 ["entries"] = entries.Count,
                 ["changes"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Changes)),
-                ["doubt"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Doubt)),
                 ["named"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Named)),
+                ["filter"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Filter)),
                 ["wholeLegs"] = legs.Count(leg => leg.Whole),
                 ["untested"] = entries.Sum(entry => entry.Untested.Count),
                 ["nowhere"] = entries.Sum(entry => entry.Nowhere.Count),
@@ -466,14 +533,15 @@ public static partial class FlowRunReport
     /// of a copy it made, and whether it ended; and the run's totals of each. None where no step's proof was read.
     /// </summary>
     /// <param name="proofs">Each test step's proof, in the order the run made the steps; null where none was read.</param>
-    private static JsonObject? WhoBrokeItOf(IReadOnlyList<FlowProof>? proofs)
+    /// <param name="ids">The run's instances, which each step and work item is named by the spelling of.</param>
+    private static JsonObject? WhoBrokeItOf(IReadOnlyList<FlowProof>? proofs, FlowInstanceTree ids)
     {
         if (proofs is not [_, ..])
         {
             return null;
         }
 
-        static string IdOf(FlowProof proof) => $"{proof.Step}@{proof.Attempt.ToString(CultureInfo.InvariantCulture)}";
+        string IdOf(FlowProof proof) => $"{ids.Said(proof.Step)}@{proof.Attempt.ToString(CultureInfo.InvariantCulture)}";
 
         static JsonObject Counted(IReadOnlyList<FlowProof> each, JsonObject into)
         {
@@ -494,14 +562,14 @@ public static partial class FlowRunReport
             ["tests"] = new JsonArray([.. proofs.SelectMany(proof => proof.Legs.SelectMany(leg => leg.Tests.Select(test => (JsonNode)new JsonObject
             {
                 ["id"] = $"{IdOf(proof)}/{leg.Leg}/{test.Test}",
-                ["step"] = proof.Step,
+                ["step"] = ids.Said(proof.Step),
                 ["leg"] = leg.Leg,
                 ["test"] = test.Test,
                 ["unit"] = test.Unit,
                 ["verdict"] = test.Verdict,
-                ["owner"] = test.Owner,
+                ["owner"] = test.Owner is { } owner ? ids.Said(owner) : null,
                 ["combinedOnly"] = test.CombinedOnly,
-                ["selectedBy"] = new JsonArray([.. test.Evidence.Select(reach => (JsonNode?)JsonValue.Create(reach.Item))]),
+                ["selectedBy"] = new JsonArray([.. test.Evidence.Select(reach => (JsonNode?)JsonValue.Create(ids.Said(reach.Item)))]),
                 ["runs"] = new JsonObject
                 {
                     ["with"] = test.Runs.With,
@@ -552,6 +620,12 @@ public static partial class FlowRunReport
                 : key.EndsWith("Seconds", StringComparison.Ordinal) ? SecondsSaid(number)
                 : Said(node)
             : Said(node);
+
+    /// <summary>
+    /// A count the document keeps as the text of a whole number (<see cref="Of"/>), as the number it is: a class's reopens,
+    /// a home's touches.
+    /// </summary>
+    private static int Whole(JsonNode? node) => int.Parse(node!.GetValue<string>(), NumberStyles.None, CultureInfo.InvariantCulture);
 
     /// <summary>
     /// How a value of the document is said as one line of text, whatever it holds: an object as its members, each by its
@@ -631,58 +705,30 @@ public static partial class FlowRunReport
     /// held and stamped as the hold is made - as is an answer it took as it began; and what is written after a session's
     /// end and before the next session's - an answer the session's last poll takes, an entry of the inbox weighed - is the
     /// session's that ended, and ends no pause. So the time between two sessions falls before the next one's first event,
-    /// never before the record of its beginning, nor at what was written between. An older build's events, which name no
-    /// session, are read as that build's were: from a session's last record to the next event, and after a crash, which
-    /// left none, to the next session's record of its beginning.
+    /// never before the record of its beginning, nor at what was written between.
     /// </summary>
     /// <param name="events">The run's events, in the order written.</param>
     private static double PausedSecondsOf(IReadOnlyList<FlowEvent> events)
     {
         var ended = FlowEvent.KindOf(FlowChangeKind.SessionEnded);
         var paused = 0.0;
-        var open = false;
         DateTimeOffset? endedAt = null;
 
         for (var index = 0; index < events.Count; index++)
         {
             var @event = events[index];
-            var gap = TimeSpan.Zero;
 
-            if (@event.Session is { } session)
+            // The first event of a session follows the one before's end - its last record, or where a crash ended it, its last
+            // event - whatever was written between the two.
+            if (index > 0 && events[index - 1].Session != @event.Session)
             {
-                // An event that names its session: the first of a session follows the one before's end - its last record,
-                // or where a crash ended it, its last event - whatever was written between the two.
-                if (index > 0 && events[index - 1].Session != session)
-                {
-                    gap = @event.At - (endedAt ?? events[index - 1].At);
-                    endedAt = null;
-                }
-            }
-            else if (endedAt is { } last)
-            {
-                // The first event after a session's last record is the next session's first.
-                gap = @event.At - last;
+                paused += Math.Max(0, (@event.At - (endedAt ?? events[index - 1].At)).TotalSeconds);
                 endedAt = null;
-            }
-            else if (open && index > 0 && SessionStarts.Contains(@event.Kind, StringComparer.Ordinal))
-            {
-                // A session begins while the one before never ended: a crash ended it, and its last record is not there.
-                gap = @event.At - events[index - 1].At;
-            }
-
-            if (gap > TimeSpan.Zero)
-            {
-                paused += gap.TotalSeconds;
             }
 
             if (string.Equals(@event.Kind, ended, StringComparison.Ordinal))
             {
                 endedAt = @event.At;
-                open = false;
-            }
-            else if (SessionStarts.Contains(@event.Kind, StringComparer.Ordinal))
-            {
-                open = true;
             }
         }
 
@@ -744,6 +790,7 @@ public static partial class FlowRunReport
         var tokens = attempts.Where(attempt => attempt.Tokens is not null).Select(attempt => attempt.Tokens!).ToList();
         var input = tokens.Sum(use => use.InputTokens);
         var cacheRead = tokens.Sum(use => use.CacheReadTokens);
+        var ids = FlowInstanceTree.Of(source.Flow);
 
         return new JsonObject
         {
@@ -757,8 +804,13 @@ public static partial class FlowRunReport
                 ["searches"] = tokens.Sum(use => use.Searches),
             },
             ["cacheSharePercent"] = input + cacheRead > 0 ? ShareOf(cacheRead, input + cacheRead) : null,
-            ["dollarsBy"] = DollarsBy(steps, source.Flow.Spent.Advice, source.By ?? Groupings[0]),
-            ["usd"] = Math.Round(steps.Sum(step => (step.Measure?.Totals?.Usd ?? 0) + (step.Measure?.Advice?.Usd ?? 0)) + (source.Flow.Spent.Advice?.Usd ?? 0), 4, MidpointRounding.AwayFromZero),
+            ["dollarsBy"] = DollarsBy(steps, ids, source.Flow.Spent.Advice, source.By ?? Groupings[0]),
+            // Summed by the one fold of the run's spend the resume makes too: each measure's spend, the run's own advice and
+            // what a build that kept no measures recorded, exactly, rounded once, then written to four places.
+            ["usd"] = Math.Round(
+                FlowBudgetSpent.Summed(steps.Select(step => step.Measure), source.Flow.Spent.Advice, FlowBudgetSpent.UnmeasuredOf(source.Flow)).Dollars.Counted,
+                4,
+                MidpointRounding.AwayFromZero),
             ["uncounted"] = source.Flow.Spent.Uncounted,
             ["agents"] = steps.Where(step => step.Agent is { Length: > 0 }).Select(step => step.Agent!).Distinct(StringComparer.Ordinal).Count(),
             ["stepsRun"] = steps.Count(step => step.State == nameof(FlowInstanceState.Done)),
@@ -766,21 +818,22 @@ public static partial class FlowRunReport
             ["stepsFailed"] = steps.Count(step => step.State == nameof(FlowInstanceState.Failed)),
             ["retries"] = Math.Max(0, attempts.Count - steps.Count(step => step.Measure?.Attempts is { Count: > 0 })),
             ["fallbacks"] = attempts.Count(attempt => attempt.FallbackFrom is not null),
-            ["graph"] = GraphOf(steps),
+            ["graph"] = GraphOf(steps, ids),
         };
     }
 
     /// <summary>
     /// What the run's reasoning cost, grouped by <paramref name="by"/>: each part of each attempt by the model that served
-    /// it (<see cref="FlowStepAttempt.Parts"/>; an attempt a build kept no parts for as one part of its own model), each
+    /// it, a model's parts at each price summed together (<see cref="FlowStepAttempt.Parts"/>; an attempt a build kept no parts for as one part of its own model), each
     /// step's advice by the advisor's model, and the advice on the run's own question by its model, under the run's own
     /// name where the dollars are grouped by step (<see cref="FlowQuestions.RunsOwn"/>) - every dollar the totals count,
     /// once, in one group.
     /// </summary>
     /// <param name="steps">The run's steps.</param>
+    /// <param name="ids">The run's instances, which spell each step as the group by step names it.</param>
     /// <param name="runsOwn">What the advisor spent on the run's own question; null where nothing was.</param>
     /// <param name="by">What the dollars are grouped by, one of <see cref="Groupings"/>.</param>
-    private static JsonObject DollarsBy(IReadOnlyList<FlowStepRecord> steps, FlowStepAdvice? runsOwn, string by)
+    private static JsonObject DollarsBy(IReadOnlyList<FlowStepRecord> steps, FlowInstanceTree ids, FlowStepAdvice? runsOwn, string by)
     {
         var parts = steps.SelectMany(step =>
             (step.Measure?.Attempts ?? []).SelectMany(attempt => attempt.Parts is { Count: > 0 } kept
@@ -796,7 +849,7 @@ public static partial class FlowRunReport
                 .Where(part => part.Usd > 0 || part.Tokens > 0)
                 .GroupBy(part => by switch
                 {
-                    "step" => part.Instance,
+                    "step" => part.Instance == FlowQuestions.RunsOwn ? part.Instance : ids.Spelt(part.Instance),
                     "agent" => part.Agent ?? "-",
                     "provider" => part.Provider ?? "-",
                     "type" => part.Type ?? "-",
@@ -807,26 +860,41 @@ public static partial class FlowRunReport
                 {
                     ["id"] = group.Key,
                     ["group"] = group.Key,
-                    ["usd"] = Math.Round(group.Sum(part => part.Usd), 4, MidpointRounding.AwayFromZero),
+                    ["usd"] = Math.Round(group.Aggregate(default(ExactSum), (sum, part) => sum + ExactSum.Of(part.Usd)).Rounded, 4, MidpointRounding.AwayFromZero),
                     ["tokens"] = group.Sum(part => part.Tokens),
                 })]),
         };
     }
 
     /// <summary>
-    /// The run's own figures of its codebase graph, as the report's JSON document holds them: what every reason step's
-    /// graph gave and saved, summed - the steps' own figures are on their steps. Null where no step was given a graph.
+    /// The steps whose codebase graph figures are partial - gathered from records not all read, each naming them
+    /// (<see cref="FlowStepGraph"/>'s <c>partial</c>) - in order, by their spellings: what makes the run's graph totals
+    /// partial, as its notes and its totals say. None where every step's are whole.
     /// </summary>
     /// <param name="steps">The run's step records.</param>
-    private static JsonObject? GraphOf(IReadOnlyList<FlowStepRecord> steps)
+    /// <param name="ids">The run's instances, which spell each.</param>
+    private static IReadOnlyList<string> GraphPartial(IReadOnlyList<FlowStepRecord> steps, FlowInstanceTree ids)
+        => [.. steps.Where(step => step.Graph?["partial"] is JsonArray { Count: > 0 }).Select(step => ids.Spelt(step.Instance))];
+
+    /// <summary>
+    /// The run's own figures of its codebase graph, as the report's JSON document holds them: what every reason step's
+    /// graph gave and saved, summed - the steps' own figures are on their steps - and, where a step's are partial, which
+    /// (<c>partial</c>, <see cref="GraphPartial"/>), so a sum of partial figures is never said whole. Null where no step
+    /// was given a graph.
+    /// </summary>
+    /// <param name="steps">The run's step records.</param>
+    /// <param name="ids">The run's instances, which spell each.</param>
+    private static JsonObject? GraphOf(IReadOnlyList<FlowStepRecord> steps, FlowInstanceTree ids)
     {
         var served = steps.Where(step => step.Graph is not null).ToList();
+        var partial = GraphPartial(served, ids);
 
         return served.Count == 0
             ? null
             : new JsonObject
             {
                 ["steps"] = served.Count,
+                ["partial"] = partial.Count > 0 ? new JsonArray([.. partial.Select(instance => (JsonNode)JsonValue.Create(instance))]) : null,
                 ["packTokens"] = served.Sum(step => step.Graph?["pack"]?["tokens"]?.GetValue<int>() ?? 0),
                 ["pulled"] = new JsonObject
                 {
@@ -873,23 +941,23 @@ public static partial class FlowRunReport
             };
     }
 
-    /// <summary>One row of the steps table, its id the instance's: the instance's own numbers, said shortly, with how it ended or why it did not run.</summary>
-    private static JsonObject RowOf(FlowStepRecord step, FlowQuestionsFile? questions)
+    /// <summary>One row of the steps table, its id the instance's whole spelling (<paramref name="ids"/>): the instance's own numbers, said shortly, with how it ended or why it did not run.</summary>
+    private static JsonObject RowOf(FlowStepRecord step, FlowQuestionsFile? questions, FlowInstanceTree ids)
     {
         var measure = step.Measure;
 
         return new JsonObject
         {
-            ["id"] = step.Instance,
-            ["step"] = step.Instance,
+            ["id"] = ids.Spelt(step.Instance),
+            ["step"] = ids.Spelt(step.Instance),
             ["type"] = step.Type,
             ["state"] = step.State,
             ["tries"] = measure?.Attempts is { Count: > 1 } count ? count.Count : null,
-            ["waited"] = measure?.Waited is { Count: > 0 } waited ? string.Join(", ", waited.Select(WaitSaid)) : null,
+            ["waited"] = WaitsSaid(measure?.Waited ?? []),
             ["ran"] = measure is { Ran: { } ran } ? SecondsOf(ran) : null,
             ["model"] = measure?.Attempts is { Count: > 0 } attempts ? attempts[^1].Model : null,
             ["tokens"] = measure?.Totals?.Tokens?.AllTokens,
-            ["usd"] = measure?.Totals?.Usd is not null || measure?.Advice?.Usd is not null ? Math.Round((measure?.Totals?.Usd ?? 0) + (measure?.Advice?.Usd ?? 0), 4, MidpointRounding.AwayFromZero) : null,
+            ["usd"] = measure?.Totals?.Usd is not null || measure?.Advice?.Usd is not null ? Math.Round(measure!.Spent.Dollars.Counted, 4, MidpointRounding.AwayFromZero) : null,
             ["exit"] = step.Exit,
             ["error"] = step.Error,
             ["handler"] = step.HandledBy,
@@ -902,43 +970,52 @@ public static partial class FlowRunReport
     /// <summary>
     /// The chain of <c>dependsOn</c> whose times add to the most a faster run must shorten, step by step with what each
     /// waited for: the longest road through the run's ended instances, each weighed by its own work - its runs and its
-    /// waits for room, never a person's wait or a pause. An instance is read as its declaration (<see cref="FlowInstanceId.PathOf"/>)
-    /// and linked from the instances in its own scope its declaration names - the latest visit of each that ended before
-    /// it began, a group named read as every instance inside that visit - from what its group was linked from where nothing
-    /// in its scope comes before it, from the iteration before its own in a <c>repeat</c>, from the instance whose ending
-    /// raised it, and - a visit after the first - from what ended last in its scope before it, which sent it back. The
-    /// road is walked once in the order of those links, each link read once (a group's instances once for every link to
-    /// it), so the walk is linear in the run's instances and links. Ties read one way, by instance id. Empty where the
-    /// definition cannot be read - the report's notes say so - or nothing ended.
+    /// waits for room, never a person's wait or a pause. An instance is read through the run's instances
+    /// (<see cref="FlowInstanceTree"/>) and the declaration its record says it is of, and linked from the instances in its own
+    /// scope its declaration names - the latest visit of each that ended before it began, a group named read as every
+    /// instance inside that visit - from what its group was linked from where nothing in its scope comes before it, from the
+    /// iteration before its own in a <c>repeat</c>, from the instance whose ending raised it, and - a visit after the first -
+    /// from what ended last in its scope before it, which sent it back. A group is read through two nodes of its own: one that
+    /// comes after its own ended steps and the node of each group inside it that holds one, and one that comes before its
+    /// steps, linked from what the group itself is linked from - so what comes before a group is found once for all its steps,
+    /// and each link of the run's tree is read once however deep it nests. The road is walked once in the order of those links,
+    /// each link read once, so the walk is linear in the run's instances and links. Ties read one way, in the order the run made
+    /// its instances - a group's by the instance its own road ends at - so the road is the same whichever way the run names
+    /// them. Empty where nothing ended.
     /// </summary>
-    private static JsonArray CriticalPathOf(FlowRunReportSource source, IReadOnlyList<FlowStepRecord> steps, DateTimeOffset? at)
+    internal static JsonArray CriticalPathOf(FlowPlaced placed, FlowInstanceTree ids, DateTimeOffset? at)
     {
+        // What a group's two nodes are named by after its instance's id - what comes after all inside it, and what comes before
+        // its steps: a space is in no instance id, so neither is ever taken for one.
+        const string GroupMark = " *";
+        const string OpeningMark = " ^";
         var path = new JsonArray();
-
-        if (source.Definition is not { } definition)
-        {
-            return path;
-        }
-
         var records = new Dictionary<string, FlowStepRecord>(StringComparer.Ordinal);
 
-        foreach (var step in steps.Where(step => FlowInstanceId.IsWellFormed(step.Instance)))
+        // Each instance's place among the run's, in the order it made them, which every tie reads; what it holds no record of
+        // stands after every one it does.
+        var made = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var step in placed.Flow.Steps.Where(step => ids.Reads(step.Instance)))
         {
             records[step.Instance] = step;
+            _ = made.TryAdd(step.Instance, made.Count);
         }
 
         var leaves = records.Values.Where(step => !step.Group && step.StartedAt is not null && step.FinishedAt is not null).ToDictionary(step => step.Instance, StringComparer.Ordinal);
 
-        // Each scope's ended instances, and each step's in its scope (a newline is in no instance id), in the order they
-        // ended; and each group's ended leaves - every instance indexed once.
+        // Each scope's ended members, and each step's in its scope (a newline is in no instance id), in the order they ended -
+        // every one indexed once. An iteration or an item is no member of the scope its loop's visit stands in: the visit
+        // is, and what comes after the loop comes after every instance inside that visit, though its last item ended in the
+        // same second.
         var ended = new Dictionary<string, List<FlowStepRecord>>(StringComparer.Ordinal);
         var endedByName = new Dictionary<string, List<FlowStepRecord>>(StringComparer.Ordinal);
 
-        foreach (var step in records.Values.Where(step => step.FinishedAt is not null))
+        foreach (var step in records.Values.Where(step => step.FinishedAt is not null && ids.LoopOf(step.Instance) is null))
         {
-            var (scope, segment) = Split(step.Instance);
+            var (scope, name, _) = ids.MemberOf(step.Instance);
 
-            foreach (var (index, key) in new[] { (ended, scope), (endedByName, $"{scope}\n{FlowInstanceId.PathOf(segment)}") })
+            foreach (var (index, key) in new[] { (ended, scope), (endedByName, $"{scope}\n{name}") })
             {
                 if (!index.TryGetValue(key, out var list))
                 {
@@ -951,31 +1028,22 @@ public static partial class FlowRunReport
 
         foreach (var list in ended.Values.Concat(endedByName.Values))
         {
-            list.Sort((one, other) => one.FinishedAt!.Value.CompareTo(other.FinishedAt!.Value) is var by and not 0 ? by : string.CompareOrdinal(one.Instance, other.Instance));
+            list.Sort((one, other) => one.FinishedAt!.Value.CompareTo(other.FinishedAt!.Value) is var by and not 0 ? by : made[one.Instance].CompareTo(made[other.Instance]));
         }
 
-        var inside = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        // Each group instance's ended steps and the groups inside it that hold one.
+        var inside = ids.HeldAround(leaves.Keys);
 
-        foreach (var leaf in leaves.Keys.Order(StringComparer.Ordinal))
-        {
-            foreach (var group in GroupsAround(leaf))
-            {
-                if (!inside.TryGetValue(group, out var held))
-                {
-                    inside[group] = held = [];
-                }
-
-                held.Add(leaf);
-            }
-        }
-
-        // The links: each leaf from what came before it, a group's leaves read through one node of its own, made once.
+        // The links: each leaf from what came before it, a group's leaves read through one node of its own, and what came before
+        // the group through another, each made once. In the order the steps began, so a group whose record says no start - an
+        // iteration or an item an earlier release kept none of - opened as the first of its steps did.
         var before = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var groupNodes = new HashSet<string>(StringComparer.Ordinal);
+        var openings = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var leaf in leaves.Values)
+        foreach (var leaf in leaves.Values.OrderBy(leaf => leaf.StartedAt!.Value))
         {
-            before[leaf.Instance] = [.. PredecessorsOf(leaf.Instance, leaf.StartedAt!.Value).OfType<string>().Distinct(StringComparer.Ordinal)];
+            Link(leaf);
         }
 
         // The longest road ending at each node, walked in the order of the links (Kahn's): a node is weighed once all it
@@ -987,7 +1055,7 @@ public static partial class FlowRunReport
         {
             waiting[node] = predecessors.Count;
 
-            foreach (var predecessor in predecessors)
+            foreach (var predecessor in Work.Each(predecessors))
             {
                 if (!after.TryGetValue(predecessor, out var next))
                 {
@@ -998,41 +1066,45 @@ public static partial class FlowRunReport
             }
         }
 
-        var ready = new SortedSet<string>(before.Keys.Where(node => waiting[node] == 0), StringComparer.Ordinal);
-        var best = new Dictionary<string, (double Weight, string? From)>(StringComparer.Ordinal);
+        // Each node's longest road: its weight, the node it comes from, and the instance it ends at - a group's ties read by
+        // that one, as though its node came after every ended step inside it. What comes before a group is no link of a road:
+        // what its node comes from is read in its place, by each step first in the group, as its own.
+        var ready = new Queue<string>(before.Keys.Where(node => waiting[node] == 0));
+        var best = new Dictionary<string, (double Weight, string? From, string? Leaf)>(StringComparer.Ordinal);
 
-        while (ready.Count > 0)
+        while (ready.TryDequeue(out var node))
         {
-            var node = ready.Min!;
-            ready.Remove(node);
-
-            var from = before[node]
+            var group = groupNodes.Contains(node);
+            var from = Work.Each(before[node])
+                .Select(id => openings.Contains(id) ? best[id].From : id)
+                .OfType<string>()
                 .OrderByDescending(id => best[id].Weight)
-                .ThenBy(id => id, StringComparer.Ordinal)
-                .Select(id => (string?)id)
+                .ThenBy(id => MadeAt(group ? best[id].Leaf : id))
                 .FirstOrDefault();
 
-            best[node] = ((from is null ? 0 : best[from].Weight) + (leaves.ContainsKey(node) ? WeightOf(leaves[node], at) : 0), from);
+            best[node] = leaves.TryGetValue(node, out var own)
+                ? ((from is null ? 0 : best[from].Weight) + WeightOf(own, at), from, node)
+                : (from is null ? 0 : best[from].Weight, from, from is null ? null : best[from].Leaf);
 
             foreach (var next in after.GetValueOrDefault(node) ?? [])
             {
                 if (--waiting[next] == 0)
                 {
-                    ready.Add(next);
+                    ready.Enqueue(next);
                 }
             }
         }
 
-        var reached = best.Where(pair => leaves.ContainsKey(pair.Key)).ToList();
+        var weighed = best.Where(pair => leaves.ContainsKey(pair.Key)).ToList();
 
-        if (reached.Count == 0)
+        if (weighed.Count == 0)
         {
             return path;
         }
 
         var chain = new List<string>();
 
-        for (var node = reached.OrderByDescending(pair => pair.Value.Weight).ThenBy(pair => pair.Key, StringComparer.Ordinal).First().Key; node is not null; node = best[node].From)
+        for (var node = weighed.OrderByDescending(pair => pair.Value.Weight).ThenBy(pair => MadeAt(pair.Key)).First().Key; node is not null; node = best[node].From)
         {
             if (leaves.ContainsKey(node))
             {
@@ -1048,63 +1120,80 @@ public static partial class FlowRunReport
 
             path.Add(new JsonObject
             {
-                ["id"] = instance,
-                ["step"] = instance,
+                ["id"] = ids.Spelt(instance),
+                ["step"] = ids.Spelt(instance),
                 ["seconds"] = Seconds(WeightOf(leaves[instance], at)),
-                ["waited"] = measure?.Waited is { Count: > 0 } waits
-                    ? string.Join(", ", waits.OrderByDescending(wait => wait.Seconds).ThenBy(wait => wait.Cause, StringComparer.Ordinal).Select(WaitSaid))
-                    : null,
+                ["waited"] = WaitsSaid((measure?.Waited ?? []).OrderByDescending(wait => wait.Seconds).ThenBy(wait => wait.Cause, StringComparer.Ordinal)),
             });
         }
 
         return path;
 
-        // The instances - and the group nodes - that come before one, as its record, its declaration and its scope say;
-        // null for one that is no node of the road, an instance that never started.
-        IEnumerable<string?> PredecessorsOf(string instance, DateTimeOffset began)
+        // Where a node stands among the run's instances, in the order it made them: a group's node where its group does, and no
+        // node before every one.
+        int MadeAt(string? node)
+            => node is null ? -1
+                : made.GetValueOrDefault(groupNodes.Contains(node) ? node[..^GroupMark.Length] : node, int.MaxValue);
+
+        // Links <leaf> from the instances - and the group nodes - that come before it, as its record, its declaration and its
+        // scope say. The first of its scope is preceded by what precedes the scope's own instance: the scope's node, linked the
+        // same way the first time a step asks, and so on out, in a loop however deep the scopes nest, to the first one linked.
+        void Link(FlowStepRecord leaf)
         {
-            var (scope, _) = Split(instance);
+            var (node, instance, began) = (leaf.Instance, leaf.Instance, leaf.StartedAt!.Value);
 
-            // The instance whose ending raised it - a handler's source, the step whose failure a recovery took.
-            if (records.TryGetValue(instance, out var record) && record.RaisedBy is { } raiser && records.TryGetValue(raiser, out var raised) && raised.FinishedAt <= began)
+            while (true)
             {
-                yield return NodeOf(raiser);
-            }
+                Work.Step();
 
-            // A visit after the first was sent back to: what ended last in its own scope before it began sent it.
-            if (records.ContainsKey(instance) && FlowInstanceId.VisitOf(instance) > 1 && LastEndedIn(ended.GetValueOrDefault(scope), began, except: instance) is { } sender)
-            {
-                yield return NodeOf(sender);
-            }
+                var (scope, _, visit) = ids.MemberOf(instance);
+                var record = records.GetValueOrDefault(instance);
+                var links = new List<string?>();
 
-            var declaration = DeclarationOf(definition, FlowInstanceId.PathOf(instance));
-            var found = false;
-
-            foreach (var dependency in declaration?.DependsOn ?? [])
-            {
-                if (LastEndedIn(endedByName.GetValueOrDefault($"{scope}\n{dependency}"), began) is { } named)
+                // The instance whose ending raised it - a handler's source, the step whose failure a recovery took.
+                if (record?.RaisedBy is { } raiser && records.TryGetValue(raiser, out var raised) && raised.FinishedAt <= began)
                 {
-                    found = true;
-                    yield return NodeOf(named);
+                    links.Add(NodeOf(raiser));
                 }
-            }
 
-            if (found || scope.Length == 0)
-            {
-                yield break;
-            }
+                // A visit after the first was sent back to: what ended last in its own scope before it began sent it.
+                if (record is not null && visit > 1 && LastEndedIn(ended.GetValueOrDefault(scope), began, except: instance) is { } sender)
+                {
+                    links.Add(NodeOf(sender));
+                }
 
-            // First in its scope: what came before its group's instance - the iteration before its own in a repeat, or
-            // what the group was linked from.
-            if (FlowInstanceId.IterationOf(scope) is > 1 and var iteration)
-            {
-                yield return GroupNode(FlowInstanceId.WithIteration(scope, iteration - 1));
-                yield break;
-            }
+                var found = false;
 
-            foreach (var one in PredecessorsOf(scope, began))
-            {
-                yield return one;
+                // Its declaration as its record holds it, never as its id spells it: a step of a recovery stands where the failure
+                // was taken.
+                foreach (var dependency in Work.Each(record is null ? [] : placed.PlaceOf(record).Step.DependsOn ?? []))
+                {
+                    if (LastEndedIn(endedByName.GetValueOrDefault($"{scope}\n{dependency}"), began) is { } named)
+                    {
+                        found = true;
+                        links.Add(NodeOf(named));
+                    }
+                }
+
+                var opening = scope + OpeningMark;
+                var first = !found && scope.Length > 0;
+
+                before[node] = [.. links.Append(first ? opening : null).OfType<string>().Distinct(StringComparer.Ordinal)];
+
+                if (!first || !openings.Add(opening))
+                {
+                    return;
+                }
+
+                // What comes before the scope: the iteration before its own in a repeat, or what its group was linked from.
+                if (ids.IterationOf(scope) is > 1 and var iteration)
+                {
+                    before[opening] = [GroupNode(ids.WithIteration(scope, iteration - 1))];
+                    return;
+                }
+
+                (node, instance) = (opening, ids.LoopOf(scope) ?? scope);
+                began = records.GetValueOrDefault(instance)?.StartedAt is { } opened && opened < began ? opened : began;
             }
         }
 
@@ -1113,18 +1202,27 @@ public static partial class FlowRunReport
         string? NodeOf(string instance)
             => records[instance].Group ? GroupNode(instance) : leaves.ContainsKey(instance) ? instance : null;
 
-        // The node every ended leaf inside <group> comes before, made once.
+        // The node every ended leaf inside <group> comes before - through its own ended steps and the node of each group
+        // inside it that holds one - made once with every node inside it.
         string GroupNode(string group)
         {
-            // A space is in no instance id, so a group's node is never taken for an instance.
-            var node = $"{group} *";
+            var unmade = new Stack<string>([group]);
 
-            if (groupNodes.Add(node))
+            while (unmade.TryPop(out var next))
             {
-                before[node] = inside.GetValueOrDefault(group) ?? [];
+                if (groupNodes.Add(next + GroupMark))
+                {
+                    var held = inside[next];
+                    before[next + GroupMark] = [.. Work.Each(held).Select(child => leaves.ContainsKey(child) ? child : child + GroupMark)];
+
+                    foreach (var child in held.Where(child => !leaves.ContainsKey(child)))
+                    {
+                        unmade.Push(child);
+                    }
+                }
             }
 
-            return node;
+            return group + GroupMark;
         }
 
         // The instance of <list> - in the order they ended - other than <except> that ended last at or before <began>:
@@ -1152,64 +1250,101 @@ public static partial class FlowRunReport
     }
 
     /// <summary>
-    /// Every group instance around the instance <paramref name="instance"/>, from the outermost: a block's, a loop's, and
-    /// each loop's item or iteration - <c>rounds</c>, <c>rounds#2</c>, <c>rounds#2.items</c>, <c>rounds#2.items[0]</c>
-    /// around <c>rounds#2.items[0].fix</c>.
-    /// </summary>
-    private static IEnumerable<string> GroupsAround(string instance)
-    {
-        var segments = instance.Split('.');
-        var prefix = string.Empty;
-
-        for (var index = 0; index < segments.Length - 1; index++)
-        {
-            var segment = segments[index];
-            var joined = prefix.Length == 0 ? string.Empty : $"{prefix}.";
-            var mark = segment.IndexOfAny(['[', '#']);
-
-            if (mark >= 0)
-            {
-                yield return $"{joined}{segment[..mark]}";
-            }
-
-            yield return prefix = $"{joined}{segment}";
-        }
-    }
-
-    /// <summary>An instance id's scope - the group instance around it, empty at the top - and its own last segment.</summary>
-    private static (string Scope, string Segment) Split(string instance)
-        => instance.LastIndexOf('.') is var at and >= 0 ? (instance[..at], instance[(at + 1)..]) : (string.Empty, instance);
-
-    /// <summary>The declaration at <paramref name="path"/> (group names joined by '.'), or null where the definition holds none.</summary>
-    private static WorkflowStep? DeclarationOf(WorkflowDefinition definition, string path)
-    {
-        IReadOnlyList<WorkflowStep> steps = definition.Steps;
-        WorkflowStep? found = null;
-
-        foreach (var name in path.Split('.'))
-        {
-            found = steps.FirstOrDefault(step => step.Name == name);
-
-            if (found is null)
-            {
-                return null;
-            }
-
-            steps = found.Steps ?? [];
-        }
-
-        return found;
-    }
-
-    /// <summary>
     /// The time an ended instance's own work took, as the critical path weighs it: its runs and its waits for room - the
-    /// run's and the machine's pace - never a person's wait or a pause; its wall time where its measure keeps no runs.
+    /// run's and the machine's pace - never a person's wait or a pause; its wall time where its measure keeps no runs. Its
+    /// runs weigh what its measure says they took (<see cref="FlowStepMeasure.Ran"/>, the one owner of a step's run time,
+    /// the seconds the engine counted as each closed - a record says the runs' times to the second), and its open run what
+    /// it would take closed at <paramref name="at"/> (<see cref="FlowStepAttempt.Closing"/>), never the runs' times summed
+    /// again. One look at the attempt that may be running: a step runs one attempt at a time, its last.
     /// </summary>
     private static double WeightOf(FlowStepRecord step, DateTimeOffset? at)
         => step.Measure is { Attempts: { Count: > 0 } attempts } measure && attempts.Any(attempt => attempt.Runs is { Count: > 0 })
-            ? attempts.Sum(attempt => (attempt.Runs ?? []).Sum(run => ((run.FinishedAt ?? at ?? run.StartedAt) - run.StartedAt).TotalSeconds))
+            ? (measure.Ran ?? 0)
+                + (at is { } now ? attempts[^1].Closing(now) ?? 0 : 0)
                 + (measure.Waited ?? []).Where(wait => FlowWaits.ForRoom(wait.Cause)).Sum(wait => wait.Seconds)
             : (step.FinishedAt!.Value - step.StartedAt!.Value).TotalSeconds;
+
+    /// <summary>
+    /// Every attempt of each step that ran more than one, in order, each with its own id
+    /// (<c>&lt;instance&gt;@&lt;attempt&gt;</c>): how it ended and why - the engine's process ended, a stop, a failure - with its
+    /// code, how long it ran, the model that served it and what it spent, so why a step ran again is read in the report and
+    /// looked for in no record. An agent's attempt no turn's usage was reported of says that its spend is not known, for the
+    /// run's totals hold none of it. A step that ran one attempt has its row alone.
+    /// </summary>
+    private static IEnumerable<JsonObject> AttemptsOf(IReadOnlyList<FlowStepRecord> steps, FlowInstanceTree ids)
+        => steps
+            .Where(step => step.Measure?.Attempts is { Count: > 1 })
+            .SelectMany(step => step.Measure!.Attempts!.Select(attempt => new JsonObject
+            {
+                ["id"] = $"{ids.Spelt(step.Instance)}@{attempt.N.ToString(CultureInfo.InvariantCulture)}",
+                ["step"] = ids.Spelt(step.Instance),
+                ["attempt"] = attempt.N,
+                ["ended"] = attempt.Outcome,
+                ["why"] = attempt.Error ?? attempt.Cause,
+                ["exit"] = attempt.Exit,
+                ["ranSeconds"] = attempt.Ran is { } ran ? Seconds(ran) : null,
+                ["model"] = attempt.Model,
+                ["tokens"] = attempt.Tokens?.AllTokens,
+                ["usd"] = attempt.Usd is { } usd ? Math.Round(usd, 4, MidpointRounding.AwayFromZero) : null,
+                ["uncounted"] = attempt.Uncounted ?? (attempt is { Model: not null, Tokens: null, HasEnded: true } ? NoUsage : null),
+            }));
+
+    /// <summary>What an agent's attempt that ended with no turn's usage reported says of its spend.</summary>
+    private const string NoUsage = "no turn of it was reported whole, so what it spent is not known";
+
+    /// <summary>How an attempt ended, as a report's words say it: its outcome and why, where its record says why; still open, where it holds no outcome.</summary>
+    /// <param name="outcome">The attempt's outcome, as its record names it.</param>
+    /// <param name="why">Why it ended so; null where its record says nothing.</param>
+    private static string EndedSaid(string? outcome, string? why)
+        => (outcome is null ? "has not ended" : $"ended {outcome.ToLowerInvariant()}") + (why is null ? string.Empty : $" ({why})");
+
+    /// <summary>One attempt of a step that ran more than one, said as a person reads it: its id, how it ended and why, how long it ran and what it spent.</summary>
+    private static string AttemptSaid(JsonNode attempt)
+        => $"{attempt["id"]!.GetValue<string>()} {EndedSaid(attempt["ended"]?.GetValue<string>(), attempt["why"]?.GetValue<string>())}"
+            + (attempt["exit"] is { } exit ? $", exit {Said(exit)}" : string.Empty)
+            + (attempt["ranSeconds"] is { } ran ? $", ran {SecondsSaid(ran.GetValue<double>())}" : string.Empty)
+            + (attempt["model"] is { } model ? $", on {model.GetValue<string>()}" : string.Empty)
+            + (attempt["tokens"] is JsonValue tokens ? $", {TokensOf(tokens)}" : string.Empty)
+            + (attempt["usd"] is { } usd ? $", {UsdOf(usd.GetValue<double>())}" : string.Empty)
+            + (attempt["uncounted"] is { } uncounted ? $"; {uncounted.GetValue<string>()}" : string.Empty);
+
+    /// <summary>
+    /// The run's codebase graph figures said as a person reads them: each count with what it counts, by the report's one
+    /// table of units (<see cref="Units"/>), its tokens beside it, and what is nought left out, so a graph no step asked
+    /// anything of is said as that alone.
+    /// </summary>
+    /// <param name="graph">The totals' graph (<see cref="GraphOf"/>).</param>
+    private static string GraphSaid(JsonObject graph)
+    {
+        var said = new List<string>();
+
+        // The figure at a path below the graph, and that figure said in its unit; null where it is nought.
+        JsonValue? At(string path) => path.Split('.').Aggregate((JsonNode?)graph, (node, name) => node?[name]) as JsonValue;
+        string? In(string path) => At(path) is { } value && value.GetValue<int>() > 0 ? SaidIn(UnitOf($"totals.graph.{path}")!, value, path) : null;
+
+        // A count with, in brackets, what more there is to say of it.
+        void Add(string? count, params string?[] more)
+        {
+            if (count is not null)
+            {
+                said.Add(more.OfType<string>().ToList() is { Count: > 0 } held ? $"{count} ({string.Join(", ", held)})" : count);
+            }
+        }
+
+        Add(In("packTokens") is { } packs ? $"{packs} of packs handed" : null);
+        Add(In("pulled.map.pages"), In("pulled.map.tokens"));
+        Add(In("pulled.pack.pages"), In("pulled.pack.tokens"), In("pulled.pack.nodes"), In("pulled.pack.used"));
+        Add(In("calls"), In("servedTokens") is { } served ? $"{served} served" : null, In("bodies"), In("textHits"));
+        Add(In("edits.made"));
+        Add(In("edits.refused"));
+        Add(In("wholeFileReads.count"), In("wholeFileReads.tokens"));
+        Add(In("outlinedReads.count"), In("outlinedReads.tokens"), In("outlinedReads.outlineTokens") is { } outlines ? $"{outlines} of outlines" : null);
+        Add(In("escapes.count"), In("escapes.tokens"), In("escapes.lowConfidence"), In("escapes.stated"));
+
+        return $"{Said(graph["steps"])} {(graph["steps"]!.GetValue<int>() == 1 ? "step" : "steps")} given a graph: "
+            + (said.Count > 0 ? string.Join(", ", said) : "none asked it anything")
+            + (graph["partial"] is JsonArray { Count: > 0 } partial ? $"; partial: {string.Join(", ", partial.Select(Said))}" : string.Empty);
+    }
 
     /// <summary>
     /// Every attempt that failed, each with its own id (<c>&lt;instance&gt;@&lt;attempt&gt;</c>): its code, why it ended, its
@@ -1218,13 +1353,17 @@ public static partial class FlowRunReport
     /// attempt's own, as its entry keeps it, never the step's last attempt's or its newest question.
     /// </summary>
     private static IEnumerable<JsonObject> ErrorsOf(FlowRunReportSource source)
-        => source.Flow.Steps
+        => ErrorsOf(source.Flow.Steps, FlowInstanceTree.Of(source.Flow));
+
+    /// <summary>Every failed attempt of <paramref name="steps"/>, each named by its step's spelling (<paramref name="ids"/>).</summary>
+    private static IEnumerable<JsonObject> ErrorsOf(IReadOnlyList<FlowStepRecord> steps, FlowInstanceTree ids)
+        => steps
             .SelectMany(step => (step.Measure?.Attempts ?? []).Where(attempt => attempt.Outcome == nameof(FlowInstanceState.Failed))
                 .Select(attempt => (step, attempt)))
             .Select(failed => new JsonObject
             {
-                ["id"] = $"{failed.step.Instance}@{failed.attempt.N.ToString(CultureInfo.InvariantCulture)}",
-                ["step"] = failed.step.Instance,
+                ["id"] = $"{ids.Spelt(failed.step.Instance)}@{failed.attempt.N.ToString(CultureInfo.InvariantCulture)}",
+                ["step"] = ids.Spelt(failed.step.Instance),
                 ["attempt"] = failed.attempt.N,
                 ["exit"] = failed.attempt.Exit,
                 ["cause"] = failed.attempt.Cause,
@@ -1234,6 +1373,29 @@ public static partial class FlowRunReport
                 ["handledBy"] = failed.step.HandledBy,
                 ["question"] = failed.attempt.Question,
             });
+
+    /// <summary>
+    /// Every attempt that answered what is kept nowhere in the run's record of affected tests - its result, where the entry
+    /// it kept its units in was taken out while it ran or the key holds another owner's units since; the units its check
+    /// named, where the engine's own ending stood in the place of their refusal - or whose runner did not end within the
+    /// drain's bound of a stop or of its time limit, what its answer would keep (<see cref="FlowStepRun.AnswerKeeps"/>), for
+    /// no answer came - each with its own id
+    /// (<c>&lt;instance&gt;@&lt;attempt&gt;</c>) and what and why, as its entry keeps it (<see cref="FlowStepAttempt.KeptNowhere"/>):
+    /// each the attempt's own, however it ended, never the step's last attempt's.
+    /// </summary>
+    private static IEnumerable<JsonObject> KeptNowhereOf(FlowRunReportSource source)
+        => KeptNowhereOf(source.Flow.Steps, FlowInstanceTree.Of(source.Flow));
+
+    /// <summary>Every attempt of <paramref name="steps"/> that answered what is kept nowhere, each named by its step's spelling (<paramref name="ids"/>).</summary>
+    private static IEnumerable<JsonObject> KeptNowhereOf(IReadOnlyList<FlowStepRecord> steps, FlowInstanceTree ids)
+        => steps
+            .SelectMany(step => (step.Measure?.Attempts ?? []).Where(attempt => attempt.KeptNowhere is not null).Select(attempt => new JsonObject
+            {
+                ["id"] = $"{ids.Spelt(step.Instance)}@{attempt.N.ToString(CultureInfo.InvariantCulture)}",
+                ["step"] = ids.Spelt(step.Instance),
+                ["attempt"] = attempt.N,
+                ["said"] = attempt.KeptNowhere,
+            }));
 
     /// <summary>Every question a person was asked: when, how long it waited (<see cref="PersonWaitOf"/>), the recommendation it was shown, and its first answer.</summary>
     private static IEnumerable<JsonObject> PeopleOf(FlowRunReportSource source, DateTimeOffset? at)
@@ -1248,9 +1410,11 @@ public static partial class FlowRunReport
                     ["id"] = question.Id,
                     ["question"] = question.Id,
                     ["kind"] = question.Kind,
+                    ["type"] = question.Type ?? FlowQuestions.How,
                     ["askedAt"] = FlowTimeConverter.Written(question.RaisedAt),
                     ["waitedSeconds"] = PersonWaitOf(question, at) is { } waited ? Seconds(waited.TotalSeconds) : null,
-                    ["answered"] = answer?.Answer,
+                    ["answered"] = answer?.Shown,
+                    ["plan"] = FlowReports.PlanOf(question, source.Layout),
                     ["by"] = answer is { } saidBy ? QuestionsText.Who(saidBy.By) : null,
                     ["recommendation"] = question.Recommendation is { } recommended ? $"{recommended.State}: {recommended.Why}" : null,
                 };
@@ -1263,7 +1427,10 @@ public static partial class FlowRunReport
     /// (<c>hotspots:&lt;item&gt;:&lt;class&gt;:&lt;path&gt;</c>), an item's class among its counts the item's and its class
     /// (<c>items:&lt;item&gt;:&lt;class&gt;</c>).
     /// </summary>
-    private static JsonObject ConvergenceOf(FlowRunReportSource source)
+    /// <param name="source">The run's records.</param>
+    /// <param name="ids">The run's instances.</param>
+    /// <param name="notes">The report's notes, which a count left out of an item's counts joins.</param>
+    private static JsonObject ConvergenceOf(FlowRunReportSource source, FlowInstanceTree ids, JsonArray notes)
     {
         var convergence = new JsonObject();
 
@@ -1273,18 +1440,16 @@ public static partial class FlowRunReport
         {
             convergence["loopsLeft"] = new JsonArray([.. leftovers.Select(step => new JsonObject
             {
-                ["id"] = $"loopsLeft:{step.Instance}",
-                ["step"] = step.Instance,
+                ["id"] = $"loopsLeft:{ids.Spelt(step.Instance)}",
+                ["step"] = ids.Spelt(step.Instance),
                 ["left"] = FlowValue.Of(step.Leftover!.DeepClone()).AsTemplateText(),
             })]);
         }
 
         // What the run's items closed, so a repository can see whether its rounds converge: each class's claim as its
-        // item's newest class-closure check judged the record, gathered by the one owner the run's words read too.
+        // item's newest class-closure check judged the record, by the one owner the run's words say it by too.
         var closing = ClosingOf(source);
-        var closed = FlowClosureRecords.RecordsOf(closing)
-            .SelectMany(record => record.Record.Select(entry => (record.Item, Class: TextOf(entry["class"]), Claim: TextOf(entry["claim"]))))
-            .ToList();
+        var closed = FlowClosureRecords.ClaimsOf(closing);
 
         if (closed.Count > 0)
         {
@@ -1297,8 +1462,15 @@ public static partial class FlowRunReport
             })]);
         }
 
-        // What each item's work did to its classes, by the same owner and in the same words as the run's {run.counts}.
-        var items = FlowClosureRecords.ItemsOf(closing);
+        // What each item's work did to its classes, by the same owner and in the same words as the run's {run.counts}: a class's
+        // cells pinned that do not read, whoever wrote the check's output, left out of its item's counts and said in the
+        // report's notes.
+        var (items, uncounted) = FlowClosureRecords.ItemsOf(closing, Making);
+
+        foreach (var note in uncounted)
+        {
+            notes.Add(note);
+        }
 
         if (items.Count > 0)
         {
@@ -1307,9 +1479,9 @@ public static partial class FlowRunReport
                 var row = item.ToJson();
                 row.Insert(0, "id", $"items:{item.Item}");
 
-                foreach (var @class in row["classes"]!.AsArray().OfType<JsonObject>())
+                foreach (var (@class, written) in item.Classes.Zip(row["classes"]!.AsArray().OfType<JsonObject>()))
                 {
-                    @class.Insert(0, "id", $"items:{item.Item}:{TextOf(@class["class"])}");
+                    written.Insert(0, "id", $"items:{item.Item}:{@class.Class}");
                 }
 
                 return row;
@@ -1335,7 +1507,7 @@ public static partial class FlowRunReport
             })]);
         }
 
-        var hotspots = FlowClosureRecords.HotspotsOf(closing);
+        var hotspots = FlowClosureRecords.HotspotsOf(closing, Making);
 
         if (hotspots.Count > 0)
         {
@@ -1357,13 +1529,16 @@ public static partial class FlowRunReport
             {
                 ["id"] = $"nextRound:{issue.Id}",
                 ["issue"] = issue.Id,
-                ["said"] = issue.Said(),
-                ["settledBy"] = issue.SettledBy,
+                ["said"] = issue.Said(ids),
+                ["settledBy"] = issue.SettledBy is { } settled ? ids.Said(settled) : null,
             })]);
         }
 
         return convergence;
     }
+
+    /// <summary>What the report is, as the refusal of a count below none its closure records hold says it is not made.</summary>
+    private const string Making = "the run's report";
 
     /// <summary>The run's steps as the one owner of what its closure checks and routings say gathers them (<see cref="FlowClosureRecords"/>).</summary>
     private static IReadOnlyList<FlowClosureRecords.Step> ClosingOf(FlowRunReportSource source)
@@ -1371,18 +1546,8 @@ public static partial class FlowRunReport
         var items = FlowItems.Of(source.Flow);
 
         return [.. source.Flow.Steps.Select(step
-            => new FlowClosureRecords.Step(step.Instance, items.KnownItemOf(step.Instance), step.Group ? null : step.Type, step.State == nameof(FlowInstanceState.Done), step.Output))];
+            => new FlowClosureRecords.Step(items.Ids.Said(step.Instance), items.Ids.Said(items.KnownItemOf(step.Instance)), step.Group ? null : step.Type, step.State == nameof(FlowInstanceState.Done), step.Output))];
     }
-
-    /// <summary>One JSON value's text, where it is a string or a number; an empty string otherwise.</summary>
-    private static string TextOf(JsonNode? node)
-        => node switch
-        {
-            JsonValue value when value.TryGetValue<string>(out var text) => text,
-            JsonValue value when value.TryGetValue<long>(out var number) => number.ToString(CultureInfo.InvariantCulture),
-            JsonValue value when value.TryGetValue<double>(out var fractional) => fractional.ToString("0.0###", CultureInfo.InvariantCulture),
-            _ => string.Empty,
-        };
 
     /// <summary>Each signal with its id: its kind and its place among that kind's signals, from 1.</summary>
     private static IEnumerable<(string Id, string Kind, IReadOnlyList<string> Steps, string Said)> Numbered(IEnumerable<FlowReportSignal> signals)
@@ -1399,30 +1564,36 @@ public static partial class FlowRunReport
     /// <summary>The deterministic flags a reader starts from, each naming its steps and its numbers.</summary>
     private static IEnumerable<FlowReportSignal> SignalsOf(FlowRunReportSource source, IReadOnlyList<FlowStepRecord> steps, FlowReportThresholds thresholds, DateTimeOffset? at)
     {
+        // Each signal names its step by its whole spelling, and steps that tie are read in the order of their spellings.
+        var ids = FlowInstanceTree.Of(source.Flow);
+
         // A step's own time is its wall time where its records hold both ends, else what its measure sums - the same
         // measure every form of the report reads.
         var whole = steps.Where(step => !step.Group).Select(step => (Step: step, Whole: step.StartedAt is { } began && step.FinishedAt is { } ended && ended > began
             ? (ended - began).TotalSeconds
             : (step.Measure?.Ran ?? 0) + (step.Measure?.Waited?.Sum(wait => wait.Seconds) ?? 0) + (step.Measure?.Paused ?? 0))).ToList();
 
-        foreach (var slow in whole.OrderByDescending(step => step.Whole).ThenBy(step => step.Step.Instance, StringComparer.Ordinal).Take(thresholds.Top).Where(step => step.Whole > 0))
+        foreach (var slow in whole.OrderByDescending(step => step.Whole).ThenBy(step => ids.Spelt(step.Step.Instance), StringComparer.Ordinal).Take(thresholds.Top).Where(step => step.Whole > 0))
         {
-            yield return new("slowestStep", [slow.Step.Instance], $"{slow.Step.Instance} took {SecondsSaid(slow.Whole)} of run time");
+            yield return new("slowestStep", [ids.Spelt(slow.Step.Instance)], $"{ids.Spelt(slow.Step.Instance)} took {SecondsSaid(slow.Whole)} of run time");
         }
 
-        foreach (var dear in steps.OrderByDescending(CostOf).ThenBy(step => step.Instance, StringComparer.Ordinal).Take(thresholds.Top).Where(step => CostOf(step) > 0))
+        foreach (var dear in steps.OrderByDescending(CostOf).ThenBy(step => ids.Spelt(step.Instance), StringComparer.Ordinal).Take(thresholds.Top).Where(step => CostOf(step) > 0))
         {
-            yield return new("mostExpensiveStep", [dear.Instance], $"{dear.Instance} cost {UsdOf(CostOf(dear))}");
+            yield return new("mostExpensiveStep", [ids.Spelt(dear.Instance)], $"{ids.Spelt(dear.Instance)} cost {UsdOf(CostOf(dear))}");
         }
 
-        foreach (var retried in steps.Where(step => step.Measure?.Attempts is { Count: > 1 }).OrderByDescending(step => step.Measure!.Attempts!.Count).ThenBy(step => step.Instance, StringComparer.Ordinal).Take(thresholds.Top))
+        foreach (var retried in steps.Where(step => step.Measure?.Attempts is { Count: > 1 }).OrderByDescending(step => step.Measure!.Attempts!.Count).ThenBy(step => ids.Spelt(step.Instance), StringComparer.Ordinal).Take(thresholds.Top))
         {
-            yield return new("retriedStep", [retried.Instance], $"{retried.Instance} ran {retried.Measure!.Attempts!.Count.ToString(CultureInfo.InvariantCulture)} attempts");
+            // What ended each attempt before its last, so why the step ran again is read here and looked for in no record.
+            var attempts = retried.Measure!.Attempts!;
+            var ended = string.Join("; ", attempts.Take(attempts.Count - 1).Select(attempt => $"attempt {attempt.N.ToString(CultureInfo.InvariantCulture)} {EndedSaid(attempt.Outcome, attempt.Error ?? attempt.Cause)}"));
+            yield return new("retriedStep", [ids.Spelt(retried.Instance)], $"{ids.Spelt(retried.Instance)} ran {attempts.Count.ToString(CultureInfo.InvariantCulture)} attempts: {ended}");
         }
 
-        foreach (var moved in steps.SelectMany(step => (step.Measure?.Attempts ?? []).Where(attempt => attempt.FallbackFrom is not null).Select(attempt => (step, attempt))).OrderBy(moved => moved.step.Instance, StringComparer.Ordinal).ThenBy(moved => moved.attempt.N))
+        foreach (var moved in steps.SelectMany(step => (step.Measure?.Attempts ?? []).Where(attempt => attempt.FallbackFrom is not null).Select(attempt => (step, attempt))).OrderBy(moved => ids.Spelt(moved.step.Instance), StringComparer.Ordinal).ThenBy(moved => moved.attempt.N))
         {
-            yield return new("fallback", [moved.step.Instance], $"{moved.step.Instance} attempt {moved.attempt.N.ToString(CultureInfo.InvariantCulture)} moved from {moved.attempt.FallbackFrom} to {moved.attempt.Model}: {moved.attempt.FallbackReason}");
+            yield return new("fallback", [ids.Spelt(moved.step.Instance)], $"{ids.Spelt(moved.step.Instance)} attempt {moved.attempt.N.ToString(CultureInfo.InvariantCulture)} moved from {moved.attempt.FallbackFrom} to {moved.attempt.Model}: {moved.attempt.FallbackReason}");
         }
 
         var longestPerson = (source.Questions?.Questions ?? [])
@@ -1437,19 +1608,26 @@ public static partial class FlowRunReport
             yield return new("longestWaitForAPerson", [person.Id], $"{person.Id} waited {SecondsSaid(longestPerson.Waited!.Value.TotalSeconds)} for its answer");
         }
 
-        foreach (var queued in whole.Where(step => step.Whole > 0 && (step.Step.Measure?.Waited ?? []).Any(wait => FlowWaits.ForRoom(wait.Cause) && wait.Seconds / step.Whole * 100 > thresholds.QueueSharePercent)).OrderBy(step => step.Step.Instance, StringComparer.Ordinal))
+        // A step waits for room before it starts too, so the time a wait is a share of runs from when the step was ready: its
+        // waits are inside it, and none is over the whole. A wait said as 0.0 s cost nothing a change would have paid for.
+        var fromReady = whole
+            .Select(step => (step.Step, Whole: step.Step.Measure?.ReadyAt is { } ready && step.Step.FinishedAt is { } ended ? Math.Max(step.Whole, (ended - ready).TotalSeconds) : step.Whole))
+            .Where(step => step.Whole > 0 && (step.Step.Measure?.Waited ?? []).Any(wait => FlowWaits.ForRoom(wait.Cause) && IsSaid(wait) && wait.Seconds / step.Whole * 100 > thresholds.QueueSharePercent))
+            .OrderBy(step => ids.Spelt(step.Step.Instance), StringComparer.Ordinal);
+
+        foreach (var queued in fromReady)
         {
-            var waits = string.Join(", ", queued.Step.Measure!.Waited!.Where(wait => FlowWaits.ForRoom(wait.Cause)).Select(WaitSaid));
-            yield return new("queueWait", [queued.Step.Instance], $"{queued.Step.Instance} waited {waits}, over {thresholds.QueueSharePercent.ToString(CultureInfo.InvariantCulture)}% of its {SecondsSaid(queued.Whole)}");
+            var waits = WaitsSaid(queued.Step.Measure!.Waited!.Where(wait => FlowWaits.ForRoom(wait.Cause)));
+            yield return new("queueWait", [ids.Spelt(queued.Step.Instance)], $"{ids.Spelt(queued.Step.Instance)} waited {waits}, over {thresholds.QueueSharePercent.ToString(CultureInfo.InvariantCulture)}% of its {SecondsSaid(queued.Whole)}");
         }
 
         foreach (var cold in steps.SelectMany(step => (step.Measure?.Attempts ?? []).Select(attempt => (step, attempt)))
                      .Where(attempt => attempt.attempt.Tokens is { } tokens && tokens.InputTokens + tokens.CacheReadTokens > thresholds.CacheInputTokens && ShareOf(tokens.CacheReadTokens, tokens.InputTokens + tokens.CacheReadTokens) < thresholds.CacheSharePercent)
-                     .OrderBy(attempt => attempt.step.Instance, StringComparer.Ordinal)
+                     .OrderBy(attempt => ids.Spelt(attempt.step.Instance), StringComparer.Ordinal)
                      .ThenBy(attempt => attempt.attempt.N))
         {
             var tokens = cold.attempt.Tokens!;
-            yield return new("cacheShare", [cold.step.Instance], $"{cold.step.Instance} attempt {cold.attempt.N.ToString(CultureInfo.InvariantCulture)} read {PercentOf(ShareOf(tokens.CacheReadTokens, tokens.InputTokens + tokens.CacheReadTokens))} of its input from the cache ({tokens.CacheReadTokens.ToString(CultureInfo.InvariantCulture)} of {(tokens.InputTokens + tokens.CacheReadTokens).ToString(CultureInfo.InvariantCulture)} tokens)");
+            yield return new("cacheShare", [ids.Spelt(cold.step.Instance)], $"{ids.Spelt(cold.step.Instance)} attempt {cold.attempt.N.ToString(CultureInfo.InvariantCulture)} read {PercentOf(ShareOf(tokens.CacheReadTokens, tokens.InputTokens + tokens.CacheReadTokens))} of its input from the cache ({tokens.CacheReadTokens.ToString(CultureInfo.InvariantCulture)} of {(tokens.InputTokens + tokens.CacheReadTokens).ToString(CultureInfo.InvariantCulture)} tokens)");
         }
 
         // A step that read past the depth of one graph answer: its query was too wide, the pages it walked saying so.
@@ -1457,21 +1635,21 @@ public static partial class FlowRunReport
         foreach (var wide in steps
                      .Select(step => (step, Deep: (step.Measure?.Attempts ?? []).Select(attempt => attempt.GraphPages?.Deepest).OfType<FlowStepGraphAsk>().OrderByDescending(ask => ask.Page).ThenBy(ask => ask.Op, StringComparer.Ordinal).FirstOrDefault()))
                      .Where(step => step.Deep?.Page > thresholds.GraphPageDepth)
-                     .OrderBy(step => step.step.Instance, StringComparer.Ordinal))
+                     .OrderBy(step => ids.Spelt(step.step.Instance), StringComparer.Ordinal))
         {
             var asked = (wide.step.Measure?.Attempts ?? []).Sum(attempt => attempt.GraphPages?.Asked ?? 0);
             yield return new(
                 "wideGraphQuery",
-                [wide.step.Instance],
-                $"{wide.step.Instance} read to page {wide.Deep!.Page.ToString(CultureInfo.InvariantCulture)} of one graph answer ('{wide.Deep.Op}'), past {thresholds.GraphPageDepth.ToString(CultureInfo.InvariantCulture)}, asking {ReportText.Counted(wide.Deep.Asked, "page")} of it and {ReportText.Counted(asked, "page")} in all past the first");
+                [ids.Spelt(wide.step.Instance)],
+                $"{ids.Spelt(wide.step.Instance)} read to page {wide.Deep!.Page.ToString(CultureInfo.InvariantCulture)} of one graph answer ('{wide.Deep.Op}'), past {thresholds.GraphPageDepth.ToString(CultureInfo.InvariantCulture)}, asking {ReportText.Counted(wide.Deep.Asked, "page")} of it and {ReportText.Counted(asked, "page")} in all past the first");
         }
 
         foreach (var unread in steps.SelectMany(step => (step.Measure?.Attempts ?? []).SelectMany(attempt => (attempt.Legs ?? []).Where(leg => leg.Unparsed > 0).Select(leg => (step, attempt, leg))))
-                     .OrderBy(unread => unread.step.Instance, StringComparer.Ordinal)
+                     .OrderBy(unread => ids.Spelt(unread.step.Instance), StringComparer.Ordinal)
                      .ThenBy(unread => unread.attempt.N)
                      .ThenBy(unread => unread.leg.Leg, StringComparer.Ordinal))
         {
-            yield return new("unparsedOutput", [unread.step.Instance], $"{unread.step.Instance} attempt {unread.attempt.N.ToString(CultureInfo.InvariantCulture)}: leg '{unread.leg.Leg}' printed {unread.leg.Unparsed!.Value.ToString(CultureInfo.InvariantCulture)} line(s) that look like errors and no parser read");
+            yield return new("unparsedOutput", [ids.Spelt(unread.step.Instance)], $"{ids.Spelt(unread.step.Instance)} attempt {unread.attempt.N.ToString(CultureInfo.InvariantCulture)}: leg '{unread.leg.Leg}' printed {unread.leg.Unparsed!.Value.ToString(CultureInfo.InvariantCulture)} line(s) that look like errors and no parser read");
         }
 
         if ((source.Questions?.Questions ?? []).Any(question => question.Kind == "loopBound"))
@@ -1484,12 +1662,12 @@ public static partial class FlowRunReport
                      .OrderBy(twice => twice.Agent, StringComparer.Ordinal)
                      .ThenBy(twice => twice.@class.Class, StringComparer.Ordinal))
         {
-            yield return new("classReopenedTwice", [], $"'{twice.@class.Class}' of agent '{twice.Agent}' was reopened {twice.@class.Reopens.ToString(CultureInfo.InvariantCulture)} times");
+            yield return new("classReopenedTwice", [], $"'{twice.@class.Class}' of agent '{twice.Agent}' was reopened {ReportText.Times(twice.@class.Reopens)}");
         }
 
         foreach (var hotspot in steps.Where(step => step.Type == FlowClosureRecords.CheckType && step.Output?["hotspots"] is JsonArray { Count: > 0 }))
         {
-            yield return new("hotspot", [hotspot.Instance], $"{hotspot.Instance} named {hotspot.Output!["hotspots"]!.AsArray().Count.ToString(CultureInfo.InvariantCulture)} hotspot(s)");
+            yield return new("hotspot", [ids.Spelt(hotspot.Instance)], $"{ids.Spelt(hotspot.Instance)} named {hotspot.Output!["hotspots"]!.AsArray().Count.ToString(CultureInfo.InvariantCulture)} hotspot(s)");
         }
 
         if (source.Flow.Spent.Uncounted is { } uncounted)
@@ -1497,7 +1675,7 @@ public static partial class FlowRunReport
             yield return new("uncountedSpend", [], $"the run's dollars are not known past {UsdOf(source.Flow.Spent.Usd)}: {uncounted}");
         }
 
-        static double CostOf(FlowStepRecord step) => (step.Measure?.Totals?.Usd ?? 0) + (step.Measure?.Advice?.Usd ?? 0);
+        static double CostOf(FlowStepRecord step) => step.Measure?.Spent.Dollars.Counted ?? 0;
     }
 
     /// <summary>What is left for a person, as the session's end answers it - one line each.</summary>
@@ -1507,10 +1685,6 @@ public static partial class FlowRunReport
     /// <summary>What the run has spent of its budget, as every document says it.</summary>
     private static JsonObject SpentOf(FlowBudgetRecord spent)
         => FlowReports.SpentOf(spent);
-
-    /// <summary>One plan update, as every document says it.</summary>
-    private static JsonObject UpdateOf(FlowUpdateEntry update)
-        => FlowReports.UpdateOf(update);
 
     /// <summary>Seconds rounded to one decimal - the one form every duration in a report's numbers takes.</summary>
     private static double? Seconds(double seconds)
@@ -1546,6 +1720,13 @@ public static partial class FlowRunReport
             + (wait.Ahead is { Count: > 0 } ahead
                 ? $" ({string.Join(", ", ahead.Select(standing => $"{QueueReports.NameOf(standing.Class)}, behind {string.Join(", ", standing.Tenants.Select(tenant => $"'{tenant}'"))}"))})"
                 : string.Empty);
+
+    /// <summary>Whether <paramref name="wait"/> is long enough to be said: one that rounds to 0.0 s says nothing.</summary>
+    private static bool IsSaid(FlowStepWait wait) => Seconds(wait.Seconds) > 0;
+
+    /// <summary>The waits long enough to be said (<see cref="IsSaid"/>), each as <see cref="WaitSaid"/> says it; null where none is.</summary>
+    private static string? WaitsSaid(IEnumerable<FlowStepWait> waits)
+        => string.Join(", ", waits.Where(IsSaid).Select(WaitSaid)) is { Length: > 0 } said ? said : null;
 
     /// <summary>Dollars said with four decimals and the currency, the one form every cost in a report's words takes.</summary>
     private static string UsdOf(double usd)

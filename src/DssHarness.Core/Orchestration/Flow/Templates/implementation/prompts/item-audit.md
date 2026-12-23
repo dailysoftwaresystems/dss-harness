@@ -30,7 +30,7 @@ the place that decides, and an item that changes a decision and declares no clas
 
 ## What to return
 
-Go, or the findings; what you checked; and your closure entry for each class - the sites you found that the item's
+The findings; what you could not check; and your closure entry for each class - the sites you found that the item's
 site list lacks, and the cells of its universe it leaves out. The round's items are built once you
 answer, and the self-audit that judges the round reads what you found: a site or a cell the build left out is its
 finding, and the items of the next round carry it.

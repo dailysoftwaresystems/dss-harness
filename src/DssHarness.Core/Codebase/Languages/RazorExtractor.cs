@@ -16,12 +16,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>@namespace</c> above it instead, each directory past that one a name after it, as Razor compiles it
 /// (<see cref="FileExtract.FolderScope"/>) - generic by its <c>@typeparam</c>s, marked a part of its code-behind partial,
 /// which the linker joins to it. The type is over every line of the file, since all of it is the class's code: its
-/// markup's references and its code's are the type's, and a change of its markup is a change of the type. One that
-/// Razor's framework finds with no name - a view by its path, a page by its <c>@page</c>, a <c>_ViewImports.cshtml</c>
-/// and an <c>_Imports.razor</c> for their directory - is marked found, as one an attribute hands on is
-/// (<see cref="CSharpMarks"/>). The file is read as Razor's own parser reads it, in one walk
+/// markup's references and its code's are the type's, and a change of its markup is a change of the type. The file is read as Razor's own parser reads it, in one walk
 /// (<see cref="Syntax"/>), and the class Razor compiles it to is read by the C# reader as one class
-/// (<see cref="EmbeddedCode.CSharp"/>): the code of its <c>@code</c> and <c>@functions</c> blocks its members, an
+/// (<see cref="CSharpEmbedded.Read"/>): the code of its <c>@code</c> and <c>@functions</c> blocks its members, an
 /// <c>@inject</c> a property of the type it is given, <c>@model</c> its <c>Model</c> property, <c>@inherits</c> and
 /// <c>@implements</c> its bases, <c>@attribute</c> an attribute of it; and every piece of C# its markup holds - each
 /// <c>@{ }</c> block and each statement, its <c>else</c>, <c>catch</c> and <c>finally</c> among it, each expression, each
@@ -55,10 +52,28 @@ public sealed class RazorExtractor : ICodeGraphExtractor
     private static readonly HashSet<string> PartialMethods = new(StringComparer.Ordinal) { "Partial", "PartialAsync", "RenderPartial", "RenderPartialAsync" };
 
     /// <inheritdoc/>
-    public string Language => "razor";
+    public string Language => Name;
+
+    /// <summary>The language's name.</summary>
+    internal const string Name = "razor";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    /// <remarks>
+    /// Its own reading's (<see cref="OwnVersion"/>) and C#'s, whose reading reads the C# its views hold and whose lists its
+    /// extracts carry (<see cref="CSharpExtractor.Current"/>), held as <see cref="ReadingVersions"/> holds them: a raise of
+    /// either raises it.
+    /// </remarks>
+    public int Version => ReadingVersions.Holding(OwnVersion, CSharpExtractor.Current);
+
+    /// <summary>
+    /// The version of its own reading of a view (<see cref="Version"/>). 6: its C# binds a value's members as C# binds them
+    /// (<see cref="FileExtract.InstancesByValue"/>). 7: the function a region of its code is read as, and each function that
+    /// code makes, folded into the node the region stands for with the field that holds it (<see cref="CSharpEmbedded.Read"/>).
+    /// </summary>
+    internal const int OwnVersion = 7;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> SharesNamesWith { get; } = ["csharp"];
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".cshtml", ".razor");
@@ -70,10 +85,13 @@ public sealed class RazorExtractor : ICodeGraphExtractor
     public IReadOnlyList<string>? BuiltBy { get; } = ["msbuild"];
 
     /// <inheritdoc/>
+    public bool BindsInProject => true;
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Razor views (.cshtml) and Blazor components (.razor): each the class it compiles to, a type over every line of its file, named by the file in its @namespace - else, a component, in the nearest _Imports.razor's @namespace above it, each directory past that one a name after it, as Razor compiles it - else in the namespace its directory's path gives, none at the tree's root - generic by its @typeparams, a part of its code-behind partial, and marked found where Razor's framework finds it with no name - a view, a page with a @page, a _ViewImports.cshtml and an _Imports.razor - or an @attribute hands it on; the file read as Razor's parser reads it and the class it compiles to read by the C# reader - its @code and @functions blocks, an @inject a property of the type it is given, @model its Model property, @inherits and @implements its bases, @attribute an attribute of it - and every piece of C# its markup holds, each @{ } block, each @if, @foreach, @try and their kin with their else, catch and finally, each @x and @( ) expression, each directive attribute's value (@onclick, @bind), @layout's type and @page's route, read as code of the type that sees its members: what it calls, makes and uses, its strings and the paths it makes, as the C# reader reads them - a name the markup's own code declares where it stands (a statement's or a pattern's variable, a @{ } block's local, a template's context - or the name its Context= gives - inside a component's content) the markup's and no member; @using read by the C# reader as a scope import - one a _ViewImports.cshtml or _Imports.razor holds reaching every file of the language under its directory, as its @namespace does; and its markup read by the reader every markup file shares: a PascalCase element, a partial name= and an Html.Partial(\"x\") as instantiates, each file an element's address names - a script's, an image's and a frame's src, a link's href, a srcset, a style attribute's url(), and an a's href where it has an extension - as a path looked for anywhere, with or without the ~/ it begins with and with what code it holds not seen, and each class and id as a use of the rule that styles it",
+        "Razor views (.cshtml) and Blazor components (.razor): each the class it compiles to, a type over every line of its file, named by the file in its @namespace - else, a component, in the nearest _Imports.razor's @namespace above it, each directory past that one a name after it, as Razor compiles it - else in the namespace its directory's path gives, none at the tree's root - generic by its @typeparams, a part of its code-behind partial; the file read as Razor's parser reads it and the class it compiles to read by the C# reader - its @code and @functions blocks, an @inject a property of the type it is given, @model its Model property, @inherits and @implements its bases, @attribute an attribute of it - and every piece of C# its markup holds, each @{ } block, each @if, @foreach, @try and their kin with their else, catch and finally, each @x and @( ) expression, each directive attribute's value (@onclick, @bind), @layout's type and @page's route, read as code of the type that sees its members: what it calls, makes and uses, its strings and the paths it makes, as the C# reader reads them - a name the markup's own code declares where it stands (a statement's or a pattern's variable, a @{ } block's local, a template's context - or the name its Context= gives - inside a component's content) the markup's and no member; @using read by the C# reader as a scope import - one a _ViewImports.cshtml or _Imports.razor holds reaching every file of the language under its directory, as its @namespace does; and its markup read by the reader every markup file shares: a PascalCase element, a partial name= and an Html.Partial(\"x\") as instantiates, each file an element's address names - a script's, an image's and a frame's src, a link's href, a srcset, a style attribute's url(), and an a's href where it has an extension - as a path looked for anywhere, with or without the ~/ it begins with and with what code it holds not seen, and each class and id as a use of the rule that styles it",
         [
-            ("found-views", "what renders a view or a page by a convention or a route - return View(), _ViewStart's Layout, a link to a page's route - which is no link: the view or the page is marked found; and the style sheet and the script Razor takes with a component by its name (Cart.razor.css)"),
+            ("found-views", "what renders a view or a page by a convention or a route - return View(), _ViewStart's Layout, a link to a page's route - which is no link; and the style sheet and the script Razor takes with a component by its name (Cart.razor.css)"),
             ("other-addresses", "an address given to a component, or to a tag helper by an attribute of its own (asp-src-include), and one of a route, whose last name has no extension"),
             ("tag-helpers", "what a tag helper is, and an element no component of the tree names: an instantiates that resolves nowhere, counted as such"),
             ("untyped-attributes", "a component attribute written without an @ whose parameter is no string - Count=\"Items.Count\" - read as text: the parameter's type is the component's, which the file does not say"),
@@ -83,6 +101,13 @@ public sealed class RazorExtractor : ICodeGraphExtractor
     {
         Holds = "AngleSharp's text source, which keeps every character the tokenizer decodes - its HTML tokenizer reads a source of its buffered kind alone (a TextSource over a stream), and the source that lets go of what it read is offered to its parser alone, which builds a document rather than the tokens this reader matches - so reading a file holds its markup's text once, in pieces, never as one string; and the C# compiler's syntax tree of each run of code, which the compiler is given as a string of its own and keeps whole, as the C# reader's says",
     };
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return Coded(input.Text.LineFed());
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
@@ -110,15 +135,13 @@ public sealed class RazorExtractor : ICodeGraphExtractor
         var typeParameters = razor.Directives.Where(directive => directive.Name == "typeparam").Select(directive => TypeParameter.Match(directive.Rest)).Where(match => match.Success).ToList();
         var qualified = ExtractText.Qualify(scopeName, typeParameters.Count > 0 ? $"{className}`{typeParameters.Count}" : className);
 
-        // The type the file is compiled to, as it is said until the class is read. Razor's framework finds a view by its
-        // path, a page by its route, and what a directory's files all take by its name.
+        // The type the file is compiled to, as it is said until the class is read. Its id is made as its code's are, by
+        // the one maker of the ids of C# no compiler binds.
         var last = Math.Max(lineCount, 1);
-        var found = !component || Imports.Contains(name) || razor.Directives.Exists(directive => directive.Name == "page");
-        var type = new ExtractNode(qualified.Prepend($"{Language}:"), CodeNodeKinds.Type, className, qualified, 1, last, ExtractText.Signature(qualified.Whole()))
+        var type = new ExtractNode(CSharpIds.Unbound(Language).Keyed(qualified, space: false), CodeNodeKinds.Type, className, qualified, 1, last, ExtractText.Signature(qualified.Whole()))
         {
             SubKind = component ? "component" : "view",
             Part = true,
-            Found = found,
         };
 
         // What the markup's references and its code's are made from.
@@ -219,7 +242,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
         if (members.Count > 0 || regions.Count > 0 || scope is not null)
         {
             var opened = $"{(scope is null ? string.Empty : $"namespace {scope}; ")}partial class {Head(className, typeParameters)} {{ ";
-            var read = EmbeddedCode.CSharp(Language, input.Path, lines, lineCount, opened, members, regions);
+            var read = CSharpEmbedded.Read(Language, input.Path, lines, lineCount, opened, members, regions);
 
             // Where the class the code is read as is the file's type, the class is the node, and the one made for it before
             // is not: one type, its members its own - named as a component's tags name it, a generic one too - over the
@@ -230,7 +253,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
                 {
                     Nodes =
                     [
-                        .. read.Nodes.Select(node => node.Id == compiled.Id ? node with { SubKind = type.SubKind, Name = className, Start = 1, End = last, Found = node.Found || found }
+                        .. read.Nodes.Select(node => node.Id == compiled.Id ? node with { SubKind = type.SubKind, Name = className, Start = 1, End = last }
                             : node.Id == compiled.Parent ? node with { Start = 1, End = last }
                             : node),
                     ],
@@ -283,6 +306,43 @@ public sealed class RazorExtractor : ICodeGraphExtractor
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The tokens of <paramref name="text"/>: its markup's, and those of each range of C# it holds as the compiler's lexer reads
+    /// them; a comment none, nor a <c>@using</c> or a <c>@namespace</c>, which only bind names.
+    /// </summary>
+    private static IEnumerable<CodeToken> Coded(CodeText text)
+    {
+        var razor = Syntax.Of(text);
+        var silent = razor.Comments.Concat(razor.Directives.Where(directive => directive.Name is "using" or "namespace").Select(directive => (directive.Start, directive.End))).Select(range => range.Item1).ToHashSet();
+        var commented = razor.Comments.Select(comment => comment.Start).ToHashSet();
+        var ranges = new List<(long Start, long End, IEnumerable<CodeToken> Tokens)>();
+        var past = 0L;
+
+        foreach (var (start, end) in razor.Code.Where(range => range.End > range.Start).OrderBy(range => range.Start).ThenByDescending(range => range.End))
+        {
+            if (start < past)
+            {
+                continue;
+            }
+
+            ranges.Add((start, end, commented.Contains(start) ? [] : silent.Contains(start) ? Lexed(start, end).Select(token => token with { Binds = true }) : Lexed(start, end)));
+            past = end;
+        }
+
+        // A comment of the C# a range holds is the compiler's lexer's to tell: trivia of the token beside it.
+        return CodeTokens.Markup(text, JsTokens.Embedded, ranges)
+            .Concat(razor.Comments.Select(comment => CodeTokens.Beside(text.Slice(comment.Start, comment.End), text.LineIndex.LineAt(comment.Start))))
+            .Concat(ranges.SelectMany(range => silent.Contains(range.Start) ? [] : Said(range.Start, range.End)));
+
+        IEnumerable<CodeToken> Said(long start, long end)
+            => SyntaxFactory.ParseTokens(text.Slice(start, end)).SelectMany(token => token.LeadingTrivia.Concat(token.TrailingTrivia))
+                .Where(trivia => trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia or SyntaxKind.SingleLineDocumentationCommentTrivia or SyntaxKind.MultiLineDocumentationCommentTrivia)
+                .Select(trivia => CodeTokens.Beside(trivia.ToFullString(), text.LineIndex.LineAt(start)));
+
+        IEnumerable<CodeToken> Lexed(long start, long end)
+            => SyntaxFactory.ParseTokens(text.Slice(start, end)).Where(token => !token.IsKind(SyntaxKind.EndOfFileToken)).Select(token => new CodeToken(CSharpOwnCode.Said(token), text.LineIndex.LineAt(start + token.SpanStart)));
     }
 
     /// <summary>

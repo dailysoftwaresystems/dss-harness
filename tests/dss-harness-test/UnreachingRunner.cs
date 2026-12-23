@@ -57,7 +57,9 @@ internal sealed class UnreachingRunner(string unreached, CancellationTokenSource
         };
     }
 
-    public string? FindExecutable(string command) => command;
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 }
 
 /// <summary>

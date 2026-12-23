@@ -848,7 +848,7 @@ internal sealed class XunitCases
 
         var cases = new List<XunitCase>();
         var read = true;
-        char[] separators = platform == PlatformNames.Windows ? ['\\', '/'] : ['/'];
+        char[] separators = PlatformNames.Same(platform, PlatformNames.Windows) ? ['\\', '/'] : ['/'];
 
         foreach (var test in tests)
         {

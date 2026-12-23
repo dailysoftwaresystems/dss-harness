@@ -628,7 +628,9 @@ public sealed class AgentFoldMergeTests
 
         // The blob the history holds the version in: checked out, it is what the seed recorded.
         var stored = (await kit.Harness.RunGitAsync(kit.Main, ["rev-parse", $"HEAD:{Dos}"], Token)).StandardOutput.Trim();
-        const string Failed = "Could not write 'src/h.dos' as git would check it out: error: external filter 'smudge' failed";
+        // git's failure ends its sentence; said inside the path's line, it ends with no stop of its own.
+        const string Said = "Could not write 'src/h.dos' as git would check it out: error: external filter 'smudge' failed";
+        const string Failed = Said + ".";
         var git = new InterceptingGitClient(kit.Harness.GitClient)
         {
             CheckedOutFailure = (_, blob) => blob == stored ? new HarnessException(HarnessExit.CommandFailed, Failed) : null,
@@ -640,7 +642,7 @@ public sealed class AgentFoldMergeTests
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Contains(refused.Details!, line => line.StartsWith($"  '{Dos}': ", StringComparison.Ordinal) && line.EndsWith(
             $"; no three-way merge is offered: the bytes both trees shared (SHA-256 {recorded}) were recorded by a build that kept no copy of them, and none of the "
-            + $"1 version(s) of the path in the main tree's history is those bytes - 1 of them could not be checked out to compare: {Failed}",
+            + $"1 version(s) of the path in the main tree's history is those bytes - 1 of them could not be checked out to compare: {Said}",
             StringComparison.Ordinal));
         Assert.Contains(refused.Details!, line => line.StartsWith("  'b.txt': the main tree changed it after the agent's base", StringComparison.Ordinal));
         Assert.Equal(Ended(Text((5, "AS HANDED"), (9, "MAIN 9"))), OrchestrationKit.Read(kit.Main, Dos));
@@ -1176,13 +1178,23 @@ public sealed class AgentFoldMergeTests
         }
     }
 
-    /// <summary>The real file system, except that nothing can be put in place at one path, as while another program holds the file open.</summary>
-    internal sealed class UnwritableFile(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    /// <summary>
+    /// The real file system, except that nothing can be put in place at one path, as while another program holds the file
+    /// open - or, where <paramref name="failure"/> is given, what it gives for the path is raised instead: a place the walk
+    /// cannot see past, say.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="file">The path nothing can be put in place at.</param>
+    /// <param name="failure">What a write of the path raises, given the path; null for the held file's failure.</param>
+    internal sealed class UnwritableFile(IFileSystem inner, string file, Func<string, Exception>? failure = null) : PassThroughFileSystem(inner)
     {
-        public override void ReplaceFile(string source, string destination)
+        /// <summary>What the last write of the path raised; null until one did.</summary>
+        public Exception? Raised { get; private set; }
+
+        public override Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
         {
             Refuse(destination);
-            base.ReplaceFile(source, destination);
+            return base.ReplaceFileAsync(source, destination, cancellationToken);
         }
 
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
@@ -1199,7 +1211,8 @@ public sealed class AgentFoldMergeTests
         {
             if (string.Equals(Path.GetFullPath(destination), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
             {
-                throw new IOException("The process cannot access the file because it is being used by another process.");
+                Raised = failure?.Invoke(destination) ?? new IOException("The process cannot access the file because it is being used by another process.");
+                throw Raised;
             }
         }
     }

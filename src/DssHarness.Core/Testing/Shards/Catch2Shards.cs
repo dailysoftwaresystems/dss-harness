@@ -101,6 +101,9 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets but '*', which begins as no option does: a shard's tests are
+        // chosen by a file of them.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set(
             "--out --reporter --name --abortx --warn --durations --min-duration --input-file --section --generator-index "
             + "--path-filter --verbosity --order --rng-seed --colour-mode --wait-for-keypress --benchmark-samples "
@@ -148,13 +151,6 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Catch2];
-
-    /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    /// <remarks>Read as an entry's own test spec is (<see cref="NamedByFilter"/>).</remarks>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -211,10 +207,6 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
                 && Options.Valued.Contains(argument[..at]));
 
     /// <inheritdoc/>
-    /// <remarks>None: Catch2's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
-    public bool Reads(string program) => false;
-
-    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -256,7 +248,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
             ?? (BazelShards.All(variable => tests.Variable(variable) is not null)
                 ? $"its environment sets {string.Join(", ", BazelShards)}, with which a Catch2 built with its Bazel support splits its tests again in each shard"
                 : null)
-            ?? (tests.Platform == PlatformNames.Windows && words.Targets.FirstOrDefault(target => target.StartsWith('/')) is { } slashed
+            ?? (PlatformNames.Same(tests.Platform, PlatformNames.Windows) && words.Targets.FirstOrDefault(target => target.StartsWith('/')) is { } slashed
                 ? $"its args give '{slashed}', which Catch2 reads as an option on Windows: put it in quotes of its own, as in '\"{slashed}\"'"
                 : null);
     }
@@ -293,7 +285,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
             tests.Command with { Arguments = words.With(["--list-tests", $"{Reporter}=xml{ReporterOut}{list}", $"{Reporter}=xml{ReporterOut}-"], null, Reporter, Out) },
             cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             throw Unlisted($"did not list its tests as XML, as Catch2 3 does: {answer.Said}");
         }
@@ -348,7 +340,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
         var words = Options.Read(run.Command.Arguments);
         var report = Path.Combine(run.Results, ReportName);
 
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Tests[0].Given + "\n")));
+        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Tests[0].Given + "\n")), CancellationToken.None);
 
         // Given any reporter, it adds none of its own; and only where it says each test's time does its report. Of what it
         // takes once, nothing its command gives is given again.
@@ -409,7 +401,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
         var words = Options.Read(tests.Command.Arguments);
 
-        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], ["*"], InputFile, NoThrow, Reporter, Out) } : null;
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], [Options.Placed("*")], InputFile, NoThrow, Reporter, Out) } : null;
     }
 
     /// <inheritdoc/>
@@ -442,7 +434,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
             var specs = given.Select(spec => spec.Trim(Blanks)).ToList();
 
             if (specs.Exists(spec => spec.Contains("[@", StringComparison.Ordinal))
-                || (tests.Platform == PlatformNames.Windows && specs.Exists(spec => spec.StartsWith('/') || spec.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F)))
+                || (PlatformNames.Same(tests.Platform, PlatformNames.Windows) && specs.Exists(spec => spec.StartsWith('/') || spec.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F)))
                 || Specs.Read(specs) is not { Invalid: false } read)
             {
                 return null;
@@ -493,7 +485,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
         {
             text = SpecsText.GetString(tests.Files.ReadAllBytes(Path.GetFullPath(file, tests.Start)));
         }
-        catch (Exception unread) when (unread is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception unread) when (KnownCauses.FileFailure(unread) || unread is ArgumentException or NotSupportedException)
         {
             // An ArgumentException among them: a byte that is no UTF-8 (DecoderFallbackException).
             return null;

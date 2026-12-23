@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
@@ -7,8 +8,10 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Pages;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
@@ -54,7 +57,7 @@ public sealed class ImplementationFlowTests
     private sealed record Ground(bool Remote = false, bool Legs = false, bool Ci = false, bool Anchors = false, bool Mutations = false);
 
     /// <summary>The kit: a repository holding the shipped workflow as init writes it, and the service over scripted agents.</summary>
-    private sealed record Kit(HarnessFactory Harness, TempDirectory Tree, Scripted Agents, MachineSteps Steps, FlowService Service)
+    private sealed record Kit(HarnessFactory Harness, TempDirectory Tree, Scripted Agents, MachineSteps Steps, HeldFlowService Service)
     {
         /// <summary>The run's records, r1 as a run starts unnamed.</summary>
         public OrchestratorLayout RunOf(string run = "r1")
@@ -138,7 +141,7 @@ public sealed class ImplementationFlowTests
     }
 
     /// <summary>The service over the engine's own runners: every type the flow's head works through for real, the rest answered by the machine script - over <paramref name="files"/> where one is given, so a test stands between the engine and its records, and reasoning worked by <paramref name="walking"/> where one is given, so the engine's own fallback walk runs over a client a test scripts, and its commits worked by the engine's own commit runner where <paramref name="commits"/> says so, and its Claude Code made ready by <paramref name="updates"/> where one is given, on <paramref name="clock"/> where one is given and the system's where none is, and its folds, its agents' deletions, refreshes and rebases and its shard forms worked by the engine's own runners where <paramref name="legs"/> is given, on which each form is tried - and its test steps by the engine's own test runner on those legs, each red leg proved, where <paramref name="builds"/> is given as well, on which a leg whose one red test is its build is built.</summary>
-    private static FlowService Service(HarnessFactory harness, Scripted agents, MachineSteps machine, IFileSystem? files = null, IAgentRunner? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null, IBuildLegs? builds = null)
+    private static HeldFlowService Service(HarnessFactory harness, Scripted agents, MachineSteps machine, IFileSystem? files = null, IAgentRunner? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null, IBuildLegs? builds = null)
     {
         if (builds is not null && legs is null)
         {
@@ -161,8 +164,9 @@ public sealed class ImplementationFlowTests
             harness.Output,
             TimeProvider.System,
             new TestIsolation(),
-            new FlowLegTools(fileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One),
+            new FlowLegTools(fileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One, new ActionFileParser(fileSystem, harness.Output, harness.Platform), new ActionValuesReader(fileSystem, harness.Output), harness.GitClient, harness.FilePermissions),
             harness.GitClient,
+            harness.Local(fileSystem),
             updates);
 
         var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"
@@ -241,7 +245,7 @@ public sealed class ImplementationFlowTests
                 harness.AgentService,
                 harness.CodebaseGraph,
                 harness.GitClient,
-                new DssHarness.Core.Mutations.ArmListingReader(SyncKit.Service(harness), fileSystem, harness.Platform)));
+                new DssHarness.Core.Mutations.ArmListingReader(SyncKit.Service(harness), fileSystem, harness.Platform), new TestIsolation()));
         }
 
         if (commits)
@@ -260,9 +264,10 @@ public sealed class ImplementationFlowTests
         IFlowStepRunner runner = new FlowStepRunners(
             [
                 new OrientRunner(harness.ContextLoader, harness.Platform, harness.GitClient, fileSystem, store, harness.WorktreeService, harness.RunLock, new TreeHolders(harness.RunLock, harness.Slots, harness.Identity)),
-                new GraphifyCodebaseRunner(harness.ContextLoader, harness.Platform, harness.CodebaseGraph, harness.PathBudget, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, store),
+                new GraphifyCodebaseRunner(harness.ContextLoader, harness.Platform, harness.CodebaseGraph, store),
                 new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(fileSystem, harness.PathBudget, harness.Platform)),
                 new RouteFindingsStepRunner(harness.ContextLoader, harness.Platform, store),
+                new ReviewDeltaStepRunner(harness.ContextLoader, harness.Platform, store, harness.GitClient, harness.CodebaseGraph),
                 create,
                 reason,
                 .. own,
@@ -272,7 +277,7 @@ public sealed class ImplementationFlowTests
 
         machine.Store = store;
 
-        return new(
+        return SaidKeys.Held(new FlowService(
             harness.ContextLoader,
             harness.Platform,
             fileSystem,
@@ -280,7 +285,7 @@ public sealed class ImplementationFlowTests
             harness.Identity,
             new FlowSessions(store, fileSystem, harness.Identity, harness.GitClient, harness.Platform),
             new WorkflowValidationService(harness.ContextLoader, fileSystem, harness.Platform, keys, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
-            runner,
+            SaidKeys.Held(runner),
             harness.OrchestrationLog,
             harness.ChildSessions,
             harness.PathBudget,
@@ -291,7 +296,10 @@ public sealed class ImplementationFlowTests
             keys,
             new TestIsolation(),
             clock,
-            timings: Quick);
+            timings: Quick)
+        {
+            Looks = TestAdvice.Looks,
+        });
     }
 
     /// <summary>The run's own driving: a start over the shipped workflow with its inputs, within the bound.</summary>
@@ -340,7 +348,7 @@ public sealed class ImplementationFlowTests
 
             var taken = false;
 
-            for (var waited = 0; waited < AnswerSlice / Poll && !(taken = (kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())?.Open ?? []).All(one => one.Id != question)); waited++)
+            for (var waited = 0; waited < AnswerSlice / Poll && !(taken = (kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())?.Open ?? []).All(one => one.Id != question)); waited++)
             {
                 await Task.Delay(Poll, Token);
             }
@@ -356,7 +364,7 @@ public sealed class ImplementationFlowTests
 
     /// <summary>The run's questions, as the store holds them now.</summary>
     private static FlowQuestionsFile Questions(Kit kit)
-        => kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf()) ?? throw new InvalidOperationException("the run holds no questions file");
+        => kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf()) ?? throw new InvalidOperationException("the run holds no questions file");
 
     /// <summary>The last set a person answered, as the run's questions file reads it - the one a changed answer names, by the rule the command reads it by.</summary>
     private static string? NewestPersonAnswer(Kit kit)
@@ -375,22 +383,34 @@ public sealed class ImplementationFlowTests
     private static async Task<FlowQuestionEntry> WhenOpenAsync(Kit kit, Func<FlowQuestionEntry, bool> which, Func<string>? said = null)
     {
         await WhenAsync(
-            () => (kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())?.Open ?? []).Any(which),
+            () => (kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())?.Open ?? []).Any(which),
             said ?? (() => Shown(kit)));
 
         return Questions(kit).Open.Single(which);
     }
 
+    /// <summary>
+    /// How a session a row drives in the background ended, where it ended before the row awaits it: a wait that is never met
+    /// once the session that would meet it has ended says how it ended - what it threw, or its exit and message - never only
+    /// that the run stood still. Nothing while it runs.
+    /// </summary>
+    /// <param name="drive">The session, driven.</param>
+    private static string Ended(Task<CommandOutcome> drive)
+        => !drive.IsCompleted ? string.Empty
+            : drive.IsFaulted ? $" || the session the row drives ended throwing: {drive.Exception!.InnerException}"
+            : drive.IsCanceled ? " || the session the row drives was cancelled"
+            : $" || the session the row drives ended: {drive.Result.ExitCode}: {drive.Result.Message}";
+
     /// <summary>The run's open questions and its last steps, as a diagnostic an assertion carries when it fails.</summary>
     private static string Shown(Kit kit)
     {
-        var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf());
+        var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf());
         var open = string.Join(
             " | ",
             (questions?.Open ?? []).Select(question => $"{question.Id} kind {question.Kind} by {question.RaisedBy?.Step}: {question.ProblemShown?.Happened}"));
         var steps = string.Join(
             " | ",
-            (kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps ?? [])
+            (kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps ?? [])
                 .OrderByDescending(step => step.StartedAt ?? DateTimeOffset.MinValue)
                 .Take(14)
                 .Select(step => $"{step.Instance} {step.State}{(step.WaitsOn.Count > 0 ? $" waits[{string.Join(",", step.WaitsOn)}]" : string.Empty)} {(step.Exit is { } exit ? exit.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty)} {step.Error ?? string.Empty}"));
@@ -571,7 +591,7 @@ public sealed class ImplementationFlowTests
 
     /// <summary>The Z.AI model the template names for <paramref name="step"/>'s own tier (<see cref="ZaiModelOf(string)"/>).</summary>
     private static string ZaiModelOfItsTier(AgentStepRequest step)
-        => ZaiModelOf(step.Tier ?? throw new InvalidOperationException($"the step '{step.StepInstance}' names no tier of its own"));
+        => ZaiModelOf(step.Tier ?? throw new InvalidOperationException($"the step '{step.StepSpelt()}' names no tier of its own"));
 
     /// <summary>
     /// What a turn uses to cost <paramref name="usd"/> at the output price the template gives <paramref name="model"/>:
@@ -772,6 +792,12 @@ public sealed class ImplementationFlowTests
                     ? await HeldAnswerAsync(waiting, step, cancellationToken)
                     : Answer?.Invoke(step) ?? Dequeued(step) ?? Standard(step));
 
+            // A launch of it began, as every client says of one that did: what its step made is kept by that, never by how it ended.
+            if (events is not null && result.Status != AgentRunStatus.NotStarted && step.Model is { } asked)
+            {
+                await events.EmitAsync(new SessionStarted(step.Client ?? "scripted", asked, string.Empty, [], [], false));
+            }
+
             if (Events is { } says)
             {
                 await says(step, events);
@@ -848,12 +874,27 @@ public sealed class ImplementationFlowTests
         /// <summary>
         /// The advisor's answer: the first of the question's own choices that takes no text, as the schema it was given
         /// spells them - a question of both kinds offers its shapes as <c>anyOf</c> - with a text where every choice
-        /// takes one.
+        /// takes one. Asked to weigh a person's own idea, it holds: the agent that asked is handed the person's words.
         /// </summary>
         private static AgentRunResult Advice(AgentStepRequest step)
         {
             var schema = JsonNode.Parse(step.Output!.Schema)!;
             var shapes = (schema["anyOf"]?.AsArray() ?? new JsonArray(schema)).OfType<JsonObject>().ToList();
+
+            if (shapes.Any(candidate => candidate["properties"]!["outcome"] is not null))
+            {
+                const string Before = "Their idea:\n\n";
+                var from = step.Prompt.IndexOf(Before, StringComparison.Ordinal) + Before.Length;
+
+                return Completed(new JsonObject
+                {
+                    ["outcome"] = "holds",
+                    ["answer"] = FlowQuestions.Answer,
+                    ["why"] = "it answers what the agent asked",
+                    ["text"] = step.Prompt[from..step.Prompt.IndexOf("\n\nAs the question stands:", from, StringComparison.Ordinal)],
+                });
+            }
+
             var shape = shapes.FirstOrDefault(candidate => candidate["required"]!.AsArray().All(member => member!.GetValue<string>() != "text")) ?? shapes[0];
             var answer = shape["properties"]!["answer"]!["enum"]!.AsArray().First()!.GetValue<string>();
             var output = new JsonObject { ["answer"] = answer, ["why"] = "the repository's bar decides it" };
@@ -1014,29 +1055,45 @@ public sealed class ImplementationFlowTests
         }
     }
 
+    /// <summary>One kind of write the engine makes of a run, for a test to cut at: a file of a name written, or a line of a log of that name.</summary>
+    /// <param name="Name">The file's name.</param>
+    /// <param name="Line">Whether it is a line appended to a log; false for a file written or made whole.</param>
+    private readonly record struct RunWrite(string Name, bool Line)
+    {
+        /// <inheritdoc/>
+        public override string ToString() => Line ? $"a line of {Name}" : Name;
+    }
+
     /// <summary>
-    /// A file system that stands where the engine's own does and kills it at a write a test names: past the cut, the
-    /// first thing the engine writes or removes of the run throws - nothing catches it, for the process is gone - so
-    /// the session dies as a killed process does, its records standing as they were, while every write before it lands
-    /// and is counted and named, for a test to cut at each kind of write the run makes. What no session of the run
-    /// owns - the owner, the questions and their answers, the inbox, the log - passes through untouched, and nothing
-    /// past the cut reaches them either, so the run's next session starts from what stands.
+    /// A file system that stands where the engine's own does and kills its process at a write a test names
+    /// (<see cref="Cut"/>): that write never lands, and nothing a session of that process writes, makes or removes after it
+    /// does - of the run or of anything else, its events, its questions and its owner among them - so the session dies as a
+    /// killed process does, its records standing as they were, and the next (<see cref="LivesAsync"/>) starts from what
+    /// stands. Every write before the cut lands, and each of the run's own records is counted and named, for a test to cut at
+    /// each kind the run makes: a file written whole, and a line of every log the run keeps a line for each change in.
     /// </summary>
-    private sealed class CutFiles(IFileSystem inner, string runDirectory) : IFileSystem
+    private sealed class CutFiles(IFileSystem inner, string runDirectory) : PassThroughFileSystem(inner)
     {
         /// <summary>The engine's process dying: an exception nothing catches, for no process is left to catch it.</summary>
-        public sealed class Killed(string what) : Exception(what);
+        private sealed class Killed(string what) : Exception(what);
+
+        /// <summary>One process of the run, which every thing its session starts is a part of.</summary>
+        private sealed class Life
+        {
+            public volatile bool Ended;
+        }
 
         private readonly Lock _kept = new();
 
-        /// <summary>Every write the engine made of the run, each by its file's name, in order.</summary>
-        private readonly List<string> _writes = [];
+        private readonly List<RunWrite> _writes = [];
 
-        /// <summary>How many of the run's writes reach the disk; every one, where this is <see cref="int.MaxValue"/>.</summary>
-        public int Cut { get; set; } = int.MaxValue;
+        private readonly AsyncLocal<Life?> _life = new();
 
-        /// <summary>Every write the engine made of the run, each by its file's name, in order.</summary>
-        public IReadOnlyList<string> Writes
+        /// <summary>The write the process dies beside: the one of its kind that comes after so many of it; null to let every write land.</summary>
+        public (RunWrite Kind, int After)? Cut { get; set; }
+
+        /// <summary>Every write made of the run's own records, in order.</summary>
+        public IReadOnlyList<RunWrite> Writes
         {
             get
             {
@@ -1047,187 +1104,175 @@ public sealed class ImplementationFlowTests
             }
         }
 
-        /// <summary>Whether <paramref name="path"/> is the run's own, this session's or a later one's: under the run's directory, and no file every session of the run owns in common.</summary>
+        /// <summary>A command of the run as a process of its own runs it: what it answered; null where it was killed on the way.</summary>
+        /// <param name="command">The command.</param>
+        public async Task<CommandOutcome?> LivesAsync(Func<Task<CommandOutcome>> command)
+        {
+            var life = new Life();
+            _life.Value = life;
+
+            try
+            {
+                var outcome = await command();
+                return life.Ended ? null : outcome;
+            }
+            catch (Exception) when (life.Ended)
+            {
+                // Whatever the session's end made of it on its way out: no process is left to say it.
+                return null;
+            }
+        }
+
+        /// <summary>Whether <paramref name="path"/> is a record of the run's own: under its directory, and neither its events, which follow each change, nor what another command writes too - its questions, its owner, its inbox.</summary>
         private bool WritesTheRun(string path)
             => path.StartsWith(
                 runDirectory.EndsWith(Path.DirectorySeparatorChar) ? runDirectory : runDirectory + Path.DirectorySeparatorChar,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-                && Path.GetFileName(path) is not (OrchestratorLayout.OwnerFileName or OrchestratorLayout.QuestionsFileName or OrchestratorLayout.InboxFileName);
+                && Path.GetFileName(path) is not (OrchestratorLayout.EventsFileName or OrchestratorLayout.OwnerFileName or OrchestratorLayout.QuestionsFileName or OrchestratorLayout.InboxFileName);
 
-        /// <summary>Takes one write of the run: counted and named, and past the cut it kills the process - the write never landing, as one the engine's process ended beside.</summary>
-        private void Take(string path)
+        /// <summary>A write, of the run or of anything else: refused where its process is dead, and counted and named where it is one of the run's records - the one the cut names kills the process, and never lands.</summary>
+        private void Take(string path, bool line = false)
         {
+            Alive(path);
+
+            if (!WritesTheRun(path))
+            {
+                return;
+            }
+
             lock (_kept)
             {
-                if (!WritesTheRun(path))
+                var write = new RunWrite(Path.GetFileName(path), line);
+                _writes.Add(write);
+
+                if (Cut is not { } cut || write != cut.Kind || _writes.Count(made => made == write) != cut.After + 1)
                 {
                     return;
                 }
+            }
 
-                _writes.Add(Path.GetFileName(path));
+            if (_life.Value is { } life)
+            {
+                life.Ended = true;
+            }
 
-                if (_writes.Count > Cut)
-                {
-                    throw new Killed($"'{path}', the run's own record, was the write the engine's process was killed beside");
-                }
+            Alive(path);
+        }
+
+        /// <summary>Kills what a dead process would still write, make or remove at <paramref name="path"/>.</summary>
+        private void Alive(string path)
+        {
+            if (_life.Value is { Ended: true })
+            {
+                throw new Killed($"'{path}' was not written: the engine's process had been killed");
             }
         }
 
-        /// <inheritdoc/>
-        public void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             Take(path);
-
-            inner.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
 
-        /// <inheritdoc/>
-        public async Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
+        public override void WriteAtomicIntoExisting(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             Take(path);
-
-            await inner.WriteAllBytesAtomicAsync(path, contents, cancellationToken);
+            base.WriteAtomicIntoExisting(path, write, cancellationToken);
         }
 
-        /// <inheritdoc/>
-        public void ReplaceFile(string source, string destination)
+        public override async Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
+        {
+            Take(path);
+            await base.WriteAllBytesAtomicAsync(path, contents, cancellationToken);
+        }
+
+        public override async Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
         {
             Take(destination);
-
-            inner.ReplaceFile(source, destination);
+            await base.ReplaceFileAsync(source, destination, cancellationToken);
         }
 
-        /// <inheritdoc/>
-        public void DeleteFile(string path)
+        public override IAppendFile OpenForAppend(string path)
         {
-            lock (_kept)
+            Alive(path);
+            return new AppendsSeen(base.OpenForAppend(path), () => Take(path, line: true), cutting: () => Alive(path));
+        }
+
+        public override IAppendFile OpenExistingForAppend(string path)
+        {
+            Alive(path);
+            return base.OpenExistingForAppend(path);
+        }
+
+        public override Stream OpenToWrite(string path)
+        {
+            Alive(path);
+            return base.OpenToWrite(path);
+        }
+
+        public override FileMade CreateNew(string path, byte[] contents, string making, byte[]? held = null)
+        {
+            Alive(path);
+            return base.CreateNew(path, contents, making, held);
+        }
+
+        public override void CreateDirectory(string path)
+        {
+            Alive(path);
+            base.CreateDirectory(path);
+        }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            if (make)
             {
-                if (WritesTheRun(path) && _writes.Count > Cut)
-                {
-                    // A file the run held stands as the cut left it: what the engine removed after the write the cut
-                    // stands at, its process had not lived to remove.
-                    throw new Killed($"'{path}', the run's own record, was the removal the engine's process was killed beside");
-                }
+                Alive(directory);
             }
 
-            inner.DeleteFile(path);
+            return base.Hold(anchor, directory, make, asked);
         }
 
-        /// <inheritdoc/>
-        public bool FileExists(string path) => inner.FileExists(path);
+        public override void CopyFile(string source, string destination, bool overwrite = false)
+        {
+            Alive(destination);
+            base.CopyFile(source, destination, overwrite);
+        }
 
-        /// <inheritdoc/>
-        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+        public override void CopyFile(Stream opened, string destination, bool overwrite = false)
+        {
+            Alive(destination);
+            base.CopyFile(opened, destination, overwrite);
+        }
 
-        /// <inheritdoc/>
-        public PathKind KindOf(string path) => inner.KindOf(path);
+        public override async Task MoveDirectoryAsync(string source, string destination, CancellationToken cancellationToken)
+        {
+            Alive(destination);
+            await base.MoveDirectoryAsync(source, destination, cancellationToken);
+        }
 
-        /// <inheritdoc/>
-        public PathKind KindOf(string path, bool linkKind) => inner.KindOf(path, linkKind);
+        public override void DeleteFile(string path)
+        {
+            Alive(path);
+            base.DeleteFile(path);
+        }
 
-        /// <inheritdoc/>
-        public string ResolveLinks(string path) => inner.ResolveLinks(path);
+        public override void DeleteDirectory(string path)
+        {
+            Alive(path);
+            base.DeleteDirectory(path);
+        }
 
-        /// <inheritdoc/>
-        public string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
+        public override void EmptyDirectory(string path, IReadOnlyCollection<string> keeping, CancellationToken cancellationToken = default)
+        {
+            Alive(path);
+            base.EmptyDirectory(path, keeping, cancellationToken);
+        }
 
-        /// <inheritdoc/>
-        public void CreateDirectory(string path) => inner.CreateDirectory(path);
-
-        /// <inheritdoc/>
-        public string TemporaryDirectory => inner.TemporaryDirectory;
-
-        /// <inheritdoc/>
-        public string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
-
-        /// <inheritdoc/>
-        public string CopyToTemporaryFile(Stream opened) => inner.CopyToTemporaryFile(opened);
-
-        /// <inheritdoc/>
-        public void CopyFile(string source, string destination, bool overwrite = false) => inner.CopyFile(source, destination, overwrite);
-
-        /// <inheritdoc/>
-        public void CopyFile(Stream opened, string destination, bool overwrite = false) => inner.CopyFile(opened, destination, overwrite);
-
-        /// <inheritdoc/>
-        public void DeleteDirectory(string path) => inner.DeleteDirectory(path);
-
-        /// <inheritdoc/>
-        public void EmptyDirectory(string path, IReadOnlyCollection<string> keeping, CancellationToken cancellationToken = default)
-            => inner.EmptyDirectory(path, keeping, cancellationToken);
-
-        /// <inheritdoc/>
-        public void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
-
-        /// <inheritdoc/>
-        public bool IsLink(string path) => inner.IsLink(path);
-
-        public bool IsHidden(string path) => inner.IsHidden(path);
-
-        /// <inheritdoc/>
-        public string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
-
-        /// <inheritdoc/>
-        public long DirectorySize(string path) => inner.DirectorySize(path);
-
-        /// <inheritdoc/>
-        public DiskSpace SpaceAt(string path) => inner.SpaceAt(path);
-
-        /// <inheritdoc/>
-        public IEnumerable<string> EnumerateFiles(string path, bool recursive) => inner.EnumerateFiles(path, recursive);
-
-        /// <inheritdoc/>
-        public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => inner.EnumerateFiles(path, recursive, hidden);
-
-        /// <inheritdoc/>
-        public IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);
-
-        /// <inheritdoc/>
-        public IEnumerable<WrittenFile> EnumerateWrittenFiles(string path) => inner.EnumerateWrittenFiles(path);
-
-        /// <inheritdoc/>
-        public IEnumerable<string> EnumerateDirectoryLinks(string path) => inner.EnumerateDirectoryLinks(path);
-
-        /// <inheritdoc/>
-        public IReadOnlyList<string> RemoveJunctions(string path) => inner.RemoveJunctions(path);
-
-        /// <inheritdoc/>
-        public IReadOnlyList<HeldEntry> FindHeld(string path, CancellationToken cancellationToken = default) => inner.FindHeld(path, cancellationToken);
-
-        /// <inheritdoc/>
-        public IEnumerable<string> EnumerateDirectories(string path) => inner.EnumerateDirectories(path);
-
-        /// <inheritdoc/>
-        public Stream OpenRead(string path) => inner.OpenRead(path);
-
-        /// <inheritdoc/>
-        public string FinalPathOf(Stream opened) => inner.FinalPathOf(opened);
-
-        /// <inheritdoc/>
-        public string FinalPathAt(string directory) => inner.FinalPathAt(directory);
-
-        /// <inheritdoc/>
-        public HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => inner.Hold(anchor, directory, make, asked);
-
-        /// <inheritdoc/>
-        public IAppendFile OpenForAppend(string path) => inner.OpenForAppend(path);
-
-        /// <inheritdoc/>
-        public DateTime LastWriteTimeUtc(string path) => inner.LastWriteTimeUtc(path);
-
-        public DateTime DirectoryLastWriteTimeUtc(string path) => inner.DirectoryLastWriteTimeUtc(path);
-
-        /// <inheritdoc/>
-        public FileStanding? StandingOf(string path) => inner.StandingOf(path);
-
-        /// <inheritdoc/>
-        public DateTime CreationTimeUtc(string path) => inner.CreationTimeUtc(path);
-
-        /// <inheritdoc/>
-        public void SetLastWriteTimeUtc(string path, DateTime writtenUtc) => inner.SetLastWriteTimeUtc(path, writtenUtc);
-
-        /// <inheritdoc/>
-        public void ProtectSecretFile(string path) => inner.ProtectSecretFile(path);
+        public override IReadOnlyList<string> RemoveJunctions(string path)
+        {
+            Alive(path);
+            return base.RemoveJunctions(path);
+        }
     }
 
 
@@ -1284,6 +1329,9 @@ public sealed class ImplementationFlowTests
             ["options"] = new JsonArray("the weekly one", "the monthly one"),
             ["recommended"] = "the weekly one",
             ["why"] = "the bar prefers the smaller thing",
+            ["type"] = "how",
+            ["days"] = 1,
+            ["workaround"] = null,
         };
 
     /// <summary>A plan of <paramref name="items"/>, made here, with its definition of done.</summary>
@@ -1294,6 +1342,7 @@ public sealed class ImplementationFlowTests
             ["done"] = "the report ships; its test holds",
             ["source"] = "made",
             ["departures"] = new JsonArray(),
+            ["disagreement"] = null,
             ["items"] = new JsonArray([.. items]),
             ["scope"] = new JsonArray(),
             ["preExisting"] = new JsonArray(),
@@ -1321,13 +1370,12 @@ public sealed class ImplementationFlowTests
             ["noClass"] = "the item decides nothing: the report is a document",
         };
 
-    /// <summary>An audit that passes or refuses, with its findings, what it checked and what its closure part found.</summary>
-    private static JsonObject Audit(bool go = true, params string[] findings)
+    /// <summary>An audit that passes, or refuses with its findings, what it could not check and what its closure part found.</summary>
+    private static JsonObject Audit(params string[] findings)
         => new()
         {
-            ["go"] = go,
             ["findings"] = new JsonArray([.. findings]),
-            ["checked"] = new JsonArray("each item's reused path is in the tree"),
+            ["unchecked"] = new JsonArray(),
             ["closure"] = new JsonArray(),
             ["preExisting"] = new JsonArray(),
         };
@@ -1337,13 +1385,10 @@ public sealed class ImplementationFlowTests
         => new()
         {
             ["summary"] = "Built the item.",
-            ["done"] = new JsonArray(new JsonObject { ["statement"] = "the report ships", ["holds"] = true, ["shows"] = "its code, read again" }),
-            ["claims"] = new JsonObject { ["built"] = "src/one/one.cs", ["tested"] = "nothing run: the repository keeps no legs" },
+            ["done"] = new JsonArray(),
             ["closure"] = new JsonArray(),
-            ["arms"] = new JsonArray(),
             ["tests"] = new JsonArray([.. (tests ?? []).Select(unit => (JsonNode?)unit)]),
             ["reuse"] = "",
-            ["newRows"] = new JsonArray(),
             ["blocked"] = new JsonArray([.. blocked ?? []]),
             ["declined"] = new JsonArray([.. declined ?? []]),
             ["preExisting"] = new JsonArray(),
@@ -1390,8 +1435,8 @@ public sealed class ImplementationFlowTests
             ["preExisting"] = new JsonArray(),
         };
 
-    /// <summary>A review that applies and finds nothing - or the finding a test gives, where it does not apply where a test says so.</summary>
-    private static JsonObject Review(JsonObject? finding = null, bool applies = true)
+    /// <summary>A review that finds nothing, or the finding a test gives.</summary>
+    private static JsonObject Review(JsonObject? finding = null)
     {
         var findings = new JsonArray();
 
@@ -1402,31 +1447,36 @@ public sealed class ImplementationFlowTests
 
         return new JsonObject
         {
-            ["applies"] = applies,
             ["findings"] = findings,
             ["preExisting"] = new JsonArray(),
         };
     }
 
-    /// <summary>One finding of a review: what goes wrong, where, how much it matters, whether the product ships it, its class - introduced, a defect the change made, or reopened with the class id another instance is of - and the tests it names for the item.</summary>
-    private static JsonObject Finding(string aspect = "correctness", string severity = "medium", string text = "The report ships without its frame, so a week of orders reads as one run", bool production = true, string @class = "introduced", string reopens = "", string[]? tests = null)
-        => new()
+    /// <summary>One finding of a review: what goes wrong, where, how much it matters, whether the product ships it, the class another instance of which it is, where it is one, and the tests it names for the item.</summary>
+    private static JsonObject Finding(string aspect = "correctness", string severity = "medium", string text = "The report ships without its frame, so a week of orders reads as one run", bool production = true, string? reopens = null, string[]? tests = null)
+    {
+        var finding = new JsonObject
         {
             ["aspect"] = aspect,
             ["path"] = "src/one/one.cs:1",
             ["text"] = text,
             ["severity"] = severity,
             ["production"] = production,
-            ["class"] = @class,
-            ["reopens"] = reopens,
             ["tests"] = new JsonArray([.. (tests ?? []).Select(unit => (JsonNode?)unit)]),
         };
+
+        if (reopens is not null)
+        {
+            finding["reopens"] = reopens;
+        }
+
+        return finding;
+    }
 
     /// <summary>The run's own audit: clean or not, with the next round's items where it is not.</summary>
     private static JsonObject SelfAudit(bool clean, JsonObject[]? items = null)
         => new()
         {
-            ["clean"] = clean,
             ["findings"] = clean ? new JsonArray() : new JsonArray("the report does not ship"),
             ["unverified"] = new JsonArray(),
             ["items"] = new JsonArray([.. items ?? []]),
@@ -1490,7 +1540,6 @@ public sealed class ImplementationFlowTests
         => new()
         {
             ["summary"] = "The handoff, written.",
-            ["newRows"] = new JsonArray(),
             ["preExisting"] = new JsonArray(),
         };
 
@@ -1502,6 +1551,9 @@ public sealed class ImplementationFlowTests
 
         /// <summary>A test step's that runs the run's work items together: what they kept, as the engine handed it (<see cref="FlowStepRun.Together"/>).</summary>
         public FlowAffectedTogether? Together { get; init; }
+
+        /// <summary>A test step's names its filter's expression read under filterFrom named, as the engine handed them (<see cref="FlowStepRun.Names"/>).</summary>
+        public IReadOnlyList<string> Names { get; init; } = [];
     }
 
     /// <summary>
@@ -1586,9 +1638,9 @@ public sealed class ImplementationFlowTests
         private static FlowStepResult Standing(string type, FlowStepRun run)
             => type switch
             {
-                "push" => Ended(new JsonObject { ["pushed"] = true, ["remote"] = "origin", ["branch"] = "work", ["sha"] = $"sha-{run.Instance}" }),
-                "pull-request" => Ended(new JsonObject { ["url"] = $"https://forge/{run.Instance}/pull/1", ["number"] = 1 }),
-                "commit" => Ended(new JsonObject { ["committed"] = true, ["sha"] = $"sha-{run.Instance}", ["paths"] = new JsonArray(), ["ignored"] = new JsonArray() }),
+                "push" => Ended(new JsonObject { ["pushed"] = true, ["remote"] = "origin", ["branch"] = "work", ["sha"] = $"sha-{run.Spelling}" }),
+                "pull-request" => Ended(new JsonObject { ["url"] = $"https://forge/{run.Spelling}/pull/1", ["number"] = 1 }),
+                "commit" => Ended(new JsonObject { ["committed"] = true, ["sha"] = $"sha-{run.Spelling}", ["paths"] = new JsonArray(), ["ignored"] = new JsonArray() }),
                 "fold" or "delete-agent" or "refresh" => Ended(new JsonObject { ["written"] = new JsonArray(), ["deleted"] = new JsonArray(), ["merged"] = new JsonArray(), ["registries"] = new JsonArray(), ["rows"] = new JsonArray() }),
                 "ci-read" => Ended(new JsonObject { ["passed"] = true, ["branch"] = run.Step.Branch, ["matrixRan"] = true, ["legs"] = new JsonArray(), ["red"] = new JsonArray() }),
                 "ci-wait" => Ended(new JsonObject { ["passed"] = true, ["commit"] = "sha-pushed", ["checks"] = new JsonArray(), ["red"] = new JsonArray(), ["pending"] = new JsonArray(), ["unsettled"] = new JsonArray() }),
@@ -1674,7 +1726,7 @@ public sealed class ImplementationFlowTests
                 lock (script._kept)
                 {
                     result = script.Answer?.Invoke(run) ?? (script._queued.TryGetValue(type, out var queued) && queued.Count > 0 ? queued.Dequeue() : Standing(type, run));
-                    script._runs.Add(new MachineRun(run.Instance, run.Step, result) { Named = run.Named, Together = run.Together });
+                    script._runs.Add(new MachineRun(run.Spelling, run.Step, result) { Named = run.Named, Together = run.Together, Names = run.Names });
                     held = script._held.FirstOrDefault(entry => string.Equals(entry.Type, type, StringComparison.Ordinal) && entry.When(run)).Hold;
                 }
 
@@ -1710,6 +1762,156 @@ public sealed class ImplementationFlowTests
         }
     }
 
+    /// <summary>
+    /// A run of the shipped flow whose engine's process is killed at a write - its session dying as a process does and its
+    /// records standing as they were - then driven as a person drives it, by what stands: a resume reclaims the owner the
+    /// killed process left and runs what it was in flight in again, an open question is answered - the request amended once
+    /// before the first, so the run holds a plan update. The arc holds a raise - the plan's approval -, a plan update and a
+    /// redirect owed - the mender a red first verify raises - among the writes it is killed beside.
+    /// </summary>
+    /// <param name="cut">The write its process is killed at: the one of its kind that comes after so many of it; null for the run nothing kills.</param>
+    private static async Task<CrashedRun> CrashedAsync((RunWrite Kind, int After)? cut)
+    {
+        using var temp = new TempDirectory();
+        var files = new CutFiles(new PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create()), Path.Combine(temp.Path, ".orchestrators", "r1")) { Cut = cut };
+        var kit = await PrepareAsync(
+            temp,
+            ground: new Ground(Legs: true),
+            machine: steps => steps.Answer = run => run.Step.Name == "verify"
+                ? run.Visit == 1 ? MachineSteps.Red(HarnessExit.CommandFailed, "the report test fails on its frame") : MachineSteps.Green()
+                : null,
+            files: files);
+        var store = kit.Harness.OrchestrationStore;
+        var run = kit.RunOf();
+        var killed = false;
+        var said = new List<string>();
+
+        var outcome = await files.LivesAsync(() => StartAsync(kit, "request=Ship the orders report."));
+        var atFirst = files.Writes;
+
+        for (var lap = 1; ; lap++)
+        {
+            said.Add(outcome is null ? "killed" : outcome.Message);
+
+            if (outcome is null)
+            {
+                // The process the owner names has gone, as the one that died here has: the resume reclaims it.
+                killed = true;
+                store.WriteOwner(run, new RunOwner(kit.Harness.Identity.CurrentMachine, int.MaxValue, DateTimeOffset.Now, "gone"));
+            }
+            else
+            {
+                // A resume of a run a person has to answer first says so, and the answer is the next lap's.
+                Assert.True(
+                    outcome.ExitCode is HarnessExit.Success or FlowExit.Paused
+                        || (outcome.ExitCode == HarnessExit.Refused && outcome.Message.Contains("answer-orchestrator answers it", StringComparison.Ordinal)),
+                    $"cut at {cut}: {outcome.ExitCode} {string.Join(" | ", said)} | {string.Join(" | ", outcome.Details ?? [])} | {Shown(kit)}");
+            }
+
+            if (store.ReadSpeltFlow(run)!.Status == nameof(FlowRunStatus.Done))
+            {
+                break;
+            }
+
+            Assert.True(lap < 20, $"cut at {cut}: the run never ends: {string.Join(" | ", said)} | {Shown(kit)}");
+
+            var waits = outcome is not null && store.ReadSpeltQuestions(run)!.Open.Count > 0;
+
+            outcome = await files.LivesAsync(() => !waits ? ResumeAsync(kit)
+                : store.ReadSpeltUpdates(run)!.Updates.Count == 0 ? AmendAsync(kit, "Also total each region.")
+                : AnswerAsync(kit, "approve"));
+        }
+
+        var flow = store.ReadSpeltFlow(run)!;
+
+        return new(string.Join(
+                " | ",
+                flow.Status,
+                string.Join(", ", flow.Steps.OrderBy(step => step.Instance, StringComparer.Ordinal).Select(step => $"{step.Instance} {step.State} {step.Failure} {step.HandledBy}")),
+                string.Join(", ", store.ReadSpeltQuestions(run)!.Questions.Select(question => $"{question.Id} {question.State} {string.Join("/", question.Answers.Select(answer => answer.Answer))}")),
+                string.Join(", ", store.ReadSpeltUpdates(run)!.Updates.Select(update => $"{update.Id} {update.Cause} {update.State} {update.Pieces?.Count}")),
+                string.Join(", ", store.ReadSpeltAffectedTests(run)!.Entries.Select(entry => $"{entry.Key} [{string.Join(" ", entry.Units)}] by {entry.By}"))),
+            killed,
+            atFirst,
+            files.Writes,
+            string.Join("; ", said));
+    }
+
+    /// <summary>What a run of the arc came to (<see cref="CrashedAsync"/>).</summary>
+    /// <param name="Standing">Its status, each step's end, each question's answers, its updates and its affected tests, as text two runs are compared by.</param>
+    /// <param name="Killed">Whether its process was killed on the way.</param>
+    /// <param name="Begun">Each write of its first session, in order.</param>
+    /// <param name="Writes">Each write of the whole run, in order.</param>
+    /// <param name="Said">What each of its commands answered.</param>
+    private sealed record CrashedRun(string Standing, bool Killed, IReadOnlyList<RunWrite> Begun, IReadOnlyList<RunWrite> Writes, string Said);
+
+    /// <summary>The run of the arc nothing kills, which each crash is held to: run once a test process, for whichever row asks first.</summary>
+    private static readonly Lazy<Task<CrashedRun>> Uncut = new(() => CrashedAsync(null));
+
+    /// <summary>The last write of a kind the arc is cut at: its first session's, or the whole run's.</summary>
+    public enum LastOf
+    {
+        /// <summary>The last the run's first session writes.</summary>
+        FirstSession,
+
+        /// <summary>The last of the whole run, where later sessions write more of it.</summary>
+        WholeRun,
+    }
+
+    /// <summary>
+    /// Every point the arc is cut at, drawn from the writes the uncut run made: each kind of write of the first session, cut at
+    /// its last - past the state's first, for a crash before it stood holds nothing to go on from, and the run's own session
+    /// says so - and each log of the run, cut at the last line of the whole run.
+    /// </summary>
+    private static async Task<IReadOnlyList<(RunWrite Kind, LastOf Last, int After)>> CutsAsync()
+    {
+        var uncut = await Uncut.Value;
+        var firstState = uncut.Begun.ToList().IndexOf(new RunWrite(OrchestratorLayout.FlowFileName, Line: false));
+
+        return [.. uncut.Begun.Select((kind, index) => (kind, index))
+            .GroupBy(write => write.kind)
+            .Where(group => group.Last().index > firstState)
+            .Select(group => (Kind: group.Key, Last: LastOf.FirstSession, After: group.Count() - 1))
+            .Concat(uncut.Writes.Where(write => write.Line).GroupBy(write => write).Select(group => (Kind: group.Key, Last: LastOf.WholeRun, After: group.Count() - 1)))
+            .DistinctBy(cut => (cut.Kind, cut.After))];
+    }
+
+    /// <summary>
+    /// A crash beside the last write of <paramref name="kind"/> is gone on from to the very standing the uncut run reached:
+    /// the questions it answered stay answered, what it drew stands, its update is taken once, and the mender a red verify owed
+    /// is raised and its verify green again.
+    /// </summary>
+    private static async Task GoneOnFromAsync(RunWrite kind, LastOf last)
+    {
+        var uncut = await Uncut.Value;
+        var cut = Assert.Single(await CutsAsync(), point => (point.Kind, point.Last) == (kind, last));
+        var crashed = await CrashedAsync((cut.Kind, cut.After));
+
+        Assert.True(string.Equals(uncut.Standing, crashed.Standing, StringComparison.Ordinal),
+            $"a crash beside {cut.Kind}, after {cut.After} of them, was gone on from otherwise than the run would have gone on ({crashed.Said}; uncut {uncut.Said}):\nexpected {uncut.Standing}\nactual   {crashed.Standing}");
+
+        // What one step and one command alone write comes as often in every run of the arc.
+        Assert.True(crashed.Killed || !WrittenAlike.Contains(cut.Kind), $"no process died beside {cut.Kind} after {cut.After} of them: {crashed.Said}");
+    }
+
+    /// <summary>The kinds one step and one command alone write, which every run of the arc writes as often.</summary>
+    private static readonly RunWrite[] WrittenAlike = [new(OrchestratorLayout.AffectedTestsFileName, Line: true), new(OrchestratorLayout.UpdatesFileName, Line: true)];
+
+    /// <summary>
+    /// The rows of a class of crashes are every point of its own the arc is cut at - beside a line of a log, or a file written
+    /// whole - and no other: a write the engine makes anew is a row to add, as this says it.
+    /// </summary>
+    private static async Task RowsAreWholeAsync(IEnumerable<(string Name, LastOf Last)> rows, bool line)
+    {
+        var cuts = (await CutsAsync()).Where(cut => cut.Kind.Line == line).Select(cut => (cut.Kind.Name, cut.Last)).ToList();
+        var held = rows.ToList();
+        var (rowless, cutless) = (cuts.Except(held).ToList(), held.Except(cuts).ToList());
+
+        Assert.True(
+            cuts.Count > 0 && rowless.Count == 0 && cutless.Count == 0,
+            $"cut at with no row: {string.Join(", ", rowless)}; a row the arc is never cut at: {string.Join(", ", cutless)}");
+    }
+
     /// <summary>Planning: triage, the plan and its approval by a person, the run's input or the request's own words, the reuse lists and the audit, and the answers the configuration gives. A class of its own, so the shards spread the flow's batteries: each test runs a whole run for minutes on the slow runners.</summary>
     public sealed class Planning
     {
@@ -1737,14 +1939,14 @@ public sealed class ImplementationFlowTests
 
             // Triage asked the person: the step waits on its question alone, with the choices answer and decide.
             Assert.Equal(FlowExit.Paused, triage.ExitCode);
-            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.Equal(("ask", "intake.triage"), (asked.Kind, asked.RaisedBy?.Step));
-            Assert.Equal(["answer", "decide", "abort"], asked.Options.Select(option => option.Answer));
+            Assert.Equal(["decide", "plan", "abort", "idea"], asked.Options.Select(option => option.Answer));
             Assert.Equal("Which report is it?", Assert.Single(asked.Questions).Question);
 
             // The answer is the agent's next message, in the same attempt: the scripted triage goes on with it and reports one stop.
-            var stopped = await AnswerAsync(kit, "answer", "The orders report, weekly.");
+            var stopped = await AnswerAsync(kit, FlowQuestions.Idea, "The orders report, weekly.");
 
             Assert.Equal(FlowExit.Paused, stopped.ExitCode);
             var triageAgain = kit.Agents.Of("triage");
@@ -1754,7 +1956,7 @@ public sealed class ImplementationFlowTests
             _ = await AnswerAsync(kit, "continue", "Ship the weekly one; the monthly waits.");
             _ = await AnswerAsync(kit, "approve");
 
-            var done = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var done = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(nameof(FlowRunStatus.Done), done.Status);
 
@@ -1768,7 +1970,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains("Ship the weekly one; the monthly waits.", audit.Prompt, StringComparison.Ordinal);
 
             // Every question the run raised, and every answer, with its recommendation.
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Equal(["q1", "q2", "q3"], questions.Questions.Select(question => question.Id));
             Assert.All(questions.Questions, question => Assert.Equal("answered", question.State));
@@ -1785,14 +1987,14 @@ public sealed class ImplementationFlowTests
             // Each step on its tier's first model with its own effort, the advisor and the reporter on theirs.
             Assert.Equal(
                 [
-                    ("auditor", "claude-opus-5-5", "xhigh"),
-                    ("implementer", "claude-sonnet-5-5", "xhigh"),
-                    ("plan-auditor", "claude-opus-5-5", "xhigh"),
-                    ("planner", "claude-fable-5-2", "xhigh"),
-                    ("review-scope", "claude-haiku-5-5", "low"),
-                    ("reviewer-correctness", "claude-opus-5-5", "xhigh"),
-                    ("scribe", "claude-sonnet-5-5", "high"),
-                    ("triage", "claude-opus-5-5", "high"),
+                    ("auditor", "claude-opus-5-6", "high"),
+                    ("implementer", "claude-sonnet-5-6", "high"),
+                    ("plan-auditor", "claude-opus-5-6", "high"),
+                    ("planner", "claude-fable-5-2", "high"),
+                    ("review-scope", "claude-haiku-5-5", "medium"),
+                    ("reviewer-correctness", "claude-opus-5-6", "high"),
+                    ("scribe", "claude-sonnet-5-6", "high"),
+                    ("triage", "claude-opus-5-6", "high"),
                 ],
                 kit.Agents.Asked
                     .Where(step => step.Order is { Count: > 0 } && step.AgentDefinition is not "advisor" and not "reporter")
@@ -1803,7 +2005,7 @@ public sealed class ImplementationFlowTests
                     .ToArray());
 
             // The advisor too, on its own tier, asked as many times as the run had an open question a person was left with.
-            Assert.All(kit.Agents.Of("advisor"), step => Assert.Equal(("claude-opus-5-5", "high"), (step.Order![0].Model, step.Order![0].Effort)));
+            Assert.All(kit.Agents.Of("advisor"), step => Assert.Equal(("claude-opus-5-6", "high"), (step.Order![0].Model, step.Order![0].Effort)));
             Assert.NotEmpty(kit.Agents.Of("advisor"));
 
             static (string Definition, string Model, string Effort) ServedOf(AgentStepRequest step)
@@ -1828,7 +2030,7 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship it.", "preapproved=yes");
 
             Assert.Equal(HarnessExit.Success, done.ExitCode);
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             var approval = questions.Questions.Single(question => question.RaisedBy?.Step == "planning#1.approval");
@@ -1853,7 +2055,7 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report. This plan is approved beforehand; build it without showing it for approval.");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])}");
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             var preApproved = Assert.Single(questions.Questions, question => question.RaisedBy?.Step?.EndsWith(".approval", StringComparison.Ordinal) == true);
@@ -1871,7 +2073,7 @@ public sealed class ImplementationFlowTests
             var asked = await StartAsync(other, "request=Ship the orders report.");
 
             Assert.Equal(FlowExit.Paused, asked.ExitCode);
-            var approval = other.Harness.OrchestrationStore.ReadFlowQuestions(other.RunOf())!.Open.Single();
+            var approval = other.Harness.OrchestrationStore.ReadSpeltQuestions(other.RunOf())!.Open.Single();
 
             Assert.Equal("planning#1.approval", approval.RaisedBy?.Step);
 
@@ -1884,7 +2086,7 @@ public sealed class ImplementationFlowTests
             var held = await StartAsync(third, "request=Ship the orders report. This plan is approved beforehand; build it without showing it for approval.", "preapproved=no");
 
             Assert.Equal(FlowExit.Paused, held.ExitCode);
-            Assert.Equal("planning#1.approval", third.Harness.OrchestrationStore.ReadFlowQuestions(third.RunOf())!.Open.Single().RaisedBy?.Step);
+            Assert.Equal("planning#1.approval", third.Harness.OrchestrationStore.ReadSpeltQuestions(third.RunOf())!.Open.Single().RaisedBy?.Step);
         }
 
         /// <summary>
@@ -1911,7 +2113,7 @@ public sealed class ImplementationFlowTests
             var end = await AnswerAsync(kit, "approve");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             var plans = kit.Agents.Of("planner");
 
@@ -1922,7 +2124,7 @@ public sealed class ImplementationFlowTests
             Assert.StartsWith("Your plan did not pass.", plans[1].Prompt, StringComparison.Ordinal);
 
             // The check ran twice: the first not ok with the missing path among its problems, the second ok.
-            var checks = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps
+            var checks = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps
                 .Where(step => step.Step == "planning.check")
                 .OrderBy(step => step.Instance, StringComparer.Ordinal)
                 .ToList();
@@ -1958,7 +2160,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
             var check = Assert.Single(flow.Steps, step => step.Step == "planning.check");
 
             Assert.True(check.Output!["ok"]!.GetValue<bool>(), string.Join(" | ", check.Output["problems"]!.AsArray()));
@@ -1996,7 +2198,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
             var checks = flow.Steps.Where(step => step.Step == "planning.check").OrderBy(step => step.Instance, StringComparer.Ordinal).ToList();
 
             // The first plan ended its step as given, and the check recorded what is still wrong with it; the second passed.
@@ -2077,9 +2279,9 @@ public sealed class ImplementationFlowTests
             var end = await AnswerAsync(kit, "accept");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{paused.Message} | {end.Message} | {string.Join(" | ", end.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             var problems = questions.Questions.Single(question => question.RaisedBy?.Step == "rounds#2.item-problems");
@@ -2117,7 +2319,7 @@ public sealed class ImplementationFlowTests
 
             // While it works, nothing of the round's build starts - drawn beside the audit, its group would be under way at
             // once - and no builder of the round is asked: the first round's builder is the only one there is.
-            IReadOnlyList<string> Building() => [.. (kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps ?? [])
+            IReadOnlyList<string> Building() => [.. (kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps ?? [])
                 .Where(step => step.Instance.StartsWith("rounds#2.items", StringComparison.Ordinal) && step.State != nameof(FlowInstanceState.NotStarted))
                 .Select(step => $"{step.Instance} {step.State}")];
 
@@ -2129,12 +2331,12 @@ public sealed class ImplementationFlowTests
             Assert.Empty(Building());
             Assert.Single(kit.Agents.Of("implementer"));
 
-            audit!.Open(with: Completed(Audit(go: false, Missed)));
+            audit!.Open(with: Completed(Audit(Missed)));
 
             var end = await running;
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The round was built after its audit, and its self-audit read what the audit found.
             var asked = kit.Agents.Asked.ToList();
@@ -2148,7 +2350,7 @@ public sealed class ImplementationFlowTests
 
             // The clean self-audit ended the rounds by their until: no bound was met, and nothing was left.
             Assert.DoesNotContain(Questions(kit).Questions, question => question.Kind == "loopBound");
-            Assert.Null(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Step == "rounds" && step.Group).Leftover);
+            Assert.Null(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Step == "rounds" && step.Group).Leftover);
         }
 
         /// <summary>
@@ -2191,6 +2393,9 @@ public sealed class ImplementationFlowTests
                         ["options"] = new JsonArray("go ahead, and the plan's first item mends the leg", "wait for the leg to be green"),
                         ["recommended"] = "go ahead, and the plan's first item mends the leg",
                         ["why"] = "the bar prefers the work that mends the red",
+                        ["type"] = "how",
+                        ["days"] = 0.5,
+                        ["workaround"] = null,
                     },
                 ])));
 
@@ -2207,7 +2412,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains(plan, priorityPrompt, StringComparison.Ordinal);
             Assert.True(priorityPrompt.Contains("build-reports", StringComparison.Ordinal), priorityPrompt);
 
-            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.Equal("Does the plan go ahead while build-reports is red on trunk?", Assert.Single(asked.Questions).Question);
 
@@ -2238,7 +2443,7 @@ public sealed class ImplementationFlowTests
                     agents.Queue("planner", Completed(Plan(One())), Completed(Plan(One())));
                     agents.Queue(
                         "plan-auditor",
-                        Completed(Audit(go: false, "the item builds what the repository already has: the orders report is already src/report.cs")),
+                        Completed(Audit("the item builds what the repository already has: the orders report is already src/report.cs")),
                         Completed(Audit()));
                 });
 
@@ -2288,14 +2493,14 @@ public sealed class ImplementationFlowTests
     {
         /// <summary>
         /// The review runs its six aspects behind the scope that names them, its gathering block holding their findings:
-        /// a scope that takes every aspect in asks each of the six reviewers once, and the round after - a scope that
-        /// keeps every aspect but correctness out - asks the correctness reviewer alone, for it runs every round. A
+        /// a scope that takes every aspect in asks each of the six reviewers once, and the round after - which asks no scope
+        /// agent - asks the correctness reviewer alone, for it alone reported, giving it what it reported to check. A
         /// finding the review confirms is worked: the builder's agent reworks it on the prompt that names every aspect's
         /// findings as one list, and the fix is folded and committed again. What the builder declined of a review before
         /// is the one thing of the author's a reviewer sees, carried whole into the reviewer's prompt with its reason.
         /// </summary>
         [Fact]
-        public async Task TheReviewOfItsSixAspects_RunsBehindTheScope_CorrectnessEveryRound_AndItsFindingsWorkedAndDeclined()
+        public async Task TheReviewOfItsSixAspects_RunsBehindTheScope_ThenAsksWhatReportedAlone_AndItsFindingsWorkedAndDeclined()
         {
             using var temp = new TempDirectory();
             var kit = await PrepareAsync(
@@ -2306,17 +2511,23 @@ public sealed class ImplementationFlowTests
                         "implementer",
                         Completed(Implement(declined: [Declined("correctness src/one/one.cs:1: The report ships without its frame, so a week of orders reads as one run")])),
                         Completed(Implement()));
-                    agents.Queue("review-scope", Completed(Scope(true, true, true, true, true)), Completed(Scope()));
+                    agents.Queue("review-scope", Completed(Scope(true, true, true, true, true)));
                     agents.Queue("reviewer-correctness", Completed(Review(Finding())), Completed(Review()));
                 });
 
             var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
-            // Round one asked every aspect the scope took in; the round after, correctness alone, as it runs every round.
+            // Round one asked every aspect the scope took in; the round after, no scope agent and correctness alone, which
+            // had reported: it is told what it had, and from which commit it reads.
+            Assert.Single(kit.Agents.Of("review-scope"));
             Assert.Equal(2, kit.Agents.Of("reviewer-correctness").Count);
+            Assert.Contains("Read the whole of it.", kit.Agents.Of("reviewer-correctness")[0].Prompt, StringComparison.Ordinal);
+            Assert.DoesNotContain("What your aspect reported in the round before", kit.Agents.Of("reviewer-correctness")[0].Prompt, StringComparison.Ordinal);
+            Assert.Contains("What your aspect reported in the round before", kit.Agents.Of("reviewer-correctness")[1].Prompt, StringComparison.Ordinal);
+            Assert.Contains("Read what changed since: the `diff` from the commit whose `id` is `", kit.Agents.Of("reviewer-correctness")[1].Prompt, StringComparison.Ordinal);
             Assert.Single(kit.Agents.Of("reviewer-errors"));
             Assert.Single(kit.Agents.Of("reviewer-tests"));
             Assert.Single(kit.Agents.Of("reviewer-types"));
@@ -2335,7 +2546,7 @@ public sealed class ImplementationFlowTests
 
             // The fix was folded and committed again before the next review round.
             Assert.Contains(
-                kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps,
+                kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps,
                 step => step.Step.EndsWith(".recheckpoint", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done));
         }
 
@@ -2360,20 +2571,20 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // Three rounds of review, the first two reworking their finding; the third ended the loop where its review
             // stood, so its rework never ran - the low finding it found is what the loop left, none of it acted on.
             Assert.Equal(3, kit.Agents.Of("reviewer-correctness").Count);
             Assert.Equal(3, kit.Agents.Of("implementer").Count);
 
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             Assert.DoesNotContain(questions.Questions, question => question.Kind == "loopBound");
 
             // What the loop left is kept in its record and given to the scribe.
-            var fix = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Leftover is not null);
+            var fix = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Leftover is not null);
 
             Assert.True(fix.Instance.Contains("fix", StringComparison.Ordinal), fix.Instance);
             Assert.Contains("The report ships without its frame", fix.Leftover!.ToJsonString(), StringComparison.Ordinal);
@@ -2418,15 +2629,15 @@ public sealed class ImplementationFlowTests
                     agents.Queue("implementer", Completed(Implement()), Completed(Implement()), Completed(Implement()));
                     agents.Queue(
                         "reviewer-correctness",
-                        Completed(Review(Finding(text: "the frame is decided again in the report", @class: "reopened", reopens: "c-frame"))),
-                        Completed(Review(Finding(text: "the frame is decided again in the summary", @class: "reopened", reopens: "c-frame"))),
+                        Completed(Review(Finding(text: "the frame is decided again in the report", reopens: "c-frame"))),
+                        Completed(Review(Finding(text: "the frame is decided again in the summary", reopens: "c-frame"))),
                         Completed(Review()));
                 });
 
             var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // Three rounds: the first reopened the class, the second reopened it again, the third was clean - and each
             // of the first two was worked, for the loop ends only where the routing holds nothing; every routing took its
@@ -2453,25 +2664,26 @@ public sealed class ImplementationFlowTests
         /// <summary>The name of the agent the item pipeline's item-agent step made for the run's one item.</summary>
         private static string AgentWorkingTheItem(Kit kit)
         {
-            var made = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Step.EndsWith(".item-agent", StringComparison.Ordinal));
+            var made = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Step.EndsWith(".item-agent", StringComparison.Ordinal));
 
             return made.Made!;
         }
 
         /// <summary>
-        /// A pre-existing issue the triage answers next for never holds the round it came from - the item folds and
-        /// checkpoints as any other - and is owed the next round: the self-audit is told of it, the item that settles it
-        /// is built by the round after, first, and the rounds do not end while it is unsettled, ending clean once it is.
+        /// An older issue the shipped triage asks about holds nothing but the run's end: the item it was met beside is folded and
+        /// reviewed and the rounds end, no scribe having begun, and the run pauses on the one question, its words the triage's.
+        /// Answered <c>ignore</c>, it is in the run's list with who ignored it, and the run
+        /// ends; answered beforehand (<c>answers</c>), nobody is asked. Red where the scribe begins before the answer, where the
+        /// item waits for it, and where who decided is lost.
         /// </summary>
         [Fact]
-        public async Task APreExistingIssueAnsweredNext_IsTheNextRoundsFirstItem_AndNeverHoldsItsOwn()
+        public async Task APreExistingIssueAskedOfAPerson_HoldsOnlyTheRunsEnd()
         {
             using var temp = new TempDirectory();
             var kit = await PrepareAsync(
                 temp,
                 agents =>
                 {
-                    agents.Queue("implementer", Completed(Implement()), Completed(Implement()));
                     var reporting = Review();
                     reporting["preExisting"] = new JsonArray(new JsonObject
                     {
@@ -2481,77 +2693,56 @@ public sealed class ImplementationFlowTests
                         ["evidence"] = "read the file and saw it",
                         ["blocks"] = false,
                     });
-                    agents.Queue("reviewer-correctness", Completed(reporting), Completed(Review()));
-                    agents.Queue(
-                        "pre-existing-triage",
-                        Completed(new JsonObject
+                    agents.Queue("reviewer-correctness", Completed(reporting));
+                    agents.Queue("pre-existing-triage", Completed(new JsonObject
+                    {
+                        ["course"] = "ask",
+                        ["title"] = "The frame is decided twice in the parser",
+                        ["description"] = "Two methods decide where a frame ends, and one is wrong at the last line.",
+                        ["where"] = new JsonArray("src/tool.cs"),
+                        ["proof"] = new JsonObject
                         {
-                            ["course"] = "next",
-                            ["title"] = "the frame is decided twice in the parser",
-                            ["description"] = "what it is",
-                            ["where"] = new JsonArray("src/tool.cs"),
-                            ["size"] = new JsonObject { ["files"] = new JsonArray("src/tool.cs"), ["build"] = "nothing", ["measureFirst"] = new JsonArray() },
-                            ["blocks"] = false,
-                            ["related"] = false,
-                            ["critical"] = false,
-                            ["why"] = "a defect in code the run's change does not touch that blocks nothing",
-                            ["duplicates"] = "",
-                            ["joins"] = "",
-                            ["proof"] = new JsonObject
-                            {
-                                ["kind"] = "read",
-                                ["at"] = "abc123",
-                                ["file"] = "src/tool.cs",
-                                ["lines"] = "1-3",
-                                ["quote"] = "the frame, twice",
-                                ["command"] = "",
-                                ["output"] = "",
-                            },
-                        }));
-                    var settling = One(name: "settle-the-frame", owned: "src/tool.cs");
-                    settling["settles"] = "nx-1";
-                    agents.Queue("auditor", Completed(SelfAudit(clean: false, items: [settling])), Completed(SelfAudit(clean: true)));
+                            ["call"] = new JsonObject { ["call"] = 1, ["tool"] = "read_file", ["asked"] = "src/tool.cs", ["found"] = "the file" },
+                            ["shows"] = "the frame, twice",
+                        },
+                        ["solution"] = "Decide it in one method that both call.",
+                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/tool.cs"), ["build"] = "", ["measureFirst"] = new JsonArray() },
+                        ["priority"] = "P3",
+                        ["days"] = 1.5,
+                        ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
+                        ["blocks"] = false,
+                        ["related"] = false,
+                        ["critical"] = false,
+                        ["why"] = "none held",
+                        ["duplicates"] = "",
+                        ["joins"] = "",
+                    }));
                 });
 
-            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            _ = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
-            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
-
-            // The issue never held its own round: the item was folded and its review loop ran whole. The item that
-            // settles it was built by the round after, and the clean round after that ended the rounds with nothing owed.
-            Assert.Equal(2, kit.Agents.Of("implementer").Count);
-            Assert.Equal(2, kit.Agents.Of("reviewer-correctness").Count);
-
-            // The self-audit of the round the issue came from was told of it, with its size.
-            Assert.Contains("nx-1", kit.Agents.Of("auditor")[0].Prompt, StringComparison.Ordinal);
-            Assert.Contains("src/tool.cs", kit.Agents.Of("auditor")[0].Prompt, StringComparison.Ordinal);
-
-            // The rounds ended by their until, the issue settled by the round's ended work - no bound was asked.
-            Assert.DoesNotContain(Questions(kit).Questions, question => question.Kind == "loopBound");
-
-            // The run's file of next-round issues holds it, sized; its round's check read the item that settles it.
-            var owed = kit.Harness.OrchestrationStore.ReadNextRound(kit.RunOf());
-
-            Assert.NotNull(owed);
-            var issue = Assert.Single(owed.Issues);
-            Assert.Equal("nx-1", issue.Id);
-            Assert.Equal("the frame is decided twice in the parser", issue.Title);
-            Assert.Equal(["src/tool.cs"], issue.Files);
-
-            // The round after's item settled it, its commit made: the file names it.
-            Assert.Equal("rounds#2.items[0]", issue.SettledBy);
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadPreExistingIssues(kit.RunOf())!.Issues);
-
-            // The run's report says what became of it, as the file holds it.
+            Assert.Equal(nameof(FlowRunStatus.Paused), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
+            var asked = Assert.Single(Questions(kit).Questions, question => question.State == "open");
+            Assert.Equal(FlowQuestions.OlderIssue, asked.Kind);
+            Assert.Equal(["fix", "plan", "ignore", "abort", "idea"], asked.Options.Select(option => option.Answer));
+            Assert.Contains("Best long-term solution: Decide it in one method that both call. Estimate: 1.5 days of a person's work.", asked.ProblemShown!.Happened, StringComparison.Ordinal);
+            Assert.Empty(kit.Agents.Of("scribe"));
+            Assert.Single(kit.Agents.Of("auditor"));
             Assert.Contains(
-                "\n- issue 'nx-1' the frame is decided twice in the parser: fixed in a later round, by 'rounds#2.items[0]'\n",
-                File.ReadAllText(kit.RunOf().ReportFile).Replace("\r\n", "\n"),
-                StringComparison.Ordinal);
+                kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps,
+                step => step.Step == "notes" && step.State == nameof(FlowInstanceState.NotStarted) && step.WaitsOn.Contains(FlowWaits.IssuesDecided));
+
+            var ended = await AnswerAsync(kit, "ignore");
+
+            Assert.True(HarnessExit.Success == ended.ExitCode, $"{ended.Message} | {string.Join(" | ", ended.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
+            Assert.Equal("ignored by a person", Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltPreExistingIssues(kit.RunOf())!.Issues).Decided!.Said);
+            Assert.NotEmpty(kit.Agents.Of("scribe"));
+            Assert.Single(kit.Agents.Of("implementer"));
         }
 
         /// <summary>
-        /// The proof run of the whole class closure, end to end (part 01, section 12), over the engine's own checks: a
+        /// The proof run of the whole class closure, end to end, over the engine's own checks: a
         /// fixture repository with one defect decided at three sites over two formats - the plan that patches one site
         /// is refused by the plan's check and the planner, asked again with the check's problems, names all three - the
         /// builder that closes two of the three is refused by the real class-closure check, its close-class handler
@@ -2567,16 +2758,12 @@ public sealed class ImplementationFlowTests
             static JsonObject Entry(params string[] sites) => RateEntry(sites);
             var complete = Implement();
             complete["closure"] = new JsonArray(Entry("src/Home.cs", "src/Old.cs", "docs/old.md"));
-            complete["arms"] = new JsonArray();
             var partial = Implement();
             partial["closure"] = new JsonArray(Entry("src/Home.cs", "src/Old.cs"));
-            partial["arms"] = new JsonArray();
             var withFourth = Implement();
             withFourth["closure"] = new JsonArray(Entry("src/Home.cs", "src/Old.cs", "docs/old.md"));
-            withFourth["arms"] = new JsonArray();
             var withAudit = Implement();
             withAudit["closure"] = new JsonArray(Entry("src/Home.cs", "src/Old.cs", "docs/old.md"));
-            withAudit["arms"] = new JsonArray();
             ((JsonObject)withAudit["closure"]![0]!)["homeAudit"] = new JsonObject
             {
                 ["consolidated"] = new JsonArray("the rate, decided at each format's reader"),
@@ -2622,8 +2809,8 @@ public sealed class ImplementationFlowTests
                         Completed(withAudit));
                     agents.Queue(
                         "reviewer-correctness",
-                        Completed(Review(Finding(text: "the rate is decided again in docs/other.md", @class: "reopened", reopens: "c-rate"))),
-                        Completed(Review(Finding(text: "the rate is decided again in docs/third.md", @class: "reopened", reopens: "c-rate"))),
+                        Completed(Review(Finding(text: "the rate is decided again in docs/other.md", reopens: "c-rate"))),
+                        Completed(Review(Finding(text: "the rate is decided again in docs/third.md", reopens: "c-rate"))),
                         Completed(Review()));
                 },
                 closures: true);
@@ -2641,7 +2828,7 @@ public sealed class ImplementationFlowTests
 
             // The plan's check refused the plan that patched one site, and the planner was asked again with its
             // problem: the second plan, all three sites, passed.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
             var planChecks = flow.Steps.Where(step => step.Step == "planning.check").ToList();
 
             Assert.Equal(2, kit.Agents.Of("planner").Count);
@@ -2662,7 +2849,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(4, kit.Agents.Of("implementer").Count);
 
             // The ledger holds the class reopened twice.
-            var agent = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Step.EndsWith(".item-agent", StringComparison.Ordinal)).Made!;
+            var agent = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Step.EndsWith(".item-agent", StringComparison.Ordinal)).Made!;
             var ledger = kit.Harness.OrchestrationStore.ReadClosureLedger(kit.RunOf(), agent);
 
             Assert.NotNull(ledger);
@@ -2678,18 +2865,18 @@ public sealed class ImplementationFlowTests
             Assert.Contains(
                 "\n## Convergence\n\n"
                     + "- 'c-rate': the rate holds over all formats\n"
-                    + "- item 'rounds#1.items[0]': 3 review round(s), 1 home audit(s), classes 'c-rate' (0 site(s) consolidated, 2 deleted, 2 cell(s) pinned, 0 neighbour(s) measured, 0 unmeasured, sent back 2 time(s), home audited)\n"
-                    + "- 'c-rate', reopened 2 time(s)\n\n## Signals\n",
+                    + "- item 'rounds#1.items[0]': 3 review round(s), 1 home audit(s), classes 'c-rate' (0 site(s) consolidated, 2 deleted, 2 cell(s) pinned, 0 neighbour(s) measured, 0 unmeasured, sent back twice, home audited)\n"
+                    + "- 'c-rate', reopened twice\n\n## Signals\n",
                 report,
                 StringComparison.Ordinal);
-            Assert.Contains($"\n- classReopenedTwice#1: 'c-rate' of agent '{agent}' was reopened 2 times\n", report, StringComparison.Ordinal);
+            Assert.Contains($"\n- classReopenedTwice#1: 'c-rate' of agent '{agent}' was reopened twice\n", report, StringComparison.Ordinal);
         }
 
         /// <summary>What the plan's check says of the proof run's plan that patches one site of the class, not its home.</summary>
         private const string PlanProblem = "work item 'one''s c-rate holds one site, which is not its home, and its action is 'fix-at-home': consolidate - the home decides, every other site reads it";
 
-        /// <summary>What the class-closure check says of the proof run's record that closes two of the class's three sites.</summary>
-        private const string ClosureProblem = "class 'c-rate': the site 'docs/old.md' has no after in the record";
+        /// <summary>What the class-closure check says of the proof run's record that names two of the class's three sites and claims less than its universe.</summary>
+        private const string ClosureProblem = "class 'c-rate': the claim does not name the axis 'formats'";
 
         /// <summary>The proof run's work item: the rate class, decided at its home, an old reader and a document, over two formats.</summary>
         private static JsonObject RatePlanned() => new()
@@ -2740,7 +2927,7 @@ public sealed class ImplementationFlowTests
             ["pin"] = new JsonObject { ["tests"] = new JsonArray("ReportTests"), ["tableDriven"] = true, ["over"] = "the universe" },
             ["arm"] = new JsonObject { ["why"] = "the repository keeps no arms" },
             ["neighbours"] = new JsonArray(),
-            ["claim"] = "the rate holds over all formats",
+            ["claim"] = sites.Length < 3 ? "the rate holds" : "the rate holds over all formats",
         };
 
         /// <summary>The builder's answer, its record accounting for <paramref name="sites"/> and arming nothing.</summary>
@@ -2748,7 +2935,6 @@ public sealed class ImplementationFlowTests
         {
             var work = Implement();
             work["closure"] = new JsonArray(RateEntry(sites));
-            work["arms"] = new JsonArray();
             return work;
         }
 
@@ -2771,8 +2957,8 @@ public sealed class ImplementationFlowTests
         }
 
         /// <summary>
-        /// A problem of the builder's closing record the machine sees - a site of the class the record leaves without an
-        /// after - is put right within the builder's own step: the class closure, judged at its answer over its tree as it
+        /// A problem of the builder's closing record the machine sees - a claim that leaves out an axis of the class's
+        /// universe - is put right within the builder's own step: the class closure, judged at its answer over its tree as it
         /// stands, hands the problem back in its conversation, the builder answers again, and the check after it passes - no
         /// close-class drawn, the builder asked once.
         /// </summary>
@@ -2805,7 +2991,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
             var check = Assert.Single(flow.Steps, step => step.Type == FlowClosureRecords.CheckType);
 
             Assert.Equal((HarnessExit.Success, 0), (check.Exit ?? HarnessExit.Success, check.Output!["problems"]!.AsArray().Count));
@@ -2814,6 +3000,92 @@ public sealed class ImplementationFlowTests
                 flow.Steps.Where(step => step.Step.EndsWith(".close-class", StringComparison.Ordinal)).Select(step => (step.Instance, step.State)));
             Assert.Single(kit.Agents.Of("implementer"));
             Assert.Equal([("implementer", StructuredOutputGate.Correction([ClosureProblem]))], kit.Agents.SentBack);
+        }
+
+        /// <summary>
+        /// A builder's record cites its search by the number the answer gave it: a number of no call is handed back in its own
+        /// conversation with the searches it made, the right one is kept with what the call asked and found - which the
+        /// closure's check passes and the review reads - and a run paused after the builder's answer and resumed reads the
+        /// answer as it was kept, no schema refusing what the engine filled in: nobody is asked again, and the run ends done.
+        /// Red where the citation is not filled in, or where what is kept is held to the schema of the answer again.
+        /// </summary>
+        [Fact]
+        public async Task ACitation_IsFilledInAtTheAnswer_AndReadAgainByTheRunsResume()
+        {
+            using var temp = new TempDirectory();
+            var built = 0;
+            Held reviewer = null!;
+            var kit = await PrepareAsync(
+                temp,
+                agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(RatePlanned())));
+                    reviewer = agents.Hold("reviewer-correctness");
+                    agents.Converse = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree || ++built > 1)
+                        {
+                            return null;
+                        }
+
+                        BuildTheRate(tree);
+                        Assert.Equal(1, step.Calls!.Take("toolu_1", "search_files", """{"pattern":"Home"}""", "src/Home.cs:2: Home", ok: true, Token));
+                        File.WriteAllLines(
+                            Path.Combine(step.RecordDirectory!, StoredStream.FileName),
+                            new AgentEvent[]
+                            {
+                                new ToolCallStarted("toolu_1", "search_files", AgentToolRunner.Harness),
+                                new ToolCallFinished("toolu_1", Ok: true, TimeSpan.Zero, """{"pattern":"Home"}""", "call 1\nsrc/Home.cs:2: Home", Ran: true),
+                            }.Select(@event => System.Text.Json.JsonSerializer.Serialize(@event, DssHarness.Core.FileSystem.JsonStateFile.LineOptions)));
+
+                        return [Completed(Citing(4)), Completed(Citing(1))];
+                    };
+                },
+                closures: true);
+
+            await SeedTheRateAsync(kit);
+
+            var drive = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            await WhenAsync(() => kit.Agents.Of("reviewer-correctness").Count == 1, () => Shown(kit));
+
+            var pausing = PauseAsync(kit);
+
+            await WhenAsync(() => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null }, () => $"the pause never began | {Shown(kit)}");
+            reviewer.Open();
+            Assert.Equal(HarnessExit.Success, (await pausing).ExitCode);
+            _ = await drive;
+
+            var end = await ResumeAsync(kit);
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(
+                [
+                    ("implementer", StructuredOutputGate.Correction([
+                        "$.output.closure[0].searches[0]: 4 is the number of no call of this work",
+                        "the searches of this work, each cited by its number alone:\n  call 1: search_files {\"pattern\":\"Home\"} - src/Home.cs:2: Home",
+                    ])),
+                ],
+                kit.Agents.SentBack);
+            Assert.Single(kit.Agents.Of("implementer"));
+
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
+            var check = Assert.Single(flow.Steps, step => step.Type == FlowClosureRecords.CheckType);
+
+            Assert.Empty(check.Output!["problems"]!.AsArray());
+            Assert.Empty(check.Output["untold"]!.AsArray());
+
+            var searches = check.Output["record"]![0]!["searches"]!;
+
+            Assert.Equal("""[{"call":1,"tool":"search_files","asked":"{\"pattern\":\"Home\"}","found":"src/Home.cs:2: Home"}]""", searches.ToJsonString(AgentEnvelope.Written));
+            Assert.All(kit.Agents.Of("reviewer-correctness"), review => Assert.Contains("\"found\":\"src/Home.cs:2: Home\"", review.Prompt, StringComparison.Ordinal));
+
+            static JsonObject Citing(int call)
+            {
+                var work = RateWork("src/Home.cs", "src/Old.cs", "docs/old.md");
+                work["closure"]![0]!["searches"] = new JsonArray(call);
+                return work;
+            }
         }
 
         /// <summary>
@@ -2854,7 +3126,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
             var checks = flow.Steps.Where(step => step.Type == FlowClosureRecords.CheckType).ToList();
 
             Assert.Equal(
@@ -2898,7 +3170,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(6, kit.Agents.Of("reviewer-correctness").Count);
             Assert.Equal(6, kit.Agents.Of("implementer").Count);
 
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             var bound = questions.Questions.Single(question => question.Kind == "loopBound");
@@ -2906,7 +3178,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains("6 iterations", bound.ProblemShown!.Happened, StringComparison.Ordinal);
             Assert.Equal(("answered", "accept", "configuration"), (bound.State, bound.Answers.Single().Answer, bound.Answers.Single().By!.Who));
 
-            var fix = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Leftover is not null);
+            var fix = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Leftover is not null);
 
             Assert.Contains("The report ships without its frame", fix.Leftover!.ToJsonString(), StringComparison.Ordinal);
             Assert.Contains("high", fix.Leftover!.ToJsonString(), StringComparison.Ordinal);
@@ -2930,14 +3202,14 @@ public sealed class ImplementationFlowTests
                 script: agents =>
                 {
                     agents.Queue("review-scope", Completed(Scope(true, true, false, false, true)));
-                    agents.Queue("reviewer-tests", Completed(Review(applies: false)));
+                    agents.Queue("reviewer-tests", Completed(Review()));
                 });
 
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
-            // The omitted aspects started no agent; the taken-in ones ran, tests answering that it does not apply.
+            // The omitted aspects started no agent; the taken-in ones ran, tests answering that it found nothing.
             Assert.Empty(kit.Agents.Of("reviewer-types"));
             Assert.Empty(kit.Agents.Of("reviewer-comments"));
             Assert.Single(kit.Agents.Of("reviewer-errors"));
@@ -2946,7 +3218,7 @@ public sealed class ImplementationFlowTests
 
             // Nothing was found: the item's builder was asked once, for the implement alone.
             Assert.Single(kit.Agents.Of("implementer"));
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
         }
 
         /// <summary>
@@ -2975,6 +3247,50 @@ public sealed class ImplementationFlowTests
             Assert.StartsWith("Your work was folded and reviewed, and the review found something.", rework.Prompt, StringComparison.Ordinal);
             Assert.True(rework.Prompt.Contains("An error path ships each week of orders twice where the frame is late", StringComparison.Ordinal), rework.Prompt);
             Assert.Contains("Each week of orders is read as a date and written as a string", rework.Prompt, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A repository's own copy of the pipeline from before a later round told what it reads - no review-delta step, each
+        /// aspect behind the scope alone, the prompt without its text - still validates and runs as it did: the scope and
+        /// correctness every round, and the aspects the scope names, each over the whole.
+        /// </summary>
+        [Fact]
+        public async Task AnOlderCopyOfThePipeline_WithNoReviewDelta_KeepsItsOwnStepsAndGoesOnWorking()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(temp);
+            var pipeline = Path.Combine(kit.Tree.Path, ".harness-config", "workflows", "implementation", "item-pipeline");
+            var workflow = Path.Combine(pipeline, "item-pipeline.yml");
+            var text = File.ReadAllText(workflow);
+            var (from, to) = (text.IndexOf("      - name: review-delta\n", StringComparison.Ordinal), text.IndexOf("      - name: review-scope\n", StringComparison.Ordinal));
+
+            Assert.True(from >= 0 && to > from, $"{from} {to}");
+            text = text.Remove(from, to - from)
+                .Replace("        dependsOn: [review-delta]\n        when: 'review-delta.first'\n", string.Empty, StringComparison.Ordinal)
+                .Replace("[review-delta, review-scope]", "[review-scope]", StringComparison.Ordinal)
+                .Replace("            when: \"any(review-delta.aspects, it == 'correctness')\"\n", string.Empty, StringComparison.Ordinal)
+                .Replace(" && any(review-delta.aspects, it == 'closure')", string.Empty, StringComparison.Ordinal);
+
+            foreach (var aspect in new[] { "errors", "tests", "types", "comments", "simplicity" })
+            {
+                text = text.Replace($"any(review-delta.aspects, it == '{aspect}') && (review-scope.{aspect} ?? true)", $"review-scope.{aspect}", StringComparison.Ordinal);
+            }
+
+            Assert.DoesNotContain("review-delta", text, StringComparison.Ordinal);
+            File.WriteAllText(workflow, text);
+            var prompt = Path.Combine(pipeline, "prompts", "review.md");
+            File.WriteAllText(prompt, File.ReadAllText(prompt).Replace("{run.toReview}", "Review what is there now.", StringComparison.Ordinal));
+            await kit.Harness.CommitAllAsync(kit.Tree.Path, "an older copy of the pipeline", Token);
+
+            kit.Agents.Queue("review-scope", Completed(Scope(true, false, false, false, false)), Completed(Scope(true, false, false, false, false)));
+            kit.Agents.Queue("reviewer-correctness", Completed(Review(Finding())), Completed(Review()));
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(2, kit.Agents.Of("review-scope").Count);
+            Assert.Equal(2, kit.Agents.Of("reviewer-correctness").Count);
+            Assert.Equal(2, kit.Agents.Of("reviewer-errors").Count);
         }
 
         /// <summary>
@@ -3026,17 +3342,17 @@ public sealed class ImplementationFlowTests
             var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.Equal(FlowExit.Paused, paused.ExitCode);
-            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.Contains("item-blocked", asked.RaisedBy?.Step, StringComparison.Ordinal);
-            Assert.Equal(["continue", "skip", "abort"], asked.Options.Select(option => option.Answer));
+            Assert.Equal(["continue", "skip", "plan", "abort", "idea"], asked.Options.Select(option => option.Answer));
             Assert.Contains("The report frame", asked.ProblemShown!.Happened, StringComparison.Ordinal);
             Assert.Equal(("given", "advisor"), (asked.Recommendation!.State, asked.Recommendation!.By));
 
             var end = await AnswerAsync(kit, "continue", "Write the report without its frame; the frame waits.");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The person's words went back to the builder, as the answer its unblock prompt reads.
             var unblock = kit.Agents.Of("implementer")[1];
@@ -3055,9 +3371,9 @@ public sealed class ImplementationFlowTests
             var skipped = await AnswerAsync(other, "skip");
 
             Assert.True(HarnessExit.Success == skipped.ExitCode, $"{skipped.Message} | {string.Join(" | ", skipped.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), other.Harness.OrchestrationStore.ReadFlow(other.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), other.Harness.OrchestrationStore.ReadSpeltFlow(other.RunOf())!.Status);
 
-            var fold = other.Harness.OrchestrationStore.ReadFlow(other.RunOf())!.Steps;
+            var fold = other.Harness.OrchestrationStore.ReadSpeltFlow(other.RunOf())!.Steps;
 
             // The item's use ended done on its one visit, the skip no failure of it: what its review loop left is empty,
             // for no loop ran, and nothing was taken to the recovery.
@@ -3091,7 +3407,7 @@ public sealed class ImplementationFlowTests
             var kit = await PrepareAsync(
                 temp,
                 commits: true,
-                machine: steps => itemFold = steps.Hold("fold", run => run.Instance == "rounds#1.items[0].fold"));
+                machine: steps => itemFold = steps.Hold("fold", run => run.Spelling == "rounds#1.items[0].fold"));
             var read = new System.Collections.Concurrent.ConcurrentQueue<(string Definition, string Working, string Head, string Moved, DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)>();
             var opened = 0;
 
@@ -3105,7 +3421,7 @@ public sealed class ImplementationFlowTests
                     return;
                 }
 
-                var start = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(instance => instance.Instance == "orient").Output!["startCommit"]!.GetValue<string>();
+                var start = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(instance => instance.Instance == "orient").Output!["startCommit"]!.GetValue<string>();
                 var records = Directory.CreateDirectory(Path.Combine(calls.Path, $"{step.AgentDefinition}-{Interlocked.Increment(ref opened)}")).FullName;
 
                 using (await MainTreeWriteLock.HoldAsync(kit.Tree.Path, Token))
@@ -3138,12 +3454,13 @@ public sealed class ImplementationFlowTests
             var entry = await ledger.IntendAsync(
                 kit.RunOf(),
                 kit.Tree.Path,
-                "rounds#1.items[0].fold",
+                SpeltRun.IdOf(kit.RunOf(), "rounds#1.items[0].fold"),
                 attempt: 1,
                 "fold",
                 "a1",
                 new AgentPlanned([], [], [], [], null) { Written = ["src/one/one.cs"] },
                 FlowOwnChanges.None,
+                SpeltRun.IdsOf(kit.RunOf()),
                 Token);
             OrchestrationKit.Write(kit.Tree.Path, Path.Combine("src", "one", "one.cs"), "the item's folded work\n");
             await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, entry);
@@ -3205,10 +3522,10 @@ public sealed class ImplementationFlowTests
             const string Tool = DssHarness.Core.Agents.Runtime.AgentTools.GitHistory;
 
             var diff = await runtime.RunAsync(
-                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("diff", Tool, new JsonObject { ["op"] = "diff", ["from"] = start, ["to"] = "HEAD", ["paths"] = new JsonArray("src/one/one.cs") }.ToJsonString()),
+                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("diff", Tool, new JsonObject { ["op"] = "diff", ["from"] = new JsonObject { ["id"] = start }, ["to"] = new JsonObject { ["ref"] = "HEAD" }, ["paths"] = new JsonArray("src/one/one.cs") }.ToJsonString()),
                 Token);
             var log = await runtime.RunAsync(
-                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("log", Tool, new JsonObject { ["op"] = "log", ["from"] = start }.ToJsonString()),
+                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("log", Tool, new JsonObject { ["op"] = "log", ["from"] = new JsonObject { ["id"] = start } }.ToJsonString()),
                 Token);
 
             return (diff, log);
@@ -3251,10 +3568,12 @@ public sealed class ImplementationFlowTests
             // The first item ran its own units and its builder's, each once; the notes item ran none.
             var tests = kit.Steps.Of("test");
             var verify = Assert.Single(tests, run => run.Step.Name == "verify");
-            Assert.Equal(["ReportTests", "FrameTests"], verify.Step.Filter!.Written);
+            // The plan's names and the builder's are an agent's: handed as names to find in each leg's listing, never as a filter.
+            Assert.Equal(["ReportTests", "FrameTests"], verify.Names);
+            Assert.Null(verify.Step.Filter);
             Assert.Equal("one", verify.Step.Affected);
 
-            var notes = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step.EndsWith(".verify", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Skipped));
+            var notes = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Step.EndsWith(".verify", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Skipped));
             Assert.Equal("its filter names no test: it carries the report's notes, which no test reads", notes.SkippedBecause);
 
             // Its review is asked to judge the reason, and its scope to keep the review of tests.
@@ -3264,7 +3583,7 @@ public sealed class ImplementationFlowTests
             // The run's record holds each item's units under its name.
             Assert.Equal(
                 ["notes: ", "one: ReportTests, FrameTests"],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
+                kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
 
             // The gate ran what every built item kept, given no filter of its own - or every test, where the run asked for all.
             var gate = Assert.Single(tests, run => run.Step.Name == "gate");
@@ -3308,11 +3627,11 @@ public sealed class ImplementationFlowTests
 
             var tests = kit.Steps.Of("test");
 
-            Assert.Equal(["ReportTests"], Assert.Single(tests, run => run.Step.Name == "verify").Step.Filter!.Written);
-            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "reverify").Step.Filter!.Written);
+            Assert.Equal(["ReportTests"], Assert.Single(tests, run => run.Step.Name == "verify").Names);
+            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "reverify").Names);
             Assert.Equal(
                 ["one: ReportTests, FrameTests"],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}"));
+                kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}"));
             Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Together!.Of("local").Named);
         }
 
@@ -3337,16 +3656,16 @@ public sealed class ImplementationFlowTests
             var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // No test ran - neither the baseline, which has no unit to run, nor an item's verify nor the gate - and each
             // item kept no unit under its name.
             Assert.Empty(kit.Steps.Of("test"));
             Assert.Equal(
                 ["notes: ", "one: "],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
+                kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
 
             Assert.Equal(
                 [
@@ -3391,7 +3710,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
-            var entries = kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries;
+            var entries = kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries;
 
             // Each remedy's verify was handed its units named for it beside its changes; its test runner here answers no
             // choice, so what each keeps is what its step kept as it began - under the remedy, owed on every leg.
@@ -3406,7 +3725,7 @@ public sealed class ImplementationFlowTests
 
             Assert.Empty(gate.Units);
             Assert.Equal(
-                string.Join("; ", entries.Where(entry => entry.Legs is []).Select(entry => $"{entry.Said} kept no choice of units on it, so what it needs there is not known")),
+                string.Join("; ", entries.Where(entry => entry.Legs is []).Select(entry => $"{entry.Said} kept no choice of units on the leg, so what it needs there is not known")),
                 gate.WholeBecause);
         }
 
@@ -3441,7 +3760,7 @@ public sealed class ImplementationFlowTests
 
                     // The ask as a test step's runner answers it: the notes reach no test; the report's changes reach
                     // ReportTests on the one leg, and each unit named for the item runs beside them.
-                    var item = FlowInstanceId.ItemOrNone(run.Instance)!;
+                    var item = run.Ids.ItemOrNone(run.Instance)!;
                     var entry = new FlowAffectedTests(item, [], run.Instance, default) { Item = item, Name = run.Step.Affected, Named = run.Named };
 
                     return run.Step.Affected == "notes"
@@ -3450,7 +3769,7 @@ public sealed class ImplementationFlowTests
                         {
                             Affected = entry with
                             {
-                                Legs = [new AffectedLeg("local", 4, [new AffectedUnit("ReportTests", AffectedSources.Changes, [], [], []), .. run.Named.Select(named => new AffectedUnit(named.Unit, AffectedSources.Named, [], [], []))], [], Whole: false, [])],
+                                Legs = [new AffectedLeg("local", 4, [new AffectedUnit("ReportTests", AffectedSources.Changes, [], [], []), .. run.Named.Select(named => new AffectedUnit(named.Unit, AffectedSources.Named, [], [], []))], [], Whole: false)],
                             },
                         };
                 });
@@ -3466,20 +3785,20 @@ public sealed class ImplementationFlowTests
             Assert.Equal(2, verifies.Count);
             Assert.All(verifies, verify => Assert.Equal((WorkflowStep.FilterFromChanges, (FlowList?)null, 0), (verify.Step.FilterFrom, verify.Step.Filter, verify.Named.Count)));
 
-            var notes = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step.EndsWith(".verify", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Skipped));
-            Assert.Equal("its work item's changes reach no test and leave none in doubt, and no unit is named for it: it carries the report's notes, which no test reads", notes.SkippedBecause);
+            var notes = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Step.EndsWith(".verify", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Skipped));
+            Assert.Equal("the changes reach no test, and no unit is named for them: it carries the report's notes, which no test reads", notes.SkippedBecause);
 
             // The notes' review is told the change that reached no test, and what it reached.
             Assert.Contains(
                 kit.Agents.Of("review-scope"),
-                step => step.Prompt.Contains("work item 'notes' (rounds#1.items[1]): no leg owes it a choice: its changes reach no test and leave none in doubt; docs/notes/a.md reaches no test: it reached a.md", StringComparison.Ordinal));
+                step => step.Prompt.Contains("work item 'notes' (rounds#1.items[1]): no leg owes it a choice: its changes reach no test; docs/notes/a.md reaches no test: it reached a.md", StringComparison.Ordinal));
 
             // The review's test ran in the reverify beside what the changes affect, named by a check.
             var reverify = Assert.Single(tests, run => run.Step.Name == "reverify");
 
             Assert.Equal([new AffectedNamed("FrameTests", AffectedNamers.Check)], reverify.Named);
 
-            var entries = kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries;
+            var entries = kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries;
 
             Assert.Equal(
                 [
@@ -3528,9 +3847,9 @@ public sealed class ImplementationFlowTests
             var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
             var builder = kit.Agents.Of("implementer");
 
             // The red test went to the mender, and the test ran again - and again after each handler sent the run back to
@@ -3555,7 +3874,7 @@ public sealed class ImplementationFlowTests
 
             Assert.Equal((nameof(FlowInstanceState.Failed), DssHarness.Core.Anchors.AnchorExit.Findings, "cite"), (checks[0].State, checks[0].Exit, checks[0].HandledBy));
             Assert.Equal(nameof(FlowInstanceState.Done), checks[^1].State);
-            Assert.StartsWith("Your work was folded, and the repository's registry checks found something wrong with it.", builder[3].Prompt, StringComparison.Ordinal);
+            Assert.StartsWith("Your work was folded, and the checks of the issues the repository keeps for later found something wrong with it.", builder[3].Prompt, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -3596,10 +3915,10 @@ public sealed class ImplementationFlowTests
             var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.Equal(FlowExit.Paused, paused.ExitCode);
-            var direction = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var direction = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.True(direction.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
-            Assert.Equal(["retry", "continue", "abort"], direction.Options.Select(option => option.Answer));
+            Assert.Equal(["retry", "continue", "plan", "abort", "idea"], direction.Options.Select(option => option.Answer));
             Assert.Contains("The check reads a job the workflow no longer runs", direction.ProblemShown!.Happened, StringComparison.Ordinal);
             Assert.Contains("the run builds the fix and the check runs again", direction.ProblemShown!.Happened, StringComparison.Ordinal);
             Assert.Equal(("given", "advisor"), (direction.Recommendation!.State, direction.Recommendation!.By));
@@ -3619,9 +3938,9 @@ public sealed class ImplementationFlowTests
 
             CommandOutcome end = answering;
 
-            while (kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open.Any(question => question.RaisedBy?.Step?.Contains("item-blocked", StringComparison.Ordinal) == true))
+            while (kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Any(question => question.RaisedBy?.Step?.Contains("item-blocked", StringComparison.Ordinal) == true))
             {
-                foreach (var waiting in kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open.Where(question => question.RaisedBy?.Step?.Contains("item-blocked", StringComparison.Ordinal) == true).ToList())
+                foreach (var waiting in kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Where(question => question.RaisedBy?.Step?.Contains("item-blocked", StringComparison.Ordinal) == true).ToList())
                 {
                     end = waiting.RaisedBy?.Step?.Contains("items#1", StringComparison.Ordinal) == true
                         ? await AnswerOneAsync(kit, waiting.Id, "skip")
@@ -3630,7 +3949,7 @@ public sealed class ImplementationFlowTests
             }
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The remedy that went on was unblocked with the person's words, and reviewed as work items are.
             Assert.StartsWith("A person has answered what your last report said you could not do.", kit.Agents.Of("implementer")[^1].Prompt, StringComparison.Ordinal);
@@ -3638,7 +3957,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains(kit.Agents.Of("reviewer-correctness"), step => step.Prompt.Contains("Name the job the workflow runs", StringComparison.Ordinal));
 
             // The fix was published, and the step that failed ran again, green.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
             var checks = flow.Where(step => step.Step == "checks" || step.Step.EndsWith(".checks", StringComparison.Ordinal)).ToList();
 
             Assert.Equal(2, checks.Count);
@@ -3670,8 +3989,8 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             // The diagnosis was asked before the planner was: the recovery ran with no plan in the run.
             var asked = kit.Agents.Asked.Select(step => step.AgentDefinition).ToList();
@@ -3687,7 +4006,7 @@ public sealed class ImplementationFlowTests
             Assert.StartsWith("Build this work item.\n\n## The item", builders[1].Prompt, StringComparison.Ordinal);
 
             // The remedy was folded, committed and reviewed as a work item is, and the build ran again, green.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
 
             Assert.Equal(
                 [("recover.remedies.checkpoint", nameof(FlowInstanceState.Done)), ("recover.remedies.fix.review.correctness", nameof(FlowInstanceState.Done)), ("recover.remedies.fold", nameof(FlowInstanceState.Done))],
@@ -3736,7 +4055,7 @@ public sealed class ImplementationFlowTests
             var end = await AnswerAsync(kit, "continue", "Rename the type the tool names.");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The diagnostician was asked twice: the diagnosis, and its word on the person's answer - within which the
             // check's problems were handed back, whole, and it answered again in the same conversation.
@@ -3748,7 +4067,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal([("diagnostician", StructuredOutputGate.Correction([Refused]))], kit.Agents.SentBack);
 
             // The check read the remedy said again within the step, and passed it; no step after it said its problems again.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
             var check = flow.Single(step => step.Step == "recover.remedy-check");
 
             Assert.True(check.Output!["ok"]!.GetValue<bool>(), string.Join(" | ", check.Output["problems"]!.AsArray()));
@@ -3798,11 +4117,11 @@ public sealed class ImplementationFlowTests
             Assert.StartsWith("A step of this run failed, and nothing in the flow took the failure.", diagnoses[0].Prompt, StringComparison.Ordinal);
             Assert.All(diagnoses.Skip(1), diagnosis => Assert.StartsWith("What you decided last time did not put the failure", diagnosis.Prompt, StringComparison.Ordinal));
 
-            var bound = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var bound = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.Equal("recoveryBound", bound.Kind);
             Assert.Contains("checks", bound.RaisedBy?.Step, StringComparison.Ordinal);
-            Assert.Equal(["more", "direct", "abort"], bound.Options.Select(option => option.Answer));
+            Assert.Equal(["fix", "more", "plan", "abort", "idea"], bound.Options.Select(option => option.Answer));
             Assert.Equal(("given", "advisor"), (bound.Recommendation!.State, bound.Recommendation!.By));
         }
 
@@ -3826,7 +4145,7 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The builder's agent was resumed once, on the mend prompt; the verify ran twice - red, then green.
             var implementer = kit.Agents.Of("implementer");
@@ -3840,7 +4159,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(2, verify.Count);
             Assert.False(verify[0].Result.Passed);
             Assert.True(verify[1].Result.Passed);
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
         }
 
         /// <summary>
@@ -3860,7 +4179,7 @@ public sealed class ImplementationFlowTests
                 machine: steps => steps.Queue(
                     "class-closure",
                     Closure(ClassClosureExit.Findings, "class 'c-rate': the site 'src/Old.cs' is deleted, but it still declares 'Old'"),
-                    Closure(ClassClosureExit.HomeAudit, "class 'c-rate': home touched 1 times in this run by other work")));
+                    Closure(ClassClosureExit.HomeAudit, "class 'c-rate': home touched once in this run by other work")));
 
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
@@ -3935,7 +4254,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains($"\"detail\":\"{Old}\"", diagnoses[0].Prompt.Replace("\": ", "\":", StringComparison.Ordinal), StringComparison.Ordinal);
             Assert.Contains("The baseline ran the tests the approved plan named", diagnoses[0].Prompt, StringComparison.Ordinal);
 
-            var direction = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var direction = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.True(direction.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
             Assert.Contains("retry", direction.Options.Select(option => option.Answer));
@@ -4003,7 +4322,7 @@ public sealed class ImplementationFlowTests
             Assert.True(diagnoses.Count == 1, Shown(kit));
             Assert.Contains("verify", diagnoses[0].Prompt, StringComparison.Ordinal);
 
-            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             Assert.True(asked.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
             Assert.Contains("The tree will not settle while the verify runs", asked.ProblemShown!.Happened, StringComparison.Ordinal);
@@ -4046,7 +4365,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var verify = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith("rounds#1.items[0].verify", StringComparison.Ordinal)).ToList();
+                var verify = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith("rounds#1.items[0].verify", StringComparison.Ordinal)).ToList();
 
                 // The step ended with the red leg's code, its red holding the red leg alone - the moved leg is no red of
                 // the run's - and its mender built the fix before it ran again, green at last.
@@ -4082,7 +4401,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var verify = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith("rounds#1.items[0].verify", StringComparison.Ordinal)).ToList();
+                var verify = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith("rounds#1.items[0].verify", StringComparison.Ordinal)).ToList();
 
                 // The step failed as what it is, holding no red at all, and no mender was raised - the builder was asked
                 // once, for the item's implement alone - for its remedy is not a fix: the recovery read the failure, and
@@ -4123,29 +4442,31 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The first test of the run, after the plan and before the items.
             var tests = kit.Steps.Of("test");
             var baseline = tests[0];
 
             Assert.Equal("baseline", baseline.Step.Name);
-            Assert.Equal(["ReportTests", "FrameTests"], baseline.Step.Filter!.Written);
+            // The plan's existing tests are an agent's names: found in each leg's listing, never given its runner as a filter.
+            Assert.Equal(["ReportTests", "FrameTests"], baseline.Names);
+            Assert.Null(baseline.Step.Filter);
             Assert.True(baseline.Result.Passed);
 
-            var steps = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var steps = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
             var held = Assert.Single(steps, step => step.Step == "baseline");
 
             Assert.Equal(nameof(FlowInstanceState.Done), held.State);
             Assert.Null(held.HandledBy);
             Assert.DoesNotContain(steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             // Its units are no item's: the run's record of affected tests, which the gate reads, keeps the items' alone -
             // each under the item, as its verify began, for the test runner here answers no choice.
             Assert.Equal(
                 [("rounds#1.items[0]", true), ("rounds#1.items[1]", true)],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Name ?? entry.Key, entry.Item is not null)).Order());
+                kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Name ?? entry.Key, entry.Item is not null)).Order());
 
             // Nothing before it is told of it, and each who judges a red test after it is.
             Assert.All(kit.Agents.Of("planner"), planned => Assert.DoesNotContain(Old, planned.Prompt, StringComparison.Ordinal));
@@ -4180,7 +4501,7 @@ public sealed class ImplementationFlowTests
                 temp,
                 ground: new Ground(Legs: true),
                 script: agents => agents.Queue("planner", Completed(Plan(One())), Completed(replanned)),
-                machine: steps => baseline = steps.Hold("test", run => run.Instance == "baseline"));
+                machine: steps => baseline = steps.Hold("test", run => run.Spelling == "baseline"));
 
             await EditWorkflowAsync(kit, "implementation.yml", WithTenMinutesToChangeAnAnswer);
 
@@ -4190,7 +4511,7 @@ public sealed class ImplementationFlowTests
 
             var drive = AnswerAsync(kit, "approve");
 
-            string? StateOf(string step) => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps.LastOrDefault(entry => entry.Step == step)?.State;
+            string? StateOf(string step) => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.LastOrDefault(entry => entry.Step == step)?.State;
 
             await WhenAsync(() => StateOf("baseline") == nameof(FlowInstanceState.Running), () => $"{Shown(kit)}");
 
@@ -4214,21 +4535,23 @@ public sealed class ImplementationFlowTests
             Assert.True(FlowExit.Paused == held.ExitCode, $"{held.Message} | {Shown(kit)}");
             Assert.Equal(nameof(FlowInstanceState.Done), StateOf("baseline"));
             Assert.DoesNotContain(
-                kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps,
+                kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps,
                 step => step.Step == "rounds" || step.Step.StartsWith("rounds.", StringComparison.Ordinal));
             Assert.Empty(kit.Agents.Of("implementer"));
 
             var end = await AnswerOneAsync(kit, again.Id, "approve");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
             Assert.Single(kit.Agents.Of("implementer"));
-            Assert.DoesNotContain(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.DoesNotContain(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
         }
 
         /// <summary>
         /// A red test a builder's repair claims was there before the run, which the triage cannot reproduce on the base
-        /// commit, is the builder's: its next repair is told so of the claim, once, and not to make it again.
+        /// commit, is the builder's: the claim is triaged once and counted unproven, never listed as a fact, and its next
+        /// repair is sent to look it up with <c>search_issues</c> and told not to make it again - the claim itself is pushed
+        /// into no repair's prompt, for an issue the run holds is looked up, never written at the end of a prompt.
         /// </summary>
         [Fact]
         public async Task ARepairWhoseClaimTheTriageMarkedUnproven_IsToldSo_Once_AndThatTheTestIsItsOwn()
@@ -4243,7 +4566,7 @@ public sealed class ImplementationFlowTests
                 ["title"] = Claim,
                 ["description"] = "the baseline shows it red",
                 ["where"] = new JsonArray("tests/ReportTests.cs"),
-                ["evidence"] = "the baseline's red leg",
+                ["evidence"] = new JsonArray("the baseline's red leg"),
                 ["blocks"] = true,
             });
 
@@ -4266,16 +4589,7 @@ public sealed class ImplementationFlowTests
                         ["why"] = "the test is green on the base commit",
                         ["duplicates"] = "",
                         ["joins"] = "",
-                        ["proof"] = new JsonObject
-                        {
-                            ["kind"] = "none",
-                            ["at"] = "",
-                            ["file"] = "",
-                            ["lines"] = "",
-                            ["quote"] = "",
-                            ["command"] = "",
-                            ["output"] = "",
-                        },
+                        ["proof"] = new JsonObject { ["shows"] = "the test ran green" },
                     }));
                 },
                 machine: steps =>
@@ -4283,14 +4597,14 @@ public sealed class ImplementationFlowTests
                     var red = MachineSteps.Red(HarnessExit.CommandFailed, "the item's tests are red");
 
                     // Held until the claim is triaged, then red, so the next repair starts with the triage's answer.
-                    second = steps.Hold("test", run => run.Step.Name == "verify" && run.Instance.EndsWith("verify+2", StringComparison.Ordinal));
-                    steps.Answer = run => run.Step.Name == "verify" && !run.Instance.EndsWith("verify+3", StringComparison.Ordinal) ? red : null;
+                    second = steps.Hold("test", run => run.Step.Name == "verify" && run.Spelling.EndsWith("verify+2", StringComparison.Ordinal));
+                    steps.Answer = run => run.Step.Name == "verify" && !run.Spelling.EndsWith("verify+3", StringComparison.Ordinal) ? red : null;
                 });
 
             var drive = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps
                     .Any(step => step.Step == "triage-pre-existing-issue" && step.State == nameof(FlowInstanceState.Done)) == true,
                 () => Shown(kit));
 
@@ -4305,11 +4619,13 @@ public sealed class ImplementationFlowTests
                 .ToList();
 
             Assert.Equal(2, mends.Count);
-            Assert.DoesNotContain(Claim, mends[0].Prompt, StringComparison.Ordinal);
-            Assert.Equal(2, mends[1].Prompt.Split($"unproven - {Claim} (tests/ReportTests.cs)").Length);
-            Assert.Equal(2, mends[1].Prompt.Split($"unproven - {Claim}").Length);
-            Assert.Contains("do not report that one again, even where it stops your work.", Prose.Words(mends[1].Prompt), StringComparison.Ordinal);
+            Assert.All(mends, mend => Assert.DoesNotContain(Claim, mend.Prompt, StringComparison.Ordinal));
+            Assert.Contains(
+                "So is one marked `unproven` among the issues `search_issues` finds: do not report that one again, even where it stops your work.",
+                Prose.Words(mends[1].Prompt),
+                StringComparison.Ordinal);
             Assert.Single(kit.Agents.Of("pre-existing-triage"));
+            Assert.Equal(new WorkflowPreExisting(0, 0, 0, 1), kit.Harness.OrchestrationStore.ReadWorkflowStatus(kit.RunOf())!.Progress.PreExisting);
         }
 
         /// <summary>
@@ -4370,7 +4686,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
-            var steps = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var steps = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
 
             Assert.Equal((nameof(FlowInstanceState.Failed), LegExit.Unwitnessed), Assert.Single(steps.Where(step => step.Step == "baseline").Select(step => (step.State, step.Exit ?? 0))));
             Assert.DoesNotContain(steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
@@ -4402,9 +4718,9 @@ public sealed class ImplementationFlowTests
                 temp,
                 ground: new Ground(Legs: true, Mutations: true),
                 machine: steps => steps.Answer = run =>
-                    run.Instance.EndsWith(".item-arms", StringComparison.Ordinal)
+                    run.Spelling.EndsWith(".item-arms", StringComparison.Ordinal)
                         ? MachineSteps.Red(LegExit.Survived, "the arm DS-1 survived on local: the tests pass with its mutant")
-                        : run.Instance.EndsWith(".rearm-fold", StringComparison.Ordinal)
+                        : run.Spelling.EndsWith(".rearm-fold", StringComparison.Ordinal)
                             ? FlowStepResult.Standing(new FlowDryRun(RequestStanding.Refused, [], [], [RefusalKind.Conflict], "paths both trees changed conflict in their three-way merge") { Conflicting = ["src/one/one.cs"], Agent = "a1" })
                             : null);
 
@@ -4414,7 +4730,7 @@ public sealed class ImplementationFlowTests
 
             // The conflicting fold went to the arm's own reconciler, answered fail by the pipeline's line, never to the
             // recovery; the agent was caught up, and the fold that ran after folded.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
             var folds = flow.Where(step => step.Step.EndsWith(".rearm-fold", StringComparison.Ordinal)).ToList();
 
             Assert.Equal(2, folds.Count);
@@ -4424,7 +4740,7 @@ public sealed class ImplementationFlowTests
             Assert.DoesNotContain(flow, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
             Assert.Empty(kit.Agents.Of("diagnostician"));
 
-            var failedBy = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions, question => question.Kind == "foldConflicts");
+            var failedBy = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions, question => question.Kind == "foldConflicts");
 
             Assert.Equal(("fail", "configuration"), (failedBy.Answers[0].Answer, failedBy.Answers[0].By?.Who));
 
@@ -4458,9 +4774,9 @@ public sealed class ImplementationFlowTests
                 temp,
                 ground: new Ground(Legs: true, Mutations: true),
                 machine: steps => steps.Answer = run =>
-                    run.Instance.EndsWith(".item-arms", StringComparison.Ordinal)
+                    run.Spelling.EndsWith(".item-arms", StringComparison.Ordinal)
                         ? MachineSteps.Red(LegExit.Survived, "the arm DS-1 survived on local: the tests pass with its mutant")
-                        : run.Instance.EndsWith(".rearm-verify", StringComparison.Ordinal)
+                        : run.Spelling.EndsWith(".rearm-verify", StringComparison.Ordinal)
                             ? MachineSteps.Red(HarnessExit.CommandFailed, "the pin test of the arm fails on its frame")
                             : null);
 
@@ -4469,7 +4785,7 @@ public sealed class ImplementationFlowTests
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
             // The red test went to the arm's own mender, never to the recovery, and ran again green.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
             var verify = flow.Where(step => step.Step.EndsWith(".rearm-verify", StringComparison.Ordinal)).ToList();
 
             Assert.Equal(2, verify.Count);
@@ -4542,7 +4858,7 @@ public sealed class ImplementationFlowTests
                 },
                 machine: steps => steps.Answer = run =>
                 {
-                    if (run.Step.Name != "verify" || run.Instance.Contains(".remedies", StringComparison.Ordinal))
+                    if (run.Step.Name != "verify" || run.Spelling.Contains(".remedies", StringComparison.Ordinal))
                     {
                         return null;
                     }
@@ -4566,7 +4882,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(Frame, System.IO.File.ReadAllText(Path.Combine(temp.Path, "src", "frame", "frame.cs")));
 
             // The recovery's last step took it into the item's own agent, and that one alone.
-            var takeIn = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step == "recover.take-in");
+            var takeIn = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Step == "recover.take-in");
 
             Assert.Equal(nameof(FlowInstanceState.Done), takeIn.State);
             Assert.Equal([new FlowTargetRecord(itemAgent!, FlowTargetRecord.Done, 1, HarnessExit.Success)], takeIn.Targets);
@@ -4651,7 +4967,7 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The items were built one at a time, in the plan's order, and no builder was resumed to mend.
             Assert.Equal(["src/a/**", "src/c/**", "src/b/**"], kit.Agents.Of("implementer").Select(OwnedBy));
@@ -4662,7 +4978,7 @@ public sealed class ImplementationFlowTests
 
             var verify = Done(kit, $"{B}.verify");
 
-            Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal));
+            Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal));
             Assert.Equal(
                 [(RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, false, $"red without {BSaid}'s own changes too: it was red without them, twice; {Together}; also selected by {ASaid} (named; passed in its own run)")],
                 Told(verify));
@@ -4803,7 +5119,7 @@ public sealed class ImplementationFlowTests
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // b's builder was resumed once, on the mend prompt, in b's own worktree; a's was asked once.
             var builders = kit.Agents.Of("implementer");
@@ -4813,9 +5129,11 @@ public sealed class ImplementationFlowTests
             Assert.Equal(bTree, mended.Workspace.Worktree);
 
             // b's verify was red, its own, and went to its mender; it ran again green, proving nothing.
-            var verify = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal)).ToList();
+            var verify = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal)).ToList();
 
-            Assert.Equal(2, verify.Count);
+            Assert.True(verify.Count == 2, $"b's verify was visited {verify.Count} times, not 2: {string.Join(" | ", kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps
+                .Where(step => step.Instance.StartsWith($"{B}.", StringComparison.Ordinal) || step.Exit is not (null or HarnessExit.Success) || step.Attempt > 1)
+                .Select(step => $"{step.Instance} {step.State} attempt {step.Attempt} exit {step.Exit} taken by {step.HandledBy ?? "none"}: {step.Error}"))}");
             Assert.Equal((nameof(FlowInstanceState.Failed), (int?)HarnessExit.CommandFailed, "mend"), (verify[0].State, verify[0].Exit, verify[0].HandledBy));
             Assert.Equal(nameof(FlowInstanceState.Done), verify[1].State);
             Assert.Null(ProofOf(kit, verify[1]));
@@ -4912,19 +5230,19 @@ public sealed class ImplementationFlowTests
                         }
                     };
                 },
-                machine: steps => aChecks = steps.Hold("class-closure", run => run.Instance.StartsWith($"{A}.", StringComparison.Ordinal)));
+                machine: steps => aChecks = steps.Hold("class-closure", run => run.Spelling.StartsWith($"{A}.", StringComparison.Ordinal)));
 
             await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxIterations: 2", "maxIterations: 1"));
 
             var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"affectedFrom={affectedFrom}");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // Each item's units are kept under the item where it chose by its changes, and under its name where it was given them.
             Assert.Equal(
                 affectedFrom == "named" ? [("a", (string?)A), ("b", B)] : [(A, (string?)A), (B, B)],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Key, entry.Item)));
+                kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Key, entry.Item)));
 
             // Each item was built once and its verify was green: nothing proved, nothing mended.
             Assert.Equal(["src/a/**", "src/b/**"], kit.Agents.Of("implementer").Select(OwnedBy).Order(StringComparer.Ordinal));
@@ -4936,6 +5254,12 @@ public sealed class ImplementationFlowTests
             var atGate = ProofOf(kit, gate)!;
             var red = Assert.Single(Assert.Single(atGate.Legs, leg => leg.Leg == Leg).Tests);
 
+            // Its why first, whole, so a gate that says otherwise is said in its own words.
+            var said = Assert.Single(Told(gate)).Said;
+
+            Assert.True(
+                said == $"red only in the combined code: {ASaid} (named), {BSaid} (named), each green in its own run; {GateWhy}",
+                $"{said} | evidence: {string.Join("; ", red.Evidence.Select(Reached))} | selection unknown: {red.SelectedUnknown}");
             Assert.Equal(
                 [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)null, true, $"red only in the combined code: {ASaid} (named), {BSaid} (named), each green in its own run; {GateWhy}")],
                 Told(gate));
@@ -4991,14 +5315,14 @@ public sealed class ImplementationFlowTests
         /// <summary>The run's record of <paramref name="instance"/>, which ended done.</summary>
         private static FlowStepRecord Done(Kit kit, string instance)
         {
-            var step = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Instance == instance);
+            var step = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Instance == instance);
 
             Assert.Equal(nameof(FlowInstanceState.Done), step.State);
             return step;
         }
 
         /// <summary>
-        /// The proof <paramref name="step"/>, a test step, keeps in its directory, read as the run's report reads it; null
+        /// The proof <paramref name="step"/>, a test step, keeps in its directory, read as the run's report reads it, each instance by its spelling; null
         /// where it keeps none - and the step's output names a record exactly where it keeps one.
         /// </summary>
         private static FlowProof? ProofOf(Kit kit, FlowStepRecord step)
@@ -5008,7 +5332,7 @@ public sealed class ImplementationFlowTests
             Assert.Null(why);
             Assert.Equal(proof is not null, step.Output?["proof"]?["record"] is not null);
 
-            return proof;
+            return proof is null ? null : SpeltRun.Spelt(proof, SpeltRun.IdsOf(kit.RunOf()));
         }
 
         /// <summary>What <paramref name="step"/>'s output tells of each red test of its one red leg: the test, its unit, its verdict, its owner, whether it is red only in the combined code, and what the run's red results say of it.</summary>
@@ -5041,11 +5365,14 @@ public sealed class ImplementationFlowTests
         /// elsewhere. A run takes what the engine hands it as the leg service does: the red tests it is asked to run again,
         /// by name; else what the run's work items kept, at the gate - the units they chose on it and the units given every
         /// leg, here one language, or every unit it lists where an item left it whole; else the units named for the work
-        /// item whose ask it is given, which its line keeps as its choice; else
+        /// item whose ask it is given, which its line keeps as its choice, as it keeps the units a step's own names chose
+        /// where they are what it is given (<see cref="AffectedTogether.Given"/>); else
         /// the units its filter names; else every unit it lists. Its one departure from the service: an item's changes
         /// choose no unit here, nor leave the leg whole for a doubt - these units hold no test the codebase graph knows -
         /// so only the units named for the item run, as they do for a runner whose tests the graph knows and the changes
-        /// reach none of. A leg built alone builds.
+        /// reach none of. A run asked to keep each test's outcome - a work item's own, whatever it chose - and one under a
+        /// filter keep every test they ran as their reports would name them, as the service keeps them
+        /// (<see cref="LegEntry.Reported"/>). A leg built alone builds.
         /// </summary>
         /// <param name="listed">The units the legs list.</param>
         /// <param name="red">Whether a unit's test is red in a tree, by the tree's root and the unit.</param>
@@ -5061,6 +5388,8 @@ public sealed class ImplementationFlowTests
 
                 var leg = request.LegNames is [{ } named, ..] ? named : Leg;
                 var again = request.Again?.Invoke(leg);
+                var keeps = request.EachTest || (again is not null ? again.Filters.Count > 0 : request.Filters.Count > 0);
+                var given = again is null && request.Together?.Invoke(leg) is { Step: true };
                 IReadOnlyList<string> units;
 
                 if (again is not null)
@@ -5093,11 +5422,12 @@ public sealed class ImplementationFlowTests
                         Verdict = reds.Count == 0 ? LegVerdict.Passed : LegVerdict.Failed,
                         Detail = reds.Count == 0 ? "every test passed" : $"{reds.Count} of {tests.Count} tests red",
                         TailPhase = reds.Count == 0 ? null : "test",
-                        Affected = again is null && request.Affected is not null
-                            ? new AffectedLeg(leg, listed.Count, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Named, [], [], []))], [], Whole: false, [])
+                        Affected = again is null && (request.Affected is not null || given)
+                            ? new AffectedLeg(leg, listed.Count, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Named, [], [], []))], [], Whole: false)
                             : null,
                         Red = reds.Count == 0 ? null : new DssHarness.Core.Testing.LegRed(reds),
                         Again = again is null ? null : [.. tests.Select(test => new LegAgainTest(test.Name, test.Unit, reds.Contains(test) ? AgainOutcomes.Red : AgainOutcomes.Passed))],
+                        Reported = keeps ? new DssHarness.Core.Testing.LegReported([.. tests.Select(test => test.Name).Distinct(StringComparer.Ordinal)]) : null,
                     }));
             }
 
@@ -5115,6 +5445,89 @@ public sealed class ImplementationFlowTests
     public sealed class StepsAndDefinition
     {
         /// <summary>
+        /// The steps of a run of any number of items - triaged, planned, built, reviewed and audited by the engine's own
+        /// runners - read nothing of the run's record of its steps: none opens the run's state, its step log or its record
+        /// of affected tests to read, for what a step asks of the run's steps it is handed (<see cref="FlowStepRun.Held"/>),
+        /// which the kit holds at each asking to what those records say (<see cref="StepsLogHeld.Asked"/>). Red where a
+        /// step reads them, and where no step's runner was looked at - the reads are counted within a step's work alone, so
+        /// the steps the run asked are counted too (<see cref="StepsLogHeld.CountingRunsAsked"/>), more than none for each
+        /// number of items.
+        /// </summary>
+        [Fact]
+        public async Task TheStepsOfARunOfAnyNumberOfItems_ReadNothingOfTheRunsRecordOfItsSteps()
+        {
+            foreach (var count in new[] { 1, 3 })
+            {
+                using var temp = new TempDirectory();
+                var files = new StateReadsCounted(new PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create()));
+                var items = Enumerable.Range(1, count).Select(item => $"i{item.ToString(System.Globalization.CultureInfo.InvariantCulture)}").ToList();
+                var kit = await PrepareAsync(temp, agents => agents.Queue("planner", Completed(Plan([.. items.Select(item => One(item, $"src/{item}/**"))]))), files: files);
+                var asked = StepsLogHeld.CountingRunsAsked();
+
+                var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+                Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])}");
+                Assert.True(kit.Agents.Of("implementer").Count >= count, Shown(kit));
+                Assert.True(asked() > 0, $"no step of the run of {count.ToString(System.Globalization.CultureInfo.InvariantCulture)} items was asked of a runner the kit looks at: its reads were counted in no step");
+                Assert.Empty(files.Read);
+            }
+        }
+
+        /// <summary>A file system that names each open to read of a run's record of its steps a step's work makes (<see cref="StepsLogHeld.InAStep"/>).</summary>
+        private sealed class StateReadsCounted(IFileSystem inner) : PassThroughFileSystem(inner)
+        {
+            private readonly Lock _gate = new();
+            private readonly List<string> _read = [];
+
+            /// <summary>Each such open, by the file's name.</summary>
+            public IReadOnlyList<string> Read
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return [.. _read];
+                    }
+                }
+            }
+
+            public override Stream OpenRead(string path)
+            {
+                Count(path);
+                return base.OpenRead(path);
+            }
+
+            public override OpenedPath Opened(string spelt, string directory)
+            {
+                Count(spelt);
+                return base.Opened(spelt, directory);
+            }
+
+            public override string CopyToTemporaryFile(string path)
+            {
+                Count(path);
+                return base.CopyToTemporaryFile(path);
+            }
+
+            public override void CopyFile(string source, string destination, bool overwrite = false)
+            {
+                Count(source);
+                base.CopyFile(source, destination, overwrite);
+            }
+
+            private void Count(string path)
+            {
+                if (StepsLogHeld.InAStep && Path.GetFileName(path) is OrchestratorLayout.FlowFileName or OrchestratorLayout.StepsFileName or OrchestratorLayout.AffectedTestsFileName)
+                {
+                    lock (_gate)
+                    {
+                        _read.Add(Path.GetFileName(path));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// The shipped flow's run an earlier release began - its advisor's kinds frozen empty, as each release that read an
         /// advisor wrote them, and its flow.json recording that release's digest of its own form - is answered and resumed
         /// under the shipped entry unchanged, never refused as a definition changed since: what the entry and the frozen
@@ -5131,17 +5544,17 @@ public sealed class ImplementationFlowTests
             Assert.Equal(FlowExit.Paused, triage.ExitCode);
 
             var digest = EarlierRelease.Freeze(kit.RunOf(), EarlierRelease.WithKinds(EarlierRelease.Frozen(kit.RunOf())));
-            var stopped = await AnswerAsync(kit, "answer", "The orders report, weekly.");
+            var stopped = await AnswerAsync(kit, FlowQuestions.Idea, "The orders report, weekly.");
 
             // The answer is taken and the run goes on to the stop triage reported, put to the person.
             Assert.Equal(FlowExit.Paused, stopped.ExitCode);
-            Assert.Equal(["q2"], kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open.Select(question => question.Id));
+            Assert.Equal(["q2"], kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Select(question => question.Id));
 
             var resumed = await ResumeAsync(kit);
 
             Assert.Equal(HarnessExit.Refused, resumed.ExitCode);
             Assert.Equal("nothing of this run can run until the question of step 'blocked' is answered; answer-orchestrator answers it", resumed.Message);
-            Assert.Equal(digest, kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.DefinitionDigest);
+            Assert.Equal(digest, kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.DefinitionDigest);
         }
 
         /// <summary>
@@ -5167,7 +5580,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var commits = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Where(step => step.Instance == "final-commit" || step.Instance.EndsWith(".checkpoint", StringComparison.Ordinal)).ToList();
+                var commits = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Where(step => step.Instance == "final-commit" || step.Instance.EndsWith(".checkpoint", StringComparison.Ordinal)).ToList();
 
                 Assert.All(commits, commit => Assert.Equal(nameof(FlowInstanceState.Done), commit.State));
                 Assert.All(commits, commit => Assert.False(commit.Output!["committed"]!.GetValue<bool>()));
@@ -5186,8 +5599,8 @@ public sealed class ImplementationFlowTests
                     script: agents => agents.Queue("implementer", Completed(Implement())),
                     machine: steps =>
                     {
-                        itemFold = steps.Hold("fold", run => run.Instance == "rounds#1.items[0].fold");
-                        notesFold = steps.Hold("fold", run => run.Instance == "notes-fold");
+                        itemFold = steps.Hold("fold", run => run.Spelling == "rounds#1.items[0].fold");
+                        notesFold = steps.Hold("fold", run => run.Spelling == "notes-fold");
                     });
 
                 var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
@@ -5197,17 +5610,18 @@ public sealed class ImplementationFlowTests
 
                 // The run stands held at its item's fold: the ledger's entry for it is written while it stands - the
                 // tree holding what the fold wrote - and the fold is let go, the checkpoint after it owing what it left.
-                await WhenAsync(() => File.Exists(Path.Combine(runDirectory, "flow.json")), () => "the run never wrote its flow");
+                await WhenAsync(() => kit.Steps.Of("fold").Any(fold => fold.Instance == "rounds#1.items[0].fold"), () => $"the run never reached its item's fold | {Shown(kit)}");
 
                 var itemEntry = await ledger.IntendAsync(
                     kit.RunOf(),
                     kit.Tree.Path,
-                    "rounds#1.items[0].fold",
+                    SpeltRun.IdOf(kit.RunOf(), "rounds#1.items[0].fold"),
                     attempt: 1,
                     "fold",
                     "a1",
                     new AgentPlanned([], [], [], [], null) { Written = ["src/one/one.cs"] },
                     FlowOwnChanges.None,
+                    SpeltRun.IdsOf(kit.RunOf()),
                     Token);
                 OrchestrationKit.Write(kit.Tree.Path, Path.Combine("src", "one", "one.cs"), "the item's folded work\n");
                 await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, itemEntry);
@@ -5217,18 +5631,19 @@ public sealed class ImplementationFlowTests
                 // The notes' fold is held next, past the checkpoint: what it owes the final commit is folded after the
                 // first commit took the item's work.
                 await WhenAsync(
-                    () => (kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps ?? []).Any(step => step.Instance == "notes-fold"),
+                    () => (kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps ?? []).Any(step => step.Instance == "notes-fold"),
                     () => $"the run never reached its notes' fold | {Shown(kit)}");
 
                 var notesEntry = await ledger.IntendAsync(
                     kit.RunOf(),
                     kit.Tree.Path,
-                    "notes-fold",
+                    SpeltRun.IdOf(kit.RunOf(), "notes-fold"),
                     attempt: 1,
                     "fold",
                     "notes",
                     new AgentPlanned([], [], [], [], null) { Written = ["docs/handoff.md"] },
                     FlowOwnChanges.None,
+                    SpeltRun.IdsOf(kit.RunOf()),
                     Token);
                 OrchestrationKit.Write(kit.Tree.Path, Path.Combine("docs", "handoff.md"), "# Handoff\n");
                 await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, notesEntry);
@@ -5239,7 +5654,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var flowed = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf());
+                var flowed = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf());
 
                 Assert.True(flowed is not null, Shown(kit));
 
@@ -5299,7 +5714,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
                 var folds = flow.Where(step => step.Instance.EndsWith(".fold", StringComparison.Ordinal)).ToList();
 
                 Assert.Equal((nameof(FlowInstanceState.Failed), HarnessExit.Refused, null, null), (folds[0].State, folds[0].Exit, folds[0].EndedByQuestion, folds[0].HandledBy));
@@ -5332,7 +5747,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var orient = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "orient");
+                var orient = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "orient");
 
                 Assert.Equal("release-branch", orient.Output!["baseBranch"]!.GetValue<string>());
                 Assert.Equal("release-branch", kit.Steps.Of("ci-read").Single().Step.Branch);
@@ -5485,7 +5900,7 @@ public sealed class ImplementationFlowTests
                 var failed = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
                 Assert.Equal(HarnessExit.CommandFailed, failed.ExitCode);
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 var fold = flow.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal(nameof(FlowInstanceState.Failed), fold.State);
@@ -5494,7 +5909,7 @@ public sealed class ImplementationFlowTests
                 var done = await ResumeAsync(kit);
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
-                flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 fold = flow.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal(nameof(FlowInstanceState.Done), fold.State);
@@ -5519,7 +5934,7 @@ public sealed class ImplementationFlowTests
                 var ended = await AnswerOneAsync(kit, failure.Id, "abort");
 
                 Assert.Equal(HarnessExit.Cancelled, ended.ExitCode);
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 var fold = flow.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal((nameof(FlowInstanceState.Paused), nameof(FlowRunStatus.Stopped)), (fold.State, flow.Status));
@@ -5527,7 +5942,7 @@ public sealed class ImplementationFlowTests
                 var resumed = await ResumeAsync(kit);
 
                 Assert.Equal(HarnessExit.Refused, resumed.ExitCode);
-                flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 fold = flow.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal(nameof(FlowInstanceState.Paused), fold.State);
@@ -5559,7 +5974,7 @@ public sealed class ImplementationFlowTests
                 Assert.Null(stoppedOutcome);
 
                 var before = kit.Steps.Of("fold").Count;
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 var settled = flow.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal(nameof(FlowInstanceState.Failed), settled.State);
@@ -5576,7 +5991,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
                 Assert.Equal(before, kit.Steps.Of("fold").Count);
-                flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 Assert.DoesNotContain(flow.Steps, step => step.Instance.StartsWith("rounds#1.items[0].fold+", StringComparison.Ordinal) && step.State != nameof(FlowInstanceState.Done));
                 Assert.Equal(2, kit.Steps.Of("pull-request").Count);
             }
@@ -5607,7 +6022,7 @@ public sealed class ImplementationFlowTests
                 Assert.Null(stoppedOutcome);
 
                 var before = kit.Steps.Of("refresh").Count;
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
                 var catchUp = flow.Steps.Single(step => step.Instance.EndsWith(".reconcile.catch-up", StringComparison.Ordinal));
 
                 Assert.Equal(nameof(FlowInstanceState.Failed), catchUp.State);
@@ -5686,7 +6101,7 @@ public sealed class ImplementationFlowTests
                 var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-                var corpus = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].corpus");
+                var corpus = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].corpus");
 
                 Assert.Equal(nameof(FlowInstanceState.Done), corpus.State);
             }
@@ -5734,7 +6149,7 @@ public sealed class ImplementationFlowTests
         {
             // Another company's models alone: npm sits ready with the package, and no step of the run looks at it.
             using (var other = new TempDirectory())
-            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.296", program: "2.1.296"))
+            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.340", program: "2.1.340"))
             {
                 var kit = await PrepareAsync(
                     other,
@@ -5773,7 +6188,7 @@ public sealed class ImplementationFlowTests
                 Assert.Contains("needs a Claude model through the client 'claude-code' (step 'intake.triage')", failure.ProblemShown!.Happened, StringComparison.Ordinal);
                 Assert.Contains("no npm is on the PATH", failure.ProblemShown.Happened, StringComparison.Ordinal);
 
-                var triage = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "intake.triage");
+                var triage = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "intake.triage");
 
                 Assert.Equal((nameof(FlowInstanceState.Paused), 14), (triage.State, triage.Exit));
             }
@@ -5831,7 +6246,7 @@ public sealed class ImplementationFlowTests
 
             // Every step on the fake claude: the tiers name Claude first, npm holds the package, and no launch falls back.
             using (var claude = new TempDirectory())
-            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.296", program: "2.1.296"))
+            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.340", program: "2.1.340"))
             {
                 WalkingClient client = null!;
                 var kit = await PrepareAsync(
@@ -5850,13 +6265,14 @@ public sealed class ImplementationFlowTests
                 Assert.All(launches, launch => Assert.NotNull(launch.Effort));
 
                 // The step's kept policy names its whole running order - the entry that served and the fallback after it -
-                // each with the key's name alone, never a value.
-                var policyFile = Directory
-                    .GetFiles(kit.RunOf().Directory, OrchestratorLayout.PolicyFileName, SearchOption.AllDirectories)
-                    .Single(file => file.Replace('\\', '/').EndsWith("implement/policy.json", StringComparison.Ordinal));
+                // each with the key's name alone, never a value: kept in the implement step's own directory, where the layout
+                // says a step is kept.
+                var implement = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps
+                    .Single(step => step.Instance.EndsWith(".implement", StringComparison.Ordinal));
+                var policyFile = Path.Combine(kit.RunOf().InstanceDirectory(implement.Instance, implement.Agent), OrchestratorLayout.PolicyFileName);
                 var runsOn = (JsonArray)JsonNode.Parse(File.ReadAllText(policyFile))!["runsOn"]!;
 
-                Assert.Contains(runsOn, entry => entry!["model"]!.GetValue<string>() == "claude-sonnet-5-5" && entry["client"]!.GetValue<string>() == "claude-code");
+                Assert.Contains(runsOn, entry => entry!["model"]!.GetValue<string>() == "claude-sonnet-5-6" && entry["client"]!.GetValue<string>() == "claude-code");
                 Assert.Contains(runsOn, entry => entry!["model"]!.GetValue<string>() == ZaiModelOf(ImplementersTier) && entry["client"]!.GetValue<string>() != "claude-code");
                 Assert.All(runsOn, entry => Assert.True(entry!["key"] is null || entry["key"]!.GetValue<string>() is "ANTHROPIC_API_KEY" or "ZAI_API_KEY", "a key was kept by its value"));
 
@@ -5921,7 +6337,7 @@ public sealed class ImplementationFlowTests
             var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The CI read ran on the base branch the orientation found.
             Assert.Equal("trunk", kit.Steps.Of("ci-read").Single().Step.Branch);
@@ -5931,13 +6347,13 @@ public sealed class ImplementationFlowTests
             var waits = kit.Steps.Of("ci-wait");
 
             Assert.Equal(3, waits.Count);
-            var pending = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions.Where(question => question.Kind == "checksPending").ToList();
+            var pending = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions.Where(question => question.Kind == "checksPending").ToList();
 
             Assert.Equal(2, pending.Count);
             Assert.All(pending, question => Assert.Equal("answered", question.State));
             Assert.Equal(["more", "more"], pending.SelectMany(question => question.Answers.Select(answer => answer.Answer)));
             Assert.All(pending.SelectMany(question => question.Answers), answer => Assert.Equal("configuration", answer.By!.Who));
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             // The sweep swept, pending only, as its step says - the round's own, beside the item's, which is pending too.
             Assert.All(kit.Steps.Of("check-mutations"), run => Assert.True(run.Step.Pending));
@@ -6009,13 +6425,13 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var asked = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions.Where(question => question.Kind.StartsWith("fold", StringComparison.Ordinal)).ToList();
+                var asked = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions.Where(question => question.Kind.StartsWith("fold", StringComparison.Ordinal)).ToList();
 
                 Assert.Equal(["foldNewRows", "foldTwoChanges"], [.. asked.Select(question => question.Kind)]);
                 Assert.All(asked, question => Assert.Equal("configuration", question.Answers[0].By?.Who));
                 Assert.Equal(["allow", "merge"], [.. asked.Select(question => question.Answers[0].Answer)]);
 
-                var fold = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
+                var fold = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal(nameof(FlowInstanceState.Done), fold.State);
                 Assert.Equal(["DS-2"], [.. RowsOf(fold)["rows"]!.AsArray().Select(row => row!.GetValue<string>())]);
@@ -6034,7 +6450,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
                 var folds = flow.Where(step => step.Step.EndsWith(".fold", StringComparison.Ordinal)).ToList();
 
                 Assert.Equal((nameof(FlowInstanceState.Failed), HarnessExit.Refused, "foldConflicts", "reconcile"), (folds[0].State, folds[0].Exit, folds[0].EndedByQuestion, folds[0].HandledBy));
@@ -6042,7 +6458,7 @@ public sealed class ImplementationFlowTests
                 Assert.Contains(flow, step => step.Step.EndsWith(".catch-up", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done));
                 Assert.StartsWith("The engine tried to fold your work into the main tree, and the fold was refused.", kit.Agents.Of("implementer")[1].Prompt, StringComparison.Ordinal);
 
-                var failedBy = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions.Single(question => question.Kind == "foldConflicts");
+                var failedBy = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions.Single(question => question.Kind == "foldConflicts");
 
                 Assert.Equal(("fail", "configuration"), (failedBy.Answers[0].Answer, failedBy.Answers[0].By?.Who));
             }
@@ -6072,21 +6488,21 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(FlowExit.Paused, paused.ExitCode);
 
-                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
                 Assert.Equal("foldConflicts", asked.Kind);
-                Assert.Equal(["retry", "fail", "abort"], [.. asked.Options.Select(option => option.Answer)]);
+                Assert.Equal(["fix", "retry", "plan", "fail", "abort", "idea"], [.. asked.Options.Select(option => option.Answer)]);
 
                 var on = await AnswerAsync(kit, "retry");
 
                 Assert.True(HarnessExit.Success == on.ExitCode, $"{on.Message} | {Shown(kit)}");
 
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+                var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
 
                 Assert.DoesNotContain(flow, step => step.Step.EndsWith(".catch-up", StringComparison.Ordinal));
                 Assert.Equal(nameof(FlowInstanceState.Done), flow.Single(step => step.Instance == "rounds#1.items[0].fold").State);
 
-                var answered = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions.Single(question => question.Id == asked.Id);
+                var answered = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions.Single(question => question.Id == asked.Id);
 
                 Assert.Equal(("retry", "person"), (answered.Answers[0].Answer, answered.Answers[0].By?.Who));
             }
@@ -6104,17 +6520,17 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(FlowExit.Paused, paused.ExitCode);
 
-                var first = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+                var first = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
                 Assert.Equal("foldOverCells", first.Kind);
-                Assert.Equal(["allow", "retry", "abort"], [.. first.Options.Select(option => option.Answer)]);
+                Assert.Equal(["fix", "allow", "retry", "plan", "abort", "idea"], [.. first.Options.Select(option => option.Answer)]);
 
                 // The person allows it, and the dry run made again asks again: the answer found the tree moved.
                 var askedAgain = await AnswerAsync(kit, "allow");
 
                 Assert.Equal(FlowExit.Paused, askedAgain.ExitCode);
 
-                var second = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+                var second = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
                 Assert.Equal("foldOverCells", second.Kind);
                 Assert.NotEqual(first.Id, second.Id);
@@ -6123,7 +6539,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {Shown(kit)}");
 
-                var fold = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
+                var fold = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].fold");
 
                 Assert.Equal(nameof(FlowInstanceState.Done), fold.State);
                 Assert.Equal(["DS-9"], [.. RowsOf(fold)["rows"]!.AsArray().Select(row => row!.GetValue<string>())]);
@@ -6195,6 +6611,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "three", owned: "src/three/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -6240,12 +6657,12 @@ public sealed class ImplementationFlowTests
             // stands, paused on the approval of the updated plan - and the updated plan is asked of the person.
             building.Open();
 
-            _ = await AnswerOneAsync(kit, update.Id, "answer", "The monthly one.");
+            _ = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The monthly one.");
 
             var approval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             // The person approves the updated plan. The drive ends paused on the approval; the answer then drives the
             // run itself - the added item is built as one more work item of the round, and the run ends done.
@@ -6253,20 +6670,20 @@ public sealed class ImplementationFlowTests
             var approved = await AnswerOneAsync(kit, approval.Id, "approve");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
-                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The item the update adds was built as one more work item of the round.
             Assert.Equal(3, kit.Agents.Of("implementer").Count);
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(3, flow.Steps.Count(step => step.Step.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done)));
 
             // The update's entry: done, its added piece placed, nobody told.
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
             var entry = Assert.Single(updates.Updates);
 
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
@@ -6305,6 +6722,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -6343,12 +6761,12 @@ public sealed class ImplementationFlowTests
             // Nothing new started: the round's two builders are those the run asked, both still at their work.
             Assert.Equal(2, kit.Agents.Of("implementer").Count);
 
-            _ = await AnswerOneAsync(kit, update.Id, "answer", "The weekly one.");
+            _ = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The weekly one.");
 
             var approval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             // The person approves the told plan while both builders are still at work: the piece names one of them - it
             // is told, and it goes on - and the other is sent nothing. Nothing is built again.
@@ -6357,10 +6775,10 @@ public sealed class ImplementationFlowTests
             var approved = await approving;
 
             await WhenAsync(
-                () => (kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())?.Updates ?? []).FirstOrDefault() is { State: "done" } told && told.Told is { Count: 1 },
-                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => (kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())?.Updates ?? []).FirstOrDefault() is { State: "done" } told && told.Told is { Count: 1 },
+                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
-            var told = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var told = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
 
             Assert.Empty(told.Updates[0].NotDelivered ?? []);
             Assert.Equal("rounds#1.items[0].implement", told.Updates[0].Told![0].Who);
@@ -6374,16 +6792,16 @@ public sealed class ImplementationFlowTests
             _ = await drive;
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                 () => $"{Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(2, kit.Agents.Of("implementer").Count);
             Assert.Equal(2, flow.Steps.Count(step => step.Step.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done)));
             Assert.DoesNotContain(flow.Steps, step => (step.Step.EndsWith(".redo", StringComparison.Ordinal) || step.Step.EndsWith(".undo", StringComparison.Ordinal)) && step.State != nameof(FlowInstanceState.Skipped));
 
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
             var entry = Assert.Single(updates.Updates);
 
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
@@ -6418,6 +6836,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "three", owned: "src/three/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -6455,18 +6874,18 @@ public sealed class ImplementationFlowTests
             // the input that approved the run's plan approves it, and the answer's command carries the run to its end.
             building.Open();
 
-            var answered = await AnswerOneAsync(kit, update.Id, "answer", "The monthly one.");
+            var answered = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The monthly one.");
 
             Assert.True(answered.ExitCode == HarnessExit.Success, $"{answered.ExitCode} {answered.Message} | {Shown(kit)}");
 
             _ = await run;
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                 () => $"{Shown(kit)}");
 
             // Nobody was asked to approve: both the run's plan and the update's were approved by the input alone.
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             Assert.All(questions.Questions.Where(question => question.RaisedBy?.Step?.EndsWith(".approval", StringComparison.Ordinal) == true), question => Assert.Equal(("answered", "input"), (question.State, question.Answers.Single().By!.Who)));
@@ -6474,11 +6893,11 @@ public sealed class ImplementationFlowTests
             // The item the update adds was built as one more work item of the round.
             Assert.Equal(3, kit.Agents.Of("implementer").Count);
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(3, flow.Steps.Count(step => step.Step.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done)));
 
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
             var entry = Assert.Single(updates.Updates);
 
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
@@ -6512,6 +6931,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "three", owned: "src/three/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -6534,6 +6954,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "three", owned: "src/three/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -6575,15 +6996,15 @@ public sealed class ImplementationFlowTests
 
             building.Open();
 
-            _ = await AnswerOneAsync(kit, update.Id, "answer", "The monthly one.");
+            _ = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The monthly one.");
 
             // The engine takes the second amendment while the first is still short of the person's approval, and it waits
             // its turn: queued, nothing raised, no planner asked.
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())?.Updates is [{ } one, { } two],
-                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())?.Updates is [{ } one, { } two],
+                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
-            var waiting = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var waiting = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
 
             Assert.Equal(("amendment", "underWay"), (waiting.Updates[0].Cause, waiting.Updates[0].State));
             Assert.Equal(("amendment", "queued"), (waiting.Updates[1].Cause, waiting.Updates[1].State));
@@ -6592,7 +7013,7 @@ public sealed class ImplementationFlowTests
             var approval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             _ = await drive;
 
@@ -6605,7 +7026,7 @@ public sealed class ImplementationFlowTests
             var secondUpdate = await WhenOpenAsync(
                 kit,
                 question => question.Kind == "ask" && question.RaisedBy?.Step?.Contains(".plan-update", StringComparison.Ordinal) == true,
-                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
             var resumed = kit.Agents.Of("planner")[^1];
 
@@ -6613,31 +7034,31 @@ public sealed class ImplementationFlowTests
             Assert.Contains("Also ship the invoices view.", resumed.Prompt, StringComparison.Ordinal);
             Assert.Contains("In fact, drop the second view.", resumed.Prompt, StringComparison.Ordinal);
 
-            await AnswerTakenAsync(kit, secondUpdate.Id, "answer", "Taken back whole.");
+            await AnswerTakenAsync(kit, secondUpdate.Id, FlowQuestions.Idea, "Taken back whole.");
 
             var secondApproval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             var secondApproving = await AnswerOneAsync(kit, secondApproval.Id, "approve");
 
             Assert.True(secondApproving.ExitCode is HarnessExit.Success or 1, $"{secondApproving.ExitCode} {secondApproving.Message} | {Shown(kit)}");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
-                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
             // Both amendments stand: the first's item was built as one more work item of the round, the second's
             // withdrawal was taken back by undo in a new agent, and the run ended done with the plan it stood.
             Assert.Equal(4, kit.Agents.Of("implementer").Count);
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(3, flow.Steps.Count(step => step.Step.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done)));
             Assert.Contains(flow.Steps, step => step.Step.EndsWith(".undo", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done));
 
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
 
             Assert.Equal(2, updates.Updates.Count);
             Assert.All(updates.Updates, entry => Assert.Equal(("amendment", "done"), (entry.Cause, entry.State)));
@@ -6675,6 +7096,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -6698,6 +7120,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**")),
                                 ["scope"] = new JsonArray(),
                                 ["preExisting"] = new JsonArray(),
@@ -6706,8 +7129,8 @@ public sealed class ImplementationFlowTests
                     // This run's own audits are held, each by the round it audits - a held visit is answered once, by the
                     // answer its hold is opened with, and the second run's audits of the same names stand for work slow
                     // enough to be answered the same way.
-                    firstAudit = agents.Hold("auditor", step => step.StepInstance.StartsWith("rounds#1.self-audit", StringComparison.Ordinal));
-                    secondAudit = agents.Hold("auditor", step => step.StepInstance.StartsWith("rounds#2.self-audit", StringComparison.Ordinal));
+                    firstAudit = agents.Hold("auditor", step => step.StepSpelt().StartsWith("rounds#1.self-audit", StringComparison.Ordinal));
+                    secondAudit = agents.Hold("auditor", step => step.StepSpelt().StartsWith("rounds#2.self-audit", StringComparison.Ordinal));
                 });
 
             // The rounds loop asks at its bound where the configuration would answer for it: the window a change past its
@@ -6728,7 +7151,7 @@ public sealed class ImplementationFlowTests
 
             await WhenAsync(
                 () => kit.Agents.Of("implementer").Count >= 1 && kit.Agents.Of("auditor").Count >= 1,
-                () => $"{Shown(kit)}");
+                () => $"{Shown(kit)}{Ended(drive)}");
 
             // The change, within the window of the answer it changes: handed to the engine running the run.
             var changed = await ChangeAsync(kit, "revise", "Also ship the ledger.");
@@ -6737,7 +7160,7 @@ public sealed class ImplementationFlowTests
 
             // The planner is given both answers and what the first set going: the question with the answer before and the
             // answer now, and each step of the round the first answer set going, with how it stands.
-            await WhenAsync(() => kit.Agents.Of("planner").Count >= 2, () => $"{Shown(kit)}");
+            await WhenAsync(() => kit.Agents.Of("planner").Count >= 2, () => $"{Shown(kit)}{Ended(drive)}");
 
             var planned = kit.Agents.Of("planner")[1].Prompt;
 
@@ -6750,7 +7173,7 @@ public sealed class ImplementationFlowTests
             var settle = await WhenOpenAsync(
                 kit,
                 question => question.ProblemShown?.Happened?.Contains("adds the ledger as a second", StringComparison.Ordinal) == true,
-                () => $"{Shown(kit)}");
+                () => $"{Shown(kit)}{Ended(drive)}");
 
             _ = await AnswerOneAsync(kit, settle.Id, "approve");
 
@@ -6758,12 +7181,12 @@ public sealed class ImplementationFlowTests
             // what a change names the last set by is the record.
             await WhenAsync(
                 () => NewestPersonAnswer(kit) == settle.Id,
-                () => $"{Shown(kit)} || answers: {string.Join(" | ", Questions(kit).Questions.SelectMany(question => question.Answers.Select(answer => $"{question.Id}/{answer.Answer}/by {answer.By?.Who}/at {answer.At:O}/update {answer.Update}")))}");
+                () => $"{Shown(kit)} || answers: {string.Join(" | ", Questions(kit).Questions.SelectMany(question => question.Answers.Select(answer => $"{question.Id}/{answer.Answer}/by {answer.By?.Who}/at {answer.At:O}/update {answer.Update}")))}{Ended(drive)}");
 
             // The update is done: the ledger is owed to the round that runs next, as an amendment's added item is.
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u1") is { State: "done" },
-                () => $"{Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u1") is { State: "done" },
+                () => $"{Shown(kit)}{Ended(drive)}");
 
             // The first round's audit concludes not clean, naming the ledger for the round that runs next - which the
             // update owes it too, so the second round builds it once.
@@ -6771,14 +7194,14 @@ public sealed class ImplementationFlowTests
 
             await WhenAsync(
                 () => kit.Agents.Of("implementer").Count >= 2 && kit.Agents.Of("auditor").Count >= 2,
-                () => $"{Shown(kit)}");
+                () => $"{Shown(kit)}{Ended(drive)}");
 
             // A changed answer that changes no scope: the words of the second answer name nothing to build.
             var emptied = await ChangeAsync(kit, "revise", "Only the words of the summary change; nothing to build.");
 
             Assert.True(HarnessExit.Success == emptied.ExitCode, $"{emptied.ExitCode}: {emptied.Message} | {Shown(kit)}");
 
-            await WhenAsync(() => kit.Agents.Of("planner").Count >= 3, () => $"{Shown(kit)}");
+            await WhenAsync(() => kit.Agents.Of("planner").Count >= 3, () => $"{Shown(kit)}{Ended(drive)}");
 
             var replanned = kit.Agents.Of("planner")[2].Prompt;
 
@@ -6787,10 +7210,10 @@ public sealed class ImplementationFlowTests
             var reApproved = await WhenOpenAsync(
                 kit,
                 question => question.ProblemShown?.Happened?.Contains("the words change nothing to build", StringComparison.Ordinal) == true,
-                () => $"{Shown(kit)}");
+                () => $"{Shown(kit)}{Ended(drive)}");
 
             // A second change of the set the first change changed: refused, for a set is changed one time.
-            await WhenAsync(() => NewestPersonAnswer(kit) == settle.Id, () => $"{Shown(kit)}");
+            await WhenAsync(() => NewestPersonAnswer(kit) == settle.Id, () => $"{Shown(kit)}{Ended(drive)}");
 
             var second = await ChangeAsync(kit, "approve");
 
@@ -6800,32 +7223,33 @@ public sealed class ImplementationFlowTests
 
             _ = await AnswerOneAsync(kit, reApproved.Id, "approve");
 
-            // The empty change is done, and nothing is raised and nobody is told.
+            // The empty change is done, and nothing is raised and nobody is told. Its event is waited for: the engine writes
+            // it after the update's own entry, so whoever reads that entry done may read the events before it is there.
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u2") is { State: "done" },
-                () => $"{Shown(kit)}");
+                () => Events(kit).Contains("update u2 is done: its plan stands, and nothing of its scope changes", StringComparison.Ordinal),
+                () => $"{Shown(kit)}{Ended(drive)}");
 
-            Assert.Contains(
-                "update u2 is done: its plan stands, and nothing of its scope changes",
-                Events(kit),
-                StringComparison.Ordinal);
+            Assert.Equal("done", kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!.Updates.Single(update => update.Id == "u2").State);
 
-            // The second round's audit concludes not clean with nothing more to name: the loop asks at its bound, which
+            // The second round's audit names work a further round would settle: the loop asks at its bound, which
             // the run parks on - the last set a person answered behind it, its minute spent.
-            secondAudit.Open(with: Completed(SelfAudit(clean: false, items: [])));
+            secondAudit.Open(with: Completed(SelfAudit(clean: false, items: [One(name: "left", owned: "src/left/**")])));
 
-            var bound = await WhenOpenAsync(kit, question => question.Kind == "loopBound", () => $"{Shown(kit)}");
+            var bound = await WhenOpenAsync(kit, question => question.Kind == "loopBound", () => $"{Shown(kit)}{Ended(drive)}");
 
             _ = await drive;
 
             // Every answer a person gave, aged past the minute its set could be changed in - the last of them least, so it
-            // is still the last set a person answered, and its minute is spent.
+            // is still the last set a person answered, and its minute is spent. Aged in the file as the engine wrote it, each
+            // question raised by its instance's key: the spelt read names the step that raised it by its spelling, which
+            // no instance of the run is held under, and written back it would leave each question raised by no step.
             var older = 0;
-            var aged = Questions(kit) with
+            var written = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var aged = written with
             {
                 Questions =
                 [
-                    .. Questions(kit).Questions.Select(question => question with
+                    .. written.Questions.Select(question => question with
                     {
                         Answers = [.. question.Answers.Select(answer => answer.By?.Who == "person" ? answer with { At = DateTimeOffset.UtcNow.AddMinutes(-(20 - older++)) } : answer)],
                     }),
@@ -6851,19 +7275,19 @@ public sealed class ImplementationFlowTests
             await tail;
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                 () => $"{Shown(kit)}");
 
             // Both changes were carried out as an amendment's is: every round built its items - the second the owed item
             // alone - both answers kept with their times, the set each changed names its update, and nothing of the
             // refused ones was recorded.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(2, kit.Agents.Of("implementer").Count);
             Assert.Equal(2, flow.Steps.Count(step => step.Instance.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done)));
             Assert.Contains(flow.Steps, step => step.Instance == "rounds#2" && step.State == nameof(FlowInstanceState.Done));
 
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
 
             Assert.Equal(
                 [("changedAnswer", "done", "approve", "revise"), ("changedAnswer", "done", "approve", "revise")],
@@ -6907,7 +7331,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == secondRun.ExitCode, $"{secondRun.ExitCode}: {secondRun.Message} | {Shown(kit)}");
 
-            var secondQuestions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf("r2"))!;
+            var secondQuestions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf("r2"))!;
 
             Assert.Equal("input", secondQuestions.Questions.Single(question => question.Kind == "pause").Answers[0].By?.Who);
             Assert.Equal("configuration", secondQuestions.Questions.Single(question => question.Kind == "loopBound").Answers[0].By?.Who);
@@ -6966,6 +7390,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its totals ship; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7005,12 +7430,12 @@ public sealed class ImplementationFlowTests
             // Nothing new started: the round's two builders are those the run asked, both still at their work.
             Assert.Equal(2, kit.Agents.Of("implementer").Count);
 
-            _ = await AnswerOneAsync(kit, update.Id, "answer", "The weekly one.");
+            _ = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The weekly one.");
 
             var approval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             // The person approves the updated plan while both builders are still at work - the drive session itself goes
             // on waiting on them. The change names the item whose builder is at work: that step is ended in order -
@@ -7030,11 +7455,11 @@ public sealed class ImplementationFlowTests
             await WhenAsync(
                 () =>
                 {
-                    ended = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps.FirstOrDefault(step => step.Step.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Stopped));
+                    ended = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.FirstOrDefault(step => step.Step.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Stopped));
                     again = kit.Agents.Of("implementer").FirstOrDefault(step => step.Prompt.Contains("the view that holds no totals", StringComparison.Ordinal));
                     return ended is not null && again is not null;
                 },
-                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => $"updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
             Assert.Contains("ended for update", ended!.Error, StringComparison.Ordinal);
             Assert.Contains("done again", ended.Error, StringComparison.Ordinal);
@@ -7043,7 +7468,7 @@ public sealed class ImplementationFlowTests
             // The visit that does the item again runs in the add step's name, whatever declaration carries it: it is told
             // the piece - what is taken back, and what is done in its place - and it works the worktree the ended step
             // worked, for the agent the round made is taken and not made again.
-            var was = kit.Agents.Of("implementer").First(step => step.StepInstance == ended.Instance);
+            var was = kit.Agents.Of("implementer").First(step => step.StepSpelt() == ended.Instance);
 
             Assert.Contains("the view with its totals of each region", again!.Prompt, StringComparison.Ordinal);
             Assert.Equal(was.Workspace.Worktree, again.Workspace.Worktree);
@@ -7059,10 +7484,10 @@ public sealed class ImplementationFlowTests
             _ = await drive;
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
-                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             // One implement done, one stopped ended for the update, and the visit that does the item again - in the add
             // step's name - done; and the item done again went through the same round any item does: its tests, its fold,
@@ -7074,7 +7499,7 @@ public sealed class ImplementationFlowTests
 
             // The visit that does the item again is the redo declaration's, run in the add step's name: its record says
             // what ran, and its instance is the place it holds in the round.
-            var carried = again!.StepInstance.Split('/')[0];
+            var carried = again!.StepSpelt().Split('/')[0];
             var scope = string.Join('.', carried.Split('.')[..^1]);
             var carrier = Assert.Single(flow.Steps, step => step.Instance == carried);
 
@@ -7090,7 +7515,7 @@ public sealed class ImplementationFlowTests
             }
 
             // The update's entry: done, its changed piece placed, nobody told.
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
             var entry = Assert.Single(updates.Updates);
 
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
@@ -7123,6 +7548,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One()),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7152,7 +7578,7 @@ public sealed class ImplementationFlowTests
 
             // The withdrawn item's work is folded, committed and released, and the round sits in its self-audit.
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps is { } steps
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps is { } steps
                     && steps.Any(step => step.Instance == "rounds#1.items[0].release" && step.State == nameof(FlowInstanceState.Done))
                     && kit.Agents.Of("auditor").Count >= 1,
                 () => $"{Shown(kit)}");
@@ -7166,12 +7592,12 @@ public sealed class ImplementationFlowTests
             // Nothing new started: the round's two builders are those the run asked, both their items built.
             Assert.Equal(2, kit.Agents.Of("implementer").Count);
 
-            _ = await AnswerOneAsync(kit, update.Id, "answer", "The weekly one.");
+            _ = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The weekly one.");
 
             var approval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             // The person approves the updated plan. The withdrawal names the item whose work was folded and committed:
             // it is taken back by undo, in a new agent, from what its fold wrote - the visit runs in the add step's name,
@@ -7191,26 +7617,26 @@ public sealed class ImplementationFlowTests
             await WhenAsync(
                 () =>
                 {
-                    var steps = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps;
+                    var steps = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps;
                     undone = steps?.FirstOrDefault(step => step.Step.EndsWith(".undo", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done));
                     takingBack = kit.Agents.Of("implementer").FirstOrDefault(step => step.Prompt.Contains("the report's second view", StringComparison.Ordinal));
                     return undone is not null && takingBack is not null;
                 },
-                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
             // The new agent: the visit that takes the item back works a worktree of its own, not the one the withdrawn
             // item's builder worked.
-            var was = kit.Agents.Of("implementer").First(step => step.StepInstance == "rounds#1.items[0].implement");
+            var was = kit.Agents.Of("implementer").First(step => step.StepSpelt() == "rounds#1.items[0].implement");
 
             Assert.NotEqual(was.Workspace.Worktree, takingBack!.Workspace.Worktree);
 
             _ = await drive;
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
-                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             // The visit that takes the item back is the undo declaration's, run in the add step's name, and the removal
             // went through the same round any item's work does: its fold, its checkpoint and its review.
@@ -7226,7 +7652,7 @@ public sealed class ImplementationFlowTests
             }
 
             // The update's entry: done, its removed piece placed, nobody told.
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
             var entry = Assert.Single(updates.Updates);
 
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
@@ -7264,6 +7690,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "three", owned: "src/one/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7286,6 +7713,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "three", owned: "src/three/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7326,7 +7754,7 @@ public sealed class ImplementationFlowTests
             // problem instead, in its own conversation, to settle it.
             building.Open();
 
-            _ = await AnswerOneAsync(kit, update.Id, "answer", "The monthly one.");
+            _ = await AnswerOneAsync(kit, update.Id, FlowQuestions.Idea, "The monthly one.");
 
             await WhenAsync(
                 () => kit.Agents.Of("planner").Any(visit => visit.Prompt.Contains("no file is written by two items", StringComparison.Ordinal)),
@@ -7342,7 +7770,7 @@ public sealed class ImplementationFlowTests
             var approval = await WhenOpenAsync(
                 kit,
                 question => question.Options.Take(2).Select(option => option.Answer).SequenceEqual(["approve", "revise"]),
-                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.json"))} | {Shown(kit)}");
+                () => $"drive: {(drive.IsCompleted ? $"{drive.Status}" : "running")} | raw: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "questions.jsonl"))} | {Shown(kit)}");
 
             Assert.EndsWith("#2.approval", approval.RaisedBy?.Step, StringComparison.Ordinal);
             Assert.Contains("under paths of its own", approval.ProblemShown!.Happened, StringComparison.Ordinal);
@@ -7354,10 +7782,10 @@ public sealed class ImplementationFlowTests
             // The answer, once given, carries the run to its end: the settled item is built as one more work item of the
             // round, and nothing of the offending plan is placed anywhere.
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
-                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.json"))} | {Shown(kit)}");
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => $"approve said: {approved.ExitCode} {approved.Message} | updates: {File.ReadAllText(Path.Combine(kit.RunOf().Directory, "updates.jsonl"))} | {Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             // The check's problem, as the run's own record holds it: the added item owned the running item's paths.
             var refused = Assert.Single(
@@ -7373,7 +7801,7 @@ public sealed class ImplementationFlowTests
 
             // The update's entry: done, and the piece it placed is the settled item, under paths of its own - never the
             // one the check refused.
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
             var entry = Assert.Single(updates.Updates);
 
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
@@ -7407,6 +7835,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "four", owned: "src/shared/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7430,6 +7859,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its view ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "four", owned: "src/four/**", reuses: "src/tool.cs")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7489,6 +7919,7 @@ public sealed class ImplementationFlowTests
 
             var given = Assert.Single(kit.Agents.Of("planner"), visit => visit.Prompt.Contains("found what does not pass as the round opens", StringComparison.Ordinal));
 
+            Assert.Contains("a plan check, 'rounds#2.item-check', found what does not pass as the round opens:", given.Prompt, StringComparison.Ordinal);
             Assert.Contains("work items 'three' and 'four' both own", given.Prompt, StringComparison.Ordinal);
 
             // The settled plan is approved; the check runs again on the list as it now is, and passes; the round builds
@@ -7496,10 +7927,10 @@ public sealed class ImplementationFlowTests
             _ = await AnswerOneAsync(kit, settled.Id, "approve");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                 () => $"{Shown(kit)}");
 
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.DoesNotContain(flow.Steps, step => step.Step.EndsWith(".fold", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Failed));
 
@@ -7518,7 +7949,7 @@ public sealed class ImplementationFlowTests
 
             // The updates the run took: the amendment, owed to the round that opened next, and the plan check's, raised
             // as the round opened - its cause the check that found what does not pass, with its problems.
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
 
             Assert.Equal([("amendment", "done"), ("planCheck", "done")], [.. updates.Updates.Select(update => (update.Cause, update.State))]);
 
@@ -7565,6 +7996,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**"), One(name: "three", owned: "src/three/**")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7582,10 +8014,10 @@ public sealed class ImplementationFlowTests
 
                     agents.Queue(
                         "auditor",
-                        // The first round's audit: not clean, and the second round is its items. The third round's: not
-                        // clean with nothing more to build, so the loop asks at its bound once that round has ended.
+                        // The first round's audit: not clean, and the second round is its items. The third round's: work
+                        // left still, so the loop asks at its bound once that round has ended.
                         Completed(SelfAudit(clean: false, items: [One(name: "two", owned: "src/two/**")])),
-                        Completed(SelfAudit(clean: false, items: [])));
+                        Completed(SelfAudit(clean: false, items: [One(name: "left", owned: "src/left/**")])));
 
                     // The second round's audit is the gate the amendment is made at; the run's write-down is held at its
                     // handoff.
@@ -7623,7 +8055,7 @@ public sealed class ImplementationFlowTests
 
             // The update is done while the second round still stands at its audit, and the run is given its third round.
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u1") is { State: "done", AddedIteration: "rounds#3" },
+                () => kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u1") is { State: "done", AddedIteration: "rounds#3" },
                 () => $"{Shown(kit)}");
 
             // The second round's audit concludes clean: the loop would end, and runs its third round instead - the one the
@@ -7663,7 +8095,7 @@ public sealed class ImplementationFlowTests
             _ = await tail;
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                 () => $"{Shown(kit)}");
 
             // To a run that has ended: nothing left to go back to.
@@ -7675,14 +8107,14 @@ public sealed class ImplementationFlowTests
             // The run took one amendment, and it was given the third round: every round built its items - the third the
             // owed item alone - and nothing of the refused ones was recorded, and the report names the round the update
             // was given.
-            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
             Assert.Equal(3, kit.Agents.Of("implementer").Count);
             Assert.Equal(3, flow.Steps.Count(step => step.Instance.EndsWith(".implement", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done)));
             Assert.Contains(flow.Steps, step => step.Instance == "rounds#3" && step.State == nameof(FlowInstanceState.Done));
             Assert.Contains(flow.Steps, step => step.Instance == "rounds#3.items" && step.State == nameof(FlowInstanceState.Done));
 
-            var updates = kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())!;
+            var updates = kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())!;
 
             Assert.Equal([("amendment", "done", "rounds#3")], [.. updates.Updates.Select(update => (update.Cause, update.State, update.AddedIteration))]);
 
@@ -7731,16 +8163,16 @@ public sealed class ImplementationFlowTests
             var run = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "backlog=docs/backlog.md");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())?.Open.Any(question => question.Kind == "loopBound") == true
+                () => kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())?.Open.Any(question => question.Kind == "loopBound") == true
                     && kit.Agents.Of("advisor").Count > 0,
                 () =>
                 {
-                    var asked = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf());
+                    var asked = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf());
                     return $"{(run.IsCompletedSuccessfully ? $"{run.Result.ExitCode} {run.Result.Message}" : run.Status.ToString())}"
                         + $" | bound open: {asked?.Open.Any(question => question.Kind == "loopBound")} | advisor asked: {kit.Agents.Of("advisor").Count} | {Shown(kit)}";
                 });
 
-            var open = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open.Single(question => question.Kind == "loopBound");
+            var open = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Single(question => question.Kind == "loopBound");
 
             // The advisor was sought and is still running - held, its asking not ended: what the answer will end.
             Assert.Single(kit.Agents.Of("advisor"));
@@ -7750,11 +8182,11 @@ public sealed class ImplementationFlowTests
             var done = await run;
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The question carries the person's answer, and the advisor's asking was ended by it - a recommendation that
             // never arrived, said as cancelled with the answer that ended it.
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
             var bound = questions.Questions.Single(question => question.Kind == "loopBound");
 
             Assert.Equal(("answered", "accept", "person"), (bound.State, bound.Answers.Single().Answer, bound.Answers.Single().By!.Who));
@@ -7798,7 +8230,7 @@ public sealed class ImplementationFlowTests
             var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.Equal(FlowExit.Paused, paused.ExitCode);
-            var open = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open.Single(question => question.Kind == "loopBound");
+            var open = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Single(question => question.Kind == "loopBound");
             var given = open.Recommendation!;
 
             Assert.True(("given", "advisor", "more") == (given.State, given.By, given.Answer), $"{given.State}: {given.Why}");
@@ -7828,7 +8260,7 @@ public sealed class ImplementationFlowTests
                 {
                     agents.Queue(
                         "advisor",
-                        [.. Enumerable.Repeat(new AgentRunResult(AgentRunStatus.Failed, Error: "the launch ran past its 00:10:00"), 48)]);
+                        [.. Enumerable.Repeat(new AgentRunResult(AgentRunStatus.Failed, Error: "the step ran past its 00:10:00"), 48)]);
                     agents.Queue(
                         "reviewer-correctness",
                         Completed(Review(Finding(severity: "high", production: false))),
@@ -7846,15 +8278,15 @@ public sealed class ImplementationFlowTests
             var held = await StartAsync(other, "request=Ship the orders report.", "preapproved=yes");
 
             Assert.Equal(FlowExit.Paused, held.ExitCode);
-            var notObtained = other.Harness.OrchestrationStore.ReadFlowQuestions(other.RunOf())!.Open.Single(question => question.Kind == "loopBound");
+            var notObtained = other.Harness.OrchestrationStore.ReadSpeltQuestions(other.RunOf())!.Open.Single(question => question.Kind == "loopBound");
 
             Assert.Equal(("notObtained", null), (notObtained.Recommendation!.State, notObtained.Recommendation.Answer));
             Assert.Contains("one was sought and not obtained", notObtained.Recommendation.Why, StringComparison.Ordinal);
-            Assert.Contains("the launch ran past its 00:10:00", notObtained.Recommendation.Why, StringComparison.Ordinal);
+            Assert.Contains("the step ran past its 00:10:00", notObtained.Recommendation.Why, StringComparison.Ordinal);
 
             _ = await AnswerOneAsync(other, notObtained.Id, "accept");
 
-            Assert.Equal(nameof(FlowRunStatus.Done), other.Harness.OrchestrationStore.ReadFlow(other.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), other.Harness.OrchestrationStore.ReadSpeltFlow(other.RunOf())!.Status);
 
             // An entry that names no advisor is never started: every question is recommended before a person is asked
             // it, so the run's start refuses the workflow, naming the block init writes, and nothing of a run is made.
@@ -7871,7 +8303,7 @@ public sealed class ImplementationFlowTests
                 $"the workflow names no advisor; every question the engine raises is recommended by the advisor before a person is asked it, so a workflow a run is started of names one. Write the block init writes at the file's top level - {WorkflowTemplates.ShippedAdvisor} - ",
                 string.Join("\n", refused.Details ?? []),
                 StringComparison.Ordinal);
-            Assert.Null(third.Harness.OrchestrationStore.ReadFlow(third.RunOf()));
+            Assert.Null(third.Harness.OrchestrationStore.ReadSpeltFlow(third.RunOf()));
             Assert.Empty(third.Agents.Of("advisor"));
         }
 
@@ -7919,7 +8351,7 @@ public sealed class ImplementationFlowTests
 
             _ = await AnswerAsync(kit, "approve");
 
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
         }
 
         /// <summary>
@@ -7961,6 +8393,7 @@ public sealed class ImplementationFlowTests
                                 ["done"] = "the report ships; its test holds",
                                 ["source"] = "made",
                                 ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
                                 ["items"] = new JsonArray(One(), One(name: "two", owned: "src/two/**")),
                                 ["scope"] = new JsonArray(
                                     new JsonObject
@@ -7978,10 +8411,10 @@ public sealed class ImplementationFlowTests
 
                     // The first round's implement is held to leave its notes: what the person's question asks is in the
                     // run's records, as every agent's run keeps them.
-                    firstImplement = agents.Hold("implementer", step => step.StepInstance.StartsWith("rounds#1", StringComparison.Ordinal));
+                    firstImplement = agents.Hold("implementer", step => step.StepSpelt().StartsWith("rounds#1", StringComparison.Ordinal));
 
-                    firstAudit = agents.Hold("auditor", step => step.StepInstance.StartsWith("rounds#1.self-audit", StringComparison.Ordinal));
-                    secondAudit = agents.Hold("auditor", step => step.StepInstance.StartsWith("rounds#2.self-audit", StringComparison.Ordinal));
+                    firstAudit = agents.Hold("auditor", step => step.StepSpelt().StartsWith("rounds#1.self-audit", StringComparison.Ordinal));
+                    secondAudit = agents.Hold("auditor", step => step.StepSpelt().StartsWith("rounds#2.self-audit", StringComparison.Ordinal));
 
                     // The reporter's own answers: three statuses, a person's question, and - where the slot holds no key
                     // for its model - the answer a run with no credential gives.
@@ -8014,7 +8447,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains($"question {approval.Id} (pause) since ", atQuestionText, StringComparison.Ordinal);
             Assert.Contains($"answer-orchestrator r1 <answer> --question {approval.Id}", atQuestionText, StringComparison.Ordinal);
             Assert.Contains(
-                "estimate  none: every step instance that is left is of a step that has ended no instance Done in this run",
+                " is of a step that has ended no instance Done in this run",
                 atQuestionText,
                 StringComparison.Ordinal);
             Assert.Equal("The run waits on its approval.", atQuestion.Details!.Single(line => line == "The run waits on its approval."));
@@ -8038,7 +8471,7 @@ public sealed class ImplementationFlowTests
             Assert.StartsWith(kit.RunOf().Directory, asks, StringComparison.Ordinal);
             Assert.Contains($"{Path.DirectorySeparatorChar}asks{Path.DirectorySeparatorChar}", asks, StringComparison.Ordinal);
             Assert.True(File.Exists(Path.Combine(asks, "facts.md")), "the facts as given are kept in the call's own record");
-            Assert.Contains($"Record: {asks}", atQuestion.Details!, StringComparer.Ordinal);
+            Assert.Contains($"record: {asks}", atQuestion.Details!, StringComparer.Ordinal);
 
             // It works: the first round built its item and, the change approved again, the second round is building the
             // ledger. The facts say what is running and when the run may finish - a range now, for a step of what is left
@@ -8074,7 +8507,7 @@ public sealed class ImplementationFlowTests
             _ = await AnswerOneAsync(kit, settle.Id, "approve");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlowUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u1") is { State: "done" },
+                () => kit.Harness.OrchestrationStore.ReadSpeltUpdates(kit.RunOf())?.Updates.FirstOrDefault(update => update.Id == "u1") is { State: "done" },
                 () => $"{Shown(kit)}");
 
             firstAudit.Open(with: Completed(SelfAudit(clean: false, items: [One(name: "two", owned: "src/two/**")])));
@@ -8103,7 +8536,7 @@ public sealed class ImplementationFlowTests
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.ExitCode}: {done.Message} | {Shown(kit)}");
 
             await WhenAsync(
-                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                 () => $"{Shown(kit)}");
 
             // It has ended: no estimate and nothing more can come, the facts saying both, and the reporter's words beside
@@ -8134,7 +8567,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains($"## The question\n\nwhere does the one item live?\n\n## The facts", askVisit.Prompt, StringComparison.Ordinal);
             Assert.Contains(kit.RunOf().Directory, askVisit.Prompt, StringComparison.Ordinal);
 
-            var implement = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps
+            var implement = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps
                 .Single(step => step.Instance.StartsWith("rounds#1", StringComparison.Ordinal) && step.Instance.EndsWith(".implement", StringComparison.Ordinal));
 
             Assert.Contains(
@@ -8160,11 +8593,11 @@ public sealed class ImplementationFlowTests
 
             // The listing holds every question of the run - the approval the change changed and the settle of its plan,
             // both answers of the one and the person's answer of the other - and what became of each.
-            var listed = await kit.Service.QuestionsAsync(kit.Tree.Path, "r1", json: false, Token).WaitAsync(Bound, Token);
+            var listed = await kit.Harness.OrchestratorService.ListAsync(kit.Tree.Path, "r1", steps: false, questions: true, json: false, Token).WaitAsync(Bound, Token);
 
             Assert.Equal(HarnessExit.Success, listed.ExitCode);
             Assert.True(
-                listed.Message == "run 'r1' raised 2 question(s)",
+                (listed.Details ?? []).Count(line => line.StartsWith("  question ", StringComparison.Ordinal)) == 2,
                 $"{listed.Message} | questions: {string.Join(", ", Questions(kit).Questions.Select(question => $"{question.Id}/{question.Kind}/{question.State}/{question.Answers.Count} answer(s)"))}");
 
             var questions = Questions(kit).Questions;
@@ -8176,7 +8609,6 @@ public sealed class ImplementationFlowTests
             Assert.Contains("  answered 'approve' by a person, through answer-orchestrator", listedText, StringComparison.Ordinal);
             Assert.Contains("  answered 'revise' by a person, through answer-orchestrator: \"Also ship the ledger.\"", listedText, StringComparison.Ordinal);
             Assert.Contains($"question {settled.Id} (pause, answered): ", listedText, StringComparison.Ordinal);
-            Assert.Contains($"questions: {kit.RunOf().QuestionsFile}", listedText, StringComparison.Ordinal);
         }
     }
 
@@ -8210,7 +8642,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
-            var spent = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Spent!;
+            var spent = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Spent!;
 
             Assert.True(spent.Usd > 0, $"{spent.Usd}");
             Assert.Null(spent.Uncounted);
@@ -8256,7 +8688,7 @@ public sealed class ImplementationFlowTests
 
             Assert.True(HarnessExit.Success == gone.ExitCode, $"{gone.Message} | {string.Join(" | ", gone.Details ?? [])} | {Shown(third)}");
 
-            var unknown = third.Harness.OrchestrationStore.ReadFlow(third.RunOf())!.Spent!;
+            var unknown = third.Harness.OrchestrationStore.ReadSpeltFlow(third.RunOf())!.Spent!;
 
             Assert.Equal(0, unknown.Usd);
             Assert.Contains($"no price for '{intakes}' (providers 'zai', model '{intakes}': priceInputMiss, priceOutput)", unknown.Uncounted, StringComparison.Ordinal);
@@ -8302,19 +8734,19 @@ public sealed class ImplementationFlowTests
             Assert.Equal(FlowExit.Paused, paused.ExitCode);
 
             // The failed step is put to the person, its question saying what happened.
-            var failure = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open.Single(question => question.Kind == "failure");
+            var failure = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Single(question => question.Kind == "failure");
 
             Assert.Contains("reached its turns", failure.ProblemShown!.Happened, StringComparison.Ordinal);
 
             var retried = await AnswerOneAsync(kit, failure.Id, "retry");
 
             Assert.True(HarnessExit.Success == retried.ExitCode, $"{retried.Message} | {string.Join(" | ", retried.Details ?? [])} | {Shown(kit)}");
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
             // The implementer ran the item, hit its limit three times, and passed on the person's retry.
             Assert.Equal(5, kit.Agents.Of("implementer").Count);
 
-            var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
+            var questions = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!;
 
             Assert.Empty(questions.Open);
             var limits = questions.Questions.Where(question => question.Kind == "turnLimit").ToList();
@@ -8360,7 +8792,7 @@ public sealed class ImplementationFlowTests
                     agents =>
                     {
                         agents.Queue("planner", Completed(Plan(One())));
-                        firstImplement = agents.Hold("implementer", step => step.StepInstance.StartsWith("rounds#1", StringComparison.Ordinal));
+                        firstImplement = agents.Hold("implementer", step => step.StepSpelt().StartsWith("rounds#1", StringComparison.Ordinal));
                         reviewer = agents.Hold("reviewer-correctness");
                     });
 
@@ -8385,7 +8817,7 @@ public sealed class ImplementationFlowTests
                 var pausing = PauseAsync(kit);
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Pause is { CompletedAt: null },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null },
                     () => $"the pause never began | {Shown(kit)}");
 
                 firstImplement.Open();
@@ -8398,22 +8830,22 @@ public sealed class ImplementationFlowTests
                 // The pause answers once its last handoff is written; the session then writes its end, so the run's
                 // standing settles to paused as the driving session ends.
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Paused) },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Paused) },
                     () => Shown(kit));
 
                 var pausedText = string.Join("\n", paused.Details!);
 
-                Assert.Contains($"handoff of {implement.StepInstance}, written by the agent: ", pausedText, StringComparison.Ordinal);
+                Assert.Contains($"handoff of {implement.StepSpelt()}, written by the agent: ", pausedText, StringComparison.Ordinal);
                 Assert.Contains(OrchestratorLayout.HandoffFileName, pausedText, StringComparison.Ordinal);
 
-                var atTheImplement = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
-                var stoppedImplement = atTheImplement.Steps.Single(step => step.Instance == implement.StepInstance);
+                var atTheImplement = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
+                var stoppedImplement = atTheImplement.Steps.Single(step => step.Instance == implement.StepSpelt());
 
                 Assert.Equal((nameof(FlowRunStatus.Paused), "command"), (atTheImplement.Status, atTheImplement.Pause?.Cause));
-                Assert.Equal([implement.StepInstance], atTheImplement.Pause?.Handoffs);
+                Assert.Equal([implement.StepSpelt()], atTheImplement.Pause?.Handoffs);
                 Assert.Equal((nameof(FlowInstanceState.Stopped), "agent", 1), (stoppedImplement.State, stoppedImplement.Handoff?.By, stoppedImplement.Attempt));
 
-                var implementHandoff = kit.RunOf().InstanceHandoffFile(implement.StepInstance, implement.Agent);
+                var implementHandoff = kit.RunOf().InstanceHandoffFile(implement.StepSpelt(), implement.Agent);
 
                 Assert.Equal("Done: the report's shape stands; the seeding is half applied.\n", File.ReadAllText(implementHandoff));
 
@@ -8447,7 +8879,7 @@ public sealed class ImplementationFlowTests
                 var pausingAgain = PauseAsync(kit);
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Pause is { CompletedAt: null, Handoffs: [] },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null, Handoffs: [] },
                     () => $"the second pause never began | {Shown(kit)}");
 
                 reviewer.Open();
@@ -8456,14 +8888,14 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(HarnessExit.Success, pausedAgain.ExitCode);
                 Assert.Contains(
-                    $"handoff of {reading.StepInstance}, written by the engine: ",
+                    $"handoff of {reading.StepSpelt()}, written by the engine: ",
                     string.Join("\n", pausedAgain.Details!),
                     StringComparison.Ordinal);
 
-                var reviewHandoff = kit.RunOf().InstanceHandoffFile(reading.StepInstance, reading.Agent);
+                var reviewHandoff = kit.RunOf().InstanceHandoffFile(reading.StepSpelt(), reading.Agent);
 
                 Assert.Equal("Written by the engine: the agent's answer to its handoff turn held no account.\n", File.ReadAllText(reviewHandoff));
-                Assert.Equal("engine", kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == reading.StepInstance).Handoff?.By);
+                Assert.Equal("engine", kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == reading.StepSpelt()).Handoff?.By);
 
                 var endedAgain = await resumed;
 
@@ -8475,15 +8907,16 @@ public sealed class ImplementationFlowTests
                 Assert.True(HarnessExit.Success == finished.ExitCode, $"{finished.ExitCode}: {finished.Message} | {Shown(kit)}");
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Done) },
                     () => Shown(kit));
 
                 var readAgain = kit.Agents.Of("reviewer-correctness")[1];
 
-                Assert.StartsWith(
-                    "<handoff>\nWritten by the engine: the agent's answer to its handoff turn held no account.\n</handoff>",
-                    readAgain.Prompt,
-                    StringComparison.Ordinal);
+                // A reader's tree is brought to its commit for each attempt, and what the one before wrote there is gone: it is told so.
+                Assert.Matches(
+                    "^<handoff>\nWritten by the engine: the agent's answer to its handoff turn held no account\\.\n\n"
+                        + "Your tree was brought to [0-9a-f]{40} since: what is said here of the files is as they stood before\\.\n</handoff>",
+                    readAgain.Prompt);
             }
 
             // The build: the run pauses while it runs, the engine stays to record it, a resume typed before that is
@@ -8508,7 +8941,7 @@ public sealed class ImplementationFlowTests
 
                 // The run is paused under a completed pause while the build still runs - the engine stays to record it -
                 // and a resume typed before it lives is refused.
-                var whileItBuilds = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var whileItBuilds = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.False(whileItBuilds.Pause?.All);
                 Assert.Equal(["build"], whileItBuilds.MachineStepsRunning());
@@ -8526,11 +8959,11 @@ public sealed class ImplementationFlowTests
                 Assert.Equal(HarnessExit.Cancelled, engineLeft.ExitCode);
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps.Single(step => step.Instance == "build") is { State: nameof(FlowInstanceState.Done) },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.Single(step => step.Instance == "build") is { State: nameof(FlowInstanceState.Done) },
                     () => Shown(kit));
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Paused) },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf()) is { Status: nameof(FlowRunStatus.Paused) },
                     () => Shown(kit));
 
                 var on = await ResumeAsync(kit);
@@ -8559,10 +8992,10 @@ public sealed class ImplementationFlowTests
                 Assert.Equal(HarnessExit.Cancelled, engineLeft.ExitCode);
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps.Single(step => step.Instance == "build") is { State: nameof(FlowInstanceState.Stopped) },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.Single(step => step.Instance == "build") is { State: nameof(FlowInstanceState.Stopped) },
                     () => Shown(kit));
 
-                Assert.True(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Pause?.All is true, "the pause's record does not say the machine steps were stopped");
+                Assert.True(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause?.All is true, "the pause's record does not say the machine steps were stopped");
 
                 build.Open();
 
@@ -8583,7 +9016,7 @@ public sealed class ImplementationFlowTests
                     agents =>
                     {
                         agents.Queue("planner", Completed(Plan(One())));
-                        implement = agents.Hold("implementer", step => step.StepInstance.StartsWith("rounds#1", StringComparison.Ordinal));
+                        implement = agents.Hold("implementer", step => step.StepSpelt().StartsWith("rounds#1", StringComparison.Ordinal));
                     });
 
                 var parked = await StartAsync(kit, "request=Ship the orders report.");
@@ -8598,7 +9031,7 @@ public sealed class ImplementationFlowTests
                 var pausing = PauseAsync(kit);
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Pause is { CompletedAt: null },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null },
                     () => $"the pause never began | {Shown(kit)}");
 
                 var stopping = StopAsync(kit);
@@ -8607,11 +9040,11 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(HarnessExit.Cancelled, stopped.ExitCode);
 
-                var end = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var end = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.Equal(nameof(FlowRunStatus.Stopped), end.Status);
-                Assert.Equal(nameof(FlowInstanceState.Stopped), end.Steps.Single(step => step.Instance == working.StepInstance).State);
-                Assert.False(File.Exists(kit.RunOf().InstanceHandoffFile(working.StepInstance, working.Agent)), "a stop kept a handoff");
+                Assert.Equal(nameof(FlowInstanceState.Stopped), end.Steps.Single(step => step.Instance == working.StepSpelt()).State);
+                Assert.False(File.Exists(kit.RunOf().InstanceHandoffFile(working.StepSpelt(), working.Agent)), "a stop kept a handoff");
 
                 var neverPaused = await pausing;
 
@@ -8644,10 +9077,10 @@ public sealed class ImplementationFlowTests
                 Assert.Equal(HarnessExit.Cancelled, engineLeft.ExitCode);
 
                 await WhenAsync(
-                    () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps.Single(step => step.Instance == "build") is { State: nameof(FlowInstanceState.Stopped) },
+                    () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.Single(step => step.Instance == "build") is { State: nameof(FlowInstanceState.Stopped) },
                     () => Shown(kit));
 
-                var end = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var end = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.Equal((nameof(FlowRunStatus.Paused), true), (end.Status, end.Pause?.All));
 
@@ -8670,13 +9103,10 @@ public sealed class ImplementationFlowTests
         /// A hard stop is gone on from: what it stopped runs again, its next attempt given the handoff the engine wrote of
         /// the attempt the stop cut off. A budget that reaches its reserve while a build runs - the run's second item
         /// reviewed as the first's verify builds - spends none of it there and stops nothing: the build runs to its end and
-        /// is recorded, the run pauses and asks, and a grant of more carries it to its end. And a crash - the engine's
-        /// process ended, stood in for by its records stopping at a write - after each kind of write the run makes, a
-        /// raise and a redirect owed among them, is gone on from as the run would have gone on: the questions it answered
-        /// stay answered, what it drew stands, and the mender a red verify owed is raised and its verify green again.
+        /// is recorded, the run pauses and asks, and a grant of more carries it to its end.
         /// </summary>
         [Fact]
-        public async Task AHardStopIsGoneOnFromWithTheHandoffTheEngineWrote_ABudgetReachingItsReserveWhileABuildRuns_SpendsNoneOfIt_StopsNothingAndAsks_AndACrashAfterEachKindOfWrite_IsGoneOnFromAsTheRunWouldHaveGoneOn()
+        public async Task AHardStopIsGoneOnFromWithTheHandoffTheEngineWrote_ABudgetReachingItsReserveWhileABuildRuns_SpendsNoneOfIt_StopsNothingAndAsks()
         {
             // A hard stop, resumed: the implementer the stop cut off runs again, its attempt told what the engine's account
             // of the cut-off attempt held.
@@ -8695,7 +9125,7 @@ public sealed class ImplementationFlowTests
                 Assert.Contains("is stopped", stoppedAt.Message, StringComparison.Ordinal);
                 Assert.Equal(HarnessExit.Cancelled, (await started).ExitCode);
 
-                var stopped = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var stopped = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.Equal(nameof(FlowRunStatus.Stopped), stopped.Status);
                 Assert.Equal(nameof(FlowInstanceState.Stopped), stopped.Steps.Single(step => step.Instance == "rounds#1.items[0].implement").State);
@@ -8705,7 +9135,7 @@ public sealed class ImplementationFlowTests
                 var resumed = await ResumeAsync(kit);
 
                 Assert.True(HarnessExit.Success == resumed.ExitCode, $"{resumed.Message} | {string.Join(" | ", resumed.Details ?? [])} | {Shown(kit)}");
-                Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+                Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
 
                 var attempts = kit.Agents.Of("implementer");
 
@@ -8728,7 +9158,7 @@ public sealed class ImplementationFlowTests
                         agents.ServingModel = ZaiModelOfItsTier;
 
                         // The second item's review scope spends 39.60 USD at its model's price: past the reserve, within the budget.
-                        agents.Usage = request => request.Attempt == 1 && request.AgentDefinition == "review-scope" && request.StepInstance.StartsWith("rounds#1.items[1]")
+                        agents.Usage = request => request.Attempt == 1 && request.AgentDefinition == "review-scope" && request.StepSpelt().StartsWith("rounds#1.items[1]")
                             ? Costing(39.6, ZaiModelOfItsTier(request))
                             : new AgentUsage(1_000, 0, 0, 0, 0, 0);
                     },
@@ -8742,17 +9172,17 @@ public sealed class ImplementationFlowTests
                         return [.. lines[..at], "budget:", "  usd: 40", .. lines[at..]];
                     });
 
-                var secondItem = kit.Agents.Hold("implementer", request => request.StepInstance.StartsWith("rounds#1.items[1]"));
-                var firstsVerify = kit.Steps.Hold("test", run => run.Instance.StartsWith("rounds#1.items[0]"));
+                var secondItem = kit.Agents.Hold("implementer", request => request.StepSpelt().StartsWith("rounds#1.items[1]"));
+                var firstsVerify = kit.Steps.Hold("test", run => run.Spelling.StartsWith("rounds#1.items[0]"));
                 var started = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
                 await WhenAsync(() => kit.Steps.Of("test").Count == 2, () => Shown(kit));
 
                 secondItem.Open();
 
-                await WhenAsync(() => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Pause is { CompletedAt: not null }, () => Shown(kit));
+                await WhenAsync(() => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: not null }, () => Shown(kit));
 
-                var atPause = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var atPause = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.Equal(nameof(FlowRunStatus.Paused), atPause.Status);
                 Assert.Equal("budget", atPause.Pause!.Cause);
@@ -8767,7 +9197,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(FlowExit.Paused, (await started).ExitCode);
 
-                var parked = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var parked = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.Equal(nameof(FlowRunStatus.Paused), parked.Status);
                 Assert.Equal(nameof(FlowInstanceState.Done), parked.Steps.Single(step => step.Instance == "rounds#1.items[0].verify").State);
@@ -8777,131 +9207,29 @@ public sealed class ImplementationFlowTests
                 Assert.NotNull(parked.Spent!.Advice);
                 Assert.Equal(atPause.Spent!.Usd - (atPause.Spent.Advice?.Usd ?? 0), parked.Spent.Usd - (parked.Spent.Advice.Usd ?? 0), 6);
 
-                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
                 // The budget's own question was put to the advisor before the person was left with it, as every question is.
                 Assert.Contains(asked.Recommendation!.State, new[] { "given", "notObtained" });
-                Assert.True(Directory.Exists(Path.Combine(kit.RunOf().Directory, "steps", FlowQuestions.RunsOwn, "advice", "1")), Shown(kit));
+                Assert.True(Directory.Exists(Path.Combine(kit.RunOf().InstanceDirectory(FlowQuestions.RunsOwn, agent: null), "advice", "1")), Shown(kit));
                 Assert.Equal("runBudget", asked.Kind);
-                Assert.Equal(["more", "abort"], asked.Options.Select(option => option.Answer).ToArray());
+                Assert.Equal(["yes", "no", "idea"], asked.Options.Select(option => option.Answer).ToArray());
                 Assert.Contains("of 40.00 USD", asked.ProblemShown!.Happened, StringComparison.Ordinal);
                 Assert.Contains("its reserve of 10% was reached", asked.ProblemShown!.Happened, StringComparison.Ordinal);
 
-                var granted = await AnswerAsync(kit, "more");
+                var granted = await AnswerAsync(kit, "yes");
 
                 Assert.True(HarnessExit.Success == granted.ExitCode, $"{granted.Message} | {string.Join(" | ", granted.Details ?? [])} | {Shown(kit)}");
 
-                var gone = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
+                var gone = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
 
                 Assert.Equal(nameof(FlowRunStatus.Done), gone.Status);
                 Assert.Contains(
-                    "more",
-                    kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions
+                    "yes",
+                    kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions
                         .Single(question => question.Kind == "runBudget").Answers.Select(answer => answer.Answer));
                 Assert.True(gone.Spent!.Usd < 40, $"{gone.Spent.Usd}");
                 Assert.True(File.Exists(kit.RunOf().ReportFile), Shown(kit));
-            }
-
-            // A crash after each kind of write: the engine's process is killed at a write the test names, its session
-            // dying as a process does and its records standing as they were, and the session that answers the run's
-            // question goes on from what stands - the owner the killed process left reclaimed, what it was in flight in
-            // run again - to the very standing the uncut run reached. The arc holds a raise - the plan's approval - and a
-            // redirect owed - the mender a red first verify raises - among the writes it is killed beside.
-            async Task<(string Standing, IReadOnlyList<string> Writes, string Said)> CrashedAsync(int cut)
-            {
-                using var temp = new TempDirectory();
-                var files = new CutFiles(new PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create()), Path.Combine(temp.Path, ".orchestrators", "r1")) { Cut = cut };
-                var kit = await PrepareAsync(
-                    temp,
-                    ground: new Ground(Legs: true),
-                    machine: steps => steps.Answer = run => run.Step.Name == "verify"
-                        ? run.Visit == 1 ? MachineSteps.Red(HarnessExit.CommandFailed, "the report test fails on its frame") : MachineSteps.Green()
-                        : null,
-                    files: files);
-
-                string parked;
-
-                try
-                {
-                    var whole = await StartAsync(kit, "request=Ship the orders report.");
-
-                    Assert.True(FlowExit.Paused == whole.ExitCode, $"cut {cut}: {whole.Message} | {string.Join(" | ", whole.Details ?? [])} | {Shown(kit)}");
-
-                    parked = whole.Message;
-                }
-                catch (CutFiles.Killed)
-                {
-                    // The process the owner names has gone, as the one that died here has: the resume reclaims it.
-                    kit.Harness.OrchestrationStore.WriteOwner(kit.RunOf(), new RunOwner(kit.Harness.Identity.CurrentMachine, int.MaxValue, DateTimeOffset.Now, "gone"));
-
-                    parked = "killed";
-                }
-
-                var writes = files.Writes;
-
-                files.Cut = int.MaxValue;
-
-                // A run killed in flight is gone on with by a resume, which reclaims the owner the killed process left and
-                // runs what it was in flight in again, to park on the run's question; one killed beside a question it
-                // already asked is answered, never resumed, for nothing of it can run until the question is. Either way
-                // the answer carries the run to its end.
-                string gone = "none";
-
-                if (parked == "killed")
-                {
-                    var again = await ResumeAsync(kit);
-
-                    if (FlowExit.Paused != again.ExitCode)
-                    {
-                        Assert.True(
-                            HarnessExit.Refused == again.ExitCode && again.Message.Contains("answer-orchestrator answers it", StringComparison.Ordinal),
-                            $"cut {cut}: {again.Message} | {string.Join(" | ", again.Details ?? [])} | {Shown(kit)}");
-                    }
-
-                    gone = again.Message;
-                }
-
-                var answered = await AnswerAsync(kit, "approve");
-
-                Assert.True(HarnessExit.Success == answered.ExitCode, $"cut {cut} ({gone}): {answered.Message} | {string.Join(" | ", answered.Details ?? [])} | {Shown(kit)}");
-
-                var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!;
-                var questions = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!;
-
-                return ($"{flow.Status} | "
-                    + string.Join(", ", flow.Steps.OrderBy(step => step.Instance, StringComparer.Ordinal).Select(step => $"{step.Instance} {step.State} {step.Failure} {step.HandledBy}"))
-                    + " | " + string.Join(", ", questions.Questions.Select(question => $"{question.Id} {question.State} {string.Join("/", question.Answers.Select(answer => answer.Answer))}")),
-                    writes,
-                    $"parked '{parked}'; gone on with '{gone}'; answered '{answered.Message}'");
-            }
-
-            var (expected, writes, uncutSaid) = await CrashedAsync(int.MaxValue);
-
-            // The uncut run raised the mender for the red first verify - the redirect owed among the writes - and asked
-            // the person to approve its plan, the answer every crash stands beside.
-            Assert.Contains(".mend ", expected, StringComparison.Ordinal);
-            Assert.Contains("q1 answered approve", expected, StringComparison.Ordinal);
-
-            // Each kind of write, crashed after its last: the cut leaves the run's state on disk - a crash before the
-            // state first stood holds nothing to go on from, and the run's own session says so - and every kind that
-            // stands after it is cut at its deepest.
-            var firstState = writes.ToList().IndexOf(OrchestratorLayout.FlowFileName);
-
-            var cuts = writes.Select((name, index) => (name, index))
-                .GroupBy(write => write.name)
-                .Select(group => group.Last().index)
-                .Where(index => index > firstState)
-                .Order()
-                .ToList();
-
-            Assert.True(cuts.Count >= 4, $"{cuts.Count} kinds past the state's first write among {writes.Count} writes: {string.Join(", ", writes)}");
-
-            foreach (var cut in cuts)
-            {
-                var (standing, _, said) = await CrashedAsync(cut);
-
-                Assert.True(string.Equals(expected, standing, StringComparison.Ordinal),
-                    $"a crash after write {cut + 1} of {writes.Count} ({writes[cut]}, the last of its kind) was gone on from otherwise than the run would have gone on ({said}; uncut {uncutSaid}):\nexpected {expected}\nactual   {standing}");
             }
         }
 
@@ -8958,10 +9286,10 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(FlowExit.Paused, paused.ExitCode);
 
-                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
                 Assert.Equal("contextLimit", asked.Kind);
-                Assert.Equal(["retry", "compact", "fail", "abort"], asked.Options.Select(option => option.Answer).ToArray());
+                Assert.Equal(["retry", "compact", "fail", "abort", "idea"], asked.Options.Select(option => option.Answer).ToArray());
                 Assert.Equal("rounds#1.items[0].implement", asked.RaisedBy?.Step?.ToString());
                 Assert.Contains("reached its context", asked.ProblemShown!.Happened, StringComparison.Ordinal);
 
@@ -8987,7 +9315,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
-                var answered = kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions
+                var answered = kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Questions
                     .Single(question => question.Kind == "contextLimit");
 
                 Assert.Equal("answered", answered.State);
@@ -9083,20 +9411,20 @@ public sealed class ImplementationFlowTests
             {
                 var (kit, claude, glm) = await WalkingAsync(
                     declined,
-                    run => run.Model == "claude-sonnet-5-5"
+                    run => run.Model == "claude-sonnet-5-6"
                         ? AgentEndings.Declined("output tokens", "the request asks for more than the model serves", new Masking())
                         : Completed(Implement()));
 
                 var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
-                var plan = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "planning#1.plan");
+                var plan = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "planning#1.plan");
 
                 Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | plan output: {plan.Output?.ToJsonString() ?? "none"} | launched: {string.Join("; ", claude.Launches.Select(run => $"{run.Model}:{run.Output?.Name}"))} + {string.Join("; ", glm.Launches.Select(run => $"{run.Model}:{run.Output?.Name}"))} | {Shown(kit)}");
 
-                Assert.Contains(claude.Launches, run => Serving(run, "claude-sonnet-5-5"));
+                Assert.Contains(claude.Launches, run => Serving(run, "claude-sonnet-5-6"));
                 var moved = Assert.Single(glm.Launches, run => Serving(run, fallback));
 
-                var record = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
+                var record = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
 
                 // The step's own record names both models and the turn each took the serving over from: the decline's
                 // model served the first turn, the fallback the rest.
@@ -9104,7 +9432,7 @@ public sealed class ImplementationFlowTests
                     kit.Harness.FileSystem,
                     Path.Combine(moved.StepDirectory, AgentRunner.ResultFileName))!.Served;
 
-                Assert.Equal([("claude-sonnet-5-5", 1), (fallback, 2)], [.. served.Select(entry => (entry.Model, entry.FromTurn))]);
+                Assert.Equal([("claude-sonnet-5-6", 1), (fallback, 2)], [.. served.Select(entry => (entry.Model, entry.FromTurn))]);
                 Assert.Equal("Done", record.State);
             }
 
@@ -9120,7 +9448,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {string.Join(" | ", paused.Details ?? [])} | {Shown(kit)}");
 
-                var failed = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
+                var failed = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
 
                 Assert.True(nameof(FlowInstanceState.Paused) == failed.State, $"the implement record: {failed.State} {failed.Error} | {Shown(kit)}");
                 Assert.Contains("declined", failed.Error, StringComparison.Ordinal);
@@ -9135,9 +9463,9 @@ public sealed class ImplementationFlowTests
 
                 var both = ended.Served;
 
-                Assert.Equal([("claude-sonnet-5-5", 1), (fallback, 2)], [.. both.Select(entry => (entry.Model, entry.FromTurn))]);
+                Assert.Equal([("claude-sonnet-5-6", 1), (fallback, 2)], [.. both.Select(entry => (entry.Model, entry.FromTurn))]);
 
-                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+                var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
                 Assert.Equal("failure", asked.Kind);
             }
@@ -9148,7 +9476,7 @@ public sealed class ImplementationFlowTests
             {
                 var (kit, claude, glm) = await WalkingAsync(
                     limited,
-                    run => run.Model == "claude-sonnet-5-5"
+                    run => run.Model == "claude-sonnet-5-6"
                         ? AgentEndings.AtLimit("the provider", new AgentAccountLimit(BalanceSpent: true, Key: "ANTHROPIC_API_KEY"), "the balance is spent", new Masking())
                         : Completed(Implement()));
 
@@ -9174,7 +9502,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(FlowExit.Paused, paused.ExitCode);
 
-                var failed = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
+                var failed = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
 
                 Assert.True(nameof(FlowInstanceState.Paused) == failed.State, $"the implement record: {failed.State} {failed.Error} | {Shown(kit)}");
                 Assert.Contains(fallback, failed.Error, StringComparison.Ordinal);
@@ -9214,7 +9542,7 @@ public sealed class ImplementationFlowTests
 
                 Assert.Equal(FlowExit.Paused, refused.ExitCode);
 
-                var failed = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
+                var failed = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
 
                 Assert.Contains("ZAI_API_KEY", failed.Error, StringComparison.Ordinal);
                 Assert.DoesNotContain(glm.Launches, run => run.Output?.Name == "implement");
@@ -9283,25 +9611,99 @@ public sealed class ImplementationFlowTests
             // A safe pause: the run ends 130, no question raised, and the step stands stopped with why it ended.
             Assert.True(HarnessExit.Cancelled == paused.ExitCode, $"{paused.Message} | {string.Join(" | ", paused.Details ?? [])} | {Shown(kit)}");
 
-            var implement = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
+            var implement = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
 
             Assert.True(nameof(FlowInstanceState.Stopped) == implement.State, $"the implement record: {implement.State} {implement.Error} | {Shown(kit)}");
             Assert.Contains("the balance is spent", implement.Error, StringComparison.Ordinal);
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
             // Both models were asked before the walk ran out: the tier's first, then its fallback.
-            Assert.Equal(["claude-sonnet-5-5", fallback], [.. models]);
+            Assert.Equal(["claude-sonnet-5-6", fallback], [.. models]);
 
             var on = await ResumeAsync(kit);
 
             Assert.True(HarnessExit.Success == on.ExitCode, $"{on.Message} | {string.Join(" | ", on.Details ?? [])} | {Shown(kit)}");
 
             // The very step ran again and ended done, and the run with it - the walk served the third asking.
-            var again = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
+            var again = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Instance == "rounds#1.items[0].implement");
 
             Assert.Equal(nameof(FlowInstanceState.Done), again.State);
-            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
             Assert.True(models.Count == 3, $"the implementer was asked {models.Count} times: {string.Join(", ", models)}");
+        }
+    }
+
+    /// <summary>
+    /// A crash - the engine's process ended, stood in for by every write it would make stopping at one - beside each file the
+    /// run writes whole, a row each. A class of its own, and its logs' another, so the shards spread the flow's longest rows.
+    /// </summary>
+    public sealed class CrashesBesideAFile
+    {
+        /// <summary>Each file the arc is cut at, by its name.</summary>
+        public static TheoryData<string> Files =>
+        [
+            OrchestratorLayout.FlowFileName,
+            OrchestratorLayout.WorkflowStatusFileName,
+            OrchestratorLayout.StepRecordFileName,
+            OrchestratorLayout.StepOutputFileName,
+            OrchestratorLayout.PolicyFileName,
+            AdvisorRunner.AskedFileName,
+            ContinuedFrom,
+            ContinuedFrom + TextPagesFreshness.Extension,
+            OrchestratorLayout.ReportFileName,
+            OrchestratorLayout.ReportJsonFileName,
+        ];
+
+        /// <summary>What a conversation begun anew is told of the one before it, kept as a result of a call is.</summary>
+        private static string ContinuedFrom => Path.GetFileName(AgentCallRecords.ResultFile(string.Empty, KeptResults.ContinuationId));
+
+        /// <summary>A crash beside a file the run writes whole is gone on from as the run would have gone on.</summary>
+        [Theory]
+        [MemberData(nameof(Files))]
+        public Task ACrashBesideAFileTheRunWrites_IsGoneOnFromAsTheRunWouldHaveGoneOn(string file) => GoneOnFromAsync(new RunWrite(file, Line: false), LastOf.FirstSession);
+
+        /// <summary>
+        /// Every file the arc is cut at has its row. The uncut run raised the mender for the red first verify - the redirect
+        /// owed among the writes -, asked the person to approve its plan and took the amendment to its end.
+        /// </summary>
+        [Fact]
+        public async Task EveryFileTheArcIsCutAt_HasItsRow()
+        {
+            var uncut = await Uncut.Value;
+
+            Assert.Contains(".mend ", uncut.Standing, StringComparison.Ordinal);
+            Assert.Contains(" answered approve", uncut.Standing, StringComparison.Ordinal);
+            Assert.Contains("u1 amendment done", uncut.Standing, StringComparison.Ordinal);
+
+            await RowsAreWholeAsync(Files.Select(row => (row.Data, LastOf.FirstSession)), line: false);
+        }
+    }
+
+    /// <summary>A crash beside the last line of each log the run keeps, a row each (<see cref="CrashesBesideAFile"/>).</summary>
+    public sealed class CrashesBesideALog
+    {
+        /// <summary>Each log the arc is cut at, by its name, and which of its last lines.</summary>
+        public static TheoryData<string, LastOf> Logs => new()
+        {
+            { OrchestratorLayout.StepsFileName, LastOf.FirstSession },
+            { OrchestratorLayout.StepsFileName, LastOf.WholeRun },
+            { OrchestratorLayout.WorkflowPlanFileName, LastOf.FirstSession },
+            { OrchestratorLayout.WorkflowPlanFileName, LastOf.WholeRun },
+            { OrchestratorLayout.UpdatesFileName, LastOf.WholeRun },
+            { OrchestratorLayout.AffectedTestsFileName, LastOf.WholeRun },
+        };
+
+        /// <summary>A crash beside the last line of a log of the run - of its first session, and of the whole run - is gone on from as the run would have gone on.</summary>
+        [Theory]
+        [MemberData(nameof(Logs))]
+        public Task ACrashBesideTheLastLineOfALog_IsGoneOnFromAsTheRunWouldHaveGoneOn(string log, LastOf last) => GoneOnFromAsync(new RunWrite(log, Line: true), last);
+
+        /// <summary>Every log the arc is cut at has its row, those among them that one step and one command alone write.</summary>
+        [Fact]
+        public async Task EveryLogTheArcIsCutAt_HasItsRow()
+        {
+            Assert.All(WrittenAlike, kind => Assert.Contains(kind.Name, Logs.Select(row => row.Data.Item1)));
+            await RowsAreWholeAsync(Logs.Select(row => row.Data), line: true);
         }
     }
 
@@ -9388,7 +9790,7 @@ public sealed class ImplementationFlowTests
             Assert.True(HarnessExit.Success == second.ExitCode, $"{second.Message} | {Shown(kit)}");
             Assert.Equal("[]", Unsharded(kit, "r2"));
             Assert.All(
-                kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf("r2"))!.Steps.Where(step => step.Step.StartsWith("shard-ways", StringComparison.Ordinal)),
+                kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf("r2"))!.Steps.Where(step => step.Step.StartsWith("shard-ways", StringComparison.Ordinal)),
                 step => Assert.Equal(nameof(FlowInstanceState.Skipped), step.State));
             Assert.Equal((2, 2), (kit.Agents.Of("shard-builder").Count, legs.Asked.Count));
         }
@@ -9539,7 +9941,7 @@ public sealed class ImplementationFlowTests
 
         /// <summary>The ways to split tests that the run was missing as it began.</summary>
         private static string Unsharded(Kit kit, string run)
-            => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf(run))!.Steps.Single(step => step.Instance == "orient").Output!["unsharded"]!.ToJsonString();
+            => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf(run))!.Steps.Single(step => step.Instance == "orient").Output!["unsharded"]!.ToJsonString();
 
         /// <summary>The list of the form <paramref name="tree"/>'s configuration holds for the project's tests on this system; null where it holds none.</summary>
         private static string? ListIn(string tree)

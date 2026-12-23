@@ -38,7 +38,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="platform">This machine.</param>
 /// <param name="store">Reads the record of the agent the step works in.</param>
 /// <param name="fileSystem">Reads and writes the worktree's configuration, and keeps the step's records.</param>
-/// <param name="output">Says a write of the step's ledger the file system refused as its legs' run went.</param>
+/// <param name="output">Says a write of the step's ledger the file system refused as its legs' run began.</param>
 /// <param name="children">Records the group of what the step's legs start bound, while anything is in it.</param>
 /// <param name="tests">Tests the legs.</param>
 /// <param name="isolation">Decides the isolation the work of the step's legs is held inside.</param>
@@ -64,11 +64,11 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
         var file = Path.Combine(tree, HarnessLayout.DirectoryName, HarnessLayout.ConfigFileName);
 
         // Without one of its own, the worktree's legs are run by the main checkout's, which the form is not written into.
-        if (!Files.FileExists(file))
+        if (!Files.IsFileOrUnlooked(file))
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"'{run.Instance}' writes a form into the configuration of the worktree it works in, and '{tree}' has no '{HarnessLayout.ConfigFileRelative}'. Commit that file, and run the step again. No test was run.");
+                $"'{run.Spelling}' writes a form into the configuration of the worktree it works in, and '{tree}' has no '{HarnessLayout.ConfigFileRelative}'. Commit that file, and run the step again. No test was run.");
         }
 
         var before = Files.ReadAllBytes(file);
@@ -78,14 +78,14 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
 
         if (problems.Count > 0)
         {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"'{run.Instance}' cannot keep the form its '{FormKey}' yields: {string.Join("; ", problems)}. No test was run.");
+            throw new HarnessException(HarnessExit.ConfigInvalid, $"'{run.Spelling}' cannot keep the form its '{FormKey}' yields: {string.Join("; ", problems)}. No test was run.");
         }
 
         if (form is null)
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"'{run.Instance}' keeps the form its '{FormKey}' yields, and it yields none: no way was found to split the tests of {Names(legs)}. No test was run.");
+                $"'{run.Spelling}' keeps the form its '{FormKey}' yields, and it yields none: no way was found to split the tests of {Names(legs)}. No test was run.");
         }
 
         var holds = false;
@@ -103,6 +103,7 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
                     Split = ShardSplit.Of(legs.Shards, shard: null, isolated: false, proves: true),
                     ShardsAtOnce = run.Processes,
                     Watch = watch,
+                    WaitsForLocks = true,
                     Isolation = isolation,
                     Priority = PriorityOf(run),
                 },
@@ -121,7 +122,7 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
                 {
                     Stopped = true,
                     ExitCode = HarnessExit.Refused,
-                    Message = $"'{run.Instance}' did not keep its form: none of {Names(legs)} failed, and not each was shown to run in its shards what its whole command does. "
+                    Message = $"'{run.Spelling}' did not keep its form: none of {Names(legs)} failed, and not each was shown to run in its shards what its whole command does. "
                         + $"One that was not run never is, and nor is one whose machine has an older {ToolPackage.Command}.",
                 };
         }
@@ -142,7 +143,7 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
             }
             catch (ConfigException refused)
             {
-                throw new HarnessException(HarnessExit.ConfigInvalid, $"the configuration '{run.Instance}' writes its form into {how}: {refused.Message}", refused);
+                throw new HarnessException(HarnessExit.ConfigInvalid, $"the configuration '{run.Spelling}' writes its form into {how}: {ReportText.Sentence(refused.Message)}", refused);
             }
         }
     }
@@ -167,7 +168,7 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
         {
             return Answered(check, AlikeOf(check, place, context.Config, context.Layout.MainCheckoutRoot)).Problems;
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return [];
         }
@@ -187,14 +188,14 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
         {
             throw new HarnessException(
                 HarnessExit.ConfigInvalid,
-                $"'{run.Instance}' splits tests into as many shards as its '{ShardSplit.ShardsKey}' yields, and it yields '{ReadOf(run, ShardSplit.ShardsKey).AsTemplateText()}': "
+                $"'{run.Spelling}' splits tests into as many shards as its '{ShardSplit.ShardsKey}' yields, and it yields '{ReadOf(run, ShardSplit.ShardsKey).AsTemplateText()}': "
                 + $"it is {ShardSplit.CountAllowed}, and more than {ShardDealer.Fewest}. No test was run.");
         }
 
         return FlowShards.AlikeTo(place.Definition, config, tree, Files, leg, shards)
             ?? throw new HarnessException(
                 HarnessExit.ConfigInvalid,
-                $"'{run.Instance}' splits the tests of the leg its '{LegKey}' yields, and '{leg}' is no leg that runs tests. No test was run.");
+                $"'{run.Spelling}' splits the tests of the leg its '{LegKey}' yields, and '{leg}' is no leg that runs tests. No test was run.");
     }
 
     /// <summary>The form the step's answer gives and everything wrong with it; neither where it gives none.</summary>
@@ -213,7 +214,7 @@ public sealed class ShardFormStepRunner(IHarnessContextLoader contextLoader, IHo
 
             return (form, [.. ConfiguredShardStrategy.Misread(legs.Invocation with { Shard = form })]);
         }
-        catch (HarnessException unread)
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread))
         {
             return (null, [unread.Message]);
         }

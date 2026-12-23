@@ -1,5 +1,7 @@
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
 
@@ -26,12 +28,19 @@ internal static class GitAlternates
     /// line feed that ends it, the one character after it passed; one that begins with <c>#</c> a comment; one that begins with
     /// a double quote and closes it read back as git reads its quoting (<see cref="GitName.Unquoted"/>), any other - one whose
     /// quoting does not read back among them - as it stands, a carriage return before its line feed part of it as git keeps
-    /// it; an empty one passed; and one that is not whole made so from <paramref name="objects"/>.
+    /// it; an empty one passed; and each read from <paramref name="objects"/> where it is relative, as git reads it, never
+    /// trimmed, and made whole by the one reading of a directory (<see cref="PlatformPaths.TryMadeWhole"/>), as git joining
+    /// <c>pack</c> to it reads it: one that reading makes none of is refused, never trimmed into another place - on Windows
+    /// one whose last name ends in a space, whose packs git reads in the directory of that name while Windows reads the
+    /// directory itself without the space, one rooted on no drive (<c>/x/objects</c>, <c>\x\objects</c>), which git takes
+    /// as no relative line and reads on the reading process's current drive, and one on a drive from no root of it
+    /// (<c>C:x\objects</c>), which git reads from that drive's current directory of the reading process - so either names no
+    /// single place: no whole path, read from wherever each program reading it starts.
     /// </summary>
     /// <param name="bytes">The file's bytes.</param>
     /// <param name="objects">The object directory the file is in, whole, as the system names it - each link on its way followed, as git resolves a line from it.</param>
     /// <exception cref="DecoderFallbackException">An entry is no UTF-8.</exception>
-    /// <exception cref="ArgumentException">An entry names no path the system can make whole.</exception>
+    /// <exception cref="ArgumentException">An entry names no place the one reading can make whole, naming it and why.</exception>
     public static IReadOnlyList<string> Named(byte[] bytes, string objects)
     {
         ArgumentNullException.ThrowIfNull(bytes);
@@ -68,7 +77,12 @@ internal static class GitAlternates
 
             if (entry is { Length: > 0 })
             {
-                named.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry, objects)));
+                var windows = OperatingSystem.IsWindows();
+                var read = Path.Combine(objects, entry);
+
+                named.Add(PlatformPaths.TryMadeWhole(read, windows, directory: true, out var whole, out var why)
+                    ? whole
+                    : throw new ArgumentException(PlatformPaths.Untold($"the alternates entry '{entry}'", why)));
             }
         }
 
@@ -175,7 +189,7 @@ internal sealed class GitAlternatesWalk(Func<string, bool> written, Func<string,
                     next = [];
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
             {
                 _reach[at] = new GitAlternatesReach(store, ex.Message.TrimEnd('.'));
                 reached.Enqueue(at);

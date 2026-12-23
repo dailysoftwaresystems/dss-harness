@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -9,6 +10,9 @@ namespace DssHarness.Core.Platform;
 /// <param name="Figure">What it was counted from, as a reader would check it: <c>commit 81 GiB of 113.7 GiB</c>.</param>
 public sealed record MemoryReading(double Percent, string Figure)
 {
+    /// <summary>All the machine could give, in bytes, which the share is of; <see langword="null"/> where it would not say.</summary>
+    public long? Whole { get; init; }
+
     /// <summary>The share to a tenth, as every line and document gives it, a half rounded up.</summary>
     public double Rounded => Math.Round(Percent, 1, MidpointRounding.AwayFromZero);
 
@@ -63,7 +67,7 @@ public sealed class MemoryGauge(IHostPlatform platform, IFileSystem fileSystem) 
                 _ => Mac(),
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is DllNotFoundException or EntryPointNotFoundException)
         {
             return (null, ex.Message.TrimEnd('.'));
         }
@@ -79,7 +83,7 @@ public sealed class MemoryGauge(IHostPlatform platform, IFileSystem fileSystem) 
             return (null, string.Create(CultureInfo.InvariantCulture, $"Windows gave a commit charge of {chargedBytes} bytes against a limit of {limitBytes}"));
         }
 
-        return (new MemoryReading(100.0 * chargedBytes / limitBytes, $"commit {Size(chargedBytes)} of {Size(limitBytes)}"), null);
+        return (new MemoryReading(100.0 * chargedBytes / limitBytes, $"commit {Size(chargedBytes)} of {Size(limitBytes)}") { Whole = (long)Math.Min(limitBytes, long.MaxValue) }, null);
     }
 
     /// <summary>What the kernel counts as not available, from <c>/proc/meminfo</c>.</summary>
@@ -100,7 +104,7 @@ public sealed class MemoryGauge(IHostPlatform platform, IFileSystem fileSystem) 
 
         var used = total.Value - available.Value;
 
-        return (new MemoryReading(100.0 * used / total.Value, $"{DiskSpace.Size(used * 1024)} of {DiskSpace.Size(total.Value * 1024)} not available"), null);
+        return (new MemoryReading(100.0 * used / total.Value, $"{DiskSpace.Size(used * 1024)} of {DiskSpace.Size(total.Value * 1024)} not available") { Whole = total.Value * 1024 }, null);
     }
 
     /// <summary>What the kernel counts as not free, from its free share and the memory the machine has.</summary>
@@ -117,7 +121,7 @@ public sealed class MemoryGauge(IHostPlatform platform, IFileSystem fileSystem) 
             ? string.Create(CultureInfo.InvariantCulture, $"{freePercent}% of {DiskSpace.Size(totalBytes)} free")
             : string.Create(CultureInfo.InvariantCulture, $"{freePercent}% free");
 
-        return (new MemoryReading(100 - freePercent, figure), null);
+        return (new MemoryReading(100 - freePercent, figure) { Whole = totalBytes > 0 ? totalBytes : null }, null);
     }
 
     /// <summary>A count of bytes as a line gives it, one too large to name as a size named as the largest.</summary>
@@ -138,7 +142,7 @@ public sealed class MemoryGauge(IHostPlatform platform, IFileSystem fileSystem) 
 
         var values = new List<long?>();
 
-        foreach (var line in meminfo.Split('\n'))
+        foreach (var line in Processes.LineSplitter.LinesOf(meminfo))
         {
             var colon = line.IndexOf(':', StringComparison.Ordinal);
 

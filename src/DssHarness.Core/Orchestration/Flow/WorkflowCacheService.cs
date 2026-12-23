@@ -9,7 +9,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <summary>What the workflow cache holds, and its pruning: the verbs' answer, said as lines or as JSON.</summary>
 /// <param name="Directory">The cache's own directory, where its entries, blobs and resolutions land.</param>
 /// <param name="Listed">Each entry, as the cache lists it: said one line each (<see cref="WorkflowCacheService.EntryLine"/>).</param>
-/// <param name="Unread">Each file of the cache's own that could not be read, and why.</param>
+/// <param name="Unread">Each file of the cache's own that does not read as it writes it, and why.</param>
 /// <param name="Pruning">What the pruning removed and could not; null for a listing.</param>
 public sealed record WorkflowCacheReport(string Directory, IReadOnlyList<WorkflowCacheListed> Listed, IReadOnlyList<WorkflowCacheUnread> Unread, WorkflowCachePruning? Pruning = null);
 
@@ -20,9 +20,12 @@ public sealed record WorkflowCacheReport(string Directory, IReadOnlyList<Workflo
 /// </summary>
 public interface IWorkflowCacheService : IUseCase
 {
-    /// <summary>Lists the workflow cache: every entry it holds, and every file of its own it could not read.</summary>
+    /// <summary>Lists the workflow cache: every entry it holds, and every file of its own that does not read as it writes it.</summary>
     /// <param name="cancellationToken">Stops the reading.</param>
-    /// <exception cref="HarnessException">No directory of this user's own could be named (<see cref="WorkflowCache.FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// No directory of this user's own could be named (<see cref="WorkflowCache.FailedExit"/>); or the disk would not give
+    /// a record of it (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
     Task<WorkflowCacheReport> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Prunes the entries no run used, and none was fetched, for <paramref name="unusedDays"/> days.</summary>
@@ -30,7 +33,8 @@ public interface IWorkflowCacheService : IUseCase
     /// <param name="cancellationToken">Stops the pruning before it begins.</param>
     /// <exception cref="HarnessException">
     /// The days are below 0 (<see cref="HarnessExit.UsageError"/>), with nothing removed; no directory of this user's own
-    /// could be named, or the lock could not be taken (<see cref="WorkflowCache.FailedExit"/>).
+    /// could be named (<see cref="WorkflowCache.FailedExit"/>); or the cache's lock could not be opened, in the code its
+    /// opening gives; or the disk would not give a record of it (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     Task<WorkflowCacheReport> PruneAsync(int unusedDays, CancellationToken cancellationToken = default);
 }
@@ -76,7 +80,7 @@ public sealed class WorkflowCacheService(WorkflowCache cache, TimeProvider clock
 
     /// <summary>
     /// One entry, one line, as list says it: where it came from, its commit, its files and bytes - and the blobs of it
-    /// not there, where any are not - when it was fetched and last used, and the refs whose newest resolution it is. The
+    /// not there, where any are not, and those that could not be looked at, the first of them named with why - when it was fetched and last used, and the refs whose newest resolution it is. The
     /// commit is named as every message names one (<see cref="ReportText.Commit"/>), and whole where the line is a
     /// --json document's, which carries every value as it is.
     /// </summary>
@@ -90,6 +94,9 @@ public sealed class WorkflowCacheService(WorkflowCache cache, TimeProvider clock
 
         return $"{entry.Repository} at {(wholeCommit ? entry.Commit : ReportText.Commit(entry.Commit))}: {entry.Path} ({ReportText.Counted(entry.Files.Count, "file")}, {listed.Bytes.ToString("N0", CultureInfo.InvariantCulture)} bytes"
             + (listed.Missing > 0 ? $", {ReportText.Counted(listed.Missing, "blob")} of it not there - it is fetched again where a use resolves to it" : string.Empty)
+            + (listed.Unlooked is [var first, ..]
+                ? $", {ReportText.Counted(listed.Unlooked.Count, "blob")} of it that could not be looked at, the first '{first.File}': {first.Why.TrimEnd('.')}"
+                : string.Empty)
             + $", fetched {Day(entry.FetchedAt)}, last used {Day(entry.LastUsedAt)}"
             + string.Concat(listed.Resolutions.Select(resolution => $", the newest resolution of {(resolution.Branch ? "the branch" : "the tag")} {resolution.Ref} on {Day(resolution.ResolvedAt)}"))
             + ")";
@@ -102,9 +109,10 @@ public sealed class WorkflowCacheService(WorkflowCache cache, TimeProvider clock
 public static class WorkflowCacheReports
 {
     /// <summary>
-    /// What workflow-cache reports, naming the cache's directory on every line it ends on: a listing with every file it
-    /// could not read beneath it, and a pruning that did all it was to - one that could not remove or read a file of the
-    /// cache's own is not done, and says each (<see cref="HarnessExit.Incomplete"/>).
+    /// What workflow-cache reports, naming the cache's directory on every line it ends on: a listing, and a pruning that did
+    /// all it was to - a listing beside a file of the cache's own that does not read as it writes it is not done, and says
+    /// each (<see cref="WorkflowCache.FailedExit"/>), and a pruning that could not remove a file or read one so is not done
+    /// either, says each and ends in the code its one owner gives what it met (<see cref="WorkflowCachePruning.ExitCode"/>).
     /// </summary>
     /// <param name="report">What was read or pruned.</param>
     /// <param name="json">Whether to write the result as JSON instead of as lines.</param>
@@ -121,15 +129,14 @@ public static class WorkflowCacheReports
             var outcome = pruning.Whole
                 ? CommandOutcome.Ok(pruned)
                 : CommandOutcome.Failed(
-                    HarnessExit.Incomplete,
+                    pruning.ExitCode,
                     $"{pruned}, and did not finish: "
-                        + string.Join(
-                            ", and ",
-                            new[]
+                        + ReportText.Clauses(new[]
                             {
                                 pruning.NotRemoved.Count == 0 ? null : $"{ReportText.Counted(pruning.NotRemoved.Count, "file")} could not be removed",
                                 pruning.Unread.Count == 0 ? null : $"{ReportText.Counted(pruning.Unread.Count, "file")} of its own could not be read, so no blob was removed",
-                            }.OfType<string>())
+                                pruning.Stopped is { } stopped ? $"it stopped part way: {KnownCauses.MeaningAmong(stopped).Message.TrimEnd('.')}" : null,
+                            }.OfType<string>(), "and")
                         + "; run it again once they can be",
                     [.. notRemoved, .. unread]);
 
@@ -145,7 +152,11 @@ public static class WorkflowCacheReports
             ? $"the workflow cache '{report.Directory}' holds no entry; a remote workflow a use names fills it"
             : $"the workflow cache '{report.Directory}' holds {ReportText.Counted(report.Listed.Count, "entry")}";
 
-        return CommandOutcome.Ok(report.Unread.Count == 0 ? holds : $"{holds}, and {ReportText.Counted(report.Unread.Count, "file")} of its own could not be read") with
+        var listing = report.Unread.Count == 0
+            ? CommandOutcome.Ok(holds)
+            : CommandOutcome.Failed(WorkflowCache.FailedExit, $"{holds}, and {ReportText.Counted(report.Unread.Count, "file")} of its own could not be read");
+
+        return listing with
         {
             Data = json ? [Document(report.Directory, report).ToJsonString(ReportJson.Options)] : [],
             Quiet = json,
@@ -167,12 +178,13 @@ public static class WorkflowCacheReports
         {
             ["cache"] = directory,
             ["entries"] = report is null || report.Pruning is not null ? null : new JsonArray([.. report.Listed.Select(listed => (JsonNode)WorkflowCacheService.EntryLine(listed, wholeCommit: true)!)]),
-            ["unread"] = report is null ? null : Files(report.Unread),
+            ["unread"] = report is null ? null : Files(report.Unread.Select(file => (file.File, file.Why))),
             ["prunedEntries"] = report?.Pruning?.Entries,
             ["prunedBlobs"] = report?.Pruning?.Blobs,
-            ["notRemoved"] = report?.Pruning is { } pruning ? Files(pruning.NotRemoved) : null,
+            ["notRemoved"] = report?.Pruning is { } pruning ? Files(pruning.NotRemoved.Select(file => (file.File, file.Why))) : null,
+            ["stopped"] = report?.Pruning?.Stopped is { } stopped ? KnownCauses.MeaningAmong(stopped).Message : null,
         };
 
-    private static JsonArray Files(IReadOnlyList<WorkflowCacheUnread> files)
+    private static JsonArray Files(IEnumerable<(string File, string Why)> files)
         => new([.. files.Select(file => (JsonNode)new JsonObject { ["file"] = file.File, ["why"] = file.Why })]);
 }

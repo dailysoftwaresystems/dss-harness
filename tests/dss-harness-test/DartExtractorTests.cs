@@ -268,8 +268,8 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
                 new("dart:lib/shapes.dart.Kind.angular", "dart:lib/shapes.dart.Kind.named", CodeEdgeKinds.Calls, 52, CodeConfidences.Exact),
                 new("dart:lib/shapes.dart.Meters.plus", "dart:lib/shapes.dart.Meters", CodeEdgeKinds.Instantiates, 71, CodeConfidences.Exact),
                 new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.ShapeVisitor", CodeEdgeKinds.References, 76, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.Shape.describe", CodeEdgeKinds.Calls, 81, CodeConfidences.Unique),
-                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.ShapeArea.doubled", CodeEdgeKinds.Calls, 83, CodeConfidences.Unique),
+                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.Shape.describe", CodeEdgeKinds.Calls, 81, CodeConfidences.Doubted),
+                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.ShapeArea.doubled", CodeEdgeKinds.Calls, 83, CodeConfidences.Doubted),
             ],
         },
         new("lib/src/base.dart", Base)
@@ -415,6 +415,33 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Equal("lib/k.dart", Assert.Single(extract.Nodes, node => node.Name == "twice").SeenIn?.Whole());
         Assert.Equal(["A"], extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Inherits).Select(reference => reference.Name));
         Assert.True(Assert.Single(extract.Nodes, node => node.Name == "native").Prototype);
+    }
+
+    /// <summary>
+    /// An extension on its own type parameter extends every type that parameter may be: the type its bound names, or the
+    /// language's root type where it has none - so its members are reached from a value of any type - never the parameter's
+    /// name, which no type is.
+    /// </summary>
+    [Fact]
+    public void AnExtensionOnItsOwnTypeParameter_ExtendsItsBound_ElseTheRootType()
+    {
+        var extract = Read("lib/e.dart", """
+            extension Any<T> on T {
+              T also() => this;
+            }
+
+            extension Numbers<T extends num> on T? {
+              T twice() => this! * 2 as T;
+            }
+
+            extension Lists<T> on List<T> {
+              T first2() => this[0];
+            }
+            """);
+
+        Assert.Equal(
+            [("also", "Object"), ("twice", "num"), ("first2", "List")],
+            extract.Nodes.Where(node => node.Extends is not null).Select(node => (node.Name, node.Extends!)));
     }
 
     /// <summary>
@@ -782,10 +809,10 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
 
         Assert.Equal(
             [
-                ("dart:lib/a.dart.Loud.speak", "dart:lib/a.dart.Animal.speak", CodeEdgeKinds.Overrides),
-                ("dart:lib/a.dart.Loud.speak", "dart:lib/a.dart.Animal.speak", CodeEdgeKinds.Calls),
-                ("dart:lib/a.dart.Dog.speak", "dart:lib/a.dart.Loud.speak", CodeEdgeKinds.Overrides),
                 ("dart:lib/a.dart.Dog.go", "dart:lib/ext.dart.Shouting.shout", CodeEdgeKinds.Calls),
+                ("dart:lib/a.dart.Dog.speak", "dart:lib/a.dart.Loud.speak", CodeEdgeKinds.Overrides),
+                ("dart:lib/a.dart.Loud.speak", "dart:lib/a.dart.Animal.speak", CodeEdgeKinds.Calls),
+                ("dart:lib/a.dart.Loud.speak", "dart:lib/a.dart.Animal.speak", CodeEdgeKinds.Overrides),
             ],
             linked.Edges.Where(edge => edge.Kind is CodeEdgeKinds.Overrides or CodeEdgeKinds.Calls).Select(edge => (edge.From, edge.To, edge.Kind)));
     }
@@ -804,9 +831,9 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             ("app/pubspec.yaml", "name: app\ndependencies:\n  shapes:\n    path: ../packages/shapes\n"),
             ("app/lib/main.dart", "import 'package:shapes/shapes.dart';\nvoid main() { Square(); }\n"));
 
-        Assert.Contains(new CodeEdge("file:app/lib/main.dart", "file:packages/shapes/lib/shapes.dart", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("dart:app/lib/main.dart.main", "dart:packages/shapes/lib/src/square.dart.Square", CodeEdgeKinds.Instantiates, 2, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("pubspec:app/pubspec.yaml", "pubspec:packages/shapes/pubspec.yaml", CodeEdgeKinds.ProjectReference, 3, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:app/lib/main.dart", "file:packages/shapes/lib/shapes.dart", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("dart:app/lib/main.dart.main", "dart:packages/shapes/lib/src/square.dart.Square", CodeEdgeKinds.Instantiates, 2, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("pubspec:app/pubspec.yaml", "pubspec:packages/shapes/pubspec.yaml", CodeEdgeKinds.ProjectReference, 3, CodeConfidences.Unique), linked);
     }
 
     /// <summary>
@@ -966,7 +993,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             }
             """));
 
-        Assert.Contains(new CodeEdge("dart:lib/a.dart.B.name", "dart:lib/a.dart.A.name", CodeEdgeKinds.Overrides, 5, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("dart:lib/a.dart.B.name", "dart:lib/a.dart.A.name", CodeEdgeKinds.Overrides, 5, CodeConfidences.Exact), linked);
         Assert.Contains(linked.Edges, edge => edge is { From: "dart:lib/a.dart.B.use", To: "dart:lib/a.dart.A.area", Kind: CodeEdgeKinds.Calls, Confidence: CodeConfidences.Exact });
     }
 
@@ -985,10 +1012,10 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         var noStub = Link(main, io, all, types);
         var withStub = Link(main, io, ("lib/stub.dart", "void make() {}\n"), all, types);
 
-        Assert.Contains(new CodeEdge("dart:lib/main.dart.main", "dart:lib/io.dart.make", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), noStub.Edges);
-        Assert.Contains(new CodeEdge("dart:lib/main.dart.main", "dart:lib/stub.dart.make", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), withStub.Edges);
+        EdgeAssert.Held(new CodeEdge("dart:lib/main.dart.main", "dart:lib/io.dart.make", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), noStub);
+        EdgeAssert.Held(new CodeEdge("dart:lib/main.dart.main", "dart:lib/stub.dart.make", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), withStub);
         Assert.DoesNotContain(withStub.Edges, edge => edge is { From: "dart:lib/main.dart.main", To: "dart:lib/io.dart.make" });
-        Assert.Contains(new CodeEdge("dart:lib/main.dart.main", "dart:lib/src/types.dart.Shown", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Exact), noStub.Edges);
+        EdgeAssert.Held(new CodeEdge("dart:lib/main.dart.main", "dart:lib/src/types.dart.Shown", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Exact), noStub);
         Assert.DoesNotContain(noStub.Edges, edge => edge is { From: "dart:lib/main.dart.main", To: "dart:lib/src/types.dart.Hidden" });
     }
 
@@ -1267,5 +1294,5 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
         => CodeGraphLinker.Link([.. files.Select(file => file.Path.EndsWith("pubspec.yaml", StringComparison.Ordinal)
             ? new CodeGraphFile(file.Path, "pubspec", new PubspecExtractor().Extract(new CodeFileInput(file.Path, file.Text)))
-            : new CodeGraphFile(file.Path, "dart", new DartExtractor().Extract(new CodeFileInput(file.Path, file.Text))))]);
+            : new CodeGraphFile(file.Path, "dart", new DartExtractor().Extract(new CodeFileInput(file.Path, file.Text))))], TreeRoots.Any);
 }

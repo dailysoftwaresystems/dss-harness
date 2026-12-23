@@ -45,7 +45,7 @@ public sealed class OwnProgram : IOwnProgram
             {
                 Assembly.LoadFrom(file);
             }
-            catch (Exception ex) when (ex is BadImageFormatException or IOException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is BadImageFormatException)
             {
                 // Not an assembly - a native library the runtime loads its own way - or one already loaded from elsewhere.
             }
@@ -121,6 +121,9 @@ public sealed class ToolUpdateService(
     private readonly IOwnProgram _program = program;
     private readonly IHostPlatform _platform = platform;
     private readonly IHarnessOutput _output = output;
+
+    /// <summary>Whether this machine is Windows, whose process table and own program spell a path with either slash.</summary>
+    private bool OnWindows => _platform.Current == PlatformId.Windows;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait = wait ?? Task.Delay;
 
     /// <summary>The parts of the update sequence every program's updater shares, run over this service's own collaborators.</summary>
@@ -197,9 +200,9 @@ public sealed class ToolUpdateService(
 
         var move = installed is null ? $"{ToolPackage.Id} {target} was not installed in {kept}" : $"{ToolPackage.Id} in {kept} was not updated from {installed} to {target}";
         var table = await _processes.ReadAsync(cancellationToken).ConfigureAwait(false);
-        var running = _updates.Running(table, one => ToolPackage.IsCommand(one.Name), _process.CurrentId);
+        var running = _updates.Running(table, one => ToolPackage.IsCommand(one.Name, OnWindows), _process.CurrentId);
 
-        if (_platform.Current == PlatformId.Windows && ToolPackage.IsCommand(_program.Path))
+        if (OnWindows && ToolPackage.IsCommand(_program.Path, OnWindows))
         {
             return new CommandOutcome(
                 HarnessExit.Refused,
@@ -330,7 +333,7 @@ public sealed class ToolUpdateService(
         }
 
         // Where this process is the installed tool, its files are about to be replaced under it.
-        if (ToolPackage.IsCommand(_program.Path))
+        if (ToolPackage.IsCommand(_program.Path, OnWindows))
         {
             _program.LoadWhole();
         }
@@ -367,7 +370,7 @@ public sealed class ToolUpdateService(
         {
             var started = _updates.Running(
                 await _processes.ReadAsync(CancellationToken.None).ConfigureAwait(false),
-                one => ToolPackage.IsCommand(one.Name),
+                one => ToolPackage.IsCommand(one.Name, OnWindows),
                 _process.CurrentId);
 
             // dotnet says a feed it did not reach in the machine's own language, with no code a reader could match
@@ -380,7 +383,7 @@ public sealed class ToolUpdateService(
                 HostProbes.Failure($"{doing} failed", ran),
                 [
                     .. Named($"{Count(started, "started")} on this machine while it ran, which is what stops an update:", started),
-                    unknown is null ? $"{ToolPackage.Id} is {listed} since." : $"What is listed there since is not known: {unknown.TrimEnd('.')}.",
+                    unknown is null ? $"{ToolPackage.Id} is {listed} since." : $"What is listed there since is not known: {ReportText.Sentence(unknown)}",
                     .. started.Count > 0 ? new[] { RunAgain } : code == HarnessExit.Incomplete ? new[] { UnfinishedAgain } : [],
                 ]);
         }
@@ -404,7 +407,7 @@ public sealed class ToolUpdateService(
             waited += LooksEvery;
             running = _updates.Running(
                 await _processes.ReadAsync(cancellationToken).ConfigureAwait(false),
-                one => ToolPackage.IsCommand(one.Name),
+                one => ToolPackage.IsCommand(one.Name, OnWindows),
                 _process.CurrentId);
 
             if (running.Count > 0 && waited >= SaidAgainEvery)
@@ -441,7 +444,7 @@ public sealed class ToolUpdateService(
     /// missing from its line, and said to be rather than left to look like a process that was asked nothing.
     /// </summary>
     private static IEnumerable<string> Unread(ProcessTableReading table)
-        => table.Degraded is { } why ? [$"What each was asked could not be read: {why.TrimEnd('.')}."] : [];
+        => table.Degraded is { } why ? [$"What each was asked could not be read: {ReportText.Sentence(why)}"] : [];
 
     /// <summary>Each of <paramref name="running"/> on a line of its own, under <paramref name="heading"/>; nothing where there is none.</summary>
     private static IEnumerable<string> Named(string heading, IReadOnlyList<SampledProcess> running)

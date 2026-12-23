@@ -1,4 +1,7 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 
@@ -53,19 +56,26 @@ public sealed class ShardReportsTests : IDisposable
         Assert.Equal(["first", "second", "first", "second", "near"], Read(_harness.FileSystem).Tests);
     }
 
-    /// <summary>A report that is a link is never read, nor one a link stands on the way to: what is read is what the run wrote.</summary>
+    /// <summary>
+    /// A report that is a link is never read, nor one a link stands on the way to: what is read is what the run wrote. The
+    /// link is the leg's own work, which the one owner of a failure in a leg's place answers as the leg failing, naming it.
+    /// </summary>
     [Fact]
     public void AReportThatIsALink_IsNeverRead()
     {
         var elsewhere = Write("elsewhere/real.xml", "another run's");
 
         Write("results/a.xml", "its own");
-        TestLinks.OrSkip(() => File.CreateSymbolicLink(_temp.Combine("results", "b.xml"), elsewhere));
+        var link = _temp.Combine("results", "b.xml");
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(link, elsewhere));
+        var tests = new List<string>();
 
-        var (tests, problem) = Read(_harness.FileSystem);
+        var raised = Assert.Throws<HarnessException>(() => ShardReports.Read(_harness.FileSystem, Run(), "*.xml", new SourceFiles(_harness.FileSystem, _temp.Path), test => tests.Add(test.Name)));
 
         Assert.Equal(["its own"], tests);
-        Assert.StartsWith("its report 'b.xml' could not be read: ", problem, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.CommandFailed, raised.ExitCode);
+        var met = Assert.IsType<LinkOnTheWayException>(raised.InnerException);
+        Assert.Equal($"What a run of the leg's tests wrote at '{link}' could not be read: {ReportText.Sentence(met.Message)}", raised.Message);
     }
 
     /// <summary>
@@ -144,17 +154,51 @@ public sealed class ShardReportsTests : IDisposable
         Assert.Equal(Path.Combine(tests.Results, "r.xml"), ShardReports.At(tests, below, "web"));
     }
 
-    /// <summary>One report that cannot be opened is said, once, and every other is read all the same.</summary>
+    /// <summary>
+    /// A report the disk would not give is no report the run wrote that could not be read whole: the harness met a file
+    /// failure, and the read ends in its code through the one owner of a failure in a leg's place, naming the report, the
+    /// failure kept as the cause - never said as the leg's tests not known whole.
+    /// </summary>
     [Fact]
-    public void AReportThatCannotBeOpened_IsSaid_AndTheOthersAreRead()
+    public void AReportTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NamingIt()
     {
         Write("results/refused/a.xml", "unread");
         Write("results/z.xml", "read");
+        var tests = new List<string>();
+        var files = new Refusing(_harness.FileSystem, "refused");
 
-        var (tests, problem) = Read(new Refusing(_harness.FileSystem, "refused"));
+        var raised = Assert.Throws<HarnessException>(() => ShardReports.Read(files, Run(), "*.xml", new SourceFiles(files, _temp.Path), test => tests.Add(test.Name)));
 
-        Assert.Equal(["read"], tests);
-        Assert.Equal("its report 'refused/a.xml' could not be read: Access is denied", problem);
+        Assert.Empty(tests);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"What a run of the leg's tests wrote at '{_temp.Combine("results", "refused", "a.xml")}' could not be read: Access is denied."),
+            (raised.ExitCode, raised.Message));
+        Assert.IsType<UnauthorizedAccessException>(raised.InnerException);
+    }
+
+    /// <summary>
+    /// A results directory, or the one file a run says its report is, that could not be looked at is no directory the run
+    /// removed nor a report it did not write: the harness met a file failure, and the read ends in its code, naming it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AResultsDirectoryOrTheOneReport_ThatCouldNotBeLookedAt_EndsInTheCodeOfAFileFailure(bool one)
+    {
+        Write("results/a.xml", "unread");
+        var looked = one ? _temp.Combine("results", "report.xml") : _temp.Combine("results");
+        var files = new UnlookedAt(_harness.FileSystem, looked);
+
+        var raised = Assert.Throws<HarnessException>(() => ShardReports.Read(
+            files,
+            Run() with { Report = one ? looked : null },
+            "*.xml",
+            new SourceFiles(files, _temp.Path),
+            _ => Assert.Fail("No test is read where the harness could not look.")));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"What a run of the leg's tests wrote at '{looked}' could not be read: the device is not ready."),
+            (raised.ExitCode, raised.Message));
     }
 
     /// <summary>
@@ -178,7 +222,10 @@ public sealed class ShardReportsTests : IDisposable
             problem);
     }
 
-    /// <summary>A directory that holds no report, and one that is gone, hold none of the tests that ran.</summary>
+    /// <summary>
+    /// A directory that holds no report, one the run's own work removed, and one it put a file in the place of, hold none of
+    /// the tests that ran: said alike, never a failure of the harness's.
+    /// </summary>
     [Fact]
     public void NoReport_OrNoDirectory_IsSaid()
     {
@@ -188,7 +235,11 @@ public sealed class ShardReportsTests : IDisposable
 
         Directory.Delete(_temp.Combine("results"), recursive: true);
 
-        Assert.NotNull(Read(_harness.FileSystem).Problem);
+        Assert.Equal("it wrote no report of the tests it ran", Read(_harness.FileSystem).Problem);
+
+        _temp.WriteFile("results", "a file\n");
+
+        Assert.Equal("it wrote no report of the tests it ran", Read(_harness.FileSystem).Problem);
     }
 
     public void Dispose() => _temp.Dispose();
@@ -196,7 +247,7 @@ public sealed class ShardReportsTests : IDisposable
     private string Write(string path, string test)
         => _temp.WriteFile(path, $"<testsuite><testcase name=\"{test}\"/></testsuite>");
 
-    private ShardRun Run() => new(new TestCommand("suite", [], new Dictionary<string, string>()), _temp.Combine("results"));
+    private ShardRun Run() => new(new TestCommand("suite", [], new EnvironmentVariables()), _temp.Combine("results"));
 
     private (IReadOnlyList<string> Tests, string? Problem) Read(IFileSystem files, string? report = null)
     {
@@ -209,6 +260,13 @@ public sealed class ShardReportsTests : IDisposable
             test => tests.Add(test.Name));
 
         return (tests, problem);
+    }
+
+    /// <summary>A file system that could not look at what is at one path.</summary>
+    private sealed class UnlookedAt(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string asked)
+            => string.Equals(Path.GetFullPath(asked), Path.GetFullPath(path), StringComparison.Ordinal) ? throw new IOException("the device is not ready") : base.KindOf(asked);
     }
 
     /// <summary>A file system that may not open anything in the directories of one name, which a report is opened through.</summary>

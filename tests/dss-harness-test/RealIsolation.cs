@@ -65,7 +65,9 @@ internal static class RealIsolation
     /// <param name="temp">Where the repository is made.</param>
     /// <param name="home">The home the user's git configuration is read under.</param>
     /// <param name="platform">This machine's isolation, proved.</param>
-    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform)
+    /// <param name="files">What the isolation is told of the machine's files, where a test stands a machine's in; the real ones where left out.</param>
+    /// <param name="windowsProfile">The profile the Windows machine names as its user's, where a test stands a WSL distribution's files in.</param>
+    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null)
     {
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateAgentAsync("a1");
@@ -83,9 +85,15 @@ internal static class RealIsolation
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, kit.Layout.WorkDirectory("a1"), kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            [claude],
-            UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null));
-        var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path));
+            HiddenGround.Of([new HiddenPlace(claude, Directory: true)], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null, new SystemKept(null))));
+        var told = files?.Invoke(kit.Harness.FileSystem) ?? kit.Harness.FileSystem;
+        var isolation = Isolation(platform, kit.Harness.GitClient, told, home.Path, windowsProfile);
+
+        if (windowsProfile is not null)
+        {
+            ground = ground with { Hidden = ground.Hidden with { WindowsUser = await AgentIsolationTests.WindowsUser(told, windowsProfile).OfAsync(config, Token) } };
+        }
+
         var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, launch, Token);
 
         // The launch's client makes Claude Code's own temporary directory, as its other pre-makes are, wherever a mechanism
@@ -100,6 +108,18 @@ internal static class RealIsolation
         var work = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, worktree), kit.Main, Token);
 
         return new StepLaunch(kit, worktree, canary, launch, Assert.IsType<ProcessIsolation>(work.ForProcess)) { ClaudeCode = isolated.ForClaudeCode, Claude = claude, Record = isolated.Record };
+    }
+
+    /// <summary>
+    /// The isolation a test runs over <paramref name="platform"/>'s mechanism with <paramref name="home"/> as the user's
+    /// home: its hidden places read by their one reader with this process's environment and no slot, which these tests
+    /// write none of.
+    /// </summary>
+    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null)
+    {
+        var homed = new HomedPlatform(home);
+
+        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)));
     }
 
     /// <summary>

@@ -190,6 +190,60 @@ public sealed class LegsServiceTests
     }
 
     /// <summary>
+    /// Of two hosts measured together, the first refusing the run and the second's measuring meeting a defect, the check raises
+    /// the defect as it came and warns of the refusal, naming its host: never the refusal raised, the defect said as a warning
+    /// alone. Red where the first refusal is raised whatever the others met.
+    /// </summary>
+    [Fact]
+    public async Task ADefectMeasuringOneHost_IsRaisedBeforeAnothersRefusal_WhichIsWarned()
+    {
+        var refusal = new HarnessException(HarnessExit.Refused, "it has DssHarness 1.3.0, newer than this machine's 1.2.0");
+        var defect = new InvalidOperationException("the measuring's defect");
+        var failing = new List<HostId>();
+
+        var fixture = Create(
+            new() { ["arm"] = HostDoubles.Leg("linux", "arm64") },
+            inspect: host =>
+            {
+                if (host.Kind == HostKind.Local)
+                {
+                    return Measurements[host];
+                }
+
+                failing.Add(host);
+                throw failing.Count == 1 ? refusal : defect;
+            });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => fixture.Service.CheckAsync(Root, null, LegWorkload.BuildAndTest, here: null, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Same(defect, exception);
+        Assert.Equal(2, failing.Count);
+        Assert.Equal(
+            $"legs: WARN - {failing[0]} could not be measured: it has DssHarness 1.3.0, newer than this machine's 1.2.0.",
+            fixture.Error.ToString().TrimEnd());
+    }
+
+    /// <summary>
+    /// A host whose measuring the system aborts - a cancellation nobody gave, on no token - could not be measured: the check
+    /// raises what its measuring raised, never a stop made up in its place, which would end the command as interrupted.
+    /// </summary>
+    [Fact]
+    public async Task AHostWhoseMeasuringTheSystemAborts_RaisesWhatItsMeasuringRaised_NeverAStop()
+    {
+        var aborted = new OperationCanceledException("the system ended the read.");
+
+        var fixture = Create(
+            new() { ["arm"] = HostDoubles.Leg("linux", "arm64") },
+            inspect: host => host.Kind == HostKind.Ssh ? throw aborted : Measurements[host]);
+
+        var exception = await Assert.ThrowsAsync<OperationCanceledException>(
+            () => fixture.Service.CheckAsync(Root, null, LegWorkload.BuildAndTest, here: null, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Same(aborted, exception);
+    }
+
+    /// <summary>
     /// A leg no host MATCHES is a complete answer: the survey looked and says so. A host that could
     /// not be REACHED is not, and 'OK - 6 of 8' differs from 'OK - 8 of 8' only by a number
     /// somebody has to parse out of prose. Incomplete is the code the run verbs already use for
@@ -375,7 +429,7 @@ public sealed class LegsServiceTests
             },
             configure: config => config.BuildConfigs["release"] = new BuildConfiguration(),
             inspect: host => host.Kind == HostKind.Wsl
-                ? Measurements[host] with { DiskImageSpace = new DiskSpace(100L << 30, 200L << 30, "D:\\") }
+                ? Measurements[host] with { DiskImage = new RoomReading.Measured(new DiskSpace(100L << 30, 200L << 30, "D:\\")) }
                 : Measurements[host],
             rooms: (_, path) => path.Contains("release", StringComparison.Ordinal)
                 ? Room(path, exists: true, recorded: 5L << 30, free: 30)
@@ -432,7 +486,8 @@ public sealed class LegsServiceTests
 
     /// <summary>
     /// A WSL distribution's leg whose drive this machine could not measure carries no path to read again, and why, so its
-    /// admission says the room was unread rather than claiming nothing and saying nothing.
+    /// admission says the room was unread rather than claiming nothing and saying nothing - and is placed, said to be
+    /// unchecked there, with why.
     /// </summary>
     [Fact]
     public async Task AWslLegWhoseDriveWasNotMeasured_CarriesWhyToItsAdmission()
@@ -440,7 +495,7 @@ public sealed class LegsServiceTests
         var fixture = Create(
             new() { ["distro"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", BuildSpaceGiB = 4, Wsl = "Ubuntu" } },
             inspect: host => host.Kind == HostKind.Wsl
-                ? Measurements[host] with { DiskImageUnmeasured = "wsl.exe did not say where the disk is" }
+                ? Measurements[host] with { DiskImage = new RoomReading.Unmeasured("wsl.exe did not say where the disk is") }
                 : Measurements[host],
             rooms: (_, path) => Room(path, exists: false, recorded: null, free: 30));
 
@@ -449,6 +504,11 @@ public sealed class LegsServiceTests
         Assert.Equal(
             new RoomNeed(4L << 30, "as its buildSpaceGiB, 4, declares", null, ", where WSL keeps its disk", "wsl.exe did not say where the disk is"),
             Assert.Single(report.Placements).Need);
+        Assert.True(Assert.Single(report.Placements).Runnable);
+        Assert.Contains(
+            "leg 'distro' was placed on wsl Ubuntu without the room checked on this machine's drive where WSL keeps its disk, which could not be measured: wsl.exe did not say where the disk is",
+            fixture.Error.ToString(),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -641,8 +701,8 @@ public sealed class LegsServiceTests
     }
 
     /// <summary>
-    /// Trees beside the main checkout's that could not be listed are said, with why, rather than taken for none: a leg
-    /// whose own tree never built its variant there is then measured by the main checkout's build alone.
+    /// Where not every tree beside the main checkout's could be listed, that is said, with why, rather than taken for none: a
+    /// leg whose own tree never built its variant there is then measured by the listed trees' builds alone.
     /// </summary>
     [Fact]
     public async Task TreesThatCouldNotBeListed_AreSaid_AndTheMainCheckoutsBuildStillCounts()
@@ -658,8 +718,8 @@ public sealed class LegsServiceTests
 
         Assert.False(Assert.Single(report.Placements).Runnable);
         Assert.Contains(
-            "ssh pi: the worktrees beside the main checkout could not be listed, so a leg whose own tree never built its variant there is "
-            + "measured by the main checkout's build alone: the record cannot be read",
+            "ssh pi: not every tree beside the main checkout could be listed, so a leg whose own tree never built its variant there is "
+            + "measured by the listed trees' builds alone: the record cannot be read",
             fixture.Error.ToString(),
             StringComparison.Ordinal);
     }
@@ -762,10 +822,10 @@ public sealed class LegsServiceTests
             },
             configure: config => config.BuildConfigs["release"] = new BuildConfiguration(),
             inspect: host => host.Kind == HostKind.Wsl
-                ? Measurements[host] with { DiskImageSpace = drive }
+                ? Measurements[host] with { DiskImage = new RoomReading.Measured(drive) }
                 : Measurements[host],
             rooms: (host, path) => host.Kind == HostKind.Local
-                ? new BuildDirectoryRoom(path, false, null, drive, null)
+                ? new ReportedBuildRoom(path, false, null, new RoomReading.Measured(drive))
                 : Room(path, exists: false, recorded: null, free: 800));
 
         var report = await fixture.Service.CheckAsync(Root, null, LegWorkload.BuildAndTest, here: null, cancellationToken: TestContext.Current.CancellationToken);
@@ -788,7 +848,7 @@ public sealed class LegsServiceTests
     {
         var fixture = Create(
             new() { ["arm"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "debug", BuildSpaceGiB = 5 } },
-            rooms: (_, path) => new BuildDirectoryRoom(path, false, null, null, "the drive of a UNC path cannot be measured"));
+            rooms: (_, path) => new ReportedBuildRoom(path, false, null, new RoomReading.Unmeasured("the drive of a UNC path cannot be measured")));
 
         var report = await fixture.Service.CheckAsync(Root, null, LegWorkload.BuildAndTest, here: null, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -996,14 +1056,14 @@ public sealed class LegsServiceTests
     }
 
     /// <summary>What a host answers about a build directory: whether it is there, what it recorded, the room on '/'.</summary>
-    private static BuildDirectoryRoom Room(string path, bool exists, long? recorded, long free)
-        => new(path, exists, recorded, new DiskSpace(free << 30, 48L << 30, "/"), null);
+    private static ReportedBuildRoom Room(string path, bool exists, long? recorded, long free)
+        => new(path, exists, recorded, new RoomReading.Measured(new DiskSpace(free << 30, 48L << 30, "/")));
 
     private static Fixture Create(
         Dictionary<string, LegConfig> legs,
         Action<HarnessConfig>? configure = null,
         Func<HostId, HostReport>? inspect = null,
-        Func<HostId, string, BuildDirectoryRoom>? rooms = null,
+        Func<HostId, string, ReportedBuildRoom>? rooms = null,
         KnownTrees? trees = null,
         AdmissionSettings? defaultsAdmission = null,
         AdmissionSettings? localAdmission = null,

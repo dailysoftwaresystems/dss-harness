@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Mutations;
@@ -13,9 +14,12 @@ namespace DssHarness.Tests;
 /// The record of this repository's arms, which prove-affected-tests alone runs: each arm's change, made in memory and asked
 /// of a graph of this tree as the proof asks of a leg's copy (<see cref="ArmChange"/>), selects every unit its C rows and G
 /// rows name - the classes of this suite, listed from the suite itself - with no build and no test run. A row whose test the
-/// change no longer selects goes red here, in the ordinary suite, before the proof is ever run.
+/// change no longer selects goes red here, in the ordinary suite, before the proof is ever run. Beside them, the changes of
+/// this tree only a run decides the tests of - a file read as text, a program started: no reference the compiler bound leads
+/// from them to a test, so they are no arm of the registry, whose changes must select what they redden.
 /// </summary>
-public sealed class AffectedArmsRecordTests
+/// <param name="tree">The graph of this tree every change is asked of: made once for all.</param>
+public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisTree tree) : IClassFixture<AffectedArmsRecordTests.GraphOfThisTree>
 {
     /// <summary>The registry, from the repository's root.</summary>
     public const string Registry = "tests/affected-arms/arms.txt";
@@ -33,7 +37,6 @@ public sealed class AffectedArmsRecordTests
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var root = Prose.RepositoryRoot();
-        var harness = new HarnessFactory();
         var settings = new MutationSettings { Registry = Registry, TextDirectory = TextDirectory };
         var validation = await MutationRegistryValidation.ValidateAsync(
             await File.ReadAllTextAsync(Path.Combine(root, Registry), cancellationToken),
@@ -45,16 +48,6 @@ public sealed class AffectedArmsRecordTests
         Assert.True(validation.Valid, string.Join(Environment.NewLine, validation.Refusal(Registry)));
         Assert.NotEmpty(validation.Registry.Arms);
 
-        using var graph = new TempDirectory();
-        var graphs = new CodebaseGraphService(
-            harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System);
-        var request = new CodebaseGraphSync(
-            new HarnessLayout(root, root),
-            new OrchestratorLayout("affected-arms-record", graph.Path),
-            CodebaseGraphShape.Default,
-            WorktreeSettings.DefaultRoot,
-            Rebuild: false,
-            "the record of this repository's arms");
         var listing = Listing();
         var problems = new List<string>();
 
@@ -65,7 +58,7 @@ public sealed class AffectedArmsRecordTests
                 problems.Add($"arm '{arm.Id}' names its target, runner, cases or diag: this repository's arms are read by prove-affected-tests alone");
             }
 
-            var (made, unmade) = ArmChange.Made(harness.FileSystem, root, arm);
+            var (made, unmade) = ArmChange.Made(tree.Harness.FileSystem, root, arm);
 
             if (unmade is { } why)
             {
@@ -73,7 +66,7 @@ public sealed class AffectedArmsRecordTests
                 continue;
             }
 
-            var ask = await ArmChange.AskAsync(graphs, harness.FileSystem, request, arm.Id, made, Path.Combine(graph.Path, "sides", arm.Id), cancellationToken);
+            var ask = await tree.AskAsync(arm.Id, made);
             var selected = AffectedTests.Units("suite", ask, new XunitShards(), listing);
             var held = selected.Names.Select(Comparable).ToHashSet(StringComparer.Ordinal);
 
@@ -104,6 +97,107 @@ public sealed class AffectedArmsRecordTests
 
         // Each problem whole, one to a line: a list's assertion cuts every item short, and a cut why tells nothing.
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>
+    /// A change whose tests only a run decides chooses none and is said by its own node as one no test is reached from: a template and a
+    /// document a test reads as text, and an option a test sees in what the started tool prints. The suite run whole covers it.
+    /// </summary>
+    /// <param name="site">The file changed.</param>
+    /// <param name="before">What of it is changed, there once.</param>
+    /// <param name="after">What it becomes.</param>
+    /// <param name="node">The node the change is of.</param>
+    [Theory]
+    [InlineData(
+        "src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml",
+        "noTests: 'no work item built in this run kept a test its change affects'",
+        "noTests: 'no work item built in this run kept a test'",
+        "yaml:src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml#steps[9].steps[5].noTests")]
+    [InlineData(
+        "src/DssHarness.Core/Anchors/Templates/anchor-registry.md",
+        "it by its id, for example `{{example}}`.",
+        "it by its id, for example {{example}}.",
+        "markdown:src/DssHarness.Core/Anchors/Templates/anchor-registry.md#{{title}}/How the registries work")]
+    [InlineData(
+        "src/DssHarness.Cli/Commands/UpdateToolCommand.cs",
+        "HelpName = \"directory\",",
+        "HelpName = \"dir\",",
+        "csharp:/dssharness/DssHarness.Cli.Commands.UpdateToolCommand.ToolPathOption")]
+    [InlineData(
+        "docs/architecture.md",
+        "had no start time, when some processes on this machine started, so a process id",
+        "had no start time, when some processes on this machine started, so an id",
+        "markdown:docs/architecture.md#DssHarness architecture/Leg integrity/One run per build directory")]
+    public async Task AChangeOnlyARunTellsTheTestsOf_ChoosesNone_AndIsSaidByName(string site, string before, string after, string node)
+    {
+        var ask = await tree.AskAsync("a-run-decides", [Edited(site, before, after)]);
+
+        Assert.Empty(ask.Answer.Tests);
+        Assert.Equal([(site, node)], ask.Answer.Untested.Select(untested => (untested.Change.Path, untested.Change.Id)));
+    }
+
+    /// <summary>
+    /// A heading of the exit codes' topic chooses the classes whose code calls what renders it (<c>HelpTopics.Render</c>), as the compiler bound
+    /// them, and never the class that reads the topic from the tool it starts: no reference leads there.
+    /// </summary>
+    [Fact]
+    public async Task AHelpHeading_ChoosesTheClassesThatRenderIt_NeverTheOneThatStartsTheTool()
+    {
+        var ask = await tree.AskAsync(
+            "exit-codes-heading",
+            [Edited("src/DssHarness.Core/Help/HelpTopics.Overview.cs", "builder.AppendLine(\"  build, test, run, clean\");", "builder.AppendLine(\"  build, test, run and clean\");")]);
+        var selected = AffectedTests.Units("suite", ask, new XunitShards(), Listing());
+        var classes = selected.Names.Select(Comparable).ToHashSet(StringComparer.Ordinal);
+
+        Assert.False(selected.Whole);
+        Assert.Empty(ask.Answer.Untested);
+        Assert.All(
+            [typeof(HelpTests), typeof(CliEndToEndTests), typeof(MachineWideMutexTests), typeof(HostSecretsStoreTests), typeof(SyncServeHandlerTests), typeof(WorkflowTemplatesTests), typeof(AnchorArmsServiceTests)],
+            (Type rendering) => Assert.Contains(rendering.FullName!, classes));
+        Assert.DoesNotContain(typeof(ExitCodeContractTests).FullName!, classes);
+    }
+
+    /// <summary>The file at <paramref name="site"/> with <paramref name="before"/>, which must stand in it once, made <paramref name="after"/>.</summary>
+    private static ArmFile Edited(string site, string before, string after)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(Prose.RepositoryRoot(), site));
+        var text = Encoding.UTF8.GetString(bytes);
+
+        Assert.Equal(2, text.Split(before).Length);
+
+        return new ArmFile(site, bytes, Encoding.UTF8.GetBytes(text.Replace(before, after, StringComparison.Ordinal)));
+    }
+
+    /// <summary>A graph of this tree, kept in a directory of its own for the changes asked of it.</summary>
+    public sealed class GraphOfThisTree : IDisposable
+    {
+        private readonly TempDirectory _graph = new();
+        private readonly CodebaseGraphService _graphs;
+        private readonly CodebaseGraphSync _request;
+
+        /// <summary>The graph's service over this tree; the graph is made as the first change is asked.</summary>
+        public GraphOfThisTree()
+        {
+            var root = Prose.RepositoryRoot();
+            _graphs = new(
+                Harness.GitClient, Harness.FileSystem, Harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, Harness.Platform, new RunningToolDouble(), Harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(Harness.ProcessRunner, Harness.FileSystem, Harness.OrchestrationStore, TestHost.System));
+            _request = new(
+                new HarnessLayout(root, root),
+                OrchestratorLayout.RecordLessGraph("affected-arms-record", _graph.Path),
+                CodebaseGraphShape.Default,
+                WorktreeSettings.DefaultRoot,
+                Rebuild: false,
+                "the record of this repository's arms");
+        }
+
+        internal HarnessFactory Harness { get; } = new();
+
+        /// <summary>What the change <paramref name="files"/> make, asked as the proof asks it (<see cref="ArmChange.AskAsync"/>), named <paramref name="name"/>.</summary>
+        internal Task<AffectedAsk> AskAsync(string name, IReadOnlyList<ArmFile> files)
+            => ArmChange.AskAsync(_graphs, Harness.FileSystem, _request, name, files, Path.Combine(_graph.Path, "sides", name), programs: false, TestContext.Current.CancellationToken);
+
+        /// <inheritdoc/>
+        public void Dispose() => _graph.Dispose();
     }
 
     /// <summary>

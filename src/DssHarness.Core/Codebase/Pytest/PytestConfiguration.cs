@@ -472,7 +472,7 @@ internal static class PytestConfiguration
                         if (written is null)
                         {
                             // What follows it is read as it - pytest's options among it, whose modules may be any file of the project.
-                            dynamic.Add(new ExtractDynamic(begins + 1, "a string that never closes: the rest of the file is read as it", Unclosed) { Unread = true, ProjectWide = true });
+                            dynamic.Add(new ExtractDynamic(begins + 1, "a string that never closes: the rest of the file is read as it", Unclosed) { Unread = true });
                             return lines.Count;
                         }
 
@@ -517,7 +517,7 @@ internal static class PytestConfiguration
         if (nests.Count > 0)
         {
             // What follows it is read as its value - pytest's options among it, whose modules may be any file of the project.
-            dynamic.Add(new ExtractDynamic(begins + 1, "a bracket that never closes: the rest of the file is read as its value", Unclosed) { Unread = true, ProjectWide = true });
+            dynamic.Add(new ExtractDynamic(begins + 1, "a bracket that never closes: the rest of the file is read as its value", Unclosed) { Unread = true });
         }
 
         return lines.Count;

@@ -28,16 +28,6 @@ public interface ITestShardStrategy
     bool Matches(SplitTests tests);
 
     /// <summary>
-    /// Whether <paramref name="program"/>, by its name, is one whose words <see cref="Matches"/> reads to tell its runner's
-    /// tests: the runner's own program, or one that starts it - a package manager, Node.js, PHP, Python, fvm. Where a word it is given is
-    /// one the shell fills in, which may be any of its commands, such a program is heavy by its name, the safe side
-    /// (<see cref="Execution.HeavyCommands.Read"/>). False for a runner whose tests are a program of their own, known by an
-    /// option only its framework takes whatever it is called, and for one the configuration alone says.
-    /// </summary>
-    /// <param name="program">The program by its name: its last segment, a Windows program's end folded away.</param>
-    bool Reads(string program);
-
-    /// <summary>
     /// Why the leg's tests cannot be run in shards as its command gives them, to end a sentence that names them - an option
     /// that would choose tests again in each shard, or one that has every shard write its report where another writes
     /// its own - or <see langword="null"/> where they can. Known before anything is built.
@@ -185,13 +175,49 @@ public interface ITestShardStrategy
 
     /// <summary>
     /// Which of <paramref name="listing"/>'s units hold <paramref name="test"/>: every unit whose tests would run it, or none
-    /// where none does - which the selection (<c>AffectedTests</c>) takes as a doubt, never a wrong pass. Only a unit of the
+    /// where none is told to - which the selection (<c>AffectedTests</c>) says as a doubt, naming the
+    /// units that may hold it (<see cref="MayHold"/>). Only a unit of the
     /// listing is ever answered, and the rule is the strategy's own: how its runner prints a test, which its listing names.
     /// A strategy that cannot say leaves this default, and the registry test fails it for that.
     /// </summary>
     /// <param name="listing">What the strategy listed of the leg's tests.</param>
     /// <param name="test">A test the codebase graph says a change reaches, with what a runner lists it by.</param>
     IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => [];
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> whose tests the strategy cannot tell, any of which may hold a test the changes
+    /// reach (<paramref name="ask"/>), each with why and what would tell it: each is named on the leg's line, and none
+    /// is chosen for it, as a doubt adds no test. Those told to hold no test the graph knows, where a test reached is held by
+    /// none or the command collects by what the graph does not read (<see cref="CollectsBy"/>) - unless a strategy knows
+    /// more: units it can tell nothing of whatever the test, or that a test no unit holds is in none of its listing.
+    /// </summary>
+    /// <param name="listing">What the strategy listed of the leg's tests.</param>
+    /// <param name="ask">What the changes reach there, and what else the graph knows.</param>
+    IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+
+        return ask.Unheld.Count > 0 || ask.Collects ? ask.UnknownTo(this, listing) : [];
+    }
+
+    /// <summary>
+    /// Whether its units start programs whatever is in them, so one may run code of the tree that is no test the codebase
+    /// graph knows - a C program whose <c>main</c> is the test: the files such a program is made of are carried in the ask then
+    /// (<see cref="AffectedAnswer.Files"/>), a leg of anything changed is built and listed before it is said to
+    /// run nothing (<see cref="AffectedAsk.SelectsNothingOf"/>), and its units are asked of them (<see cref="Reached"/>).
+    /// </summary>
+    bool StartsPrograms => false;
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> that run a program made of a file what the changes reach comes to its end in
+    /// (<see cref="AffectedAnswer.Files"/>), as the leg's build says what each program is made of and links and each unit's own
+    /// command what it starts, and those whose command names a changed file by its path (<see cref="AffectedAnswer.Edited"/>) -
+    /// never by a name alike; with what the two do not say. None, unless a strategy's units start programs
+    /// (<see cref="StartsPrograms"/>).
+    /// </summary>
+    /// <param name="listing">What the strategy listed of the leg's tests.</param>
+    /// <param name="answer">What the changes reach.</param>
+    ProgramsReached Reached(TestListing listing, AffectedAnswer answer) => ProgramsReached.None;
 
     /// <summary>
     /// The test frameworks its runner runs, as the codebase graph names them (<see cref="Codebase.CodeTestFrameworks"/>): a
@@ -202,36 +228,15 @@ public interface ITestShardStrategy
     IReadOnlyList<string> Frameworks => [];
 
     /// <summary>
-    /// Whether its units run programs the codebase graph says are begun at a declaration (<see cref="Codebase.ExtractNode.Entry"/>)
-    /// and nothing says which unit runs which: a program a work item's changes reach then leaves every test of the leg in
-    /// doubt (<see cref="AffectedDoubtKinds.Program"/>). False where its units are tests the graph sees. Every strategy says
-    /// it, for neither answer is the safe one to leave unsaid: true runs more than needed, false may run too little; the
-    /// registry test holds each to its fixture's word (<c>runsPrograms</c>).
-    /// </summary>
-    bool RunsPrograms { get; }
-
-    /// <summary>
     /// The options of <paramref name="tests"/>' command its runner reads that change what it collects as a test in a way the
     /// codebase graph does not read - another configuration or root than the graph reads above each file, a plugin, a naming
     /// rule given on the command line - each as the command gives it; none where it gives none. It only reports what it read:
-    /// the selection makes such a leg's choice a doubt, and the leg runs whole, naming them (<see cref="AffectedTests.WholeBy"/>).
+    /// the selection says it, naming them, and names each unit told to hold no test the graph
+    /// knows (<see cref="MayHold"/>), choosing none for it: the listing is made under them, and holds what they collect.
     /// None, unless a strategy says otherwise.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     IReadOnlyList<string> CollectsBy(SplitTests tests) => [];
-
-    /// <summary>
-    /// What <paramref name="name"/>, a unit named for a work item given alone after the invocation's filter option, chooses of
-    /// <paramref name="listing"/> - what the runner listed of every such name given together - read here as the runner reads
-    /// its filter; or why that is not read here (<see cref="NamedChoice.Unread"/>). Every strategy says it: a name it reads
-    /// that chose nothing is one its runner lists nothing for, said loudly; one it cannot read is said to be not known, with
-    /// why. Asked only of several names whose listing holds something: what one name chose, or names that listed nothing,
-    /// chose, needs no reading.
-    /// </summary>
-    /// <param name="tests">The leg's tests, as the names were listed: their command given every name.</param>
-    /// <param name="listing">What the runner listed of them.</param>
-    /// <param name="name">One of the names, as it was given.</param>
-    NamedChoice Named(SplitTests tests, TestListing listing, string name);
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>
@@ -278,6 +283,72 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyList<ProgramListing>> Programs { get; init; }
         = new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What each unit starts that files of the tree make, where its runner's units start programs
+    /// (<see cref="ITestShardStrategy.StartsPrograms"/>) and the listing is asked for the selection
+    /// (<see cref="SplitTests.ForSelection"/>); nothing for every other.
+    /// </summary>
+    public StartedPrograms Started { get; init; } = StartedPrograms.None;
+
+    /// <summary>
+    /// It with each unit of <paramref name="other"/> - what the same runner listed of the same leg under a filter as a person
+    /// wrote it - that it does not list by name appended, in <paramref name="other"/>'s order, with what <paramref name="other"/>
+    /// says of each (its <see cref="About"/> where that is said unit by unit, the programs it starts) and what the runner
+    /// runs of its own accord for either: a unit its runner lists only where a filter names it is so given as any unit is.
+    /// Linear in the two listings.
+    /// </summary>
+    /// <param name="other">The runner's listing under the filter.</param>
+    /// <exception cref="HarnessException">The two say of their units in different ways, so no one listing holds both.</exception>
+    public TestListing Joined(TestListing other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+
+        var held = Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+        var added = Enumerable.Range(0, other.Units.Count).Where(at => !held.Contains(other.Units[at].Name)).ToList();
+
+        if (added.Count == 0)
+        {
+            return this;
+        }
+
+        if (AboutEachUnit != other.AboutEachUnit)
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                "what its runner listed under the filter as written says of its units otherwise than what it listed without it, so no one listing holds both");
+        }
+
+        var programs = new Dictionary<string, IReadOnlyList<ProgramListing>>(Programs, StringComparer.Ordinal);
+
+        foreach (var at in added)
+        {
+            if (other.Programs.TryGetValue(other.Units[at].Name, out var started))
+            {
+                programs.TryAdd(other.Units[at].Name, started);
+            }
+        }
+
+        var names = added.Select(at => other.Units[at].Name).ToHashSet(StringComparer.Ordinal);
+
+        // Each listing tells the programs again: one of the other's is the one of this that is the same file.
+        var own = Started.Made.Concat(Started.Of.Values.SelectMany(of => of)).DistinctBy(program => program.File, Started.Files).ToDictionary(program => program.File, Started.Files);
+
+        return this with
+        {
+            Units = [.. Units, .. added.Select(at => other.Units[at])],
+            About = AboutEachUnit ? [.. About, .. added.Select(at => other.About[at])] : About,
+            Needed = Needed.Union(other.Needed, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal),
+            Programs = programs,
+            Started = Started with
+            {
+                Of = Started.Of
+                    .Concat(other.Started.Of.Where(unit => names.Contains(unit.Key)).Select(unit => KeyValuePair.Create(unit.Key, (IReadOnlyList<StartedProgram>)[.. unit.Value.Select(program => own.GetValueOrDefault(program.File, program))])))
+                    .ToDictionary(StringComparer.Ordinal),
+                Untold = Started.Untold.Concat(other.Started.Untold.Where(unit => names.Contains(unit.Key))).ToDictionary(StringComparer.Ordinal),
+            },
+        };
+    }
 }
 
 /// <summary>
@@ -341,11 +412,36 @@ public sealed record SplitTests
     /// </summary>
     public required string Tree { get; init; }
 
+    /// <summary>The leg's build directory, whole: what is in it the build made, and no file of the tree; <see langword="null"/> where the leg has none that is known.</summary>
+    public string? BuildDirectory { get; init; }
+
+    /// <summary>
+    /// The programs the leg's build made in the configuration given - each its directory holds where it is
+    /// <see langword="null"/> - with the files each is made of, or why that is not told. Not asked before the leg is built.
+    /// </summary>
+    public Func<string?, Build.CMakePrograms> Programs { get; init; } = _ => Build.CMakePrograms.Untold("nothing says which programs the leg's build makes");
+
+    /// <summary>
+    /// What each compile of the leg's build read, as the build tool that ran it says; <see langword="null"/> where neither ninja
+    /// nor make builds it, and nothing says. Not asked before the leg is built.
+    /// </summary>
+    public Func<CancellationToken, Task<IReadOnlyList<Build.CompiledSource>?>> Compiled { get; init; } = _ => Task.FromResult<IReadOnlyList<Build.CompiledSource>?>(null);
+
+    /// <summary>What the changes reach, where the listing is for the selection (<see cref="ForSelection"/>) and an ask is given.</summary>
+    public AffectedAnswer? Reached { get; init; }
+
     /// <summary>The operating system it starts on, as a configuration names it.</summary>
     public required string Platform { get; init; }
 
     /// <summary>The file system the runner's files are on.</summary>
     public required IFileSystem Files { get; init; }
+
+    /// <summary>
+    /// What the one check these tests are read for has read of the project files beside where they start - each file read
+    /// once for every strategy asked of it (<see cref="Shards.ProjectScripts"/>); <see langword="null"/> where each ask reads
+    /// them anew.
+    /// </summary>
+    public ProjectScripts? ProjectScripts { get; init; }
 
     /// <summary>What a variable of the environment its processes start in holds; <see langword="null"/> where none sets it.</summary>
     public required Func<string, string?> Variable { get; init; }
@@ -450,7 +546,7 @@ public sealed record ShardAnswer(int ExitCode, string Output, string Error)
 {
     /// <summary>What it ended with and the first line it said, for a refusal.</summary>
     public string Said
-        => new[] { Error, Output }.SelectMany(text => text.Split('\n')).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) is { } line
+        => new[] { Error, Output }.SelectMany(Processes.LineSplitter.LinesOf).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) is { } line
             ? $"it exited {ExitCode}: {line}"
             : $"it exited {ExitCode} and said nothing";
 }

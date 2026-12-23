@@ -7,8 +7,11 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
@@ -93,17 +96,28 @@ public sealed record TestRequest
     public Execution.LegCompilers? Compilers { get; init; }
 
     /// <summary>
+    /// The programs the leg's build makes, with the files each is made of, in the configuration given
+    /// (<see cref="CMakeToolchainReader.Programs"/>), read once the leg is built and only where a work item's changes choose
+    /// among its tests. Left out, nothing says them.
+    /// </summary>
+    public Func<string?, CMakePrograms>? Programs { get; init; }
+
+    /// <summary>What each compile of the leg's build read (<see cref="IBuildService.CompiledAsync"/>), read as <see cref="Programs"/> is. Left out, nothing says it.</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<CompiledSource>?>>? Compiled { get; init; }
+
+    /// <summary>
     /// The host's <c>testCores</c>, when it declares one. A remote host rarely has the same core
     /// count as the machine that wrote the configuration, so its own value outranks the default.
     /// </summary>
     public int? HostTestCores { get; init; }
 
     /// <summary>
-    /// What the host the leg runs on gives it, beneath the test invocation's own environment: what the
-    /// host declares under <c>env</c>, with the developer environment the leg's toolchain names set up
-    /// over it.
+    /// What the host the leg runs on gives it, whole (<see cref="Runs.PlacedLeg.LegEnvironment"/>): its environment beneath
+    /// the test invocation's own (<see cref="LegEnvironment.Whole"/>), and what of it is still as configured, which a run
+    /// given the commit hands the test runner through it, beneath the invocation's own environment, as it hands the
+    /// invocation's own env (<see cref="LegEnvironment.HeldAsConfigured"/>, <see cref="TestInvocationResolver.CommandFor"/>).
     /// </summary>
-    public IReadOnlyDictionary<string, string> HostEnvironment { get; init; } = new Dictionary<string, string>();
+    public LegEnvironment LegEnvironment { get; init; } = LegEnvironment.None;
 
     /// <summary>
     /// The filter units the caller asked for, passed through the invocation's <c>filterArg</c> - joined by its
@@ -125,6 +139,16 @@ public sealed record TestRequest
     /// left out too: what they leave out is what reads the copy's own git state, which is not the tree's.
     /// </summary>
     public bool InCopy { get; init; }
+
+    /// <summary>
+    /// Where a leg tool's run of these tests in the tree reads the tree's <see cref="Repository.HarnessLayout.DirectoryName"/>
+    /// from: the commit the tree's HEAD named as a leg tool's call began, before its check, as its copy in the run's own
+    /// place holds it (<see cref="Runs.LegRunRequest.Committed"/>) - its
+    /// runner, the directory it starts in and each word of its line read so (<see cref="Execution.LegPaths.Committed"/>);
+    /// <see langword="null"/> where the tree's own files are read, and for a leg that works in a copy, which a sync gave
+    /// the commit's files.
+    /// </summary>
+    public Repository.CommittedHarness? Committed { get; init; }
 
     /// <summary>Labels the tests to run must carry, as the caller asked for them, passed through the invocation's <c>labelArg</c>.</summary>
     public IReadOnlyList<string> Labels { get; init; } = [];
@@ -151,7 +175,8 @@ public sealed record TestRequest
 
     /// <summary>
     /// What a work item's own changes affect, where the leg runs the units they choose of its tests
-    /// (<see cref="AffectedTests.Units"/>), with those its runner lists for the units named for the item - and not what
+    /// (<see cref="AffectedTests.Units"/>), with those its listing holds of the names named for the item, each found as
+    /// written - and not what
     /// <see cref="Filters"/> name, which is empty then. <see langword="null"/> where the leg runs what its filters choose.
     /// </summary>
     public AffectedAsk? Affected { get; init; }
@@ -166,13 +191,40 @@ public sealed record TestRequest
     public AgainAsk? Again { get; init; }
 
     /// <summary>
+    /// The tests a call named to run on the leg, each as its own listing names it (<see cref="NamedTestsAsk"/>): the leg lists
+    /// its tests on its own build and runs only the units that hold them - or, where its listing holds any name neither as a
+    /// unit's nor as a test's, none of them, its line naming each (<see cref="AffectedTests.Asked"/>). Refused before the build
+    /// where no one strategy serves its runner, or it cannot be given a choice of its tests. <see cref="Filters"/> is empty
+    /// then, and no other ask is given. <see langword="null"/> where no test is named.
+    /// </summary>
+    public NamedTestsAsk? Tests { get; init; }
+
+    /// <summary>
+    /// Whether a call asked for the leg's listing (<see cref="LegListedUnit.Option"/>): the leg lists its tests on its own
+    /// build by the one strategy that serves its runner, as its command runs them, runs none, and its line keeps each unit
+    /// listed with the names its tests are listed by (<see cref="Execution.LegEntry.Listed"/>) - the names a call may give
+    /// as <see cref="Tests"/>. Refused before the build where no one strategy serves its runner, or it cannot be given a
+    /// choice of its tests, and beside anything that chooses among them or splits them.
+    /// </summary>
+    public bool ListTests { get; init; }
+
+    /// <summary>
     /// What the run's work items kept on the leg, where a step runs them together (a <c>test</c> step's <c>filterFrom:
     /// items</c>): the units kept are found by their names in what its runner lists after its build, and run with those its
-    /// runner lists for the units every leg is given, all of them given as a shard of them is (<see cref="AffectedTests.Kept"/>)
+    /// listing holds of the names every leg is given, each found as written, all of them given as a shard of them is (<see cref="AffectedTests.Kept"/>)
     /// - never as its filter, which <see cref="Filters"/> is, empty then. Where it runs whole, its command runs as written.
     /// <see langword="null"/> where the leg runs what its filters, or an ask, choose.
     /// </summary>
     public AffectedTogether? Together { get; init; }
+
+    /// <summary>
+    /// Whether the leg's line keeps every test its reports named, whatever it came to and whatever chooses its tests - a
+    /// work item's changes, units given by name, or none, the leg run whole (<see cref="Execution.LegEntry.Reported"/>): set
+    /// by a work item's own run of its test step (<see cref="LegReported.Option"/> to a host), whose gate judges a test of
+    /// what passed there by how the test itself came out, read by the readers its red is read by. A run under a filter given
+    /// its runner as written keeps them whether or not this is set.
+    /// </summary>
+    public bool EachTest { get; init; }
 
     /// <summary>
     /// Keeps what <see cref="Affected"/> chose of the leg's tests, what <see cref="Together"/> found of them, or what a run
@@ -310,7 +362,8 @@ public sealed class TestService(
     /// <param name="split">How the tests are split into shards; <see langword="null"/> where they are not.</param>
     /// <remarks>
     /// A filter, an exclusion, a label and a shard decide which tests run, so a host that did not get them would
-    /// run a different suite and report its result under the same leg's name. <c>--legs</c> and
+    /// run a different suite and report its result under the same leg's name. Each is one word with its option
+    /// (<see cref="ToolCommandLine.Valued"/>). <c>--legs</c> and
     /// <c>--json</c> are the dispatch's own; the lock and the staging are this machine's decisions
     /// about its own state.
     /// </remarks>
@@ -329,23 +382,21 @@ public sealed class TestService(
         var remote = new List<string>();
 
         // Each unit given, an empty one among them: the host refuses it as this machine does, where left out the host
-        // would run tests nobody asked for under the leg's name. The host joins them as this machine would.
+        // would run tests nobody asked for under the leg's name. The host joins them as this machine would. Each is one
+        // word with its option (ToolCommandLine), so a unit that begins with '-' is the unit there, never an option.
         foreach (var filter in filters)
         {
-            remote.Add("--filter");
-            remote.Add(filter);
+            remote.AddRange(ToolCommandLine.Valued("--filter", filter));
         }
 
         foreach (var exclude in excludes)
         {
-            remote.Add("--exclude");
-            remote.Add(exclude);
+            remote.AddRange(ToolCommandLine.Valued("--exclude", exclude));
         }
 
         foreach (var label in labels)
         {
-            remote.Add("--label");
-            remote.Add(label);
+            remote.AddRange(ToolCommandLine.Valued("--label", label));
         }
 
         if (skipBuild)
@@ -360,11 +411,11 @@ public sealed class TestService(
 
         if (split is not null)
         {
-            remote.AddRange([ShardSplit.ShardsOption, split.Shards.ToString(CultureInfo.InvariantCulture)]);
+            remote.AddRange(ToolCommandLine.Valued(ShardSplit.ShardsOption, split.Shards.ToString(CultureInfo.InvariantCulture)));
 
             if (split.Shard is { } shard)
             {
-                remote.AddRange([ShardSplit.ShardOption, shard.ToString(CultureInfo.InvariantCulture)]);
+                remote.AddRange(ToolCommandLine.Valued(ShardSplit.ShardOption, shard.ToString(CultureInfo.InvariantCulture)));
             }
 
             if (split.Proves)
@@ -397,7 +448,7 @@ public sealed class TestService(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, named, listed) = Command(config, request, built: true);
+        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, listed, under) = Command(config, request, built: true);
 
         if (request.Build is not null && DotnetTest.IsNotHeld(invocation))
         {
@@ -443,7 +494,7 @@ public sealed class TestService(
         var witness = WitnessOf(request, invocation);
 
         // The leg's environment, whole: what the witness judges of, never a shard's, which sets the codes the tests pass over.
-        IReadOnlyDictionary<string, string?> environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
+        IReadOnlyDictionary<string, string?> environment = TestInvocationResolver.EnvironmentFor(request.LegEnvironment.Whole, command.Environment);
 
         // The test applications the leg's build made, as MSBuild said them, where the witness hears it: what each reads beside
         // it is read too as its tests are started - whole, as here, or in shards (DotnetTest.Started).
@@ -478,11 +529,17 @@ public sealed class TestService(
         AffectedLeg? affected = null;
         ShardedLeg? chosen = null;
         string? unchosen = null;
+
+        // Whether what a call asked of the leg - the tests it named, or its listing - could not be done: the leg was asked and
+        // ran none of what it was asked, which fails it, never a leg nobody chose.
+        var undone = false;
         LegShards? unrun = null;
+        IReadOnlyList<LegListedUnit>? listedUnits = null;
+        TestListing? listing = null;
 
         if ((request.Affected is not null || ByName(request) is { Whole: false }) && sharded is { } choosing)
         {
-            (affected, chosen, unchosen, unrun) = await ChooseAsync(sharding, request, choosing, named, Sharded, cancellationToken).ConfigureAwait(false);
+            (affected, chosen, unchosen, unrun) = await ChooseAsync(sharding, request, choosing, under, Sharded, own => listing = own, cancellationToken).ConfigureAwait(false);
         }
         else if (request.Again is { } rerun && sharded is { } listingAgain)
         {
@@ -490,11 +547,23 @@ public sealed class TestService(
             // listing by the rule a test a report named is, and only the units that hold them run.
             (affected, chosen, unchosen, unrun) = await AgainAsync(sharding, request, rerun, listingAgain, Sharded, cancellationToken).ConfigureAwait(false);
         }
+        else if (request.Tests is { } asked && sharded is { } listingNamed)
+        {
+            // The tests a call named: listed on its own build by the strategy that serves its runner, each name matched as it
+            // is written against the listing, and only the units that hold them run.
+            (affected, chosen, unchosen, unrun, undone) = await NamedAsync(sharding, request, asked, listingNamed, Sharded, cancellationToken).ConfigureAwait(false);
+        }
+        else if (request.ListTests && sharded is { } listingAll)
+        {
+            // Its listing, asked by a call: listed on its own build by the strategy that serves its runner, kept on its line,
+            // and none of its tests run.
+            (unchosen, listedUnits, undone) = await ListedAsync(sharding, request, listingAll, Sharded, cancellationToken).ConfigureAwait(false);
+        }
 
         if (affected is not null)
         {
             _fileSystem.CreateDirectory(records.Directory);
-            JsonStateFile.Write(_fileSystem, records.Affected, affected);
+            JsonStateFile.Write(_fileSystem, records.Affected, affected, cancellationToken);
             request.Chose(affected);
         }
 
@@ -506,7 +575,7 @@ public sealed class TestService(
 
         if (plain)
         {
-            command = DotnetTest.Started(command, invocation, _fileSystem, working, applicationsStart, request.TreeRoot, applications, Variables(request.HostEnvironment), HarnessExit.CommandFailed);
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, applicationsStart, request.TreeRoot, applications, Variables(request.LegEnvironment.Whole), HarnessExit.CommandFailed);
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
@@ -518,7 +587,7 @@ public sealed class TestService(
                 applicationsStart,
                 request.TreeRoot,
                 applications,
-                Variables(request.HostEnvironment),
+                Variables(request.LegEnvironment.Whole),
                 Reads,
                 HarnessExit.CommandFailed);
 
@@ -527,6 +596,9 @@ public sealed class TestService(
                 _output.Warn(CommandName, $"{request.Leg}: {writtenOver}");
             }
         }
+
+        // What the leg's tests print is read by, as they run and once they have.
+        IReadOnlyList<IResultParser> Parsers() => PhaseParsers.ForTests(config, command.Program, invocation.Matchers);
 
         // One phase of the tests, started as every other is, with what has MSBuild say what dotnet test runs - into a record of
         // this process's own, readied here before anything is started into it, so nothing an earlier run said is read - and
@@ -543,7 +615,7 @@ public sealed class TestService(
             // their projects name one file for is placed by after it ran.
             witness?.BeginTests(starting.Arguments, atOnce, DotnetTest.ReportsOf(starting, _fileSystem, working, applicationsStart));
 
-            var startedWith = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment);
+            var startedWith = TestInvocationResolver.EnvironmentFor(request.LegEnvironment.Whole, starting.Environment);
 
             // Per process, before it starts: what the response files MSBuild will read hold now is what the witness judges after.
             witness?.Reading(starting.Arguments, working, startedWith);
@@ -569,6 +641,9 @@ public sealed class TestService(
                 // What its tests write to stderr kept apart, for the strategy that reads how a run of them ended there.
                 ErrorsApart = true,
                 SuccessPattern = invocation.SuccessPattern,
+
+                // By the runner the leg names, whatever starts a shard of its tests: as a red run's digest reads it.
+                Reads = Parsers(),
                 StallSeconds = config.Defaults.StallSeconds,
                 TimingPatterns = TimingPatterns(config, request),
                 ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
@@ -584,12 +659,14 @@ public sealed class TestService(
             Strategy = strategy,
             Tests = tests,
             Applications = applications,
-            Variables = Variables(request.HostEnvironment),
+            Variables = Variables(request.LegEnvironment.Whole),
             Started = witness is null ? _ => null : witness.Applications,
             Results = paths.ResultsDirectory!,
             Command = resultsIn,
             Cores = cores.Value,
-            Asked = request.Again?.Names,
+            Asked = request.Again?.Asked,
+            EachTest = request.EachTest,
+            Filtered = Filtered(request).Count > 0,
             Starts = Starts,
 
             // Why the leg's tests prove nothing of its tree is said of all of them together, once.
@@ -638,6 +715,14 @@ public sealed class TestService(
         }
         else
         {
+            // Listed first where each test of it is asked of, so a name its listing gives is found by what its reports say, as in
+            // a leg dealt to shards. One its runner cannot list is told by the names its reports give alone.
+            if (request.EachTest && listing is null && TestShardStrategies.Serving(_strategies, listed()) is [_])
+            {
+                listing = (await OwnListingAsync(sharding, listed(), new ShardSplit(1), Sharded, "it has no listing to give", "to find each test its reports name", string.Empty, cancellationToken).ConfigureAwait(false))
+                    .Match((_, own) => own, _ => (TestListing?)null);
+            }
+
             // The run's own results directory, empty before the runner starts: whatever an earlier run of this phase left
             // there is gone, so a results file read after it is this run's.
             TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
@@ -650,7 +735,11 @@ public sealed class TestService(
                     new TestProcess(
                         await _phaseRunner
                             .RunAsync(
-                                Starts(request.PhaseName, command) with { ProcessSlot = token => request.AdmitUnit(UnitAdmission.HeavyProgram(request.PhaseName), token) },
+                                Starts(request.PhaseName, command) with
+                                {
+                                    ProcessSlot = token => request.AdmitUnit(UnitAdmission.HeavyProgram(request.PhaseName), token),
+                                    Tests = new PhaseTests(LegTestsRun.Whole, ResultsRead),
+                                },
                                 cancellationToken)
                             .ConfigureAwait(false),
                         paths.ResultsDirectory!),
@@ -695,6 +784,8 @@ public sealed class TestService(
 
         // Each file the leg's results read after the run, whole: what its results name, and in shards each report a shard's
         // strategy reads below the leg's results directory - each asked whether a digest the witness holds was made of it.
+        // A path no pattern reads is left out here unsaid, safely: the results' own reading leaves it out and says it
+        // (DeclaredFiles.Unnamed), so these are the very files read, which is all the witness asks of.
         IReadOnlyList<string> ResultsRead()
         {
             IReadOnlyList<string> declared = [.. invocation.Results ?? [], .. shardReports is { } reports ? [$"**/{reports}"] : Array.Empty<string>()];
@@ -711,10 +802,21 @@ public sealed class TestService(
         // Why a pass would prove nothing of the leg's tree - of a split leg as of any other: what MSBuild said of every
         // process of it, held to the leg's own args - of a split leg, as its records are held together: the listing and the
         // whole command each alone, and the shards together where every shard ran here.
+        var refusedAtOnce = DotnetTest.Lost(Met(ReportsAtOnce.Refused), ReportsAtOnce.Refused);
+
+        // Where dotnet test ended red before it came to any test project, it refused to run, and says why itself: said in the
+        // place of what would be read into a run that never was.
+        var refusedToRun = witness is not null && refusedAtOnce is null && split is null
+            && processes is [{ Phase: { Stopped: PhaseStop.None, ExitCode: not 0 } ended }]
+            && witness.NoneCameToRun(request.PhaseName)
+                ? RefusedToRun(ended, Parsers(), new DigestTree(request.TreeRoot, working, _fileSystem, config.Worktrees.Root))
+                : null;
+
         IReadOnlyList<string?> unproved =
         [
             request.Unproved,
-            witness is null || notAdmitted is not null || unchosen is not null ? null
+            refusedToRun is not null ? refusedToRun
+                : witness is null || notAdmitted is not null || unchosen is not null ? null
                 : split is null
                     ? witness.Unproved(request.PhaseName, command.Arguments, environment)
                     : witness.Unproved(
@@ -723,7 +825,7 @@ public sealed class TestService(
                         environment,
                         shards: [.. shards.SelectMany(shard => shard.Processes).Select(process => ShardedTests.PhaseOf(request.PhaseName, process.Results)).Distinct(StringComparer.Ordinal)],
                         everyShardRan: split.Shard is null),
-            DotnetTest.Lost(Met(ReportsAtOnce.Refused), ReportsAtOnce.Refused),
+            refusedAtOnce,
             overwritten,
             // Where they were judged to start before the run, held to where the run's own records say they started.
             witness is null ? null : DotnetTest.Unplaced(command.Arguments, invocation, _fileSystem, working, applicationsStart, witness.StartedElsewhere(working)),
@@ -734,7 +836,7 @@ public sealed class TestService(
         var tested = notAdmitted is { } unadmitted
             ? ReachedVerdict.Of(LegVerdict.NotAdmitted, unadmitted)
             : unchosen is { } none
-            ? ReachedVerdict.Of(LegVerdict.SkippedNotSelected, none)
+            ? ReachedVerdict.Of(undone ? LegVerdict.Failed : LegVerdict.SkippedNotSelected, none)
             : split is null
             ? Explained(processes[0].Phase, command, unproved)
             : Unwitnessed(ShardRan.Together([.. stoppedFirst.Select(part => part.Reached)]), stoppedFirst.Any(part => part.Stopped), unproved);
@@ -772,7 +874,7 @@ public sealed class TestService(
 
         if (reached.Verdict == LegVerdict.Failed)
         {
-            var parsers = PhaseParsers.ForTests(config, command.Program, invocation.Matchers);
+            var parsers = Parsers();
 
             // Of tests in shards, each that did not pass - every process of it, whichever of them failed - and the ranges
             // of the one log that stands for the leg; and the whole command so, where they were held to it.
@@ -800,28 +902,59 @@ public sealed class TestService(
 
         // Every test the run reported red, by its name, however many, where its tests failed and that is its verdict - each
         // part's own reports in shards, read as each shard's were; in one process, the reports of each test its results name.
-        // And of a run again, whatever it came to, how each red test it asked of came out, read from the same reports.
-        var read = split is null && processes.Count > 0 && (reached.Verdict == LegVerdict.Failed || request.Again is not null)
+        // And of a run again, whatever it came to, how each red test it asked of came out, read from the same reports. And of
+        // a run under a filter given its runner as written, whatever it came to, every test its reports named: what that
+        // filter selected, known from its own run, for no listing says it (LegReported). And of a work item's own run, whatever
+        // it came to and whatever it chose of its tests, every test its reports named, the skipped apart (TestRequest.EachTest):
+        // how each test of what it ran came out, for a unit, or the leg whole, that passed says nothing of a test of it its run
+        // skipped.
+        var eachTest = (Filtered(request).Count > 0 || request.EachTest) && processes.Count > 0;
+        var read = split is null && processes.Count > 0 && (reached.Verdict == LegVerdict.Failed || request.Again is not null || eachTest)
             ? await ReadReportsAsync(
                 ResultsRead(),
                 paths.ResultsDirectory!,
                 working,
-                request.Again?.Names,
+                request.Again?.Asked,
                 TestShardStrategies.Serving(_strategies, listed()) is [var serving] ? serving : null,
                 reached.Verdict == LegVerdict.Failed,
+                request.EachTest,
+                listing,
+                Filtered(request).Count > 0,
+                affected is not { Whole: false },
                 () => new RedRunEnded(processes[0].Phase.ProgramExit, processes[0].Phase.Output, command, listed())
                 {
-                    Variables = Variables(request.HostEnvironment)(command),
+                    Variables = Variables(request.LegEnvironment.Whole)(command),
                     Started = witness?.Applications(request.PhaseName),
                 },
                 cancellationToken).ConfigureAwait(false)
-            : ((LegRed Red, IReadOnlyDictionary<string, string> Came)?)null;
-        var redTests = reached.Verdict != LegVerdict.Failed ? null
+            : ((LegRed Red, IReadOnlyDictionary<string, string> Came, LegReported Reported)?)null;
+        // A leg that failed because what it was asked could not be done ran none of its tests, and names none red.
+        var redTests = reached.Verdict != LegVerdict.Failed || undone ? null
             : split is null ? read?.Red ?? new LegRed([], LegRed.NoReport)
             : LegRed.Of(parts.Select(part => (part.Red, part.RedUnread, part.RedBeyond)));
-        var againTests = request.Again is { } askedAgain
-            ? LegAgainTest.Of(askedAgain, affected, split is null ? read?.Came ?? new Dictionary<string, string>() : AgainOutcomes.Together(parts.Select(part => part.Came)))
-            : null;
+        var came = split is null ? read?.Came ?? new Dictionary<string, string>() : AgainOutcomes.Together(parts.Select(part => part.Came));
+        var againTests = request.Again is { } askedAgain ? LegAgainTest.Of(askedAgain, affected, came) : null;
+
+        // Of tests named to run that ran, how each came out, as their reports say it: a name the listing does not hold, or one
+        // its runner says it runs none of, ran nothing, which the choice says.
+        var askedTests = request.Tests is { } namedTests && unchosen is null ? LegAgainTest.Of(namedTests.Tests.Distinct(StringComparer.Ordinal), affected, came) : null;
+
+        // In shards, each shard's reports name what it ran of the units dealt from the listing under the filter, every one only
+        // where each shard ran here and each reported, whole, what it was dealt and failed, if at all, by its red tests alone.
+        // Every one only where each process ended on its own: one a bound stopped may have left tests unreported, whatever its
+        // reports name, and that cause is said first, from the process's own result.
+        var reportedTests = !eachTest ? null
+            : split is null ? read?.Reported is { } once ? once with { Unknown = LegReported.Stopped(processes.Select(process => process.Phase)) ?? once.Unknown ?? LegReported.Unfinished(null, reached.Verdict) } : null
+            : LegReported.Of(
+                shards.SelectMany(shard => shard.Reported),
+                split.Shard is { } alone ? $"only {LegShard.NameOf(alone, split.Asked)} of its shards ran here, the others' tests elsewhere"
+                    : shards.Select(shard => LegReported.Stopped(shard.Processes.Select(process => process.Phase)) ?? shard.RedUnread ?? shard.RedBeyond?.Describe() ?? LegReported.Unfinished(LegShard.NameOf(shard.Fact.Index, shard.Fact.Count), shard.Reached.Verdict)).FirstOrDefault(why => why is not null))
+                .With(request.EachTest ? NamesCame.Together([.. shards.Select(shard => shard.Names).OfType<NamesCame>()], Filtered(request).Count == 0 && split.Shard is null && affected is not { Whole: false }) : null);
+
+        if (reportedTests is not null && Filtered(request).Count > 0)
+        {
+            reportedTests = reportedTests with { Filtered = true };
+        }
 
         var entry = new LegEntry
         {
@@ -829,6 +962,7 @@ public sealed class TestService(
             Verdict = reached.Verdict,
             Detail = reached.Detail,
             Named = reached.Named,
+            Lacks = reached.Lacks,
             Duration = elapsed.Elapsed,
             CommandTime = took,
             Emulated = request.Emulated,
@@ -839,6 +973,9 @@ public sealed class TestService(
             Digest = digest,
             Red = redTests,
             Again = againTests,
+            Asked = askedTests,
+            Reported = reportedTests,
+            Listed = listedUnits,
 
             // What the count belongs to, decided here with the invocation that made it: the report
             // compares it only with the other legs of the same project and test set.
@@ -861,45 +998,58 @@ public sealed class TestService(
     /// What the reports of a leg whose tests ran in one process say, from <paramref name="reports"/> - the files its results
     /// name, whole - each read for every test it names (<see cref="ResultFiles.ReadTests"/>), never through a link: every
     /// test one says red, by its name, its source named as its runner names it from where its tests start; and what each
-    /// says of each test a run again asks of (<see cref="AgainOutcomes.Tell"/>). A file that names no test - a compiler's
+    /// says of each red test a run again asks of, by the name it gives it (<see cref="AgainOutcomes.Tell"/>). A file that names no test - a compiler's
     /// log beside the tests' report - is none of them; one that names tests and could not be read whole says which tests are
-    /// red is not known whole, as one that names a failure by no test its runner can be given does; where none names a
+    /// red is not known whole, as one that names a failure by no test its runner can be given does, while one the harness
+    /// could not read is raised by the one rule of every reader of a leg's reports (<see cref="ShardReports.Unread"/>); where none names a
     /// test, the leg's tests write no report the harness reads, and which are red is not known (<see cref="LegRed.NoReport"/>);
     /// and where the run failed though those read whole name no red test, its failure is none of theirs, and what failed is
     /// not known (<see cref="LegRed.Unexplained"/>); where it failed and they name red tests, whether its runner says its failure
-    /// is theirs alone, by how it ended (<see cref="LegRed.BeyondOfAsync"/>).
+    /// is theirs alone, by how it ended (<see cref="LegRed.BeyondOfAsync"/>). And every test they named, each once, by its name
+    /// (<see cref="LegReported"/>): every one its run ran, unless they are not known whole, its run may have failed beyond
+    /// them, or they name another number than its runner said it collected - the one reader of which tests one process's
+    /// run covers.
     /// </summary>
     /// <param name="reports">The files its results name, whole.</param>
     /// <param name="results">The leg's results directory, which none is read through a link below.</param>
-    /// <param name="start">Where the leg's tests start, which a source file a report names is named from.</param>
-    /// <param name="asked">The names of the red tests a run again asks of; <see langword="null"/> where none.</param>
+    /// <param name="start">Where the leg's tests start, which the source file of a red test a report names is named from.</param>
+    /// <param name="asked">The red tests a run again asks of (<see cref="AgainAsk.Asked"/>); <see langword="null"/> where none.</param>
     /// <param name="strategy">
     /// The one strategy that serves the leg's runner, which says of a report's red words which are failures named by no test
     /// it can be given (<see cref="LegRed.Unnamed"/>): those are no red test, and leave which are red not known whole.
     /// <see langword="null"/> where none does.
     /// </param>
     /// <param name="failed">Whether the run failed.</param>
+    /// <param name="eachName">Whether how each name its runner lists a test by came out is kept (<see cref="LegReported.Listed"/>).</param>
+    /// <param name="listing">What its runner listed of it before it ran; <see langword="null"/> where nothing did.</param>
+    /// <param name="filtered">Whether it ran under a filter given as written.</param>
+    /// <param name="whole">Whether nothing chose among its tests.</param>
     /// <param name="ended">
     /// How its one process ended, and what it was started as, which tests it was dealt not listed: whether its reports hold an
     /// outcome of each test it was to run is told by how many tests they name, each once by its name, beside as many as the
     /// strategy reads that its runner said it collected (<see cref="RedRunEnded.Reported"/>).
     /// </param>
     /// <param name="cancellationToken">Cancels what the strategy reads of the run.</param>
-    private async Task<(LegRed Red, IReadOnlyDictionary<string, string> Came)> ReadReportsAsync(
+    private async Task<(LegRed Red, IReadOnlyDictionary<string, string> Came, LegReported Reported)> ReadReportsAsync(
         IReadOnlyList<string> reports,
         string results,
         string start,
-        IReadOnlySet<string>? asked,
+        AskedTests? asked,
         ITestShardStrategy? strategy,
         bool failed,
+        bool eachName,
+        TestListing? listing,
+        bool filtered,
+        bool whole,
         Func<RedRunEnded> ended,
         CancellationToken cancellationToken)
     {
         var red = new List<LegRedTest>();
+        var listed = eachName && strategy is not null ? new NamesCame(strategy, listing is null ? null : ShardedTests.UnitsOf(listing), filtered) : null;
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
         var sources = new SourceFiles(_fileSystem, start);
         var named = false;
-        var reported = new HashSet<string>(StringComparer.Ordinal);
+        var reported = new List<KeyValuePair<string, bool>>();
         string? unknown = null;
         string? unnamedFirst = null;
 
@@ -912,37 +1062,45 @@ public sealed class TestService(
             {
                 problem = ResultFiles.ReadTests(
                     () => UnfollowedFiles.OpenRead(_fileSystem, results, report),
-                    test =>
+                    told =>
                     {
                         names = true;
 
-                        // Each test once, by its name, however many cases its report holds of it: one failed and torn down
-                        // red is two.
+                        // Its source file named from where the leg's tests start, as a listing names the unit that holds it, so
+                        // its name is one wherever its tree is, and a run again finds it there (AffectedTests.Again).
+                        var test = told.Source is { } source ? told with { Source = sources.Name(source) } : told;
+
+                        // Each test by its name, with whether this case of it ran, however many cases its report holds of
+                        // it - one failed and torn down red is two - kept once (LegReported.Of).
                         if (!test.Loaded)
                         {
-                            reported.Add(test.Full);
+                            reported.Add(new(test.Full, test.Ran || test.Red));
                         }
 
+                        // A run again's red tests are told by the name the report gives each (AgainAsk.Asked).
                         AgainOutcomes.Tell(came, asked, test);
+                        listed?.Tell(test);
 
                         if (!test.Red)
                         {
                             return;
                         }
 
-                        var told = test.Source is { } source ? test with { Source = sources.Name(source) } : test;
-
-                        if (LegRed.Unnamed(told, strategy) is { } unnamed)
+                        if (LegRed.Unnamed(test, strategy) is { } unnamed)
                         {
                             unnamedFirst ??= unnamed;
                         }
                         else
                         {
-                            red.Add(LegRedTest.Of(told));
+                            red.Add(LegRedTest.Of(test));
                         }
                     });
             }
-            catch (Exception ex) when (ex is LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw ShardReports.Unread(ex, report);
+            }
+            catch (NotSupportedException ex)
             {
                 problem = ex.Message.TrimEnd('.');
                 names = true;
@@ -952,16 +1110,20 @@ public sealed class TestService(
 
             if (names && problem is not null)
             {
-                unknown ??= $"its report '{Path.GetRelativePath(results, report).Replace('\\', '/')}' could not be read whole: {problem}";
+                unknown ??= $"its report '{PathContainment.Forward(Path.GetRelativePath(results, report))}' could not be read whole: {problem}";
             }
         }
 
+        var reportedOnce = LegReported.Of(reported, null).With(listed is null ? null : NamesCame.Together([listed], whole && !filtered));
+        var beyond = await LegRed.BeyondOfAsync(null, failed, red.Count > 0, strategy, Ended, cancellationToken).ConfigureAwait(false);
+        var redUnknown = named ? unknown ?? unnamedFirst ?? LegRed.Unexplained(null, failed, red.Count > 0) : null;
+
+        // Each test they named is one its run ran: every one it was to run where they were read whole, its failure, if any,
+        // is their red tests' alone, and they name as many as its runner said it collected.
         return (
-            new LegRed(red, named ? unknown ?? unnamedFirst ?? LegRed.Unexplained(null, failed, red.Count > 0) : LegRed.NoReport)
-            {
-                Beyond = await LegRed.BeyondOfAsync(null, failed, red.Count > 0, strategy, Ended, cancellationToken).ConfigureAwait(false),
-            },
-            came);
+            new LegRed(red, named ? redUnknown : LegRed.NoReport) { Beyond = beyond },
+            came,
+            reportedOnce with { Unknown = !named ? LegReported.NoReport : redUnknown ?? beyond?.Describe() ?? LegReported.Uncollected(reportedOnce.Tests.Count, strategy?.Collected(ended().Output)) });
 
         // How it ended, its reports holding an outcome of each test it was to run where they name as many as its runner said
         // it collected.
@@ -969,7 +1131,7 @@ public sealed class TestService(
         {
             var run = ended();
 
-            return run with { Reported = strategy?.Collected(run.Output) is { } collected ? collected == reported.Count : null };
+            return run with { Reported = strategy?.Collected(run.Output) is { } collected ? collected == reportedOnce.Tests.Count : null };
         }
     }
 
@@ -1018,11 +1180,116 @@ public sealed class TestService(
             Refuse(request, kept);
         }
 
+        if (request.Tests is { } named)
+        {
+            Refuse(request, named);
+        }
+
+        if (request.ListTests)
+        {
+            RefuseBesideAListing(request);
+        }
+
         // A leg given a work item's ask, what the run's work items kept on it, or red tests to run again, is refused nothing
-        // where no one strategy serves it: it runs whole, saying so.
-        if (Command(config, request, built: false).Sharded is { } tests && request.Affected is null && request.Again is null && request.Together is not { Whole: false })
+        // where no one strategy serves it: it runs whole, saying so. A leg given tests by name is refused where none does, or
+        // its runner cannot be given a choice: it takes no named tests, and runs whole only where none is named.
+        if (Command(config, request, built: false).Sharded is not { } tests)
+        {
+            return;
+        }
+
+        if (request.Tests is not null)
+        {
+            if (Unnamable(tests) is { } why)
+            {
+                throw new HarnessException(
+                    HarnessExit.UsageError,
+                    $"Leg '{request.Leg}' is given tests to run by name ({NamedTestsAsk.Option}), so nothing was run: {why}; it takes no tests by name, and runs whole where none is named.");
+            }
+        }
+        else if (request.ListTests)
+        {
+            if (Unnamable(tests) is { } why)
+            {
+                throw new HarnessException(
+                    HarnessExit.UsageError,
+                    $"Leg '{request.Leg}' is asked to list its tests ({LegListedUnit.Option}), so nothing was run: {why}; it has no listing to give, takes no tests by name, and runs whole.");
+            }
+        }
+        else if (request.Affected is null && request.Again is null && request.Together is not { Whole: false })
         {
             _ = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!);
+        }
+    }
+
+    /// <summary>
+    /// Why the tests <paramref name="tests"/> - a leg's, as a strategy reads them - cannot be run by name
+    /// (<see cref="NamedTestsAsk"/>): no one strategy of this build serves their runner, so nothing lists them to find a name
+    /// in, or the one that does cannot give its runner a choice of them; <see langword="null"/> where they can. The one rule of
+    /// it, before the build and after it alike.
+    /// </summary>
+    private string? Unnamable(SplitTests tests)
+    {
+        var serving = TestShardStrategies.Serving(_strategies, tests);
+        var runner = tests.Invocation.Runner;
+
+        return serving is not [var strategy]
+            ? serving.Count == 0
+                ? $"no shard strategy of this build lists what '{runner}' runs, so nothing finds a test by its name"
+                : $"what it is given says that '{runner}' is each of {string.Join(", ", serving.Select(each => each.Runner).Order(StringComparer.Ordinal))}, so nothing finds a test by its name"
+            : strategy.Problem(tests) is { } problem ? $"{strategy.Runner} cannot be given a choice of its tests: {problem}"
+            : null;
+    }
+
+    /// <summary>
+    /// Refuses, before the build, what cannot be asked beside a leg's listing (<see cref="TestRequest.ListTests"/>), which
+    /// runs none of its tests: a filter, a work item's ask, red tests to run again, tests named, what the run's work items
+    /// kept, and shards - each of which chooses among them or splits them.
+    /// </summary>
+    private static void RefuseBesideAListing(TestRequest request)
+    {
+        var beside = request.Filters.Count > 0 ? "--filter"
+            : request.Affected is not null ? AffectedAsk.Option
+            : request.Again is not null ? AgainAsk.Option
+            : request.Tests is not null ? NamedTestsAsk.Option
+            : request.Together is not null ? AffectedTogether.Option
+            : request.Split is not null ? ShardSplit.ShardsOption
+            : null;
+
+        if (beside is not null)
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                $"Leg '{request.Leg}' is asked to list its tests ({LegListedUnit.Option}) and {beside} beside it, so nothing was run: "
+                + "a listing runs none of its tests, and nothing chooses among them or splits them. Give one or the other.");
+        }
+    }
+
+    /// <summary>
+    /// Refuses, before the build, what cannot run beside tests named: a filter, for the tests are named; a work item's ask,
+    /// red tests run again or what the run's work items kept, each of which chooses otherwise; a proof of shards, which holds
+    /// them to the whole command; and an ask this build cannot read.
+    /// </summary>
+    private static void Refuse(TestRequest request, NamedTestsAsk named)
+    {
+        var beside = request.Filters.Count > 0 ? "--filter"
+            : request.Affected is not null ? AffectedAsk.Option
+            : request.Again is not null ? AgainAsk.Option
+            : request.Together is not null ? AffectedTogether.Option
+            : request.Split is { Proves: true } ? ShardSplit.ProveOption
+            : null;
+
+        if (beside is not null)
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                $"Leg '{request.Leg}' is given tests to run by name ({NamedTestsAsk.Option}) and {beside} beside them, so nothing was run: "
+                + "the leg runs the units that hold the tests named, and nothing else chooses among them. Give one or the other.");
+        }
+
+        if (named.Problem() is { } wrong)
+        {
+            throw new HarnessException(HarnessExit.UsageError, $"Leg '{request.Leg}' is given tests to run by name this build cannot read, so nothing was run: {wrong}.");
         }
     }
 
@@ -1192,13 +1459,152 @@ public sealed class TestService(
                 ? (affected, null, "no unit it lists holds a red test it was asked to run again", null)
                 : units.All(unit => unit.RunsNone)
                     ? (affected, null, "its runner says it runs none of the red tests it was asked to run again: each is skipped or disabled, or runs only where that is asked for", null)
-                    : ShardedTests.HoldsNone(running) is { } none
+                    : ShardedTests.HoldsNone(running, "that hold the red tests it was asked to run again") is { } none
                         ? (affected, null, none, ShardedTests.Unrun(running))
                         : (affected, running, null, null);
         }
-        catch (HarnessException refused)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
             return (AffectedTests.AgainWhole(request.Leg, $"{strategy.Runner} could not list its tests to find the red tests it runs again: {refused.Message}"), null, null, null);
+        }
+    }
+
+    /// <summary>
+    /// What a run of the tests <paramref name="asked"/> names runs of the leg (<see cref="AffectedTests.Asked"/>), by the one
+    /// strategy that serves its runner, on the leg's own build: listed once, as its command runs its tests, each name matched
+    /// as it is written against the listing's units and their tests, and only the units that hold them given to the runner,
+    /// the run asking how each name came out (<see cref="AskedTests.Listed"/>), as its reports say it. None of the leg's tests
+    /// runs, and the leg fails - it was asked, and could not do what it was asked - where its listing holds a name neither as
+    /// a unit's nor as a test's, or one whose tests its runner says it runs none of - each such name said, as a measure call
+    /// says it - where it could not list them, or where no strategy serves its runner now, as <see cref="Check"/> refused
+    /// before the build: never whole, for what was asked is those tests alone, and never skipped as a leg nobody chose. Answers
+    /// as <see cref="ChooseAsync"/> does, and whether the leg's asking could not be done (<c>Undone</c>); one shard of a split
+    /// that holds none of the units that hold them runs none of its tests, as any shard holding none of what was chosen.
+    /// </summary>
+    private async Task<(AffectedLeg Affected, ShardedLeg? Chosen, string? Unchosen, LegShards? Unrun, bool Undone)> NamedAsync(
+        ShardedTests sharding,
+        TestRequest request,
+        NamedTestsAsk asked,
+        SplitTests tests,
+        Func<SplitTests, ITestShardStrategy, ShardSplit, ShardedLeg> sharded,
+        CancellationToken cancellationToken)
+    {
+        var own = await OwnListingAsync(sharding, tests, request.Split ?? new ShardSplit(1), sharded, "it takes no tests by name", "to find the tests it was asked to run", " to find those it was asked to run", cancellationToken).ConfigureAwait(false);
+
+        return own.Match<(AffectedLeg, ShardedLeg?, string?, LegShards?, bool)>(
+            (leg, listing) =>
+            {
+                var affected = AffectedTests.Asked(request.Leg, asked, listing);
+
+                if (affected.NamedRanNone)
+                {
+                    return (affected, null, affected.Describe(), null, true);
+                }
+
+                var running = leg with { Listed = listing, Chosen = AffectedTests.Dealt(affected, listing), Asked = AskedTests.Listed(leg.Strategy, listing, asked.Tests) };
+
+                return ShardedTests.HoldsNone(running, "that hold the tests it was asked to run") is { } held
+                    ? (affected, null, held, ShardedTests.Unrun(running), false)
+                    : (affected, running, null, null, false);
+            },
+            why => (new AffectedLeg(request.Leg, 0, [], [], false) { Asked = true }, null, why, null, true));
+    }
+
+    /// <summary>
+    /// The leg's listing, as a call asked for it (<see cref="TestRequest.ListTests"/>): by the one strategy that serves its
+    /// runner, on the leg's own build, listed once as its command runs its tests, each unit with the names its tests are
+    /// listed by (<see cref="LegListedUnit.Of"/>). None of its tests runs, whatever it lists: answers why, for the leg's
+    /// line, and the listing - none where no one strategy serves its runner now, it cannot be given a choice, as
+    /// <see cref="Check"/> refused before the build, or it could not list them, each of which fails the leg, for it was asked
+    /// and could not do what it was asked (<c>Undone</c>); a listing given is the leg's answer, which fails nothing.
+    /// </summary>
+    private async Task<(string Unchosen, IReadOnlyList<LegListedUnit>? Listed, bool Undone)> ListedAsync(
+        ShardedTests sharding,
+        TestRequest request,
+        SplitTests tests,
+        Func<SplitTests, ITestShardStrategy, ShardSplit, ShardedLeg> sharded,
+        CancellationToken cancellationToken)
+    {
+        var own = await OwnListingAsync(sharding, tests, new ShardSplit(1), sharded, "it has no listing to give", "to give a call its listing", string.Empty, cancellationToken).ConfigureAwait(false);
+
+        return own.Match<(string, IReadOnlyList<LegListedUnit>?, bool)>(
+            (_, listing) => ($"it was asked for its listing, and ran none of its tests: its runner lists {ReportText.Counted(listing.Units.Count, "unit")}", LegListedUnit.Of(listing), false),
+            why => (why, null, true));
+    }
+
+    /// <summary>
+    /// The leg listed once on its own build, as its command runs its tests, by the one strategy that serves its runner -
+    /// the one way the tests a call named and a call's listing are found: the leg as it is dealt
+    /// (<paramref name="split"/>), and its listing; or why there is none, which fails a leg so asked, for it could not do
+    /// what it was asked: no one strategy serves its runner now, or it cannot be given a choice (<see cref="Unnamable"/>),
+    /// said with what it then <paramref name="cannot"/> do, or it could not list its tests, said with what it listed them
+    /// for (<paramref name="unlisted"/>) and the listing's own words.
+    /// </summary>
+    /// <param name="sharding">Lists the leg.</param>
+    /// <param name="tests">The leg's tests, as its command runs them.</param>
+    /// <param name="split">How the leg is dealt.</param>
+    /// <param name="sharded">Makes the leg as its strategy deals it.</param>
+    /// <param name="cannot">What a leg that takes no tests by name cannot do: <c>it has no listing to give</c>.</param>
+    /// <param name="listedFor">Why it is listed, as its listing's log says: <c>to give a call its listing</c>.</param>
+    /// <param name="unlisted">What its listing was for, after "could not list its tests", where it failed; empty for nothing more.</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    private async Task<OwnListing> OwnListingAsync(
+        ShardedTests sharding,
+        SplitTests tests,
+        ShardSplit split,
+        Func<SplitTests, ITestShardStrategy, ShardSplit, ShardedLeg> sharded,
+        string cannot,
+        string listedFor,
+        string unlisted,
+        CancellationToken cancellationToken)
+    {
+        if (Unnamable(tests) is { } why)
+        {
+            return OwnListing.Unlisted($"{why}: {cannot}");
+        }
+
+        var leg = sharded(tests, TestShardStrategies.Serving(_strategies, tests)[0], split);
+
+        try
+        {
+            // Every listing below the phase's directory, made empty first, so nothing an earlier run left is read as this one's.
+            TestResults.MakeEmpty(_fileSystem, leg.Results);
+
+            return OwnListing.Of(leg, await sharding.ListAsync(leg, tests, listedFor, cancellationToken).ConfigureAwait(false));
+        }
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
+        {
+            return OwnListing.Unlisted($"{leg.Strategy.Runner} could not list its tests{unlisted}: {refused.Message}");
+        }
+    }
+
+    /// <summary>
+    /// What a leg's own listing came to (<see cref="OwnListingAsync"/>): its listing, with the leg it was listed for, or why it
+    /// has none - one or the other, never both and never neither, each read only where it is.
+    /// </summary>
+    private abstract class OwnListing
+    {
+        private OwnListing()
+        {
+        }
+
+        /// <summary>The leg's listing, with the leg it was listed for.</summary>
+        public static OwnListing Of(ShardedLeg leg, TestListing listing) => new Listed(leg, listing);
+
+        /// <summary>Why the leg has no listing.</summary>
+        public static OwnListing Unlisted(string why) => new Refused(why);
+
+        /// <summary>What <paramref name="listed"/> makes of the listing, or <paramref name="unlisted"/> of why there is none.</summary>
+        public abstract T Match<T>(Func<ShardedLeg, TestListing, T> listed, Func<string, T> unlisted);
+
+        private sealed class Listed(ShardedLeg leg, TestListing listing) : OwnListing
+        {
+            public override T Match<T>(Func<ShardedLeg, TestListing, T> listed, Func<string, T> unlisted) => listed(leg, listing);
+        }
+
+        private sealed class Refused(string why) : OwnListing
+        {
+            public override T Match<T>(Func<ShardedLeg, TestListing, T> listed, Func<string, T> unlisted) => unlisted(why);
         }
     }
 
@@ -1209,13 +1615,16 @@ public sealed class TestService(
     /// cannot be chosen so, none of the leg's tests runs, saying why - by the one strategy that serves its runner, on the
     /// leg's own build: listed once, as its command runs them - its excludes, its labels and a host's own left out - so what
     /// the choice is matched against, judged by and given is what runs; and the units named for the item, or given every
-    /// leg, listed once more, together, given as the step's filter is. What is chosen runs as a shard of it is given
+    /// leg, are found in that listing as they are written (<see cref="AffectedTests.Units"/>), never given to the runner as
+    /// its filter or read as a pattern - an agent's text. Filters as a person wrote them in the flow configuration
+    /// (<see cref="AffectedAsk.Filters"/>, <see cref="AffectedTogether.Filters"/>) are given to the runner as written, in a
+    /// listing of their own (<paramref name="under"/>), and every unit it lists under them is chosen too, one it lists only
+    /// under them joined to the leg's listing (<see cref="TestListing.Joined"/>) - read by the runner, never here. What is
+    /// chosen runs as a shard of it is given
     /// (<see cref="ITestShardStrategy.Give"/>), never as the runner's filter. An ask that selects nothing at all
-    /// (<see cref="AffectedAsk.SelectsNothing"/>) lists nothing and runs none of them (<see cref="AffectedTests.Nothing"/>).
-    /// Where the ask alone leaves the leg whole (<see cref="AffectedTests.WholeBy"/>) nothing is listed to choose: only the
-    /// named units are, where there are any. Where its runner cannot be given the named units as its filter - it takes none,
-    /// its arguments give one already, or a name would change what the joined filter means to it - nothing refuses the leg:
-    /// it runs whole, each name said not known with why, so every named unit runs.
+    /// (<see cref="AffectedAsk.SelectsNothingOf"/>) lists nothing and runs none of them (<see cref="AffectedTests.Nothing"/>).
+    /// Where the ask alone leaves the leg whole (<see cref="AffectedTests.WholeBy"/>) nothing is listed to choose: the leg
+    /// is listed only where units are named for the item, to find each in what its whole run runs.
     /// Answers the choice; the leg's tests as they run it - those chosen, or, where it is whole and shards were asked, every
     /// unit its command chooses, listed as they are dealt - or <see langword="null"/> where they run as written; why none
     /// of them runs, where nothing chosen would, or the one shard asked for alone holds none of what was chosen; and then the
@@ -1227,28 +1636,31 @@ public sealed class TestService(
         ShardedTests sharding,
         TestRequest request,
         SplitTests tests,
-        Func<SplitTests>? named,
+        SplitTests? under,
         Func<SplitTests, ITestShardStrategy, ShardSplit, ShardedLeg> sharded,
+        Action<TestListing> asListed,
         CancellationToken cancellationToken)
     {
         var ask = request.Affected;
         var kept = ask is null ? ByName(request)! : null;
 
+        // The names a test step's own filter read, an agent's, rather than what the run's work items kept (AffectedTogether.Given).
+        var given = kept is { Step: true };
+
         // What the run that found the leg red chose of it, run again so (AgainAsk.Ran): never run whole, for a red that run
         // found is not told by tests it did not run - where it cannot be chosen so, none of the leg's tests runs, saying why.
         var asRan = ask is null && request.Again is not null;
 
+        var serving = TestShardStrategies.Serving(_strategies, tests);
+
         // Nothing selected, nothing runs: the one owner of it beneath every caller with an ask.
-        if (ask is { SelectsNothing: true })
+        if (ask is not null && ask.SelectsNothingOf(serving))
         {
             return (AffectedTests.Nothing(request.Leg, ask), null, AffectedAsk.SelectsNone, null);
         }
 
-        var serving = TestShardStrategies.Serving(_strategies, tests);
         var runner = tests.Invocation.Runner;
-        var which = asRan ? "which of its tests are the units the run that found it red chose"
-            : ask is null ? "which of its tests are the units the run's work items kept"
-            : "which of its tests the changes reach";
+        var words = ChoiceWords.Of(asRan, given, ask is null);
 
         // Whole, saying why - or, for what the run that found it red chose, none of it run, saying why.
         (AffectedLeg Affected, ShardedLeg? Chosen, string? Unchosen, LegShards? Unrun) Unserved(string why)
@@ -1260,8 +1672,8 @@ public sealed class TestService(
         if (serving is not [var strategy])
         {
             return Unserved(serving.Count == 0
-                ? $"no shard strategy of this build lists what '{runner}' runs, so nothing says {which}"
-                : $"what it is given says that '{runner}' is each of {string.Join(", ", serving.Select(each => each.Runner).Order(StringComparer.Ordinal))}, so nothing says {which}");
+                ? $"no shard strategy of this build lists what '{runner}' runs, so nothing says {words.Which}"
+                : $"what it is given says that '{runner}' is each of {string.Join(", ", serving.Select(each => each.Runner).Order(StringComparer.Ordinal))}, so nothing says {words.Which}");
         }
 
         if (strategy.Problem(tests) is { } problem)
@@ -1271,24 +1683,10 @@ public sealed class TestService(
 
         var leg = sharded(tests, strategy, request.Split ?? new ShardSplit(1));
 
-        // The named units as its runner is given them, made here, on the leg's own build: a runner that cannot be given them
-        // as its filter leaves the leg whole, never refused for what it was not asked to run alone.
-        SplitTests? namedAs = null;
-        string? unnamed = null;
-
-        try
-        {
-            namedAs = named?.Invoke();
-        }
-        catch (HarnessException refused)
-        {
-            unnamed = refused.Message;
-        }
-
         // What the leg's command has its runner collect by that the graph does not read, as the strategy read it: what the run's
-        // work items kept was chosen by the same command, which left its leg whole where it collects so.
+        // work items kept was chosen by the same command, with what it collects so.
         IReadOnlyList<string> collectsBy = ask is null ? [] : strategy.CollectsBy(tests);
-        var whole = (ask is not null && AffectedTests.WholeBy(ask, strategy, collectsBy) is not null) || unnamed is not null;
+        var whole = ask is not null && AffectedTests.WholeBy(ask) is not null;
 
         try
         {
@@ -1296,51 +1694,54 @@ public sealed class TestService(
             TestResults.MakeEmpty(_fileSystem, leg.Results);
 
             // A leg the ask leaves whole is listed only to be dealt to the shards asked for, as a leg given no ask is, and where
-            // units are named for the item, to tell which of them its command runs only where it is named - which its whole run
-            // does not run, and its line says so (AffectedTests.Units): one listing, and at most one more for the names.
-            var listing = !whole ? await sharding.ListAsync(leg, tests, asRan ? "to find the units the run that found it red chose" : ask is null ? "to find the units the run's work items kept on it" : "to choose those its work item's changes reach", cancellationToken).ConfigureAwait(false)
+            // units are named for the item, to find each in what its whole run runs, so one it holds nowhere is said
+            // (AffectedTests.Units): one listing at most, and the names are never given to its runner.
+            var listing = !whole ? await sharding.ListAsync(leg, tests, words.ListedFor, cancellationToken).ConfigureAwait(false)
                 : request.Split is not null ? await sharding.ListAsync(leg, tests, "to deal them to its shards", cancellationToken).ConfigureAwait(false)
-                : namedAs is not null ? await sharding.ListAsync(leg, tests, "to tell which units named for its work item its whole run runs", cancellationToken).ConfigureAwait(false)
+                : ask!.Named.Count > 0 ? await sharding.ListAsync(leg, tests, "to find the units named for its work item in what its whole run runs", cancellationToken).ConfigureAwait(false)
                 : null;
-            // The units named for the item: where the runner's own filter is read here and the names are given as it, what they
-            // choose together - and each alone, where the strategy reads a name (ITestShardStrategy.Named) - is read of its
-            // program's whole listing, listed once with no name (ShardedTests.ProgramAsync) - every strategy that reads its
-            // runner's filter: GoogleTest's, doctest's, Catch2's, Boost.Test's and xUnit v3's own runner's - for Boost.Test's
-            // tree no listing of a filter holds; otherwise they are listed as the runner lists them, given together, and each is
-            // read of that.
-            var (nameless, _) = namedAs is not null && strategy is IReadsItsFilter own ? NamedByFilter.Unnamed(own, namedAs) : (null, null);
-            var program = nameless is null ? null : await sharding.ProgramAsync(leg, nameless, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
-            var together = program is null ? null : NamedByFilter.Together((IReadsItsFilter)strategy, namedAs!, program);
-            var listed = namedAs is null ? null
-                : together is not null ? new TestListing(together) { StartsIn = program!.StartsIn }
-                : await sharding.ListAsync(leg, namedAs, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
-            var readOf = together is not null ? program : listed;
+
+            // What its runner lists under the filters as a person wrote them, listed by the runner under them as written - never
+            // read here - where it chooses: each unit of it chosen, one it lists only so joined to what it chooses among. A leg
+            // the ask leaves whole runs every test its command runs, and is listed no more.
+            IReadOnlyList<string>? filtered = null;
+
+            if (under is not null && !whole)
+            {
+                var written = await sharding.ListAsync(leg, under, "to find the units its filter as a person wrote it selects", cancellationToken).ConfigureAwait(false);
+                listing = listing!.Joined(written);
+                filtered = [.. written.Units.Select(unit => unit.Name).Distinct(StringComparer.Ordinal)];
+            }
+
             var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });
-            Func<string, NamedChoice>? namedBy = listed is null ? null : name => strategy.Named(namedAs!, readOf!, name);
             var affected = ask is null
-                ? AffectedTests.Kept(request.Leg, kept!, strategy, listing, listed, namedBy, unnamed, asRan)
-                : AffectedTests.Units(request.Leg, ask, strategy, listing, listed, namedBy, unnamed, narrowed, collectsBy);
+                ? AffectedTests.Kept(request.Leg, kept!, strategy, listing!, asRan, filtered)
+                : AffectedTests.Units(request.Leg, ask, strategy, listing, narrowed, collectsBy, filtered);
 
             if (affected.Whole)
             {
+                // Run in one process, its reports are held to this listing, never to another.
+                if (listing is not null)
+                {
+                    asListed(listing);
+                }
+
                 // Where its shards were asked for, every unit its command chooses is dealt to them.
                 return asRan ? Whole(affected) : (affected, request.Split is null ? null : leg with { Listed = listing }, null, null);
             }
 
-            var units = AffectedTests.Dealt(affected, listing!, listed);
+            var units = AffectedTests.Dealt(affected, listing!);
             var running = leg with { Listed = listing, Chosen = units };
 
-            var those = asRan ? "the run that found it red chose" : ask is null ? "the run's work items kept on it" : "chosen for its work item's changes";
-
             return units.Count == 0
-                ? (affected, null, asRan ? "its runner lists none of the units the run that found it red chose now, nor any for the units named for its work item" : ask is null ? "its runner lists none of the units the run's work items kept on it now, nor any for the units every leg is given" : "none of its tests is chosen for its work item's changes", null)
+                ? (affected, null, AffectedTests.UntoldOf(affected) is { } untold ? $"{words.NoneListed}: {untold}" : words.NoneListed, null)
                 : units.All(unit => unit.RunsNone)
-                    ? (affected, null, $"its runner says it runs none of the tests {those}: each is skipped or disabled, or runs only where that is asked for", null)
-                    : ShardedTests.HoldsNone(running) is { } none
+                    ? (affected, null, $"its runner says it runs none of the tests {words.Those}: each is skipped or disabled, or runs only where that is asked for", null)
+                    : ShardedTests.HoldsNone(running, words.Chose) is { } none
                         ? (affected, null, none, ShardedTests.Unrun(running))
                         : (affected, running, null, null);
         }
-        catch (HarnessException refused)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
             return Unserved($"{strategy.Runner} could not list its tests to choose among them: {refused.Message}");
         }
@@ -1352,6 +1753,58 @@ public sealed class TestService(
     /// test is the leg itself, run again so (<see cref="AgainAsk.Ran"/>); <see langword="null"/> where neither is given.
     /// </summary>
     private static AffectedTogether? ByName(TestRequest request) => request.Together ?? request.Again?.Ran;
+
+    /// <summary>
+    /// The words a choice of a leg's tests is told in (<see cref="ChooseAsync"/>), one set for each kind of choice, chosen
+    /// once: what the run that found it red chose, run again so (<see cref="AgainAsk.Ran"/>); the names a test step's own
+    /// filter gave (<see cref="AffectedTogether.Given"/>); what the run's work items kept on it; and what its work item's
+    /// changes reach.
+    /// </summary>
+    /// <param name="Which">What nothing says where no one strategy serves its runner: <c>which of its tests the changes reach</c>.</param>
+    /// <param name="ListedFor">Why it is listed, as its listing's log says: <c>to choose those the changes reach</c>.</param>
+    /// <param name="Those">The tests chosen, after "the tests": <c>chosen for the changes</c>.</param>
+    /// <param name="NoneListed">Why none of its tests runs, where its runner lists none of what was chosen.</param>
+    /// <param name="Chose">What chose the units, after them, where the one shard asked for holds none: <c>the changes chose</c>.</param>
+    private sealed record ChoiceWords(string Which, string ListedFor, string Those, string NoneListed, string Chose)
+    {
+        /// <summary>The words of the kind of choice the flags say.</summary>
+        /// <param name="asRan">Whether it is what the run that found the leg red chose, run again so.</param>
+        /// <param name="given">Whether it is the names a test step's own filter gave.</param>
+        /// <param name="kept">Whether it is what the run's work items kept on it, or one of the two above, rather than an item's changes.</param>
+        public static ChoiceWords Of(bool asRan, bool given, bool kept)
+            => asRan ? new(
+                "which of its tests are the units the run that found it red chose",
+                "to find the units the run that found it red chose",
+                "the run that found it red chose",
+                "its runner lists none of the units the run that found it red chose now, nor any named for its work item",
+                "the run that found it red chose")
+            : given ? new(
+                "which of its tests are the names its step gave",
+                "to find the names its step gave",
+                "its step gave",
+                "its runner lists none of the names its step gave",
+                "its step gave")
+            : kept ? new(
+                "which of its tests are the units the run's work items kept",
+                "to find the units the run's work items kept on it",
+                "the run's work items kept on it",
+                "its runner lists none of the units the run's work items kept on it now, nor any of the names every leg is given",
+                "the run's work items kept on it")
+            : new(
+                "which of its tests the changes reach",
+                "to choose those the changes reach",
+                "chosen for the changes",
+                "none of its tests is chosen for the changes",
+                "the changes chose");
+    }
+
+    /// <summary>
+    /// The filters as a person wrote them in the flow configuration <paramref name="request"/>'s leg is listed under where it
+    /// chooses, given its runner as written: its work item's ask's (<see cref="AffectedAsk.Filters"/>), else those given
+    /// beside the units it runs by name (<see cref="ByName"/>) - what the run's work items kept, the names its step gave, or
+    /// what the run that found it red chose (<see cref="AgainAsk.AsRan"/>); none otherwise.
+    /// </summary>
+    private static IReadOnlyList<string> PersonsFilters(TestRequest request) => request.Affected?.Filters ?? ByName(request)?.Filters ?? [];
 
     /// <summary>
     /// The filter <paramref name="request"/>'s leg's command runs under: that of a run again - the one the run that found it
@@ -1377,7 +1830,7 @@ public sealed class TestService(
     /// is refused where none ever does; the command made then is never started.
     /// </param>
     /// <exception cref="HarnessException">The tests could not be run as asked.</exception>
-    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, Func<SplitTests>? Named, Func<SplitTests> Listed) Command(
+    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, Func<SplitTests> Listed, SplitTests? Under) Command(
         HarnessConfig config,
         TestRequest request,
         bool built)
@@ -1401,6 +1854,7 @@ public sealed class TestService(
             BuildProblem = request.BuildProblem,
             Compilers = built ? request.Compilers : CMakeToolchainReader.BeforeTheBuild(request.Project),
             ResultsDirectory = TestResults.DirectoryFor(request.RunDirectory, request.Leg, request.PhaseName),
+            Committed = request.Committed,
         };
         IReadOnlyList<string> remote = request.InCopy ? invocation.RemoteExcludes ?? [] : [];
 
@@ -1425,7 +1879,8 @@ public sealed class TestService(
                             : null,
                     },
                 labels ?? request.Labels,
-                _fileSystem);
+                _fileSystem,
+                request.LegEnvironment);
 
             var start = TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot);
 
@@ -1437,7 +1892,7 @@ public sealed class TestService(
                 ApplicationsStart(WitnessOf(request, invocation), start),
                 request.TreeRoot,
                 [],
-                Variables(request.HostEnvironment),
+                Variables(request.LegEnvironment.Whole),
                 HarnessExit.UsageError);
         }
 
@@ -1452,8 +1907,15 @@ public sealed class TestService(
         {
             command = AsRun();
         }
-        catch (HarnessException refused) when (remote.Count > 0 && Holds(() => Given(request.Excludes)))
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused) && remote.Count > 0)
         {
+            // Asked here, never in the filter: what making the command again raises - a place it cannot see past among
+            // it - would be swallowed there, and the refusal raised in its stead.
+            if (!Holds(() => Given(request.Excludes)))
+            {
+                throw;
+            }
+
             // Refused over what a host's leg leaves out beside what was asked, which nobody typed: said so, and of
             // which leg, since the legs this machine runs are not given them.
             throw new HarnessException(
@@ -1476,7 +1938,7 @@ public sealed class TestService(
 
         TestCommand ResultsIn(string results, int on) => AsRun(on, results);
 
-        var environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
+        var environment = TestInvocationResolver.EnvironmentFor(request.LegEnvironment.Whole, command.Environment);
 
         // What a strategy reads of the tests: their command as it runs them, as a listing of them would give it, its results
         // going to a directory of its own, named for what it lists - with the step's filters, or those given.
@@ -1485,9 +1947,10 @@ public sealed class TestService(
             var results = Path.Combine(paths.ResultsDirectory!, name);
             var start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot);
 
-            return new SplitTests
+            var tests = new SplitTests
             {
                 Invocation = invocation,
+                BuildDirectory = request.BuildDirectory,
                 Command = AsRun(cores.Value, results, filters),
                 Results = results,
                 Start = start,
@@ -1500,26 +1963,34 @@ public sealed class TestService(
                 Variables = () => ProcessRunner.Sees(environment),
                 Listed = token => _gitClient.ListTreeFilesAsync(request.TreeRoot, cancellationToken: token, ignoredToo: true),
             };
+
+            return tests with
+            {
+                Programs = request.Programs ?? tests.Programs,
+                Compiled = request.Compiled ?? tests.Compiled,
+                Reached = request.Affected?.Answer,
+            };
         }
 
-        // A leg split, or given a work item's changes to choose among its tests, lists them as its command runs them; one given
-        // units named for the item lists those once more, together, given as the step's filter is - made where they are
-        // listed, on the leg's own build, so a runner that cannot be given them as its filter refuses nothing before it. The
+        // A leg split, or given a work item's changes to choose among its tests, lists them as its command runs them, and finds
+        // each unit named for the item in that listing as it is written - never given to its runner. The
         // listing a work item's changes choose among is the one the selection asks which units hold a test
         // (SplitTests.ForSelection): a runner whose units start other runners' programs lists those for it alone. A leg given
         // what the run's work items kept on it lists as the steps that kept them listed, so each unit is found by the name it
-        // was kept under, and the units every leg is given as the units named for an item are. A leg given red tests to run
-        // again lists as its command runs them, to find the units that hold them.
+        // was kept under, and each name every leg is given as a name named for an item is. A leg given red tests to run
+        // again lists as its command runs them, to find the units that hold them, one given tests by name to find the units
+        // that hold those, and one asked for its listing to give it.
         var choosing = request.Affected is not null || ByName(request) is { Whole: false };
-        var sharded = request.Split is null && !choosing && request.Again is null
+        var sharded = request.Split is null && !choosing && request.Again is null && request.Tests is null && !request.ListTests
             ? null
             : Listing(ShardedTests.Listing, Filtered(request)) with { ForSelection = choosing };
-        IReadOnlyList<string> names = request.Affected is { } ask ? [.. ask.Named.Select(one => one.Unit)]
-            : ByName(request) is { Whole: false } kept ? kept.Named
-            : [];
-        Func<SplitTests>? named = names.Count > 0 ? () => Listing($"{ShardedTests.Listing}-named", names) : null;
 
-        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, named, () => sharded ?? Listing(ShardedTests.Listing, Filtered(request)));
+        // Where a choice is given filters as a person wrote them in the flow configuration, its runner lists what they select,
+        // given them as written, in a listing of its own: made here, so a filter its runner cannot be given is refused before
+        // the build.
+        var written = PersonsFilters(request);
+        var under = choosing && written.Count > 0 ? Listing(ShardedTests.FilterListing, written) with { ForSelection = true } : null;
+        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, () => sharded ?? Listing(ShardedTests.Listing, Filtered(request)), under);
     }
 
     /// <summary>
@@ -1546,19 +2017,45 @@ public sealed class TestService(
     }
 
     /// <summary>
+    /// Why <c>dotnet test</c>, which <paramref name="ended"/> red before it came to any test project, says it did: the first
+    /// error its log holds, and else what its log opens with, to the first blank line. <see langword="null"/> where it said
+    /// nothing, or its log cannot be read back, and nothing better is known than what the leg's build made.
+    /// </summary>
+    /// <param name="ended">Its phase.</param>
+    /// <param name="parsers">What its log is read by.</param>
+    /// <param name="tree">The leg's tree, and where the tests start.</param>
+    private static string? RefusedToRun(PhaseResult ended, IReadOnlyList<IResultParser> parsers, DigestTree tree)
+    {
+        string? said;
+
+        try
+        {
+            said = PhaseDigest.Of(ended.Output, ended.ProgramExit, parsers, tree)?.FirstSaid()
+                ?? string.Join(' ', ended.Output.Lines().Select(line => line.Trim()).SkipWhile(line => line.Length == 0).TakeWhile(line => line.Length > 0));
+        }
+        catch (PhaseOutputUnreadException)
+        {
+            // It only explains a verdict the phase already reached.
+            return null;
+        }
+
+        return said.Length == 0 ? null : $"dotnet test ran no test project, and its log says why: {said}";
+    }
+
+    /// <summary>
     /// <paramref name="verdict"/>, of tests in one process or in shards, where <paramref name="unproved"/> says why they prove
     /// nothing of what the leg's tree builds: a pass of them is unwitnessed, and any other verdict says it beside its own
     /// reason - but of tests that were <paramref name="stopped"/>, which say nothing of what they had still to run.
     /// </summary>
     private static ReachedVerdict Unwitnessed(ReachedVerdict verdict, bool stopped, IEnumerable<string?> unproved)
     {
-        var why = string.Join("; and ", unproved.OfType<string>());
+        var why = ReportText.Clauses(unproved.OfType<string>());
 
         return why.Length == 0 || stopped
             ? verdict
             : verdict.Verdict == LegVerdict.Passed
                 ? ReachedVerdict.Of(LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {why}")
-                : verdict with { Detail = $"{verdict.Detail}; and {why}" };
+                : verdict with { Detail = ReportText.Clauses([verdict.Detail, why]) };
     }
 
     /// <summary>Whether <paramref name="command"/> can be made, where the one asked for was refused.</summary>
@@ -1570,7 +2067,7 @@ public sealed class TestService(
 
             return true;
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return false;
         }
@@ -1710,6 +2207,9 @@ public sealed class TestService(
     /// <param name="declared">What <c>test.inputs</c> names: paths, patterns, or both.</param>
     /// <param name="treeRoot">The tree the patterns are relative to.</param>
     /// <remarks>
+    /// A pattern is a path whose last name holds a wildcard, or a choice or a class as <see cref="GlobPattern"/> reads them,
+    /// matched against the names of the one directory above it, in any case whichever it holds; a path that is there as it is
+    /// written is that path, whatever brackets its names hold.
     /// A pattern is not a file. Left unexpanded it is fingerprinted as absent before the suite and
     /// absent after, the two compare equal, and the leg reports that its inputs held still — which
     /// switches the whole inputs-moved contract off for any repository that declares one, silently,
@@ -1724,25 +2224,29 @@ public sealed class TestService(
 
         foreach (var input in declared)
         {
-            if (!input.Contains('*', StringComparison.Ordinal) && !input.Contains('?', StringComparison.Ordinal))
+            if (!GlobPattern.IsGlob(input) || (!GlobPattern.IsPattern(input) && _fileSystem.KindOf(Path.Combine(treeRoot, input)) is not PathKind.None))
             {
                 resolved.Add(input);
                 continue;
             }
 
-            var directory = Path.GetDirectoryName(input)?.Replace('\\', '/') ?? string.Empty;
+            var directory = PatternsDirectory(input);
             var root = Path.Combine(treeRoot, directory);
 
-            if (!_fileSystem.DirectoryExists(root))
+            // One that could not be looked at is listed, and raises what kept it: never said to be no directory of the tree.
+            if (!_fileSystem.IsDirectoryOrUnlooked(root))
             {
                 return ([], $"test.inputs names '{input}', and '{directory}' is not a directory of this tree");
             }
 
             var pattern = Path.GetFileName(input);
+            var chosen = GlobPattern.IsChoice(pattern) ? GlobPattern.Read(pattern).Read : null;
 
             var matched = _fileSystem
                 .EnumerateFiles(root, recursive: false)
-                .Where(path => FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(path)))
+                .Where(path => chosen is null
+                    ? FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(path))
+                    : GlobPattern.Reads(Path.GetFileName(path)) && chosen.Matches(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
                 .Select(path => ManifestBuilder.Relative(treeRoot, path))
                 .Order(StringComparer.Ordinal)
                 .ToList();
@@ -1757,6 +2261,14 @@ public sealed class TestService(
 
         return (resolved, null);
     }
+
+    /// <summary>
+    /// The directory of the tree a pattern of <c>test.inputs</c> lists, as it names it: this system's separators written
+    /// <c>/</c> (<see cref="PathContainment.Forward"/>), so on Linux and macOS a <c>\</c> is a character of a directory's
+    /// name - <c>a\b/*.c</c> lists the directory <c>a\b</c>, never <c>a/b</c> - as the files it matches are named.
+    /// </summary>
+    /// <param name="input">The pattern, relative to the tree.</param>
+    internal static string PatternsDirectory(string input) => PathContainment.Forward(Path.GetDirectoryName(input) ?? string.Empty);
 
     private async Task<(IReadOnlyList<string> Inputs, string? Unmeasurable)> ResolveInputsAsync(
         TestConfig settings,
@@ -1786,7 +2298,7 @@ public sealed class TestService(
                     .Distinct(StringComparer.Ordinal)],
                 null);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return ([], $"the files git tracks in '{request.TreeRoot}' could not be listed: {ex.Message}");
         }

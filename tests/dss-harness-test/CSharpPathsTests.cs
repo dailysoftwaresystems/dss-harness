@@ -49,16 +49,16 @@ public sealed class CSharpPathsTests
 
         Assert.Equal(
             [
-                Path("a/a.json", 6), Path("b/b.json", 7), Path("c/c.json", 8), Path("d/Files/1/d.json", 9), Path("e/e.json", 10), Path("f/f.json", 11),
-                Path("g/g.json", 12), Path("h/h.json", 13), Path("i/i/i.json", 14), Path("j/j.json", 15), Path("k/k.json", 16), Path("l/l.json", 17),
-                Path("m/m.json", 18), Path("n/n", 19), Path("o/o.json", 20), Path("Files/Made.json", 21), Path("q/q.json", 22),
+                Path("a/a.json", 6), Path("b/b.json", 7, open: true), Path("c/c.json", 8), Path("d/Files/1/d.json", 9), Path("e/e.json", 10), Path("f/f.json", 11),
+                Path("g/g.json", 12), Path("h/h.json", 13), Path("i/i/i.json", 14), Path("j/j.json", 15), Path("k/k.json", 16, open: true), Path("l/l.json", 17),
+                Path("m/m.json", 18), Path("n/n", 19), Path("o/o.json", 20), Path("Files/Made.json", 21), Path("q/q.json", 22, open: true),
                 Path("r:/r.json", 23),
             ],
             extract.Paths);
         Assert.All(Joined(extract), literal => Assert.True(literal.Joined, literal.Value));
         Assert.Contains(("/k/k.json", true), Joined(extract));
 
-        static ExtractPath Path(string names, int line) => new(names, line) { Node = "csharp:Files.Made(string)" };
+        static ExtractPath Path(string names, int line, bool open = false) => new(names, line) { Node = "csharp:Files.Made(string)", Open = open };
     }
 
     /// <summary>
@@ -108,16 +108,17 @@ public sealed class CSharpPathsTests
 
         Assert.Equal(
             [
-                Path("a/12.json", 6), Path("1b/b.json", 7), Path("c/c.json", 8), Path("d.json", 9), Path("e.json", 10), Path("f", 11, "**/*.json"), Path("g/1.json", 12),
-                Path("1h/2.json", 13), Path("i.json", 14), Path("j12/j.json", 15), Path("k.json", 16), Path("l", 17, "**/*.json"), Path("m/m.json", 18),
-                Path("Files1/n.json", 19), Path("o12/o.json", 20), Path("p12/p.json", 21), Path("q/q1/q.json", 22), Path("r/r.json", 23), Path("s/s.json", 24),
-                Path("t/t.json", 25), Path("u.json", 26), Path("v.json", 27), Path("w.json", 28), Path("x", 29, "**/x.json"), Path("y", 30, "**/*y.json"),
+                Path("a/12.json", 6), Path("1b/b.json", 7), Path("c/c.json", 8), Path("d.json", 9, open: true), Path("e.json", 10, open: true), Path("f", 11, "**/*.json"),
+                Path("g/1.json", 12), Path("1h/2.json", 13), Path("i.json", 14, open: true), Path("j12/j.json", 15), Path("k.json", 16, open: true), Path("l", 17, "**/*.json"),
+                Path("m/m.json", 18, open: true), Path("Files1/n.json", 19), Path("o12/o.json", 20), Path("p12/p.json", 21), Path("q/q1/q.json", 22),
+                Path("r/r.json", 23, open: true), Path("s/s.json", 24, open: true), Path("t/t.json", 25, open: true), Path("u.json", 26, open: true),
+                Path("v.json", 27, open: true), Path("w.json", 28, open: true), Path("x", 29, "**/x.json"), Path("y", 30, "**/*y.json"),
                 Path("z", 31, "**/*.json"),
             ],
             extract.Paths);
         Assert.All(Joined(extract), literal => Assert.True(literal.Joined, literal.Value));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(string,int)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "csharp:Files.Made(string,int)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -159,11 +160,11 @@ public sealed class CSharpPathsTests
             [
                 Path("a/161023.json", 6), Path("b", 7, "**/*.json"), Path("c", 8, "**/*.json"), Path("d", 9, "**/2.json"), Path("e/1e.json", 10), Path("f", 11, "**/*f.json"),
                 Path("g", 12, "**/*.json"), Path("h", 13, "**/*h.json"), Path("i", 14, "**/*1.json"), Path("j", 15, "**/*1.json"), Path("k", 16, "**/*1.json"),
-                Path("l", 17, "**/*.json"), Path("m.json", 18), Path("n/n.json", 19), Path("o", 20, "**/o.json"), Path("p/1.json", 21),
+                Path("l", 17, "**/*.json"), Path("m.json", 18, open: true), Path("n/n.json", 19, open: true), Path("o", 20, "**/o.json"), Path("p/1.json", 21),
             ],
             extract.Paths);
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(object,int)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "csharp:Files.Made(object,int)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -202,13 +203,13 @@ public sealed class CSharpPathsTests
 
         Assert.Equal(
             [
-                Path("a.json", 6), Path("../b/b.json", 7), Path("c/d", 8), Path("e/f/g.json", 9), Path("h/i", 10), Path("k/l", 11), Path("n", 12), Path("q/r", 13),
-                Path("s", 14), Path("u/v", 15), Path("w", 16), Path("../z.json", 17), Path("docs/docs", 18, "**/a.md"), Path("docs/guides/b.md", 19),
+                Path("a.json", 6, open: true), Path("../b/b.json", 7, open: true), Path("c/d", 8), Path("e/f/g.json", 9), Path("h/i", 10), Path("k/l", 11), Path("n", 12), Path("q/r", 13),
+                Path("s", 14), Path("u/v", 15), Path("w", 16, open: true), Path("../z.json", 17), Path("docs/docs", 18, "**/a.md"), Path("docs/guides/b.md", 19),
             ],
             extract.Paths);
         Assert.Equal(["alone.json"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(string,string)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "csharp:Files.Made(string,string)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -309,7 +310,7 @@ public sealed class CSharpPathsTests
         var extract = Read(text);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.Equal([new ExtractPath("b.json", 1) { Node = "csharp:Files.Made(string)" }], extract.Paths);
+        Assert.Equal([new ExtractPath("b.json", 1) { Node = "csharp:Files.Made(string)", Open = true }], extract.Paths);
         Assert.True(allocated < 32 * 1024 * 1024, $"allocated {allocated:N0} bytes");
     }
 
@@ -352,14 +353,14 @@ public sealed class CSharpPathsTests
 
         Assert.Equal(
             [
-                Path("a", 7, "**/a.md"), Path("b", 8, "**"), Path("c", 9, "**/*.md"), Path("d", 10, "**/*Page.cs"), Path("e", 11, "**/e.md"), Path("f", 12, "**/*.md"),
-                Path("g", 13, "**/g.md"), Path("h.md", 14), Path("i.md", 15), Path("k.md", 16), Path("j/part.md", 16), Path("l.md", 17), Path("m/m.md", 19),
-                Path("n/n.md", 24),
+                Path("a", 7, "**/a.md"), Path("b", 8, "**"), Path("c", 9, "**/*.md"), Path("d", 10, "**/*Page.cs", open: true), Path("e", 11, "**/e.md"), Path("f", 12, "**/*.md"),
+                Path("g", 13, "**/g.md"), Path("h.md", 14, open: true), Path("i.md", 15, open: true), Path("k.md", 16, open: true), Path("j/part.md", 16), Path("l.md", 17, open: true),
+                Path("m/m.md", 19, open: true), Path("n/n.md", 24),
             ],
             extract.Paths);
         Assert.Equal(["docs", ".md", "left", "right", "/"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(string,string,bool)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "csharp:Files.Made(string,string,bool)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -401,13 +402,13 @@ public sealed class CSharpPathsTests
         Assert.Equal(
             [
                 Path("a", 6, "*"), Path("b", 7, "*.json"), Path("c", 8, "**/*.json"), Path("d", 9, "**/*.md"), Path("e", 10, "*.txt"), Path("f", 11, "**"), Path("g", 12, "*"),
-                Path("h", 13, "**"), Path("i", 14, "**"), Path("j", 15, "sub/*.sql"), Path("k", 16, "sub/**/*.sql"), Path("l", 17, "*"), Path("m", 18, "**/*.cs"),
-                Path("n", 19, "*"), Path("o", 20, "**"), Path("q", 21, "*"), Path(".", 22, "*.settings"),
+                Path("h", 13, "**"), Path("i", 14, "**", open: true), Path("j", 15, "sub/*.sql"), Path("k", 16, "sub/**/*.sql"), Path("l", 17, "*"), Path("m", 18, "**/*.cs"),
+                Path("n", 19, "*", open: true), Path("o", 20, "**"), Path("q", 21, "*"), Path(".", 22, "*.settings"),
             ],
             extract.Paths);
         Assert.Equal(["v*", "*.dll"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string within) => new(names, line) { Node = "csharp:Files.Made(string,string,SearchOption)", Within = within };
+        static ExtractPath Path(string names, int line, string within, bool open = false) => new(names, line) { Node = "csharp:Files.Made(string,string,SearchOption)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -434,15 +435,15 @@ public sealed class CSharpPathsTests
         var other = Read("using Lib.Globbing; " + Globs);
 
         Assert.Equal(
-            [Path("a", 5, "**/*.md"), Path("b", 6, "*.cs"), Path("c/c.txt", 6), Path("d", 7, "**"), Path("e", 7, "*"), Path("f", 8, "*.*")],
+            [Path("a", 5, "**/*.md"), Path("b", 6, "*.cs"), Path("c/c.txt", 6), Path("d", 7, "**"), Path("e", 7, "*"), Path("f", 8, "*.*", open: true)],
             used.Paths);
         Assert.Equal(["g/**"], Joined(used).Where(literal => !literal.Joined).Select(literal => literal.Value));
 
         // Elsewhere each is a string as any other is, but for the one the code joins.
-        Assert.Equal([Path("f/*.{json,yaml}", 8)], other.Paths);
+        Assert.Equal([Path("f/*.{json,yaml}", 8, open: true)], other.Paths);
         Assert.Equal(["/f/*.{json,yaml}"], Joined(other).Where(literal => literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(Matcher,string)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "csharp:Files.Made(Matcher,string)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -469,7 +470,7 @@ public sealed class CSharpPathsTests
         Assert.Equal([Path("css/site.css", 5), Path("pages", 6, "**"), Path("img", 7, "**/*.png")], extract.Paths);
         Assert.Equal(["~/", "~user/notes.txt"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(string)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(string)", Within = within, Open = true };
     }
 
     /// <summary>
@@ -530,13 +531,13 @@ public sealed class CSharpPathsTests
 
         Assert.Equal(
             [
-                Path("a/a.json", 6), Path("b/b.json", 7), Path("c/c.json", 8), Path("d/d.json", 9), Path("e/e.json", 10), Path("f", 11, "**"), Path("h/h.json", 12),
+                Path("a/a.json", 6), Path("b/b.json", 7), Path("c/c.json", 8), Path("d/d.json", 9, open: true), Path("e/e.json", 10), Path("f", 11, "**"), Path("h/h.json", 12),
                 Path("i/i/i.json", 13),
             ],
             extract.Paths);
         Assert.Equal(["missing ", "missing ", "missing ", "missing: ", "g/g.json", "!"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "csharp:Files.Made(string)", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "csharp:Files.Made(string)", Within = within, Open = open };
     }
 
     /// <summary>
@@ -642,7 +643,192 @@ public sealed class CSharpPathsTests
         Assert.DoesNotContain(Joined(extract), literal => literal.Joined);
     }
 
-    /// <summary>A path is held by the node whose code makes it, as a string is: an attribute's by what carries it, the top-level statements' by the program, the assembly's attributes' by theirs.</summary>
+    /// <summary>
+    /// A path that begins at a folder of the machine's own - its temporary one, a user's or the system's - names nothing of
+    /// the tree, and neither does the path a call writes, makes anew or deletes by, nor a string that is that path alone:
+    /// the code reads nothing of what it writes. Its strings are part of it all the same; what else the call is given is
+    /// read as ever.
+    /// </summary>
+    [Fact]
+    public void APathElsewhere_AndOneTheCodeWritesTo_NameNothingOfTheTree()
+    {
+        var extract = Read("""
+            using System;
+            using System.IO;
+            class Files
+            {
+                void Made(string root, string text)
+                {
+                    _ = Path.Combine(Path.GetTempPath(), "a", "a.json");
+                    _ = Path.Combine(System.IO.Path.GetTempFileName(), "b.json");
+                    _ = Path.Combine(Directory.CreateTempSubdirectory("c").FullName, "c.json");
+                    _ = $"{Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)}/.d/d.json";
+                    File.WriteAllText(Path.Combine(root, "e.json"), text);
+                    File.WriteAllText("f.json", Path.Combine("g", "g.json"));
+                    File.Delete(path: "h/h.json");
+                    Directory.Delete(Path.Combine("i", "i"));
+                }
+            }
+            """);
+
+        Assert.Equal([new ExtractPath("g/g.json", 12) { Node = "csharp:Files.Made(string,string)" }], extract.Paths);
+        Assert.Equal(["c"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
+    }
+
+    /// <summary>
+    /// A generic deserialize call binds what it is given to read to its type argument: the path the code makes and the
+    /// string a variable, an await and a call's arguments bring to it, each to the reference of the type the call names;
+    /// a configuration's <c>Get</c> below the sections its <c>GetSection</c>s name, whose strings are none of what it reads;
+    /// and nothing a read gives no deserialize call, nor what a <c>Get</c> on a value of no read is called on.
+    /// </summary>
+    [Fact]
+    public void ADeserializeCall_BindsWhatItIsGivenToReadToItsTypeArgument()
+    {
+        var extract = Read("""
+            using System.IO;
+            using System.Text.Json;
+            using System.Threading.Tasks;
+            using Microsoft.Extensions.Configuration;
+            class Loader
+            {
+                Options Load()
+                {
+                    var text = File.ReadAllText(Path.Combine("config", "app.json"));
+                    return JsonSerializer.Deserialize<Options>(text)!;
+                }
+
+                async Task<Settings?> ReadAsync()
+                {
+                    await using var stream = File.OpenRead("settings.json");
+                    return await JsonSerializer.DeserializeAsync<Settings>(stream);
+                }
+
+                object? Section() => new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("Payments").GetSection("Retry").Get<Payments>();
+
+                string Plain() => File.ReadAllText("notes.json");
+
+                IService Service(Context context) => context.Get<IService>();
+            }
+            """);
+
+        int At(string type, int line) => extract.References.Select((reference, at) => (reference, at)).Single(pair => pair.reference.Kind == CodeEdgeKinds.References && pair.reference.Name == type && pair.reference.Line == line).at;
+
+        Assert.Equal([new ExtractPath("config/app.json", 9) { Node = "csharp:Loader.Load()", Binds = new ExtractBinding(At("Options", 10)) }], extract.Paths);
+        Assert.Equal(
+            [("settings.json", new ExtractBinding(At("Settings", 16))), ("appsettings.json", new ExtractBinding(At("Payments", 19)) { Under = "Payments.Retry" })],
+            (extract.Literals ?? []).SelectMany(literal => literal.Places.Where(place => place.Binds is not null).Select(place => (literal.Value, place.Binds!))));
+        Assert.Null(extract.Problem("csharp", 24));
+    }
+
+    /// <summary>
+    /// What a deserialize call is given to read is followed through every form that gives a variable a value - an <c>out</c>
+    /// argument's call, a coalescing and a compound assignment's operand, a deconstruction declared and one of variables there
+    /// before, an <c>out var</c>, a pattern's tested value - and, of a file its compiler binds, by the variable the compiler
+    /// binds each name to: one of the same name in another lambda gives it nothing.
+    /// </summary>
+    [Fact]
+    public void ADeserializeCall_FollowsAVariableThroughEveryFormThatGivesIt_ByTheVariableItsCompilerBinds()
+    {
+        var extract = AffectedTree.BoundExtracts(("src/Loader.cs", """
+            using System;
+            using System.IO;
+            using System.Text.Json;
+
+            public class Options { }
+
+            public class Loader
+            {
+                static void Named(string name, out string path) => path = name;
+
+                static string Root() => string.Empty;
+
+                object ByOut() { string path; Named("out.json", out path); return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); }
+
+                object ByCoalescing(string path) { path ??= "coalesced.json"; return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); }
+
+                object ByCompound() { var path = Root(); path += "compound.json"; return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); }
+
+                object ByDeclaredParts() { var (path, _) = ("declared.json", 1); return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); }
+
+                object ByParts() { string path; int count; (path, count) = ("parts.json", 1); return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); }
+
+                object ByOutVar() { Named("outvar.json", out var path); return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); }
+
+                object ByPattern() { object given = "pattern.json"; return given is string path ? JsonSerializer.Deserialize<Options>(File.ReadAllText(path)) : null; }
+
+                object InLambdas()
+                {
+                    Func<Options> read = () => { var path = "mine.json"; return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); };
+                    Func<string> other = () => { var path = "other.json"; return path; };
+                    return read();
+                }
+            }
+            """))["src/Loader.cs"];
+
+        Assert.Equal(
+            ["coalesced.json 15", "compound.json 17", "declared.json 19", "mine.json 29", "out.json 13", "outvar.json 23", "parts.json 21", "pattern.json 25"],
+            (extract.Literals ?? []).SelectMany(literal => literal.Places.Where(place => place.Binds is not null).Select(place => $"{literal.Value} {extract.References[place.Binds!.Reference].Line}")).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A deserialize call that stands in a lambda or a local function, at any depth, is given what a variable of its member
+    /// holds, and one of the member what a lambda gives the variable: the string and the path are bound to the reference of
+    /// the call's own node, and the file is read, bound by its compiler or not. Red where a binding is asked to be of the
+    /// very node that holds the string, which refuses the whole file. One of another member's reference is refused.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ADeserializeCallInALambda_BindsWhatItsMemberGivesIt_AndTheFileIsRead(bool bound)
+    {
+        const string Text = """
+            using System;
+            using System.IO;
+            using System.Text.Json;
+
+            public class Options { }
+
+            public class Loader
+            {
+                void ByString()
+                {
+                    var text = "text.json";
+                    Action read = () => JsonSerializer.Deserialize<Options>(text);
+                }
+
+                void ByPath()
+                {
+                    var path = Path.Combine("config", "app.json");
+                    Action read = () => { object Local() => JsonSerializer.Deserialize<Options>(File.ReadAllText(path)); };
+                }
+
+                void ByLambda()
+                {
+                    string given = null;
+                    Action set = () => given = "given.json";
+                    JsonSerializer.Deserialize<Options>(given);
+                }
+            }
+
+            """;
+        var extract = bound ? AffectedTree.BoundExtracts(("src/Loader.cs", Text))["src/Loader.cs"] : Read(Text);
+        var lines = Text.Split('\n').Length;
+
+        int LineOf(ExtractBinding binds) => extract.References[binds.Reference].Line;
+
+        Assert.Null(extract.Problem("csharp", lines));
+        Assert.Equal([("config/app.json", 18)], (extract.Paths ?? []).Where(path => path.Binds is not null).Select(path => (path.Names, LineOf(path.Binds!))));
+        Assert.Equal(
+            [("given.json", 25), ("text.json", 12)],
+            (extract.Literals ?? []).SelectMany(literal => literal.Places.Where(place => place.Binds is not null).Select(place => (literal.Value, LineOf(place.Binds!)))).OrderBy(one => one.Value, StringComparer.Ordinal));
+
+        var other = extract.References.Select((reference, at) => (reference, at)).Single(one => one.reference.Kind == CodeEdgeKinds.References && one.reference.Name == "Options" && one.reference.Line == 25).at;
+        var crossed = extract with { Paths = [.. extract.Paths!.Select(path => path.Binds is null ? path : path with { Binds = new ExtractBinding(other) })] };
+
+        Assert.EndsWith($"binds what it reads to its reference {other}, which no code of the member that reads makes", crossed.Problem("csharp", lines), StringComparison.Ordinal);
+    }
+
+    /// <summary>A path is held by the node whose code makes it, as a string is: an attribute's by what carries it, the top-level statements' by the program, the assembly's attributes' by theirs, a local function's by its own.</summary>
     [Fact]
     public void APath_IsHeldByTheNodeWhoseCodeMakesIt()
     {
@@ -667,7 +853,7 @@ public sealed class CSharpPathsTests
                 new ExtractPath("c/c.json", 5) { Node = "csharp:Files" },
                 new ExtractPath("d/d.json", 8) { Node = "csharp:Files.Field" },
                 new ExtractPath("e/e.json", 9) { Node = "csharp:Files.Property" },
-                new ExtractPath("f/f.json", 10) { Node = "csharp:Files.Files()" },
+                new ExtractPath("f/f.json", 10) { Node = "csharp:Files.Files().<Local>" },
             ],
             extract.Paths);
         Assert.Null(extract.Problem("csharp", 11));
@@ -700,6 +886,48 @@ public sealed class CSharpPathsTests
 
         return string.Join(' ', extract.Paths!.Select(path => path.Names.Length.ToString(CultureInfo.InvariantCulture)));
     });
+
+    /// <summary>
+    /// Of a file its compiler binds, a path's separator and a search's option are what the compiler binds them to: a class of
+    /// the code's own that shares <c>Path</c>'s name and a separator's is none of them, though the file writes them as
+    /// <c>System.IO</c>'s - and <c>System.IO</c>'s own, written whole, still is. A file no compiler binds reads them by the
+    /// names it writes. Red where a bound file tells them by name: its own class's character is read a separator.
+    /// </summary>
+    [Fact]
+    public void APathsSeparatorOrASearchsOption_OfABoundFile_IsWhatItsCompilerBindsItTo_NeverANamesake()
+    {
+        const string Text = """
+            using System.IO;
+
+            namespace App
+            {
+                static class Path { public const char DirectorySeparatorChar = '-'; }
+
+                static class SearchOption { public const System.IO.SearchOption TopDirectoryOnly = System.IO.SearchOption.AllDirectories; }
+
+                class Files
+                {
+                    object Made() => new object[]
+                    {
+                        "a" + Path.DirectorySeparatorChar + "a.json",
+                        "b" + System.IO.Path.DirectorySeparatorChar + "b.json",
+                        Directory.GetFiles("c", "*.txt", SearchOption.TopDirectoryOnly),
+                        Directory.GetFiles("d", "*.txt", System.IO.SearchOption.TopDirectoryOnly),
+                    };
+                }
+            }
+            """;
+        using var temp = new TempDirectory();
+        var bound = CSharpTrees.Binding(temp.Combine("tree"), ("Files.cs", Text))().Single(file => file.Key.EndsWith("Files.cs", StringComparison.Ordinal)).Value;
+        var read = Read(Text);
+
+        Assert.DoesNotContain(bound.Paths!, path => path.Names == "a/a.json");
+        Assert.Contains(bound.Paths!, path => path.Names == "b/b.json");
+        Assert.Contains(bound.Paths!, path => path is { Names: "c", Within: "**/*.txt" });
+        Assert.Contains(bound.Paths!, path => path is { Names: "d", Within: "*.txt" });
+        Assert.Contains(read.Paths!, path => path.Names == "a/a.json");
+        Assert.Contains(read.Paths!, path => path is { Names: "c", Within: "*.txt" });
+    }
 
     private static FileExtract Read(string text) => new CSharpExtractor().Extract(new CodeFileInput("src/Files.cs", text));
 

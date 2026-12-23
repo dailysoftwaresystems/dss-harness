@@ -39,6 +39,8 @@ public sealed class ArmChangeTests
                 "C | same | Tests.B.Reads | reddens",
                 "A | gone | src/c.txt | texts/once.before | texts/once.after | TEST-RED | - | - | - | - | no such site",
                 "C | gone | Tests.C.Reads | reddens",
+                "A | nowhere | src/b.txt | texts/twice.before | texts/twice.after | TEST-RED | - | - | - | - | stands nowhere",
+                "C | nowhere | Tests.B.Reads | reddens",
             ],
             new TextDirectoryListing("texts", ["once.after", "once.before", "same.after", "same.before", "twice.after", "twice.before"]));
 
@@ -53,7 +55,8 @@ public sealed class ArmChangeTests
 
         foreach (var (arm, said) in new[]
         {
-            ("twice", "the text in 'texts/twice.before' stands 2 times in 'src/a.txt', not once"),
+            ("twice", "the text in 'texts/twice.before' stands twice in 'src/a.txt', not once"),
+            ("nowhere", "the text in 'texts/twice.before' stands nowhere in 'src/b.txt'"),
             ("same", "the text in 'texts/same.before' is what replaces it"),
             ("gone", "its site 'src/c.txt' is no file there"),
         })
@@ -66,5 +69,24 @@ public sealed class ArmChangeTests
 
         Assert.Equal("one\ntwo\none\n", File.ReadAllText(Path.Combine(tree.Path, "src", "a.txt")));
         Assert.Equal("alpha\nbeta\n", File.ReadAllText(Path.Combine(tree.Path, "src", "b.txt")));
+    }
+
+    /// <summary>
+    /// An arm's ask reads the tree's graph as it stands once it is synced and compared, holding it while the answer is made
+    /// of it, and lets go as the answer is given: no hold of its process stays named among the graph's. Red where the ask
+    /// keeps the read it answers from past its answer.
+    /// </summary>
+    [Fact]
+    public async Task AnArmsAsk_LetsGoOfTheGraphItReads_AsItsAnswerIsGiven()
+    {
+        const string Cart = "public class Cart\n{\n    public int Add() => 1;\n}\n";
+        using var tree = await CodebaseGraphTree.RepositoryAsync(("src/Cart.cs", Cart));
+        using var sides = new TempDirectory();
+        var made = new ArmFile("src/Cart.cs", Encoding.UTF8.GetBytes(Cart), Encoding.UTF8.GetBytes(Cart.Replace("=> 1", "=> 2", StringComparison.Ordinal)));
+
+        var ask = await ArmChange.AskAsync(tree.Service, tree.Harness.FileSystem, tree.Request(), "a1", [made], sides.Path, programs: false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("a1", "a1"), (ask.Item, ask.Name));
+        Assert.Empty(Directory.EnumerateFiles(tree.Run.GraphSyncsDirectory));
     }
 }

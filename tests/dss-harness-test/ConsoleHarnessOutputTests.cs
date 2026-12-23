@@ -73,6 +73,29 @@ public sealed class ConsoleHarnessOutputTests
     }
 
     /// <summary>
+    /// Every line of the tool's own holds others' words as they read, never a control character of them - an agent's question,
+    /// a summary, why something failed -; a line a program printed is as it was printed, one quoting it
+    /// without its colours, and words that begin as such a row does are no way past the rule.
+    /// </summary>
+    [Fact]
+    public void ALineOfTheToolsOwn_HoldsNoControlCharacterOfTheWordsItSays()
+    {
+        var (output, standardOutput, standardError) = Create(verbose: true);
+
+        output.Info("ask", "one\ttwo \u001b[2J");
+        output.Ok("ask", "said \u009b2J");
+        output.Detail("ask", "a\u0007");
+        output.Warn("ask", "b\u001b[1A");
+        output.Fail("ask", "c\rd");
+        output.Info("ask", QuotedLine.Of("\u001b[31mred"));
+        output.Info("ask", "  | \u001b[2J");
+        output.Raw("\u001b[32mgreen");
+
+        Assert.Equal(["ask: one\ttwo \\u001b[2J", "ask: OK - said \\u009b2J", "ask: a\\u0007", "ask:   | red", "ask:   | \\u001b[2J", "\u001b[32mgreen"], Lines(standardOutput));
+        Assert.Equal(["ask: WARN - b\\u001b[1A", "ask: FAIL - c\\rd"], Lines(standardError));
+    }
+
+    /// <summary>
     /// A failure line reads back as what it said, through the one spelling that wrote it: a host's
     /// refusal reaches the machine that dispatched its leg as exactly this line, and nothing but the
     /// failure line of the command asked about is taken for it.

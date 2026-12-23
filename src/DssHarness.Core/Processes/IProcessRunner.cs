@@ -11,10 +11,20 @@ public interface IProcessRunner
     /// The executable named by <see cref="ProcessRequest.FileName"/> is not installed
     /// or not on PATH. Distinct from a non-zero exit code: the tool never ran.
     /// </exception>
+    /// <exception cref="Results.HarnessException">
+    /// On Windows, the program is a batch file - cmd.exe starts it, reading the line it is handed as its own - and an
+    /// argument holds what no line carries to it as it is (<see cref="BatchFiles.Unsaid"/>), naming it
+    /// (<see cref="Results.HarnessExit.Refused"/>): it would run or change another command than the one asked, and is never
+    /// started.
+    /// </exception>
     /// <exception cref="ProcessStoppedException">
     /// <paramref name="cancellationToken"/> stopped the run once the child had started, and the child has gone: carrying
     /// what it could not reach or end - its container, a process of its tree - which a stopped run hands no result to read
     /// from.
+    /// </exception>
+    /// <exception cref="ChildOutputUnreadException">
+    /// What the child writes could be read no more while it ran - the system ended a read of it - so the child was stopped:
+    /// what was read is a part of what it wrote, and no result; a failure of the machine, unmeasured.
     /// </exception>
     /// <remarks>
     /// An implementation must invoke <see cref="ProcessRequest.OnStarted"/> once the child is
@@ -26,11 +36,24 @@ public interface IProcessRunner
     Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The file <see cref="RunAsync"/> would start for <paramref name="command"/>, or <see langword="null"/>
-    /// when there is none: a name is looked up in the PATH directories and nowhere else, and a path is
-    /// used as given. Used by tool verification rather than running the tool to find out.
+    /// Where <paramref name="command"/> is, for whether a program is there at all, without starting it: a name looked up in
+    /// the PATH's directories and nowhere else, a path where it names - there; nowhere; or, a name found in none of the
+    /// PATH's whole directories where it lists one that is no whole path - which a command reads from the directory it
+    /// starts in, not known to a look made before it starts - not established, saying why
+    /// (<see cref="Hosts.ProgramFound.Unreadable"/>): no look may claim such a program missing.
     /// </summary>
-    string? FindExecutable(string command);
+    /// <param name="command">The name, or path, to find.</param>
+    Hosts.ProgramLocation Locate(string command);
+
+    /// <summary>
+    /// Where <paramref name="command"/> is for a child that starts in <paramref name="startsIn"/>, without starting it: as
+    /// <see cref="Locate(string)"/> looks, but each PATH entry that is no whole path read from <paramref name="startsIn"/>,
+    /// as that child's start reads it - so a name found is the file that start would start, for naming the program a child
+    /// ran.
+    /// </summary>
+    /// <param name="command">The name, or path, to find.</param>
+    /// <param name="startsIn">The directory the child starts in.</param>
+    Hosts.ProgramLocation Locate(string command, string startsIn);
 
     /// <summary>
     /// The variables a process <see cref="RunAsync"/> starts with <paramref name="environment"/> has: this process's own

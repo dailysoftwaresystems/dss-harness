@@ -286,6 +286,243 @@ public sealed class MsbuildItemsTests
     }
 
     /// <summary>
+    /// Every name the reading keeps or asks of another - a switch's, a property's a value is expanded from, an item type's, a
+    /// metadata's - is compared as MSBuild compares it, by the one rule (<see cref="MsbuildItems.NameComparison"/>): written in
+    /// any case, each is read as it is in its own.
+    /// </summary>
+    [Fact]
+    public void EveryNameTheReadingCompares_IsReadInAnyCase_ByItsOneRule()
+    {
+        string[] Told(string properties) => Items($"<PropertyGroup>{properties}</PropertyGroup>", Sdk);
+
+        Assert.Empty(Told("<enabledefaultitems>false</enabledefaultitems>"));
+        Assert.Empty(Told("<ENABLEDEFAULTEMBEDDEDRESOURCEITEMS>false</ENABLEDEFAULTEMBEDDEDRESOURCEITEMS>"));
+        Assert.Equal(
+            ["1: **/*.resx - bin/**, obj/**, made/** = App.{dotted}{name}"],
+            Told("<defaultitemexcludes>$(DEFAULTITEMEXCLUDES);made/**</defaultitemexcludes>"));
+
+        // A metadata an item says by an attribute is its own in any case, as one it says by an element is.
+        Assert.Equal(["2: t.resx = App.T"], Items("<ItemGroup><EmbeddedResource Include=\"t.resx\" logicalNAME=\"App.T.resources\" /></ItemGroup>"));
+    }
+
+    /// <summary>
+    /// Which of the C# below a project is its code is what its <c>Compile</c> items make of it, in their order: every file
+    /// where an SDK includes them by itself - unless it is told not to whatever the condition - less what the project leaves
+    /// out of that; what an <c>Include</c> takes in, less its <c>Exclude</c>; and what a <c>Remove</c> takes out, but for one
+    /// under a condition or by what is said of the files. Where all of it is, nothing is said; and where the reader cannot
+    /// tell - a project that takes in no SDK, an <c>Include</c> of its code that names what is not seen - its own items are
+    /// still said, the project kept whole.
+    /// </summary>
+    [Fact]
+    public void TheCompileItems_SayWhichOfTheCodeBelowTheProjectIsItsOwn()
+    {
+        string? Code(string body, string root = Sdk)
+            => Read(body, root, App).Code is not { } code ? null
+                : $"{string.Join(",", code.Languages)} {(code.ByPlace ? "by place" : "listed")}{(code.Untold ? " untold" : string.Empty)}:"
+                    + string.Concat(code.Steps.Select(step => $" {(step.Out ? "-" : "+")}{string.Join(",", step.Files)}{(step.Except is { } except ? $" except {string.Join(",", except)}" : "")};"));
+
+        string? Compiled(string items, string root = Sdk) => Code($"<ItemGroup>{items}</ItemGroup>", root);
+
+        Assert.Null(Code(""));
+        Assert.Null(Compiled("<Compile Include=\"gen/**\" /><Compile Update=\"a.cs\" /><Compile Remove=\"../shared/**\" /><None Remove=\"fixtures/**\" />"));
+        Assert.Equal("csharp by place: -fixtures/**;", Compiled("<Compile Remove=\"fixtures/**\" />"));
+        Assert.Equal("csharp by place: +a.cs; -fixtures/**,b.cs; +fixtures/kept/** except fixtures/kept/old/**;", Compiled("<Compile Include=\"a.cs\" /><Compile Remove=\"fixtures/**;b.cs;../c.cs\" /><Compile Include=\"fixtures/kept/**\" Exclude=\"fixtures/kept/old/**;../d/**\" />"));
+        Assert.Equal("csharp by place: -gen/*;", Compiled("<Compile Remove=\"gen/*.*\" />"));
+        Assert.Equal("csharp by place: -made/**;", Code("<PropertyGroup><DefaultItemExcludes>$(DefaultItemExcludes);made/**</DefaultItemExcludes></PropertyGroup>"));
+
+        // What a Remove under a condition, or by what is said of the files, or of what is not seen, takes out may still be there.
+        Assert.Null(Compiled("<Compile Remove=\"fixtures/**\" Condition=\"'$(A)' == ''\" />"));
+        Assert.Null(Code("<ItemGroup Condition=\"'$(A)' == ''\"><Compile Remove=\"fixtures/**\" /></ItemGroup>"));
+        Assert.Null(Compiled("<Compile Remove=\"@(Generated)\" MatchOnMetadata=\"Kind\" />"));
+        Assert.Null(Compiled("<Compile Remove=\"$(Unset)/**\" />"));
+
+        // Told not to include its code by itself, the project's code is what it takes in; under a condition it may still be.
+        Assert.Equal("csharp listed:", Code("<PropertyGroup><EnableDefaultItems>false</EnableDefaultItems></PropertyGroup>"));
+        Assert.Equal("csharp listed: +src/**/*.cs;", Code("<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"src/**/*.cs\" Condition=\"'$(A)' == ''\" /></ItemGroup>"));
+        Assert.Null(Code("<PropertyGroup><EnableDefaultCompileItems Condition=\"'$(A)' == ''\">false</EnableDefaultCompileItems></PropertyGroup>"));
+        Assert.Equal("csharp listed: -made/*;", Code("<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems><DefaultItemExcludes>gone/**</DefaultItemExcludes></PropertyGroup><ItemGroup><Compile Remove=\"made/*\" /></ItemGroup>"));
+
+        // Where the reader cannot tell, every file below the project is its code, and what its own items say is still said.
+        Assert.Equal("csharp listed untold:", Code("<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"$(Generated)/*.cs\" /></ItemGroup>"));
+        Assert.Equal("csharp by place untold: -fixtures/**;", Compiled("<Compile Remove=\"fixtures/**\" /><Compile Include=\"@(Generated)\" />"));
+        Assert.Equal("csharp listed untold: -fixtures/**;", Compiled("<Compile Remove=\"fixtures/**\" />", root: "<Project>"));
+        Assert.Equal("csharp by place: -fixtures/**;", Compiled("<Compile Remove=\"fixtures/**\" />", root: "<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" />"));
+    }
+
+    /// <summary>
+    /// A <c>Using</c> item is an import every C# file of the project makes - its namespace, a static one's type, what its
+    /// alias stands for, <c>global::</c> left out - and <c>ImplicitUsings</c> on, or not told off, the namespaces the SDKs import
+    /// so, on the line it is declared on; one whose name or alias is not seen, or is no name, is a doubt of every change below
+    /// the project. A file projects import says them alike.
+    /// </summary>
+    [Fact]
+    public void AUsingItem_IsAnImportOfEveryCSharpFile_AndImplicitUsingsTheSdksNamespaces()
+    {
+        string[] implicitly =
+        [
+            "System", "System.Collections.Generic", "System.IO", "System.Linq", "System.Net.Http", "System.Net.Http.Json", "System.Threading", "System.Threading.Tasks",
+            "Microsoft.AspNetCore.Builder", "Microsoft.AspNetCore.Hosting", "Microsoft.AspNetCore.Http", "Microsoft.AspNetCore.Routing", "Microsoft.AspNetCore.Components.WebAssembly.Hosting",
+            "Microsoft.Extensions.Configuration", "Microsoft.Extensions.DependencyInjection", "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging",
+            "System.Drawing", "System.Windows.Forms",
+        ];
+
+        static IEnumerable<string> Usings(FileExtract extract)
+            => extract.Imports.Where(import => import.Of is not null)
+                .Select(import => $"{import.Line}: {import.Target}{(import.Prefix is { } prefix ? $" as {prefix}" : "")} {import.Form} {(import.Global ? "global" : "own")} of {import.Of}");
+
+        var extract = Read(
+            """
+            <PropertyGroup><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+            <ItemGroup>
+              <Using Include="Shop.Tools.Helpers" Static="true" />
+              <Using Include="global::Shop.Models" Alias="M" />
+              <Using Include="$(Unknown).Things" />
+              <Using Include="Not A Name" />
+              <Using Include="Shop.Views"><Alias>$(Unknown)</Alias></Using>
+            </ItemGroup>
+            """,
+            Sdk,
+            App);
+
+        Assert.Equal(
+            [.. implicitly.Select(name => $"2: {name} {CodeImportForms.Scope} global of csharp"), $"4: Shop.Tools.Helpers {CodeImportForms.Scope} global of csharp", $"5: Shop.Models as M {CodeImportForms.Scope} global of csharp", $"8: Shop.Views {CodeImportForms.Scope} global of csharp"],
+            Usings(extract));
+        Assert.Equal([(6, MsbuildItems.UnseenUsing), (7, MsbuildItems.UnseenUsing), (8, MsbuildItems.UnseenUsing)], extract.Dynamic.Select(mark => (mark.Line, mark.Kind)));
+
+        // Told off, the SDK imports none; under a condition, or by a value not seen, it may be on.
+        Assert.Empty(Usings(Read("<PropertyGroup><ImplicitUsings>disable</ImplicitUsings></PropertyGroup>", Sdk, App)));
+        Assert.Equal(implicitly.Length, Usings(Read("<PropertyGroup><ImplicitUsings>$(Unknown)</ImplicitUsings></PropertyGroup>", Sdk, App)).Count());
+        Assert.Equal(implicitly.Length, Usings(Read("<PropertyGroup><ImplicitUsings>disable</ImplicitUsings><ImplicitUsings Condition=\"'$(A)' == ''\">enable</ImplicitUsings></PropertyGroup>", Sdk, App)).Count());
+        Assert.Equal(
+            [$"3: Shop.Tools {CodeImportForms.Scope} global of csharp"],
+            Usings(new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", "<Project>\n<ItemGroup>\n<Using Include=\"Shop.Tools\" />\n</ItemGroup>\n</Project>\n"))));
+    }
+
+    /// <summary>
+    /// A <c>Using</c> item's names are read by the reader its file's input gives - the reading of its tree, the compiler that
+    /// binds the tree's C# - by a project file's reader and a build file's alike, never by the one the tool holds; and a reading
+    /// that cannot be had reads none, so each is a doubt of every change below the project.
+    /// </summary>
+    [Fact]
+    public void AUsingsNames_AreReadByTheReaderOfItsTreesReading()
+    {
+        const string Body = "<Project>\n<ItemGroup>\n<Using Include=\"shop.tools\" />\n</ItemGroup>\n</Project>\n";
+        var upper = new UpperNames();
+
+        static IEnumerable<string> Usings(FileExtract extract)
+            => extract.Imports.Where(import => import.Of is not null).Select(import => $"{import.Line}: {import.Target} of {import.Of}");
+
+        Assert.Equal(["3: SHOP.TOOLS of csharp"], Usings(new MsbuildExtractor().Extract(new CodeFileInput("App.csproj", Body) { Names = upper })));
+        Assert.Equal(["3: SHOP.TOOLS of csharp"], Usings(new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", Body) { Names = upper })));
+        Assert.Equal(["3: shop.tools of csharp"], Usings(new MsbuildExtractor().Extract(new CodeFileInput("App.csproj", Body))));
+
+        var untold = new MsbuildExtractor().Extract(new CodeFileInput("App.csproj", Body) { Names = CodeGraphReading.UntoldFor("no compiler", CSharpExtractor.Name).Names });
+
+        Assert.Empty(Usings(untold));
+        Assert.Equal(
+            [(3, MsbuildItems.UnseenUsing, "a Using item whose names the tree's csharp reading reads, which cannot be had: no compiler - a namespace, a type or an alias every C# file of its project imports, not told")],
+            untold.Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Why)));
+    }
+
+    /// <summary>A reader of a using directive's names that reads each as its upper case: what no reader the tool holds reads.</summary>
+    private sealed class UpperNames : IUsingNameReader
+    {
+        public string Language => CSharpExtractor.Name;
+
+        public string? NameOf(string written) => written.ToUpperInvariant();
+    }
+
+    /// <summary>
+    /// A file says its project's build may write C# no file of the tree holds where it takes in what runs a generator: a package
+    /// whose analyzers or own build files it leaves in - a global one too - an analyzer, a project built as one, an SDK of no one's
+    /// but Microsoft's .NET and MSBuild; a file projects import says so of theirs.
+    /// </summary>
+    [Fact]
+    public void WhatRunsAGenerator_SaysTheBuildMayWriteCSharpUnseen()
+    {
+        static string? Generates(string body, string root = Sdk) => Read(body, root, App).Generates is { } languages ? string.Join(",", languages) : null;
+
+        Assert.Null(Generates(""));
+        Assert.Equal("csharp", Generates("<ItemGroup><PackageReference Include=\"Mapper\" Version=\"1.0.0\" /></ItemGroup>"));
+        Assert.Equal("csharp", Generates("<ItemGroup><PackageReference Include=\"Mapper\" IncludeAssets=\"compile;analyzers\" /></ItemGroup>"));
+        Assert.Equal("csharp", Generates("<ItemGroup><PackageReference Include=\"Mapper\" ExcludeAssets=\"$(Excluded)\" /></ItemGroup>"));
+        Assert.Null(Generates("<ItemGroup><PackageReference Include=\"Mapper\" ExcludeAssets=\"all\" /></ItemGroup>"));
+        Assert.Null(Generates("<ItemGroup><PackageReference Include=\"Mapper\" IncludeAssets=\"runtime;compile\" /></ItemGroup>"));
+        Assert.Null(Generates("<ItemGroup><PackageReference Update=\"Mapper\" Version=\"2.0.0\" /></ItemGroup>"));
+        Assert.Equal("csharp", Generates("<ItemGroup><GlobalPackageReference Include=\"Analyzers\" Version=\"1.0.0\" /></ItemGroup>"));
+        Assert.Equal("csharp", Generates("<ItemGroup><Analyzer Include=\"tools/gen.dll\" /></ItemGroup>"));
+        Assert.Equal("csharp", Generates("<ItemGroup><ProjectReference Include=\"../Gen/Gen.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" /></ItemGroup>"));
+        Assert.Null(Generates("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
+        Assert.Equal("csharp", Generates("", "<Project Sdk=\"Aspire.AppHost.Sdk/9.0.0\">"));
+        Assert.Equal("csharp", Generates("<Sdk Name=\"MSTest.Sdk\" />", "<Project>"));
+        Assert.Null(Generates("", "<Project Sdk=\"Microsoft.NET.Sdk.Web\">"));
+        Assert.Null(Generates("<Import Project=\"Sdk.props\" Sdk=\"Microsoft.Build.NoTargets/3.7.0\" />", "<Project>"));
+        Assert.Equal(
+            ["csharp"],
+            new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", "<Project><ItemGroup><PackageReference Include=\"Mapper\" /></ItemGroup></Project>")).Generates);
+    }
+
+    /// <summary>
+    /// A file says its projects compile against what is not seen where a C# name of theirs may bind to code their own
+    /// references do not name: a project an imported file references, a project named by a wildcard, an assembly taken by its
+    /// path, an SDK of no one's but Microsoft's. A project its own file references by name, an assembly by its name alone and a
+    /// package say nothing so.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectCompilesAgainstUnseen_IsSaidOfItsFile()
+    {
+        static bool Imported(string body) => new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", $"<Project>\n{body}\n</Project>\n")).ProjectsUnseen;
+        static bool Own(string body, string root = Sdk) => Read(body, root, App).ProjectsUnseen;
+
+        Assert.True(Imported("<ItemGroup><ProjectReference Include=\"src/Core/Core.csproj\" /></ItemGroup>"));
+        Assert.True(Imported("<ItemGroup><Reference Include=\"Lib\" HintPath=\"lib/Lib.dll\" /></ItemGroup>"));
+        Assert.False(Imported("<ItemGroup><PackageReference Include=\"Tool\" /><Reference Include=\"System.Net\" /></ItemGroup>"));
+        Assert.True(Own("<ItemGroup><ProjectReference Include=\"../*/*.csproj\" /></ItemGroup>"));
+        Assert.True(Own("<ItemGroup><Reference Include=\"../lib/Lib.dll\" /></ItemGroup>"));
+        Assert.True(Own(string.Empty, "<Project Sdk=\"MSTest.Sdk/3.6.0\">"));
+        Assert.False(Own("<ItemGroup><ProjectReference Include=\"../Core/Core.csproj\" /><PackageReference Include=\"Tool\" /><Reference Include=\"System.Net\" /></ItemGroup>"));
+    }
+
+    /// <summary>
+    /// A file projects import says of their code where it may make more of it theirs than their own words do: a <c>Compile</c>
+    /// that includes, a switch of the SDK's own items not told off, an import of what is not seen - a package's own build files,
+    /// an SDK of no one's but Microsoft's. One that only takes code out, or turns the items off, says nothing so; and a project
+    /// that imports what is not seen, or takes in no SDK, does not tell all its code - its own items still read.
+    /// </summary>
+    [Fact]
+    public void AnImportedFileThatMayIncludeCode_SaysOfTheCodeOfTheProjectsThatImportIt()
+    {
+        static bool Says(string body) => new XmlExtractor().Extract(new CodeFileInput("Directory.Build.targets", $"<Project>\n{body}\n</Project>\n")).SaysOfCode;
+        static string? Told(string body, string root)
+            => Read(body, root, App).Code is { } code
+                ? $"{(code.Untold ? "untold" : "told")}: {string.Join(", ", code.Steps.Select(step => (step.Out ? "-" : "+") + string.Join(" ", step.Files)))}"
+                : null;
+
+        Assert.True(Says("<ItemGroup><Compile Include=\"Legacy/Kept.cs\" /></ItemGroup>"));
+        Assert.True(Says("<PropertyGroup><EnableDefaultCompileItems>true</EnableDefaultCompileItems></PropertyGroup>"));
+        Assert.True(Says("<PropertyGroup><EnableDefaultItems>$(Unknown)</EnableDefaultItems></PropertyGroup>"));
+        Assert.True(Says("<Import Project=\"$(Unknown)/more.targets\" />"));
+        Assert.True(Says("<Import Project=\"build/*.targets\" />"));
+        Assert.False(Says("<Import Project=\"build/more.targets\" />"));
+        Assert.False(Says("<ItemGroup><Compile Remove=\"Legacy/**\" /><Compile Update=\"a.cs\" /><None Include=\"a.txt\" /></ItemGroup>"));
+        Assert.False(Says("<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems><DefaultItemExcludes>gone/**</DefaultItemExcludes></PropertyGroup>"));
+        Assert.True(Says("<ItemGroup><PackageReference Include=\"Tool\" /></ItemGroup>"));
+        Assert.True(Says("<ItemGroup><GlobalPackageReference Include=\"Tool\" ExcludeAssets=\"build;buildTransitive\" /></ItemGroup>"));
+        Assert.True(Says("<Sdk Name=\"MSTest.Sdk\" />"));
+        Assert.False(Says("<ItemGroup><PackageReference Include=\"Tool\" IncludeAssets=\"compile;analyzers\" /></ItemGroup>"));
+        Assert.False(Says("<ItemGroup><PackageReference Include=\"Tool\" ExcludeAssets=\"build;buildMultitargeting;buildTransitive\" /></ItemGroup>"));
+        Assert.False(Says("<ItemGroup><PackageReference Update=\"Tool\" Version=\"2.0.0\" /></ItemGroup>"));
+        Assert.False(Read("<ItemGroup><Compile Include=\"a.cs\" /></ItemGroup>", Sdk, App).SaysOfCode);
+        Assert.Equal("untold: -fixtures/**", Told("<ItemGroup><Compile Remove=\"fixtures/**\" /></ItemGroup>", $"{Sdk}<Import Project=\"$(Unknown)/more.props\" />"));
+        Assert.Equal("told: -fixtures/**", Told("<ItemGroup><Compile Remove=\"fixtures/**\" /></ItemGroup>", $"{Sdk}<Import Project=\"more.props\" />"));
+        Assert.Equal("untold: -fixtures/**", Told("<ItemGroup><Compile Remove=\"fixtures/**\" /><PackageReference Include=\"Tool\" /></ItemGroup>", Sdk));
+        Assert.Equal("untold: -fixtures/**", Told("<ItemGroup><Compile Remove=\"fixtures/**\" /></ItemGroup>", "<Project Sdk=\"MSTest.Sdk/3.6.0\">"));
+        Assert.Equal("told: -fixtures/**", Told("<ItemGroup><Compile Remove=\"fixtures/**\" /><PackageReference Include=\"Tool\" IncludeAssets=\"compile;analyzers\" /></ItemGroup>", Sdk));
+        Assert.Equal("untold: +a.cs", Told("<ItemGroup><Compile Include=\"a.cs\" /></ItemGroup>", "<Project>"));
+        Assert.Null(Told("<ItemGroup><PackageReference Include=\"Tool\" /></ItemGroup>", Sdk));
+    }
+
+    /// <summary>
     /// Items are worked out in order: an <c>Include</c> less its <c>Exclude</c>; an <c>Update</c> says more of the items
     /// whose files it names, and of some of a wider one's, the last that names them, as an item of their own, which
     /// leaves out what that one does; one of no item says it of those the SDK includes; a <c>Remove</c> takes files out of
@@ -510,7 +747,8 @@ public sealed class MsbuildItemsTests
     /// A path is worked out from what the project says: a property by its last declaration under no condition, one under
     /// a condition where it is the only one or made of the same as the one before it, and MSBuild's own of where the
     /// project stands and what it is called, in any letter case; a character by its code, a separator among them;
-    /// <c>*.*</c> as every file. A property another file declares, or whose declarations under conditions differ, a
+    /// <c>*.*</c> as every file; a <c>$(</c> read whole as MSBuild's expander reads it - blanks around a name, or text no name
+    /// is, no property at all, blank; one never closed, and all after it, text as written. A property another file declares, or whose declarations under conditions differ, a
     /// function, an item list, an item's metadata, a wildcard by its code - a character of a name, whatever else the entry
     /// holds - a path from a root or out of the tree, and an address name nothing.
     /// </summary>
@@ -541,6 +779,8 @@ public sealed class MsbuildItemsTests
         Assert.Equal(["data/a", "same/c", "once/d", "xy/e"], Files("$(Data)/a;$(Differs)b;$(Same)/c;$(Once)/d;$(Again)/e;$(Nested)f;$(Unset)g"));
         Assert.Equal(["data/x/a"], Files("$(Alike)/a;$(Apart)/b"));
         Assert.Equal(["l1.txt", "sub/l2.txt", "h"], Files("$(List);h"));
+        Assert.Equal(["z", "w", "v", "k"], Files("$( Data )z;$(Data )w;$(Foo bar)v;$(1st)k"));
+        Assert.Equal(["data/i", "$(Data", "j"], Files("$(Data)/i;$(Data;j"));
         Assert.Equal(
             ["a", "b", "c", "App.d", "App.e", "App.f", "App.csproj", "App.g"],
             Files("$(MSBuildThisFileDirectory)a;$(MSBuildProjectDirectory)\\b;$(ProjectDir)c;$(MSBuildProjectName).d;$(AssemblyName).e;$(RootNamespace).f;$(msbuildprojectfile);$(MSBuildProjectFullPath);$(MSBuildThisFileName).g"));
@@ -637,10 +877,41 @@ public sealed class MsbuildItemsTests
                 """));
 
     /// <summary>
+    /// What a project file names by a path of the machine - an import, a setting's file - is the same file from any
+    /// directory, as MSBuild joins a path to its directory: it is imported as the machine's, kept as written, its separators
+    /// forward ones, for a link reads it where the tree stands; and, the extract unable to tell it is the tree's, an import of
+    /// it is not seen all the same - its project's code untold, a file projects import saying of theirs - nor is a search for
+    /// the nearest file above a directory of the machine's.
+    /// </summary>
+    [Fact]
+    public void APathOfTheMachine_IsImportedAsTheMachines_AndAnImportOfItNotSeenAllTheSame()
+    {
+        Assert.Equal(
+            ["2: machine /work/tree/build/common.props", "3: machine C:/work/tree/build/more.props", "5: machine /work/tree/ci.runsettings"],
+            Imports("""
+                <Import Project="/work/tree/build/common.props" />
+                <Import Project="C:\work\tree\build\more.props" />
+                <PropertyGroup>
+                  <RunSettingsFilePath>/work/tree/ci.runsettings</RunSettingsFilePath>
+                </PropertyGroup>
+                """));
+
+        static bool Says(string body) => new XmlExtractor().Extract(new CodeFileInput("Directory.Build.targets", $"<Project>\n{body}\n</Project>\n")).SaysOfCode;
+        static bool? Untold(string imported) => Read("<ItemGroup><Compile Remove=\"fixtures/**\" /></ItemGroup>", $"{Sdk}{imported}", App).Code?.Untold;
+
+        Assert.True(Says("<Import Project=\"/work/tree/build/more.targets\" />"));
+        Assert.True(Untold("<Import Project=\"/work/tree/build/common.props\" />"));
+        Assert.True(Untold("<Import Project=\"$([MSBuild]::GetPathOfFileAbove('x.props', '/work/tree/sub'))\" />"));
+        Assert.False(Untold("<Import Project=\"$([MSBuild]::GetPathOfFileAbove('x.props', 'sub'))\" />"));
+    }
+
+    /// <summary>
     /// The nearest file above a directory is one import, however many directories are above it, which begins where
     /// MSBuild looks first: the directory of the file that asks, where it names none, and a directory it names from no
-    /// other from its project's, which only a project's own file tells. A path in the place of a file's name, which
-    /// MSBuild refuses, one that is not told and one out of the tree are none.
+    /// other from its project's, which only a project's own file tells - the call read as the one reader of a static call
+    /// reads it (blanks after its <c>$(</c>, its type in any case, its member past blanks), one of one argument by that name
+    /// in its case alone, as MSBuild gives it its file's directory. A path in the place of a file's name, which MSBuild
+    /// refuses, one that is not told, one out of the tree and a call MSBuild makes of no such function are none.
     /// </summary>
     [Fact]
     public void TheNearestFileAbove_IsOneImport_FromWhereMsbuildLooksFirst()
@@ -655,6 +926,7 @@ public sealed class MsbuildItemsTests
         Assert.Empty(Asked("'sub\\x.props', '..'"));
         Assert.Empty(Asked("'x.props', '$(Unset)'"));
         Assert.Empty(Asked("'x.props', '../../..'"));
+        Assert.Equal(["2: x.props from sub"], Imports("<Import Project=\" $( [msbuild]:: GetPathOfFileAbove ('x.props', `sub`) ) \" />"));
 
         string[] AskedOfProps(string asked) => ProjectExtracts.Imports(Props("build/more/x.props", $"<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove({asked}))\" /></Project>").Imports);
 
@@ -662,6 +934,7 @@ public sealed class MsbuildItemsTests
         Assert.Equal(["1: y.props from .."], AskedOfProps("'y.props', '$(MSBuildThisFileDirectory)..'"));
         Assert.Empty(AskedOfProps("'y.props', 'sub'"));
         Assert.Empty(AskedOfProps("'y.props', '$(MSBuildProjectDirectory)'"));
+        Assert.Empty(ProjectExtracts.Imports(Props("build/more/x.props", "<Project><Import Project=\"$([MSBuild]::getPathOfFileAbove('y.props'))\" /></Project>").Imports));
     }
 
     /// <summary>
@@ -827,9 +1100,42 @@ public sealed class MsbuildItemsTests
         Assert.Equal(
             [("file:src/App/App.csproj", "file:Directory.Build.props", 1), ("file:src/App/App.csproj", "file:src/Directory.Build.props", 1)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)).OrderBy(edge => edge.To, StringComparer.Ordinal));
-        Assert.Contains(new CodeEdge("msbuild:src/App/App.csproj", "file:src/App/data/a.json", CodeEdgeKinds.Includes, 5, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("msbuild:src/App/App.csproj", "file:src/App/data/a.json", CodeEdgeKinds.Includes, 5, CodeConfidences.Exact), linked);
         Assert.Equal(1, linked.External.Values.Sum());
         Assert.DoesNotContain(CodeGraphLimit.OutsideImport, linked.Signs.Values.SelectMany(signs => signs));
+    }
+
+    /// <summary>
+    /// What a project takes in that may run a source generator is each SDK it names, without its version; each package it
+    /// takes in that leaves its analyzers in; each Analyzer; and each project a ProjectReference builds as one - each entry of
+    /// an Include as written, each once, in order of kind and name. A file projects import says the same of what it takes in;
+    /// a project that takes in none says none.
+    /// </summary>
+    [Fact]
+    public void WhatMayRunAGenerator_IsEachSdk_PackageLeavingItsAnalyzersIn_Analyzer_AndProjectBuiltAsOne()
+    {
+        const string Body = """
+              <ItemGroup>
+                <PackageReference Include="Acme" Version="1.0.0" />
+                <PackageReference Include="Bare" Version="1.0.0" ExcludeAssets="analyzers" />
+                <PackageReference Include="Kept" Version="1.0.0" IncludeAssets="compile; analyzers" />
+                <PackageReference Include="Lib" Version="1.0.0" IncludeAssets="compile" />
+                <Analyzer Include="tools/Two.dll;tools/One.dll" />
+                <Analyzer Include="tools/One.dll" />
+                <ProjectReference Include="../Gen/Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+                <ProjectReference Include="../Lib/Lib.csproj" />
+              </ItemGroup>
+            """;
+
+        static string[] Said(FileExtract extract) => [.. (extract.Analyzers ?? []).Select(analyzer => $"{analyzer.Kind} {analyzer.Name}")];
+
+        Assert.Equal(
+            ["analyzer tools/One.dll", "analyzer tools/Two.dll", "package Acme", "package Kept", "project ../Gen/Gen.csproj", "sdk Acme.Sdk", "sdk Microsoft.NET.Sdk"],
+            Said(Read(Body, "<Project Sdk=\"Microsoft.NET.Sdk/10.0.100;Acme.Sdk\">", App)));
+        Assert.Equal(
+            ["analyzer tools/One.dll", "analyzer tools/Two.dll", "package Acme", "package Kept", "project ../Gen/Gen.csproj"],
+            Said(new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", $"<Project>\n{Body}\n</Project>\n"))));
+        Assert.Null(Read(string.Empty, "<Project>", App).Analyzers);
     }
 
     /// <summary>An item that includes the last of the properties <see cref="Doubling"/> makes.</summary>

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
@@ -53,17 +54,23 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal("9.9.9", manifest.Tool);
         Assert.Equal(graph.Tree, manifest.Tree);
         Assert.Equal(manifest.Digest, symbols.Graph);
-        Assert.Contains(symbols.Edges, edge => edge is { From: "toy:A", To: "toy:B", Kind: CodeEdgeKinds.Instantiates, Confidence: CodeConfidences.Unique });
+        Assert.Contains(symbols.Edges, edge => edge is { From: "toy:A", To: "toy:B", Kind: CodeEdgeKinds.Instantiates, Confidence: CodeConfidences.Doubted });
         Assert.Equal(4, graph.Extracts().Count);
+
+        Assert.Equal(symbols.Edges.Count, synced.EdgeKinds.Sum(kind => kind.Count));
+        Assert.Equal(synced.EdgeKinds.Select(kind => kind.Kind).Order(StringComparer.Ordinal), synced.EdgeKinds.Select(kind => kind.Kind));
+        Assert.All(synced.EdgeKinds, kind => Assert.Equal(symbols.Edges.Count(edge => edge.Kind == kind.Kind), kind.Count));
+        Assert.Contains(new CodebaseGraphEdgeKind(CodeEdgeKinds.Instantiates, 1), synced.EdgeKinds);
 
         var line = Assert.Single(graph.SyncLines());
         Assert.Contains("\"why\":\"graph#1\"", line, StringComparison.Ordinal);
         Assert.Contains("\"extracted\":4", line, StringComparison.Ordinal);
+        Assert.Contains("{\"kind\":\"instantiates\",\"count\":1}", line, StringComparison.Ordinal);
         var told = Assert.Single(graph.Events.OfType<GraphSynced>());
         Assert.Equal((graph.Run.GraphDirectory, CodebaseGraphService.BaseView, "graph#1", 5, 4, 0, 0), (told.Graph, told.View, told.Why, told.Listed, told.Extracted, told.Reused, told.Removed));
     }
 
-    /// <summary>A sync of a tree that has not changed reads no file, and keeps the link result it has.</summary>
+    /// <summary>A sync of a tree that has not changed reads no file, and keeps the lookups it has.</summary>
     [Fact]
     public async Task ASyncOfAnUnchangedTree_ReadsNoFile()
     {
@@ -72,13 +79,13 @@ public sealed class CodebaseGraphServiceTests
         await graph.CommitAsync();
         await graph.SyncAsync();
         var reads = graph.Toy.Reads;
-        var symbols = File.ReadAllText(graph.Run.GraphSymbolsFile);
+        var symbols = File.ReadAllText(graph.LookupsFile);
 
         var synced = await graph.SyncAsync();
 
         Assert.Equal((0, 2, 0), (synced.Extracted, synced.Reused, synced.Hashed));
         Assert.Equal(reads, graph.Toy.Reads);
-        Assert.Equal(symbols, File.ReadAllText(graph.Run.GraphSymbolsFile));
+        Assert.Equal(symbols, File.ReadAllText(graph.LookupsFile));
         Assert.Equal(2, graph.SyncLines().Count);
     }
 
@@ -148,7 +155,7 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal((2, 1), (synced.Extracted, synced.Reused));
         Assert.Equal(3, graph.Extracts().Count);
-        Assert.DoesNotContain(graph.Extracts(), name => name.EndsWith(".toy-1.json", StringComparison.Ordinal));
+        Assert.DoesNotContain(graph.Extracts(), name => name.EndsWith(".toy-1.json.gz", StringComparison.Ordinal));
         Assert.Contains(new CodeGraphExtractorVersion("toy", 2), graph.Manifest().Extractors);
     }
 
@@ -196,6 +203,47 @@ public sealed class CodebaseGraphServiceTests
         Assert.DoesNotContain((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node.Test);
     }
 
+    /// <summary>
+    /// A binding that moves the settings a file gives - bound after each file that takes them was read with those it gave as
+    /// read - leaves the tree no settings: the next sync makes them of every file as it is linked and reads each file that takes
+    /// them again with them, so no file is held as read with settings no file of the tree gives any longer. Red where the sync
+    /// keeps the settings its files were read with.
+    /// </summary>
+    [Fact]
+    public async Task ABindingThatMovesTheSettingsAFileGives_LeavesTheTreeNone_SoTheNextSyncReadsTheFilesThatTakeThemAgain()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor()).Resolving(new Ungiving());
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n");
+        graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        // Read with the settings the configuration gave as read, which its binding took away after.
+        Assert.NotNull(graph.Manifest().Files["shop/tests/check_cart.py"].Settings);
+
+        graph.Write("shop/tests/check_more.py", "def check_more():\n    assert True\n");
+        await graph.SyncPathsAsync("shop/tests/check_more.py");
+
+        Assert.Null(graph.Manifest().Files["shop/tests/check_cart.py"].Settings);
+        Assert.DoesNotContain((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node.Test);
+    }
+
+    /// <summary>A resolver of pytest's configurations that binds each to the very extract the graph holds of it, giving no settings.</summary>
+    private sealed class Ungiving : ICodeGraphResolver
+    {
+        public string Language => "pyproject";
+
+        public IResolverPreparationEntry? Preparation => null;
+
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => Task.FromResult(new CodeGraphJudgement([]));
+
+        public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyDictionary<string, CodeGraphBoundFile>>(request.Entries
+                .Where(entry => entry.Value.Language == Language && request.Held(entry.Key) is not null)
+                .ToDictionary(entry => entry.Key, entry => new CodeGraphBoundFile(request.Held(entry.Key)! with { Bound = true, Gives = null }, "bound:ungiving"), StringComparer.Ordinal));
+    }
+
     /// <summary>A new implementation that claims files the fallback listed takes them, and reads them.</summary>
     [Fact]
     public async Task ANewClaimant_TakesItsFilesFromTheFallback()
@@ -238,34 +286,41 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// The keys' join follows the workflow's keyNaming: a policy come since the last sync links the graph again, reading
-    /// no file, and an agent's view is linked under the policies its base was synced by.
+    /// no file, joining a bound document's key to the member of its type and none of another type of that name; and an
+    /// agent's view is linked under the policies its base was synced by. Its C# files are its project's, bound by their compiler.
     /// </summary>
     [Fact]
     public async Task AChangedKeyNaming_LinksAgainReadingNoFile_AndAViewJoinsUnderItsBases()
     {
         const string Key = "json:app.json#calling_convention";
-        const string Property = "csharp:Reader.CallingConvention";
+        const string Property = "csharp:/Repository/Reader.CallingConvention";
+        const string Reads = "using System.IO;\nusing System.Text.Json;\n";
 
         using var graph = await Graph.CreateAsync();
+        graph.Project(Graph.RepositoryProject, Graph.RepositoryBuild);
         graph.Write("app.json", "{ \"calling_convention\": \"cdecl\" }\n");
-        graph.Write("Reader.cs", "class Reader\n{\n}\n");
+        graph.Write("Reader.cs", Reads + "class Reader\n{\n    Options Read() => JsonSerializer.Deserialize<Options>(File.ReadAllText(\"app.json\"))!;\n}\n");
+        graph.Write("Options.cs", "class Options\n{\n    public string CallingConvention { get; set; }\n}\n");
         graph.Write("Other.cs", "class Other\n{\n    public string CallingConvention { get; set; }\n}\n");
         await graph.CommitAsync();
         await graph.Over(new CSharpExtractor(), new JsonExtractor(), new ListedExtractor(), new MarkdownExtractor()).SyncAsync();
 
-        Assert.DoesNotContain(graph.Symbols().Edges, edge => edge is { To: Key, Kind: CodeEdgeKinds.Uses });
+        Assert.DoesNotContain(graph.Symbols().Edges, edge => edge is { To: Key, Kind: CodeEdgeKinds.Uses, Confidence: not CodeConfidences.Doubted });
 
         var snake = await graph.Shaped(CodebaseGraphShape.Of(null, null, null, null, null, keyNaming: [CodebaseGraphShape.SnakeCase])).SyncAsync();
 
         Assert.Equal(0, snake.Extracted);
-        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "csharp:Other.CallingConvention", To: Key, Kind: CodeEdgeKinds.Uses });
+        Assert.Equal(
+            ["csharp:/Repository/Options.CallingConvention"],
+            graph.Symbols().Edges.Where(edge => edge is { To: Key, Kind: CodeEdgeKinds.Uses, Confidence: not CodeConfidences.Doubted }).Select(edge => edge.From));
 
         var worktree = await graph.WorktreeAsync("w");
-        Graph.WriteIn(worktree, "Reader.cs", "class Reader\n{\n    public string CallingConvention { get; set; }\n}\n");
+        Graph.WriteIn(worktree, "Reader.cs", Reads + "class Reader\n{\n    public string CallingConvention { get; set; }\n\n    Reader Read() => JsonSerializer.Deserialize<Reader>(File.ReadAllText(\"app.json\"))!;\n}\n");
         await graph.SyncViewAsync("w", worktree);
         var read = (await graph.CheckAsync("w", worktree, "Reader.cs")).Read;
 
-        Assert.Contains(read.Symbols.Edges, edge => edge is { From: Property, To: Key, Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates });
+        // As sure as the read of the file is: the path a literal names, found as the only file of its name.
+        Assert.Contains(read.Symbols.Edges, edge => edge is { From: Property, To: Key, Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Unique });
     }
 
     /// <summary>A manifest that does not read is never guessed at: the graph is built again whole, and says why.</summary>
@@ -294,18 +349,49 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// A link result another linker's revision made is linked again by the next process, though no file changed, and no
-    /// file is read again: the manifest still reads, and only the link result names the linker.
+    /// A graph a release through 0.7.2 wrote - its manifest of schema 1, its link in symbols.jsonl and its journal -, or a build since, of schema 5, is built again whole by the
+    /// first sync, which says so once and takes that link out; the next finds a graph as any other. Red where what the release kept is left
+    /// beside the lookups, or the graph is built again twice.
+    /// </summary>
+    /// <param name="schema">The schema of its manifest.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public async Task AGraphAnEarlierBuildWrote_IsBuiltAgainOnce_AndTheLinkItKeptGoesOut(int schema)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", $"\"schema\": {schema}", StringComparison.Ordinal));
+        Directory.Delete(graph.Run.GraphLookupsDirectory, recursive: true);
+        File.WriteAllText(graph.Run.GraphSymbolsFile, "{}\n");
+        File.WriteAllText(graph.Run.GraphSymbolsJournalFile, "{}\n");
+
+        var first = await graph.Restarted().SyncAsync();
+        var second = await graph.Restarted().SyncAsync();
+
+        Assert.Contains($"schema is {schema}", first.Rebuilt, StringComparison.Ordinal);
+        Assert.Equal((2, 2), (first.Listed, first.Extracted));
+        Assert.False(File.Exists(graph.Run.GraphSymbolsFile));
+        Assert.False(File.Exists(graph.Run.GraphSymbolsJournalFile));
+        Assert.Equal((0, null), (second.Extracted, second.Rebuilt));
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:A");
+    }
+
+    /// <summary>
+    /// A graph another linker's revision linked is linked again by the next process, though no file changed, and no
+    /// file is read again: the manifest still reads, and only the lookups name the linker.
     /// </summary>
     [Fact]
-    public async Task ALinkResultOfAnotherLinker_IsLinkedAgain_AndNoFileIsReadAgain()
+    public async Task AGraphOfAnotherLinker_IsLinkedAgain_AndNoFileIsReadAgain()
     {
         using var graph = await Graph.CreateAsync();
         graph.Write("src/a.toy", "class A\ncall B\n");
         graph.Write("src/b.toy", "class B\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        graph.Store.WriteGraphSymbols(graph.Run, graph.Symbols() with { Linker = CodeGraphLinker.Revision + 1, Edges = [] });
+        graph.LookupsMadeOf(made => made with { Linker = CodeGraphLinker.Revision + 1 });
         var reads = graph.Toy.Reads;
 
         var synced = await graph.Restarted().SyncAsync();
@@ -315,6 +401,140 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(CodeGraphLinker.Revision, graph.Symbols().Linker);
         Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:A", To: "toy:B", Kind: CodeEdgeKinds.Instantiates });
         Assert.Equal(graph.Manifest().Digest, graph.Symbols().Graph);
+    }
+
+    /// <summary>
+    /// A configuration that extends a file of the tree by its absolute path - the machine's, an ESLint one's here - reaches
+    /// that file: each link of the tree, a sync's and a read's that links in memory alike, is told where the tree stands.
+    /// </summary>
+    [Fact]
+    public async Task AnExtendsOfAFileOfTheTreeByItsAbsolutePath_ReachesIt_AsEachLinkIsToldWhereTheTreeStands()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("cfg/.eslintrc.json", $$"""{ "extends": "{{graph.Tree.Replace('\\', '/')}}/shared/base.json" }""");
+        graph.Write("shared/base.json", "{}");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        static bool Reached(CodeEdge edge) => edge is { From: "file:cfg/.eslintrc.json", To: "file:shared/base.json", Kind: CodeEdgeKinds.Imports };
+
+        Assert.Contains(graph.Symbols().Edges, Reached);
+
+        graph.LookupsMadeOf(made => made with { Linker = CodeGraphLinker.Revision + 1 });
+
+        Assert.Contains((await graph.Restarted().ReadOnlyAsync())!.Symbols.Edges, Reached);
+    }
+
+    /// <summary>
+    /// A tree moved whole with its run's records, as a directory renamed or mounted elsewhere is, is linked again by its next
+    /// sync there though no file of it changed: an import by the machine's absolute path reaches the file that path names
+    /// where the tree stands now, and one by a path of where it stood reaches none - a whole sync's, and a sync's by paths that
+    /// found nothing changed, with nothing read again and the manifest's digest what it was. And lookups left behind their
+    /// manifest - a process stopped between the two writings - are never taken for that manifest's where they were made of the tree
+    /// as it stood before, by a read only and by the next sync alike. Red where lookups are kept by the manifest's digest
+    /// and the linker's revision alone.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATreeMovedElsewhere_IsLinkedAgainByItsNextSyncThere_ThoughNoFileOfItChanged(bool whole)
+    {
+        using var graph = await Graph.CreateAsync();
+        var (here, there) = (graph.Tree.Replace('\\', '/'), graph.Elsewhere.Replace('\\', '/'));
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("here/.eslintrc.json", $$"""{ "extends": "{{here}}/shared/base.json" }""");
+        graph.Write("there/.eslintrc.json", $$"""{ "extends": "{{there}}/shared/base.json" }""");
+        graph.Write("shared/base.json", "{}");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        static string[] Reading(CodeGraphSymbolsFile symbols)
+            => [.. symbols.Edges.Where(edge => edge is { To: "file:shared/base.json", Kind: CodeEdgeKinds.Imports }).Select(edge => edge.From)];
+
+        var (digest, left) = (graph.Manifest().Digest, File.ReadAllBytes(graph.LookupsFile));
+        Assert.Equal(["file:here/.eslintrc.json"], Reading(graph.Symbols()));
+
+        graph.MoveElsewhere();
+        var synced = whole ? await graph.SyncAsync() : await graph.SyncPathsAsync("shared/base.json");
+
+        Assert.Equal(0, synced!.Extracted);
+        Assert.Equal((digest, graph.Tree), (graph.Manifest().Digest, graph.Manifest().Tree));
+        Assert.Equal(["file:there/.eslintrc.json"], Reading(graph.Symbols()));
+
+        // The lookups of the tree as it stood, left behind the manifest of where it stands.
+        File.WriteAllBytes(graph.LookupsFile, left);
+
+        Assert.Equal(["file:there/.eslintrc.json"], Reading((await graph.Restarted().ReadOnlyAsync())!.Symbols));
+
+        _ = whole ? await graph.Restarted().SyncAsync() : await graph.Restarted().SyncPathsAsync("shared/base.json");
+
+        Assert.Equal(["file:there/.eslintrc.json"], Reading(graph.Symbols()));
+    }
+
+    /// <summary>
+    /// Lookups left behind their manifest - a process stopped between the two writings - are never taken for that manifest's
+    /// where their keys were joined under other naming policies than the manifest says: the next sync links the tree again, though
+    /// the manifest's digest, which is of its files alone, is the one they were made from. Red where lookups do not say the
+    /// naming they were made under.
+    /// </summary>
+    [Fact]
+    public async Task LookupsLeftBehindAManifestOfOtherNamingPolicies_AreMadeAgain()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "type A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var left = File.ReadAllBytes(graph.LookupsFile);
+        graph.Shaped(CodebaseGraphShape.Default with { KeyNaming = [CodebaseGraphShape.SnakeCase] });
+        await graph.SyncAsync();
+
+        Assert.Equal([CodebaseGraphShape.SnakeCase], graph.LookupsMade().KeyNaming);
+
+        File.WriteAllBytes(graph.LookupsFile, left);
+        await graph.Restarted().SyncAsync();
+
+        Assert.Equal([CodebaseGraphShape.SnakeCase], graph.Manifest().KeyNaming);
+        Assert.Equal([CodebaseGraphShape.SnakeCase], graph.LookupsMade().KeyNaming);
+    }
+
+    /// <summary>
+    /// A comparison tells what a change took out was before it by views of the tree it links in memory, each told where the
+    /// tree stands as a sync's link is: a file a configuration extends by its absolute path, taken out, was what that
+    /// configuration read - the step from the file's text to the configuration's is said gone - as the tree's own views before
+    /// and after the change say it. Red where a comparison's views are linked of a tree standing elsewhere: the configuration
+    /// then read none of it, and nothing is said gone.
+    /// </summary>
+    [Fact]
+    public async Task WhatAComparisonTellsWasBefore_ReadsAnExtendsByItsAbsolutePath_AsTheTreesOwnViewsReadIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("cfg/.eslintrc.json", $$"""{ "extends": "{{graph.Tree.Replace('\\', '/')}}/shared/base.json" }""");
+        graph.Write("shared/base.json", "{}");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var blob = (await graph.RunGitAsync("rev-parse", "HEAD:shared/base.json")).Trim();
+        var before = new CodebaseGraphQueries((await graph.CheckAsync(null, null)).Read);
+        File.Delete(Path.Combine(graph.Tree, "shared", "base.json"));
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var after = new CodebaseGraphQueries((await graph.CheckAsync(null, null)).Read);
+
+        var compared = await graph.Restarted().Service.CompareAsync(
+            graph.Request(),
+            [new CodeFileSides("shared/base.json", new CodeFileSide.Blob(blob), CodeFileSide.Nothing)],
+            reach: true,
+            TestContext.Current.CancellationToken);
+        List<GraphAffecting> changes = [.. compared.Before!.Changes.Select(was => was.Change)];
+
+        Assert.Null(compared.Unheld);
+        Assert.Contains(
+            compared.Before!.Steps.Values.SelectMany(steps => steps),
+            step => step.To == CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Content, "file:cfg/.eslintrc.json"));
+        Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
+
+        static string Json(GraphBefore? made) => JsonSerializer.Serialize(made, JsonStateFile.Options);
     }
 
     /// <summary>A step that says rebuild reads every file again, whatever the graph holds.</summary>
@@ -335,10 +555,10 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal("the step said rebuild: every file is extracted again", synced.Rebuilt);
 
         // Asked again of a tree that did not change, it links the graph again too.
-        File.SetLastWriteTimeUtc(graph.Run.GraphSymbolsFile, DateTime.UnixEpoch);
+        File.SetLastWriteTimeUtc(graph.LookupsFile, DateTime.UnixEpoch);
         await graph.SyncAsync(rebuild: true);
 
-        Assert.NotEqual(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(graph.Run.GraphSymbolsFile));
+        Assert.NotEqual(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(graph.LookupsFile));
     }
 
     /// <summary>
@@ -354,7 +574,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.ForRun("alpha").SyncAsync();
         graph.Clock.Advance(TimeSpan.FromMinutes(1));
 
-        var side = new OrchestratorLayout("t1", Path.Combine(graph.Layout.SideTasksDirectory, "t1"));
+        var side = OrchestratorLayout.RecordLessGraph("t1", Path.Combine(graph.Layout.SideTasksDirectory, "t1"));
         var first = await graph.Service.SyncAsync(new CodebaseGraphSync(graph.Layout, side, CodebaseGraphShape.Default, graph.WorktreesRoot, Rebuild: false, "the side-task 't1' opened"), TestContext.Current.CancellationToken);
 
         Assert.Equal("alpha", first.SeededFrom);
@@ -397,6 +617,77 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(reads + 1, graph.Toy.Reads);
         Assert.Equal(3, graph.Extracts().Count);
         Assert.Contains("\"seededFrom\":\"bravo\"", graph.SyncLines()[^1], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run's first sync passes over the graph of a run whose deletion has begun - the mark down beside its record (agent.json.deleting), as
+    /// delete-orchestrator puts it - though it was synced last: a run being deleted reads as gone, and what its removal under
+    /// way leaves seeds nothing; the run synced last before it seeds the sync. Red where the seed's look at the other runs
+    /// (CodebaseGraphService's Previous) does not ask OrchestrationStore.Gone. A mark there that does not read is a
+    /// deletion begun all the same: red where it is taken for none (OrchestrationStore.Gone through
+    /// OrchestrationStore.DeletionMark).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFirstSync_PassesOverARunBeingDeleted_AndSeedsFromTheOneSyncedLastBesides(bool markReads)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+
+        foreach (var run in new[] { "alpha", "bravo" })
+        {
+            await graph.ForRun(run).SyncAsync();
+            graph.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        var bravo = OrchestratorLayout.Of(graph.Layout, "bravo");
+        var record = new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = "bravo", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Parallel = 1 };
+        graph.Store.WriteOrchestrator(bravo, record);
+
+        if (markReads)
+        {
+            graph.Store.MarkDeleting(bravo, record, deleteEvidence: false);
+        }
+        else
+        {
+            File.WriteAllText(bravo.DeletionMarkFile, "not a mark\n");
+        }
+
+        var synced = await graph.ForRun("mike").SyncAsync();
+
+        Assert.Equal("alpha", synced.SeededFrom);
+    }
+
+    /// <summary>
+    /// A run's first sync looking for a graph to seed from, over another run beside which a mark of a deletion begun is down
+    /// that this process could not read at all, fails as the mark's read fails (16), naming the mark: whether that run is
+    /// being deleted cannot be told, so it is never seeded from, nor passed over as gone - and no graph is written for the
+    /// run synced. Red where the seed's look at the other runs swallows what the look at the mark met
+    /// (CodebaseGraphService's Previous through OrchestrationStore.Gone), which seeds from what a removal under way may be
+    /// taking away.
+    /// </summary>
+    [Fact]
+    public async Task AFirstSync_OverARunWhoseMarkCouldNotBeReadAtAll_FailsInTheMarksFailure_SeedingFromNone()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.ForRun("bravo").SyncAsync();
+
+        var bravo = OrchestratorLayout.Of(graph.Layout, "bravo");
+        var record = new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = "bravo", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Parallel = 1 };
+        graph.Store.WriteOrchestrator(bravo, record);
+        graph.Store.MarkDeleting(bravo, record, deleteEvidence: false);
+        var mike = graph.ForRun("mike").WithFiles(new Held(graph.Harness.FileSystem, bravo.DeletionMarkFile));
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(() => mike.SyncAsync());
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{bravo.DeletionMarkFile}', {OrchestrationStore.DeletionMarkKind}, could not be read: {Held.Why}. Nothing was changed."),
+            (failed.ExitCode, failed.Message));
+        Assert.False(File.Exists(mike.Run.GraphManifestFile));
     }
 
     /// <summary>
@@ -552,6 +843,67 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(1, all.Extracted);
         Assert.Equal(("toy", CodeFileStates.Parsed), (graph.Manifest().Files["src/a.toy"].Language, graph.Manifest().Files["src/a.toy"].State));
         Assert.Null(graph.Manifest().Languages);
+        Assert.Empty(all.Notes);
+
+        // A choice takes each of its alternatives, and an include that takes no file is said, each sync of the whole tree.
+        var chosen = await graph.Shaped(CodebaseGraphShape.Of(["{src,docs}/*.{toy,md}", "lib/*.{c,h}"], null, null, null, null, null)).SyncAsync();
+
+        Assert.Equal(["docs/x.md", "src/a.toy", "src/b.toy"], graph.Manifest().Files.Keys);
+        Assert.Equal(["codebaseGraph.include names 'lib/*.{c,h}', which takes no file of the tree the graph keeps: nothing of the graph is there by it."], chosen.Notes);
+    }
+
+    /// <summary>
+    /// A sync of a run's graph whose run was deleted - read by its name alone, its folder gone - names itself under no run
+    /// and brings no folder of it back: it is refused as the run that is not there (13), nothing of the graph written; a
+    /// graph kept beside no record - the tree's own - syncs as it did. Red where an orchestrator read by its name alone names
+    /// its sync outside the door of one that stands (OrchestrationStore.BeginGraphSyncs).
+    /// </summary>
+    [Fact]
+    public async Task ASyncOfADeletedRunsGraph_IsRefusedAsNotThere_AndBringsNoFolderBack()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var run = graph.ForRun("alpha").Run;
+        Directory.Delete(run.Directory, recursive: true);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.SyncAsync());
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("alpha")), (refused.ExitCode, refused.Message));
+        Assert.True(OrchestratorGoneException.Is(refused));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A sweep leaves every extract alone while another process has a sync of the run's graph under way - one that wrote, or
+    /// took, extracts its record does not name yet - and the next sync to end once its syncs ended removes what no record
+    /// names; a process named whose lock no one holds ended without taking its name out, is no bar, and is taken out. Red
+    /// where a sweep looks at no other process's syncs, or keeps the name of one that ended.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractNoRecordNames_IsLeftAlone_WhileAnotherProcessHasASyncUnderWay()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var stray = Path.Combine(graph.Run.GraphExtractsDirectory, "ab", "stray.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(stray)!);
+        File.WriteAllText(stray, "{}");
+
+        var other = graph.Store.BeginGraphSyncs(graph.Run);
+        await graph.Restarted().SyncAsync();
+
+        Assert.True(File.Exists(stray));
+
+        other.Dispose();
+        var ended = Path.Combine(graph.Run.GraphSyncsDirectory, "0123456789abcdef0123456789abcdef");
+        File.WriteAllText(ended, string.Empty);
+        await graph.Restarted().SyncAsync();
+
+        Assert.False(File.Exists(stray));
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
     }
 
     /// <summary>
@@ -590,14 +942,343 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// An extract that does not read is made again from its file while linking, never linked as it is, by a process that
-    /// holds no link of the graph: one that does links from what it holds, and reads no extract back.
+    /// A sync by paths sweeps the extracts its change stopped naming alone: the one its changed file named goes, and an
+    /// extract no record names that it did not stop naming - one a crash left after the process's first sweep - is left to
+    /// the next whole sweep, so a sync by paths never lists every extract. Red where a sync by paths looks at every
+    /// extract, or sweeps nothing of its change.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_SweepsTheExtractsItsChangeStoppedNaming_AndNoOther()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var was = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var stray = Path.Combine(graph.Run.GraphExtractsDirectory, "ab", "stray.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(stray)!);
+        File.WriteAllText(stray, "{}");
+        graph.Write("a.toy", "class A\nclass A2\n");
+
+        _ = await graph.SyncPathsAsync("a.toy");
+
+        var now = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        Assert.NotEqual(was, now);
+        Assert.Equal((false, true, true), (File.Exists(was), File.Exists(stray), File.Exists(now)));
+    }
+
+    /// <summary>
+    /// A sync by paths that finds the file it was given gone sweeps the extract that file's entry named: the extracts on disk
+    /// are those the manifest names, as a whole sweep leaves them. Red where an entry taken out leaves what it named.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_SweepsTheExtractOfAFileThatIsGone()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var gone = graph.Run.GraphExtractFile(graph.Manifest().Files["b.toy"].Extract!);
+        Assert.True(File.Exists(gone));
+        File.Delete(Path.Combine(graph.Tree, "b.toy"));
+
+        _ = await graph.SyncPathsAsync("b.toy");
+
+        Assert.DoesNotContain("b.toy", graph.Manifest().Files.Keys);
+        Assert.False(File.Exists(gone));
+        Assert.Equal(graph.Manifest().Files.Values.Select(entry => entry.Extract).OfType<string>().Select(name => Path.GetFileName(graph.Run.GraphExtractFile(name))).Order(StringComparer.Ordinal), graph.Extracts());
+    }
+
+    /// <summary>
+    /// A sync by paths whose changed file its resolver binds sweeps the extract its own read gave the file before the bind
+    /// replaced it - one no record ever named - as it sweeps what its change stopped naming: the extracts on disk are those
+    /// the manifest names, as a whole sweep leaves them. Red where the per-change sweep leaves the extract the bind replaced.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_SweepsTheExtractItsBindReplaced_LeavingWhatTheManifestNames()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Resolving(new ToyResolver([]));
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\ncall A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        graph.Write("a.toy", "class A\nclass A2\n");
+
+        _ = await graph.SyncPathsAsync("a.toy");
+
+        Assert.Equal(graph.Manifest().Files.Values.Select(entry => entry.Extract).OfType<string>().Select(name => Path.GetFileName(graph.Run.GraphExtractFile(name))).Order(StringComparer.Ordinal), graph.Extracts());
+    }
+
+    /// <summary>
+    /// A sync by paths whose change holds a configuration whose settings moved and a file they govern, changed too, reads the
+    /// file with the settings the tree held and again with those it gives now - two extracts of one sync, the first named by
+    /// no record ever - and sweeps the first as it sweeps what its change stopped naming: the extracts on disk are those the
+    /// manifest names, as a whole sweep leaves them. Red where an entry the sync wrote and wrote over again leaves the
+    /// extract it named first.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_SweepsTheExtractItsOwnReadWrote_ThatAReadUnderTheSettingsMovedReplaced()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Write("pytest.ini", "[pytest]\npython_files = test_*.py\npython_functions = check\n");
+        graph.Write("tests/test_a.py", "def check_a():\n    assert True\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var settings = graph.Manifest().Files["tests/test_a.py"].Settings;
+        graph.Write("pytest.ini", "[pytest]\n");
+        graph.Write("tests/test_a.py", "def check_a():\n    assert 1\n");
+
+        var synced = await graph.SyncPathsAsync("pytest.ini", "tests/test_a.py");
+
+        // The premise: the file was read twice - under the settings the tree held, then under those it gives now.
+        Assert.Equal(3, synced!.Extracted);
+        Assert.NotNull(settings);
+        Assert.Null(graph.Manifest().Files["tests/test_a.py"].Settings);
+        Assert.Equal(graph.Manifest().Files.Values.Select(entry => entry.Extract).OfType<string>().Select(name => Path.GetFileName(graph.Run.GraphExtractFile(name))).Order(StringComparer.Ordinal), graph.Extracts());
+    }
+
+    /// <summary>
+    /// A read only of the base, in the process whose sync linked it, reads the extract of a file as it is asked of,
+    /// and none other: the process holds no extract once its sync ended. Red where the read only reads any extract before it
+    /// is asked of one, or another beside it.
+    /// </summary>
+    [Fact]
+    public async Task AReadOnlyOfTheBaseThisProcessLinked_ReadsTheExtractsItIsAskedOfAlone()
+    {
+        using var graph = await Graph.CreateAsync();
+        var reads = new ReadsUnder(graph.Harness.FileSystem, graph.Run.GraphExtractsDirectory);
+        graph.WithFiles(reads);
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        reads.Bytes = 0;
+
+        using var read = (await graph.Service.ReadOnlyAsync(graph.Run, null, TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(0, reads.Bytes);
+        Assert.Equal(["toy:A"], read.Extract("a.toy")!.Nodes.Select(node => node.Id));
+        Assert.Equal(Size("a.toy"), reads.Bytes);
+        Assert.Equal(["toy:B"], read.Extract("b.toy")!.Nodes.Select(node => node.Id));
+        Assert.Equal(Size("a.toy") + Size("b.toy"), reads.Bytes);
+
+        long Size(string path) => new FileInfo(graph.Run.GraphExtractFile(graph.Manifest().Files[path].Extract!)).Length;
+    }
+
+    /// <summary>
+    /// The sweep of a sync by paths of one agent's view asks what the other views name of the index of the views - each
+    /// view's record held to it by its head alone - so the sync reads as many bytes of the views' records whatever another
+    /// view holds, and still removes the extract its change stopped naming: never every view's record read whole for it.
+    /// Red on its count where the sweep reads each view's record.
+    /// </summary>
+    [Fact]
+    public async Task ASweepByAChangeOfAView_ReadsAsMuchOfTheViewsRecordsWhateverAnotherViewHolds()
+    {
+        var measured = new List<long>();
+        var held = new List<long>();
+
+        foreach (var size in new[] { 10, 20, 30 })
+        {
+            using var graph = await Graph.CreateAsync();
+            var reads = new ReadsUnder(graph.Harness.FileSystem, graph.Run.GraphViewsDirectory);
+            graph.WithFiles(reads);
+            graph.Write("a.toy", "class A\n");
+            await graph.CommitAsync();
+            var (u, w) = (await graph.WorktreeAsync("u"), await graph.WorktreeAsync("w"));
+
+            for (var at = 0; at < size; at++)
+            {
+                Graph.WriteIn(u, $"u{at}.toy", $"class U{at}\n");
+            }
+
+            await graph.SyncViewAsync("u", u);
+
+            // What the other view holds grows with the size: u's view lists each file its worktree holds untracked, and its
+            // record on disk holds each.
+            Assert.Equal(size, graph.View("u").Files.Keys.Count(path => path.StartsWith('u')));
+            held.Add(new FileInfo(graph.Run.GraphViewFile("u")).Length);
+            await graph.SyncViewAsync("w", w);
+            Graph.WriteIn(w, "a.toy", "class A\nclass One\n");
+            _ = await graph.Service.SyncPathsAsync(graph.Request("w", w), ["a.toy"], TestContext.Current.CancellationToken);
+            var one = graph.View("w").Files["a.toy"].Extract!;
+            Graph.WriteIn(w, "a.toy", "class A\nclass Two\n");
+            reads.Bytes = 0;
+
+            _ = await graph.Service.SyncPathsAsync(graph.Request("w", w), ["a.toy"], TestContext.Current.CancellationToken);
+
+            measured.Add(reads.Bytes);
+            Assert.NotEqual(one, graph.View("w").Files["a.toy"].Extract);
+            Assert.False(File.Exists(graph.Run.GraphExtractFile(one)));
+        }
+
+        Assert.True(held[0] < held[1] && held[1] < held[2]);
+        Assert.True(measured[0] > 0);
+        Assert.Equal(measured[0], measured[1]);
+        Assert.Equal(measured[0], measured[2]);
+    }
+
+    /// <summary>The real file system, counting the bytes read of each file under one directory, opened by its path.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="directory">The directory.</param>
+    private sealed class ReadsUnder(IFileSystem inner, string directory) : PassThroughFileSystem(inner)
+    {
+        private readonly string _under = directory + Path.DirectorySeparatorChar;
+        private long _bytes;
+
+        /// <summary>The bytes read so far.</summary>
+        public long Bytes
+        {
+            get => Interlocked.Read(ref _bytes);
+            set => Interlocked.Exchange(ref _bytes, value);
+        }
+
+        public override Stream OpenRead(string path)
+            => path.StartsWith(_under, StringComparison.Ordinal) ? new Counted(base.OpenRead(path), this) : base.OpenRead(path);
+
+        /// <summary>A stream read as the one it holds is, each byte read counted.</summary>
+        private sealed class Counted(Stream inner, ReadsUnder reads) : Stream
+        {
+            public override bool CanRead => true;
+
+            public override bool CanSeek => inner.CanSeek;
+
+            public override bool CanWrite => false;
+
+            public override long Length => inner.Length;
+
+            public override long Position
+            {
+                get => inner.Position;
+                set => inner.Position = value;
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                var read = inner.Read(buffer, offset, count);
+                Interlocked.Add(ref reads._bytes, read);
+                return read;
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    inner.Dispose();
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The sweep of a sync by paths of one agent's view keeps the extract its change stopped naming that another agent's view
+    /// names - though that view's record was written again by an earlier release's process beside this build's index of the
+    /// views, which still names what it named before: its record's head names no writing the index took on, so the sweep
+    /// reads it, takes it in and says so - as it says a record a writing of this build's that stopped before the index took
+    /// it on left - once: the next sync by paths says neither again. Red where the sweep asks the index alone, or no view,
+    /// whether a view names the extract, says the two alike, or says one again.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPathsOfAView_KeepsTheExtractAnotherViewNames_ThoughAnEarlierReleaseWroteThatView()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var (u, v, w) = (await graph.WorktreeAsync("u"), await graph.WorktreeAsync("v"), await graph.WorktreeAsync("w"));
+        Graph.WriteIn(u, "a.toy", "class A\nclass Au\n");
+        Graph.WriteIn(v, "a.toy", "class A\nclass Av\n");
+        Graph.WriteIn(w, "a.toy", "class A\nclass Aw\n");
+        await graph.SyncViewAsync("u", u);
+        await graph.SyncViewAsync("v", v);
+        await graph.SyncViewAsync("w", w);
+        var shared = graph.View("w").Files["a.toy"];
+
+        // A writing of u's record this build's process stopped before the index took it on.
+        JsonStateFile.Write(graph.Harness.FileSystem, graph.Run.GraphViewFile("u"), graph.View("u") with { Writing = JournalLines.MadeName() }, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+
+        // An earlier release's process syncs v's worktree, now as w's, and writes its record again, keeping no index.
+        var record = graph.View("v");
+        JsonStateFile.Write(graph.Harness.FileSystem, graph.Run.GraphViewFile("v"), record with { Writing = null, Files = new SortedDictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["a.toy"] = shared } }, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+        Graph.WriteIn(w, "a.toy", "class A\nclass Aw2\n");
+
+        _ = await graph.Service.SyncPathsAsync(graph.Request("w", w), ["a.toy"], TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(shared.Extract, graph.View("w").Files["a.toy"].Extract);
+        Assert.True(File.Exists(graph.Run.GraphExtractFile(shared.Extract!)));
+
+        // Said once: the next sweep finds each record named by the index.
+        Graph.WriteIn(w, "a.toy", "class A\nclass Aw3\n");
+        _ = await graph.Service.SyncPathsAsync(graph.Request("w", w), ["a.toy"], TestContext.Current.CancellationToken);
+
+        Assert.True(File.Exists(graph.Run.GraphExtractFile(shared.Extract!)));
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "u", earlier: false));
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "v", earlier: true));
+        graph.Output.DidNotReceive().Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "w", earlier: false));
+        graph.Output.DidNotReceive().Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "w", earlier: true));
+    }
+
+    /// <summary>
+    /// A whole sync makes the index of the views whole of their records: a view an earlier release's process wrote beside the
+    /// index while it stood, which the index does not name, is named by it once the base is synced whole, as another process
+    /// reads it - its record written again under a writing of its own and said, once: the next whole sync says nothing of it.
+    /// Red where a whole sync keeps the index as it stood, takes the record in unsaid, or says it again.
+    /// </summary>
+    [Fact]
+    public async Task AWholeSync_NamesInTheIndexOfTheViews_AViewAnEarlierReleaseWroteBesideIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var w = await graph.WorktreeAsync("w");
+        Graph.WriteIn(w, "a.toy", "class A\nclass Aw\n");
+        await graph.SyncViewAsync("w", w);
+        var named = graph.View("w").Files["a.toy"].Extract!;
+        JsonStateFile.Write(graph.Harness.FileSystem, graph.Run.GraphViewFile("old"), graph.View("w") with { Agent = "old", Writing = null }, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+        await graph.DropAsync("w");
+        bool Named() => new OrchestrationStore(graph.Harness.FileSystem, Substitute.For<IHarnessOutput>()).GraphViewsNamingHeld(graph.Run)!.Names("a.toy", named);
+        var before = Named();
+
+        await graph.SyncAsync();
+
+        Assert.Equal((false, true), (before, Named()));
+        Assert.NotNull(graph.View("old").Writing);
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+
+        graph.Write("a.toy", "class A\nclass A2\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+    }
+
+    /// <summary>
+    /// An extract that does not read is made again from its file while linking, never linked as it is - by the process that
+    /// wrote it, which holds none once its sync ended, and by one that begins after alike. Its file, made again,
+    /// gives one, so nothing of it is left to say: neither the store, which cannot say what becomes of it, nor the graph
+    /// tells it. One of a file the change moves nothing of is not read, and is left for the first that asks it.
     /// </summary>
     [Fact]
     public async Task AnExtractThatDoesNotRead_IsMadeAgainWhileLinking()
     {
         using var graph = await Graph.CreateAsync();
-        graph.Write("src/a.toy", "class A\n");
+
+        // A's call is found again as what it names comes and goes.
+        graph.Write("src/a.toy", "class A\ncall C\n");
         graph.Write("src/b.toy", "class B\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
@@ -607,8 +1288,11 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("src/b.toy", "class B\nclass C\n");
         var held = await graph.SyncAsync();
 
-        Assert.Equal((1, 2, 3), (held.Extracted, held.Reused, held.Files));
+        Assert.Equal((2, 1, 3), (held.Extracted, held.Reused, held.Files));
+        Assert.NotNull(graph.Store.ReadGraphExtract(graph.Run.GraphExtractFile(name), out var remade, out _));
+        Assert.Null(remade);
 
+        File.WriteAllText(graph.Run.GraphExtractFile(name), "not json");
         graph.Write("src/b.toy", "class B\nclass D\n");
         var synced = await graph.Restarted().SyncAsync();
 
@@ -616,19 +1300,1500 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((2, 1, 3), (synced.Extracted, synced.Reused, synced.Files));
         Assert.Contains("\"extracted\":2,\"reused\":1", graph.SyncLines()[^1], StringComparison.Ordinal);
         Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:A");
-        Assert.NotNull(graph.Store.ReadGraphExtract(graph.Run.GraphExtractFile(name)));
+        Assert.NotNull(graph.Store.ReadGraphExtract(graph.Run.GraphExtractFile(name), out var unread, out _));
+        Assert.Null(unread);
+
+        // Neither the store the graph's records are read through - the tool's own, whose warnings this harness writes - nor
+        // the graph says it.
+        Assert.DoesNotContain(Path.GetFileName(graph.Run.GraphExtractFile(name)), graph.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        graph.Output.DidNotReceiveWithAnyArgs().Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// An extract that does not read, made again from its file by the sync that links it, is said where its file gives none
+    /// either - once, with both whys, by the graph - and the file is held as that read left it: not read, which the next sync
+    /// reads again.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractThatDoesNotRead_WhoseFileGivesNoneEither_IsSaidOnce()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.Write("a.toy", "class A\ncall C\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var why = Graph.Unread(extract);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] is string path && Path.GetFileName(path) == "a.toy")
+            {
+                throw new IOException("the disk is unwell");
+            }
+        };
+        graph.Write("b.toy", "class B\nclass C\n");
+
+        await graph.WithFiles(files).SyncAsync();
+
+        Assert.Equal((CodeFileStates.Unreadable, "it could not be read: the disk is unwell"), (graph.Manifest().Files["a.toy"].State, graph.Manifest().Files["a.toy"].Why));
+        Assert.DoesNotContain(graph.Symbols().Nodes, node => node.Id == "toy:A");
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {why}. It was made again from 'a.toy', which gives none either: it could not be read: the disk is unwell.");
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// A read of the graph that is no sync - the query verb's - finding an extract that does not read takes it out of the
+    /// graph and says so, once, with why: what the file holds is untold there, and the next sync, finding the extract not
+    /// there, makes it again from the file, after which a read finds its declarations and says nothing. Red where the read
+    /// leaves it there, which no sync makes again: a kept file's extract is never read by a sync that changed nothing.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractThatDoesNotRead_FoundByAReadOnly_IsTakenOut_AndTheNextSyncMakesItAgain()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var why = Graph.Unread(extract);
+
+        var read = (await graph.Restarted().ReadOnlyAsync())!;
+
+        Assert.Null(read.Extract("a.toy"));
+        Assert.Null(read.Extract("a.toy"));
+        Assert.False(File.Exists(extract));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {why}. It was taken out of the graph; what 'a.toy' holds is untold here; the graph's next sync makes it again.");
+
+        var synced = await graph.Restarted().SyncAsync();
+        var again = (await graph.Restarted().ReadOnlyAsync())!;
+
+        Assert.Equal((1, 2), (synced.Extracted, synced.Reused));
+        Assert.Equal(["toy:A"], again.Extract("a.toy")!.Nodes.Select(node => node.Id));
+        Assert.True(File.Exists(extract));
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// A read of the graph that is no sync - the query verb's - finding an extract that does not read whose take-out cannot
+    /// be done - its move aside refused, or how its file stands no longer to be looked at - answers what the file holds
+    /// untold all the same and says why it could not be taken out: a clean-up's failure never fails the read, nor is the
+    /// warning that the file was taken out given where it was not. The file stays there, marked for the graph's next sync
+    /// to make again, and the next read that meets it tries again. Red where the take-out's failure is raised over the
+    /// read, or nothing is marked.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(IFileSystem.ReplaceFileAsync), "the file is held", "the file is held")]
+    [InlineData(nameof(IFileSystem.StandingOf), "the disk is unwell", "how it stands could not be looked at: the disk is unwell")]
+    public async Task AnExtractThatDoesNotRead_WhoseTakeOutCannotBeDone_IsUntoldToAReadOnly_AndSaidWithWhy(string refused, string error, string why)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var unread = Graph.Unread(extract);
+        var (files, refusal) = TakeOutRefused(graph, extract, refused, error);
+
+        var read = (await graph.WithFiles(files).ReadOnlyAsync())!;
+
+        Assert.Null(read.Extract("a.toy"));
+        Assert.Equal(["toy:B"], read.Extract("b.toy")!.Nodes.Select(node => node.Id));
+        Assert.True(refusal.Refused);
+        Assert.True(File.Exists(extract));
+        Assert.Equal([(graph.Manifest().Files["a.toy"].Extract!, "a.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {unread}. It could not be taken out of the graph: {why}; what 'a.toy' holds is untold here; the graph's next sync makes it again - it is left there marked for it - and the next read that meets it before then tries again to take it out.");
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// An extract a read found not to read and could not take out is made again by the graph's next sync - though the
+    /// process that syncs holds the file's link already and would read the extract no more, and the file is there: the
+    /// one owner of whether an extract is present takes a marked one for none (<see cref="OrchestrationStore.GraphExtractsUnread"/>),
+    /// so its file is read again and its mark taken out. Red where a file there is taken for present whatever its mark.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractLeftThere_ByATakeOutThatCouldNotBeDone_IsMadeAgainByTheNextSync_ThoughItsProcessHoldsItsLink()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+        _ = Graph.Unread(extract);
+        var (files, refusal) = TakeOutRefused(graph, extract, nameof(IFileSystem.ReplaceFileAsync), "the file is held");
+
+        Assert.Null((await graph.WithFiles(files).ReadOnlyAsync())!.Extract("a.toy"));
+        Assert.True(refusal.Refused);
+        Assert.Equal([name], graph.Store.GraphExtractsUnread(graph.Run).Keys);
+
+        graph.Write("b.toy", "class B\nclass C\n");
+        var synced = await graph.SyncAsync();
+
+        Assert.Equal((2, 1), (synced.Extracted, synced.Reused));
+        Assert.Empty(graph.Store.GraphExtractsUnread(graph.Run));
+        Assert.NotNull(graph.Store.ReadGraphExtract(extract, out var still, out _));
+        Assert.Null(still);
+    }
+
+    /// <summary>
+    /// A read of the graph that is no sync finding an extract that does not read whose file was not there as its standing
+    /// was looked at - one that came there between the look and the read - never says it taken out: nothing confirms which
+    /// file was read, so it is left there, marked for the graph's next sync to make again, and said with why. Red where such
+    /// a file is taken for one taken out.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractThatDoesNotRead_WhoseFileWasNotThereAtTheLook_IsLeftMarked_NeverSaidTakenOut()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+        var unread = Graph.Unread(extract);
+        var away = extract + ".away";
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (arguments?[0] as string != extract)
+            {
+                return;
+            }
+
+            // Not there as its standing is looked at, and there again as the read looks at what is at its path.
+            if (method == nameof(IFileSystem.StandingOf) && File.Exists(extract) && !File.Exists(away))
+            {
+                File.Move(extract, away);
+            }
+            else if (method == nameof(IFileSystem.KindOf) && File.Exists(away))
+            {
+                File.Move(away, extract);
+            }
+        };
+
+        var read = (await graph.WithFiles(files).ReadOnlyAsync())!;
+
+        Assert.Null(read.Extract("a.toy"));
+        Assert.True(File.Exists(extract));
+        Assert.False(File.Exists(away));
+        Assert.Equal([(name, "a.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {unread}. It could not be taken out of the graph: how it stood as it was read is not known, for no file was there as it was looked at, so nothing confirms the file there is the one read; what 'a.toy' holds is untold here; the graph's next sync makes it again - it is left there marked for it - and the next read that meets it before then tries again to take it out.");
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// The mark of an extract no record names - left by a read that could not take it out, the extract since named by none
+    /// - is taken out with it by the graph's sweep, never left to mark one the graph does not hold. Red where the sweep
+    /// leaves it.
+    /// </summary>
+    [Fact]
+    public async Task TheMarkOfAnExtractNoRecordNames_IsTakenOutWithIt_ByTheSweep()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        const string Stray = "ab/stray.json";
+        var stray = graph.Run.GraphExtractFile(Stray);
+        Directory.CreateDirectory(Path.GetDirectoryName(stray)!);
+        File.WriteAllText(stray, "no record");
+        Assert.NotNull(graph.Store.DeleteGraphExtract(graph.Run, Stray, "src/stray.toy", read: null, TestContext.Current.CancellationToken));
+        Assert.Equal([(Stray, "src/stray.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+
+        await graph.Restarted().SyncAsync();
+
+        Assert.False(File.Exists(stray));
+        Assert.Empty(graph.Store.GraphExtractsUnread(graph.Run));
+    }
+
+    /// <summary>
+    /// A sync lists the marks of the extracts reads left once, however many files it weighs and however many of them are
+    /// marked - and its sweep once more - each marked one made again and its mark taken out. Counted: two listings for a
+    /// sync of six marked files. Red where the marks are listed again for each file weighed.
+    /// </summary>
+    [Fact]
+    public async Task TheMarksReadsLeft_AreListedOnceASync_HoweverManyFilesItWeighs()
+    {
+        using var graph = await Graph.CreateAsync();
+        string[] paths = ["a.toy", "b.toy", "c.toy", "d.toy", "e.toy", "f.toy"];
+
+        foreach (var path in paths)
+        {
+            graph.Write(path, $"class {char.ToUpperInvariant(path[0])}\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        foreach (var path in paths)
+        {
+            Assert.NotNull(graph.Store.DeleteGraphExtract(graph.Run, graph.Manifest().Files[path].Extract!, path, read: null, TestContext.Current.CancellationToken));
+        }
+
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        var listed = 0;
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.EnumerateFiles) && arguments?[0] as string == graph.Run.GraphExtractsUnreadDirectory)
+            {
+                Interlocked.Increment(ref listed);
+            }
+        };
+
+        var synced = await graph.WithFiles(files).SyncAsync();
+
+        // The README.md the repository was made with is marked by nothing: its extract is reused.
+        Assert.Equal((6, 1, 2), (synced.Extracted, synced.Reused, Volatile.Read(ref listed)));
+        Assert.Empty(graph.Store.GraphExtractsUnread(graph.Run));
+    }
+
+    /// <summary>
+    /// An extract a read found not to read and could not take out is made again by the graph's next sync by paths, though no
+    /// path it is given names its file: each path whose extract the tree names is marked is taken too, a step each mark, as a
+    /// whole sync takes it - its file read again and its mark taken out. Red where a sync by paths asks its given paths alone,
+    /// leaving the mark to the next whole sync.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractLeftThere_IsMadeAgainByTheNextSyncByPaths_ThoughNoPathGivenNamesIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+
+        // The premise: the extract is left there, marked, holding the path of its file.
+        Assert.Equal(new GraphExtractLeft("how it stood as it was read is not known, for no file was there as it was looked at, so nothing confirms the file there is the one read", Marked: true), graph.Store.DeleteGraphExtract(graph.Run, name, "a.toy", read: null, TestContext.Current.CancellationToken));
+        Assert.Equal([(name, "a.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+
+        graph.Write("b.toy", "class B\nclass C\n");
+        var synced = await graph.SyncPathsAsync("b.toy");
+
+        Assert.Equal(2, synced!.Extracted);
+        Assert.Equal(name, graph.Manifest().Files["a.toy"].Extract);
+        Assert.Empty(graph.Store.GraphExtractsUnread(graph.Run));
+        Assert.NotNull(graph.Store.ReadGraphExtract(extract, out var still, out _));
+        Assert.Null(still);
+    }
+
+    /// <summary>
+    /// The sweep of a sync by paths takes out the mark of an extract its change stopped naming with the extract - as the whole
+    /// sweep takes out the mark of each extract no record names - and still looks at nothing else: an extract no record names
+    /// that the change did not drop stays for the next whole sweep. Red where the sweep by change leaves the mark of an
+    /// extract it removed.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_SweepsTheMarkOfAnExtractItsChangeStoppedNaming_WithTheExtract()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+        var stray = Path.Combine(graph.Run.GraphExtractsDirectory, "ab", "stray.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(stray)!);
+        File.WriteAllText(stray, "{}");
+        Assert.NotNull(graph.Store.DeleteGraphExtract(graph.Run, name, "a.toy", read: null, TestContext.Current.CancellationToken));
+        graph.Write("a.toy", "class A\nclass A2\n");
+
+        _ = await graph.SyncPathsAsync("a.toy");
+
+        // The premise: the sweep was by change - the stray, which no change dropped, stays.
+        Assert.True(File.Exists(stray));
+        Assert.NotEqual(name, graph.Manifest().Files["a.toy"].Extract);
+        Assert.False(File.Exists(extract));
+        Assert.Empty(graph.Store.GraphExtractsUnread(graph.Run));
+    }
+
+    /// <summary>What refuses an extract's take-out in a row, and whether it did.</summary>
+    internal sealed class TakeOutRefusal
+    {
+        /// <summary>Whether the take-out was refused.</summary>
+        public bool Refused { get; set; }
+    }
+
+    /// <summary>
+    /// The tree's file system, refusing <paramref name="refused"/> of <paramref name="extract"/> with
+    /// <paramref name="error"/> once the extract was opened to be read - the take-out of one found that does not read, which
+    /// looks at how the file stands and removes it after the read looked at it and opened it.
+    /// </summary>
+    private static (IFileSystem Files, TakeOutRefusal Refusal) TakeOutRefused(Graph graph, string extract, string refused, string error)
+    {
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        var refusal = new TakeOutRefusal();
+        var opened = false;
+        watch.Before = (method, arguments) =>
+        {
+            if (arguments?[0] as string != extract)
+            {
+                return;
+            }
+
+            if (method == nameof(IFileSystem.OpenRead))
+            {
+                opened = true;
+            }
+            else if (method == refused && opened)
+            {
+                refusal.Refused = true;
+                throw new IOException(error);
+            }
+        };
+
+        return (files, refusal);
+    }
+
+    /// <summary>
+    /// The build units a comparison names a file's sides under, read of the records outside a sync, finding a file's extract
+    /// that does not read, take it out of the graph and say so, once, as every read of the graph outside a sync's link does -
+    /// the file told its units as one the last bind never saw - never pass it over in silence, left there for each read to
+    /// meet again. Red where the units read the records by a lookup of their own.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractThatDoesNotRead_FoundByTheUnitsOfAComparison_IsTakenOutAndSaid()
+    {
+        using var kept = new TempDirectory();
+        var read = new List<(string Path, bool Held)>();
+        using var graph = (await Graph.CreateAsync()).Resolving(new UnitsReading(read));
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var why = Graph.Unread(extract);
+        read.Clear();
+
+        CodeFileSide Held(string text)
+        {
+            var file = Path.Combine(kept.Path, Guid.NewGuid().ToString("N"));
+            File.WriteAllText(file, text);
+            return new CodeFileSide.Bytes(file, FileContentHash.Of(File.ReadAllBytes(file)));
+        }
+
+        await graph.Restarted().Service.CompareAsync(
+            graph.Request(),
+            [new CodeFileSides("b.toy", Held("class B\n"), Held("class B2\n"))],
+            reach: false,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal([("a.toy", false), ("b.toy", true)], read.Where(one => one.Path.EndsWith(".toy", StringComparison.Ordinal)));
+        Assert.False(File.Exists(extract));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {why}. It was taken out of the graph; what 'a.toy' holds is untold here; the graph's next sync makes it again.");
+    }
+
+    /// <summary>
+    /// A tree's files of a language a resolver reads (<see cref="ICodeGraphResolver.Reads"/>) are read by the implementation its
+    /// reading of the tree gives, asked once a sync, never by the tool's own; each extract holds the reading's key, so a tree
+    /// whose reading changes is read again though none of its files did, and one whose reading cannot be had is read by
+    /// nothing, with why. Red where the tool's own implementation reads them, or where the key is not in the extract.
+    /// </summary>
+    [Fact]
+    public async Task ATreesFiles_AreReadByTheReadingItsResolverGives_AndReadAgainWhereThatReadingChanges()
+    {
+        var own = new CountingReader(new MarkdownExtractor());
+        var reading = new ReadingResolver(own) { Key = "one" };
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("notes.md", "# Notes\n");
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+
+        await graph.SyncAsync();
+        var first = graph.Manifest().Files["notes.md"];
+
+        Assert.Equal((1, 1), (own.ReadsOf("notes.md"), reading.Asked));
+        Assert.Equal(CodeGraphReadings.Digest(null, [], "one"), first.Settings);
+        Assert.Equal(CodeGraphIds.ExtractName(first.Blob!, "notes.md", "markdown", 4, first.Settings), first.Extract);
+
+        await graph.SyncAsync();
+
+        // The same reading: nothing is read again.
+        Assert.Equal((1, 2), (own.ReadsOf("notes.md"), reading.Asked));
+
+        reading.Key = "two";
+        await graph.SyncAsync();
+
+        Assert.Equal(2, own.ReadsOf("notes.md"));
+        Assert.Equal(CodeGraphReadings.Digest(null, [], "two"), graph.Manifest().Files["notes.md"].Settings);
+
+        reading.Untold = "no compiler";
+        await graph.SyncAsync();
+        var unread = graph.Manifest().Files["notes.md"];
+
+        Assert.Equal((2, CodeFileStates.Unreadable, "the reading of its tree cannot be had: no compiler"), (own.ReadsOf("notes.md"), unread.State, unread.Why));
+        Assert.Equal(1, graph.Toy.Reads);
+    }
+
+    /// <summary>
+    /// A sync of a tree that is as it was links nothing, whichever sync it is: one that kept the base as it stood keeps the
+    /// readings it was linked by, so the next judges them as it did, and a process begun again judges the base it takes on by
+    /// the readings its manifest records - and once the tree's reading is another, the base kept so is linked again, by
+    /// whichever process. Red where a kept base holds no reading, or where the manifest records none.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EachSyncOfATreeThatIsAsItWas_LinksNothing(bool restarted)
+    {
+        var reading = new ReadingResolver(new CountingReader(new MarkdownExtractor()));
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("notes.md", "# Notes\n");
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var syncing = restarted ? graph.Restarted() : graph;
+
+        Assert.Equal(1, reading.Bound);
+
+        await syncing.SyncAsync();
+        await syncing.SyncAsync();
+        await syncing.SyncAsync();
+
+        Assert.Equal(1, reading.Bound);
+
+        reading.Key = "two";
+        syncing = restarted ? syncing.Restarted() : syncing;
+        await syncing.SyncAsync();
+
+        Assert.Equal(2, reading.Bound);
+        Assert.Equal(CodeGraphReadings.Digest(null, [], "two"), syncing.Manifest().Files["notes.md"].Settings);
+
+        syncing = restarted ? syncing.Restarted() : syncing;
+        await syncing.SyncAsync();
+
+        Assert.Equal(2, reading.Bound);
+    }
+
+    /// <summary>
+    /// Where a held tree's reading can no longer be had, every file of its languages is unreadable with why - one its resolver
+    /// bound among them, which holds its binding's key and never the reading's, never left holding what it was bound to -, the
+    /// one outcome a file of those languages has however it was read before.
+    /// </summary>
+    [Fact]
+    public async Task AHeldTreeWhoseReadingCannotBeHad_HasEveryFileOfItsLanguagesUnreadable_ItsBoundOnesAmongThem()
+    {
+        var reading = new ReadingResolver(new CountingReader(new ToyExtractor())) { Reads = ["toy"] };
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        Assert.StartsWith(ToyResolver.Tag, graph.Manifest().Files["a.toy"].Settings, StringComparison.Ordinal);
+
+        reading.Untold = "no compiler";
+        await graph.SyncAsync();
+        var unread = graph.Manifest().Files["a.toy"];
+
+        Assert.Equal((CodeFileStates.Unreadable, "the reading of its tree cannot be had: no compiler", null), (unread.State, unread.Why, unread.Extract));
+    }
+
+    /// <summary>
+    /// Generated code the graph keeps out, of a language a resolver binds, is read by the tree's reading as any file of it is,
+    /// never bound: read again where the reading changes, and unreadable with why where it cannot be had.
+    /// </summary>
+    [Fact]
+    public async Task GeneratedCodeKeptOut_IsReadAgainWhereTheReadingChanges_AndUnreadableWhereItCannotBeHad()
+    {
+        var own = new CountingReader(new ToyExtractor());
+        var reading = new ReadingResolver(own) { Reads = ["toy"] };
+        using var graph = (await Graph.CreateAsync()).Resolving(reading).Shaped(CodebaseGraphShape.Default with { ExcludeGenerated = true });
+        graph.Write("gen.toy", "// generated\nclass Gen\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.Manifest().Files["gen.toy"];
+
+        Assert.Equal((CodeFileStates.Generated, CodeGraphReadings.Digest(null, [], "one"), 1), (first.State, first.Settings, own.Reads));
+
+        reading.Key = "two";
+        await graph.SyncAsync();
+        var again = graph.Manifest().Files["gen.toy"];
+
+        Assert.Equal((CodeFileStates.Generated, CodeGraphReadings.Digest(null, [], "two"), 2), (again.State, again.Settings, own.Reads));
+
+        reading.Untold = "no compiler";
+        await graph.SyncAsync();
+        var unread = graph.Manifest().Files["gen.toy"];
+
+        Assert.Equal((CodeFileStates.Unreadable, "the reading of its tree cannot be had: no compiler", 2), (unread.State, unread.Why, own.Reads));
+    }
+
+    /// <summary>
+    /// The sides of a change a comparison reads are read by the tree's reading, as a sync reads its files: each by the reading's
+    /// own implementation, never the tool's; and where the reading cannot be had, a side is read by nothing, so the file is
+    /// not compared, with why.
+    /// </summary>
+    [Fact]
+    public async Task TheSidesOfAComparison_AreReadByTheTreesReading()
+    {
+        using var kept = new TempDirectory();
+        var own = new CountingReader(new MarkdownExtractor());
+        var reading = new ReadingResolver(own);
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("notes.md", "# Notes\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        CodeFileSide Held(string text)
+        {
+            var file = Path.Combine(kept.Path, Guid.NewGuid().ToString("N"));
+            File.WriteAllText(file, text);
+            return new CodeFileSide.Bytes(file, FileContentHash.Of(File.ReadAllBytes(file)));
+        }
+
+        var sides = new CodeFileSides("notes.md", Held("# Notes\n"), Held("# Notes\n\n## More\n"));
+        var synced = own.Reads;
+        var compared = await graph.Restarted().Service.CompareAsync(graph.Request(), [sides], reach: false, TestContext.Current.CancellationToken);
+
+        Assert.Equal((null, 2), (Assert.Single(compared.Files).Uncompared, own.Reads - synced));
+
+        reading.Untold = "no compiler";
+        var untold = await graph.Restarted().Service.CompareAsync(graph.Request(), [sides], reach: false, TestContext.Current.CancellationToken);
+
+        Assert.Equal((CodeFileSides.BeforeUnread("the reading of its tree cannot be had: no compiler"), 2), (Assert.Single(untold.Files).Uncompared, own.Reads - synced));
+    }
+
+    /// <summary>
+    /// The base's side of a file a view changed is read by the tree's reading, as a sync reads it: where the reading cannot be
+    /// had, the file is not compared, with why, at the base.
+    /// </summary>
+    [Fact]
+    public async Task TheBasesSideOfAChange_IsReadByTheTreesReading()
+    {
+        var reading = new ReadingResolver(new CountingReader(new MarkdownExtractor()));
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("notes.md", "# Notes\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var based = await graph.HeadAsync();
+        graph.Write("notes.md", "# Notes\n\n## More\n");
+        var read = (await graph.CheckAsync(null, null, "notes.md")).Read;
+        reading.Untold = "no compiler";
+
+        var changes = await graph.Service.ChangesAsync(graph.Request(), read, based, TestContext.Current.CancellationToken);
+
+        Assert.Equal([new CodeUncomparedFile("notes.md", "the reading of its tree cannot be had: no compiler at the base")], changes.Uncompared);
+    }
+
+    /// <summary>
+    /// A resolver's reading is asked with the stop of the sync that asks it: a stop that ends the asking ends the sync, never
+    /// taken for a reading untold; and an asking that fails otherwise is a reading untold with what it said, each file it
+    /// governs read by nothing with that why.
+    /// </summary>
+    [Fact]
+    public async Task AReadingsAsking_TakesTheSyncsStop_AndIsUntoldWithWhatItSaidWhereItFails()
+    {
+        using var stop = new CancellationTokenSource();
+        var stopped = new ReadingResolver(new MarkdownExtractor())
+        {
+            Asking = given =>
+            {
+                stop.Cancel();
+                given.ThrowIfCancellationRequested();
+            },
+        };
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => new CodeGraphReadings([stopped], Path.GetTempPath()).ReadyAsync([(new MarkdownExtractor(), "notes.md")], stop.Token));
+        Assert.Equal(stop.Token, stopped.Given);
+
+        var failing = new ReadingResolver(new MarkdownExtractor()) { Throws = new InvalidOperationException("the compiler broke.") };
+        var readings = new CodeGraphReadings([failing], Path.GetTempPath());
+        await readings.ReadyAsync([(new MarkdownExtractor(), "notes.md")], TestContext.Current.CancellationToken);
+        var (_, key, untold, _) = readings.Of(new MarkdownExtractor(), "notes.md");
+
+        Assert.Equal(("untold: its reading could not be told: the compiler broke", "its reading could not be told: the compiler broke"), (key, untold));
+    }
+
+    /// <summary>
+    /// The languages a reading reads are its resolver's, the one list of them: a reading whose implementations are of other
+    /// languages than its resolver reads is a defect of the resolver, refused, never read through the tool's own instead.
+    /// </summary>
+    [Fact]
+    public async Task AReadingOfOtherLanguagesThanItsResolverReads_IsRefusedAsADefect()
+    {
+        var readings = new CodeGraphReadings([new ReadingResolver(new ToyExtractor())], Path.GetTempPath());
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => readings.ReadyAsync([(new MarkdownExtractor(), "notes.md")], TestContext.Current.CancellationToken));
+
+        Assert.Equal("the reading of 'toy' is of 'toy', where its resolver reads 'markdown': a defect of the resolver", refused.Message);
+    }
+
+    /// <summary>
+    /// A tree that holds no file whose reading is C#'s asks no <c>dotnet</c>: a Maven tree's <c>pom.xml</c> is an XML data
+    /// file, whose kind writes no name C# reads, judged of the file and never of its implementation, which reads a
+    /// <c>.props</c>'s names by C#'s; and no C# resolver is judged, told or asked of a tree that holds no C# file.
+    /// </summary>
+    [Fact]
+    public async Task AMavenTree_AsksNoProcess()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("pom.xml", "<project>\n  <artifactId>app</artifactId>\n</project>\n");
+        await graph.CommitAsync();
+
+        await graph.SyncAsync();
+
+        Assert.Empty(graph.Msbuild.Started);
+        Assert.Equal("xml", graph.Manifest().Files["pom.xml"].Language);
+    }
+
+    /// <summary>
+    /// Where a tree's C# reading cannot be had, each file whose implementation reads a name by it - a project and a
+    /// <c>.props</c>, each with a <c>Using</c> item - says that name untold with why, its extract held by that reading's key; a
+    /// solution and an XML data file of the same tree, whose implementations read none by it, hold no key and no such mark.
+    /// Red where a file's kind is not what says whose names it reads.
+    /// </summary>
+    [Fact]
+    public async Task ATreesUsingItems_AreUntoldWhereItsReadingCannotBeHad_AndNoFileThatHoldsNoneIs()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Msbuild.Installed = false;
+        const string Using = "<Project>\n  <ItemGroup>\n    <Using Include=\"A.B\" />\n  </ItemGroup>\n</Project>\n";
+        graph.Write("App.csproj", Using.Replace("<Project>", "<Project Sdk=\"Microsoft.NET.Sdk\">", StringComparison.Ordinal));
+        graph.Write("Directory.Build.props", Using);
+        graph.Write("App.slnx", "<Solution>\n</Solution>\n");
+        graph.Write("pom.xml", "<project>\n  <artifactId>app</artifactId>\n</project>\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var (_, why) = await new CSharpCompilers(graph.Msbuild, graph.Harness.FileSystem, TestHost.System).SdkAsync(graph.Tree, TestContext.Current.CancellationToken);
+        var files = graph.Manifest().Files;
+        var read = (await graph.ReadOnlyAsync())!;
+        var key = CodeGraphReadings.Digest(null, [], $"untold: {why}");
+        string[] untold = [$"a Using item whose names the tree's csharp reading reads, which cannot be had: {why} - a namespace, a type or an alias every C# file of its project imports, not told"];
+
+        Assert.NotNull(why);
+        Assert.Equal([key, key, null, null], new[] { "App.csproj", "Directory.Build.props", "App.slnx", "pom.xml" }.Select(path => files[path].Settings));
+        Assert.Equal(untold, Usings("App.csproj"));
+        Assert.Equal(untold, Usings("Directory.Build.props"));
+        Assert.Empty(Usings("App.slnx"));
+        Assert.Empty(Usings("pom.xml"));
+
+        IEnumerable<string> Usings(string path) => read.Extract(path)!.Dynamic.Where(mark => mark.Kind == MsbuildItems.UnseenUsing).Select(mark => mark.Why);
+    }
+
+    /// <summary>
+    /// A solution writes no name C# reads - only a project holds items -, so a tree that holds one and no project or C# file
+    /// asks no <c>dotnet</c>, though its implementation reads a project's names by C#'s reading.
+    /// </summary>
+    [Fact]
+    public async Task ASolutionAlone_AsksNoProcess()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("App.slnx", "<Solution>\n</Solution>\n");
+        await graph.CommitAsync();
+
+        await graph.SyncAsync();
+
+        Assert.Empty(graph.Msbuild.Started);
+        Assert.Equal("msbuild", graph.Manifest().Files["App.slnx"].Language);
+    }
+
+    /// <summary>
+    /// A Python-only tree on a machine without the SDK warns nothing: no resolver of a language the tree holds no file of is
+    /// judged, told of its generators or asked anything, so none says its toolchain could not be found.
+    /// </summary>
+    [Fact]
+    public async Task APythonOnlyTreeOnAMachineWithoutTheSdk_WarnsNothing()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Msbuild.Installed = false;
+        graph.Write("app.py", "def run():\n    return 1\n");
+        await graph.CommitAsync();
+
+        await graph.SyncAsync();
+
+        Assert.Empty(graph.Msbuild.Started);
+        graph.Output.DidNotReceive().Warn(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    /// <summary>
+    /// A workflow that names C# as its graph's one language, run by a process that could not load the part that reads it - so
+    /// its registry knows no such language -, is answered as a tool missing, naming the part: never as a workflow's
+    /// own fault, nor a graph of the files alone.
+    /// </summary>
+    [Fact]
+    public async Task AGraphOfCSharpAlone_InAProcessThatCouldNotLoadItsPart_IsRefusedAsAToolMissing()
+    {
+        var unloaded = new DssHarness.Core.CorePartUnloaded(Path.Combine(AppContext.BaseDirectory, DssHarness.Core.CoreParts.CSharp + ".dll"), "the file is not there");
+        using var made = await Graph.CreateAsync(new CodebaseGraphShape([], [], ["csharp"], ExcludeGenerated: false, CodebaseGraphShape.DefaultMapTokens));
+        var graph = made.Over([.. CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.Language != "csharp")]).Without(unloaded);
+        graph.Write("A.cs", "class A { }\n");
+        await graph.CommitAsync();
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.SyncAsync());
+
+        Assert.Equal((HarnessExit.ToolMissing, CodebaseGraphService.PartUnloaded(unloaded)), (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(graph.Run.GraphDirectory));
+    }
+
+    /// <summary>
+    /// A process that could not load a part of the core reads none of its languages' files by their implementations: a sync of
+    /// its graph is refused as a tool missing, naming the part's file and why, and nothing of the graph is written.
+    /// </summary>
+    [Fact]
+    public async Task AGraphOfAProcessThatCouldNotLoadAPart_IsRefused_NamingThePartAndWhy()
+    {
+        var unloaded = new DssHarness.Core.CorePartUnloaded(Path.Combine(AppContext.BaseDirectory, DssHarness.Core.CoreParts.CSharp + ".dll"), "the file is not there");
+        using var graph = (await Graph.CreateAsync()).Without(unloaded);
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.SyncAsync());
+
+        Assert.Equal(
+            (HarnessExit.ToolMissing, $"The codebase graph cannot be read or synced: the tool's part '{unloaded.File}' could not be loaded: the file is not there. Nothing of the graph was read or written; install the tool again."),
+            (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(graph.Run.GraphDirectory));
+        Assert.Equal(0, graph.Toy.Reads);
+    }
+
+    /// <summary>An implementation that reads as <paramref name="inner"/> does, counting the files it reads.</summary>
+    private sealed class CountingReader(ICodeGraphExtractor inner) : ICodeGraphExtractor
+    {
+        private int _reads;
+
+        /// <summary>How many files it read.</summary>
+        public int Reads => _reads;
+
+        /// <summary>How many times it read each file, by its path.</summary>
+        private readonly ConcurrentDictionary<string, int> _byPath = new(StringComparer.Ordinal);
+
+        /// <summary>How many times it read the file at <paramref name="path"/>.</summary>
+        public int ReadsOf(string path) => _byPath.GetValueOrDefault(path);
+
+        public string Language => inner.Language;
+
+        public int Version => inner.Version;
+
+        public CodeGraphClaims Claims => inner.Claims;
+
+        public bool Outlines => inner.Outlines;
+
+        public CodeGraphExtractorHelp Help => inner.Help;
+
+        public FileExtract Extract(CodeFileInput input)
+        {
+            Interlocked.Increment(ref _reads);
+            _byPath.AddOrUpdate(input.Path, 1, (_, was) => was + 1);
+            return inner.Extract(input);
+        }
+    }
+
+    /// <summary>The toy language's resolver, whose reading of a tree reads its Markdown by <paramref name="reader"/>, named by <see cref="Key"/>, or untold for <see cref="Untold"/>.</summary>
+    private sealed class ReadingResolver(ICodeGraphExtractor reader) : ICodeGraphResolver
+    {
+        private readonly ToyResolver _toy = new([]);
+        private int _asked;
+        private int _bound;
+
+        /// <summary>The key of its reading.</summary>
+        public string Key { get; set; } = "one";
+
+        /// <summary>Why its reading cannot be had; null where it can.</summary>
+        public string? Untold { get; set; }
+
+        /// <summary>How many times its reading was asked.</summary>
+        public int Asked => _asked;
+
+        /// <summary>How many links bound a tree by it.</summary>
+        public int Bound => _bound;
+
+        public string Language => _toy.Language;
+
+        public IResolverPreparationEntry? Preparation => null;
+
+        public IReadOnlyList<string> Reads { get; init; } = ["markdown"];
+
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => _toy.JudgeAsync(tree, cancellationToken);
+
+        public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _bound);
+            return _toy.BindAsync(request, cancellationToken);
+        }
+
+        /// <summary>What its asking throws, where it throws.</summary>
+        public Exception? Throws { get; set; }
+
+        /// <summary>The stop its last asking was given.</summary>
+        public CancellationToken Given { get; private set; }
+
+        /// <summary>What its asking does first, given its stop: a stop that comes while it is asked, where one is given.</summary>
+        public Action<CancellationToken>? Asking { get; set; }
+
+        public Task<CodeGraphReading?> ReadingAsync(string root, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _asked);
+            Given = cancellationToken;
+            Asking?.Invoke(cancellationToken);
+            return Throws is { } thrown ? Task.FromException<CodeGraphReading?>(thrown)
+                : Task.FromResult<CodeGraphReading?>(Untold is { } why ? CodeGraphReading.UntoldFor(why, Language) : CodeGraphReading.By(Key, [reader], new CSharpUsingNames()));
+        }
+    }
+
+    /// <summary>The toy language's resolver, saying of each file of the tree whether the graph held an extract its build units were read with.</summary>
+    private sealed class UnitsReading(List<(string Path, bool Held)> read) : ICodeGraphResolver
+    {
+        private readonly ToyResolver _toy = new([]);
+
+        public string Language => _toy.Language;
+
+        public IResolverPreparationEntry? Preparation => null;
+
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => _toy.JudgeAsync(tree, cancellationToken);
+
+        public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
+            => _toy.BindAsync(request, cancellationToken);
+
+        public Task<Func<string, CodeGraphUnits>> UnitsOfAsync(CodeGraphTree tree, Func<string, FileExtract?> held, IReadOnlySet<string> changed, CancellationToken cancellationToken = default)
+        {
+            read.AddRange(tree.Entries.Keys.Order(StringComparer.Ordinal).Select(path => (path, held(path) is not null)));
+            return Task.FromResult<Func<string, CodeGraphUnits>>(_ => CodeGraphUnits.Alone);
+        }
+    }
+
+    /// <summary>
+    /// A sync by paths whose files read as they were - its manifest's digest the same - asks each resolver whether its reading
+    /// moved of the tree told its change since the entries the link it follows was made of (<see cref="CodeGraphTree.Changed"/>,
+    /// <see cref="CodeGraphTree.Since"/>), as its bind is told it: the paths the sync wrote, so its judgement is kept and
+    /// compared by them alone (<see cref="ResolverPreparation.JudgedAsync"/>), never by every file.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPathsWhoseFilesReadAsTheyWere_AsksWhetherTheReadingMoved_ByItsChange()
+    {
+        var judged = new List<CodeGraphTree>();
+        using var graph = (await Graph.CreateAsync()).Resolving(new JudgedTelling(judged));
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        judged.Clear();
+
+        await graph.SyncPathsAsync("a.toy");
+
+        Assert.NotEmpty(judged);
+        Assert.Equal(["a.toy"], judged[0].Changed!.Order(StringComparer.Ordinal));
+        Assert.NotNull(judged[0].Since);
+    }
+
+    /// <summary>
+    /// A sync by paths whose files read as they were - its manifest's digest the same - takes as many steps in a tree of thirty
+    /// files as in one of sixty and ninety: the resolver is asked whether its reading moved of the tree told its change, which
+    /// its judgement is kept and compared by alone, never a look at every file. Red on its count where the move check asks of
+    /// the whole tree, or the judgement is kept or compared by every entry - a judgement kept whole counts each entry it
+    /// copies (<see cref="JudgedTree.Of"/>), though no bind follows it here - and red on the change it asserts where the move
+    /// check is told none.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPathsWhoseFilesReadAsTheyWere_TakesAsManyStepsWhateverTheTreeHolds()
+    {
+        var measured = new List<long>();
+
+        foreach (var size in new[] { 30, 60, 90 })
+        {
+            var judged = new List<CodeGraphTree>();
+            using var graph = (await Graph.CreateAsync()).Resolving(new JudgedTelling(judged));
+
+            for (var at = 0; at < size; at++)
+            {
+                graph.Write($"src/f{at}.toy", $"class F{at}\ndef run\nuse F{(at + 1) % size}\n");
+            }
+
+            await graph.CommitAsync();
+            await graph.SyncAsync();
+            graph.Write("src/f0.toy", "class F0\ndef run\nuse F1\ndef more\n");
+            await graph.SyncPathsAsync("src/f0.toy");
+            judged.Clear();
+            measured.Add(await DssHarness.Core.Work.CountedAsync(() => graph.SyncPathsAsync("src/f0.toy")));
+
+            Assert.NotEmpty(judged);
+            Assert.Equal(["src/f0.toy"], judged[^1].Changed!.Order(StringComparer.Ordinal));
+        }
+
+        Assert.True(measured[0] > 0);
+        Assert.Equal(measured[0], measured[1]);
+        Assert.Equal(measured[0], measured[2]);
+    }
+
+    /// <summary>The toy language's resolver, keeping each tree it is asked to judge.</summary>
+    private sealed class JudgedTelling(List<CodeGraphTree> judged) : ICodeGraphResolver
+    {
+        private readonly ToyResolver _toy = new([]);
+
+        public string Language => _toy.Language;
+
+        public IResolverPreparationEntry? Preparation => null;
+
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
+        {
+            judged.Add(tree);
+            return _toy.JudgeAsync(tree, cancellationToken);
+        }
+
+        public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
+            => _toy.BindAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// A read of the graph that is no sync - a work item's affected ask reads the view so - finding a file's extract that
+    /// does not read names the file once, never as holding nothing in silence: no test is chosen by what it names, and with no
+    /// change nothing is said. Red where the file is answered as holding nothing with no doubt said.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractThatDoesNotRead_FoundByAnAffectedRead_IsNamedOnce_AndChoosesNoTest()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("c.toy", "class C\n");
+        graph.Write("h.toy", "class H\ndef Go\ncall C\n");
+        graph.Write("t.toy", "class T\ntest Check\ncall H\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Graph.Unread(graph.Run.GraphExtractFile(graph.Manifest().Files["h.toy"].Extract!));
+
+        // With no lookups on disk the read links the view in memory from the extracts alone, as it does a view.
+        File.Delete(graph.LookupsFile);
+
+        var view = new CodebaseGraphQueries((await graph.Restarted().ReadOnlyAsync())!);
+        var change = new GraphAffecting("c.toy") { Id = "toy:C" };
+        var affected = CodebaseAffected.Of(view, [change], []);
+        var doubt = Assert.Single(affected.Doubts, one => one.Kind == GraphAffectedDoubts.NotRead);
+
+        Assert.Equal(["h.toy"], view.Unheld);
+        Assert.Equal(("h.toy", CodebaseAffected.NotReadBack, (string?)null), (doubt.Path, doubt.Why, doubt.Id));
+        Assert.Empty(affected.Tests);
+        Assert.Empty(affected.Unbounded);
+        Assert.Equal([change], affected.Untested);
+        Assert.Empty(CodebaseAffected.Of(view, [], []).Doubts);
+    }
+
+    /// <summary>
+    /// The same read of a graph whose lookups stand on the disk names the file once too, for the walk reads extracts themselves; the tests are those the
+    /// graph chooses with the extract there, by the edges the lookups hold of that very content. Red where what no extract was read of is asked before
+    /// the walk read any, and so named by nothing.
+    /// </summary>
+    [Fact]
+    public async Task AnExtractThatDoesNotRead_FoundByAnAffectedReadOfTheLookups_IsNamedOnce_AndChoosesTheSameTests()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("c.toy", "class C\n");
+        graph.Write("h.toy", "class H\ndef Go\ncall C\n");
+        graph.Write("t.toy", "class T\ntest Check\ncall H\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var change = new GraphAffecting("c.toy") { Id = "toy:C" };
+        CodebaseAffected whole;
+
+        using (var intact = (await graph.Restarted().ReadOnlyAsync())!)
+        {
+            whole = CodebaseAffected.Of(new CodebaseGraphQueries(intact), [change], []);
+            Assert.DoesNotContain(whole.Doubts, one => one.Kind == GraphAffectedDoubts.NotRead);
+        }
+
+        Graph.Unread(graph.Run.GraphExtractFile(graph.Manifest().Files["h.toy"].Extract!));
+
+        using var read = (await graph.Restarted().ReadOnlyAsync())!;
+        Assert.NotNull(read.Kept);
+        var view = new CodebaseGraphQueries(read);
+        var affected = CodebaseAffected.Of(view, [change], []);
+        var doubt = Assert.Single(affected.Doubts, one => one.Kind == GraphAffectedDoubts.NotRead);
+
+        Assert.Equal(["h.toy"], view.Unheld);
+        Assert.Equal(("h.toy", CodebaseAffected.NotReadBack, (string?)null), (doubt.Path, doubt.Why, doubt.Id));
+        Assert.Equal(whole.Tests.Select(test => test.Id), affected.Tests.Select(test => test.Id));
+    }
+
+    /// <summary>
+    /// A file the graph gave to no implementation - one it could not read, one whose claimants each say it is theirs - that
+    /// did not change is named once, never in silence, where an implementation the graph uses claims it: no test is chosen by
+    /// what it names, and with no change nothing is said. One only the fallback would read - claimed by none, or by one the
+    /// graph leaves out, as the workflow's languages and claims say - holds nothing the graph says, read or not. Red where such
+    /// an unchanged file is not said, and where one the fallback alone would read is.
+    /// </summary>
+    [Fact]
+    public async Task AnUnchangedFileGivenToNoImplementation_IsNamedOnce_WhereOneTheGraphUsesClaimsIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("c.toy", "class C\n");
+        graph.Write("both.amb", "either\n");
+        graph.WriteBytes("bad.toy", [0x63, 0xE9, 0x0A]);
+        graph.WriteBytes("bad.lang.json", [0x63, 0xE9, 0x0A]);
+        graph.WriteBytes("notes.txt", [0x63, 0xE9, 0x0A]);
+        await graph.CommitAsync();
+        var synced = await graph.SyncAsync();
+
+        var view = new CodebaseGraphQueries((await graph.Restarted().ReadOnlyAsync())!);
+        var change = new GraphAffecting("c.toy") { Id = "toy:C" };
+        var affected = CodebaseAffected.Of(view, [change], []);
+        var doubts = affected.Doubts.Where(one => one.Kind == GraphAffectedDoubts.NotRead).ToList();
+        var files = graph.Manifest().Files;
+
+        Assert.Equal(["bad.lang.json", "bad.toy", "notes.txt"], synced.Unreadable.Select(file => file.Path));
+        Assert.Equal(["bad.toy", "both.amb"], view.Untold);
+        Assert.Equal(
+            [
+                ("bad.toy", $"the graph could not read it: {files["bad.toy"].Why}, so no test is chosen by what it names"),
+                ("both.amb", $"the graph could not read it: {files["both.amb"].Why}, so no test is chosen by what it names"),
+            ],
+            doubts.OrderBy(doubt => doubt.Path, StringComparer.Ordinal).Select(doubt => (doubt.Path, doubt.Why)));
+        Assert.All(doubts, doubt => Assert.Null(doubt.Id));
+        Assert.Empty(affected.Unbounded);
+        Assert.Empty(CodebaseAffected.Of(view, [], []).Doubts);
+
+        // An ending the workflow maps to an implementation claims the file; a language it leaves out claims none.
+        await graph.Shaped(CodebaseGraphShape.Of(null, null, null, null, null, null, claims: new Dictionary<string, IReadOnlyList<string>> { ["toy"] = [".lang.json"] })).SyncAsync();
+        Assert.Equal(["bad.lang.json", "bad.toy", "both.amb"], new CodebaseGraphQueries((await graph.Restarted().ReadOnlyAsync())!).Untold);
+
+        await graph.Shaped(CodebaseGraphShape.Of(null, null, ["markdown"], null, null, null)).SyncAsync();
+        Assert.Empty(new CodebaseGraphQueries((await graph.Restarted().ReadOnlyAsync())!).Untold);
+    }
+
+    /// <summary>
+    /// The check of the files an answer names, finding one the graph holds as read whose extract does not read - or is not
+    /// there, another read having taken it out - refuses, naming it and why, never answering it as holding nothing; a file
+    /// named whose extract reads is answered, and nothing is warned. A refused check gives no answer and leaves this process
+    /// nothing of the graph but what an answer given before holds, so the check after it syncs the graph first - the next
+    /// sync, which makes the extract again. Red where the check answers the file with no extract, a refused check keeps its
+    /// read, or the base a refused check found short of an extract is checked again as it stands.
+    /// </summary>
+    [Fact]
+    public async Task TheCheckOfAnAnswersFiles_RefusesOneWhoseExtractDoesNotRead_NamingIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var why = Graph.Unread(extract);
+        const string Untold = "what it holds is untold, so the check of the files an answer names refuses it rather than answer it as holding nothing; the graph's next sync makes it again";
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.Restarted().CheckAsync(null, null, "a.toy", "b.toy"));
+
+        Assert.Equal((HarnessExit.Refused, false, 0), (refused.ExitCode, File.Exists(extract), Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory).Count()));
+        Assert.Equal($"the codebase graph's view 'base' holds 'a.toy' as read, and its extract '{extract}' does not read as one: {why} - it was taken out of the graph: {Untold}", refused.Message);
+
+        // The check after it syncs the graph first, and is answered from the extract that sync made again.
+        var made = await graph.CheckAsync(null, null, "a.toy", "b.toy");
+
+        Assert.Equal(["toy:A", "toy:B"], new[] { "a.toy", "b.toy" }.SelectMany(path => made.Read.Extract(path)!.Nodes).Select(node => node.Id));
+        Assert.True(File.Exists(extract));
+
+        // The answer left this process the graph, so the next check looks at its file alone: one another read took out since is untold.
+        File.Delete(extract);
+        var gone = await Assert.ThrowsAsync<HarnessException>(() => graph.CheckAsync(null, null, "a.toy"));
+
+        Assert.Equal((HarnessExit.Refused, false), (gone.ExitCode, File.Exists(extract)));
+        Assert.Equal($"the codebase graph's view 'base' holds 'a.toy' as read, and its extract '{extract}' is not there: {Untold}", gone.Message);
+        graph.Output.DidNotReceiveWithAnyArgs().Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// The check of the files an answer names, finding one whose extract does not read and whose take-out cannot be done -
+    /// its move aside refused, or how its file stands no longer to be looked at - refuses it as untold all the same, saying
+    /// why it could not be taken out and what becomes of it: it is marked for the graph's next sync to make again, and the
+    /// next read that meets it before then tries again. A clean-up's failure is never raised over the check. Red where it
+    /// is raised as it came.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(IFileSystem.ReplaceFileAsync), "the file is held", "the file is held")]
+    [InlineData(nameof(IFileSystem.StandingOf), "the disk is unwell", "how it stands could not be looked at: the disk is unwell")]
+    public async Task TheCheckOfAnAnswersFiles_WhereAnExtractThatDoesNotReadCannotBeTakenOut_RefusesIt_SayingWhy(string refused, string error, string why)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var unread = Graph.Unread(extract);
+        var (files, refusal) = TakeOutRefused(graph, extract, refused, error);
+
+        var check = await Assert.ThrowsAsync<HarnessException>(() => graph.WithFiles(files).CheckAsync(null, null, "a.toy", "b.toy"));
+
+        Assert.True(refusal.Refused);
+        Assert.Equal(HarnessExit.Refused, check.ExitCode);
+        Assert.Equal(
+            $"the codebase graph's view 'base' holds 'a.toy' as read, and its extract '{extract}' does not read as one: {unread} - it could not be taken out of the graph: {why}: what it holds is untold, so the check of the files an answer names refuses it rather than answer it as holding nothing; the graph's next sync makes it again - it is left there marked for it - and the next read that meets it before then tries again to take it out",
+            check.Message);
+        Assert.True(File.Exists(extract));
+        graph.Output.DidNotReceiveWithAnyArgs().Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// The check of the files an answer names takes an extract that does not read out of the graph once its view's gate is
+    /// let go: the take-out's move waits while another program holds its file, and no request of the view waits behind it
+    /// meanwhile - another check of the view runs to its end while the move is under way. Red where the take-out is made
+    /// under the gate, where that check waits for it (ended here at a minute, as no move here ever ends).
+    /// </summary>
+    [Fact]
+    public async Task TheCheckOfAnAnswersFiles_TakesAnExtractOutWithItsViewsGateLetGo_SoAMovesWaitHoldsNoOtherRequest()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var unread = Graph.Unread(extract);
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        using var ended = new ManualResetEventSlim();
+        Task<CodebaseGraphChecked>? other = null;
+        watch.Before = (method, arguments) =>
+        {
+            if (method != nameof(IFileSystem.ReplaceFileAsync) || arguments?[0] as string != extract || other is not null)
+            {
+                return;
+            }
+
+            // Another check of the view, while the move is under way, which the move waits for.
+            other = graph.Service.CheckAsync(graph.Request(), ["b.toy"], TestContext.Current.CancellationToken);
+            _ = other.ContinueWith(_ => ended.Set(), TaskScheduler.Default);
+            Assert.True(ended.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "another check of the view waited for the take-out's move");
+        };
+
+        var check = await Assert.ThrowsAsync<HarnessException>(() => graph.WithFiles(files).CheckAsync(null, null, "a.toy"));
+        using var read = (await other!).Read;
+
+        Assert.Equal(["toy:B"], read.Extract("b.toy")!.Nodes.Select(node => node.Id));
+        Assert.Equal(
+            $"the codebase graph's view 'base' holds 'a.toy' as read, and its extract '{extract}' does not read as one: {unread} - it was taken out of the graph: what it holds is untold, so the check of the files an answer names refuses it rather than answer it as holding nothing; the graph's next sync makes it again",
+            check.Message);
+        Assert.False(File.Exists(extract));
+    }
+
+    /// <summary>
+    /// The check of the files an answer names, whose take-out of an extract that does not read is stopped by its caller as
+    /// the move waits - the first Ctrl+C, a safe pause - refuses it as untold all the same, saying the move was stopped: the
+    /// file is left there, marked for the graph's next sync to make again, and the next read that meets it tries again.
+    /// Red where the move is given no stop of the caller's, and takes the file out all the same.
+    /// </summary>
+    [Fact]
+    public async Task TheCheckOfAnAnswersFiles_WhoseTakeOutItsCallerStops_LeavesTheExtractMarked_AndSaysSo()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+        var unread = Graph.Unread(extract);
+        using var stop = new CancellationTokenSource();
+        var files = new StoppedWhileHeld(graph.Harness.FileSystem, nameof(IFileSystem.ReplaceFileAsync), stop);
+
+        var check = await Assert.ThrowsAsync<HarnessException>(() => graph.WithFiles(files).Service.CheckAsync(graph.Request(), ["a.toy", "b.toy"], stop.Token));
+
+        Assert.Equal(HarnessExit.Refused, check.ExitCode);
+        Assert.Equal(
+            $"the codebase graph's view 'base' holds 'a.toy' as read, and its extract '{extract}' does not read as one: {unread} - it could not be taken out of the graph: its move aside was stopped before it was done: {StoppedWhileHeld.Undone(files.Held!)}: what it holds is untold, so the check of the files an answer names refuses it rather than answer it as holding nothing; the graph's next sync makes it again - it is left there marked for it - and the next read that meets it before then tries again to take it out",
+            check.Message);
+        Assert.True(File.Exists(extract));
+        Assert.Equal([(name, "a.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(extract)!, "*" + OrchestrationStore.GraphExtractAsideExtension));
+    }
+
+    /// <summary>
+    /// A view is made by one call and asked by many after it: a read of it as a later call asks - an extract that does not
+    /// read, taken out of the graph - waits on the stop that call names (<see cref="CodebaseGraphRead.AskedBy"/>), never the
+    /// stop the view was made under, which that call's end let go or left stopped (a turn cut after its check answered).
+    /// The move is handed the asking call's stop, and takes the extract out. Red where the read waits on the stop it was
+    /// made under, stopped by then, which would end any wait of the move at once.
+    /// </summary>
+    [Fact]
+    public async Task AViewMadeUnderAStopSinceEnded_IsReadAsALaterCallAsks_ItsTakeOutWaitingOnThatCallsStop()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var unread = Graph.Unread(extract);
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        var handed = new List<CancellationToken>();
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.ReplaceFileAsync) && arguments?[0] as string == extract)
+            {
+                handed.Add((CancellationToken)arguments[2]!);
+            }
+        };
+        var made = new CancellationTokenSource();
+        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, made.Token))!;
+
+        // The call that made the view ends: its stop is stopped, and let go.
+        made.Cancel();
+        made.Dispose();
+        using var asking = new CancellationTokenSource();
+
+        using (CodebaseGraphRead.AskedBy(asking.Token))
+        {
+            Assert.Null(read.Extract("a.toy"));
+        }
+
+        // Once the asking call is done, the stop it named is let go: none is named for a read after it.
+        Assert.Null(CodebaseGraphRead.Asking);
+        Assert.Equal([asking.Token], handed);
+        Assert.False(File.Exists(extract));
+        Assert.Empty(graph.Store.GraphExtractsUnread(graph.Run));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {unread}. It was taken out of the graph; what 'a.toy' holds is untold here; the graph's next sync makes it again.");
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// A read of a view as a later call asks it, whose take-out of an extract that does not read that call stops as the move
+    /// waits - the first Ctrl+C, a safe pause, the turn's cut - leaves the extract there, marked for the graph's next sync to
+    /// make again, and says the move was stopped, though the stop the view was made under stands. Red where the move waits
+    /// on the view's own stop, which nothing ends: it takes the file out.
+    /// </summary>
+    [Fact]
+    public async Task AViewsReadAsALaterCallAsks_WhoseTakeOutThatCallStops_LeavesTheExtractMarked_ThoughTheViewsOwnStopStands()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+        var unread = Graph.Unread(extract);
+        using var asking = new CancellationTokenSource();
+
+        // The asking call is stopped as the move waits for another program to let go of the file.
+        var files = new StoppedWhileHeld(graph.Harness.FileSystem, nameof(IFileSystem.ReplaceFileAsync), asking);
+
+        // Made under the test's own stop, which stands to the end.
+        var read = (await graph.WithFiles(files).ReadOnlyAsync())!;
+
+        using (CodebaseGraphRead.AskedBy(asking.Token))
+        {
+            Assert.Null(read.Extract("a.toy"));
+        }
+
+        Assert.True(File.Exists(extract));
+        Assert.Equal([(name, "a.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(extract)!, "*" + OrchestrationStore.GraphExtractAsideExtension));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {unread}. It could not be taken out of the graph: its move aside was stopped before it was done: {StoppedWhileHeld.Undone(files.Held!)}; what 'a.toy' holds is untold here; the graph's next sync makes it again - it is left there marked for it - and the next read that meets it before then tries again to take it out.");
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// A read of a view no asking call named a stop for - <c>query-codebase-graph</c>'s - waits on the stop the view was made
+    /// under: a take-out of an extract that does not read, which that stop ends as the move waits - the verb's Ctrl+C -
+    /// leaves the extract there, marked for the graph's next sync to make again, and says the move was stopped. Red where
+    /// such a read waits on no stop: the move takes the file out.
+    /// </summary>
+    [Fact]
+    public async Task AViewsReadNoAskingCallNamedAStopFor_WhoseTakeOutTheViewsOwnStopEnds_LeavesTheExtractMarked()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var name = graph.Manifest().Files["a.toy"].Extract!;
+        var extract = graph.Run.GraphExtractFile(name);
+        var unread = Graph.Unread(extract);
+        using var made = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        // The view's own stop is stopped as the move waits for another program to let go of the file.
+        var files = new StoppedWhileHeld(graph.Harness.FileSystem, nameof(IFileSystem.ReplaceFileAsync), made);
+        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, made.Token))!;
+
+        Assert.Null(CodebaseGraphRead.Asking);
+        Assert.Null(read.Extract("a.toy"));
+        Assert.True(File.Exists(extract));
+        Assert.Equal([(name, "a.toy")], graph.Store.GraphExtractsUnread(graph.Run).Select(mark => (mark.Key, mark.Value)));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(extract)!, "*" + OrchestrationStore.GraphExtractAsideExtension));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {unread}. It could not be taken out of the graph: its move aside was stopped before it was done: {StoppedWhileHeld.Undone(files.Held!)}; what 'a.toy' holds is untold here; the graph's next sync makes it again - it is left there marked for it - and the next read that meets it before then tries again to take it out.");
+        graph.Output.ReceivedWithAnyArgs(1).Warn(default!, default!);
+    }
+
+    /// <summary>
+    /// The settings a comparison reads a file's sides with, read of the records outside a sync, where a file that may give
+    /// them holds no extract that reads, are untold: a file of a kind it may give is not compared, saying why, never read
+    /// with the settings of the rest as if it gave none; the extract is taken out and said. Red where the comparison reads
+    /// the file with no settings and tells its change.
+    /// </summary>
+    [Fact]
+    public async Task SettingsAFileMayGive_WhoseExtractDoesNotRead_AreUntold_AndAFileTheyMayGovernIsNotCompared()
+    {
+        using var kept = new TempDirectory();
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("pyproject.toml", "[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\n");
+        graph.Write("tests/check_a.py", "def test_a():\n    pass\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["pyproject.toml"].Extract!);
+        var why = Graph.Unread(extract);
+
+        CodeFileSide Held(string text)
+        {
+            var file = Path.Combine(kept.Path, Guid.NewGuid().ToString("N"));
+            File.WriteAllText(file, text);
+            return new CodeFileSide.Bytes(file, FileContentHash.Of(File.ReadAllBytes(file)));
+        }
+
+        var compared = await graph.Restarted().Service.CompareAsync(
+            graph.Request(),
+            [new CodeFileSides("tests/check_a.py", Held("def test_a():\n    pass\n"), Held("def test_a():\n    return\n"))],
+            reach: false,
+            TestContext.Current.CancellationToken);
+        var file = Assert.Single(compared.Files);
+
+        Assert.Equal(
+            CodeFileSides.BeforeUnread("the settings it is read with are untold: 'pyproject.toml' may give them, and the graph holds it as read, and no extract of it reads"),
+            file.Uncompared);
+        Assert.Empty(file.Nodes);
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"'{extract}' is {OrchestrationStore.GraphExtractKind}, and does not read as one: {why}. It was taken out of the graph; what 'pyproject.toml' holds is untold here; the graph's next sync makes it again.");
+    }
+
+    /// <summary>
+    /// A comparison of an agent's side, in a process that holds none of the graph, reads it with the settings of the agent's
+    /// own view as its records say - the one view whose build units it is read under too - never the base's: a configuration
+    /// the agent's worktree holds that the graph could not read leaves the file it governs uncompared, though the base's
+    /// reads. Red where the settings are read of the base's records while the units are of the agent's view.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsSide_ComparedOfTheRecords_IsReadWithItsOwnViewsSettings_NeverTheBases()
+    {
+        using var kept = new TempDirectory();
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("tests/pyproject.toml", "[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\n");
+        graph.Write("tests/check_a.py", "def check_a():\n    pass\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        File.WriteAllBytes(Path.Combine(worktree, "tests", "pyproject.toml"), [0x5B, 0xE9, 0x0A]);
+        await graph.SyncViewAsync("w", worktree);
+        var untold = $"the settings it is read with are untold: 'tests/pyproject.toml' may give them, and the graph could not read it: {graph.View("w").Files["tests/pyproject.toml"].Why}";
+
+        CodeFileSide Held(string text)
+        {
+            var file = Path.Combine(kept.Path, Guid.NewGuid().ToString("N"));
+            File.WriteAllText(file, text);
+            return new CodeFileSide.Bytes(file, FileContentHash.Of(File.ReadAllBytes(file)));
+        }
+
+        var compared = await graph.Restarted().Service.CompareAsync(
+            graph.Request("w", worktree),
+            [new CodeFileSides("tests/check_a.py", Held("def check_a():\n    pass\n"), Held("def check_a():\n    return\n"))],
+            reach: false,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(CodeFileSides.BeforeUnread(untold), Assert.Single(compared.Files).Uncompared);
+    }
+
+    /// <summary>
+    /// A file that may give settings that the graph could not read gives what is untold, never none - in a sync and in a read
+    /// of its records alike: each file of a kind it may give at its directory or below is not read, saying why, so it is untold,
+    /// named by every ask of what changes affect, and a change of it is not compared; a file elsewhere is read and compared. Once it reads, the
+    /// next sync reads each file it governs with what it gives. Red where it is taken as giving none - the files below it read
+    /// with pytest's defaults, a test its configuration names missed - and red where it leaves a file elsewhere untold.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatMayGiveSettings_TheGraphCouldNotRead_LeavesEachFileItGovernsUntold_AndNoOther()
+    {
+        using var kept = new TempDirectory();
+        using var graph = await Graph.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.WriteBytes("tests/pyproject.toml", [0x5B, 0xE9, 0x0A]);
+        graph.Write("tests/check_a.py", "def check_a():\n    pass\n");
+        graph.Write("lib/check_b.py", "def check_b():\n    pass\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var files = graph.Manifest().Files;
+        var untold = $"the settings it is read with are untold: 'tests/pyproject.toml' may give them, and the graph could not read it: {files["tests/pyproject.toml"].Why}";
+
+        Assert.Equal((CodeFileStates.Unreadable, untold, (string?)null), (files["tests/check_a.py"].State, files["tests/check_a.py"].Why, files["tests/check_a.py"].Extract));
+        Assert.Equal(("python", true), (files["lib/check_b.py"].Language, files["lib/check_b.py"].Extract is not null));
+
+        // Read first, before the settings were known, and again once they were: what the first read made is linked of none.
+        Assert.DoesNotContain(graph.Symbols().Nodes, node => node.Kind != CodeNodeKinds.File && node.Paths.Contains("tests/check_a.py"));
+        Assert.Contains(graph.Symbols().Nodes, node => node.Kind != CodeNodeKinds.File && node.Paths.Contains("lib/check_b.py"));
+
+        // A read of the records: the file it governs is untold, and every ask names it.
+        var view = new CodebaseGraphQueries((await graph.Restarted().ReadOnlyAsync())!);
+        var affected = CodebaseAffected.Of(view, [new GraphAffecting("lib/check_b.py")], []);
+        Assert.Equal(["tests/check_a.py", "tests/pyproject.toml"], view.Untold.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            $"the graph could not read it: {untold}, so no test is chosen by what it names",
+            Assert.Single(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.NotRead && doubt.Path == "tests/check_a.py").Why);
+
+        CodeFileSide Held(string text)
+        {
+            var file = Path.Combine(kept.Path, Guid.NewGuid().ToString("N"));
+            File.WriteAllText(file, text);
+            return new CodeFileSide.Bytes(file, FileContentHash.Of(File.ReadAllBytes(file)));
+        }
+
+        // A comparison, its settings read of the records: a change of a file it governs is not compared; one elsewhere is.
+        var compared = await graph.Restarted().Service.CompareAsync(
+            graph.Request(),
+            [
+                new CodeFileSides("lib/check_b.py", Held("def check_b():\n    pass\n"), Held("def check_b():\n    return\n")),
+                new CodeFileSides("tests/check_a.py", Held("def check_a():\n    pass\n"), Held("def check_a():\n    return\n")),
+            ],
+            reach: false,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [("lib/check_b.py", (string?)null), ("tests/check_a.py", CodeFileSides.BeforeUnread(untold))],
+            compared.Files.OrderBy(file => file.Path, StringComparer.Ordinal).Select(file => (file.Path, file.Uncompared)));
+
+        // Once it reads, the next sync reads the file it governs with what it gives: check_a a test by its python_files and
+        // python_functions - this process read it first with the settings it last linked, which left it untold.
+        graph.Write("tests/pyproject.toml", "[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\npython_functions = [\"check\"]\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var told = graph.Manifest().Files["tests/check_a.py"];
+        var read = (await graph.Restarted().ReadOnlyAsync())!;
+
+        Assert.Equal(("python", true, true), (told.Language, told.Extract is not null, told.Settings is not null));
+        Assert.Contains(read.Extract("tests/check_a.py")!.Nodes, node => node.Name == "check_a" && node.Test);
     }
 
     /// <summary>
     /// An extract that reads, but as another file's - its path or its blob not the ones its name is made of - is made again
-    /// from its file while linking, never linked as the file's.
+    /// from its file while linking, never linked as the file's. The sync that meets it is begun again from the records, so the
+    /// file that changed is read twice, and counted once.
     /// </summary>
     [Fact]
     public async Task AnExtractThatIsAnotherFiles_IsMadeAgainWhileLinking()
     {
         using var graph = await Graph.CreateAsync();
         graph.Write("src/a.toy", "class A\n");
-        graph.Write("src/b.toy", "class B\n");
+        graph.Write("src/b.toy", "class B\ncall Cee\n");
         graph.Write("src/c.toy", "class C\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
@@ -640,7 +2805,7 @@ public sealed class CodebaseGraphServiceTests
         var synced = await graph.Restarted().SyncAsync();
 
         Assert.Equal((2, 2), (synced.Extracted, synced.Reused));
-        Assert.Equal(reads + 2, graph.Toy.Reads);
+        Assert.Equal(reads + 3, graph.Toy.Reads);
         Assert.Equal(["src/b.toy"], graph.Symbols().Nodes.Single(node => node.Id == "toy:B").Paths);
         Assert.Equal(["src/a.toy"], graph.Symbols().Nodes.Single(node => node.Id == "toy:A").Paths);
     }
@@ -693,12 +2858,12 @@ public sealed class CodebaseGraphServiceTests
     {
         using var graph = await Graph.CreateAsync();
         var git = Substitute.For<IGitClient>();
-        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<IReadOnlyList<GitIndexEntry>>(new DssHarness.Core.Processes.ExecutableNotFoundException("git")));
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<IReadOnlyList<GitIndexEntry>>(new DssHarness.Core.Processes.ProgramStartException("git", "'git' could not be started: Text file busy")));
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.WithGit(git).SyncAsync());
 
         Assert.Equal(HarnessExit.ToolMissing, refused.ExitCode);
-        Assert.Equal($"git did not answer while the codebase graph listed '{graph.Tree}': Executable 'git' was not found on PATH.", refused.Message);
+        Assert.Equal($"git did not answer while the codebase graph listed '{graph.Tree}': 'git' could not be started: Text file busy.", refused.Message);
         Assert.False(File.Exists(graph.Run.GraphManifestFile));
     }
 
@@ -770,7 +2935,7 @@ public sealed class CodebaseGraphServiceTests
         {
             ["big.toy"] = new CodeGraphFileEntry(manifest.Files["big.toy"].Blob, CodeFileStates.TooLarge, manifest.Files["big.toy"].Bytes) { Why = "311 bytes, over maxFileBytes (200)" },
         };
-        graph.Store.WriteGraphManifest(graph.Run, manifest with { Files = files, Digest = CodeGraphManifest.DigestOf(manifest.Extractors, files) });
+        graph.Store.WriteGraphManifest(graph.Run, manifest with { Files = files, Digest = CodeGraphManifest.DigestOf(manifest.Extractors, files) }, null, null, _ => null, null, out _, out _);
 
         var read = await graph.Restarted().SyncAsync();
 
@@ -783,6 +2948,290 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal(0, again.Extracted);
         graph.Output.Received(1).Info("graph", Arg.Is<string>(said => said.Contains(CodeFileStates.TooLarge, StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A read only's answer holds the graph while it lives, as a sync under way does: another process's sync that moves the
+    /// records leaves every extract the answer's records name to its sweep, so the answer reads a.toy's as it is asked -
+    /// after that sweep - as its records name it; let go, its name is taken out, and the next sweep takes the extract out.
+    /// Red where the read holds nothing: the sweep takes the extract out from under it, and it reads as holding nothing.
+    /// </summary>
+    [Fact]
+    public async Task AReadOnlysAnswer_KeepsTheExtractsItsRecordsName_FromAnotherProcesssSweepWhileItReads()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var read = (await graph.Restarted().ReadOnlyAsync())!;
+
+        // Another process syncs a.toy changed: its record names another extract, and its sweep looks.
+        graph.Write("a.toy", "class A\nclass Aye\n");
+        await graph.Restarted().SyncPathsAsync("a.toy");
+
+        Assert.True(File.Exists(extract));
+        Assert.Equal(["toy:A"], read.Extract("a.toy")!.Nodes.Select(node => node.Id));
+
+        read.Dispose();
+        await graph.SyncAsync();
+
+        Assert.False(File.Exists(extract));
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// A sync of the process that reads, ending while a read only's answer is held, leaves the extracts the answer's records
+    /// name - the last to end sweeps, and the read has not ended - and the read's letting go, the last to end with a sync
+    /// among them, takes out what no record names. Red where a read holds nothing in its own process.
+    /// </summary>
+    [Fact]
+    public async Task ASyncOfTheProcessThatReads_LeavesTheReadsExtracts_AndTheReadsEndSweeps()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var read = (await graph.Restarted().ReadOnlyAsync())!;
+
+        graph.Write("a.toy", "class A\nclass Aye\n");
+        await graph.SyncPathsAsync("a.toy");
+
+        Assert.True(File.Exists(extract));
+        Assert.Equal(["toy:A"], read.Extract("a.toy")!.Nodes.Select(node => node.Id));
+
+        read.Dispose();
+
+        Assert.False(File.Exists(extract));
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// A check's answer, used long after its check ended, holds the graph as a read only's does, from its making until it
+    /// is disposed: a sync of the same process that takes out an extract the answer's records name leaves it for the answer
+    /// to read, and the answer's end sweeps it, naming the process among the graph's syncs no more. Red where a check's
+    /// answer holds nothing - the sync's end sweeps what the answer reads.
+    /// </summary>
+    [Fact]
+    public async Task AChecksAnswer_HoldsTheGraphUntilItIsDisposed_AndItsEndSweeps()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var read = (await graph.CheckAsync(null, null)).Read;
+
+        graph.Write("a.toy", "class A\nclass Aye\n");
+        await graph.SyncPathsAsync("a.toy");
+
+        Assert.True(File.Exists(extract));
+        Assert.Single(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+
+        read.Dispose();
+
+        Assert.False(File.Exists(extract));
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// Many answers of one process made and let go at once, with syncs among them, leave no name of the process among the
+    /// graph's syncs once all ended: whichever end leaves none under way looks, however the others' starts and ends fall
+    /// around it. A stress of the ends' race: the interleaving that left the name is not forced by any seam.
+    /// </summary>
+    [Fact]
+    public async Task ManyAnswersMadeAndLetGoAtOnce_LeaveNoNameOfTheProcess_OnceAllEnded()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(4, Environment.ProcessorCount * 2), CancellationToken = TestContext.Current.CancellationToken };
+
+        await Parallel.ForEachAsync(Enumerable.Range(0, 400), options, async (at, token) =>
+        {
+            if (at % 50 == 0)
+            {
+                (await graph.Service.CheckAsync(graph.Request(), [], token)).Read.Dispose();
+            }
+
+            (await graph.Service.ReadOnlyAsync(graph.Run, null, token))!.Dispose();
+        });
+
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// A read whose process's name among the graph's syncs under way cannot be written is refused by the name's owner,
+    /// naming the directory and why - never a raw failure of the file system a step's graph does not take for a graph that
+    /// is not there; its cause, which what goes on past it says, is what failed alone. Red where the failure escapes as it was
+    /// thrown, or the cause says nothing was changed.
+    /// </summary>
+    [Fact]
+    public async Task AReadWhoseNameCannotBeWritten_IsRefused_NamingTheGraphsSyncsDirectory()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenToWrite) && arguments?[0] is string path && path.StartsWith(graph.Run.GraphSyncsDirectory, StringComparison.Ordinal))
+            {
+                throw new IOException("the disk is full");
+            }
+        };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.WithFiles(files).ReadOnlyAsync());
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"the codebase graph of run 'run' could not name this process among its syncs under way in '{graph.Run.GraphSyncsDirectory}': the disk is full. Nothing of the graph was changed."),
+            (refused.ExitCode, refused.Message));
+
+        // What goes on past it says what failed alone, never that nothing was changed.
+        Assert.Equal($"the codebase graph of run 'run' could not name this process among its syncs under way in '{graph.Run.GraphSyncsDirectory}': the disk is full.", HarnessException.CauseOf(refused));
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// A read only of a view reads the base's manifest and the view's record as one reading: another process's sync of the
+    /// base, and its rebase of the view, coming between the two reads, the pair is read again and the view answered as it
+    /// stands on the base on disk - never refused for that moment. Red where the read refuses the view as standing on a
+    /// base the graph no longer keeps.
+    /// </summary>
+    [Fact]
+    public async Task AViewReadWhileAnotherProcessMovesTheBaseAndHoldsTheView_IsAnsweredAsItStandsNow()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var w = await graph.WorktreeAsync("w");
+        await graph.SyncViewAsync("w", w);
+        var record = graph.Run.GraphViewFile("w");
+        var other = graph.Service;
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        var armed = 1;
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                graph.Write("a.toy", "class A\nclass Moved\n");
+                other.SyncAsync(graph.Request(), TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+
+        var read = (await graph.WithFiles(files).ReadOnlyAsync("w"))!;
+
+        Assert.Equal(0, armed);
+        Assert.Equal((graph.Manifest().Digest, "w"), (graph.View("w").Base, read.View));
+    }
+
+    /// <summary>
+    /// A read only's name among the graph's syncs under way that its process left behind - it ended without letting go, its
+    /// lock let go with it - is taken out by the next sweep, as a sync's is, and that sweep takes out what no record names.
+    /// Red where a read names itself nowhere, where its letting go keeps its lock, or where a sweep keeps a name whose lock
+    /// no one holds.
+    /// </summary>
+    [Fact]
+    public async Task AReadOnlysNameItsProcessLeft_IsTakenOutByTheNextSweep()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var extract = graph.Run.GraphExtractFile(graph.Manifest().Files["a.toy"].Extract!);
+        var read = (await graph.Restarted().ReadOnlyAsync())!;
+        var name = Assert.Single(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+
+        // The reader's process ends: its lock goes with it, and its name is left where it was.
+        read.Dispose();
+        File.WriteAllText(name, string.Empty);
+        graph.Write("a.toy", "class A\nclass Aye\n");
+        await graph.Restarted().SyncPathsAsync("a.toy");
+
+        Assert.False(File.Exists(extract));
+        Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// A process that only reads the graph never sweeps it: a read only let go, with no sync of its process among those
+    /// under way, leaves an extract no record names for the next sync to end. Red where the last read to end sweeps as the
+    /// last sync does - a cost on every query.
+    /// </summary>
+    [Fact]
+    public async Task AProcessThatOnlyReads_SweepsNothing()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var stray = Path.Combine(graph.Run.GraphExtractsDirectory, "ab", "stray.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(stray)!);
+        File.WriteAllText(stray, "{}");
+
+        (await graph.Restarted().ReadOnlyAsync())!.Dispose();
+
+        Assert.True(File.Exists(stray));
+
+        await graph.SyncAsync();
+
+        Assert.False(File.Exists(stray));
+    }
+
+    /// <summary>
+    /// A read only of a run whose graph has no directory answers none and makes nothing for it - no name among its syncs.
+    /// Red where the read names itself first, making the graph's directory of a run that has none.
+    /// </summary>
+    [Fact]
+    public async Task AReadOnlyOfARunWithNoGraph_MakesNothingForIt()
+    {
+        using var graph = await Graph.CreateAsync();
+
+        Assert.Null(await graph.ReadOnlyAsync());
+        Assert.False(Directory.Exists(graph.Run.GraphDirectory));
+    }
+
+    /// <summary>
+    /// A run's first sync seeded from another run's graph writes each extract it takes from that run as every extract is
+    /// written - to a temporary name and renamed, so a reader finds it whole or not at all - and reads no file again: never
+    /// copied in place, where a reader of this run's graph could find part of one. Red where the seeding copies the file.
+    /// </summary>
+    [Fact]
+    public async Task AFirstSyncSeededFromAnotherRun_WritesEachExtractItTakesWhole()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        graph.Write("src/b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.ForRun("alpha").SyncAsync();
+        var seeded = graph.Extracts();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        var written = new ConcurrentQueue<string>();
+        graph.ForRun("bravo");
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.CopyFile) && arguments is [_, string to, ..] && to.StartsWith(graph.Run.GraphExtractsDirectory, StringComparison.Ordinal))
+            {
+                throw new IOException("an extract copied in place may be found part written");
+            }
+
+            if (method == nameof(IFileSystem.WriteAtomic) && arguments?[0] is string path && path.StartsWith(graph.Run.GraphExtractsDirectory, StringComparison.Ordinal))
+            {
+                written.Enqueue(Path.GetFileName(path));
+            }
+        };
+        var reads = graph.Toy.Reads;
+
+        var synced = await graph.WithFiles(files).SyncAsync();
+
+        Assert.Equal("alpha", synced.SeededFrom);
+        // Each extract the run it was seeded from holds: of the two files and of the README.md the repository was made with.
+        Assert.Equal((0, 3, reads), (synced.Extracted, synced.Reused, graph.Toy.Reads));
+        Assert.Equal(seeded, graph.Extracts());
+        Assert.Equal(seeded, written.Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -962,6 +3411,73 @@ public sealed class CodebaseGraphServiceTests
         Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:A");
     }
 
+    /// <summary>Memory that runs out as a resolver's reading of the tree is asked ends the sync with it: no file it reads is said to be untold.</summary>
+    [Fact]
+    public async Task MemoryThatRunsOutAsAReadingIsAsked_EndsTheSync()
+    {
+        var reading = new ReadingResolver(new MarkdownExtractor());
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("notes.md", "# Notes\n");
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var before = File.ReadAllBytes(graph.Run.GraphManifestFile);
+        graph.Write("notes.md", "# Notes again\n");
+        reading.Throws = new OutOfMemoryException();
+
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => graph.SyncAsync());
+
+        Assert.Equal(before, File.ReadAllBytes(graph.Run.GraphManifestFile));
+    }
+
+    /// <summary>
+    /// A file longer than any object .NET makes, whose implementation makes one object of it, is unreadable with why, and the sync goes
+    /// on to every other file: such a tree has a graph. The length is a double's.
+    /// </summary>
+    [Fact]
+    public async Task AFileLongerThanAnyObject_IsUnreadableWithWhy_AndTheSyncGoesOn()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.shr", "short\n");
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        graph.Over(graph.Toy, new ListedExtractor(), new MarkdownExtractor(), new ShortExtractor(testing: false));
+
+        var synced = await graph.WithFiles(new LongFile(graph.Harness.FileSystem, "a.shr", 3_000_000_000)).SyncAsync();
+        var file = Assert.Single(synced.Unreadable);
+
+        Assert.Equal(("a.shr", "its implementation 'short' failed on it: it is 3,000,000,000 bytes long, and what was made of it is past the largest object .NET makes"), (file.Path, file.Why));
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:A");
+    }
+
+    /// <summary>The file of a name said to be of a length it is not.</summary>
+    private sealed class LongFile(IFileSystem inner, string name, long length) : PassThroughFileSystem(inner)
+    {
+        public override FileStanding? StandingOf(string path)
+            => base.StandingOf(path) is { } standing ? Path.GetFileName(path) == name ? standing with { Length = length } : standing : null;
+    }
+
+    /// <summary>Memory that runs out in any language's implementation ends the sync with it, the graph before standing: its file is never said to be unreadable.</summary>
+    /// <param name="testing">Whether it runs out as the content is tested; else as the file is read.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MemoryThatRunsOutInAnImplementation_EndsTheSync_AndTheGraphBeforeStands(bool testing)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        graph.Over(graph.Toy, new ListedExtractor(), new MarkdownExtractor(), new ShortExtractor(testing));
+        await graph.SyncAsync();
+        var before = File.ReadAllBytes(graph.Run.GraphManifestFile);
+        graph.Write("a.shr", "short\n");
+        await graph.CommitAsync();
+
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => graph.SyncAsync());
+
+        Assert.Equal(before, File.ReadAllBytes(graph.Run.GraphManifestFile));
+    }
+
     /// <summary>
     /// Two files of one content whose paths' digests begin with the same eight characters keep two extracts, each named by
     /// its path's whole digest, so neither file's extract is the other's. Red with the path's part of an extract's name cut
@@ -977,9 +3493,9 @@ public sealed class CodebaseGraphServiceTests
         {
             var path = $"c/{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}.toy";
 
-            if (!seen.TryAdd(CodeGraphIds.Sha256(path)[..8], path))
+            if (!seen.TryAdd(FileContentHash.OfText(path)[..8], path))
             {
-                colliding = (seen[CodeGraphIds.Sha256(path)[..8]], path);
+                colliding = (seen[FileContentHash.OfText(path)[..8]], path);
             }
         }
 
@@ -994,7 +3510,7 @@ public sealed class CodebaseGraphServiceTests
         Assert.NotEqual(files[first].Extract, files[second].Extract);
         Assert.Equal(CodeGraphIds.ExtractName(files[first].Blob!, first, "toy", graph.Toy.Version), files[first].Extract);
         Assert.Equal(3, graph.Extracts().Count);
-        Assert.Equal(CodeGraphIds.Sha256(first)[..8], CodeGraphIds.Sha256(second)[..8]);
+        Assert.Equal(FileContentHash.OfText(first)[..8], FileContentHash.OfText(second)[..8]);
     }
 
     /// <summary>
@@ -1017,37 +3533,6 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(
             [$"{Marks} place(s) the graph cannot bind:", .. Enumerable.Range(1, Marks).Select(at => $"line {((at * 2) - 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}: a call through dyn{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}")],
             unread);
-    }
-
-    /// <summary>
-    /// A manifest an earlier build wrote, naming each extract by the first eight characters of its path's digest, still
-    /// reads - its extracts served as they are - and its next sync reads each file again, naming its extract by the whole
-    /// digest. Red with an extract name other than the one made now refused.
-    /// </summary>
-    [Fact]
-    public async Task AManifestThatNamesItsExtractsAsAnEarlierBuildDid_StillReads_AndItsNextSyncNamesThemWhole()
-    {
-        using var graph = await Graph.CreateAsync();
-        graph.Write("a.toy", "class A\n");
-        await graph.CommitAsync();
-        await graph.SyncAsync();
-
-        // The manifest as an earlier build wrote it: the extract under the name it gave.
-        var manifest = graph.Manifest();
-        var entry = manifest.Files["a.toy"];
-        var earlier = CodeGraphIds.EarlierExtractName(entry.Blob!, "a.toy", "toy", graph.Toy.Version);
-        Directory.CreateDirectory(Path.GetDirectoryName(graph.Run.GraphExtractFile(earlier))!);
-        File.Copy(graph.Run.GraphExtractFile(entry.Extract!), graph.Run.GraphExtractFile(earlier));
-        var files = new SortedDictionary<string, CodeGraphFileEntry>(manifest.Files.ToDictionary(), StringComparer.Ordinal) { ["a.toy"] = entry with { Extract = earlier } };
-        graph.Store.WriteGraphManifest(graph.Run, manifest with { Files = files, Digest = CodeGraphManifest.DigestOf(manifest.Extractors, files) });
-
-        Assert.NotNull(await graph.Restarted().ReadOnlyAsync());
-
-        var synced = await graph.SyncAsync();
-
-        Assert.Equal(1, synced.Extracted);
-        Assert.Equal(CodeGraphIds.ExtractName(entry.Blob!, "a.toy", "toy", graph.Toy.Version), graph.Manifest().Files["a.toy"].Extract);
-        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:A");
     }
 
     /// <summary>
@@ -1136,7 +3621,7 @@ public sealed class CodebaseGraphServiceTests
         Assert.Contains(read.Symbols.Edges, edge => edge is { From: "toy:D", To: "toy:A" });
         Assert.Contains(read.Symbols.Nodes, node => node.Id == "toy:Bee");
         Assert.DoesNotContain(read.Symbols.Nodes, node => node.Id == "toy:C");
-        Assert.Equal(["base", "w", "w"], graph.SyncLines().Select(line => (string)System.Text.Json.Nodes.JsonNode.Parse(line)!["view"]!));
+        Assert.Equal(["base", "w", "w", "w"], graph.SyncLines().Select(line => (string)System.Text.Json.Nodes.JsonNode.Parse(line)!["view"]!));
     }
 
     /// <summary>
@@ -1284,6 +3769,942 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
+    /// A sync by paths writes what it changed of the manifest alone: a line of its journal naming each entry it put in or
+    /// replaced and each path it took out, the record left as the whole sync before it wrote it. The manifest read back -
+    /// the record with its journal - is the one a whole sync of the same tree makes, entry for entry and digest for digest,
+    /// and so are the sync's answers; and the whole sync writes the record whole and clears the journal. The lookups it
+    /// writes over the ones before hold the very link a whole link of the tree makes.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_WritesWhatItChangedAsALineOfTheManifestsJournal_AndAWholeSyncFindsTheSameManifest()
+    {
+        using var graph = await Graph.CreateAsync();
+
+        for (var at = 0; at < 8; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var record = File.ReadAllBytes(graph.Run.GraphManifestFile);
+        Assert.False(File.Exists(graph.Run.GraphJournalFile));
+        graph.Write("f0.toy", "class F0\ncall F1\n");
+        graph.Write("new.toy", "class New\n");
+        File.Delete(Path.Combine(graph.Tree, "f7.toy"));
+
+        var synced = (await graph.SyncPathsAsync("f0.toy", "new.toy", "f7.toy"))!;
+
+        var change = JsonSerializer.Deserialize<CodeGraphManifestChange>(Assert.Single(File.ReadAllLines(graph.Run.GraphJournalFile)), JsonStateFile.LineOptions)!;
+        var journaled = graph.Manifest();
+
+        Assert.Equal(record, File.ReadAllBytes(graph.Run.GraphManifestFile));
+        Assert.Equal(["f0.toy", "new.toy"], change.Put.Keys);
+        Assert.Equal(["f7.toy"], change.Removed);
+        Assert.Equal((change.Journal, change.Digest, 4), (journaled.Journal, journaled.Digest, change.Units));
+        Assert.Equal(CodeGraphManifest.DigestOf(journaled.Extractors, journaled.Files), journaled.Digest);
+        Assert.Equal(journaled.Digest, graph.Symbols().Graph);
+        var byPaths = JsonSerializer.Serialize(graph.Symbols(), JsonStateFile.LineOptions);
+
+        var whole = await graph.Restarted().SyncAsync();
+
+        Assert.Equal(journaled.Digest, graph.Manifest().Digest);
+        Assert.Equal(JsonSerializer.Serialize(journaled.Files, JsonStateFile.LineOptions), JsonSerializer.Serialize(graph.Manifest().Files, JsonStateFile.LineOptions));
+        Assert.Equal((synced.Files, synced.Nodes, synced.Edges), (whole.Files, whole.Nodes, whole.Edges));
+        Assert.Equal((0, 0), (whole.Extracted, whole.Removed));
+        Assert.False(File.Exists(graph.Run.GraphJournalFile));
+
+        var rebuilt = await graph.Restarted().SyncAsync(rebuild: true);
+
+        Assert.Equal((synced.Nodes, synced.Edges), (rebuilt.Nodes, rebuilt.Edges));
+        Assert.Equal(byPaths, JsonSerializer.Serialize(graph.Symbols(), JsonStateFile.LineOptions));
+    }
+
+    /// <summary>
+    /// A sync by paths of one file changed takes as many steps in a tree of thirty files as in one of sixty and ninety - after a
+    /// sync by paths of it, so what a first such sync makes once is made: it reads, links, settles, binds, tells and writes what
+    /// its change moved, never a look at every file of the tree - with no resolver, and with one told the change, which answers
+    /// the file of it alone, its own pass counted. Red where it links every file again, makes the settings of every file, looks
+    /// at every entry for its settings, writes the link result whole or makes it to say what it holds, tells a resolver no
+    /// change, asks it of every file or finds which files it binds by a look at every entry, or where the resolver's own pass
+    /// looks at every file it holds. Each search of an ordered list is one step (<see cref="DssHarness.Core.Work.Operation"/>), for
+    /// its steps down grow by one as the list doubles.
+    /// </summary>
+    /// <param name="resolving">Whether the toy language's resolver binds the tree.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASyncByPaths_TakesAsManyStepsWhateverTheTreeHolds(bool resolving)
+    {
+        var measured = new List<long>();
+
+        foreach (var size in new[] { 30, 60, 90 })
+        {
+            using var graph = await Graph.CreateAsync();
+
+            if (resolving)
+            {
+                graph.Resolving(new ToyResolver([]));
+            }
+
+            for (var at = 0; at < size; at++)
+            {
+                graph.Write($"src/f{at}.toy", $"class F{at}\ndef run\nuse F{(at + 1) % size}\n");
+            }
+
+            await graph.CommitAsync();
+            await graph.SyncAsync();
+            graph.Write("src/f0.toy", "class F0\ndef run\nuse F1\ndef more\n");
+            Assert.NotNull(await graph.SyncPathsAsync("src/f0.toy"));
+            graph.Write("src/f0.toy", "class F0\ndef run\nuse F1\ndef again\n");
+            CodebaseGraphSynced? synced = null;
+            measured.Add(await DssHarness.Core.Work.CountedAsync(async () => synced = await graph.SyncPathsAsync("src/f0.toy"), operations: true));
+
+            Assert.Equal(1, synced!.Extracted);
+        }
+
+        Assert.True(measured[0] > 0);
+        Assert.Equal(measured[0], measured[1]);
+        Assert.Equal(measured[0], measured[2]);
+    }
+
+    /// <summary>
+    /// Two processes syncing one run's base by paths follow each other: the second's line of the manifest's journal is made
+    /// from the manifest on disk as it writes, under the journal's section - its changes made again over what the first
+    /// wrote after it found the manifest as it left it - never from the manifest it read, so the manifest never holds a line
+    /// that follows another and is never built again for it. It holds both syncs' changes, the second is answered the base
+    /// as it stands - its line counting the path given it that the records cannot name among what it could not read - and
+    /// links the base over it, writing that manifest's link result; its next sync by paths
+    /// follows that manifest by the path it takes; and its whole sync then finds the same manifest, reading no file again,
+    /// and links both changes. The processes hold their own stores, as two processes do, and the tree holds more files than
+    /// the three lines change, so each is kept as a line of the journal (<see cref="JournalLines.Takes"/>).
+    /// </summary>
+    [Fact]
+    public async Task TwoProcessesSyncingOneBaseByPaths_FollowEachOther_AndTheManifestHoldsBothChanges()
+    {
+        using var graph = await Graph.CreateAsync();
+
+        for (var at = 0; at < 8; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        await graph.WithFiles(files).SyncAsync();
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        var before = graph.Manifest();
+        graph.Write("f0.toy", "class F0\ncall F1\n");
+        graph.Write("f1.toy", "class F1\nclass Fee\n");
+        var armed = 1;
+        CodebaseGraphSynced? theirs = null;
+
+        // This process finds the manifest as it left it, and syncs f0; while it reads that file another process syncs f1.
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] is string path && Path.GetFileName(path) == "f0.toy" && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                theirs = other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+        var synced = (await first.SyncPathsAsync(graph.Request(), ["f0.toy", @"..\x.toy"], TestContext.Current.CancellationToken))!;
+
+        var manifest = graph.Manifest();
+
+        Assert.Equal(0, armed);
+        Assert.Equal((1, 1), (theirs!.Extracted, synced.Extracted));
+        Assert.Equal(1, graph.Store.ReadGraphSyncs(graph.Run)[^1].Unreadable);
+        Assert.NotEqual(before.Files["f0.toy"].Blob, manifest.Files["f0.toy"].Blob);
+        Assert.NotEqual(before.Files["f1.toy"].Blob, manifest.Files["f1.toy"].Blob);
+        Assert.Equal(CodeGraphManifest.DigestOf(manifest.Extractors, manifest.Files), manifest.Digest);
+        Assert.Equal(manifest.Digest, synced.Base);
+        Assert.NotEqual(theirs!.Base, manifest.Digest);
+        Assert.Equal(manifest.Digest, graph.Symbols().Graph);
+        Assert.Equal(2, File.ReadAllLines(graph.Run.GraphJournalFile).Length);
+
+        graph.Write("f2.toy", "class F2\nclass Two\n");
+        var next = (await first.SyncPathsAsync(graph.Request(), ["f2.toy"], TestContext.Current.CancellationToken))!;
+
+        Assert.Equal((1, graph.Manifest().Digest), (next.Extracted, next.Base));
+        Assert.Equal(3, File.ReadAllLines(graph.Run.GraphJournalFile).Length);
+
+        var reads = graph.Toy.Reads;
+        graph.Clock.Advance(TimeSpan.FromSeconds(1));
+        var whole = await first.SyncAsync(graph.Request(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(next.Base, graph.Manifest().Digest);
+        Assert.Equal((0, reads), (whole.Extracted, graph.Toy.Reads));
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:F0", To: "toy:F1" });
+    }
+
+    /// <summary>
+    /// A sync by paths answers what its tree counts - the files each implementation read and the nodes they hold, the edges of
+    /// each kind, each file it holds no declaration of, how many it could not read - as a whole sync of the same tree answers
+    /// them in a process that holds none of it, though it counts them by the paths it changed alone: a file come of a
+    /// language the tree held none of, one gone, one become unreadable, one become binary and one that declares again. Red
+    /// where what is carried from sync to sync misses a change.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_CountsItsTreeByWhatItChanged_AsAWholeSyncOfTheSameTreeCountsIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\ncall B\n");
+        graph.Write("src/b.toy", "class B\ncall A\n");
+        graph.Write("src/c.toy", "class C\n");
+        graph.Write("src/d.toy", "class D\n");
+        graph.WriteBytes("src/e.toy", [0x89, 0x50, 0x00, 0x47]);
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        graph.Write("docs/notes.md", "# Notes\n");
+        File.Delete(Path.Combine(graph.Tree, "src", "c.toy"));
+        graph.Write("src/d.toy", "boom\n");
+        graph.WriteBytes("src/b.toy", [0x00, 0x01, 0x02]);
+        graph.Write("src/e.toy", "class E\ncall A\n");
+
+        var byPaths = (await graph.SyncPathsAsync("docs/notes.md", "src/c.toy", "src/d.toy", "src/b.toy", "src/e.toy"))!;
+        var whole = await graph.Restarted().SyncAsync();
+
+        Assert.Equal(Counts(whole), Counts(byPaths));
+        Assert.Equal([("src/b.toy", CodeFileStates.Binary), ("src/d.toy", CodeFileStates.Unreadable)], byPaths.Skipped.Select(file => (file.Path, file.State)));
+        Assert.Equal([1, 1], graph.Store.ReadGraphSyncs(graph.Run).TakeLast(2).Select(line => line.Unreadable));
+        Assert.Contains(byPaths.Languages, language => language is { Language: "markdown", Files: 2 });
+
+        static string[] Counts(CodebaseGraphSynced synced)
+            => [.. synced.Languages.Select(language => $"{language.Language}: {language.Files} files, {language.Nodes} nodes"),
+                .. (synced.EdgeKinds ?? []).Select(kind => $"{kind.Kind}: {kind.Count}"),
+                .. synced.Skipped.Select(file => $"{file.Path}: {file.State}, {file.Why}"),
+                $"{synced.Files} files, {synced.Nodes} nodes, {synced.Edges} edges"];
+    }
+
+    /// <summary>
+    /// A sync by paths links its tree as a whole sync of the same tree links it, made again from nothing in a process that
+    /// holds none of it: the link its lookups hold - each symbol, edge, sign and name outside the tree - is the whole sync's,
+    /// line for line, though it linked the paths it changed alone: a file whose calls now reach another, one added calling
+    /// one taken out and one kept, one taken out, and one become unreadable. Red where a link made again per change misses
+    /// what a whole link finds.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_WritesTheLinkAWholeSyncOfTheSameTreeWrites()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\ncall B\n");
+        graph.Write("src/b.toy", "class B\n");
+        graph.Write("src/c.toy", "class C\ncall A\n");
+        graph.Write("src/d.toy", "class D\ncall C\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        graph.Write("src/b.toy", "class B\ncall A\n");
+        graph.Write("src/e.toy", "class E\ncall C\ncall A\n");
+        File.Delete(Path.Combine(graph.Tree, "src", "c.toy"));
+        graph.Write("src/d.toy", "boom\n");
+
+        await graph.SyncPathsAsync("src/b.toy", "src/e.toy", "src/c.toy", "src/d.toy");
+        var byPaths = Lines(graph.Symbols());
+        File.Delete(graph.LookupsFile);
+        await graph.Restarted().SyncAsync(rebuild: true);
+
+        Assert.Equal(Lines(graph.Symbols()), byPaths);
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:B", To: "toy:A" });
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:E", To: "toy:A" });
+
+        static string Lines(CodeGraphSymbolsFile symbols) => JsonSerializer.Serialize(symbols, JsonStateFile.LineOptions);
+    }
+
+    /// <summary>
+    /// A sync whose changes are made again over a manifest another process's sync wrote while it read links the base over
+    /// the manifest it wrote - the other's change with its own, the other's file linked from the extract that manifest
+    /// names - and writes the link result of that manifest, so the link result never stands behind the manifest; it is
+    /// answered so, and holds the base so, linked: its next sync by paths follows it, reading the file it was given alone.
+    /// Red where a sync made over another process's manifest leaves its link and its link result to the next sync.
+    /// </summary>
+    [Fact]
+    public async Task ASyncMadeOverAManifestAnotherProcessWroteWhileItRead_LinksOverThatManifest_AndWritesItsLinkResult()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+
+        for (var at = 0; at < 4; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        graph.Write("f0.toy", "class F0\ncall F1\n");
+        graph.Write("f1.toy", "class F1\nclass Fee\n");
+
+        // While this process reads f0, another process syncs f1.
+        var armed = 1;
+        watch.After = (method, args) =>
+        {
+            if (method == nameof(IFileSystem.StandingOf) && args?[0] is string path && Path.GetFileName(path) == "f0.toy" && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                _ = other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+
+        var synced = (await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken))!;
+
+        var manifest = graph.Manifest();
+        var symbols = graph.Symbols();
+        Assert.Equal(0, armed);
+        Assert.Equal((manifest.Digest, manifest.Digest), (synced.Base, symbols.Graph));
+        Assert.Contains(symbols.Nodes, node => node.Id == "toy:Fee");
+        Assert.Contains(symbols.Edges, edge => edge is { From: "toy:F0", To: "toy:F1" });
+        Assert.Equal((symbols.Nodes.Count, symbols.Edges.Count), (synced.Nodes, synced.Edges));
+
+        var reads = graph.Toy.Reads;
+        graph.Write("f2.toy", "class F2\nclass Fie\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f2.toy"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(reads + 1, graph.Toy.Reads);
+        Assert.Equal(graph.Manifest().Digest, graph.Symbols().Graph);
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Fie");
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Fee");
+    }
+
+    /// <summary>
+    /// Two processes' syncs that go on from one manifest, one of which adds the tree's first file of a language a resolver
+    /// reads: whichever writes second, both changes stand, the manifest records the reading, the link result is of it, and
+    /// the next process's sync of the tree as it is links nothing. Red where two manifests are read alike only where they
+    /// record the same readings - the second sync then writes the first one's change away, in silence - or where the one made
+    /// over the other drops a reading.
+    /// </summary>
+    [Theory]
+    [InlineData("a.toy", "notes.md")]
+    [InlineData("notes.md", "a.toy")]
+    public async Task TwoProcessesSyncs_OneOfTheTreesFirstFileOfALanguage_BothStand(string before, string after)
+    {
+        var reading = new ReadingResolver(new CountingReader(new ToyExtractor())) { Reads = ["toy"] };
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        graph.Write("notes.md", "# Notes\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var second = graph.Service;
+        var first = graph.WithFiles(graph.Harness.FileSystem).Service;
+
+        Assert.Empty(graph.Manifest().Readings!);
+
+        graph.Write("a.toy", "class A\n");
+        graph.Write("notes.md", "# Notes\n\n## More\n");
+
+        // While the second process reads its file, the first syncs its own, from the manifest both know.
+        var armed = 1;
+        watch.After = (method, args) =>
+        {
+            if (method == nameof(IFileSystem.StandingOf) && args?[0] is string path && Path.GetFileName(path) == after && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                _ = first.SyncPathsAsync(graph.Request(), [before], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+
+        _ = await second.SyncPathsAsync(graph.Request(), [after], TestContext.Current.CancellationToken);
+
+        var manifest = graph.Manifest();
+        var symbols = graph.Symbols();
+        Assert.Equal(0, armed);
+        Assert.Equal(["README.md", "a.toy", "notes.md"], manifest.Files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([("toy", "one")], manifest.Readings!.Select(held => (held.Key, held.Value)));
+        Assert.Equal(manifest.Digest, symbols.Graph);
+        Assert.Contains(symbols.Nodes, node => node.Id == "toy:A");
+        Assert.Contains(symbols.Nodes, node => node.Id.EndsWith("More", StringComparison.OrdinalIgnoreCase));
+
+        var bound = reading.Bound;
+        await graph.Restarted().SyncAsync();
+
+        Assert.Equal((bound, manifest.Digest), (reading.Bound, graph.Manifest().Digest));
+    }
+
+    /// <summary>
+    /// A manifest of this schema that records no reading, as a build before they were recorded wrote it, does not say how its
+    /// files were read: the first sync that takes it on links the tree again, though no file of it changed, and records the
+    /// readings; the next links nothing. Red where readings not recorded are taken for the tree's - the old link then stands
+    /// whatever reading the tree has now - or where the base linked again records none.
+    /// </summary>
+    [Fact]
+    public async Task AManifestThatRecordsNoReading_IsLinkedAgainOnce_ThenNothing()
+    {
+        var reading = new ReadingResolver(new CountingReader(new MarkdownExtractor()));
+        using var graph = (await Graph.CreateAsync()).Resolving(reading);
+        graph.Write("notes.md", "# Notes\n");
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var synced = graph.Manifest();
+        File.WriteAllText(graph.Run.GraphManifestFile, JsonSerializer.Serialize(synced with { Readings = null }, JsonStateFile.Options));
+        var unrecorded = graph.Manifest();
+
+        Assert.Equal((1, CodeGraphManifest.CurrentSchema, synced.Digest, true), (reading.Bound, unrecorded.Schema, unrecorded.Digest, unrecorded.Readings is null));
+
+        await graph.Restarted().SyncAsync();
+
+        Assert.Equal((2, synced.Digest), (reading.Bound, graph.Manifest().Digest));
+        Assert.Equal([("toy", "one")], graph.Manifest().Readings!.Select(held => (held.Key, held.Value)));
+
+        await graph.Restarted().SyncAsync();
+
+        Assert.Equal(2, reading.Bound);
+    }
+
+    /// <summary>
+    /// A sync that changed nothing, of a process holding the link result it read back of the manifest it follows, made over a
+    /// manifest another process's sync wrote while it looked at its file, holds the link result of that manifest: an answer read of the
+    /// base after it holds what the other's sync linked. Red where the base keeps the link result it read back of the
+    /// manifest the sync began from.
+    /// </summary>
+    [Fact]
+    public async Task ASyncThatChangedNothing_MadeOverAManifestAnotherProcessWrote_HoldsTheLinkResultOfThatManifest()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+
+        for (var at = 0; at < 4; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.WithFiles(files).Service;
+        _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        graph.Write("f1.toy", "class F1\nclass Fee\n");
+
+        // While this process looks at f0, which git lists as it was - so its extract alone is asked of, never the file -
+        // another process syncs f1.
+        var extract = Path.GetFileName(graph.Run.GraphExtractFile(graph.Manifest().Files["f0.toy"].Extract!));
+        var armed = 1;
+        watch.After = (method, args) =>
+        {
+            if (method == nameof(IFileSystem.FileExists) && args?[0] is string path && Path.GetFileName(path) == extract && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                _ = other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+
+        _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+        using var read = (await first.ReadOnlyAsync(graph.Run, null, TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(0, armed);
+        Assert.Equal(graph.Manifest().Digest, read.Symbols.Graph);
+        Assert.Contains(read.Symbols.Nodes, node => node.Id == "toy:Fee");
+    }
+
+    /// <summary>
+    /// A path two processes' syncs both changed, which the manifest made over the other's keeps as the other read it - the
+    /// file written again after this sync read it, so it stands as the other's - is linked, as the base is linked over
+    /// that manifest, from the extract the manifest names: never from what this sync read of the file before. Red where the
+    /// link over another process's manifest takes this sync's own read of a path that manifest holds otherwise.
+    /// </summary>
+    [Fact]
+    public async Task APathBothProcessesChanged_IsLinkedOverTheManifestFromTheExtractItKeeps_NeverFromThisSyncsOwnRead()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        graph.Write("f1.toy", "class F1\nclass Bee\n");
+
+        // Once this process has read f1 - its look after the read, which finds the file as it read it - the file is written
+        // again and another process syncs it so.
+        var looks = 0;
+        watch.After = (method, args) =>
+        {
+            if (method == nameof(IFileSystem.StandingOf) && args?[0] is string path && Path.GetFileName(path) == "f1.toy" && Interlocked.Increment(ref looks) == 2)
+            {
+                File.WriteAllText(path, "class F1\nclass Fee\nclass Foo\n");
+                _ = other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+
+        _ = await first.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken);
+
+        // The other's read is the manifest's, and the link result's.
+        var symbols = graph.Symbols();
+        Assert.Equal(graph.Manifest().Digest, symbols.Graph);
+        Assert.Contains(symbols.Nodes, node => node.Id == "toy:Foo");
+        Assert.DoesNotContain(symbols.Nodes, node => node.Id == "toy:Bee");
+    }
+
+    /// <summary>
+    /// A path two processes' syncs by paths both changed otherwise is the later write's where its file stands as that sync
+    /// found it - its size and time, that time older than the record of the process's last whole sync - though the other
+    /// process synced it, as it stood a moment, after this sync found the manifest as it left it: the manifest holds the
+    /// file as it is. The process's next sync by paths, nothing written between, follows that manifest and goes through.
+    /// Red where the service's write holds a file both changed to no whole sync's record, and keeps the other's at every
+    /// such path; or where the base this process holds after a write made again alike over the other's is not the
+    /// manifest's own map, so its next sync by paths finds no manifest it follows. The tree holds more files than the lines
+    /// change, so each write is kept as a line of the journal (<see cref="JournalLines.Takes"/>).
+    /// </summary>
+    [Fact]
+    public async Task APathTwoProcessesSyncedOtherwise_IsTheOneItsFileStandsAs_WhenTheLaterWrites()
+    {
+        using var graph = await Graph.CreateAsync();
+
+        for (var at = 0; at < 8; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        var file = Path.Combine(graph.Tree, "f0.toy");
+        var back = DateTime.UtcNow.AddHours(-1);
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        await graph.WithFiles(files).SyncAsync();
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        const string Mine = "class F0\nclass Mine\n";
+        graph.Write("f0.toy", Mine);
+        File.SetLastWriteTimeUtc(file, back);
+        var armed = 1;
+        CodebaseGraphSynced? theirs = null;
+
+        // While this sync is to read f0, another process syncs it as it stood a moment otherwise; then it stands again as this
+        // sync found it, dated before this process's whole sync.
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] is string path && Path.GetFileName(path) == "f0.toy" && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                File.WriteAllText(file, "class F0\nclass Theirs\nclass Longer\n");
+                theirs = other.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+                File.WriteAllText(file, Mine);
+                File.SetLastWriteTimeUtc(file, back);
+            }
+        };
+
+        var synced = (await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken))!;
+
+        var manifest = graph.Manifest();
+        var blob = (await graph.RunGitAsync("hash-object", "f0.toy")).Trim();
+        Assert.Equal(0, armed);
+        Assert.Equal((1, 1), (theirs!.Extracted, synced.Extracted));
+        Assert.Equal(blob, manifest.Files["f0.toy"].Blob);
+        Assert.Equal(manifest.Digest, synced.Base);
+        Assert.Equal(2, File.ReadAllLines(graph.Run.GraphJournalFile).Length);
+
+        graph.Write("f1.toy", "class F1\nclass More\n");
+        var next = (await first.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken))!;
+
+        Assert.Equal((1, graph.Manifest().Digest), (next.Extracted, next.Base));
+    }
+
+    /// <summary>
+    /// A sync by paths whose write finds the base's manifest on disk not reading - a line of its journal takes out a path
+    /// the record does not hold - writes it again whole from what it made, and never in silence: its line says the
+    /// manifest was written again whole and why, in the read's own words, and a warning tells it; the manifest reads after.
+    /// The process holds the base, and meets the manifest not reading at the sync's start: it is never refused for it.
+    /// Red where the write takes a manifest on disk that does not read for none, and says nothing, or where a process
+    /// holding the base refuses a sync by paths for it.
+    /// </summary>
+    [Fact]
+    public async Task ASyncWhoseWriteFindsTheManifestOnDiskNotReading_WritesItAgainWhole_SayingWhy()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var manifest = graph.Manifest();
+        var line = new CodeGraphManifestChange(manifest.Journal!, "9.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
+        File.WriteAllText(graph.Run.GraphJournalFile, JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n");
+        var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;
+        graph.Write("a.toy", "class A\nclass Aa\n");
+
+        var synced = (await graph.SyncPathsAsync("a.toy"))!;
+
+        Assert.Equal(unread, graph.Store.ReadGraphSyncs(graph.Run)[^1].Rewritten);
+        Assert.Equal(synced.Base, graph.Manifest().Digest);
+        Assert.False(File.Exists(graph.Run.GraphJournalFile));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"the codebase graph's manifest of run '{graph.Run.Name}' on disk did not read, and this sync wrote it again whole from what it made: {ReportText.Sentence(unread)} A change another process's sync wrote in it since is taken again by the next sync of its file, or check that looks at it.");
+    }
+
+    /// <summary>
+    /// A check by a process holding the base, whose manifest on disk does not read, builds the graph again whole first,
+    /// saying why in that sync's line, then looks at the file - never answered from what the process held over a manifest
+    /// that does not read, which would stay so. Red where a check starts from the base it holds whatever the disk holds. The
+    /// manifest that does not read is another writing's - a later build's, as one names a journal of its own anew - for the
+    /// holder tells the manifest it left on disk by that name alone, never by reading it.
+    /// </summary>
+    [Fact]
+    public async Task ACheckByAProcessHoldingABaseWhoseManifestDoesNotRead_BuildsItAgainWholeFirst_SayingWhy()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var left = graph.Manifest().Journal!;
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile)
+            .Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal)
+            .Replace($"\"{left}\"", $"\"{JournalLines.MadeName()}\"", StringComparison.Ordinal));
+        var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;
+
+        var check = await graph.CheckAsync(null, null, "a.toy");
+
+        var lines = graph.Store.ReadGraphSyncs(graph.Run);
+        Assert.Equal(1, check.Checked);
+        Assert.Equal(CodeGraphManifest.CurrentSchema, graph.Manifest().Schema);
+        Assert.Equal($"its manifest did not read, and a graph is never guessed at: {unread}", lines[^2].Rebuilt);
+        Assert.Equal(["a.toy"], lines[^1].Checked);
+    }
+
+    /// <summary>
+    /// A sync by paths that found the base's manifest standing as this process left it, whose manifest stops reading before
+    /// its write - a line of its journal, taking out a path the record does not hold, written while the sync reads the file
+    /// it took - writes it again whole from what it made, saying why in its line and a warning; the manifest reads after.
+    /// Red where the write takes the manifest it started from for the one on disk, or one that does not read for none.
+    /// </summary>
+    [Fact]
+    public async Task ASyncWhoseManifestStopsReadingAfterItStarted_WritesItAgainWhole_SayingWhy()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.WithFiles(files).SyncAsync();
+        var manifest = graph.Manifest();
+        var line = new CodeGraphManifestChange(manifest.Journal!, "9.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
+        var bad = JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n";
+        File.WriteAllText(graph.Run.GraphJournalFile, bad);
+        var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;
+        File.Delete(graph.Run.GraphJournalFile);
+        var armed = 1;
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] is string path && Path.GetFileName(path) == "a.toy" && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                File.WriteAllText(graph.Run.GraphJournalFile, bad);
+            }
+        };
+        graph.Write("a.toy", "class A\nclass Aa\n");
+
+        var synced = (await graph.SyncPathsAsync("a.toy"))!;
+
+        Assert.Equal(0, armed);
+        Assert.Equal(unread, graph.Store.ReadGraphSyncs(graph.Run)[^1].Rewritten);
+        Assert.Equal(synced.Base, graph.Manifest().Digest);
+        Assert.False(File.Exists(graph.Run.GraphJournalFile));
+        graph.Output.Received(1).Warn(
+            "graph",
+            $"the codebase graph's manifest of run '{graph.Run.Name}' on disk did not read, and this sync wrote it again whole from what it made: {ReportText.Sentence(unread)} A change another process's sync wrote in it since is taken again by the next sync of its file, or check that looks at it.");
+    }
+
+    /// <summary>
+    /// A view's record is written over the base on disk: another process's sync moved the base, and rebased the view's
+    /// record, since this process last synced the view, so this process's sync of it writes the record rebased over that
+    /// base - the file the worktree holds as the base held it now one the view holds otherwise - never back over the one it
+    /// held. Red where a view's record is written over the base it was made on.
+    /// </summary>
+    [Fact]
+    public async Task AViewsRecord_IsWrittenOverTheBaseOnDisk_WhereAnotherProcessMovedIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        await graph.SyncViewAsync("w", worktree);
+        var first = graph.Service;
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+        _ = await graph.WithFiles(graph.Harness.FileSystem).SyncPathsAsync("f0.toy");
+        File.WriteAllText(Path.Combine(worktree, "f1.toy"), "class F1\nclass G1\n");
+
+        _ = await first.SyncPathsAsync(graph.Request("w", worktree), ["f1.toy"], TestContext.Current.CancellationToken);
+
+        var view = graph.View("w");
+        Assert.Equal(graph.Manifest().Digest, view.Base);
+        Assert.Equal(["f0.toy", "f1.toy"], view.Files.Keys.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A view held against the base's new manifest after another process's sync moved the base again meanwhile is written
+    /// over the base on disk, and that base is kept while this process holds the view on it: the view's next sync by paths
+    /// goes through, over that base. Red where the rebase lets go of every base no record it found stands on, so the view
+    /// this process holds stands on one it no longer knows.
+    /// </summary>
+    [Fact]
+    public async Task AViewHeldOverABaseAnotherProcessMovedDuringTheRebase_ItsNextSyncByPathsGoesThroughOverIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        await graph.WithFiles(files).SyncAsync();
+        await graph.SyncViewAsync("w", worktree);
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        var armed = 1;
+
+        // Once the first's sync of the base wrote the manifest, and before it holds the views against it, another process's
+        // sync moves the base again.
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.EnumerateFiles) && arguments?[0] as string == graph.Run.GraphViewsDirectory && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                _ = other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+        graph.Write("f1.toy", "class F1\nclass G1\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+        Graph.WriteIn(worktree, "f0.toy", "class F0\nclass W0\n");
+
+        var synced = (await first.SyncPathsAsync(graph.Request("w", worktree), ["f0.toy"], TestContext.Current.CancellationToken))!;
+
+        var manifest = graph.Manifest();
+        Assert.Equal(0, armed);
+        Assert.Equal((await graph.RunGitAsync("hash-object", "f1.toy")).Trim(), manifest.Files["f1.toy"].Blob);
+        Assert.Equal((manifest.Digest, manifest.Digest), (synced.Base, graph.View("w").Base));
+        Assert.Equal(1, synced.Extracted);
+    }
+
+    /// <summary>
+    /// A view whose record stands on another base than the manifest a sync of the base followed - one another process's sync
+    /// moved the base past without holding the view against it, its views not listed - is held against the new manifest by
+    /// every path the two bases hold otherwise, never by the paths that sync changed alone: the worktree's files the bases
+    /// moved stay its own. Red where the paths the sync changed are taken for those of a view on any base.
+    /// </summary>
+    [Fact]
+    public async Task AViewOnAnotherBaseThanTheOneASyncFollowed_IsHeldAgainstTheNewOne_ByEveryPathTheBasesHoldOtherwise()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        await graph.SyncAsync();
+        await graph.SyncViewAsync("w", worktree);
+        var own = graph.Manifest().Files["f0.toy"].Blob;
+        var first = graph.Service;
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        var other = graph.WithFiles(files).Service;
+        var armed = 1;
+
+        // The other process's sync of the base lists no view, so it holds none against what it wrote.
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.EnumerateFiles) && arguments?[0] as string == graph.Run.GraphViewsDirectory && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                throw new IOException("the views could not be listed");
+            }
+        };
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+        _ = await other.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+        var stood = graph.View("w").Base;
+        graph.Write("f1.toy", "class F1\nclass G1\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken);
+
+        var view = graph.View("w");
+        Assert.Equal(0, armed);
+        Assert.NotEqual(stood, graph.Manifest().Digest);
+        Assert.Equal(graph.Manifest().Digest, view.Base);
+        Assert.Equal(["f0.toy", "f1.toy"], view.Files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(own, view.Files["f0.toy"].Blob);
+    }
+
+    /// <summary>
+    /// A view's record is read, to be held against the base's new manifest, where it is written - inside the journal's
+    /// section - so another process's sync of the view, which writes its record where that section is free, is never
+    /// written over with the older overlay this process read before it: the record holds what that sync found. Red where
+    /// the rebase reads the record before it takes the section, and the other's record written between the two is lost.
+    /// </summary>
+    [Fact]
+    public async Task AViewsRecord_IsReadInsideTheSectionItIsHeldAgainstTheBaseIn_SoAnotherProcesssNewerOneIsNeverWrittenOver()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        var files = new AfterRead(graph.Harness.FileSystem, graph.Run.GraphViewFile("w"));
+        await graph.WithFiles(files).SyncAsync();
+        await graph.SyncViewAsync("w", worktree);
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+        var section = DssHarness.Core.Execution.MachineWideFile.NameFor(TestFiles.Here, graph.Run.GraphJournalFile);
+        var waited = false;
+
+        // Another process syncs the view, its worktree's f1 changed, once the first's rebase has read the view's record: at
+        // once where the journal's section is free - looked at from a thread of its own, which the first's hold is not - and
+        // once the first lets it go otherwise, as a process waiting for it does.
+        Graph.WriteIn(worktree, "f1.toy", "class F1\nclass W1\n");
+        files.Then = () =>
+        {
+            if (MachineWideMutex.TryHold(section, "a test as another process") is not { } free)
+            {
+                waited = true;
+                return;
+            }
+
+            free.Dispose();
+            _ = other.SyncAsync(graph.Request("w", worktree), TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+        };
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+
+        if (waited)
+        {
+            _ = await other.SyncAsync(graph.Request("w", worktree), TestContext.Current.CancellationToken);
+        }
+
+        var view = graph.View("w");
+        var blob = (await graph.Harness.RunGitAsync(worktree, ["hash-object", "f1.toy"], TestContext.Current.CancellationToken)).StandardOutput.Trim();
+        Assert.Null(files.Then);
+        Assert.Equal(graph.Manifest().Digest, view.Base);
+        Assert.Equal(blob, view.Files["f1.toy"].Blob);
+    }
+
+    /// <summary>
+    /// A process holding the base looks at the disk before it uses it: another process's sync wrote the manifest since, so
+    /// its check starts from the manifest that sync left - answering the file that sync took as it took it, linked as it
+    /// stands - and reads no file that sync took. Red where a process takes what it holds for the graph as it stands, and
+    /// answers the file as it held it.
+    /// </summary>
+    [Fact]
+    public async Task AProcessHoldingTheBase_StartsACheckFromWhatAnotherProcessWroteSince()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.Service;
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+        _ = await graph.WithFiles(graph.Harness.FileSystem).SyncPathsAsync("f0.toy");
+        var reads = graph.Toy.Reads;
+
+        var check = await first.CheckAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(reads, graph.Toy.Reads);
+        Assert.Equal(graph.Manifest().Files["f0.toy"].Blob, check.Read.Files["f0.toy"].Blob);
+        Assert.Contains(check.Read.Symbols.Nodes, node => node.Id == "toy:G0");
+    }
+
+    /// <summary>
+    /// A process holding the base follows another process's sync that changed nothing: that sync wrote the manifest's
+    /// record whole again, under a journal of a new name, at the digest this process holds - so this process holds the base
+    /// as the manifest read again says it, its entries that manifest's own map, and its next sync by paths follows that
+    /// manifest and goes through, a line of its journal holding the change. Each process on a store of its own, so a read
+    /// of the test moves what neither left. Red where a base read again at the digest it held keeps its own entries beside
+    /// the manifest read, which the next sync by paths then follows by no manifest.
+    /// </summary>
+    [Fact]
+    public async Task AProcessHoldingTheBase_FollowsAnotherProcesssSyncThatChangedNothing_AndItsNextSyncByPathsGoesThrough()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        await graph.WithFiles(graph.Harness.FileSystem).SyncAsync();
+        var first = graph.Service;
+        var before = graph.Manifest();
+        var whole = await graph.WithFiles(graph.Harness.FileSystem).SyncAsync();
+        var again = graph.Manifest();
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+
+        var synced = (await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken))!;
+
+        var manifest = graph.Manifest();
+        Assert.Equal((0, before.Digest), (whole.Extracted, again.Digest));
+        Assert.NotEqual(before.Journal, again.Journal);
+        Assert.Equal((1, manifest.Digest, again.Journal), (synced.Extracted, synced.Base, manifest.Journal));
+        Assert.NotEqual(before.Files["f0.toy"].Blob, manifest.Files["f0.toy"].Blob);
+        Assert.Single(File.ReadAllLines(graph.Run.GraphJournalFile));
+    }
+
+    /// <summary>
+    /// On a file system that tells no file's times, which confirms no file's standing, a process holding the base still
+    /// knows the manifest on disk for the one it last left - by the names its writings put in it, never by times - so each
+    /// sync by paths follows the manifest and goes through, each a line of its journal - the tree holds more files than the
+    /// two lines change (<see cref="JournalLines.Takes"/>). Red where such a file system makes a sync by paths write the
+    /// manifest whole, or lose a change.
+    /// </summary>
+    [Fact]
+    public async Task OnAFileSystemOfNoTimes_EachSyncByPathsOfTheBase_FollowsTheManifestItLeft()
+    {
+        using var graph = await Graph.CreateAsync();
+
+        for (var at = 0; at < 8; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.WithFiles(new NoTimes(graph.Harness.FileSystem)).SyncAsync();
+        var before = graph.Manifest();
+        graph.Write("f0.toy", "class F0\nclass G0\n");
+        var one = (await graph.SyncPathsAsync("f0.toy"))!;
+        graph.Write("f1.toy", "class F1\nclass G1\n");
+
+        var two = (await graph.SyncPathsAsync("f1.toy"))!;
+
+        var manifest = graph.Manifest();
+        Assert.Equal((1, 1), (one.Extracted, two.Extracted));
+        Assert.Equal((manifest.Digest, before.Journal), (two.Base, manifest.Journal));
+        Assert.All(["f0.toy", "f1.toy"], path => Assert.NotEqual(before.Files[path].Blob, manifest.Files[path].Blob));
+        Assert.Equal(2, File.ReadAllLines(graph.Run.GraphJournalFile).Length);
+    }
+
+    /// <summary>
+    /// Syncs by paths of one process, each after another process's line, keep what that process wrote since: the other's
+    /// line moves the journal's end, so each sync reads the manifest again and follows it as it stands on disk - never
+    /// written whole from what this process held, which would lose the other's change. The write made again over another
+    /// process's manifest - alike, or of another digest - is not met here: the row that two processes' syncs of one path
+    /// meet in pins it (<see cref="APathTwoProcessesSyncedOtherwise_IsTheOneItsFileStandsAs_WhenTheLaterWrites"/>).
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPathsAfterOneMadeOverAnotherProcesssManifest_KeepsWhatThatProcessWroteSince()
+    {
+        using var graph = await Graph.CreateAsync();
+
+        for (var at = 0; at < 12; at++)
+        {
+            graph.Write($"f{at}.toy", $"class F{at}\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.Service;
+        var before = graph.Manifest();
+        graph.Write("f0.toy", "class F0\ncall F1\n");
+
+        // Another process syncs f0, then this one syncs f0 alike; then the other syncs f1, and this one f2.
+        _ = await graph.WithFiles(graph.Harness.FileSystem).SyncPathsAsync("f0.toy");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+        graph.Write("f1.toy", "class F1\nclass Fee\n");
+        _ = await graph.SyncPathsAsync("f1.toy");
+        graph.Write("f2.toy", "class F2\nclass Fie\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f2.toy"], TestContext.Current.CancellationToken);
+
+        // That sync was made over the other's f1, its manifest of another digest than its own: the base it left is the
+        // manifest's too, and the next sync by paths follows it.
+        graph.Write("f3.toy", "class F3\nclass Foe\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f3.toy"], TestContext.Current.CancellationToken);
+
+        var manifest = graph.Manifest();
+
+        Assert.All(["f0.toy", "f1.toy", "f2.toy", "f3.toy"], path => Assert.NotEqual(before.Files[path].Blob, manifest.Files[path].Blob));
+        Assert.Equal(CodeGraphManifest.DigestOf(manifest.Extractors, manifest.Files), manifest.Digest);
+        Assert.Equal(5, File.ReadAllLines(graph.Run.GraphJournalFile).Length);
+    }
+
+    /// <summary>
     /// A sync by paths given a directory moved or deleted whole takes every file beneath it: those the graph held there,
     /// gone, and those git lists there now, read - and never a file whose name only begins as the directory's does.
     /// </summary>
@@ -1302,6 +4723,68 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal((2, 2), (synced.Extracted, synced.Removed));
         Assert.Equal(["README.md", "libs.toy", "moved/a.toy", "moved/deep/b.toy"], graph.Manifest().Files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["lib", "moved"], graph.Store.ReadGraphSyncs(graph.Run)[^1].Took!);
+    }
+
+    /// <summary>
+    /// A sync by paths given a directory that a file of its name replaced takes the file and every file the graph kept
+    /// beneath the directory, gone: none is left beneath a file, and the line names the one path it took whole.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPaths_OfADirectoryAFileReplaced_TakesTheFileAndEveryFileTheGraphKeptBeneathIt()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("lib/a.toy", "class A\n");
+        graph.Write("lib/deep/b.toy", "class B\n");
+        graph.Write("libs.toy", "class L\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Directory.Delete(Path.Combine(graph.Tree, "lib"), recursive: true);
+        graph.Write("lib", "class Lib\n");
+
+        var synced = (await graph.SyncPathsAsync("lib"))!;
+
+        Assert.Equal((3, 2), (synced.Listed, synced.Removed));
+        Assert.Equal(["README.md", "lib", "libs.toy"], graph.Manifest().Files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["lib"], graph.Store.ReadGraphSyncs(graph.Run)[^1].Took!);
+    }
+
+    /// <summary>
+    /// A file a sync by paths put into a view is among what the next sync by paths takes beneath its directory, the base's
+    /// and an agent's view alike: the paths a tree keeps are carried from sync to sync in order, each put in or taken out as
+    /// its entry is, never made again - so a directory deleted after it leaves none of its files in the view.
+    /// </summary>
+    [Fact]
+    public async Task AFileASyncByPathsPutIn_IsTakenWithItsDirectoryByTheNext_InTheBaseAndInAView()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("lib/a.toy", "class A\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        await graph.SyncAsync();
+        await graph.SyncViewAsync("w", worktree);
+
+        File.WriteAllText(Path.Combine(worktree, "lib", "b.toy"), "class B\n");
+        Assert.NotNull(await graph.Service.SyncPathsAsync(graph.Request("w", worktree), ["lib/b.toy"], TestContext.Current.CancellationToken));
+        Directory.Delete(Path.Combine(worktree, "lib"), recursive: true);
+
+        var view = (await graph.Service.SyncPathsAsync(graph.Request("w", worktree), ["lib"], TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(2, view.Removed);
+        Assert.Empty(graph.View("w").Files);
+        Assert.Equal(["lib/a.toy"], graph.View("w").Deleted);
+
+        graph.Write("lib/b.toy", "class B\n");
+        Assert.NotNull(await graph.SyncPathsAsync("lib/b.toy"));
+        Directory.Delete(Path.Combine(graph.Tree, "lib"), recursive: true);
+
+        var synced = (await graph.SyncPathsAsync("lib"))!;
+
+        Assert.Equal(2, synced.Removed);
+        Assert.Equal(["README.md"], graph.Manifest().Files.Keys);
+
+        // What it took out is out of the paths carried too: the directory asked again takes itself alone, as a path gone.
+        Assert.Equal(1, (await graph.SyncPathsAsync("lib"))!.Listed);
     }
 
     /// <summary>
@@ -1478,11 +4961,17 @@ public sealed class CodebaseGraphServiceTests
     /// <summary>
     /// What a sync that did not end read is on disk, and no record names it: the sweep at its end removes it, though no
     /// record it wrote named less than the one before; and the process holds nothing of the graph after it, so the next
-    /// sync takes the tree as its records say and links it whole.
+    /// sync takes the tree as its records say, its lookups among them, and links its change from those: the graph is the one a
+    /// build of it whole makes - whatever failure ended it, the system's abort of a write,
+    /// which the runtime raises as a cancellation nobody gave, among them: that is no stop, which alone leaves what the
+    /// process holds as its records say.
     /// </summary>
-    [Fact]
-    public async Task WhatASyncThatDidNotEndRead_IsRemovedAtItsEnd_AndTheNextTakesTheRecords()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatASyncThatDidNotEndRead_IsRemovedAtItsEnd_AndTheNextTakesTheRecords(bool aborted)
     {
+        Exception ending = aborted ? new OperationCanceledException("the system ended the write.") : new IOException("the disk is full");
         using var graph = await Graph.CreateAsync();
         var (files, watch) = Watched.Over(graph.Harness.FileSystem);
         graph.WithFiles(files);
@@ -1500,27 +4989,33 @@ public sealed class CodebaseGraphServiceTests
                 && directory.StartsWith(graph.Run.GraphExtractsDirectory, StringComparison.Ordinal)
                 && Interlocked.Increment(ref made) == 2)
             {
-                throw new IOException("the disk is full");
+                throw ending;
             }
         };
         graph.Write("a.toy", "class A\nclass Aye\n");
         graph.Write("b.toy", "class B\nclass Bee\n");
 
-        await Assert.ThrowsAsync<IOException>(() => graph.SyncAsync());
+        var ended = await Record.ExceptionAsync(() => graph.SyncAsync());
+
+        Assert.Equal(ending.Message, ended?.Message);
+        Assert.False(ended is not null && KnownCauses.Stop(ended), "the system's abort of a write was read as a stop");
 
         Assert.Equal(held, graph.Extracts());
 
         watch.Before = null;
         var again = await graph.SyncAsync();
 
-        Assert.True(first.Resolved > 0);
-        Assert.Equal(first.Resolved, again.Resolved);
+        // The one reference, of a file that did not change, is not found again.
+        Assert.Equal((1, 0), (first.Resolved, again.Resolved));
+        var linked = JsonSerializer.Serialize(graph.Symbols(), JsonStateFile.LineOptions);
+        await graph.Restarted().SyncAsync(rebuild: true);
+        Assert.Equal(linked, JsonSerializer.Serialize(graph.Symbols(), JsonStateFile.LineOptions));
     }
 
     /// <summary>
     /// A sync links again only what its change could have changed, in the process that linked the tree before: the first
     /// finds every reference; one of a file whose calls alone changed finds its own again; one that adds a name finds again
-    /// the reference naming it - each as its sync line says; and a process begun again over a tree that did not change
+    /// those of the file that calls it, and of no other - each as its sync line says; and a process begun again over a tree that did not change
     /// links nothing.
     /// </summary>
     [Fact]
@@ -1539,12 +5034,41 @@ public sealed class CodebaseGraphServiceTests
         var named = await graph.SyncAsync();
         var restarted = await graph.Restarted().SyncAsync();
 
-        Assert.Equal((5, 1, 1), (whole.Resolved, own.Resolved, named.Resolved));
+        Assert.Equal((5, 1, 2), (whole.Resolved, own.Resolved, named.Resolved));
         Assert.Null(restarted.Resolved);
         Assert.Contains("\"resolved\":5", graph.SyncLines()[0], StringComparison.Ordinal);
         Assert.Contains("\"resolved\":1", graph.SyncLines()[1], StringComparison.Ordinal);
         Assert.DoesNotContain("\"resolved\"", graph.SyncLines()[3], StringComparison.Ordinal);
         Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:A", To: "toy:Fresh" });
+        Assert.DoesNotContain(graph.Symbols().Edges, edge => edge is { From: "toy:C", To: "toy:A" });
+    }
+
+    /// <summary>
+    /// A file whose resolver hands back the very extract the graph holds of it keeps the very file its link was given, so a
+    /// sync by paths links again what its change could have changed alone: of a tree whose resolver keeps what it bound, the
+    /// first sync finds every reference, and one of a file whose calls alone changed finds its own again - none of a file
+    /// the resolver kept; a whole sync, which asks it of every file, finds none of those it handed back.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseResolverHandsBackTheExtractTheGraphHolds_KeepsTheFileItsLinkWasGiven()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Resolving(new ToyResolver([], keeps: true));
+        graph.Write("a.toy", "class A\ncall B\n");
+        graph.Write("b.toy", "class B\ncall A\n");
+        graph.Write("c.toy", "class C\ncall A\ncall B\n");
+        await graph.CommitAsync();
+
+        var whole = await graph.SyncAsync();
+        graph.Write("c.toy", "class C\ncall B\n");
+        var own = await graph.SyncPathsAsync("c.toy");
+
+        // A whole sync asks the resolver of every file: those it hands back as they were held keep their very files.
+        graph.Write("c.toy", "class C\n");
+        var again = await graph.SyncAsync();
+
+        Assert.Equal((4, 1, 0), (whole.Resolved, own!.Resolved, again.Resolved));
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:A", To: "toy:B" });
         Assert.DoesNotContain(graph.Symbols().Edges, edge => edge is { From: "toy:C", To: "toy:A" });
     }
 
@@ -1626,7 +5150,7 @@ public sealed class CodebaseGraphServiceTests
             if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == graph.Run.GraphManifestFile && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 read.Set();
-                Assert.True(moved.Wait(TimeSpan.FromSeconds(30)));
+                Assert.True(moved.Wait(TestBound.Hang));
             }
         };
         watch.Before = (method, arguments) =>
@@ -1639,7 +5163,7 @@ public sealed class CodebaseGraphServiceTests
 
         graph.WithFiles(files);
         var view = Task.Run(() => graph.SyncViewAsync("w", worktree), TestContext.Current.CancellationToken);
-        Assert.True(read.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.True(read.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
         await graph.SyncAsync();
         await view;
         await graph.SyncPathsAsync("c.toy");
@@ -1688,7 +5212,7 @@ public sealed class CodebaseGraphServiceTests
         {
             if (call.ArgAt<string>(0) == worktree)
             {
-                await listed.Task.WaitAsync(TimeSpan.FromSeconds(30), call.ArgAt<CancellationToken>(1));
+                await listed.Task.WaitAsync(TestBound.Hang, call.ArgAt<CancellationToken>(1));
             }
 
             return await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
@@ -1708,7 +5232,7 @@ public sealed class CodebaseGraphServiceTests
         {
             if (call.ArgAt<string>(0) == worktree && Interlocked.Exchange(ref armed, 0) == 1)
             {
-                await looked.Task.WaitAsync(TimeSpan.FromSeconds(30), call.ArgAt<CancellationToken>(2));
+                await looked.Task.WaitAsync(TestBound.Hang, call.ArgAt<CancellationToken>(2));
             }
 
             return await real.HashWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<IReadOnlyList<string>>(1), call.ArgAt<CancellationToken>(2));
@@ -1743,11 +5267,11 @@ public sealed class CodebaseGraphServiceTests
         using var gate = new ManualResetEventSlim();
         graph.Toy.Gate = gate;
         var view = Task.Run(() => graph.SyncViewAsync("w", worktree), TestContext.Current.CancellationToken);
-        Assert.True(graph.Toy.Holding.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.True(graph.Toy.Holding.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
 
         // x's extract is written before y is read, which waits: the first sync of another view ends meanwhile - one that
         // replaced a record it did not hold, after which a sweep is owed, and that waits for no other view's gate.
-        var deadline = DateTime.UtcNow.AddSeconds(30);
+        var deadline = DateTime.UtcNow + TestBound.Hang;
 
         while (graph.Extracts().Count <= held && DateTime.UtcNow < deadline)
         {
@@ -1835,7 +5359,9 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// Two syncs of the base whose holding of the views overlaps never put a view back on the older base: the older one,
-    /// held up until the newer has held every view against its own manifest, holds none.
+    /// held up until the newer has held every view against its own manifest, holds none. It is held where its rebase of the
+    /// views looks for them, outside every section - never at the look its making of the index of the views whole takes,
+    /// inside the journal's section, where the newer sync waits for it as it is to.
     /// </summary>
     [Fact]
     public async Task OverlappingRebases_NeverPutAViewBackOnAnOlderBase()
@@ -1852,20 +5378,21 @@ public sealed class CodebaseGraphServiceTests
         using var release = new ManualResetEventSlim();
         var armed = 1;
 
-        // The first base sync, once it has moved the base, is held where it looks for the views to hold against it.
+        // The first base sync, once it has moved the base, is held where its rebase looks for the views to hold against it.
         watch.Before = (method, arguments) =>
         {
-            if (method == nameof(IFileSystem.DirectoryExists) && arguments?[0] as string == graph.Run.GraphViewsDirectory && Interlocked.Exchange(ref armed, 0) == 1)
+            if (method == nameof(IFileSystem.DirectoryExists) && arguments?[0] as string == graph.Run.GraphViewsDirectory
+                && new System.Diagnostics.StackTrace().ToString().Contains("RebaseViewsAsync", StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 holding.Set();
-                Assert.True(release.Wait(TimeSpan.FromSeconds(30)));
+                Assert.True(release.Wait(TestBound.Hang));
             }
         };
 
         graph.WithFiles(files);
         graph.Write("a.toy", "class A\nclass One\n");
         var older = Task.Run(() => graph.SyncAsync(), TestContext.Current.CancellationToken);
-        Assert.True(holding.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.True(holding.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
 
         graph.Write("a.toy", "class A\nclass Two\n");
         await graph.SyncAsync();
@@ -1907,7 +5434,7 @@ public sealed class CodebaseGraphServiceTests
         {
             if (call.ArgAt<string>(0) == graph.Tree)
             {
-                await started.Task.WaitAsync(TimeSpan.FromSeconds(30), call.ArgAt<CancellationToken>(1));
+                await started.Task.WaitAsync(TestBound.Hang, call.ArgAt<CancellationToken>(1));
                 graph.Write("main.toy", $"class Main{Interlocked.Increment(ref listings)}\n");
             }
 
@@ -1917,7 +5444,7 @@ public sealed class CodebaseGraphServiceTests
         graph.WithGit(git);
         var syncs = trees.Select(tree => graph.SyncViewAsync(tree.Key, tree.Value)).ToList();
         started.SetResult();
-        await Task.WhenAll(syncs).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        await Task.WhenAll(syncs).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, listings);
         Assert.All(trees.Keys, agent => Assert.Equal(graph.Manifest().Digest, graph.View(agent).Base));
@@ -1944,7 +5471,9 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// A sync by paths of a graph whose manifest does not read takes nothing and says why - the store's own refusal, which
-    /// names the manifest and what is wrong with it - and changes nothing.
+    /// names the manifest and what is wrong with it, marked as a record that does not read for a taker that serves such a
+    /// graph as none to tell it from a lock another user holds - and changes nothing. Red where the refusal is raised
+    /// unmarked.
     /// </summary>
     [Fact]
     public async Task ASyncByPathsOfAManifestThatDoesNotRead_IsRefused_SayingWhy()
@@ -1959,7 +5488,8 @@ public sealed class CodebaseGraphServiceTests
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.Restarted().SyncPathsAsync("a.toy"));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads {CodeGraphManifest.CurrentSchema}. Nothing was changed: a record is never guessed at.", refused.Message);
+        Assert.True(refused.Unreadable);
+        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads {SchemaAlone.Reads(CodeGraphManifest.ReadSchemas())}. Nothing was changed: a record is never guessed at.", refused.Message);
         Assert.Equal(written, File.ReadAllText(graph.Run.GraphManifestFile));
     }
 
@@ -1972,7 +5502,7 @@ public sealed class CodebaseGraphServiceTests
     {
         using var graph = await Graph.CreateAsync();
         var (files, watch) = Watched.Over(graph.Harness.FileSystem);
-        graph.Write("a.toy", "class A\n");
+        graph.Write("a.toy", "class A\ncall Bee\n");
         graph.Write("b.toy", "class B\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
@@ -1989,9 +5519,49 @@ public sealed class CodebaseGraphServiceTests
 
         var failed = await Assert.ThrowsAsync<HarnessException>(() => graph.WithFiles(files).SyncAsync());
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
         Assert.Equal($"'{extract}', {OrchestrationStore.GraphExtractKind}, could not be read: the disk is unwell. Nothing was changed.", failed.Message);
         Assert.Equal(reads + 1, graph.Toy.Reads);
+    }
+
+    /// <summary>
+    /// Memory that runs out as a view is held against the base's new manifest ends the base's sync with it - never said of
+    /// that view, the sync going on - the base's new graph standing whole on the disk, and the view made again against it by its
+    /// next sync. Red where the view's catch takes it (CodebaseGraphService.RebaseViewsAsync).
+    /// </summary>
+    [Fact]
+    public async Task MemoryThatRunsOutAsAViewIsHeldAgainstTheBase_EndsTheSync_TheBasesNewGraphStanding()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        Graph.WriteIn(worktree, "b.toy", "class B\n");
+        await graph.SyncViewAsync("w", worktree);
+        var stood = graph.View("w").Base;
+
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.WriteAtomic) && arguments?[0] as string == graph.Run.GraphViewFile("w"))
+            {
+                throw new OutOfMemoryException();
+            }
+        };
+        graph.Write("a.toy", "class A\nclass Moved\n");
+
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => graph.WithFiles(files).SyncAsync());
+
+        Assert.NotEqual(stood, graph.Manifest().Digest);
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Moved");
+        Assert.Equal(stood, graph.View("w").Base);
+        graph.Output.DidNotReceive().Warn("graph", Arg.Any<string>());
+
+        watch.Before = null;
+        await graph.SyncViewAsync("w", worktree);
+
+        Assert.Equal(graph.Manifest().Digest, graph.View("w").Base);
+        Assert.Equal(["a.toy", "b.toy"], graph.View("w").Files.Keys);
     }
 
     /// <summary>
@@ -2036,47 +5606,21 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// A link result an older linker wrote - its head counting what references named ambiguously, those counts after the
-    /// others - is no link result this build reads: the next process links the graph again, though no file changed, reading
-    /// no file again, and what it writes counts nothing of the kind.
-    /// </summary>
-    [Fact]
-    public async Task ALinkResultAnOlderLinkerWrote_IsLinkedAgain_ByTheNextProcess()
-    {
-        using var graph = await Graph.CreateAsync();
-        graph.Write("a.toy", "class A\ncall B\n");
-        graph.Write("b.toy", "class B\n");
-        await graph.CommitAsync();
-        await graph.SyncAsync();
-        var lines = File.ReadAllText(graph.Run.GraphSymbolsFile).TrimEnd('\n').Split('\n');
-        lines[0] = lines[0][..^1] + ",\"unresolved\":1}";
-        File.WriteAllText(graph.Run.GraphSymbolsFile, string.Concat(lines.Append("{\"node\":\"toy:A\",\"count\":1}").Select(line => line + "\n")));
-        var reads = graph.Toy.Reads;
-
-        var synced = await graph.Restarted().SyncAsync();
-
-        Assert.Equal((0, null), (synced.Extracted, synced.Rebuilt));
-        Assert.Equal(reads, graph.Toy.Reads);
-        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:A", To: "toy:B" });
-        Assert.DoesNotContain("unresolved", File.ReadAllText(graph.Run.GraphSymbolsFile), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A link result a crash left of an earlier manifest - the manifest written, its link result not - is linked again by
+    /// Lookups a crash left of an earlier manifest - the manifest written, its lookups not - are made again by
     /// the next process, though no file changed, and no file is read again.
     /// </summary>
     [Fact]
-    public async Task ALinkResultOfAnEarlierManifest_IsLinkedAgain_ByTheNextProcess()
+    public async Task LookupsOfAnEarlierManifest_AreMadeAgain_ByTheNextProcess()
     {
         using var graph = await Graph.CreateAsync();
         graph.Write("a.toy", "class A\ncall B\n");
         graph.Write("b.toy", "class B\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        var earlier = File.ReadAllText(graph.Run.GraphSymbolsFile);
+        var earlier = File.ReadAllText(graph.LookupsFile);
         graph.Write("c.toy", "class C\ncall A\n");
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphSymbolsFile, earlier);
+        File.WriteAllText(graph.LookupsFile, earlier);
         var reads = graph.Toy.Reads;
 
         var synced = await graph.Restarted().SyncAsync();
@@ -2154,10 +5698,119 @@ public sealed class CodebaseGraphServiceTests
         Assert.DoesNotContain(graph.Symbols().Nodes, node => node.Id is "toy:Outside" or "toy:Inner" or "toy:Replaced");
         Assert.All(Directory.EnumerateFiles(graph.Run.GraphExtractsDirectory, "*", SearchOption.AllDirectories), file =>
         {
-            Assert.DoesNotContain("Outside", File.ReadAllText(file), StringComparison.Ordinal);
-            Assert.DoesNotContain("Inner", File.ReadAllText(file), StringComparison.Ordinal);
+            Assert.DoesNotContain("Outside", CodebaseGraphTree.ExtractText(file), StringComparison.Ordinal);
+            Assert.DoesNotContain("Inner", CodebaseGraphTree.ExtractText(file), StringComparison.Ordinal);
         });
         Assert.DoesNotContain(synced.Unreadable, file => links.Contains(file.Path));
+    }
+
+    /// <summary>
+    /// A changed file whose directory leads untold past a place is not taken for a link - nothing says one lies there - but
+    /// the sync raises it as the walk raised it, naming the place, and writes no record that lists it either way.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseWalkMeetsAnUntoldPlace_IsRaisedAsTheSyncLooksAtIt_NeverListedALink()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/b.toy", "class B\n");
+        await graph.CommitAsync();
+        graph.Write("src/b.toy", "class B2\n");
+        var untold = new UntoldPast(graph.Harness.FileSystem, Path.Combine(graph.Tree, "src"));
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => graph.WithFiles(untold).SyncAsync());
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(Path.Combine(graph.Tree, "src/b.toy")), raised.Message);
+        Assert.Null(graph.Store.ReadGraphManifest(graph.Run));
+    }
+
+    /// <summary>
+    /// A sync's line says it listed its tree whole where it did - the base's whole sync and a view's - and a sync by paths
+    /// says nothing of it, but names each path it took, the base's and a view's alike: a whole sync takes all a view owes
+    /// after a write its sync could not take, one by paths what it owed at or beneath a path it took
+    /// (<see cref="CodeGraphSyncLine.OwedOf"/>); a check names no path taken, but each file it looked at - whether or not
+    /// one moved - and no line but a check's names one.
+    /// </summary>
+    [Fact]
+    public async Task ASyncsLine_SaysItWasWhole_OnlyWhereItListedTheTreeWhole()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+
+        await graph.SyncAsync();
+        await graph.SyncViewAsync("w", worktree);
+        graph.Write("a.toy", "class A\nclass Again\n");
+        Assert.NotNull(await graph.SyncPathsAsync("a.toy"));
+        File.WriteAllText(Path.Combine(worktree, "a.toy"), "class A\nclass Other\n");
+        Assert.NotNull(await graph.Service.SyncPathsAsync(graph.Request("w", worktree), ["a.toy"], TestContext.Current.CancellationToken));
+
+        graph.Write("a.toy", "class A\nclass Checked\n");
+        _ = await graph.CheckAsync(null, null, "a.toy");
+        _ = await graph.CheckAsync("w", worktree, "a.toy");
+
+        Assert.Equal(
+            [
+                (CodebaseGraphService.BaseView, (bool?)true, (string?)null, (string?)null),
+                ("w", true, null, null),
+                (CodebaseGraphService.BaseView, null, "a.toy", null),
+                ("w", null, "a.toy", null),
+                (CodebaseGraphService.BaseView, null, null, "a.toy"),
+                ("w", null, null, "a.toy"),
+            ],
+            graph.Store.ReadGraphSyncs(graph.Run).Select(line => (line.View, line.Whole, line.Took is { } took ? string.Join(" ", took) : null, line.Checked is { } looked ? string.Join(" ", looked) : null)));
+    }
+
+    /// <summary>
+    /// A check that goes through writes a line naming each file it looked at, whether or not any moved - one that changed
+    /// nothing a line of its own, counting the files its tree could not read - as the sync's line that left the tree
+    /// counted them - and no file listed, read or taken out, with no
+    /// event - so what a view owed at each such file is owed no more (<see cref="CodeGraphSyncLine.OwedOf"/>): that file
+    /// alone, never a place beneath its path, nor a file it was not given, nor one the view does not keep, which it does not
+    /// look at; a check given no file it looks at writes none.
+    /// </summary>
+    [Fact]
+    public async Task ACheckThatGoesThrough_NamesEachFileItLookedAt_AndTheViewOwesThemNoMore_EvenWhereNoneMoved()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        graph.Write("boom.toy", "boom\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        graph.Store.AppendGraphSync(graph.Run, new CodeGraphSyncLine(DateTimeOffset.UnixEpoch, CodebaseGraphService.BaseView, "s1:create_file", 0, 0, 0, 0, 0, 0)
+        {
+            Failed = "the disk is full",
+            Owed = ["a.toy", "a.toy/x.toy", "b.toy", "gone.toy"],
+        });
+        var lines = graph.Store.ReadGraphSyncs(graph.Run).Count;
+        var events = graph.Events.Count;
+
+        _ = await graph.CheckAsync(null, null, "a.toy", "gone.toy");
+        _ = await graph.CheckAsync(null, null, "gone.toy");
+
+        var written = graph.Store.ReadGraphSyncs(graph.Run);
+        var line = Assert.Single(written.Skip(lines));
+
+        Assert.Equal((CodebaseGraphService.BaseView, 0, 0, 0, 0, 1, (string?)null, (bool?)null, (IReadOnlyList<string>?)null), (line.View, line.Listed, line.Extracted, line.Reused, line.Removed, line.Unreadable, line.Failed, line.Whole, line.Took));
+        Assert.Equal(["a.toy"], line.Checked!);
+        Assert.Equal(events, graph.Events.Count);
+        Assert.Equal(
+            [new CodeGraphOwed("a.toy/x.toy", "the disk is full"), new CodeGraphOwed("b.toy", "the disk is full"), new CodeGraphOwed("gone.toy", "the disk is full")],
+            CodeGraphSyncLine.OwedOf(written, CodebaseGraphService.BaseView));
+
+        // A file that moved is said in the line of the sync the check made, the same file named.
+        graph.Write("b.toy", "class B\nclass Moved\n");
+        _ = await graph.CheckAsync(null, null, "b.toy");
+
+        var moved = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        Assert.Equal((1, 1, "b.toy"), (moved.Listed, moved.Unreadable, Assert.Single(moved.Checked!)));
+        Assert.Equal(
+            [new CodeGraphOwed("a.toy/x.toy", "the disk is full"), new CodeGraphOwed("gone.toy", "the disk is full")],
+            CodeGraphSyncLine.OwedOf(graph.Store.ReadGraphSyncs(graph.Run), CodebaseGraphService.BaseView));
     }
 
     /// <summary>
@@ -2230,7 +5883,7 @@ public sealed class CodebaseGraphServiceTests
     /// <summary>
     /// A file git holds by a name the graph's records cannot hold - where a machine allows one: a backslash part, a drive, a
     /// leading backslash, an empty part, a '..' - is said unreadable, why named, as a name that is not UTF-8 is, and the
-    /// graph builds; a sync by paths given one says it too, and never asks git of it.
+    /// graph builds; a sync by paths given one says it too, and never asks git of it, nor names it among the paths it took.
     /// </summary>
     [Fact]
     public async Task AFileByANameTheRecordsCannotHold_IsSaidUnreadable_AndTheGraphBuilds()
@@ -2257,6 +5910,33 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal([(@"..\x.toy", NoRecordedName)], paths!.Unreadable.Select(file => (file.Path, file.Why)));
         await git.DidNotReceive().ListIndexAsync(Arg.Any<string>(), Arg.Is<IReadOnlyList<string>>(asked => asked.Contains(@"..\x.toy")), Arg.Any<CancellationToken>());
+        Assert.Equal(["a.toy"], graph.Store.ReadGraphSyncs(graph.Run)[^1].Took!);
+    }
+
+    /// <summary>
+    /// A file git holds by a name no pattern reads - a name of white space alone in it, a no-break space, which every system
+    /// keeps in a name - is said unreadable, why named, where the workflow's include and exclude would be asked of it, and
+    /// the graph builds; the files the tree differs in leave it out.
+    /// </summary>
+    [Fact]
+    public async Task AFileByANameNoPatternReads_IsSaidUnreadable_AndTheGraphBuilds()
+    {
+        const string Unread = "docs/\u00A0/b.toy";
+        using var graph = await Graph.CreateAsync(CodebaseGraphShape.Of(["docs/**"], null, null, null, null, null));
+        graph.Write("docs/a.toy", "class A\n");
+        await graph.CommitAsync();
+        var before = await graph.HeadAsync();
+        graph.Write(Unread, "class B\n");
+        graph.Write("docs/c.toy", "class C\n");
+        await graph.CommitAsync();
+
+        var synced = await graph.SyncAsync();
+
+        Assert.Equal(["docs/a.toy", "docs/c.toy"], graph.Manifest().Files.Keys);
+        Assert.Equal(
+            [(Unread, "its name is no path a pattern reads (it holds a name of white space alone), so whether the workflow's include and exclude take it cannot be asked")],
+            synced.Unreadable.Select(file => (file.Path, file.Why)));
+        Assert.Equal(["docs/c.toy"], await graph.Service.DifferingAsync(graph.Request(), before, TestContext.Current.CancellationToken));
     }
 
     /// <summary>Why the graph says a file whose name its records cannot hold is not in it.</summary>
@@ -2264,9 +5944,158 @@ public sealed class CodebaseGraphServiceTests
         + "slash or backslash, or a part empty, '.' or '..', by either slash - and the graph's records name a file only by one";
 
     /// <summary>
+    /// A view whose record is there and does not read, met as the base's sync holds the views against its new manifest, is
+    /// said - a warning and a line of the sync log naming it and why - and what the process held of it let go, its next
+    /// whole sync making it again. Red where the rebase lets the view go without saying.
+    /// </summary>
+    [Fact]
+    public async Task AViewWhoseRecordDoesNotRead_WhenTheBaseMoves_IsSaid_AndLetGo()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var w = await graph.WorktreeAsync("w");
+        await graph.SyncViewAsync("w", w);
+        File.WriteAllText(graph.Run.GraphViewFile("w"), "{");
+        _ = graph.Store.ReadGraphViewOrNull(graph.Run, "w", out var unread);
+        graph.Write("a.toy", "class A\nclass Moved\n");
+
+        await graph.SyncAsync();
+
+        graph.Output.Received(1).Warn("graph", $"the codebase graph's view 'w' of run 'run' stands as it was (graph#1): it was not held against the base's new manifest: {unread!.Cause} The base's sync went through; the view's next whole sync makes it again against the base as it stands.");
+        Assert.Equal("w", (string)System.Text.Json.Nodes.JsonNode.Parse(graph.SyncLines()[^1])!["view"]!);
+    }
+
+    /// <summary>
+    /// The sweep of a sync by paths that meets a view's record that does not read removes nothing - the record names nothing
+    /// it can be trusted for, so an extract the change stopped naming stays - and says so with why, warned, never giving up
+    /// in silence: whether the index of the views stands, and the record is met as its head is looked at, or the index is
+    /// made again of every view's record. Red where the sweep by a change gives up without a word on either.
+    /// </summary>
+    [Fact]
+    public async Task ASweepByAChange_ThatMeetsAViewsRecordThatDoesNotRead_RemovesNothing_AndSaysWhy()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var w = await graph.WorktreeAsync("w");
+        await graph.SyncViewAsync("w", w);
+        graph.Write("a.toy", "class A\nclass One\n");
+        await graph.SyncPathsAsync("a.toy");
+        var one = graph.Manifest().Files["a.toy"].Extract!;
+        File.WriteAllText(graph.Run.GraphViewFile("w"), "{");
+        _ = graph.Store.ReadGraphViewOrNull(graph.Run, "w", out var unread);
+        var said = $"the codebase graph of 'run' keeps extracts no record names, which were not removed: {unread!.Cause} The next sync tries again.";
+        graph.Write("a.toy", "class A\nclass Two\n");
+
+        await graph.SyncPathsAsync("a.toy");
+
+        graph.Output.Received(1).Warn("graph", said);
+        var two = graph.Manifest().Files["a.toy"].Extract!;
+        Assert.NotEqual(one, two);
+        Assert.True(File.Exists(graph.Run.GraphExtractFile(one)));
+
+        // The index of the views gone, the sweep makes it again of every view's record, and meets the one that does not read.
+        File.Delete(graph.Run.GraphViewsIndexFile);
+        File.Delete(graph.Run.GraphViewsIndexJournalFile);
+        graph.Write("a.toy", "class A\nclass Three\n");
+
+        await graph.SyncPathsAsync("a.toy");
+
+        graph.Output.Received(2).Warn("graph", said);
+        Assert.True(File.Exists(graph.Run.GraphExtractFile(one)));
+        Assert.True(File.Exists(graph.Run.GraphExtractFile(two)));
+    }
+
+    /// <summary>
+    /// The whole sweep of a process's first sync that meets a view's record that does not read removes nothing - not even
+    /// an extract no record names - and says so with why, warned, never giving up in silence. Red where the whole sweep gives
+    /// up without a word.
+    /// </summary>
+    [Fact]
+    public async Task AWholeSweep_ThatMeetsAViewsRecordThatDoesNotRead_RemovesNothing_AndSaysWhy()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var w = await graph.WorktreeAsync("w");
+        await graph.SyncViewAsync("w", w);
+        var stray = Path.Combine(graph.Run.GraphExtractsDirectory, "stray.json");
+        File.WriteAllText(stray, "{}");
+        File.WriteAllText(graph.Run.GraphViewFile("w"), "{");
+        _ = graph.Store.ReadGraphViewOrNull(graph.Run, "w", out var unread);
+
+        await graph.Restarted().SyncAsync();
+
+        graph.Output.Received(1).Warn("graph", $"the codebase graph of 'run' keeps extracts no record names, which were not removed: {unread!.Cause} The next sync tries again.");
+        Assert.True(File.Exists(stray));
+    }
+
+    /// <summary>
+    /// A whole sync whose making of the index of the views whole meets a view's record that does not read takes the index
+    /// out, the record left as it stands, and says so itself with why, warned - never that nothing was changed, as the refusal
+    /// of the same read says where it ends a command -, and never left to a sweep, which does not follow a whole sync that
+    /// changed nothing. Red where the index is taken out without a word, or why is said as the refusal says it.
+    /// </summary>
+    [Fact]
+    public async Task AWholeSync_ThatMeetsAViewsRecordThatDoesNotRead_TakesTheIndexOut_AndSaysWhy()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var w = await graph.WorktreeAsync("w");
+        await graph.SyncViewAsync("w", w);
+        File.WriteAllText(graph.Run.GraphViewFile("w"), "{");
+        _ = graph.Store.ReadGraphViewOrNull(graph.Run, "w", out var unread);
+        Assert.True(File.Exists(graph.Run.GraphViewsIndexFile));
+
+        await graph.SyncAsync();
+
+        graph.Output.Received(1).Warn("graph", $"the index of the views of the codebase graph of 'run' could not be kept: {unread!.Cause} It was taken out, and no extract a view names is lost for it: the next that asks what the views name makes it again of every view's record. That view's next sync makes its record again.");
+        Assert.Equal($"{unread.Cause} Nothing was changed: a record is never guessed at.", unread.Message);
+        Assert.False(File.Exists(graph.Run.GraphViewsIndexFile));
+        Assert.Equal("{", File.ReadAllText(graph.Run.GraphViewFile("w")));
+
+        // The sync changed nothing, so no sweep followed it to meet the record: the whole sync alone said it.
+        graph.Output.DidNotReceive().Warn("graph", Arg.Is<string>(said => said.Contains("keeps extracts no record names", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// The end of the last sync under way whose name among the graph's syncs could not be taken out says so, naming the
+    /// file - its lock let go, so the next sweep takes it out - never as extracts left unswept. Red where a name left is
+    /// said as extracts the sweep did not remove.
+    /// </summary>
+    [Fact]
+    public async Task AProcesssNameThatCouldNotBeTakenOut_IsSaidAsSuch_NeverAsExtractsLeft()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.DeleteFile) && arguments?[0] is string path && path.StartsWith(graph.Run.GraphSyncsDirectory, StringComparison.Ordinal))
+            {
+                throw new IOException("the disk is unwell");
+            }
+        };
+
+        await graph.SyncAsync();
+
+        var name = Assert.Single(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
+        graph.Output.Received(1).Warn("graph", $"the codebase graph of 'run' still names this process among its syncs under way by '{name}', which could not be taken out: the disk is unwell. Its lock was let go, so the next sweep takes it out.");
+        graph.Output.DidNotReceive().Warn("graph", Arg.Is<string>(said => said.Contains("keeps extracts no record names", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
     /// A view whose record could not be read while the base's sync held the views against its new manifest is said - a
     /// warning and a line of the sync log - and left to its next sync: the base's sync stands, every other view is held,
-    /// and the process lets go of nothing else it holds, so its next sync of the base reads no extract back.
+    /// and the process lets go of nothing else it holds, so its next sync of the base reads as many extracts as one before
+    /// that, of the same change, did.
     /// </summary>
     [Fact]
     public async Task AViewWhoseRecordCouldNotBeRead_IsSaid_AndNothingElseIsLetGo()
@@ -2281,12 +6110,11 @@ public sealed class CodebaseGraphServiceTests
         graph.WithFiles(files);
         await graph.SyncViewAsync("w", w);
         await graph.SyncViewAsync("v", v);
-        var stood = graph.View("w").Base;
         var record = graph.Run.GraphViewFile("w");
-        var extractReads = 0;
+        var (extractReads, unwell) = (0, false);
         watch.Before = (method, arguments) =>
         {
-            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record)
+            if (unwell && method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record)
             {
                 throw new IOException("the disk is unwell");
             }
@@ -2296,6 +6124,11 @@ public sealed class CodebaseGraphServiceTests
                 Interlocked.Increment(ref extractReads);
             }
         };
+        graph.Write("a.toy", "class A\nclass First\n");
+        await graph.SyncAsync();
+        var before = extractReads;
+        var stood = graph.View("w").Base;
+        unwell = true;
         graph.Write("a.toy", "class A\nclass Moved\n");
 
         var synced = await graph.SyncAsync();
@@ -2303,19 +6136,219 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(graph.Manifest().Digest, synced.Base);
         Assert.Equal(synced.Base, graph.View("v").Base);
         Assert.Equal(stood, graph.View("w").Base);
-        graph.Output.Received(1).Warn("graph", $"the codebase graph's view 'w' of run 'run' stands as it was (graph#1): it was not held against the base's new manifest: '{record}', {OrchestrationStore.GraphViewKind}, could not be read: the disk is unwell. Nothing was changed. The base's sync went through; the view's next whole sync makes it again against the base as it stands.");
+        graph.Output.Received(1).Warn("graph", $"the codebase graph's view 'w' of run 'run' stands as it was (graph#1): it was not held against the base's new manifest: '{record}', {OrchestrationStore.GraphViewKind}, could not be read: the disk is unwell. The base's sync went through; the view's next whole sync makes it again against the base as it stands.");
+        graph.Output.Received(1).Warn("graph", OrchestrationStore.ViewsIndexUnkept(graph.Run, new GraphViewsIndexUnkept($"'{record}', {OrchestrationStore.GraphViewKind}, could not be read: the disk is unwell.", Left: null, Unread: false)));
         Assert.Equal("w", (string)System.Text.Json.Nodes.JsonNode.Parse(graph.SyncLines()[^1])!["view"]!);
 
         graph.Write("a.toy", "class A\nclass MovedAgain\n");
         Interlocked.Exchange(ref extractReads, 0);
         await graph.SyncAsync();
 
-        Assert.Equal(0, extractReads);
+        Assert.Equal(before, extractReads);
     }
 
     /// <summary>
-    /// Views that could not be listed while the base's sync held them against its new manifest are said in a warning, and
-    /// each is left to its next sync: the base's sync stands.
+    /// A whole sync of one agent's view stands though another agent's view's record cannot be read, or does not read: the
+    /// index of the views it makes whole is taken out and said with why, once, and the view is what its worktree holds. Red
+    /// where the sync fails for an index it does not need.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AViewsWholeSync_ThatMeetsAnothersRecordThatCannotBeRead_Stands_AndSaysTheIndexWasTakenOut(bool torn)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var w = await graph.WorktreeAsync("w");
+        var v = await graph.WorktreeAsync("v");
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        await graph.SyncViewAsync("w", w);
+        await graph.SyncViewAsync("v", v);
+        var record = graph.Run.GraphViewFile("w");
+        var why = $"'{record}', {OrchestrationStore.GraphViewKind}, could not be read: the disk is unwell.";
+
+        if (torn)
+        {
+            File.WriteAllText(record, "{");
+            _ = graph.Store.ReadGraphViewOrNull(graph.Run, "w", out var unread);
+            why = unread!.Cause;
+        }
+        else
+        {
+            watch.Before = (method, arguments) =>
+            {
+                if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record)
+                {
+                    throw new IOException("the disk is unwell");
+                }
+            };
+        }
+
+        Graph.WriteIn(v, "a.toy", "class A\nclass Av\n");
+
+        var synced = await graph.SyncViewAsync("v", v);
+
+        Assert.Equal(1, synced.Extracted);
+        Assert.Equal(["a.toy"], graph.View("v").Files.Keys);
+        Assert.False(File.Exists(graph.Run.GraphViewsIndexFile));
+        graph.Output.Received(1).Warn("graph", OrchestrationStore.ViewsIndexUnkept(graph.Run, new GraphViewsIndexUnkept(why, Left: null, Unread: torn)));
+    }
+
+    /// <summary>
+    /// A whole sync of a view makes the index of the views whole of their records, as the base's does: a view an earlier
+    /// release's process wrote beside the index is named by it from then on, and said, once - by the sync itself, for it
+    /// changed nothing, so no sweep follows it. Red where a view's whole sync leaves the index as it stood, or takes the
+    /// record in without a word.
+    /// </summary>
+    [Fact]
+    public async Task AViewsWholeSync_NamesInTheIndexOfTheViews_AViewAnEarlierReleaseWroteBesideIt_AndSaysSoOnce()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var w = await graph.WorktreeAsync("w");
+        Graph.WriteIn(w, "a.toy", "class A\nclass Aw\n");
+        await graph.SyncViewAsync("w", w);
+        JsonStateFile.Write(graph.Harness.FileSystem, graph.Run.GraphViewFile("old"), graph.View("w") with { Agent = "old", Writing = null }, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+
+        await graph.SyncViewAsync("w", w);
+
+        Assert.NotNull(graph.View("old").Writing);
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+
+        await graph.SyncViewAsync("w", w);
+
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+    }
+
+    /// <summary>
+    /// A view's record an earlier release wrote that the sweep of a sync by paths took in before it met one that does not read
+    /// is said all the same, once, though that sweep removed nothing: the index holds it from then on, so no later sweep says
+    /// it. Red where what a sweep took in is said only where the sweep went through.
+    /// </summary>
+    [Fact]
+    public async Task AViewTakenInByASweepThatThenMetARecordThatDoesNotRead_IsSaidOnce()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var (w, x) = (await graph.WorktreeAsync("w"), await graph.WorktreeAsync("x"));
+        Graph.WriteIn(x, "a.toy", "class A\nclass Ax\n");
+        await graph.SyncViewAsync("w", w);
+        await graph.SyncViewAsync("x", x);
+
+        // In the order the views are listed: one an earlier release wrote, then one that does not read.
+        JsonStateFile.Write(graph.Harness.FileSystem, graph.Run.GraphViewFile("old"), graph.View("x") with { Agent = "old", Writing = null }, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+        File.WriteAllText(graph.Run.GraphViewFile("w"), "{");
+        _ = graph.Store.ReadGraphViewOrNull(graph.Run, "w", out var unread);
+        var kept = $"the codebase graph of 'run' keeps extracts no record names, which were not removed: {unread!.Cause} The next sync tries again.";
+        Graph.WriteIn(x, "a.toy", "class A\nclass Ax2\n");
+
+        _ = await graph.Service.SyncPathsAsync(graph.Request("x", x), ["a.toy"], TestContext.Current.CancellationToken);
+
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+        graph.Output.Received(1).Warn("graph", kept);
+
+        Graph.WriteIn(x, "a.toy", "class A\nclass Ax3\n");
+        _ = await graph.Service.SyncPathsAsync(graph.Request("x", x), ["a.toy"], TestContext.Current.CancellationToken);
+
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+        graph.Output.Received(2).Warn("graph", kept);
+    }
+
+    /// <summary>
+    /// A view's record an earlier release wrote that the sweep of a sync by paths takes in, where the index of the views can be
+    /// neither written nor taken out, is said once, as not taken on, with why - never as taken into the index, nor told again
+    /// as its writing's; and the next sweep, the index writable again, takes the record in, written by then under a writing of
+    /// its own, and says that. Red where the record is said taken in though the index did not take it on.
+    /// </summary>
+    [Fact]
+    public async Task AViewTheIndexCouldNotTakeOnAsASweepTookItIn_IsSaidNotTakenOn_Once()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var x = await graph.WorktreeAsync("x");
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        Graph.WriteIn(x, "a.toy", "class A\nclass Ax\n");
+        await graph.SyncViewAsync("x", x);
+        JsonStateFile.Write(graph.Harness.FileSystem, graph.Run.GraphViewFile("old"), graph.View("x") with { Agent = "old", Writing = null }, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+        var (index, journal, old) = (graph.Run.GraphViewsIndexFile, graph.Run.GraphViewsIndexJournalFile, graph.Run.GraphViewFile("old"));
+        var held = false;
+
+        // The index is held from the sweep's first look at the old record on: the view's own record was written and taken on before.
+        watch.Before = (method, arguments) =>
+        {
+            held |= arguments?[0] as string == old;
+
+            if (held
+                && method is nameof(IFileSystem.WriteAtomic) or nameof(IFileSystem.WriteAtomicIntoExisting) or nameof(IFileSystem.OpenForAppend) or nameof(IFileSystem.DeleteFile)
+                && arguments?[0] is string path && (path == index || path == journal))
+            {
+                throw new IOException("the file is held");
+            }
+        };
+        Graph.WriteIn(x, "a.toy", "class A\nclass Ax2\n");
+
+        _ = await graph.Service.SyncPathsAsync(graph.Request("x", x), ["a.toy"], TestContext.Current.CancellationToken);
+        watch.Before = null;
+
+        graph.Output.Received(1).Warn("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true, untaken: "the file is held"));
+        graph.Output.DidNotReceive().Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true));
+        graph.Output.DidNotReceive().Warn("graph", OrchestrationStore.ViewNotTakenOn(graph.Run, "old", "the file is held"));
+
+        Graph.WriteIn(x, "a.toy", "class A\nclass Ax3\n");
+        _ = await graph.Service.SyncPathsAsync(graph.Request("x", x), ["a.toy"], TestContext.Current.CancellationToken);
+
+        graph.Output.Received(1).Info("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: false));
+        graph.Output.Received(1).Warn("graph", CodebaseGraphService.ViewUnnamed(graph.Run, "old", earlier: true, untaken: "the file is held"));
+    }
+
+    /// <summary>
+    /// A view's drop that failed before all of it went leaves the view listed, its record there, so the next that drops the
+    /// views gone tries it again and takes all of it out: what its resolvers keep of its tree first, the record last. Red
+    /// where the record goes first, and what the resolvers keep stays for good.
+    /// </summary>
+    [Fact]
+    public async Task ADropThatFailed_LeavesTheViewListed_AndIsTriedAgain()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        var w = await graph.WorktreeAsync("w");
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        await graph.SyncViewAsync("w", w);
+        var kept = Path.Combine(graph.Run.GraphResolvedDirectory("w"), "toy", "kept.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+        File.WriteAllText(kept, "{}");
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.DeleteDirectory) && arguments?[0] as string == graph.Run.GraphResolvedDirectory("w"))
+            {
+                throw new IOException("a file there is held");
+            }
+        };
+
+        var failed = await Assert.ThrowsAsync<IOException>(() => graph.DropAsync("w"));
+
+        Assert.Equal("a file there is held", failed.Message);
+        Assert.Equal(["w"], graph.Store.GraphViews(graph.Run));
+        Assert.True(File.Exists(kept));
+
+        watch.Before = null;
+        await graph.DropAsync("w");
+
+        Assert.Empty(graph.Store.GraphViews(graph.Run));
+        Assert.False(Directory.Exists(graph.Run.GraphResolvedDirectory("w")));
+    }
+
+    /// <summary>
+    /// Views that could not be listed while the base's sync made the index of the views whole, and held them against its new
+    /// manifest, are said in a warning at each, and each is left to its next sync: the base's sync stands.
     /// </summary>
     [Fact]
     public async Task ViewsThatCouldNotBeListed_AreSaid_AndTheBasesSyncStands()
@@ -2350,6 +6383,7 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(graph.Manifest().Digest, synced.Base);
         Assert.Equal(stood, graph.View("w").Base);
         graph.Output.Received(1).Warn("graph", "the codebase graph's views of run 'run' that this process does not hold stand as they were (graph#1): they could not be listed to be held against the base's new manifest: the directory is unwell. The base's sync went through; each view's next whole sync makes it again against the base as it stands.");
+        graph.Output.Received(1).Warn("graph", OrchestrationStore.ViewsIndexUnkept(graph.Run, new GraphViewsIndexUnkept("the directory is unwell", Left: null, Unread: false)));
     }
 
     /// <summary>
@@ -2474,11 +6508,11 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// A file a check reads again that still cannot be read, its blob as it was, changes nothing and writes nothing: no
-    /// manifest, no line of the sync log, no event - and the tree is not made dirty.
+    /// A file a check reads again that still cannot be read, its blob as it was, changes nothing: no manifest, no event -
+    /// and the tree is not made dirty - but the check's own line, which names the file it looked at and counts it unread.
     /// </summary>
     [Fact]
-    public async Task AFileACheckStillCannotRead_ChangesNothing_AndWritesNothing()
+    public async Task AFileACheckStillCannotRead_ChangesNothing_ItsLineAloneWritten()
     {
         using var graph = await Graph.CreateAsync();
         graph.Write("a.toy", "class A\nboom\n");
@@ -2494,8 +6528,86 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((1, 1, 0, 0), (check.Checked, check.Hashed, check.Extracted, check.Removed));
         Assert.Equal(reads + 1, graph.Toy.Reads);
         Assert.Equal(written, File.ReadAllText(graph.Run.GraphManifestFile));
-        Assert.Equal((lines, events), (graph.SyncLines().Count, graph.Events.Count));
+        Assert.Equal((lines + 1, events), (graph.SyncLines().Count, graph.Events.Count));
+        var line = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+        Assert.Equal(("a.toy", 1, 0), (Assert.Single(line.Checked!), line.Unreadable, line.Listed));
         Assert.Equal((CodeFileStates.Unreadable, false), (graph.Manifest().Files["a.toy"].State, graph.Manifest().Dirty));
+    }
+
+    /// <summary>
+    /// A check's line counts the files the tree could not read as the line of the sync that left it did - a name its listing
+    /// could not keep, which is no entry, among them: the one count of them is the tree's, which a check that changed
+    /// nothing says of the tree as it was, and a check that moved a file carries, since it lists only files the tree keeps.
+    /// Red where a check counts the entries alone, or a check's sync its own listing alone.
+    /// </summary>
+    [Fact]
+    public async Task ACheck_CountsTheFilesItsTreeCouldNotRead_AsTheSyncThatLeftItDid_ANameItCouldNotKeepAmongThem()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        graph.Write("boom.toy", "boom\n");
+        await graph.CommitAsync();
+        var real = graph.Harness.GitClient;
+        var git = Forwarding(real);
+        var blob = (await graph.RunGitAsync("rev-parse", ":a.toy")).Trim();
+
+        // git holds a file by a name the records cannot hold, as a machine that allows the name would have it.
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+            [.. await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1)), new GitIndexEntry('H', "100644", blob, 0, new GitName(@"\Foo.toy", IsUtf8: true))]);
+
+        var synced = await graph.WithGit(git).SyncAsync();
+        var whole = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        _ = await graph.CheckAsync(null, null, "a.toy");
+        var unchanged = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        graph.Write("b.toy", "class B\nclass Moved\n");
+        _ = await graph.CheckAsync(null, null, "b.toy");
+        var moved = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        Assert.Equal([@"\Foo.toy", "boom.toy"], synced.Unreadable.Select(file => file.Path));
+        Assert.Equal(((bool?)true, (IReadOnlyList<string>?)null, 2), (whole.Whole, whole.Checked, whole.Unreadable));
+        Assert.Equal(("a.toy", 2), (Assert.Single(unchanged.Checked!), unchanged.Unreadable));
+        Assert.Equal(("b.toy", 2), (Assert.Single(moved.Checked!), moved.Unreadable));
+    }
+
+    /// <summary>
+    /// A check on an agent's view counts the files its tree could not read as the view's sync did - a name its listing could
+    /// not keep among them - as a check of the base does: a check that changed nothing says the view as it was, and one that
+    /// moved a file carries the view's count, since it lists only files the view keeps. Red where a check on a view counts
+    /// its own listing alone.
+    /// </summary>
+    [Fact]
+    public async Task ACheckOnAView_CountsTheFilesItsTreeCouldNotRead_AsTheViewsSyncDid_ANameItCouldNotKeepAmongThem()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        graph.Write("boom.toy", "boom\n");
+        await graph.CommitAsync();
+        var worktree = await graph.WorktreeAsync("w");
+        var real = graph.Harness.GitClient;
+        var git = Forwarding(real);
+        var blob = (await graph.RunGitAsync("rev-parse", ":a.toy")).Trim();
+
+        // git holds a file by a name the records cannot hold, as a machine that allows the name would have it.
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+            [.. await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1)), new GitIndexEntry('H', "100644", blob, 0, new GitName(@"\Foo.toy", IsUtf8: true))]);
+
+        var synced = await graph.WithGit(git).SyncViewAsync("w", worktree);
+        var whole = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        _ = await graph.CheckAsync("w", worktree, "a.toy");
+        var unchanged = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        Graph.WriteIn(worktree, "b.toy", "class B\nclass Moved\n");
+        _ = await graph.CheckAsync("w", worktree, "b.toy");
+        var moved = graph.Store.ReadGraphSyncs(graph.Run)[^1];
+
+        Assert.Contains(@"\Foo.toy", synced.Unreadable.Select(file => file.Path));
+        Assert.Equal((whole.View, "a.toy", whole.Unreadable), (unchanged.View, Assert.Single(unchanged.Checked!), unchanged.Unreadable));
+        Assert.Equal((whole.View, "b.toy", whole.Unreadable), (moved.View, Assert.Single(moved.Checked!), moved.Unreadable));
     }
 
     /// <summary>
@@ -2697,7 +6809,7 @@ public sealed class CodebaseGraphServiceTests
     /// <summary>
     /// A sync by paths of a tree whose HEAD moved since its last sync takes every path the commits between changed too: a
     /// commit made in the tree meanwhile that touched no path given leaves no file as the older commit held it under the
-    /// newer head.
+    /// newer head - and its line names each as a path it took, after those it was given.
     /// </summary>
     [Fact]
     public async Task ASyncByPaths_TakesEveryPathACommitMadeSinceItsLastSyncChanged()
@@ -2720,6 +6832,7 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(["README.md", "a.toy", "b.toy"], graph.Manifest().Files.Keys.Order(StringComparer.Ordinal));
         Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Bee");
         Assert.DoesNotContain(graph.Symbols().Nodes, node => node.Id == "toy:C");
+        Assert.Equal(["a.toy", "b.toy", "c.toy"], graph.Store.ReadGraphSyncs(graph.Run)[^1].Took!);
     }
 
     /// <summary>
@@ -2928,7 +7041,7 @@ public sealed class CodebaseGraphServiceTests
             && listing.GetParameters()[1].ParameterType == typeof(IReadOnlyList<string>);
 
     /// <summary>A git client that hands every call a sync makes to <paramref name="real"/>, for a test to answer otherwise in part.</summary>
-    private static IGitClient Forwarding(IGitClient real)
+    internal static IGitClient Forwarding(IGitClient real)
     {
         var git = Substitute.For<IGitClient>();
         git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1)));
@@ -2939,6 +7052,61 @@ public sealed class CodebaseGraphServiceTests
         git.ListNamesChangedBetweenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ListNamesChangedBetweenAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<string>(2), call.ArgAt<CancellationToken>(3)));
         git.HashWorkingFilesAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call => real.HashWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<IReadOnlyList<string>>(1), call.ArgAt<CancellationToken>(2)));
         return git;
+    }
+
+    /// <summary>
+    /// A resolver of a language no implementation of the graph reads is wiring that could bind no file: the service refuses
+    /// it, naming its language, where it is made - never passing over it in silence at each sync - and takes each of this
+    /// build's with this build's implementations.
+    /// </summary>
+    [Fact]
+    public void AResolverOfALanguageNoImplementationReads_IsRefused_NamingItsLanguage()
+    {
+        var harness = new HarnessFactory();
+        var resolvers = CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System);
+
+        var refused = Assert.Throws<ArgumentException>(() => new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers));
+
+        Assert.StartsWith($"the resolver of the language '{CodeGraphResolvers.LanguagesOfThisBuild[0]}' binds files no implementation of the graph reads", refused.Message, StringComparison.Ordinal);
+        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers));
+    }
+
+    /// <summary>
+    /// The real file system, on which <see cref="Then"/> runs once, just after the next read of <paramref name="path"/>'s
+    /// bytes is done - every byte taken and the file let go - so what another process does after a read is scripted by its
+    /// place alone.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="path">The file whose next read it follows.</param>
+    private sealed class AfterRead(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        private Action? _then;
+
+        /// <summary>What runs after the next read of the file; null once it ran, or where none is to.</summary>
+        public Action? Then
+        {
+            get => Volatile.Read(ref _then);
+            set => Volatile.Write(ref _then, value);
+        }
+
+        public override Stream OpenRead(string opened)
+        {
+            if (opened != path || Interlocked.Exchange(ref _then, null) is not { } then)
+            {
+                return base.OpenRead(opened);
+            }
+
+            var bytes = new MemoryStream();
+
+            using (var stream = base.OpenRead(opened))
+            {
+                stream.CopyTo(bytes);
+            }
+
+            bytes.Position = 0;
+            then();
+            return bytes;
+        }
     }
 
     /// <summary>A file system that hands every call to another, and lets a test act before and after each.</summary>

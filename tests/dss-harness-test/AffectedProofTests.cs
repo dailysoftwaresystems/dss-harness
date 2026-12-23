@@ -8,17 +8,22 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// prove-affected-tests over a repository of its own, built for real by the SDK on this machine and run by a test program
-/// of its own through its shard form, with no package and so no network: three arms, one whose change three test classes
-/// reach, one that one reaches, and one whose only test finds what it changes by names it computes, which none of its
-/// strings holds - a link the codebase graph does not hold, as the C# reader's reflection limit says, where a name a
-/// string holds is followed - which the proof names as missed, with where the graph knows the test.
+/// of its own through its shard form, with no package and so no network - its tests marked by xUnit's own attribute, its
+/// assembly referenced where this test program's build put it: three arms, one whose change three test classes
+/// reach - one of them through a delegate handed to code outside the repository, which widens its selection and is said -
+/// one that one reaches, and one whose only test reads the file it changes by a path it computes, no name of which
+/// it writes whole - a read the codebase graph does not hold, as the C# reader's computed-paths limit says, where a path
+/// written whole is followed - which the proof names as missed, with where the graph knows the test.
 /// </summary>
 public sealed class AffectedProofTests
 {
     /// <summary>
     /// The repository's test program: its tests are the public static methods marked [Fact] of each class whose name ends in
-    /// Tests, each true where it holds. It lists each - its class as its unit, its file beside it - runs those of the units
-    /// in the file OWN_UNITS names, or every one, and reports what it ran, as JUnit, in each directory it is given.
+    /// Tests, each true where it holds - xUnit's own attribute, from the assembly the project references: the graph binds each
+    /// file and tells a test by the framework class its attribute binds to, never by the name it is written by, so a class of
+    /// the repository's own, whatever its name, marks none. It lists each - its class as its unit, its file beside it - runs
+    /// those of the units in the file OWN_UNITS names, or every one, and reports what it ran, as JUnit, in each directory it
+    /// is given.
     /// </summary>
     private const string Program = """
         using System.Reflection;
@@ -28,7 +33,7 @@ public sealed class AffectedProofTests
             .Where(type => type.Name.EndsWith("Tests", StringComparison.Ordinal))
             .OrderBy(type => type.FullName, StringComparer.Ordinal)
             .SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Where(method => method.GetCustomAttribute<Shop.FactAttribute>() is not null)
+                .Where(method => method.GetCustomAttribute<Xunit.FactAttribute>() is not null)
                 .OrderBy(method => method.Name, StringComparer.Ordinal)
                 .Select(method => (Type: type, Method: method)))
             .ToList();
@@ -79,9 +84,9 @@ public sealed class AffectedProofTests
         """;
 
     /// <summary>The repository's own files, each by its path: its code, its tests, its project and its arms.</summary>
-    private static readonly Dictionary<string, string> Files = new(StringComparer.Ordinal)
+    internal static readonly Dictionary<string, string> Files = new(StringComparer.Ordinal)
     {
-        ["Shop.csproj"] = """
+        ["Shop.csproj"] = $$"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <OutputType>Exe</OutputType>
@@ -90,17 +95,13 @@ public sealed class AffectedProofTests
                 <UseAppHost>false</UseAppHost>
                 <NuGetAudit>false</NuGetAudit>
               </PropertyGroup>
+              <ItemGroup>
+                <Reference Include="xunit.v3.core" HintPath="{{typeof(FactAttribute).Assembly.Location}}" />
+                <Using Include="Xunit" />
+              </ItemGroup>
             </Project>
             """,
         ["Program.cs"] = Program,
-        ["src/Fact.cs"] = """
-            namespace Shop;
-
-            [AttributeUsage(AttributeTargets.Method)]
-            public sealed class FactAttribute : Attribute
-            {
-            }
-            """,
         ["src/Price.cs"] = """
             namespace Shop;
 
@@ -132,17 +133,12 @@ public sealed class AffectedProofTests
 
             public static class Report
             {
-                public static string Line(int[] cents) => $"total {Cart.Total(cents)}";
-            }
-            """,
-        ["src/Tax.cs"] = """
-            namespace Shop;
+                public static string Line(int[] cents) => $"total {Sum(cents)}";
 
-            public static class Tax
-            {
-                public static int Rate() => 20;
+                private static int Sum(int[] cents) => Task.Run(() => Cart.Total(cents)).Result;
             }
             """,
+        ["data/rate.txt"] = "20",
         ["tests/PriceTests.cs"] = """
             namespace Shop;
 
@@ -172,7 +168,7 @@ public sealed class AffectedProofTests
 
             public static class DynamicTests
             {
-                [Fact] public static bool ATaxFoundByComputedNames_IsTheRate() => (int)Type.GetType(Backwards("xaT.pohS"))!.GetMethod(Backwards("etaR"))!.Invoke(null, null)! == 20;
+                [Fact] public static bool ARateReadByAComputedPath_IsTwenty() => File.ReadAllText(Backwards("txt.etar/atad")).Trim() == "20";
 
                 private static string Backwards(string name) => string.Concat(name.Reverse());
             }
@@ -183,25 +179,26 @@ public sealed class AffectedProofTests
             C | price-of | Shop.PriceTests.APrice_IsItsCents | the price
             C | price-of | Shop.CartTests.ATotal_IsTheSum | the total of prices
             C | price-of | Shop.ReportTests.ALine_SaysTheTotal | the line of the total
-            G | price-of | Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate | the tax reads no price
+            G | price-of | Shop.DynamicTests.ARateReadByAComputedPath_IsTwenty | the rate reads no price
             A | report-line | src/Report.cs | mutations/texts/line.before | mutations/texts/line.after | TEST-RED | - | - | - | - | a line says its total
             C | report-line | Shop.ReportTests.ALine_SaysTheTotal | the line
             G | report-line | Shop.CartTests.ATotal_IsTheSum | the total says no line
-            A | tax-rate | src/Tax.cs | mutations/texts/tax.before | mutations/texts/tax.after | TEST-RED | - | - | - | - | the rate is found by computed names
-            C | tax-rate | Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate | the rate
+            A | tax-rate | data/rate.txt | mutations/texts/tax.before | mutations/texts/tax.after | TEST-RED | - | - | - | - | the rate is read by a computed path
+            C | tax-rate | Shop.DynamicTests.ARateReadByAComputedPath_IsTwenty | the rate
             """,
         ["mutations/texts/price.before"] = "=> cents;",
         ["mutations/texts/price.after"] = "=> cents + 1;",
         ["mutations/texts/line.before"] = "$\"total {",
         ["mutations/texts/line.after"] = "$\"sum {",
-        ["mutations/texts/tax.before"] = "=> 20;",
-        ["mutations/texts/tax.after"] = "=> 21;",
+        ["mutations/texts/tax.before"] = "20",
+        ["mutations/texts/tax.after"] = "21",
     };
 
     /// <summary>
     /// Each arm is made in the leg's own copy and given to the selection a work item's changes are: the arm three test
-    /// classes reach selects those three of the four listed and is caught, the arm one reaches selects that one and is
-    /// caught, and the arm whose test finds what it changes by computed names selects none and is missed - its test named
+    /// classes reach selects those three of the four listed and is caught - one through a delegate given to code outside the
+    /// repository, reached from the member that writes it -, the arm one reaches selects that one and is caught, and the arm whose test reads what it changes
+    /// by a computed path selects none and is missed - its test named
     /// with where the graph knows it, the change said to reach no test - so the leg fails. Each arm's proof is kept under
     /// the run's records, the tree's own files stay as they were, and the arms run in no ordinary test run.
     /// </summary>
@@ -251,15 +248,15 @@ public sealed class AffectedProofTests
         var missed = proofs["tax-rate"];
 
         Assert.Equal(
-            (ProofVerdicts.Missed, "1 red test(s) the selection did not run: its work item's changes reach no test and leave none in doubt, and no unit is named for it, so it ran none"),
+            (ProofVerdicts.Missed, "1 red test(s) the selection did not run: the changes reach no test, and no unit is named for them, so it ran none"),
             (missed.GetProperty("verdict").GetString(), missed.GetProperty("detail").GetString()));
         Assert.Empty(Strings(missed, "selected"));
-        Assert.Equal(["Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate"], Strings(missed, "red"));
+        Assert.Equal(["Shop.DynamicTests.ARateReadByAComputedPath_IsTwenty"], Strings(missed, "red"));
 
         var miss = Assert.Single(missed.GetProperty("missed").EnumerateArray());
 
         Assert.Equal(
-            ("Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate", "'tests/DynamicTests.cs' line 5"),
+            ("Shop.DynamicTests.ARateReadByAComputedPath_IsTwenty", "'tests/DynamicTests.cs' line 5"),
             (miss.GetProperty("test").GetString(), miss.GetProperty("known").GetString()));
         Assert.Empty(missed.GetProperty("reached").EnumerateArray());
 
@@ -285,7 +282,7 @@ public sealed class AffectedProofTests
     }
 
     /// <summary>The repository's configuration: one leg of the shop, its tests run by its own program through its shard form, and its arms.</summary>
-    private static HarnessConfig Config(HarnessFactory harness) => new()
+    internal static HarnessConfig Config(HarnessFactory harness) => new()
     {
         BuildConfigs = { ["debug"] = new BuildConfiguration { DotnetConfiguration = "Debug" } },
         Projects =

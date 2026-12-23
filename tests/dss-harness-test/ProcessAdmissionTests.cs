@@ -157,20 +157,24 @@ public sealed class ProcessAdmissionTests
 
         Assert.True(machine.Queue.Look(held).Holding);
 
-        var admitted = await AdmissionKit.Admission(machine.Queue, gauge, machine.Clock, onWait: held.Dispose)
+        var admitted = await AdmissionKit.Admission(machine.Queue, gauge, machine.Clock, onWait: () =>
+            {
+                held.Dispose();
+                AdmissionKit.Dated(MachineDispatchQueue.ProcessPathFor(machine.Record));
+            })
             .AdmitAsync(
                 AdmissionKit.Request(AdmissionKit.Rule(), said, room: AdmissionKit.Room(1_000_000)) with { Class = DispatchClassName.Process, Told = told.Add },
                 TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            new AdmissionFact(true, AdmissionSettings.DefaultPollSeconds, Record: MachineDispatchQueue.ProcessPathFor(machine.Record)),
+            new AdmissionFact(true, 1, Record: MachineDispatchQueue.ProcessPathFor(machine.Record)),
             admitted.Fact);
         Assert.Equal(0, gauge.Reads);
         Assert.Empty(AdmissionKit.ReadClaims(machine.Record));
         Assert.Equal(
             [
                 $"waits for one of this machine's 1 process slot(s) as tenant 'local/src/mine', 1 unit(s) ahead; held by {held.Entry.Describe()}",
-                "admitted after 30s",
+                "admitted after 1s",
             ],
             said);
 
@@ -219,6 +223,69 @@ public sealed class ProcessAdmissionTests
                 : $"not admitted after 2m00s waiting for one of this machine's 1 process slot(s), held by {held.Entry.Describe()}; "
                     + $"the machine's process units are recorded in '{MachineDispatchQueue.ProcessPathFor(machine.Record)}'",
             asked.Refusal);
+    }
+
+    /// <summary>
+    /// A heavy program's unit that says why it is heavy by its name (AdmissionRequest.Why) says it after each line its
+    /// admission says - its wait, its admission after one - and after its refusal, which a leg's or a command's --json detail
+    /// gives; taken at once, it says no line, of it or of anything else. Red where a line or the refusal is said without it
+    /// (LegAdmission's Say, Take and Refuse; AdmissionRequest.Said).
+    /// </summary>
+    [Fact]
+    public async Task AUnitsWhy_IsSaidAfterEachLineOfItsAdmission_AndAfterItsRefusal_NeverAtOnce()
+    {
+        const string Why = "'npm' is heavy by its name, for '/src/mine/package.json' is there but does not read: no JSON";
+        using var machine = new Machine(heavy: 1, processes: 1);
+        var said = new List<string>();
+        var request = AdmissionKit.Request(AdmissionKit.Rule(maxWaitMinutes: 2), said) with
+        {
+            Class = DispatchClassName.Process,
+            SaysAdmittedAtOnce = false,
+            Why = Why,
+        };
+
+        using (var atOnce = await AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock).AdmitAsync(request, TestContext.Current.CancellationToken))
+        {
+            Assert.True(atOnce.Fact.Admitted);
+        }
+
+        Assert.Empty(said);
+
+        var held = machine.Ask("other/s1of1", DispatchClassName.Process, repository: "/src/other", run: "run-other");
+
+        Assert.True(machine.Queue.Look(held).Holding);
+
+        using (var waited = await AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock, onWait: () =>
+            {
+                held.Dispose();
+                AdmissionKit.Dated(MachineDispatchQueue.ProcessPathFor(machine.Record));
+            })
+            .AdmitAsync(request, TestContext.Current.CancellationToken))
+        {
+            Assert.True(waited.Fact.Admitted);
+        }
+
+        Assert.Equal(
+            [
+                $"waits for one of this machine's 1 process slot(s) as tenant 'local/src/mine', 1 unit(s) ahead; held by {held.Entry.Describe()}; {Why}",
+                $"admitted after 1s; {Why}",
+            ],
+            said);
+
+        said.Clear();
+
+        var holding = machine.Ask("other/s1of1", DispatchClassName.Process, repository: "/src/other", run: "run-other");
+
+        Assert.True(machine.Queue.Look(holding).Holding);
+
+        using var refused = await AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock).AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            $"not admitted after 2m00s waiting for one of this machine's 1 process slot(s), held by {holding.Entry.Describe()}; "
+                + $"the machine's process units are recorded in '{MachineDispatchQueue.ProcessPathFor(machine.Record)}'; {Why}",
+            refused.Refusal);
+        Assert.NotEmpty(said);
+        Assert.All(said, line => Assert.EndsWith($"; {Why}", line, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -320,6 +387,7 @@ public sealed class ProcessAdmissionTests
                     }
 
                     Assert.Equal(another == Another.TakesTheSlot, theirs is not null && machine.Queue.Look(theirs).Holding);
+                    AdmissionKit.Dated(machine.Record);
                 }
             });
 
@@ -330,7 +398,7 @@ public sealed class ProcessAdmissionTests
             AdmissionKit.Request(AdmissionKit.Rule(pollSeconds: 30, maxWaitMinutes: 90), said) with { Leg = "second" },
             TestContext.Current.CancellationToken);
 
-        Assert.Equal((another == Another.None, 2, TimeSpan.FromMinutes(1)), (second.Fact.Admitted, waits, machine.Clock.Moved));
+        Assert.Equal((another == Another.None, 2, TimeSpan.FromSeconds(2)), (second.Fact.Admitted, waits, machine.Clock.Moved));
         Assert.StartsWith(
             "waits for one of this machine's 2 heavy-leg slot(s) as tenant 'local/src/mine', 2 leg(s) ahead, and it waits for its own command's alone, "
                 + "which does not count against the 1h30m it may wait; held by ",
@@ -340,7 +408,7 @@ public sealed class ProcessAdmissionTests
         if (another != Another.None)
         {
             Assert.StartsWith(
-                "not admitted after 1m00s (1m00s of it behind its own command's legs, which does not count) waiting for one of this machine's 2 heavy-leg slot(s), held by ",
+                "not admitted after 2s (2s of it behind its own command's legs, which does not count) waiting for one of this machine's 2 heavy-leg slot(s), held by ",
                 second.Refusal,
                 StringComparison.Ordinal);
             Assert.EndsWith(ForItsSlot, second.Refusal, StringComparison.Ordinal);
@@ -815,7 +883,7 @@ public sealed class ProcessAdmissionTests
     {
         private const int Shards = 3;
 
-        private static readonly AdmissionRule Rule = AdmissionKit.Rule(maxMemoryPercent: 76, settleLeast: 0, settleMost: 0);
+        private static readonly AdmissionRule Rule = AdmissionKit.Rule(maxMemoryPercent: 76, settleMost: 0);
 
         private int _commands;
         private int _taken;
@@ -844,7 +912,6 @@ public sealed class ProcessAdmissionTests
                 this,
                 machine.Clock,
                 (_, stopped) => Task.Delay(1, stopped),
-                (least, _) => least,
                 name => name == LegAdmission.ProcessSlotVariable ? under : null);
             var shares = ShardShares.Of(under is null ? turns : 1, legs: 2);
             var running = new Count();
@@ -1014,6 +1081,8 @@ public sealed class ProcessAdmissionTests
         public int CurrentId => processId;
 
         public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
 
         public string? Current => null;
 

@@ -1,12 +1,16 @@
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>Where paths lead. What is at each place on the way is asked once, whether something is there or not.</summary>
 /// <param name="fileSystem">Looks at what is there.</param>
 /// <remarks>
-/// What cannot be looked at is as what is not there, as nothing goes on through it either. A name of Windows's own that
-/// stands for a longer one, as a makefile names a directory that has a space in its name, is the longer one.
+/// What cannot be looked at is as what is not there, as nothing goes on through it either. A link the walk could not see
+/// past (<see cref="UntoldPathException"/>) is never read as spelt: it is raised, and the build that asked refuses the
+/// run naming the place, since two spellings of one file it could not match would hide a change.
+/// A name of Windows's own that stands for a longer one, as a makefile names a directory that has a space in its name,
+/// is the longer one.
 /// </remarks>
 internal sealed class RealPaths(IFileSystem fileSystem)
 {
@@ -41,9 +45,7 @@ internal sealed class RealPaths(IFileSystem fileSystem)
             return path;
         }
 
-        var names = path[at.Length..].Split(
-            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-            StringSplitOptions.RemoveEmptyEntries);
+        var names = path[at.Length..].Split(PathContainment.Separators, StringSplitOptions.RemoveEmptyEntries);
 
         for (var next = 0; next < names.Length; next++)
         {
@@ -74,7 +76,7 @@ internal sealed class RealPaths(IFileSystem fileSystem)
         {
             kind = fileSystem.KindOf(step);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             kind = PathKind.None;
         }
@@ -93,7 +95,13 @@ internal sealed class RealPaths(IFileSystem fileSystem)
                 known.Real = Path.Combine(Path.GetDirectoryName(step) ?? step, Path.GetFileName(fileSystem.FinalPathAt(step)));
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (UntoldPathException)
+        {
+            // Never kept as spelt: asked again, it is raised again.
+            _known.Remove(step);
+            throw;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return known;
         }

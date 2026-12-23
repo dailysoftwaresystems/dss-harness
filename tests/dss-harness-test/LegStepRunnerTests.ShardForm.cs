@@ -62,6 +62,7 @@ public sealed partial class LegStepRunnerTests
                 Split = new ShardSplit(5, Proves: true),
                 ShardsAtOnce = 4,
                 Watch = legs.Asked[0].Watch,
+                WaitsForLocks = true,
                 Isolation = legs.Asked[0].Isolation,
             },
             Assert.Single(legs.Asked),
@@ -153,7 +154,7 @@ public sealed partial class LegStepRunnerTests
             () => Keeper(harness, legs, new RefusesForms(harness.ConfigStore)).RunAsync(Keep(repository), Token));
 
         Assert.Equal(
-            (HarnessExit.ConfigInvalid, "the configuration 'keep' writes its form into cannot be read with the form in it, so it was put back as it was: no form is taken here"),
+            (HarnessExit.ConfigInvalid, "the configuration 'keep' writes its form into cannot be read with the form in it, so it was put back as it was: no form is taken here."),
             (refused.ExitCode, refused.Message));
         Assert.Empty(legs.Asked);
         Assert.Equal(before, await File.ReadAllBytesAsync(file, Token));
@@ -176,7 +177,7 @@ public sealed partial class LegStepRunnerTests
 
         async Task<string> RefusedAsync(FlowStepRun run)
         {
-            var refused = await Assert.ThrowsAsync<HarnessException>(() => Keeper(harness, legs).RunAsync(run, Token));
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => Keeper(harness, legs).RunAsync(run.ByKey(), Token));
 
             return $"{refused.ExitCode}: {refused.Message.Replace(worktree, "<tree>", StringComparison.Ordinal)}";
         }

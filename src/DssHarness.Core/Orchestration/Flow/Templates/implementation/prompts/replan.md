@@ -6,7 +6,7 @@ Passed: {previous.check.ok}. Problems: {previous.check.problems}
 
 ## What the auditor said
 
-Go: {previous.plan-audit.go}. Findings:
+Its findings, none where it passed the plan:
 
 {previous.plan-audit.findings}
 
@@ -23,18 +23,6 @@ Answer: {previous.approval.answer}. What to change:
 {previous.approval.text}
 
 Where a line says that a step left no output, that step did not run in the last round and has nothing to say.
-
-## What this run owes its next round
-
-The issues this run owes its next round, each with its id and its size - the files its fix touches, what must be
-built, and what must be measured first:
-
-{run.nextRound}
-
-An empty list means none is owed. Each issue listed is a work item of the plan's first round, listed and started first,
-built beside the rest - no other item may need its result - naming the issue it settles in `settles` by its id exactly:
-keep the one the plan has, or, where it has none, make one built to the issue's size, with its class or, where its fix
-decides nothing, why in noClass. The round's check refuses a round whose items leave one unsettled.
 
 ## What to do
 
@@ -59,10 +47,8 @@ what it reuses, creates and replaces true of the plan as it now is.
 
 ## What the recovery is fixing
 
-Every issue that was there before the run that the run has taken, each with its id, what became of it, its title and
-where; empty where none is:
-
-{run.preExisting}
+Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,
+what became of it, its title and where.
 
 {text.fixes}
 
@@ -71,7 +57,8 @@ where; empty where none is:
 {update.cause}
 
 Where the lines above say that none is under way, skip this section and keep `scope` empty. Otherwise keep each
-piece of `scope` true of the plan you now return. The work of this run, with what to call each piece by:
+piece of `scope` true of the plan you now return. `disagreement` is null either way: a person's way is judged by the
+step that plans the update, never here. The work of this run, with what to call each piece by:
 
 {update.work}
 

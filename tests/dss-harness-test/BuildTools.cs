@@ -58,7 +58,7 @@ internal static class BuildTools
     /// <param name="needs">What needs them, as the reason ends: <c>a real build</c>.</param>
     /// <param name="programs">The programs.</param>
     public static void Need(IProcessRunner processes, string needs, params string[] programs)
-        => Need(processes.FindExecutable, Environment.GetEnvironmentVariable, needs, programs);
+        => Need(program => processes.Locate(program).Path, Environment.GetEnvironmentVariable, needs, programs);
 
     /// <inheritdoc cref="Need(IProcessRunner, string, string[])"/>
     /// <param name="find">Where a program is, or <see langword="null"/> where this machine has none.</param>

@@ -35,27 +35,14 @@ public sealed class AnchorRegistryLocator(IGitClient gitClient) : IAnchorRegistr
         return new AnchorRegistries(pending, done);
     }
 
-    /// <summary>
-    /// The configured path as git and reports want it: forward slashes, and no empty or <c>.</c> segments.
-    /// Every use of a configured registry path goes through this, so two spellings of one path are always
-    /// one registry.
-    /// </summary>
-    public static string Normalize(string configuredPath)
-    {
-        ArgumentNullException.ThrowIfNull(configuredPath);
-
-        return string.Join('/', configuredPath
-            .Split('/', '\\')
-            .Where(segment => segment.Length > 0 && segment != "."));
-    }
-
     private async Task<AnchorRegistry> LocateAsync(
         HarnessLayout layout,
         AnchorRegistryKind kind,
         string configuredPath,
         CancellationToken cancellationToken)
     {
-        var relative = Normalize(configuredPath);
+        // Read as the configuration reads every path it writes (PathPatterns.Normalize), its misspellings refused at load.
+        var relative = PathPatterns.Normalize(configuredPath);
 
         var ignored = await _gitClient
             .IsIgnoredAsync(layout.RepositoryRoot, relative, cancellationToken)

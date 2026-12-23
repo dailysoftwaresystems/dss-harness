@@ -130,7 +130,7 @@ public sealed class UnitMemory(
         {
             await paused.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (pausing.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             // The pause alone, which the leg's others ended.
         }

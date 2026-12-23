@@ -212,8 +212,8 @@ public sealed class RunStopTests
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
 
         Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-        Assert.StartsWith($"run {Run} ended before its dispatcher (pid {Environment.ProcessId}, run {Run}, since ", outcome.Message, StringComparison.Ordinal);
-        Assert.EndsWith(") took the stop, so nothing was stopped; the stop was taken back", outcome.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"run {Run} ended on its own, so the stop asked of its dispatcher (pid {Environment.ProcessId}, run {Run}, since ", outcome.Message, StringComparison.Ordinal);
+        Assert.EndsWith(") stopped nothing; the stop was taken back", outcome.Message, StringComparison.Ordinal);
         Assert.Equal([$"logs: {directory}"], outcome.Details);
         Assert.Empty(document.RootElement.GetProperty("records").EnumerateObject());
         Assert.False(document.RootElement.GetProperty("stopped").GetBoolean());
@@ -222,7 +222,7 @@ public sealed class RunStopTests
     }
 
     /// <summary>
-    /// A dispatcher that takes the stop and is still stopping - a set-up's down line, a build's last step, among what it
+    /// A dispatcher that takes the stop and is still stopping - a set-up's down command, a build's last step, among what it
     /// waits for - is waited for while it lives, however long that takes, said every five minutes it lasts, and said
     /// stopped once it has given up its records. Held to sixty seconds, a dispatcher still stopping was refused as one that
     /// had not stopped in time, and the person told to end it part way through.
@@ -336,7 +336,8 @@ public sealed class RunStopTests
 
     /// <summary>
     /// --now never ends a process it cannot tell is the dispatcher - one whose owner file holds no start to tell it by -
-    /// however alive it is: refused, the process and the claim left as they were.
+    /// however alive it is: refused, the process and the claim left as they were, the dispatcher named with the way out stop
+    /// has - it has no <c>--force-lock</c>, so the owner file removed once that dispatcher has ended, never that option.
     /// </summary>
     [Fact]
     public async Task Now_NeverEndsAProcessItCannotTellIsTheDispatcher()
@@ -358,6 +359,11 @@ public sealed class RunStopTests
                 $") cannot be told to be run {Run}'s dispatcher - its start cannot be read beside the one its owner file recorded - so it was not ended. Nothing was changed.",
                 outcome.Message,
                 StringComparison.Ordinal);
+            Assert.Contains(
+                $" (recorded without the time its process started, so a reused id cannot be told from it; once it has ended, '{LogOwnership.OwnerFile(directory)}' may be removed: removing it lets ",
+                outcome.Message,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("--force-lock", outcome.Message, StringComparison.Ordinal);
             Assert.False(sleeper.HasExited, "a process nobody could tell was the dispatcher was ended");
             Assert.True(File.Exists(LogOwnership.OwnerFile(directory)));
         }
@@ -634,14 +640,19 @@ public sealed class RunStopTests
         using (watch.Stopping.Register(() => stopped.TrySetResult()))
         {
             stops.Ask(directory);
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
             clock.Advance(StopCadence.PollEvery);
 
-            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await stopped.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         }
 
         Assert.Equal(Environment.ProcessId, watch.Taken!.Asked.ProcessId);
-        Assert.Equal(watch.Taken, JsonSerializer.Deserialize<RunStopTaken>(File.ReadAllText(RunStops.TakenFileOf(directory)), Core.FileSystem.JsonStateFile.Options));
+        Assert.Equal(harness.Identity.CurrentSystem, watch.Taken.Asked.System);
+
+        // The record holds the request as it was asked, the system it was asked on kept beside the request alone.
+        Assert.Equal(
+            watch.Taken with { Asked = watch.Taken.Asked with { System = null } },
+            JsonSerializer.Deserialize<RunStopTaken>(File.ReadAllText(RunStops.TakenFileOf(directory)), Core.FileSystem.JsonStateFile.Options));
         Assert.Contains($"test: WARN - pid {Environment.ProcessId} asked this run to stop (stop-run)", harness.StandardError.ToString(), StringComparison.Ordinal);
         Assert.False(File.Exists(RunStops.FileOf(directory)), "the request a run took stayed asked");
 
@@ -735,6 +746,42 @@ public sealed class RunStopTests
     }
 
     /// <summary>
+    /// A request, or the file beside it that tells its asker's system, that cannot be read just then is a failure of a file
+    /// the harness met, raised by its one owner in that code (16) - never a refusal of what was asked made by hand - in the
+    /// words the watch says: nothing is taken, and the request stays asked. Red where either read answers it in a code of
+    /// its own.
+    /// </summary>
+    /// <param name="beside">Whether the file beside the request fails, rather than the request itself.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARequestOrTheFileBesideItThatCannotBeReadJustThen_IsAFileFailureTheHarnessMet(bool beside)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var directory = temp.Combine("runs", Run);
+        var request = RunStops.FileOf(directory);
+        var files = new FailingReads(harness.FileSystem);
+        var stops = new RunStops(files, harness.Identity, harness.Output, new LogOwnership(files, harness.Output, harness.Identity), new TimerClock());
+
+        Directory.CreateDirectory(directory);
+        stops.Ask(directory);
+        Assert.True(File.Exists(RecordedSystems.FileOf(request)), "the asker's system was not kept beside the request");
+        files.Failing = beside ? RecordedSystems.FileOf(request) : request;
+
+        var refused = Assert.Throws<HarnessException>(() => stops.Take(directory, "test"));
+
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
+        Assert.Equal(
+            beside
+                ? $"'{RecordedSystems.FileOf(request)}', beside {RunStops.RecordKind}, could not be read: it is in use. It stays asked, untaken, and is read again at a later look."
+                : $"'{request}', {RunStops.RecordKind}, could not be read: it is in use. It stays asked, untaken, and is read again at a later look.",
+            refused.Message);
+        Assert.True(File.Exists(request), "a request that could not be read just then was removed");
+        Assert.False(File.Exists(RunStops.TakenFileOf(directory)), "a request that could not be read just then was taken");
+    }
+
+    /// <summary>
     /// The run's record of a stop taken is read as the shape of its own file: one that is not a record of a stop taken - an
     /// empty object, a request, a schema this build does not read, a request in it that names no process - is said, is no
     /// stop taken, and stays, the run's own.
@@ -804,7 +851,8 @@ public sealed class RunStopTests
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
 
         Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-        Assert.EndsWith(") took the stop, so nothing was stopped; the stop could not be taken back, as said above", outcome.Message, StringComparison.Ordinal);
+        Assert.EndsWith(") stopped nothing; the stop could not be taken back, as said above", outcome.Message, StringComparison.Ordinal);
+        Assert.Contains(" ended on its own, so the stop asked of its dispatcher (", outcome.Message, StringComparison.Ordinal);
         Assert.Equal([$"logs: {directory}", $"stop: {RunStops.FileOf(directory)}"], outcome.Details);
         Assert.Equal(RunStops.FileOf(directory), document.RootElement.GetProperty("records").GetProperty("stop").GetString());
         Assert.Contains($"'{RunStops.FileOf(directory)}', the stop asked of a run, could not be removed: it is in use.", harness.StandardError.ToString(), StringComparison.Ordinal);
@@ -859,7 +907,7 @@ public sealed class RunStopTests
         var watch = stops.Watch(directory, "test", TestContext.Current.CancellationToken);
         stops.Ask(directory);
 
-        await watch.EndAsync();
+        await watch.EndAsync(stopped: false);
 
         Assert.False(File.Exists(RunStops.FileOf(directory)), "a request asked before the work ended was left asked");
 
@@ -879,8 +927,11 @@ public sealed class RunStopTests
     }
 
     /// <summary>
-    /// A stop the watch took that no leg saw - each had ended as it was taken - is taken back: the run's record of it
-    /// goes, said, so whoever asked hears that nothing was stopped; one never taken is nothing to take back.
+    /// A stop the watch took that no leg saw - each had ended as it was taken - is taken back as the watch ends: the run's
+    /// record of it goes, said, so whoever asked hears that nothing was stopped; one never taken is nothing to take back, and
+    /// one the run ended by stays. Held here, on the watch, and by no row through the service where every leg passed: nothing
+    /// a row can act on runs between the legs' executor's last look at the stop and the end of the watch. Red where the end
+    /// of the run's work does not decide it.
     /// </summary>
     [Fact]
     public async Task AStopNoLegSaw_IsTakenBack_AndWhoeverAskedHearsNothingWasStopped()
@@ -896,21 +947,31 @@ public sealed class RunStopTests
 
         Assert.NotNull(watch.Taken);
 
-        await watch.EndAsync();
-        watch.TakeBackUnseen();
+        await watch.EndAsync(stopped: false);
 
         Assert.Null(watch.Taken);
         Assert.False(File.Exists(RunStops.TakenFileOf(directory)));
         Assert.False(stops.TakenBack(directory, "test"), "a stop no leg saw was still said taken");
-        Assert.Contains("test: WARN - Every leg had ended as the stop was taken: nothing was stopped, and the run's record of the stop is taken back.", harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Contains("test: WARN - The run ended on its own as the stop was taken: nothing was stopped, and the run's record of the stop is taken back.", harness.StandardError.ToString(), StringComparison.Ordinal);
 
         var untaken = stops.Watch(directory, "test", TestContext.Current.CancellationToken);
-        await untaken.EndAsync();
-        untaken.TakeBackUnseen();
+        await untaken.EndAsync(stopped: false);
         await untaken.EndThenAsync(() => Task.CompletedTask);
 
-        Assert.Single(harness.StandardError.ToString().Split("Every leg had ended", StringSplitOptions.None).Skip(1));
+        Assert.Equal(1, Occurrences(harness.StandardError.ToString(), "The run ended on its own"));
         await watch.EndThenAsync(() => Task.CompletedTask);
+
+        stops.Ask(directory);
+        var seen = stops.Watch(directory, "test", TestContext.Current.CancellationToken);
+        await seen.EndAsync(stopped: true);
+
+        // Ended by the stop once, it stays so, whatever ends the watch again.
+        await seen.EndAsync(stopped: false);
+        await seen.EndThenAsync(() => Task.CompletedTask);
+
+        Assert.NotNull(seen.Taken);
+        Assert.True(stops.TakenBack(directory, "test"), "the stop the run ended by was taken back");
+        Assert.Equal(1, Occurrences(harness.StandardError.ToString(), "The run ended on its own"));
     }
 
     /// <summary>A request that does not read as one is said, removed, and stops nothing: no run is stopped on a record nobody can say who wrote.</summary>
@@ -969,7 +1030,7 @@ public sealed class RunStopTests
         }
 
         identity.Gone = true;
-        var outcome = await stopping.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var outcome = await stopping.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
 
@@ -1002,6 +1063,12 @@ public sealed class RunStopTests
 
         Assert.Equal("pid 7", stops.Asker(new RunStopRequest(RunStopRequest.Version, DateTimeOffset.UnixEpoch, Environment.MachineName, 7)));
         Assert.Equal("pid 7 on another machine", stops.Asker(new RunStopRequest(RunStopRequest.Version, DateTimeOffset.UnixEpoch, "another-machine", 7)));
+        Assert.Equal(
+            "pid 7 in another system",
+            stops.Asker(new RunStopRequest(RunStopRequest.Version, DateTimeOffset.UnixEpoch, harness.Identity.CurrentMachine, 7, null) { System = "another-system" }));
+        Assert.Equal(
+            "pid 7",
+            stops.Asker(new RunStopRequest(RunStopRequest.Version, DateTimeOffset.UnixEpoch, "a-name-this-machine-once-had", 7, null) { System = harness.Identity.CurrentSystem }));
     }
 
     /// <summary>
@@ -1070,7 +1137,7 @@ public sealed class RunStopTests
 
         Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
         Assert.EndsWith(") has ended without giving up its records, so there is nothing to stop; its claim could not be released, as said above", outcome.Message, StringComparison.Ordinal);
-        Assert.Contains($"Its owner file '{LogOwnership.OwnerFile(directory)}' could not be removed: it is in use", harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Contains($"Its owner file '{LogOwnership.OwnerFile(directory)}' could not be removed: it is in use.", harness.StandardError.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(LogOwnership.OwnerFile(directory)));
     }
 
@@ -1107,7 +1174,7 @@ public sealed class RunStopTests
             TimeSpan.FromMinutes(5),
             interrupt.Token);
 
-        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(30), token);
+        await waiting.Task.WaitAsync(TestBound.Hang, token);
         await interrupt.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ending);
@@ -1116,9 +1183,9 @@ public sealed class RunStopTests
     /// <summary>Moves the clock past the watch's wait, once it waits, and returns once it waits again: it has looked again.</summary>
     private static async Task LookedAgainAsync(TimerClock clock)
     {
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         clock.Advance(StopCadence.PollEvery);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
     }
 
     /// <summary>Moves the clock past the watch's wait and returns once the look that follows has stopped the run.</summary>
@@ -1128,9 +1195,9 @@ public sealed class RunStopTests
 
         using (watch.Stopping.Register(() => stopped.TrySetResult()))
         {
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
             clock.Advance(StopCadence.PollEvery);
-            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await stopped.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         }
     }
 
@@ -1203,6 +1270,8 @@ public sealed class RunStopTests
 
         public string CurrentMachine => inner.CurrentMachine;
 
+        public string CurrentSystem => inner.CurrentSystem;
+
         public string? Current => inner.Current;
 
         public bool IsAlive(int processId, string? stamp) => processId == recorded ? !Gone : inner.IsAlive(processId, stamp);
@@ -1248,6 +1317,8 @@ public sealed class RunStopTests
         public int CurrentId => inner.CurrentId;
 
         public string CurrentMachine => inner.CurrentMachine;
+
+        public string CurrentSystem => inner.CurrentSystem;
 
         public string? Current => inner.Current;
 

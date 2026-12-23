@@ -40,16 +40,18 @@ public readonly record struct FlowValue
     /// <summary>
     /// A value as the run holds it: a scalar, a JSON array or object, or the missing marker. A list or an object is
     /// copied whole as it is taken, so the value is the run's own and nothing that keeps the JSON it was made of - a
-    /// step's output, a runner given its work item - changes it after.
+    /// step's output, a runner given its work item - changes it after. Names the engine hands a step are kept as they are
+    /// asked (<see cref="FlowNames"/>), never copied: no expression reads such a value.
     /// </summary>
     public static FlowValue Of(object? value) => value switch
     {
         null => Null,
         Nothing marker when ReferenceEquals(marker, NothingAtAll) => Missing,
         bool or long or double or string => new FlowValue(value),
-        JsonArray or JsonObject => new FlowValue(((JsonNode)value).DeepClone()),
+        JsonArray or JsonObject => new FlowValue(Copied((JsonNode)value)),
         JsonValue scalar when AsScalar(scalar) is { } plain => new FlowValue(plain),
-        _ => throw new ArgumentOutOfRangeException(nameof(value), value, "A value the engine reads is a scalar, a JSON array or a JSON object."),
+        FlowNames => new FlowValue(value),
+        _ => throw new ArgumentOutOfRangeException(nameof(value), value, "A value the engine reads is a scalar, a JSON array, a JSON object or names it hands a step."),
     };
 
     private readonly object? _value;
@@ -58,6 +60,12 @@ public readonly record struct FlowValue
     {
         _value = value;
     }
+
+    /// <summary>
+    /// The list or the object this value holds, as the run holds it - no copy: for a reader that only looks down it and hands
+    /// none of it on (<see cref="FlowItemLogs"/>), so what it passes is never copied; null for every other value.
+    /// </summary>
+    internal JsonNode? Held => _value as JsonNode;
 
     /// <summary>Whether this value is Missing: the value of a name that reads nothing.</summary>
     public bool IsMissing => _value is Nothing;
@@ -96,15 +104,16 @@ public readonly record struct FlowValue
 
     /// <summary>
     /// This value as a list, where it is one - a copy, so what changes it changes nothing the run holds; anything else -
-    /// Missing and null among them - refuses the read, for <c>any(...)</c> looks into a list.
+    /// Missing and null among them - refuses the read, for a list is read there.
     /// </summary>
     /// <param name="written">The value as the expression wrote it, named in the refusal.</param>
-    public JsonArray AsList(string written) => AsList(() => written);
+    public JsonArray AsList(string written) => AsList(() => written, "a list is read there");
 
-    /// <summary><inheritdoc cref="AsList(string)"/> The value as written is made only where the read is refused.</summary>
+    /// <summary>This value as a list, as <see cref="AsList(string)"/> reads it, for <paramref name="reads"/>. The value as written is made only where the read is refused.</summary>
     /// <param name="written">Writes the value as the expression wrote it, for the refusal.</param>
-    public JsonArray AsList(Func<string> written)
-        => _value is JsonArray list ? (JsonArray)list.DeepClone() : throw new UnresolvedReadException($"'{written()}' is {InWords()}, and any looks into a list");
+    /// <param name="reads">What reads a list there, as the refusal says it.</param>
+    public JsonArray AsList(Func<string> written, string reads)
+        => _value is JsonArray list ? (JsonArray)Copied(list) : throw new UnresolvedReadException($"'{written()}' is {InWords()}, and {reads}");
 
     /// <summary>
     /// This value as a scalar, where it is one or is <see langword="null"/>: a comparison compares two scalars, or null,
@@ -118,15 +127,13 @@ public readonly record struct FlowValue
     public object? AsScalar(Func<string> written)
         => IsScalar ? _value : throw new UnresolvedReadException($"'{written()}' is {InWords()}, and a comparison compares two scalars, or null");
 
-    /// <summary>The value under <paramref name="key"/>, where this is an object that holds it; Missing otherwise.</summary>
+    /// <summary>The value under <paramref name="key"/>, where this is an object that holds it; Missing otherwise - one step by the one rule of a step down a value (<see cref="FlowDown.Through"/>).</summary>
     /// <param name="key">A member's name.</param>
-    public FlowValue Member(string key)
-        => _value is JsonObject map && map.ContainsKey(key) ? Of(map[key]) : Missing;
+    public FlowValue Member(string key) => FlowDown.Through(this, [new FlowExpression.Segment(key, null)], 0);
 
-    /// <summary>The value at <paramref name="index"/>, where this is a list long enough; Missing otherwise.</summary>
+    /// <summary>The value at <paramref name="index"/>, where this is a list long enough; Missing otherwise - one step by the one rule of a step down a value (<see cref="FlowDown.Through"/>).</summary>
     /// <param name="index">A place in the list, from 0.</param>
-    public FlowValue At(int index)
-        => _value is JsonArray { Count: > 0 } list && index >= 0 && index < list.Count ? Of(list[index]) : Missing;
+    public FlowValue At(int index) => FlowDown.Through(this, [new FlowExpression.Segment(null, index)], 0);
 
     /// <summary>
     /// Whether two scalars are one: null equals only null, numbers compare as numbers however each is written, texts
@@ -147,12 +154,25 @@ public readonly record struct FlowValue
             _ => false,
         };
 
+    /// <summary>
+    /// The names this value holds, where it holds names: those the engine handed (<see cref="FlowNames"/>), or the texts of a
+    /// list; null for any other value.
+    /// </summary>
+    public FlowNames? AsNames()
+        => _value switch
+        {
+            FlowNames names => names,
+            JsonArray list => FlowNames.Of([.. list.Select(name => name is JsonValue value && value.TryGetValue<string>(out var text) ? text : null).OfType<string>()]),
+            _ => null,
+        };
+
     /// <summary>The value as JSON, as the run holds it; <see langword="null"/> for Missing.</summary>
     public JsonNode? ToNode()
         => _value switch
         {
             null or Nothing => null,
-            JsonNode node => node.DeepClone(),
+            JsonNode node => Copied(node),
+            FlowNames names => new JsonArray([.. names.All.Select(name => (JsonNode?)name)]),
             bool truth => JsonValue.Create(truth),
             long whole => JsonValue.Create(whole),
             double fraction => JsonValue.Create(fraction),
@@ -168,10 +188,36 @@ public readonly record struct FlowValue
         bool => "a boolean",
         long or double => "a number",
         string => "a text",
-        JsonArray => "a list",
+        JsonArray or FlowNames => "a list",
         JsonObject => "an object",
         _ => "a value",
     };
+
+    /// <summary>
+    /// <paramref name="node"/> copied whole: a step for each of its nodes in a count that takes copies (<see cref="Work.CountsCopies"/>),
+    /// so a row pins a walk that copies nothing it passes.
+    /// </summary>
+    private static JsonNode Copied(JsonNode node)
+    {
+        if (Work.CountsCopies)
+        {
+            var pending = new Stack<JsonNode?>([node]);
+
+            while (pending.TryPop(out var next))
+            {
+                Work.Step();
+
+                IEnumerable<JsonNode?> held = next switch { JsonObject map => map.Select(member => member.Value), JsonArray list => list, _ => [] };
+
+                foreach (var inner in held)
+                {
+                    pending.Push(inner);
+                }
+            }
+        }
+
+        return node.DeepClone();
+    }
 
     /// <summary>A JSON value as one of the scalars the engine reads, or <see langword="null"/> where it holds none.</summary>
     private static object? AsScalar(JsonValue scalar)

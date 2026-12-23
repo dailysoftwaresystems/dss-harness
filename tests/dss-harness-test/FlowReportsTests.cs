@@ -269,7 +269,7 @@ public sealed class FlowReportsTests
                 new FlowStepRecord("rounds#1.items[0].class-closure", "class-closure", false, "Done", 1, 1, [], [], Type: "class-closure", Output: Checked("""[{"class":"c-rate","claim":"named a case: one format"}]""")),
                 new FlowStepRecord("rounds#1.items[1].class-closure", "class-closure", false, "Done", 1, 1, [], [], Type: "class-closure", Output: Checked("""[{"class":"c-frame","claim":"the frame is decided once"}]""")),
                 new FlowStepRecord("rounds#1.items[0].fix#1.route", "route", false, "Done", 1, 1, [], [], Type: "route-findings", Output: JsonNode.Parse("""{"rework":[],"homeAudit":[],"reopened":[{"class":"c-rate","rounds":1}]}""")),
-                new FlowStepRecord("rounds#1.items[0].fix#1.revise.reclass-closure", "reclass-closure", false, "Done", 1, 1, [], [], Type: "class-closure", Output: Checked(RateRecord, """[{"class":"c-rate","path":"src/Rates/Home.cs","touches":6}]""")),
+                new FlowStepRecord("rounds#1.items[0].fix#1.revise.reclass-closure", "reclass-closure", false, "Done", 1, 1, [], [], Type: "class-closure", Output: Checked(RateRecord, """[{"class":"c-rate","path":"src/Rates/Home.cs","touches":2}]""")),
                 new FlowStepRecord("rounds#1.items[0].fix#2.route", "route", false, "Done", 1, 2, [], [], Type: "route-findings", Output: JsonNode.Parse("""{"rework":[],"homeAudit":[],"reopened":[{"class":"c-rate","rounds":2}]}""")),
                 new FlowStepRecord("rounds#1.items[0].fix#3.route", "route", false, "Failed", 1, 1, [], [], Type: "route-findings", Output: JsonNode.Parse("""{"rework":[],"homeAudit":[],"reopened":[{"class":"c-rate","rounds":9}]}""")),
                 new FlowStepRecord("rounds#1.items[2].class-closure", "class-closure", false, "Skipped", 1, 1, [], [], Type: "class-closure", Output: Checked("""[{"class":"c-skip","claim":"never judged"}]""")),
@@ -300,10 +300,10 @@ public sealed class FlowReportsTests
             [
                 "- 'c-rate': the rate holds over every format",
                 "- 'c-frame': the frame is decided once",
-                "- item 'rounds#1.items[0]': 2 review round(s), 1 home audit(s), classes 'c-rate' (1 site(s) consolidated, 2 deleted, 4 cell(s) pinned, 2 neighbour(s) measured, 1 unmeasured, sent back 2 time(s), home audited)",
-                "- item 'rounds#1.items[1]': 0 review round(s), 0 home audit(s), classes 'c-frame' (0 site(s) consolidated, 0 deleted, 0 cell(s) pinned, 0 neighbour(s) measured, 0 unmeasured, sent back 0 time(s))",
-                "- 'c-rate', reopened 2 time(s)",
-                "- 'c-rate' home 'src/Rates/Home.cs', touched 6 time(s)",
+                "- item 'rounds#1.items[0]': 2 review round(s), 1 home audit(s), classes 'c-rate' (1 site(s) consolidated, 2 deleted, 4 cell(s) pinned, 2 neighbour(s) measured, 1 unmeasured, sent back twice, home audited)",
+                "- item 'rounds#1.items[1]': 0 review round(s), 0 home audit(s), classes 'c-frame' (0 site(s) consolidated, 0 deleted, 0 cell(s) pinned, 0 neighbour(s) measured, 0 unmeasured, never sent back)",
+                "- 'c-rate', reopened twice",
+                "- 'c-rate' home 'src/Rates/Home.cs', touched twice",
                 "- issue 'nx-1' a broken parser: fixed in a later round, by 'rounds#2.items[0]'",
                 "- issue 'nx-2' a stale document: next round, not settled",
             ],
@@ -328,7 +328,7 @@ public sealed class FlowReportsTests
                 "hotspots:rounds#1.items[0]:c-rate:src/Rates/Home.cs",
             ],
             new[] { "classesClosed", "classesReopened", "hotspots" }.SelectMany(list => document[list]!.AsArray().Select(row => row!["id"]!.GetValue<string>())));
-        Assert.Contains("\n- classReopenedTwice#1: 'c-rate' of agent 'a1' was reopened 2 times\n", report, StringComparison.Ordinal);
+        Assert.Contains("\n- classReopenedTwice#1: 'c-rate' of agent 'a1' was reopened twice\n", report, StringComparison.Ordinal);
         Assert.DoesNotContain("c-plan", report, StringComparison.Ordinal);
         Assert.DoesNotContain("c-skip", report, StringComparison.Ordinal);
         Assert.DoesNotContain("an answer no check judged", report, StringComparison.Ordinal);

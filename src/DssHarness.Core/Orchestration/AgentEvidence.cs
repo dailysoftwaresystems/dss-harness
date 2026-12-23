@@ -1,6 +1,7 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration;
@@ -16,8 +17,28 @@ public sealed record EvidenceFound(IReadOnlyDictionary<string, string> Files, IR
 /// <summary>What keeping an agent's evidence did.</summary>
 /// <param name="Kept">Every file kept, relative to the worktree, with the digest its copy was proved against.</param>
 /// <param name="Linked">The roots, and files under them, that are links: neither kept nor deleted.</param>
-/// <param name="Problem">Why the evidence cannot be relied on as kept, and nothing of it is left kept; null where every file is.</param>
-public sealed record EvidenceKept(IReadOnlyDictionary<string, string> Kept, IReadOnlyList<string> Linked, string? Problem);
+/// <param name="Problem">
+/// Why the evidence cannot be relied on as kept, nothing of it left kept, and the code a deletion it stops ends in, as one
+/// value; <see langword="null"/> where every file is kept. So no answer says a problem with no code, or a code with none.
+/// </param>
+public sealed record EvidenceKept(IReadOnlyDictionary<string, string> Kept, IReadOnlyList<string> Linked, EvidenceUnkept? Problem);
+
+/// <summary>Why kept evidence cannot be relied on, and the code a deletion it stops ends in.</summary>
+/// <param name="Why">Why the evidence cannot be relied on as kept, in the words a deletion's refusal says after its own.</param>
+/// <param name="Code">
+/// The code a deletion it stops ends in: a file failure the keeping met in its own (<see cref="KnownCauses.UnplacedCode"/>,
+/// <see cref="HarnessExit.FileFailed"/>), a stop as one (<see cref="HarnessExit.Cancelled"/>), and a keeping into the tree
+/// about to go, or of files that moved since they were measured, as work that failed (<see cref="HarnessExit.CommandFailed"/>).
+/// Never success: a problem is said in a code that ends a deletion it stops.
+/// </param>
+/// <exception cref="ArgumentException"><paramref name="Code"/> is success, which no problem is said in.</exception>
+public sealed record EvidenceUnkept(string Why, int Code)
+{
+    /// <inheritdoc cref="EvidenceUnkept" path="/param[@name='Code']"/>
+    public int Code { get; } = Code != HarnessExit.Success
+        ? Code
+        : throw new ArgumentException($"Evidence that cannot be relied on as kept is said in the code of success: {Why}");
+}
 
 /// <summary>What deleting the kept originals did.</summary>
 /// <param name="Left">Each original left, with why: changed since it was kept, or one that could not be deleted.</param>
@@ -75,6 +96,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
     /// <param name="measured">What the roots held when the command measured them, before anything was written; null where nothing was measured before.</param>
     /// <param name="destination">A directory that does not exist yet, outside the worktree.</param>
     /// <param name="cancellationToken">Stops it before a copy is put in place.</param>
+    /// <exception cref="UntoldPathException">Where a root leads cannot be told past a place, which is named: never kept as evidence that could not be read.</exception>
     public async Task<EvidenceKept> KeepAsync(
         string worktree,
         IReadOnlyList<string> roots,
@@ -83,7 +105,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
         CancellationToken cancellationToken)
     {
         var comparison = _platform.PathComparison;
-        string? problem;
+        EvidenceUnkept? problem;
         var kept = new SortedDictionary<string, string>(StringComparer.Ordinal);
         IReadOnlyList<string> linked = [];
 
@@ -92,7 +114,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
             // A copy into the tree about to be removed is a copy into nothing, reported as kept.
             if (PathContainment.IsInsideOrSame(_fileSystem.ResolveLinks(worktree), _fileSystem.ResolveLinks(destination), comparison))
             {
-                return new EvidenceKept(new Dictionary<string, string>(), [], $"'{destination}' is inside '{worktree}', which is about to be removed, so nothing can be kept there");
+                return new EvidenceKept(new Dictionary<string, string>(), [], new EvidenceUnkept($"'{destination}' is inside '{worktree}', which is about to be removed, so nothing can be kept there", HarnessExit.CommandFailed));
             }
 
             var found = Walk(worktree, roots);
@@ -112,11 +134,15 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
                 .Order(StringComparer.Ordinal)
                 .ToList();
 
-            problem = moved.Count > 0 ? $"{ReportText.Counted(moved.Count, "file")} are gone or changed in the worktree since it was measured: {Names.Line(moved, $"the evidence roots of '{worktree}'")}" : null;
+            problem = moved.Count > 0
+                ? new EvidenceUnkept($"{ReportText.Counted(moved.Count, "file")} are gone or changed in the worktree since it was measured: {Names.Line(moved, $"the evidence roots of '{worktree}'")}", HarnessExit.CommandFailed)
+                : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex))
         {
-            problem = ex is OperationCanceledException ? "keeping it was interrupted" : $"the evidence could not be read, copied or proved: {ex.Message.TrimEnd('.')}";
+            problem = new EvidenceUnkept(
+                KnownCauses.Stop(ex) ? "keeping it was interrupted" : $"the evidence could not be read, copied or proved: {ex.Message.TrimEnd('.')}",
+                KnownCauses.CodeOfWhatStopped(ex));
         }
 
         if (problem is null)
@@ -124,7 +150,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
             return new EvidenceKept(new Dictionary<string, string>(kept, StringComparer.Ordinal), linked, null);
         }
 
-        return new EvidenceKept(new Dictionary<string, string>(), linked, TakeBack(destination) is { } left ? $"{problem}; and {left}" : problem);
+        return new EvidenceKept(new Dictionary<string, string>(), linked, TakeBack(destination) is { } left ? problem with { Why = ReportText.Clauses([problem.Why, left]) } : problem);
     }
 
     /// <summary>What the roots hold, as <see cref="WorktreeEvidence"/> finds it; a root that cannot be read raises, never read as empty.</summary>
@@ -169,7 +195,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
                     left.Add($"{relative} (changed since it was kept)");
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 left.Add($"{relative} ({ex.Message.TrimEnd('.')})");
             }
@@ -186,7 +212,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
             _fileSystem.DeleteDirectory(destination);
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"what was copied to '{destination}' could not be taken back: {ex.Message.TrimEnd('.')}";
         }

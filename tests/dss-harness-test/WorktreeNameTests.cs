@@ -245,6 +245,35 @@ public sealed class PathBudgetTests
         Assert.Contains("No name fits", result.Describe(directory), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A refusal names the longest reserve that lets the path fit, where one does: none where the path fits already, where
+    /// what counts beside the reserve is too long of itself, and where nothing of the reserve would be left.
+    /// </summary>
+    [Fact]
+    public void TheReserveThatFits_IsNamed_OnlyWhereOneDoes()
+    {
+        var settings = new WorktreeSettings { PathBudgetReserve = Reserve };
+        var directory = DirectoryOf(parentLength: 69, nameLength: 12);
+        PathBudgetResult Of(string at, int reserve, int beside = 0) => Budget(Limit).Check(at, Math.Max(beside, reserve), Margin);
+
+        // 82 + separator + 163 + 20 = 266, seven past the 259 a path may be.
+        Assert.Equal(156, PathReserve.Fits(settings, Of(directory, Reserve), reserve => Of(directory, reserve)));
+        Assert.Equal(
+            " 163 of those characters are worktrees.pathBudgetReserve, the longest path a build makes below its build directory: where no "
+            + "build of yours makes one longer than 156, set it to 156 in config.json, and this fits.",
+            PathReserve.Mend(settings, Of(directory, Reserve), reserve => Of(directory, reserve)));
+
+        // A tracked file one character deeper than the reserve that would fit keeps the path too long whatever the reserve.
+        Assert.Null(PathReserve.Fits(settings, Of(directory, Reserve, beside: 157), reserve => Of(directory, reserve, beside: 157)));
+        Assert.Equal(string.Empty, PathReserve.Mend(settings, Of(directory, Reserve, beside: 157), reserve => Of(directory, reserve, beside: 157)));
+
+        var deep = DirectoryOf(parentLength: 240, nameLength: 5);
+        Assert.Null(PathReserve.Fits(settings, Of(deep, Reserve), reserve => Of(deep, reserve)));
+
+        var near = DirectoryOf(parentLength: 20, nameLength: 5);
+        Assert.Null(PathReserve.Fits(settings, Of(near, Reserve), reserve => Of(near, reserve)));
+    }
+
     [Fact]
     public void Check_IsUnbounded_WhereThePlatformHasNoLimit()
     {

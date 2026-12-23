@@ -122,6 +122,7 @@ public sealed class AffectedProof(
                 + $"sent here as host '{host}', and is not proved here.");
         }
 
+        var forcing = await _legRuns.ForcingAsync(request.Directory, request.ForceLock, runId, cancellationToken).ConfigureAwait(false);
         var context = await _contextLoader.LoadAsync(request.Directory, cancellationToken).ConfigureAwait(false);
         var arms = await _listings.ReadAsync(context, request.ArmNames, CommandName, cancellationToken, sweeps: false).ConfigureAwait(false);
         var records = Path.Combine(context.Layout.RunDirectory(runId.Value), RecordsDirectoryName);
@@ -133,7 +134,7 @@ public sealed class AffectedProof(
             .ExecuteAsync(
                 CommandName,
                 runId,
-                new LegRunRequest(request.Directory, request.LegNames, request.ForceLock, request.Json, UseStaged: false, Time: false, Here: null)
+                new LegRunRequest(request.Directory, request.LegNames, forcing, request.Json, UseStaged: false, Time: false, Here: null)
                 {
                     // Built and tested, as test builds and tests a leg.
                     Workload = new LegWorkload(Build: true, Test: true, []),
@@ -236,8 +237,8 @@ public sealed class AffectedProof(
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return test.Full
-            + (test.Source is { } source && source != test.Full ? $" in '{source}'" : string.Empty)
+        return test.Joined
+            + (test.Source is { } source && source != test.Joined ? $" in '{source}'" : string.Empty)
             + (test.Project is { } project ? $" of project '{project}'" : string.Empty);
     }
 
@@ -252,8 +253,8 @@ public sealed class AffectedProof(
     /// pass or failure its reports say, a process of it crashed, it failed with no red test read, or a red test names no
     /// unit its runner lists it by (a hook's failure) - and where each test the arm's C rows name reddened. Then every
     /// red test must have run in the selected run (<see cref="RedOutside"/>): caught where each did, missed otherwise,
-    /// each such test named with where the graph knows it. A selection of nothing - the changes reach no test and leave
-    /// none in doubt, and no unit is named (<see cref="AffectedLeg.ReachedNothing"/>) - ran no test, and every red one is
+    /// each such test named with where the graph knows it. A selection of nothing - the changes reach no test and
+    /// no unit is named (<see cref="AffectedLeg.ReachedNothing"/>) - ran no test, and every red one is
     /// outside it: the proof selects as the flow selects, through the one owner of it beneath both.
     /// </summary>
     /// <param name="arm">The arm's id.</param>
@@ -285,7 +286,7 @@ public sealed class AffectedProof(
             Listed = chose.Whole || chose.ReachedNothing ? null : chose.Listed,
             Selected = chose.Names,
             WholeBecause = chose.WholeBecause,
-            Red = [.. reported.Where(test => test.Red).Select(test => test.Full).Distinct(StringComparer.Ordinal)],
+            Red = [.. reported.Where(test => test.Red).Select(test => test.Joined).Distinct(StringComparer.Ordinal)],
             SelectedSeconds = selected.TestCount is null ? null : selected.CommandTime.TotalSeconds,
             WholeSeconds = whole is { TestCount: not null } ? whole.CommandTime.TotalSeconds : null,
         };
@@ -366,7 +367,7 @@ public sealed class AffectedProof(
             return proved with { Detail = $"{ReportText.Counted(proved.Red.Count, "test")} reddened, each run by the selection" };
         }
 
-        var known = ask.Answer.Known.Concat(ask.Answer.Tests.Select(reach => reach.Test)).Concat(ask.Answer.DoubtTests.Select(reach => reach.Test))
+        var known = ask.Answer.Known.Concat(ask.Answer.Tests.Select(reach => reach.Test))
             .GroupBy(test => Comparable(test.Qualified), StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
@@ -380,7 +381,7 @@ public sealed class AffectedProof(
             [
                 .. outside.Select(test => new ProofMiss(
                     Said(test),
-                    known.TryGetValue(Comparable(test.Full), out var held) ? $"'{held.Path}' line {held.Start.ToString(CultureInfo.InvariantCulture)}" : null)),
+                    known.TryGetValue(Comparable(test.Joined), out var held) ? $"'{held.Path}' line {held.Start.ToString(CultureInfo.InvariantCulture)}" : null)),
             ],
             Reached = [.. ask.Answer.Tests.Select(reach => new ProofReach(reach.Test.Qualified, [.. reach.Path.Select(step => $"{step.Name} {step.Said}".Trim())]))],
         };
@@ -396,7 +397,7 @@ public sealed class AffectedProof(
     private sealed class Proving(AffectedProof owner, HarnessContext context, SweepArms arms, string records, RunId runId)
     {
         /// <summary>The proof's own graph, under its records: the tree's base, and a view of each leg's copy.</summary>
-        private readonly OrchestratorLayout _proofGraph = new($"{CommandName}-{runId.Value}", records);
+        private readonly OrchestratorLayout _proofGraph = OrchestratorLayout.RecordLessGraph($"{CommandName}-{runId.Value}", records);
 
         /// <summary>Proves one leg: each arm its scope gives it, in the registry's order.</summary>
         public async Task<LegEntry> LegAsync(LegWork work, CancellationToken cancellationToken)
@@ -562,9 +563,10 @@ public sealed class AffectedProof(
                 arm.Id,
                 made,
                 Path.Combine(kept, "sides"),
+                AffectedRunners.StartPrograms(context.Config, leg.HostTreeRoot, owner._fileSystem),
                 cancellationToken).ConfigureAwait(false);
 
-            owner._fileSystem.WriteAllTextAtomic(Path.Combine(kept, OrchestratorLayout.AffectedAskFileName), JsonSerializer.Serialize(ask, ReportJson.Options));
+            owner._fileSystem.WriteAllTextAtomic(Path.Combine(kept, OrchestratorLayout.AffectedAskFileName), JsonSerializer.Serialize(ask, ReportJson.Options), cancellationToken);
 
             // The units the change selects, run as a work item's test step runs them: built first, then chosen among what
             // the leg's runner lists of the build.
@@ -602,8 +604,8 @@ public sealed class AffectedProof(
                     new TestLegsRequest { Directory = leg.HostTreeRoot, LegNames = [leg.Name], SkipBuild = true },
                     cancellationToken).ConfigureAwait(false);
 
-            var (ran, ranUnread) = Reported(selectedRun, leg.Name);
-            (IReadOnlyList<ReportedTest> reported, string? wholeUnread) = whole is null ? ([], null) : Reported(wholeRun, leg.Name);
+            var (ran, ranUnread) = Reported(owner._fileSystem, selectedRun, leg.Name);
+            (IReadOnlyList<ReportedTest> reported, string? wholeUnread) = whole is null ? ([], null) : Reported(owner._fileSystem, wholeRun, leg.Name);
 
             return Done(Judged(arm.Id, arm.Reds, ask, chose, selected, whole, ran, ranUnread, reported, wholeUnread));
 
@@ -611,47 +613,50 @@ public sealed class AffectedProof(
             {
                 var told = entry with { Records = kept };
 
-                owner._fileSystem.WriteAllTextAtomic(Path.Combine(kept, ArmDocumentName), JsonSerializer.Serialize(told, ReportJson.Options));
+                owner._fileSystem.WriteAllTextAtomic(Path.Combine(kept, ArmDocumentName), JsonSerializer.Serialize(told, ReportJson.Options), cancellationToken);
 
                 return told;
             }
         }
+    }
 
-        /// <summary>
-        /// Every test the reports a run of the leg wrote name, and every source file they say was loaded, each report read
-        /// whole as far as it reads; and why none read, where none did.
-        /// </summary>
-        private (IReadOnlyList<ReportedTest> Tests, string? Why) Reported(string runDirectory, string leg)
+    /// <summary>
+    /// Every test the reports a run of the leg wrote name, and every source file they say was loaded, each report read
+    /// whole as far as it reads; and why none read, where none did.
+    /// </summary>
+    /// <param name="fileSystem">Reads them.</param>
+    /// <param name="runDirectory">The run's records.</param>
+    /// <param name="leg">The leg, by its name.</param>
+    internal static (IReadOnlyList<ReportedTest> Tests, string? Why) Reported(IFileSystem fileSystem, string runDirectory, string leg)
+    {
+        var directory = new LegRecords(runDirectory, leg).Under(TestResults.DirectoryName);
+        var told = new List<ReportedTest>();
+        var problems = new List<string>();
+
+        if (!fileSystem.IsDirectoryOrUnlooked(directory))
         {
-            var directory = new LegRecords(runDirectory, leg).Under(TestResults.DirectoryName);
-            var told = new List<ReportedTest>();
-            var problems = new List<string>();
-
-            if (!owner._fileSystem.DirectoryExists(directory))
-            {
-                return (told, $"'{directory}' is not there");
-            }
-
-            foreach (var file in owner._fileSystem.EnumerateFiles(directory, recursive: true).Order(StringComparer.Ordinal))
-            {
-                var tests = new List<ReportedTest>();
-
-                try
-                {
-                    if (ResultFiles.ReadTests(() => owner._fileSystem.OpenRead(file), tests.Add) is { } problem)
-                    {
-                        problems.Add($"'{file}': {problem}");
-                    }
-                }
-                catch (IOException ex)
-                {
-                    problems.Add($"'{file}': {ex.Message}");
-                }
-
-                told.AddRange(tests);
-            }
-
-            return (told, problems.Count > 0 ? string.Join("; ", problems) : told.Count == 0 ? $"no file under '{directory}' names a test" : null);
+            return (told, $"'{directory}' is not there");
         }
+
+        foreach (var file in fileSystem.EnumerateFiles(directory, recursive: true).Order(StringComparer.Ordinal))
+        {
+            var tests = new List<ReportedTest>();
+
+            try
+            {
+                if (ResultFiles.ReadTests(() => fileSystem.OpenRead(file), tests.Add) is { } problem)
+                {
+                    problems.Add($"'{file}': {problem}");
+                }
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                problems.Add($"'{file}': {ex.Message}");
+            }
+
+            told.AddRange(tests);
+        }
+
+        return (told, problems.Count > 0 ? ReportText.Apart(problems) : told.Count == 0 ? $"no file under '{directory}' names a test" : null);
     }
 }

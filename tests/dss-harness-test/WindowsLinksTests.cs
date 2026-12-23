@@ -60,7 +60,7 @@ public sealed class WindowsLinksTests
     {
         foreach (var tag in new[] { Junction, SymbolicLink })
         {
-            Assert.Equal(new LinkTarget(path, Enum.Parse<LinkTargetKind>(kind)) with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, said), "way"));
+            Assert.Equal(new LinkTarget(path, Enum.Parse<LinkTargetKind>(kind)) with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, said), WalkedPath.Whole("way")));
         }
     }
 
@@ -92,13 +92,13 @@ public sealed class WindowsLinksTests
     [InlineData("a/b:c", nameof(LinkTargetKind.NoPlace))]
     public void APathFromWhereTheLinkIs_IsSaidSoByTheLink_AndNeverByAJunction(string said, string kind)
     {
-        Assert.Equal(new LinkTarget(said, Enum.Parse<LinkTargetKind>(kind)), WindowsLinks.Parse(Data(SymbolicLink, said, flags: 1), Link));
+        Assert.Equal(new LinkTarget(said, Enum.Parse<LinkTargetKind>(kind)), WindowsLinks.Parse(Data(SymbolicLink, said, flags: 1), WalkedPath.Whole(Link)));
 
         if (!said.StartsWith(@"\??\", StringComparison.Ordinal))
         {
             foreach (var tag in new[] { Junction, SymbolicLink })
             {
-                Assert.Equal(new LinkTarget(said, LinkTargetKind.NoPlace) with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, said), "way"));
+                Assert.Equal(new LinkTarget(said, LinkTargetKind.NoPlace) with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, said), WalkedPath.Whole("way")));
             }
         }
     }
@@ -123,7 +123,7 @@ public sealed class WindowsLinksTests
     {
         var taken = takenOnWindows && OperatingSystem.IsWindows();
 
-        Assert.Equal(new LinkTarget(names, taken ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, names, flags: 1), Link));
+        Assert.Equal(new LinkTarget(names, taken ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, names, flags: 1), WalkedPath.Whole(Link)));
 
         foreach (var tag in new[] { Junction, SymbolicLink })
         {
@@ -132,22 +132,25 @@ public sealed class WindowsLinksTests
                 ? new LinkTarget(@"\??\UNC\machine.invalid\share\" + names, LinkTargetKind.NoPlace)
                 : new LinkTarget(@"\\machine.invalid\share\" + names, LinkTargetKind.Whole);
 
-            Assert.Equal(drive with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, @"\??\C:\" + names), "way"));
-            Assert.Equal(share with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, @"\??\UNC\machine.invalid\share\" + names), "way"));
+            Assert.Equal(drive with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, @"\??\C:\" + names), WalkedPath.Whole("way")));
+            Assert.Equal(share with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, @"\??\UNC\machine.invalid\share\" + names), WalkedPath.Whole("way")));
         }
     }
 
     /// <summary>
     /// The one rule of a name taken for another is asked of what a link says where the walks make it whole - what it says
-    /// from where it is from the link's own directory, a drive's or a share's path from its root - and never from where this
-    /// process is. Windows makes a path whole below a share as on a drive, and takes nothing off a name below a path given
-    /// as it is (<c>\\?\</c>), so on Windows a link there that says a name with a dot at its end leads to it.
+    /// from where it is from the root of the link's own path, as the walks take its <c>..</c> off the link's directory by its
+    /// names, never past that root, so nothing of the directory's own names is read; a drive's or a share's path from its
+    /// root - and never from where this process is. Windows makes a path whole below a share as on a drive, and takes
+    /// nothing off a name below a path given as it is (<c>\\?\</c>), so on Windows a link there that says a name with a dot
+    /// at its end leads to it. Red where what a link says from where it is is told from the link's directory, whose text a
+    /// walk would make again for each link it reads.
     /// </summary>
     [Fact]
     public void WhatALinkSays_IsToldWhereTheWalksMakeItWhole_NeverFromWhereThisProcessIs()
     {
         var windows = OperatingSystem.IsWindows();
-        var link = windows ? @"\\?\C:\links\way" : "/links/way";
+        var link = WalkedPath.Whole(windows ? @"\\?\C:\links\way" : "/links/way");
         var asked = new List<(string Names, string Directory)>();
 
         bool Recorded(string names, string directory)
@@ -160,10 +163,10 @@ public sealed class WindowsLinksTests
         _ = WindowsLinks.Parse(Data(SymbolicLink, @"\??\C:\a\b."), link, Recorded);
         _ = WindowsLinks.Parse(Data(Junction, @"\??\UNC\machine.invalid\share\a\b."), link, Recorded);
 
-        Assert.Equal(new[] { (@"..\a.", windows ? @"\\?\C:\links" : "/links"), (@"a\b.", @"C:\"), (@"a\b.", @"\\machine.invalid\share") }, asked);
+        Assert.Equal(new[] { (@"..\a.", windows ? @"\\?\C:\" : "/"), (@"a\b.", @"C:\"), (@"a\b.", @"\\machine.invalid\share") }, asked);
 
-        Assert.Equal(new LinkTarget("a.", windows ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a.", flags: 1), @"\\machine.invalid\share\links\way"));
-        Assert.Equal(new LinkTarget("a.", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a.", flags: 1), @"\\?\C:\links\way"));
+        Assert.Equal(new LinkTarget("a.", windows ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a.", flags: 1), WalkedPath.Whole(@"\\machine.invalid\share\links\way")));
+        Assert.Equal(new LinkTarget("a.", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a.", flags: 1), WalkedPath.Whole(@"\\?\C:\links\way")));
     }
 
     /// <summary>
@@ -174,15 +177,15 @@ public sealed class WindowsLinksTests
     public void TheNameWindowsFollows_IsTheOneThatIsRead_AndNothingElseIsALink()
     {
         // A junction says a whole path as a symbolic link with a whole target does: the tag alone tells them apart, and is said.
-        Assert.Equal(new LinkTarget(@"C:\a", LinkTargetKind.Whole) with { Junction = true }, WindowsLinks.Parse(Data(Junction, @"\??\C:\a", shown: @"D:\shown"), "way"));
-        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 1, shown: "shown", shownFirst: true), Link));
-        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 0x8000_0001), Link));
+        Assert.Equal(new LinkTarget(@"C:\a", LinkTargetKind.Whole) with { Junction = true }, WindowsLinks.Parse(Data(Junction, @"\??\C:\a", shown: @"D:\shown"), WalkedPath.Whole("way")));
+        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 1, shown: "shown", shownFirst: true), WalkedPath.Whole(Link)));
+        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 0x8000_0001), WalkedPath.Whole(Link)));
 
         // Of a deduplicated file, of one a cloud service keeps, and of a link that only Linux follows.
         foreach (var tag in new[] { 0x80000013, 0x9000001A, 0xA000001D })
         {
-            Assert.Null(WindowsLinks.Parse(Data(tag, "a"), "way"));
-            Assert.Null(WindowsLinks.Parse(Data(tag, "a").AsSpan(0, 4), "way"));
+            Assert.Null(WindowsLinks.Parse(Data(tag, "a"), WalkedPath.Whole("way")));
+            Assert.Null(WindowsLinks.Parse(Data(tag, "a").AsSpan(0, 4), WalkedPath.Whole("way")));
         }
     }
 
@@ -196,7 +199,7 @@ public sealed class WindowsLinksTests
 
             foreach (var length in new[] { 0, 3, 4, (tag == Junction ? 16 : 20) - 1, whole.Length - 1 })
             {
-                Assert.Equal("What the link at 'way' keeps is cut short.", Assert.Throws<IOException>(() => WindowsLinks.Parse(whole.AsSpan(0, length), "way")).Message);
+                Assert.Equal("What the link at 'way' keeps is cut short.", Assert.Throws<IOException>(() => WindowsLinks.Parse(whole.AsSpan(0, length), WalkedPath.Whole("way"))).Message);
             }
 
             foreach (var (at, value) in new[] { (8, (ushort)2), (8, ushort.MaxValue), (10, (ushort)15), (10, ushort.MaxValue) })
@@ -204,11 +207,94 @@ public sealed class WindowsLinksTests
                 var changed = whole.ToArray();
 
                 BinaryPrimitives.WriteUInt16LittleEndian(changed.AsSpan(at), value);
-                Assert.Equal("What the link at 'way' keeps is cut short.", Assert.Throws<IOException>(() => WindowsLinks.Parse(changed, "way")).Message);
+                Assert.Equal("What the link at 'way' keeps is cut short.", Assert.Throws<IOException>(() => WindowsLinks.Parse(changed, WalkedPath.Whole("way"))).Message);
             }
 
-            Assert.Equal("The link at 'way' leads to what can be no path.", Assert.Throws<IOException>(() => WindowsLinks.Parse(Data(tag, "a\0b"), "way")).Message);
+            Assert.Equal("The link at 'way' leads to what can be no path.", Assert.Throws<IOException>(() => WindowsLinks.Parse(Data(tag, "a\0b"), WalkedPath.Whole("way"))).Message);
         }
+    }
+
+    /// <summary>
+    /// A link whose data could not be read is raised as the one reading of a failed Windows file call raises it
+    /// (<see cref="Win32Files.Failed"/>), naming it - a denial an <see cref="UnauthorizedAccessException"/>, a hold told as one
+    /// (<see cref="FileHolds.HeldElsewhere"/>) - and a path the system would not look up at once, whether the read or the look
+    /// again says so, a <see cref="PathTooLongException"/>, as <see cref="LinkPaths.TargetOf"/> promises, never taken for no
+    /// link. Only what says nothing is there - the error, or the look again - or that the entry is no link, is none.
+    /// </summary>
+    [Theory]
+    [InlineData(5, "link", "denied")]
+    [InlineData(32, "link", "held")]
+    [InlineData(206, "link", "too long")]
+    [InlineData(1, "too long", "too long")]
+    [InlineData(1, "gone", "none")]
+    [InlineData(1, "folder gone", "none")]
+    [InlineData(1, "no link", "none")]
+    [InlineData(2, "link", "none")]
+    [InlineData(4390, "link", "none")]
+    [SupportedOSPlatform("windows")]
+    public void ALinkWhoseDataCouldNotBeRead_IsRaisedAsTheOneReadingRaisesIt_AndOnlyNothingThereIsNone(int error, string look, string expected)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a link this way.");
+
+        Func<string, FileAttributes> attributesOf = look switch
+        {
+            "link" => _ => FileAttributes.Directory | FileAttributes.ReparsePoint,
+            "no link" => _ => FileAttributes.Directory,
+            "gone" => _ => throw new FileNotFoundException("nothing is there"),
+            "folder gone" => _ => throw new DirectoryNotFoundException("no folder is there"),
+            _ => _ => throw new PathTooLongException("the look is too long"),
+        };
+
+        var raised = Record.Exception(() => WindowsLinks.Unread(Link, error, attributesOf));
+
+        var read = raised switch
+        {
+            null => "none",
+            UnauthorizedAccessException => "denied",
+            PathTooLongException => "too long",
+            IOException refusal when FileHolds.HeldElsewhere(refusal) => "held",
+            _ => $"{raised.GetType().Name}: {raised.Message}",
+        };
+
+        Assert.Equal(expected, read);
+        Assert.True(raised is null || look != "link" || raised.Message.EndsWith($"'{Link}'", StringComparison.Ordinal), raised?.Message);
+    }
+
+    /// <summary>
+    /// A link that cannot be read is a link, whatever refuses it or ends its reading, the system's abort of a call among it:
+    /// a denial of its data too, where the look at the entry says one is there - a walk that took it for none would follow it. None is told where none is read, where the look says the
+    /// entry is no link or is gone, and where this process may not look either.
+    /// </summary>
+    [Theory]
+    [InlineData("none", "link", false)]
+    [InlineData("failed", "link", true)]
+    [InlineData("denied", "link", true)]
+    [InlineData("denied", "no link", false)]
+    [InlineData("denied", "gone", false)]
+    [InlineData("denied", "denied", false)]
+    [InlineData("denied", "failed", true)]
+    [InlineData("aborted", "no link", true)]
+    [InlineData("denied", "aborted", true)]
+    public void ALinkThatCannotBeRead_IsALink_WhateverRefusesIt(string read, string look, bool expected)
+    {
+        Func<string, LinkTarget?> targetOf = read switch
+        {
+            "none" => _ => null,
+            "failed" => _ => throw new IOException("the link's data does not read"),
+            "aborted" => _ => throw new OperationCanceledException("the system ended the read."),
+            _ => _ => throw new UnauthorizedAccessException("the link's data is denied"),
+        };
+        Func<string, FileAttributes> attributesOf = look switch
+        {
+            "link" => _ => FileAttributes.Directory | FileAttributes.ReparsePoint,
+            "no link" => _ => FileAttributes.Directory,
+            "gone" => _ => throw new FileNotFoundException("nothing is there"),
+            "denied" => _ => throw new UnauthorizedAccessException("the look is denied"),
+            "aborted" => _ => throw new OperationCanceledException("the system ended the look."),
+            _ => _ => throw new IOException("the look failed"),
+        };
+
+        Assert.Equal(expected, WindowsLinks.IsLink(Link, targetOf, attributesOf));
     }
 
     /// <summary>

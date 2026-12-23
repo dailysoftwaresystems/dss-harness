@@ -130,6 +130,27 @@ public sealed class MutationServiceTests
     }
 
     /// <summary>
+    /// On Linux and macOS a registry and a text directory <c>config.json</c> writes with a backslash are the ones their check
+    /// at load reads - either slash parting the names of every configured path - so the registry is read whole and its texts
+    /// listed: never refused as not a file, nor its text directory as none. Red where either was joined to the tree as this
+    /// machine spells a path, its backslash a character of one name.
+    /// </summary>
+    /// <param name="registry">mutations.registry, as written.</param>
+    /// <param name="textDirectory">mutations.textDirectory, as written.</param>
+    [Theory]
+    [InlineData(@"mutations\arms.txt", "mutations/texts")]
+    [InlineData(Registry, @"mutations\texts")]
+    public async Task OnLinuxAndMacOs_ARegistryOrItsTextsWrittenWithABackslash_AreReadAsTheirCheckAtLoadReadsThem(string registry, string textDirectory)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a backslash parts the names of every path.");
+
+        using var temp = new TempDirectory();
+        var (service, context) = Prepare(temp, Sweepable(new MutationSettings { Registry = registry, TextDirectory = textDirectory, ReportArgs = ["--gtest_output=xml:{report}"] }));
+
+        Assert.Equal(["charge", "depth"], (await service.ReadAsync(context, null, TestContext.Current.CancellationToken)).Selected.Select(arm => arm.Id));
+    }
+
+    /// <summary>
     /// A registry that cannot be read whole is refused with every problem at once, each to fix: a row it does not read, and
     /// a text a row cites that is not there.
     /// </summary>
@@ -185,25 +206,26 @@ public sealed class MutationServiceTests
     }
 
     /// <summary>
-    /// A registry, a text directory or a cited text that is there and cannot be read - held open by another process, or
-    /// not this user's to read - is the registry's refusal, exit 12, naming it and why, with every other problem beside
-    /// it. Left to escape, it ended the command as a defect of this tool, exit 70, naming no row.
+    /// The registry itself, a text one of its rows cites, or a text directory that is there - held open by another
+    /// process, or not this user's to read - the disk would not give or list ends in the code of a file failure the harness
+    /// met, 16, naming it and why, never the configuration's fault (12). Left to escape, either ended the command as a defect
+    /// of this tool, exit 70.
     /// </summary>
     [Theory]
-    [InlineData(false, "mutations/arms.txt", "mutations.registry names 'mutations/arms.txt', which could not be read: it is held by another process")]
-    [InlineData(true, "mutations/arms.txt", "mutations.registry names 'mutations/arms.txt', which could not be read: it is held by another process")]
+    [InlineData(false, "mutations/arms.txt", "mutations.registry names 'mutations/arms.txt', which could not be read: it is held by another process.")]
+    [InlineData(true, "mutations/arms.txt", "mutations.registry names 'mutations/arms.txt', which could not be read: it is held by another process.")]
     [InlineData(
         false,
         "mutations/texts",
-        "  - the text directory 'mutations/texts' could not be listed, so whether every text in it is cited cannot be read: it is held by another process")]
+        "the text directory 'mutations/texts' could not be listed, so whether every text in it is cited cannot be read: it is held by another process.")]
     [InlineData(
         true,
         "mutations/texts",
-        "  - the text directory 'mutations/texts' could not be listed, so whether every text in it is cited cannot be read: it is held by another process")]
-    [InlineData(false, "mutations/texts/charge.before", "  - line 1: text 'mutations/texts/charge.before' could not be read: it is held by another process")]
-    [InlineData(true, "mutations/texts/charge.before", "  - line 1: text 'mutations/texts/charge.before' could not be read: it is held by another process")]
-    [InlineData(false, "mutations/texts/depth.control-before", "  - line 4: text 'mutations/texts/depth.control-before' could not be read: it is held by another process")]
-    [InlineData(true, "mutations/texts/depth.control-before", "  - line 4: text 'mutations/texts/depth.control-before' could not be read: it is held by another process")]
+        "the text directory 'mutations/texts' could not be listed, so whether every text in it is cited cannot be read: it is held by another process.")]
+    [InlineData(false, "mutations/texts/charge.before", "the text 'mutations/texts/charge.before', which line 1 of the arms registry cites, could not be read: it is held by another process.")]
+    [InlineData(true, "mutations/texts/charge.before", "the text 'mutations/texts/charge.before', which line 1 of the arms registry cites, could not be read: it is held by another process.")]
+    [InlineData(false, "mutations/texts/depth.control-before", "the text 'mutations/texts/depth.control-before', which line 4 of the arms registry cites, could not be read: it is held by another process.")]
+    [InlineData(true, "mutations/texts/depth.control-before", "the text 'mutations/texts/depth.control-before', which line 4 of the arms registry cites, could not be read: it is held by another process.")]
     public async Task WhatASweepReadsOfItsRegistry_AndCannot_IsRefusedAsTheRegistryIs(bool denied, string unreadable, string said)
     {
         using var temp = new TempDirectory();
@@ -217,12 +239,16 @@ public sealed class MutationServiceTests
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => service.ReadAsync(context, null, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
-        Assert.Contains(said, refusal.Message, StringComparison.Ordinal);
-
-        if (said.StartsWith("  - ", StringComparison.Ordinal))
+        if (unreadable == "mutations/arms.txt")
         {
-            Assert.StartsWith($"The arms registry '{Registry}' cannot be swept: ", refusal.Message, StringComparison.Ordinal);
+            Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
+            Assert.Contains(said, refusal.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            // Raised as it was met: no list of the registry's problems is made around a cited text or a text directory the
+            // disk would not give.
+            Assert.Equal((HarnessExit.FileFailed, said), (refusal.ExitCode, refusal.Message));
         }
     }
 
@@ -648,9 +674,9 @@ public sealed class MutationServiceTests
 
         Assert.Equal(
             [
-                $"check-mutations --legs pi --json --here {pi} --self-test --arms charge-bound,spare-unseen",
-                $"check-mutations --legs pi --json --here {pi} --arms charge",
-                $"check-mutations --legs pi --json --here {pi}",
+                $"check-mutations --legs=pi --json --here={pi} --self-test --arms=charge-bound,spare-unseen",
+                $"check-mutations --legs=pi --json --here={pi} --arms=charge",
+                $"check-mutations --legs=pi --json --here={pi}",
             ],
             sent);
     }
@@ -761,7 +787,7 @@ public sealed class MutationServiceTests
 
         Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
         Assert.Equal(
-            $"What git ignores in '{temp.Path}' could not be listed, so a sync cannot tell which files are local to this machine: fatal: the index is locked",
+            $"What git ignores in '{temp.Path}' could not be listed, so a sync cannot tell which files are local to this machine: fatal: the index is locked.",
             refusal.Message);
     }
 
@@ -836,6 +862,53 @@ public sealed class MutationServiceTests
     }
 
     /// <summary>
+    /// check-mutations' <c>--force-lock</c> reaches the sweep's claim of each worker, from the request the command hands
+    /// the use case through the sweep itself: given, a worker another sweep holds - one on another machine, which this
+    /// process cannot ask after, so it stands - is taken, and the sweep goes on to its build; offered and not given, the
+    /// worker is refused naming that option, the other sweep holding it still, and nothing is built in it. The sweep's
+    /// copies made with any other force than the request's refused what the command was told to take, or took what it was
+    /// never told to.
+    /// </summary>
+    [Theory]
+    [InlineData(LockForce.Given)]
+    [InlineData(LockForce.Offered)]
+    public async Task TheSweepsForceLock_ReachesItsClaimOfAWorkerAnotherSweepHolds(LockForce force)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = Sweepable(new MutationSettings(), new WorktreeSettings { PathBudgetReserve = 20 });
+
+        InitRepository(temp.Path);
+
+        var inspector = new RecordingInspector(host => new HostReport { Host = host, Os = "linux", Processor = "x86_64" });
+        var service = Service(harness, temp, HostDoubles.Loader(config, temp.Path, temp.Path), inspector);
+        var worker = MutationWorkers.Of(temp.Path, VariantKey.For(config, config.Legs["native"], "linux"), selfTest: true).PathOf(1);
+        var other = RunId.New();
+
+        Directory.CreateDirectory(Path.GetDirectoryName(worker)!);
+        File.WriteAllText(
+            worker + MutationWorkers.ClaimSuffix,
+            "{ \"machine\": \"another-machine\", \"processId\": 4242, \"processStamp\": \"a-process-elsewhere\", \"runId\": \"" + other.Value + "\""
+            + ", \"takenUtc\": \"" + DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\" }");
+
+        _ = await service.RunAsync(new MutationRequest(temp.Path, ["native"], null, force, SelfTest: true), RunId.New(), TestContext.Current.CancellationToken);
+
+        var said = harness.StandardOutput.ToString() + harness.StandardError.ToString();
+
+        if (force == LockForce.Given)
+        {
+            Assert.Contains($"worker 1: its build of the unmutated tree: {Unbuilt}", said, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("worker 1: its build", said, StringComparison.Ordinal);
+            Assert.Contains(other.Value, service.Copies(LockForcing.Unoffered).HeldBy(worker), StringComparison.Ordinal);
+            Assert.Contains(other.Value, said, StringComparison.Ordinal);
+            Assert.Contains("--force-lock", said, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// A leg's sweep is given its tree; its project, as the leg builds it; the dependency sources the leg's own build
     /// fetched, which each worker is given its own copy of - none for a leg never built; the test settings its tests
     /// start by; the arms it drives; and what a build of its variant is expected to come to, as the leg's own last build
@@ -860,7 +933,7 @@ public sealed class MutationServiceTests
             temp.Combine("runs", "r1"),
             Time: false);
 
-        var unbuilt = service.Subject(work, arms, force: false, new RepositoryTreesFound([new RepositoryTree(temp.Path, RepositoryTree.MainCheckout)]), records: true);
+        var unbuilt = service.Subject(work, arms, new RepositoryTreesFound([new RepositoryTree(temp.Path, RepositoryTree.MainCheckout)]), records: true);
 
         Assert.Equal([("FOO", "1")], unbuilt.Project.CacheVars.Select(pair => (pair.Key, pair.Value)));
         Assert.Same(FetchedSet.None, unbuilt.Fetched);
@@ -869,7 +942,6 @@ public sealed class MutationServiceTests
         Assert.Null(unbuilt.Hold);
         Assert.Null(unbuilt.ExpectedBuildBytes);
         Assert.Empty(unbuilt.ExpectedBuildSource);
-        Assert.False(unbuilt.Force);
 
         var googletest = Directory.CreateDirectory(Path.Combine(build, "_deps", "googletest-src")).FullName;
 
@@ -880,7 +952,7 @@ public sealed class MutationServiceTests
             Path.Combine(build, BuildRecord.FileName),
             new BuildRecord(null, variant.DirectoryName, null, new Dictionary<string, string>(), new Dictionary<string, DateTime>()) { Bytes = 4096 }.Write());
 
-        var built = service.Subject(work, arms, force: true, new RepositoryTreesFound([new RepositoryTree(temp.Path, RepositoryTree.MainCheckout)]), records: true);
+        var built = service.Subject(work, arms, new RepositoryTreesFound([new RepositoryTree(temp.Path, RepositoryTree.MainCheckout)]), records: true);
 
         Assert.Equal(temp.Path, built.TreeRoot);
         Assert.Equal(MutationWorkers.Of(temp.Path, variant), built.Workers);
@@ -894,7 +966,6 @@ public sealed class MutationServiceTests
         Assert.Equal(["charge", "depth"], built.Arms.Driven.Select(arm => arm.Id));
         Assert.Empty(built.Arms.Unselected);
         Assert.Same(config.Mutations, built.Settings);
-        Assert.True(built.Force);
     }
 
     /// <summary>
@@ -1086,7 +1157,7 @@ public sealed class MutationServiceTests
             $"git could not say whether it ignores '{HarnessLayout.MutationsDirectoryName}/", leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
         Assert.EndsWith(
             $"', so whether the mutation workers a sweep makes in '{temp.Path}' would be committed is unknown. Nothing has run. "
-            + "fatal: not a git repository: .git",
+            + "fatal: not a git repository: .git.",
             leg.GetProperty("detail").GetString(),
             StringComparison.Ordinal);
 
@@ -1116,8 +1187,8 @@ public sealed class MutationServiceTests
             temp.Combine("runs", "r1"),
             Time: false);
 
-        var subject = service.Subject(work, arms, force: false, new RepositoryTreesFound([new RepositoryTree(temp.Path, RepositoryTree.MainCheckout)]), records: true);
-        var selfTest = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), force: false, temp.Combine("data", MutationFixture.DirectoryName), new HarnessFactory().FileSystem);
+        var subject = service.Subject(work, arms, new RepositoryTreesFound([new RepositoryTree(temp.Path, RepositoryTree.MainCheckout)]), records: true);
+        var selfTest = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), temp.Combine("data", MutationFixture.DirectoryName), new HarnessFactory().FileSystem);
 
         Assert.Equal(works, subject.TreeRoot);
         Assert.Equal(MutationWorkers.Of(works, variant), subject.Workers);
@@ -1147,8 +1218,8 @@ public sealed class MutationServiceTests
             temp.Combine("runs", "r1"),
             Time: false);
 
-        var inWorktree = service.Subject(In(context, worktree), arms, force: false, new RepositoryTreesFound([]), records: true);
-        var inMain = service.Subject(In(main, temp.Path), arms, force: false, new RepositoryTreesFound([]), records: true);
+        var inWorktree = service.Subject(In(context, worktree), arms, new RepositoryTreesFound([]), records: true);
+        var inMain = service.Subject(In(main, temp.Path), arms, new RepositoryTreesFound([]), records: true);
         var record = new ArmVerdictRecord(new HarnessFactory().FileSystem, main.Layout);
 
         Assert.Equal(("worktree xa", RepositoryTree.MainCheckout), (inWorktree.SweptIn, inMain.SweptIn));
@@ -1300,7 +1371,7 @@ public sealed class MutationServiceTests
                 Test = new TestConfig
                 {
                     All = new TestInvocation { Runner = "fixture_tests", SuccessPattern = "passed" },
-                    Linux = new TestInvocation { Env = new Dictionary<string, string> { ["MODE"] = mode } },
+                    Linux = new TestInvocation { Env = new EnvironmentVariables { ["MODE"] = mode } },
                 },
             };
             var config = Sweepable();
@@ -1328,7 +1399,7 @@ public sealed class MutationServiceTests
                 temp.Combine("runs", "r1"),
                 Time: false);
 
-            return service.Subject(work, arms, force: false, new RepositoryTreesFound([]), records: false).SweepSettings;
+            return service.Subject(work, arms, new RepositoryTreesFound([]), records: false).SweepSettings;
         }
 
         var quick = await SettingsWith("quick");
@@ -1364,9 +1435,9 @@ public sealed class MutationServiceTests
             temp.Combine("runs", "r1"),
             Time: false);
 
-        var selfTest = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), force: false, temp.Combine("data", MutationFixture.DirectoryName), new HarnessFactory().FileSystem);
-        var forAnother = service.Subject(work, arms, force: false, new RepositoryTreesFound([]), records: false);
-        var here = service.Subject(work, arms, force: false, new RepositoryTreesFound([]), records: true);
+        var selfTest = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), temp.Combine("data", MutationFixture.DirectoryName), new HarnessFactory().FileSystem);
+        var forAnother = service.Subject(work, arms, new RepositoryTreesFound([]), records: false);
+        var here = service.Subject(work, arms, new RepositoryTreesFound([]), records: true);
 
         Assert.Null(selfTest.Sink);
         Assert.True(selfTest.ComparesKeys);
@@ -1401,9 +1472,9 @@ public sealed class MutationServiceTests
             Assert.Null(record.Merge("native", arm, new RecordedVerdict { Verdict = "passed", Run = "r0", At = DateTimeOffset.UnixEpoch, SweptIn = RepositoryTree.MainCheckout }, []));
         }
 
-        var narrowed = service.Subject(work, charge, force: false, new RepositoryTreesFound([]), records: true, pending: true);
-        var whole = service.Subject(work, every, force: false, new RepositoryTreesFound([]), records: true, pending: true);
-        var plain = service.Subject(work, every, force: false, new RepositoryTreesFound([]), records: true);
+        var narrowed = service.Subject(work, charge, new RepositoryTreesFound([]), records: true, pending: true);
+        var whole = service.Subject(work, every, new RepositoryTreesFound([]), records: true, pending: true);
+        var plain = service.Subject(work, every, new RepositoryTreesFound([]), records: true);
 
         Assert.Equal(["charge"], narrowed.Recorded!.Arms.Keys);
         Assert.Equal(["charge", "depth"], whole.Recorded!.Arms.Keys.Order(StringComparer.Ordinal));
@@ -1494,9 +1565,10 @@ public sealed class MutationServiceTests
     }
 
     /// <summary>
-    /// A host cut off part way - its transport failing before it said how it finished - leaves on the dispatcher what it
-    /// had judged: each note was read and recorded as it arrived, so a sweep stopped part way, or cut off, keeps what it
-    /// had judged.
+    /// A host cut off part way - its transport failing before it said how it finished, and never reached again on any try -
+    /// leaves on the dispatcher what it had judged: each note was read and recorded as it arrived, so a sweep stopped part
+    /// way, or cut off, keeps what it had judged. Its tries wait on a clock that moves at each wait, never in the time a
+    /// test takes.
     /// </summary>
     [Fact]
     public async Task AHostCutOffPartWay_LeavesWhatItHadJudgedRecorded()
@@ -1510,6 +1582,12 @@ public sealed class MutationServiceTests
 
         var hosts = new ScriptedHostCommands((_, command) =>
         {
+            // Each try to take the sweep up again finds the host gone from the network.
+            if (Request(command).Kind == HostAgentRequestKind.Resume)
+            {
+                return HostResults.Failed(HostProbes.SshFailed, "ssh: connect to host 192.0.2.10 port 22: Connection refused");
+            }
+
             var nonce = Request(command).Nonce!;
             var verdict = new RecordedVerdict { Verdict = "survived", Run = "20261012-145059-ba433418", At = DateTimeOffset.UnixEpoch, SweptIn = "/home/pi/repo" };
 
@@ -1521,12 +1599,14 @@ public sealed class MutationServiceTests
             return HostResults.Failed(255, "ssh: connection closed");
         });
         var inspector = new RecordingInspector(host => new HostReport { Host = host, Os = "linux", Processor = "arm64", Session = new HostSession(new HostConnection { Host = host, Address = "192.0.2.10" }, ".dotnet/tools/dssharness") });
-        var (service, context) = Prepare(temp, config, harness: harness, inspector: inspector, hosts: hosts);
+        var clock = new JumpingClock();
+        var (service, context) = Prepare(temp, config, harness: harness, inspector: inspector, hosts: hosts, clock: clock);
 
         var cut = await service.RunAsync(new MutationRequest(temp.Path, ["pi"], null, Json: true), RunId.New(), TestContext.Current.CancellationToken);
 
-        // The sweep is no pass: the host never said how it finished, so its leg reached no verdict.
+        // The sweep is no pass: the host never said how it finished, so its leg reached no verdict - once every try was made.
         Assert.NotEqual(HarnessExit.Success, cut.ExitCode);
+        Assert.Equal(HostOutages.Schedule, clock.Waits);
 
         var entry = Assert.Single(new ArmVerdictRecord(harness.FileSystem, context.Layout).Read("pi").Arms["charge"]);
 
@@ -1555,7 +1635,7 @@ public sealed class MutationServiceTests
 
         var hosts = new ScriptedHostCommands((_, command) =>
         {
-            var leg = Request(command).Arguments[2].Text;
+            var leg = HostRunRequested.LegOf([.. Request(command).Arguments.Select(argument => argument.Text)]);
 
             ScriptedHostCommands.Answer(command, $$"""{"legs": [{"leg": "{{leg}}", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
 
@@ -1623,8 +1703,8 @@ public sealed class MutationServiceTests
             },
         };
 
-        var none = service.Subject(work, every, force: false, new RepositoryTreesFound([]), records: false, pending: true);
-        var held = service.Subject(work, every, force: false, new RepositoryTreesFound([]), records: false, pending: true, held: given);
+        var none = service.Subject(work, every, new RepositoryTreesFound([]), records: false, pending: true);
+        var held = service.Subject(work, every, new RepositoryTreesFound([]), records: false, pending: true, held: given);
 
         Assert.Equal([], none.Recorded!.Arms.Keys.Order());
         Assert.Null(none.Recorded.Unread);
@@ -1798,7 +1878,6 @@ public sealed class MutationServiceTests
         var subject = service.Subject(
             work,
             arms,
-            force: false,
             new RepositoryTreesFound(
             [
                 new RepositoryTree(temp.Path, RepositoryTree.MainCheckout),
@@ -1837,26 +1916,26 @@ public sealed class MutationServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Contains(
-            "leg 'native': the worktrees beside the main checkout could not be listed, so a worker's build is measured by its own tree's "
+            "leg 'native': not every tree beside the main checkout could be listed, so a worker's build is measured by its own tree's "
             + "alone: the disk is gone",
             harness.StandardError.ToString(),
             StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A host sweeping one of a run's legs is given each value <c>--arms</c> was given, as given and in order - an empty
-    /// one among them, which the host refuses as this machine does - and nothing where it was left out; and is told to
-    /// self-test where the run is a self-test.
+    /// A host sweeping one of a run's legs is given each value <c>--arms</c> was given, as given and in order, one word with
+    /// its option - an empty one among them, as the option and an empty word, which the host refuses as this machine does -
+    /// and nothing where it was left out; and is told to self-test where the run is a self-test.
     /// </summary>
     [Fact]
     public void AHostSweepingALeg_IsGivenEachArmsValue_AsGiven_AndTheSelfTest()
     {
         Assert.Empty(MutationService.RemoteArguments(null, selfTest: false));
         Assert.Equal(
-            ["--arms", "depth,charge", "--arms", string.Empty, "--arms", "floor"],
+            ["--arms=depth,charge", "--arms", string.Empty, "--arms=floor"],
             MutationService.RemoteArguments(["depth,charge", string.Empty, "floor"], selfTest: false));
         Assert.Equal(["--self-test"], MutationService.RemoteArguments(null, selfTest: true));
-        Assert.Equal(["--self-test", "--arms", "spare-unseen"], MutationService.RemoteArguments(["spare-unseen"], selfTest: true));
+        Assert.Equal(["--self-test", "--arms=spare-unseen"], MutationService.RemoteArguments(["spare-unseen"], selfTest: true));
     }
 
     /// <summary>
@@ -1903,7 +1982,7 @@ public sealed class MutationServiceTests
         var fixture = temp.Combine("data", MutationFixture.DirectoryName);
 
         var fileSystem = new HarnessFactory().FileSystem;
-        var subject = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), force: true, fixture, fileSystem);
+        var subject = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), fixture, fileSystem);
 
         Assert.Equal(fixture, subject.TreeRoot);
         Assert.Equal(MutationWorkers.Of(temp.Path, variant, selfTest: true), subject.Workers);
@@ -1918,7 +1997,6 @@ public sealed class MutationServiceTests
                 Path.Combine(elsewhere, "runs", "r1"),
                 Time: false),
             MutationService.SelfTestArms(null),
-            force: false,
             fixture,
             fileSystem);
 
@@ -1931,7 +2009,6 @@ public sealed class MutationServiceTests
         Assert.Null(subject.ExpectedBuildBytes);
         Assert.Equal(("arms.txt", 3, 4.0), (subject.Settings.Registry, subject.Settings.Workers, subject.Settings.RunTimeFactor));
         Assert.Equal(MutationFixture.Designed.Keys.Order(StringComparer.Ordinal), subject.Arms.Driven.Select(arm => arm.Id).Order(StringComparer.Ordinal));
-        Assert.True(subject.Force);
 
         var survived = ReachedVerdict.Of(LegVerdict.Survived, "ran 3 case(s), and none failed");
 
@@ -1962,7 +2039,7 @@ public sealed class MutationServiceTests
             Time: false);
         var fixture = temp.Combine("data", MutationFixture.DirectoryName);
         var fileSystem = new HarnessFactory().FileSystem;
-        var workers = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), force: false, fixture, fileSystem).Workers;
+        var workers = MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), fixture, fileSystem).Workers;
         var deep = Path.Combine("CMakeFiles", "4.2.0", "CompilerIdCXX", "tmp", new string('d', 30) + ".o");
         var shallow = Path.Combine("bin", "fixture_tests");
         var past = Path.Combine("CMakeFiles", new string('p', 70) + ".o");
@@ -1979,7 +2056,7 @@ public sealed class MutationServiceTests
 
         Assert.Equal(deep.Length, MutationFixture.LongestBuildPath(fileSystem, workers, 2));
         Assert.Equal(past.Length, MutationFixture.LongestBuildPath(fileSystem, workers, 3));
-        Assert.Equal(deep.Length, MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), force: false, fixture, fileSystem).PathReserve);
+        Assert.Equal(deep.Length, MutationService.SelfTestSubject(work, MutationService.SelfTestArms(null), fixture, fileSystem).PathReserve);
     }
 
     /// <summary>
@@ -2118,7 +2195,7 @@ public sealed class MutationServiceTests
             config.Hosts.SettingsFor(HostId.Local),
             Emulated: false);
 
-        var subject = service.Subject(new LegWork(placed, context, RunId.New(), temp.Path, Time: false), MutationService.SelfTestArms(null), force: false, new RepositoryTreesFound([]), records: false);
+        var subject = service.Subject(new LegWork(placed, context, RunId.New(), temp.Path, Time: false), MutationService.SelfTestArms(null), new RepositoryTreesFound([]), records: false);
 
         Assert.Equal([new FetchedSource("PLUMB", source.Replace('\\', '/'))], subject.Fetched.Found);
         Assert.Equal(temp.Path, subject.TreeRoot);
@@ -2161,7 +2238,8 @@ public sealed class MutationServiceTests
         IGitClient? git = null,
         KnownTrees? trees = null,
         ISyncService? reading = null,
-        bool syncedCopy = false)
+        bool syncedCopy = false,
+        TimeProvider? clock = null)
     {
         harness ??= new HarnessFactory();
 
@@ -2176,7 +2254,7 @@ public sealed class MutationServiceTests
         var loader = HostDoubles.Loader(config, temp.Path, temp.Path, syncedCopy);
 
         return (
-            Service(harness, temp, loader, inspector ?? new RecordingInspector(host => new HostReport { Host = host }), files, hosts, git, trees, reading),
+            Service(harness, temp, loader, inspector ?? new RecordingInspector(host => new HostReport { Host = host }), files, hosts, git, trees, reading, clock: clock),
             new HarnessContext(new HarnessLayout(temp.Path, temp.Path), config));
     }
 
@@ -2198,7 +2276,8 @@ public sealed class MutationServiceTests
         KnownTrees? trees = null,
         ISyncService? reading = null,
         IMemoryGauge? gauge = null,
-        IProcessRunner? runs = null)
+        IProcessRunner? runs = null,
+        TimeProvider? clock = null)
     {
         var processes = runs ?? Substitute.For<IProcessRunner>();
         var builds = Substitute.For<IBuildService>();
@@ -2216,13 +2295,13 @@ public sealed class MutationServiceTests
             loader,
             new LegsService(loader, inspector, new KnownTrees(), harness.Platform, harness.Output),
             new LegExecutor(harness.Platform, harness.Output),
-            new RunLock(harness.FileSystem, harness.Output, harness.Identity),
+            new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             new LogOwnership(harness.FileSystem, harness.Output, harness.Identity),
             sync,
 
             // Each host's copy as the run's sync leaves it: a sync double writes nothing.
             SyncKit.CopiesSyncedBy(sync),
-            new RemoteLegRunner(hosts ?? new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command)), harness.Output),
+            new RemoteLegRunner(hosts ?? new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command)), harness.Output, clock: clock),
             AdmissionKit.Admission(harness, temp.Combine("state", "admission.json"), gauge ?? new ScriptedGauge(10), new ManualClock()),
             new ScriptedPageCache(),
             trees ?? new KnownTrees(),
@@ -2233,6 +2312,8 @@ public sealed class MutationServiceTests
             harness.PathBudget,
             harness.FileSystem,
             harness.Platform,
+            harness.FilePermissions,
+            harness.Windows,
             harness.Output,
             new RunStops(harness.FileSystem, harness.Identity, harness.Output, new LogOwnership(harness.FileSystem, harness.Output, harness.Identity)),
             HostDoubles.MachineSettings(harness.FileSystem));

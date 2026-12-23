@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -8,14 +9,45 @@ namespace DssHarness.Core.Agents.SideTasks;
 /// A side-task chat's front end: how the person's lines reach the service and how the chat's own lines reach the person.
 /// The command line supplies the terminal's reader and its unprefixed writer; a test supplies its own.
 /// </summary>
-/// <param name="read">Reads one line of the person's, or null where the input ends.</param>
+/// <param name="read">Reads one line of the person's, or null where the input ends: an interrupt that ends a reading is no end of it.</param>
 /// <param name="say">Says one line of the chat's to the person: the agent's text as it streams, an action, a denial.</param>
 public sealed class SideTaskChat(Func<CancellationToken, Task<string?>> read, Action<string> say)
 {
     private readonly Func<CancellationToken, Task<string?>> _read = read ?? throw new ArgumentNullException(nameof(read));
 
+    /// <summary>
+    /// The terminal's own front end: the person's lines read on a reader of their own - left behind where the chat ends
+    /// first, for the command's end ends the process - and the chat's own lines said by <paramref name="say"/>. The
+    /// interrupts are the side-task's own (<see cref="SideTaskTerminal"/>), which end a chat whatever its reading is doing,
+    /// and one that ends a reading alone ends no chat (<see cref="TerminalLines"/>).
+    /// </summary>
+    /// <param name="lines">The lines the person types.</param>
+    /// <param name="say">Says one line of the chat's to the person.</param>
+    public static SideTaskChat Typed(TerminalLines lines, Action<string> say)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        var typed = Channel.CreateUnbounded<string?>();
+
+        _ = Task.Run(() =>
+        {
+            string? line;
+
+            do
+            {
+                line = lines.Next();
+            }
+            while (typed.Writer.TryWrite(line) && line is not null);
+        });
+
+        return new SideTaskChat(cancellationToken => typed.Reader.ReadAsync(cancellationToken).AsTask(), say);
+    }
+
     /// <summary>Says one line of the chat's to the person.</summary>
-    public Action<string> Say { get; } = say ?? throw new ArgumentNullException(nameof(say));
+    public Action<string> Say { get; } = Shown(say ?? throw new ArgumentNullException(nameof(say)));
+
+    /// <summary>Every line of the chat holds an agent's words as they read, never a control character of them (<see cref="ReportText.Visible"/>).</summary>
+    private static Action<string> Shown(Action<string> say) => line => say(ReportText.Visible(line));
 
     /// <summary>Reads one line of the person's; null where the input ends.</summary>
     /// <param name="cancellationToken">Stops the reading.</param>

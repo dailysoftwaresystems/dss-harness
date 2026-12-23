@@ -401,10 +401,8 @@ public sealed class Catch2ShardsTests : IDisposable
 
     /// <summary>
     /// Catch2 takes one file of specs, its option binding one value, and refuses a second as a token it does not know, so it
-    /// runs no test: a command that gives two is not read, and names given together after that option list nothing it runs;
-    /// a name given after it alone chooses what Catch2 reads of that file. A file is read as Catch2 reads it, its bytes as
-    /// UTF-8 - a byte order mark kept as the first line's own, which then names no test - and one that is no UTF-8 is not
-    /// read. A name given after an option that gives no spec is not read, and says so.
+    /// runs no test: a command that gives two is not read. A file is read as Catch2 reads it, its bytes as UTF-8 - a byte
+    /// order mark kept as the first line's own, which then names no test - and one that is no UTF-8 is not read.
     /// </summary>
     [Fact]
     public void One_file_of_specs_is_read_as_catch2_reads_it_and_a_second_is_refused()
@@ -425,10 +423,6 @@ public sealed class Catch2ShardsTests : IDisposable
         Assert.Null(choose(Tests($"units|--input-file|{file}|-f|{file}")));
         Assert.Equal(["private helper"], choose(Tests($"units|--input-file|{marked}"))!);
         Assert.Null(choose(Tests($"units|--input-file|{invalid}")));
-        Assert.Equal(["Cart adds"], _strategy.Named(Tests($"units|--input-file|{file}", filter: "--input-file"), KeptCases(), file).Units!.Select(unit => unit.Name));
-        Assert.Equal(
-            (null, "its names are given after '-c', which is not the filter Catch2 is read here by"),
-            (_strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Units, _strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Untold));
     }
 
     /// <summary>A listing of <see cref="Cases"/>, as <see cref="Catch2Shards.ListAsync"/> keeps it.</summary>

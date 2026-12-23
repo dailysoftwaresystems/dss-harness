@@ -69,6 +69,27 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// What a place that could not be told ends the making of a leg's room in, once a removal has begun, as the admission
+    /// topic and the architecture say it: what went by then said first, then the run refused, naming the place.
+    /// </summary>
+    [Fact]
+    public void AdmissionAndTheArchitecture_SayWhatAPlaceEndsTheMakingOfRoomIn()
+    {
+        Assert.Contains(
+            $"A place there that could not be told, met once a removal has begun, refuses the run ({HarnessExit.Refused}), naming it, once what went by then is said.",
+            Prose.Words(HelpText.Of("admission").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A place the walk cannot see past, met once a removal has begun, ends the making there "
+                + $"(`{nameof(DssHarness.Core.Runs.ReclaimedRoom)}.{nameof(DssHarness.Core.Runs.ReclaimedRoom.Untold)}`): what went by then, and where the rest of "
+                + "a build moved aside lies, is said first, as a leg is admitted and under the floor alike, and the place then refuses "
+                + $"the run ({HarnessExit.Refused}), naming it. Each build moved aside, whatever then ended its removal, leaves a note beside where "
+                + "the directory was (`ReclaimedBuildNote`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The admission topic says the dispatch queue's whole rule, its numbers read from the code: slots granted in its fair
     /// order and held to their end, the round-robin's share, a unit started once its tenant owes nothing and charged as it
     /// starts, a debt kept past its unit and repaid the faster as the next unit ages, a credit kept only while a unit waits
@@ -100,8 +121,9 @@ public sealed partial class HelpTests
             string.Create(
                 CultureInfo.InvariantCulture,
                 $"from 0, where the share is past any cost - a tenant's debt is gone in one round, though no round credits it past its weight times its priority - and each tenant's units go in the order they asked, to the most minutes a span of time holds, {AdmissionSettings.MostAgeAfterMinutes} ({AdmissionSettings.DefaultAgeAfterMinutes})"),
-            "what the queue weighs each unit by and each tenant's deficit in admission-<machine id>.queue.json, the times units of each name held their slots in admission-<machine id>.durations, and the room the legs claim in "
-                + "admission-<machine id>.room.json; and the same three of the process class's in admission-<machine id>.process.json, .process.queue.json and "
+            "what the queue weighs each unit by and each tenant's deficit in admission-<machine id>.queue.json, the times units of each name held their slots in admission-<machine id>.durations, the room the legs claim in "
+                + "admission-<machine id>.room.json, when each was let start in admission-<machine id>.starts.json, and the memory each took in "
+                + "admission-<machine id>.peaks; and the first three of the process class's in admission-<machine id>.process.json, .process.queue.json and "
                 + ".process.durations, which a build from before shards asked for slots never reads",
             "one class of a machine's dispatch queue: heavy legs, the shards of legs' tests ('help shards') and reasoning agents, each with its own capacity. "
                 + "Heavy legs and shards ask it, by the one rule below; the agent class is shown with its capacity.",
@@ -129,16 +151,16 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The admission topic says a waiting leg says where it stands at least every five minutes, the minutes read from
-    /// the code, and that a poll or a settle longer than that keeps to it.
+    /// the code, and that a poll longer than that keeps to it.
     /// </summary>
     [Fact]
-    public async Task TheAdmissionTopic_SaysAWaitNeverGoesSilent_WhateverThePollAndTheSettle()
+    public async Task TheAdmissionTopic_SaysAWaitNeverGoesSilent_WhateverThePoll()
     {
         var said = Prose.Words((HelpText.Of("admission")).StandardOutput);
 
         Assert.Contains(
             $"It says so again, as it reads then and with how long it has waited, at least every {LegAdmission.SaidAgainEvery.TotalMinutes:0} minutes - "
-            + "a poll longer than that is cut at it, and a settle longer than that waited whole in pieces of it - so a long wait never goes silent.",
+            + "a poll longer than that is cut at it - so a long wait never goes silent.",
             said,
             StringComparison.Ordinal);
     }
@@ -185,7 +207,8 @@ public sealed partial class HelpTests
     /// The admission topic says a heavy leg's build is held to minFreeGiB - read every few seconds, the seconds read from
     /// the code, and again as a build or a write of its fails - and stopped under it, writing nothing where it starts under
     /// it; that WSL's page cache is dropped before a wait on the
-    /// memory and as a WSL leg ends, a drop that could not be made said with why; that a holder's line never names its
+    /// memory and as a WSL leg ends - not while another admitted leg still runs in WSL - a drop that could not be made said
+    /// with why; that a holder's line never names its
     /// machine; and that a wait with only legs of its own run ahead of it does not count.
     /// </summary>
     [Fact]
@@ -205,12 +228,13 @@ public sealed partial class HelpTests
                 + "has come back, a minute later at the most, its line saying how much was dropped and the memory before and after, and goes on "
                 + "from that reading as from any other.",
             "A WSL leg sent from a machine that admits drops it as it ends, without waiting, its line saying so - or that WSL listed none of its "
-                + "distributions running, though the leg had just run in one.",
+                + "distributions running, though the leg had just run in one - but not while another leg this machine admitted still holds its "
+                + "slot in WSL, whose build would read on what the drop took: its line names that leg instead.",
             "a drop that could not be made is said once - a WSL host whose item cannot be read, where no other reaches one, or a list of the "
                 + "distributions running that cannot be read, among the reasons; that list is read in UTF-16 too, which an older wsl.exe writes "
                 + "whatever WSL_UTF8 says.",
-            "the distribution reaches through its mount there: /mnt/c, as /proc/mounts lists it by the drive, or by the path its options name "
-                + "where an older WSL lists what it mounts as drvfs.",
+            "the distribution reaches through its mount there: /mnt/c, as /proc/self/mountinfo lists the whole drive mounted - by the drive, "
+                + "or by the path= its aname names where WSL mounts it by a tag; a mount of one of its folders is none.",
             "process, run, and since when it asked, never the machine's name, which only the record keeps",
             "A wait with only legs of its own run ahead of it - holding slots, or in line first: a command's WSL leg behind its Windows legs, "
                 + "asked for at once - is certain to end and does not count: its line says they are its own, and a refusal after it says how much "

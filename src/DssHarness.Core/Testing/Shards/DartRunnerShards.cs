@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -71,14 +72,12 @@ public abstract class DartRunnerShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Dart];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("package:test reads a name as a regular expression of Dart's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <inheritdoc/>
     public int? NoTests => 79;
@@ -102,10 +101,6 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
         return StartOf(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>The runner's program, and fvm, which starts it (<see cref="RunnerStart.ReadsDart"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsDart(program, Program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -150,12 +145,9 @@ public abstract class DartRunnerShards : ITestShardStrategy
                 asked = [.. units.Where(unit => Marked(tests, unit))];
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Which files {Runner} would test could not be told: {ex.Message.TrimEnd('.')}. No test was run.",
-                ex);
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"Which files {Runner} would test could not be told: {why} No test was run.");
         }
 
         if (!told)
@@ -164,7 +156,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
         }
 
         var loaded = new HashSet<string>(StringComparer.Ordinal);
-        var parts = GivenText.Divide(asked, unit => GivenText.LengthOf(PathOf(unit)), around: 0, out var tooLong, GivenText.RoomOf(tests.Command, start.ByShell))
+        var parts = GivenText.Divide(asked, unit => GivenText.LengthOf(PathOf(unit).Text), around: 0, out var tooLong, GivenText.RoomOf(tests.Command, start.ByShell))
             ?? throw Unlisted($"cannot be given '{tooLong!.Name}', which is longer than one command line holds");
 
         foreach (var part in parts)
@@ -178,7 +170,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
         // The files it loads of those it is told to test - its command's own, where none is given - no test of which has
         // the name it is told to run.
-        async Task<IReadOnlyList<string>> LoadedAsync(IReadOnlyList<string>? targets)
+        async Task<IReadOnlyList<string>> LoadedAsync(IReadOnlyList<PlacedTarget>? targets)
         {
             var list = Path.Combine(tests.Results, ListName);
 
@@ -188,7 +180,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
                 start.Giving(tests.Command, words.With([NoName, $"{Report}={Json}{list}"], targets, Report)),
                 cancellationToken).ConfigureAwait(false);
 
-            if (!tests.Files.FileExists(list))
+            if (!tests.Files.IsFileOrUnlooked(list))
             {
                 throw Unlisted($"did not say which files it would test: {answer.Said}");
             }
@@ -258,8 +250,8 @@ public abstract class DartRunnerShards : ITestShardStrategy
     private protected static IEnumerable<string> Below(SplitTests tests, string directory)
         => tests.Files.EnumerateFiles(directory, recursive: true).Order(StringComparer.Ordinal).Where(file => file.EndsWith(Ending, StringComparison.Ordinal));
 
-    /// <summary>The argument that gives the runner <paramref name="unit"/>: never one it would read as an option.</summary>
-    private string PathOf(TestUnit unit) => Argument(unit.Name.StartsWith('-') ? $"./{unit.Name}" : unit.Name);
+    /// <summary>The argument that gives the runner <paramref name="unit"/>: never one it would read as an option (<see cref="RunnerOptions.Placed(string)"/>).</summary>
+    private PlacedTarget PathOf(TestUnit unit) => Options.Placed(Argument(unit.Name));
 
     private RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfDart(tests, command, Program);
 
@@ -270,7 +262,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
     private bool MayChoose(SplitTests tests, RunnerWords words)
         => ConfigurationsOf(tests, words)
             .Select(path => Path.GetFullPath(path, tests.Start))
-            .Where(tests.Files.FileExists)
+            .Where(tests.Files.IsFileOrUnlooked)
             .Select(path => tests.Files.ReadAllText(path))
             .Any(text => text.Contains('\\', StringComparison.Ordinal) || Choosing.Any(key => text.Contains(key, StringComparison.Ordinal)));
 
@@ -327,6 +319,7 @@ public sealed class DartShards : DartRunnerShards
             "--help -h --version --run-skipped --ignore-timeouts --pause-after-load --debug --branch-coverage --chain-stack-traces "
             + "--no-retry --use-data-isolate-strategy --fail-fast --verbose-trace --js-trace --color"),
         TakesOptions = true,
+        Place = TargetPlace.Path,
     };
 
     /// <inheritdoc/>
@@ -359,11 +352,11 @@ public sealed class DartShards : DartRunnerShards
 
             var path = Path.GetFullPath(target, tests.Start);
 
-            if (tests.Files.FileExists(path))
+            if (tests.Files.IsFileOrUnlooked(path))
             {
                 found.Add(path);
             }
-            else if (tests.Files.DirectoryExists(path)
+            else if (tests.Files.IsDirectoryOrUnlooked(path)
                 && !tests.Files.EnumerateDirectoryLinks(path).Any()
                 && !tests.Files.EnumerateFiles(path, recursive: true).Any(file => file.EndsWith(Ending, StringComparison.OrdinalIgnoreCase) && !file.EndsWith(Ending, StringComparison.Ordinal)))
             {
@@ -411,6 +404,7 @@ public sealed class FlutterShards : DartRunnerShards
             + "--version-check --enable-analytics --disable-analytics --suppress-analytics --show-test-device "
             + "--show-web-server-device --ci"),
         TakesOptions = true,
+        Place = TargetPlace.Path,
     };
 
     /// <inheritdoc/>
@@ -439,11 +433,11 @@ public sealed class FlutterShards : DartRunnerShards
         {
             var path = Path.GetFullPath(target, tests.Start);
 
-            if (tests.Files.DirectoryExists(path))
+            if (tests.Files.IsDirectoryOrUnlooked(path))
             {
                 found.AddRange(Below(tests, path));
             }
-            else if (tests.Files.FileExists(path))
+            else if (tests.Files.IsFileOrUnlooked(path))
             {
                 found.Add(path);
             }

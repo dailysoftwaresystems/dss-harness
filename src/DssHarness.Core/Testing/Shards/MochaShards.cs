@@ -71,6 +71,8 @@ public sealed class MochaShards : ITestShardStrategy
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set("--config --fgrep --grep --package --reporter --ui --slow --timeout --retries --jobs"),
         Flags = RunnerOptions.Set(
             "--allow-uncaught --async-only --bail --check-leaks --clear-screen --color --delay --diff --dry-run --exit --fail-hook-affected-tests "
@@ -116,22 +118,12 @@ public sealed class MochaShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Mocha];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("mocha reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Mocha's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsNode(program, "mocha");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -157,7 +149,7 @@ public sealed class MochaShards : ITestShardStrategy
 
         var answer = await tests.Ask(start.Giving(tests.Command, Options.Read(start.Own).With([DryRun, Reporter, Json, ReporterOption, $"{Output}={list}"], null, Reporter, ReporterOption, DryRun)), cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"mocha did not list the tests it would run as one JSON document: {answer.Said}. No test was run.");
         }
@@ -225,6 +217,10 @@ public sealed class MochaShards : ITestShardStrategy
 
         return files.SelectMany(file => Holding(listing, file, test.Groups, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <summary>
     /// The units that hold a test the graph lists by <paramref name="name"/> under the titles <paramref name="groups"/> in the

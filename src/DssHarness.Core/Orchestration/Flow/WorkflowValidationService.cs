@@ -47,6 +47,17 @@ public interface IWorkflowValidationService : DssHarness.Core.Application.IUseCa
     /// declares none.
     /// </exception>
     Task<WorkflowValidationReport> CheckAsync(string startDirectory, string? named, CancellationToken cancellationToken = default, WorkflowRunRecord? recorded = null);
+
+    /// <summary>
+    /// Validates the declared workflow <paramref name="named"/> as it would stand with <paramref name="planned"/> written:
+    /// what a change of its files is held to before a word of it is written.
+    /// </summary>
+    /// <param name="startDirectory">A directory inside the repository.</param>
+    /// <param name="named">A workflow's name, as <c>workflows</c> declares it.</param>
+    /// <param name="planned">The text of each file as it would stand, by its whole path; every other is read where it is.</param>
+    /// <param name="cancellationToken">Stops the check.</param>
+    /// <exception cref="HarnessException">As the check of a workflow as it stands.</exception>
+    Task<WorkflowValidationReport> CheckAsync(string startDirectory, string named, IReadOnlyDictionary<string, string> planned, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -75,6 +86,14 @@ public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
     /// that goes on from a check reads, so that what it acts on is what was checked, never the file read a second time.
     /// </summary>
     public WorkflowDefinition? Definition { get; init; }
+
+    /// <summary>
+    /// The definition as it was read, each use resolved, where the check went through to its end, whether the workflow
+    /// holds or not; <see langword="null"/> where it stopped at what kept the rest from being looked at - a definition that
+    /// is not there or does not read, a directory that leads out, a use that does not resolve - so its lines are not all
+    /// that may be wrong.
+    /// </summary>
+    public WorkflowDefinition? Looked { get; init; }
 
     /// <summary>
     /// The workflow's directory, every link along it followed, which every file the definition names was found inside;
@@ -112,6 +131,9 @@ public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
 /// </param>
 public sealed record WorkflowValidationReport(string Root, IReadOnlyList<WorkflowCheck> Workflows, string? Cache = null)
 {
+    /// <summary>The directory the tree keeps its workflows in.</summary>
+    public string WorkflowsDirectory => Path.Combine([Root, .. HarnessLayout.WorkflowsDirectoryRelative.Split('/')]);
+
     /// <summary>Every line of every workflow checked, in order: one for a workflow that holds, one per problem of one that does not.</summary>
     public IReadOnlyList<string> Lines => [.. Workflows.SelectMany(workflow => workflow.Lines)];
 
@@ -153,10 +175,50 @@ public sealed class WorkflowValidationService(
     private readonly WorkflowCache? _cache = cache;
 
     /// <summary>The rule every file a definition names is held to, which a run reads its files by too.</summary>
-    private readonly WorkflowNamedFiles _named = new(fileSystem, platform.PathComparison);
+    private WorkflowNamedFiles _named = new(fileSystem, platform.PathComparison);
+
+    /// <summary>The text of each file about to be written, by its path, which stands for what is there; null where the check is of what is.</summary>
+    private IReadOnlyDictionary<string, string>? _planned;
 
     /// <summary>The implementations of the codebase graph's contract, whose names V52 holds <c>codebaseGraph.languages</c> to.</summary>
     private readonly Codebase.CodeGraphExtractors _extractors = extractors;
+
+    /// <inheritdoc/>
+    public Task<WorkflowValidationReport> CheckAsync(string startDirectory, string named, IReadOnlyDictionary<string, string> planned, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(planned);
+
+        // Each by the path it is given by and by where the links along that lead, for the check reads by either.
+        var texts = new Dictionary<string, string>(StringComparer.FromComparison(_platform.PathComparison));
+
+        foreach (var (path, text) in planned)
+        {
+            var whole = Path.GetFullPath(path);
+
+            texts[whole] = text;
+            texts[_fileSystem.ResolveLinks(whole)] = text;
+        }
+
+        return new WorkflowValidationService(_contextLoader, _fileSystem, _platform, _keys, _extractors, _remotes, _cache)
+        {
+            _planned = texts,
+            _named = new WorkflowNamedFiles(_fileSystem, _platform.PathComparison, planned: file => texts.ContainsKey(file) && Takes(file)),
+        }.CheckAsync(startDirectory, named, cancellationToken);
+    }
+
+    /// <summary>Whether <paramref name="file"/> is there, or is about to be written.</summary>
+    private bool IsThere(string file, out Exception? unlooked)
+    {
+        unlooked = null;
+
+        return (_planned?.ContainsKey(file) == true && Takes(file)) || _fileSystem.IsFile(file, out unlooked);
+    }
+
+    /// <summary>Whether a file about to be written at <paramref name="file"/> can be: nothing stands there, or a file.</summary>
+    private bool Takes(string file) => _fileSystem.KindOf(file) is PathKind.None or PathKind.File;
+
+    /// <summary>The text of <paramref name="file"/> as it stands, or as it is about to be written.</summary>
+    private string TextAt(string file) => _planned?.GetValueOrDefault(file) ?? _fileSystem.ReadAllText(file);
 
     /// <inheritdoc/>
     public async Task<WorkflowValidationReport> CheckAsync(
@@ -179,10 +241,21 @@ public sealed class WorkflowValidationService(
         }
 
         var workflows = new List<WorkflowCheck>();
+        var remote = new System.Runtime.CompilerServices.StrongBox<bool>();
 
-        foreach (var name in named is null ? config.Workflows ?? [] : [named])
+        try
         {
-            workflows.Add(await CheckAsync(context, name, recorded, cancellationToken).ConfigureAwait(false));
+            foreach (var name in named is null ? config.Workflows ?? [] : [named])
+            {
+                workflows.Add(await CheckAsync(context, name, recorded, remote, cancellationToken).ConfigureAwait(false));
+            }
+        }
+        catch (Exception failed) when (remote.Value && _cache?.DirectoryIfNamed is { } kept && !KnownCauses.Stopped(failed) && !KnownCauses.Meaning(failed).Defect)
+        {
+            // Once the check went to resolve a remote use, every end of it names the workflow cache, as its report does: one
+            // place for every stop - a fetch that could not run, a file the disk would not give read after it, in this
+            // workflow or another - each in its own code, the place it carries carried on. A defect and a stop pass as they came.
+            throw KnownCauses.InOtherWords(failed, said => $"{said.TrimEnd('.')}; {CacheSaid(kept)}");
         }
 
         return new WorkflowValidationReport(context.Layout.RepositoryRoot, workflows, _cache?.DirectoryIfNamed);
@@ -191,8 +264,10 @@ public sealed class WorkflowValidationService(
     /// <summary>
     /// Resolves one remote use through the fetcher, keeping what it resolved in <paramref name="resolved"/> for the check
     /// to read the workflow's files from: a refusal of the source goes to the resolver as it was raised, to be said as the
-    /// use's problem, and any other failure - which stops the check with its own code - says the workflow cache's
-    /// directory, where what the check had fetched before it is kept.
+    /// use's problem, and a fetch that could not run (<see cref="WorkflowResolution.CouldNotRun"/>) stops the check with
+    /// its own code, a place it met with the place's refusal, carried on - said, as every end of a check that went to
+    /// resolve a remote use is, naming the workflow cache's directory, where what the check had fetched before it is kept
+    /// (<see cref="CheckAsync(string, string?, CancellationToken, WorkflowRunRecord?)"/>).
     /// </summary>
     private async Task<WorkflowRemoteResolution> ResolveRemoteAsync(
         WorkflowRemoteFetcher remotes,
@@ -202,38 +277,41 @@ public sealed class WorkflowValidationService(
         List<WorkflowRemoteResolution> resolved,
         CancellationToken cancellationToken)
     {
-        try
-        {
-            var resolution = await remotes.ResolveAsync(
-                WorkflowRemote.Source(source) ?? throw new HarnessException(HarnessExit.UsageError, $"'{source}' is no remote workflow source"),
-                context.Config.WorkflowSources,
-                Environment.GetEnvironmentVariable,
-                recordedUse?.Invoke(source),
-                cancellationToken).ConfigureAwait(false);
+        var resolution = await remotes.ResolveAsync(
+            WorkflowRemote.Source(source) ?? throw new HarnessException(HarnessExit.UsageError, $"'{source}' is no remote workflow source"),
+            context.Config.WorkflowSources,
+            Environment.GetEnvironmentVariable,
+            recordedUse?.Invoke(source),
+            cancellationToken).ConfigureAwait(false);
 
-            resolved.Add(resolution);
+        resolved.Add(resolution);
 
-            return resolution;
-        }
-        catch (HarnessException failed) when (!WorkflowResolution.RefusesTheSource(failed) && _cache?.DirectoryIfNamed is { } kept)
-        {
-            throw new HarnessException(failed.ExitCode, $"{failed.Message.TrimEnd('.')}; {CacheSaid(kept)}", failed);
-        }
+        return resolution;
     }
 
     /// <summary>What a check that resolved a remote use says of the workflow cache, on whatever exit it ends.</summary>
     /// <param name="directory">The cache's directory.</param>
     internal static string CacheSaid(string directory) => $"remote workflows are read from and fetched into the workflow cache '{directory}'";
 
-    private async Task<WorkflowCheck> CheckAsync(HarnessContext context, string name, WorkflowRunRecord? recorded, CancellationToken cancellationToken)
+    /// <summary>
+    /// Checks the declared workflow <paramref name="name"/>, marking <paramref name="remote"/> once it goes to resolve a
+    /// remote use, so that every end of the whole check after it names the workflow cache.
+    /// </summary>
+    private async Task<WorkflowCheck> CheckAsync(
+        HarnessContext context,
+        string name,
+        WorkflowRunRecord? recorded,
+        System.Runtime.CompilerServices.StrongBox<bool> remote,
+        CancellationToken cancellationToken)
     {
         var file = context.Layout.WorkflowFile(name);
 
-        if (!_named.IsFile(file, out var unlooked))
+        if (!IsThere(file, out var unlooked))
         {
+            // A definition the disk would not let be looked at is no problem of the definition's: raised, in its own code.
             return new WorkflowCheck(name, [unlooked is null
-                ? $"{Shown(name)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships ({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)})"
-                : $"{Shown(name)} could not be looked at: {unlooked}"]);
+                ? $"{Shown(name)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships ({ReportText.Listed(WorkflowTemplates.ShippedWorkflows, "or")})"
+                : KnownCauses.UnwalkedProblem(unlooked, why => $"{Shown(name)} could not be looked at: {why.TrimEnd('.')}")]);
         }
 
         // Where the workflow's directory and its definition lead, every link along them followed, before a word of it is
@@ -276,7 +354,7 @@ public sealed class WorkflowValidationService(
                     ? null
                     : source =>
                     {
-                        asked = true;
+                        asked = remote.Value = true;
                         return ResolveRemoteAsync(remotes, context, source, recordedUse, fetched, cancellationToken);
                     },
                 (owner, path) => ReadFetched(fetched, owner, path),
@@ -305,7 +383,7 @@ public sealed class WorkflowValidationService(
             context.Config.Commit.Template is not null,
             (named, owner) => TextOf(named, owner, name, directory, context, fetched),
             resolved.Providers,
-            _extractors.Languages,
+            _extractors.Judged,
             Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild),
             new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot),
             new ConfiguredRunnerFacts(context.Config),
@@ -317,12 +395,12 @@ public sealed class WorkflowValidationService(
         // said where the definition is checked; which names it holds is no problem at all, so a machine that only
         // checks a configuration needs no key, and the steps that would read one it lacks are said under the line that
         // says the definition holds.
-        var slot = _keys.Present(context.Layout);
+        var slot = _keys.Present(context.Layout, resolved.Providers?.Appointed());
         problems.AddRange(slot.Problems);
 
         if (problems.Count > 0)
         {
-            return new WorkflowCheck(name, [.. problems.Select(problem => $"{Shown(name)}: {problem}")]) { ResolvedRemote = asked };
+            return new WorkflowCheck(name, [.. problems.Select(problem => $"{Shown(name)}: {problem}")]) { ResolvedRemote = asked, Looked = definition };
         }
 
         // The recovery is counted apart: its steps run only where something failed. Under the one line that says the
@@ -351,6 +429,7 @@ public sealed class WorkflowValidationService(
             ])
         {
             Definition = definition,
+            Looked = definition,
             Directory = directory,
             Remotes = remoteResolutions,
             ResolvedRemote = asked,
@@ -397,9 +476,9 @@ public sealed class WorkflowValidationService(
     {
         var lines = new List<string>();
 
-        foreach (var (path, step) in FlowScope.Declared(definition))
+        foreach (var declared in FlowScope.Declared(definition))
         {
-            if (step.Use is not { } use)
+            if (declared.Step.Use is not { } use)
             {
                 continue;
             }
@@ -413,7 +492,7 @@ public sealed class WorkflowValidationService(
             var applied = use.Own?.Declared.Where(key => !use.NotApplied.Contains(key, StringComparer.Ordinal)).ToList();
 
             lines.Add(
-                $"'{path}' uses {use.Source} -> {said} ({use.Inputs.Count} input{(use.Inputs.Count == 1 ? string.Empty : "s")}, fingerprint {use.Fingerprint})"
+                $"'{declared.Path}' uses {use.Source} -> {said} ({use.Inputs.Count} input{(use.Inputs.Count == 1 ? string.Empty : "s")}, fingerprint {use.Fingerprint})"
                 + (applied is null
                     ? string.Empty
                     : applied.Count == 0
@@ -435,7 +514,7 @@ public sealed class WorkflowValidationService(
     private static IEnumerable<string> ShardsHeldBack(WorkflowDefinition definition)
         => FlowScope.Declared(definition)
             .Where(declared => declared.Step is { Type: "test", Shards: not null })
-            .Select(declared => (declared.Path, Shards: declared.Step.Shards!.Value, Processes: FlowUse.ParallelProcessesOf(definition, declared.Path)))
+            .Select(declared => (declared.Path, Shards: declared.Step.Shards!.Value, Processes: FlowUse.ParallelProcessesOf(definition, declared)))
             .Where(step => step.Shards > step.Processes)
             .Select(step => $"'{step.Path}' asks for {step.Shards} shards, and maxParallelProcesses lets it run no more than {step.Processes} of them at once");
 
@@ -465,7 +544,8 @@ public sealed class WorkflowValidationService(
 
     /// <summary>
     /// One line for each provider with a key the slot lacks that a step of the definition would read: every such name,
-    /// said by the one builder of the missing-key sentence with the steps that would read it - a report under the line
+    /// said by the one builder of the missing-key sentence with the steps that would read it, and one for each the slot holds
+    /// that cannot be used, with why (<see cref="DssHarness.Core.Secrets.AgentSlotPresent.Unusable"/>) - a report under the line
     /// that says the definition holds, never a problem of it.
     /// </summary>
     private static IEnumerable<string> MissingKeys(
@@ -475,12 +555,25 @@ public sealed class WorkflowValidationService(
     {
         var appointed = providers.Appointed();
 
-        return WorkflowValidator.MissingKeys(definition, providers, slot.Names).Select(need => DssHarness.Core.Secrets.AgentKeyStore.Missing(
-            slot,
-            appointed,
-            need.Missing,
-            appointed.First(key => string.Equals(key.Name, need.Missing[0], StringComparison.Ordinal)),
-            need.ReadBy));
+        foreach (var need in WorkflowValidator.MissingKeys(definition, providers, slot))
+        {
+            IReadOnlyList<string> missing = [.. need.Missing.Where(name => !slot.Holds(name))];
+
+            if (missing.Count > 0)
+            {
+                yield return DssHarness.Core.Secrets.AgentKeyStore.Missing(
+                    slot,
+                    appointed,
+                    missing,
+                    appointed.First(key => string.Equals(key.Name, missing[0], StringComparison.Ordinal)),
+                    need.ReadBy);
+            }
+
+            foreach (var name in need.Missing.Where(slot.Holds))
+            {
+                yield return $"'{name}' cannot be used: {slot.Unusable[name]}. The steps that would read it: {string.Join(", ", need.ReadBy)}";
+            }
+        }
     }
 
     /// <summary>
@@ -508,11 +601,15 @@ public sealed class WorkflowValidationService(
             directory = _named.Directory(layout, relativeDirectory);
             file = _fileSystem.ResolveLinks(Path.GetFullPath(Path.Combine([layout.WorkflowsDirectory, .. relativeFile.Split('/')])));
         }
-        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception) || exception is ArgumentException)
         {
+            // Links that lead round to themselves, or a path this platform cannot express: nothing can say which file the
+            // workflow is, and that is its problem; any other failure of the walk is a file failure the harness met, raised
+            // in its own code. An untold place - a link that could not be read or followed among them - never comes here:
+            // FileFailure lets it through, raised naming the place.
             directory = string.Empty;
             file = string.Empty;
-            return $"{shown} could not be resolved inside '{layout.WorkflowsDirectory}': {exception.Message}";
+            return KnownCauses.UnwalkedProblem(exception, why => $"{shown} could not be resolved inside '{layout.WorkflowsDirectory}': {why}");
         }
 
         if (!PathContainment.IsStrictlyInside(workflows, directory, _platform.PathComparison))
@@ -526,10 +623,12 @@ public sealed class WorkflowValidationService(
     }
 
     /// <summary>
-    /// Reads and parses the definition at <paramref name="file"/>, answering why it could not be instead of throwing: the
-    /// parser's refusal, which names the file and every problem in it, or the disk's, naming the file - one workflow that
-    /// cannot be read is that workflow's problem, never the end of every other's check.
+    /// Reads and parses the definition at <paramref name="file"/>, answering why it does not parse instead of throwing: the
+    /// parser's refusal, which names the file and every problem in it - one workflow that does not read is that
+    /// workflow's problem, never the end of every other's check. A definition the disk would not give is no problem of the
+    /// definition's: raised, in the code of a file failure the harness met.
     /// </summary>
+    /// <exception cref="HarnessException">The file could not be read (<see cref="HarnessExit.FileFailed"/>), naming it.</exception>
     private string? TryParse(string name, string file, out WorkflowDefinition? definition)
     {
         definition = null;
@@ -537,11 +636,11 @@ public sealed class WorkflowValidationService(
 
         try
         {
-            text = _fileSystem.ReadAllText(file);
+            text = TextAt(file);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            return $"{Shown(name)} could not be read: {exception.Message}";
+            throw KnownCauses.UnplacedInOtherWords(exception, why => $"{Shown(name)} could not be read: {why}");
         }
 
         try
@@ -549,7 +648,7 @@ public sealed class WorkflowValidationService(
             definition = WorkflowFileParser.Parse(file, text);
             return null;
         }
-        catch (HarnessException exception)
+        catch (HarnessException exception) when (KnownCauses.Answerable(exception))
         {
             return exception.Message;
         }
@@ -572,9 +671,12 @@ public sealed class WorkflowValidationService(
         }
 
         // The recovery's steps name files as the flow's do, and are checked the same way, under its own path.
-        foreach (var (path, step) in WorkflowFiles.Steps(definition))
+        foreach (var placed in WorkflowFiles.Steps(definition))
         {
-            var where = $"step '{path}'";
+            var step = placed.Step;
+
+            // The step's path is made only where a problem says it: it is as long as the step is deep.
+            var where = new Said(() => $"step '{placed.Path}'");
             var ownerDirectory = step.WorkflowOf is { } owner && !WorkflowRemote.Is(owner) ? DirectoryOf(context.Layout, owner) : directory;
             var ownerName = step.WorkflowOf ?? name;
 
@@ -608,7 +710,7 @@ public sealed class WorkflowValidationService(
             // remote one.
             if (step.Use is { } use)
             {
-                foreach (var named in WorkflowFiles.OfUse(step, path))
+                foreach (var named in WorkflowFiles.OfUse(step, where))
                 {
                     problems.AddRange(WorkflowRemote.Is(use.Name)
                         ? Remote(named, use.Name, fetched)
@@ -647,9 +749,9 @@ public sealed class WorkflowValidationService(
 
         try
         {
-            text = holding.Text($"{parts.Directory}/{named.File.Replace('\\', '/')}");
+            text = holding.Text($"{parts.Directory}/{PathPatterns.Slashed(named.File)}");
         }
-        catch (HarnessException refused)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
             return [refused.Message];
         }
@@ -665,7 +767,7 @@ public sealed class WorkflowValidationService(
             ? WorkflowFiles.SchemaProblems(
                 named,
                 text,
-                beside => WorkflowFiles.RootOf(FetchedText(fetched, owner, $"{parts.Directory}/{WorkflowFiles.Beside(named.File, beside).Replace('\\', '/')}")))
+                beside => WorkflowFiles.RootOf(FetchedText(fetched, owner, $"{parts.Directory}/{PathPatterns.Slashed(WorkflowFiles.Beside(named.File, beside))}")))
             : [];
     }
 
@@ -676,7 +778,7 @@ public sealed class WorkflowValidationService(
         {
             return ReadFetched(fetched, owner, path);
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return null;
         }
@@ -684,16 +786,23 @@ public sealed class WorkflowValidationService(
 
     /// <summary>
     /// The directory of a workflow a step uses, under the repository's workflows root and every link along it followed
-    /// - the called workflow's files are read there, as the run's own are in its.
+    /// - the called workflow's files are read there, as the run's own are in its; as spelt where the links along it lead
+    /// round to themselves, for each file it names to say its problem under it, but never where it leads past a place the
+    /// walk could not see past - a link that could not be read or followed among them - which is raised, naming the place,
+    /// nor where the disk would not give the walk, which is raised in the code of a file failure the harness met.
     /// </summary>
+    /// <exception cref="HarnessException">The disk would not give the walk (<see cref="HarnessExit.FileFailed"/>).</exception>
     private string DirectoryOf(HarnessLayout layout, string owner)
     {
         try
         {
             return _named.Directory(layout, owner);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
+            // Raised by its one owner where the walk met anything but links that lead nowhere; those are said of each file.
+            _ = KnownCauses.UnwalkedProblem(exception, why => $"The directory of the workflow '{owner}' could not be resolved: {why}");
+
             return Path.Combine([layout.WorkflowsDirectory, .. owner.Split('/')]);
         }
     }
@@ -704,8 +813,9 @@ public sealed class WorkflowValidationService(
     /// to (<see cref="Contained"/>) before a word of it is read: null where it was looked for and is not there.
     /// </summary>
     /// <exception cref="HarnessException">
-    /// Its directory or its file leads out of the workflows directory once links are followed, or it could not be looked
-    /// at or read (<see cref="HarnessExit.ConfigInvalid"/>), saying why - never taken for a file that is not there.
+    /// Its directory or its file leads out of the workflows directory once links are followed, or the links along it lead
+    /// nowhere (<see cref="HarnessExit.ConfigInvalid"/>), saying why; or it could not be looked at or read, a file failure
+    /// the harness met (<see cref="HarnessExit.FileFailed"/>), saying why - never taken for a file that is not there.
     /// </exception>
     private string? ReadWorkflowFile(HarnessLayout layout, string relative)
     {
@@ -716,18 +826,18 @@ public sealed class WorkflowValidationService(
             throw new HarnessException(HarnessExit.ConfigInvalid, outside);
         }
 
-        if (!_named.IsFile(file, out var unlooked))
+        if (!IsThere(file, out var unlooked))
         {
-            return unlooked is null ? null : throw new HarnessException(HarnessExit.ConfigInvalid, $"{shown} could not be looked at: {unlooked}");
+            return unlooked is null ? null : throw KnownCauses.Unwalked(unlooked, HarnessExit.ConfigInvalid, why => $"{shown} could not be looked at: {why.TrimEnd('.')}");
         }
 
         try
         {
-            return _fileSystem.ReadAllText(file);
+            return TextAt(file);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"{shown} could not be read: {exception.Message}");
+            throw KnownCauses.UnplacedInOtherWords(exception, why => $"{shown} could not be read: {why}");
         }
     }
 
@@ -751,7 +861,7 @@ public sealed class WorkflowValidationService(
     /// tree: the run reads its definition there and folds into it, so what such a step wrote under the other steps would
     /// change what they read. A runner nobody declared is refused beside this, by name.
     /// </summary>
-    private static IEnumerable<string> WritesTheMainTree(WorkflowStep step, string where, HarnessConfig config)
+    private static IEnumerable<string> WritesTheMainTree(WorkflowStep step, Said where, HarnessConfig config)
     {
         if (step.Runner is null || step.In is not null)
         {
@@ -775,7 +885,7 @@ public sealed class WorkflowValidationService(
     /// A name is matched as the configuration matches the template's placeholders, whatever its case. Where no template
     /// is declared the validator holds the step to its message and no variables, from what the configuration says.
     /// </summary>
-    private static IEnumerable<string> CommitVariables(WorkflowStep step, string where, CommitConfig commit)
+    private static IEnumerable<string> CommitVariables(WorkflowStep step, Said where, CommitConfig commit)
     {
         if (step.Type != "commit" || commit.Template is null)
         {
@@ -798,17 +908,18 @@ public sealed class WorkflowValidationService(
 
     /// <summary>
     /// V27: the names a run gives the agents it makes fit <c>worktrees.maxNameLength</c>, as every agent's name must when
-    /// it is made - the letter and a number that grows to the workflow's most step instances, one agent made by each
-    /// at the most. A workflow none of whose steps makes an agent names none.
+    /// it is made - the letter and a number that grows to the most step instances of the steps that name one, one agent
+    /// named by each at the most: what the caps that govern those steps allow together
+    /// (<see cref="FlowInstanceCaps.MostAgents"/>), and one more, for a run whose own name is one of those passes over it. A workflow none of whose steps makes an agent names none.
     /// </summary>
     private static string? GeneratedAgentNames(WorkflowDefinition definition, WorktreeSettings worktrees)
     {
-        if (!WorkflowFiles.Steps(definition).Any(entry => WorkflowStepTypes.MakesAgent(entry.Step)))
+        if (new FlowInstanceCaps(definition).MostAgents() is not (> 0 and var most))
         {
             return null;
         }
 
-        var longest = OrchestrationRules.LongestGeneratedAgentName(definition.MaxInstances ?? WorkflowDefinition.DefaultMaxInstances);
+        var longest = OrchestrationRules.LongestGeneratedAgentName(most);
         var digits = longest - OrchestrationRules.GeneratedAgentPrefix.Length;
 
         return longest > worktrees.MaxNameLength
@@ -861,7 +972,7 @@ public sealed class WorkflowValidationService(
         {
             return holding.Text($"{parts.Directory}/{named}");
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return null;
         }
@@ -872,20 +983,26 @@ public sealed class WorkflowValidationService(
     /// placeholders by; <see langword="null"/> where it is not a file of the workflow's own directory there to read,
     /// which <see cref="Check(WorkflowFiles.Named, string, string)"/> says.
     /// </summary>
+    /// <exception cref="HarnessException">
+    /// The disk would not give its walk, its look or its read: in the code of a file failure the harness met
+    /// (<see cref="HarnessExit.FileFailed"/>), naming the file - never passed over for the run to meet later.
+    /// </exception>
     private string? Text(string named, string directory, string name)
     {
-        if (_named.Problem(named, directory, name, string.Empty, out var path) is not null)
+        var what = $"a file the workflow '{name}' names";
+
+        if (_named.Problem(named, directory, name, Said.Of(what), out var path) is not null)
         {
             return null;
         }
 
         try
         {
-            return _fileSystem.ReadAllText(path);
+            return TextAt(path);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            return null;
+            throw KnownCauses.UnplacedInOtherWords(exception, why => $"'{named}', {what}, could not be read: {why}");
         }
     }
 
@@ -906,11 +1023,12 @@ public sealed class WorkflowValidationService(
 
         try
         {
-            text = _fileSystem.ReadAllText(path);
+            text = TextAt(path);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            return [$"'{named.File}', {named.What}, could not be read: {exception.Message}"];
+            // A schema the disk would not give is no problem of the definition's: raised, in its own code.
+            throw KnownCauses.UnplacedInOtherWords(exception, why => $"'{named.File}', {named.What}, could not be read: {why}");
         }
 
         return WorkflowFiles.SchemaProblems(named, text, beside => NeighbourRoot(named, beside, directory, name));
@@ -931,9 +1049,31 @@ public sealed class WorkflowValidationService(
     private static string Shown(string name)
         => $"{HarnessLayout.WorkflowsDirectoryRelative}/{name}/{name}{HarnessLayout.WorkflowFileExtension}";
 
+    /// <summary>
+    /// How many of <paramref name="steps"/> and of every group's among them are of <paramref name="type"/> - every one
+    /// where it is none: on a stack of the lists still to count, so no nesting is recursed through, however deep.
+    /// </summary>
     private static int Count(IReadOnlyList<WorkflowStep> steps, string? type = null)
-        => steps.Count(step => type is null || step.Type == type)
-            + steps.Where(step => step.Steps.Count > 0).Sum(step => Count(step.Steps, type));
+    {
+        var count = 0;
+        var lists = new Stack<IReadOnlyList<WorkflowStep>>();
+        lists.Push(steps);
+
+        while (lists.TryPop(out var list))
+        {
+            foreach (var step in list)
+            {
+                count += type is null || step.Type == type ? 1 : 0;
+
+                if (step.Steps.Count > 0)
+                {
+                    lists.Push(step.Steps);
+                }
+            }
+        }
+
+        return count;
+    }
 }
 
 /// <summary>Turns a workflow validation report into what validate-workflow prints.</summary>
@@ -950,6 +1090,7 @@ public static class WorkflowValidationReports
     /// <summary>What validate-workflow reports.</summary>
     /// <param name="report">What was checked.</param>
     /// <param name="json">Whether to write the result as JSON instead of as lines.</param>
+    /// <param name="copies">How the files stand of each workflow checked that this tool ships; none where none is.</param>
     /// <remarks>
     /// A workflow that does not hold is configuration that does not, as config.json, an action file
     /// or the mutation registry is - the parser itself refuses a malformed definition as that - so it
@@ -959,11 +1100,12 @@ public static class WorkflowValidationReports
     /// Where the check went to resolve a remote use - reading the workflow cache, and fetching into it - the line it ends
     /// on names the cache's directory, whether the workflows hold or not; the document names it on every exit.
     /// </remarks>
-    public static CommandOutcome Render(WorkflowValidationReport report, bool json)
+    public static CommandOutcome Render(WorkflowValidationReport report, bool json, IReadOnlyList<ShippedTold>? copies = null)
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        var data = json ? [Document(report.Cache, report).ToJsonString(ReportJson.Options)] : Array.Empty<string>();
+        IReadOnlyList<string> lines = [.. report.Lines, .. (copies ?? []).Select(of => of.Said).OfType<string>()];
+        var data = json ? [Document(report.Cache, report, copies).ToJsonString(ReportJson.Options)] : Array.Empty<string>();
 
         if (report.Workflows.Count == 0)
         {
@@ -980,7 +1122,7 @@ public static class WorkflowValidationReports
             {
                 Data = data,
                 Quiet = json,
-                Details = json ? null : report.Lines,
+                Details = json ? null : lines,
             };
         }
 
@@ -991,7 +1133,7 @@ public static class WorkflowValidationReports
             $"{ReportText.Counted(valid, "workflow")} valid, {report.Workflows.Count - valid} with problems{cached}. Nothing was run.") with
         {
             Data = data,
-            Details = json ? null : report.Lines,
+            Details = json ? null : lines,
         };
     }
 
@@ -1004,9 +1146,9 @@ public static class WorkflowValidationReports
     /// <param name="exitCode">The code the command exits with.</param>
     /// <param name="summary">The line it ends on.</param>
     public static string Stopped(int exitCode, string summary)
-        => ReportJson.Stopped(exitCode, summary, Document(WorkflowCache.DefaultDirectoryIfNamed(), report: null));
+        => ReportJson.Stopped(exitCode, summary, Document(WorkflowCache.DefaultDirectoryIfNamed(), report: null, copies: null));
 
-    private static JsonObject Document(string? cache, WorkflowValidationReport? report)
+    private static JsonObject Document(string? cache, WorkflowValidationReport? report, IReadOnlyList<ShippedTold>? copies)
         => new()
         {
             ["workflows"] = report is null
@@ -1014,5 +1156,8 @@ public static class WorkflowValidationReports
                 : new JsonArray([.. report.Lines.Select(line => (JsonNode)line!)]),
             ["passed"] = report?.Passed,
             ["cache"] = cache,
+            ["shipped"] = report is null
+                ? null
+                : new JsonArray([.. (copies ?? []).Select(of => (JsonNode)new JsonObject { ["workflow"] = of.Workflow, ["older"] = of.Older, ["edited"] = of.Edited, ["writtenBy"] = of.By })]),
         };
 }

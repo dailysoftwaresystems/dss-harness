@@ -175,6 +175,16 @@ public sealed class SyncExclusions
             || Matches(_excluded, relativePath);
 
     /// <summary>
+    /// Whether a sync leaves <paramref name="relativePath"/> behind on the machine it reads: what is withheld from transfer
+    /// (<see cref="IsWithheldFromTransfer"/>) but <see cref="HarnessLayout.ConfigFileRelative"/>, which every sync places in
+    /// the copy by a step of its own. So a file of the copy's HEAD that is not in the copy is missing there by design where
+    /// this says so, and was taken away where it does not.
+    /// </summary>
+    /// <param name="relativePath">A path relative to the tree root, with forward separators.</param>
+    public bool LeavesBehind(string relativePath)
+        => relativePath != HarnessLayout.ConfigFileRelative && IsWithheldFromTransfer(relativePath);
+
+    /// <summary>
     /// Whether <paramref name="relativePath"/> is protected from deletion. True only for the
     /// withheld list: an excluded path is one the source chooses not to send, and a copy that keeps
     /// it for ever is a copy of a tree that no longer exists.
@@ -249,12 +259,12 @@ public sealed class SyncExclusions
             .ToList();
 
         // Absent from the root is what makes an entry worth looking for deeper. A name that is there
-        // is doing its job, whatever else in the tree shares the name.
-        var absent = rooted.Count == 0 || !fileSystem.DirectoryExists(root)
+        // is doing its job, whatever else in the tree shares the name - a link too, wherever it leads: the entry withholds the
+        // name, so what stands at it is asked, and no link there is followed.
+        var absent = rooted.Count == 0 || !fileSystem.IsDirectoryOrUnlooked(root)
             ? []
             : rooted
-                .Where(name => !fileSystem.DirectoryExists(Path.Combine(root, name))
-                    && !fileSystem.FileExists(Path.Combine(root, name)))
+                .Where(name => fileSystem.KindAtName(Path.Combine(root, name)) == PathKind.None)
                 .ToHashSet(StringComparer.Ordinal);
 
         return new RootedEntrySearch(this, absent);
@@ -335,16 +345,14 @@ public sealed class SyncExclusions
                 // build tree becoming committable.
                 throw new HarnessException(
                     HarnessExit.CommandFailed,
-                    $"Whether git still ignores '{path}' could not be established: {status.FailureMessage}");
+                    $"Whether git still ignores '{path}' could not be established: {status.FailureSentence}");
             }
 
             // The placeholder init keeps in the worktrees root and in each slot is the harness's own, tracked on purpose,
             // and shows as untracked only until it is committed: it is no file an ignore rule stopped covering.
             var placeholder = $"?? {path}/{HarnessLayout.GitKeepFileName}";
 
-            if (status.StandardOutput
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Any(line => line.StartsWith("?? ", StringComparison.Ordinal) && !string.Equals(line.TrimEnd('\r'), placeholder, StringComparison.Ordinal)))
+            if (status.OutputLines.Any(line => line.StartsWith("?? ", StringComparison.Ordinal) && !string.Equals(line, placeholder, StringComparison.Ordinal)))
             {
                 uncovered.Add(path);
             }

@@ -75,8 +75,8 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
     }
 
     /// <summary>
-    /// Adds one file: the first of <paramref name="names"/>, each relative to the referring file's folder, that the tree
-    /// holds.
+    /// Adds one file: the first of <paramref name="names"/> that the tree holds, each relative to the referring file's folder,
+    /// or a path of the machine, its separators forward ones (<see cref="CodeImportForms.OfPath"/>).
     /// </summary>
     /// <param name="line">The line the reference is written on.</param>
     /// <param name="names">What it may be named, in the order its reader looks.</param>
@@ -86,7 +86,7 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
 
         foreach (var name in names)
         {
-            first &= !Import(new ExtractImport(CodeImportForms.Relative, name, line) { Fallback = !first });
+            first &= !Import(new ExtractImport(CodeImportForms.OfPath(name), name, line) { Fallback = !first });
         }
     }
 

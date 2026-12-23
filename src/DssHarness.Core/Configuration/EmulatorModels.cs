@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.Configuration;
 
 /// <summary>
@@ -28,7 +30,7 @@ public sealed class EmulatorConfig
     public List<string>? Launcher { get; init; }
 
     /// <summary>Environment the emulator needs, such as <c>QEMU_LD_PREFIX</c>.</summary>
-    public Dictionary<string, string> Env { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables Env { get; init; } = new();
 
     /// <summary>
     /// What must be present on the host: a program name, looked up on the PATH, or a path to a

@@ -7,7 +7,11 @@
     "description",
     "where",
     "proof",
+    "solution",
+    "days",
     "size",
+    "workaround",
+    "priority",
     "blocks",
     "related",
     "critical",
@@ -20,13 +24,13 @@
       "type": "string",
       "enum": [
         "fix",
-        "next",
+        "ask",
         "list",
         "duplicate",
         "unproven",
         "join"
       ],
-      "description": "fix: it blocks the reporting step, is related or is critical - the run's recovery fixes it at its root now. next: a defect in code the run's change does not touch that blocks nothing - it becomes a work item of the run's next round, listed and started first, built beside the rest, and nothing of this round is held for it. list: none of these holds - it is listed, proven, and shown in the pull request's body and the handoff. duplicate: the issues the run took before it hold it, and duplicates names its id. unproven: you could not reproduce it on the base commit - it is not listed. join: it is another issue, whose root cause is that of one taken before it that is being triaged, being fixed or fixed, and joins names that one's id - its fix is that issue's, which settles both, or, where that fix is done already, a fix of its own told what that one did."
+      "description": "fix: it blocks the reporting step or is critical - the run's recovery fixes it at its root now. ask: it does neither, related to the work or not - a person is asked, in the words of this answer, what becomes of it, and nothing of the run waits for the answer but its end. list: it is proven and too small to ask a person about - nothing reaches it today, or it is a matter of taste - and it is shown in the pull request's body and the handoff. duplicate: the issues the run took before it hold it, or a person ignored it in an earlier run and it has not grown worse, and duplicates names its id. unproven: you could not reproduce it on the base commit - it is not listed. join: it is another issue, whose root cause is that of one taken before it that is being triaged, being fixed or fixed, and joins names that one's id - its fix is that issue's, which settles both, or, where that fix is done already, a fix of its own told what that one did."
     },
     "title": {
       "type": "string",
@@ -47,54 +51,32 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "kind",
-        "at",
-        "file",
-        "lines",
-        "quote",
-        "command",
-        "output"
+        "shows"
       ],
-      "description": "What you read or ran on the base commit that shows the issue.",
+      "description": "What shows the issue on the base commit, which your tree is.",
       "properties": {
-        "kind": {
-          "type": "string",
-          "enum": [
-            "read",
-            "ran",
-            "none"
-          ],
-          "description": "read: you read a file at the base commit. ran: you called git_history, build_leg, measure or run_runner there. none: you could not reproduce it, and the course is unproven."
+        "call": {
+          "type": "integer",
+          "cites": "call",
+          "description": "The number of the call that shows it, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps the commit, the tool and what it was asked. Left out only where you could not reproduce it, and the course is unproven."
         },
-        "at": {
+        "shows": {
           "type": "string",
-          "description": "The base commit you checked it at."
-        },
-        "file": {
-          "type": "string",
-          "description": "For read, the path from the repository's root; otherwise empty."
-        },
-        "lines": {
-          "type": "string",
-          "description": "For read, the lines, as 12-19; otherwise empty."
-        },
-        "quote": {
-          "type": "string",
-          "description": "For read, those lines word for word; otherwise empty."
-        },
-        "command": {
-          "type": "string",
-          "description": "For ran, the call: its tool and its input, word for word; otherwise empty."
-        },
-        "output": {
-          "type": "string",
-          "description": "For ran, what it answered that shows the issue, word for word; for none, what you tried; otherwise empty."
+          "description": "The words of that answer that show it, as few as do; where you could not reproduce it, what you tried."
         }
       }
     },
     "blocks": {
       "type": "boolean",
       "description": "True only where the reporting step said it stops its own work and your check confirms it."
+    },
+    "solution": {
+      "type": "string",
+      "description": "For fix, for ask, and for any other course where it blocks or is critical, the best long-term solution, at the issue's root and never a workaround, as one work item could build it, in words a person who never saw the run understands: the recovery starts from it, and the person is told it. Otherwise empty."
+    },
+    "days": {
+      "type": "number",
+      "description": "What that solution costs a person who builds, tests and reviews it, in working days, more than 0: 0.5 for half a day. 0 where no solution is given."
     },
     "size": {
       "type": "object",
@@ -104,27 +86,64 @@
         "build",
         "measureFirst"
       ],
-      "description": "For next, the issue's size, which its work item is built to: the files the fix touches, what must be built, and what must be measured first. Each empty where the course is not next.",
+      "description": "What the solution takes: the files it touches, what must be built, and what must be measured first. Each empty where no solution is given.",
       "properties": {
         "files": {
           "type": "array",
-          "description": "The files fixing it touches, from the repository's root; for next, one at least.",
+          "description": "The files the solution touches, from the repository's root; for ask, one at least.",
           "items": {
             "type": "string"
           }
         },
         "build": {
           "type": "string",
-          "description": "What must be built to fix it; empty where nothing must."
+          "description": "What must be built first for the solution; empty where nothing must."
         },
         "measureFirst": {
           "type": "array",
-          "description": "What must be measured before it is fixed, as measure takes each; empty where nothing must.",
+          "description": "What must be measured before the solution is built, as measure takes each; empty where nothing must.",
           "items": {
             "type": "string"
           }
         }
       }
+    },
+    "workaround": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "does",
+        "days",
+        "leaves"
+      ],
+      "description": "For ask, one quick win a person may choose in the place of the solution, where a sensible one is there: a workaround, shown as one and never recommended. The run never takes it by itself: only a person's answer does. Every member empty, and days 0, where there is none, and where the course is not ask.",
+      "properties": {
+        "does": {
+          "type": "string",
+          "description": "What the workaround does, in words a person who never saw the run understands; empty where there is none."
+        },
+        "days": {
+          "type": "number",
+          "description": "What it costs a person, in working days, more than 0; 0 where there is none."
+        },
+        "leaves": {
+          "type": "string",
+          "description": "What it leaves unsolved, said so a later run knows what is still open; empty where there is none."
+        }
+      }
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "",
+        "P0",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5"
+      ],
+      "description": "For ask, how much the issue matters to the repository, P0 the most and P5 the least; otherwise empty."
     },
     "related": {
       "type": "boolean",
@@ -136,11 +155,11 @@
     },
     "why": {
       "type": "string",
-      "description": "Why the course: which test held and what shows it; for list, that none held."
+      "description": "Why the course: which test held and what shows it - where it blocks, what it keeps the step from doing, in words the person is shown; for ask and list, that none held."
     },
     "duplicates": {
       "type": "string",
-      "description": "For duplicate, the id of the issue it repeats, taken before it; otherwise empty."
+      "description": "For duplicate, the id of the issue it repeats, taken before it, or of one ignored in an earlier run, whole as search_issues gives it; otherwise empty."
     },
     "joins": {
       "type": "string",

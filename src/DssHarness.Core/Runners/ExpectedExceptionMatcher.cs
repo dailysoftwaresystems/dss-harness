@@ -131,11 +131,15 @@ public sealed class ExpectedExceptionMatcher(IHarnessOutput output)
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(failure);
 
+        // Each message read once for the failure, as text and as the pattern it compiles to (MessageReading): compiling it
+        // again for each line of a log of thousands cost far more than reading the lines.
+        var messages = entry.Messages.Select(message => new MessageReading(message)).ToList();
+
         // The exception that reached the log: its type, and its message - the run's or its own, or, where no stack was
         // read, any line the unit printed (RunFailure.Texts). Each text against every message, rather than each message
         // against every text: the texts are the failing unit's output, read from its log, and read once.
         if (MatchesType(entry.ExceptionType, failure.ExceptionType)
-            && failure.Texts.Any(text => entry.Messages.Any(message => MatchesMessage(message, text))))
+            && failure.Texts.Any(text => messages.Any(message => message.Recognises(text))))
         {
             return true;
         }
@@ -144,24 +148,8 @@ public sealed class ExpectedExceptionMatcher(IHarnessOutput output)
         // of the chain - its type and its own message - never a type from one and a message from another, or from a line
         // the log printed of any of them.
         return failure.Exception is { } thrown
-            && CausesOf(thrown).Any(cause => MatchesType(entry.ExceptionType, cause.Type)
-                && entry.Messages.Any(message => MatchesMessage(message, cause.Message)));
-    }
-
-    /// <summary>Every cause under <paramref name="thrown"/>, however deep, each before its own causes.</summary>
-    private static IEnumerable<DssHarness.Core.Results.ExceptionRecord> CausesOf(DssHarness.Core.Results.ExceptionRecord thrown)
-    {
-        var next = new Stack<DssHarness.Core.Results.ExceptionRecord>(thrown.CausedBy.Reverse());
-
-        while (next.TryPop(out var cause))
-        {
-            yield return cause;
-
-            foreach (var deeper in cause.CausedBy.Reverse())
-            {
-                next.Push(deeper);
-            }
-        }
+            && thrown.Causes.Any(cause => MatchesType(entry.ExceptionType, cause.Type)
+                && messages.Any(message => message.Recognises(cause.Message)));
     }
 
     /// <summary>
@@ -207,20 +195,50 @@ public sealed class ExpectedExceptionMatcher(IHarnessOutput output)
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(text);
 
-        if (message.Length == 0)
-        {
-            // An empty message recognises every failure of its type, which is an unconditional
-            // claim spelled as a scope. Refused here as it is refused by the lint.
-            return false;
-        }
+        return new MessageReading(message).Recognises(text);
+    }
 
-        if (text.Contains(message, StringComparison.Ordinal))
-        {
-            return true;
-        }
+    /// <summary>
+    /// One declared message as every text of a failure is matched against it (<see cref="MatchesMessage"/>): its pattern
+    /// compiled once, the first time a text does not hold it as ordinary text, and kept for every text after - never
+    /// compiled again for each line of the failing unit's log.
+    /// </summary>
+    /// <param name="message">One entry of <c>messages</c>.</param>
+    private sealed class MessageReading(string message)
+    {
+        /// <summary>Whether the pattern was compiled, or refused, already.</summary>
+        private bool _read;
 
-        // Not a regular expression the linear matcher reads - none at all, or one with a construct it lacks - so plain
-        // text was the only reading, already tried. Biased toward ABSENT: the failure stays genuine.
-        return LinearRegex.TryCompile(message, RegexOptions.None, out var pattern, out _) && pattern.IsMatch(text);
+        /// <summary>The pattern the message compiled to; null where it is none the linear matcher reads, or not read yet.</summary>
+        private Regex? _pattern;
+
+        /// <summary>Whether the message recognises <paramref name="text"/>.</summary>
+        /// <param name="text">The failure's message, a cause's, or a line of its output.</param>
+        public bool Recognises(string text)
+        {
+            if (message.Length == 0)
+            {
+                // An empty message recognises every failure of its type, which is an unconditional
+                // claim spelled as a scope. Refused here as it is refused by the lint.
+                return false;
+            }
+
+            if (text.Contains(message, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (!_read)
+            {
+                // Not a regular expression the linear matcher reads - none at all, or one with a construct it lacks - so
+                // plain text is the only reading, already tried. Biased toward ABSENT: the failure stays genuine. The
+                // compile reads the message whole, once.
+                _read = true;
+                _pattern = LinearRegex.TryCompile(Work.Text(message), RegexOptions.None, out var pattern, out _) ? pattern : null;
+            }
+
+            Work.Step();
+            return _pattern?.IsMatch(text) == true;
+        }
     }
 }

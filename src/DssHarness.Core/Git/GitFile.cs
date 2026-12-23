@@ -43,7 +43,7 @@ internal static class GitFile
 
         var file = Path.Combine(directory, Name);
 
-        if (!fileSystem.FileExists(file))
+        if (!fileSystem.IsFileOrUnlooked(file))
         {
             return null;
         }

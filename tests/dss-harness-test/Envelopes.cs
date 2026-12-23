@@ -57,6 +57,9 @@ internal static class Envelopes
             ["options"] = new JsonArray([.. offered.Select(option => (JsonNode)option)]),
             ["recommended"] = recommended ?? offered[0],
             ["why"] = "It is the one the last run used.",
+            ["type"] = "how",
+            ["days"] = 0,
+            ["workaround"] = null,
         };
     }
 }

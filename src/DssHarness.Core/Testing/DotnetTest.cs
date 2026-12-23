@@ -5,6 +5,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
@@ -99,9 +100,6 @@ internal static class DotnetTest
     /// <summary>The option that names assemblies to test on Microsoft.Testing.Platform, whatever project made them.</summary>
     private const string ModulesOption = "--test-modules";
 
-    /// <summary>The files that hold projects rather than being one.</summary>
-    private static readonly string[] Solutions = [".sln", ".slnx", ".slnf"];
-
     /// <summary>The kinds of file a build makes that <c>dotnet test</c> tests as it is.</summary>
     private static readonly string[] Assemblies = [".dll", ".exe"];
 
@@ -110,18 +108,23 @@ internal static class DotnetTest
         "nothing holds its dotnet test to the build this leg made: its args do not name "
         + $"'{{{LegPathNames.BuildArgs}}}', so what it tests may be built again, or be what another build left; to test the "
         + "leg's own build - every test of the file it builds, fewer by a filter - its args after 'test' name "
-        + $"'{string.Join("', '", OnTheLegsBuild("", testingPlatform: false))}' - on Microsoft.Testing.Platform, "
+        + $"'{string.Join("', '", OnTheLegsBuild("", testingPlatform: false, PlatformNames.Linux))}' - on Microsoft.Testing.Platform, "
         + $"'{SolutionOption}' or '{ProjectOption}' ahead of them and '{MSBuildWitness.NoLaunchProfile}' after ('dssharness help config')";
 
-    /// <summary>The args after <c>test</c> that have <c>dotnet test</c> run on the build the leg made, whole, and build nothing.</summary>
+    /// <summary>
+    /// The args after <c>test</c> that have <c>dotnet test</c> run on the build the leg made, whole, and build nothing: on
+    /// Microsoft.Testing.Platform the file named by the option of what MSBuild on the legs' system takes it for
+    /// (<see cref="SolutionFile.IsSolutionOn"/>).
+    /// </summary>
     /// <param name="project">The file the leg builds.</param>
     /// <param name="testingPlatform">Whether it runs on Microsoft.Testing.Platform rather than on VSTest.</param>
-    public static IReadOnlyList<string> OnTheLegsBuild(string project, bool testingPlatform)
+    /// <param name="os">The operating system the legs run on, as a leg names it.</param>
+    public static IReadOnlyList<string> OnTheLegsBuild(string project, bool testingPlatform, string os)
     {
         ArgumentNullException.ThrowIfNull(project);
 
         IReadOnlyList<string> named = !testingPlatform ? []
-            : Solutions.Contains(Path.GetExtension(project), StringComparer.OrdinalIgnoreCase) ? [SolutionOption]
+            : SolutionFile.IsSolutionOn(project, os) ? [SolutionOption]
             : [ProjectOption];
 
         return [.. named, $"{{{LegPathNames.BuildProject}}}", NoBuild, $"{{{LegPathNames.BuildArgs}}}", .. testingPlatform ? [MSBuildWitness.NoLaunchProfile] : Array.Empty<string>()];
@@ -213,7 +216,11 @@ internal static class DotnetTest
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the command runs, whole, where they are known.</param>
     /// <param name="variables">The variables they start with, all of them (<see cref="Processes.IProcessRunner.Sees"/>); one that is removed holds <see langword="null"/>.</param>
-    /// <param name="refusedWith">What a configuration file that could not be read is refused with.</param>
+    /// <param name="refusedWith">
+    /// What a configuration file that is none the platform reads is refused with; one the disk would not give ends in a file
+    /// failure's code, and one reached through a link fails as the leg's own work, whatever this is
+    /// (<see cref="KnownCauses.InALegsPlace"/>).
+    /// </param>
     /// <exception cref="HarnessException">A configuration file could not be read.</exception>
     public static IReadOnlyList<AskedArgument> Asked(
         IReadOnlyList<string> arguments,
@@ -240,7 +247,11 @@ internal static class DotnetTest
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the command runs, whole, where they are known.</param>
     /// <param name="variables">The variables they start with, all of them (<see cref="Processes.IProcessRunner.Sees"/>); one that is removed holds <see langword="null"/>.</param>
-    /// <param name="refusedWith">What a configuration file that could not be read is refused with.</param>
+    /// <param name="refusedWith">
+    /// What a configuration file that is none the platform reads is refused with; one the disk would not give ends in a file
+    /// failure's code, and one reached through a link fails as the leg's own work, whatever this is
+    /// (<see cref="KnownCauses.InALegsPlace"/>).
+    /// </param>
     /// <exception cref="HarnessException">A configuration file could not be read.</exception>
     public static (IReadOnlyList<AskedArgument> Asked, IReadOnlyList<(string Name, string? Value, string Said)> Variables) Reading(
         IReadOnlyList<string> arguments,
@@ -259,8 +270,9 @@ internal static class DotnetTest
         var asked = new List<AskedArgument>([.. given, .. Handed(given, fileSystem, applicationsStart)]);
 
         // The variables they start with: the leg's environment's, and over them each one dotnet test's own arguments give
-        // them, as it gives each application its -e over the environment it is started in.
-        var started = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        // them, as it gives each application its -e over the environment it is started in - each name found as the system
+        // they start on finds one, the one this process runs on, as what they are given is what it sees.
+        var started = new Dictionary<string, string?>(StringComparer.FromComparison(EnvironmentVariables.NamesOn(new HostPlatform().Current)));
 
         foreach (var (name, value) in variables)
         {
@@ -294,7 +306,7 @@ internal static class DotnetTest
 
         var set = started.Select(variable => (variable.Key, variable.Value, Said: $"{variable.Key}, which they start with")).ToList();
 
-        foreach (var file in files.Select(Path.GetFullPath).Distinct(StringComparer.FromComparison(comparison)).Where(fileSystem.FileExists))
+        foreach (var file in files.Select(Path.GetFullPath).Distinct(StringComparer.FromComparison(comparison)).Where(fileSystem.IsFileOrUnlooked))
         {
             try
             {
@@ -310,17 +322,26 @@ internal static class DotnetTest
                     .Where(entry => string.Equals(entry.Section, TestingPlatformConfiguration.VariablesSection, StringComparison.OrdinalIgnoreCase))
                     .Select(entry => (entry.Name, entry.Scalar, $"{entry.Name} in '{file}'")));
             }
-            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                throw new HarnessException(
-                    refusedWith,
-                    $"'{file}', the configuration of the leg's test applications, could not be read: {ex.Message.TrimEnd('.')}. No test was "
-                    + "run: nothing could say what it has them write.");
+                // A link on the way, which the leg's work put there, is the leg's own work; a file the disk would not give a file
+                // failure the harness met: each in the code the one owner of a failure in a leg's place gives it.
+                throw KnownCauses.InALegsPlace(ex, why => ConfigurationUnread(file, why));
+            }
+            catch (JsonException ex)
+            {
+                throw new HarnessException(refusedWith, ConfigurationUnread(file, ReportText.Sentence(ex.Message)));
             }
         }
 
         return (asked, set);
     }
+
+    /// <summary>The words of a configuration file of the leg's test applications that could not be read, ended by why.</summary>
+    /// <param name="file">The file, whole.</param>
+    /// <param name="why">Why, as a sentence.</param>
+    private static string ConfigurationUnread(string file, string why)
+        => $"'{file}', the configuration of the leg's test applications, could not be read: {why} No test was run: nothing could say what it has them write.";
 
     /// <summary>
     /// What <paramref name="entry"/> of a configuration file of Microsoft.Testing.Platform, or a variable that gives one,
@@ -638,7 +659,7 @@ internal static class DotnetTest
 
                 return text.ReadToEnd();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return null;
             }
@@ -942,7 +963,7 @@ internal static class DotnetTest
                 : $"{Asks(ran)}; dotnet test ran them side by side, so one of them may be lost. {Sentence(OneAtATime)}");
         }
 
-        return said.Count == 0 ? null : string.Join("; and ", said);
+        return said.Count == 0 ? null : ReportText.Clauses(said);
 
         static string Asks(IReadOnlyList<string> items)
             => $"{Names.All(items)} {(items.Count == 1 ? "asks" : "ask")} the test applications for xUnit v3's own report, {ReportsLost}";
@@ -1093,7 +1114,7 @@ internal static class DotnetTest
             files.Add(file);
         }
 
-        return notes.Count == 0 ? (null, []) : ($"{string.Join("; and ", notes.Distinct(StringComparer.Ordinal))}. {Sentence(OwnReportFiles)}", files);
+        return notes.Count == 0 ? (null, []) : ($"{ReportText.Clauses(notes.Distinct(StringComparer.Ordinal))}. {Sentence(OwnReportFiles)}", files);
     }
 
     /// <summary>
@@ -1225,16 +1246,20 @@ internal static class DotnetTest
 
         var why = applicationsStart is null ? "the leg's build said no one such directory for them all" : $"the run started them {Where()}, not where the leg's build said";
 
-        return $"what its test applications are handed names {string.Join(", ", named.Select(file => $"'{file}'"))}, which each reads from where "
+        return $"what its test applications are handed names {ReportText.Listed(named.Select(file => $"'{file}'"), "and")}, which each reads from where "
             + $"dotnet test starts it - its project's RunWorkingDirectory - and {why}, so what they read is not known";
 
         // Each directory the run's records say one started in, once, and that a record does not say where one did.
         string Where()
         {
-            var said = startedElsewhere.Where(one => one.Ran is not null).Select(one => $"'{one.Ran}'").Distinct(StringComparer.Ordinal).ToList();
-            var places = said.Count == 0 ? string.Empty : $"in {string.Join(", ", said)}";
+            var places = startedElsewhere.Where(one => one.Ran is not null).Select(one => $"'{one.Ran}'").Distinct(StringComparer.Ordinal).Select((place, at) => at == 0 ? $"in {place}" : place).ToList();
 
-            return startedElsewhere.Any(one => one.Ran is null) ? places + (places.Length == 0 ? string.Empty : " and ") + "where a record does not say" : places;
+            if (startedElsewhere.Any(one => one.Ran is null))
+            {
+                places.Add("where a record does not say");
+            }
+
+            return ReportText.Listed(places, "and");
         }
     }
 
@@ -1367,8 +1392,8 @@ internal static class DotnetTest
         }
 
         return (
-            unproved.Count == 0 ? null : string.Join("; and ", unproved.Distinct(StringComparer.Ordinal)),
-            left.Count == 0 ? null : $"{string.Join("; and ", left.Distinct(StringComparer.Ordinal))}. {Sentence(OwnReportFiles)}");
+            unproved.Count == 0 ? null : ReportText.Clauses(unproved.Distinct(StringComparer.Ordinal)),
+            left.Count == 0 ? null : $"{ReportText.Clauses(left.Distinct(StringComparer.Ordinal))}. {Sentence(OwnReportFiles)}");
     }
 
     /// <summary>

@@ -371,12 +371,12 @@ public sealed class YamlReferencesTests
 
         // Each is the file under its context's place in the tree.
         Assert.Equal(
-            [("file:compose.yaml", "file:web/one", 2), ("file:compose.yaml", "file:api/one", 2), ("file:compose.yaml", "file:api/Dockerfile", 8), ("file:compose.yaml", "file:web/two", 10)],
+            [("file:compose.yaml", "file:api/one", 2), ("file:compose.yaml", "file:web/one", 2), ("file:compose.yaml", "file:api/Dockerfile", 8), ("file:compose.yaml", "file:web/two", 10)],
             CodeGraphLinker.Link(
             [
                 new("compose.yaml", "yaml", Read("compose.yaml", Compose)),
                 .. new[] { "web/one", "api/one", "web/two", "api/Dockerfile" }.Select(path => new CodeGraphFile(path, "dockerfile", Read(path, ""))),
-            ]).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.Line).Select(edge => (edge.From, edge.To, edge.Line)));
+            ], TreeRoots.Any).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.Line).Select(edge => (edge.From, edge.To, edge.Line)));
     }
 
     /// <summary>

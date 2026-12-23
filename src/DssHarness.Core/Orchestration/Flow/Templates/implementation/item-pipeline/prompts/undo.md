@@ -58,8 +58,8 @@ when you report. Taking an item back is a change like any other: built, tested, 
 
 1. For each path the item wrote: where the item created the file, remove it; where it changed a file that was
    there, put back what the item changed and nothing else. A later change by other work in the same file stays.
-   Read what the item changed in the commits the account names with `git_history`: its `show` of the commit, with
-   the path in `paths`.
+   Read what the item changed in the commits the account names with `git_history`: its `show` of the commit, named
+   by its `id`, with the path in `paths`.
 2. Put back what the item deleted or replaced, where the plan as it now is still needs it.
 3. Remove the tests that exist only for what you removed. Do not remove a test to make a red result go away. Where
    the tests above name one you remove, list that as what you cannot do.
@@ -67,7 +67,10 @@ when you report. Taking an item back is a change like any other: built, tested, 
    Put right each one inside your paths; list each outside them as what you cannot do, with the path.
 5. Build with `build_leg` and run the tests with `measure`, as the engine runs them: the rest has to stand without
    the item. Where you cannot, say why in what you ran.
-6. Do not delete a registry row the item filed; name it in your summary.
+6. Issues, where this repository keeps them for later ({input.orient.anchors}): one the item closed is open again, for
+   what closed it is gone - open it with `amend_issue`, saying why in `open_again` - and one it filed for something now
+   gone you close with `close_issue`, saying so. `search_issues` finds each. Name in your summary every one you opened
+   or closed.
 
 Where something of the item cannot be taken back without breaking work that was built on it, do not force it:
 leave it, and say exactly what is left and why.
@@ -75,7 +78,7 @@ leave it, and say exactly what is left and why.
 ## What to return
 
 What you removed and what you put back, by file; what you left and why; what you ran and what it showed; the
-existing code you had to touch that the item did not name; and the id of every registry row you filed. What you left
+existing code you had to touch that the item did not name. What you left
 because taking it back would break other work is said in your summary. What you could not do at all - a path you may
 not write, a decision nobody made - is listed as what you cannot do, with what stands in the way and what would let
 it be done: a person is asked about it before your work is tested or folded.

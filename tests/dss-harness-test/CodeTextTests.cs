@@ -192,4 +192,51 @@ public sealed class CodeTextTests
     /// <summary>The text of a file of <paramref name="bytes"/>, read over it in blocks of <paramref name="blockCharacters"/>.</summary>
     private static Task<CodeText> Open(byte[] bytes, int blockCharacters)
         => CodeText.OpenAsync(() => new MemoryStream(bytes, writable: false), "a.txt", blockCharacters, TestContext.Current.CancellationToken);
+
+    /// <summary>More characters than any string holds, asked as one, are refused by their count, before any is made: never as memory that ran out.</summary>
+    [Fact]
+    public async Task MoreThanAStringHolds_AskedAsOne_IsRefusedByItsLength()
+    {
+        const long Longest = DssHarness.Core.Processes.ProcessRunner.LongestLine;
+        using var text = (await Open("a\n"u8.ToArray(), 16)).Composed([CodeTextPiece.Repeat('x', Longest + 1)]);
+
+        Assert.Equal("xxx", text.Slice(Longest - 3, Longest));
+        Assert.Equal(
+            "1,073,741,792 of its characters are read as one string, past the 1,073,741,791 the longest string .NET makes holds",
+            Assert.Throws<InvalidOperationException>(() => text.Substring(0, text.Length)).Message);
+    }
+
+    /// <summary>
+    /// Where a text's lines begin takes memory by its lines, however few: a sync holds the text of every file it binds at once.
+    /// Each is read back as it was added, past every size the list grows through and past a line let go. Red where a text of a
+    /// few lines holds room for the lines of the longest.
+    /// </summary>
+    [Fact]
+    public void WhereATextsLinesBegin_TakesMemoryByItsLines_AndIsReadBackAsItWasAdded()
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var few = new LineStarts();
+
+        for (var line = 1; line < 100; line++)
+        {
+            few.Add(line * 10);
+        }
+
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1, 100 * 100);
+
+        var starts = new LineStarts();
+
+        for (var line = 1; line < 140_000; line++)
+        {
+            starts.Add(-1);
+            starts.RemoveLast();
+            starts.Add(line * 3L);
+        }
+
+        starts.Last++;
+        Assert.Equal(140_000, starts.Count);
+        long[] added = [.. Enumerable.Range(0, 139_999).Select(line => line * 3L), (139_999 * 3L) + 1];
+        Assert.Equal(added, starts.ToArray());
+        Assert.Equal(65_537, starts.CountAtOrBefore(65_536 * 3L));
+    }
 }

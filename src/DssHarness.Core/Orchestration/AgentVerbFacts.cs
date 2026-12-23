@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -191,7 +192,7 @@ public sealed record AgentPlanned(
 
             if (added.Count + dropped.Count > 0)
             {
-                said.Add($"{member} {string.Join(" and ", new[] { added.Count > 0 ? $"adds {string.Join(", ", added.Select(name => $"'{name}'"))}" : null, dropped.Count > 0 ? $"drops {string.Join(", ", dropped.Select(name => $"'{name}'"))}" : null }.OfType<string>())}");
+                said.Add($"{member} {ReportText.Listed(new[] { added.Count > 0 ? $"adds {ReportText.Listed(added.Select(name => $"'{name}'"), "and")}" : null, dropped.Count > 0 ? $"drops {ReportText.Listed(dropped.Select(name => $"'{name}'"), "and")}" : null }.OfType<string>(), "and")}");
             }
         }
 
@@ -209,7 +210,7 @@ public sealed record AgentPlanned(
             {
                 if (paths.Except(names, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } moved)
                 {
-                    said.Add($"{what} {string.Join(", ", moved.Select(path => $"'{path}'"))}");
+                    said.Add($"{what} {ReportText.Listed(moved.Select(path => $"'{path}'"), "and")}");
                 }
             }
 
@@ -217,7 +218,7 @@ public sealed record AgentPlanned(
             Moved("its rows make another change of", OwnRegistries.Except(named.OwnRegistries).Concat(named.OwnRegistries.Except(OwnRegistries)).Select(registry => registry.Path));
         }
 
-        return said.Count == 0 ? null : string.Join("; ", said);
+        return said.Count == 0 ? null : ReportText.Apart(said);
     }
 }
 
@@ -235,10 +236,16 @@ public sealed record AgentPlanned(
 /// <param name="Summary">The line it ends on.</param>
 /// <param name="Applied">Whether <c>--apply</c> was given; false where the command stopped before anything was weighed.</param>
 /// <param name="Standing">
-/// What is wanted of the caller: a dry run's as its one rule weighs it (<see cref="DryRuns.Answer"/>); an
-/// <c>--apply</c>'s sound where it went through or was refused at its hold, and refused where it was refused or its
-/// arguments are a usage error. Null where what the command weighs could not be read, where an <c>--apply</c> failed
-/// (20) or stopped part way (21), and where the command stopped before anything was weighed.
+/// What is wanted of the caller: a dry run's as its one rule weighs it (<see cref="DryRuns.Answer"/>), sound beside a run
+/// holding a tree only where that run is the one thing in its way (<see cref="DryRuns.OnlyTheRun"/>, the dry run's rule
+/// alone); an <c>--apply</c>'s sound where it went through or was refused at its hold by a run - the wait, since it weighs
+/// nothing at a hold it cannot take - save one refused for itself before that hold (<see cref="AgentService.HoldersMet.RefusedForItself"/>),
+/// and sound too where its removal, its first write, was refused only by what ends by itself
+/// (<see cref="Results.OutcomeCauses.IsWaited"/>) - a run or a sweep holding a copy (<see cref="TreeHolders.RemovalFirstHeld"/>), or
+/// another program holding its files - the same wait; and refused where it was refused or its arguments are a usage error. Null where what
+/// the command weighs could not be read, where an <c>--apply</c> failed (20, or 16 where a file the harness met failed) or
+/// stopped part way (21), and where the command stopped before anything was weighed - save, for each, one refused for itself
+/// before its hold, which stays refused (<see cref="DryRuns.StandingOver(RequestStanding?, Results.CommandOutcome)"/>).
 /// </param>
 /// <param name="Holders">Who holds what the <c>--apply</c> takes, where the command asked; null where it asked nobody.</param>
 /// <param name="Lines">The lines under the summary.</param>

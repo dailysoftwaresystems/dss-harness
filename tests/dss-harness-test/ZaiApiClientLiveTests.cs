@@ -6,7 +6,7 @@ using DssHarness.Core.Configuration;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The glm client's smoke (slice 25): the client itself against Z.AI, signed with a key of the person's own slot - which
+/// The glm client's smoke: the client itself against Z.AI, signed with a key of the person's own slot - which
 /// the suite skips unless the person names that slot, for the key is theirs and each request is billed. It runs two steps
 /// in a scratch tree on the template's model: one whose call the harness runs, asked at a high effort so its reasoning is
 /// in the conversation, and one that goes on in that step's conversation with the reasoning kept across turns, the

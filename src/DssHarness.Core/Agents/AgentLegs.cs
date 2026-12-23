@@ -1,20 +1,24 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Agents;
 
 /// <summary>
-/// A run's leg tools: how its agent builds, tests and runs what the repository declares - <c>measure</c>, <c>build_leg</c>
-/// and <c>run_runner</c> - each call run as a leg step's legs are, where the agent works, its records kept under the
-/// call's own id in the step's directory (<see cref="AgentLegCalls.RecordsOf"/>). Each is given where its row of the
-/// registry gives it to the agent's ground (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>),
+/// A run's leg tools: how its agent builds, tests, lists and runs what the repository declares - <c>measure</c>,
+/// <c>list_tests</c>, <c>build_leg</c> and <c>run_runner</c> - each call run as a leg step's legs are, where the agent works,
+/// its records kept under the call's own id in the step's directory (<see cref="AgentLegCalls.RecordsOf"/>). Each is given
+/// where its row of the registry gives it to the agent's ground (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>),
 /// the one rule the engine builds them by for a reason step and a side-task alike, the tool runtime offers them by and the
-/// Claude Code client serves them by; and where there is something for it to run - legs for <c>measure</c> and
-/// <c>build_leg</c>, runners for <c>run_runner</c>.
+/// Claude Code client serves them by; and where there is something for it to run - legs for <c>measure</c>,
+/// <c>list_tests</c> and <c>build_leg</c>, runners for <c>run_runner</c>.
 /// </summary>
 public sealed record AgentLegs
 {
     /// <summary>Answers one <c>measure</c> call: runs what it asks and says what it showed, or why it could not be measured; null where the repository declares no leg.</summary>
     public Func<AgentMeasureCall, CancellationToken, Task<AgentMeasureAnswer>>? Measure { get; init; }
+
+    /// <summary>Answers one <c>list_tests</c> call: lists the leg's tests on its own build, running none, or says why it lists none; null where the repository declares no leg.</summary>
+    public Func<AgentListTestsCall, CancellationToken, Task<AgentTestListing>>? ListTests { get; init; }
 
     /// <summary>Answers one <c>build_leg</c> call: builds the legs it names, as a build step builds them; null where the repository declares no leg.</summary>
     public Func<AgentBuildCall, CancellationToken, Task<AgentLegRun>>? Build { get; init; }
@@ -25,6 +29,34 @@ public sealed record AgentLegs
     /// <summary>The runners the repository declares, by name, in its order: what <c>run_runner</c>'s schema takes.</summary>
     public IReadOnlyList<string> Runners { get; init; } = [];
 
+    /// <summary>The legs the repository declares, by name, in the order its configuration declares them: what the leg tools' schemas take.</summary>
+    public IReadOnlyList<string> Legs { get; init; } = [];
+
+    /// <summary>The leg sets the repository declares, by name, in the order its configuration declares them: what <c>build_leg</c>'s and <c>run_runner</c>'s schemas take beside its legs.</summary>
+    public IReadOnlyList<string> LegSets { get; init; } = [];
+
+    /// <summary>
+    /// The inputs each runner's call may give a value (<see cref="AgentRunnerInputs.Givable"/>), by the runner's name, as
+    /// the commit the tree the agent works in names at its HEAD declares them - the commit a call's run reads - what
+    /// <c>run_runner</c>'s schema types its <c>inputs</c> by. A runner of
+    /// phases has none, and its call is answered by the runner service all the same; one whose action could not be read
+    /// has none either, and is among <see cref="RunnersRefused"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<Runners.ActionInput>> RunnerInputs { get; init; } = Unread;
+
+    /// <summary>
+    /// The runners whose action could not be read as the tools were offered, each with why, by the runner's name: a
+    /// <c>run_runner</c> call naming one is answered with that, whatever inputs it gives, before the schema judges them -
+    /// it types none of that runner's, so its words would say only that each is none of its properties. Every other
+    /// runner's call is answered as it would be without them.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> RunnersRefused { get; init; } = NoneRefused;
+
+    /// <summary>No runner's inputs read.</summary>
+    internal static IReadOnlyDictionary<string, IReadOnlyList<Runners.ActionInput>> Unread { get; } = new Dictionary<string, IReadOnlyList<Runners.ActionInput>>();
+
+    /// <summary>No runner refused.</summary>
+    internal static IReadOnlyDictionary<string, string> NoneRefused { get; } = new Dictionary<string, string>();
 }
 
 /// <summary>One call of <c>build_leg</c>: its id, the legs it builds, whether each goes on past its failing units, and where the call keeps its records.</summary>
@@ -34,8 +66,11 @@ public sealed record AgentLegs
 /// <param name="Records">Where the call keeps its records (<see cref="AgentLegCalls.RecordsOf"/>): the ledger of its leg run among them.</param>
 public sealed record AgentBuildCall(string Id, IReadOnlyList<string> Legs, bool KeepGoing, string Records)
 {
-    /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may.</summary>
-    public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+    /// <summary>What the answer names a red leg's log by, given its path (<see cref="Runtime.HandedPlaces.Named"/>): null where it names it by nothing, its last lines beside its digest then.</summary>
+    public Func<string, string?> LogNamed { get; init; } = AgentLegCalls.NamesNothing;
+
+    /// <summary>The id <c>read_result</c> reads a red leg's digest's items by, given the log's path - null where the answer names no log - and its digest (<see cref="Runtime.KeptResults.HandDigest"/>): the log's id where one is named, else the digest's own.</summary>
+    public Func<string?, Results.ResultDigest, string?> DigestRead { get; init; } = AgentLegCalls.ReadsNothing;
 
     /// <summary>
     /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
@@ -49,12 +84,19 @@ public sealed record AgentBuildCall(string Id, IReadOnlyList<string> Legs, bool 
 /// <param name="Id">The call's id, as the run's stored stream records it.</param>
 /// <param name="Runner">The runner, as <c>predefinedRunners</c> names it.</param>
 /// <param name="Legs">The legs it runs on; empty for the runner's own.</param>
-/// <param name="Inputs">A value for each of its action's inputs the call gives, by the input's name.</param>
+/// <param name="Inputs">
+/// A value for each of its action's inputs the call gives, by the input's name, an agent's call's
+/// (<see cref="Runners.InputsGiven.Agent"/>): each path a value names judged by the agent's own place tables, the path as
+/// the call gave it, relative to the tree the agent works in.
+/// </param>
 /// <param name="Records">Where the call keeps its records (<see cref="AgentLegCalls.RecordsOf"/>): the ledger of its leg run among them.</param>
-public sealed record AgentRunnerCall(string Id, string Runner, IReadOnlyList<string> Legs, IReadOnlyDictionary<string, string> Inputs, string Records)
+public sealed record AgentRunnerCall(string Id, string Runner, IReadOnlyList<string> Legs, Runners.InputsGiven Inputs, string Records)
 {
-    /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may.</summary>
-    public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+    /// <summary>What the answer names a red leg's log by, given its path (<see cref="Runtime.HandedPlaces.Named"/>): null where it names it by nothing, its last lines beside its digest then.</summary>
+    public Func<string, string?> LogNamed { get; init; } = AgentLegCalls.NamesNothing;
+
+    /// <summary>The id <c>read_result</c> reads a red leg's digest's items by, given the log's path - null where the answer names no log - and its digest (<see cref="Runtime.KeptResults.HandDigest"/>): the log's id where one is named, else the digest's own.</summary>
+    public Func<string?, Results.ResultDigest, string?> DigestRead { get; init; } = AgentLegCalls.ReadsNothing;
 
     /// <summary>
     /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
@@ -70,6 +112,64 @@ public sealed record AgentRunnerCall(string Id, string Runner, IReadOnlyList<str
     /// where nothing follows.
     /// </summary>
     public Func<Task>? TreeWritten { get; init; }
+}
+
+/// <summary>One call of <c>list_tests</c>: its id, the leg whose tests it lists, and where the call keeps its records.</summary>
+/// <param name="Id">The call's id, as the run's stored stream records it.</param>
+/// <param name="Leg">The leg, one the configuration declares.</param>
+/// <param name="Records">Where the call keeps its records (<see cref="AgentLegCalls.RecordsOf"/>): the ledger of its leg run among them.</param>
+public sealed record AgentListTestsCall(string Id, string Leg, string Records)
+{
+    /// <summary>What the answer names a red leg's log by, given its path (<see cref="Runtime.HandedPlaces.Named"/>): null where it names it by nothing, its last lines beside its digest then.</summary>
+    public Func<string, string?> LogNamed { get; init; } = AgentLegCalls.NamesNothing;
+
+    /// <summary>The id <c>read_result</c> reads a red leg's digest's items by, given the log's path - null where the answer names no log - and its digest (<see cref="Runtime.KeptResults.HandDigest"/>): the log's id where one is named, else the digest's own.</summary>
+    public Func<string?, Results.ResultDigest, string?> DigestRead { get; init; } = AgentLegCalls.ReadsNothing;
+
+    /// <summary>
+    /// What the call's leg holds of the main tree once it is admitted, for its work - a side-task's hold of the main tree's
+    /// write lock, handed by its runtime (<see cref="Runs.LegRunRequest.TreeHold"/>) - or <see langword="null"/> where it
+    /// holds nothing of it: a step's agent's legs work in its own tree.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? HoldTree { get; init; }
+}
+
+/// <summary>
+/// What one <c>list_tests</c> call came to: each unit the leg's runner lists on the leg's own build, with the names its tests
+/// are listed by (<see cref="Testing.Affected.LegListedUnit"/>) - or why it lists none, nothing of it run or its build not
+/// passed - with the leg's verdict and, where its build failed, its red entry as a leg step hands it.
+/// </summary>
+/// <param name="Units">Each unit listed, in the listing's order; null where none was listed.</param>
+/// <param name="Reason">Why nothing was listed; null where the leg listed its tests.</param>
+public sealed record AgentTestListing(IReadOnlyList<Testing.Affected.LegListedUnit>? Units, string? Reason) : IAgentLegRunAnswer
+{
+    /// <summary>The leg run's verdict, as the ledger spells it (<see cref="Execution.Verdicts.Display"/>); empty where no leg reached one.</summary>
+    public string Verdict { get; init; } = string.Empty;
+
+    /// <summary>What the leg's line said beside its verdict; null where it said nothing.</summary>
+    public string? Detail { get; init; }
+
+    /// <summary>Where the leg run the call made keeps its records; null where none was made.</summary>
+    public string? RunDirectory { get; init; }
+
+    /// <inheritdoc/>
+    public Runs.LegsWaited Waited { get; init; } = Runs.LegsWaited.None;
+
+    /// <summary>A red leg's entry, as a leg step hands it (<see cref="Orchestration.Flow.LegRedEntry.Of"/>): where its build failed; null otherwise.</summary>
+    public JsonObject? Red { get; init; }
+
+    /// <summary>
+    /// What the leg showed where it listed nothing and is not red - it reached no verdict of its own - by the owner of a red
+    /// leg's entry (<see cref="Orchestration.Flow.LegRedEntry.Unpassed"/>); null where it listed its tests, is red, or no leg ran.
+    /// </summary>
+    public JsonObject? Unpassed { get; init; }
+
+    /// <inheritdoc/>
+    public bool Done => Units is not null;
+
+    /// <summary>A call that listed nothing, saying why.</summary>
+    /// <param name="why">Why nothing was listed.</param>
+    public static AgentTestListing Refused(string why) => new(null, why);
 }
 
 /// <summary>
@@ -91,72 +191,234 @@ public sealed record AgentLegRun(JsonObject? Output, string? Refusal)
 
 /// <summary>
 /// What the leg tools share: their names, where each call keeps its records - one folder of its own for each call, under
-/// its tool's folder of the step's directory, named by the call's id - what <c>build_leg</c> and <c>run_runner</c> are told
-/// they do and take, and what each of their calls answered, as the agent is given it and the call's records keep it.
+/// its tool's folder of the step's directory, named by the call's id - what <c>list_tests</c>, <c>build_leg</c> and
+/// <c>run_runner</c> are told they do and take, and what each of their calls answered, as the agent is given it and the
+/// call's records keep it.
 /// </summary>
 public static class AgentLegCalls
 {
+    /// <summary><c>list_tests</c>'s name, as the runtime offers it and an agent calls it.</summary>
+    public const string ListTestsToolName = "list_tests";
+
     /// <summary><c>build_leg</c>'s name, as the runtime offers it and an agent calls it.</summary>
     public const string BuildToolName = "build_leg";
 
     /// <summary><c>run_runner</c>'s name, as the runtime offers it and an agent calls it.</summary>
     public const string RunRunnerToolName = "run_runner";
 
-    /// <summary>The file, in a <c>build_leg</c> or <c>run_runner</c> call's own folder, that holds the call and what it answered, as the agent was given it.</summary>
+    /// <summary>The file, in a <c>list_tests</c>, <c>build_leg</c> or <c>run_runner</c> call's own folder, that holds the call and what it answered, as the agent was given it.</summary>
     public const string CallFileName = "call.json";
 
-    /// <summary>Each leg tool's folder of the step's directory, which keeps a folder of its own for each of its calls: <c>measures/</c> as the first release of the tool wrote it.</summary>
+    /// <summary>
+    /// Each leg tool's folder of the step's directory, which keeps a folder of its own for each of its calls, in the
+    /// registry's order of the tools: <c>measures/</c> as the first release of the tool wrote it.
+    /// </summary>
     public static IReadOnlyList<(string Tool, string Directory)> Directories { get; } =
     [
         (AgentMeasureSupport.ToolName, AgentMeasureSupport.RecordsDirectoryName),
+        (ListTestsToolName, "listings"),
         (BuildToolName, "builds"),
         (RunRunnerToolName, "runner-runs"),
     ];
 
-    /// <summary>What reads no file: the reader of a call no runtime made, whose answer names no log.</summary>
-    public static Func<string, bool> ReadsNothing { get; } = _ => false;
+    /// <summary>The leg tools by name, in the registry's order, as a sentence names them: "measure, list_tests, build_leg and run_runner".</summary>
+    public static string Named { get; } = ReportText.Listed(Directories.Select(each => each.Tool), "and");
+
+    /// <summary>Whether <paramref name="said"/>, what a <c>build_leg</c> or <c>run_runner</c> call's legs came to as a leg step answers it, says that every leg passed.</summary>
+    internal static bool Passed(JsonObject said) => said["passed"] is JsonValue passed && passed.TryGetValue<bool>(out var yes) && yes;
+
+    /// <summary>What names no file: the namer of a call no runtime made, whose answer names no log.</summary>
+    public static Func<string, string?> NamesNothing { get; } = _ => null;
+
+    /// <summary>A call's reader of digests where none is given: no red leg's digest is read by an id.</summary>
+    public static Func<string?, Results.ResultDigest, string?> ReadsNothing { get; } = (_, _) => null;
 
     /// <summary>Whether <paramref name="tool"/> is one of the leg tools (<see cref="Directories"/>, the one list of them).</summary>
     /// <param name="tool">A tool's name, as an agent calls it.</param>
     public static bool IsOne(string tool) => Directories.Any(each => each.Tool == tool);
 
+    /// <summary>What every leg tool is told of how long its legs waited (<see cref="Runs.LegWaits"/>).</summary>
+    public const string WaitedTold =
+        "Where a leg was held back by its machine before its work was let start, waited says for what - its queue, its memory or room on its "
+        + "disk - or by another run in its tree (lock), and for how many seconds: time of the call that no build or test took.";
+
+    /// <summary>What <c>list_tests</c> is told it does.</summary>
+    public const string ListTestsTold =
+        "Lists the tests of a leg this run's configuration declares: builds the leg where this run works, as measure builds it, and asks its test "
+        + "runner for what it lists of that build, running none of its tests. Answers each unit the runner lists, with the names its tests are "
+        + "listed by, one name to a line, each exactly as the listing names it and as measure takes it in tests - a unit's own name runs the unit "
+        + "whole, a test's the unit that holds it - and, as off, the names whose tests the runner runs none of: skipped or disabled, or run only "
+        + "where that is asked for, so a measure naming one runs none of the leg's tests and measures nothing. A leg whose runner no "
+        + "shard strategy of this harness lists, or whose runner cannot be given a choice of its tests, lists nothing and says why - refused before "
+        + "the build where that is known then, nothing run, the answer holding the reason alone; where it is met only after the build, it fails the "
+        + "leg, its answer holding red - and so does one "
+        + "whose build or listing failed, its answer holding red: the phase that did not pass, the digest of what it printed with the lines it does not hold, "
+        + "and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read. Where this machine cannot hold an agent's work inside the isolation the configuration requires, "
+        + "nothing is run. " + WaitedTold + " The answer names where the run's records are. " + Runtime.AgentTools.PagedAnswer;
+
+    /// <summary>
+    /// What <c>list_tests</c> takes, as its input schema says it: <c>leg</c> one of <paramref name="legs"/> where it names
+    /// any - the registry's row names none, as <c>run_runner</c>'s names no runner.
+    /// </summary>
+    /// <param name="legs">The legs the repository declares, by name, in its configuration's order.</param>
+    public static string ListTestsAsked(IReadOnlyList<string> legs)
+    {
+        ArgumentNullException.ThrowIfNull(legs);
+
+        return new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("leg"),
+            ["properties"] = new JsonObject { ["leg"] = LegChosen(legs, "The leg whose tests to list, one this run's configuration declares.") },
+        }.ToJsonString(AgentEnvelope.Written);
+    }
+
+    /// <summary>
+    /// A member that takes one leg of <paramref name="legs"/> - an enumeration of them where there are any, the registry's
+    /// row naming none - said by <paramref name="description"/>: the one form every leg tool takes a leg in.
+    /// </summary>
+    /// <param name="legs">The legs the repository declares, by name, in its configuration's order.</param>
+    /// <param name="description">What the member is said to be.</param>
+    public static JsonObject LegChosen(IReadOnlyList<string> legs, string description)
+    {
+        ArgumentNullException.ThrowIfNull(legs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(description);
+
+        return OneOf(legs, description);
+    }
+
+    /// <summary>
+    /// A string that is one of <paramref name="names"/> - an enumeration of them where there are any, else any text, which
+    /// the tool's service holds to the configuration - said by <paramref name="description"/> where one is given: the one
+    /// form a leg, or a leg set, is taken in, alone (<see cref="LegChosen"/>) or as an item of a tool's <c>legs</c>.
+    /// </summary>
+    private static JsonObject OneOf(IReadOnlyList<string> names, string? description)
+    {
+        var one = new JsonObject { ["type"] = "string" };
+
+        if (description is not null)
+        {
+            one["description"] = description;
+        }
+
+        if (names.Count > 0)
+        {
+            one["enum"] = new JsonArray([.. names.Select(name => (JsonNode)name)]);
+        }
+
+        return one;
+    }
+
+    /// <summary>
+    /// What a <c>list_tests</c> call answered, as the agent is given it and its records keep it (<see cref="CallFileName"/>):
+    /// the leg it asked of and whether it was listed, then each unit listed with the names its tests are listed by and those
+    /// its runner runs no test of (<see cref="Testing.Affected.LegListedUnit.Off"/>) - or the
+    /// verdict, its detail, why nothing was listed and the leg's red or unpassed entry - where the run's records are, and
+    /// where the call's own are.
+    /// </summary>
+    /// <param name="call">The call, as the agent made it.</param>
+    /// <param name="listing">What it came to.</param>
+    public static JsonObject ListedSaid(AgentListTestsCall call, AgentTestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var said = new JsonObject { ["leg"] = call.Leg, ["listed"] = listing.Done };
+
+        if (listing.Units is { } units)
+        {
+            said["units"] = new JsonArray([.. units.Select(unit =>
+            {
+                var one = new JsonObject
+                {
+                    ["unit"] = unit.Name,
+                    ["tests"] = new JsonArray([.. unit.Tests.Select(test => (JsonNode)test)]),
+                };
+
+                // The names its runner runs no test of, which a call that names them runs nothing of.
+                if (unit.Off.Count > 0)
+                {
+                    one["off"] = new JsonArray([.. unit.Off.Select(name => (JsonNode)name)]);
+                }
+
+                return (JsonNode)one;
+            })]);
+        }
+
+        return AgentMeasureSupport.WithRun(said, listing, call.Records);
+    }
+
     /// <summary>What <c>build_leg</c> is told it does.</summary>
     public const string BuildTold =
         "Builds legs this run's configuration declares, as a build step builds them, where this run works, and tests nothing: a proof that what is "
         + "written builds, before any test is run. Answers whether every leg built, each leg's verdict, and for each that did not, red: the phase that "
-        + "did not pass, the digest of what it printed with the lines it does not hold, its log where you may read it, and the units that failed to "
+        + "did not pass, the digest of what it printed with the lines it does not hold, its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read, and the units that failed to "
         + "build. With keep_going each leg's build goes on past the first units that fail, so every one is named. A leg that is not declared is "
-        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. The answer "
+        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + WaitedTold + " The answer "
         + "names where the run's records are.";
 
-    /// <summary>What <c>build_leg</c> takes, as its input schema says it.</summary>
-    public const string BuildAsked =
-        """
-        {"type":"object","additionalProperties":false,"required":["legs"],"properties":{
-        "legs":{"type":"array","items":{"type":"string"},"minItems":1,"description":"The legs to build, each one this run's configuration declares."},
-        "keep_going":{"type":"boolean","description":"Whether each leg's build goes on past the units that fail to build, so every one is named."}}}
-        """;
+    /// <summary>
+    /// What <c>build_leg</c> takes, as its input schema says it: its legs, each one of <paramref name="legs"/> and
+    /// <paramref name="legSets"/> where they name any - the registry's row names none - and whether each goes on past its
+    /// failing units.
+    /// </summary>
+    /// <param name="legs">The legs the repository declares, by name, in its order.</param>
+    /// <param name="legSets">The leg sets it declares, by name, in its order.</param>
+    public static string BuildAsked(IReadOnlyList<string> legs, IReadOnlyList<string> legSets)
+        => new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("legs"),
+            ["properties"] = new JsonObject
+            {
+                ["legs"] = LegsMember(legs, legSets, "The legs to build, each a leg or a leg set this run's configuration declares."),
+                ["keep_going"] = new JsonObject { ["type"] = "boolean", ["description"] = "Whether each leg's build goes on past the units that fail to build, so every one is named." },
+            },
+        }.ToJsonString(AgentEnvelope.Written);
+
+    /// <summary>
+    /// A leg tool's <c>legs</c>: at least one, each one of <paramref name="legs"/> and <paramref name="legSets"/> where they
+    /// name any, else any text, which the tool's service holds to the configuration.
+    /// </summary>
+    private static JsonObject LegsMember(IReadOnlyList<string> legs, IReadOnlyList<string> legSets, string description)
+    {
+        ArgumentNullException.ThrowIfNull(legs);
+        ArgumentNullException.ThrowIfNull(legSets);
+
+        return new JsonObject { ["type"] = "array", ["items"] = OneOf([.. legs, .. legSets], description: null), ["minItems"] = 1, ["description"] = description };
+    }
 
     /// <summary>What <c>run_runner</c> is told it does.</summary>
     public const string RunRunnerTold =
         "Runs a runner this run's configuration declares (its predefinedRunners) on its legs, as a run step runs it, where this run works: the "
         + "runner's own phases or action steps alone, with the values you give the inputs its action declares - never a command of yours. Answers "
         + "whether every leg passed, each leg's verdict, and for each that did not, red: the phase that did not pass, the digest of what it printed "
-        + "with the lines it does not hold, and its log where you may read it. A runner that writes the tree runs in your tree itself, and is refused "
+        + "with the lines it does not hold, and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read. A runner that writes the tree runs in your tree itself, and is refused "
         + "where you write no file or your step narrows what you write, for its writes cannot be held to them. A leg that is not declared, one "
         + "outside the runner's own where it names them, or one none of the runner's steps runs on, an input its action does not declare, a value "
-        + "for an input the runner's .env or secrets supply, a value beginning with - that the input's pattern does not take, and a secret given "
+        + "for an input the runner's .env or secrets supply, a value for an input that declares no kind, and a secret given "
         + "as a value are refused, and where this "
-        + "machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. The answer names where the run's "
+        + "machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + WaitedTold + " The answer names where the run's "
         + "records are.";
 
     /// <summary>
-    /// What <c>run_runner</c> takes, as its input schema says it: <c>runner</c> one of <paramref name="runners"/> where it
-    /// names any - the registry's row names none, as <c>web_search</c>'s names no source - its legs, and a value for each
-    /// of its action's inputs given.
+    /// What <c>run_runner</c> takes, as its input schema says it - one closed object, no <c>anyOf</c> at its top, which the
+    /// Claude API refuses: <c>runner</c> one of <paramref name="runners"/> where it names any - the registry's row names
+    /// none, as <c>web_search</c>'s names no source - its legs, each one of <paramref name="legs"/> and
+    /// <paramref name="legSets"/> where they name any, and its <c>inputs</c>, typed by <paramref name="inputs"/>
+    /// (<see cref="AgentRunnerInputs.Member"/>).
     /// </summary>
     /// <param name="runners">The runners the repository declares, by name.</param>
-    public static string RunRunnerAsked(IReadOnlyList<string> runners)
+    /// <param name="legs">The legs it declares, by name, in its order.</param>
+    /// <param name="legSets">The leg sets it declares, by name, in its order.</param>
+    /// <param name="inputs">The inputs each runner's call may give a value, by the runner's name.</param>
+    public static string RunRunnerAsked(
+        IReadOnlyList<string> runners,
+        IReadOnlyList<string> legs,
+        IReadOnlyList<string> legSets,
+        IReadOnlyDictionary<string, IReadOnlyList<Runners.ActionInput>> inputs)
     {
         ArgumentNullException.ThrowIfNull(runners);
 
@@ -175,29 +437,11 @@ public static class AgentLegCalls
             ["properties"] = new JsonObject
             {
                 ["runner"] = runner,
-                ["legs"] = new JsonObject
-                {
-                    ["type"] = "array",
-                    ["items"] = new JsonObject { ["type"] = "string" },
-                    ["minItems"] = 1,
-                    ["description"] = "The legs it runs on, each one this run's configuration declares - among the runner's own where it names them; the runner's own where it is left out.",
-                },
-                ["inputs"] = new JsonObject
-                {
-                    ["type"] = "array",
-                    ["description"] = "A value for each of the action's inputs you give, by the input's name; the rest take their defaults.",
-                    ["items"] = new JsonObject
-                    {
-                        ["type"] = "object",
-                        ["additionalProperties"] = false,
-                        ["required"] = new JsonArray("name", "value"),
-                        ["properties"] = new JsonObject
-                        {
-                            ["name"] = new JsonObject { ["type"] = "string", ["description"] = "The input, as the action declares it." },
-                            ["value"] = new JsonObject { ["type"] = "string", ["description"] = "Its value; never a secret, never one the runner's .env supplies, never beginning with - unless the input's pattern takes it." },
-                        },
-                    },
-                },
+                ["legs"] = LegsMember(
+                    legs,
+                    legSets,
+                    "The legs it runs on, each a leg or a leg set this run's configuration declares - among the runner's own where it names them; the runner's own where it is left out."),
+                ["inputs"] = AgentRunnerInputs.Member(runners, inputs),
             },
         }.ToJsonString(AgentEnvelope.Written);
     }

@@ -1,4 +1,3 @@
-using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
 
 namespace DssHarness.Core.Agents.Isolation;
@@ -15,46 +14,35 @@ public static class IsolationHidden
     public const string ClaudeFileName = ".claude.json";
 
     /// <summary>
-    /// The hidden places: each slot and each Claude Code directory as a directory, the file beside each Claude Code
-    /// directory named <c>.claude</c>, and each place the user keeps credentials in (<see cref="HiddenPlace"/>) that a reader
-    /// can tell, for one no reader can tell can be hidden nowhere (<see cref="HiddenPlace.Unplaced"/>).
+    /// The hidden places: each slot and each Claude Code directory of <paramref name="hidden"/> as a directory, the file
+    /// beside each Claude Code directory named <c>.claude</c>, and each place the user keeps credentials in. Asked only of a
+    /// ground that holds no place no reader can tell: such a place can be hidden nowhere, so whoever would hide it is
+    /// refused first (<see cref="HiddenGround.Refusing"/>), and one asked here is a defect of the tool's, never dropped.
     /// </summary>
     /// <param name="slots">The credential slots.</param>
-    /// <param name="claudeCode">The Claude Code directories.</param>
-    /// <param name="credentials">The places the user keeps credentials in outside the slots.</param>
-    public static IReadOnlyList<IsolatedPath> Places(IReadOnlyList<string> slots, IReadOnlyList<string> claudeCode, IReadOnlyList<HiddenPlace> credentials)
+    /// <param name="hidden">The places on this machine kept from each action beside the slots.</param>
+    /// <exception cref="InvalidOperationException"><paramref name="hidden"/> holds a place no reader can tell.</exception>
+    public static IReadOnlyList<IsolatedPath> Places(IReadOnlyList<string> slots, HiddenGround hidden)
     {
         ArgumentNullException.ThrowIfNull(slots);
-        ArgumentNullException.ThrowIfNull(claudeCode);
-        ArgumentNullException.ThrowIfNull(credentials);
+        ArgumentNullException.ThrowIfNull(hidden);
+
+        if (hidden.Refusing is { } unplaced)
+        {
+            throw new InvalidOperationException($"A ground holding a place no reader can tell was asked for what it hides: {unplaced.Why}.");
+        }
 
         return
         [
-            .. slots.Concat(claudeCode).Select(place => new IsolatedPath(place, Directory: true)),
-            .. claudeCode
+            .. slots.Concat(hidden.ClaudeCodeDirectories).Select(place => new IsolatedPath(place, Directory: true)),
+            .. hidden.ClaudeCodeDirectories
                 .Where(directory => Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)) == ".claude")
                 .Select(directory => new IsolatedPath(Path.TrimEndingDirectorySeparator(directory) + ".json", Directory: false)),
-            .. credentials.Where(credential => credential.Unplaced is null).Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
+            .. hidden.CredentialPlaces.Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
         ];
     }
 
     /// <summary>Whether <paramref name="place"/> is the file Claude Code keeps beside a Claude Code directory.</summary>
     /// <param name="place">A hidden place.</param>
     public static bool IsClaudeFile(string place) => Path.GetFileName(place) == ClaudeFileName;
-
-    /// <summary>
-    /// The hidden place <paramref name="opened"/> - where an open file or directory stands, as the system names it by its
-    /// handle (<see cref="IFileSystem.FinalPathOf"/>, <see cref="IFileSystem.FinalPathAt"/>) - lies in; null where
-    /// none (<see cref="HiddenPlaces.Holding"/>).
-    /// </summary>
-    /// <param name="fileSystem">Resolves and names each hidden place.</param>
-    /// <param name="hidden">The hidden places (<see cref="Places"/>).</param>
-    /// <param name="opened">Where what was opened stands.</param>
-    public static string? Holding(IFileSystem fileSystem, IReadOnlyList<IsolatedPath> hidden, string opened)
-    {
-        ArgumentNullException.ThrowIfNull(fileSystem);
-        ArgumentNullException.ThrowIfNull(hidden);
-
-        return new HiddenPlaces(fileSystem, hidden).Holding(opened);
-    }
 }

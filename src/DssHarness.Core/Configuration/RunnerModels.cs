@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Configuration;
 
@@ -131,7 +132,7 @@ public sealed class RunnerConfig
 
     /// <summary>Environment applied to every phase.</summary>
     [Description("variables every phase and step gets")]
-    public Dictionary<string, string> Env { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables Env { get; init; } = new();
 
     /// <summary>
     /// The set-ups each of its legs brings up before its work and down after it, where the run is asked to set up
@@ -194,8 +195,14 @@ public sealed record RunnerPhase
     public required string Name { get; init; }
 
     /// <summary>Command and arguments, one element per argument; never a shell string.</summary>
-    [Description("the program and its arguments, one each; no shell")]
+    [Description(CommandWords)]
     public required List<string> Command { get; init; }
+
+    /// <summary>
+    /// What a command's <c>command</c> is, said once for every shape that takes one: a phase, and a set-up's command
+    /// written in a phase's shape (<see cref="SetUpCommand"/>).
+    /// </summary>
+    internal const string CommandWords = "the program and its arguments, one each; no shell";
 
     /// <summary>Working directory, relative to the leg's work directory.</summary>
     [Description("where it runs, relative to the leg's tree; absent, the tree")]
@@ -220,7 +227,7 @@ public sealed record RunnerPhase
 
     /// <summary>Environment for this phase.</summary>
     [Description("its own variables ('help config' gives the order)")]
-    public Dictionary<string, string> Env { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables Env { get; init; } = new();
 
     /// <summary>Pattern proving the phase ran, checked in addition to its exit code.</summary>
     [Description("what a line of its output must match, besides exiting 0")]

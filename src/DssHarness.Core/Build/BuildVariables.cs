@@ -1,5 +1,4 @@
 using System.IO.Enumeration;
-using System.Text.RegularExpressions;
 
 namespace DssHarness.Core.Build;
 
@@ -12,20 +11,10 @@ namespace DssHarness.Core.Build;
 /// </summary>
 /// <param name="read">The ones documented, each a name that may hold <c>*</c> for any characters.</param>
 /// <param name="passedOver">Those of them, and of what the tree's files name, that choose nothing.</param>
-/// <param name="naming">
-/// What names one in a file: its group <see cref="NameGroup"/> is the variable, and its group <see cref="PackageGroup"/> a
-/// CMake package, which a variable of its name says where to find.
-/// </param>
-internal sealed class BuildVariables(string[] read, string[] passedOver, Regex naming)
+internal sealed class BuildVariables(string[] read, string[] passedOver)
 {
-    /// <summary>The group of what names a variable that is its name.</summary>
-    internal const string NameGroup = "name";
-
-    /// <summary>The group of what names one that is the name of a package: <c>&lt;name&gt;_DIR</c> says where that is.</summary>
-    internal const string PackageGroup = "package";
-
-    /// <summary>The variables that differ between two builds alike, and choose nothing of either.</summary>
-    private static readonly string[] Never = ["PATH", "TMP", "TEMP", "TMPDIR"];
+    /// <summary>The variables that differ between two builds alike, and choose nothing of either, those this tool says where a command runs in among them.</summary>
+    private static readonly string[] Never = ["PATH", "TMP", "TEMP", "TMPDIR", .. Execution.WhereItRuns.Variables];
 
     /// <summary>
     /// The variables that list directories for a compiler or a linker to look in, in order. Microsoft's set each again
@@ -34,27 +23,16 @@ internal sealed class BuildVariables(string[] read, string[] passedOver, Regex n
     /// </summary>
     private static readonly string[] Directories = ["INCLUDE", "EXTERNAL_INCLUDE", "LIB", "LIBPATH"];
 
-    /// <summary>The variables <paramref name="text"/>, a file of the tree, names.</summary>
-    /// <param name="text">What the file holds.</param>
-    public IEnumerable<string> NamedIn(string text)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-
-        return naming.Matches(text).Select(match => match.Groups[PackageGroup] is { Success: true } package
-            ? package.Value + "_DIR"
-            : match.Groups[NameGroup].Value);
-    }
-
     /// <summary>The variables <paramref name="sees"/> holds that choose what a build makes, each with what it says.</summary>
     /// <param name="sees">The environment the build starts in.</param>
-    /// <param name="named">The variables the tree's files name, in any case.</param>
-    public IEnumerable<KeyValuePair<string, string>> Of(IEnumerable<KeyValuePair<string, string?>> sees, IReadOnlySet<string> named)
+    /// <param name="named">Whether the tree's files read a variable, by its name in any case.</param>
+    public IEnumerable<KeyValuePair<string, string>> Of(IEnumerable<KeyValuePair<string, string?>> sees, Func<string, bool> named)
     {
         ArgumentNullException.ThrowIfNull(sees);
         ArgumentNullException.ThrowIfNull(named);
 
         return sees
-            .Where(pair => (named.Contains(pair.Key) || Among(read, pair.Key)) && !Among(Never, pair.Key) && !Among(passedOver, pair.Key))
+            .Where(pair => !Among(Never, pair.Key) && !Among(passedOver, pair.Key) && (Among(read, pair.Key) || named(pair.Key)))
             .Select(pair => KeyValuePair.Create(pair.Key, Said(pair.Key, pair.Value ?? string.Empty)));
     }
 

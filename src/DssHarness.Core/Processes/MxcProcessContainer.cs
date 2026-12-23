@@ -1,4 +1,5 @@
 using Microsoft.Mxc.Sdk.V1;
+using DssHarness.Core.Platform;
 using MxcContainment = Microsoft.Mxc.Sdk.V1.Containment;
 
 namespace DssHarness.Core.Processes;
@@ -58,6 +59,25 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
         "every directory above a guarded place whose own directory is written is read alone - nothing is made or removed "
         + "directly inside it - for MXC meets a place by its path and refuses no rename alone: git makes no lock file in a "
         + ".git, or a linked worktree's directory under it, that holds a sealed place, so git add, commit, fetch and push - and a run's commit and push steps - fail there";
+
+    /// <summary>
+    /// What MXC writes of each start to Windows event tracing, which nothing turns off, as help says it - the README and the
+    /// architecture in the same words: what the events hold and what they never do by MXC's own documents, and where none is
+    /// written.
+    /// </summary>
+    public const string EventsWritten =
+        "Where this Windows has the container, each start inside it - each of the probe's among them, whatever the probe then "
+        + "finds - writes MXC's Required diagnostic events to Windows event tracing, for Microsoft's telemetry: ExecutionStart "
+        + "and ExecutionEnd, ProcessExited for the exit MXC sees, and Error where MXC itself fails at it. No setting turns them "
+        + "off, neither MXC's nor Windows' nor this tool's: this tool asks MXC for no telemetry, which MXC heeds for its optional "
+        + "events alone, and agentPolicy.isolation starts the container where there is one in either mode. By MXC's own documents "
+        + "they hold the kind of container and its backend, whether what it denies is recorded, the exit code, the outcome, how "
+        + "long it took, an error's category, the process's id, an opaque identity of the container - this tool gives it no name "
+        + "- random session ids, MXC's version and release channel and whether it is a debug build, and never a command line, an "
+        + "environment value, a whole path, what the program wrote or an error's free text. None is written where no container is "
+        + "started: on Linux, macOS and WSL 2, on a Windows that has none, and by a command that neither runs the agents' work "
+        + "nor starts claude-code. MXC says it at https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md, and Microsoft's "
+        + "privacy statement is at https://privacy.microsoft.com/privacystatement.";
 
     /// <inheritdoc/>
     public string Name => MechanismName;
@@ -141,7 +161,7 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
 
         // A path holds no quote, so the program's name is quoted as it is; its arguments are written as the C runtime
         // reads a command line back into words.
-        var commandLine = arguments.Count == 0 ? $"\"{program}\"" : $"\"{program}\" {DetachedProcessLauncher.CommandLine(arguments)}";
+        var commandLine = BatchFiles.CommandLine(program, arguments);
 
         return new ContainerRequest(commandLine)
         {
@@ -157,7 +177,7 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
                 Ingress = new NetworkIngressPolicy { Default = NetworkAction.Allow, HostLoopback = NetworkAction.Allow },
             },
             WorkingDirectory = directory,
-            Environment = new Dictionary<string, string>(environment, StringComparer.OrdinalIgnoreCase),
+            Environment = new Dictionary<string, string>(EnvironmentVariables.Of(PlatformId.Windows, environment), StringComparer.FromComparison(EnvironmentVariables.NamesOn(PlatformId.Windows))),
             InheritDefaultEnvironment = false,
         };
     }

@@ -2,6 +2,7 @@ using DssHarness.Core.Application;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
@@ -32,6 +33,29 @@ public interface IAnchorRegistryService : IUseCase
     /// <param name="mode">Whether to plan them, check them as applying them would, or write them.</param>
     /// <param name="cancellationToken">Stops it before the registries are opened.</param>
     Task<AnchorBatch> ApplyAsync(string startDirectory, AnchorBatchRequest request, AnchorBatchMode mode, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Both registries read as one moment and kept, for a caller that asks of them again and again: <paramref name="before"/>'s
+    /// reading where both files stand as they did when it was made, else a new one - so asking costs what the registries hold
+    /// only where one of them was written since.
+    /// </summary>
+    /// <param name="startDirectory">A directory in the tree whose registries are read.</param>
+    /// <param name="before">What this answered last; null the first time.</param>
+    /// <param name="cancellationToken">Stops it before the registries are opened.</param>
+    /// <exception cref="HarnessException">A registry is not there, or is not read whole.</exception>
+    Task<AnchorRegistriesHeld> HoldAsync(string startDirectory, AnchorRegistriesHeld? before, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Every problem <see cref="ApplyAsync"/> would name, checking <paramref name="row"/> alone against the registries as
+    /// <paramref name="held"/> holds them; none where it would take it. By the one weighing of a row both make, at the cost
+    /// of what the row says, however much the registries hold. Nothing is locked, and nothing is held to it: the batch the row
+    /// is applied in is weighed again under the lock.
+    /// </summary>
+    /// <param name="held">The registries.</param>
+    /// <param name="row">The row, made onto the registries' as they hold it.</param>
+    /// <param name="beside">Whether an id is a row the same batch will hold, which this one may cite.</param>
+    /// <param name="roots">As <see cref="AnchorBatchRequest.Roots"/>.</param>
+    IReadOnlyList<AnchorDoorProblem> Check(AnchorRegistriesHeld held, AnchorComposedRow row, Func<string, bool> beside, IReadOnlyCollection<string> roots);
 
     /// <summary>Finds anchors by exact id.</summary>
     Task<AnchorLookup> ReadAsync(string startDirectory, IReadOnlyList<string> ids, AnchorScope scope, CancellationToken cancellationToken = default);
@@ -98,8 +122,8 @@ public sealed class AnchorRegistryService(
 
         return await _registryLock.RunExclusiveAsync(registries, () =>
         {
-            var (pending, done) = (Load(registries.Pending, rules), Load(registries.Done, rules));
-            var existing = Matches(request.Id, (pending, registries.Pending), (done, registries.Done));
+            var read = ReadingOf(registries, rules);
+            var existing = read.Of(request.Id);
 
             if (existing.Count > 0)
             {
@@ -109,17 +133,10 @@ public sealed class AnchorRegistryService(
                     + "change an existing one with set-anchor.");
             }
 
-            JudgeProse(request.Id, ProseCells(null, request.Trigger, request.ClosingWork, request.CrossRefs), Known(pending, done, [], request.Id), door, refusals, inBatch: false);
+            JudgeProse(request.Id, ProseCells(null, request.Trigger, request.ClosingWork, request.CrossRefs), Known(read, _ => false, request.Id), door, refusals, inBatch: false);
             refusals.ThrowIfAny();
 
-            var placement = PlaceNew(row!, registries, pending, done, written: !dryRun);
-
-            if (!dryRun)
-            {
-                WriteAll(placement.Writes);
-            }
-
-            return placement.Change;
+            return Written(read, PlaceNew(row!, read, written: !dryRun));
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -142,20 +159,13 @@ public sealed class AnchorRegistryService(
 
         return await _registryLock.RunExclusiveAsync(registries, () =>
         {
-            var (pending, done) = (Load(registries.Pending, rules), Load(registries.Done, rules));
-            var found = Find(request, registries, pending, done);
+            var read = ReadingOf(registries, rules);
+            var found = Find(request, read);
 
-            JudgeProse(request.Id, ProseCells(found.Row, request.Trigger, request.ClosingWork, request.CrossRefs), Known(pending, done, [], request.Id), door, refusals, inBatch: false);
+            JudgeProse(request.Id, ProseCells(found.Row, request.Trigger, request.ClosingWork, request.CrossRefs), Known(read, _ => false, request.Id), door, refusals, inBatch: false);
             refusals.ThrowIfAny();
 
-            var placement = PlaceChange(found, request, cells!, registries, pending, done, rules, context.Config.Anchors, written: !dryRun);
-
-            if (!dryRun)
-            {
-                WriteAll(placement.Writes);
-            }
-
-            return placement.Change;
+            return Written(read, PlaceChange(ComposeChanged(found, request, cells!, rules, context.Config.Anchors), read, written: !dryRun));
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -169,7 +179,7 @@ public sealed class AnchorRegistryService(
 
         var rows = request.Rows;
 
-        if (rows.Count == 0 && request.New.Count == 0 && request.AcceptLost.Count == 0 && request.AcceptOver.Count == 0)
+        if (rows.Count == 0 && request.Composed.Count == 0 && request.New.Count == 0 && request.AcceptLost.Count == 0 && request.AcceptOver.Count == 0)
         {
             return new AnchorBatch([], []);
         }
@@ -184,241 +194,76 @@ public sealed class AnchorRegistryService(
         // hold, and the batch's other rows do not cite it as one of its own.
         bool Untouched(AnchorRowDeclaration row) => request.Earlier.TryGetValue(row.Id, out var earlier) && earlier == row;
 
-        var batch = rows.Where(row => !Untouched(row)).Select(row => row.Id).ToHashSet(AnchorIdMatch.Comparer);
-        var named = request.New.ToHashSet(AnchorIdMatch.Comparer);
-        var accepted = request.AcceptLost.ToHashSet();
-        var over = request.AcceptOver.ToHashSet();
+        var batch = rows.Where(row => !Untouched(row)).Select(row => row.Id).Concat(request.Composed.Select(row => row.Id)).ToHashSet(AnchorIdMatch.Comparer);
+        var weighing = new Weighing(request, rules, settings, door, mode);
         var written = mode == AnchorBatchMode.Apply;
 
         return await _registryLock.RunExclusiveAsync(registries, () =>
         {
             // Each row is planned against the registries as the rows before it left them, exactly as one write-anchor or
-            // set-anchor after another would find them, and written in the same order: a row that moves between the two
-            // files is still written destination first.
-            var texts = registries.All.ToDictionary(registry => registry.Kind, registry => Load(registry, rules).ToText());
+            // set-anchor after another would find them: both read once, each row placed in what was read.
+            var read = ReadingOf(registries, rules);
             var outcomes = new List<AnchorRowOutcome>();
             var problems = new List<string>();
-            var unnamed = new List<string>();
-            var writes = new List<(AnchorRegistry Registry, string Text)>();
-
-            // What the rows made of each acceptance: a cell that loses stored text, a row already as declared - which an
-            // acceptance of an earlier run left as it is - or a row whose declaration did not read, whose loss is not judged.
-            var losing = new HashSet<AnchorRowCell>();
-            var bothChanged = new HashSet<AnchorRowCell>();
-            var standing = new HashSet<string>(AnchorIdMatch.Comparer);
-            var unjudged = new HashSet<string>(AnchorIdMatch.Comparer);
+            var placed = new List<AnchorChange>();
 
             foreach (var declared in rows)
             {
                 if (Untouched(declared))
                 {
                     outcomes.Add(new AnchorRowOutcome(declared.Id, AnchorRowAction.Untouched, null));
-                    standing.Add(declared.Id);
+                    weighing.Standing.Add(declared.Id);
                     continue;
                 }
 
-                var earlier = request.Earlier.GetValueOrDefault(declared.Id);
+                Take(declared.Id, ground => weighing.Weigh(declared, ground));
+            }
 
+            foreach (var row in request.Composed)
+            {
+                Take(row.Id, ground => weighing.Weigh(row, ground));
+            }
+
+            void Take(string id, Func<Ground, Weighed> weigh)
+            {
                 try
                 {
-                    var pending = Parse(registries.Pending, texts[AnchorRegistryKind.Pending], rules);
-                    var done = Parse(registries.Done, texts[AnchorRegistryKind.Done], rules);
-                    var matches = Matches(declared.Id, (pending, registries.Pending), (done, registries.Done));
-                    var known = Known(pending, done, batch, declared.Id);
+                    var weighed = weigh(new Ground(read, Known(read, batch.Contains, id)));
 
-                    // Every refusal of a row is named with the rest, so one run shows what there is to correct in it.
-                    var refusals = new Refusals();
-                    Placement? placement = null;
-                    AnchorRowOutcome? outcome = null;
-
-                    if (matches.Count == 0 && earlier is not null)
+                    if (weighed.Stands is { } stands)
                     {
-                        // Gone since an earlier fold applied it: nothing says what its cells became, and making it again
-                        // would bring back a row somebody removed.
-                        refusals.Refuse(
-                            "the registries no longer hold the row an earlier fold of this agent applied, so nothing says what its cells became. Set the "
-                            + "row by hand as it should be.");
-                    }
-                    else if (matches.Count == 0)
-                    {
-                        // A row no registry holds is one the batch makes, and a typo in an existing row's id is one too: it is
-                        // made only where the person applying the batch said it is new, as write-anchor is only ever asked to
-                        // make one.
-                        if (!named.Contains(declared.Id))
-                        {
-                            refusals.Refuse(NotNamedNew(declared.Id, pending, done, registries));
-                            unnamed.Add(declared.Id);
-                        }
-
-                        if (declared.Priority is null)
-                        {
-                            refusals.Usage($"'{declared.Id}' has no row yet, and a new anchor needs a priority: declare one of {string.Join(", ", AnchorPriority.Bands)}.");
-                        }
-
-                        // Composed with a stand-in priority where it declares none, only so the rest of it is judged too:
-                        // refused for that, it is never written.
-                        var row = ComposeNew(AsWrite(declared) with { Priority = declared.Priority ?? AnchorPriority.Bands[0] }, rules, settings, refusals);
-
-                        JudgeProse(declared.Id, ProseCells(null, declared.Trigger, declared.ClosingWork, declared.CrossRefs), known, door, refusals, inBatch: true);
-
-                        if (!refusals.Any)
-                        {
-                            placement = PlaceNew(row!, registries, pending, done, written);
-                            outcome = new AnchorRowOutcome(declared.Id, AnchorRowAction.New, placement.Change) { Effective = declared };
-                        }
-                    }
-                    else if (matches.Count > 1)
-                    {
-                        refusals.Refuse(Duplicate(declared.Id, matches).Message);
-                    }
-                    else
-                    {
-                        var (existing, registry) = (matches[0].Entry.Row, matches[0].Entry.Registry);
-                        AnchorSetRequest? change = null;
-                        var effective = declared;
-                        IReadOnlyList<AnchorCellWeighed> weighed = [];
-
-                        try
-                        {
-                            // A declaration stating two verdicts itself is no one decision to weigh: refused before any cell
-                            // of it is, whatever taking them one from each side would come to, so no consent is asked that
-                            // could not mend it - the row is refused as any row stating two is.
-                            if (earlier is not null && AnchorRowCells.Of(declared) is var stated && AnchorStatus.SplitVerdict(stated.Status, stated.Trigger, settings) is { } declaredTwo)
-                            {
-                                refusals.Usage(TwoVerdicts("The agent declares two verdicts", declaredTwo));
-                                unjudged.Add(declared.Id);
-                            }
-
-                            // A row an earlier fold applied is weighed cell by cell from what that fold recorded as declared,
-                            // here, under the lock its write takes: decided against the registries as they are when it is
-                            // written, never as they were when a command looked first.
-                            else if (earlier is not null)
-                            {
-                                weighed = AnchorCellMerge.Of(AnchorRowCells.Of(declared), AnchorRowCells.Of(earlier), AnchorRowCells.Of(existing), settings);
-                                effective = AnchorCellMerge.Effective(declared, existing, weighed);
-                            }
-
-                            change = refusals.Any ? null : ChangesTo(effective, existing);
-                        }
-                        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.UsageError)
-                        {
-                            refusals.Usage(ex.Message);
-                            unjudged.Add(declared.Id);
-                        }
-
-                        IReadOnlyList<AnchorKeptCell> kept = [.. weighed
-                            .Where(cell => cell.Resolution == AnchorCellResolution.Kept)
-                            .Select(cell => new AnchorKeptCell(cell.Cell, cell.Agent, cell.Registries!))];
-                        IReadOnlyList<AnchorOverCell> both = [.. weighed
-                            .Where(cell => cell.Resolution == AnchorCellResolution.Both)
-                            .Select(cell =>
-                            {
-                                var one = new AnchorRowCell(declared.Id, cell.Cell);
-                                return new AnchorOverCell(one, cell.Earlier!, cell.Registries!, cell.Agent!, over.Contains(one)) { Verdict = cell.Verdict };
-                            })];
-                        bothChanged.UnionWith(both.Select(cell => cell.Cell));
-
-                        // A row already as it is to be held is left alone, named new or not: one named new is the batch's own.
-                        if (change is { HasChanges: false })
-                        {
-                            outcomes.Add(new AnchorRowOutcome(
-                                declared.Id,
-                                AnchorRowAction.AlreadyIn,
-                                new AnchorChange(declared.Id, registry, registry, existing.Status, existing.Status, [], Written: false))
-                            {
-                                Effective = effective,
-                                Kept = kept,
-                            });
-                            standing.Add(declared.Id);
-                            continue;
-                        }
-
-                        if (change is not null)
-                        {
-                            if (named.Contains(declared.Id))
-                            {
-                                refusals.Refuse(
-                                    $"'{declared.Id}' was named new, but {Locations(matches)} holds it, other than as declared: drop "
-                                    + $"{AnchorBatchRequest.NewOption} {declared.Id} to change that row, or give the new row an id of its own.");
-                            }
-
-                            // A cell both changed is shown, and consented to, as such: what its writing over loses is said there.
-                            var lost = Lost(change, existing, accepted, both.Select(cell => cell.Cell.Cell));
-                            losing.UnionWith(lost.Select(cell => cell.Cell));
-
-                            var cells = ComposeChanges(change, rules, refusals);
-
-                            JudgeProse(declared.Id, ProseCells(existing, change.Trigger, change.ClosingWork, change.CrossRefs), known, door, refusals, inBatch: true);
-
-                            // Planned, a loss is shown for a person to read; checked or written, it is refused until they accept
-                            // it - and it is named with the rest wherever the row is refused anyway.
-                            if (mode != AnchorBatchMode.Plan || refusals.Any)
-                            {
-                                foreach (var cell in lost.Where(cell => !cell.Accepted))
-                                {
-                                    refusals.Refuse(
-                                        $"its {cell.Cell.Cell} does not keep its stored text word for word - {cell.Diff} - so it is written "
-                                        + $"only with {AnchorBatchRequest.AcceptLostOption} {cell.Cell}.");
-                                }
-
-                                foreach (var cell in both.Where(cell => !cell.Accepted))
-                                {
-                                    var why = cell.Verdict is { } split
-                                        ? $"carries the row's one verdict with its {AnchorCellMerge.OtherVerdictCell(cell.Cell.Cell)}, and the registries changed one of "
-                                            + "the two since an earlier fold of this agent applied it and the agent the other, so that, taken one from each, the row "
-                                            + $"would state two verdicts ({split}): it is weighed as both changed, and"
-                                        : "was changed by the registries and by the agent since an earlier fold of this agent applied it, so";
-
-                                    refusals.Refuse(
-                                        $"its {cell.Cell.Cell} {why} the agent's text is written over the registries' only with {AnchorBatchRequest.AcceptOverOption} "
-                                        + $"{cell.Cell}; the dry run shows the three texts.");
-                                }
-                            }
-
-                            if (!refusals.Any)
-                            {
-                                placement = PlaceChange(Found.Of(matches[0]), change, cells!, registries, pending, done, rules, settings, written);
-                                outcome = new AnchorRowOutcome(declared.Id, AnchorRowAction.Changed, placement.Change)
-                                {
-                                    Lost = lost,
-                                    Effective = effective,
-                                    Kept = kept,
-                                    Over = both,
-                                };
-                            }
-                        }
+                        outcomes.Add(stands);
+                        weighing.Standing.Add(id);
+                        return;
                     }
 
-                    if (refusals.Any)
+                    if (weighed.Refusals.Any)
                     {
-                        problems.AddRange(refusals.Messages.Select(message => $"{declared.Id}: {message}"));
-                        continue;
+                        problems.AddRange(weighed.Refusals.Messages.Select(message => $"{id}: {message}"));
+                        return;
                     }
 
-                    outcomes.Add(outcome!);
+                    var change = weighed.New is { } made ? PlaceNew(made, read, written) : PlaceChange(weighed.Changed!, read, written);
 
-                    foreach (var write in placement!.Writes)
-                    {
-                        texts[write.Registry.Kind] = write.Text;
-                        writes.Add(write);
-                    }
+                    outcomes.Add(weighed.Outcome!(change));
+                    placed.Add(change);
                 }
                 catch (HarnessException ex) when (ex.ExitCode is HarnessExit.UsageError or HarnessExit.Refused)
                 {
-                    problems.Add($"{declared.Id}: {ex.Message}");
+                    problems.Add($"{id}: {ex.Message}");
                 }
             }
 
             // What was allowed and matches nothing is a typo, or left over from a batch before: never silently dropped.
-            problems.AddRange(named.Where(id => !batch.Contains(id)).Order(StringComparer.Ordinal)
+            problems.AddRange(weighing.Named.Where(id => !batch.Contains(id)).Order(StringComparer.Ordinal)
                 .Select(id => $"{AnchorBatchRequest.NewOption} {id} names no row of the batch: drop it, or correct the id."));
-            problems.AddRange(accepted
-                .Where(cell => !losing.Contains(cell) && !standing.Contains(cell.Id) && !unjudged.Contains(cell.Id))
+            problems.AddRange(weighing.Accepted
+                .Where(cell => !weighing.Losing.Contains(cell) && !weighing.Standing.Contains(cell.Id) && !weighing.Unjudged.Contains(cell.Id))
                 .Select(cell => cell.ToString())
                 .Order(StringComparer.Ordinal)
                 .Select(cell => $"{AnchorBatchRequest.AcceptLostOption} {cell} names a cell that keeps its stored text here: drop it, or correct it."));
-            problems.AddRange(over
-                .Where(cell => !bothChanged.Contains(cell) && !standing.Contains(cell.Id) && !unjudged.Contains(cell.Id))
+            problems.AddRange(weighing.Over
+                .Where(cell => !weighing.BothChanged.Contains(cell) && !weighing.Standing.Contains(cell.Id) && !weighing.Unjudged.Contains(cell.Id))
                 .Select(cell => cell.ToString())
                 .Order(StringComparer.Ordinal)
                 .Select(cell => $"{AnchorBatchRequest.AcceptOverOption} {cell} names a cell the registries and the agent did not both change since its earlier fold: drop it, or correct it."));
@@ -426,26 +271,24 @@ public sealed class AnchorRegistryService(
             // Each registry the rows change, as its file holds it under this lock and as they leave it.
             IReadOnlyList<AnchorRegistryChange> changed =
             [
-                .. writes
-                    .Select(write => write.Registry)
-                    .Distinct()
+                .. TouchedBy(placed)
                     .OrderBy(registry => registry.RelativePath, StringComparer.Ordinal)
-                    .Select(registry => new AnchorRegistryChange(registry, FileContentHash.Of(_fileSystem.ReadAllBytes(registry.FullPath)), texts[registry.Kind])),
+                    .Select(registry => new AnchorRegistryChange(registry, FileContentHash.Of(_fileSystem.ReadAllBytes(registry.FullPath)), read.DocumentOf(registry).ToText())),
             ];
 
             // Every row is checked, and every one refused is named, before any is written.
-            if (problems.Count > 0 || !written || writes.Count == 0)
+            if (problems.Count > 0 || !written || placed.Count == 0)
             {
-                return new AnchorBatch(outcomes, problems) { UnnamedNew = [.. unnamed.Order(StringComparer.Ordinal)], Registries = changed };
+                return new AnchorBatch(outcomes, problems) { UnnamedNew = [.. weighing.Unnamed.Order(StringComparer.Ordinal)], Registries = changed };
             }
 
             var snapshot = registries.All.ToDictionary(registry => registry, registry => _fileSystem.ReadAllBytes(registry.FullPath));
 
             try
             {
-                WriteAll(writes);
+                WriteAll(read, placed);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return Restored(outcomes, snapshot, $"writing the rows failed: {ex.Message.TrimEnd('.')}");
             }
@@ -458,6 +301,51 @@ public sealed class AnchorRegistryService(
                 ? Restored(outcomes, snapshot, $"the rows did not read back as declared: {string.Join("; ", wrong)}")
                 : new AnchorBatch(outcomes, []) { Registries = changed };
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<AnchorRegistriesHeld> HoldAsync(string startDirectory, AnchorRegistriesHeld? before, CancellationToken cancellationToken = default)
+    {
+        var context = await _contextLoader.LoadAsync(startDirectory, cancellationToken).ConfigureAwait(false);
+        var rules = AnchorIdRules.From(context.Config.Anchors);
+        var registries = await _locator.LocateAsync(context, cancellationToken).ConfigureAwait(false);
+
+        // Two files that both stand as they did were read as one moment then, so they are one now: no lock is taken.
+        if (before?.Kept is { } kept
+            && kept.Read.Registries == registries
+            && (kept.Read.Rules.Prefix, kept.Read.Rules.MinimumSegments) == (rules.Prefix, rules.MinimumSegments)
+            && kept.Stands)
+        {
+            return new AnchorRegistriesHeld(context, kept);
+        }
+
+        return new AnchorRegistriesHeld(context, await _registryLock.RunExclusiveAsync(
+            registries,
+            () => StandingRead<AnchorRegistriesHeld.Reading>.Of(
+                _fileSystem,
+                registries.All.Select(registry => registry.FullPath),
+                () => ReadingOf(registries, rules)),
+            cancellationToken).ConfigureAwait(false));
+    }
+
+    public IReadOnlyList<AnchorDoorProblem> Check(AnchorRegistriesHeld held, AnchorComposedRow row, Func<string, bool> beside, IReadOnlyCollection<string> roots)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(beside);
+        ArgumentNullException.ThrowIfNull(roots);
+
+        var read = held.Kept.Read;
+
+        try
+        {
+            var weighing = new Weighing(new AnchorBatchRequest([]), read.Rules, held.Context.Config.Anchors, DoorFor(held.Context, roots), AnchorBatchMode.Check);
+
+            return weighing.Weigh(row, new Ground(read, Known(read, beside, row.Id))).Refusals.Found;
+        }
+        catch (HarnessException ex) when (ex.ExitCode is HarnessExit.UsageError or HarnessExit.Refused)
+        {
+            return [new(AnchorDoorProblemKind.Registries, ex.Message)];
+        }
     }
 
     public async Task<AnchorLookup> ReadAsync(
@@ -473,17 +361,14 @@ public sealed class AnchorRegistryService(
             throw Usage("Give at least one anchor id, and no empty ones.");
         }
 
-        var documents = await LoadForReadingAsync(startDirectory, cancellationToken).ConfigureAwait(false);
-
-        var entries = AnchorEntry.Of(documents).ToList();
-        var inScope = entries.Where(entry => InScope(entry.Registry, scope)).ToList();
+        var read = (await HoldAsync(startDirectory, before: null, cancellationToken).ConfigureAwait(false)).Kept.Read;
 
         var results = ids
             .Distinct(StringComparer.Ordinal)
             .Select(id =>
             {
-                var matches = inScope.Where(entry => AnchorIdMatch.Comparer.Equals(entry.Row.Id, id)).ToList();
-                var hint = matches.Count == 0 ? SameNamespace(id, entries) : [];
+                var matches = read.Of(id).Select(match => match.Entry).Where(entry => InScope(entry.Registry, scope)).ToList();
+                var hint = matches.Count == 0 ? read.Beginning(id) : [];
                 return new AnchorLookupResult(id, matches, hint);
             })
             .ToList();
@@ -611,6 +496,10 @@ public sealed class AnchorRegistryService(
         return [.. (await _registryLock.ReadTogetherAsync(registries, _fileSystem, cancellationToken).ConfigureAwait(false)).Select(read => (Load(read.Registry, read.Text, rules), read.Registry))];
     }
 
+    /// <summary>Both registries as their files hold them now, each row found by its id. Its caller holds their lock.</summary>
+    private AnchorRegistriesHeld.Reading ReadingOf(AnchorRegistries registries, AnchorIdRules rules)
+        => new(registries, rules, Load(registries.Pending, rules), Load(registries.Done, rules));
+
     /// <summary>Reads a registry from its file, as <see cref="Load(AnchorRegistry, string?, AnchorIdRules)"/> reads its text.</summary>
     private AnchorRegistryDocument Load(AnchorRegistry registry, AnchorIdRules rules)
         => Load(registry, registry.ReadText(_fileSystem), rules);
@@ -642,32 +531,8 @@ public sealed class AnchorRegistryService(
         return document;
     }
 
-    private static List<(AnchorEntry Entry, AnchorRegistryDocument Document)> Matches(
-        string id,
-        params (AnchorRegistryDocument Document, AnchorRegistry Registry)[] documents)
-        => [.. documents.SelectMany(pair => pair.Document.Rows
-            .Where(row => string.Equals(row.Id, id, StringComparison.Ordinal))
-            .Select(row => (new AnchorEntry(row, pair.Registry), pair.Document)))];
-
     private static string Locations(IEnumerable<(AnchorEntry Entry, AnchorRegistryDocument Document)> matches)
         => string.Join(", ", matches.Select(match => $"{match.Entry.Registry.RelativePath}:{match.Entry.Row.LineNumber}"));
-
-    private static List<string> SameNamespace(string id, IEnumerable<AnchorEntry> entries)
-    {
-        var segments = id.Split('-');
-        if (segments.Length < 2)
-        {
-            return [];
-        }
-
-        var prefix = segments[0] + "-" + segments[1];
-
-        return [.. entries
-            .Select(entry => entry.Row.Id)
-            .Where(candidate => candidate == prefix || candidate.StartsWith(prefix + "-", StringComparison.Ordinal))
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)];
-    }
 
     private static bool InScope(AnchorRegistry registry, AnchorScope scope) => scope switch
     {
@@ -742,8 +607,7 @@ public sealed class AnchorRegistryService(
         if (!request.HasChanges)
         {
             refusals.Usage(
-                $"Nothing to change. Give at least one of {string.Join(", ", new[] { AnchorCellNames.Priority, AnchorCellNames.Status, AnchorCellNames.Trigger, AnchorCellNames.Closing }.Select(AnchorCellNames.OptionOf))} "
-                + $"or {AnchorCellNames.OptionOf(AnchorCellNames.CrossRefs)}.");
+                $"Nothing to change. Give at least one of {ReportText.Listed(new[] { AnchorCellNames.Priority, AnchorCellNames.Status, AnchorCellNames.Trigger, AnchorCellNames.Closing, AnchorCellNames.CrossRefs }.Select(AnchorCellNames.OptionOf), "or")}.");
         }
 
         var priority = request.Priority is null ? null : Priority(request.Priority, refusals);
@@ -764,20 +628,18 @@ public sealed class AnchorRegistryService(
     }
 
     /// <summary>Places a new row, composed and judged, in the registry its status belongs in.</summary>
-    private static Placement PlaceNew(NewRow row, AnchorRegistries registries, AnchorRegistryDocument pending, AnchorRegistryDocument done, bool written)
+    private static AnchorChange PlaceNew(NewRow row, AnchorRegistriesHeld.Reading read, bool written)
     {
-        var destination = registries.HomeOf(row.Status);
-        var document = destination.Kind == AnchorRegistryKind.Pending ? pending : done;
+        var destination = read.Registries.HomeOf(row.Status);
+        read.Add(destination, row.Row);
 
-        document.AppendRow(row.Row);
-
-        return new Placement(new AnchorChange(row.Id, null, destination, null, row.Status, [], written), [(destination, document.ToText())]);
+        return new AnchorChange(row.Id, null, destination, null, row.Status, [], written);
     }
 
     /// <summary>The one row a change is for: refused where it has no row in scope, or more than one anywhere.</summary>
-    private static Found Find(AnchorSetRequest request, AnchorRegistries registries, AnchorRegistryDocument pending, AnchorRegistryDocument done)
+    private static Found Find(AnchorSetRequest request, AnchorRegistriesHeld.Reading read)
     {
-        var all = Matches(request.Id, (pending, registries.Pending), (done, registries.Done));
+        var all = read.Of(request.Id);
         var inScope = all.Where(match => InScope(match.Entry.Registry, request.Scope)).ToList();
 
         if (inScope.Count == 0)
@@ -796,19 +658,10 @@ public sealed class AnchorRegistryService(
         return Found.Of(inScope[0]);
     }
 
-    /// <summary>Places a change to the row <paramref name="found"/>, moving it where its new status belongs.</summary>
-    private static Placement PlaceChange(
-        Found found,
-        AnchorSetRequest request,
-        CellChanges cells,
-        AnchorRegistries registries,
-        AnchorRegistryDocument pending,
-        AnchorRegistryDocument done,
-        AnchorIdRules rules,
-        AnchorSettings settings,
-        bool written)
+    /// <summary>Composes and checks the row <paramref name="found"/> becomes with <paramref name="cells"/> in place of its own.</summary>
+    private static ChangedRow ComposeChanged(Found found, AnchorSetRequest request, CellChanges cells, AnchorIdRules rules, AnchorSettings settings)
     {
-        var (existing, source, sourceDocument, raw) = (found.Row, found.Source, found.Document, found.Raw);
+        var raw = found.Raw;
 
         var row = ComposeRow(
             raw[0],
@@ -818,11 +671,20 @@ public sealed class AnchorRegistryService(
             cells.ClosingWork ?? raw[4],
             cells.CrossRefs ?? raw[5]);
 
-        VerifyRow(row, existing.Id, rules);
+        VerifyRow(row, found.Row.Id, rules);
 
         var verdict = new Refusals();
         OneVerdict(row, settings, verdict);
         verdict.ThrowIfAny();
+
+        return new ChangedRow(found, request, cells, row);
+    }
+
+    /// <summary>Places a changed row, moving it where its new status belongs.</summary>
+    private static AnchorChange PlaceChange(ChangedRow changed, AnchorRegistriesHeld.Reading read, bool written)
+    {
+        var (found, request, cells, row) = changed;
+        var (existing, source) = (found.Row, found.Source);
 
         var fields = new List<AnchorFieldChange>();
         AddChange(fields, AnchorCellNames.Priority, existing.Priority, cells.Priority);
@@ -834,29 +696,10 @@ public sealed class AnchorRegistryService(
         }
 
         var statusAfter = AnchorCells.Split(row)[3].Trim();
-        var destination = registries.HomeOf(statusAfter);
-        var destinationDocument = destination.Kind == AnchorRegistryKind.Pending ? pending : done;
-        var writes = new List<(AnchorRegistry Registry, string Text)>();
+        var destination = read.Registries.HomeOf(statusAfter);
+        read.Change(new AnchorEntry(existing, source), destination, row);
 
-        if (destination.Kind == source.Kind)
-        {
-            sourceDocument.ReplaceRow(existing, row);
-            writes.Add((destination, sourceDocument.ToText()));
-        }
-        else
-        {
-            destinationDocument.AppendRow(row);
-            sourceDocument.RemoveRow(existing);
-
-            // The destination is written first. Two files cannot be replaced in one step, and an
-            // interruption between the writes must leave the row in both registries, where the
-            // next change refuses the duplicate loudly, rather than in neither, where it would be
-            // gone and would read, to every count, exactly like an anchor that was closed.
-            writes.Add((destination, destinationDocument.ToText()));
-            writes.Add((source, sourceDocument.ToText()));
-        }
-
-        return new Placement(new AnchorChange(existing.Id, source, destination, existing.Status, statusAfter, fields, written), writes);
+        return new AnchorChange(existing.Id, source, destination, existing.Status, statusAfter, fields, written);
     }
 
     /// <summary>
@@ -902,10 +745,10 @@ public sealed class AnchorRegistryService(
     {
         try
         {
-            return [.. Differing(rows, registries, Load(registries.Pending, rules), Load(registries.Done, rules))
+            return [.. Differing(rows, ReadingOf(registries, rules))
                 .Select(difference => $"'{difference.Id}': {difference.How}")];
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             // A registry that cannot be read back is not one proved to hold the rows: it is put back like any other.
             return [ex.Message.TrimEnd('.')];
@@ -919,15 +762,13 @@ public sealed class AnchorRegistryService(
     /// </summary>
     private static List<AnchorDifference> Differing(
         IReadOnlyList<AnchorRowDeclaration> rows,
-        AnchorRegistries registries,
-        AnchorRegistryDocument pending,
-        AnchorRegistryDocument done)
+        AnchorRegistriesHeld.Reading read)
     {
         var differing = new List<AnchorDifference>();
 
         foreach (var declared in rows)
         {
-            var matches = Matches(declared.Id, (pending, registries.Pending), (done, registries.Done));
+            var matches = read.Of(declared.Id);
 
             if (matches.Count != 1)
             {
@@ -1027,12 +868,11 @@ public sealed class AnchorRegistryService(
                 .Select(directory => Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)))
                 .Where(name => !string.Equals(name, ".git", StringComparison.Ordinal))];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The directories at the top of '{root}' cannot be listed, so whether a cell holds a path cut in two cannot be told: "
-                + $"{ex.Message.TrimEnd('.')}. No row was written.");
+            throw KnownCauses.UnplacedInOtherWords(
+                ex,
+                why => $"The directories at the top of '{root}' cannot be listed, so whether a cell holds a path cut in two cannot be told: {why} No row was written.");
         }
 
         return new Door(scanner, new AnchorCellCuts(scanner, listed.Concat(roots)));
@@ -1045,54 +885,56 @@ public sealed class AnchorRegistryService(
     /// stored cell already made is history, and is not judged again; the ids of the batch a row is applied in resolve
     /// too, so rows made together may cite one another.
     /// </summary>
-    private static void JudgeProse(string id, IEnumerable<ProseCell> cells, IReadOnlySet<string> known, Door door, Refusals refusals, bool inBatch)
+    private static void JudgeProse(string id, IEnumerable<ProseCell> cells, Func<string, bool> known, Door door, Refusals refusals, bool inBatch)
     {
-        var unresolved = new List<string>();
+        var unresolved = new List<AnchorUnknownIds>();
 
         foreach (var cell in cells.Where(cell => cell.After is not null))
         {
             foreach (var cut in door.Cuts.Of(cell.After!, cell.Heading, cell.Before, known))
             {
-                refusals.Usage(cut);
+                refusals.Usage(cut.Why, AnchorDoorProblemKind.Cut, cut);
             }
 
             var before = Cited(door.Scanner, cell.Before ?? string.Empty, known);
             var cited = Cited(door.Scanner, cell.After!, known)
-                .Where(citation => !before.Contains(citation) && !known.Contains(citation))
+                .Where(citation => !before.Contains(citation) && !known(citation))
                 .Order(StringComparer.Ordinal)
                 .ToList();
 
             if (cited.Count > 0)
             {
-                unresolved.Add($"{string.Join(", ", cited)} in its {cell.Heading}");
+                unresolved.Add(new(cell.Heading, cited));
             }
         }
 
         if (unresolved.Count > 0)
         {
             refusals.Refuse(
-                $"'{id}' cites {string.Join("; ", unresolved)}, which no row of either registry holds"
+                $"'{id}' cites {string.Join("; ", unresolved.Select(cell => $"{string.Join(", ", cell.Ids)} in its {cell.Heading}"))}, which no row of either registry holds"
                 + (inBatch ? ", nor any row of the batch" : string.Empty)
                 + ": write the row it names first, or correct the id. An id followed by '*' or '{', or by a hyphen and one of "
-                + "those, names a family of ids, and is not looked up.");
+                + "those, names a family of ids, and is not looked up.",
+                AnchorDoorProblemKind.Unknown,
+                unresolved);
         }
     }
 
     /// <summary>The ids <paramref name="text"/> cites whole, as check-anchor-citations reads them: a cut one is not one.</summary>
-    private static HashSet<string> Cited(AnchorIdScanner scanner, string text, IReadOnlySet<string> known)
+    private static HashSet<string> Cited(AnchorIdScanner scanner, string text, Func<string, bool> known)
         => scanner.Scan(string.Empty, AnchorCells.WithLineFeeds(text), known).Where(citation => !citation.Cut).Select(citation => citation.Id).ToHashSet(AnchorIdMatch.Comparer);
 
     /// <summary>
-    /// The ids a row being written may cite: those of both registries as they stand, those of the batch it is applied in,
-    /// and its own.
+    /// Whether an id is one a row being written may cite: of a row of either registry as they stand, of the batch it is
+    /// applied in, or its own.
     /// </summary>
-    private static HashSet<string> Known(AnchorRegistryDocument pending, AnchorRegistryDocument done, IEnumerable<string> batch, string id)
-        => pending.Rows.Concat(done.Rows).Select(row => row.Id).Concat(batch).Append(id).ToHashSet(AnchorIdMatch.Comparer);
+    private static Func<string, bool> Known(AnchorRegistriesHeld.Reading read, Func<string, bool> batch, string id)
+        => cited => AnchorIdMatch.Comparer.Equals(cited, id) || read.Rows.ContainsKey(cited) || batch(cited);
 
     /// <summary>Why a row no registry holds is refused where nobody named it new, naming the rows that begin the same way.</summary>
-    private static string NotNamedNew(string id, AnchorRegistryDocument pending, AnchorRegistryDocument done, AnchorRegistries registries)
+    private static string NotNamedNew(string id, AnchorRegistriesHeld.Reading read)
     {
-        var similar = SameNamespace(id, AnchorEntry.Of([(pending, registries.Pending), (done, registries.Done)]));
+        var similar = read.Beginning(id);
 
         return $"'{id}' has no row in either registry, and it was not named new: a typo in an existing row's id would make it a "
             + $"second row. If it is a new row, pass {AnchorBatchRequest.NewOption} {id}"
@@ -1132,7 +974,7 @@ public sealed class AnchorRegistryService(
                 _fileSystem.WriteAllBytesAtomicAsync(registry.FullPath, bytes).GetAwaiter().GetResult();
                 (_fileSystem.ReadAllBytes(registry.FullPath).AsSpan().SequenceEqual(bytes) ? restored : failed).Add(registry.RelativePath);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 failed.Add(registry.RelativePath);
             }
@@ -1141,18 +983,57 @@ public sealed class AnchorRegistryService(
         return new AnchorBatch(outcomes, []) { Failure = failure, Restored = restored, RestoreFailed = failed };
     }
 
-    private void WriteAll(IEnumerable<(AnchorRegistry Registry, string Text)> writes)
+    /// <summary>What <paramref name="change"/>, placed in <paramref name="read"/>, did: written to the registries unless it is a dry run's.</summary>
+    private AnchorChange Written(AnchorRegistriesHeld.Reading read, AnchorChange change)
     {
-        foreach (var (registry, text) in writes)
+        if (change.Written)
         {
-            _fileSystem.WriteAllTextAtomic(registry.FullPath, text);
+            WriteAll(read, [change]);
         }
+
+        return change;
+    }
+
+    /// <summary>The registries <paramref name="placed"/> change, each once.</summary>
+    private static IEnumerable<AnchorRegistry> TouchedBy(IEnumerable<AnchorChange> placed)
+        => placed.SelectMany(change => new[] { change.From, change.To }).OfType<AnchorRegistry>().Distinct();
+
+    /// <summary>
+    /// Writes each registry <paramref name="placed"/> change as <paramref name="read"/> holds it now, once - or twice where
+    /// rows move both ways. The destination of a row that moves is always written before the registry it leaves: two files
+    /// cannot be replaced in one step, and an interruption between the writes must leave the row in both registries, where
+    /// the next change refuses the duplicate loudly, rather than in neither, where it would be gone and would read, to every
+    /// count, exactly like an anchor that was closed. So where rows leave both, the done registry is written first with what
+    /// leaves it still in it.
+    /// </summary>
+    private void WriteAll(AnchorRegistriesHeld.Reading read, IReadOnlyList<AnchorChange> placed)
+    {
+        var (pending, done) = (read.Registries.Pending, read.Registries.Done);
+        var touched = TouchedBy(placed).Select(registry => registry.Kind).ToHashSet();
+        var reopens = placed.Any(change => change.From?.Kind == AnchorRegistryKind.Done && change.To.Kind == AnchorRegistryKind.Pending);
+        var closes = placed.Any(change => change.From?.Kind == AnchorRegistryKind.Pending && change.To.Kind == AnchorRegistryKind.Done);
+
+        if (reopens && closes)
+        {
+            Write(done, withTakenOut: true);
+        }
+
+        foreach (var registry in reopens ? new[] { pending, done } : [done, pending])
+        {
+            if (touched.Contains(registry.Kind))
+            {
+                Write(registry, withTakenOut: false);
+            }
+        }
+
+        void Write(AnchorRegistry registry, bool withTakenOut)
+            => _fileSystem.WriteAllTextAtomic(registry.FullPath, read.DocumentOf(registry).ToText(withTakenOut), CancellationToken.None);
     }
 
     private static AnchorWriteRequest AsWrite(AnchorRowDeclaration declared)
         => new(declared.Id, declared.Priority!, declared.Trigger) { Status = declared.Status, ClosingWork = declared.ClosingWork, CrossRefs = declared.CrossRefs };
 
-    private static HarnessException Duplicate(string id, List<(AnchorEntry Entry, AnchorRegistryDocument Document)> matches)
+    private static HarnessException Duplicate(string id, IReadOnlyList<(AnchorEntry Entry, AnchorRegistryDocument Document)> matches)
         => new(
             HarnessExit.Refused,
             $"'{id}' has {matches.Count} rows ({Locations(matches)}). One id has one row, and which of "
@@ -1161,8 +1042,267 @@ public sealed class AnchorRegistryService(
     /// <summary>What composing and judging a row takes: how the tree's ids are found, and what a cell would store broken.</summary>
     private sealed record Door(AnchorIdScanner Scanner, AnchorCellCuts Cuts);
 
+    /// <summary>What one row of a batch is weighed against: both registries as they stand, and whether an id is one it may cite.</summary>
+    private sealed record Ground(AnchorRegistriesHeld.Reading Read, Func<string, bool> Known);
+
+    /// <summary>
+    /// What weighing one row came to: every refusal of it; or that it is left as the registries hold it; or the row to add or
+    /// to change, and what is told of it once it is placed.
+    /// </summary>
+    private sealed record Weighed(Refusals Refusals)
+    {
+        public AnchorRowOutcome? Stands { get; init; }
+
+        public NewRow? New { get; init; }
+
+        public ChangedRow? Changed { get; init; }
+
+        public Func<AnchorChange, AnchorRowOutcome>? Outcome { get; init; }
+    }
+
+    /// <summary>
+    /// The weighing of a batch's rows, each against the registries as they are when it is weighed: the one owner of whether a
+    /// declared row may go in, asked under the lock by a batch and of what is held by <see cref="Check"/>. It places nothing,
+    /// and looks its rows up by their ids, never going over the registries.
+    /// </summary>
+    private sealed class Weighing(AnchorBatchRequest request, AnchorIdRules rules, AnchorSettings settings, Door door, AnchorBatchMode mode)
+    {
+        /// <summary>The ids the batch may create.</summary>
+        public HashSet<string> Named { get; } = request.New.ToHashSet(AnchorIdMatch.Comparer);
+
+        /// <summary>The cells whose loss it accepts.</summary>
+        public HashSet<AnchorRowCell> Accepted { get; } = request.AcceptLost.ToHashSet();
+
+        /// <summary>The cells it may write over what the registries changed.</summary>
+        public HashSet<AnchorRowCell> Over { get; } = request.AcceptOver.ToHashSet();
+
+        /// <summary>The cells found to lose stored text.</summary>
+        public HashSet<AnchorRowCell> Losing { get; } = [];
+
+        /// <summary>The cells the registries and the agent both changed.</summary>
+        public HashSet<AnchorRowCell> BothChanged { get; } = [];
+
+        /// <summary>The rows already as declared, which an acceptance of an earlier run left as they are.</summary>
+        public HashSet<string> Standing { get; } = new(AnchorIdMatch.Comparer);
+
+        /// <summary>The rows whose declaration did not read, whose loss is not judged.</summary>
+        public HashSet<string> Unjudged { get; } = new(AnchorIdMatch.Comparer);
+
+        /// <summary>The ids refused as new and not named so.</summary>
+        public List<string> Unnamed { get; } = [];
+
+        /// <summary>What <paramref name="row"/> comes to on <paramref name="ground"/>, made there onto the one row the registries hold of its id.</summary>
+        /// <exception cref="HarnessException">A refusal of a value or of the registries' state that ends its weighing.</exception>
+        public Weighed Weigh(AnchorComposedRow row, Ground ground)
+        {
+            var matches = ground.Read.Of(row.Id);
+            var there = matches.Count == 1 ? matches[0].Entry.Row : null;
+
+            // More than one is refused as every row's duplicate is, whatever would be made of it.
+            if ((matches.Count > 1 ? IssueRows.Declared(matches[0].Entry.Row) : row.Over(there)) is { } made)
+            {
+                return Weigh(made, ground, composed: true);
+            }
+
+            if (there is not null)
+            {
+                return new Weighed(new Refusals()) { Stands = new AnchorRowOutcome(row.Id, AnchorRowAction.Untouched, null) };
+            }
+
+            var refusals = new Refusals();
+            refusals.Refuse("the registries no longer hold the row this agent changed, so nothing says what it became. Set the row by hand as it should be.");
+
+            return new Weighed(refusals);
+        }
+
+        /// <summary>What <paramref name="declared"/> comes to on <paramref name="ground"/>.</summary>
+        /// <param name="declared">The row.</param>
+        /// <param name="ground">The registries as they stand.</param>
+        /// <param name="composed">
+        /// Whether it was made onto the registries' own row (<see cref="AnchorComposedRow"/>): new where they hold none, and
+        /// losing nothing, for all it takes away is the mark of a closure it opens again.
+        /// </param>
+        /// <exception cref="HarnessException">A refusal of a value or of the registries' state that ends its weighing.</exception>
+        public Weighed Weigh(AnchorRowDeclaration declared, Ground ground, bool composed = false)
+        {
+            var matches = ground.Read.Of(declared.Id);
+            var earlier = composed ? null : request.Earlier.GetValueOrDefault(declared.Id);
+
+            // Every refusal of a row is named with the rest, so one run shows what there is to correct in it.
+            var refusals = new Refusals();
+            NewRow? made = null;
+            ChangedRow? changed = null;
+            Func<AnchorChange, AnchorRowOutcome>? outcome = null;
+
+            if (matches.Count == 0 && earlier is not null)
+            {
+                // Gone since an earlier fold applied it: nothing says what its cells became, and making it again
+                // would bring back a row somebody removed.
+                refusals.Refuse(
+                    "the registries no longer hold the row an earlier fold of this agent applied, so nothing says what its "
+                    + "cells became. Set the row by hand as it should be.");
+            }
+            else if (matches.Count == 0)
+            {
+                // A row no registry holds is one the batch makes, and a typo in an existing row's id is one too: it is
+                // made only where the person applying the batch said it is new, as write-anchor is only ever asked to
+                // make one.
+                if (!composed && !Named.Contains(declared.Id))
+                {
+                    refusals.Refuse(NotNamedNew(declared.Id, ground.Read));
+                    Unnamed.Add(declared.Id);
+                }
+
+                if (declared.Priority is null)
+                {
+                    refusals.Usage($"'{declared.Id}' has no row yet, and a new anchor needs a priority: declare one of {string.Join(", ", AnchorPriority.Bands)}.");
+                }
+
+                // Composed with a stand-in priority where it declares none, only so the rest of it is judged too:
+                // refused for that, it is never written.
+                var row = ComposeNew(AsWrite(declared) with { Priority = declared.Priority ?? AnchorPriority.Bands[0] }, rules, settings, refusals);
+
+                JudgeProse(declared.Id, ProseCells(null, declared.Trigger, declared.ClosingWork, declared.CrossRefs), ground.Known, door, refusals, inBatch: true);
+
+                if (!refusals.Any)
+                {
+                    made = row;
+                    outcome = done => new AnchorRowOutcome(declared.Id, AnchorRowAction.New, done) { Effective = declared };
+                }
+            }
+            else if (matches.Count > 1)
+            {
+                refusals.Refuse(Duplicate(declared.Id, matches).Message);
+            }
+            else
+            {
+                var (existing, registry) = (matches[0].Entry.Row, matches[0].Entry.Registry);
+                AnchorSetRequest? change = null;
+                var effective = declared;
+                IReadOnlyList<AnchorCellWeighed> weighed = [];
+
+                try
+                {
+                    // A declaration stating two verdicts itself is no one decision to weigh: refused before any cell
+                    // of it is, whatever taking them one from each side would come to, so no consent is asked that
+                    // could not mend it - the row is refused as any row stating two is.
+                    if (earlier is not null && AnchorRowCells.Of(declared) is var stated && AnchorStatus.SplitVerdict(stated.Status, stated.Trigger, settings) is { } declaredTwo)
+                    {
+                        refusals.Usage(TwoVerdicts("The agent declares two verdicts", declaredTwo));
+                        Unjudged.Add(declared.Id);
+                    }
+
+                    // A row an earlier fold applied is weighed cell by cell from what that fold recorded as declared,
+                    // here, under the lock its write takes: decided against the registries as they are when it is
+                    // written, never as they were when a command looked first.
+                    else if (earlier is not null)
+                    {
+                        weighed = AnchorCellMerge.Of(AnchorRowCells.Of(declared), AnchorRowCells.Of(earlier), AnchorRowCells.Of(existing), settings);
+                        effective = AnchorCellMerge.Effective(declared, existing, weighed);
+                    }
+
+                    change = refusals.Any ? null : ChangesTo(effective, existing);
+                }
+                catch (HarnessException ex) when (ex.ExitCode == HarnessExit.UsageError)
+                {
+                    refusals.Usage(ex.Message);
+                    Unjudged.Add(declared.Id);
+                }
+
+                IReadOnlyList<AnchorKeptCell> kept = [.. weighed
+                    .Where(cell => cell.Resolution == AnchorCellResolution.Kept)
+                    .Select(cell => new AnchorKeptCell(cell.Cell, cell.Agent, cell.Registries!))];
+                IReadOnlyList<AnchorOverCell> both = [.. weighed
+                    .Where(cell => cell.Resolution == AnchorCellResolution.Both)
+                    .Select(cell =>
+                    {
+                        var one = new AnchorRowCell(declared.Id, cell.Cell);
+                        return new AnchorOverCell(one, cell.Earlier!, cell.Registries!, cell.Agent!, Over.Contains(one)) { Verdict = cell.Verdict };
+                    })];
+                BothChanged.UnionWith(both.Select(cell => cell.Cell));
+
+                // A row already as it is to be held is left alone, named new or not: one named new is the batch's own.
+                if (change is { HasChanges: false })
+                {
+                    return new Weighed(refusals)
+                    {
+                        Stands = new AnchorRowOutcome(
+                            declared.Id,
+                            AnchorRowAction.AlreadyIn,
+                            new AnchorChange(declared.Id, registry, registry, existing.Status, existing.Status, [], Written: false))
+                        {
+                            Effective = effective,
+                            Kept = kept,
+                        },
+                    };
+                }
+
+                if (change is not null)
+                {
+                    if (!composed && Named.Contains(declared.Id))
+                    {
+                        refusals.Refuse(
+                            $"'{declared.Id}' was named new, but {Locations(matches)} holds it, other than as declared: drop "
+                            + $"{AnchorBatchRequest.NewOption} {declared.Id} to change that row, or give the new row an id of its own.");
+                    }
+
+                    // A cell both changed is shown, and consented to, as such: what its writing over loses is said there.
+                    var lost = composed ? [] : Lost(change, existing, Accepted, both.Select(cell => cell.Cell.Cell));
+                    Losing.UnionWith(lost.Select(cell => cell.Cell));
+
+                    var cells = ComposeChanges(change, rules, refusals);
+
+                    JudgeProse(declared.Id, ProseCells(existing, change.Trigger, change.ClosingWork, change.CrossRefs), ground.Known, door, refusals, inBatch: true);
+
+                    // Planned, a loss is shown for a person to read; checked or written, it is refused until they accept
+                    // it - and it is named with the rest wherever the row is refused anyway.
+                    if (mode != AnchorBatchMode.Plan || refusals.Any)
+                    {
+                        foreach (var cell in lost.Where(cell => !cell.Accepted))
+                        {
+                            refusals.Refuse(
+                                $"its {cell.Cell.Cell} does not keep its stored text word for word - {cell.Diff} - so it is written "
+                                + $"only with {AnchorBatchRequest.AcceptLostOption} {cell.Cell}.",
+                                AnchorDoorProblemKind.Loss);
+                        }
+
+                        foreach (var cell in both.Where(cell => !cell.Accepted))
+                        {
+                            var why = cell.Verdict is { } split
+                                ? $"carries the row's one verdict with its {AnchorCellMerge.OtherVerdictCell(cell.Cell.Cell)}, and the registries changed one of "
+                                    + "the two since an earlier fold of this agent applied it and the agent the other, so that, taken one from each, the row "
+                                    + $"would state two verdicts ({split}): it is weighed as both changed, and"
+                                : "was changed by the registries and by the agent since an earlier fold of this agent applied it, so";
+
+                            refusals.Refuse(
+                                $"its {cell.Cell.Cell} {why} the agent's text is written over the registries' only with {AnchorBatchRequest.AcceptOverOption} "
+                                + $"{cell.Cell}; the dry run shows the three texts.");
+                        }
+                    }
+
+                    if (!refusals.Any)
+                    {
+                        changed = ComposeChanged(Found.Of(matches[0]), change, cells!, rules, settings);
+                        outcome = done => new AnchorRowOutcome(declared.Id, AnchorRowAction.Changed, done)
+                        {
+                            Lost = lost,
+                            Effective = effective,
+                            Kept = kept,
+                            Over = both,
+                        };
+                    }
+                }
+            }
+
+            return new Weighed(refusals) { New = made, Changed = changed, Outcome = outcome };
+        }
+    }
+
     /// <summary>A new anchor's row, composed and checked, and the status that decides where it goes.</summary>
     private sealed record NewRow(string Id, string Row, string Status);
+
+    /// <summary>An existing anchor's row as a change makes it, composed and checked.</summary>
+    private sealed record ChangedRow(Found Found, AnchorSetRequest Request, CellChanges Cells, string Row);
 
     /// <summary>A prose cell a write names: what it holds now, null for a new row, and what it is written as, null where it is left.</summary>
     private sealed record ProseCell(string Name, string? Before, string? After)
@@ -1172,7 +1312,7 @@ public sealed class AnchorRegistryService(
     }
 
     /// <summary>The one row a change is for: where it is, and its cells exactly as its line spells them.</summary>
-    private sealed record Found(AnchorRow Row, AnchorRegistry Source, AnchorRegistryDocument Document, IReadOnlyList<string> Raw)
+    private sealed record Found(AnchorRow Row, AnchorRegistry Source, IReadOnlyList<string> Raw)
     {
         /// <summary>
         /// The row <paramref name="match"/> names: refused where it has another number of cells than a row has, so which
@@ -1192,7 +1332,7 @@ public sealed class AnchorRegistryService(
                     + "then run set-anchor again.");
             }
 
-            return new Found(row, source, match.Document, raw);
+            return new Found(row, source, raw);
         }
     }
 
@@ -1205,9 +1345,6 @@ public sealed class AnchorRegistryService(
     /// </summary>
     private sealed record RowDifferences(string? Status, string? Priority, bool Trigger, bool ClosingWork, bool CrossRefs);
 
-    /// <summary>A change planned against both registries: what it is, and each file's text after it, in the order to write them.</summary>
-    private sealed record Placement(AnchorChange Change, IReadOnlyList<(AnchorRegistry Registry, string Text)> Writes);
-
     /// <summary>
     /// Every refusal of one row, collected so that one run names them all: a value that is not one, and a state of the
     /// registries that refuses the row. A write of one row alone refuses them together, as a usage error where any value
@@ -1215,34 +1352,38 @@ public sealed class AnchorRegistryService(
     /// </summary>
     private sealed class Refusals
     {
-        private readonly List<string> _messages = [];
+        private readonly List<AnchorDoorProblem> _found = [];
         private bool _usage;
 
         /// <summary>How many there are.</summary>
-        public int Count => _messages.Count;
+        public int Count => _found.Count;
 
         /// <summary>Whether there is any.</summary>
-        public bool Any => _messages.Count > 0;
+        public bool Any => _found.Count > 0;
 
         /// <summary>Each, in the order found.</summary>
-        public IReadOnlyList<string> Messages => _messages;
+        public IReadOnlyList<AnchorDoorProblem> Found => _found;
+
+        /// <summary>Each as the commands that write rows say it.</summary>
+        public IEnumerable<string> Messages => _found.Select(problem => problem.Message);
 
         /// <summary>A value that is not one.</summary>
-        public void Usage(string message)
+        public void Usage(string message, AnchorDoorProblemKind kind = AnchorDoorProblemKind.Value, AnchorCellCut? cut = null)
         {
-            _messages.Add(message);
+            _found.Add(new(kind, message) { Cut = cut });
             _usage = true;
         }
 
         /// <summary>A state that refuses the row.</summary>
-        public void Refuse(string message) => _messages.Add(message);
+        public void Refuse(string message, AnchorDoorProblemKind kind = AnchorDoorProblemKind.Registries, IReadOnlyList<AnchorUnknownIds>? unknown = null)
+            => _found.Add(new(kind, message) { Unknown = unknown ?? [] });
 
         /// <summary>Refuses a write of one row alone with every refusal collected, where there is any.</summary>
         public void ThrowIfAny()
         {
             if (Any)
             {
-                throw new HarnessException(_usage ? HarnessExit.UsageError : HarnessExit.Refused, string.Join(" ", _messages));
+                throw new HarnessException(_usage ? HarnessExit.UsageError : HarnessExit.Refused, string.Join(" ", Messages));
             }
         }
     }
@@ -1276,7 +1417,7 @@ public sealed class AnchorRegistryService(
 
         if (AnchorStatus.SplitVerdict(cells[3].Trim(), cells[4].Trim(), settings) is { } split)
         {
-            refusals.Usage(TwoVerdicts("The row would state two verdicts", split));
+            refusals.Usage(TwoVerdicts("The row would state two verdicts", split), AnchorDoorProblemKind.Verdict);
         }
     }
 

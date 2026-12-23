@@ -1,4 +1,5 @@
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -155,7 +156,7 @@ public sealed class HostConnector(
         {
             return await connecting.ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (Unreached(ex) is { } reason)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && Unreached(ex) is { } reason)
         {
             return HostConnectionResult.Refused(reason);
         }
@@ -204,9 +205,10 @@ public sealed class HostConnector(
             return HostConnectionResult.Refused($"WSL exists only on Windows, and this machine runs {_platform.PlatformKey}");
         }
 
-        if (_processRunner.FindExecutable(HostCommandRunner.WslProgram) is null)
+        // Refused only where it is known missing; one whose place a look cannot establish is left to its start (Locate).
+        if (_processRunner.Locate(HostCommandRunner.WslProgram).Found == ProgramFound.Nowhere)
         {
-            return HostConnectionResult.Refused("wsl.exe was not found, so WSL is not installed on this machine");
+            return HostConnectionResult.Refused(HostCommandRunner.TransportMissing(HostCommandRunner.WslProgram, why: null));
         }
 
         var read = _secrets.ReadWslItem(context.Layout, host.Name);
@@ -260,9 +262,10 @@ public sealed class HostConnector(
             return HostConnectionResult.Refused(read.Problem);
         }
 
-        if (_processRunner.FindExecutable(HostCommandRunner.SshProgram) is null)
+        // Refused only where it is known missing; one whose place a look cannot establish is left to its start (Locate).
+        if (_processRunner.Locate(HostCommandRunner.SshProgram).Found == ProgramFound.Nowhere)
         {
-            return HostConnectionResult.Refused("ssh was not found on this machine");
+            return HostConnectionResult.Refused(HostCommandRunner.TransportMissing(HostCommandRunner.SshProgram, why: null));
         }
 
         // The window a host that sleeps is given to wake, measured from here; none for any other host, which is
@@ -289,6 +292,7 @@ public sealed class HostConnector(
             KnownHostsFile = item.KnownHostsFile,
             ConnectTimeoutSeconds = settings.ConnectTimeoutSeconds,
             KeepAliveSeconds = settings.KeepAliveSeconds,
+            WakeWaitSeconds = settings.WakeWaitSeconds,
             LocalDirectory = context.Layout.MainCheckoutRoot,
         };
 
@@ -297,6 +301,8 @@ public sealed class HostConnector(
         // left to itself, with the name declared looked up here all the same.
         var seen = SshSettings.Read(
             await WaitedAsync(token => _hostCommands.ReadSshSettingsAsync(connection, token), "ssh to say what it would do", $"ssh reading its settings for {host}", cancellationToken).ConfigureAwait(false));
+
+        connection = connection with { HostName = seen?.HostName };
 
         // Through a jump host or a command, the name is theirs to look up: the jump host looks it up on its
         // side, where an address this machine found means nothing, and a command is given the name to
@@ -340,7 +346,13 @@ public sealed class HostConnector(
         {
             var waked = connection;
             (probe, connections) = await _wakeWindow
-                .KeepProbingAsync(probe, started, waking, token => WaitedAsync(each => _hostCommands.ProbeShellAsync(waked, each), answered, probing, token), cancellationToken)
+                .KeepProbingAsync(
+                    probe,
+                    started,
+                    waking,
+                    failed => HostProbes.MayBeWaking(failed, waked),
+                    token => WaitedAsync(each => _hostCommands.ProbeShellAsync(waked, each), answered, probing, token),
+                    cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -351,7 +363,7 @@ public sealed class HostConnector(
             // in-box 9.5p2 could agree no key exchange with a 10.x server while a newer one sitting
             // elsewhere on the same machine connected without trouble. "Could not be reached" sends
             // the reader to the server; the client is what had changed.
-            var client = await SshClientAsync(cancellationToken).ConfigureAwait(false);
+            var client = await SshClientAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
 
             // echo exits 255 nowhere, so here that code is ssh's own, whatever it failed over. And no
             // session has opened yet on this connection, so whatever ssh failed over - a key it refused
@@ -362,11 +374,11 @@ public sealed class HostConnector(
                 _ => $"{HostProbes.Failure("its shell could not run echo", probe, connection)} ({client})",
             };
 
-            if (window is { } waited && HostProbes.MayBeWaking(probe))
+            if (window is { } waited && HostProbes.MayBeWaking(probe, connection))
             {
                 refusal = string.Create(
                     CultureInfo.InvariantCulture,
-                    $"{refusal}; tried {ReportText.Counted(connections, "time")} over the {waited.TotalSeconds:0} seconds wakeWaitSeconds gives it to wake");
+                    $"{refusal}; tried {ReportText.Times(connections)} over the {waited.TotalSeconds:0} seconds wakeWaitSeconds gives it to wake");
                 _wakeWindow.Remember(host, refusal, waited);
             }
 
@@ -429,7 +441,7 @@ public sealed class HostConnector(
     }
 
     /// <summary>
-    /// Which ssh this machine actually ran, and what version it is.
+    /// Which ssh this machine actually ran for a connection that failed, and what version it is.
     /// </summary>
     /// <remarks>
     /// Measured rather than assumed, and only when something has already failed: several ssh
@@ -437,14 +449,26 @@ public sealed class HostConnector(
     /// a client that will not say its version still has its path named, which is the half that
     /// tells a reader which one to replace.
     /// </remarks>
-    private async Task<string> SshClientAsync(CancellationToken cancellationToken)
+    /// <param name="startsIn">
+    /// Where the connection's ssh started - its <see cref="HostConnection.LocalDirectory"/>, the repository's root - from
+    /// which its client is asked.
+    /// </param>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    private async Task<string> SshClientAsync(string startsIn, CancellationToken cancellationToken)
     {
-        var path = _processRunner.FindExecutable(HostCommandRunner.SshProgram);
+        // Found by the walk the connection's start made, from where its ssh started: a PATH entry that is no whole path is
+        // read from there, ahead of a whole one after it, so the client named is the one that ran - never one a look that
+        // passes such an entry by, or this tool's own directory, would find.
+        var located = _processRunner.Locate(HostCommandRunner.SshProgram, startsIn);
 
-        if (path is null)
+        if (located.Found == ProgramFound.Nowhere)
         {
             return $"no '{HostCommandRunner.SshProgram}' on PATH";
         }
+
+        // One whose place even that walk cannot establish is named as a connection starts it, and asked where the
+        // connection's ssh started.
+        var path = located.Path ?? HostCommandRunner.SshProgram;
 
         try
         {
@@ -452,7 +476,7 @@ public sealed class HostConnector(
             // on the failure path of every ssh connection, and a client that prompts or sits on a stalled mount is said
             // to, every few minutes, until the person stops the command.
             var version = await WaitedAsync(
-                    token => _processRunner.RunAsync(new ProcessRequest { FileName = path, Arguments = ["-V"] }, token),
+                    token => _processRunner.RunAsync(new ProcessRequest { FileName = path, Arguments = ["-V"], WorkingDirectory = startsIn }, token),
                     $"'{path} -V' to say its version",
                     $"'{path} -V'",
                     cancellationToken)
@@ -464,7 +488,7 @@ public sealed class HostConnector(
 
             return banner.Length > 0 ? $"using {path}: {banner}" : $"using {path}";
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!KnownCauses.Stop(exception) && !KnownCauses.OutOfMemory(exception) && exception is not UntoldPathException)
         {
             // A client that will not say its version is itself worth reporting: not executable, the
             // wrong architecture, or refused. Naming it matters more than the reason, so the reason

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.FileSystem;
 
@@ -54,7 +53,7 @@ internal static class AgentEdits
     /// <exception cref="StreamedTextUnreadException">The file is no text this tool reads, with why.</exception>
     public static async Task<EditScan> ScanAsync(Stream stream, string path, long? line, CancellationToken cancellationToken)
     {
-        using var text = await StreamedText.OpenAsync(stream, path, IncrementalHash.CreateHash(HashAlgorithmName.SHA256), cancellationToken).ConfigureAwait(false);
+        using var text = await StreamedText.OpenAsync(stream, path, FileContentHash.Running(), cancellationToken).ConfigureAwait(false);
         var kinds = new HashSet<string>(StringComparer.Ordinal);
         string? before = null;
         string? at = null;
@@ -108,7 +107,7 @@ internal static class AgentEdits
         var sought = endings.InFileEndings(old);
         var given = endings.InFileEndings(replacement);
 
-        using var text = StreamedText.Open(source, path, IncrementalHash.CreateHash(HashAlgorithmName.SHA256));
+        using var text = StreamedText.Open(source, path, FileContentHash.Running());
         var output = new Written(written, text.Encoding, text.Mark);
         var window = new char[Block + sought.Length];
         var carried = 0;
@@ -161,7 +160,7 @@ internal static class AgentEdits
     {
         var inserted = Inserted(scan, line, lines);
 
-        using var text = StreamedText.Open(source, path, IncrementalHash.CreateHash(HashAlgorithmName.SHA256));
+        using var text = StreamedText.Open(source, path, FileContentHash.Running());
         var output = new Written(written, text.Encoding, text.Mark);
         var chunk = new char[Block];
         var done = false;
@@ -392,7 +391,7 @@ internal static class AgentEdits
     {
         private readonly Stream _stream;
         private readonly Encoder _encoder;
-        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private readonly RunningHash _hash = FileContentHash.Running();
         private readonly LineCount _lines = new();
         private readonly byte[] _bytes;
 
@@ -402,7 +401,7 @@ internal static class AgentEdits
             _encoder = encoding.GetEncoder();
             _bytes = new byte[encoding.GetMaxByteCount(Block)];
             _stream.Write(mark);
-            _hash.AppendData(mark);
+            _hash.Append(mark);
         }
 
         /// <summary>Writes <paramref name="chars"/>.</summary>
@@ -423,7 +422,7 @@ internal static class AgentEdits
 
             using (_hash)
             {
-                return (Convert.ToHexStringLower(_hash.GetHashAndReset()), _lines.Count);
+                return (_hash.Content(), _lines.Count);
             }
         }
 
@@ -435,7 +434,7 @@ internal static class AgentEdits
             {
                 _encoder.Convert(chars, _bytes, flush, out var charsUsed, out var bytesUsed, out completed);
                 _stream.Write(_bytes, 0, bytesUsed);
-                _hash.AppendData(_bytes, 0, bytesUsed);
+                _hash.Append(_bytes.AsSpan(0, bytesUsed));
                 chars = chars[charsUsed..];
             }
         }

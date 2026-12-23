@@ -53,8 +53,8 @@ public sealed record GraphPageKept(
 
     /// <summary>What is wrong with the kept result; <see langword="null"/> where nothing is. Every member is asked of, a missing one among them.</summary>
     public string? Problem()
-        => Schema != CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
-            : string.IsNullOrWhiteSpace(Key) ? "it names no ask"
+        => new SchemaAlone(Schema).Problem(CurrentSchema)
+            ?? (string.IsNullOrWhiteSpace(Key) ? "it names no ask"
             : string.IsNullOrWhiteSpace(Digest) ? "it names no digest"
             : Reads is { } reads && string.IsNullOrWhiteSpace(reads) ? "it names its read rules by no digest"
             : string.IsNullOrWhiteSpace(Asked) ? "it names no ask to say"
@@ -63,7 +63,7 @@ public sealed record GraphPageKept(
             : Nodes is null || Nodes.Any(string.IsNullOrWhiteSpace) ? "it names its nodes by their ids"
             : Read is null || Read.Any(file => file is null || string.IsNullOrWhiteSpace(file.Path) || string.IsNullOrWhiteSpace(file.Digest)) ? "it names each file it read with a digest"
             : Sections is null || Sections.Any(section => section is null) ? "it holds a list of sections"
-            : Sections.Select(section => section.Problem()).FirstOrDefault(problem => problem is not null);
+            : Sections.Select(section => section.Problem()).FirstOrDefault(problem => problem is not null));
 }
 
 /// <summary>
@@ -142,11 +142,27 @@ public sealed class GraphPageStore
     /// work went, newest first: read, never written, where this store's own holds nothing for an ask under the graph's
     /// digest.
     /// </param>
-    public GraphPageStore(string directory, IFileSystem fileSystem, string? reads = null, IReadOnlyList<string>? earlier = null)
+    /// <param name="thread">
+    /// What the <c>graph-pages</c> directories of the step's own earlier visits keep, each read once for all of them
+    /// (<see cref="Nearer"/>): nearer than <paramref name="earlier"/>, and read only where one keeps the ask under the
+    /// graph's digest.
+    /// </param>
+    public GraphPageStore(string directory, IFileSystem fileSystem, string? reads = null, IReadOnlyList<string>? earlier = null, KeptEarlier<GraphPageKept>? thread = null)
     {
-        _kept = new KeptAnswers<GraphPageKept>(directory, fileSystem, Json, new GraphPageFreshness(reads), earlier);
+        _kept = new KeptAnswers<GraphPageKept>(directory, fileSystem, Json, new GraphPageFreshness(reads), earlier, thread);
         Reads = reads;
     }
+
+    /// <summary>
+    /// <paramref name="kept"/> with the <c>graph-pages</c> directory <paramref name="directory"/> of a visit nearer than every
+    /// one it holds, read whole once under the read rules <paramref name="reads"/> (<see cref="KeptAnswers{TKept}.Nearer"/>).
+    /// </summary>
+    /// <param name="kept">What the visits before it keep.</param>
+    /// <param name="directory">The visit's <c>graph-pages</c> directory, absolute.</param>
+    /// <param name="fileSystem">The file system it is read through.</param>
+    /// <param name="reads">The digest of the read rules of the store that will read it; null where none narrow its reads.</param>
+    public static KeptEarlier<GraphPageKept> Nearer(KeptEarlier<GraphPageKept> kept, string directory, IFileSystem fileSystem, string? reads)
+        => new KeptAnswers<GraphPageKept>(directory, fileSystem, Json, new GraphPageFreshness(reads)).Nearer(kept, directory);
 
     /// <summary>The digest of the read rules the results kept here are computed under; null where none narrow the reads.</summary>
     public string? Reads { get; }

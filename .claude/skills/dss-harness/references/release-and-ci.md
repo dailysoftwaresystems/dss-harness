@@ -36,7 +36,8 @@ disagree, it wins and this file is fixed.
 
 Both pipelines verify a package through one composite action,
 [`.github/actions/verify-tool-package`](../../../../.github/actions/verify-tool-package/action.yml): it installs the
-tool from the local package alone and checks the version it reports. Versions are read and bumped by one file-based
+tool from the local package alone and checks the version it reports, that it lists the exit codes, and that it lists the
+C# language (`help graph-languages`), whose assembly sits beside the core's. Versions are read and bumped by one file-based
 program, [`.github/scripts/version.cs`](../../../../.github/scripts/version.cs) (`read`, `bump`, `suffix`).
 
 ## 3. The test matrix

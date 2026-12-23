@@ -790,7 +790,8 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>
-    /// Every test the <paramref name="reports"/> under <paramref name="results"/> hold, each as often as they do, in order -
+    /// Every test the <paramref name="reports"/> under <paramref name="results"/> hold, by the name its report gives it without
+    /// the file that holds it (<see cref="ReportedTest.Joined"/>), each as often as they do, in order -
     /// save what <c>dotnet test</c> merges the applications' reports into (<see cref="TestingPlatformShards.MergedReports"/>),
     /// which repeats them and sits under each run's own directory: the leg's, where it was not split, or a shard's. No other
     /// runner of these rows makes one. That a file was loaded is none.
@@ -810,10 +811,10 @@ public sealed partial class ShardsEndToEndTests
             Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), reported.Add));
         }
 
-        return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
+        return [.. reported.Where(test => !test.Loaded).Select(test => test.Joined).Order(StringComparer.Ordinal)];
     }
 
-    /// <summary>Every test <paramref name="reports"/> hold, each as often as they do, in order; that a file was loaded is none.</summary>
+    /// <summary>Every test <paramref name="reports"/> hold, named as <see cref="ReportedUnder"/> names it, each as often as they do, in order; that a file was loaded is none.</summary>
     private static IReadOnlyList<string> ReportedIn(IEnumerable<string> reports)
     {
         var reported = new List<ReportedTest>();
@@ -823,7 +824,7 @@ public sealed partial class ShardsEndToEndTests
             Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), reported.Add));
         }
 
-        return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
+        return [.. reported.Where(test => !test.Loaded).Select(test => test.Joined).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>Builds the repository's legs, as the harness does.</summary>
@@ -893,6 +894,12 @@ public sealed partial class ShardsEndToEndTests
         temp.WriteFile(NoCompiler, "# Names no compiler: a project of no language needs none, and one of a language takes the first CMake finds.\n");
 
         await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, config);
+
+        // Committed where a set-up is declared: a run's set-ups are read as the tree's HEAD holds them.
+        if (setUp is not null)
+        {
+            await harness.CommitAllAsync(temp.Path, "harness", TestContext.Current.CancellationToken);
+        }
 
         if (declared is not null)
         {
@@ -1045,9 +1052,9 @@ public sealed partial class ShardsEndToEndTests
         string[] packages =
         [
             .. testingPlatform || alone
-                ? (string[])["xunit.v3.mtp-v2 4.0.2"]
-                : ["Microsoft.NET.Test.Sdk 17.14.1", "xunit 2.9.3", "xunit.runner.visualstudio 3.1.5"],
-            .. extension ? (string[])["Microsoft.Testing.Extensions.TrxReport 2.5.1"] : [],
+                ? (string[])["xunit.v3.mtp-v2 4.0.4"]
+                : ["Microsoft.NET.Test.Sdk 18.13.0", "xunit 2.9.3", "xunit.runner.visualstudio 4.0.2"],
+            .. extension ? (string[])["Microsoft.Testing.Extensions.TrxReport 2.5.3"] : [],
         ];
         var references = string.Concat(packages
             .Select(package => package.Split(' '))

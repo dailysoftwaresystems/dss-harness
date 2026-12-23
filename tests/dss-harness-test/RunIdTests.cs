@@ -18,6 +18,23 @@ public sealed class RunIdTests
         Assert.Equal(runId.Value, runId.ToString());
     }
 
+    /// <summary>
+    /// A run id's text has one pattern, its own: the timestamp's digits as its format groups them, a hyphen and eight
+    /// lowercase hex characters. A reader finding ids among other words (a pass cited beside one in an anchor registry's
+    /// row) builds on it, so an id this build makes is found and one in capitals, which no id is, never is.
+    /// </summary>
+    [Fact]
+    public void ThePatternOfAnIdsText_IsItsOwn_AndFindsAnIdThisBuildMakes()
+    {
+        var made = RunId.New().Value;
+        var whole = $@"\A{RunId.Pattern}\z";
+
+        Assert.Equal("[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", RunId.Pattern);
+        Assert.Matches(whole, made);
+        Assert.DoesNotMatch(whole, "20250915-104501-0A1B2C3D");
+        Assert.DoesNotMatch(whole, made + "0");
+    }
+
     [Fact]
     public void Value_IsSafeAsADirectoryName()
     {

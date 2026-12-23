@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Platform;
@@ -74,6 +75,10 @@ public interface IIsolationPlatform
 /// Where what a stop of the probe could not reach or end is said, a stopped probe being no answer to report it in; nowhere
 /// where none is given.
 /// </param>
+/// <param name="isExecutable">
+/// Whether a file on the PATH is one this machine would start, as the runner that starts it decides; this machine's own
+/// answer where left out.
+/// </param>
 public sealed partial class IsolationPlatform(
     IHostPlatform platform,
     IProcessRunner runner,
@@ -85,8 +90,10 @@ public sealed partial class IsolationPlatform(
     Func<int>? landlock = null,
     Action<WaitTold>? told = null,
     TimeProvider? clock = null,
-    Output.IHarnessOutput? output = null) : IIsolationPlatform
+    Output.IHarnessOutput? output = null,
+    Func<string, bool>? isExecutable = null) : IIsolationPlatform
 {
+    private readonly Func<string, bool> _isExecutable = isExecutable ?? FilePermissionsFactory.Create().IsExecutable;
     private readonly Action<WaitTold> _told = told ?? (static _ => { });
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly MacSandboxHost _mac = mac ?? MacSandboxHost.ThisMachine;
@@ -358,34 +365,22 @@ public sealed partial class IsolationPlatform(
         $"MXC's process container needs {WindowsContainerHost.Builds}; or run the agents from WSL 2, where bubblewrap "
         + "isolates them" + OrPreferred;
 
-    /// <summary>The first file named <paramref name="name"/> in an absolute directory of the PATH outside <paramref name="tree"/>; null where none is.</summary>
+    /// <summary>
+    /// The first file that would start as <paramref name="name"/> in an absolute directory of the PATH outside
+    /// <paramref name="tree"/>, as the runner that starts it finds it; null where none is.
+    /// </summary>
+    /// <remarks>
+    /// The one walk of a PATH (<see cref="ProcessRunner.ProgramsOnPath"/>): its entries as it reads them, one that is no
+    /// whole path passed by - what it would find starts in another place than this look - and a name made a file in each by
+    /// its one rule, asked whether this machine would start it, so a copy that would not is passed over for the one the
+    /// runner starts.
+    /// </remarks>
     private string? OnPath(string tree, string name)
     {
         var inside = Path.GetFullPath(tree).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
 
-        foreach (var directory in (_path() ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!Path.IsPathFullyQualified(directory))
-            {
-                continue;
-            }
-
-            var whole = Path.GetFullPath(directory).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
-
-            if (whole.StartsWith(inside, platform.PathComparison))
-            {
-                continue;
-            }
-
-            var candidate = Path.Combine(whole, name);
-
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
+        return ProcessRunner.ProgramsOnPath([name], _path(), platform.Current == PlatformId.Windows, _isExecutable, startsIn: null)
+            .FirstOrDefault(found => !(Path.GetDirectoryName(found)!.TrimEnd('/', '\\') + Path.DirectorySeparatorChar).StartsWith(inside, platform.PathComparison));
     }
 
     /// <summary>The version <paramref name="program"/> answers, or why it is not one that serves.</summary>
@@ -472,7 +467,7 @@ public sealed partial class IsolationPlatform(
 
             return uid is not null && Directory.Exists($"/run/user/{uid}") ? $"/run/user/{uid}" : null;
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -529,7 +524,7 @@ public sealed partial class IsolationPlatform(
 
             return IsolationAvailability.Of(mechanism);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return unproved($"could not make its places under '{runs}': {ex.Message.TrimEnd('.')}");
         }
@@ -645,7 +640,7 @@ public sealed partial class IsolationPlatform(
             new WaitWatch($"the isolation probe's '{request.FileName}' to end", _told, Bound: null, _clock),
             cancellationToken).ConfigureAwait(false);
 
-        return end.Kind == WaitEndKind.Done ? end.Value! : throw new OperationCanceledException(cancellationToken);
+        return end.Kind == WaitEndKind.Done ? end.Value! : throw end.Stopped(cancellationToken);
     }
 
     /// <summary>Removes the probe's places; any left behind under the tree's runs are harmless.</summary>
@@ -658,13 +653,9 @@ public sealed partial class IsolationPlatform(
                 Directory.Delete(probe, recursive: true);
             }
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Left behind: harmless.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // As above.
         }
     }
 
@@ -724,7 +715,7 @@ public sealed partial class IsolationPlatform(
 
     /// <summary>The first line of <paramref name="text"/>, trimmed.</summary>
     private static string FirstLine(string text)
-        => text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? string.Empty;
+        => LineSplitter.LinesOf(text).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? string.Empty;
 
     /// <summary>W_OK.</summary>
     private const int WriteAccess = 2;

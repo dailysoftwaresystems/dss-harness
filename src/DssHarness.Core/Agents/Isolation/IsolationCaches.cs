@@ -1,8 +1,7 @@
-using System.Security.Cryptography;
-using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Isolation;
 
@@ -44,7 +43,7 @@ public static class IsolationCaches
 
     /// <summary>
     /// The directory under the isolation's own that holds, for each leg's work held inside the isolation, the empty
-    /// directory what the tool starts outside it for that work - a set-up's lines - runs from: beside the caches and the
+    /// directory what the tool starts outside it for that work - a set-up's commands - runs from: beside the caches and the
     /// temporary directories, written by no isolated child, with no tree above it.
     /// </summary>
     public const string OutsideDirectory = "outside";
@@ -119,7 +118,7 @@ public static class IsolationCaches
         ArgumentNullException.ThrowIfNull(writableRoots);
         ArgumentNullException.ThrowIfNull(sockets);
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', ScopeLines(writableRoots, sockets)))))[..16];
+        return FileContentHash.OfText(string.Join('\n', ScopeLines(writableRoots, sockets)))[..16];
     }
 
     /// <summary>
@@ -140,7 +139,7 @@ public static class IsolationCaches
         var directory = Path.Combine(caches, name);
 
         fileSystem.CreateDirectory(caches);
-        fileSystem.WriteAllTextAtomic(directory + ScopeRecordExtension, string.Join('\n', ScopeLines(writableRoots, sockets)) + "\n");
+        fileSystem.WriteAllTextAtomic(directory + ScopeRecordExtension, string.Join('\n', ScopeLines(writableRoots, sockets)) + "\n", CancellationToken.None);
         fileSystem.CreateDirectory(directory);
 
         return directory;
@@ -159,7 +158,7 @@ public static class IsolationCaches
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(caches);
 
-        if (!fileSystem.DirectoryExists(caches))
+        if (!fileSystem.IsDirectoryOrUnlooked(caches))
         {
             return;
         }
@@ -175,7 +174,7 @@ public static class IsolationCaches
                     .Where(line => line.StartsWith(WrittenLine, StringComparison.Ordinal))
                     .Select(line => line[WrittenLine.Length..]);
 
-                if (places.Any(place => fileSystem.DirectoryExists(place) || fileSystem.FileExists(place)))
+                if (places.Any(fileSystem.StandsAtNameOrUnlooked))
                 {
                     recorded.Add(Path.GetFileName(directory));
                     continue;
@@ -189,13 +188,13 @@ public static class IsolationCaches
 
             foreach (var unnamed in fileSystem.EnumerateDirectories(caches).Where(directory => !recorded.Contains(Path.GetFileName(directory))))
             {
-                if (!fileSystem.FileExists(unnamed + ScopeRecordExtension))
+                if (!fileSystem.IsFileOrUnlooked(unnamed + ScopeRecordExtension))
                 {
                     fileSystem.DeleteDirectory(unnamed);
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Another process sweeping, or a file still held open by a child: left for the next sweep, which finds it again.
         }

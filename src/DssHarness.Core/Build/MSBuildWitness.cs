@@ -8,8 +8,11 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Text;
 
@@ -740,6 +743,7 @@ internal sealed partial class MSBuildWitness
         {ApplicationSteps("BuiltOn", "BuiltHooks", "BuiltVariables")}
               <_DssHarnessBuiltOptions Condition="'$(_DssHarnessBuiltOn)' == 'true'">$(TestingPlatformCommandLineArguments) $(StartArguments)</_DssHarnessBuiltOptions>
         {WordSteps("BuiltOptions")}
+              <_DssHarnessBuiltMain>@(MainAssembly->'%(FullPath)')</_DssHarnessBuiltMain>
             </PropertyGroup>
           </Target>
 
@@ -784,6 +788,7 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSaid Include="{BuiltHooksLine} $([MSBuild]::Escape($(_DssHarnessBuiltHooks)))" />
               <_DssHarnessSaid Include="{BuiltVariablesLine} $([MSBuild]::Escape($(_DssHarnessBuiltVariables)))" />
               <_DssHarnessSaid Include="{BuiltOptionsLine} $([MSBuild]::Escape($(_DssHarnessBuiltOptions)))" />
+              <_DssHarnessSaid Include="{BuiltMainLine} $([MSBuild]::Escape($(_DssHarnessBuiltMain)))" />
             </ItemGroup>
             <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).xml" Lines="$([MSBuild]::Escape($(CurrentSolutionConfigurationContents)))"
                               Condition="'$(_DssHarnessLists)' == 'true'" />
@@ -1008,7 +1013,7 @@ internal sealed partial class MSBuildWitness
         {
             said = [.. FilesIn(Made, ".txt").Concat(FilesIn(Made, ".xml")).Concat(FilesIn(Made, MakesExtension)).Select(file => (Path.GetFileName(file), BytesOf(record = file)))];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             said = [];
             unread = ex.Message;
@@ -1070,7 +1075,7 @@ internal sealed partial class MSBuildWitness
     {
         var unread = Path.Combine(Saved, UnreadName);
 
-        return _fileSystem.FileExists(unread) ? throw new IOException(TextOf(unread)) : Read(Saved);
+        return _fileSystem.IsFileOrUnlooked(unread) ? throw new IOException(TextOf(unread)) : Read(Saved);
     }
 
     /// <summary>Readies <c>dotnet test</c> of the project to say what it runs: whatever an earlier run of the phase said is gone.</summary>
@@ -1106,7 +1111,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            if (_fileSystem.DirectoryExists(Saved))
+            if (_fileSystem.IsDirectoryOrUnlooked(Saved))
             {
                 foreach (var said in ReadSaved().Where(said => said.Tests && said.Path.Length > 0))
                 {
@@ -1118,7 +1123,7 @@ internal sealed partial class MSBuildWitness
                 _builtUnread = "no build of its project that finished here had what it said saved as it ended";
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             built.Clear();
             _builtUnread = $"what its build said could not be read: {ex.Message.TrimEnd('.')}";
@@ -1142,7 +1147,7 @@ internal sealed partial class MSBuildWitness
         ArgumentException.ThrowIfNullOrWhiteSpace(startedIn);
         ArgumentNullException.ThrowIfNull(environment);
 
-        var read = MSBuildResponseFiles.Files(_fileSystem, _project, startedIn, arguments, Variable(ProcessRunner.Sees(environment)));
+        var read = MSBuildResponseFiles.Files(_fileSystem, _project, startedIn, arguments, MSBuildResponseFiles.Variable(ProcessRunner.Sees(environment)));
 
         lock (_gate)
         {
@@ -1153,10 +1158,6 @@ internal sealed partial class MSBuildWitness
             Readied(arguments, startedIn, read);
         }
     }
-
-    /// <summary>How a reader of response files is told a variable's value: by its name in any case, or <see langword="null"/> where it has none.</summary>
-    private static Func<string, string?> Variable(IDictionary<string, string?> environment)
-        => name => environment.TryGetValue(name, out var value) ? value : null;
 
     /// <summary>
     /// <paramref name="environment"/> with what has MSBuild import the targets file, and the note of the test targets the
@@ -1171,48 +1172,53 @@ internal sealed partial class MSBuildWitness
     /// (<see cref="RefusesReports"/>); otherwise it is told nothing, and a variable the process would see that tells it so is
     /// removed. None for a build.
     /// </param>
-    public Dictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment, IEnumerable<string> legsBuilds, ReportsAtOnce? atOnce = null)
+    /// <returns>
+    /// The environment with each of these, the harness's own, set over it as its last layer (<see cref="PhaseEnvironment.WithOwn"/>):
+    /// spelt as the targets file reads it, over one the environment holds in another case.
+    /// </returns>
+    public IReadOnlyDictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment, IEnumerable<string> legsBuilds, ReportsAtOnce? atOnce = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(legsBuilds);
 
-        var saying = new Dictionary<string, string?>(environment, StringComparer.OrdinalIgnoreCase);
+        var sees = ProcessRunner.Sees(environment);
+        var own = new List<KeyValuePair<string, string?>>();
 
         foreach (var hook in Hooks)
         {
             // In any case, as MSBuild reads a variable as a property.
-            var named = ProcessRunner.Sees(environment).FirstOrDefault(pair => string.Equals(pair.Key, hook.Variable, StringComparison.OrdinalIgnoreCase)).Value;
+            var named = sees.FirstOrDefault(pair => EnvironmentVariables.ConfiguredNames.Equals(pair.Key, hook.Variable)).Value;
 
             if (named is { Length: > 0 } && !IsTargets(named, hook.Name))
             {
-                saying[hook.Before] = named;
+                own.Add(new(hook.Before, named));
             }
 
-            saying[hook.Variable] = Path.Combine(_directory, hook.Name);
+            own.Add(new(hook.Variable, Path.Combine(_directory, hook.Name)));
         }
 
         // Each directory whole, by its full path, as a leg's holds nothing of the repository's own. A path with a wildcard
         // within it leaves nothing out of what a project takes by itself.
         if (string.Join(';', legsBuilds.Select(directory => Path.Combine(directory, "**"))) is { Length: > 0 } builds)
         {
-            saying[LegsBuilds] = builds;
+            own.Add(new(LegsBuilds, builds));
         }
 
         // The key the targets file makes its digests with: this witness's, over any a process would inherit; and the tree a
         // file it names is shown by its path in.
-        saying[DigestKey] = _key;
-        saying[TreeRootIn] = Path.GetFullPath(_treeRoot);
+        own.Add(new(DigestKey, _key));
+        own.Add(new(TreeRootIn, Path.GetFullPath(_treeRoot)));
 
         if (atOnce == ReportsAtOnce.Refused)
         {
-            saying[RefusesReports] = "true";
+            own.Add(new(RefusesReports, "true"));
         }
-        else if (ProcessRunner.Sees(environment).Any(pair => string.Equals(pair.Key, RefusesReports, StringComparison.OrdinalIgnoreCase) && pair.Value is not null))
+        else if (sees.Any(pair => EnvironmentVariables.ConfiguredNames.Equals(pair.Key, RefusesReports) && pair.Value is not null))
         {
-            saying[RefusesReports] = null;
+            own.Add(new(RefusesReports, null));
         }
 
-        return saying;
+        return PhaseEnvironment.WithOwn(environment, [.. own]);
     }
 
     /// <summary>
@@ -1241,11 +1247,34 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            return _fileSystem.DirectoryExists(Saved) ? [.. PathsOf(ReadSaved().Where(said => said.Tests), paths).Order(paths)] : [];
+            return _fileSystem.IsDirectoryOrUnlooked(Saved) ? [.. PathsOf(ReadSaved().Where(said => said.Tests), paths).Order(paths)] : [];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return [];
+        }
+    }
+
+    /// <summary>
+    /// What the last build of the project that finished here made: the assembly each of its projects' builds put in place,
+    /// for each framework, as the SDK said it (<see cref="Said.Main"/>) - read of what the build itself says as it runs, so no
+    /// project is evaluated again for it. Not told where MSBuild said nothing, none of them made one, or it cannot be read.
+    /// </summary>
+    public BuildMakes Makes()
+    {
+        var paths = PathCase.In(_fileSystem, _buildDirectory);
+
+        try
+        {
+            var said = _fileSystem.IsDirectoryOrUnlooked(Saved) ? ReadSaved() : [];
+            List<string> files = [.. said.Select(one => one.Main).OfType<string>().Distinct(paths).Order(paths)];
+
+            return files.Count > 0 ? new BuildMakes(files, null, "MSBuild")
+                : BuildMakes.Untold(said.Count == 0 ? "MSBuild said nothing of what it makes" : "no project of it put an assembly in place, by what MSBuild says of each");
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return BuildMakes.Untold($"what MSBuild said of its build could not be read: {ex.Message.TrimEnd('.')}");
         }
     }
 
@@ -1255,7 +1284,7 @@ internal sealed partial class MSBuildWitness
         {
             return rule(Read(Made), Makings(), PathCase.In(_fileSystem, _buildDirectory));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return Unread(ex);
         }
@@ -1278,7 +1307,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            if (!_fileSystem.DirectoryExists(Saved))
+            if (!_fileSystem.IsDirectoryOrUnlooked(Saved))
             {
                 return null;
             }
@@ -1287,7 +1316,7 @@ internal sealed partial class MSBuildWitness
 
             return starts.Count > 0 && starts.All(start => start is not null) && starts.Distinct(paths).Count() == 1 ? starts[0] : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -1330,7 +1359,7 @@ internal sealed partial class MSBuildWitness
         {
             var record = Path.Combine(_directory, TestedBelow(_project, phase));
 
-            if (!_fileSystem.DirectoryExists(record))
+            if (!_fileSystem.IsDirectoryOrUnlooked(record))
             {
                 return null;
             }
@@ -1369,7 +1398,7 @@ internal sealed partial class MSBuildWitness
 
             return applications;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -1383,6 +1412,9 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>The line a record says the arguments its project gives its test application on, as the build ends, as <see cref="WordSteps"/> says them.</summary>
     private const string BuiltOptionsLine = "built-options";
+
+    /// <summary>The line a record says the assembly its build put in place on (<see cref="Said.Main"/>): its last, which an older harness's record lacks.</summary>
+    private const string BuiltMainLine = "built-main";
 
     /// <summary>What a record says of the arguments a property gives a test application where they cannot be told option by option (<see cref="PlainArguments"/>).</summary>
     private const string Untellable = "!";
@@ -1406,7 +1438,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            if (!_fileSystem.DirectoryExists(Saved))
+            if (!_fileSystem.IsDirectoryOrUnlooked(Saved))
             {
                 return null;
             }
@@ -1425,7 +1457,7 @@ internal sealed partial class MSBuildWitness
 
             return starts;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -1467,7 +1499,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            if (records.Count == 0 || !_fileSystem.DirectoryExists(Saved))
+            if (records.Count == 0 || !_fileSystem.IsDirectoryOrUnlooked(Saved))
             {
                 return [];
             }
@@ -1497,7 +1529,7 @@ internal sealed partial class MSBuildWitness
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException)
         {
             return [];
         }
@@ -1622,7 +1654,7 @@ internal sealed partial class MSBuildWitness
         var saves = SavedOf(_treeRoot, _buildDirectory);
         var own = Path.GetFileName(Building);
 
-        if (_fileSystem.DirectoryExists(saves)
+        if (_fileSystem.IsDirectoryOrUnlooked(saves)
             && _fileSystem.EnumerateFiles(saves, recursive: false)
                 .Where(file => Path.GetExtension(file) == BuildingExtension && !string.Equals(Path.GetFileName(file), own, StringComparison.Ordinal))
                 .Order(StringComparer.Ordinal)
@@ -1659,7 +1691,7 @@ internal sealed partial class MSBuildWitness
             {
                 text = TextOf(file);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 throw new IOException(MadeUntold.Unread(file, ex.Message), ex);
             }
@@ -1686,7 +1718,7 @@ internal sealed partial class MSBuildWitness
     /// <exception cref="IOException">It says that some of it could not be told, and why (<see cref="MadeUntold"/>).</exception>
     private IReadOnlyList<(string Place, string Project)> MakersIn(string file)
     {
-        if (!_fileSystem.FileExists(file))
+        if (!_fileSystem.IsFileOrUnlooked(file))
         {
             return [];
         }
@@ -1749,15 +1781,15 @@ internal sealed partial class MSBuildWitness
     {
         string makers;
 
-        if (!_fileSystem.FileExists(Makers))
+        if (!_fileSystem.IsFileOrUnlooked(Makers))
         {
             makers = Told(() =>
             [
                 .. MakersIn(Path.Combine(_directory, MakersName)),
-                .. (_fileSystem.DirectoryExists(_directory) ? _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName), finished: false)) : []),
+                .. (_fileSystem.IsDirectoryOrUnlooked(_directory) ? _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName), finished: false)) : []),
             ]);
         }
-        else if (_fileSystem.FileExists(Building))
+        else if (_fileSystem.IsFileOrUnlooked(Building))
         {
             makers = MadeUntold.Kept(MadeUntold.Stopped);
         }
@@ -1793,7 +1825,7 @@ internal sealed partial class MSBuildWitness
         {
             return string.Concat(makings().Distinct().Select(one => $"{one.Place}\n{one.Project}\n"));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return MadeUntold.Kept(ex.Message);
         }
@@ -1843,19 +1875,13 @@ internal sealed partial class MSBuildWitness
     /// where it holds another number of them, of which MSBuild says which it takes.
     /// </summary>
     private string Built()
-        => _fileSystem.DirectoryExists(_project)
+        => _fileSystem.IsDirectoryOrUnlooked(_project)
             && _fileSystem.EnumerateFiles(_project, recursive: false)
-                .Where(file => Path.GetExtension(file) is var kind
-                    && (kind.EndsWith("proj", StringComparison.OrdinalIgnoreCase) || Solutions.Contains(kind, StringComparer.OrdinalIgnoreCase)))
+                .Where(file => Path.GetExtension(file).EndsWith("proj", StringComparison.OrdinalIgnoreCase) || SolutionFile.IsSolution(file))
                 .Take(2)
                 .ToList() is [var only]
             ? SpeltPath.WholeOrThrow(only, _project)
             : _project;
-
-    private static readonly string[] Solutions = [".sln", ".slnx", FilterKind];
-
-    /// <summary>What a solution filter's name ends with.</summary>
-    private const string FilterKind = ".slnf";
 
     /// <summary>
     /// The projects the solution filter <paramref name="built"/> names, whole, which MSBuild's list of its solution's says
@@ -1863,7 +1889,7 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     private HashSet<string>? Filter(string built, StringComparer paths)
     {
-        if (!string.Equals(Path.GetExtension(built), FilterKind, StringComparison.OrdinalIgnoreCase))
+        if (!SolutionFile.IsFilter(built))
         {
             return null;
         }
@@ -1877,13 +1903,13 @@ internal sealed partial class MSBuildWitness
 
             return solution.GetProperty("projects").EnumerateArray().Select(project => Named(project, directory)).ToHashSet(paths);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             return null;
         }
 
-        // Written with either separator, whichever system reads it.
-        static string Named(JsonElement path, string directory) => SpeltPath.WholeOrThrow(path.GetString()?.Replace('\\', '/'), directory);
+        // Written as MSBuild writes a path, a backslash a separator on every system.
+        static string Named(JsonElement path, string directory) => SpeltPath.WholeOrThrow(path.GetString() is { } said ? MSBuildPaths.Forward(said) : null, directory);
     }
 
     /// <summary>The one framework <paramref name="arguments"/> have <c>dotnet test</c> test, or <see langword="null"/> where they name none.</summary>
@@ -1942,14 +1968,16 @@ internal sealed partial class MSBuildWitness
                 .Select(directory => Path.Combine(directory, "launchSettings.json"))
                 .Append(Path.GetFileNameWithoutExtension(said.Project) + ".run.json")
                 .Select(file => SpeltPath.WholeOrThrow(file, Path.GetDirectoryName(said.Project)!)))
-            .Where(_fileSystem.FileExists);
+            .Where(_fileSystem.IsFileOrUnlooked);
 
     /// <summary>
     /// Whether <paramref name="arguments"/> can be what gives MSBuild <paramref name="property"/> on its command line, or a
     /// test application the variable of that name: by its name, or by what <c>dotnet test</c> gives it as that property - its
     /// filter, its settings file, or what stands after <c>--</c>, where nothing else says one. A response file is no
     /// argument of itself: what one says is read as MSBuild reads it (<see cref="MSBuildResponseFiles.Files"/>), and a
-    /// property one gives is the leg's only where the arguments typed give it too, which win over a response file's.
+    /// property one gives is the leg's only where the arguments typed give it too, which win over a response file's. Its name
+    /// is found in any case, as the one rule of a configured environment's names says it, which MSBuild's properties and the
+    /// variables it reads as them are of (<see cref="EnvironmentVariables.ConfiguredComparison"/>).
     /// </summary>
     private static bool CanGive(IReadOnlyList<string> arguments, string property)
     {
@@ -1957,7 +1985,7 @@ internal sealed partial class MSBuildWitness
         var typed = own.Where(argument => !argument.StartsWith('@')).ToList();
 
         return (property == CommandLineSettingsProperty && own.Count < arguments.Count)
-            || typed.Any(argument => argument.Contains(property, StringComparison.OrdinalIgnoreCase)
+            || typed.Any(argument => argument.Contains(property, EnvironmentVariables.ConfiguredComparison)
                 || (property == "VSTestTestCaseFilter" && (argument == FilterOption || HoldsValueOf(FilterOption, argument)))
                 || (property == SettingsProperty && SettingsOptions.Any(option => argument == option || HoldsValueOf(option, argument)))
                 || (property == ListProperty && ListOptions.Contains(argument, StringComparer.Ordinal)));
@@ -1991,7 +2019,7 @@ internal sealed partial class MSBuildWitness
 
     private static string TestedBelow(string project, string phase) => $"{Key(project)}/tested/{PhaseLogs.NameFor(phase)}";
 
-    private static string Key(string project) => FileContentHash.Of(Encoding.UTF8.GetBytes(project))[..16];
+    private static string Key(string project) => FileContentHash.OfText(project)[..16];
 
     /// <summary>Has <paramref name="directory"/> there and empty, and each file of this one's beside it as it is now.</summary>
     private void Ready(string directory)
@@ -2015,7 +2043,7 @@ internal sealed partial class MSBuildWitness
             {
                 return TextOf(file) == text;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // None is there, or what is there is no file of this one's, such as a link: it is replaced.
                 return false;
@@ -2120,11 +2148,15 @@ internal sealed partial class MSBuildWitness
     private IReadOnlyList<(string Project, string Framework)> Entered(string directory)
         => [.. FilesIn(directory, ".entered").Select(file => Said.ParseEntered(TextOf(file), _buildDirectory))];
 
-    /// <summary>How many characters the SHA-256 hash MSBuild writes of a file is, in hexadecimal.</summary>
-    private const int HashLength = 64;
+    /// <summary>
+    /// How many characters the SHA-256 hash MSBuild writes of a file is: its <c>GetFileHash</c> spells SHA-256 in
+    /// hexadecimal, so as long as a digest's one owner spells one (<see cref="FileContentHash.Length"/>), its digits in
+    /// upper case - compared with the harness's own ignoring case.
+    /// </summary>
+    private const int HashLength = FileContentHash.Length;
 
     private IReadOnlyList<string> FilesIn(string directory, string extension)
-        => _fileSystem.DirectoryExists(directory)
+        => _fileSystem.IsDirectoryOrUnlooked(directory)
             ? [.. _fileSystem.EnumerateFiles(directory, recursive: false).Where(file => Path.GetExtension(file) == extension)]
             : [];
 
@@ -2243,6 +2275,13 @@ internal sealed partial class MSBuildWitness
         /// </summary>
         public (string Hooks, IReadOnlyList<string> Variables, string Options)? Built { get; init; }
 
+        /// <summary>
+        /// The assembly its build put in its output directory, whole, as the SDK's own target says it once it has
+        /// (<c>MainAssembly</c>, of <c>CopyFilesToOutputDirectory</c>), copied then or there already; <see langword="null"/>
+        /// where it put none, as a project that only runs targets does, whose <see cref="Path"/> names a file nothing makes.
+        /// </summary>
+        public string? Main { get; init; }
+
         /// <summary>What it makes, whole: what its build comes to, and its compiler's own files.</summary>
         public IEnumerable<string> Made => new[] { Path, Objects }.Where(place => place.Length > 0);
 
@@ -2274,7 +2313,7 @@ internal sealed partial class MSBuildWitness
                     "tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives", "platform",
                     "settings", "hash", "config", "variables", "options", "starts", "runs", "base", "named", "cli", "reports",
                 ],
-                [StartLine, CalibrationLine, ShownLine, HooksLine, BuiltHooksLine, BuiltVariablesLine, BuiltOptionsLine]);
+                [StartLine, CalibrationLine, ShownLine, HooksLine, BuiltHooksLine, BuiltVariablesLine, BuiltOptionsLine, BuiltMainLine]);
 
             // Each a digest, then '=' and the path: one whose digest cannot be read shows nothing.
             var shown = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -2299,7 +2338,7 @@ internal sealed partial class MSBuildWitness
                 // A name alone is looked for on PATH.
                 said["command"] is { Length: > 0 } command && System.IO.Path.GetFileName(command) == command ? command : whole("command"),
                 string.Equals(said["names"], "true", StringComparison.OrdinalIgnoreCase),
-                said["designer"].Replace('\\', '/'),
+                MSBuildPaths.Forward(said["designer"]),
                 said["sets"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
                 said["gives"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
                 said["platform"] == "true",
@@ -2326,6 +2365,7 @@ internal sealed partial class MSBuildWitness
                 said.TryGetValue(CalibrationLine, out var calibration) ? calibration : null)
             {
                 Shown = shown,
+                Main = said.TryGetValue(BuiltMainLine, out var main) && main.Length > 0 ? whole(BuiltMainLine) : null,
                 Hooks = said.TryGetValue(HooksLine, out var hooks) ? hooks : null,
                 Built = said.TryGetValue(BuiltHooksLine, out var built) && built.Length > 0
                     ? (built, said.TryGetValue(BuiltVariablesLine, out var variables) ? variables.Split(' ', StringSplitOptions.RemoveEmptyEntries) : [], said.TryGetValue(BuiltOptionsLine, out var options) ? options : string.Empty)

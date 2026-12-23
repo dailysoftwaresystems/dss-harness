@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Anchors;
@@ -34,7 +35,13 @@ public static class AnchorCellInputs
     /// <param name="input">The two options for one cell, as they were given.</param>
     /// <exception cref="HarnessException">
     /// Both options were given, so which text the row should carry is not decided; or the file named
-    /// is not there, cannot be read, is not UTF-8, or opens with a byte-order mark.
+    /// is not there, is named by what the system takes no file by, cannot be read, is not UTF-8, or opens with a
+    /// byte-order mark - each in its own code, a file the disk would not let be looked at or give a file failure the harness
+    /// met (<see cref="HarnessExit.FileFailed"/>) and the rest usage errors.
+    /// </exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the file's way, or where a link at it leads, cannot be told past a place: refused naming it
+    /// (<see cref="HarnessExit.Refused"/>), never said not to be a file.
     /// </exception>
     public static string? Resolve(IFileSystem fileSystem, AnchorCellInput input)
     {
@@ -55,14 +62,18 @@ public static class AnchorCellInputs
             return input.Inline;
         }
 
-        if (!fileSystem.FileExists(input.File))
-        {
-            throw new HarnessException(
+        // A file the disk would not let be looked at or give may be there: a file failure the harness met, never "not a file";
+        // a name the system takes no file by is the command line's, as one where no file is, or one gone by the read.
+        var bytes = fileSystem.ReadNamedFile(
+            input.File,
+            static (files, at) => files.ReadAllBytes(at),
+            why => $"{input.FileOption} names '{input.File}', which could not be looked at: {why} The {input.Cell} cell has no text until it can be.",
+            why => $"{input.FileOption} names '{input.File}', which could not be read: {why} The {input.Cell} cell has no text until it can be.")
+            ?? throw new HarnessException(
                 HarnessExit.UsageError,
                 $"{input.FileOption} names '{input.File}', which is not a file, so the {input.Cell} cell has no text.");
-        }
 
-        return Decode(fileSystem, input.File, input);
+        return Decode(bytes, input.File, input);
     }
 
     /// <summary>
@@ -75,25 +86,8 @@ public static class AnchorCellInputs
     /// nothing said; a byte-order mark was dropped, or kept as an invisible first character of the cell,
     /// depending on the reader.
     /// </remarks>
-    private static string Decode(IFileSystem fileSystem, string path, AnchorCellInput input)
+    private static string Decode(byte[] bytes, string path, AnchorCellInput input)
     {
-        byte[] bytes;
-
-        try
-        {
-            bytes = fileSystem.ReadAllBytes(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Named, as a file that is not there is: one another program holds, one this user may not read, or one
-            // removed since it was found are each the file the option named, and nothing wrong with this tool.
-            throw new HarnessException(
-                HarnessExit.UsageError,
-                $"{input.FileOption} names '{path}', which could not be read: {ex.Message.TrimEnd('.')}. The {input.Cell} "
-                + "cell has no text until it can be.",
-                ex);
-        }
-
         if (Utf8Text.OpensWithByteOrderMark(bytes))
         {
             throw new HarnessException(

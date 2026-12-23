@@ -214,7 +214,7 @@ public sealed class IncludeSearchTests
 
         Assert.Equal(
             [(compile.Output, came)],
-            new IncludeSearch(new ShareAndDrive(temp.Path), StringComparer.OrdinalIgnoreCase, _ => text, [], [])
+            new IncludeSearch(new ShareAndDrive(temp.Path), StringComparer.OrdinalIgnoreCase, _ => text, [], [], WindowsDouble.Disks())
                 .InDoubt([compile], [came], [], TestContext.Current.CancellationToken));
     }
 
@@ -538,7 +538,7 @@ public sealed class IncludeSearchTests
         Directory.CreateDirectory(temp.Combine("early"));
         Directory.CreateDirectory(temp.Combine("inc"));
 
-        Assert.Empty(new IncludeSearch(asked, StringComparer.Ordinal, File.ReadAllText, [], []).InDoubt(
+        Assert.Empty(new IncludeSearch(asked, StringComparer.Ordinal, File.ReadAllText, [], [], WindowsDouble.Disks()).InDoubt(
             [app, other],
             [temp.Combine("other", "Foo", "a.h"), temp.Combine("other", "Foo", "b.h")],
             [],
@@ -715,13 +715,13 @@ public sealed class IncludeSearchTests
         using var temp = new TempDirectory();
         var asked = new Asked();
         var compile = Compile(temp, "app.cpp", text + "\n#include <config.h>", command + " -I{T}/early");
-        var search = new IncludeSearch(asked, StringComparer.OrdinalIgnoreCase, file => file == compile.Source ? File.ReadAllText(file) : string.Empty, [], []);
+        var search = new IncludeSearch(asked, StringComparer.OrdinalIgnoreCase, file => file == compile.Source ? File.ReadAllText(file) : string.Empty, [], [], WindowsDouble.Disks());
 
         Directory.CreateDirectory(temp.Combine("early"));
 
         Assert.Empty(search.InDoubt([compile], [temp.Combine("other", "config.h")], [], TestContext.Current.CancellationToken));
         Assert.Contains(temp.Combine("early"), asked.Kinds);
-        Assert.DoesNotContain(asked.Of, path => SpeltPath.Machine(path) is not null);
+        Assert.DoesNotContain(asked.Of, path => SpeltPath.Machine(path, WindowsDouble.Disks()) is not null);
     }
 
     /// <summary>
@@ -738,7 +738,7 @@ public sealed class IncludeSearchTests
 
         Directory.CreateDirectory(temp.Combine("early"));
 
-        Assert.Empty(new IncludeSearch(asked, StringComparer.Ordinal, File.ReadAllText, [], [])
+        Assert.Empty(new IncludeSearch(asked, StringComparer.Ordinal, File.ReadAllText, [], [], WindowsDouble.Disks())
             .InDoubt([compile], [temp.Combine("other", "config.h")], [], TestContext.Current.CancellationToken));
         Assert.Contains(temp.Combine("early"), asked.Of);
         Assert.DoesNotContain(Path.Combine(root, "none-is-there", "lib"), asked.Of);
@@ -769,7 +769,7 @@ public sealed class IncludeSearchTests
         {
             Of.Add(path);
 
-            return SpeltPath.Machine(path) is null;
+            return SpeltPath.Machine(path, WindowsDouble.Disks()) is null;
         }
     }
 
@@ -876,7 +876,8 @@ public sealed class IncludeSearchTests
             paths,
             file => File.Exists(file) ? File.ReadAllText(file) : string.Empty,
             everywhere ?? [],
-            systems ?? []);
+            systems ?? [],
+            WindowsDouble.Disks());
 
     private static string Spelled(string text, TempDirectory temp) => text.Replace("{T}", temp.Path.Replace('\\', '/'), StringComparison.Ordinal);
 }

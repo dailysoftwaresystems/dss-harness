@@ -1,5 +1,6 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Tests;
 
@@ -17,7 +18,7 @@ public sealed class CodeGraphLinkerTests
             File("a.t", [Type("app.A"), Member("app.A.Run", 0)], scopes: [Open("app")]),
             File("b.t", [Type("app.B"), Member("app.B.Go", 0)], [Call("app.B.Go", "Run", 0, Named("A")), Call("app.B.Go", "Run", 0, Named("app.A"))], [Open("app")]));
 
-        Assert.Contains(Edge("t:app.B.Go", "t:app.A.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:app.B.Go", "t:app.A.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
         Assert.Empty(linked.External);
     }
 
@@ -55,11 +56,11 @@ public sealed class CodeGraphLinkerTests
                 ],
                 [Open("app")]));
 
-        Assert.Contains(Edge("t:app.B", "t:app.A", CodeEdgeKinds.Inherits, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.B.Go", "t:app.B.Run", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.B.Go", "t:app.A.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.B.Go", "t:app.A.Only", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.B.Go", "t:app.A.Only", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:app.B", "t:app.A", CodeEdgeKinds.Inherits, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.B.Go", "t:app.B.Run", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.B.Go", "t:app.A.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.B.Go", "t:app.A.Only", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.B.Go", "t:app.A.Only", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -76,8 +77,8 @@ public sealed class CodeGraphLinkerTests
             ], [Open("app")]),
             File("b.t", [Type("lib.Helper"), Type("lib.X"), Member("lib.X.Near", 0)], scopes: [Open("lib")]));
 
-        Assert.Contains(Edge("t:app.A.Go", "t:app.Helper", CodeEdgeKinds.Instantiates, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.A.Near", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:app.A.Go", "t:app.Helper", CodeEdgeKinds.Instantiates, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.A.Near", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.To is "t:lib.Helper" or "t:lib.X.Near" && edge.Kind != CodeEdgeKinds.Contains);
     }
 
@@ -106,15 +107,15 @@ public sealed class CodeGraphLinkerTests
                     Import(CodeImportForms.Scope, "two") with { Show = ["Log", "Hidden"] },
                 ]));
 
-        Assert.Contains(new CodeEdge("t:Go", "t:one.Log", CodeEdgeKinds.References, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:two.Hidden", CodeEdgeKinds.References, 2, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:one.Log", CodeEdgeKinds.References, 1, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:two.Hidden", CodeEdgeKinds.References, 2, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "t:Go" && edge.To is "t:two.Log" or "t:one.Hidden" or "t:three.Hidden");
 
-        // Shown is let through by no import unprefixed, so the repository's two are candidates.
-        Assert.Contains(new CodeEdge("t:Go", "t:two.Shown", CodeEdgeKinds.References, 3, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:three.Shown", CodeEdgeKinds.References, 3, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:three.Shown", CodeEdgeKinds.References, 4, CodeConfidences.Exact), linked.Edges);
-        Assert.DoesNotContain(new CodeEdge("t:Go", "t:two.Shown", CodeEdgeKinds.References, 4, CodeConfidences.Exact), linked.Edges);
+        // Shown is let through by no import unprefixed: the repository's two are what it may name, a doubt at it and no link.
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:two.Shown", CodeEdgeKinds.References, 3, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:three.Shown", CodeEdgeKinds.References, 3, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:three.Shown", CodeEdgeKinds.References, 4, CodeConfidences.Exact), linked);
+        EdgeAssert.NoneAt(new CodeEdge("t:Go", "t:two.Shown", CodeEdgeKinds.References, 4, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -150,16 +151,16 @@ public sealed class CodeGraphLinkerTests
                     Import(CodeImportForms.Address, "package:other/c.t") with { Line = 6 },
                 ]));
 
-        Assert.Contains(new CodeEdge("file:lib/use.t", "file:lib/a.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("file:lib/use.t", "file:lib/src/b.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("file:lib/use.t", "file:x/util.h", CodeEdgeKinds.Imports, 3, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("file:lib/use.t", "file:y/util.h", CodeEdgeKinds.Imports, 3, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("file:lib/use.t", "file:z/only.h", CodeEdgeKinds.Imports, 4, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:lib/use.t", "file:lib/a.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("file:lib/use.t", "file:lib/src/b.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("file:lib/use.t", "file:x/util.h", CodeEdgeKinds.Imports, 3, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(new CodeEdge("file:lib/use.t", "file:y/util.h", CodeEdgeKinds.Imports, 3, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(new CodeEdge("file:lib/use.t", "file:z/only.h", CodeEdgeKinds.Imports, 4, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "file:lib/use.t" && edge.Line is 5 or 6);
 
-        Assert.Contains(new CodeEdge("t:Go", "t:Near", CodeEdgeKinds.References, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:Far", CodeEdgeKinds.References, 2, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:UtilX", CodeEdgeKinds.References, 3, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:Near", CodeEdgeKinds.References, 1, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:Far", CodeEdgeKinds.References, 2, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:UtilX", CodeEdgeKinds.References, 3, CodeConfidences.Unique), linked);
     }
 
     /// <summary>
@@ -180,14 +181,14 @@ public sealed class CodeGraphLinkerTests
                 imports: [Import(CodeImportForms.Relative, "util.h"), Import(CodeImportForms.Ending, "util.h") with { Fallback = true }]));
 
         // Beside the file: that one alone, and no edge to the other file of that name.
-        Assert.Contains(new CodeEdge("file:src/a.c", "file:src/util.h", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:src/a.c", "file:src/util.h", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "file:src/a.c" && edge.To == "file:lib/util.h");
-        Assert.Contains(Edge("t:Go", "t:Near", CodeEdgeKinds.References, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:Near", CodeEdgeKinds.References, CodeConfidences.Unique), linked);
 
         // None beside it: every file the ending names.
-        Assert.Contains(new CodeEdge("file:app/b.c", "file:src/util.h", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("file:app/b.c", "file:lib/util.h", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(Edge("t:Stop", "t:Far", CodeEdgeKinds.References, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:app/b.c", "file:src/util.h", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(new CodeEdge("file:app/b.c", "file:lib/util.h", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(Edge("t:Stop", "t:Far", CodeEdgeKinds.References, CodeConfidences.Unique), linked);
     }
 
     /// <summary>
@@ -276,7 +277,8 @@ public sealed class CodeGraphLinkerTests
 
     /// <summary>
     /// A declaration with no body found beside the one with a body it declares - of its language, qualified name and
-    /// parameters - is that one: a call is its edge alone, where both were candidates; one of another name is no such pair.
+    /// parameters - is that one: a call that no scope or import binds may name the body alone, where it might have named
+    /// both; one of another name is no such pair.
     /// </summary>
     [Fact]
     public void APrototypeFoundBesideItsBody_IsThatBody()
@@ -285,12 +287,12 @@ public sealed class CodeGraphLinkerTests
             File("a.c", [Member("Run", 0) with { Prototype = true }, Member("Run", 0) with { Id = "t:Run~2" }, Member("Two", 0) with { Prototype = true }]),
             File("b.c", [Member("Go", 0), Member("Two", 0) with { Id = "t:Two@b" }, Member("ns.Two", 0) with { Id = "t:ns.Two", Name = "Two" }], [Call("Go", "Run", 0), Call("Go", "Two", 0) with { Line = 2 }]));
 
-        Assert.Contains(Edge("t:Go", "t:Run~2", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:Run~2", CodeEdgeKinds.Calls, CodeConfidences.Doubted), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Calls && edge.To == "t:Run");
 
         // Two's prototype and body are one; ns.Two is another declaration of that name, so two candidates are left.
-        Assert.Contains(new CodeEdge("t:Go", "t:Two@b", CodeEdgeKinds.Calls, 2, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:ns.Two", CodeEdgeKinds.Calls, 2, CodeConfidences.Candidates), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:Two@b", CodeEdgeKinds.Calls, 2, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:ns.Two", CodeEdgeKinds.Calls, 2, CodeConfidences.Candidates), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Calls && edge.To == "t:Two");
 
         // A prototype that takes otherwise than a body of its name declares none, and is no part of it.
@@ -327,16 +329,16 @@ public sealed class CodeGraphLinkerTests
             File("a.h", [Type("app.A"), Member("app.A.Run", 0), Type("app.B"), Member("app.B.Log", 0)], [Ref("app.B", CodeEdgeKinds.Inherits, "A")], [Open("app")]),
             File("b.cc", [Member("app.B.Go", 0)], [Call("app.B.Go", "Log", 0, new ExtractQualifier(CodeQualifierKinds.This)), Call("app.B.Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Base)) with { Line = 2 }], [Open("app")]));
 
-        Assert.Contains(new CodeEdge("t:app.B.Go", "t:app.B.Log", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.B.Go", "t:app.A.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.B.Go", "t:app.B.Log", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.B.Go", "t:app.A.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
-    /// Last, the repository by name and arity: one is unique; two or more are an edge to each, candidates, however many -
-    /// a hundred among them, none dropped; none is counted external.
+    /// Last, the repository by name and arity, where nothing the code says binds the name: doubted - a doubt at the reference
+    /// and no link - an edge to each, however many - a hundred among them, none dropped; none is counted external.
     /// </summary>
     [Fact]
-    public void TheRepository_FindsByNameAndArity_UniqueCandidatesOrExternal()
+    public void TheRepository_FindsByNameAndArity_DoubtedOrExternal()
     {
         var many = Enumerable.Range(1, 100).Select(at => File($"m{at}.t", [Member($"m{at}.Many", 0) with { Scope = $"m{at}" }], scopes: [Open($"m{at}")]));
         var linked = Link([
@@ -354,12 +356,12 @@ public sealed class CodeGraphLinkerTests
                 ]),
         ]);
 
-        Assert.Contains(new CodeEdge("t:Go", "t:one.Single2", CodeEdgeKinds.Calls, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:two.Pair", CodeEdgeKinds.Calls, 2, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Go", "t:three.Pair", CodeEdgeKinds.Calls, 2, CodeConfidences.Candidates), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:one.Single2", CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:two.Pair", CodeEdgeKinds.Calls, 2, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:three.Pair", CodeEdgeKinds.Calls, 2, CodeConfidences.Doubted), linked);
         Assert.Equal(
             [.. Enumerable.Range(1, 100).Select(at => $"t:m{at}.Many").Order(StringComparer.Ordinal)],
-            linked.Edges.Where(edge => edge is { Line: 3, Kind: CodeEdgeKinds.Calls, Confidence: CodeConfidences.Candidates }).Select(edge => edge.To).Order(StringComparer.Ordinal));
+            linked.Edges.Where(edge => edge is { Line: 3, Kind: CodeEdgeKinds.Calls, Confidence: CodeConfidences.Doubted }).Select(edge => edge.To).Order(StringComparer.Ordinal));
         Assert.Equal(2, linked.External["t:Go"]);
         Assert.Equal(5, linked.References);
     }
@@ -389,7 +391,7 @@ public sealed class CodeGraphLinkerTests
             File("a.t", [Member("Go", 0), Type("hidden"), Member("hidden.Secret", 0) with { Scope = "hidden" }], [Call("Go", "Secret", 0)], [new ExtractScope("hidden", Open: false)]),
             File("b.t", [Member("Other", 0)], [Call("Other", "Secret", 0)], [new ExtractScope("hidden", Open: false)]));
 
-        Assert.Contains(Edge("t:Go", "t:hidden.Secret", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:hidden.Secret", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked);
         Assert.Equal(1, linked.External["t:Other"]);
     }
 
@@ -410,9 +412,60 @@ public sealed class CodeGraphLinkerTests
                 [new ExtractScope("file:a.t", Open: false), new ExtractScope("Local", Open: false)]),
             File("b.t", [Member("Other", 0)], [Call("Other", "Helper", 0)]));
 
-        Assert.Contains(Edge("t:Go", "t:a.t:Helper", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:Go", "t:Local.Run", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:a.t:Helper", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:Go", "t:Local.Run", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked);
         Assert.Equal(1, linked.External["t:Other"]);
+    }
+
+    /// <summary>
+    /// An edge is asked of a link whole (<see cref="CodeGraphLinked.Holds"/>) - its ends, its kind, its line and how sure
+    /// it is: of the edges the linker makes, a set in the one order of edges whose own look reads the place alone, and of
+    /// edges a link is given otherwise alike. So a row that asks the link sees an edge's confidence change, where one that
+    /// asks the set finds the place however sure the edge at it is.
+    /// </summary>
+    [Fact]
+    public void AnEdge_IsAskedOfALinkWhole_AsSureAsItIs()
+    {
+        var made = CodeGraphLinker.Link(
+            [
+                File(
+                    "a.t",
+                    [Member("Go", 0), Member("Helper", 0) with { Id = "t:a.t:Helper", Scope = "file:a.t" }, Type("Local"), Member("Local.Run", 0) with { Scope = "Local" }],
+                    [Call("Go", "Helper", 0), Call("Go", "Run", 0)],
+                    [new ExtractScope("file:a.t", Open: false), new ExtractScope("Local", Open: false)]),
+            ],
+            TreeRoots.Any);
+        var given = made with { Edges = [.. made.Edges] };
+        var unique = Edge("t:Go", "t:Local.Run", CodeEdgeKinds.Calls, CodeConfidences.Unique);
+        var exact = unique with { Confidence = CodeConfidences.Exact };
+
+        // The set's own look finds the place of the exact edge the link does not hold: why rows ask the link and not the set.
+        Assert.Contains(exact, made.Edges);
+        Assert.True(made.Holds(unique));
+        Assert.False(made.Holds(exact));
+        Assert.True(given.Holds(unique));
+        Assert.False(given.Holds(exact));
+        EdgeAssert.Held(unique, made);
+        EdgeAssert.NoneAt(unique with { Line = 2 }, made);
+    }
+
+    /// <summary>
+    /// Edges are taken as held in the one order of edges only where they are its set (<see cref="KeptOutput.InOrder"/>), the
+    /// one recognition every reader asks: a link's own edges are kept as they are, the very set; a list of them, or a set of
+    /// another order, is no such set and is made into one once (<see cref="KeptOutput.Ordered"/>), an edge at each place.
+    /// </summary>
+    [Fact]
+    public void EdgesInTheOneOrder_AreKeptAsTheyAre_AndAnyOtherIsMadeIntoItOnce()
+    {
+        var linked = CodeGraphLinker.Link([File("a.t", [Member("Go", 0), Member("Run", 0), Member("Stop", 0)], [Call("Go", "Run", 0), Call("Go", "Stop", 0)])], TreeRoots.Any);
+        var backwards = System.Collections.Immutable.ImmutableSortedSet.CreateRange(Comparer<CodeEdge>.Create((one, other) => KeptOutput.EdgeOrder.Compare(other, one)), linked.Edges);
+
+        Assert.Same(linked.Edges, KeptOutput.InOrder(linked.Edges));
+        Assert.Same(linked.Edges, KeptOutput.Ordered(linked.Edges));
+        Assert.Null(KeptOutput.InOrder(backwards));
+        Assert.Null(KeptOutput.InOrder([.. linked.Edges]));
+        Assert.Equal(linked.Edges.ToArray(), KeptOutput.Ordered(backwards).ToArray());
+        Assert.Equal(linked.Edges.ToArray(), KeptOutput.Ordered([.. linked.Edges, linked.Edges[0]]).ToArray());
     }
 
     /// <summary>
@@ -484,7 +537,8 @@ public sealed class CodeGraphLinkerTests
 
     /// <summary>
     /// A global import is made by every file of its language: a name it makes visible is found unique through it from a file
-    /// that imports nothing, where the repository alone would give candidates.
+    /// that imports nothing, where the repository alone would give candidates; a file of a language that shares no names with
+    /// it neither makes it nor finds what it makes visible by a name alone.
     /// </summary>
     [Fact]
     public void AGlobalImport_IsMadeByEveryFileOfItsLanguage()
@@ -499,10 +553,10 @@ public sealed class CodeGraphLinkerTests
                 References = [new ExtractReference("u:Go", CodeEdgeKinds.References, "Tool", 1)],
             }));
 
-        Assert.Contains(Edge("t:Go", "t:lib.Tool", CodeEdgeKinds.References, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:lib.Tool", CodeEdgeKinds.References, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "t:Go" && edge.To == "t:other.Tool");
-        Assert.Contains(Edge("u:Go", "t:other.Tool", CodeEdgeKinds.References, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(Edge("file:usings.t", "t:lib", CodeEdgeKinds.Imports, CodeConfidences.Exact), linked.Edges);
+        Assert.DoesNotContain(linked.Edges, edge => edge.From == "u:Go" && edge.Kind == CodeEdgeKinds.References);
+        EdgeAssert.Held(Edge("file:usings.t", "t:lib", CodeEdgeKinds.Imports, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -530,10 +584,10 @@ public sealed class CodeGraphLinkerTests
                 References = [new ExtractReference("u:Go", CodeEdgeKinds.References, "Gadget", 1), new ExtractReference("u:Go", CodeEdgeKinds.References, "Kit", 2)],
             }));
 
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:lib.Tool", CodeEdgeKinds.References, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:lib.Tool.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:lib.Tool", CodeEdgeKinds.References, 3, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:lib.Tool.Run", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:lib.Tool", CodeEdgeKinds.References, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:lib.Tool.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:lib.Tool", CodeEdgeKinds.References, 3, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:lib.Tool.Run", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "u:Go");
         Assert.Equal(2, linked.External["u:Go"]);
     }
@@ -556,15 +610,16 @@ public sealed class CodeGraphLinkerTests
                 [Open("app")],
                 [Import(CodeImportForms.Scope, "lib") with { Prefix = "L" }, Import(CodeImportForms.Scope, "lib.Kit") with { Prefix = "Kit" }]));
 
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:lib.Tool.Run", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.Kit.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:lib.Kit.Run", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:lib.Tool.Run", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.Kit.Run", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:lib.Kit.Run", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:app.A.Go", To: "t:lib.Kit.Run", Line: 2 });
     }
 
     /// <summary>
     /// A value of a type the code does not say is found through the member it is - its type's member, exact - and else by
-    /// its name alone in the repository, never in the scopes the call is written in as though it were a call of theirs.
+    /// its name alone in the repository, doubted - a doubt at the call and no link - never in the scopes the call is written
+    /// in as though it were a call of theirs.
     /// </summary>
     [Fact]
     public void AValueOfNoSaidType_IsFoundThroughTheMemberItIs_ElseByItsNameAlone()
@@ -580,12 +635,12 @@ public sealed class CodeGraphLinkerTests
                 ],
                 [Open("app")]));
 
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.A.Save", CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.A.Save", CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:app.A.Go", To: "t:app.A.Save", Line: 2 });
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.A.Save", CodeEdgeKinds.Calls, 3, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.A.Go", "t:app.A.Save", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.A.Save", CodeEdgeKinds.Calls, 3, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.A.Go", "t:app.A.Save", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -608,9 +663,9 @@ public sealed class CodeGraphLinkerTests
                 ],
                 [Open("app")]));
 
-        Assert.Contains(new CodeEdge("t:app.Derived.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.Derived.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:app.Derived.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.Derived.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.Derived.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:app.Derived.Go", "t:app.Repo.Save", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:app.Derived.Go", Line: 4 });
         Assert.Equal(1, linked.External["t:app.Derived.Go"]);
     }
@@ -618,11 +673,12 @@ public sealed class CodeGraphLinkerTests
     /// <summary>
     /// A value the scopes hold is the qualifier where no nearer scope declares a type or a scope of its name, before a type
     /// an import has of it; a type a nearer scope declares is the qualifier before the type at the top of that name; a
-    /// chain that comes to a type the repository does not declare holds nothing it declares, though the repository has a
-    /// member of the call's name, and one through a value of no said type is looked for by the call's name alone.
+    /// chain through a value of a type the repository does not declare - in a file whose reader vouches for no type of what
+    /// such a value holds - and one through a value of no said type are looked for by the call's name alone, written as a
+    /// value's chain or as names a type's may be.
     /// </summary>
     [Fact]
-    public void TheNearestOfAValueOrAType_IsTheQualifier_AndAChainThroughATypeTheRepositoryLacks_FindsNothing()
+    public void TheNearestOfAValueOrAType_IsTheQualifier_AndAChainThroughAValueOfATypeTheRepositoryLacks_IsLookedForByItsName()
     {
         var linked = Link(
             File("lib.t", [Type("lib.Log"), Member("lib.Log.Info", 0)], scopes: [Open("lib")]),
@@ -649,19 +705,22 @@ public sealed class CodeGraphLinkerTests
 
         Assert.Equal(
             [
-                ("t:app.ILog.Info", 1, CodeConfidences.Exact),
-                ("t:app.D.Inner.Make", 2, CodeConfidences.Exact),
-                ("t:app.Keys.Contains", 5, CodeConfidences.Unique),
                 ("t:app.D.Cfg.Load", 6, CodeConfidences.Exact),
+                ("t:app.D.Inner.Make", 2, CodeConfidences.Exact),
+                ("t:app.ILog.Info", 1, CodeConfidences.Exact),
+                ("t:app.Keys.Contains", 3, CodeConfidences.Doubted),
+                ("t:app.Keys.Contains", 4, CodeConfidences.Doubted),
+                ("t:app.Keys.Contains", 5, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge is { From: "t:app.D.Go", Kind: CodeEdgeKinds.Calls }).Select(edge => (edge.To, edge.Line, edge.Confidence)));
-        Assert.Equal(2, linked.External["t:app.D.Go"]);
+        Assert.False(linked.External.ContainsKey("t:app.D.Go"));
     }
 
     /// <summary>
     /// A type qualifier is a type or a scope alone, though a value of its first name is nearer, which a named one is; a
-    /// named chain through a value of no said type is looked for by the call's name alone, as a value qualifier's is, and
-    /// a call on a value found by its name alone never makes a type.
+    /// named chain through a value of no said type, or of a type the repository lacks in a file whose reader vouches for no
+    /// type of what it holds, is looked for by the call's name alone, as a value qualifier's is - never as the type its names
+    /// name - and a call on a value found by its name alone never makes a type.
     /// </summary>
     [Fact]
     public void ATypeQualifier_IsNeverAValue_AndACallOnAValueOfNoSaidType_NeverMakesAType()
@@ -682,12 +741,13 @@ public sealed class CodeGraphLinkerTests
 
         Assert.Equal(
             [
-                ("t:App.Orders.OrderLine.Make", 1, CodeEdgeKinds.Calls, CodeConfidences.Exact),
                 ("t:App.Orders.OrderLine", 2, CodeEdgeKinds.References, CodeConfidences.Exact),
-                ("t:App.Stock.Order", 4, CodeEdgeKinds.Calls, CodeConfidences.Unique),
+                ("t:App.Orders.OrderLine.Make", 1, CodeEdgeKinds.Calls, CodeConfidences.Exact),
+                ("t:App.Orders.OrderLine.Make", 3, CodeEdgeKinds.Calls, CodeConfidences.Doubted),
+                ("t:App.Stock.Order", 4, CodeEdgeKinds.Calls, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge.From == "t:App.Shop.Add").Select(edge => (edge.To, edge.Line, edge.Kind, edge.Confidence)));
-        Assert.Equal(1, linked.External["t:App.Shop.Add"]);
+        Assert.False(linked.External.ContainsKey("t:App.Shop.Add"));
     }
 
     /// <summary>
@@ -781,15 +841,15 @@ public sealed class CodeGraphLinkerTests
 
         Assert.Equal(
             [
-                ("t:lib.Ext.Describe", 1, CodeConfidences.Unique),
-                ("t:lib.Ext.AddAll", 2, CodeConfidences.Unique),
-                ("t:lib.Ext.Paint", 5, CodeConfidences.Unique),
+                ("t:Top.Wrap", 11, CodeConfidences.Unique),
+                ("t:app.LocalExt.Glow", 13, CodeConfidences.Unique),
                 ("t:app.Own.Describe", 6, CodeConfidences.Exact),
+                ("t:deep.PathExt.Shine", 12, CodeConfidences.Unique),
+                ("t:lib.Ext.AddAll", 2, CodeConfidences.Unique),
+                ("t:lib.Ext.Describe", 1, CodeConfidences.Unique),
+                ("t:lib.Ext.Paint", 5, CodeConfidences.Unique),
                 ("t:lib.Ext.Paint", 9, CodeConfidences.Unique),
                 ("t:lib.Ext.Paint", 10, CodeConfidences.Unique),
-                ("t:Top.Wrap", 11, CodeConfidences.Unique),
-                ("t:deep.PathExt.Shine", 12, CodeConfidences.Unique),
-                ("t:app.LocalExt.Glow", 13, CodeConfidences.Unique),
             ],
             linked.Edges.Where(edge => edge is { From: "t:app.Circle.Go", Kind: CodeEdgeKinds.Calls }).Select(edge => (edge.To, edge.Line, edge.Confidence)));
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Overrides);
@@ -822,7 +882,7 @@ public sealed class CodeGraphLinkerTests
                 imports: [Import(CodeImportForms.Relative, "lib/barrel.t") with { Prefix = "p" }]));
 
         Assert.Equal(
-            [("t:Run", 1), ("t:Stop", 2), ("t:Far", 4)],
+            [("t:Far", 4), ("t:Run", 1), ("t:Stop", 2)],
             linked.Edges.Where(edge => edge is { From: "t:Go", Kind: CodeEdgeKinds.Calls, Confidence: CodeConfidences.Exact }).Select(edge => (edge.To, edge.Line)));
         Assert.Equal(2, linked.External["t:Go"]);
         Assert.Equal(
@@ -861,10 +921,10 @@ public sealed class CodeGraphLinkerTests
 
         Assert.Equal(
             [
-                ("t:lib.a.T.Go", "t:lib.a._run", 1, CodeConfidences.Exact),
                 ("t:lib.a.T.Go", "t:lib.a._Ext.Shine", 2, CodeConfidences.Unique),
-                ("t:lib.a.Use", "t:lib.a._run", 3, CodeConfidences.Exact),
+                ("t:lib.a.T.Go", "t:lib.a._run", 1, CodeConfidences.Exact),
                 ("t:lib.a.Use", "t:lib.a._Hidden.Make", 4, CodeConfidences.Exact),
+                ("t:lib.a.Use", "t:lib.a._run", 3, CodeConfidences.Exact),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => (edge.From, edge.To, edge.Line, edge.Confidence)));
         Assert.Equal(4, linked.External["t:Go"]);
@@ -899,10 +959,10 @@ public sealed class CodeGraphLinkerTests
             File("lib/sub.t", [Member("Deeper", 0)], [Call("Deeper", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Relative, "part.t") with { Shares = true }]));
 
         Assert.Equal(
-            [("t:Run", 1, CodeConfidences.Exact), ("t:Run", 2, CodeConfidences.Exact), ("t:Halt", 3, CodeConfidences.Unique)],
+            [("t:Halt", 3, CodeConfidences.Unique), ("t:Run", 1, CodeConfidences.Exact), ("t:Run", 2, CodeConfidences.Exact)],
             linked.Edges.Where(edge => edge is { From: "t:Go", Kind: CodeEdgeKinds.Calls } && edge.Line < 4).Select(edge => (edge.To, edge.Line, edge.Confidence)));
         Assert.Equal(["t:Stop", "t:other.Stop"], linked.Edges.Where(edge => edge is { From: "t:Go", Line: 4 }).Select(edge => edge.To).Order(StringComparer.Ordinal));
-        Assert.Contains(Edge("file:lib/part.t", "file:lib/lib.t", CodeEdgeKinds.Imports, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("file:lib/part.t", "file:lib/lib.t", CodeEdgeKinds.Imports, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "t:Deeper" && edge.Kind == CodeEdgeKinds.Calls);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "t:Near" && edge.Kind == CodeEdgeKinds.Calls);
     }
@@ -927,7 +987,7 @@ public sealed class CodeGraphLinkerTests
                 [Import(CodeImportForms.Relative, "shape.t") with { Prefix = "p" }, Import(CodeImportForms.Relative, "shape.t") with { Prefix = "q", Show = ["Other"] }]));
 
         Assert.Equal(
-            [("t:Shape.Draw", 1), ("t:Other.Draw", 3)],
+            [("t:Other.Draw", 3), ("t:Shape.Draw", 1)],
             linked.Edges.Where(edge => edge is { From: "t:lib.Go", Kind: CodeEdgeKinds.Calls, Confidence: CodeConfidences.Exact }).Select(edge => (edge.To, edge.Line)));
     }
 
@@ -978,8 +1038,8 @@ public sealed class CodeGraphLinkerTests
                 [Ref("D", CodeEdgeKinds.Inherits, "Base"), Call("D.Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.This)) with { Line = 2 }]),
             File("e.t", [Type("E")], [Ref("E", CodeEdgeKinds.Inherits, "S"), Ref("E", CodeEdgeKinds.MixesIn, "M1") with { Line = 2 }, Ref("E", CodeEdgeKinds.Implements, "I") with { Line = 3 }]));
 
-        Assert.Contains(Edge("t:C.Go", "t:M2.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact) with { Line = 5 }, linked.Edges);
-        Assert.Contains(Edge("t:C.Go", "t:M1.Stop", CodeEdgeKinds.Calls, CodeConfidences.Exact) with { Line = 6 }, linked.Edges);
+        EdgeAssert.Held(Edge("t:C.Go", "t:M2.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact) with { Line = 5 }, linked);
+        EdgeAssert.Held(Edge("t:C.Go", "t:M1.Stop", CodeEdgeKinds.Calls, CodeConfidences.Exact) with { Line = 6 }, linked);
         Assert.Equal(["t:M2.Run"], linked.Edges.Where(edge => edge is { From: "t:C.Run", Kind: CodeEdgeKinds.Overrides }).Select(edge => edge.To));
         Assert.Equal(["t:M1.Run"], linked.Edges.Where(edge => edge is { From: "t:I.Run", Kind: CodeEdgeKinds.Dispatches } && edge.To != "t:C.Run").Select(edge => edge.To));
         Assert.Equal(
@@ -1029,7 +1089,7 @@ public sealed class CodeGraphLinkerTests
             linked.Edges.Where(edge => edge is { From: "t:Z.G", Kind: CodeEdgeKinds.Calls }).Select(edge => (edge.To, edge.Confidence)).Order());
         Assert.Equal([("t:B.F", CodeConfidences.Exact)], linked.Edges.Where(edge => edge is { From: "t:D.G", Kind: CodeEdgeKinds.Calls }).Select(edge => (edge.To, edge.Confidence)));
         Assert.Equal(["t:B.F"], linked.Edges.Where(edge => edge is { From: "t:I.F", Kind: CodeEdgeKinds.Dispatches }).Select(edge => edge.To));
-        Assert.Contains(Edge("t:Resource.Go", "t:Closeable.Close", CodeEdgeKinds.Calls, CodeConfidences.Exact) with { Line = 3 }, linked.Edges);
+        EdgeAssert.Held(Edge("t:Resource.Go", "t:Closeable.Close", CodeEdgeKinds.Calls, CodeConfidences.Exact) with { Line = 3 }, linked);
     }
 
     /// <summary>
@@ -1040,7 +1100,7 @@ public sealed class CodeGraphLinkerTests
     public void ABaseTwoWaysReach_AnswersAsSureAsTheSurerWay_WhicheverComesFirst()
     {
         var linked = Link(
-            File("p2.t", [Type("P2"), Type("S2")], [Ref("P2", CodeEdgeKinds.Inherits, "G"), Ref("S2", CodeEdgeKinds.Inherits, "G") with { Line = 2 }]),
+            File("p2.t", [Type("P2"), Type("S2")], [Ref("P2", CodeEdgeKinds.Inherits, "G"), Ref("S2", CodeEdgeKinds.Inherits, "G") with { Line = 2 }], imports: [Import(CodeImportForms.Scope, "n")]),
             File("n.t",
                 [
                     Type("n.G"), Member("n.G.Run", 0) with { Parent = "t:n.G" }, Member("n.G.Go", 0) with { Parent = "t:n.G" }, Type("n.P1"),
@@ -1057,15 +1117,16 @@ public sealed class CodeGraphLinkerTests
                     Ref("n.C2", CodeEdgeKinds.MixesIn, "M2") with { Line = 7 },
                     Ref("n.C2", CodeEdgeKinds.Inherits, "S2") with { Line = 8, Qualifier = Prefix("p") },
                 ],
-                imports: [Import(CodeImportForms.Relative, "p2.t") with { Prefix = "p" }]));
+                imports: [Import(CodeImportForms.Relative, "p2.t") with { Prefix = "p" }],
+                scopes: [Open("n")]));
 
-        Assert.Contains(Edge("t:P2", "t:n.G", CodeEdgeKinds.Inherits, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:n.P1", "t:n.G", CodeEdgeKinds.Inherits, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:n.T", "t:n.I", CodeEdgeKinds.Implements, CodeConfidences.Exact) with { Line = 2 }, linked.Edges);
-        Assert.Contains(Edge("t:n.T", "t:P2", CodeEdgeKinds.Inherits, CodeConfidences.Exact) with { Line = 3 }, linked.Edges);
-        Assert.Contains(Edge("t:n.T", "t:n.P1", CodeEdgeKinds.Inherits, CodeConfidences.Exact) with { Line = 4 }, linked.Edges);
+        EdgeAssert.Held(Edge("t:P2", "t:n.G", CodeEdgeKinds.Inherits, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:n.P1", "t:n.G", CodeEdgeKinds.Inherits, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:n.T", "t:n.I", CodeEdgeKinds.Implements, CodeConfidences.Exact) with { Line = 2 }, linked);
+        EdgeAssert.Held(Edge("t:n.T", "t:P2", CodeEdgeKinds.Inherits, CodeConfidences.Exact) with { Line = 3 }, linked);
+        EdgeAssert.Held(Edge("t:n.T", "t:n.P1", CodeEdgeKinds.Inherits, CodeConfidences.Exact) with { Line = 4 }, linked);
         Assert.Equal([("t:n.G.Run", CodeConfidences.Exact)], linked.Edges.Where(edge => edge is { From: "t:n.I.Run", Kind: CodeEdgeKinds.Dispatches }).Select(edge => (edge.To, edge.Confidence)));
-        Assert.Contains(Edge("t:n.M2", "t:n.G", CodeEdgeKinds.Inherits, CodeConfidences.Exact) with { Line = 5 }, linked.Edges);
+        EdgeAssert.Held(Edge("t:n.M2", "t:n.G", CodeEdgeKinds.Inherits, CodeConfidences.Exact) with { Line = 5 }, linked);
         Assert.Equal([("t:n.G.Go", CodeConfidences.Unique)], linked.Edges.Where(edge => edge is { From: "t:n.J.Go", Kind: CodeEdgeKinds.Dispatches }).Select(edge => (edge.To, edge.Confidence)));
     }
 
@@ -1174,8 +1235,8 @@ public sealed class CodeGraphLinkerTests
             [Type("I"), Member("I.Run", 0), Type("C"), Member("C.Run", 0), Member("C.Run1", 1) with { Name = "Run" }, Type("D"), Member("D.Run", 0), Type("E"), Member("E.Run", 0)],
             [Ref("C", CodeEdgeKinds.Implements, "I"), Ref("D", CodeEdgeKinds.Inherits, "C")]));
 
-        Assert.Contains(Edge("t:I.Run", "t:C.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:I.Run", "t:D.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:I.Run", "t:C.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:I.Run", "t:D.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Dispatches && edge.To is "t:C.Run1" or "t:E.Run");
     }
 
@@ -1193,9 +1254,9 @@ public sealed class CodeGraphLinkerTests
             File("c.c", [Member("ns.Two", 0) with { Id = "t:ns.Two@c.c", Scope = "ns" }], scopes: [Open("ns")]),
             new CodeGraphFile("a.u", "u", Extract([new ExtractNode("u:ns.Run", CodeNodeKinds.Member, "Run", "ns.Run", 1, 1, "Run") { MinArity = 0, MaxArity = 0 }])));
 
-        Assert.Contains(Edge("t:ns.Run", "t:ns.Run@a.c", CodeEdgeKinds.Declares, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:ns.Two", "t:ns.Two@a.c", CodeEdgeKinds.Declares, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(Edge("t:ns.Two", "t:ns.Two@c.c", CodeEdgeKinds.Declares, CodeConfidences.Candidates), linked.Edges);
+        EdgeAssert.Held(Edge("t:ns.Run", "t:ns.Run@a.c", CodeEdgeKinds.Declares, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:ns.Two", "t:ns.Two@a.c", CodeEdgeKinds.Declares, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(Edge("t:ns.Two", "t:ns.Two@c.c", CodeEdgeKinds.Declares, CodeConfidences.Candidates), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Declares && edge.To is "t:ns.Run@b.c" or "t:ns.Two@b.c" or "u:ns.Run");
     }
 
@@ -1207,11 +1268,12 @@ public sealed class CodeGraphLinkerTests
             File("lib.t", [Member("lib.Run", 0) with { Scope = "lib" }, Member("lib.Two", 0) with { Scope = "lib" }], scopes: [Open("lib")]),
             File("lib2.t", [Member("lib2.Two", 0) with { Scope = "lib2" }], scopes: [Open("lib2")]),
             File("test.t", [Member("Checks", 0) with { Test = true }, Member("Helper", 0)],
-                [Call("Checks", "Run", 0), Call("Checks", "Two", 0) with { Line = 2 }, Call("Helper", "Run", 0) with { Line = 3 }]));
+                [Call("Checks", "Run", 0), Call("Checks", "Two", 0) with { Line = 2 }, Call("Helper", "Run", 0) with { Line = 3 }],
+                imports: [Import(CodeImportForms.Scope, "lib") with { Show = ["Run"] }]));
 
-        Assert.Contains(new CodeEdge("t:Checks", "t:lib.Run", CodeEdgeKinds.Tests, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Checks", "t:lib.Two", CodeEdgeKinds.Tests, 2, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Checks", "t:lib2.Two", CodeEdgeKinds.Tests, 2, CodeConfidences.Candidates), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Checks", "t:lib.Run", CodeEdgeKinds.Tests, 1, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("t:Checks", "t:lib.Two", CodeEdgeKinds.Tests, 2, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("t:Checks", "t:lib2.Two", CodeEdgeKinds.Tests, 2, CodeConfidences.Doubted), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "t:Helper" && edge.Kind == CodeEdgeKinds.Tests);
     }
 
@@ -1227,9 +1289,9 @@ public sealed class CodeGraphLinkerTests
             File("p2.t", [Type("app.P"), Member("app.P.Two", 0) with { Parent = "t:app.P" }], [Call("app.P.Two", "One", 0, Named("P"))], [Open("app")]),
             new CodeGraphFile("logo.png", null, null));
 
-        Assert.Contains(Edge("file:p1.t", "t:app.P", CodeEdgeKinds.Contains, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:app.P", "t:app.P.Two", CodeEdgeKinds.Contains, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:app.P.Two", "t:app.P.One", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("file:p1.t", "t:app.P", CodeEdgeKinds.Contains, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:app.P", "t:app.P.Two", CodeEdgeKinds.Contains, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:app.P.Two", "t:app.P.One", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
         Assert.Equal(["p1.t", "p2.t"], Assert.Single(linked.Symbols, symbol => symbol.Id == "t:app.P").Paths);
         Assert.Contains(new CodeGraphSymbol("file:logo.png", CodeNodeKinds.File, ["logo.png"]), linked.Symbols, SymbolComparer.Instance);
         Assert.Equal(linked.Edges.Count, linked.Edges.Distinct().Count());
@@ -1237,18 +1299,18 @@ public sealed class CodeGraphLinkerTests
 
     /// <summary>
     /// The extracts keep names and not targets: a file that changes to declare a name binds every caller of it in files
-    /// that did not change, the next time the tree is linked.
+    /// that did not change and import what it declares, the next time the tree is linked.
     /// </summary>
     [Fact]
     public void AChangedFilesNewName_BindsAnUnchangedCaller_WhenLinkedAgain()
     {
-        var caller = File("caller.t", [Member("Go", 0)], [Call("Go", "Fresh", 0)]);
+        var caller = File("caller.t", [Member("Go", 0)], [Call("Go", "Fresh", 0)], imports: [Import(CodeImportForms.Scope, "lib")]);
 
         var before = Link(caller, File("callee.t", [Member("lib.Old", 0) with { Scope = "lib" }], scopes: [Open("lib")]));
         var after = Link(caller, File("callee.t", [Member("lib.Fresh", 0) with { Scope = "lib" }], scopes: [Open("lib")]));
 
         Assert.Equal(1, before.External["t:Go"]);
-        Assert.Contains(Edge("t:Go", "t:lib.Fresh", CodeEdgeKinds.Calls, CodeConfidences.Unique), after.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:lib.Fresh", CodeEdgeKinds.Calls, CodeConfidences.Unique), after);
         Assert.Empty(after.External);
     }
 
@@ -1264,7 +1326,7 @@ public sealed class CodeGraphLinkerTests
             File("b.t", [Type("deep.inner.MyBox"), Member("deep.inner.MyBox.Open", 0)], scopes: [Open("deep.inner")]),
             File("use.t", [Member("Go", 0)], [Call("Go", "Open", 0, Named("inner.Box")), Call("Go", "Open", 0, Named("yBox")) with { Line = 2 }]));
 
-        Assert.Contains(Edge("t:Go", "t:deep.inner.Box.Open", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:deep.inner.Box.Open", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:Go", To: "t:deep.inner.MyBox.Open" });
         Assert.Equal(1, linked.External["t:Go"]);
     }
@@ -1287,13 +1349,13 @@ public sealed class CodeGraphLinkerTests
             File("s.t", [Member("x.InX", 0), Member("y.InY", 0)], [Call("x.InX", "InY", 0), Call("x.InX", "Nowhere", 0) with { Line = 2 }],
                 [new ExtractScope("x", Open: true) { Parent = "y" }, new ExtractScope("y", Open: true) { Parent = "x" }]));
 
-        Assert.Contains(Edge("t:A.Go", "t:B.OnB", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:A.Go", "t:B.OnB", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
         Assert.Equal(2, linked.External["t:A.Go"]);
-        Assert.Contains(Edge("t:x.InX", "t:y.InY", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:x.InX", "t:y.InY", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
         Assert.Equal(1, linked.External["t:x.InX"]);
 
         // A type is never an interface of its own, though its bases lead back to it.
-        Assert.Contains(Edge("t:I.Run", "t:C.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:I.Run", "t:C.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Dispatches && edge.From == edge.To);
     }
 
@@ -1339,10 +1401,10 @@ public sealed class CodeGraphLinkerTests
             File("app.proj", [new ExtractNode("t:app", CodeNodeKinds.Project, "app", "app", 1, 1, "app"), Type("lib")], [Ref("app", CodeEdgeKinds.ProjectReference, "lib")]),
             File("lib.proj", [new ExtractNode("t:libproject", CodeNodeKinds.Project, "lib", "lib", 1, 1, "lib")]));
 
-        Assert.Contains(Edge("t:C", "t:M", CodeEdgeKinds.MixesIn, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:C.Go", "t:M.FromMixin", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("t:D.Run", "t:C.Run", CodeEdgeKinds.Overrides, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:app", "t:libproject", CodeEdgeKinds.ProjectReference, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:C", "t:M", CodeEdgeKinds.MixesIn, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:C.Go", "t:M.FromMixin", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("t:D.Run", "t:C.Run", CodeEdgeKinds.Overrides, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:app", "t:libproject", CodeEdgeKinds.ProjectReference, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:app", To: "t:lib" });
     }
 
@@ -1357,9 +1419,39 @@ public sealed class CodeGraphLinkerTests
             [Type("I"), Member("I.Run", 0), Type("B"), Member("B.Run", 0), Type("C"), Type("D"), Member("D.Run", 0)],
             [Ref("C", CodeEdgeKinds.Implements, "I"), Ref("C", CodeEdgeKinds.Inherits, "B"), Ref("D", CodeEdgeKinds.Inherits, "C")]));
 
-        Assert.Contains(Edge("t:I.Run", "t:B.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:I.Run", "t:D.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:I.Run", "t:B.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:I.Run", "t:D.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:I.Run" });
+    }
+
+    /// <summary>
+    /// The dispatches of a chain of types of any length - the first implementing an interface and answering its member, each
+    /// other deriving the one before - are each type's, each to the first type's member, made in work linear in the chain:
+    /// what a type implements and what answers a member for it are made once from its direct base's own and read through
+    /// whole, never by a walk up every base from every type (<see cref="LinearWork.Holds"/>), and no chain is too long for
+    /// a thread's stack.
+    /// </summary>
+    [Fact]
+    public void TheDispatchesOfAChainOfTypes_AreMadeFromEachTypesDirectBase_InWorkLinearInTheChain()
+    {
+        static CodeGraphLinked Chain(int deep)
+            => Link(File("a.t",
+                [Type("I"), Member("I.Run", 0), Type("T0"), Member("T0.Run", 0), .. Enumerable.Range(1, deep).Select(at => Type($"T{at}"))],
+                [Ref("T0", CodeEdgeKinds.Implements, "I"), .. Enumerable.Range(1, deep).Select(at => Ref($"T{at}", CodeEdgeKinds.Inherits, $"T{at - 1}"))]));
+
+        LinearWork.Holds(deep => () => Chain(deep), 200, "the dispatches of a chain of types");
+
+        const int Deep = 5_000;
+        var linked = Chain(Deep);
+
+        // One edge, given by every type of the chain: the first type's own part and the last's alike.
+        var dispatches = Assert.Single(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Dispatches);
+        Assert.Equal(("t:I.Run", "t:T0.Run", CodeConfidences.Unique), (dispatches.From, dispatches.To, dispatches.Confidence));
+
+        foreach (var type in (string[])["t:T0", "t:T1", $"t:T{Deep}"])
+        {
+            Assert.Equal([dispatches], linked.Memory!.Output.Of(new OutputOwner(OutputOwner.Dispatches, type))!.Edges);
+        }
     }
 
     /// <summary>A global import by a relative path is read from the file that makes it, whichever file it is looked in from.</summary>
@@ -1372,9 +1464,9 @@ public sealed class CodeGraphLinkerTests
             File("other/tool.t", [new ExtractNode("t:other/Tool", CodeNodeKinds.Type, "Tool", "Tool", 1, 1, "Tool")]),
             File("deep/dir/use.t", [Member("Go", 0)], [Ref("Go", CodeEdgeKinds.References, "Tool")]));
 
-        Assert.Contains(Edge("t:Go", "t:lib/Tool", CodeEdgeKinds.References, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:lib/Tool", CodeEdgeKinds.References, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:Go", To: "t:other/Tool" });
-        Assert.Contains(Edge("file:cfg/usings.t", "file:lib/tool.t", CodeEdgeKinds.Imports, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("file:cfg/usings.t", "file:lib/tool.t", CodeEdgeKinds.Imports, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -1403,8 +1495,8 @@ public sealed class CodeGraphLinkerTests
         {
             var linked = Link(order);
 
-            Assert.Contains(new CodeEdge("file:use.t", "file:one/x.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
-            Assert.Contains(new CodeEdge("file:use.t", "file:three/y.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked.Edges);
+            EdgeAssert.Held(new CodeEdge("file:use.t", "file:one/x.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
+            EdgeAssert.Held(new CodeEdge("file:use.t", "file:three/y.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked);
             Assert.Equal(2, linked.Edges.Count(edge => edge is { From: "file:use.t", Kind: CodeEdgeKinds.Imports }));
         }
     }
@@ -1450,8 +1542,8 @@ public sealed class CodeGraphLinkerTests
             File("shown.t", [Member("Go2", 0)], [Call("Go2", "build", 0)], imports: [Import(CodeImportForms.Relative, "shape.t") with { Show = ["build"] }]),
             File("none.t", [Member("Go3", 0)], [Call("Go3", "build", 0)]));
 
-        Assert.Contains(Edge("t:Go", "t:Make", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:Go2", "t:Make", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:Make", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:Go2", "t:Make", CodeEdgeKinds.Calls, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From is "t:Self" or "t:Go3" && edge.Kind == CodeEdgeKinds.Calls);
 
         // By its own name, kept to its scope, no importer finds it.
@@ -1492,6 +1584,24 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// A local address root of a file at the tree's own root gives its meaning to the addresses that begin with its prefix
+    /// alone: an address shorter than the prefix, or another, is given nothing by it - the root's directory, whose path is
+    /// empty, is never read as the end of its prefix - and one it begins is given the file under it.
+    /// </summary>
+    [Fact]
+    public void ALocalAddressRootAtTheTreesRoot_GivesOnlyTheAddressesItsPrefixBegins()
+    {
+        var linked = Link(
+            File("map.t", []) with { Extract = new FileExtract([]) { AddressRoots = [new ExtractAddressRoot("pkg:", "lib") { Local = true }] } },
+            File("lib/x.t", []),
+            File("use.t", [], imports: [Import(CodeImportForms.Address, "x"), Import(CodeImportForms.Address, "pkg:x.t") with { Line = 2 }, Import(CodeImportForms.Address, "other:x.t") with { Line = 3 }]));
+
+        Assert.Equal(
+            [("file:use.t", "file:lib/x.t", 2)],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)).Order());
+    }
+
+    /// <summary>
     /// A concrete type another implements still answers its interface's member; the type implementing it in turn answers
     /// both, and so does a type mixing it in; and the member of an interface reaches every type implementing one that extends
     /// it - never an interface's own.
@@ -1503,11 +1613,11 @@ public sealed class CodeGraphLinkerTests
             [Type("Repo"), Member("Repo.Run", 0), Type("Impl"), Member("Impl.Run", 0), Type("Mock"), Member("Mock.Run", 0), Type("Mixed"), Member("Mixed.Run", 0), Type("IA"), Member("IA.Go", 0), Type("IB"), Type("C"), Member("C.Go", 0)],
             [Ref("Impl", CodeEdgeKinds.Implements, "Repo"), Ref("Mock", CodeEdgeKinds.Implements, "Impl"), Ref("Mixed", CodeEdgeKinds.MixesIn, "Impl"), Ref("IB", CodeEdgeKinds.Inherits, "IA"), Ref("C", CodeEdgeKinds.Implements, "IB")]));
 
-        Assert.Contains(Edge("t:Repo.Run", "t:Impl.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:Repo.Run", "t:Mock.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:Impl.Run", "t:Mock.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:Repo.Run", "t:Mixed.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:IA.Go", "t:C.Go", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:Repo.Run", "t:Impl.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:Repo.Run", "t:Mock.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:Impl.Run", "t:Mock.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:Repo.Run", "t:Mixed.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:IA.Go", "t:C.Go", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Dispatches && edge.To is "t:Repo.Run" or "t:IA.Go");
     }
 
@@ -1532,15 +1642,15 @@ public sealed class CodeGraphLinkerTests
                 Ref("n.U", CodeEdgeKinds.Implements, "Repo"), Ref("n.U", CodeEdgeKinds.Inherits, "A"), Ref("n.U", CodeEdgeKinds.Inherits, "B"),
             ]));
 
-        Assert.Contains(Edge("t:n.Impl", "t:n.Repo", CodeEdgeKinds.Implements, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(Edge("t:m.Mock", "t:n.Impl", CodeEdgeKinds.Inherits, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(Edge("t:n.Repo.Run", "t:n.Impl.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:n.Impl", "t:n.Repo", CodeEdgeKinds.Implements, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(Edge("t:m.Mock", "t:n.Impl", CodeEdgeKinds.Inherits, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(Edge("t:n.Repo.Run", "t:n.Impl.Run", CodeEdgeKinds.Dispatches, CodeConfidences.Exact), linked);
         Assert.Equal(CodeConfidences.Candidates, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:m.Mock.Run" }).Confidence);
 
-        Assert.Contains(Edge("t:n.T", "t:p.Base", CodeEdgeKinds.Inherits, CodeConfidences.Candidates), linked.Edges);
+        EdgeAssert.Held(Edge("t:n.T", "t:p.Base", CodeEdgeKinds.Inherits, CodeConfidences.Candidates), linked);
         Assert.Equal(CodeConfidences.Candidates, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:p.Base.Run" }).Confidence);
 
-        Assert.Contains(Edge("t:n.U", "t:n.A", CodeEdgeKinds.Inherits, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:n.U", "t:n.A", CodeEdgeKinds.Inherits, CodeConfidences.Exact), linked);
         Assert.Equal(CodeConfidences.Candidates, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:n.A.Run" }).Confidence);
         Assert.Equal(CodeConfidences.Candidates, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:n.B.Run" }).Confidence);
     }
@@ -1559,8 +1669,8 @@ public sealed class CodeGraphLinkerTests
                 Ref("b.B1", CodeEdgeKinds.Implements, "I"), Ref("b.B2", CodeEdgeKinds.Inherits, "B3"), Ref("s.B3", CodeEdgeKinds.Implements, "I"),
             ]));
 
-        Assert.Contains(Edge("t:b.B1", "t:s.I", CodeEdgeKinds.Implements, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(Edge("t:b.B2", "t:s.B3", CodeEdgeKinds.Inherits, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(Edge("t:b.B1", "t:s.I", CodeEdgeKinds.Implements, CodeConfidences.Candidates), linked);
+        EdgeAssert.Held(Edge("t:b.B2", "t:s.B3", CodeEdgeKinds.Inherits, CodeConfidences.Unique), linked);
         Assert.Equal(CodeConfidences.Unique, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, From: "t:s.I.Run" }).Confidence);
     }
 
@@ -1576,11 +1686,11 @@ public sealed class CodeGraphLinkerTests
             [Type("p.IA"), Member("p.IA.Go", 0), Type("q.IB"), Member("q.IB.Go", 0) with { Prototype = true }, Type("q.C"), Member("q.C.Go", 0)],
             [Ref("q.IB", CodeEdgeKinds.Implements, "IA"), Ref("q.C", CodeEdgeKinds.Implements, "IB")]));
 
-        Assert.Contains(Edge("t:q.IB", "t:p.IA", CodeEdgeKinds.Implements, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:q.C", "t:q.IB", CodeEdgeKinds.Implements, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:q.IB", "t:p.IA", CodeEdgeKinds.Implements, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:q.C", "t:q.IB", CodeEdgeKinds.Implements, CodeConfidences.Exact), linked);
         Assert.Equal(CodeConfidences.Unique, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, From: "t:p.IA.Go" }).Confidence);
-        Assert.Contains(Edge("t:p.IA.Go", "t:q.C.Go", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(Edge("t:q.IB.Go", "t:q.C.Go", CodeEdgeKinds.Dispatches, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:p.IA.Go", "t:q.C.Go", CodeEdgeKinds.Dispatches, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(Edge("t:q.IB.Go", "t:q.C.Go", CodeEdgeKinds.Dispatches, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:q.IB.Go" });
     }
 
@@ -1619,7 +1729,7 @@ public sealed class CodeGraphLinkerTests
                 Call("X.Go", "Run", 0, Named("Inner")),
             ]));
 
-        Assert.Contains(Edge("t:X.Go", "t:Base.Inner.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(Edge("t:X.Go", "t:Base.Inner.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { From: "t:X.Go", To: "t:Other.Inner.Run" });
     }
 
@@ -1640,19 +1750,52 @@ public sealed class CodeGraphLinkerTests
             {
                 var after = Replaced(world, path, version);
 
-                var forth = MadeAgain(CodeGraphLinker.Link(world), after);
-                MadeAgain(CodeGraphLinker.Link(after), world);
+                var forth = MadeAgain(CodeGraphLinker.Link(world, TreeRoots.Any), after);
+                MadeAgain(CodeGraphLinker.Link(after, TreeRoots.Any), world);
                 MadeAgain(forth, world);
             }
         }
     }
 
     /// <summary>
+    /// What a project's own code reaches is used by the project, exactly, each once and only where the graph holds it, at the
+    /// project's first line - by its file where nothing read a project of it - and a link made again as that moves, or as what
+    /// it reaches comes and goes, is the whole link of the tree as it stands.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectsOwnCodeReaches_IsUsedByTheProject_AndFollowedByALinkMadeAgain()
+    {
+        var project = new ExtractNode("t:Shop", CodeNodeKinds.Project, "Shop", "Shop", 1, 1, "Shop");
+        CodeGraphFile Building(params string[] reaches) => new("Shop.t", "t", Extract([project]) with { Built = new ExtractBuilt("t", reaches, []) });
+        CodeGraphFile Cart(params string[] members) => File("cart.t", [Type("Cart"), .. members.Select(name => Member($"Cart.{name}", 0))]);
+        string[] Used(CodeGraphLinked linked) => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => $"{edge.From} {edge.To} {edge.Line} {edge.Confidence}")];
+
+        var first = CodeGraphLinker.Link([Building("t:Cart.Add", "t:Cart.Sum"), Cart("Add")], TreeRoots.Any);
+
+        Assert.Equal([$"t:Shop t:Cart.Add 1 {CodeConfidences.Exact}"], Used(first));
+
+        var came = MadeAgain(first, [Building("t:Cart.Add", "t:Cart.Sum"), Cart("Add", "Sum")]);
+
+        Assert.Equal([$"t:Shop t:Cart.Add 1 {CodeConfidences.Exact}", $"t:Shop t:Cart.Sum 1 {CodeConfidences.Exact}"], Used(came));
+
+        var moved = MadeAgain(came, [Building("t:Cart.Sum"), Cart("Add", "Sum")]);
+
+        Assert.Equal([$"t:Shop t:Cart.Sum 1 {CodeConfidences.Exact}"], Used(moved));
+        Assert.Empty(Used(MadeAgain(moved, [File("Shop.t", [project]), Cart("Add", "Sum")])));
+
+        var unread = new CodeGraphFile("Shop.t", "t", Extract([]) with { Built = new ExtractBuilt("t", ["t:Cart.Sum"], []) });
+
+        Assert.Equal([$"{CodeGraphIds.FileId("Shop.t")} t:Cart.Sum 1 {CodeConfidences.Exact}"], Used(MadeAgain(moved, [unread, Cart("Add", "Sum")])));
+    }
+
+    /// <summary>
     /// Over trees made at random - scopes open and closed with their parents, namespaces, imports of every form with
-    /// prefixes and filters, global and directory imports, address roots, partial and nested types and their bases, values
-    /// and their types, extensions, every kind of qualifier and of reference, uses among them, data of every kind - keys,
-    /// elements, rules - parts and literals - and one small change of one file at a time made at random - a value's
-    /// type, what a member extends, what it takes, a scope's parent or whether it is closed, an import or one of its fields,
+    /// prefixes and filters - one named from the roots another file gives as a runner's configuration among them, those roots
+    /// come, gone and changed - global and directory imports, address roots, partial and nested types and their bases, values
+    /// and their types, extensions, members' modifiers, every kind of qualifier and of reference, uses among them, data of
+    /// every kind - keys, elements, rules - parts and literals, files that bind a value's members as C# does - and one small
+    /// change of one file at a time made at random - a value's type, what a member extends, its modifiers, what it takes,
+    /// a scope's parent or whether it is closed, an import or one of its fields,
     /// an address root, a base, a type's qualified name or id, a declaration or a namespace come or gone, lines moved, a
     /// language, a file come, gone or made anew - each link made again from the one before is the whole link of the tree as
     /// it then stands.
@@ -1665,7 +1808,7 @@ public sealed class CodeGraphLinkerTests
         for (var round = 0; round < 80; round++)
         {
             var tree = Enumerable.Range(0, 9).Select(_ => RandomFile(random)).DistinctBy(file => file.Path).ToArray();
-            var linked = CodeGraphLinker.Link(tree);
+            var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
 
             for (var change = 0; change < 30; change++)
             {
@@ -1673,6 +1816,2545 @@ public sealed class CodeGraphLinkerTests
                 (tree, linked) = (after, MadeAgain(linked, after));
             }
         }
+    }
+
+    /// <summary>
+    /// A link made again places the declarations of the files a change touched alone - come or changed - and keeps every
+    /// other file's share of its tables as the link it is made from left it: in a tree of ten, twenty or thirty files whose
+    /// every other file calls what the first declares, the first changed is the one file tabled and the one read into the
+    /// link's tree, and the first gone is none, however many the tree holds - what it declared taken out of the tables either
+    /// way, a change told apart from every file given by what is the very object given before - and each link is the whole link
+    /// of its tree, the two made from one memory each, neither changing what the other reads. A whole link tables and reads each
+    /// file.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_TablesTheFilesAChangeTouchedAlone_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [File("f0.t", [Member("Run", 0)]), .. Enumerable.Range(1, size - 1).Select(at => File($"f{at}.t", [Member($"Go{at}", 0)], [Call($"Go{at}", "Run", 0)]))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var changed = MadeAgain(whole, [File("f0.t", [Member("Stop", 0)]), .. tree[1..]]);
+            var gone = MadeAgain(whole, tree[1..]);
+
+            Assert.Equal(size - 1, whole.Edges.Count(edge => edge is { Kind: CodeEdgeKinds.Calls, To: "t:Run" }));
+            Assert.Equal((size, 1, 0), (whole.Tabled, changed.Tabled, gone.Tabled));
+            Assert.Equal((size, 1, 0), (whole.Placed, changed.Placed, gone.Placed));
+        }
+    }
+
+    /// <summary>
+    /// The roots of the layout an import under one is found through are kept as units come and go, never made again of every
+    /// unit (<c>LinkTables.LayoutRoots</c>): in trees of ten, twenty and thirty packages, each a unit standing at the tree's
+    /// root, the file whose import is under a root changed, a package come and one gone each take as many steps at every size
+    /// (each step counted, by <c>Work.Counted</c>), each link the whole link of its tree. Each search of a key's ordered list is
+    /// counted as one operation (<c>Work.Operation</c>): the list of the files of one name - every package's - deepens with the
+    /// packages, a step down each half, as every ordered set of the link does.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_FindsTheRootsOfTheLayoutInStepsOfItsChange_HoweverManyUnitsTheTreeHolds()
+    {
+        static CodeGraphFile Package(string directory) => new($"{directory}/init.t", "t", Extract([]) with { FolderUnit = true });
+        static CodeGraphFile Use(string called)
+        {
+            var file = File("use.t", [Member("Go", 0)], [Call("Go", called, 0, Prefix("x"))], imports: [Import(CodeImportForms.Rooted, "x/run.t") with { Prefix = "x" }]);
+            return file with { Extract = file.Extract! with { BoundWithin = true } };
+        }
+
+        List<long[]> steps = [];
+
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] packages = [.. Enumerable.Range(0, size).Select(at => Package($"p{at}"))];
+            CodeGraphFile[] kept = [File("src/x/run.t", [Member("Run", 0), Member("Stop", 0)]), Package("src/x")];
+            var whole = CodeGraphLinker.Link([Use("Run"), .. kept, .. packages], TreeRoots.Any);
+            CodeGraphLinked? changed = null;
+            CodeGraphLinked? came = null;
+            CodeGraphLinked? gone = null;
+
+            steps.Add(
+            [
+                DssHarness.Core.Work.Counted(() => changed = CodeGraphLinker.RelinkChange(whole, [Use("Stop")], [], TreeRoots.Any), operations: true),
+                DssHarness.Core.Work.Counted(() => came = CodeGraphLinker.RelinkChange(whole, [Package("q")], [], TreeRoots.Any), operations: true),
+                DssHarness.Core.Work.Counted(() => gone = CodeGraphLinker.RelinkChange(whole, [], ["p0/init.t"], TreeRoots.Any), operations: true),
+            ]);
+
+            Same(CodeGraphLinker.Link([Use("Stop"), .. kept, .. packages], TreeRoots.Any), changed!);
+            Same(CodeGraphLinker.Link([Use("Run"), .. kept, .. packages, Package("q")], TreeRoots.Any), came!);
+            Same(CodeGraphLinker.Link([Use("Run"), .. kept, .. packages[1..]], TreeRoots.Any), gone!);
+        }
+
+        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(steps[0], steps[2]);
+    }
+
+    /// <summary>
+    /// The ids a link's memory keeps are the tree's as it stands - each file's own and each id a file declares, with how
+    /// many files hold it, as the whole link of the tree keeps them - however many changes came before: after ten, twenty or
+    /// thirty links each made again from the one before, each renaming what one file declares and putting a file in place
+    /// of another, the memory holds the two files' ids and the two declared now, and none a change took out. A memory that
+    /// kept an id until a whole link would grow with the history of changes, not with the graph. An id a file of the tree
+    /// declares all along is the one object the first link wrote, whichever file declares it now (<c>LinkMemory.Held</c>).
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainAndAgain_KeepsTheIdsOfTheTreeAsItStands_HoweverManyChangesCameBefore()
+    {
+        foreach (var changes in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [File("f0.t", [Member("Run0", 0)]), File("g0.t", [Member("Go", 0)], [Call("Go", "Run0", 0)])];
+            var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            var go = linked.Memory!.Held("t:Go");
+
+            for (var change = 1; change <= changes; change++)
+            {
+                tree = [File("f0.t", [Member($"Run{change}", 0)]), File($"g{change}.t", [Member("Go", 0)], [Call("Go", $"Run{change}", 0)])];
+                linked = MadeAgain(linked, tree);
+                Assert.Equal(IdsHeld(CodeGraphLinker.Link(tree, TreeRoots.Any)), IdsHeld(linked));
+            }
+
+            Assert.Equal(["file:f0.t 1", $"file:g{changes}.t 1", "t:Go 1", $"t:Run{changes} 1"], IdsHeld(linked));
+            Assert.NotNull(go);
+            Assert.Same(go, linked.Memory!.Held("t:Go"));
+            Assert.Null(linked.Memory.Held($"t:Run{changes - 1}"));
+            Assert.Null(linked.Memory.Held($"file:g{changes - 1}.t"));
+        }
+    }
+
+    /// <summary>
+    /// A link made again looks at the references its change reaches alone - those of the files it touched, and those whose
+    /// finding read what it altered or what moved among the bases, found by what they read - however many the tree holds: in
+    /// trees of ten, twenty and thirty pairs of a type and one made from it that calls what the first declares, the first
+    /// type's file changed, gone, or the file of the type made from it changed, looks at as many references whatever the size,
+    /// each link the whole link of its tree; a whole link looks at more the more the tree holds.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_LooksAtTheReferencesItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        var (wholes, looked) = (new List<int>(), new List<(int Changed, int Gone, int Made)>());
+
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, size).SelectMany(at => (CodeGraphFile[])[
+                File($"b{at}.t", [Type($"B{at}"), Member($"B{at}.Area{at}", 0)]),
+                File($"d{at}.t", [Type($"D{at}"), Member($"D{at}.Go", 0)], [Ref($"D{at}", CodeEdgeKinds.Inherits, $"B{at}"), Call($"D{at}.Go", $"Area{at}", 0)])])];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            var (changed, made) = (File("b0.t", [Type("B0"), Member("B0.Size0", 0)]), File("d0.t", [Type("D0"), Member("D0.Go", 0), Member("D0.Stop", 0)], [Ref("D0", CodeEdgeKinds.Inherits, "B0"), Call("D0.Go", "Area0", 0)]));
+
+            var change = ChangeMade(whole, [changed], [], [changed, .. tree[1..]]);
+            var gone = ChangeMade(whole, [], ["b0.t"], tree[1..]);
+            var madeFrom = ChangeMade(whole, [made], [], [tree[0], made, .. tree[2..]]);
+
+            wholes.Add(whole.Looked);
+            looked.Add((change.Looked, gone.Looked, madeFrom.Looked));
+        }
+
+        Assert.Equal([looked[0], looked[0], looked[0]], looked);
+        Assert.True(wholes[0] < wholes[1] && wholes[1] < wholes[2]);
+    }
+
+    /// <summary>
+    /// A link made again takes again what the files its change reaches found alone - each file it touched and each one of
+    /// whose references it found again - and keeps every other file's part of what it answers, however many the tree holds:
+    /// in trees of ten, twenty and thirty pairs of a type and one made from it that calls what the first declares, the first
+    /// type's file changed takes it and the file whose call it moved, the first type's file gone takes that file alone, and
+    /// the file made from it changed takes itself alone, each link the whole link of its tree; a whole link takes every file.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_TakesWhatTheFilesItsChangeReachesFound_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, size).SelectMany(at => (CodeGraphFile[])[
+                File($"b{at}.t", [Type($"B{at}"), Member($"B{at}.Area{at}", 0)]),
+                File($"d{at}.t", [Type($"D{at}"), Member($"D{at}.Go", 0)], [Ref($"D{at}", CodeEdgeKinds.Inherits, $"B{at}"), Call($"D{at}.Go", $"Area{at}", 0)])])];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            var (changed, made) = (File("b0.t", [Type("B0"), Member("B0.Size0", 0)]), File("d0.t", [Type("D0"), Member("D0.Go", 0), Member("D0.Stop", 0)], [Ref("D0", CodeEdgeKinds.Inherits, "B0"), Call("D0.Go", "Area0", 0)]));
+
+            var change = ChangeMade(whole, [changed], [], [changed, .. tree[1..]]);
+            var gone = ChangeMade(whole, [], ["b0.t"], tree[1..]);
+            var madeFrom = ChangeMade(whole, [made], [], [tree[0], made, .. tree[2..]]);
+
+            Assert.Equal((2 * size, 2, 1, 1), (whole.Taken, change.Taken, gone.Taken, madeFrom.Taken));
+        }
+    }
+
+    /// <summary>
+    /// A link made again makes again the parts of the passes made of each file alone that its change reaches alone - each of
+    /// the file it touched, and each whose reads it altered, found by what they read - however many the tree holds: in trees
+    /// of ten, twenty and thirty files each importing the first by its path and calling what it declares, the first file
+    /// changed or another changed makes that file's six parts alone, and the first gone makes its own six and the imports of
+    /// each file that imported it - what its going reaches - each link the whole link of its tree; a whole link makes the six
+    /// of every file.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_PassesOverTheFilesItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [File("f0.t", [Member("Run", 0)]), .. Enumerable.Range(1, size - 1).Select(at => File($"f{at}.t", [Member($"Go{at}", 0)], [Call($"Go{at}", "Run", 0)], imports: [Import(CodeImportForms.Relative, "f0.t")]))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            var first = File("f0.t", [Member("Run", 0), Member("Stop", 0)]);
+            var other = File("f1.t", [Member("Go1", 0), Member("Halt", 0)], [Call("Go1", "Run", 0)], imports: [Import(CodeImportForms.Relative, "f0.t")]);
+
+            var changed = ChangeMade(whole, [first], [], [first, .. tree[1..]]);
+            var otherChanged = ChangeMade(whole, [other], [], [tree[0], other, .. tree[2..]]);
+            var gone = ChangeMade(whole, [], ["f0.t"], tree[1..]);
+
+            Assert.Equal(size - 1, whole.Edges.Count(edge => edge is { Kind: CodeEdgeKinds.Imports, To: "file:f0.t" }));
+            Assert.Equal((6 * size, 6, 6, 6 + (size - 1)), (whole.Passed, changed.Passed, otherChanged.Passed, gone.Passed));
+        }
+    }
+
+    /// <summary>
+    /// What the passes made of each file alone read is kept for the tree as it stands, however many changes came before:
+    /// after ten, twenty or thirty links each made again from the one before, each moving one file's import from the file
+    /// it named to one come in its place, the memory holds as many reads, and as many parts of them, as the whole link of the
+    /// tree does - none a change let go of.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainAndAgain_KeepsWhatItsPassesRead_HoweverManyChangesCameBefore()
+    {
+        foreach (var changes in (int[])[10, 20, 30])
+        {
+            CodeGraphFile Importing(int change) => File("m.t", [Member("Go", 0)], imports: [Import(CodeImportForms.Relative, $"x{change}.t")]);
+            var linked = CodeGraphLinker.Link([Importing(0), File("x0.t", [Member("Run", 0)])], TreeRoots.Any);
+
+            for (var change = 1; change <= changes; change++)
+            {
+                CodeGraphFile[] tree = [Importing(change), File($"x{change}.t", [Member("Run", 0)])];
+                var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+                linked = MadeAgain(linked, tree);
+
+                Assert.Equal((whole.Memory!.Passes.Reads.Pairs.Count(), whole.Memory.Passes.Readers.Parts), (linked.Memory!.Passes.Reads.Pairs.Count(), linked.Memory.Passes.Readers.Parts));
+            }
+
+            Assert.NotEqual(0, linked.Memory!.Passes.Readers.Parts);
+        }
+    }
+
+    /// <summary>
+    /// A link made again makes again the dispatches of the types its change reaches alone, however many the tree holds: in
+    /// trees of ten, twenty and thirty files - the first declaring an interface that extends another, each other a type
+    /// implementing it - a type's member changed makes its file's six parts and its type's dispatches alone; the first file
+    /// given a type of its own, its interface's members and bases as they were, makes its six and the interface's
+    /// dispatches alone; and the interface's member changed makes its six and the dispatches of each type implementing it,
+    /// and not the interface's own, whose base says what it did.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_DispatchesTheTypesItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            static CodeGraphFile Interface(int arity, params ExtractNode[] more)
+                => File("i.t", [Type("J"), Type("I"), Member("I.Run", arity), .. more], [Ref("I", CodeEdgeKinds.Inherits, "J")]);
+            static CodeGraphFile Implementing(int at, int arity)
+                => File($"c{at}.t", [Type($"C{at}"), Member($"C{at}.Run", arity)], [Ref($"C{at}", CodeEdgeKinds.Implements, "I")]);
+            CodeGraphFile[] tree = [Interface(0), .. Enumerable.Range(1, size - 1).Select(at => Implementing(at, 0))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var typeChanged = ChangeMade(whole, [Implementing(1, 1)], [], [tree[0], Implementing(1, 1), .. tree[2..]]);
+            var fileChanged = ChangeMade(whole, [Interface(0, Type("K"))], [], [Interface(0, Type("K")), .. tree[1..]]);
+            var interfaceChanged = ChangeMade(whole, [Interface(1)], [], [Interface(1), .. tree[1..]]);
+
+            Assert.Equal(
+                (size - 1, size - 2, size - 1, 0),
+                (Dispatches(whole), Dispatches(typeChanged), Dispatches(fileChanged), Dispatches(interfaceChanged)));
+            Assert.Equal((6 * size + size, 6 + 1, 6 + 1, 6 + size - 1), (whole.Passed, typeChanged.Passed, fileChanged.Passed, interfaceChanged.Passed));
+        }
+
+        static int Dispatches(CodeGraphLinked linked) => linked.Edges.Count(edge => edge.Kind == CodeEdgeKinds.Dispatches);
+    }
+
+    /// <summary>
+    /// A link made again makes again the tests of the tests its change reaches alone, however many the tree holds: in trees of
+    /// ten, twenty and thirty test files - each a type built on a type tests are built on, declared in a file of its own, and
+    /// a member of it calling a member of another file - one test's call changed makes its file's six parts and the
+    /// tests of its type and its member alone, and one more such member come makes those, its own and its type's dispatches; the
+    /// file it calls given one more member makes that file's six alone; and the base no longer one tests are built on makes
+    /// its file's six and the tests of each type and member, none a test any more.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_MakesTheTestsOfTheTestsItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            static CodeGraphFile Testing(int at, string called) => File(
+                $"t{at}.t",
+                [Type($"T{at}") with { TestByType = true }, Member($"T{at}.Run", 0) with { TestByType = true, Parent = $"t:T{at}" }],
+                [Ref($"T{at}", CodeEdgeKinds.Inherits, "Base"), Call($"T{at}.Run", called, 0)]);
+            static CodeGraphFile Came() => File(
+                "t1.t",
+                [Type("T1") with { TestByType = true }, Member("T1.Run", 0) with { TestByType = true, Parent = "t:T1" }, Member("T1.Check", 0) with { TestByType = true, Parent = "t:T1" }],
+                [Ref("T1", CodeEdgeKinds.Inherits, "Base"), Call("T1.Run", "Work", 0), Call("T1.Check", "Work", 0)]);
+            static CodeGraphFile Based(bool testBase) => File("base.t", [Type("Base") with { TestBase = testBase }]);
+            static CodeGraphFile Worked(params ExtractNode[] more) => File("w.t", [Member("Work", 0), Member("Stop", 0), .. more]);
+            CodeGraphFile[] tree = [Based(true), Worked(), .. Enumerable.Range(1, size).Select(at => Testing(at, "Work"))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var testChanged = ChangeMade(whole, [Testing(1, "Stop")], [], [.. tree[..2], Testing(1, "Stop"), .. tree[3..]]);
+            var testCome = ChangeMade(whole, [Came()], [], [.. tree[..2], Came(), .. tree[3..]]);
+            var workChanged = ChangeMade(whole, [Worked(Member("Other", 0))], [], [tree[0], Worked(Member("Other", 0)), .. tree[2..]]);
+            var baseChanged = ChangeMade(whole, [Based(false)], [], [Based(false), .. tree[1..]]);
+
+            Assert.Equal((size, size, size + 1, size, 0), (Tests(whole), Tests(testChanged), Tests(testCome), Tests(workChanged), Tests(baseChanged)));
+            Assert.Equal(
+                (6 * (size + 2) + size + 2 * size, 6 + 2, 6 + 1 + 3, 6, 6 + 2 * size),
+                (whole.Passed, testChanged.Passed, testCome.Passed, workChanged.Passed, baseChanged.Passed));
+        }
+
+        static int Tests(CodeGraphLinked linked) => linked.Edges.Count(edge => edge.Kind == CodeEdgeKinds.Tests);
+    }
+
+    /// <summary>
+    /// A link made again makes again the tests of a use of a macro that writes a test no more, or again, through a macro
+    /// another file changed: where a use calls MY_TEST, which calls TEST, each in a file of its own, the use's calls are tests
+    /// while MY_TEST calls TEST, TEST writes a framework's test and is a macro, and none once MY_TEST no longer calls it, TEST
+    /// no longer writes one or is no macro - the passes' memory holding at each change what the whole link of the tree holds.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_MakesAgainTheTestsOfAUseOfAMacro_WhereTheMacroItCallsChangedInAnotherFile()
+    {
+        static CodeGraphFile Framework(bool framework, bool macro) => File("t.h", [Member("TEST", 0) with { SubKind = macro ? "macro" : null, Test = framework }]);
+        static CodeGraphFile Mine(bool writing) => File("my.h", [Member("MY_TEST", 0) with { SubKind = "macro" }], writing ? [Call("MY_TEST", "TEST", 0)] : []);
+        var use = File("c.t", [Member("Case", 0) with { TestByMacro = true }], [Call("Case", "MY_TEST", 0), Call("Case", "Work", 0)]);
+        var work = File("w.t", [Member("Work", 0)]);
+        var linked = CodeGraphLinker.Link([Framework(true, true), Mine(true), use, work], TreeRoots.Any);
+        List<string[]> tested = [];
+
+        foreach (var (writing, framework, macro) in ((bool, bool, bool)[])[(false, true, true), (true, true, true), (true, false, true), (true, true, true), (true, true, false)])
+        {
+            CodeGraphFile[] tree = [Framework(framework, macro), Mine(writing), use, work];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            linked = MadeAgain(linked, tree);
+
+            tested.Add([.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests).Select(edge => $"{edge.From} {edge.To}")]);
+            Assert.Equal((whole.Memory!.Passes.Reads.Pairs.Count(), whole.Memory.Passes.Readers.Parts), (linked.Memory!.Passes.Reads.Pairs.Count(), linked.Memory.Passes.Readers.Parts));
+        }
+
+        string[] tests = ["t:Case t:MY_TEST", "t:Case t:Work"];
+        string[][] expected = [[], tests, [], tests, []];
+        Assert.Equal(expected, tested);
+    }
+
+    /// <summary>
+    /// A type is never its own base: one built on a type of its own name is built on the one its file imports, and on none where no other is there.
+    /// </summary>
+    [Fact]
+    public void ATypeBuiltOnItsOwnName_IsBuiltOnTheOneItImports_AndNeverOnItself()
+    {
+        var alone = File("a.t", [Type("Case")], [Ref("Case", CodeEdgeKinds.Inherits, "Case")]);
+        var importing = File("b.t", [Type("own.Case")], [Ref("own.Case", CodeEdgeKinds.Inherits, "Case")], imports: [Import(CodeImportForms.Relative, "lib.t")]);
+        var library = File("lib.t", [Type("lib.Case")]);
+
+        Assert.DoesNotContain(CodeGraphLinker.Link([alone], TreeRoots.Any).Edges, edge => edge.Kind == CodeEdgeKinds.Inherits);
+        Assert.Equal(["t:own.Case t:lib.Case"], CodeGraphLinker.Link([importing, library], TreeRoots.Any).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits).Select(edge => $"{edge.From} {edge.To}"));
+    }
+
+    /// <summary>
+    /// A link made again makes again the tests of a member of a type of two files' parts, where the type's mark or its base's
+    /// changed, or what it is built on: a member marked a test by its type, in one file, is a test while the type's part in
+    /// the other is marked so and is built on a type tests are built on, and none once the type is built on none, the base
+    /// no longer is one, or the type's part no longer is marked - the passes' memory holding at each change what the whole
+    /// link of the tree holds.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_MakesAgainTheTestsOfAMember_WhereItsTypesMarksChangedInAnotherFile()
+    {
+        static CodeGraphFile Based(bool testBase) => File("b.t", [Type("Base") with { TestBase = testBase }]);
+        static CodeGraphFile Typed(bool marked, bool built) => File("t.t", [Type("T") with { TestByType = marked }], built ? [Ref("T", CodeEdgeKinds.Inherits, "Base")] : []);
+        var member = File("m.t", [Type("T"), Member("T.Run", 0) with { TestByType = true, Parent = "t:T" }], [Call("T.Run", "Work", 0)]);
+        var work = File("w.t", [Member("Work", 0)]);
+        var linked = CodeGraphLinker.Link([Based(true), Typed(true, false), member, work], TreeRoots.Any);
+        List<string[]> tested = [];
+
+        foreach (var (testBase, marked, built) in ((bool, bool, bool)[])[(true, true, true), (false, true, true), (true, true, true), (true, false, true), (true, true, true)])
+        {
+            CodeGraphFile[] tree = [Based(testBase), Typed(marked, built), member, work];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            linked = MadeAgain(linked, tree);
+
+            tested.Add([.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests).Select(edge => $"{edge.From} {edge.To}")]);
+            Assert.Equal((whole.Memory!.Passes.Reads.Pairs.Count(), whole.Memory.Passes.Readers.Parts), (linked.Memory!.Passes.Reads.Pairs.Count(), linked.Memory.Passes.Readers.Parts));
+        }
+
+        string[] tests = ["t:T.Run t:Work"];
+        string[][] expected = [tests, [], tests, [], tests];
+        Assert.Equal(expected, tested);
+    }
+
+    /// <summary>
+    /// A link made again joins again the files its change reaches alone, however many the tree holds: in trees of ten, twenty
+    /// and thirty files each reading a data file of its own by name, the first data file gone makes its own six parts, the
+    /// join of the one file that read it and the keys' join of what reads in that file alone, the same as it comes back, and
+    /// a reader reading another data file makes its own six and the keys' join of what reads in it alone - each link the
+    /// whole link of its tree; a whole link makes the six of every file and the keys' join of each reader.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsAgainTheFilesItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            static CodeGraphFile Reader(int at, int reads) => new($"r{at}.t", "t", new FileExtract([]) { Literals = [new ExtractLiteral($"d{reads}.json", [new ExtractLiteralPlace(1)])] });
+            static CodeGraphFile Data(int at) => new($"d{at}.json", "json", new FileExtract([]));
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, size).SelectMany(at => (CodeGraphFile[])[Reader(at, at), Data(at)])];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var gone = ChangeMade(whole, [], ["d0.json"], [.. tree.Where(file => file.Path != "d0.json")]);
+            var came = ChangeMade(gone, [Data(0)], [], tree);
+            var readerChanged = ChangeMade(whole, [Reader(0, 1)], [], [Reader(0, 1), .. tree[1..]]);
+
+            Assert.Equal((size, size - 1, size, size), (Reads(whole), Reads(gone), Reads(came), Reads(readerChanged)));
+            Assert.Equal((6 * 2 * size + size, 6 + 1 + 1, 6 + 1 + 1, 6 + 1), (whole.Passed, gone.Passed, came.Passed, readerChanged.Passed));
+        }
+
+        static int Reads(CodeGraphLinked linked) => linked.Edges.Count(edge => edge.Kind == CodeEdgeKinds.Reads);
+    }
+
+    /// <summary>
+    /// A link made again joins to the keys of an assembly's metadata the strings its change reaches alone, however many the
+    /// tree holds: in trees of ten, twenty and thirty files below a project that declares the key <c>CliPath</c>, the first
+    /// file's string naming it and each other's a name of its own, a file given another string makes its six parts alone, and
+    /// the key renamed to the second file's string makes the project's six and the keys' passes of the two files whose strings
+    /// named the key before and after - the first's string joined to none, the second's to the key - each link the whole link
+    /// of its tree; a whole link makes the six of every file.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsToTheirKeysTheStringsItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [MetadataProject("CliPath"), .. Enumerable.Range(0, size).Select(at => Runner(at, at == 0 ? "CliPath" : $"Name{at}"))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var runnerChanged = ChangeMade(whole, [Runner(1, "Other")], [], [tree[0], tree[1], Runner(1, "Other"), .. tree[3..]]);
+            var renamed = ChangeMade(whole, [MetadataProject("Name1")], [], [MetadataProject("Name1"), .. tree[1..]]);
+
+            string[][] expected = [["t:Locate0"], ["t:Locate0"], ["t:Locate1"]];
+            string[][] made = [Joined(whole), Joined(runnerChanged), Joined(renamed)];
+            Assert.Equal(expected, made);
+            Assert.Equal((6 * (size + 1), 6, 6 + 2), (whole.Passed, runnerChanged.Passed, renamed.Passed));
+        }
+
+        static CodeGraphFile Runner(int at, string said)
+            => new($"tool/r{at}.t", "t", Extract([Member($"Locate{at}", 0)]) with { Literals = LiteralRow.Table(new LiteralRow(said, 1, $"t:Locate{at}")) });
+        static string[] Joined(CodeGraphLinked linked) => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => edge.From)];
+    }
+
+    /// <summary>
+    /// A link made again keeps every type's and scope's qualified name and every name of a dot parted at its dots from the
+    /// link before, changed by the names of the files its change touched alone (<c>LinkTables.QualifiedNames</c>,
+    /// <c>LinkTables.DottedNames</c>): in trees of a hundred and of a thousand files, each declaring in scopes of its own a
+    /// type with a method and a type named with a dot with a method, a file given a chain of names to each of the second
+    /// file's types calls their methods, exact - the dotted one by its name, as some declaration is named as the chain writes -
+    /// and the first type renamed after leaves its call to nothing; each link is the whole link of its tree, its tries those
+    /// a whole link makes, place for place, and each change costs fewer counted steps in the larger tree than one for each
+    /// file more (each step counted, by <c>Work.Counted</c>), so no trie is made again of every name.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_KeepsTheNamesPartedAtTheirDots_ChangedByItsChangeAlone()
+    {
+        List<(long Chained, long Renamed)> counted = [];
+        var user = File("use.t", [Member("Go", 0)]);
+        var chained = File(
+            "use.t",
+            [Member("Go", 0), Member("s1.Look", 0)],
+            [
+                new ExtractReference("t:Go", CodeEdgeKinds.Uses, "T1", 1) { Qualifier = Named("n1") },
+                Call("Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Named) { Link = 0 }),
+                new ExtractReference("t:s1.Look", CodeEdgeKinds.Uses, "x", 1) { Qualifier = Named("d1") },
+                Call("s1.Look", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Named) { Link = 2 }),
+            ]);
+
+        foreach (var size in (int[])[100, 1000])
+        {
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, size).Select(at => Declaring(at, $"T{at}")), user];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            CodeGraphLinked? called = null;
+            CodeGraphLinked? renamed = null;
+
+            var steps = (DssHarness.Core.Work.Counted(() => called = CodeGraphLinker.RelinkChange(whole, [chained], [], TreeRoots.Any)), DssHarness.Core.Work.Counted(() => renamed = CodeGraphLinker.RelinkChange(called!, [Declaring(1, "Other")], [], TreeRoots.Any)));
+            counted.Add(steps);
+
+            var (calledWhole, renamedWhole) = (CodeGraphLinker.Link([.. tree[..^1], chained], TreeRoots.Any), CodeGraphLinker.Link([tree[0], Declaring(1, "Other"), .. tree[2..^1], chained], TreeRoots.Any));
+            Same(calledWhole, called!);
+            Same(renamedWhole, renamed!);
+
+            string[][] expected = [["t:n1.T1.Run exact", "t:s1.d1.x.Run exact"], ["t:s1.d1.x.Run exact"]];
+            string[][] made = [Calls(called!), Calls(renamed!)];
+            Assert.Equal(expected, made);
+
+            string[][] tries = [Places(calledWhole.Memory!.Tables.QualifiedNames, ""), Places(calledWhole.Memory.Tables.DottedNames, ""), Places(renamedWhole.Memory!.Tables.QualifiedNames, ""), Places(renamedWhole.Memory.Tables.DottedNames, "")];
+            string[][] kept = [Places(called!.Memory!.Tables.QualifiedNames, ""), Places(called.Memory.Tables.DottedNames, ""), Places(renamed!.Memory!.Tables.QualifiedNames, ""), Places(renamed.Memory.Tables.DottedNames, "")];
+            Assert.Equal(tries, kept);
+        }
+
+        Assert.InRange(counted[1].Chained - counted[0].Chained, 0L, 1000L - 100 - 1);
+        Assert.InRange(counted[1].Renamed - counted[0].Renamed, 0L, 1000L - 100 - 1);
+
+        static CodeGraphFile Declaring(int at, string type) => File(
+            $"lib/f{at}.t",
+            [
+                Type($"n{at}.{type}"),
+                Member($"n{at}.{type}.Run", 0),
+                new ExtractNode($"t:s{at}.d{at}.x", CodeNodeKinds.Type, $"d{at}.x", $"s{at}.d{at}.x", 1, 1, $"s{at}.d{at}.x") { Scope = QualifiedName.Of($"s{at}") },
+                Member($"s{at}.d{at}.x.Run", 0),
+            ]);
+        static string[] Calls(CodeGraphLinked linked) => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => $"{edge.To} {edge.Confidence}")];
+
+        // Each place of the trie, its names walked from the top in ordinal order, with how many names run through it and end
+        // at it and the qualified name that ends there.
+        static string[] Places(CodeGraphLinker.NameTrie trie, string at)
+            => [$"{at} {trie.Through} {trie.Ends} {trie.Ended}", .. trie.Next.OrderBy(next => next.Key, StringComparer.Ordinal).SelectMany(next => Places(next.Value, $"{at}/{next.Key}"))];
+    }
+
+    /// <summary>
+    /// A link made again keeps the node of each declared id from the link before, made again for the ids the files its change
+    /// touched held or hold alone (<c>LinkMemory.Symbols</c>): in trees of a hundred and of a thousand files, each declaring
+    /// a type of a scope of its own with a method, a type renamed, a file gone and a file come each leave the nodes the whole
+    /// link of their tree lists, in its order, each change in fewer counted steps in the larger tree than one for each file
+    /// more (each step counted, by <c>Work.Counted</c>); and a type of three parts lists the files that declare it as each
+    /// change leaves them - its first part gone, its node where its next part stands, before the type declared after that
+    /// part, and a part come before it, there.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_KeepsTheNodeOfEachDeclaredId_ChangedByItsChangeAlone()
+    {
+        List<long> counted = [];
+
+        foreach (var size in (int[])[100, 1000])
+        {
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, size).Select(at => Declaring(at, $"T{at}"))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            CodeGraphLinked? renamed = null;
+            CodeGraphLinked? gone = null;
+            CodeGraphLinked? came = null;
+
+            counted.Add(DssHarness.Core.Work.Counted(() => renamed = CodeGraphLinker.RelinkChange(whole, [Declaring(1, "Other")], [], TreeRoots.Any)));
+            counted.Add(DssHarness.Core.Work.Counted(() => gone = CodeGraphLinker.RelinkChange(renamed!, [], ["lib/f2.t"], TreeRoots.Any)));
+            counted.Add(DssHarness.Core.Work.Counted(() => came = CodeGraphLinker.RelinkChange(gone!, [Declaring(size, "New")], [], TreeRoots.Any)));
+
+            CodeGraphFile[] afterRename = [tree[0], Declaring(1, "Other"), .. tree[2..]];
+            CodeGraphFile[] afterGone = [.. afterRename[..2], .. afterRename[3..]];
+            Same(CodeGraphLinker.Link(afterRename, TreeRoots.Any), renamed!);
+            Same(CodeGraphLinker.Link(afterGone, TreeRoots.Any), gone!);
+            Same(CodeGraphLinker.Link([.. afterGone, Declaring(size, "New")], TreeRoots.Any), came!);
+
+            string[][] expected = [["t:n1.Other", "t:n1.Other.Run"], ["t:n3.T3", "t:n3.T3.Run"], [$"t:n{size}.New", $"t:n{size}.New.Run"]];
+            string[][] made = [Declared(renamed!, "lib/f1.t"), Declared(gone!, "lib/f3.t"), Declared(came!, $"lib/f{size}.t")];
+            Assert.Equal(expected, made);
+            Assert.DoesNotContain(gone!.Symbols, symbol => symbol.Paths.Contains("lib/f2.t", StringComparer.Ordinal));
+        }
+
+        Assert.InRange(counted[3] - counted[0], 0L, 1000L - 100 - 1);
+        Assert.InRange(counted[4] - counted[1], 0L, 1000L - 100 - 1);
+        Assert.InRange(counted[5] - counted[2], 0L, 1000L - 100 - 1);
+
+        // A type of three parts: its first part gone, its node stands where its next part does; a part come before it, there.
+        CodeGraphFile[] parts = [Part("p1.t"), File("p2.t", [Type("app.P"), Type("app.Q")]), Part("p3.t")];
+        var three = CodeGraphLinker.Link(parts, TreeRoots.Any);
+        var firstGone = ChangeMade(three, [], ["p1.t"], parts[1..]);
+        var cameBefore = ChangeMade(firstGone, [Part("p0.t")], [], [Part("p0.t"), .. parts[1..]]);
+
+        string[][] files = [Paths(three), Paths(firstGone), Paths(cameBefore)];
+        string[][] expectedFiles = [["p1.t", "p2.t", "p3.t"], ["p2.t", "p3.t"], ["p0.t", "p2.t", "p3.t"]];
+        Assert.Equal(expectedFiles, files);
+        string[][] order = [Order(three), Order(firstGone), Order(cameBefore)];
+        Assert.Equal([["t:app.P", "t:app.Q"], ["t:app.P", "t:app.Q"], ["t:app.P", "t:app.Q"]], order);
+
+        static CodeGraphFile Declaring(int at, string type) => File($"lib/f{at}.t", [Type($"n{at}.{type}"), Member($"n{at}.{type}.Run", 0)]);
+        static CodeGraphFile Part(string path) => File(path, [Type("app.P")]);
+        static string[] Declared(CodeGraphLinked linked, string path) => [.. linked.Symbols.Where(symbol => symbol.Kind != CodeNodeKinds.File && symbol.Paths.Contains(path, StringComparer.Ordinal)).Select(symbol => symbol.Id)];
+        static string[] Paths(CodeGraphLinked linked) => [.. Assert.Single(linked.Symbols, symbol => symbol.Id == "t:app.P").Paths];
+        static string[] Order(CodeGraphLinked linked) => [.. linked.Symbols.Where(symbol => symbol.Id is "t:app.P" or "t:app.Q").Select(symbol => symbol.Id)];
+    }
+
+    /// <summary>
+    /// A link made again keeps the node of every declared id where its change shifts the places of a file's declarations -
+    /// a member put in above two others, two members swapping places, a type moved to the head of another file - so the new
+    /// place of one id is the old place of another: each leaves every node the whole link of its tree lists, in its order,
+    /// each read by its id alone as that whole link holds it, and what it names changed (<see cref="CodeGraphLinked.Change"/>)
+    /// holds those that came or stand in another file, and none whose place alone moved. Taking out each id's old place and putting its new one in id by id takes out the place just
+    /// put for the id before it: the node is lost, and reading it by its id throws.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_KeepsTheNodeOfEveryDeclaredId_WhereItsChangeShiftsTheDeclarationsOfAFile()
+    {
+        CodeGraphFile[] tree = [File("a.t", [Type("app.C"), Member("app.C.M1", 0), Member("app.C.M2", 0), Type("app.X")]), File("b.t", [Type("app.Y"), Type("app.Z")])];
+        var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+        CodeGraphFile putAbove = File("a.t", [Type("app.C"), Member("app.C.M0", 0), Member("app.C.M1", 0), Member("app.C.M2", 0), Type("app.X")]);
+        CodeGraphFile swapped = File("a.t", [Type("app.C"), Member("app.C.M2", 0), Member("app.C.M1", 0), Type("app.X")]);
+        CodeGraphFile[] moved = [File("a.t", [Type("app.C"), Member("app.C.M1", 0), Member("app.C.M2", 0)]), File("b.t", [Type("app.X"), Type("app.Y"), Type("app.Z")])];
+
+        Holds([putAbove], [putAbove, tree[1]], ["t:app.C.M0", "t:app.C.M1", "t:app.C.M2"], ["t:app.C.M0"]);
+        Holds([swapped], [swapped, tree[1]], ["t:app.C.M1", "t:app.C.M2"], []);
+        Holds(moved, moved, ["t:app.X", "t:app.Y", "t:app.Z"], ["t:app.X"]);
+
+        void Holds(CodeGraphFile[] changed, CodeGraphFile[] after, string[] shifted, string[] changedNodes)
+        {
+            var again = ChangeMade(whole, changed, [], after);
+            var made = CodeGraphLinker.Link(after, TreeRoots.Any);
+            string[] named = [.. again.Change!.Nodes.Order(StringComparer.Ordinal)];
+
+            // Every id whose place the change shifted reads as the whole link holds it; none is gone.
+            CodeGraphSymbol[] shiftedWhole = [.. made.Symbols.Where(symbol => shifted.Contains(symbol.Id, StringComparer.Ordinal)).OrderBy(symbol => symbol.Id, StringComparer.Ordinal)];
+            CodeGraphSymbol[] shiftedLine = [.. shifted.Select(id => Assert.IsType<CodeGraphSymbol>(again.SymbolOf(id)))];
+            Assert.Equal(changedNodes, named);
+            Assert.Equal(shiftedWhole, shiftedLine, SymbolComparer.Instance);
+            Assert.All(named, id => Assert.Equal(made.Symbols.Single(symbol => symbol.Id == id), Assert.IsType<CodeGraphSymbol>(again.SymbolOf(id)), SymbolComparer.Instance));
+        }
+    }
+
+    /// <summary>
+    /// A link made again joins a string to a key of an assembly's metadata again where a key of the same id came or went in
+    /// another file: the keys' join links the first key of an id alone, the files in their paths' order, so a document's key
+    /// of the project's key's id in a file before it takes the string's edge away, and gone again gives it back - each link the
+    /// whole link of its tree.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsAStringToItsMetadataKeyAgain_WhereAKeyOfItsIdCameOrWentInAnotherFile()
+    {
+        var runner = new CodeGraphFile("tool/r.t", "t", Extract([Member("Locate", 0)]) with { Literals = LiteralRow.Table(new LiteralRow("CliPath", 1, "t:Locate")) });
+        var before = new CodeGraphFile("a.json", "json", Extract([new ExtractNode("msbuild:tool/tool.proj#CliPath", CodeNodeKinds.Member, "CliPath", "CliPath", 1, 1, "CliPath") { SubKind = CodeSubKinds.Key }]));
+        CodeGraphFile[] alone = [MetadataProject("CliPath"), runner];
+        CodeGraphFile[] both = [before, .. alone];
+
+        var whole = CodeGraphLinker.Link(alone, TreeRoots.Any);
+        var came = ChangeMade(whole, [before], [], both);
+        var gone = ChangeMade(came, [], ["a.json"], alone);
+
+        string[] joined = ["t:Locate msbuild:tool/tool.proj#CliPath"];
+        string[][] expected = [joined, [], joined];
+        string[][] made = [Uses(whole), Uses(came), Uses(gone)];
+        Assert.Equal(expected, made);
+
+        static string[] Uses(CodeGraphLinked linked) => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => $"{edge.From} {edge.To}")];
+    }
+
+    /// <summary>
+    /// A link made again joins again the keys of a document for the nodes that read it alone, however many the tree holds: in
+    /// trees of ten, twenty and thirty files each reading a data file of its own by name, binding none of it, the first data
+    /// file a document of one key, the key renamed makes the document's six parts and the keys' join of the one node that
+    /// reads it, its doubt moved to the key of the new name; the second data file given a key makes its six and the keys'
+    /// join of the one node that reads it, a doubt of that key come; and the first reader's read moved from its file's own
+    /// node to a member of it makes the reader's six and the keys' join of both nodes, the doubt moved from the one to the
+    /// other - each link the whole link of its tree; a whole link makes the six of every file and the keys' join of each
+    /// node that reads.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsTheKeysOfADocumentAgain_ForTheNodesThatReadIt_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            static CodeGraphFile Reader(int at) => new($"r{at}.t", "t", new FileExtract([]) { Literals = [new ExtractLiteral($"d{at}.json", [new ExtractLiteralPlace(1)])] });
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, size).SelectMany(at => (CodeGraphFile[])[Reader(at), at == 0 ? Document("d0.json", "Timeout") : Document($"d{at}.json")])];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var renamed = ChangeMade(whole, [Document("d0.json", "Retries")], [], [tree[0], Document("d0.json", "Retries"), .. tree[2..]]);
+            var keyed = ChangeMade(whole, [Document("d1.json", "Timeout")], [], [.. tree[..3], Document("d1.json", "Timeout"), .. tree[4..]]);
+            var moved = ChangeMade(whole, [Loader], [], [Loader, .. tree[1..]]);
+
+            string[][] expected = [["json:d0.json#Timeout"], ["json:d0.json#Retries"], ["json:d0.json#Timeout", "json:d1.json#Timeout"], ["json:d0.json#Timeout"]];
+            string[][] made = [Doubted(whole), Doubted(renamed), Doubted(keyed), Doubted(moved)];
+            Assert.Equal(expected, made);
+            Assert.Equal((6 * 2 * size + size, 6 + 1, 6 + 1, 6 + 2), (whole.Passed, renamed.Passed, keyed.Passed, moved.Passed));
+            Assert.Equal("t:Load", moved.Edges.Single(edge => edge.Kind == CodeEdgeKinds.Uses).From);
+        }
+    }
+
+    /// <summary>The first reader of a data file, its read made in its member <c>Load</c>.</summary>
+    private static CodeGraphFile Loader { get; } = new("r0.t", "t", Extract([Member("Load", 0)]) with { Literals = [new ExtractLiteral("d0.json", [new ExtractLiteralPlace(1) { Node = "t:Load" }])] });
+
+    /// <summary>
+    /// A link made again joins again the nodes that read a directory where a document came into it or went from it, by the
+    /// places below the directory the join keeps, however many other files the tree holds: in trees of ten, twenty and thirty
+    /// files besides a node reading the directory <c>cfg</c> and a document there of one key, a second document come there
+    /// makes its own six parts and the keys' join of the node that reads the directory alone, a doubt of the new key come; and
+    /// gone again, the same, the doubt gone - each link the whole link of its tree; a whole link makes the six of every file
+    /// and the keys' join of the one node that reads.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsAgainTheNodesThatReadADirectory_WhereADocumentCameOrWentBelowIt_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            var reader = new CodeGraphFile("r.t", "t", new FileExtract([]) { Literals = [new ExtractLiteral("cfg/", [new ExtractLiteralPlace(1)])] });
+            CodeGraphFile[] tree = [reader, Document("cfg/a.json", "Timeout"), .. Enumerable.Range(0, size).Select(at => new CodeGraphFile($"f{at}.t", "t", new FileExtract([])))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var came = ChangeMade(whole, [Document("cfg/b.json", "Retries")], [], [.. tree, Document("cfg/b.json", "Retries")]);
+            var gone = ChangeMade(came, [], ["cfg/b.json"], tree);
+
+            string[][] expected = [["json:cfg/a.json#Timeout"], ["json:cfg/a.json#Timeout", "json:cfg/b.json#Retries"], ["json:cfg/a.json#Timeout"]];
+            string[][] made = [Doubted(whole), Doubted(came), Doubted(gone)];
+            Assert.Equal(expected, made);
+            Assert.Equal((6 * (size + 2) + 1, 6 + 1, 6 + 1), (whole.Passed, came.Passed, gone.Passed));
+        }
+    }
+
+    /// <summary>
+    /// A link made again joins again a read that binds a document to a type where the type it binds came or went in another
+    /// file, the document's keys below the place it binds none: bound to the type, the read doubts none of the document's
+    /// keys; the type renamed in its own file, the read binds nothing and doubts the document's key; and named back, it
+    /// doubts none again - each link the whole link of its tree.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsAgainARead_WhereTheTypeItBindsCameOrWentInAnotherFile()
+    {
+        var reader = new CodeGraphFile("reader.t", "t", Extract([Member("app.Read", 0)]) with
+        {
+            References = [new ExtractReference("t:app.Read", CodeEdgeKinds.References, "Payments", 1)],
+            Literals = [new ExtractLiteral("settings.json", [new ExtractLiteralPlace(1) { Node = "t:app.Read", Binds = new ExtractBinding(0) { Under = "Payments" } }])],
+            Scopes = [Open("app")],
+        });
+        CodeGraphFile[] bound = [reader, Document("settings.json", "Other"), Types("Payments")];
+        CodeGraphFile[] unbound = [reader, Document("settings.json", "Other"), Types("Billing")];
+
+        var whole = CodeGraphLinker.Link(bound, TreeRoots.Any);
+        var renamed = ChangeMade(whole, [Types("Billing")], [], unbound);
+        var back = ChangeMade(renamed, [Types("Payments")], [], bound);
+
+        string[][] expected = [[], ["json:settings.json#Other"], []];
+        string[][] made = [Doubted(whole), Doubted(renamed), Doubted(back)];
+        Assert.Equal(expected, made);
+
+        static CodeGraphFile Types(string type) => new("types.t", "t", Extract([Type($"app.{type}")]) with { Scopes = [Open("app")] });
+    }
+
+    /// <summary>
+    /// A link made again gives the <c>uses</c> edge from a member a read binds a document's key to the line the member stands
+    /// at now: a line put in above the member in the bound type's file - its declarations as they were, the reader and the
+    /// document untouched - moves the edge to the member's new line, as the whole link of the tree has it. The line is the
+    /// member's file's to say, read under that file's key, so a change of that file alone joins the keys again.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_GivesTheUsesEdgeOfABoundMember_TheLineTheMemberStandsAtNow()
+    {
+        var reader = new CodeGraphFile("reader.t", "t", Extract([Member("app.Read", 0)]) with
+        {
+            References = [new ExtractReference("t:app.Read", CodeEdgeKinds.References, "Settings", 1)],
+            Literals = [new ExtractLiteral("appsettings.json", [new ExtractLiteralPlace(1) { Node = "t:app.Read", Binds = new ExtractBinding(0) }])],
+            Scopes = [Open("app")],
+        });
+        CodeGraphFile[] tree = [Document("appsettings.json", "Timeout"), reader, Settings(5)];
+
+        var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+        var moved = ChangeMade(whole, [Settings(6)], [], [tree[0], reader, Settings(6)]);
+
+        string[][] expected = [["t:app.Settings.Timeout json:appsettings.json#Timeout 5"], ["t:app.Settings.Timeout json:appsettings.json#Timeout 6"]];
+        string[][] made = [Uses(whole), Uses(moved)];
+        Assert.Equal(expected, made);
+
+        static CodeGraphFile Settings(int line) => new("settings.t", "t", Extract([Type("app.Settings"), Value("app.Settings.Timeout", "int") with { Start = line, End = line }]) with { Scopes = [Open("app")] });
+        static string[] Uses(CodeGraphLinked linked) => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => $"{edge.From} {edge.To} {edge.Line}")];
+    }
+
+    /// <summary>
+    /// A link made again under naming policies other than those of the link it is made from is the whole link under them: a
+    /// bound document's key the old policies named no member by joins the member the new ones name, with no file changed and
+    /// with one changed apart from the three - the memory keeps the policies it was made under (<c>LinkMemory.KeyNaming</c>),
+    /// and nothing of a link made under others is kept but the tree it read.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainUnderOtherNamingPolicies_IsTheWholeLinkUnderThem()
+    {
+        var reader = new CodeGraphFile("reader.t", "t", Extract([Member("app.Read", 0)]) with
+        {
+            References = [new ExtractReference("t:app.Read", CodeEdgeKinds.References, "Settings", 1)],
+            Literals = [new ExtractLiteral("appsettings.json", [new ExtractLiteralPlace(1) { Node = "t:app.Read", Binds = new ExtractBinding(0) }])],
+            Scopes = [Open("app")],
+        });
+        var settings = new CodeGraphFile("settings.t", "t", Extract([Type("app.Settings"), Value("app.Settings.TimeoutSeconds", "int")]) with { Scopes = [Open("app")] });
+        CodeGraphFile[] tree = [Document("appsettings.json", "timeout_seconds"), reader, settings];
+        IReadOnlyList<string> snake = [CodebaseGraphShape.SnakeCase];
+        var other = File("other.t", [Member("Other", 0)]);
+
+        var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+        var same = CodeGraphLinker.RelinkChange(whole, [], [], TreeRoots.Any, snake);
+        var changed = CodeGraphLinker.RelinkChange(whole, [other], [], TreeRoots.Any, snake);
+
+        Assert.Empty(Uses(whole));
+        Same(CodeGraphLinker.Link(tree, TreeRoots.Any, snake), same);
+        Same(CodeGraphLinker.Link([.. tree, other], TreeRoots.Any, snake), changed);
+        Assert.Equal(["t:app.Settings.TimeoutSeconds json:appsettings.json#timeout_seconds"], Uses(same));
+
+        static string[] Uses(CodeGraphLinked linked) => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => $"{edge.From} {edge.To}")];
+    }
+
+    /// <summary>A JSON document at <paramref name="path"/> holding the keys <paramref name="keys"/>, each at its top.</summary>
+    private static CodeGraphFile Document(string path, params string[] keys)
+        => new(path, "json", Extract([.. keys.Select(key => new ExtractNode($"json:{path}#{key}", CodeNodeKinds.Member, key, key, 1, 1, key) { SubKind = CodeSubKinds.Key })]));
+
+    /// <summary>The keys each <c>uses</c> edge in doubt of <paramref name="linked"/> reaches, in ordinal order.</summary>
+    private static string[] Doubted(CodeGraphLinked linked)
+        => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.Confidence == CodeConfidences.Doubted).Select(edge => edge.To).Order(StringComparer.Ordinal)];
+
+    /// <summary>A project at <c>tool/tool.proj</c> that declares the key <paramref name="key"/> of its assembly's metadata.</summary>
+    private static CodeGraphFile MetadataProject(string key) => new("tool/tool.proj", "msbuild", Extract(
+    [
+        new ExtractNode("msbuild:tool/tool.proj", CodeNodeKinds.Project, "tool.proj", "tool/tool.proj", 1, 3, "tool.proj"),
+        new ExtractNode($"msbuild:tool/tool.proj#{key}", CodeNodeKinds.Member, key, key, 2, 2, key) { SubKind = CodeSubKinds.Key, Parent = "msbuild:tool/tool.proj" },
+    ]));
+
+    /// <summary>
+    /// A link made again joins again the parts of the names its change reaches alone, however many the tree holds: in trees
+    /// of ten, twenty and thirty types, each of two parts in files of their own, one part's file given a member makes that
+    /// file's six parts and its name's <c>partOf</c> edges alone, the part no longer one makes those alone too, and the
+    /// file declaring two parts of a name come in its place makes its six and the edges of both names.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsThePartsOfTheNamesItsChangeReaches_HoweverManyTheTreeHolds()
+    {
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            static CodeGraphFile Other(int at, bool part, params ExtractNode[] more) => File($"p{at}b.t", [Type($"P{at}") with { Part = part, Id = $"t:P{at}~b" }, .. more]);
+            CodeGraphFile[] tree = [.. Enumerable.Range(1, size).SelectMany(at => (CodeGraphFile[])[File($"p{at}a.t", [Type($"P{at}") with { Part = true }]), Other(at, true)])];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var grown = ChangeMade(whole, [Other(1, true, Member("P1.Go", 0))], [], [tree[0], Other(1, true, Member("P1.Go", 0)), .. tree[2..]]);
+            var parted = ChangeMade(whole, [Other(1, false)], [], [tree[0], Other(1, false), .. tree[2..]]);
+            var named = File("p1b.t", [Type("Q1") with { Part = true, Id = "t:Q1~b" }, Type("Q1") with { Part = true, Id = "t:Q1~c" }]);
+            var renamed = ChangeMade(whole, [named], [], [tree[0], named, .. tree[2..]]);
+
+            Assert.Equal((size, size, size - 1, size), (PartsOf(whole), PartsOf(grown), PartsOf(parted), PartsOf(renamed)));
+            Assert.Equal((6 * 2 * size + size, 6 + 1, 6 + 1, 6 + 2), (whole.Passed, grown.Passed, parted.Passed, renamed.Passed));
+        }
+
+        static int PartsOf(CodeGraphLinked linked) => linked.Edges.Count(edge => edge.Kind == CodeEdgeKinds.PartOf);
+    }
+
+    /// <summary>
+    /// A link made again joins again a Blazor component and its code-behind where the code-behind changed, or a part of the
+    /// code-behind's name came in a third file: the component's part is a part of the code-behind's while the two share
+    /// their name, whatever namespaces they are in, and of none once the code-behind's type is named otherwise; and a part
+    /// whose id comes first, in another file, is the one both others are parts of - the passes' memory holding at each
+    /// change what the whole link of the tree holds.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_JoinsAComponentAndItsCodeBehindAgain_WhereTheCodeBehindChanged()
+    {
+        static CodeGraphFile Behind(string name) => File("Cart.razor.cs", [Type($"App.{name}") with { Part = true }]);
+        var component = File("Cart.razor", [Type("Shop.Cart") with { Part = true }]);
+        var extra = File("Extra.cs", [Type("App.Cart") with { Part = true, Id = "t:A.Cart" }]);
+        var linked = CodeGraphLinker.Link([component, Behind("Cart")], TreeRoots.Any);
+        List<string[]> joined = [];
+
+        foreach (var (name, third) in ((string, bool)[])[("Basket", false), ("Cart", false), ("Basket", false), ("Cart", false), ("Cart", true)])
+        {
+            CodeGraphFile[] tree = [component, Behind(name), .. third ? (CodeGraphFile[])[extra] : []];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            linked = MadeAgain(linked, tree);
+
+            joined.Add([.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.PartOf).Select(edge => $"{edge.From} {edge.To} {edge.Confidence}")]);
+            Assert.Equal((whole.Memory!.Passes.Reads.Pairs.Count(), whole.Memory.Passes.Readers.Parts), (linked.Memory!.Passes.Reads.Pairs.Count(), linked.Memory.Passes.Readers.Parts));
+        }
+
+        string[] paired = [$"t:Shop.Cart t:App.Cart {CodeConfidences.Unique}"];
+        string[][] expected = [[], paired, [], paired, [$"t:App.Cart t:A.Cart {CodeConfidences.Exact}", $"t:Shop.Cart t:A.Cart {CodeConfidences.Unique}"]];
+        Assert.Equal(expected, joined);
+    }
+
+    /// <summary>
+    /// The parts of a group of many names - a component's and each part its code-behind declares of the component's name, in
+    /// a namespace of its own - are walked once a link, however many names the group holds: the link of a hundred, two
+    /// hundred and three hundred such parts takes steps in proportion, each name's edges made from the one walk.
+    /// </summary>
+    [Fact]
+    public void ThePartsOfAGroupOfManyNames_AreWalkedOnceALink()
+    {
+        LinearWork.Holds(
+            names =>
+            {
+                CodeGraphFile[] tree = [File("Cart.razor", [Type("Shop.Cart") with { Part = true }]), File("Cart.razor.cs", [.. Enumerable.Range(0, names).Select(at => Type($"N{at}.Cart") with { Part = true })])];
+                return () => Assert.Equal(names, CodeGraphLinker.Link(tree, TreeRoots.Any).Edges.Count(edge => edge.Kind == CodeEdgeKinds.PartOf));
+            },
+            100,
+            "the parts of a group of many names");
+    }
+
+    /// <summary>
+    /// A link made again dispatches again a type derived from one whose bases moved in another file, and a type given its
+    /// first base: where C comes to implement an interface and D, in a file of its own, inherits C, the members of both
+    /// answer the interface's once C implements it and neither once it no longer does - the passes' memory holding at each
+    /// change what the whole link of the tree holds, none of a type with no base left.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_DispatchesAgainATypeDerivedFromOneWhoseBasesMovedInAnotherFile()
+    {
+        var face = File("i.t", [Type("I"), Member("I.Run", 0)]);
+        var derived = File("d.t", [Type("D"), Member("D.Run", 0)], [Ref("D", CodeEdgeKinds.Inherits, "C")]);
+        var plain = File("c.t", [Type("C"), Member("C.Run", 0)]);
+        var implementing = File("c.t", [Type("C"), Member("C.Run", 0)], [Ref("C", CodeEdgeKinds.Implements, "I")]);
+        var linked = CodeGraphLinker.Link([face, plain, derived], TreeRoots.Any);
+        List<string[]> answered = [];
+
+        foreach (var made in (CodeGraphFile[])[implementing, plain, implementing])
+        {
+            CodeGraphFile[] tree = [face, made, derived];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            linked = MadeAgain(linked, tree);
+
+            answered.Add([.. linked.Edges.Where(edge => edge is { From: "t:I.Run", Kind: CodeEdgeKinds.Dispatches }).Select(edge => edge.To)]);
+            Assert.Equal((whole.Memory!.Passes.Reads.Pairs.Count(), whole.Memory.Passes.Readers.Parts), (linked.Memory!.Passes.Reads.Pairs.Count(), linked.Memory.Passes.Readers.Parts));
+        }
+
+        string[][] expected = [["t:C.Run", "t:D.Run"], [], ["t:C.Run", "t:D.Run"]];
+        Assert.Equal(expected, answered);
+    }
+
+    /// <summary>
+    /// An edge the compilers of two files say - a type's parts in each - is made once, at the line of the one first in the
+    /// paths' order; a link made again where that file goes, or no longer says it, makes it at the other's line, and where it
+    /// says it again, at its own - the other file touched by none of those changes - as the whole link of each tree does.
+    /// </summary>
+    [Fact]
+    public void AnEdgeTwoFilesSay_IsMadeAtTheLineOfTheFirst_AndAtTheOthersOnceTheFirstNoLongerSaysIt()
+    {
+        CodeGraphFile Saying(string path, int? line)
+        {
+            var file = File(path, []);
+            return file with { Extract = file.Extract! with { Edges = line is { } at ? [new ExtractEdge("t:I.Go", "t:C.Go", CodeEdgeKinds.Dispatches, at)] : [] } };
+        }
+
+        IEnumerable<int> Lines(CodeGraphLinked linked) => linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Dispatches, From: "t:I.Go", To: "t:C.Go" }).Select(edge => edge.Line);
+
+        var declared = File("d.t", [Type("I"), Member("I.Go", 0), Type("C"), Member("C.Go", 0)]);
+        var (first, second, quiet) = (Saying("a.t", 3), Saying("b.t", 7), Saying("a.t", null));
+        var whole = CodeGraphLinker.Link([first, second, declared], TreeRoots.Any);
+
+        var gone = ChangeMade(whole, [], ["a.t"], [second, declared]);
+        var silent = ChangeMade(whole, [quiet], [], [quiet, second, declared]);
+        var again = ChangeMade(silent, [first], [], [first, second, declared]);
+
+        Assert.Equal((int[])[3], Lines(whole));
+        Assert.Equal((int[])[7], Lines(gone));
+        Assert.Equal((int[])[7], Lines(silent));
+        Assert.Equal((int[])[3], Lines(again));
+    }
+
+    /// <summary>
+    /// A member only generated code declares is a node of its own while an edge names it, whichever file says that edge: a call
+    /// a compiler bound to it, an edge said from it to what answers it, by a file's own code or by a project's - the edges
+    /// joined at that one node however each file came. A link made again of the answer's file alone joins it to the call
+    /// linked before, as the whole link of the tree does; where the call's file goes the node stays for the answers' edges,
+    /// and where no file says any, it is gone.
+    /// </summary>
+    [Fact]
+    public void AGeneratedMember_IsANodeWhileAnEdgeNamesIt_JoiningACallAndAnAnswerWhicheverFileSaysEither()
+    {
+        var id = CodeGraphGeneratedMember.Of("Lib", "M:Lib.IGo.Go");
+        var use = File("use.t", [Member("Run", 0)], [Call("Run", "Go", 0) with { Targets = [id] }]);
+        var answer = File("go.t", [Member("Go", 0)]);
+        answer = answer with { Extract = answer.Extract! with { Edges = [new ExtractEdge(id, "t:Go", CodeEdgeKinds.Dispatches, 1)] } };
+        var made = File("made.t", [Member("Help", 0)]);
+        made = made with { Extract = made.Extract! with { Built = new ExtractBuilt("t", [], []) { Edges = [new ExtractEdge(id, "t:Help", CodeEdgeKinds.Calls, 1)] } } };
+        IEnumerable<string> Joined(CodeGraphLinked linked)
+            => linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Generated).Select(symbol => $"{symbol.Id} [{string.Join(", ", symbol.Paths)}]")
+                .Concat(linked.Edges.Where(edge => edge.From == id || edge.To == id).Select(edge => $"{edge.From} {edge.Kind} {edge.To}").Order(StringComparer.Ordinal).Reverse());
+        var called = CodeGraphLinker.Link([use, made], TreeRoots.Any);
+
+        var joined = ChangeMade(called, [answer], [], [use, made, answer]);
+        var answered = ChangeMade(joined, [], ["use.t"], [made, answer]);
+        var none = ChangeMade(answered, [], ["go.t", "made.t"], []);
+
+        Assert.Equal([$"{id} []", $"t:Run {CodeEdgeKinds.Calls} {id}", $"{id} {CodeEdgeKinds.Calls} t:Help"], Joined(called));
+        Assert.Equal([$"{id} []", $"t:Run {CodeEdgeKinds.Calls} {id}", $"{id} {CodeEdgeKinds.Dispatches} t:Go", $"{id} {CodeEdgeKinds.Calls} t:Help"], Joined(joined));
+        Assert.Equal([$"{id} []", $"{id} {CodeEdgeKinds.Dispatches} t:Go", $"{id} {CodeEdgeKinds.Calls} t:Help"], Joined(answered));
+        Assert.Empty(Joined(none));
+    }
+
+    /// <summary>
+    /// What a prototype declares follows the body another file declares: a link made again where that body takes other
+    /// arguments no longer declares it, and where it takes the prototype's again, or goes, declares it again or no longer -
+    /// the prototype's file touched by none of those changes - as the whole link of each tree does.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_DeclaresAPrototypeAgain_WhereItsBodyChangedInAnotherFile()
+    {
+        var header = File("a.h", [Member("Run", 0) with { Prototype = true }]);
+        CodeGraphFile Body(int arity) => File("b.c", [Member("Run", arity) with { Id = "t:Run~2" }]);
+        IEnumerable<CodeEdge> Declared(CodeGraphLinked linked) => linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Declares);
+        CodeEdge[] declares = [Edge("t:Run", "t:Run~2", CodeEdgeKinds.Declares, CodeConfidences.Unique)];
+
+        var whole = CodeGraphLinker.Link([header, Body(0)], TreeRoots.Any);
+        var other = MadeAgain(whole, [header, Body(1)]);
+        var back = MadeAgain(other, [header, Body(0)]);
+        var gone = ChangeMade(back, [], ["b.c"], [header]);
+
+        Assert.Equal(declares, Declared(whole));
+        Assert.Empty(Declared(other));
+        Assert.Equal(declares, Declared(back));
+        Assert.Empty(Declared(gone));
+    }
+
+    /// <summary>
+    /// A link's edges stand in one order - by the id each leaves, then the id it reaches, its kind and its line - whatever
+    /// found them and in what order: a file's declarations' edges, and the calls its member makes in the order it writes
+    /// them, are listed by their ends; and a link made again from one that held the calls the other way lists them alike.
+    /// </summary>
+    [Fact]
+    public void ALinksEdges_StandInOneOrder_WhateverFoundThemFirst()
+    {
+        var declared = File("b.t", [Member("Zeta", 0), Member("Beta", 0)]);
+        var calls = File("a.t", [Member("Go", 0)], [Call("Go", "Zeta", 0), Call("Go", "Beta", 0)]);
+        var linked = CodeGraphLinker.Link([calls, declared], TreeRoots.Any);
+        (string From, string To, string Kind)[] ordered =
+        [
+            ("file:a.t", "t:Go", CodeEdgeKinds.Contains),
+            ("file:b.t", "t:Beta", CodeEdgeKinds.Contains),
+            ("file:b.t", "t:Zeta", CodeEdgeKinds.Contains),
+            ("t:Go", "t:Beta", CodeEdgeKinds.Calls),
+            ("t:Go", "t:Zeta", CodeEdgeKinds.Calls),
+        ];
+
+        Assert.Equal(ordered, linked.Edges.Select(edge => (edge.From, edge.To, edge.Kind)));
+
+        var turned = File("a.t", [Member("Go", 0)], [Call("Go", "Beta", 0), Call("Go", "Zeta", 0)]);
+        Assert.Equal(ordered, MadeAgain(CodeGraphLinker.Link([turned, declared], TreeRoots.Any), [calls, declared]).Edges.Select(edge => (edge.From, edge.To, edge.Kind)));
+    }
+
+    /// <summary>
+    /// What a file's references found is taken again where what it asks of a declaration they found changed, though nothing
+    /// the file holds did: a type named only to read a constant through it gives no edge of its own, and once the constant
+    /// is a static field in the other file - or the static field a constant again - the link made again of that change alone
+    /// names the type, or no longer does, as the whole link of the tree does.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_TakesAgainAUseOfATypeForItsConstants_WhereTheConstantChangedInAnotherFile()
+    {
+        CodeGraphFile Rules(string modifier) => File("rules.t", [Type("Rules"), Value("Rules.Mask", "int") with { Modifiers = [modifier] }]);
+        var use = File("use.t", [Member("Go", 0)], [Ref("Go", CodeEdgeKinds.Uses, "Rules"), Ref("Go", CodeEdgeKinds.Uses, "Mask") with { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type) { Link = 0 } }]);
+        var (constant, field) = (Rules(CodeModifiers.Constant), Rules(CodeModifiers.Static));
+        IEnumerable<string> Used(CodeGraphLinked linked) => linked.Edges.Where(edge => edge is { From: "t:Go", Kind: CodeEdgeKinds.Uses }).Select(edge => edge.To);
+        var whole = CodeGraphLinker.Link([use, constant], TreeRoots.Any);
+
+        var named = ChangeMade(whole, [field], [], [use, field]);
+        var again = ChangeMade(named, [constant], [], [use, constant]);
+
+        Assert.Equal(["t:Rules.Mask"], Used(whole));
+        Assert.Equal(["t:Rules", "t:Rules.Mask"], Used(named));
+        Assert.Equal(["t:Rules.Mask"], Used(again));
+    }
+
+    /// <summary>
+    /// A reference a compiler bound is found again where what declares what it was bound to comes, changes or goes in another
+    /// file, though its own file did not: bound to what no file holds it makes no edge; once a file declares it a type, the
+    /// link made again of that change alone makes the call an instantiation of it; once the file makes it a member, a call of
+    /// it; and once the file is gone, no edge again - each as the whole link of the tree does.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_FindsAgainABoundReference_WhereWhatItWasBoundToChangedInAnotherFile()
+    {
+        var use = File("use.t", [Member("Go", 0)], [Call("Go", "Make", 0) with { Targets = ["t:Make"] }]);
+        var (type, member) = (File("make.t", [Type("Make")]), File("make.t", [Member("Make", 0)]));
+        IEnumerable<(string To, string Kind)> Made(CodeGraphLinked linked) => linked.Edges.Where(edge => edge.From == "t:Go").Select(edge => (edge.To, edge.Kind));
+        var unplaced = CodeGraphLinker.Link([use], TreeRoots.Any);
+
+        var placed = ChangeMade(unplaced, [type], [], [type, use]);
+        var changed = ChangeMade(placed, [member], [], [member, use]);
+        var gone = ChangeMade(changed, [], ["make.t"], [use]);
+
+        Assert.Equal([], Made(unplaced));
+        Assert.Equal([("t:Make", CodeEdgeKinds.Instantiates)], Made(placed));
+        Assert.Equal([("t:Make", CodeEdgeKinds.Calls)], Made(changed));
+        Assert.Equal([], Made(gone));
+    }
+
+    /// <summary>
+    /// What a link's memory keeps of what its findings read is what the findings it holds read, however many changes came
+    /// before: after ten, twenty and thirty links each made again from the one before, each taking out of one file or giving
+    /// it back what another's call finds - that call found again each time, its finding before let go of - the memory holds
+    /// as many parts of reads. A memory that kept what a finding let go of read would grow with the history of changes.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainAndAgain_KeepsWhatItsFindingsRead_HoweverManyChangesCameBefore()
+    {
+        var (declares, declaresNot) = (File("b.t", [Type("B"), Member("B.Area", 0)]), File("b.t", [Type("B")]));
+        var made = File("d.t", [Type("D"), Member("D.Go", 0)], [Ref("D", CodeEdgeKinds.Inherits, "B"), Call("D.Go", "Area", 0)]);
+        var parts = new List<int>();
+
+        foreach (var changes in (int[])[10, 20, 30])
+        {
+            var linked = CodeGraphLinker.Link([declares, made], TreeRoots.Any);
+
+            for (var change = 1; change <= changes; change++)
+            {
+                linked = MadeAgain(linked, [change % 2 == 0 ? declares : declaresNot, made]);
+            }
+
+            parts.Add(linked.Memory!.Reads.Parts);
+        }
+
+        Assert.Equal([parts[0], parts[0], parts[0]], parts);
+    }
+
+    /// <summary>
+    /// A link made for its lookups alone, as a whole sync makes it, indexes nothing of what its findings and passes read, which only a link
+    /// made from it asks: made then, once, and that link is the one made from a link that held it. Red where every sync, which ends with no
+    /// such link, makes and holds it for none.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeForItsLookupsAlone_IndexesWhatItRead_OnlyForALinkMadeFromIt()
+    {
+        var (declares, declaresNot) = (File("b.t", [Type("B"), Member("B.Area", 0)]), File("b.t", [Type("B")]));
+        var made = File("d.t", [Type("D"), Member("D.Go", 0)], [Ref("D", CodeEdgeKinds.Inherits, "B"), Call("D.Go", "Area", 0)]);
+        var held = CodeGraphLinker.Link([declares, made], TreeRoots.Any);
+        var whole = CodeGraphLinker.Whole([declares, made], TreeRoots.Any, null, indexed: false);
+
+        Assert.True(held.Memory!.Indexed);
+        Assert.Equal(held.Edges, whole.Edges);
+        Assert.False(whole.Memory!.Indexed);
+        Assert.Null(whole.Memory.Passes.Indexed);
+        Assert.NotEmpty(whole.Memory.Findings);
+
+        var again = CodeGraphLinker.Relink(whole, [declaresNot, made], TreeRoots.Any);
+
+        Assert.Equal(CodeGraphLinker.Relink(held, [declaresNot, made], TreeRoots.Any).Edges, again.Edges);
+        Assert.Equal(held.Memory.Reads.Parts, whole.Memory.Reads.Parts);
+        Assert.Equal(held.Memory.Passes.Readers.Parts, whole.Memory.Passes.Readers.Parts);
+        Assert.True(whole.Memory.Indexed);
+        Assert.NotNull(again.Memory!.Passes.Indexed);
+        Assert.NotEqual(0, again.Memory.Reads.Parts);
+    }
+
+    /// <summary>
+    /// A link made again that runs fewer rounds of the bases than the one it is made from leaves what a base's reference
+    /// found in the rounds it did not run to none made from it: T3 inherits the type nested in T2's base, T2 the one nested
+    /// in T1's, so T3's base is found in the third round; T1 made to inherit a type that nests none ends the bases a round
+    /// after the first, T3's reference not looked at, for nothing it read moved - but the call T3's member makes into its
+    /// base found again, for T3's bases moved in a round that link did not run: no base holds what it names now, so it names
+    /// it by the name alone, a doubt, as the whole link of the tree does; and a link made from that one, given a chain
+    /// of its own that runs three rounds, finds T3's base nowhere, as the whole link of its tree does - where it would take
+    /// what T3 found in the third round of the first link, had the second kept it.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainFromOneThatRanFewerRounds_FindsTheBasesOfTheTreeAsItStands()
+    {
+        static CodeGraphFile Typed(string path, string type, string? name = null, string? through = null) => File(
+            path,
+            [Type(type)],
+            name is null ? [] : [Ref(type, CodeEdgeKinds.Inherits, name) with { Qualifier = through is null ? null : Named(through) }],
+            [Open("app")]);
+
+        var deepest = Typed("t3.t", "app.T3", "N", "T2");
+        CodeGraphFile[] chain =
+        [
+            File("deep.t", [Type("app.T0"), Type("app.T0.N"), Type("app.T0.N.N"), Member("app.T0.N.N.Deep", 0) with { Parent = "t:app.T0.N.N" }, Type("app.X")], scopes: [Open("app")]),
+            Typed("t1.t", "app.T1", "T0"), Typed("t2.t", "app.T2", "N", "T1"),
+            deepest with
+            {
+                Extract = deepest.Extract! with
+                {
+                    Nodes = [.. deepest.Extract.Nodes, Member("app.T3.Go", 0) with { Parent = "t:app.T3" }],
+                    References = [.. deepest.Extract.References, Call("app.T3.Go", "Deep", 0) with { Line = 2 }],
+                },
+            },
+        ];
+        var other = Typed("t1.t", "app.T1", "X");
+        CodeGraphFile[] own = [File("uu.t", [Type("app.U0"), Type("app.U0.M")], scopes: [Open("app")]), Typed("u1.t", "app.U1", "U0"), Typed("u2.t", "app.U2", "M", "U1")];
+
+        var whole = CodeGraphLinker.Link(chain, TreeRoots.Any);
+        var fewer = ChangeMade(whole, [other], [], [chain[0], other, .. chain[2..]]);
+        var more = ChangeMade(fewer, own, [], [chain[0], other, .. chain[2..], .. own]);
+        var call = new CodeEdge("t:app.T3.Go", "t:app.T0.N.N.Deep", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact);
+
+        // The edges are compared whole, as sure as each is: a link's edges are kept in the one order of edges, by place, so a
+        // set's own look of one would find an edge of its place however sure it is.
+        Assert.Equal([Edge("t:app.T3", "t:app.T0.N.N", CodeEdgeKinds.Inherits, CodeConfidences.Exact)], whole.Edges.Where(edge => edge is { From: "t:app.T3", Kind: CodeEdgeKinds.Inherits }));
+        Assert.Equal([call], whole.Edges.Where(edge => edge.From == call.From));
+        Assert.DoesNotContain(fewer.Edges, edge => edge is { From: "t:app.T3", Kind: CodeEdgeKinds.Inherits });
+
+        // With no base that holds it, the call names its member by the name alone, a doubt, as the whole link of the tree has it.
+        Assert.Equal([call with { Confidence = CodeConfidences.Doubted }], fewer.Edges.Where(edge => edge.From == call.From));
+        Assert.DoesNotContain(more.Edges, edge => edge is { From: "t:app.T3", Kind: CodeEdgeKinds.Inherits });
+        Assert.True(fewer.Memory!.Rounds.Count < whole.Memory!.Rounds.Count && fewer.Memory.Rounds.Count < more.Memory!.Rounds.Count);
+    }
+
+    /// <summary>
+    /// A link made again by its change alone - the files come or changed, the paths gone - reads into its tree the files the
+    /// change gave and no other, however many the tree holds: in trees of ten, twenty and thirty files beside three a
+    /// directory's scope is given to, one file changed is one read and one gone none; and a change of the scope that directory
+    /// names reads the file that names it and each file of its language under it whose scope its directory gives, three more,
+    /// whatever else the tree holds; the three gone are none read, and their directory is gone from the tree the memory keeps.
+    /// Each is the whole link of the tree as it then stands, as a link made again from every file of the tree is; a whole link
+    /// reads every file.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainByItsChange_ReadsTheFilesTheChangeReaches_HoweverManyTheTreeHolds()
+    {
+        static CodeGraphFile Names(string scope) => File("Shop/_Imports.t", [], imports: [Import(CodeImportForms.Directory, scope) with { Namespace = true }]);
+
+        static CodeGraphFile Page(int at)
+        {
+            var page = File($"Shop/Pages/P{at}.t", [Type($"Shop.Pages.P{at}"), Member($"Shop.Pages.P{at}.Show", 0)], [Call($"Shop.Pages.P{at}.Show", "Go", 0)]);
+            return page with { Extract = page.Extract! with { FolderScope = "Shop.Pages" } };
+        }
+
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] tree = [Names("Shop"), .. Enumerable.Range(0, 3).Select(Page), .. Enumerable.Range(0, size).Select(at => File($"Other/O{at}.t", [Member($"Go{at}", 0)], [Call($"Go{at}", "Go", 0)]))];
+            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            var changed = ChangeMade(whole, [File("Other/O0.t", [Member("Go", 0)])], [], [.. tree[..^size], File("Other/O0.t", [Member("Go", 0)]), .. tree[^(size - 1)..]]);
+            var gone = ChangeMade(whole, [], ["Other/O1.t"], [.. tree.Where(file => file.Path != "Other/O1.t")]);
+            var moved = ChangeMade(whole, [Names("Store")], [], [Names("Store"), .. tree[1..]]);
+            var emptied = ChangeMade(whole, [], ["Shop/Pages/P0.t", "Shop/Pages/P1.t", "Shop/Pages/P2.t"], [tree[0], .. tree[4..]]);
+
+            Assert.Equal((size + 4, 1, 0, 4, 0), (whole.Placed, changed.Placed, gone.Placed, moved.Placed, emptied.Placed));
+
+            // A directory whose every file went is gone from the tree the memory keeps, which holds the tree as it stands.
+            Assert.NotNull(whole.Memory!.Tree.Folder.Under("Shop/Pages/"));
+            Assert.Null(emptied.Memory!.Tree.Folder.Under("Shop/Pages/"));
+        }
+    }
+
+    /// <summary>
+    /// A link made again by its change is refused, naming the path, where the change gives two files one path, where it gives
+    /// a path both changed and gone, and where it takes out a path the tree does not hold - and where the link it is made from
+    /// keeps nothing for one made again: nothing is linked.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainByItsChange_IsRefused_WhereTheChangeDoesNotFitTheTree()
+    {
+        var linked = CodeGraphLinker.Link([File("a.t", [Member("Run", 0)])], TreeRoots.Any);
+
+        Assert.Equal("two files of the tree have the path 'b.t' (Parameter 'changed')", Assert.Throws<ArgumentException>(() => CodeGraphLinker.RelinkChange(linked, [File("b.t", []), File("b.t", [])], [], TreeRoots.Any)).Message);
+        Assert.Equal("the path 'a.t' is both given and gone (Parameter 'gone')", Assert.Throws<ArgumentException>(() => CodeGraphLinker.RelinkChange(linked, [File("a.t", [])], ["a.t"], TreeRoots.Any)).Message);
+        Assert.Equal("the path 'c.t' is gone from a tree that does not hold it (Parameter 'gone')", Assert.Throws<ArgumentException>(() => CodeGraphLinker.RelinkChange(linked, [], ["c.t"], TreeRoots.Any)).Message);
+        Assert.Equal("the link keeps nothing for one made again from it; link the whole tree (Parameter 'previous')", Assert.Throws<ArgumentException>(() => CodeGraphLinker.RelinkChange(linked with { Memory = null }, [], [], TreeRoots.Any)).Message);
+    }
+
+    /// <summary>
+    /// A whole root is taken out of the tree of addresses only where it was put in: one never put in - its address none the
+    /// tree holds, or one the tree holds by another root alone - and one taken out twice are a defect of what takes it out,
+    /// told, never passed over to leave a broken tree to the next link.
+    /// </summary>
+    [Fact]
+    public void AWholeRootNeverPutIn_IsRefusedWhereItIsTakenOut()
+    {
+        var put = new CodeGraphLinker.AddressRoot("x.org/v1", "s", Whole: true, Under: null, "s/a.t", 0);
+        var places = CodeGraphLinker.AddressPlaces.Empty.ToBuilder();
+        places.Put(put);
+
+        Assert.Equal("the whole root 'x.org/v2' of 's/b.t' is taken out of places it was never put in", Assert.Throws<InvalidOperationException>(() => places.Take(put with { Prefix = "x.org/v2", Path = "s/b.t" })).Message);
+        Assert.Equal("the whole root 'x.org/v1' of 's/b.t' is taken out of a place it was never put in", Assert.Throws<InvalidOperationException>(() => places.Take(put with { Path = "s/b.t" })).Message);
+
+        places.Take(put);
+
+        Assert.Equal("the whole root 'x.org/v1' of 's/a.t' is taken out of places it was never put in", Assert.Throws<InvalidOperationException>(() => places.Take(put)).Message);
+    }
+
+    /// <summary>
+    /// A whole walk of what a link keeps is a step each entry it goes through, however it is written: every pair of a table -
+    /// of the whole making and of the changes since - every list of a table of lists, every value of a set in no order and in
+    /// its order; so a whole walk taken where a link made again is held to the steps of its change is seen by the rows that
+    /// count them. Whether an ordered set holds any value, and its last, are read off its order, never a walk.
+    /// </summary>
+    [Fact]
+    public void AWholeWalkOfWhatALinkKeeps_IsAStepEachEntry_HoweverItIsWritten()
+    {
+        var table = KeptTable<string, int>.Whole(new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 1, ["b"] = 2, ["c"] = 3 }, StringComparer.Ordinal).ToBuilder();
+        table.Remove("a");
+        table.Set("d", 4);
+        var changed = table.ToImmutable();
+        var lists = KeptLists<string, int>.Whole(new Dictionary<string, List<int>>(StringComparer.Ordinal) { ["a"] = [1, 2], ["b"] = [3] }, StringComparer.Ordinal);
+        var set = KeptCounts<string>.Whole(["c", "a", "a", "b"], StringComparer.Ordinal, StringComparer.Ordinal);
+        var none = KeptCounts<string>.Whole([], StringComparer.Ordinal, StringComparer.Ordinal);
+
+        Assert.Equal(["b", "c", "d"], changed.Pairs.Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(5, DssHarness.Core.Work.Counted(() => _ = changed.Pairs.Count()));
+        Assert.Equal(5, DssHarness.Core.Work.Counted(() => _ = changed.Pairs.Any(pair => pair.Value > 4)));
+        Assert.Equal(2, DssHarness.Core.Work.Counted(() => _ = lists.Pairs.ToList()));
+        Assert.Equal(3, DssHarness.Core.Work.Counted(() => _ = set.Values.Where(value => value != "a").ToList()));
+        Assert.Equal(["a", "b", "c"], set.Ordered.ToArray());
+        Assert.Equal(3, DssHarness.Core.Work.Counted(() => _ = set.Ordered.Where(value => value != "a").ToList()));
+        Assert.Equal(1, DssHarness.Core.Work.Counted(() => _ = set.Ordered.First()));
+
+        var last = string.Empty;
+        Assert.Equal(0, DssHarness.Core.Work.Counted(() => Assert.True(set.TryLast(out last))));
+        Assert.Equal("c", last);
+        Assert.Equal(0, DssHarness.Core.Work.Counted(() => Assert.False(set.IsEmpty)));
+        Assert.True(none.IsEmpty);
+        Assert.False(none.TryLast(out _));
+        Assert.Equal("the set keeps no order", Assert.Throws<InvalidOperationException>(() => KeptCounts<string>.Whole(["a"]).IsEmpty).Message);
+    }
+
+    /// <summary>
+    /// What a link keeps while some owner holds it is held as often as it was put in, its coming and going told, and a take of
+    /// what was not put in - or of more than was - is a defect of what takes it out: refused alike by the set of what is held,
+    /// by the sums a link keeps, by a tree of names (how often a value's names come to a place), by a trie of dotted names,
+    /// by an output's edges at each confidence and by the projects' sums of the link's tables, never a count that reads as
+    /// held or a take passed over - one rule (<c>KeptCounts.Moved</c>), one message.
+    /// </summary>
+    [Fact]
+    public void ATakeOfWhatWasNotPutIn_IsRefusedAlike_WhereverALinkCountsWhatIsHeld()
+    {
+        var held = KeptCounts<string>.Whole(["a", "a", "b"], StringComparer.Ordinal, StringComparer.Ordinal).ToBuilder();
+
+        Assert.False(held.Remove("a"));
+        Assert.True(held.Add("c"));
+        Assert.False(held.Add("c", 2));
+        Assert.True(held.Remove("c", 3));
+        Assert.Equal("the count of 'b', 1, is taken out by 2: below none", Assert.Throws<InvalidOperationException>(() => held.Remove("b", 2)).Message);
+        Assert.Equal("the count of 'd', 0, is taken out by 1: below none", Assert.Throws<InvalidOperationException>(() => held.Remove("d")).Message);
+        Assert.Equal(["a", "b"], held.ToImmutable().Ordered.ToArray());
+        Assert.Equal(1, held.CountOf("b"));
+
+        var sums = KeptCounts.None.ToBuilder();
+        KeptCounts.Add(sums, "calls", 2);
+
+        Assert.Equal("the count of 'calls', 2, is taken out by 3: below none", Assert.Throws<InvalidOperationException>(() => KeptCounts.Add(sums, "calls", -3)).Message);
+        Assert.Equal(2, sums["calls"]);
+
+        // A value whose names come to a place twice is held there until taken out twice; one never put in there, or put in
+        // and taken out, is refused, whether the place stands or not.
+        var prefixes = KeptPrefixes.Empty.ToBuilder();
+        prefixes.Put(["a"], "x", static _ => { });
+        prefixes.Put(["a"], "x", static _ => { });
+        prefixes.Put(["a"], "y", static _ => { });
+        prefixes.Take(["a"], "x", static _ => { });
+
+        Assert.Equal(["x", "y"], prefixes.ToImmutable().Of(["a"], stands: false, static _ => { }).ToArray());
+        Assert.Equal("the count of '(0, a, z)', 0, is taken out by 1: below none", Assert.Throws<InvalidOperationException>(() => prefixes.Take(["a"], "z", static _ => { })).Message);
+
+        prefixes.Take(["a"], "x", static _ => { });
+        prefixes.Take(["a"], "y", static _ => { });
+
+        Assert.Empty(prefixes.ToImmutable().Of(["a"], stands: false, static _ => { }));
+        Assert.Equal("the count of '(0, a, x)', 0, is taken out by 1: below none", Assert.Throws<InvalidOperationException>(() => prefixes.Take(["a"], "x", static _ => { })).Message);
+
+        // A dotted name taken out more often than it was put in, or never put in where another passes.
+        var names = CodeGraphLinker.NameTrie.Empty.With((string[])["a.b", "a.b"], 1);
+
+        Assert.Equal("the count of 'a.c', 0, is taken out by 1: below none", Assert.Throws<InvalidOperationException>(() => names.With((string[])["a.c"], -1)).Message);
+        Assert.Equal("the count of 'a.b', 2, is taken out by 3: below none", Assert.Throws<InvalidOperationException>(() => names.With((string[])["a.b"], -3)).Message);
+        Assert.True(names.With((string[])["a.b"], -1).Next["a"].Next["b"].Named);
+
+        // A part that says, when it is taken out, an edge at a confidence it never gave it at: a defect of what takes it out.
+        List<CodeEdge> edges = [new("t:A.Go", "t:B.Run", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact)];
+        var owner = OutputOwner.ReferencesOf("a.t");
+        var output = KeptOutput.Whole([(owner, new OwnedOutput(edges, [], [], []))]).ToBuilder();
+        edges[0] = edges[0] with { Confidence = CodeConfidences.Unique };
+
+        Assert.Equal(
+            "the count of 'CodeEdge { From = t:A.Go, To = t:B.Run, Kind = calls, Line = 3, Confidence = unique }', 0, is taken out by 1: below none",
+            Assert.Throws<InvalidOperationException>(() => output.Replace(owner, null)).Message);
+
+        // A file the tables never counted, taken out as one that says what the projects compile against is not seen, or as a
+        // project that runs a generator.
+        var file = new CodeGraphFile("p/p.t", "t", new FileExtract([]));
+        var tables = CodeGraphLinker.LinkTables.Whole([]);
+        var untold = new CodeGraphLinker.FileTables(file, new CodeGraphLinker.LinkedId("file:p/p.t")) { ProjectsUntold = true };
+        var generating = new CodeGraphLinker.FileTables(file, new CodeGraphLinker.LinkedId("file:p/p.t")) { Project = new CodeProject("p/p.t", new FileExtract([])) { Generated = true } };
+
+        Assert.Equal("the count of 'ProjectsUntold', 0, is taken out by 1: below none", Assert.Throws<InvalidOperationException>(() => tables.Changed([(untold, null)])).Message);
+        Assert.Equal("the count of 'ProjectsGenerating', 0, is taken out by 1: below none", Assert.Throws<InvalidOperationException>(() => tables.Changed([(generating, null)])).Message);
+    }
+
+    /// <summary>
+    /// Each lookup of the files' join is read as the one read of the link's keys named for it, and every read of the join
+    /// stands for one lookup: the two lists are paired in one place (<c>CodeGraphLinker.ReadOf</c>), by name, never by their
+    /// order, so a lookup put in one and not the other, or two swapped, is told here.
+    /// </summary>
+    [Fact]
+    public void EachLookupOfTheFilesJoin_IsReadAsTheReadNamedForIt()
+    {
+        var lookups = Enum.GetValues<CodeFileJoin.Lookup>();
+        string[] named = [.. lookups.Select(lookup => $"Join{lookup}")];
+
+        string[] read = [.. lookups.Select(lookup => CodeGraphLinker.ReadOf(lookup).ToString())];
+        Assert.Equal(named, read);
+        Assert.Equal(named.Order(StringComparer.Ordinal), Enum.GetNames<CodeGraphLinker.Read>().Where(name => name.StartsWith("Join", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A link made again keeps the address roots of the files its change did not touch as the link it is made from left
+    /// them, and changes those of the files it touched alone, each at its place among every root: a reference read from a
+    /// file's own address reaches the first file, in its paths' order, whose address it makes as the tree stands - the next
+    /// where the first's address moved, none where the file at it went, the first again where it came back - and an address
+    /// no root's reaches any more leaves the tree of addresses, those still held kept. Each link is the whole link of its
+    /// tree, the files the change touched alone tabled.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_KeepsTheAddressRootsOfTheTreeAsItStands_ChangedByTheFilesItsChangeTouched()
+    {
+        static CodeGraphFile At(string path, string address, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new(address, path[(path.LastIndexOf('/') + 1)..]) { Whole = true }],
+                Imports = [.. references.Select(reference => Import(CodeImportForms.RelativeAddress, reference))],
+            });
+
+        static (string From, string To)[] Imported(CodeGraphLinked linked)
+            => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.To, StringComparer.Ordinal).Select(edge => (edge.From, edge.To))];
+
+        static int? Place(CodeGraphLinked linked, params string[] segments)
+        {
+            int? at = CodeGraphLinker.AddressPlaces.Top;
+
+            foreach (var segment in segments)
+            {
+                at = at is { } from ? linked.Memory!.Tables.Places.Down(from, segment) : null;
+            }
+
+            return at;
+        }
+
+        var a = At("s/a.t", "https://x.org/v1/a.t", "b.t", "../v2/c.t");
+        var (b, c, d) = (At("s/b.t", "https://x.org/v1/b.t"), At("t/c.t", "https://x.org/v2/c.t"), At("u/d.t", "https://x.org/v1/b.t"));
+        var whole = CodeGraphLinker.Link([a, b, c, d], TreeRoots.Any);
+
+        var moved = ChangeMade(whole, [At("s/b.t", "https://x.org/v3/b.t")], [], [a, At("s/b.t", "https://x.org/v3/b.t"), c, d]);
+        var gone = ChangeMade(moved, [], ["t/c.t"], [a, At("s/b.t", "https://x.org/v3/b.t"), d]);
+        var back = ChangeMade(gone, [b, c], [], [a, b, c, d]);
+
+        Assert.Equal([("file:s/a.t", "file:s/b.t"), ("file:s/a.t", "file:t/c.t")], Imported(whole));
+        Assert.Equal([("file:s/a.t", "file:t/c.t"), ("file:s/a.t", "file:u/d.t")], Imported(moved));
+        Assert.Equal([("file:s/a.t", "file:u/d.t")], Imported(gone));
+        Assert.Equal(Imported(whole), Imported(back));
+        Assert.Equal((1, 0, 2), (moved.Tabled, gone.Tabled, back.Tabled));
+
+        // The address of the file gone leaves the tree with it, up to the place another address passes; the others stand.
+        Assert.NotNull(Place(moved, "https:", "", "x.org", "v2", "c.t"));
+        Assert.Null(Place(gone, "https:", "", "x.org", "v2"));
+        Assert.NotNull(Place(gone, "https:", "", "x.org", "v1", "b.t"));
+        Assert.NotNull(Place(gone, "https:", "", "x.org", "v3", "b.t"));
+        Assert.Null(gone.Memory!.Tables.Places.EndOf("https://x.org/v2/c.t"));
+        Assert.NotNull(Place(back, "https:", "", "x.org", "v2", "c.t"));
+    }
+
+    /// <summary>
+    /// References read from a file's own address are each walked from the file's own place in the tree of addresses by its
+    /// own segments, never from the top of the address: a file at an address of a directory as many segments deep as it
+    /// holds references, each to a file of its own name in that directory - none beside the file itself - and those files
+    /// under one root of that directory, is linked in work linear in the references (<see cref="LinearWork.Holds"/>). Read
+    /// from the whole address, each reference would cost the address, and the work grow with the square of their count.
+    /// Each reference reaches its own file.
+    /// </summary>
+    [Fact]
+    public void ReferencesReadFromALongOwnAddress_AreEachWalkedFromTheFilesOwnPlace_InWorkLinearInTheirCount()
+    {
+        static string Directory(int many) => "https://example.com/" + string.Concat(Enumerable.Repeat("a/long/directory/", many));
+
+        static CodeGraphFile[] Tree(int many)
+            =>
+            [
+                new("roots.t", "t", new FileExtract([]) { AddressRoots = [new ExtractAddressRoot(Directory(many), "vendor")] }),
+                new("s/refs.t", "t", new FileExtract([])
+                {
+                    AddressRoots = [new(Directory(many) + "refs.t", "refs.t") { Whole = true }],
+                    Imports = [.. Enumerable.Range(0, many).Select(at => Import(CodeImportForms.RelativeAddress, $"t{at}.t"))],
+                }),
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"vendor/t{at}.t", "t", new FileExtract([]))),
+            ];
+
+        LinearWork.Holds(many => () => CodeGraphLinker.Link(Tree(many), TreeRoots.Any), 100, "references read from a long own address");
+
+        Assert.Equal(
+            [.. Enumerable.Range(0, 100).Select(at => ("file:s/refs.t", $"file:vendor/t{at}.t")).Order()],
+            CodeGraphLinker.Link(Tree(100), TreeRoots.Any).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To)).Order());
+    }
+
+    /// <summary>
+    /// A reference to another authority (<c>//host/..</c>) read from a file's own address is resolved as RFC 3986 resolves a
+    /// reference (section 5.2): the scheme the file's address has, the host and the path the reference's, its dot names taken
+    /// out - so a file at an https address reaches the https file at that host and path, and one at an http address the http
+    /// one, never the other.
+    /// </summary>
+    [Fact]
+    public void AReferenceToAnotherAuthority_ReachesTheFileAtItsHost_ByTheSchemeOfTheAddressItIsReadFrom()
+    {
+        static CodeGraphFile At(string path, string address, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new(address, path[(path.LastIndexOf('/') + 1)..]) { Whole = true }],
+                Imports = [.. references.Select(reference => Import(CodeImportForms.RelativeAddress, reference))],
+            });
+
+        var linked = CodeGraphLinker.Link(
+        [
+            At("s/a.t", "https://x.org/v1/a.t", "//y.org/v2/c.t", "//y.org/v2/../v3/./d.t"),
+            At("p/a.t", "http://x.org/v1/a.t", "//y.org/v2/c.t"),
+            At("s/c.t", "https://y.org/v2/c.t"), At("s/d.t", "https://y.org/v3/d.t"), At("p/c.t", "http://y.org/v2/c.t"),
+        ], TreeRoots.Any);
+
+        Assert.Equal(
+            [("file:p/a.t", "file:p/c.t"), ("file:s/a.t", "file:s/c.t"), ("file:s/a.t", "file:s/d.t")],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To)).Order());
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address is resolved against an absolute address alone, as RFC 3986 resolves a
+    /// reference (section 5.2): a schema at a web address that a package's name and an import map name too, and that names
+    /// itself by a name of no scheme as well, with a reference its segments cannot read (a backslash in a name) that comes
+    /// to no file, names nothing and the tree links; and so does a reference its segments read, with a root in the tree a
+    /// web address could begin with. Read from a name of no scheme, either would fail the whole link.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromAFilesOwnAddress_IsResolvedAgainstAnAbsoluteAddressAlone_NeverAPackagesName()
+    {
+        static CodeGraphFile Schema(string reference) => new("pkg/person.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new("https://example.com/schemas/person.t", "person.t") { Whole = true }, new("person", "person.t") { Whole = true }],
+            Imports = [Import(CodeImportForms.RelativeAddress, reference)],
+        });
+
+        var package = new CodeGraphFile("pkg/package.t", "t", new FileExtract([]) { AddressRoots = [new("my-schemas", "person.t") { Whole = true }] });
+        var mapping = new CodeGraphFile("pkg/paths.t", "t", new FileExtract([]) { AddressRoots = [new("@app/schema", "person.t") { Whole = true, Local = true }] });
+        var web = new CodeGraphFile("paths.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+
+        CodeGraphFile[][] trees = [[Schema("defs\\common.t"), package, mapping], [Schema("common.t"), package, mapping, web]];
+
+        foreach (var tree in trees)
+        {
+            var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+            Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Imports);
+        }
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address is read from its absolute address alone, one way however it is read - by
+    /// its own segments or by <c>Uri</c> from the whole address - so what it reaches is never decided by an unrelated file's
+    /// root: a package whose name names the schema and, below it, another of its files gives the reference nothing to reach
+    /// by that name, with or without a root in the tree a web address could begin with; and the file at the address the
+    /// reference makes of the schema's absolute one is reached either way.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromAFilesOwnAddress_ReachesWhatItsAbsoluteAddressReaches_WithOrWithoutAWebRootInTheTree()
+    {
+        static CodeGraphFile Common(params ExtractAddressRoot[] roots) => new("pkg/common.t", "t", new FileExtract([]) { AddressRoots = roots });
+
+        var schema = new CodeGraphFile("pkg/person.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new("https://example.com/schemas/person.t", "person.t") { Whole = true }],
+            Imports = [Import(CodeImportForms.RelativeAddress, "common.t")],
+        });
+        var package = new CodeGraphFile("pkg/package.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new("my-schemas", "person.t") { Whole = true }, new("my-schemas/common.t", "common.t") { Whole = true }],
+        });
+        var web = new CodeGraphFile("paths.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+        var addressed = Common(new ExtractAddressRoot("https://example.com/schemas/common.t", "common.t") { Whole = true });
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            Assert.DoesNotContain(CodeGraphLinker.Link([schema, package, Common(), .. others], TreeRoots.Any).Edges, edge => edge.Kind == CodeEdgeKinds.Imports);
+            Assert.Equal(
+                [new CodeEdge("file:pkg/person.t", "file:pkg/common.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact)],
+                CodeGraphLinker.Link([schema, package, addressed, .. others], TreeRoots.Any).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports));
+        }
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address that is no web one - a URN, written as <c>Uri</c> writes it, whose scheme
+    /// alone says so - is read from the whole address as <c>Uri</c> resolves it, never by its segments in the tree of
+    /// addresses, whose third segment is a web address's host: it reaches the file at the address <c>Uri</c> makes of it,
+    /// and none where <c>Uri</c> makes none - never the file whose address the tree holds below the schema's own.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromAnOwnAddressThatIsNoWebOne_IsReadFromTheWholeAddress_NeverByItsSegments()
+    {
+        const string Own = "urn:example:a/b/person.t";
+
+        static CodeGraphFile At(string path, string address) => new(path, "t", new FileExtract([]) { AddressRoots = [new(address, CodeGraphIds.FileName(path)) { Whole = true }] });
+
+        // The premises: the address is written as Uri writes it, so its scheme alone keeps it from its segments; and what Uri
+        // makes of the reference, where it makes one, is the address of one of the files below.
+        Assert.Equal(Own, new Uri(Own).AbsoluteUri);
+        string[] addresses = ["urn:example:a/b/common.t", "urn:common.t"];
+        var made = Uri.TryCreate(new Uri(Own), "common.t", out var uri) ? uri.AbsoluteUri : null;
+
+        if (made is not null)
+        {
+            Assert.Contains(made, addresses);
+        }
+
+        var schema = new CodeGraphFile("pkg/person.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new(Own, "person.t") { Whole = true }],
+            Imports = [Import(CodeImportForms.RelativeAddress, "common.t")],
+        });
+        CodeGraphFile[] files = [schema, At("pkg/merged.t", addresses[0]), At("pkg/opaque.t", addresses[1]), At("pkg/below.t", $"{Own}/common.t")];
+
+        (string, string, int)[] reached = made is null ? [] : [("file:pkg/person.t", made == addresses[0] ? "file:pkg/merged.t" : "file:pkg/opaque.t", 1)];
+
+        Assert.Equal(reached, ImportEdges(CodeGraphLinker.Link(files, TreeRoots.Any)));
+    }
+
+    /// <summary>
+    /// An import by an absolute path of the machine reaches the tree's file at that path where the tree's root begins it -
+    /// its <c>.</c> passed over and its <c>..</c> taking off the name before it, the root compared as paths compare where the
+    /// tree stands, a disk's path with either separator, on a tree on a disk one a single separator begins from that disk's
+    /// root - and nothing where the root does not begin it.
+    /// </summary>
+    [Fact]
+    public void AnImportByAPathOfTheMachine_ReachesTheTreesFileThere_WhereTheTreesRootBeginsIt()
+    {
+        var reader = new CodeGraphFile("cfg/.eslintrc.json", "json", new FileExtract([])
+        {
+            Imports =
+            [
+                new(CodeImportForms.Machine, "/work/tree/shared/base.json", 1),
+                new(CodeImportForms.Machine, "/work/other/shared/base.json", 2),
+                new(CodeImportForms.Machine, "/work/tree/./x/../shared/base.json", 3),
+                new(CodeImportForms.Machine, "/work/Tree/shared/base.json", 4),
+                new(CodeImportForms.Machine, "/work/tree", 5),
+                new(CodeImportForms.Machine, "shared/base.json", 6),
+            ],
+        });
+        CodeGraphFile[] files = [reader, new CodeGraphFile("shared/base.json", "json", new FileExtract([]))];
+
+        static (string, string, int) Reached(int line) => ("file:cfg/.eslintrc.json", "file:shared/base.json", line);
+
+        Assert.Equal([Reached(1), Reached(3)], ImportEdges(CodeGraphLinker.Link(files, root: new CodeGraphTreeRoot("/work/tree", () => StringComparer.Ordinal))));
+        Assert.Equal([Reached(1), Reached(3), Reached(4)], ImportEdges(CodeGraphLinker.Link(files, root: new CodeGraphTreeRoot("/work/tree/", () => StringComparer.OrdinalIgnoreCase))));
+        Assert.Empty(ImportEdges(CodeGraphLinker.Link(files, new CodeGraphTreeRoot("/work/elsewhere", () => StringComparer.Ordinal))));
+
+        var disk = new CodeGraphFile("cfg/.eslintrc.json", "json", new FileExtract([]) { Imports = [new(CodeImportForms.Machine, "c:/Work/tree/shared/base.json", 1)] });
+
+        Assert.Equal([Reached(1)], ImportEdges(CodeGraphLinker.Link([disk, files[1]], root: new CodeGraphTreeRoot("C:\\work\\tree", () => StringComparer.OrdinalIgnoreCase))));
+        Assert.Equal([Reached(1), Reached(3), Reached(4)], ImportEdges(CodeGraphLinker.Link(files, root: new CodeGraphTreeRoot("C:\\work\\tree", () => StringComparer.OrdinalIgnoreCase))));
+    }
+
+    /// <summary>
+    /// What a project's file names by a path of the machine - an MSBuild import, a file setuptools reads, one Composer loads
+    /// first - each tool reads as it stands, whatever the directory it is joined to: the link reaches the tree's file there
+    /// where the tree's root begins it, and nothing where it does not.
+    /// </summary>
+    [Fact]
+    public void APathOfTheMachineAProjectsFileNames_ReachesTheTreesFileThere_WhereTheTreesRootBeginsIt()
+    {
+        (string Path, string Text)[] readers =
+        [
+            ("app/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n<Import Project=\"/work/tree/build/common.props\" />\n</Project>\n"),
+            ("py/pyproject.toml", "[tool.setuptools.dynamic]\nversion = { file = \"/work/tree/./py/../VERSION\" }\n"),
+            ("php/composer.json", "{ \"autoload\": { \"files\": [\"/work/tree/src/helpers.php\"] } }\n"),
+        ];
+        CodeGraphFile[] files =
+        [
+            .. readers.Select(file => CodeGraphExtractors.OfThisBuild.ClaimantsOf(file.Path)[0].Extractor is var reader
+                ? new CodeGraphFile(file.Path, reader.Language, reader.Extract(new CodeFileInput(file.Path, file.Text)))
+                : null!),
+            .. new[] { "build/common.props", "VERSION", "src/helpers.php" }.Select(path => new CodeGraphFile(path, "json", new FileExtract([]))),
+        ];
+
+        Assert.Equal(
+            [("file:app/App.csproj", "file:build/common.props", 2), ("file:php/composer.json", "file:src/helpers.php", 1), ("file:py/pyproject.toml", "file:VERSION", 2)],
+            ImportEdges(CodeGraphLinker.Link(files, new CodeGraphTreeRoot("/work/tree", () => StringComparer.Ordinal))));
+        Assert.Empty(ImportEdges(CodeGraphLinker.Link(files, new CodeGraphTreeRoot("/work/elsewhere", () => StringComparer.Ordinal))));
+
+        var disk = new ComposerExtractor().Extract(new CodeFileInput("php/composer.json", "{ \"autoload\": { \"files\": [\"C:\\\\work\\\\tree\\\\src\\\\helpers.php\"] } }\n"));
+
+        Assert.Equal("C:/work/tree/src/helpers.php", Assert.Single(disk.Imports, import => import.Form == CodeImportForms.Machine).Target);
+    }
+
+    /// <summary>
+    /// A link made again of a tree that stands elsewhere than the one the link it is made from read finds each import by the
+    /// machine's path again, though no file changed - what the tree's root reached before reaching nothing now, and what it
+    /// reached nothing for a file now - and gives what a whole link of the tree where it now stands gives: those imports'
+    /// pass alone made again, and none where the tree stands where it stood.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgainOfATreeStandingElsewhere_FindsEachImportByAPathOfTheMachineAgain()
+    {
+        var reader = new CodeGraphFile("cfg/.eslintrc.json", "json", new FileExtract([])
+        {
+            Imports = [new(CodeImportForms.Machine, "/one/shared/base.json", 1), new(CodeImportForms.Machine, "/two/shared/base.json", 2)],
+        });
+        CodeGraphFile[] files = [reader, new CodeGraphFile("shared/base.json", "json", new FileExtract([]))];
+        var one = CodeGraphLinker.Link(files, root: new CodeGraphTreeRoot("/one", () => StringComparer.Ordinal));
+        var two = new CodeGraphTreeRoot("/two", () => StringComparer.Ordinal);
+
+        Assert.Equal([("file:cfg/.eslintrc.json", "file:shared/base.json", 1)], ImportEdges(one));
+        var moved = CodeGraphLinker.Relink(one, files, root: two);
+        var same = CodeGraphLinker.Relink(one, files, root: new CodeGraphTreeRoot("/one", () => StringComparer.Ordinal));
+
+        Assert.Equal([("file:cfg/.eslintrc.json", "file:shared/base.json", 2)], ImportEdges(moved));
+        Assert.Equal(ImportEdges(CodeGraphLinker.Link(files, root: two)), ImportEdges(CodeGraphLinker.RelinkChange(one, [], [], root: two)));
+
+        // Linear in what read where the tree stands: the one file's imports passed again where it moved, and nothing where it did not.
+        Assert.Equal((1, 0), (moved.Passed, same.Passed));
+        Assert.Equal(ImportEdges(one), ImportEdges(same));
+    }
+
+    /// <summary>
+    /// No link is made of a tree that stands nowhere: a link, whole or made again from another, is told where the tree stands,
+    /// and one told none is refused before anything is read - so an import by the machine's absolute path never names nothing
+    /// for want of a root.
+    /// </summary>
+    [Fact]
+    public void ALinkToldNoRoot_IsRefused_SoAnImportByAPathOfTheMachineNeverNamesNothingForWantOfOne()
+    {
+        CodeGraphFile[] files = [new CodeGraphFile("shared/base.json", "json", new FileExtract([]))];
+        var linked = CodeGraphLinker.Link(files, TreeRoots.Any);
+
+        Assert.Equal("root", Assert.Throws<ArgumentNullException>(() => CodeGraphLinker.Link(files, null!)).ParamName);
+        Assert.Equal("root", Assert.Throws<ArgumentNullException>(() => CodeGraphLinker.Relink(linked, files, null!)).ParamName);
+        Assert.Equal("root", Assert.Throws<ArgumentNullException>(() => CodeGraphLinker.RelinkChange(linked, [], [], null!)).ParamName);
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address names the file an address import of the address it makes names, however
+    /// it is read: a schema whose address an import map's prefix root begins reaches the file under that root's directory
+    /// that a reference read by its own segments makes, and the one a reference to its own host (<c>//host/..</c>), read
+    /// from the whole address, makes - with or without a root in the tree a web address could begin with, which decides
+    /// nothing of how another file's reference is read. With the prefix made shorter, ending within the address of the
+    /// schema's own directory, each reaches the file under it that what follows the prefix names; moved away, nothing;
+    /// moved back, each its file again - each link the whole link of its tree.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromAFilesOwnAddress_ReachesTheFileUnderAPrefixRootItBeginsWith_HoweverItIsRead()
+    {
+        static CodeGraphFile Paths(string prefix) => new("paths.t", "t", new FileExtract([]) { AddressRoots = [new(prefix, "vendor")] });
+
+        var schema = new CodeGraphFile("pkg/person.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new("https://example.com/schemas/person.t", "person.t") { Whole = true }],
+            Imports = [Import(CodeImportForms.RelativeAddress, "defs/common.t"), Import(CodeImportForms.RelativeAddress, "//example.com/schemas/name.t") with { Line = 2 }],
+        });
+        var web = new CodeGraphFile("web.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+        CodeGraphFile[] vendored =
+        [
+            new("vendor/defs/common.t", "t", new FileExtract([])), new("vendor/name.t", "t", new FileExtract([])),
+            new("vendor/schemas/defs/common.t", "t", new FileExtract([])), new("vendor/schemas/name.t", "t", new FileExtract([])),
+        ];
+        (string, string, int)[] reached = [("file:pkg/person.t", "file:vendor/defs/common.t", 1), ("file:pkg/person.t", "file:vendor/name.t", 2)];
+        (string, string, int)[] shorter = [("file:pkg/person.t", "file:vendor/schemas/defs/common.t", 1), ("file:pkg/person.t", "file:vendor/schemas/name.t", 2)];
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            var whole = CodeGraphLinker.Link([schema, Paths("https://example.com/schemas/"), .. vendored, .. others], TreeRoots.Any);
+            var shortened = ChangeMade(whole, [Paths("https://example.com/")], [], [schema, Paths("https://example.com/"), .. vendored, .. others]);
+            var moved = ChangeMade(shortened, [Paths("https://example.com/other/")], [], [schema, Paths("https://example.com/other/"), .. vendored, .. others]);
+            var back = ChangeMade(moved, [Paths("https://example.com/schemas/")], [], [schema, Paths("https://example.com/schemas/"), .. vendored, .. others]);
+
+            Assert.Equal(reached, ImportEdges(whole));
+            Assert.Equal(shorter, ImportEdges(shortened));
+            Assert.Empty(ImportEdges(moved));
+            Assert.Equal(reached, ImportEdges(back));
+        }
+    }
+
+    /// <summary>
+    /// A reference read from a directory's own address - one that ends with <c>/</c> - is read from that directory, as RFC
+    /// 3986 merges a reference with the address's path up to its last <c>/</c> (section 5.2.3): a schema at
+    /// <c>https://example.com/defs/</c> reaches by <c>common.t</c> the file at <c>https://example.com/defs/common.t</c>, and
+    /// by <c>../top.t</c> the one at <c>https://example.com/top.t</c>, with or without a root in the tree a web address could
+    /// begin with.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromADirectorysOwnAddress_IsReadFromThatDirectory_HoweverItIsRead()
+    {
+        static CodeGraphFile At(string path, string address, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new(address, path[(path.LastIndexOf('/') + 1)..]) { Whole = true }],
+                Imports = [.. references.Select((reference, at) => Import(CodeImportForms.RelativeAddress, reference) with { Line = at + 1 })],
+            });
+
+        var web = new CodeGraphFile("web.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            Assert.Equal(
+                [("file:pkg/index.t", "file:pkg/common.t", 1), ("file:pkg/index.t", "file:top.t", 2)],
+                ImportEdges(CodeGraphLinker.Link(
+                [
+                    At("pkg/index.t", "https://example.com/defs/", "common.t", "../top.t"),
+                    At("pkg/common.t", "https://example.com/defs/common.t"),
+                    At("top.t", "https://example.com/top.t"),
+                    .. others,
+                ], TreeRoots.Any)));
+        }
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address that has a query is read from that address's path up to its last <c>/</c>, as
+    /// RFC 3986 merges one (section 5.2.3), whatever the query holds - a <c>/</c> in it parts no directory: a schema at
+    /// <c>https://example.com/v1/order.t?from=a/b</c> reaches by <c>item.t</c> the file at <c>https://example.com/v1/item.t</c>,
+    /// and by <c>../top.t</c> the one at <c>https://example.com/top.t</c>; one that is a directory's with a query reads from
+    /// that directory; and a reference that climbs and has a query of its own names the directory above with it - one whose
+    /// dots are percent-encoded (<c>%2e%2e</c>), which an address reads as the dots they are, climbing as one written with dots
+    /// does, with a query or without. Each with or without a root in the tree a web address could begin with, and so with the
+    /// file of that address changed, a link made again from the first. Red where the query's <c>/</c> parts the address the tree
+    /// of addresses holds, or a <c>..</c> before a query, or an encoded one, is a name.
+    /// </summary>
+    [Theory]
+    [InlineData("https://example.com/v1/order.t?v=1")]
+    [InlineData("https://example.com/v1/order.t?from=a/b")]
+    [InlineData("https://example.com/v1/order.t?/../../x/")]
+    [InlineData("https://example.com/v1/?from=a/b")]
+    public void AReferenceReadFromAnOwnAddressWithAQuery_IsReadFromItsPathsDirectory_WhateverTheQueryHolds(string own)
+    {
+        static CodeGraphFile At(string path, string address, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new(address, path[(path.LastIndexOf('/') + 1)..]) { Whole = true }],
+                Imports = [.. references.Select((reference, at) => Import(CodeImportForms.RelativeAddress, reference) with { Line = at + 1 })],
+            });
+
+        var web = new CodeGraphFile("web.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            CodeGraphFile[] tree =
+            [
+                At("pkg/order.t", own, "item.t", "../top.t", "..?v=2", "%2e%2e/end.t", "%2E%2e?v=3"),
+                At("pkg/item.t", "https://example.com/v1/item.t"),
+                At("top.t", "https://example.com/top.t"),
+                At("home.t", "https://example.com/?v=2"),
+                At("end.t", "https://example.com/end.t"),
+                At("other.t", "https://example.com/?v=3"),
+                .. others,
+            ];
+            var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+
+            Assert.Equal(
+                [
+                    ("file:pkg/order.t", "file:end.t", 4), ("file:pkg/order.t", "file:home.t", 3), ("file:pkg/order.t", "file:other.t", 5),
+                    ("file:pkg/order.t", "file:pkg/item.t", 1), ("file:pkg/order.t", "file:top.t", 2),
+                ],
+                ImportEdges(linked));
+
+            // Its address taken out of the tree of addresses and put in again: what it reads is as it was, and all of it goes with it.
+            CodeGraphFile[] gone = [.. tree.Where(file => file.Path != "pkg/order.t")];
+            var without = ChangeMade(linked, [], ["pkg/order.t"], gone);
+
+            Assert.Empty(ImportEdges(without));
+            Assert.Equal(ImportEdges(linked), ImportEdges(ChangeMade(without, [tree[0]], [], tree)));
+        }
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address names nothing where it makes that address again, nor where it comes to
+    /// the file itself by another address, as the file's own name names nothing - however it is read: two schemas that share
+    /// one address, each reading it again by its segments and one by a reference to its own host, read from the whole
+    /// address, and one reading an address another file maps to it, give no edge, with or without a root in the tree a web
+    /// address could begin with.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromAFilesOwnAddress_NamesNeitherThatAddressNorTheFileItself_HoweverItIsRead()
+    {
+        static CodeGraphFile Schema(string path, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new("https://example.com/schemas/person.t", "person.t") { Whole = true }],
+                Imports = [.. references.Select(reference => Import(CodeImportForms.RelativeAddress, reference))],
+            });
+
+        var map = new CodeGraphFile("map.t", "t", new FileExtract([]) { AddressRoots = [new("https://example.com/x/self.t", "b/person.t") { Whole = true }] });
+        var web = new CodeGraphFile("web.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            Assert.Empty(ImportEdges(CodeGraphLinker.Link([Schema("a/person.t", "person.t"), Schema("b/person.t", "person.t", "../x/self.t", "//example.com/schemas/person.t"), map, .. others], TreeRoots.Any)));
+        }
+    }
+
+    /// <summary>
+    /// A reference with no path read from a file's own address is that address - an empty one, which names nothing - or its
+    /// path with the reference's query, as RFC 3986 reads a reference whose path is empty (section 5.2.2), never the
+    /// directory the address is in: a schema reading both reaches the file whose address is its own with that query alone,
+    /// never the one at its directory's address, with or without a root in the tree a web address could begin with.
+    /// </summary>
+    [Fact]
+    public void AReferenceWithNoPath_ReadFromAFilesOwnAddress_IsThatAddressWithItsQuery_NeverItsDirectory()
+    {
+        static CodeGraphFile At(string path, string address, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new(address, path[(path.LastIndexOf('/') + 1)..]) { Whole = true }],
+                Imports = [.. references.Select((reference, at) => Import(CodeImportForms.RelativeAddress, reference) with { Line = at + 1 })],
+            });
+
+        var web = new CodeGraphFile("web.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            Assert.Equal(
+                [("file:pkg/person.t", "file:pkg/v2.t", 2)],
+                ImportEdges(CodeGraphLinker.Link(
+                [
+                    At("pkg/person.t", "https://example.com/schemas/person.t", string.Empty, "?v=2"),
+                    At("pkg/index.t", "https://example.com/schemas/"),
+                    At("pkg/v2.t", "https://example.com/schemas/person.t?v=2"),
+                    .. others,
+                ], TreeRoots.Any)));
+        }
+    }
+
+    /// <summary>
+    /// An import map's name that is an absolute address is the map's file's word for the file it names, never that file's own
+    /// address (<c>AddressRoot.Own</c>): a schema a page maps an address to reads its references from its own
+    /// <c>$id</c> alone, so one that names no file from there names none - never the file the map's address would make
+    /// it, nor what the map maps the address the reference makes to, for a map maps what scripts import - while an address import of the map's address still reaches the schema, and the map's own file reads
+    /// nothing from the addresses it maps, which are none of its own either; and so with the map's file changed, a link
+    /// made again from the first.
+    /// </summary>
+    [Fact]
+    public void AnImportMapsNameThatIsAnAbsoluteAddress_IsNoFilesOwnAddress()
+    {
+        static CodeGraphFile Mapping(int line) => new("page.t", "t", new FileExtract([])
+        {
+            AddressRoots =
+            [
+                new("https://example.com/vendor/x.t", "schemas/person.t") { Whole = true, Local = true },
+                new("https://example.com/vendor/common.t", "vendor/common.t") { Whole = true, Local = true },
+                new("https://example.com/schemas/common.t", "vendor/common.t") { Whole = true, Local = true },
+            ],
+            Imports = [Import(CodeImportForms.Address, "https://example.com/vendor/common.t") with { Line = line }, Import(CodeImportForms.RelativeAddress, "common.t") with { Line = 5 }],
+        });
+
+        CodeGraphFile[] others =
+        [
+            new("schemas/person.t", "t", new FileExtract([])
+            {
+                AddressRoots = [new("https://example.com/schemas/person.t", "person.t") { Whole = true }],
+                Imports = [Import(CodeImportForms.RelativeAddress, "common.t")],
+            }),
+            new("vendor/common.t", "t", new FileExtract([])),
+            new("use.t", "t", new FileExtract([]) { Imports = [Import(CodeImportForms.Address, "https://example.com/vendor/x.t")] }),
+        ];
+
+        var linked = CodeGraphLinker.Link([Mapping(1), .. others], TreeRoots.Any);
+        var again = ChangeMade(linked, [Mapping(2)], [], [Mapping(2), .. others]);
+
+        Assert.Equal([("file:page.t", "file:vendor/common.t", 1), ("file:use.t", "file:schemas/person.t", 1)], ImportEdges(linked));
+        Assert.Equal([("file:page.t", "file:vendor/common.t", 2), ("file:use.t", "file:schemas/person.t", 1)], ImportEdges(again));
+    }
+
+    /// <summary>
+    /// A reference read from a file's own address not written as <c>Uri</c> writes it - its scheme and host in capitals,
+    /// its port the scheme's own - is read as <c>Uri</c> reads that address, from the whole of it: a schema whose root says
+    /// <c>HTTPS://Example.com:443/v1/order.t</c> reaches by <c>item.t</c> the file at <c>https://example.com/v1/item.t</c>,
+    /// never the one at that address as the root writes it, with or without a root in the tree a web address could begin with.
+    /// </summary>
+    [Fact]
+    public void AReferenceReadFromAnOwnAddressNotWrittenAsUriWritesIt_IsReadAsUriReadsIt()
+    {
+        static CodeGraphFile At(string path, string address, params string[] references)
+            => new(path, "t", new FileExtract([])
+            {
+                AddressRoots = [new(address, path[(path.LastIndexOf('/') + 1)..]) { Whole = true }],
+                Imports = [.. references.Select(reference => Import(CodeImportForms.RelativeAddress, reference))],
+            });
+
+        var web = new CodeGraphFile("web.t", "t", new FileExtract([]) { AddressRoots = [new("h", "lib")] });
+
+        foreach (var others in (CodeGraphFile[][])[[], [web]])
+        {
+            Assert.Equal(
+                [("file:pkg/order.t", "file:pkg/item.t", 1)],
+                ImportEdges(CodeGraphLinker.Link(
+                [
+                    At("pkg/order.t", "HTTPS://Example.com:443/v1/order.t", "item.t"),
+                    At("pkg/item.t", "https://example.com/v1/item.t"),
+                    At("pkg/written.t", "HTTPS://Example.com:443/v1/item.t"),
+                    .. others,
+                ], TreeRoots.Any)));
+        }
+    }
+
+    /// <summary>The <c>imports</c> edges of <paramref name="linked"/>, each by the files it joins and its line, in ordinal order.</summary>
+    private static (string From, string To, int Line)[] ImportEdges(CodeGraphLinked linked)
+        => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.To, StringComparer.Ordinal).ThenBy(edge => edge.Line)];
+
+    /// <summary>
+    /// The prefix roots an address import begins with are found a step a character of the address, never among every root
+    /// the tree holds (<c>LinkTables.PrefixRoots</c>): in trees whose paths file declares ten, twenty and thirty prefix
+    /// roots, the file whose import is read through one changed takes as many steps at every size (each step counted, by
+    /// <c>Work.Counted</c>), the import reaching the file under its root; and with the paths file changed - a root gone, and
+    /// the one the import was read through given a shorter prefix, under which what follows it names no file - each link is
+    /// the whole link of its tree.
+    /// </summary>
+    [Fact]
+    public void AnAddressImport_FindsThePrefixesItBeginsWith_InStepsOfItsCharacters_HoweverManyRootsTheTreeHolds()
+    {
+        static CodeGraphFile Paths(int roots, string last) => new("paths.t", "t", new FileExtract([])
+        {
+            AddressRoots = [.. Enumerable.Range(0, roots).Select(at => new ExtractAddressRoot($"p{at}:", "far")), new ExtractAddressRoot(last, "lib")],
+        });
+        static CodeGraphFile Use(int line) => File("use.t", [Member("Go", 0)], imports: [Import(CodeImportForms.Address, "pkg:a.t") with { Line = line }]);
+
+        List<long> steps = [];
+
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            var lib = File("lib/a.t", [Type("A")]);
+            var whole = CodeGraphLinker.Link([Use(1), Paths(size, "pkg:"), lib], TreeRoots.Any);
+            CodeGraphLinked? changed = null;
+
+            steps.Add(DssHarness.Core.Work.Counted(() => changed = CodeGraphLinker.RelinkChange(whole, [Use(2)], [], TreeRoots.Any)));
+
+            Same(CodeGraphLinker.Link([Use(2), Paths(size, "pkg:"), lib], TreeRoots.Any), changed!);
+            EdgeAssert.Held(new CodeEdge("file:use.t", "file:lib/a.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), changed!);
+
+            var moved = ChangeMade(changed!, [Paths(size - 1, "pk")], [], [Use(2), Paths(size - 1, "pk"), lib]);
+            Assert.DoesNotContain(moved.Edges, edge => edge.Kind == CodeEdgeKinds.Imports);
+        }
+
+        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(steps[0], steps[2]);
+    }
+
+    /// <summary>
+    /// An address under a package whose root holds what its exports give (<see cref="ExtractAddressRoot.Exports"/>) names the
+    /// file the one key it picks makes of it, found in steps of the address's characters however many patterns the package
+    /// writes: in trees whose package writes ten, twenty and thirty keys with text after their <c>*</c>, the file whose import
+    /// is read through one changed takes as many steps at every size (each step counted, by <c>Work.Counted</c>), each link the
+    /// whole link of its tree; and with the package's file changed - a pattern gone, and the one the import was read through
+    /// given other text after its <c>*</c> - the import finds what the key it picks then gives.
+    /// </summary>
+    [Fact]
+    public void AnAddressUnderAPackage_FindsTheKeyItPicks_InStepsOfItsCharacters_HoweverManyPatternsThePackageWrites()
+    {
+        static CodeGraphFile Package(int patterns, string last) => new("p/package.t", "t", new FileExtract([])
+        {
+            AddressRoots =
+            [
+                new ExtractAddressRoot("p/", ".")
+                {
+                    Exports = [.. Enumerable.Range(0, patterns).Select(at => new ExtractExport($"./{at}/*.u", [$"./far{at}/*.t"])), new ExtractExport("./*", ["./all/*.t"]), new ExtractExport(last, ["./lib/*/*.t"])],
+                },
+            ],
+        });
+        static CodeGraphFile Use(int line) => File("use.t", [Member("Go", 0)], imports: [Import(CodeImportForms.Address, "p/k/a.u") with { Line = line }]);
+
+        List<long> steps = [];
+
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            CodeGraphFile[] files = [File("p/lib/a/a.t", [Type("A")]), File("p/all/k/a.u.t", [Type("B")])];
+            var whole = CodeGraphLinker.Link([Use(1), Package(size, "./k/*.u"), .. files], TreeRoots.Any);
+            CodeGraphLinked? changed = null;
+
+            steps.Add(DssHarness.Core.Work.Counted(() => changed = CodeGraphLinker.RelinkChange(whole, [Use(2)], [], TreeRoots.Any)));
+
+            Same(CodeGraphLinker.Link([Use(2), Package(size, "./k/*.u"), .. files], TreeRoots.Any), changed!);
+            Assert.Equal([("file:use.t", "file:p/lib/a/a.t", 2)], ImportEdges(changed!));
+
+            var moved = ChangeMade(changed!, [Package(size - 1, "./k/*.v")], [], [Use(2), Package(size - 1, "./k/*.v"), .. files]);
+            Assert.Equal([("file:use.t", "file:p/all/k/a.u.t", 2)], ImportEdges(moved));
+        }
+
+        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(steps[0], steps[2]);
+    }
+
+    /// <summary>
+    /// The key an address under a package picks decides (<see cref="PackageExports"/>): while the tree holds none of its
+    /// targets, and where it has none, the address names no file, though another key takes it and its file stands - and a
+    /// link made again finds the first of the key's targets the tree then holds, as each comes and goes, each link the whole
+    /// link of its tree.
+    /// </summary>
+    [Fact]
+    public void TheKeyAnAddressPicks_DecidesWhereItsFileIsMissing_AndIsReadAgainAsItComesAndGoes()
+    {
+        static CodeGraphFile At(string path) => File(path, []);
+
+        var package = new CodeGraphFile("p/package.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new ExtractAddressRoot("p/", ".") { Exports = [new ExtractExport("./*", ["./src/*.t"]), new ExtractExport("./x", ["./dist/x.t", "./out/x.t"]), new ExtractExport("./none", [])] }],
+        });
+        CodeGraphFile[] files =
+        [
+            package, At("p/src/x.t"), At("p/src/y.t"), At("p/src/none.t"),
+            File("use.t", [Member("Go", 0)], imports: [Import(CodeImportForms.Address, "p/x"), Import(CodeImportForms.Address, "p/y") with { Line = 2 }, Import(CodeImportForms.Address, "p/none") with { Line = 3 }]),
+        ];
+        (string, string, int) other = ("file:use.t", "file:p/src/y.t", 2);
+        var (dist, output) = (At("p/dist/x.t"), At("p/out/x.t"));
+
+        var missing = CodeGraphLinker.Link(files, TreeRoots.Any);
+        Assert.Equal([other], ImportEdges(missing));
+
+        var second = ChangeMade(missing, [output], [], [.. files, output]);
+        Assert.Equal([("file:use.t", "file:p/out/x.t", 1), other], ImportEdges(second));
+
+        var first = ChangeMade(second, [dist], [], [.. files, output, dist]);
+        Assert.Equal([("file:use.t", "file:p/dist/x.t", 1), other], ImportEdges(first));
+
+        var gone = ChangeMade(first, [], ["p/dist/x.t", "p/out/x.t"], files);
+        Assert.Equal([other], ImportEdges(gone));
+    }
+
+    /// <summary>The file at <paramref name="path"/> of a project whose path mappings are <paramref name="mappings"/>, from its own directory, each path taken as it is named.</summary>
+    private static CodeGraphFile Project(string path, params (string Pattern, string[] Places)[] mappings) => new(path, "t", new FileExtract([])
+    {
+        PathMappings = new ExtractPathMappings(".", [.. mappings.Select(mapping => new ExtractPathMapping(mapping.Pattern, mapping.Places))], [new ExtractEnding([string.Empty], [])]),
+    });
+
+    /// <summary>The file at <paramref name="path"/> whose one call is of <c>Run</c> through its import of <paramref name="name"/> as a project maps it, on <paramref name="line"/>.</summary>
+    private static CodeGraphFile Mapped(string path, string name, int line = 1, bool typescript = false)
+        => File(path, [Member("Go", 0)], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Mapped, name) with { Prefix = "p", Line = line, TypeScript = typescript }]);
+
+    /// <summary>
+    /// A name a project maps (<see cref="CodeImportForms.Mapped"/>) names the file the one pattern it picks makes of it, for
+    /// the files in the project's directory and below it alone, found in steps of the name's characters however many patterns
+    /// the project writes: with ten, twenty and thirty patterns with text after their <c>*</c>, the file whose import is read
+    /// through one changed takes as many steps at every size (each step counted, by <c>Work.Counted</c>), each link the whole
+    /// link of its tree; a project's own file changed is linked again in steps linear in its patterns; and with the pattern
+    /// the import was read through given other text after its <c>*</c>, the import finds what the one it picks then gives.
+    /// </summary>
+    [Fact]
+    public void ANameAProjectMaps_FindsThePatternItPicks_InStepsOfItsCharacters_HoweverManyPatternsTheProjectWrites()
+    {
+        static CodeGraphFile Config(int patterns, string last)
+            => Project("app/cfg.t", [.. Enumerable.Range(0, patterns).Select(at => ($"@{at:D2}/*.u", (string[])[$"far{at:D2}/*.t"])), ("*", ["all/*.t"]), (last, ["../lib/*.t"])]);
+
+        CodeGraphFile[] files = [File("lib/a.t", [Type("A")]), File("app/all/@k/a.u.t", [Type("B")]), Mapped("other/use.t", "@k/a.u")];
+        List<long> steps = [];
+
+        foreach (var size in (int[])[10, 20, 30])
+        {
+            var whole = CodeGraphLinker.Link([Mapped("app/in/use.t", "@k/a.u"), Config(size, "@k/*.u"), .. files], TreeRoots.Any);
+            CodeGraphLinked? changed = null;
+
+            steps.Add(DssHarness.Core.Work.Counted(() => changed = CodeGraphLinker.RelinkChange(whole, [Mapped("app/in/use.t", "@k/a.u", line: 2)], [], TreeRoots.Any)));
+
+            Same(CodeGraphLinker.Link([Mapped("app/in/use.t", "@k/a.u", line: 2), Config(size, "@k/*.u"), .. files], TreeRoots.Any), changed!);
+            Assert.Equal([("file:app/in/use.t", "file:lib/a.t", 2)], ImportEdges(changed!));
+
+            var moved = ChangeMade(changed!, [Config(size, "@k/*.v")], [], [Mapped("app/in/use.t", "@k/a.u", line: 2), Config(size, "@k/*.v"), .. files]);
+            Assert.Equal([("file:app/in/use.t", "file:app/all/@k/a.u.t", 2)], ImportEdges(moved));
+        }
+
+        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(steps[0], steps[2]);
+
+        LinearWork.Holds(
+            size =>
+            {
+                var whole = CodeGraphLinker.Link([Mapped("app/in/use.t", "@k/a.u"), Config(size, "@k/*.u"), .. files], TreeRoots.Any);
+                return () => CodeGraphLinker.RelinkChange(whole, [Config(size, "@k/*.v")], [], TreeRoots.Any);
+            },
+            10,
+            "a project's patterns changed");
+    }
+
+    /// <summary>
+    /// The pattern a name picks decides within its project: the first of its places the tree holds is the file, found again
+    /// as each comes and goes though another pattern's file stands; and where it gives none, or picks none, the project of a
+    /// directory above is asked, then the rest of the run. Two projects of one directory are asked in their paths' order.
+    /// Each link is the whole link of its tree.
+    /// </summary>
+    [Fact]
+    public void ThePatternANamePicks_DecidesWithinItsProject_AndIsReadAgainAsItsFilesComeAndGo()
+    {
+        static CodeGraphFile At(string path) => File(path, []);
+
+        CodeGraphFile[] files =
+        [
+            Project("cfg.t", ("x/*", ["top/*"])), Project("a/one.t", ("x/y", ["first/y.t", "second/y.t"]), ("x/*", ["all/*"])), Project("a/two.t", ("x/z.t", ["two.t"]), ("x/w.t", ["two.t"])),
+            At("a/all/y"), At("a/all/w.t"), At("top/z.t"),
+            File("a/b/use.t", [], imports: [Import(CodeImportForms.Mapped, "x/y"), Import(CodeImportForms.Mapped, "x/z.t") with { Line = 2 }, Import(CodeImportForms.Mapped, "x/w.t") with { Line = 3 }]),
+        ];
+        (string, string, int)[] others = [("file:a/b/use.t", "file:a/all/w.t", 3), ("file:a/b/use.t", "file:a/two.t", 2)];
+        var (first, second, above) = (At("a/first/y.t"), At("a/second/y.t"), At("top/y"));
+
+        var missing = CodeGraphLinker.Link(files, TreeRoots.Any);
+        Assert.Equal(others, ImportEdges(missing));
+
+        var outer = ChangeMade(missing, [above], [], [.. files, above]);
+        Assert.Equal([.. others, ("file:a/b/use.t", "file:top/y", 1)], ImportEdges(outer));
+
+        var two = ChangeMade(outer, [second], [], [.. files, above, second]);
+        Assert.Equal([others[0], ("file:a/b/use.t", "file:a/second/y.t", 1), others[1]], ImportEdges(two));
+
+        var one = ChangeMade(two, [first], [], [.. files, above, second, first]);
+        Assert.Equal([others[0], ("file:a/b/use.t", "file:a/first/y.t", 1), others[1]], ImportEdges(one));
+
+        var gone = ChangeMade(one, [], ["a/first/y.t", "a/second/y.t", "top/y"], files);
+        Assert.Equal(others, ImportEdges(gone));
+    }
+
+    /// <summary>
+    /// A project's mappings come, changed or gone find again the imports by a name of the files in its directory and below it
+    /// alone, however many other projects the tree holds: of two directories' files, and one below the first, a project come
+    /// to the first finds again two, one come below it one, and one at the tree's root every one. Each link is the whole link
+    /// of its tree.
+    /// </summary>
+    [Fact]
+    public void AProjectsMappingsChanged_FindAgainTheFilesOfItsDirectoryAlone()
+    {
+        foreach (var others in (int[])[0, 5, 10])
+        {
+            CodeGraphFile[] files =
+            [
+                Mapped("a/use.t", "x"), Mapped("a/in/use.t", "x"), Mapped("ab/use.t", "x"), File("lib/x.t", [Member("Run", 0)]),
+                .. Enumerable.Range(0, others).SelectMany(at => (CodeGraphFile[])[Project($"o{at}/cfg.t", ("x", ["../lib/x.t"])), Mapped($"o{at}/use.t", "x")]),
+            ];
+            var away = Enumerable.Range(0, others).Select(at => ($"file:o{at}/use.t", "file:lib/x.t", 1)).OrderBy(edge => edge.Item1, StringComparer.Ordinal).ToArray();
+            var (project, moved, below, root) = (Project("a/cfg.t", ("x", ["../lib/x.t"])), Project("a/cfg.t", ("x", ["x.t"])), Project("a/in/cfg.t", ("x", ["../../lib/x.t"])), Project("cfg.t", ("x", ["lib/x.t"])));
+
+            var whole = CodeGraphLinker.Link(files, TreeRoots.Any);
+            var come = ChangeMade(whole, [project], [], [.. files, project]);
+            var changed = ChangeMade(come, [moved], [], [.. files, moved]);
+            var inner = ChangeMade(changed, [below], [], [.. files, moved, below]);
+            var gone = ChangeMade(inner, [], ["a/cfg.t", "a/in/cfg.t"], files);
+            var all = ChangeMade(gone, [root], [], [.. files, root]);
+
+            Assert.Equal((2, 2, 1, 2, 3 + others), (come.References, changed.References, inner.References, gone.References, all.References));
+            Assert.Equal([("file:a/in/use.t", "file:lib/x.t", 1), ("file:a/use.t", "file:lib/x.t", 1), .. away], ImportEdges(come));
+            Assert.Equal(away, ImportEdges(changed));
+            Assert.Equal([("file:a/in/use.t", "file:lib/x.t", 1), .. away], ImportEdges(inner));
+            Assert.Equal(away, ImportEdges(gone));
+            Assert.Equal([("file:a/in/use.t", "file:lib/x.t", 1), ("file:a/use.t", "file:lib/x.t", 1), ("file:ab/use.t", "file:lib/x.t", 1), .. away], ImportEdges(all));
+        }
+    }
+
+    /// <summary>
+    /// A name a page's import map maps for the files of its folder and below (<see cref="ExtractAddressRoot.Local"/>) is the
+    /// file it gives, before any project's mappings, the nearest among them, are asked; where the tree holds no such file the
+    /// projects' are, before what a package of the name is - and to TypeScript's code (<see cref="ExtractImport.TypeScript"/>) the
+    /// projects' first, whichever of the files of one folder asks before the other. A page come, changed or gone finds again the files of its folder and below alone, a project's gone the
+    /// files under it, and each link is the whole link of its tree.
+    /// </summary>
+    [Fact]
+    public void APagesImportMap_IsAskedBeforeAProjectsMappings_AndReadAgainByTheFilesUnderItAlone()
+    {
+        static CodeGraphFile Page(string lit) => new("site/page.t", "t", new FileExtract([]) { AddressRoots = [new ExtractAddressRoot("lit", lit) { Whole = true, Local = true }] });
+        static CodeGraphFile Lib(string path) => File(path, [Member("Run", 0)]);
+
+        var near = Project("site/in/cfg.t", ("lit", ["../../types/near.t"]));
+        CodeGraphFile[] files =
+        [
+            Mapped("other/use.t", "lit"), Mapped("site/in/typed.t", "lit", typescript: true), Mapped("site/in/use.t", "lit"), Mapped("site/use.t", "lit"), Project("cfg.t", ("lit", ["types/lit.t"])),
+            Lib("site/vendor/lit.t"), Lib("types/lit.t"), Lib("types/near.t"), Lib("kept/lit.t"),
+            new CodeGraphFile("kept/package.t", "t", new FileExtract([]) { AddressRoots = [new ExtractAddressRoot("lit", "lit.t") { Whole = true }] }),
+        ];
+        (string, string, int)[] byProjects = [("file:other/use.t", "file:types/lit.t", 1), ("file:site/in/typed.t", "file:types/near.t", 1), ("file:site/in/use.t", "file:types/near.t", 1), ("file:site/use.t", "file:types/lit.t", 1)];
+        (string, string, int)[] byThePage = [byProjects[0], byProjects[1], ("file:site/in/use.t", "file:site/vendor/lit.t", 1), ("file:site/use.t", "file:site/vendor/lit.t", 1)];
+
+        var whole = CodeGraphLinker.Link([.. files, near], TreeRoots.Any);
+        Assert.Equal(byProjects, ImportEdges(whole));
+
+        var come = ChangeMade(whole, [Page("vendor/lit.t")], [], [.. files, near, Page("vendor/lit.t")]);
+        Assert.Equal(byThePage, ImportEdges(come));
+
+        var alone = ChangeMade(come, [], ["site/in/cfg.t"], [.. files, Page("vendor/lit.t")]);
+        Assert.Equal([byProjects[0], ("file:site/in/typed.t", "file:types/lit.t", 1), .. byThePage[2..]], ImportEdges(alone));
+
+        var back = ChangeMade(alone, [near], [], [.. files, near, Page("vendor/lit.t")]);
+        Assert.Equal(byThePage, ImportEdges(back));
+
+        var missing = ChangeMade(back, [Page("vendor/none.t")], [], [.. files, near, Page("vendor/none.t")]);
+        Assert.Equal(byProjects, ImportEdges(missing));
+
+        var given = ChangeMade(missing, [Page("vendor/lit.t")], [], [.. files, near, Page("vendor/lit.t")]);
+        Assert.Equal(byThePage, ImportEdges(given));
+
+        var gone = ChangeMade(given, [], ["site/page.t"], [.. files, near]);
+        Assert.Equal(byProjects, ImportEdges(gone));
+        Assert.Equal((3, 2, 2, 3, 3, 3), (come.References, alone.References, back.References, missing.References, given.References, gone.References));
+    }
+
+    /// <summary>
+    /// A name each page of one folder maps is, to a script of that folder or below, what any of them names it - each a candidate, for
+    /// which page loads the script no file says - and to a page's own code what its own page names it, exactly; a page of a
+    /// folder nearer answers before those of one above, and a page that maps other names is asked nothing. A page come, changed and
+    /// gone, each link the whole link of its tree. Red where the first page by its path answers for all, and for another page's own code.
+    /// </summary>
+    [Fact]
+    public void TheNameEachPageOfAFolderMaps_IsACandidateToItsScripts_AndItsOwnToEachPage()
+    {
+        static CodeGraphFile Page(string path, params (string Name, string File)[] maps) => new(path, "t", new FileExtract([])
+        {
+            AddressRoots = [.. maps.Select(map => new ExtractAddressRoot(map.Name, map.File) { Whole = !map.Name.EndsWith('/'), Local = true })],
+            Imports = [Import(CodeImportForms.Address, "lit"), Import(CodeImportForms.Address, "kit/k.t") with { Line = 2 }],
+        });
+        static CodeGraphFile At(string path) => File(path, []);
+        static (string From, string To, string Confidence)[] Reached(CodeGraphLinked linked)
+            => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal).Select(edge => (edge.From, edge.To, edge.Confidence))];
+
+        var one = Page("site/a.t", ("lit", "one/lit.t"), ("kit/", "one"));
+        var two = Page("site/b.t", ("lit", "two/lit.t"), ("kit/", "two"));
+        var other = Page("site/c.t", ("only", "one/lit.t"));
+        CodeGraphFile[] files = [At("site/one/lit.t"), At("site/one/k.t"), At("site/two/lit.t"), At("site/two/k.t"), Mapped("site/in/use.t", "lit"), File("site/use.t", [], imports: [Import(CodeImportForms.Address, "kit/k.t")])];
+
+        const string Sure = CodeConfidences.Exact, Either = CodeConfidences.Candidates;
+        (string, string, string)[] ofOne = [("file:site/a.t", "file:site/one/lit.t", Sure), ("file:site/a.t", "file:site/one/k.t", Sure)];
+        (string, string, string)[] ofTwo = [("file:site/b.t", "file:site/two/lit.t", Sure), ("file:site/b.t", "file:site/two/k.t", Sure)];
+        (string, string, string)[] both =
+        [
+            .. ofOne, .. ofTwo,
+            ("file:site/in/use.t", "file:site/one/lit.t", Either), ("file:site/in/use.t", "file:site/two/lit.t", Either),
+            ("file:site/use.t", "file:site/one/k.t", Either), ("file:site/use.t", "file:site/two/k.t", Either),
+        ];
+
+        var alone = CodeGraphLinker.Link([one, .. files], TreeRoots.Any);
+        Assert.Equal([.. ofOne, ("file:site/in/use.t", "file:site/one/lit.t", Sure), ("file:site/use.t", "file:site/one/k.t", Sure)], Reached(alone));
+
+        var come = ChangeMade(alone, [two], [], [one, two, .. files]);
+        Assert.Equal(both, Reached(come));
+        Assert.Contains(CodeGraphLimit.CandidateImports, come.Signs["file:site/in/use.t"]);
+
+        // A page that maps another name: its own code takes what the pages beside it map, and nothing else is moved.
+        var beside = ChangeMade(come, [other], [], [one, two, other, .. files]);
+        Assert.Equal(both, Reached(beside).Where(edge => edge.From != "file:site/c.t"));
+        Assert.Equal(["file:site/one/lit.t", "file:site/two/lit.t", "file:site/one/k.t", "file:site/two/k.t"], Reached(beside).Where(edge => edge.From == "file:site/c.t").Select(edge => edge.To));
+
+        // A page of the nearer folder answers for the files under it alone.
+        var near = Page("site/in/d.t", ("lit", "../two/lit.t"));
+        var nearer = ChangeMade(come, [near], [], [one, two, near, .. files]);
+        Assert.Equal([("file:site/in/use.t", "file:site/two/lit.t", Sure)], Reached(nearer).Where(edge => edge.From == "file:site/in/use.t"));
+        Assert.Equal(both.Where(edge => edge.Item1 != "file:site/in/use.t"), Reached(nearer).Where(edge => edge.From is not ("file:site/in/use.t" or "file:site/in/d.t")));
+
+        var changed = ChangeMade(come, [Page("site/a.t", ("lit", "two/lit.t"), ("kit/", "two"))], [], [Page("site/a.t", ("lit", "two/lit.t"), ("kit/", "two")), two, .. files]);
+        Assert.Equal([("file:site/in/use.t", "file:site/two/lit.t", Sure), ("file:site/use.t", "file:site/two/k.t", Sure)], Reached(changed).Where(edge => edge.From.EndsWith("use.t", StringComparison.Ordinal)));
+
+        var gone = ChangeMade(come, [], ["site/b.t"], [one, .. files]);
+        Assert.Equal(Reached(alone), Reached(gone));
+    }
+
+    /// <summary>
+    /// A name a page's own code imports by what maps names over it is asked of that page's own map first, and what it is answered is kept
+    /// for that page alone: two pages of one folder that map one name apart each reach their own file exactly, whichever is linked first,
+    /// and a script of the folder reaches both, each a candidate. Red where the answer is kept by the folder, which every page in it shares.
+    /// </summary>
+    [Fact]
+    public void ANameAPagesOwnCodeMaps_IsKeptForThatPageAlone()
+    {
+        static CodeGraphFile Page(string path, string file) => new(path, "t", new FileExtract([])
+        {
+            AddressRoots = [new ExtractAddressRoot("lit", file) { Whole = true, Local = true }],
+            Imports = [Import(CodeImportForms.Mapped, "lit")],
+        });
+
+        var linked = CodeGraphLinker.Link([Page("site/a.t", "one.t"), Page("site/b.t", "two.t"), File("site/one.t", []), File("site/two.t", []), Mapped("site/use.t", "lit")], TreeRoots.Any);
+
+        Assert.Equal(
+            [
+                ("file:site/a.t", "file:site/one.t", CodeConfidences.Exact), ("file:site/b.t", "file:site/two.t", CodeConfidences.Exact),
+                ("file:site/use.t", "file:site/one.t", CodeConfidences.Candidates), ("file:site/use.t", "file:site/two.t", CodeConfidences.Candidates),
+            ],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Confidence)).Order());
+    }
+
+    /// <summary>
+    /// A name is asked of the pages of the folders over the file that imports it alone: where each of many folders maps one name, whole
+    /// and by a prefix, the scripts of all are linked in work linear in the folders (each step counted, by <c>Work</c>), never a folder's
+    /// name held against every other's.
+    /// </summary>
+    [Fact]
+    public void ANameManyFoldersEachMap_IsAskedOfTheFoldersOverItsFileAlone()
+        => LinearWork.Holds(
+            size =>
+            {
+                CodeGraphFile[] files =
+                [
+                    .. Enumerable.Range(0, size).SelectMany(at => new[]
+                    {
+                        new CodeGraphFile($"f{at}/page.t", "t", new FileExtract([]) { AddressRoots = [new ExtractAddressRoot("lit", "lit.t") { Whole = true, Local = true }, new ExtractAddressRoot("kit/", "kit") { Local = true }] }),
+                        File($"f{at}/lit.t", []), File($"f{at}/kit/k.t", []),
+                        Mapped($"f{at}/mapped.t", "lit"),
+                        File($"f{at}/use.t", [], imports: [Import(CodeImportForms.Address, "lit"), Import(CodeImportForms.Address, "kit/k.t") with { Line = 2 }]),
+                    }),
+                ];
+
+                return () => Assert.Equal(3 * size, ImportEdges(CodeGraphLinker.Link(files, TreeRoots.Any)).Length);
+            },
+            10,
+            "one name many folders each map");
+
+    /// <summary>
+    /// What maps names over a directory is found in a step a directory, however many pages with an import map each holds: many pages in
+    /// each directory over many scripts, each in a directory of its own, are linked in work linear in the pages and the scripts; and one
+    /// script changed under them takes no step a page (each counted, by <c>Work</c>). Red where each page over a directory is gone through.
+    /// </summary>
+    [Fact]
+    public void WhatMapsNamesOverADirectory_IsFoundInAStepADirectory_HoweverManyPagesEachHolds()
+    {
+        static CodeGraphFile[] Tree(int pages, int scripts) =>
+        [
+            .. new[] { "a", "a/b", "a/b/c", "a/b/c/d" }.SelectMany(directory => Enumerable.Range(0, pages).Select(at => new CodeGraphFile($"{directory}/page{at}.t", "t", new FileExtract([])
+            {
+                AddressRoots = [new ExtractAddressRoot($"name{at}", "lit.t") { Whole = true, Local = true }],
+            }))),
+            File("a/lit.t", []),
+            .. Enumerable.Range(0, scripts).Select(at => Mapped($"a/b/c/d/s{at}/use.t", "name0")),
+        ];
+
+        LinearWork.Holds(
+            size =>
+            {
+                var files = Tree(size, size);
+                return () => Assert.Equal(size, ImportEdges(CodeGraphLinker.Link(files, TreeRoots.Any)).Length);
+            },
+            10,
+            "pages over directories");
+
+        static long Changed(int pages)
+        {
+            var whole = CodeGraphLinker.Link(Tree(pages, 1), TreeRoots.Any);
+            return DssHarness.Core.Work.Counted(() => CodeGraphLinker.RelinkChange(whole, [Mapped("a/b/c/d/s0/use.t", "name0", line: 2), File("a/b/c/d/new/use.t", [], imports: [Import(CodeImportForms.Mapped, "name0")])], [], TreeRoots.Any));
+        }
+
+        // Three hundred pages more in each of the four directories: the deeper trees they are kept in, and no step for each.
+        var (few, many) = (Changed(10), Changed(310));
+        Assert.True(many - few < 300, $"a script changed under 310 pages a directory took {many} steps, and under 10 {few}");
+    }
+
+    /// <summary>
+    /// A link made again takes out of the prefix roots (<c>LinkTables.PrefixRoots</c>) exactly what the file it changed or
+    /// took out put in - a package's name and a prefix a web address could begin with alike - so a file declaring one of
+    /// each, changed, taken out and put back, leaves each link the whole link of its tree, the import through the package's
+    /// name reaching its file while the name stands.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_TakesOutOfThePrefixRootsExactlyWhatItsChangedFilePutIn()
+    {
+        static CodeGraphFile Package(string name) => new("package.t", "t", new FileExtract([])
+        {
+            AddressRoots = [new ExtractAddressRoot($"{name}/", "lib"), new ExtractAddressRoot("http", "vendor")],
+        });
+
+        var use = File("use.t", [Member("Go", 0)], imports: [Import(CodeImportForms.Address, "web/a.t")]);
+        var lib = File("lib/a.t", [Type("A")]);
+        var reached = new CodeEdge("file:use.t", "file:lib/a.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact);
+        var whole = CodeGraphLinker.Link([use, Package("web"), lib], TreeRoots.Any);
+
+        var renamed = ChangeMade(whole, [Package("site")], [], [use, Package("site"), lib]);
+        var gone = ChangeMade(renamed, [], ["package.t"], [use, lib]);
+        var back = ChangeMade(gone, [Package("web")], [], [use, Package("web"), lib]);
+
+        EdgeAssert.Held(reached, whole);
+        EdgeAssert.NoneAt(reached, renamed);
+        EdgeAssert.NoneAt(reached, gone);
+        EdgeAssert.Held(reached, back);
+    }
+
+    /// <summary>
+    /// A link made again pairs again the Blazor code-behinds its change touched alone - a code-behind come, gone or changed,
+    /// and each code-behind of a component come, gone or changed - and keeps every other pair as the link it is made from
+    /// left it: a code-behind's part and its component's are one type while both files stand and their names meet, the
+    /// code-behind's member reaching what the component declares, and none once either goes or its name moves; a code-behind
+    /// is kept as its component's while it stands, whether the component's file does or not. Each link is the whole link of
+    /// its tree, the files the change touched alone tabled.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_PairsAgainTheCodeBehindsItsChangeTouched_AndKeepsEveryOther()
+    {
+        static CodeGraphFile Part(string path, string qualified, params ExtractNode[] members)
+            => File(path, [Type(qualified) with { Part = true }, .. members]);
+
+        static string[] Paired(CodeGraphLinked linked)
+            => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.PartOf).Select(edge => string.Join(' ', ((string[])[edge.From, edge.To]).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal)];
+
+        var component = Part("P/Cart.razor", "P.Cart", Member("P.Cart.Built", 0));
+        var codeBehind = File("P/Cart.razor.cs", [Type("Q.Cart") with { Part = true }, Member("Q.Cart.Go", 0)], [Call("Q.Cart.Go", "Built", 0)]);
+        var (menu, menuBehind) = (Part("P/Menu.razor", "P.Menu"), Part("P/Menu.razor.cs", "Q.Menu"));
+        var renamed = Part("P/Cart.razor", "P.Basket", Member("P.Basket.Built", 0));
+        var whole = CodeGraphLinker.Link([component, codeBehind, menu, menuBehind], TreeRoots.Any);
+
+        var gone = ChangeMade(whole, [], ["P/Cart.razor.cs"], [component, menu, menuBehind]);
+        var back = ChangeMade(gone, [codeBehind], [], [component, codeBehind, menu, menuBehind]);
+        var moved = ChangeMade(back, [renamed], [], [renamed, codeBehind, menu, menuBehind]);
+        var again = ChangeMade(moved, [component], [], [component, codeBehind, menu, menuBehind]);
+        var alone = ChangeMade(again, [], ["P/Cart.razor"], [codeBehind, menu, menuBehind]);
+        var both = ChangeMade(alone, [component], [], [component, codeBehind, menu, menuBehind]);
+
+        Assert.Equal(["t:P.Cart t:Q.Cart", "t:P.Menu t:Q.Menu"], Paired(whole));
+        Assert.Contains(whole.Edges, edge => edge is { From: "t:Q.Cart.Go", To: "t:P.Cart.Built", Kind: CodeEdgeKinds.Calls });
+        Assert.Equal(["t:P.Menu t:Q.Menu"], Paired(gone));
+        Assert.Equal(["t:P.Menu t:Q.Menu"], Paired(moved));
+        Assert.Equal(["t:P.Menu t:Q.Menu"], Paired(alone));
+        Assert.All((CodeGraphLinked[])[back, again, both], linked => Assert.Equal(Paired(whole), Paired(linked)));
+        Assert.Equal((0, 1, 1, 1, 0, 1), (gone.Tabled, back.Tabled, moved.Tabled, again.Tabled, alone.Tabled, both.Tabled));
+
+        // A code-behind is its component's while it stands, whether the component's file does or not, and no longer once gone.
+        Assert.Empty(gone.Memory!.Tables.CodeBehindsOf["P/Cart.razor"]);
+        Assert.Equal(["P/Cart.razor.cs"], alone.Memory!.Tables.CodeBehindsOf["P/Cart.razor"]);
+    }
+
+    /// <summary>
+    /// A link made again reads the projects as its tables hold them, changed by the project files its change touched alone:
+    /// a C# name reaches the code its project compiles against as the tree then stands - every project's where a project
+    /// names one no file of the tree is or while a file says what projects compile against is not seen, its own again where
+    /// that name or that file goes, a project it comes to reference too, and every project's from a file whose project went -
+    /// and the projects kept are those of the files that stand, with how many files say so and how many projects run a
+    /// generator no table names. Each link is the whole link of its tree, the files the change touched alone tabled.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_ReadsTheProjectsItsChangeTouched_AndKeepsEveryOther()
+    {
+        static CodeGraphFile Read(string path, string text)
+        {
+            var reader = CodeGraphExtractors.OfThisBuild.ClaimantsOf(path)[0].Extractor;
+            return new CodeGraphFile(path, reader.Language, reader.Extract(new CodeFileInput(path, text)));
+        }
+
+        static (string From, string To)[] Calls(CodeGraphLinked linked)
+            => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && edge.To.EndsWith(".Run()", StringComparison.Ordinal)).Select(edge => (edge.From, edge.To)).OrderBy(edge => edge.From, StringComparer.Ordinal)];
+
+        static CodeGraphFile Core(string references)
+            => Read("src/Core/Core.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>{references}</ItemGroup></Project>");
+
+        var use = Read("src/Core/Use.cs", "namespace app;\n\nstatic class Shared { public static void Run() { } }\n\nclass Use { void Go() { Helper.Run(); } }\n");
+        var tests = Read("tests/Tests/Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../../src/Core/Core.csproj\" /></ItemGroup></Project>");
+        var helper = Read("tests/Tests/Helper.cs", "namespace app;\n\nstatic class Helper { public static void Run() { } }\n\nclass Check { void Go() { Shared.Run(); } }\n");
+        var (plain, unseen, both) = (Core(string.Empty), Core("<ProjectReference Include=\"../Gone/Gone.csproj\" />"), Core("<ProjectReference Include=\"../../tests/Tests/Tests.csproj\" />"));
+
+        var notes = new CodeGraphFile("notes.t", "t", new FileExtract([]) { ProjectsUnseen = true });
+        var generating = plain with { Generators = ["'Writer' of the package 'Generator/1.0.0'"] };
+        var whole = CodeGraphLinker.Link([plain, use, tests, helper], TreeRoots.Any);
+
+        var untold = ChangeMade(whole, [unseen], [], [unseen, use, tests, helper]);
+        var told = ChangeMade(untold, [plain], [], [plain, use, tests, helper]);
+        var loose = ChangeMade(told, [notes], [], [plain, use, tests, helper, notes]);
+        var tight = ChangeMade(loose, [], ["notes.t"], [plain, use, tests, helper]);
+        var generated = ChangeMade(tight, [generating], [], [generating, use, tests, helper]);
+        var plainAgain = ChangeMade(generated, [plain], [], [plain, use, tests, helper]);
+        var referenced = ChangeMade(plainAgain, [both], [], [both, use, tests, helper]);
+        var gone = ChangeMade(referenced, [], ["src/Core/Core.csproj"], [use, tests, helper]);
+
+        (string, string)[] all = [("csharp:app.Check.Go()", "csharp:app.Shared.Run()"), ("csharp:app.Use.Go()", "csharp:app.Helper.Run()")];
+        Assert.Equal([("csharp:app.Check.Go()", "csharp:app.Shared.Run()")], Calls(whole));
+        Assert.Equal(all, Calls(untold));
+        Assert.Equal(Calls(whole), Calls(told));
+        Assert.Equal(all, Calls(loose));
+        Assert.Equal(Calls(whole), Calls(tight));
+        Assert.Equal(all, Calls(referenced));
+        Assert.Equal(all, Calls(gone));
+        Assert.Equal((1, 1, 1, 0, 1, 1, 1, 0), (untold.Tabled, told.Tabled, loose.Tabled, tight.Tabled, generated.Tabled, plainAgain.Tabled, referenced.Tabled, gone.Tabled));
+
+        // A file that says what projects compile against is not seen counts while it stands; a project that runs a generator
+        // no table names while it says so.
+        Assert.Equal((0, 1, 0), (told.Memory!.Tables.ProjectsUntold, loose.Memory!.Tables.ProjectsUntold, tight.Memory!.Tables.ProjectsUntold));
+        Assert.Equal((0, 1, 0), (tight.Memory!.Tables.ProjectsGenerating, generated.Memory!.Tables.ProjectsGenerating, plainAgain.Memory!.Tables.ProjectsGenerating));
+
+        // The projects kept are those of the files that stand, by their folders and their files' names.
+        Assert.Equal(["src/Core/Core.csproj"], referenced.Memory!.Tables.ProjectsNamed["Core.csproj"].Select(project => project.Path));
+        Assert.Empty(gone.Memory!.Tables.ProjectsNamed["Core.csproj"]);
+        Assert.Empty(gone.Memory!.Tables.ProjectsIn["src/Core"]);
+        Assert.Equal(["tests/Tests/Tests.csproj"], gone.Memory!.Tables.ProjectsIn["tests/Tests"].Select(project => project.Path));
+    }
+
+    /// <summary>
+    /// The link made again from <paramref name="previous"/> by the change <paramref name="changed"/> and <paramref name="gone"/>,
+    /// held to be the whole link of <paramref name="files"/> - the tree as the change leaves it (<see cref="Same"/>) - and to be
+    /// what a link made again from every file of that tree gives.
+    /// </summary>
+    private static CodeGraphLinked ChangeMade(CodeGraphLinked previous, IReadOnlyList<CodeGraphFile> changed, IReadOnlyList<string> gone, IReadOnlyList<CodeGraphFile> files)
+    {
+        var again = CodeGraphLinker.RelinkChange(previous, changed, gone, TreeRoots.Any);
+
+        Same(CodeGraphLinker.Link(files, TreeRoots.Any), again);
+        Same(MadeAgain(previous, files), again);
+        return again;
+    }
+
+    /// <summary>
+    /// The ids the memory of <paramref name="linked"/> keeps, a line each in ordinal order: the id and how many files hold
+    /// it - each file's own node's, held by it alone, and each declared id's, by the files that declare it.
+    /// </summary>
+    private static string[] IdsHeld(CodeGraphLinked linked)
+    {
+        var memory = linked.Memory!;
+        string[] files = [.. memory.Tables.Files.Pairs.Select(pair => $"{pair.Value.Id.Text} 1")];
+        string[] declared = [.. memory.Symbols.Kept.Select(pair => $"{pair.Key} {pair.Value.Paths.Count}")];
+
+        return [.. files.Concat(declared).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>
@@ -1694,9 +4376,9 @@ public sealed class CodeGraphLinkerTests
 
         Assert.Equal(4, whole.References);
         Assert.Equal(2, added.References);
-        Assert.Contains(Edge("t:Go", "t:Fresh", CodeEdgeKinds.Calls, CodeConfidences.Unique), added.Edges);
+        EdgeAssert.Held(Edge("t:Go", "t:Fresh", CodeEdgeKinds.Calls, CodeConfidences.Doubted), added);
         Assert.Equal(1, moved.References);
-        Assert.Contains(new CodeEdge("t:Old", "t:Kept", CodeEdgeKinds.Calls, 4, CodeConfidences.Unique), moved.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Old", "t:Kept", CodeEdgeKinds.Calls, 4, CodeConfidences.Doubted), moved);
     }
 
     /// <summary>A base that moved in one file finds again a call through that type made in another, and nothing else.</summary>
@@ -1710,7 +4392,7 @@ public sealed class CodeGraphLinkerTests
 
         var again = Again([shape, round, use, circle], [shape, round, use, File("circle.t", [Type("Circle")], [Ref("Circle", CodeEdgeKinds.Inherits, "Round")])]);
 
-        Assert.Contains(Edge("t:Use.Go", "t:Round.Area", CodeEdgeKinds.Calls, CodeConfidences.Exact), again.Edges);
+        EdgeAssert.Held(Edge("t:Use.Go", "t:Round.Area", CodeEdgeKinds.Calls, CodeConfidences.Exact), again);
         Assert.Equal(2, again.References);
     }
 
@@ -1819,6 +4501,118 @@ public sealed class CodeGraphLinkerTests
             [File("use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Address, "pkg:x.t") with { Prefix = "p" }]), File("lib/x.t", [Member("Run", 0)])],
             new CodeGraphFile("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg:", "lib")] }),
             new CodeGraphFile("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg:", "lib") { Whole = true }] }));
+
+        // What a package's exports give a name under it: the key the address picks come, one's target become the file, and how
+        // the lookup takes a path by its end.
+        var importsExported = File("use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Address, "pkg/x") with { Prefix = "p" }]);
+        CodeGraphFile Exports(string key, string target, IReadOnlyList<ExtractEnding>? endings = null)
+            => new("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg/", "lib") { Exports = [new ExtractExport(key, [target])], Endings = endings }] });
+
+        Case("a key of a package's exports", [importsExported, File("lib/x.t", [Member("Run", 0)])], Exports("./y", "./x.t"), Exports("./x", "./x.t"));
+        Case("a target of a package's exports", [importsExported, File("lib/x.t", [Member("Run", 0)])], Exports("./x", "./y.t"), Exports("./x", "./x.t"));
+        Case("how a lookup takes a path a package's exports give", [importsExported, File("lib/x.t", [Member("Run", 0)])], Exports("./x", "./x"), Exports("./x", "./x", [new ExtractEnding([""], [".t"])]));
+
+        // How a lookup puts what a key's * stands for in a target: its $ sequences read, where they were not.
+        CodeGraphFile Putting(bool sequences) => new("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg/", "lib") { Exports = [new ExtractExport("./*", ["./*.t"])], Sequences = sequences }] });
+
+        Case(
+            "how a lookup puts what a key's * stands for",
+            [File("use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Address, "pkg/$$x") with { Prefix = "p" }]), File("lib/$x.t", [Member("Run", 0)])],
+            Putting(sequences: false),
+            Putting(sequences: true));
+
+        // What a package maps a name under it to: the pattern the name picks come, and one's place become the file.
+        CodeGraphFile Versions(string pattern, string place)
+            => new("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg/", "lib") { Mappings = new ExtractPathMappings(".", [new ExtractPathMapping(pattern, [place])], [new ExtractEnding([""], [])]) }] });
+
+        Case("a pattern a package maps the names under it by", [importsExported, File("lib/x.t", [Member("Run", 0)])], Versions("y", "x.t"), Versions("x", "x.t"));
+        Case("a place a package maps a name under it to", [importsExported, File("lib/x.t", [Member("Run", 0)])], Versions("x", "y.t"), Versions("x", "x.t"));
+
+        // Whether a whole address's file is tried as code tries a path, and whether it is one of several its address may be.
+        var importsNamed = File("use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Address, "pkg") with { Prefix = "p" }]);
+        static CodeGraphFile Entries(bool code, bool either, params string[] entries)
+            => new("r.t", "t", Extract([]) with { AddressRoots = [.. entries.Select(entry => new ExtractAddressRoot("pkg", entry) { Whole = true, AsCode = code, Either = either })] });
+
+        Case("whether an address's file is tried as code tries a path", [importsNamed, File("lib/x.js", [Member("Run", 0)])], Entries(code: false, either: false, "lib/x"), Entries(code: true, either: false, "lib/x"));
+        Case("whether an address's file is one of several", [importsNamed, File("lib/x.t", []), File("lib/y.t", [Member("Run", 0)])], Entries(code: true, either: false, "lib/x.t", "lib/y.t"), Entries(code: true, either: true, "lib/x.t", "lib/y.t"));
+
+        // The group of those its address may be an address's file stands in: one of a later group stands only where none before names a file.
+        static CodeGraphFile Grouped(int group)
+            => new("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg", "lib/x.t") { Whole = true, AsCode = true, Either = true }, new ExtractAddressRoot("pkg", "lib/y.t") { Whole = true, AsCode = true, Either = true, Group = group }] });
+
+        Case("the group of those its address may be an address's file stands in", [importsNamed, File("lib/x.t", []), File("lib/y.t", [Member("Run", 0)])], Grouped(1), Grouped(0));
+
+        // Whether a package leaves a name to the package.json of the directory it names, which the tree holds.
+        Case(
+            "whether a package leaves a name to a package.json under it",
+            [importsExported, File("lib/x.t", [Member("Run", 0)]), File("lib/x/package.json", [])],
+            NestedFirst(Versions("x", "x.t"), true),
+            NestedFirst(Versions("x", "x.t"), false));
+
+        static CodeGraphFile NestedFirst(CodeGraphFile file, bool nested) => new(file.Path, file.Language, file.Extract! with { AddressRoots = [file.Extract.AddressRoots[0] with { NestedFirst = nested }] });
+
+        // What a package's mappings are asked for from the directory a name under it names, in place of the name.
+        Case(
+            "the name a package's mappings are asked for from the directory a name names",
+            [importsExported, File("lib/x/x.t", [Member("Run", 0)])],
+            Indexed(Versions("y", "x.t"), "z"),
+            Indexed(Versions("y", "x.t"), "y"));
+
+        static CodeGraphFile Indexed(CodeGraphFile file, string index) => new(file.Path, file.Language, file.Extract! with { AddressRoots = [file.Extract.AddressRoots[0] with { Index = index }] });
+
+        // What a package's mappings are asked for again from each place they give a name under it, tried as a directory.
+        Case("the name a package's mappings are asked for again from each place they give", [importsExported, File("lib/d/x.t", [Member("Run", 0)])], Again("z"), Again("i"));
+
+        static CodeGraphFile Again(string index)
+            => new("r.t", "t", Extract([]) with { AddressRoots = [new ExtractAddressRoot("pkg/", "lib") { Mappings = new ExtractPathMappings(".", [new ExtractPathMapping("x", ["d"]), new ExtractPathMapping("i", ["x.t"])], [new ExtractEnding([""], [])]), MappedIndex = index }] });
+
+        // What a package's file says its own directory is loaded as, where a place its mappings give a name under it is that directory.
+        Case("what a package's own directory is loaded as, a place its mappings give", [importsExported, File("lib/x.t", [Member("Run", 0)])], OwnLoaded("y.t"), OwnLoaded("x.t"));
+
+        static CodeGraphFile OwnLoaded(string file)
+            => new("lib/r.t", "t", Extract([]) with
+            {
+                AddressRoots = [new ExtractAddressRoot("pkg/", ".") { Mappings = new ExtractPathMappings(".", [new ExtractPathMapping("x", ["."])], [new ExtractEnding([""], [])]), MappedIndex = "i", DirectoryLookup = CodeDirectoryLookups.Configuration }],
+                DirectoryFiles = [new(CodeDirectoryLookups.Configuration, [file])],
+            });
+
+        // What a project's path mappings give a name: the pattern it picks come, one's place become the file, how the lookup takes
+        // a path by its end, the directory the places are from, and the project itself come.
+        var importsMapped = Mapped("use.t", "pkg/x");
+        CodeGraphFile Maps(string pattern, string place, string from = "lib", string becomes = "")
+            => new("r.t", "t", Extract([]) with { PathMappings = new ExtractPathMappings(from, [new ExtractPathMapping(pattern, [place])], [new ExtractEnding([""], [becomes])]) });
+
+        Case("a pattern of a project's path mappings", [importsMapped, File("lib/x.t", [Member("Run", 0)])], Maps("pkg/y", "x.t"), Maps("pkg/x", "x.t"));
+        Case("a place of a project's path mappings", [importsMapped, File("lib/x.t", [Member("Run", 0)])], Maps("pkg/x", "y.t"), Maps("pkg/x", "x.t"));
+        Case("how a lookup takes a path a project's path mappings give", [importsMapped, File("lib/x.t", [Member("Run", 0)])], Maps("pkg/x", "x"), Maps("pkg/x", "x", becomes: ".t"));
+        Case("the directory a project's path mappings are from", [importsMapped, File("lib/x.t", [Member("Run", 0)])], Maps("pkg/x", "x.t", "."), Maps("pkg/x", "x.t"));
+        Case("a project's path mappings", [importsMapped, File("lib/x.t", [Member("Run", 0)])], null, Maps("pkg/x", "x.t"));
+
+        // What the manifest of a file's package gives a name of the package's own: what the name gets become the file, one that gives
+        // another name, and a nearer manifest come, which gives none.
+        var importsOwn = File("app/in/use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Own, "#x") with { Prefix = "p" }]);
+        static CodeGraphFile Owner(string path, params ExtractExport[] names) => new(path, "t", Extract([]) with { OwnNames = names });
+
+        Case("what a name of a package's own gets", [importsOwn, File("app/x.t", [Member("Run", 0)])], Owner("app/own.t", new ExtractExport("#x", ["./y.t"])), Owner("app/own.t", new ExtractExport("#x", ["./x.t"])));
+        Case("a name of a package's own", [importsOwn, File("app/x.t", [Member("Run", 0)])], Owner("app/own.t", new ExtractExport("#y", ["./x.t"])), Owner("app/own.t", new ExtractExport("#x", ["./x.t"])));
+        Case("the nearest manifest of a file's package", [importsOwn, File("app/x.t", [Member("Run", 0)]), Owner("app/own.t", new ExtractExport("#x", ["./x.t"]))], null, Owner("app/in/own.t"));
+        Case("a file a name of a package's own gets", [importsOwn, Owner("app/own.t", new ExtractExport("#x", ["./x.t"]))], null, File("app/x.t", [Member("Run", 0)]));
+
+        // What a file says its directory is loaded as, to the lookup an import of the directory asks by: a file of it come, one
+        // given the other's lookup, and the file it gives come to the tree.
+        var importsDirectory = File("use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Relative, "lib/m.t") with { Prefix = "p", Through = CodeDirectoryLookups.Main }]);
+        CodeGraphFile Loaded(string lookup, params string[] given) => new("lib/m.t", "t", Extract([]) with { DirectoryFiles = [new ExtractDirectoryFiles(lookup, given)] });
+
+        Case("what a file says its directory is loaded as", [importsDirectory, File("lib/x.t", [Member("Run", 0)])], Loaded(CodeDirectoryLookups.Main, "y.t"), Loaded(CodeDirectoryLookups.Main, "y.t", "x.t"));
+        Case("the lookup a file says its directory is loaded as something to", [importsDirectory, File("lib/x.t", [Member("Run", 0)])], Loaded(CodeDirectoryLookups.Code, "x.t"), Loaded(CodeDirectoryLookups.Main, "x.t"));
+        Case("a file a directory is loaded as", [importsDirectory, Loaded(CodeDirectoryLookups.Main, "x.t")], null, File("lib/x.t", [Member("Run", 0)]));
+
+        // The roots a runner's configuration gives one that merges it in.
+        Case(
+            "the roots a runner's configuration gives",
+            [File("use.t", [go], [Call("Go", "Run", 0, Prefix("p"))], imports: [Import(CodeImportForms.Relative, "x.t") with { Prefix = "p", RootFrom = "cfg/r.t" }]), File("lib/x.t", [Member("Run", 0)])],
+            new CodeGraphFile("cfg/r.t", "t", Extract([]) with { LoadRoots = [new ExtractRoot("app")] }),
+            new CodeGraphFile("cfg/r.t", "t", Extract([]) with { LoadRoots = [new ExtractRoot("lib")] }));
 
         // Whether an address root is local: one become its directory's files' alone, which no longer gives the call's file its meaning.
         Case(
@@ -2152,6 +4946,23 @@ public sealed class CodeGraphLinkerTests
             File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true }]),
             File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true, EveryLevel = true }]));
 
+        // Which of another's files another file's export is: the folder it stands under, the configuration it is named from the roots
+        // of, and the lookup it is what its target's directory is loaded as by, each the other one's.
+        CodeGraphFile[] exported = [Within(File("use.t", [go], [Call("Go", "Run", 0)], imports: [Import(CodeImportForms.Relative, "mid.t")])), File("far/run.t", [RunAt("t:far.Run")]), File("near/run.t", [RunAt("t:near.Run")])];
+        CodeGraphFile Mid(Func<ExtractImport, ExtractImport> of) => File("mid.t", [], imports: [of(Import(CodeImportForms.Relative, "run.t") with { Export = true })]);
+
+        Case("the folder an export stands under", exported, Mid(import => import with { Under = "near" }), Mid(import => import with { Under = "far" }));
+        Case(
+            "the configuration an export is named from the roots of",
+            [.. exported, .. new[] { "near", "far" }.Select(root => new CodeGraphFile($"{root}.t", "t", Extract([]) with { LoadRoots = [new ExtractRoot(root)] }))],
+            Mid(import => import with { RootFrom = "near.t" }),
+            Mid(import => import with { RootFrom = "far.t" }));
+        Case(
+            "the lookup an export is what a directory is loaded as by",
+            [.. exported, new CodeGraphFile("loaded.t", "t", Extract([]) with { DirectoryFiles = [new ExtractDirectoryFiles(CodeDirectoryLookups.Code, ["near/run.t"]), new ExtractDirectoryFiles(CodeDirectoryLookups.Main, ["far/run.t"])] })],
+            Mid(import => import with { Target = "loaded.t", Through = CodeDirectoryLookups.Code }),
+            Mid(import => import with { Target = "loaded.t", Through = CodeDirectoryLookups.Main }));
+
         // The files of an import's name above where it is looked for from: a nearer one come.
         Case(
             "the files above an import",
@@ -2183,6 +4994,14 @@ public sealed class CodeGraphLinkerTests
             new CodeGraphFile("project.t", "t", Extract([]) with { LayoutRoots = ["lib"] }));
         Case("a unit that makes a root of the layout", underRoots, null, new CodeGraphFile("src/x/init.t", "t", Extract([]) with { FolderUnit = true }));
 
+        // A unit come above the outermost one: the directory that one stood in a root no longer, the one the unit come stands in
+        // one now.
+        Case(
+            "a unit come above the outermost one",
+            [.. underRoots, new CodeGraphFile("src/x/init.t", "t", Extract([]) with { FolderUnit = true })],
+            null,
+            new CodeGraphFile("src/init.t", "t", Extract([]) with { FolderUnit = true }));
+
         // What a directory's import serves: become the fixture references' alone, which a test's parameter now reaches a fixture through.
         Case(
             "what an import serves",
@@ -2192,11 +5011,52 @@ public sealed class CodeGraphLinkerTests
             File("tests/conf.t", [Member("conf.sample", 0) with { SubKind = CodeSubKinds.Fixture }], scopes: [Open("conf")], imports: [Import(CodeImportForms.Directory, "conf")]),
             File("tests/conf.t", [Member("conf.sample", 0) with { SubKind = CodeSubKinds.Fixture }], scopes: [Open("conf")], imports: [Import(CodeImportForms.Directory, "conf") with { Serves = CodeQualifierKinds.Fixture }]));
 
-        // The keys' join: a key come that a member's name and a literal name, each now a use of it.
-        reader = "t:Reader";
+        // What a value of no type the code says reaches by a name alone in a file that binds a value's members as C# does: a
+        // member made one its type holds alone, which no value reaches.
+        static CodeGraphFile ByValue(CodeGraphFile file) => file with { Extract = file.Extract! with { InstancesByValue = true } };
+        var run = Member("Card.Run", 0) with { Parent = "t:Card" };
+        Case(
+            "whether a member is one its type holds alone",
+            [ByValue(File("use.t", [go], [Call("Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Value))]))],
+            File("card.t", [Type("Card"), run]),
+            File("card.t", [Type("Card"), run with { Modifiers = [CodeModifiers.Static] }]));
+
+        // What a call returns where its first name is no value's: a value of a type of no file, which reaches nothing the tree
+        // declares, till a value an import makes visible is that name, or a base of the type the code is written in is written
+        // with type arguments - its members then found by their names.
+        reader = "t:Use.Go";
+        var card = File("card.t", [Type("Card"), run]);
+        var use = Member("Use.Go", 0) with { Parent = "t:Use" };
+        ExtractReference[] madeThenRun = [Call("Use.Go", "Make", 0, Named("Item")), Call("Use.Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Value) { Link = 0 })];
+        Case(
+            "a value an import makes visible by a call's first name",
+            [ByValue(File("use.t", [Type("Use"), use], madeThenRun, imports: [Import(CodeImportForms.Scope, "lib")])), card],
+            File("lib.t", [Member("lib.Stop", 0)], scopes: [Open("lib")]),
+            File("lib.t", [Member("lib.Stop", 0), Value("lib.Item", null)], scopes: [Open("lib")]));
+        Case(
+            "whether a base of the type a call is written in is written with type arguments",
+            [ByValue(File("use.t", [Type("Use"), use], [.. madeThenRun, Ref("Use", CodeEdgeKinds.Inherits, "Holder")])), card],
+            File("holder.t", [Type("Holder")]),
+            File("holder.t", [Type("Holder")], [Ref("Holder", CodeEdgeKinds.Inherits, "Outer`1")]));
+
+        // What a value of a type of no file reaches: an extension of such a type, till it is made one of a type the tree declares.
+        Case(
+            "what an extension extends, reached on a value of a type of no file",
+            [ByValue(File("use.t", [Type("Use"), Value("Use.held", "Ghost"), use], [Call("Use.Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Value, "held.next"))])), card],
+            File("ext.t", [Type("Ext"), Member("Ext.Run", 0) with { Parent = "t:Ext", Extends = "Ghost" }]),
+            File("ext.t", [Type("Ext"), Member("Ext.Run", 0) with { Parent = "t:Ext", Extends = "Card" }]));
+
+        // The keys' join: a key come of a document a read binds to a type, the member its path comes to now a use of it.
+        reader = "t:Reader.Timeout";
         Case(
             "a configuration key",
-            [new CodeGraphFile("reader.t", "t", Extract([Type("Reader"), Value("Reader.Timeout", null) with { Parent = "t:Reader" }]) with { Literals = LiteralRow.Table(new LiteralRow("timeout", 1, "t:Reader")) })],
+            [
+                new CodeGraphFile("reader.t", "t", Extract([Type("Reader"), Value("Reader.Timeout", "int") with { Parent = "t:Reader" }, Member("Load", 0)]) with
+                {
+                    References = [new ExtractReference("t:Load", CodeEdgeKinds.References, "Reader", 1)],
+                    Literals = [new ExtractLiteral("app.json", [new ExtractLiteralPlace(1) { Node = "t:Load", Binds = new ExtractBinding(0) }])],
+                }),
+            ],
             null,
             new CodeGraphFile("app.json", "json", Extract([new ExtractNode("json:app.json#timeout", CodeNodeKinds.Member, "timeout", "timeout", 1, 1, "timeout") { SubKind = CodeSubKinds.Key }])));
 
@@ -2216,7 +5076,7 @@ public sealed class CodeGraphLinkerTests
             File("ext.t", [Member("Ext.Paint", 0) with { Extends = "Widget" }], [Call("Ext.Paint", "Draw", 0, new ExtractQualifier(CodeQualifierKinds.This)), Call("Ext.Paint", "Size", 0, new ExtractQualifier(CodeQualifierKinds.This))]));
 
         Assert.Equal(
-            [Edge("t:Ext.Paint", "t:lib.Widget.Draw", CodeEdgeKinds.Calls, CodeConfidences.Unique), Edge("t:Ext.Paint", "t:app.Widget.Size", CodeEdgeKinds.Calls, CodeConfidences.Unique)],
+            [Edge("t:Ext.Paint", "t:app.Widget.Size", CodeEdgeKinds.Calls, CodeConfidences.Unique), Edge("t:Ext.Paint", "t:lib.Widget.Draw", CodeEdgeKinds.Calls, CodeConfidences.Unique)],
             linked.Edges.Where(edge => edge.From == "t:Ext.Paint" && edge.Kind == CodeEdgeKinds.Calls));
     }
 
@@ -2288,7 +5148,7 @@ public sealed class CodeGraphLinkerTests
     public void ANewInAFileThatKeepsItsNamesKindsApart_MakesNoConstructorFunction()
     {
         var declared = new[] { File("widget.t", [Member("Widget", 0)]), File("ext.t", [Member("Widget.draw", 0) with { Extends = "Widget" }]) };
-        var use = File("use.t", [Member("Go", 0)], [Ref("Go", CodeEdgeKinds.Instantiates, "Widget")]);
+        var use = File("use.t", [Member("Go", 0)], [Ref("Go", CodeEdgeKinds.Instantiates, "Widget")], imports: [Import(CodeImportForms.Relative, "widget.t")]);
 
         var kept = Link([.. declared, use with { Extract = use.Extract! with { KindsApart = true } }]).Edges.Where(edge => edge.From == "t:Go").ToList();
 
@@ -2591,6 +5451,30 @@ public sealed class CodeGraphLinkerTests
             SignsOf(linked));
     }
 
+    /// <summary>
+    /// What a file's node shows the join of files does not see (<see cref="CodeFilesJoined.Signs"/>) is among the signs the
+    /// link gives: a place a project copies a file to that no pattern reads, said on that file's node with why, and nothing
+    /// else said.
+    /// </summary>
+    [Fact]
+    public void WhatAFilesNodeShowsTheJoinDoesNotSee_IsAmongTheLinksSigns()
+    {
+        const string App = "src/app/app.project";
+
+        var linked = CodeGraphLinker.Link(
+        [
+            new CodeGraphFile(App, "project", new FileExtract([new ExtractNode($"project:{App}", CodeNodeKinds.Project, App, App, 1, 1, App)])
+            {
+                Items = [new ExtractItem(["../../shared/s.txt"], 9) { Copies = true, Seen = "   /s.txt" }],
+            }),
+            new CodeGraphFile("shared/s.txt", null, null),
+        ], TreeRoots.Any);
+
+        Assert.Equal(
+            ["file:shared/s.txt: a project copies it to 'src/app/   /s.txt', no path a pattern reads (it holds a name of white space alone), so which sets of files hold it there cannot be asked"],
+            SignsOf(linked));
+    }
+
     /// <summary>The signs each node of <paramref name="linked"/> gave, a line a node, in the order of their ids.</summary>
     private static string[] SignsOf(CodeGraphLinked linked)
         => [.. linked.Signs.OrderBy(signs => signs.Key, StringComparer.Ordinal).Select(signs => $"{signs.Key}: {string.Join(", ", signs.Value)}")];
@@ -2605,7 +5489,7 @@ public sealed class CodeGraphLinkerTests
     /// <paramref name="before"/>'s given as that very object - held to be the whole link of <paramref name="after"/>
     /// (<see cref="MadeAgain"/>) - as an answer of one hop reads it (<see cref="Stood"/>).
     /// </summary>
-    private static CodeGraphLinked Again(IReadOnlyList<CodeGraphFile> before, IReadOnlyList<CodeGraphFile> after) => Stood(MadeAgain(CodeGraphLinker.Link(before), after));
+    private static CodeGraphLinked Again(IReadOnlyList<CodeGraphFile> before, IReadOnlyList<CodeGraphFile> after) => Stood(MadeAgain(CodeGraphLinker.Link(before, TreeRoots.Any), after));
 
     /// <summary>
     /// The link made again from <paramref name="previous"/> of <paramref name="files"/>, as the linker gives it, sets of
@@ -2614,11 +5498,12 @@ public sealed class CodeGraphLinkerTests
     /// </summary>
     private static CodeGraphLinked MadeAgain(CodeGraphLinked previous, IReadOnlyList<CodeGraphFile> files)
     {
-        var again = CodeGraphLinker.Relink(previous, files);
-        var whole = CodeGraphLinker.Link(files);
+        var again = CodeGraphLinker.Relink(previous, files, TreeRoots.Any);
+        var whole = CodeGraphLinker.Link(files, TreeRoots.Any);
 
         Same(whole, again);
         Assert.True(again.References <= whole.References);
+        Covered(previous, again);
         return again;
     }
 
@@ -2637,7 +5522,73 @@ public sealed class CodeGraphLinkerTests
         Assert.Equal([.. whole.External], [.. again.External]);
         Assert.Equal(SignsOf(whole), SignsOf(again));
         Assert.Equal(Sets(whole), Sets(again));
+
+        // What each keeps of its counts from link to link is what its edges and nodes count.
+        Assert.Equal(Counted(whole), Kept(whole));
+        Assert.Equal(Counted(again), Kept(again));
     }
+
+    /// <summary>
+    /// Holds what <paramref name="after"/>, made again from <paramref name="before"/>, says it changed (<c>CodeGraphLinked.Change</c>)
+    /// to name every key whose value differs between the two and no other - each node by its id, each edge by its place, each node's
+    /// count of references that named nothing and its signs - and what it reads of each node and edge it names by its key
+    /// alone (<c>LinkedSymbols.Of</c>, <c>KeptOutput.EdgeAt</c>) to be what the link answers there.
+    /// </summary>
+    private static void Covered(CodeGraphLinked before, CodeGraphLinked after)
+    {
+        var change = Assert.IsType<LinkChange>(after.Change);
+        var (nodesBefore, nodesAfter) = (before.Symbols.ToDictionary(node => node.Id, StringComparer.Ordinal), after.Symbols.ToDictionary(node => node.Id, StringComparer.Ordinal));
+        var (edgesBefore, edgesAfter) = (before.Edges.ToDictionary(edge => (edge.From, edge.To, edge.Kind, edge.Line)), after.Edges.ToDictionary(edge => (edge.From, edge.To, edge.Kind, edge.Line)));
+        var (signsBefore, signsAfter) = (before.Signs.ToDictionary(node => node.Key, node => string.Join('\n', node.Value), StringComparer.Ordinal), after.Signs.ToDictionary(node => node.Key, node => string.Join('\n', node.Value), StringComparer.Ordinal));
+
+        Assert.Equal(nodesBefore.Keys.Union(nodesAfter.Keys, StringComparer.Ordinal).Where(id => !(nodesBefore.TryGetValue(id, out var was) && nodesAfter.TryGetValue(id, out var now) ? SymbolComparer.Instance.Equals(was, now) : nodesBefore.ContainsKey(id) == nodesAfter.ContainsKey(id))).Order(StringComparer.Ordinal), change.Nodes.Order(StringComparer.Ordinal));
+        Assert.Equal(edgesBefore.Keys.Union(edgesAfter.Keys).Where(place => edgesBefore.GetValueOrDefault(place) != edgesAfter.GetValueOrDefault(place)).Order(), change.Edges.Order());
+        Assert.Equal(before.External.Keys.Union(after.External.Keys, StringComparer.Ordinal).Where(id => before.External.GetValueOrDefault(id) != after.External.GetValueOrDefault(id)).Order(StringComparer.Ordinal), change.External.Order(StringComparer.Ordinal));
+        Assert.Equal(signsBefore.Keys.Union(signsAfter.Keys, StringComparer.Ordinal).Where(id => signsBefore.GetValueOrDefault(id) != signsAfter.GetValueOrDefault(id)).Order(StringComparer.Ordinal), change.Signs.Order(StringComparer.Ordinal));
+
+        // The parts of its owners are all it answers, each thing once, and those that moved are the ones it names.
+        var (partsBefore, partsAfter) = (Parts(before), Parts(after));
+        Assert.Equal(partsBefore.Keys.Union(partsAfter.Keys).Where(owner => partsBefore.GetValueOrDefault(owner) != partsAfter.GetValueOrDefault(owner)).Order(), change.Owners);
+
+        var symbols = Assert.IsType<CodeGraphLinker.LinkedSymbols>(after.Symbols);
+
+        foreach (var id in change.Nodes)
+        {
+            Assert.True(nodesAfter.TryGetValue(id, out var node) ? SymbolComparer.Instance.Equals(node, symbols.Of(id)) : symbols.Of(id) is null, id);
+        }
+
+        foreach (var place in change.Edges)
+        {
+            Assert.Equal(edgesAfter.GetValueOrDefault(place), after.Memory!.Output.EdgeAt(place));
+        }
+    }
+
+    /// <summary>What each owner's part of <paramref name="linked"/> says, all of it held to be what the link answers, each thing once (<c>CodeGraphLinked.PartOf</c>).</summary>
+    private static Dictionary<LinkOwner, string> Parts(CodeGraphLinked linked)
+    {
+        var parts = linked.Owners.ToDictionary(owner => owner, owner => Assert.IsType<LinkPart>(linked.PartOf(owner)));
+
+        Assert.Equal(linked.Symbols.Select(node => node.Id).Order(StringComparer.Ordinal), parts.Values.SelectMany(part => part.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(linked.Edges, parts.Values.SelectMany(part => part.Edges).Order(KeptOutput.EdgeOrder));
+        Assert.Equal(linked.External.OrderBy(node => node.Key, StringComparer.Ordinal), parts.Values.SelectMany(part => part.External).OrderBy(node => node.Key, StringComparer.Ordinal));
+        Assert.Equal(linked.Signs.Keys.Order(StringComparer.Ordinal), parts.Values.SelectMany(part => part.Signs).Select(node => node.Key).Order(StringComparer.Ordinal));
+
+        return parts.ToDictionary(part => part.Key, part => string.Join(
+            '\n',
+            part.Value.Nodes.Select(node => $"{node.Id} {node.Kind} [{string.Join(", ", node.Paths)}] {node.Set?.Id} [{string.Join(", ", node.Names?.Copied ?? [])}] [{string.Join(", ", node.Names?.Embedded ?? [])}]")
+                .Concat(part.Value.Edges.Select(edge => edge.ToString()))
+                .Concat(part.Value.External.Select(node => $"{node.Key}: {node.Value}"))
+                .Concat(part.Value.Signs.Select(node => $"{node.Key}: {string.Join(", ", node.Value)}"))));
+    }
+
+    /// <summary>What <paramref name="linked"/>'s edges count of each kind and its nodes other than files' of each scheme, a line each, counted of them all.</summary>
+    private static string[] Counted(CodeGraphLinked linked)
+        => [.. linked.Edges.CountBy(edge => edge.Kind, StringComparer.Ordinal).OrderBy(kind => kind.Key, StringComparer.Ordinal).Select(kind => $"edges {kind.Key}: {kind.Value}"),
+            .. linked.Symbols.Where(symbol => symbol.Kind != CodeNodeKinds.File).CountBy(symbol => CodeGraphIds.Scheme(symbol.Id), StringComparer.Ordinal).OrderBy(scheme => scheme.Key, StringComparer.Ordinal).Select(scheme => $"nodes {scheme.Key}: {scheme.Value}")];
+
+    /// <summary>What <paramref name="linked"/> keeps of the counts <see cref="Counted"/> makes, a line each (<c>CodeGraphLinked.Kinds</c>, <c>CodeGraphLinked.Schemes</c>).</summary>
+    private static string[] Kept(CodeGraphLinked linked)
+        => [.. linked.Kinds!.Select(kind => $"edges {kind.Key}: {kind.Value}"), .. linked.Schemes!.Select(scheme => $"nodes {scheme.Key}: {scheme.Value}")];
 
     /// <summary>
     /// The sets of candidates of <paramref name="linked"/>, a line each in ordinal order: each set's node, each edge into a
@@ -2674,7 +5625,7 @@ public sealed class CodeGraphLinkerTests
         };
 
     /// <summary>A file of a tree made at random, at a path of <see cref="RandomPaths"/>.</summary>
-    private static CodeGraphFile RandomFile(Random random, string? at = null)
+    internal static CodeGraphFile RandomFile(Random random, string? at = null)
     {
         var path = at ?? Pick(random, RandomPaths);
 
@@ -2731,26 +5682,92 @@ public sealed class CodeGraphLinkerTests
         }
 
         // Now and then a file of a language that binds its names within it, one that keeps its names' kinds apart, one that writes its type names
-        // whole, one that says its directory is a unit of its layout or declares a root of it, and one that publishes names - and what its own
-        // imports that take published names take.
+        // whole, one that binds a value's members as C# does, one that says its directory is a unit of its layout or declares a root of it, and
+        // one that publishes names - and what its own imports that take published names take.
         IReadOnlyList<string>? published = Chance(random, 3) ? [.. RandomNames.Where(_ => Chance(random, 4))] : null;
 
-        return new CodeGraphFile(path, Chance(random, 12) ? "u" : "t", new FileExtract(nodes)
+        return Marked(random, new CodeGraphFile(path, Chance(random, 12) ? "u" : "t", new FileExtract(nodes)
         {
             References = references,
             Scopes = declared,
             Imports = RandomImports(random),
             AddressRoots = Chance(random, 5) ? [RandomRoot(random)] : [],
+            PathMappings = Chance(random, 4) ? RandomMappings(random) : null,
             Literals = nodes.Count > 0 && Chance(random, 3) ? LiteralRow.Table(new LiteralRow(Pick(random, RandomData), 1)) : [],
             BoundWithin = Chance(random, 4),
             KindsApart = Chance(random, 4),
             WrittenWhole = Chance(random, 4),
+            InstancesByValue = Chance(random, 4),
             FolderUnit = Chance(random, 4),
             LayoutRoots = Chance(random, 6) ? [Pick(random, RandomLayoutRoots)] : null,
             Published = published,
             PublishesTaken = published is not null && Chance(random, 2),
-        });
+            LoadRoots = Chance(random, 4) ? RandomLoadRoots(random) : null,
+            DirectoryFiles = Chance(random, 2) ? RandomDirectoryFiles(random) : null,
+            OwnNames = Chance(random, 4) ? RandomOwnNames(random) : null,
+        }));
     }
+
+    /// <summary>
+    /// <paramref name="file"/> with what tests, compilers, projects and directories say of it made at random: macros, some that write a framework's test,
+    /// and members written by one; types tests are built on, and types and members a test by theirs; now and then every reference bound by a
+    /// compiler, with edges it says; items that name other files; and the scope its directory gives it, or the one it names for those beneath its own.
+    /// </summary>
+    private static CodeGraphFile Marked(Random random, CodeGraphFile file)
+    {
+        if (file.Extract is not { } extract)
+        {
+            return file;
+        }
+
+        var directory = CodeGraphIds.DirectoryOf(file.Path).Replace('/', '.');
+        var naming = extract.Imports.Where(import => !import.Namespace).ToList();
+        var bound = Chance(random, 4);
+
+        if (Chance(random, 5))
+        {
+            naming.Insert(0, Import(CodeImportForms.Directory, Pick(random, RandomScopes)) with { Namespace = true });
+        }
+
+        return file with
+        {
+            Extract = Told(random, extract with
+            {
+                Nodes = [.. extract.Nodes.Select(node => node.Kind == CodeNodeKinds.Type ? node with { TestByType = Chance(random, 4), TestBase = Chance(random, 4) }
+                    : node.Kind == CodeNodeKinds.Member && node.MinArity is not null ? node with { SubKind = Chance(random, 3) ? "macro" : null, Test = Chance(random, 5), TestByMacro = Chance(random, 4), TestByType = Chance(random, 5) }
+                    : node)],
+                Imports = naming,
+                Bound = bound,
+                Edges = bound && extract.Nodes.Count > 0 && Chance(random, 2)
+                    ? [.. Enumerable.Range(0, random.Next(1, 4)).Select(at => new ExtractEdge(Pick(random, extract.Nodes).Id.Whole(), RandomId(random), Pick(random, ExtractEdge.Kinds), at + 1))]
+                    : null,
+                Items = Chance(random, 5) ? [new ExtractItem([Pick(random, ["x.t", "in/*", "../lib/*.t", "../top.t"])], 1) { Copies = Chance(random, 2), Embedded = Chance(random, 2) ? "App.{name}{ext}" : null }] : null,
+                FolderScope = Chance(random, 3) ? directory : null,
+            }),
+        };
+    }
+
+    /// <summary><paramref name="extract"/> with each reference bound by its compiler where it is read with one, to one declaration made at random or to none, and by none where it is not.</summary>
+    private static FileExtract Told(Random random, FileExtract extract)
+        => extract with { References = [.. extract.References.Select(reference => !extract.Bound ? reference with { Targets = null } : reference.Targets is not null ? reference : reference with { Targets = Chance(random, 3) ? [] : [RandomId(random)] })] };
+
+    /// <summary>The id of a type or of a member of one, which some file of a tree made at random may declare.</summary>
+    private static string RandomId(Random random)
+        => Pick(random, RandomScopes) is var scope && Chance(random, 2) ? $"t:{scope}.{Pick(random, RandomNames)}"
+            : Chance(random, 2) ? $"t:{Pick(random, RandomNames)}"
+            : $"t:{(Chance(random, 2) ? $"{scope}." : null)}{Pick(random, RandomNames)}.{Pick(random, RandomNames)}({random.Next(0, 2)})";
+
+    /// <summary>What a file made at random gives the names of a package's own, as its manifest: none, or one or both of two, each a file beside it, below it or above, or another package's name.</summary>
+    private static IReadOnlyList<ExtractExport> RandomOwnNames(Random random)
+        => [.. ((string[])["#x", "#in/*"]).Where(_ => Chance(random, 2)).Select(name => new ExtractExport(name, [.. Enumerable.Range(0, random.Next(1, 3)).Select(_ => Pick(random, ["./x.t", "./in/*.t", "./gone.t", "./m.t", "pkg:x.t", "@/m"])).Distinct()]))];
+
+    /// <summary>What a file made at random says its directory is loaded as: to one lookup or two, one file or two, some beside it, some above it, some none of the tree's.</summary>
+    private static IReadOnlyList<ExtractDirectoryFiles> RandomDirectoryFiles(Random random)
+        => [.. CodeDirectoryLookups.All.Take(random.Next(1, 3)).Select(lookup => new ExtractDirectoryFiles(lookup, [.. Enumerable.Range(0, random.Next(1, 3)).Select(_ => Pick(random, ["x.t", "../lib/x.t", "../top.t", "in/w.t", "../app/m.t", "gone.t"])).Distinct()]))];
+
+    /// <summary>The roots a file made at random gives as a runner's configuration: none, one or two, each written alone or joined to its own directory.</summary>
+    private static IReadOnlyList<ExtractRoot> RandomLoadRoots(Random random)
+        => [.. Enumerable.Range(0, random.Next(3)).Select(_ => new ExtractRoot(Pick(random, ["lib", ".", "in", ".."])) { Beside = Chance(random, 2) }).Distinct()];
 
     /// <summary>The roots of the layout a file made at random declares, each beside it: some a directory of the tree's paths, one the file's own, one out of the tree.</summary>
     private static readonly string[] RandomLayoutRoots = ["lib", "app", ".", "..", "../../out"];
@@ -2761,9 +5778,13 @@ public sealed class CodeGraphLinkerTests
     /// <summary>The kinds of data a tree made at random declares, a key the likeliest: each a kind a reference may reach only as <c>Takes</c> lets it.</summary>
     private static readonly string[] RandomDataKinds = [CodeSubKinds.Key, CodeSubKinds.Key, CodeSubKinds.Element, CodeSubKinds.Rule, CodeSubKinds.StyleVariable, CodeSubKinds.StyleMixin, CodeSubKinds.Keyframes];
 
+    /// <summary>The modifiers a member made at random may have: one its type holds alone, a constant, one kept to its type.</summary>
+    private static readonly string[] RandomModifiers = [CodeModifiers.Static, CodeModifiers.Constant, CodeModifiers.Private];
+
     /// <summary>
     /// Adds a type of a scope <paramref name="declared"/> holds, of a type <paramref name="nodes"/> holds - a nested one -
-    /// or of none, with members: values of a type or of none, members that take one or no argument, some extending a type.
+    /// or of none, with members: values of a type or of none, members that take one or no argument, some extending a type,
+    /// some with a modifier.
     /// </summary>
     private static void AddType(Random random, List<ExtractNode> nodes, IReadOnlyList<ExtractScope> declared)
     {
@@ -2779,11 +5800,12 @@ public sealed class CodeGraphLinkerTests
             return;
         }
 
-        nodes.Add(new ExtractNode($"t:{qualified}", CodeNodeKinds.Type, name, qualified, 1, 1, qualified) { Scope = scope });
+        var type = new ExtractNode($"t:{qualified}", CodeNodeKinds.Type, name, qualified, 1, 1, qualified) { Scope = scope };
+        nodes.Add(type);
 
         for (var members = random.Next(0, 5); members > 0; members--)
         {
-            AddMember(random, nodes, qualified);
+            AddMember(random, nodes, type);
         }
     }
 
@@ -2802,12 +5824,13 @@ public sealed class CodeGraphLinkerTests
         nodes.Add(new ExtractNode($"n:{name}", CodeNodeKinds.Namespace, name[(dot + 1)..], name, 1, 1, name) { Scope = dot < 0 ? null : QualifiedName.Of(name[..dot]) });
     }
 
-    private static void AddMember(Random random, List<ExtractNode> nodes, string type)
+    /// <summary>Adds a member of <paramref name="type"/>, a type <paramref name="nodes"/> holds, unless one of its id stands there.</summary>
+    private static void AddMember(Random random, List<ExtractNode> nodes, ExtractNode type)
     {
         var member = Pick(random, RandomNames);
         var value = Chance(random, 2);
         var arity = random.Next(0, 2);
-        var id = value ? $"t:{type}.{member}" : $"t:{type}.{member}({arity})";
+        var id = value ? $"{type.Id}.{member}" : $"{type.Id}.{member}({arity})";
 
         // Now and then a second declaration of one name and parameters in a file: a prototype and its body, each its own id.
         id = !value && Chance(random, 6) && nodes.Any(node => node.Id == id) ? $"{id}~2" : id;
@@ -2817,14 +5840,15 @@ public sealed class CodeGraphLinkerTests
             return;
         }
 
-        nodes.Add(new ExtractNode(id, CodeNodeKinds.Member, member, $"{type}.{member}", 1, 1, member)
+        nodes.Add(new ExtractNode(id, CodeNodeKinds.Member, member, $"{type.Qualified}.{member}", 1, 1, member)
         {
-            Scope = type,
-            Parent = $"t:{type}",
+            Scope = type.Qualified,
+            Parent = type.Id,
             MinArity = value ? null : arity,
             MaxArity = value ? null : arity,
             ValueType = value && !Chance(random, 3) ? Dotted(random) : null,
             Extends = !value && Chance(random, 3) ? Dotted(random) : null,
+            Modifiers = Chance(random, 3) ? [Pick(random, RandomModifiers)] : [],
             Prototype = !value && Chance(random, 8),
             Test = !value && Chance(random, 8),
             SeenIn = Chance(random, 8) ? QualifiedName.Of(Pick(random, RandomScopes)) : null,
@@ -2859,7 +5883,8 @@ public sealed class CodeGraphLinkerTests
                 0 or 1 => null,
                 2 => new ExtractQualifier(CodeQualifierKinds.Named, Dotted(random)),
                 3 => new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)),
-                4 or 5 => new ExtractQualifier(CodeQualifierKinds.Value, Dotted(random)),
+                4 => new ExtractQualifier(CodeQualifierKinds.Value, Dotted(random)),
+                5 => new ExtractQualifier(CodeQualifierKinds.Value),
                 6 => new ExtractQualifier(CodeQualifierKinds.This, null),
                 7 => new ExtractQualifier(CodeQualifierKinds.Base, null),
                 8 => new ExtractQualifier(CodeQualifierKinds.Scope, random.Next(2) == 0 ? null : QualifiedName.Of(Pick(random, RandomScopes))),
@@ -2877,6 +5902,19 @@ public sealed class CodeGraphLinkerTests
         for (var made = random.Next(0, 4); made > 0; made--)
         {
             var import = RandomImport(random);
+
+            // Now and then an import of a file named from the roots of a runner's configuration it merges in, another file.
+            if (import is { Form: CodeImportForms.Relative, Layout: false, Export: false, Published: false, Binds: false, Either: false, Shares: false } && Chance(random, 3))
+            {
+                import = import with { RootFrom = Pick(random, ["x.t", "../lib/x.t", "../top.t", "in/w.t", "../app/m.t"]) };
+            }
+
+            // Now and then an import of what the file it names says its directory is loaded as.
+            else if (import is { Form: CodeImportForms.Relative or CodeImportForms.Address, Layout: false } && Chance(random, 3))
+            {
+                import = import with { Through = Pick(random, [CodeDirectoryLookups.Code, CodeDirectoryLookups.Main]) };
+            }
+
             imports.Add(import.Form is not (CodeImportForms.Scope or CodeImportForms.Directory) && imports.Count > 0 && imports[^1].Form is not (CodeImportForms.Scope or CodeImportForms.Directory) && Chance(random, 2) ? import with { Fallback = true } : import);
         }
 
@@ -2905,7 +5943,10 @@ public sealed class CodeGraphLinkerTests
             } is var file && Chance(random, 4) ? file with { Prefix = null, Export = true, Hide = Chance(random, 3) ? [Pick(random, RandomNames)] : null }
                 : file.Prefix is null && Chance(random, 5) ? file with { Shares = true }
                 : RandomFileImport(random, file),
-            _ => Import(CodeImportForms.Address, Pick(random, ["pkg:x.t", "pkg:in/w.t", "q:m.t", "q:ui/v.t"])),
+            _ => (Chance(random, 3) ? Import(CodeImportForms.Own, Pick(random, ["#x", "#in/w", "#none"]))
+                : Chance(random, 2)
+                ? Import(CodeImportForms.Address, Pick(random, ["pkg:x.t", "pkg:in/w.t", "q:m.t", "q:ui/v.t"]))
+                : Import(CodeImportForms.Mapped, Pick(random, ["x", "@/x", "@/in/w", "@/m", "pkg:x.t"]))) with { TypeScript = Chance(random, 2) },
         };
 
     /// <summary>
@@ -2927,22 +5968,36 @@ public sealed class CodeGraphLinkerTests
             : file;
     }
 
+    /// <summary>The path mappings a file made at random writes: one to three patterns - one with no star, one with text after it, the catch-all - each of one place or two, from its directory, one above it or one of the machine's.</summary>
+    private static ExtractPathMappings RandomMappings(Random random)
+        => new(
+            Pick(random, [".", "..", "../lib", "/tree/app", "/elsewhere"]),
+            [
+                .. new[] { "x", "@/*", "@/*/w", "*" }.Where(_ => Chance(random, 2)).DefaultIfEmpty("@/*")
+                    .Select(pattern => new ExtractPathMapping(pattern, [.. Enumerable.Range(0, random.Next(1, 3)).Select(_ => Pick(random, ["*", "lib/*", "../app/*", "in/w", "/tree/lib/*", "x.t"]))])),
+            ],
+            [new ExtractEnding([".t"], []), new ExtractEnding([string.Empty], [".t"])]);
+
     private static ExtractAddressRoot RandomRoot(Random random)
         => (Chance(random, 3)
-            ? new ExtractAddressRoot(Pick(random, ["pkg:x.t", "q:m.t"]), Pick(random, ["../lib/x.t", "../app/m.t", "lib", "x.t"])) { Whole = true }
-            : new ExtractAddressRoot(Pick(random, ["pkg:", "q:"]), Pick(random, ["../lib", "../app", "lib", ".", "../../out"]))) with { Local = Chance(random, 3) };
+            ? new ExtractAddressRoot(Pick(random, ["pkg:x.t", "q:m.t"]), Pick(random, ["../lib/x.t", "../app/m.t", "lib", "x.t"])) { Whole = true, AsCode = Chance(random, 2), Either = Chance(random, 2) }
+            : new ExtractAddressRoot(Pick(random, ["pkg:", "q:"]), Pick(random, ["../lib", "../app", "lib", ".", "../../out"]))) is var root && Chance(random, 3) ? root with { Local = true, Either = false } : root;
 
     /// <summary>
-    /// <paramref name="tree"/> with one small change of one file made at random: a value's type, what a member extends, a
-    /// scope's parent or whether it is closed, an import, an address root, a base, a declaration come or gone, what holds
+    /// <paramref name="tree"/> with one small change of one file made at random: a value's type, what a member extends and
+    /// its modifiers, a scope's parent or whether it is closed, an import, an address root, a base, a declaration come or gone, what holds
     /// one, the kind of data one is, lines moved, a language - or a file come, gone or made anew.
     /// </summary>
-    private static CodeGraphFile[] Changed(Random random, CodeGraphFile[] tree)
+    internal static CodeGraphFile[] Changed(Random random, CodeGraphFile[] tree)
     {
         var file = Pick(random, tree);
 
-        switch (random.Next(14))
+        switch (random.Next(16))
         {
+            // What tests, compilers, projects and directories say of one alone.
+            case 14 or 15 when file.Extract is not null:
+                return Replaced(tree, file.Path, Marked(random, file));
+
             case 0:
                 var made = RandomFile(random);
                 return Replaced(tree, made.Path, made);
@@ -3021,16 +6076,19 @@ public sealed class CodeGraphLinkerTests
                 break;
 
             case 18 when nodes.Count > 1:
-                // What holds a declaration: none, which sets it at its file's top where it is in no scope, or another.
+                // What holds a declaration: none, which sets it at its file's top where it is in no scope, or another it does not hold itself.
                 var held = random.Next(nodes.Count);
-                nodes[held] = nodes[held] with { Parent = nodes[held].Parent is null ? Pick(random, nodes).Id : null };
+                var beneath = Beneath(nodes, nodes[held].Id);
+                var others = nodes.Where(node => !beneath.Contains(node.Id)).ToList();
+                nodes[held] = nodes[held] with { Parent = nodes[held].Parent is null && others.Count > 0 ? Pick(random, others).Id : null };
                 break;
 
             case 17:
                 if (nodes.FirstOrDefault(node => node.Kind == CodeNodeKinds.Namespace) is { } space && Chance(random, 2))
                 {
-                    nodes.Remove(space);
-                    references.RemoveAll(reference => reference.From == space.Id);
+                    var within = Beneath(nodes, space.Id);
+                    nodes.RemoveAll(node => within.Contains(node.Id));
+                    references.RemoveAll(reference => within.Contains(reference.From));
                 }
                 else if (scopes.Count > 0)
                 {
@@ -3041,6 +6099,7 @@ public sealed class CodeGraphLinkerTests
 
             case 1:
                 Each(node => node.Kind == CodeNodeKinds.Member && node.MinArity is not null && Chance(random, 2), node => node with { Extends = Chance(random, 3) ? null : Dotted(random) });
+                Each(node => node.Kind == CodeNodeKinds.Member && Chance(random, 2), node => node with { Modifiers = node.Modifiers.Count > 0 ? [] : [Pick(random, RandomModifiers)] });
                 break;
 
             case 2 when scopes.Count > 0:
@@ -3091,7 +6150,7 @@ public sealed class CodeGraphLinkerTests
             case 7:
                 if (nodes.FirstOrDefault(node => node.Kind == CodeNodeKinds.Type && Chance(random, 2)) is { } holder)
                 {
-                    AddMember(random, nodes, holder.Qualified.Whole());
+                    AddMember(random, nodes, holder);
                 }
                 else
                 {
@@ -3101,8 +6160,8 @@ public sealed class CodeGraphLinkerTests
                 break;
 
             case 8 when nodes.Count > 0:
-                var gone = Pick(random, nodes).Id;
-                nodes.RemoveAll(node => node.Id == gone || node.Parent == gone);
+                var gone = Beneath(nodes, Pick(random, nodes).Id);
+                nodes.RemoveAll(node => gone.Contains(node.Id));
                 references.RemoveAll(reference => nodes.All(node => node.Id != reference.From));
                 break;
 
@@ -3127,11 +6186,19 @@ public sealed class CodeGraphLinkerTests
 
             case 20:
                 // What a file says of itself that another file's finding reads: whether its names are bound within it, whether it keeps its
-                // names' kinds apart, whether it writes its type names whole, whether its directory is a unit of its layout, the roots it
-                // declares, the names it publishes and whether what its imports take is among them.
-                extract = random.Next(7) switch
+                // names' kinds apart, whether it writes its type names whole, whether it binds a value's members as C# does, whether its
+                // directory is a unit of its layout, the roots it
+                // declares, the names it publishes and whether what its imports take is among them, the roots it gives as a runner's
+                // configuration another merges in, its path mappings, what it says its directory is loaded as, and what it gives the
+                // names of its package's own.
+                extract = random.Next(12) switch
                 {
+                    11 => extract with { OwnNames = extract.OwnNames is null || Chance(random, 2) ? RandomOwnNames(random) : null },
+                    10 => extract with { DirectoryFiles = extract.DirectoryFiles is null || Chance(random, 2) ? RandomDirectoryFiles(random) : null },
+                    9 => extract with { PathMappings = extract.PathMappings is null || Chance(random, 2) ? RandomMappings(random) : null },
                     0 => extract with { BoundWithin = !extract.BoundWithin },
+                    8 => extract with { InstancesByValue = !extract.InstancesByValue },
+                    7 => extract with { LoadRoots = extract.LoadRoots is null ? RandomLoadRoots(random) : null },
                     1 => extract with { FolderUnit = !extract.FolderUnit },
                     2 => extract with { LayoutRoots = extract.LayoutRoots is null ? [Pick(random, RandomLayoutRoots)] : null },
                     3 => extract with { Published = extract.Published is null ? [Pick(random, RandomNames)] : null, PublishesTaken = false },
@@ -3149,8 +6216,19 @@ public sealed class CodeGraphLinkerTests
         return Replaced(tree, file.Path, file with
         {
             Language = language,
-            Extract = extract with { Nodes = nodes, References = references, Scopes = scopes, Imports = imports, AddressRoots = roots },
+            Extract = Told(random, extract with { Nodes = nodes, References = references, Scopes = scopes, Imports = imports, AddressRoots = roots }),
         });
+    }
+
+    /// <summary>
+    /// The node <paramref name="id"/> names and all that stands inside it, at any depth: what goes where it does, and what it may
+    /// not be put inside - an extract holds what each of its nodes is declared in, none inside itself (<see cref="FileExtract.Problem"/>),
+    /// and a tree of any other is one no sync links.
+    /// </summary>
+    private static HashSet<QualifiedName> Beneath(IReadOnlyList<ExtractNode> nodes, QualifiedName id)
+    {
+        var holding = nodes.ToLookup(node => node.Parent, node => node.Id);
+        return [.. Walk.Visit([id], at => at, at => holding[at])];
     }
 
     /// <summary><paramref name="world"/> with the file at <paramref name="path"/> made <paramref name="version"/>, or gone where it is null - and added where it was not there.</summary>
@@ -3257,59 +6335,116 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
-    /// A key of a configuration file gains a <c>uses</c> edge of <c>candidates</c> from the declaration holding a string
-    /// literal equal to its last segment or its whole path, and from each member whose name is the segment as a declared
-    /// naming policy writes it - the default camelCase joining <c>CallingConvention</c> to <c>callingConvention</c>.
-    /// None of it is counted: a use is recall, never a doubt.
+    /// A key of a document its reader binds to a type - the type argument of a deserialize call given what the code reads -
+    /// gains a <c>uses</c> edge from the member of that type its path comes to: its first place a value of the type named
+    /// as the default camelCase writes it, each next one of the type the one before is declared with, an item's place the
+    /// member before it, which holds what the item holds; a member of any other type of that name gains none. A reader of
+    /// the same document that binds none of it is a <c>uses</c> of <c>doubted</c> to each of its keys, and no link.
     /// </summary>
     [Fact]
-    public void AKeyIsJoinedToTheLiteralsAndMembersThatNameIt_AtCandidates()
+    public void AKeyOfADocumentItsReaderBindsToAType_IsUsedByTheMemberItsPathComesTo_AndByNoOtherTypesMember()
     {
-        var key = new ExtractNode("json:app.json#targets.x64.callingConvention", CodeNodeKinds.Member, "callingConvention", "targets.x64.callingConvention", 2, 2, "targets.x64.callingConvention") { SubKind = "key" };
-        var reader = new ExtractNode("c:Reader", CodeNodeKinds.Type, "Reader", "Reader", 1, 9, "Reader");
-        var bySegment = new ExtractNode("c:Reader.BySegment", CodeNodeKinds.Member, "BySegment", "Reader.BySegment", 2, 4, "BySegment") { Parent = "c:Reader" };
-        var byPath = new ExtractNode("c:Reader.ByPath", CodeNodeKinds.Member, "ByPath", "Reader.ByPath", 5, 8, "ByPath") { Parent = "c:Reader" };
-        var property = new ExtractNode("c:Reader.CallingConvention", CodeNodeKinds.Member, "CallingConvention", "Reader.CallingConvention", 6, 7, "CallingConvention") { Parent = "c:Reader" };
+        string[] paths = ["targets", "targets.x64", "targets.x64.callingConvention", "name", "steps", "steps[0].title", "unread"];
 
-        var linked = Linked(
+        // Each key inside the one its path is below, as a document's reader writes it.
+        ExtractNode Key(string path) => new($"json:app.json#{path}", CodeNodeKinds.Member, CodeKeyPaths.LastName(path), path, 1, 1, path) { SubKind = CodeSubKinds.Key, Parent = HolderOf(path, paths, "json:app.json#") };
+        var loader = new CodeGraphFile("loader.t", "t", Extract([Type("app.Loader"), Member("app.Loader.Load", 0), Member("app.Loader.Dump", 0)]) with
+        {
+            References = [new ExtractReference("t:app.Loader.Load", CodeEdgeKinds.References, "Options", 2)],
+            Literals = [new ExtractLiteral("app.json", [new ExtractLiteralPlace(2) { Node = "t:app.Loader.Load", Binds = new ExtractBinding(0) }, new ExtractLiteralPlace(5) { Node = "t:app.Loader.Dump" }])],
+            Scopes = [Open("app")],
+        });
+        var options = new CodeGraphFile("options.t", "t", Extract(
         [
-            new CodeGraphFile("app.json", "json", new FileExtract([key])),
-            new CodeGraphFile("reader.c", "c", new FileExtract([reader, bySegment, byPath, property])
-            {
-                Literals = LiteralRow.Table(new LiteralRow("callingConvention", 3, bySegment.Id.Whole()), new LiteralRow("targets.x64.callingConvention", 5, byPath.Id.Whole())),
-            }),
-        ]);
+            Type("app.Options"),
+            Value("app.Options.Targets", "Targets"),
+            Value("app.Options.Name", "string"),
+            Value("app.Options.Steps", "List`1"),
+            Type("app.Targets"),
+            Value("app.Targets.X64", "Arch"),
+            Type("app.Arch"),
+            Value("app.Arch.CallingConvention", "string"),
+            Type("app.Other"),
+            Value("app.Other.Name", "string"),
+            Value("app.Other.Unread", "string"),
+        ]) with { Scopes = [Open("app")] });
 
-        Assert.Contains(new CodeEdge("c:Reader.BySegment", "json:app.json#targets.x64.callingConvention", CodeEdgeKinds.Uses, 3, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("c:Reader.ByPath", "json:app.json#targets.x64.callingConvention", CodeEdgeKinds.Uses, 5, CodeConfidences.Candidates), linked.Edges);
-        Assert.Contains(new CodeEdge("c:Reader.CallingConvention", "json:app.json#targets.x64.callingConvention", CodeEdgeKinds.Uses, 6, CodeConfidences.Candidates), linked.Edges);
-        Assert.Empty(linked.External);
+        var linked = Linked([new CodeGraphFile("app.json", "json", Extract([.. paths.Select(Key)])), loader, options]);
+        var uses = linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.StartsWith("json:", StringComparison.Ordinal)).ToList();
+
+        Assert.Equal(
+            [
+                "t:app.Arch.CallingConvention json:app.json#targets.x64.callingConvention unique",
+                "t:app.Options.Name json:app.json#name unique",
+                "t:app.Options.Steps json:app.json#steps unique",
+                "t:app.Options.Steps json:app.json#steps[0].title unique",
+                "t:app.Options.Targets json:app.json#targets unique",
+                "t:app.Targets.X64 json:app.json#targets.x64 unique",
+            ],
+            uses.Where(edge => edge.From != "t:app.Loader.Dump").Select(edge => $"{edge.From} {edge.To} {edge.Confidence}").Order(StringComparer.Ordinal));
+        Assert.Equal(
+            [.. paths.Select(path => $"json:app.json#{path} 5 doubted").Order(StringComparer.Ordinal)],
+            uses.Where(edge => edge.From == "t:app.Loader.Dump").Select(edge => $"{edge.To} {edge.Line} {edge.Confidence}").Order(StringComparer.Ordinal));
     }
 
     /// <summary>
-    /// The naming policies the link is given say what a key's last segment joins: under <c>snake_case</c> alone,
-    /// <c>calling_convention</c> reaches <c>CallingConvention</c> and <c>callingConvention</c> does not.
+    /// The naming policies the link is given say which member a bound document's key is: under the default,
+    /// <c>callingConvention</c> is <c>CallingConvention</c> and <c>calling_convention</c> none; under <c>snake_case</c>
+    /// alone the other way round; under <c>kebab-case</c> neither.
     /// </summary>
     [Fact]
-    public void TheNamingPoliciesSayWhatAKeyJoins()
+    public void TheNamingPoliciesSayWhichMemberABoundKeyIs()
     {
         var camel = new ExtractNode("json:a.json#callingConvention", CodeNodeKinds.Member, "callingConvention", "callingConvention", 1, 1, "callingConvention") { SubKind = "key" };
         var snake = new ExtractNode("json:a.json#calling_convention", CodeNodeKinds.Member, "calling_convention", "calling_convention", 2, 2, "calling_convention") { SubKind = "key" };
-        var property = new ExtractNode("c:Reader.CallingConvention", CodeNodeKinds.Member, "CallingConvention", "Reader.CallingConvention", 1, 1, "CallingConvention");
+        var reader = new CodeGraphFile("reader.t", "t", Extract([Member("app.Read", 0), Type("app.Options"), Value("app.Options.CallingConvention", "string")]) with
+        {
+            References = [new ExtractReference("t:app.Read", CodeEdgeKinds.References, "Options", 1)],
+            Literals = [new ExtractLiteral("a.json", [new ExtractLiteralPlace(1) { Node = "t:app.Read", Binds = new ExtractBinding(0) }])],
+            Scopes = [Open("app")],
+        });
 
         foreach (var (naming, camelJoined, snakeJoined) in new[] { ((string?)null, true, false), ("snake_case", false, true), ("kebab-case", false, false) })
         {
-            var linked = Linked(
-            [
-                new CodeGraphFile("a.json", "json", new FileExtract([camel, snake])),
-                new CodeGraphFile("reader.c", "c", new FileExtract([property])),
-            ], naming is null ? null : [naming]);
+            var linked = Linked([new CodeGraphFile("a.json", "json", new FileExtract([camel, snake])), reader], naming is null ? null : [naming]);
 
-            Assert.Equal(camelJoined, linked.Edges.Any(edge => edge.To == camel.Id && edge.From == property.Id));
-            Assert.Equal(snakeJoined, linked.Edges.Any(edge => edge.To == snake.Id && edge.From == property.Id));
+            Assert.Equal(camelJoined, linked.Edges.Any(edge => edge.To == camel.Id && edge.From == "t:app.Options.CallingConvention"));
+            Assert.Equal(snakeJoined, linked.Edges.Any(edge => edge.To == snake.Id && edge.From == "t:app.Options.CallingConvention"));
         }
     }
 
+    /// <summary>
+    /// A document bound below a section - a configuration's <c>GetSection("Payments")</c> - is bound there alone: a key below
+    /// it is the member its path past the section comes to, and the section's own key and every key beside it are no
+    /// member's; and a key of an assembly's metadata is joined, <c>candidates</c>, to each string of its name in a file below
+    /// the folder of the project that declares it, and to none elsewhere.
+    /// </summary>
+    [Fact]
+    public void ADocumentBoundBelowASection_IsBoundThereAlone_AndAMetadataKeyIsJoinedToItsProjectsStrings()
+    {
+        string[] paths = ["Payments", "Payments.TimeoutSeconds", "TimeoutSeconds"];
+        ExtractNode Key(string path) => new($"json:appsettings.json#{path}", CodeNodeKinds.Member, CodeKeyPaths.LastName(path), path, 1, 1, path) { SubKind = CodeSubKinds.Key, Parent = HolderOf(path, paths, "json:appsettings.json#") };
+
+        var settings = new CodeGraphFile("appsettings.json", "json", Extract([Key("Payments"), Key("Payments.TimeoutSeconds"), Key("TimeoutSeconds")]));
+        var reader = new CodeGraphFile("reader.t", "t", Extract([Member("app.Read", 0), Type("app.Payments"), Value("app.Payments.TimeoutSeconds", "int")]) with
+        {
+            References = [new ExtractReference("t:app.Read", CodeEdgeKinds.References, "Payments", 1)],
+            Literals = [new ExtractLiteral("appsettings.json", [new ExtractLiteralPlace(1) { Node = "t:app.Read", Binds = new ExtractBinding(0) { Under = "Payments" } }])],
+            Scopes = [Open("app")],
+        });
+        var project = MetadataProject("CliPath");
+        var runner = new CodeGraphFile("tool/runner.t", "t", Extract([Member("Locate", 0)]) with { Literals = LiteralRow.Table(new LiteralRow("CliPath", 1, "t:Locate")) });
+        var elsewhere = new CodeGraphFile("other/runner.t", "t", Extract([Member("Elsewhere", 0)]) with { Literals = LiteralRow.Table(new LiteralRow("CliPath", 1, "t:Elsewhere")) });
+
+        var linked = Linked([settings, reader, project, runner, elsewhere]);
+
+        Assert.Equal(
+            [
+                "t:Locate msbuild:tool/tool.proj#CliPath candidates",
+                "t:app.Payments.TimeoutSeconds json:appsettings.json#Payments.TimeoutSeconds unique",
+            ],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => $"{edge.From} {edge.To} {edge.Confidence}").Order(StringComparer.Ordinal));
+    }
     /// <summary>
     /// Two declarations of one qualified name that say they are parts - a XAML view and the C# type its <c>x:Class</c>
     /// names - are joined by a <c>partOf</c> edge, exact, from the later id to the first; a declaration that says it is
@@ -3329,7 +6464,7 @@ public sealed class CodeGraphLinkerTests
             new CodeGraphFile("Cart.xaml.cs", "c", new FileExtract([code, other, whole])),
         ]);
 
-        Assert.Contains(new CodeEdge("xml:Shop.Cart", "c:Shop.Cart", CodeEdgeKinds.PartOf, 1, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("xml:Shop.Cart", "c:Shop.Cart", CodeEdgeKinds.PartOf, 1, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.PartOf && edge.To != "c:Shop.Cart");
     }
 
@@ -3362,6 +6497,46 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// A <c>$(ratelimit)</c> an MSBuild project writes reaches the property a <c>.props</c> declares as <c>&lt;RateLimit&gt;</c>, as
+    /// MSBuild reads a property's name in any case - and a link made again from one whose <c>.props</c> declared no such
+    /// property finds it once the file declares it, though the project is unchanged: the use read the folded name, which the
+    /// key come alters. A key of a <c>.config</c>, which the XML reading compares as written, is reached in its own spelling
+    /// alone. Red where the link finds a key by its name as written alone - the use reached nothing - or where a key come under
+    /// another spelling finds no use that read it again.
+    /// </summary>
+    [Fact]
+    public void APropertyUseInAnotherCase_ReachesThePropsKey_AndIsFoundAgainWhenTheKeyComes()
+    {
+        var project = new CodeGraphFile("app.csproj", "msbuild", new FileExtract([new ExtractNode("msbuild:app.csproj", CodeNodeKinds.Project, "app.csproj", "app.csproj", 1, 3, "app.csproj")])
+        {
+            References =
+            [
+                new ExtractReference("msbuild:app.csproj", CodeEdgeKinds.Uses, "ratelimit", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Key, "xml") },
+                new ExtractReference("msbuild:app.csproj", CodeEdgeKinds.Uses, "timeout", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Key, "xml") },
+            ],
+        });
+
+        CodeGraphFile Props(string name) => new("Directory.Build.props", "xml", new FileExtract(
+        [
+            new ExtractNode("xml:Directory.Build.props#Project", CodeNodeKinds.Section, "Project", "Directory.Build.props#Project", 1, 3, "Project"),
+            new ExtractNode($"xml:Directory.Build.props#{name}", CodeNodeKinds.Member, name, name, 2, 2, name) { SubKind = CodeSubKinds.Key, Parent = "xml:Directory.Build.props#Project" },
+        ]));
+
+        var config = new CodeGraphFile("app.config", "xml", new FileExtract([new ExtractNode("xml:app.config#Timeout", CodeNodeKinds.Member, "Timeout", "Timeout", 1, 1, "Timeout") { SubKind = CodeSubKinds.Key }]));
+
+        Assert.Equal(
+            [new CodeEdge("msbuild:app.csproj", "xml:Directory.Build.props#RateLimit", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact)],
+            Linked([project, Props("RateLimit"), config]).Edges.Where(edge => edge.From == "msbuild:app.csproj" && edge.Kind == CodeEdgeKinds.Uses));
+
+        // The project is the same object both times: only what read the folded name is found again.
+        var again = Again([project, Props("Other"), config], [project, Props("RATELIMIT"), config]);
+
+        Assert.Equal(
+            [new CodeEdge("msbuild:app.csproj", "xml:Directory.Build.props#RATELIMIT", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact)],
+            again.Edges.Where(edge => edge.From == "msbuild:app.csproj" && edge.Kind == CodeEdgeKinds.Uses));
+    }
+
+    /// <summary>
     /// A node of data - a configuration key, an element, a style rule - is reached by no reference that names it by its
     /// name alone: a call of <c>build()</c> and a use of <c>body</c> written as code names code find the function and the
     /// field of those names, unique, and none of the key, the element or the rule of each name beside them; a use through
@@ -3382,7 +6557,7 @@ public sealed class CodeGraphLinkerTests
                 Ref("Go", CodeEdgeKinds.Uses, "body") with { Line = 2 },
                 Ref("Go", CodeEdgeKinds.Uses, "timeout") with { Line = 3, Qualifier = Prefix("cfg") },
                 Ref("Go", CodeEdgeKinds.Uses, "btn") with { Line = 4 },
-            ], imports: [Import(CodeImportForms.Relative, "config.json") with { Prefix = "cfg" }, Import(CodeImportForms.Relative, "x.module.css")]),
+            ], imports: [Import(CodeImportForms.Relative, "config.json") with { Prefix = "cfg" }, Import(CodeImportForms.Relative, "x.module.css"), Import(CodeImportForms.Relative, "lib.t")]),
             File("lib.t", [Member("build", 0), Value("body", null)]),
             new CodeGraphFile("compose.yml", "yaml", Extract([Data("yaml:compose.yml#services.web.build", "build", CodeSubKinds.Key)])),
             new CodeGraphFile("site.css", "css", Extract([Data("css:site.css#body", "body", CodeSubKinds.Rule)])),
@@ -3445,6 +6620,27 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// What a compiler bound a reference to is linked exactly, and what it only may be of (<see cref="ExtractReference.Perhaps"/>)
+    /// is a doubt at the site. Red where a target that only may be the one is linked as the rest are.
+    /// </summary>
+    [Fact]
+    public void ABoundReferencesTargets_AreLinked_AndThoseItOnlyMayBeOf_AreDoubts()
+    {
+        var linked = Linked(
+        [
+            new CodeGraphFile("app.t", "t", Extract([Member("Go", 0), Member("Sure", 0), Member("Maybe", 0)]) with
+            {
+                Bound = true,
+                References = [Ref("Go", CodeEdgeKinds.Uses, "Rows") with { Targets = ["t:Sure", "t:Maybe"], Perhaps = ["t:Maybe"] }],
+            }),
+        ]);
+
+        Assert.Equal(
+            [("t:Maybe", CodeConfidences.Doubted), ("t:Sure", CodeConfidences.Exact)],
+            linked.Edges.Where(edge => edge is { From: "t:Go", Kind: CodeEdgeKinds.Uses }).Select(edge => (edge.To, edge.Confidence)).Order());
+    }
+
+    /// <summary>
     /// A style sheet's own references reach its nodes through the qualifiers that say what each names, each among its
     /// kind alone and its own sheet's first, exact: <c>$radius</c> the variable, an <c>@include button</c> the mixin, an
     /// animation's <c>spin</c> the keyframes and an <c>@extend .btn</c> the rule - none the code's of those names - and a
@@ -3491,206 +6687,6 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
-    /// The keys' join joins every key a literal or a value's name names, however many: a <c>name</c> a hundred files of
-    /// data hold is joined to each of them, of <c>candidates</c>, and so are the copies of one path - one key in each
-    /// locale's file, in each environment's - none dropped.
-    /// </summary>
-    [Fact]
-    public void AKeysJoin_JoinsEveryKeyANameNames_HoweverManyHoldIt()
-    {
-        static CodeGraphFile[] Tree(int keys, string path)
-            =>
-            [
-                .. Enumerable.Range(0, keys).Select(at => new CodeGraphFile($"k{at}.json", "json", new FileExtract([new ExtractNode($"json:k{at}.json#{path}", CodeNodeKinds.Member, path.Split('.')[^1], path, 1, 1, path) { SubKind = CodeSubKinds.Key }]))),
-                new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 3 }, Value("Reader.Name", "string") with { Parent = "t:Reader" }]) { Literals = LiteralRow.Table(new LiteralRow(path, 3)) }),
-            ];
-
-        var named = Linked(Tree(100, "name")).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
-
-        Assert.Equal(
-            [.. Enumerable.Range(0, 100).SelectMany(at => new[] { $"file:reader.c json:k{at}.json#name", $"t:Reader.Name json:k{at}.json#name" }).Order(StringComparer.Ordinal)],
-            named.Select(edge => $"{edge.From} {edge.To}").Order(StringComparer.Ordinal));
-        Assert.All(named, edge => Assert.Equal(CodeConfidences.Candidates, edge.Confidence));
-
-        var copies = Linked(Tree(6, "checkout.title")).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
-
-        Assert.Equal(
-            [.. Enumerable.Range(0, 6).Select(at => $"file:reader.c json:k{at}.json#checkout.title").Order(StringComparer.Ordinal)],
-            copies.Select(edge => $"{edge.From} {edge.To}").Order(StringComparer.Ordinal));
-    }
-
-    /// <summary>
-    /// A literal names a key by the path .NET's configuration spells it by too - a colon between its places, or a double
-    /// underscore as an environment variable writes one, a place of digits an item - and a string that is no such spelling,
-    /// one with an empty place among them, names none by it.
-    /// </summary>
-    [Fact]
-    public void ALiteral_NamesAKeyByThePathDotNetsConfigurationSpellsItBy()
-    {
-        static ExtractNode Key(string path) => new($"json:appsettings.json#{path}", CodeNodeKinds.Member, path.Split('.')[^1], path, 1, 1, path) { SubKind = CodeSubKinds.Key };
-
-        var linked = Linked(
-        [
-            new CodeGraphFile("appsettings.json", "json", new FileExtract([Key("Payments.TimeoutSeconds"), Key("Limits[1].Value")])),
-            new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 5 }])
-            {
-                Literals = LiteralRow.Table(
-                    new LiteralRow("Payments:TimeoutSeconds", 1),
-                    new LiteralRow("Payments__TimeoutSeconds", 2),
-                    new LiteralRow("Limits:1:Value", 3),
-                    new LiteralRow("Payments::TimeoutSeconds", 4),
-                    new LiteralRow("Limits:01:Value", 5)),
-            }),
-        ]);
-
-        Assert.Equal(
-            [("json:appsettings.json#Payments.TimeoutSeconds", 1), ("json:appsettings.json#Payments.TimeoutSeconds", 2), ("json:appsettings.json#Limits[1].Value", 3)],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => (edge.To, edge.Line)));
-        Assert.Equal(
-            ["Payments.TimeoutSeconds", "Payments.TimeoutSeconds", "Limits[1].Value", null, "Limits.01.Value", null, null],
-            new[] { "Payments:TimeoutSeconds", "Payments__TimeoutSeconds", "Limits:1:Value", "Payments::TimeoutSeconds", "Limits:01:Value", "Payments.TimeoutSeconds", ":x" }.Select(CodeKeyPaths.Dotted));
-    }
-
-    /// <summary>
-    /// A literal names a key whose own name holds a dot by its name and by each spelling .NET's configuration reads it by -
-    /// a colon or a double underscore between the places, a dot inside a name staying a dot - and never the nested keys of
-    /// the same dots, which only their own spelling names: <c>Logging:LogLevel:Microsoft.AspNetCore</c> is the key
-    /// <c>Microsoft.AspNetCore</c> under <c>LogLevel</c>, as the ASP.NET Core template writes it, and
-    /// <c>Logging:LogLevel:Microsoft:AspNetCore</c> the nested one.
-    /// </summary>
-    [Fact]
-    public void ALiteral_NamesAKeyWhoseNameHoldsADot_ByItsNameAndEachSpellingDotNetReadsIt_NeverTheNestedKeyOfTheSameDots()
-    {
-        var json = new DssHarness.Core.Codebase.Languages.JsonExtractor().Extract(
-            new CodeFileInput("appsettings.json", """{"Logging":{"LogLevel":{"Microsoft.AspNetCore":"Warning","Microsoft":{"AspNetCore":"Error"}}}}"""));
-        var linked = Linked(
-        [
-            new CodeGraphFile("appsettings.json", "json", json),
-            new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 4 }])
-            {
-                Literals = LiteralRow.Table(
-                    new LiteralRow("Logging:LogLevel:Microsoft.AspNetCore", 1),
-                    new LiteralRow("Logging__LogLevel__Microsoft.AspNetCore", 2),
-                    new LiteralRow("Logging:LogLevel:Microsoft:AspNetCore", 3),
-                    new LiteralRow("Microsoft.AspNetCore", 4)),
-            }),
-        ]);
-
-        Assert.Equal(
-            [("json:appsettings.json#Logging.LogLevel[\"Microsoft.AspNetCore\"]", 1), ("json:appsettings.json#Logging.LogLevel[\"Microsoft.AspNetCore\"]", 2), ("json:appsettings.json#Logging.LogLevel.Microsoft.AspNetCore", 3), ("json:appsettings.json#Logging.LogLevel[\"Microsoft.AspNetCore\"]", 4)],
-            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => (edge.To, edge.Line)));
-    }
-
-    /// <summary>
-    /// A literal's path spelled with a colon names a key whose own name holds a dot through a YAML merge as directly as it
-    /// names a nested one: <c>job:a.b</c> reaches the merged mapping's key <c>a.b</c>, <c>job.a.b</c> the nested
-    /// <c>a</c> then <c>b</c> - where both spelled the same path, and one literal named both.
-    /// </summary>
-    [Fact]
-    public void ALiteralsPath_ThroughAYamlMerge_ReachesAKeyWhoseNameHoldsADot_AndNotTheNestedKeyOfItsDots()
-    {
-        const string Config = """
-            base: &base
-              "a.b": 1
-              a:
-                b: 2
-            job:
-              <<: *base
-            """;
-        var yaml = new DssHarness.Core.Codebase.Languages.YamlExtractor().Extract(new CodeFileInput("config.yml", Config));
-
-        string[] Reached(params string[] literals)
-            => [.. Linked(
-                [
-                    new CodeGraphFile("config.yml", "yaml", yaml),
-                    new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = literals.Length }]) { Literals = LiteralRow.Table([.. literals.Select((literal, at) => new LiteralRow(literal, at + 1))]) }),
-                ]).Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => $"{edge.Line} {edge.To}")];
-
-        Assert.Equal(["1 yaml:config.yml#base[\"a.b\"]"], Reached("job:a.b"));
-        Assert.Equal(["1 yaml:config.yml#base.a.b"], Reached("job.a.b"));
-    }
-
-    /// <summary>
-    /// A literal writing a path in brackets - as lodash and JSONPath write one - names the key of that path in either quote
-    /// mark, and a path with each place quoted needlessly the keys of its places. The loose form, a path's quoted names
-    /// written with their own dots as they are, names none: code splits a dotted literal into its places, as .NET's
-    /// configuration and lodash do.
-    /// </summary>
-    [Fact]
-    public void ALiteralWritingAPathInBrackets_EitherQuoteMark_NamesTheKeyOfItsPath_AndTheLooseFormNone()
-    {
-        var json = new DssHarness.Core.Codebase.Languages.JsonExtractor().Extract(
-            new CodeFileInput("appsettings.json", """{"Logging":{"LogLevel":{"Default":"Information","Microsoft.AspNetCore":"Warning"}}}"""));
-        var linked = Linked(
-        [
-            new CodeGraphFile("appsettings.json", "json", json),
-            new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 4 }])
-            {
-                Literals = LiteralRow.Table(
-                    new LiteralRow("Logging.LogLevel[\"Microsoft.AspNetCore\"]", 1),
-                    new LiteralRow("Logging.LogLevel['Microsoft.AspNetCore']", 2),
-                    new LiteralRow("""["Logging"]["LogLevel"]["Default"]""", 3),
-                    new LiteralRow("Logging.LogLevel.Microsoft.AspNetCore", 4)),
-            }),
-        ]);
-
-        Assert.Equal(
-            [("json:appsettings.json#Logging.LogLevel[\"Microsoft.AspNetCore\"]", 1), ("json:appsettings.json#Logging.LogLevel[\"Microsoft.AspNetCore\"]", 2), ("json:appsettings.json#Logging.LogLevel.Default", 3)],
-            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => (edge.To, edge.Line)));
-    }
-
-    /// <summary>
-    /// A literal's path that runs through what a YAML file repeats by reference reaches the key it runs on into: through a
-    /// mapping's merge to the merged mapping's key, and through an alias to its anchor's - the longest part of the path the
-    /// file holds deciding, so a key the merging mapping writes itself shadows the merged one's; and references that come
-    /// round to themselves end there, naming nothing more.
-    /// </summary>
-    [Fact]
-    public void ALiteralsPath_RunsThroughAYamlAliasOrMerge_ToTheKeyItReaches()
-    {
-        const string Config = """
-            defaults: &defaults
-              timeout: 30
-              retry:
-                count: 3
-            job:
-              <<: *defaults
-              timeout: 60
-            copy: *defaults
-            """;
-        var yaml = new DssHarness.Core.Codebase.Languages.YamlExtractor().Extract(new CodeFileInput("config.yml", Config));
-
-        string[] Reached(params string[] literals)
-            => [.. Linked(
-                [
-                    new CodeGraphFile("config.yml", "yaml", yaml),
-                    new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = literals.Length }]) { Literals = LiteralRow.Table([.. literals.Select((literal, at) => new LiteralRow(literal, at + 1))]) }),
-                ]).Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => $"{edge.Line} {edge.To}")];
-
-        Assert.Equal(["1 yaml:config.yml#defaults.retry.count"], Reached("job.retry.count"));
-        Assert.Equal(["1 yaml:config.yml#job.timeout"], Reached("job.timeout"));
-        Assert.Equal(["1 yaml:config.yml#defaults.timeout"], Reached("copy.timeout"));
-        Assert.Equal(["1 yaml:config.yml#defaults.retry.count"], Reached("copy.retry.count"));
-        Assert.Equal(["1 yaml:config.yml#defaults.retry.count"], Reached("job:retry:count"));
-        Assert.Empty(Reached("job.retry.none"));
-
-        // Two sections of a file of data that each refer to the other: a path through them ends where it comes round.
-        static ExtractNode Section(string path) => new($"d:ring.d#{path}", CodeNodeKinds.Section, path, $"ring.d#{path}", 1, 1, path);
-
-        var ring = new CodeGraphFile("ring.d", "d", new FileExtract([Section("x"), Section("y"), new ExtractNode("d:ring.d#y.z", CodeNodeKinds.Member, "z", "y.z", 1, 1, "y.z") { SubKind = CodeSubKinds.Key, Parent = "d:ring.d#y" }])
-        {
-            References =
-            [
-                new ExtractReference("d:ring.d#x", CodeEdgeKinds.Uses, "y", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Own, "d:ring.d#y") },
-                new ExtractReference("d:ring.d#y", CodeEdgeKinds.Uses, "x", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Own, "d:ring.d#x") },
-            ],
-        });
-        var around = Linked([ring, new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 2 }]) { Literals = LiteralRow.Table(new LiteralRow("x.w", 1), new LiteralRow("x.z", 2)) })]);
-
-        Assert.Equal([("d:ring.d#y.z", 2)], around.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.From == "file:reader.c").Select(edge => (edge.To, edge.Line)));
-    }
-
-    /// <summary>
     /// What a file imports is found through the files it exports however long their chain, each file once: a name declared
     /// at the end of five thousand files that each export the next is found from the first - on a thread whose stack is a
     /// fraction of what following the chain by recursion would take.
@@ -3703,35 +6699,38 @@ public sealed class CodeGraphLinkerTests
             .Select(at => File($"e/{at}.t", at == Chain - 1 ? [Member("Far", 0)] : [], imports: [new ExtractImport(CodeImportForms.Relative, $"{at + 1}.t", 1) { Export = true }]))
             .Append(File("use.t", [Member("Go", 0)], [Call("Go", "Far", 0)], imports: [Import(CodeImportForms.Relative, "e/0.t")]))
             .ToArray();
-        CodeGraphLinked? linked = null;
-        var thread = new Thread(() => linked = Linked(files), 256 * 1024);
+        var linked = TestThread.Run(() => Linked(files), 256 * 1024);
 
-        thread.Start();
-        thread.Join();
-
-        Assert.Contains(new CodeEdge("t:Go", "t:Far", CodeEdgeKinds.Calls, 1, CodeConfidences.Unique), linked!.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Go", "t:Far", CodeEdgeKinds.Calls, 1, CodeConfidences.Unique), linked);
     }
 
     /// <summary>
-    /// A key is joined to the name of a value - a field, a property - alone, never to a member that is called; a policy
-    /// left out joins nothing, the key's own spelling under <c>exact</c> among it; and <c>snake_case</c> and
-    /// <c>kebab-case</c> take one word alone, and a word with digits, as they take several.
+    /// A bound document's key is the name of a value of the type - a field, a property - alone: never a member that is
+    /// called, nor one the type holds alone; a policy left out joins nothing, the key's own spelling under <c>exact</c> among
+    /// it; and <c>snake_case</c> and <c>kebab-case</c> take one word alone, and a word with digits, as they take several.
     /// </summary>
     [Fact]
-    public void AKeyJoinsAValuesNameAlone_AsTheDeclaredPoliciesWriteIt()
+    public void ABoundKeyIsAValuesNameAlone_AsTheDeclaredPoliciesWriteIt()
     {
         static ExtractNode Key(string name) => new($"json:a.json#{name}", CodeNodeKinds.Member, name, name, 1, 1, name) { SubKind = CodeSubKinds.Key };
 
-        var keys = new CodeGraphFile("a.json", "json", new FileExtract([Key("timeout"), Key("s3_bucket"), Key("retry-count"), Key("retries")]));
-        var code = new CodeGraphFile("reader.c", "c", new FileExtract(
+        var keys = new CodeGraphFile("a.json", "json", new FileExtract([Key("timeout"), Key("s3_bucket"), Key("retry-count"), Key("retries"), Key("shared")]));
+        var code = new CodeGraphFile("reader.t", "t", Extract(
         [
-            Type("Reader"),
-            Value("Reader.timeout", "int") with { Parent = "t:Reader" },
-            Value("Reader.Timeout", "int") with { Parent = "t:Reader" },
-            Value("Reader.S3Bucket", "string") with { Parent = "t:Reader" },
-            Value("Reader.RetryCount", "int") with { Parent = "t:Reader" },
-            Member("Reader.Retries", 0) with { Parent = "t:Reader" },
-        ]));
+            Member("app.Read", 0),
+            Type("app.Reader"),
+            Value("app.Reader.timeout", "int"),
+            Value("app.Reader.Timeout", "int"),
+            Value("app.Reader.S3Bucket", "string"),
+            Value("app.Reader.RetryCount", "int"),
+            Member("app.Reader.Retries", 0),
+            Value("app.Reader.Shared", "int") with { Modifiers = [CodeModifiers.Static] },
+        ]) with
+        {
+            References = [new ExtractReference("t:app.Read", CodeEdgeKinds.References, "Reader", 1)],
+            Literals = [new ExtractLiteral("a.json", [new ExtractLiteralPlace(1) { Node = "t:app.Read", Binds = new ExtractBinding(0) }])],
+            Scopes = [Open("app")],
+        });
 
         string[] Joined(params string[] naming)
             => [.. Linked([keys, code], naming.Length == 0 ? null : naming).Edges
@@ -3739,12 +6738,11 @@ public sealed class CodeGraphLinkerTests
                 .Select(edge => $"{edge.From} {edge.To}")
                 .Order(StringComparer.Ordinal)];
 
-        Assert.Equal(["t:Reader.Timeout json:a.json#timeout", "t:Reader.timeout json:a.json#timeout"], Joined());
-        Assert.Equal(["t:Reader.S3Bucket json:a.json#s3_bucket", "t:Reader.Timeout json:a.json#timeout"], Joined(CodebaseGraphShape.SnakeCase));
-        Assert.Equal(["t:Reader.RetryCount json:a.json#retry-count", "t:Reader.Timeout json:a.json#timeout"], Joined(CodebaseGraphShape.KebabCase));
-        Assert.Equal(["t:Reader.timeout json:a.json#timeout"], Joined(CodebaseGraphShape.Exact));
+        Assert.Equal(["t:app.Reader.Timeout json:a.json#timeout", "t:app.Reader.timeout json:a.json#timeout"], Joined());
+        Assert.Equal(["t:app.Reader.S3Bucket json:a.json#s3_bucket", "t:app.Reader.Timeout json:a.json#timeout"], Joined(CodebaseGraphShape.SnakeCase));
+        Assert.Equal(["t:app.Reader.RetryCount json:a.json#retry-count", "t:app.Reader.Timeout json:a.json#timeout"], Joined(CodebaseGraphShape.KebabCase));
+        Assert.Equal(["t:app.Reader.timeout json:a.json#timeout"], Joined(CodebaseGraphShape.Exact));
     }
-
     /// <summary>
     /// A class a document writes is a use of the rule of that name, looked for among rules alone: the style sheet's
     /// <c>.btn</c> reaches the page that writes <c>class="btn"</c> - the repository's, unique, as the page neither holds
@@ -3767,7 +6765,7 @@ public sealed class CodeGraphLinkerTests
             new CodeGraphFile("helper.c", "c", new FileExtract([member])),
         ]);
 
-        Assert.Contains(new CodeEdge("html:index.html#body", "css:site.css#.btn", CodeEdgeKinds.Uses, 5, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("html:index.html#body", "css:site.css#.btn", CodeEdgeKinds.Uses, 5, CodeConfidences.Doubted), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.To == "c:Helper" && edge.Kind == CodeEdgeKinds.Uses);
         Assert.DoesNotContain(linked.External, pair => pair.Key == page.Id);
     }
@@ -3829,7 +6827,7 @@ public sealed class CodeGraphLinkerTests
             }));
 
         Assert.Equal(
-            [new CodeEdge(page.Id.Whole(), $"css:a.css#l{Levels - 1}a", CodeEdgeKinds.Uses, 1, CodeConfidences.Candidates), new CodeEdge(page.Id.Whole(), $"css:a.css#l{Levels - 1}b", CodeEdgeKinds.Uses, 1, CodeConfidences.Candidates)],
+            [new CodeEdge(page.Id.Whole(), $"css:a.css#l{Levels - 1}a", CodeEdgeKinds.Uses, 1, CodeConfidences.Doubted), new CodeEdge(page.Id.Whole(), $"css:a.css#l{Levels - 1}b", CodeEdgeKinds.Uses, 1, CodeConfidences.Doubted)],
             linked.Edges.Where(edge => edge.From == page.Id));
     }
 
@@ -3925,14 +6923,15 @@ public sealed class CodeGraphLinkerTests
         var linked = Link([.. files]);
 
         Assert.Equal(
-            [new CodeEdge("css:main.css#.m", "css:elsewhere.css#.found", CodeEdgeKinds.Uses, 2, CodeConfidences.Unique)],
+            [new CodeEdge("css:main.css#.m", "css:elsewhere.css#.found", CodeEdgeKinds.Uses, 2, CodeConfidences.Doubted)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
     }
 
     /// <summary>
     /// A scope import a file declares for its directory - a Razor <c>_ViewImports.cshtml</c>'s <c>@using</c> - every
     /// file of the language under that directory imports: a view's unqualified name is found through it among the two
-    /// the repository declares, and a file of another language, or outside the subtree, is left with both.
+    /// the repository declares, and a file of another language that shares names with them, or one outside the subtree,
+    /// may name either: a doubt of both.
     /// </summary>
     [Fact]
     public void ADirectorysScopeImport_ReachesEveryFileOfItsLanguageUnderIt_AndNoOther()
@@ -3943,22 +6942,22 @@ public sealed class CodeGraphLinkerTests
             File("Views/Cart.cshtml", [Member("Cart", 0)], [Ref("Cart", CodeEdgeKinds.References, "Helper")]) with { Language = "razor" },
             File("Views/Deep/Other.cshtml", [Member("Other", 0)], [Ref("Other", CodeEdgeKinds.References, "Helper") with { Line = 2 }]) with { Language = "razor" },
             File("Elsewhere/None.cshtml", [Member("None", 0)], [Ref("None", CodeEdgeKinds.References, "Helper") with { Line = 3 }]) with { Language = "razor" },
-            File("Views/Plain.c", [Member("Plain", 0)], [Ref("Plain", CodeEdgeKinds.References, "Helper") with { Line = 4 }]) with { Language = "c" },
-            File("shop.t", [Type("Shop.Web.Helper")], scopes: [Open("Shop.Web")]),
-            File("other.t", [Type("Other.Helper")], scopes: [Open("Other")]),
+            File("Views/Plain.cs", [Member("Plain", 0)], [Ref("Plain", CodeEdgeKinds.References, "Helper") with { Line = 4 }]) with { Language = "csharp" },
+            File("shop.cs", [Type("Shop.Web.Helper")], scopes: [Open("Shop.Web")]) with { Language = "csharp" },
+            File("other.cs", [Type("Other.Helper")], scopes: [Open("Other")]) with { Language = "csharp" },
         ]);
 
-        Assert.Contains(new CodeEdge("t:Cart", "t:Shop.Web.Helper", CodeEdgeKinds.References, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("t:Other", "t:Shop.Web.Helper", CodeEdgeKinds.References, 2, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:Cart", "t:Shop.Web.Helper", CodeEdgeKinds.References, 1, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("t:Other", "t:Shop.Web.Helper", CodeEdgeKinds.References, 2, CodeConfidences.Unique), linked);
 
-        // With no scope to say which Helper, both are the reference's, and neither alone: the file outside the subtree
-        // and the one of another language keep the two candidates.
+        // With no scope to say which Helper, the file outside the subtree and the one of another language may name
+        // either: a doubt at each, of both, and no link.
         foreach (var from in new[] { "t:None", "t:Plain" })
         {
             var found = linked.Edges.Where(edge => edge.From == from && edge.Kind == CodeEdgeKinds.References).ToList();
 
             Assert.Equal(2, found.Count);
-            Assert.All(found, edge => Assert.Equal(CodeConfidences.Candidates, edge.Confidence));
+            Assert.All(found, edge => Assert.Equal(CodeConfidences.Doubted, edge.Confidence));
         }
     }
 
@@ -4033,6 +7032,766 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// A member read or called on a value of no type the C# reader names may name, by its name alone, an instance's member
+    /// alone - a doubt at it, and no link - never a static one nor a constant, which their type's name reaches, nor one
+    /// private to a type the code is not written in - and a member declared to extend a type. A value the reader types as one of no file's - a <c>typeof</c>, what
+    /// <c>GetType()</c> gives, a member of such a type - and what a call on a type of no file returns, read through a variable
+    /// of no said type given it or an <c>is</c>'s pattern, reaches nothing the repository declares but an extension of such a
+    /// type, one on <c>object</c> among them: never <c>Card.FullName</c> through a directory's link target. A call on a type
+    /// the repository declares, on a value of a type written with type arguments, or of an extension such a value may reach,
+    /// leaves what it returns a value whose members it may name by their names, a doubt; and a <c>Path</c> the repository
+    /// declares is no type of no file's.
+    /// </summary>
+    [Fact]
+    public void AValueOfNoNamedType_ReachesAnInstancesMemberByItsName_AndOneOfATypeOfNoFileNothingTheRepositoryDeclares()
+    {
+        const string Text = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+
+            namespace app;
+
+            static class Topics { public static string Described = ""; public const string Kind = ""; }
+
+            class Card
+            {
+                public string Described = "";
+                public string Kind = "";
+                public string FullName = "";
+                public string Name = "";
+                public int Length;
+                public void Shout() { }
+                public string Trim() => Name;
+                public override string ToString() => Name;
+            }
+
+            class Shelf
+            {
+                public List<Card> Cards = [];
+                public Card Open(string key) => new();
+            }
+
+            class Secret
+            {
+                private string Described = "";
+                void Look(object given) { var other = Pick(given); _ = other.Described; }
+                static object Pick(object given) => given;
+            }
+
+            static class Loud
+            {
+                public static void Shout(this object value) { }
+                public static T Also<T>(this T value) => value;
+            }
+
+            class Use
+            {
+                static (string Described, int Kind) Test() => default;
+
+                void Go(string path, List<Card> cards, Shelf shelf)
+                {
+                    var test = Test();
+                    _ = test.Described;
+                    _ = test.Kind;
+                    if (new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true) is { } target) { _ = target.FullName; }
+                    var held = new DirectoryInfo(path).ResolveLinkTarget(true);
+                    _ = held.FullName;
+                    _ = typeof(Use).Name;
+                    _ = GetType().Name.Trim();
+                    _ = Guid.NewGuid().ToString("N");
+                    if (Environment.GetEnvironmentVariable("RUNNER_TEMP") is { Length: > 0 }) { }
+                    Path.GetFullPath(path).Shout();
+                    path.Also();
+                    _ = Guid.NewGuid().Also().Name;
+                    _ = cards.Find(null).Name;
+                    _ = shelf.Cards.Find(null).Name;
+                    _ = shelf.Open(path).Kind;
+                }
+            }
+            """;
+        const string OwnPath = """
+            namespace app;
+
+            static class Path { public static string GetFullPath(string given) => given; }
+            """;
+
+        static CodeGraphFile Read(string path, string text) => new(path, "csharp", new CSharpExtractor().Extract(new CodeFileInput(path, text)));
+        static int Line(string written) => Text.Split('\n').ToList().FindIndex(line => line.Contains(written, StringComparison.Ordinal)) + 1;
+        static IEnumerable<(string To, string Kind, int Line, string Confidence)> From(CodeGraphLinked linked, string from)
+            => linked.Edges.Where(edge => edge.From.StartsWith(from, StringComparison.Ordinal) && edge.Kind is CodeEdgeKinds.Uses or CodeEdgeKinds.Calls)
+                .Select(edge => (edge.To, edge.Kind, edge.Line, edge.Confidence))
+                .OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal);
+
+        var linked = Link(Read("src/Use.cs", Text));
+
+        Assert.Equal(
+            [
+                ("csharp:app.Use.Test()", CodeEdgeKinds.Calls, Line("var test = Test();"), CodeConfidences.Exact),
+                ("csharp:app.Card.Described", CodeEdgeKinds.Uses, Line("_ = test.Described;"), CodeConfidences.Doubted),
+                ("csharp:app.Card.Kind", CodeEdgeKinds.Uses, Line("_ = test.Kind;"), CodeConfidences.Doubted),
+                ("csharp:app.Loud.Shout(object)", CodeEdgeKinds.Calls, Line(".Shout();"), CodeConfidences.Unique),
+                ("csharp:app.Loud.Also`1(T)", CodeEdgeKinds.Calls, Line("path.Also();"), CodeConfidences.Unique),
+                ("csharp:app.Card.Name", CodeEdgeKinds.Uses, Line("_ = Guid.NewGuid().Also().Name;"), CodeConfidences.Doubted),
+                ("csharp:app.Loud.Also`1(T)", CodeEdgeKinds.Calls, Line("_ = Guid.NewGuid().Also().Name;"), CodeConfidences.Unique),
+                ("csharp:app.Card.Name", CodeEdgeKinds.Uses, Line("_ = cards.Find(null).Name;"), CodeConfidences.Doubted),
+                ("csharp:app.Card.Name", CodeEdgeKinds.Uses, Line("_ = shelf.Cards.Find(null).Name;"), CodeConfidences.Doubted),
+                ("csharp:app.Shelf.Cards", CodeEdgeKinds.Uses, Line("_ = shelf.Cards.Find(null).Name;"), CodeConfidences.Exact),
+                ("csharp:app.Card.Kind", CodeEdgeKinds.Uses, Line("_ = shelf.Open(path).Kind;"), CodeConfidences.Doubted),
+                ("csharp:app.Shelf.Open(string)", CodeEdgeKinds.Calls, Line("_ = shelf.Open(path).Kind;"), CodeConfidences.Exact),
+            ],
+            From(linked, "csharp:app.Use.Go("));
+
+        // A private member through a value of no named type: from the code of its own type alone.
+        Assert.Equal(
+            [
+                ("csharp:app.Card.Described", CodeEdgeKinds.Uses, Line("void Look("), CodeConfidences.Doubted),
+                ("csharp:app.Secret.Described", CodeEdgeKinds.Uses, Line("void Look("), CodeConfidences.Doubted),
+                ("csharp:app.Secret.Pick(object)", CodeEdgeKinds.Calls, Line("void Look("), CodeConfidences.Exact),
+            ],
+            From(linked, "csharp:app.Secret.Look("));
+
+        // A Path of the repository's: what its call returns is a value whose members are found by their names.
+        var owned = Link(Read("src/Use.cs", Text), Read("src/Path.cs", OwnPath));
+
+        Assert.Equal(
+            [
+                ("csharp:app.Card.Shout()", CodeEdgeKinds.Calls, Line(".Shout();"), CodeConfidences.Doubted),
+                ("csharp:app.Loud.Shout(object)", CodeEdgeKinds.Calls, Line(".Shout();"), CodeConfidences.Doubted),
+                ("csharp:app.Path.GetFullPath(string)", CodeEdgeKinds.Calls, Line(".Shout();"), CodeConfidences.Exact),
+            ],
+            From(owned, "csharp:app.Use.Go(").Where(edge => edge.Line == Line(".Shout();")));
+    }
+
+    /// <summary>
+    /// A first name no value the scopes hold is, written where a type's may be, is a type of no file of the repository's -
+    /// what a call of a member of it returns a value of such a type too, reaching nothing the repository declares - only where
+    /// nothing may make it a value the code reaches unseen: a base of the type the code is written in written with type
+    /// arguments, which may be the repository's types; a static import, a member of whose type it may be; a value's name
+    /// alone, which the language may give the code; a parameter a type's members read, of a type parameter's type. There
+    /// what the call returns is a value whose members it may name by their names: a doubt at it, and no link.
+    /// </summary>
+    [Fact]
+    public void AFirstNameNoValueIs_IsATypeOfNoFile_OnlyWhereNothingMayMakeItAValue()
+    {
+        const string Text = """
+            using System;
+            using static app.Statics;
+
+            namespace app;
+
+            class Card { public string Name = ""; public Card Run() => this; }
+
+            static class Statics { public static Card Item = new(); }
+
+            class Plain : Exception { void Go() { _ = Data.Run().Name; } }
+
+            class Holder : Outer<Card> { void Go() { _ = Data.Run().Name; } }
+
+            class Viewer { void Go() { _ = Item.Run().Name; } }
+
+            class Lower { void Go() { _ = other.Run().Name; } }
+
+            class Boxed<T>(T Item) { void Go() { _ = Item.Run().Name; } }
+            """;
+        var linked = Link(new CodeGraphFile("src/Use.cs", "csharp", new CSharpExtractor().Extract(new CodeFileInput("src/Use.cs", Text))));
+
+        Assert.Equal(
+            [
+                ("csharp:app.Boxed`1.Go()", CodeConfidences.Doubted),
+                ("csharp:app.Holder.Go()", CodeConfidences.Doubted),
+                ("csharp:app.Lower.Go()", CodeConfidences.Doubted),
+                ("csharp:app.Viewer.Go()", CodeConfidences.Doubted),
+            ],
+            linked.Edges.Where(edge => edge is { To: "csharp:app.Card.Name", Kind: CodeEdgeKinds.Uses }).Select(edge => (edge.From, edge.Confidence)).OrderBy(edge => edge.From, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A member declared to extend the language's root type - C#'s <c>object</c> - is reached by its name from a value of any
+    /// type, the repository's or none of its files' - one whose type the code does not write too, what a call of a type of
+    /// no file's member returns, after a call or after a type's names alone (<c>Console.Out</c>), whose chain comes to such a
+    /// value; and a member a value of a type of none of its files may answer with - an override, or a member of a type built
+    /// on such a type, which may implement it - is reached from such a value by its name where its type is written:
+    /// <c>Flush</c> on a <c>Stream</c> reaches a stream's of the repository's, <c>ToString</c> on an <c>object</c> an
+    /// override, and neither a member of a type built on nothing outside that overrides nothing; on a value whose type the
+    /// code does not write, none. An extension of the root type is reached beside a member of the value's type named so that
+    /// takes as many arguments, which may not take what the call gives it: each a candidate.
+    /// </summary>
+    [Fact]
+    public void AnExtensionOfTheRootType_AndAMemberAValueOfNoFilesTypeMayAnswerWith_AreReachedByTheirNames()
+    {
+        const string Text = """
+            using System;
+            using System.IO;
+
+            namespace app;
+
+            static class Loud { public static void Shout(this object value) { } public static void Shout(this object value, string how) { } }
+
+            class Pipe : Stream { public override void Flush() { } public void Drain() { } }
+
+            class Card { public override string ToString() => ""; public void Flush() { } public void Drain() { } }
+
+            class Bell { public void Shout(int times) { } }
+
+            class Use
+            {
+                void Go(string path, Stream stream, object boxed)
+                {
+                    new Card().Shout();
+                    new Bell().Shout("loud");
+                    stream.Flush();
+                    stream.Drain();
+                    _ = boxed.ToString();
+                    File.OpenRead(path).Shout();
+                    Console.Out.Shout();
+                    File.OpenRead(path).Flush();
+                    Console.Out.Flush();
+                }
+            }
+            """;
+
+        static int Line(string written) => Text.Split('\n').ToList().FindIndex(line => line.Contains(written, StringComparison.Ordinal)) + 1;
+
+        var linked = Link(new CodeGraphFile("src/Use.cs", "csharp", new CSharpExtractor().Extract(new CodeFileInput("src/Use.cs", Text))));
+
+        Assert.Equal(
+            [
+                ("csharp:app.Loud.Shout(object)", CodeEdgeKinds.Calls, Line("new Card().Shout();"), CodeConfidences.Unique),
+                ("csharp:app.Bell.Shout(int)", CodeEdgeKinds.Calls, Line("new Bell().Shout("), CodeConfidences.Candidates),
+                ("csharp:app.Loud.Shout(object)", CodeEdgeKinds.Calls, Line("new Bell().Shout("), CodeConfidences.Candidates),
+                ("csharp:app.Loud.Shout(object,string)", CodeEdgeKinds.Calls, Line("new Bell().Shout("), CodeConfidences.Candidates),
+                ("csharp:app.Pipe.Flush()", CodeEdgeKinds.Calls, Line("stream.Flush();"), CodeConfidences.Unique),
+                ("csharp:app.Pipe.Drain()", CodeEdgeKinds.Calls, Line("stream.Drain();"), CodeConfidences.Unique),
+                ("csharp:app.Card.ToString()", CodeEdgeKinds.Calls, Line("boxed.ToString();"), CodeConfidences.Unique),
+                ("csharp:app.Loud.Shout(object)", CodeEdgeKinds.Calls, Line("File.OpenRead(path).Shout();"), CodeConfidences.Unique),
+                ("csharp:app.Loud.Shout(object)", CodeEdgeKinds.Calls, Line("Console.Out.Shout();"), CodeConfidences.Unique),
+            ],
+            linked.Edges.Where(edge => edge.From == "csharp:app.Use.Go(string,Stream,object)" && edge.Kind == CodeEdgeKinds.Calls && edge.To.StartsWith("csharp:app.", StringComparison.Ordinal))
+                .OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal).Select(edge => (edge.To, edge.Kind, edge.Line, edge.Confidence)));
+    }
+
+    /// <summary>
+    /// A project file's <c>Using</c> item is imported by every C# file, as a <c>global using</c> is: a static one's members are
+    /// values a first name reaches, so what a call of one returns is followed by its members' names - with no such item, the
+    /// name is a type of none of the repository's files, and its members reach nothing it declares.
+    /// </summary>
+    [Fact]
+    public void AProjectsUsingItem_IsImportedByEveryCSharpFile_AStaticOnesMembersValuesAFirstNameReaches()
+    {
+        const string Project = """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <Using Include="app.Statics" Static="true" />
+              </ItemGroup>
+            </Project>
+            """;
+        const string Text = """
+            namespace app;
+
+            class Card { public string Name = ""; public Card Run() => this; }
+
+            static class Statics { public static Card Item = new(); }
+
+            class Viewer { void Go() { _ = Item.Run().Name; } }
+            """;
+
+        static IEnumerable<(string To, string Kind)> Named(CodeGraphLinked linked)
+            => linked.Edges.Where(edge => edge.From == "csharp:app.Viewer.Go()" && edge.To.StartsWith("csharp:app.", StringComparison.Ordinal)).Select(edge => (edge.To, edge.Kind));
+
+        Assert.Equal(
+            [("csharp:app.Card.Name", CodeEdgeKinds.Uses)],
+            Named(NpmExtractorTests.Link(("src/App/App.csproj", Project), ("src/App/Use.cs", Text))));
+        Assert.Empty(Named(NpmExtractorTests.Link(("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"), ("src/App/Use.cs", Text))));
+    }
+
+    /// <summary>
+    /// What a source generator may write is signed a generator's where it is named, and never found by its name alone: a member
+    /// none of the parts of a type declared in parts declares, where a generator writes one of them - a part, or a member, marked
+    /// for one of .NET's own, or any where one no table names runs, never one not declared in parts - a call of it too, past
+    /// which a chain is a value of a type of
+    /// no file, reaching an extension of the root type; and, where a project the code compiles
+    /// against runs a generator no table names (<see cref="CodeGraphFile.Generators"/>), a member of a type no file declares,
+    /// which such a generator may write - though a type of the repository's built on it may answer it too - but one the language
+    /// gives, and any name bound to nothing - in that project's code, in that of each project that references it, and in a file
+    /// of no project, never in a project's that does not. Where none runs, a type of none of the repository's files is one of none of them, and what
+    /// nothing binds is no generator's.
+    /// </summary>
+    [Fact]
+    public void WhatAGeneratorMayWrite_IsSignedAGenerators_AndNeverFoundByItsNameAlone()
+    {
+        const string Text = """
+            using System;
+            using System.IO;
+            using System.Text.Json.Serialization;
+            using System.Text.RegularExpressions;
+
+            namespace app;
+
+            class Card { public string FullName = ""; public string Made = ""; }
+
+            [JsonSerializable(typeof(string))] partial class Options { }
+
+            partial class Patterns { [GeneratedRegex("a")] private static partial Regex Match(); }
+
+            partial class Plain { }
+
+            [JsonSerializable(typeof(string))] class Pinned { }
+
+            class Settled { }
+
+            class Pipe : Stream { public override void Flush() { } }
+
+            static class Loud { public static void Shout(this object value) { } }
+
+            class Kind : System.Type { public override string Namespace => ""; }
+
+            class Use
+            {
+                Stream held;
+
+                System.Type kind;
+
+                void OfDirectory(string path) { _ = new DirectoryInfo(path).Parent.FullName; }
+
+                void OfType() { _ = typeof(Use).Name.Made; }
+
+                void OfPartial(Options options) { _ = options.Held.Made; }
+
+                void OfPattern(Patterns patterns) { _ = patterns.Held.Made; }
+
+                void OfPlain(Plain plain) { _ = plain.Held.Made; }
+
+                void OfPlainShout(Plain plain) { plain.Held.Shout(); }
+
+                void OfPinned(Pinned pinned) { _ = pinned.Held.Made; }
+
+                void OfCall(Options options) { _ = options.Make().Made; }
+
+                void OfExtension(Options options) { options.Held.Shout(); }
+
+                void OfSettled(Settled settled) { _ = settled.Held.Made; }
+
+                void OfStream() { held.Flush(); }
+
+                void OfBuiltIn() { _ = kind.Namespace; }
+            }
+            """;
+
+        const string Parent = "{ _ = new System.IO.DirectoryInfo(path).Parent.FullName; }";
+        (string Path, string Text)[] files =
+        [
+            ("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+            ("src/App/Use.cs", Text),
+            ("src/Top/Top.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../App/App.csproj\" /></ItemGroup></Project>"),
+            ("src/Top/Top.cs", $"namespace top;\n\nclass Top {{ void Go(string path) {Parent} }}\n"),
+            ("src/Far/Far.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+            ("src/Far/Far.cs", $"namespace far;\n\nclass Far {{ void Go(string path) {Parent} }}\n"),
+            ("tools/Loose.cs", $"namespace loose;\n\nclass Loose {{ void Go(string path) {Parent} }}\n"),
+        ];
+
+        CodeGraphLinked Linked(IReadOnlyList<string>? generators)
+            => CodeGraphLinker.Link([.. files.Select(file =>
+                CodeGraphExtractors.OfThisBuild.ClaimantsOf(file.Path)[0].Extractor is var reader
+                    ? new CodeGraphFile(file.Path, reader.Language, reader.Extract(new CodeFileInput(file.Path, file.Text))) { Generators = file.Path == "src/App/App.csproj" ? generators : null }
+                    : throw new InvalidOperationException(file.Path))], TreeRoots.Any);
+        static IReadOnlyList<string> Reached(CodeGraphLinked linked)
+            => [.. linked.Edges.Where(edge => edge.Kind != CodeEdgeKinds.Contains && edge.To.StartsWith("csharp:app.Card.", StringComparison.Ordinal)).Select(edge => edge.To)];
+        static IReadOnlyList<(string From, string To)> Answered(CodeGraphLinked linked)
+            => [.. linked.Edges.Where(edge => edge.To is "csharp:app.Kind.Namespace" or "csharp:app.Loud.Shout(object)" or "csharp:app.Pipe.Flush()" && edge.Kind != CodeEdgeKinds.Contains).Select(edge => (edge.From, edge.To)).OrderBy(edge => edge.From, StringComparer.Ordinal)];
+        static IReadOnlyList<string> Signed(CodeGraphLinked linked)
+            => [.. linked.Signs.Where(sign => (sign.Key.StartsWith("csharp:app.Use.Of", StringComparison.Ordinal) || sign.Key.EndsWith(".Go(string)", StringComparison.Ordinal)) && sign.Value.Contains(CodeGraphLimit.Generator, StringComparer.Ordinal)).Select(sign => sign.Key).Order(StringComparer.Ordinal)];
+
+        var unknown = Linked(["'Writer' of the package 'Generator/1.0.0'"]);
+        var none = Linked(null);
+        (string From, string To)[] answered =
+        [
+            ("csharp:app.Use.OfBuiltIn()", "csharp:app.Kind.Namespace"),
+            ("csharp:app.Use.OfExtension(Options)", "csharp:app.Loud.Shout(object)"),
+            ("csharp:app.Use.OfStream()", "csharp:app.Pipe.Flush()"),
+        ];
+
+        Assert.Empty(Reached(unknown));
+        Assert.Equal(
+            [
+                ("csharp:app.Use.OfBuiltIn()", "csharp:app.Kind.Namespace"),
+                ("csharp:app.Use.OfExtension(Options)", "csharp:app.Loud.Shout(object)"),
+                ("csharp:app.Use.OfPlainShout(Plain)", "csharp:app.Loud.Shout(object)"),
+                ("csharp:app.Use.OfStream()", "csharp:app.Pipe.Flush()"),
+            ],
+            Answered(unknown));
+        Assert.Equal(
+            [
+                "csharp:app.Use.OfCall(Options)",
+                "csharp:app.Use.OfDirectory(string)",
+                "csharp:app.Use.OfExtension(Options)",
+                "csharp:app.Use.OfPartial(Options)",
+                "csharp:app.Use.OfPattern(Patterns)",
+                "csharp:app.Use.OfPinned(Pinned)",
+                "csharp:app.Use.OfPlain(Plain)",
+                "csharp:app.Use.OfPlainShout(Plain)",
+                "csharp:app.Use.OfSettled(Settled)",
+                "csharp:app.Use.OfStream()",
+                "csharp:app.Use.OfType()",
+                "csharp:loose.Loose.Go(string)",
+                "csharp:top.Top.Go(string)",
+            ],
+            Signed(unknown));
+        Assert.Empty(Reached(none));
+        Assert.Equal(answered, Answered(none));
+        Assert.Equal(["csharp:app.Use.OfCall(Options)", "csharp:app.Use.OfExtension(Options)", "csharp:app.Use.OfPartial(Options)", "csharp:app.Use.OfPattern(Patterns)"], Signed(none));
+    }
+
+    /// <summary>
+    /// Of a file its compiler binds, a type is marked for one of .NET's own generators by the attribute its compiler binds the
+    /// mark to, whatever name writes it - an alias's: a member none of its parts declares, which code no compiler bound names,
+    /// is signed a generator's. Of the same file read alone, the alias's name marks nothing.
+    /// </summary>
+    [Fact]
+    public void ABoundMarkForAGenerator_IsTheAttributeItsCompilerBindsItTo_WhateverNameWritesIt()
+    {
+        const string Patterns = "using Pattern = System.Text.RegularExpressions.GeneratedRegexAttribute;\n\npublic partial class Patterns\n{\n    [Pattern(\"a+\")]\n    private static partial System.Text.RegularExpressions.Regex As();\n}\n";
+        var use = new CSharpExtractor().Extract(new CodeFileInput("src/Use.cs", "class Use { void Go(Patterns patterns) { _ = patterns.Held.Made; } }\n"));
+        var bound = AffectedTree.BoundInError(("src/Patterns.cs", Patterns)).Queries.ExtractOf("src/Patterns.cs")!;
+
+        IReadOnlyList<string> Signed(FileExtract patterns)
+            => [.. CodeGraphLinker.Link([new CodeGraphFile("src/Patterns.cs", CSharpExtractor.Name, patterns), new CodeGraphFile("src/Use.cs", CSharpExtractor.Name, use)], TreeRoots.Any)
+                .Signs.Where(sign => sign.Value.Contains(CodeGraphLimit.Generator, StringComparer.Ordinal)).Select(sign => sign.Key)];
+
+        Assert.True(bound.Bound);
+        Assert.Equal(["csharp:Use.Go(Patterns)"], Signed(bound));
+        Assert.Empty(Signed(new CSharpExtractor().Extract(new CodeFileInput("src/Patterns.cs", Patterns))));
+    }
+
+    /// <summary>
+    /// A constructor's call of its base's that no file declares may be of one a generator writes in a part of the direct base, and
+    /// is signed so; never of one in a part of a type further up, whose constructors that base does not inherit. Red where the
+    /// types further up are asked too, which signs both, or where the direct base is not, which signs none.
+    /// </summary>
+    [Fact]
+    public void AConstructorsCallNoFileAnswers_IsAGeneratorsWhereItsDirectBaseIsDeclaredInPartsOneWrites_AndNoTypeFurtherUp()
+    {
+        const string Text = "public partial class Near\n{\n    [System.Text.RegularExpressions.GeneratedRegex(\"a+\")]\n    private static partial System.Text.RegularExpressions.Regex As();\n}\n\npublic class Plain : Near { }\n\npublic class OfNear : Near { public OfNear() : base(1) { } }\n\npublic class OfPlain : Plain { public OfPlain() : base(1) { } }\n";
+
+        Assert.Equal(
+            ["csharp:OfNear.OfNear()"],
+            CodeGraphLinker.Link([new CodeGraphFile("src/Types.cs", CSharpExtractor.Name, new CSharpExtractor().Extract(new CodeFileInput("src/Types.cs", Text)))], TreeRoots.Any)
+                .Signs.Where(sign => sign.Value.Contains(CodeGraphLimit.Generator, StringComparer.Ordinal)).Select(sign => sign.Key));
+    }
+
+    /// <summary>
+    /// Of a file its compiler binds, an attribute marks what carries it for one of .NET's own generators by the full metadata
+    /// name of the class its compiler binds it to, as a generator finds the attributes it keys on, whatever assembly declares
+    /// that class - the repository among them: a class the repository declares by a mark's name makes a member none of the
+    /// type's parts declares a generator's; one of that simple name in another namespace marks nothing - though the file read
+    /// alone, by the name it is written by, takes it for the mark.
+    /// </summary>
+    [Fact]
+    public void ABoundMarkForAGenerator_IsByItsClassesMetadataName_WhicheverAssemblyDeclaresIt()
+    {
+        const string Marks = """
+            namespace System.Runtime.InteropServices.Marshalling
+            {
+                public sealed class VirtualMethodIndexAttribute : System.Attribute { public VirtualMethodIndexAttribute(int index) { } }
+            }
+
+            namespace Shop
+            {
+                public sealed class VirtualMethodIndexAttribute : System.Attribute { public VirtualMethodIndexAttribute(int index) { } }
+            }
+            """;
+        const string Native = "public partial interface INative\n{\n    [System.Runtime.InteropServices.Marshalling.VirtualMethodIndex(0)]\n    void Run();\n}\n";
+        const string Other = "public partial interface IOther\n{\n    [Shop.VirtualMethodIndex(0)]\n    void Run();\n}\n";
+        var use = new CSharpExtractor().Extract(new CodeFileInput("src/Use.cs", "class Use\n{\n    void Native(INative native) { _ = native.Held.Made; }\n\n    void Other(IOther other) { _ = other.Held.Made; }\n}\n"));
+        var bound = AffectedTree.BoundExtracts(("src/Marks.cs", Marks), ("src/Native.cs", Native), ("src/Other.cs", Other));
+
+        IReadOnlyList<string> Signed(FileExtract native, FileExtract other)
+            => [.. CodeGraphLinker.Link([new CodeGraphFile("src/Native.cs", CSharpExtractor.Name, native), new CodeGraphFile("src/Other.cs", CSharpExtractor.Name, other), new CodeGraphFile("src/Use.cs", CSharpExtractor.Name, use)], TreeRoots.Any)
+                .Signs.Where(sign => sign.Value.Contains(CodeGraphLimit.Generator, StringComparer.Ordinal)).Select(sign => sign.Key).Order(StringComparer.Ordinal)];
+
+        Assert.True(bound["src/Native.cs"].Bound);
+        Assert.Equal(["csharp:Use.Native(INative)"], Signed(bound["src/Native.cs"], bound["src/Other.cs"]));
+        Assert.Equal(
+            ["csharp:Use.Native(INative)", "csharp:Use.Other(IOther)"],
+            Signed(new CSharpExtractor().Extract(new CodeFileInput("src/Native.cs", Native)), new CSharpExtractor().Extract(new CodeFileInput("src/Other.cs", Other))));
+    }
+
+    /// <summary>
+    /// A C# name reaches only what the code its file's project compiles against declares: its own project's, and that of each
+    /// project it references at any remove - never a project's that references it. Where a project says it compiles against what
+    /// is not seen - an assembly by its path, a project no file of the tree is - which code that is, is not told, so the name reaches
+    /// any project's.
+    /// </summary>
+    [Fact]
+    public void ACSharpName_ReachesOnlyTheCodeItsProjectCompilesAgainst_ButWhereThatIsNotTold()
+    {
+        const string Use = """
+            namespace app;
+
+            static class Shared { public static void Run() { } }
+
+            class Use { void Go() { Helper.Run(); } }
+            """;
+        const string Helper = """
+            namespace app;
+
+            static class Helper { public static void Run() { } }
+
+            class Check { void Go() { Shared.Run(); } }
+            """;
+        const string Tests = """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup><ProjectReference Include="../../src/Core/Core.csproj" /></ItemGroup>
+            </Project>
+            """;
+
+        static IEnumerable<(string From, string To)> Calls(string core)
+            => NpmExtractorTests.Link(("src/Core/Core.csproj", core), ("src/Core/Use.cs", Use), ("tests/Tests/Tests.csproj", Tests), ("tests/Tests/Helper.cs", Helper))
+                .Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && edge.To.EndsWith(".Run()", StringComparison.Ordinal))
+                .Select(edge => (edge.From, edge.To))
+                .OrderBy(edge => edge.From, StringComparer.Ordinal);
+
+        Assert.Equal([("csharp:app.Check.Go()", "csharp:app.Shared.Run()")], Calls("<Project Sdk=\"Microsoft.NET.Sdk\" />"));
+
+        (string, string)[] both = [("csharp:app.Check.Go()", "csharp:app.Shared.Run()"), ("csharp:app.Use.Go()", "csharp:app.Helper.Run()")];
+        Assert.Equal(both, Calls("""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup><Reference Include="Lib" HintPath="../lib/Lib.dll" /></ItemGroup>
+            </Project>
+            """));
+        Assert.Equal(both, Calls("""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup><ProjectReference Include="../Gone/Gone.csproj" /></ItemGroup>
+            </Project>
+            """));
+    }
+
+    /// <summary>
+    /// A C# type in no namespace is in the global one, which every file of the code its project compiles against is written
+    /// in: a name of it written alone, from any namespace, is bound to it, exact. A type in a namespace the code is neither in
+    /// nor imports is bound to nothing - a doubt at the code that writes its name, never a link - and one of a project the
+    /// code's own does not compile against is none of what it may name, a doubt's or a link's.
+    /// </summary>
+    [Fact]
+    public void ACSharpTypeInNoNamespace_IsNamedFromEveryFileItsProjectCompiles_AndOneInANamespaceNotImportedIsADoubt()
+    {
+        var linked = NpmExtractorTests.Link(
+            ("src/Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n"),
+            ("src/Core/Cart.cs", "public class Cart { }\n"),
+            ("src/Core/Hidden.cs", "namespace Far { public class Hidden { } }\n"),
+            ("src/Core/Use.cs", "namespace app;\n\nclass Use\n{\n    object Make() => new Cart();\n\n    object Other() => new Hidden();\n\n    object Away() => new Lone();\n}\n"),
+            ("src/Other/Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n"),
+            ("src/Other/Lone.cs", "public class Lone { }\n"));
+
+        Assert.Equal(
+            [("csharp:app.Use.Make()", "csharp:Cart", CodeConfidences.Exact), ("csharp:app.Use.Other()", "csharp:Far.Hidden", CodeConfidences.Doubted)],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Instantiates).Select(edge => (edge.From, edge.To, edge.Confidence)).OrderBy(edge => edge.From, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A C# file read under build units beside a graph (<see cref="CodeFileInput.Units"/>) - a side of a change, read by its text
+    /// alone - names only what the units it sees declare (<see cref="FileExtract.Sees"/>): of two assemblies each declaring one
+    /// full name, a side of the one sees its own alone, a link as sure as one of its own project's; one that sees both has
+    /// both, candidates, as one that may see any does; and a name only a unit it does not see declares is a doubt at the code
+    /// naming each - never a link, and never nothing. Each is the call's alone: the one name before its dot qualifies it, and is
+    /// no use of the type of its own. Red where a side links what its units do not see: a side of one assembly reaches the
+    /// other's, whose change then reaches its tests.
+    /// </summary>
+    [Fact]
+    public void ACSharpSideReadUnderItsAssemblies_NamesOnlyWhatTheAssembliesItSeesDeclare_AndWhatOnlyAnotherDeclaresIsADoubt()
+    {
+        const string Prices = "public static class Prices\n{\n    public static int Of() => 1;\n}\n";
+
+        static CodeGraphFile Read(string path, string text, IReadOnlyList<string> units, IReadOnlyList<string>? sees)
+            => new(path, "csharp", new CSharpExtractor().Extract(new CodeFileInput(path, text) { Units = units }) with { Sees = sees });
+
+        static string Goes(string type) => $"public static class {type}\n{{\n    public static int Go() => Prices.Of();\n}}\n";
+
+        var linked = Link(
+            Read("src/Retail/Prices.cs", Prices, ["Retail"], null),
+            Read("src/Wholesale/Prices.cs", Prices, ["Wholesale"], null),
+            Read("src/Retail/Checkout.cs", Goes("Checkout"), ["Retail"], ["Retail"]),
+            Read("src/Outlet/Outlet.cs", Goes("Outlet"), ["Outlet"], ["Outlet"]),
+            Read("src/Mall/Mall.cs", Goes("Mall"), ["Mall"], ["Mall", "Retail", "Wholesale"]),
+            Read("src/Loose.cs", Goes("Loose"), [], null));
+
+        IEnumerable<(string To, string Kind, string Confidence)> From(string from)
+            => linked.Edges.Where(edge => edge.From == from && edge.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses)
+                .Select(edge => (edge.To, edge.Kind, edge.Confidence))
+                .Distinct()
+                .OrderBy(edge => edge.To, StringComparer.Ordinal);
+
+        (string, string, string)[] Both(string confidence)
+            => [("csharp:/Retail/Prices.Of()", CodeEdgeKinds.Calls, confidence), ("csharp:/Wholesale/Prices.Of()", CodeEdgeKinds.Calls, confidence)];
+
+        var own = From("csharp:/Retail/Checkout.Go()").ToList();
+        Assert.Equal([("csharp:/Retail/Prices.Of()", CodeEdgeKinds.Calls)], own.Select(edge => (edge.To, edge.Kind)));
+        Assert.All(own, edge => Assert.DoesNotContain(edge.Confidence, new[] { CodeConfidences.Candidates, CodeConfidences.Doubted }));
+        Assert.Equal(Both(CodeConfidences.Doubted), From("csharp:/Outlet/Outlet.Go()"));
+        Assert.Equal(Both(CodeConfidences.Candidates), From("csharp:/Mall/Mall.Go()"));
+        Assert.Equal(Both(CodeConfidences.Candidates), From("csharp:Loose.Go()"));
+    }
+
+    /// <summary>
+    /// A type named only to read its constants through it - fixed where they are declared, the type's alone - is named for
+    /// nothing a change of the type does: the code reads each constant, an edge to it, and none to the type. A type named to
+    /// read a static field or to call a static method through it is named so, an edge to it beside the member's - in one
+    /// expression with a constant's read too, each chain on its own.
+    /// </summary>
+    [Fact]
+    public void ATypeNamedOnlyForItsConstants_IsNoEdge_AndOneNamedForAStaticMemberIs()
+    {
+        var linked = NpmExtractorTests.Link(
+            ("src/Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n"),
+            ("src/Core/Runtime.cs", "namespace Shop.Rules;\n\npublic sealed class Runtime\n{\n    public const string Mask = \"mask\";\n\n    public static readonly string Shared = \"shared\";\n\n    public static string Name() => \"name\";\n}\n"),
+            ("src/Core/Search.cs", "namespace Shop.Web;\n\npublic sealed class Search\n{\n    public const string Mask = Rules.Runtime.Mask;\n\n    public static readonly string Shared = Shop.Rules.Runtime.Shared;\n\n    public string Both() => Shop.Rules.Runtime.Mask + Shop.Rules.Runtime.Name();\n}\n"));
+
+        Assert.Equal(
+            [
+                ("csharp:Shop.Web.Search.Both()", "csharp:Shop.Rules.Runtime", CodeEdgeKinds.Uses),
+                ("csharp:Shop.Web.Search.Both()", "csharp:Shop.Rules.Runtime.Mask", CodeEdgeKinds.Uses),
+                ("csharp:Shop.Web.Search.Both()", "csharp:Shop.Rules.Runtime.Name()", CodeEdgeKinds.Calls),
+                ("csharp:Shop.Web.Search.Mask", "csharp:Shop.Rules.Runtime.Mask", CodeEdgeKinds.Uses),
+                ("csharp:Shop.Web.Search.Shared", "csharp:Shop.Rules.Runtime", CodeEdgeKinds.Uses),
+                ("csharp:Shop.Web.Search.Shared", "csharp:Shop.Rules.Runtime.Shared", CodeEdgeKinds.Uses),
+            ],
+            linked.Edges.Where(edge => edge.From.StartsWith("csharp:Shop.Web.Search.", StringComparison.Ordinal) && edge.To.StartsWith("csharp:Shop.Rules.Runtime", StringComparison.Ordinal))
+                .Select(edge => (edge.From, edge.To, edge.Kind))
+                .Distinct()
+                .OrderBy(edge => edge.From, StringComparer.Ordinal)
+                .ThenBy(edge => edge.To, StringComparer.Ordinal)
+                .ThenBy(edge => edge.Kind, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A C# member private to its type - or in a type private to its own - is named only from code written in that type, any
+    /// part of it in any file, or in a type declared in it; and a constructor is never a member of a value, so no call made on
+    /// one reaches it, through the value's type or by its name - on a value of no said type, a lambda's parameter, which
+    /// reaches a member of any type by its name.
+    /// </summary>
+    [Fact]
+    public void APrivateMember_IsNamedFromItsTypeAlone_AndAConstructorIsNoValuesMember()
+    {
+        const string Box = """
+            namespace app;
+
+            class Box
+            {
+                private int Count;
+
+                public Box() { }
+
+                class Inner { int Read(Box box) => box.Count; }
+
+                private class Hidden { public int Size; }
+
+                int Look(Hidden hidden) => hidden.Size;
+            }
+
+            class Other
+            {
+                int Read(Box box) => box.Count;
+
+                int Peek(Box.Hidden hidden) => hidden.Size;
+
+                void Make(Box box) { box.Box(); }
+            }
+
+            class Shelf { public void Box() { } }
+            """;
+        const string First = """
+            namespace app;
+
+            partial class Pair { private int Held; }
+            """;
+        const string Second = """
+            namespace app;
+
+            partial class Pair { int Read() => Held; }
+
+            class Use { void Go() { Each(item => item.Box()); } static void Each(System.Action<Shelf> act) { } }
+            """;
+
+        var linked = NpmExtractorTests.Link(("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"), ("src/App/Box.cs", Box), ("src/App/First.cs", First), ("src/App/Second.cs", Second));
+
+        Assert.Equal(
+            [("csharp:app.Box.Inner.Read(Box)", "csharp:app.Box.Count"), ("csharp:app.Box.Look(Hidden)", "csharp:app.Box.Hidden.Size"), ("csharp:app.Pair.Read()", "csharp:app.Pair.Held")],
+            linked.Edges.Where(edge => edge.Kind != CodeEdgeKinds.Contains && edge.To is "csharp:app.Box.Count" or "csharp:app.Pair.Held" or "csharp:app.Box.Hidden.Size").Select(edge => (edge.From, edge.To)).OrderBy(edge => edge.From, StringComparer.Ordinal));
+        Assert.DoesNotContain(linked.Edges, edge => edge.From == "csharp:app.Other.Make(Box)" && edge.Kind == CodeEdgeKinds.Calls);
+        Assert.Equal(
+            ["csharp:app.Shelf.Box()"],
+            linked.Edges.Where(edge => edge.From == "csharp:app.Use.Go().<lambda1>" && edge.Kind == CodeEdgeKinds.Calls && edge.To.EndsWith(".Box()", StringComparison.Ordinal)).Select(edge => edge.To));
+    }
+
+    /// <summary>
+    /// A member of a value of a type none of the repository's files declares is the repository's only as its type allows: of a
+    /// type the language gives - a string - none; of its root type, what overrides one of its members; of any other, what
+    /// a type the repository builds on it by that name declares to answer for it - never a member of a type built on another
+    /// type of none of its files, which says nothing of being built on the value's; of one whose type the code does not
+    /// write - what a call of a type of no file's member returns - none.
+    /// </summary>
+    [Fact]
+    public void AValuesMemberOfNoFilesType_IsOnlyWhatItsTypeAllows()
+    {
+        const string Text = """
+            using System;
+            using System.IO;
+
+            namespace app;
+
+            class Log : Stream { public override long Length => 0; public override string ToString() => ""; }
+
+            class Note : IDisposable { public int Count => 0; public void Dispose() { } }
+
+            class Use
+            {
+                void Go(string text, object any, Stream stream, Missing other)
+                {
+                    _ = text.Length;
+                    _ = any.ToString();
+                    _ = stream.Length;
+                    _ = other.Count;
+                    _ = Path.GetTempPath().Length;
+                }
+            }
+            """;
+
+        static int Line(string written) => Text.Split('\n').ToList().FindIndex(line => line.Contains(written, StringComparison.Ordinal)) + 1;
+
+        Assert.Equal(
+            [("csharp:app.Log.ToString()", Line("any.ToString()")), ("csharp:app.Log.Length", Line("stream.Length"))],
+            NpmExtractorTests.Link(("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"), ("src/App/Use.cs", Text))
+                .Edges.Where(edge => edge.From == "csharp:app.Use.Go(string,object,Stream,Missing)" && edge.To.StartsWith("csharp:app.", StringComparison.Ordinal))
+                .Select(edge => (edge.To, edge.Line))
+                .OrderBy(edge => edge.Line));
+    }
+
+    /// <summary>
+    /// A member of a value of a type none of the repository's files declares, in a file whose reader does not bind a value's
+    /// members as C# does - TypeScript's - is found by its name: the reader vouches for no type of what such a value holds,
+    /// which may be any of the repository's, so it is never nothing.
+    /// </summary>
+    [Fact]
+    public void AMemberOfAValueOfNoFilesType_WhereTheReaderVouchesForNoType_IsFoundByItsName()
+    {
+        const string Text = """
+            import { Request } from 'express';
+
+            export class Card {
+              name = '';
+            }
+
+            export function go(req: Request) {
+              return req.body.name;
+            }
+            """;
+
+        Assert.Equal(
+            [("typescript:src/app.ts.go", 8)],
+            NpmExtractorTests.Link(("src/app.ts", Text)).Edges.Where(edge => edge is { To: "typescript:src/app.ts.Card.name", Kind: CodeEdgeKinds.Uses }).Select(edge => (edge.From, edge.Line)));
+    }
+
+    /// <summary>
     /// A chain is stepped a link at a time, each once: the use of each name and the call on its end read the links before
     /// them once, a second statement that writes the same chain from the same declaration steps none of it again, and
     /// another declaration that writes it steps it for itself - three links twice, counted. A chain read again from its
@@ -4053,12 +7812,12 @@ public sealed class CodeGraphLinkerTests
         Assert.Equal(6, linked.ChainLinks);
         Assert.Equal(
             [
-                ("t:app.Use.Go", "t:app.H.a", CodeEdgeKinds.Uses, 1), ("t:app.Use.Go", "t:app.A.b", CodeEdgeKinds.Uses, 1), ("t:app.Use.Go", "t:app.B.c", CodeEdgeKinds.Uses, 1),
-                ("t:app.Use.Go", "t:app.C.Run", CodeEdgeKinds.Calls, 1),
-                ("t:app.Use.Go", "t:app.H.a", CodeEdgeKinds.Uses, 2), ("t:app.Use.Go", "t:app.A.b", CodeEdgeKinds.Uses, 2), ("t:app.Use.Go", "t:app.B.c", CodeEdgeKinds.Uses, 2),
-                ("t:app.Use.Go", "t:app.C.Stop", CodeEdgeKinds.Calls, 2),
-                ("t:app.Use.Other", "t:app.H.a", CodeEdgeKinds.Uses, 3), ("t:app.Use.Other", "t:app.A.b", CodeEdgeKinds.Uses, 3), ("t:app.Use.Other", "t:app.B.c", CodeEdgeKinds.Uses, 3),
-                ("t:app.Use.Other", "t:app.C.Run", CodeEdgeKinds.Calls, 3),
+                ("t:app.Use.Go", "t:app.A.b", CodeEdgeKinds.Uses, 1), ("t:app.Use.Go", "t:app.A.b", CodeEdgeKinds.Uses, 2),
+                ("t:app.Use.Go", "t:app.B.c", CodeEdgeKinds.Uses, 1), ("t:app.Use.Go", "t:app.B.c", CodeEdgeKinds.Uses, 2),
+                ("t:app.Use.Go", "t:app.C.Run", CodeEdgeKinds.Calls, 1), ("t:app.Use.Go", "t:app.C.Stop", CodeEdgeKinds.Calls, 2),
+                ("t:app.Use.Go", "t:app.H.a", CodeEdgeKinds.Uses, 1), ("t:app.Use.Go", "t:app.H.a", CodeEdgeKinds.Uses, 2),
+                ("t:app.Use.Other", "t:app.A.b", CodeEdgeKinds.Uses, 3), ("t:app.Use.Other", "t:app.B.c", CodeEdgeKinds.Uses, 3),
+                ("t:app.Use.Other", "t:app.C.Run", CodeEdgeKinds.Calls, 3), ("t:app.Use.Other", "t:app.H.a", CodeEdgeKinds.Uses, 3),
             ],
             linked.Edges.Where(edge => edge.Kind is CodeEdgeKinds.Uses or CodeEdgeKinds.Calls && edge.Confidence == CodeConfidences.Exact).Select(edge => (edge.From, edge.To, edge.Kind, edge.Line)));
         Assert.Empty(linked.External);
@@ -4151,8 +7910,8 @@ public sealed class CodeGraphLinkerTests
 
         var again = Again([use, Types("B")], [use, Types("D")]);
 
-        Assert.Contains(Edge("t:app.Use.Go", "t:app.D.c", CodeEdgeKinds.Uses, CodeConfidences.Exact), again.Edges);
-        Assert.Contains(Edge("t:app.Use.Go", "t:app.E.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact), again.Edges);
+        EdgeAssert.Held(Edge("t:app.Use.Go", "t:app.D.c", CodeEdgeKinds.Uses, CodeConfidences.Exact), again);
+        EdgeAssert.Held(Edge("t:app.Use.Go", "t:app.E.Run", CodeEdgeKinds.Calls, CodeConfidences.Exact), again);
         Assert.Equal(3, again.References);
     }
 
@@ -4250,6 +8009,34 @@ public sealed class CodeGraphLinkerTests
     ];
 
     /// <summary>
+    /// A call on a value of no type the code says reaches a member its type holds alone as the code it is made in binds a value's
+    /// members (<see cref="FileExtract.InstancesByValueAt"/>): in a file whose parts bind apart - a Razor file's C# beside the
+    /// markup around it and a script it holds - the C#'s call reaches no static member, as C# binds it, and the markup's and the
+    /// script's find it by its name alone, a doubt.
+    /// </summary>
+    [Fact]
+    public void ACallOnAValue_ReachesAMemberItsTypeHoldsAlone_AsThePartOfTheFileItIsMadeInBinds()
+    {
+        var onValue = new ExtractQualifier(CodeQualifierKinds.Value);
+        var page = EmbeddedCode.Merged(
+            new FileExtract([Type("Page")]) { References = [Call("Page", "Run", 0, onValue)] },
+            [
+                new FileExtract([Member("Page.Code", 0)]) { References = [Call("Page.Code", "Run", 0, onValue)], InstancesByValue = true },
+                new FileExtract([Member("Page.Script", 0)]) { References = [Call("Page.Script", "Run", 0, onValue)] },
+            ]);
+
+        var linked = CodeGraphLinker.Link(
+        [
+            new CodeGraphFile("page.t", "t", page),
+            File("card.t", [Type("Card"), Member("Card.Run", 0) with { Parent = "t:Card", Modifiers = [CodeModifiers.Static] }]),
+        ], TreeRoots.Any);
+
+        Assert.Equal(
+            [("t:Page", CodeConfidences.Doubted), ("t:Page.Script", CodeConfidences.Doubted)],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && edge.To == "t:Card.Run").Select(edge => (edge.From, edge.Confidence)).OrderBy(edge => edge.From, StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// References that may each be any of the declarations a name has are one edge each to one node standing for those
     /// declarations (<see cref="CodeCandidateSet"/>), and that node one edge to each of them, made once: n references of a
     /// name m declarations share are n + m edges, never n x m - one string of each id, shared by every edge that names it -
@@ -4268,7 +8055,7 @@ public sealed class CodeGraphLinkerTests
                 [Type("use.U"), .. Enumerable.Range(0, Callers).Select(at => Member($"use.U.Go{at}", 0)), Member("use.U.Checks", 0) with { Test = true }],
                 [.. Enumerable.Range(0, Callers).Select(at => Call($"use.U.Go{at}", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))), Call("use.U.Checks", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))],
                 [Open("use")]),
-        ]);
+        ], TreeRoots.Any);
 
         List<string> saves = [.. Enumerable.Range(0, Declared).Select(at => $"t:app.T{at}.Save").Order(StringComparer.Ordinal)];
         var calls = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, saves);
@@ -4278,12 +8065,12 @@ public sealed class CodeGraphLinkerTests
 
         Assert.Equal(
             Ordered([
-                .. Enumerable.Range(0, Callers).Select(at => $"t:use.U.Go{at}").Append("t:use.U.Checks").Select(from => new CodeEdge(from, calls, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates)),
+                .. Enumerable.Range(0, Callers).Select(at => $"t:use.U.Go{at}").Append("t:use.U.Checks").Select(from => new CodeEdge(from, calls, CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted)),
                 .. saves.Select(save => new CodeEdge(calls, save, CodeEdgeKinds.Calls, 0, CodeConfidences.Exact)),
             ]),
             Ordered(linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls)));
         Assert.Equal(
-            Ordered([new CodeEdge("t:use.U.Checks", tests, CodeEdgeKinds.Tests, 1, CodeConfidences.Candidates), .. saves.Select(save => new CodeEdge(tests, save, CodeEdgeKinds.Tests, 0, CodeConfidences.Exact))]),
+            Ordered([new CodeEdge("t:use.U.Checks", tests, CodeEdgeKinds.Tests, 1, CodeConfidences.Doubted), .. saves.Select(save => new CodeEdge(tests, save, CodeEdgeKinds.Tests, 0, CodeConfidences.Exact))]),
             Ordered(linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests)));
         Assert.Equal([calls, tests], linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates).Select(symbol => symbol.Id).Order(StringComparer.Ordinal));
         Assert.All(linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates), symbol => Assert.Empty(symbol.Paths));
@@ -4294,36 +8081,34 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
-    /// The keys' join makes its candidates one node alike: each place a literal names several keys, and each value whose
-    /// name several keys' last segment is, is one <c>uses</c> edge to the set of those keys - n places and k values of a
-    /// name m keys share are n + k + m edges, never (n + k) x m.
+    /// The keys' join makes its doubts one node alike: each place code reads a document of several keys and binds none of
+    /// them is one <c>uses</c> edge, <c>doubted</c>, to the set of those keys - n places reading a document of m keys are
+    /// n + m edges, never n x m.
     /// </summary>
     [Fact]
-    public void TheKeysJoin_UsesOneSetOfTheKeysANameJoins_NeverAnEdgeToEach()
+    public void TheKeysJoin_DoubtsOneSetOfADocumentsKeys_NeverAnEdgeToEach()
     {
         const int Keys = 5;
         const int Places = 6;
-        const int Values = 3;
 
         var linked = CodeGraphLinker.Link(
         [
-            .. Enumerable.Range(0, Keys).Select(at => new CodeGraphFile($"d{at}.json", "json", new FileExtract([new ExtractNode($"json:d{at}.json#timeout", CodeNodeKinds.Member, "timeout", "timeout", 1, 1, "timeout") { SubKind = CodeSubKinds.Key }]))),
-            new CodeGraphFile("reader.c", "c", new FileExtract([.. Enumerable.Range(0, Values).Select(at => new ExtractNode($"c:R{at}.Timeout", CodeNodeKinds.Member, "Timeout", $"R{at}.Timeout", 1, 1, "Timeout"))])
+            new CodeGraphFile("d.json", "json", new FileExtract([.. Enumerable.Range(0, Keys).Select(at => new ExtractNode($"json:d.json#k{at}", CodeNodeKinds.Member, $"k{at}", $"k{at}", at + 1, at + 1, $"k{at}") { SubKind = CodeSubKinds.Key })])),
+            new CodeGraphFile("reader.c", "c", new FileExtract([new ExtractNode("c:Read", CodeNodeKinds.Member, "Read", "Read", 1, Places, "Read")])
             {
-                Literals = LiteralRow.Table([.. Enumerable.Range(0, Places).Select(at => new LiteralRow("timeout", at + 1))]),
+                Literals = LiteralRow.Table([.. Enumerable.Range(0, Places).Select(at => new LiteralRow("d.json", at + 1, "c:Read"))]),
             }),
-        ]);
+        ], TreeRoots.Any);
 
-        List<string> keys = [.. Enumerable.Range(0, Keys).Select(at => $"json:d{at}.json#timeout").Order(StringComparer.Ordinal)];
+        List<string> keys = [.. Enumerable.Range(0, Keys).Select(at => $"json:d.json#k{at}").Order(StringComparer.Ordinal)];
         var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Uses, keys);
         var uses = linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
 
-        Assert.Equal(Places + Values + Keys, uses.Count);
-        Assert.Equal(Places + Values, uses.Count(edge => edge.To == set && edge.Confidence == CodeConfidences.Candidates));
+        Assert.Equal(Places + Keys, uses.Count);
+        Assert.Equal(Places, uses.Count(edge => edge.From == "c:Read" && edge.To == set && edge.Confidence == CodeConfidences.Doubted));
         Assert.Equal(keys, uses.Where(edge => edge.From == set).Select(edge => edge.To).Order(StringComparer.Ordinal));
         Assert.Equal([set], linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates).Select(symbol => symbol.Id));
     }
-
     /// <summary>
     /// Each id is one string in a link, whichever way an edge comes to name it - a declaration's own, the type a member is
     /// declared in - and a link made from another names each id the other named by the other's very string - a
@@ -4337,17 +8122,17 @@ public sealed class CodeGraphLinkerTests
         var kept = File("c.t", [Type("use.U"), Member("use.U.Go", 0)], [Call("use.U.Go", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))], [Open("use")]);
         CodeGraphFile Again() => File("b.t", [Type("use.V"), Member("use.V.Run", 0)], [Call("use.V.Run", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))], [Open("use")]);
 
-        var before = CodeGraphLinker.Link([saves, Again(), kept]);
-        var after = CodeGraphLinker.Relink(before, [saves, Again(), kept]);
+        var before = CodeGraphLinker.Link([saves, Again(), kept], TreeRoots.Any);
+        var after = CodeGraphLinker.Relink(before, [saves, Again(), kept], TreeRoots.Any);
 
         static IEnumerable<string> Ids(CodeGraphLinked linked) => linked.Edges.SelectMany(edge => new[] { edge.From, edge.To }).Concat(linked.Symbols.Select(symbol => symbol.Id));
 
         var written = Ids(before).Distinct(StringComparer.Ordinal).ToDictionary(id => id, StringComparer.Ordinal);
         Assert.Equal(written.Count, Ids(before).Distinct(ReferenceEqualityComparer.Instance).Count());
-        Assert.Contains(new CodeEdge("t:app.T0", "t:app.T0.Save", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact), before.Edges);
+        EdgeAssert.Held(new CodeEdge("t:app.T0", "t:app.T0.Save", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact), before);
         var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.T0.Save", "t:app.T1.Save"]);
         Assert.Equal(
-            [new CodeEdge("t:use.U.Go", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates), new CodeEdge("t:use.V.Run", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates)],
+            [new CodeEdge("t:use.U.Go", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted), new CodeEdge("t:use.V.Run", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted)],
             after.Edges.Where(edge => edge.To == set).OrderBy(edge => edge.From, StringComparer.Ordinal));
         Assert.Empty(Ids(after).Where(id => !ReferenceEquals(written.GetValueOrDefault(id, id), id)).Distinct(StringComparer.Ordinal));
         Assert.Equal(written.Count, Ids(after).Distinct(StringComparer.Ordinal).Count());
@@ -4440,13 +8225,39 @@ public sealed class CodeGraphLinkerTests
             },
             Many,
             "the card of a function that calls as many names two methods share as names one method has");
+
+        // As many functions, each calling a name as many methods have and a name of its own two methods share: each card
+        // counts the hot set's ends whole and goes through its own small one alone - never the hot set's ends for each.
+        static CodebaseGraphQueries Hot(int many)
+            => CodebaseAffectedTests.QueriesOf(
+            [
+                File("a.t", [Type("app.Q"), Type("app.R"), .. Enumerable.Range(0, many).SelectMany(at => new[] { Type($"app.P{at}"), Member($"app.P{at}.Get", 0), Member($"app.Q.N{at}", 0), Member($"app.R.N{at}", 0) })], scopes: [Open("app")]),
+                File("b.t", [Type("use.U"), .. Enumerable.Range(0, many).Select(at => Member($"use.U.F{at}", 0))], [.. Enumerable.Range(0, many).SelectMany(at => new[] { Call($"use.U.F{at}", "Get", 0, new ExtractQualifier(CodeQualifierKinds.Value)), Call($"use.U.F{at}", $"N{at}", 0, new ExtractQualifier(CodeQualifierKinds.Value)) })], [Open("use")]),
+            ]);
+
+        var hot = Hot(Many);
+        Assert.True(hot.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.Q.N0", "t:app.R.N0"])));
+        Assert.Equal((0, Many + 2), (hot.Card("t:use.U.F0").Callers, hot.Card("t:use.U.F0").Callees));
+        Assert.Equal((Many, 0), (hot.Card("t:app.P0.Get").Callers, hot.Card("t:app.P0.Get").Callees));
+        LinearWork.Holds(
+            size =>
+            {
+                var calls = Hot(size);
+                return () =>
+                {
+                    for (var at = 0; at < size; at++)
+                    {
+                        Assert.Equal(size + 2, calls.Card($"t:use.U.F{at}").Callees);
+                    }
+                };
+            },
+            Many,
+            "the cards of as many functions each calling a name as many methods have and one two methods share");
     }
 
     /// <summary>
     /// A set of candidates stands in an edge of a kind a reference may ask for, or a test's, and in no other: the one rule
-    /// of its kinds, which a walk that goes on from a set by its kind reads too - each way of the walk of what changes
-    /// affect follows each of those kinds one way only, so from a set it goes on the way it came, and one made to follow
-    /// such a kind both ways is refused as it is made (<see cref="CodebaseAffectedPlaces.Way"/>).
+    /// of its kinds.
     /// </summary>
     [Fact]
     public void ASetOfCandidates_StandsInAReferencesKindOrATestsAlone()
@@ -4457,87 +8268,30 @@ public sealed class CodeGraphLinkerTests
         Assert.Equal(
             "A set of candidates stands in no edge of 'declares': only in one a reference may ask for, or a test's. (Parameter 'kind')",
             Assert.Throws<ArgumentException>(() => new CodeCandidateSet(CodeEdgeKinds.Declares, ["t:a.A", "t:b.A"])).Message);
-
-        // A way of the walk follows such a kind one way only; a kind no set stands in it may follow both.
-        Assert.Equal(
-            "The way 'both' follows 'calls' both ways, which a set of candidates may stand in: from a set it could not tell which way it came. (Parameter 'edges')",
-            Assert.Throws<ArgumentException>(() => new CodebaseAffectedPlaces.Way("both", [(GraphSide.Out, CodeEdgeKinds.Declares), (GraphSide.Out, CodeEdgeKinds.Calls), (GraphSide.In, CodeEdgeKinds.Calls)], (_, _) => null, step => step)).Message);
-        Assert.Equal(
-            [(GraphSide.Out, CodeEdgeKinds.Declares), (GraphSide.In, CodeEdgeKinds.Declares), (GraphSide.Out, CodeEdgeKinds.Calls)],
-            new CodebaseAffectedPlaces.Way("alike", [(GraphSide.Out, CodeEdgeKinds.Declares), (GraphSide.In, CodeEdgeKinds.Declares), (GraphSide.Out, CodeEdgeKinds.Calls)], (_, _) => null, step => step).Edges);
     }
 
     /// <summary>
-    /// What the walk of what changes affect asks of a view goes through a set of candidates once, a node of its own, however
-    /// many of its members it reaches: as many types marked found whose method of one name as many calls on a value name -
-    /// none of them naming any one type, so nothing linked makes or names each - and as many types marked found of one
-    /// name as types built on that name - each built on all of them, and each so handed on, as none of the set is, and each
-    /// asked whether it runs a test - take work linear in the two together (each step counted, by
-    /// <see cref="LinearWork.Holds"/>), never the two multiplied. And a type built on a set of candidates is built on what
-    /// it names, as one built on something the tree does not hold is not; and a test one of the set declares is run by it
-    /// and by each type built on the set, never by the set.
+    /// A type built on a name several types have is bound to none of them, so a test one of those declares is run by that one and by no type
+    /// built on the name; and asking each of as many such types whether it runs a test takes work linear in them (each step
+    /// counted, by <see cref="LinearWork.Holds"/>), never each of the one name for each built on it.
     /// </summary>
     [Fact]
-    public void WhatTheAffectedWalkAsksOfAView_GoesThroughASetOfCandidatesOnce()
+    public void ATypeBuiltOnASetOfCandidates_RunsNoTestOfAnyOfThem_ToldInWorkLinearInThem()
     {
-        var value = new ExtractQualifier(CodeQualifierKinds.Value);
-        const string Unlinked = "nothing linked makes or names it, and code that does not name it may find it";
-
-        CodebaseAffectedIndex Called(int many)
+        static CodebaseAffectedIndex Built(int many)
             => CodebaseAffectedTests.QueriesOf(
             [
-                File("a.t", [.. Enumerable.Range(0, many).SelectMany(at => new[] { Type($"app.T{at}") with { Found = true }, Member($"app.T{at}.Save", 0) with { Parent = QualifiedName.Of($"t:app.T{at}") } })], scopes: [Open("app")]),
-                File("b.t", [Type("use.U"), .. Enumerable.Range(0, many).Select(at => Member($"use.U.Go{at}", 0))], [.. Enumerable.Range(0, many).Select(at => Call($"use.U.Go{at}", "Save", 0, value))], [Open("use")]),
+                File("b.t", [.. Enumerable.Range(0, many).Select(at => Type($"b{at}.Base"))], scopes: [.. Enumerable.Range(0, many).Select(at => Open($"b{at}"))]),
+                File("d.t", [.. Enumerable.Range(0, many).Select(at => Type($"D{at}"))], [.. Enumerable.Range(0, many).Select(at => Ref($"D{at}", CodeEdgeKinds.Inherits, "Base"))]),
             ]).Affecting;
 
-        static (CodebaseAffectedIndex Index, string Set) Built(int many, bool found)
-        {
-            var queries = CodebaseAffectedTests.QueriesOf(
-            [
-                File("b.t", [.. Enumerable.Range(0, many).Select(at => Type($"b{at}.Base") with { Found = found })], scopes: [.. Enumerable.Range(0, many).Select(at => Open($"b{at}"))]),
-                File("d.t", [.. Enumerable.Range(0, many).Select(at => Type($"D{at}")), Type("E")], [.. Enumerable.Range(0, many).Select(at => Ref($"D{at}", CodeEdgeKinds.Inherits, "Base")), Ref("E", CodeEdgeKinds.Inherits, "Base"), Ref("E", CodeEdgeKinds.Inherits, "Gone") with { Line = 2 }]),
-            ]);
-
-            return (queries.Affecting, CodeCandidateSet.IdOf(CodeEdgeKinds.Inherits, [.. Enumerable.Range(0, many).Select(at => $"t:b{at}.Base").Order(StringComparer.Ordinal)]));
-        }
-
         const int Many = 20;
-        var called = Called(Many);
-        Assert.All(Enumerable.Range(0, Many), at => Assert.Equal(Unlinked, called.Unlinked($"t:app.T{at}")));
 
-        // Built on the set alone, a type is built on nothing outside; one built on a name nothing holds too is.
-        var (unmarked, _) = Built(Many, found: false);
-        Assert.Equal([false, true], new[] { "t:D0", "t:E" }.Select(unmarked.IsHandedOn));
-
-        // Each of the set marked found, each type built on it is handed on - and the set, no type, is not.
-        var (marked, set) = Built(Many, found: true);
-        Assert.Equal([true, true, true, false], new[] { "t:b0.Base", "t:D0", "t:E", set }.Select(marked.IsHandedOn));
-
-        // A test the first of the set declares is run by it and by each type built on the set - never by the set.
-        Assert.Equal(
-            [.. Enumerable.Range(0, Many).Select(at => $"t:D{at}").Append("t:E").Append("t:b0.Base").Order(StringComparer.Ordinal)],
-            unmarked.RunnersOf("t:b0.Base", new ExtractTest([])).Order(StringComparer.Ordinal));
-
+        Assert.Equal(["t:b0.Base"], Built(Many).RunnersOf("t:b0.Base", new ExtractTest([])));
         LinearWork.Holds(
             many =>
             {
-                var index = Called(many);
-                return () => Assert.All(Enumerable.Range(0, many), at => Assert.Equal(Unlinked, index.Unlinked($"t:app.T{at}")));
-            },
-            Many,
-            "as many types marked found whose method of one name as many calls on a value name");
-        LinearWork.Holds(
-            many =>
-            {
-                var (index, _) = Built(many, found: true);
-                return () => Assert.All(Enumerable.Range(0, many), at => Assert.True(index.IsHandedOn($"t:D{at}")));
-            },
-            Many,
-            "as many types marked found of one name as types built on it");
-        LinearWork.Holds(
-            many =>
-            {
-                var (index, _) = Built(many, found: false);
+                var index = Built(many);
                 return () => Assert.All(Enumerable.Range(0, many), at => Assert.False(index.RunsTests($"t:D{at}")));
             },
             Many,
@@ -4559,9 +8313,9 @@ public sealed class CodeGraphLinkerTests
             File("u.t", [Type("use.U"), Member("use.U.Uses", 0) with { TestByMacro = true }], [Call("use.U.Uses", "TEST_X", 0, new ExtractQualifier(CodeQualifierKinds.Value))], [Open("use")]),
         ];
 
-        var linked = CodeGraphLinker.Link(files);
+        var linked = CodeGraphLinker.Link(files, TreeRoots.Any);
         var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:a.TEST_X", "t:b.TEST_X"]);
-        Assert.Contains(new CodeEdge("t:use.U.Uses", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("t:use.U.Uses", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Doubted), linked);
 
         var (tests, used) = CodeGraphLinker.TestsByMacro(files.SelectMany(file => file.Extract!.Nodes), linked.Edges);
 
@@ -4569,10 +8323,45 @@ public sealed class CodeGraphLinkerTests
         Assert.Equal(["t:a.TEST_X"], used);
     }
 
+    /// <summary>
+    /// A name links by itself to a declaration of its own language, or of one its implementation shares names with alone -
+    /// never across languages: an Angular component's <c>@Input()</c>, imported from a package, calls no C# member named
+    /// <c>Input</c>.
+    /// </summary>
+    [Fact]
+    public void AName_LinksByItselfWithinTheLanguagesThatShareNames_NeverAcrossLanguages()
+    {
+        const string Component = """
+            import { Component, Input } from '@angular/core';
+
+            export class LineComponent {
+              @Input() line: string;
+            }
+            """;
+        const string Keys = """
+            public static class WorkflowKeys
+            {
+                public static string[] Input() => [];
+            }
+            """;
+
+        var linked = Link(
+            new CodeGraphFile("web/line.component.ts", "typescript", new TypeScriptExtractor().Extract(new CodeFileInput("web/line.component.ts", Component))),
+            new CodeGraphFile("src/WorkflowKeys.cs", "csharp", new CSharpExtractor().Extract(new CodeFileInput("src/WorkflowKeys.cs", Keys))));
+
+        Assert.Contains(linked.Symbols, symbol => symbol.Id == "csharp:WorkflowKeys.Input()");
+        Assert.DoesNotContain(linked.Edges, edge => edge.From.StartsWith("typescript:", StringComparison.Ordinal) && edge.To.StartsWith("csharp:", StringComparison.Ordinal));
+    }
+
     private static CodeGraphLinked Link(params CodeGraphFile[] files) => Linked(files);
 
     /// <summary>The link of <paramref name="files"/> as an answer of one hop reads it (<see cref="Stood"/>).</summary>
-    private static CodeGraphLinked Linked(IReadOnlyList<CodeGraphFile> files, IReadOnlyList<string>? keyNaming = null) => Stood(CodeGraphLinker.Link(files, keyNaming));
+    private static CodeGraphLinked Linked(IReadOnlyList<CodeGraphFile> files, IReadOnlyList<string>? keyNaming = null) => Stood(CodeGraphLinker.Link(files, TreeRoots.Any, keyNaming));
+
+    /// <summary>The id of the key of <paramref name="paths"/> the key at <paramref name="path"/> is inside - the longest whose path its own goes on from - none at the top.</summary>
+    private static QualifiedName? HolderOf(string path, IReadOnlyList<string> paths, string prefix)
+        => paths.Where(other => other.Length < path.Length && path.StartsWith(other, StringComparison.Ordinal) && path[other.Length] is '.' or '[')
+            .MaxBy(other => other.Length) is { } holder ? QualifiedName.Of(prefix + holder) : null;
 
     /// <summary>
     /// <paramref name="linked"/> with each set of candidates read as an edge to each member - the edge into the set's kind,

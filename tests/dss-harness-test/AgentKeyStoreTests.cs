@@ -218,6 +218,33 @@ public sealed class AgentKeyStoreTests
             present.Problems);
     }
 
+    /// <summary>
+    /// What cannot be used is told with the names, by the very sentence a run that asks for the value is refused with, and
+    /// never a value: each name of a file others can reach, one the slot does not hold said nothing of. Red where the listing
+    /// calls a key present that a run refuses.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void Present_SaysWhichNamesCannotBeUsed_AsAValueIsRefused(bool isPrivate, bool writableByOthers, bool refused)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(".harness-config/workflows/.env/keys.env", "ZAI_API_KEY=the-value\nCLAUDE_CONFIG_DIR=/home/x\n");
+        var (_, store) = Store(isPrivate, writableByOthers);
+        IReadOnlyList<AppointedKey> appointed =
+            [ZaiKey, new("ZAI_BACKUP_KEY", "provider 'zai'", "the Z.AI API key", "apiKeyNames"), new("CLAUDE_CONFIG_DIR", "client 'claude-code'", "a directory", "configDir", Secret: false)];
+
+        var present = store.Present(Layout(temp.Path), appointed);
+
+        Assert.Equal(refused ? ["CLAUDE_CONFIG_DIR", "ZAI_API_KEY"] : [], present.Unusable.Keys.Order(StringComparer.Ordinal));
+        Assert.All(present.Unusable, pair => Assert.Equal(store.Value(Layout(temp.Path), appointed, pair.Key).Problem, pair.Value));
+        Assert.DoesNotContain(present.Unusable.Values, why => why.Contains("the-value", StringComparison.Ordinal));
+        Assert.True(present.Holds("ZAI_API_KEY"));
+        Assert.Equal(!refused, present.Gives("ZAI_API_KEY"));
+        Assert.Empty(store.Present(Layout(temp.Path)).Unusable);
+    }
+
     /// <summary>A file where the slot's directory should be is refused by a sentence, never read as an empty slot.</summary>
     [Fact]
     public void Present_OfAFileWhereTheSlotsDirectoryShouldBe_IsRefused()
@@ -260,6 +287,22 @@ public sealed class AgentKeyStoreTests
         => new(repository, repository);
 
     /// <summary>The store over the real file system, with every answer a privacy rule needs fixed at its making.</summary>
+    /// <summary>A secret in a file other users may read or change is given to no run, and everything kept is masked of it all the same.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void ASecretOthersMayReach_IsRefusedToARun_AndMasked(bool isPrivate, bool writableByOthers)
+    {
+        using var temp = new TempDirectory();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var (_, store) = Store(isPrivate, writableByOthers);
+        temp.WriteFile($"{HarnessLayout.WorkflowsEnvSlotRelative}/keys.env", "A_KEY=held-1\nA_SETTING=plain\nB_KEY=nobody-appoints\n");
+        AppointedKey[] appointed = [new("A_KEY", "the test", "its key", null), new("A_SETTING", "the test", "its setting", null, Secret: false)];
+
+        Assert.Null(store.Value(layout, appointed, "A_KEY").Value);
+        Assert.Equal([new KeyValuePair<string, string>("A_KEY", "held-1")], store.Secrets(layout, appointed));
+    }
+
     internal static (IFileSystem Files, AgentKeyStore Store) Store(bool isPrivate = true, bool writableByOthers = false, PlatformId platform = PlatformId.Linux)
     {
         var permissions = new FixedPermissions(isPrivate, writableByOthers);
@@ -269,7 +312,7 @@ public sealed class AgentKeyStoreTests
     }
 
     /// <summary>Every answer a test of the store's privacy rules needs, fixed at its making.</summary>
-    private sealed class FixedPermissions(bool isPrivate, bool writableByOthers) : IFilePermissions
+    internal sealed class FixedPermissions(bool isPrivate, bool writableByOthers) : IFilePermissions
     {
         public void ProtectSecret(string path)
         {
@@ -277,9 +320,15 @@ public sealed class AgentKeyStoreTests
 
         public bool KeepsExecutable => false;
 
+        public bool IsRecordedExecutable(string path) => false;
+
         public bool IsExecutable(string path) => false;
 
         public void SetExecutable(string path, bool executable)
+        {
+        }
+
+        public void SetReadOnly(string path)
         {
         }
 

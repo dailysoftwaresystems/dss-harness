@@ -104,7 +104,7 @@ public sealed class RootLitterService(
             throw new HarnessException(
                 HarnessExit.CommandFailed,
                 $"git could not report the status of '{root}', so whether its root is clean is unknown: "
-                + status.FailureMessage);
+                + status.FailureSentence);
         }
 
         var untracked = status.StandardOutput

@@ -26,6 +26,11 @@ internal static class ContainExecCommand
             Description = "The Windows job object to join, named by the process runner that made it.",
             HelpName = "name",
         };
+        var counted = new Option<string>(ContainExec.CountedOption)
+        {
+            Description = "The Windows job object the program is counted in beside it, named by the process runner that made it.",
+            HelpName = "name",
+        };
         var group = new Option<bool>(ContainExec.GroupOption)
         {
             Description = "Start the program in a process group of its own, apart from the terminal.",
@@ -50,6 +55,7 @@ internal static class ContainExecCommand
         };
 
         command.Options.Add(job);
+        command.Options.Add(counted);
         command.Options.Add(group);
         command.Options.Add(scope);
         command.Options.Add(utf8);
@@ -74,6 +80,7 @@ internal static class ContainExecCommand
             // streams it was given belong to the program it starts.
             return Task.FromResult(ContainExec.Run(
                 parseResult.GetValue(job),
+                parseResult.GetValue(counted),
                 parseResult.GetValue(group),
                 parseResult.GetValue(scope),
                 parseResult.GetValue(utf8),

@@ -29,7 +29,8 @@ public sealed record SessionContext(SessionOptions Options, OperationId Id, RunI
 /// <param name="Stopped">
 /// The stopped form of the operation's document, given the code it exits with and the line it ends on;
 /// <see langword="null"/> where it answers with no document. Its own document's shape, which only the front end that
-/// knows the command can supply.
+/// knows the command can supply - but where a failure the operation raised carries a form of the command's own, saying
+/// what its work did before it, that one (<see cref="Results.RaisedDocuments"/>).
 /// </param>
 public sealed record SessionFrontEnd(
     Func<SessionContext, IHarnessOutput>? Output = null,

@@ -2,6 +2,7 @@ using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Execution;
@@ -144,6 +145,18 @@ public abstract class PhaseOutput
     }
 
     /// <summary>
+    /// <paramref name="line"/>, read up to the line feed that ended it, without what else ends a line of a log on this machine
+    /// (<see cref="PhaseRunner.LogLineEnding"/>): a carriage return before the line feed is the ending only where the runner
+    /// writes one, and otherwise the line's own.
+    /// </summary>
+    /// <param name="line">The line.</param>
+    internal static string WithoutEnding(string line)
+        => CarriageReturnEnds && line.EndsWith('\r') ? line[..^1] : line;
+
+    /// <summary>Whether a phase's log ends each line with a carriage return before its line feed, on this machine.</summary>
+    private static bool CarriageReturnEnds => string.Equals(PhaseRunner.LogLineEnding, "\r\n", StringComparison.Ordinal);
+
+    /// <summary>
     /// The lines between byte <paramref name="start"/> and byte <paramref name="end"/> of <paramref name="logFile"/>: where a
     /// phase's child wrote, below the header and above the exit line.
     /// </summary>
@@ -199,7 +212,7 @@ public abstract class PhaseOutput
             var splitter = new LineSplitter(
                 lines.Enqueue,
                 ProcessRunner.LongestLineHandedOn,
-                carriageReturnEnds: string.Equals(PhaseRunner.LogLineEnding, "\r\n", StringComparison.Ordinal));
+                carriageReturnEnds: CarriageReturnEnds);
 
             using var log = Open();
 
@@ -272,10 +285,12 @@ public abstract class PhaseOutput
                 // still holds open can be read, as it can while a phase runs.
                 log = fileSystem.OpenRead(logFile);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
             }
+
+            var handed = false;
 
             try
             {
@@ -295,19 +310,22 @@ public abstract class PhaseOutput
                 }
 
                 log.Seek(start, SeekOrigin.Begin);
+                handed = true;
 
                 return log;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                log.Dispose();
-
-                if (ex is IOException or UnauthorizedAccessException)
+                throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
+            }
+            finally
+            {
+                // Let go wherever it is not handed on: a range it does not hold, a read that failed, a place the harness
+                // cannot look into raised as it came.
+                if (!handed)
                 {
-                    throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
+                    log.Dispose();
                 }
-
-                throw;
             }
         }
 
@@ -320,7 +338,7 @@ public abstract class PhaseOutput
             {
                 read = log.Read(bytes, 0, count);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
             }

@@ -1,9 +1,13 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipes;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -13,8 +17,11 @@ namespace DssHarness.Core.Processes;
 public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions filePermissions, string? containThrough = null)
     : IProcessRunner
 {
-    /// <summary>ENOENT on Linux and macOS, ERROR_FILE_NOT_FOUND on Windows.</summary>
-    private const int ErrorFileNotFound = 2;
+    /// <summary>
+    /// ERROR_FILE_NOT_FOUND on Windows, and ENOENT on Linux and macOS (<see cref="UnixErrors.NoSuchEntry"/>, the one table's),
+    /// which number it alike: the one number a start that found no program answers on all three.
+    /// </summary>
+    private const int ErrorFileNotFound = UnixErrors.NoSuchEntry;
 
     /// <summary>
     /// How often the end of what a child wrote is looked for once the child has ended and its output has not - each look
@@ -88,6 +95,15 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// the machine's own, or a test's standing in for a process whose end is slow.
     /// </summary>
     internal ProcessEnds Ends { get; init; } = ProcessEnds.Machine;
+
+    /// <summary>What a child's output, then its error output, is read through: the stream the process gives, or a test's in its place, whose reads the system ends.</summary>
+    internal Func<Stream, Stream> Reads { get; init; } = stream => stream;
+
+    /// <summary>
+    /// Where a child given no working directory starts - this process's own directory, which it inherits: the process's
+    /// own reader, or a test's standing in for a directory removed under it.
+    /// </summary>
+    internal IProcessContext Context { get; init; } = new ProcessContext();
 
     /// <summary>
     /// How child output is decoded, and child input encoded, on every platform. Left unset,
@@ -179,21 +195,20 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 nameof(request));
         }
 
+        // Output written on as bytes is read as no text: a handler, a log or an encoding named beside it would be handed
+        // nothing, and its caller would read that as a child that said nothing.
+        if (request.StandardOutputTo is not null && (request.OnOutputLine is not null || request.OutputLog is not null || request.StandardOutputEncoding is not null))
+        {
+            throw new ArgumentException(
+                "A child's output written on as bytes is read as no text: no line handler, log or encoding is named beside it.",
+                nameof(request));
+        }
+
         // The system hands a program its name and its arguments cut at a NUL, so a child started with one would run
         // another command than the one asked - and decided, where a policy decides it.
         if (request.FileName.Contains('\0', StringComparison.Ordinal) || request.Arguments.Any(argument => argument.Contains('\0', StringComparison.Ordinal)))
         {
             throw new ArgumentException("A program or an argument holds a NUL, where the system would cut it: no child is started with one.", nameof(request));
-        }
-
-        // Windows starts a batch file through cmd.exe, which reads the line a second time: an argument holding what it reads
-        // as its own would run or change another command than the one asked.
-        if (OperatingSystem.IsWindows() && BatchFiles.Is(request.FileName) && BatchFiles.Reread(request.Arguments) is { } reread)
-        {
-            throw new ArgumentException(
-                $"'{request.FileName}' is a batch file, which cmd.exe starts and whose arguments it reads again, and the argument '{reread}' "
-                + "holds what cmd reads as its own: no batch file is started with one.",
-                nameof(request));
         }
 
         // Checked before starting. On Linux and macOS a missing working directory fails with
@@ -227,29 +242,52 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         Give(startInfo.Environment, request.Environment);
 
-        if (!request.ProgramDirectories.IsEmpty)
+        if (ChildrenTold.Current is { } told)
         {
-            var current = startInfo.Environment.TryGetValue(PathVariable, out var inherited) ? inherited : null;
-            var around = request.ProgramDirectories.Around(current, Path.PathSeparator);
-
-            foreach (var name in Spellings(startInfo.Environment, PathVariable))
-            {
-                startInfo.Environment[name] = around;
-            }
+            Give(startInfo.Environment, [new KeyValuePair<string, string?>(told.Key, told.Value)]);
         }
+
+        PutAround(startInfo.Environment, request.ProgramDirectories);
 
         // Looked up on the PATH the child is given, not on this process's own. The two used to differ
         // whenever a request changed PATH, and then the program started was one the child's own
         // lookups could not see: cmake resolved from one PATH and the ninja it starts from another.
+        // An entry that is no whole path is read where the child starts: its working directory, or
+        // this process's own, read only where such an entry is met.
         var resolved = ResolveProgram(
             request.FileName,
-            startInfo.Environment.TryGetValue(PathVariable, out var effective) ? effective : null);
+            startInfo.Environment.TryGetValue(PathVariable, out var effective) ? effective : null,
+            string.IsNullOrEmpty(request.WorkingDirectory) ? ThisDirectory : () => request.WorkingDirectory);
+
+        // A batch file is started through cmd.exe, which reads the line it is handed as its own - the file it starts found
+        // first, however it is named. One whose own path no line carries as it is is said as a program that could not be
+        // started, which it was not; one given an argument no line carries to it as it is would run or change another command
+        // than the one asked, and is refused, naming the argument.
+        if (OperatingSystem.IsWindows() && BatchFiles.Is(resolved))
+        {
+            if (BatchFiles.Unsaid([resolved]) is not null)
+            {
+                throw new ProgramStartException(
+                    request.FileName,
+                    $"'{request.FileName}' could not be started: it is the batch file '{resolved}', whose path holds {BatchFiles.UnsaidSaid}, "
+                    + "which no line cmd.exe is handed carries as it is: move it where its path holds none.");
+            }
+
+            if (BatchFiles.Unsaid(request.Arguments) is { } unsaid)
+            {
+                throw new HarnessException(
+                    HarnessExit.Refused,
+                    $"'{request.FileName}' is the batch file '{resolved}', which cmd.exe starts, reading the line it is handed as its own, and "
+                    + $"the argument '{unsaid}' holds {BatchFiles.UnsaidSaid}, which no line carries to it as it is: no batch file is started with one.");
+            }
+        }
 
         var windows = _platform.Current == PlatformId.Windows;
 
         // What an operation under a process scope starts - a run's machine step's legs - is apart from the terminal, and a
         // bound child of it recorded while it runs, as the scope says. A contained child has a session of its own already.
         var scoped = request.Contained ? null : ProcessScope.Current;
+        var counted = ChildrenMemory.Current;
         var apart = request.ApartFromTerminal || scoped is not null;
 
         // Through this tool's own step where a container is asked for: every contained child, on Windows
@@ -286,7 +324,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // An isolated child is started by the mechanism the step becomes in its place, the program and its arguments handed
         // to it whole: the step's own placing stands as for any child it starts, and the program starts inside.
         var (startedProgram, startedArguments) = request.Isolation is { } isolation
-            ? isolation.Mechanism.Command(isolation.Profile, inside.Program, inside.Arguments)
+            ? isolation.Command(inside.Program, inside.Arguments)
             : inside;
 
         // The job a contained run on Windows is held in, kept for as long as the run: terminated as
@@ -306,8 +344,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         // The channel the step says whether the program started on, listened on before the step can
         // reach it.
-        var statusName = throughStep ? StatusName(windows) : null;
-        using var status = statusName is null ? null : OpenedStatus(statusName, request.FileName, resolved);
+        (string Name, NamedPipeServerStream Status)? channel = throughStep ? OpenedStatus(windows, request.FileName, resolved) : null;
+        var statusName = channel?.Name;
+        using var status = channel?.Status;
 
         // The program the step created, on Windows, by a copy of the handle the step created it with, held for as long as
         // the run: a stop ends and waits for it by that, whatever its own security refuses another.
@@ -331,6 +370,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             {
                 startInfo.ArgumentList.Add(ContainExec.JobOption);
                 startInfo.ArgumentList.Add(joined);
+            }
+
+            // Counted beside it, where the operation counts what its children take: a job of its own, which ends nothing.
+            if (bound && counted?.Job() is { } counting)
+            {
+                startInfo.ArgumentList.Add(ContainExec.CountedOption);
+                startInfo.ArgumentList.Add(counting);
             }
 
             if (!request.Contained && !bound)
@@ -360,6 +406,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             {
                 startInfo.ArgumentList.Add(argument);
             }
+        }
+        else if (OperatingSystem.IsWindows() && BatchFiles.Is(resolved))
+        {
+            // The system's own cmd.exe, given the line the one owner of it writes: left to the start, cmd would take a path
+            // holding a '(' and a space apart, and read an argument's '&' as its own.
+            startInfo.FileName = BatchFiles.Cmd;
+            startInfo.Arguments = BatchFiles.Line(resolved, request.Arguments);
         }
         else
         {
@@ -399,7 +452,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 request.OnStarted?.Invoke();
             }
         }
-        catch (Exception ex) when (ex is Win32Exception or OperationCanceledException)
+        catch (Exception ex) when (ex is Win32Exception || KnownCauses.Stop(ex) || KnownCauses.FileFailure(ex))
         {
             await GivenUpAsync(reaching, reached).ConfigureAwait(false);
 
@@ -410,6 +463,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
             throw;
         }
+
+        // On Linux and macOS a child's memory is that of its tree, read while it stands: counted by its id until it has ended.
+        using var counts = windows ? null : counted?.Counts(process.Id);
 
         var limitFrom = Clock.GetTimestamp();
 
@@ -454,7 +510,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 stopped = true;
                 uncontained = await StopAsync(request, resolved, grouped, job, process, Left(), program.Handle).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // Nothing the step says can be read, so nothing it starts is run blind: it goes, with its tree - none of it
                 // waited for, since its output is never read - and what of it could not be ended is said with it.
@@ -468,7 +524,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
                 throw new ProgramStartException(
                     request.FileName,
-                    $"'{resolved}' could not be started: what contain-exec said of its start could not be read: {ex.Message}{(unended is null ? string.Empty : $"; {unended}")}",
+                    $"'{resolved}' could not be started: what contain-exec said of its start could not be read: {(unended is null ? ex.Message : ReportText.Apart(ex.Message, unended))}",
                     ex);
             }
         }
@@ -488,8 +544,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // the one gate the two share, so what one read of a stream returned is never parted by a line
         // of the other's.
         var streams = new Lock();
-        var standardOutput = new StreamCapture(process.StandardOutput.BaseStream, OutputDecoding(request), streams, request.OnOutputLine, request.OutputKept, request.CutLine, request.OnLineInPieces, request.OutputLog);
-        var standardError = new StreamCapture(process.StandardError.BaseStream, AsDotNetReadsIt, streams, request.OnErrorLine, request.ErrorKept, request.CutLine, request.OnLineInPieces, request.ErrorLog);
+        var standardOutput = new StreamCapture(Reads(process.StandardOutput.BaseStream), OutputDecoding(request), streams, request.OnOutputLine, request.OutputKept, request.CutLine, request.OnLineInPieces, request.OutputLog, request.DropsUnendedLastLine, request.StandardOutputTo);
+        var standardError = new StreamCapture(Reads(process.StandardError.BaseStream), AsDotNetReadsIt, streams, request.OnErrorLine, request.ErrorKept, request.CutLine, request.OnLineInPieces, request.ErrorLog, request.DropsUnendedLastLine);
 
         // Written while both output streams are being read, so a child that answers as it reads
         // can never block this on a full output pipe, nor this block it on a full input pipe.
@@ -503,19 +559,26 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             () => ProcessGoing.IsGoing(process),
             exited.Token);
 
+        var unread = false;
+
         if (!stopped)
         {
             try
             {
-                await process.WaitForExitAsync(timeoutSource.Token).ConfigureAwait(false);
+                unread = !await EndsReadAsync(process.WaitForExitAsync(timeoutSource.Token), standardOutput.Reading, standardError.Reading).ConfigureAwait(false);
+                stopped = unread;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
             {
-                // Whether for the budget or because the caller gave up, the whole of it goes: a
-                // descendant left running keeps the pipes, and whatever it was building, busy - and a
+                stopped = true;
+            }
+
+            if (stopped)
+            {
+                // Whether for the budget, because the caller gave up or because nobody can read what it writes, the whole of
+                // it goes: a descendant left running keeps the pipes, and whatever it was building, busy - and a
                 // contained child is ended through its container, which reaches what detached itself
                 // from its parent as surely as what did not.
-                stopped = true;
                 uncontained = await StopAsync(request, resolved, grouped, job, process, Left(), program.Handle).ConfigureAwait(false);
             }
         }
@@ -556,7 +619,18 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // run's to keep. Whatever the stop, or a contained child's container, ended has gone by now, so what still holds a
         // pipe is only ever what the child left running - or what the stop, or the container, could not reach or end, which
         // the result says.
-        var held = await DrainedAsync(resolved, standardOutput, standardError, unreached: uncontained is not null, stopped ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+        string? held;
+
+        try
+        {
+            held = await DrainedAsync(resolved, standardOutput, standardError, unreached: uncontained is not null, stopped ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (unread && KnownCauses.FileFailure(ex))
+        {
+            // No result: what was read of its output is a part of it. What the stop could not reach or end is said with why. A
+            // failure of the machine, which the same run again reads whole: the work is unmeasured, never poisoned.
+            throw new ChildOutputUnreadException(resolved, ex, uncontained);
+        }
 
         var capturedOutput = standardOutput.Taken();
         var capturedError = standardError.Taken();
@@ -570,24 +644,31 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         }
 
         // What a line handler raised, now that the child has gone and every line it wrote has been read.
-        RaiseHandlerFailures(capturedOutput.Failed, capturedError.Failed);
+        var handlersFailed = HandlerFailures(capturedOutput.Failed, capturedError.Failed);
 
         stopwatch.Stop();
 
+        // A run its caller stopped is the stop first, whatever a handler met: the caller gave up, so the run ends as a stop
+        // does, and what the handlers raised is said after it, raised together with it (KnownCauses.Together), never in
+        // its place.
         if (stopped && cancellationToken.IsCancellationRequested)
         {
             // What the stop could not reach is carried by the stop: a caller that gave up is handed
             // no result to read it from.
-            throw uncontained is null
-                ? new ProcessStoppedException(cancellationToken)
-                : new ProcessStoppedException(uncontained, cancellationToken);
+            StopBeside(
+                uncontained is null
+                    ? new ProcessStoppedException(cancellationToken)
+                    : new ProcessStoppedException(uncontained, cancellationToken),
+                handlersFailed);
         }
 
         if (!stopped && cancellationToken.IsCancellationRequested && held is null && !Task.WhenAll(standardOutput.Reading, standardError.Reading).IsCompleted)
         {
             // Given up while what the child left running still held its output: a caller that gave up is handed no result.
-            throw new ProcessStoppedException(cancellationToken);
+            StopBeside(new ProcessStoppedException(cancellationToken), handlersFailed);
         }
+
+        RaiseHandlerFailures(handlersFailed);
 
         return new ProcessResult(
             ExitCode: stopped ? -1 : process.ExitCode,
@@ -603,6 +684,38 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             ErrorLog = request.ErrorLog,
             OutputHeld = held,
         };
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="ended"/>, a child's end, with both of its streams being read: whether it came, or
+    /// <see langword="false"/> as soon as either can be read no more - the system ended its read - for a child whose pipe
+    /// nobody reads waits on it once it is full, and its end, waited for then, might never come.
+    /// </summary>
+    /// <param name="ended">The child's end, or the stop that ends the wait, raised as it came.</param>
+    /// <param name="output">The reading of its output.</param>
+    /// <param name="error">The reading of its error output.</param>
+    private static async Task<bool> EndsReadAsync(Task ended, Task output, Task error)
+    {
+        List<Task> waited = [ended, output, error];
+
+        while (true)
+        {
+            var first = await Task.WhenAny(waited).ConfigureAwait(false);
+
+            if (first == ended)
+            {
+                await ended.ConfigureAwait(false);
+                return true;
+            }
+
+            if (!first.IsCompletedSuccessfully)
+            {
+                return false;
+            }
+
+            // Read to its end, which a child closes whenever it likes: its own end is still waited for.
+            waited.Remove(first);
+        }
     }
 
     /// <summary>
@@ -823,7 +936,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// <returns>The record written, to be taken back once the child has ended; <see langword="null"/> where none was.</returns>
     /// <exception cref="ProgramStartException">
     /// The record could not be written: the child was ended, and never said to have started - what its stop could not end
-    /// said with it.
+    /// said with it. Anything else that kept the record from being written - a place the harness cannot look into, a defect -
+    /// is raised as it came, once the child was ended; with what its stop could not end beside it, where that left any
+    /// (<see cref="KnownCauses.BesideFailure"/>).
     /// </exception>
     private async Task<IContainedSessionRecord?> RecordedAsync(
         ProcessRequest request,
@@ -844,22 +959,35 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             record.Placed(process.Id, started, resolved, group: grouped);
             return record;
         }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            var unended = await UnrecordedStoppedAsync().ConfigureAwait(false);
+
+            throw new ProgramStartException(
+                request.FileName,
+                $"'{resolved}' could not be started: its {LeftSessions.Noun(grouped)} could not be recorded: {ex.Message.TrimEnd().TrimEnd('.')}{(unended is null ? string.Empty : $"; {unended}")}",
+                ex);
+        }
         catch (Exception ex)
         {
-            // A child no record names is one a killed tool would leave running unseen: it is not run, stopped as a stop
-            // stops it, whatever kept the record from being written, and what the stop could not end is said with it.
-            var unended = await StopAsync(request, resolved, grouped, job, process, request.Timeout, program: null).ConfigureAwait(false);
-            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-
-            if (ex is IOException or UnauthorizedAccessException)
+            // A place the harness cannot look into, or a defect: raised as it came, once the child is stopped - and beside
+            // it, where the stop could not end all it was to, what that left running.
+            if (await UnrecordedStoppedAsync().ConfigureAwait(false) is { } unended)
             {
-                throw new ProgramStartException(
-                    request.FileName,
-                    $"'{resolved}' could not be started: its {LeftSessions.Noun(grouped)} could not be recorded: {ex.Message}{(unended is null ? string.Empty : $"; {unended}")}",
-                    ex);
+                throw KnownCauses.BesideFailure(ex, new HarnessException(HarnessExit.FileFailed, ReportText.Sentence(unended)));
             }
 
             throw;
+        }
+
+        // A child no record names is one a killed tool would leave running unseen: it is not run, stopped as a stop stops
+        // it, whatever kept the record from being written, and what the stop could not end is said with what did.
+        async Task<string?> UnrecordedStoppedAsync()
+        {
+            var unended = await StopAsync(request, resolved, grouped, job, process, request.Timeout, program: null).ConfigureAwait(false);
+            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+
+            return unended;
         }
     }
 
@@ -874,7 +1002,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         {
             record.Ended();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Left for the sweep, as above.
         }
@@ -924,6 +1052,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         catch (IOException)
         {
             // The step went with its connection made and before it heard it taken: it said nothing, and its end says why.
+            // That alone: a write the system aborted leaves a step that still waits to hear, so nothing of its end would
+            // come to say why - it passes, and the step is ended by whoever started it.
             return null;
         }
 
@@ -946,7 +1076,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         {
             await reached.ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex) || ex is ObjectDisposedException)
         {
             // The wait for a connection that never came, given up.
         }
@@ -991,9 +1121,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             stop => process.StandardError.ReadToEndAsync(stop),
             new WaitWatch($"what contain-exec said of '{resolved}' to end", Waits.Told, null, Clock),
             CancellationToken.None).ConfigureAwait(false);
-        var said = (read.Value ?? string.Empty)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .FirstOrDefault() ?? string.Empty;
+        var said = LineSplitter.LinesOf(read.Value ?? string.Empty)
+            .Select(line => line.Trim())
+            .FirstOrDefault(line => line.Length > 0) ?? string.Empty;
 
         return new ProgramStartException(
             requested,
@@ -1009,34 +1139,97 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         }
         catch (Win32Exception ex)
         {
-            throw new ProgramStartException(requested, $"'{resolved}' could not be started: the job object that would contain it could not be made: {ex.Message}", ex);
+            throw new ProgramStartException(requested, $"'{resolved}' could not be started: the job object that would contain it could not be made: {ReportText.Sentence(ex.Message)}", ex);
         }
     }
 
-    /// <summary>The channel a child started through the step is said started on, or the reason it could not be opened as the start's failure.</summary>
-    private static NamedPipeServerStream OpenedStatus(string name, string requested, string resolved)
+    /// <summary>The channel a child started through the step is said started on and its name, or the reason it could not be opened as the start's failure.</summary>
+    private static (string Name, NamedPipeServerStream Status) OpenedStatus(bool windows, string requested, string resolved)
     {
+        static NamedPipeServerStream Open(string name)
+            => new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+        if (!windows)
+        {
+            return InTheFirstThatTakesIt(StatusPlaces, StatusName, Open, resolved);
+        }
+
+        var name = StatusName();
+
         try
         {
-            return new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            return (name, Open(name));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is PlatformNotSupportedException)
         {
-            throw new ProgramStartException(requested, $"'{resolved}' could not be started: the channel contain-exec says its start on could not be opened: {ex.Message}", ex);
+            throw new ProgramStartException(requested, $"'{resolved}' could not be started: the channel contain-exec says its start on could not be opened: {ReportText.Sentence(ex.Message)}", ex);
         }
     }
 
     /// <summary>
-    /// A channel's name, unique to this child of this process: a name on Windows, and on Linux and
-    /// macOS the whole path of the socket it is, in this process's temporary directory - the step
-    /// reads its own from the environment the child is given, which a request may change.
+    /// The directories a channel's socket may be made in on Linux and macOS, in order: the temporary directory, then the
+    /// system's own. A temporary directory can be on a file system that holds no socket - a Windows drive as WSL mounts it, a
+    /// share - or be so deep that no socket's address holds its path; nothing but the socket's name is told to the step, so
+    /// where it is made changes nothing else.
     /// </summary>
-    internal static string StatusName(bool windows)
-    {
-        var name = $"dssharness-{Guid.NewGuid():N}"[..27];
+    private static IReadOnlyList<string> StatusPlaces
+        => [.. new[] { Path.TrimEndingDirectorySeparator(Path.GetTempPath()), SystemTemp }.Distinct(StringComparer.Ordinal)];
 
-        return windows ? name : Path.Combine(Path.GetTempPath(), name);
+    /// <summary>The temporary directory every Linux and macOS has.</summary>
+    private const string SystemTemp = "/tmp";
+
+    /// <summary>
+    /// What <paramref name="open"/> opens by the name <paramref name="named"/> gives in the first of <paramref name="places"/>
+    /// whose file system takes it, and that name.
+    /// </summary>
+    /// <param name="places">The directories, in the order tried.</param>
+    /// <param name="named">Names a socket in a directory.</param>
+    /// <param name="open">Opens the socket of a name, raising what the system refused it with.</param>
+    /// <param name="resolved">The program whose start it is for, as a refusal names it.</param>
+    /// <exception cref="HarnessException">
+    /// None of them takes one: the place's, which another folder mends, so a refusal of the run
+    /// (<see cref="HarnessExit.Refused"/>) naming each, with why, and the variable that says the first.
+    /// </exception>
+    internal static (string Name, TChannel Status) InTheFirstThatTakesIt<TChannel>(IReadOnlyList<string> places, Func<string, string> named, Func<string, TChannel> open, string resolved)
+    {
+        var refused = new List<string>();
+        Exception? first = null;
+
+        foreach (var place in places)
+        {
+            var name = named(place);
+
+            try
+            {
+                return (name, open(name));
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is System.Net.Sockets.SocketException or PlatformNotSupportedException or ArgumentOutOfRangeException)
+            {
+                // The system's refusal of a socket there, as the runtime raises each: a file system that holds none, a
+                // directory denied or gone, a path longer than a socket's address holds.
+                first ??= ex;
+                refused.Add($"'{place}' ({ex.Message.ReplaceLineEndings(" ").TrimEnd('.')})");
+            }
+        }
+
+        throw new HarnessException(
+            HarnessExit.Refused,
+            $"'{resolved}' could not be started: the socket its start is said on can be made in no temporary directory: {string.Join(", ", refused)}. "
+            + "Set TMPDIR to a directory on a disk of this system's own, with a short path.",
+            first);
     }
+
+    /// <summary>A channel's name, unique to this child of this process: on Windows, where a pipe is in no directory, the whole of it.</summary>
+    private static string StatusName() => $"dssharness-{Guid.NewGuid():N}"[..27];
+
+    /// <summary>
+    /// The whole path of the socket a channel is on Linux and macOS, in <paramref name="directory"/> - the step
+    /// reads its own temporary directory from the environment the child is given, which a request may change.
+    /// </summary>
+    private static string StatusName(string directory) => Path.Combine(directory, StatusName());
+
+    /// <summary>A channel's name on this system, in this process's temporary directory where it is a socket.</summary>
+    internal static string StatusName(bool windows) => windows ? StatusName() : StatusName(Path.GetTempPath());
 
     /// <summary>How long the first wait before a program that is busy is tried again lasts: the pace the waits double from.</summary>
     /// <remarks>
@@ -1072,7 +1265,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// </summary>
     /// <param name="start">Starts the program, raising as <see cref="Process.Start()"/> does where it cannot.</param>
     /// <param name="busyPasses">Whether a program held open for writing is refused here, and so worth trying again: not on Windows, where the number means something else.</param>
-    /// <param name="cancellationToken">Stops the waiting between two tries.</param>
+    /// <param name="cancellationToken">
+    /// Stops the waiting between two tries; the first start is the caller's to make or not, as it asks the stop just before.
+    /// </param>
     internal static async Task StartAsync(Action start, bool busyPasses, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(start);
@@ -1100,17 +1295,32 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         }
     }
 
-    public string? FindExecutable(string command)
+    /// <inheritdoc/>
+    public ProgramLocation Locate(string command)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
 
+        var windows = _platform.Current == PlatformId.Windows;
+
         if (!IsPath(command))
         {
-            return OnPath(command);
+            return Located(command, [command], Environment.GetEnvironmentVariable(PathVariable), windows, _filePermissions.IsExecutable);
         }
 
-        var path = ProgramAtPath(command, _platform.Current == PlatformId.Windows);
-        return _filePermissions.IsExecutable(path) ? path : null;
+        var path = ProgramAtPath(command, windows);
+        return _filePermissions.IsExecutable(path) ? new ProgramLocation(command, ProgramFound.OnPath, path) : new ProgramLocation(command, ProgramFound.Nowhere);
+    }
+
+    /// <inheritdoc/>
+    public ProgramLocation Locate(string command, string startsIn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(command);
+        ArgumentException.ThrowIfNullOrWhiteSpace(startsIn);
+
+        // A path walks no PATH: where it names, as the look reads it.
+        return IsPath(command)
+            ? Locate(command)
+            : Located(command, [command], Environment.GetEnvironmentVariable(PathVariable), _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable, () => startsIn);
     }
 
     /// <summary>
@@ -1146,18 +1356,22 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     {
         foreach (var (name, value) in new[] { (ProgramDatabaseEndpoint, job), (NodeReuseOff, "1") })
         {
-            var named = environment.Keys.FirstOrDefault(existing => string.Equals(existing, name, StringComparison.OrdinalIgnoreCase));
+            var named = environment.Keys.FirstOrDefault(existing => EnvironmentVariables.ConfiguredNames.Equals(existing, name));
 
             if (named is null)
             {
                 environment[name] = value;
             }
-            else if (name == ProgramDatabaseEndpoint && environment[named] is { } inherited && inherited.StartsWith(JobPrefix, StringComparison.OrdinalIgnoreCase))
+            else if (name == ProgramDatabaseEndpoint && environment[named] is { } inherited && OfAJob(inherited))
             {
                 environment[named] = value;
             }
         }
     }
+
+    /// <summary>Whether <paramref name="endpoint"/> is one named for a job of this tool's own, in any case, as Windows names one.</summary>
+    /// <param name="endpoint">The compiler server's endpoint a child would inherit.</param>
+    private static bool OfAJob(string endpoint) => endpoint.StartsWith(JobPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The job bound children are held in on Windows, made at the first of them, by its name and its one handle: never
@@ -1226,15 +1440,6 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         return sees;
     }
 
-    /// <summary>
-    /// The one name of <paramref name="variable"/> however it is spelled, as this system tells variables apart. Windows
-    /// tells none apart by case, and spells each as whatever started the process does: PowerShell has
-    /// <c>ProgramFiles</c> where Git Bash has <c>PROGRAMFILES</c>. So a name that is kept, for another process to compare
-    /// with its own, is kept in capitals there.
-    /// </summary>
-    /// <param name="variable">The variable's name, as it is spelled.</param>
-    internal static string NameOf(string variable) => OperatingSystem.IsWindows() ? variable.ToUpperInvariant() : variable;
-
     /// <summary>Puts <paramref name="environment"/> over <paramref name="inherited"/>, what a process has of this one's own.</summary>
     /// <remarks>
     /// A name is one variable whatever case the configuration spelled it in, as on Windows, where that rule comes from. On
@@ -1262,6 +1467,54 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     }
 
     /// <summary>
+    /// Puts <paramref name="directories"/> around the PATH <paramref name="environment"/> holds
+    /// (<see cref="ProgramDirectories.Around"/>), in every spelling it holds it in (<see cref="Spellings"/>); nothing where
+    /// none is added. The one putting of them there: a process's as it starts, and the environment a reader is told one
+    /// starts with (<see cref="Around(IReadOnlyDictionary{string, string?}, ProgramDirectories)"/>).
+    /// </summary>
+    private static void PutAround(IDictionary<string, string?> environment, ProgramDirectories directories)
+    {
+        if (directories.IsEmpty)
+        {
+            return;
+        }
+
+        var around = directories.Around(environment.TryGetValue(PathVariable, out var current) ? current : null, Path.PathSeparator);
+
+        foreach (var name in Spellings(environment, PathVariable))
+        {
+            environment[name] = around;
+        }
+    }
+
+    /// <summary>
+    /// The environment a process that sees <paramref name="sees"/> (<see cref="IProcessRunner.Sees"/>) is started with, given
+    /// <paramref name="directories"/>: that environment, its names found as the system finds them, the directories around its
+    /// PATH as the start puts them there (<see cref="PutAround"/>) - so whoever reads which program such a process finds by a
+    /// name, a set-up's confinement, reads the PATH the start walks and hands on.
+    /// </summary>
+    /// <param name="sees">The environment the process sees, as the runner that starts it reads it.</param>
+    /// <param name="directories">What its PATH is given around its own.</param>
+    internal static IReadOnlyDictionary<string, string?> Around(IReadOnlyDictionary<string, string?> sees, ProgramDirectories directories)
+    {
+        ArgumentNullException.ThrowIfNull(sees);
+        ArgumentNullException.ThrowIfNull(directories);
+
+        var started = new ProcessStartInfo().Environment;
+
+        started.Clear();
+
+        foreach (var (name, value) in sees)
+        {
+            started[name] = value;
+        }
+
+        PutAround(started, directories);
+
+        return started.AsReadOnly();
+    }
+
+    /// <summary>
     /// Whether <paramref name="environment"/> sets the PATH a program is looked for on.
     /// </summary>
     /// <remarks>
@@ -1270,7 +1523,17 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// </remarks>
     /// <param name="environment">An environment a configuration declares.</param>
     internal static bool SetsPath(IEnumerable<string> environment)
-        => environment.Any(name => string.Equals(name, PathVariable, StringComparison.OrdinalIgnoreCase));
+        => environment.Any(NamesPath);
+
+    /// <summary>
+    /// Whether <paramref name="name"/>, a variable a configuration's environment or a command's own env sets, is the PATH a
+    /// program is looked for on: compared without case, as a configuration's names are
+    /// (<see cref="EnvironmentVariables.ConfiguredNames"/>), for the start gives its value to PATH as every program spells it
+    /// (<see cref="Spellings"/>). The one test of it: what sets a PATH, the spellings a value is given under, and what reads a
+    /// PATH by the walk alone, never as a value (<see cref="SetUps.SetUpConfinement"/>).
+    /// </summary>
+    /// <param name="name">The variable's name, as spelt.</param>
+    internal static bool NamesPath(string name) => EnvironmentVariables.ConfiguredNames.Equals(name, PathVariable);
 
     /// <summary>
     /// The file a program named by its path is: made absolute, with the one extension Windows adds.
@@ -1315,10 +1578,10 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     private static List<string> Spellings(IDictionary<string, string?> environment, string name)
     {
         var spellings = environment.Keys
-            .Where(existing => string.Equals(existing, name, StringComparison.OrdinalIgnoreCase))
+            .Where(existing => EnvironmentVariables.ConfiguredNames.Equals(existing, name))
             .Append(name);
 
-        if (string.Equals(name, PathVariable, StringComparison.OrdinalIgnoreCase))
+        if (NamesPath(name))
         {
             spellings = spellings.Append(PathVariable);
         }
@@ -1327,31 +1590,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     }
 
     /// <summary>
-    /// The first file that would start as <paramref name="name"/> in the directories
-    /// <paramref name="pathVariable"/> lists, or <see langword="null"/> when there is none. Nowhere else
-    /// is looked in.
-    /// </summary>
-    internal static string? ProgramOnPath(string name, string? pathVariable, bool windows, Func<string, bool> isExecutable)
-        => ProgramsOnPath(name, pathVariable, windows, isExecutable).FirstOrDefault();
-
-    /// <summary>
     /// The first file that would start as one of <paramref name="names"/> in the directories
     /// <paramref name="pathVariable"/> lists - the earliest directory holding any of them, and of those it holds the first
-    /// asked - or <see langword="null"/> when there is none. Nowhere else is looked in.
+    /// asked - or <see langword="null"/> when there is none. Nowhere else is looked in. A directory it lists that is no
+    /// whole path is read from where the program found starts, <paramref name="startsIn"/>, and passed by where that is not
+    /// known (<see cref="WholeDirectories"/>).
     /// </summary>
-    internal static string? ProgramOnPath(IReadOnlyList<string> names, string? pathVariable, bool windows, Func<string, bool> isExecutable)
-        => ProgramsOnPath(names, pathVariable, windows, isExecutable).FirstOrDefault();
-
-    /// <summary>
-    /// Every file that would start as <paramref name="name"/> in the directories <paramref name="pathVariable"/>
-    /// lists, in the order it lists them: the first is the one <see cref="ProgramOnPath(string, string?, bool, Func{string, bool})"/> finds.
-    /// </summary>
-    internal static IEnumerable<string> ProgramsOnPath(string name, string? pathVariable, bool windows, Func<string, bool> isExecutable)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-
-        return ProgramsOnPath([name], pathVariable, windows, isExecutable);
-    }
+    /// <param name="names">The names, in the order a directory is asked for them.</param>
+    /// <param name="pathVariable">The PATH whose directories are walked; none where it is <see langword="null"/>, unset.</param>
+    /// <param name="windows">Whether the files are started on Windows.</param>
+    /// <param name="isExecutable">Whether a candidate file is one this machine would start.</param>
+    /// <param name="startsIn">Reads the directory the program found starts in (<see cref="WholeDirectories"/>); <see langword="null"/> where that is not known here.</param>
+    internal static string? ProgramOnPath(IReadOnlyList<string> names, string? pathVariable, bool windows, Func<string, bool> isExecutable, Func<string?>? startsIn)
+        => ProgramsOnPath(names, pathVariable, windows, isExecutable, startsIn).FirstOrDefault();
 
     /// <summary>
     /// Every file that would start as one of <paramref name="names"/> in the directories <paramref name="pathVariable"/>
@@ -1360,15 +1611,26 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// names it holds, the first asked.
     /// </summary>
     /// <remarks>
-    /// The one walk of a PATH: how it is split, how a quoted entry is read and how a name becomes a file in each entry
-    /// (<see cref="ProgramInDirectory"/>) are decided here and nowhere else, for a caller asking one name and for one
-    /// that tells a program from the batch file beside it, as npm's finder does.
+    /// The one walk of a PATH: how it is split and how a quoted entry is read (<see cref="Entries"/>), where an
+    /// entry that is no whole path is read (<see cref="WholeDirectories"/>), and how a name becomes a file in each entry
+    /// (<see cref="ProgramInDirectory"/>), are decided there and nowhere else, for a caller asking one name and for one that
+    /// tells a program from the batch file beside it, as npm's finder does. Every caller says where the program it finds
+    /// starts: the started child's directory, as the runner starts it; the directory a command starts in, as a program's
+    /// long name is read (<c>ProgramFiles</c>), and as the program a child ran is named (<see cref="Locate(string, string)"/>);
+    /// none where that is not known here - the survey's walk, whose directories
+    /// every leg's PATH is given, npm's finder and the look for whether a program is there at all, each of whose finds is
+    /// started later from elsewhere - so an entry that is no whole path is never read from where this process stands for a
+    /// program that starts elsewhere.
     /// </remarks>
     /// <param name="names">The names, in the order a directory is asked for them.</param>
-    /// <param name="pathVariable">The PATH whose directories are walked; none where it is <see langword="null"/>.</param>
+    /// <param name="pathVariable">The PATH whose directories are walked; none where it is <see langword="null"/>, unset.</param>
     /// <param name="windows">Whether the files are started on Windows.</param>
     /// <param name="isExecutable">Whether a candidate file is one this machine would start.</param>
-    internal static IEnumerable<string> ProgramsOnPath(IReadOnlyList<string> names, string? pathVariable, bool windows, Func<string, bool> isExecutable)
+    /// <param name="startsIn">
+    /// Reads the directory the program found starts in, which a directory the PATH lists that is no whole path is read from
+    /// (<see cref="WholeDirectories"/>); <see langword="null"/> where that is not known here, which passes such a directory by.
+    /// </param>
+    internal static IEnumerable<string> ProgramsOnPath(IReadOnlyList<string> names, string? pathVariable, bool windows, Func<string, bool> isExecutable, Func<string?>? startsIn)
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(isExecutable);
@@ -1378,15 +1640,20 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             throw new ArgumentException("A PATH is walked for at least one name, and every name is one.", nameof(names));
         }
 
-        return Found(pathVariable ?? string.Empty);
+        return Found(pathVariable);
 
-        IEnumerable<string> Found(string path)
+        IEnumerable<string> Found(string? path)
         {
-            foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var directory in WholeDirectories(path, startsIn))
             {
+                if (directory.Whole is not { } whole)
+                {
+                    continue;
+                }
+
                 foreach (var name in names)
                 {
-                    if (ProgramInDirectory(name, directory.Trim('"'), windows, isExecutable) is { } found)
+                    if (ProgramInDirectory(name, whole, windows, isExecutable) is { } found)
                     {
                         yield return found;
                     }
@@ -1396,20 +1663,114 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     }
 
     /// <summary>
-    /// The file that would start as <paramref name="name"/> in <paramref name="directory"/>, or
+    /// The directories <paramref name="path"/>, a PATH, lists (<see cref="Entries"/>), in its order, each as a walk
+    /// for a program that starts where <paramref name="startsIn"/> reads reads it: one that is a whole path, itself; one
+    /// that is not, read from the directory the program found starts in, exactly as a shell there treats a PATH entry -
+    /// <paramref name="startsIn"/> asked the first time such an entry is met and never before, so a walk that meets none
+    /// reads no directory - and passed by where that is not known or cannot be read (a directory removed under the process
+    /// standing in it), never read from where this process stands, which is another place than where a program found to
+    /// start later starts; one that is no path at all holds nothing. The one reading of where a PATH's entry leads, the
+    /// walk's (<see cref="ProgramsOnPath"/>) and every reader's that orders or names its directories. Each entry read once.
+    /// </summary>
+    /// <param name="path">The PATH; none where it is <see langword="null"/>.</param>
+    /// <param name="startsIn">
+    /// Reads the directory the program found starts in, none where it cannot be read; <see langword="null"/> where that is
+    /// not known here.
+    /// </param>
+    internal static IEnumerable<PathEntry> WholeDirectories(string? path, Func<string?>? startsIn)
+    {
+        string? start = null;
+        var asked = false;
+
+        foreach (var (held, entry) in Entries(path))
+        {
+            if (Path.IsPathFullyQualified(entry))
+            {
+                yield return new PathEntry(held, Full(entry, null), PassedBy: false);
+                continue;
+            }
+
+            if (!asked)
+            {
+                asked = true;
+                start = startsIn?.Invoke();
+            }
+
+            yield return string.IsNullOrEmpty(start) ? new PathEntry(held, null, PassedBy: true) : new PathEntry(held, Full(entry, start), PassedBy: false);
+        }
+
+        // The entry whole, from the directory given where it is no whole path; none where it is no path at all.
+        static string? Full(string entry, string? from)
+        {
+            try
+            {
+                return from is null ? Path.GetFullPath(entry) : Path.GetFullPath(entry, Path.GetFullPath(from));
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Each entry <paramref name="path"/>, a PATH, lists that names a directory, in its order, as the PATH holds it - the text
+    /// between its separators, quotes and all, an empty one empty: what a reason names an entry by
+    /// (<see cref="EntrySaid"/>), so the person reading it finds it in the PATH as it is there - beside the directory it
+    /// means: split at this system's separator, on Windows a quoted entry's quotes taken off, as cmd reads one there - on
+    /// Linux and macOS a quote is part of the directory's name, as <c>execvp</c> reads it - an entry that names nothing read
+    /// as the directory it means - on Linux and macOS the current one, <c>.</c>, as every program that walks a PATH there
+    /// reads a zero-length one (POSIX, Shell Command Language, Command Search and Execution: "a zero-length prefix ...
+    /// indicates the current working directory"; <c>execvp</c>) - the one the program found starts in, which a walk reads it
+    /// from, and passes by where that is not known (<see cref="WholeDirectories"/>) - and none on Windows, which passes it
+    /// by; an unset PATH lists none. The one reading of how a PATH is split, read only through where each entry leads
+    /// (<see cref="WholeDirectories"/>), which every reader of a PATH's directories takes - the walk, the survey, a set-up's
+    /// confinement - so none reads a directory another does not, or reads one another way.
+    /// </summary>
+    /// <param name="path">The PATH; none where it is <see langword="null"/>.</param>
+    private static IEnumerable<(string Held, string Directory)> Entries(string? path)
+    {
+        if (path is null)
+        {
+            yield break;
+        }
+
+        foreach (var held in path.Split(Path.PathSeparator))
+        {
+            if ((OperatingSystem.IsWindows() ? held.Trim('"') : held) is { Length: > 0 } directory)
+            {
+                yield return (held, directory);
+            }
+            else if (!OperatingSystem.IsWindows())
+            {
+                yield return (held, ".");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The file that would start as <paramref name="name"/> in <paramref name="directory"/>, a whole path, or
     /// <see langword="null"/> when there is none.
     /// </summary>
     /// <remarks>
     /// The one rule for turning a name into a candidate file, used for every PATH entry and for every
     /// directory searched beyond the PATH, so a program found in one place is found the same way in
-    /// the other. A relative directory is relative to the working directory, exactly as a shell treats
-    /// a PATH entry; one that is not a path at all holds nothing. Joined rather than combined, so a
-    /// name Windows reads as rooted, such as C:tool, cannot step out of the directory.
+    /// the other. Joined rather than combined, so a name Windows reads as rooted, such as C:tool, cannot step out of the
+    /// directory. A directory that is no whole path is the walk's to read (<see cref="WholeDirectories"/>), never asked here.
     /// </remarks>
+    /// <param name="name">The name asked.</param>
+    /// <param name="directory">The directory, whole.</param>
+    /// <param name="windows">Whether the file is started on Windows.</param>
+    /// <param name="isExecutable">Whether a candidate file is one this machine would start.</param>
     internal static string? ProgramInDirectory(string name, string directory, bool windows, Func<string, bool> isExecutable)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(isExecutable);
+
+        if (!Path.IsPathFullyQualified(directory))
+        {
+            throw new ArgumentException($"A program is looked for in a whole directory, and '{directory}' is none: the walk of a PATH reads such an entry.", nameof(directory));
+        }
 
         string candidate;
 
@@ -1437,16 +1798,94 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// would otherwise look for it beside its own executable first.
     /// </remarks>
     /// <param name="fileName">The program as the request names it.</param>
-    /// <param name="pathVariable">The PATH the child is given.</param>
+    /// <param name="pathVariable">The PATH the child is given; none where it is unset.</param>
+    /// <param name="startsIn">Reads the directory the child starts in, which a PATH entry that is no whole path is read from.</param>
     /// <exception cref="ExecutableNotFoundException">A name is in none of the PATH directories.</exception>
-    private string ResolveProgram(string fileName, string? pathVariable)
+    private string ResolveProgram(string fileName, string? pathVariable, Func<string?> startsIn)
         => IsPath(fileName)
             ? ProgramAtPath(fileName, _platform.Current == PlatformId.Windows)
-            : ProgramOnPath(fileName, pathVariable, _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable)
+            : ProgramOnPath([fileName], pathVariable, _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable, startsIn)
                 ?? throw new ExecutableNotFoundException(fileName);
 
-    private string? OnPath(string name)
-        => ProgramOnPath(name, Environment.GetEnvironmentVariable(PathVariable), _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable);
+    /// <summary>
+    /// This process's directory, where a child given no working directory starts (<see cref="Context"/>): none where it
+    /// cannot be read - removed under the process standing in it, or closed to it - where an entry of the PATH that is no
+    /// whole path leads nowhere for that child either, and is passed by (<see cref="WholeDirectories"/>).
+    /// </summary>
+    private string? ThisDirectory() => CurrentDirectory.OrNone(() => Context.CurrentDirectory);
+
+    /// <summary>
+    /// Where <paramref name="program"/>, by the first of <paramref name="names"/> a directory holds, is on
+    /// <paramref name="path"/>, for whether a program is there at all: an entry that is no whole path read from where what
+    /// is found will start, <paramref name="startsIn"/>, and passed by where that is not known here
+    /// (<see cref="WholeDirectories"/>) - there, in the first directory that holds it; not established, saying why
+    /// (<see cref="PassedBy"/>), where none does and an entry was passed by; else nowhere. The one verdict of a look for a
+    /// program on a PATH, which every reader of one takes - the runner's look (<see cref="Locate(string)"/>, and given where
+    /// the child starts, <see cref="Locate(string, string)"/>), npm's finder, the survey.
+    /// </summary>
+    /// <param name="program">The program asked for, as the verdict names it.</param>
+    /// <param name="names">The names it is started by, in the order a directory is asked for them; no path.</param>
+    /// <param name="path">The PATH walked; none where it is <see langword="null"/>, unset.</param>
+    /// <param name="windows">Whether the files are started on Windows.</param>
+    /// <param name="isExecutable">Whether a candidate file is one this machine would start.</param>
+    /// <param name="startsIn">
+    /// Reads the directory what is found will start in (<see cref="WholeDirectories"/>); <see langword="null"/> where that
+    /// is not known here.
+    /// </param>
+    internal static ProgramLocation Located(string program, IReadOnlyList<string> names, string? path, bool windows, Func<string, bool> isExecutable, Func<string?>? startsIn = null)
+        => ProgramOnPath(names, path, windows, isExecutable, startsIn) is { } found ? new ProgramLocation(program, ProgramFound.OnPath, found)
+            : PassedBy(path, startsIn) is { } why ? new ProgramLocation(program, ProgramFound.Unreadable, Reason: why)
+            : new ProgramLocation(program, ProgramFound.Nowhere);
+
+    /// <summary>
+    /// Every copy of a program started by <paramref name="names"/> on <paramref name="path"/>, in the order a walk finds
+    /// them (<see cref="ProgramsOnPath"/>), whose starts are not known here - and why a place a copy could be was not looked
+    /// in (<see cref="PassedBy"/>), said even where copies were found: a copy there may be the one a reader is after.
+    /// </summary>
+    /// <param name="names">The names, in the order a directory is asked for them; no path.</param>
+    /// <param name="path">The PATH walked; none where it is <see langword="null"/>, unset.</param>
+    /// <param name="windows">Whether the files are started on Windows.</param>
+    /// <param name="isExecutable">Whether a candidate file is one this machine would start.</param>
+    internal static ProgramCopies CopiesOnPath(IReadOnlyList<string> names, string? path, bool windows, Func<string, bool> isExecutable)
+        => new([.. ProgramsOnPath(names, path, windows, isExecutable, startsIn: null)], PassedBy(path, startsIn: null));
+
+    /// <summary>
+    /// Why a walk of <paramref name="path"/> for a program whose start is not known here, finding it in none of its whole
+    /// directories, does not show it missing: the entries it lists that are no whole path, each read from where a command
+    /// that finds a program there starts, passed by (<see cref="WholeDirectories"/>) - each named once, as the PATH holds
+    /// it (an empty one as empty, never as the directory it means), in the PATH's order - and what to do: make it a whole
+    /// path or remove it; <see langword="null"/> where it lists none. Said only through <see cref="Located"/> and
+    /// <see cref="CopiesOnPath"/>, whose readers carry it as it is: a refusal, npm's finder, the survey and
+    /// <c>install-missing-tools</c>'s stop.
+    /// </summary>
+    /// <param name="path">The PATH walked; none where it is <see langword="null"/>, unset.</param>
+    /// <param name="startsIn">Reads the directory the walk's find starts in, as the walk was given it; <see langword="null"/> where that is not known here.</param>
+    private static string? PassedBy(string? path, Func<string?>? startsIn)
+    {
+        var passed = WholeDirectories(path, startsIn)
+            .Where(entry => entry.PassedBy)
+            .Select(entry => entry.Entry)
+            .Distinct(StringComparer.Ordinal)
+            .Select(EntrySaid)
+            .ToList();
+
+        return passed.Count switch
+        {
+            0 => null,
+            1 => $"the PATH's entry {passed[0]} is no whole path, which a command reads from the directory it starts in, not known here: "
+                + "make it a whole path or remove it from the PATH",
+            _ => $"the PATH's entries {string.Join(", ", passed)} are no whole path, which a command reads from the directory it starts in, not "
+                + "known here: make each a whole path or remove it from the PATH",
+        };
+    }
+
+    /// <summary>
+    /// A PATH's entry as a reason names it: as the PATH holds it (<see cref="PathEntry.Entry"/>), quotes and all, so the person
+    /// reading finds it there - an empty one as <c>'' (empty)</c>, never as the directory it means. The one naming of an
+    /// entry, every reason's that names one: a look's (<see cref="PassedBy"/>) and a set-up's confinement's.
+    /// </summary>
+    /// <param name="entry">The entry, as the PATH holds it.</param>
+    internal static string EntrySaid(string entry) => entry.Length == 0 ? "'' (empty)" : $"'{entry}'";
 
     /// <inheritdoc cref="StartFailure(string, string, Win32Exception, string?, bool)"/>
     private ProgramStartException StartFailure(string requested, string resolved, Win32Exception exception, string? workingDirectory)
@@ -1481,7 +1920,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         if (!missing)
         {
-            return new ProgramStartException(requested, $"'{resolved}' could not be started: {exception.Message}", exception);
+            return new ProgramStartException(requested, $"'{resolved}' could not be started: {ReportText.Sentence(exception.Message)}", exception);
         }
 
         return File.Exists(resolved)
@@ -1503,12 +1942,26 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         => new(fileName, $"'{fileName}' could not be started: the working directory '{workingDirectory}' does not exist.", innerException);
 
     /// <summary>
-    /// The file Windows starts for <paramref name="name"/>: the name itself when it has an extension, and
-    /// otherwise the name with <c>.exe</c>, the one extension CreateProcess adds. A batch file is never
-    /// found for a bare name: cmd.exe would parse its arguments a second time, so they would not arrive as
-    /// they were passed.
+    /// The file Windows starts for <paramref name="name"/>, a name or a path, read as Windows reaches a file by it: the
+    /// program's own name - its last segment - with its trailing dots and spaces and an NTFS stream's suffix gone
+    /// (<see cref="Agents.Policy.WindowsNames.Trimmed"/>: <c>cmake.exe.</c> is <c>cmake.exe</c>, as the allow-list reads the
+    /// step that names it, <c>ProgramTable.Starts</c>), each directory before it as written (<c>C:\tools \cmake.exe</c>),
+    /// left to the path's own reading (<see cref="ProgramAtPath"/>'s <see cref="Path.GetFullPath(string)"/>), never the
+    /// name's trim, which Windows gives a path's last segment alone; and a path behind the prefix that turns Windows' reading of it off
+    /// (<see cref="PlatformPaths.IsWindowsVerbatim"/>: <c>\\?\</c>, <c>\??\</c>) as written, whole - then itself when its
+    /// name has an extension, and otherwise with <c>.exe</c>, the one extension CreateProcess adds. A batch file is never
+    /// found for a bare name: cmd.exe would parse its arguments a second time, so they would not arrive as they were passed.
     /// </summary>
-    internal static string WithWindowsExtension(string name) => Path.HasExtension(name) ? name : name + ".exe";
+    /// <param name="name">The program, by its name or its path.</param>
+    internal static string WithWindowsExtension(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        var named = name.LastIndexOfAny(['\\', '/']) + 1;
+        var reached = PlatformPaths.IsWindowsVerbatim(name) ? name : name[..named] + Agents.Policy.WindowsNames.Trimmed(name[named..]);
+
+        return Path.HasExtension(reached.AsSpan(named)) ? reached : reached + ".exe";
+    }
 
     /// <summary>
     /// One stream of a child, read to its end from the moment this is made, keeping the text exactly as the child wrote
@@ -1579,6 +2032,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         private bool _taken;
         private bool _linesEnded;
 
+        /// <summary>Whether a last line with no line feed after it is dropped rather than handed on.</summary>
+        private readonly bool _dropsUnended;
+
         /// <summary>Starts reading <paramref name="stream"/>.</summary>
         /// <param name="stream">The child's stream, as the process gives it.</param>
         /// <param name="decoding">How its bytes are read as text.</param>
@@ -1588,8 +2044,10 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         /// <param name="cut">Where a line past the longest string is cut, or <see langword="null"/>.</param>
         /// <param name="pieced">Told of each line handed on in pieces, or <see langword="null"/>.</param>
         /// <param name="log">Where every character is written as it arrives, or <see langword="null"/>.</param>
-        public StreamCapture(Stream stream, StreamDecoding decoding, Lock gate, Action<string>? onLine, StreamKept kept, Func<string, int>? cut, Action? pieced, string? log)
-            : this(PipeBytes.Unbuffered(stream ?? throw new ArgumentNullException(nameof(stream))), PipeBytes.Handle(stream), decoding, gate, onLine, kept, cut, pieced, log)
+        /// <param name="dropsUnended">Whether a last line with no line feed after it is dropped (<see cref="ProcessRequest.DropsUnendedLastLine"/>).</param>
+        /// <param name="bytesTo">Where its bytes are written on as they arrive, none read as text (<see cref="ProcessRequest.StandardOutputTo"/>), or <see langword="null"/>.</param>
+        public StreamCapture(Stream stream, StreamDecoding decoding, Lock gate, Action<string>? onLine, StreamKept kept, Func<string, int>? cut, Action? pieced, string? log, bool dropsUnended = false, Stream? bytesTo = null)
+            : this(PipeBytes.Unbuffered(stream ?? throw new ArgumentNullException(nameof(stream))), PipeBytes.Handle(stream), decoding, gate, onLine, kept, cut, pieced, log, dropsUnended, bytesTo)
         {
         }
 
@@ -1603,7 +2061,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         /// <param name="cut">Where a line past the longest string is cut, or <see langword="null"/>.</param>
         /// <param name="pieced">Told of each line handed on in pieces, or <see langword="null"/>.</param>
         /// <param name="log">Where every character is written as it arrives, or <see langword="null"/>.</param>
-        internal StreamCapture(Stream read, System.Runtime.InteropServices.SafeHandle? pipe, StreamDecoding decoding, Lock gate, Action<string>? onLine, StreamKept kept, Func<string, int>? cut, Action? pieced, string? log)
+        /// <param name="dropsUnended">Whether a last line with no line feed after it is dropped (<see cref="ProcessRequest.DropsUnendedLastLine"/>).</param>
+        /// <param name="bytesTo">Where its bytes are written on as they arrive, none read as text (<see cref="ProcessRequest.StandardOutputTo"/>), or <see langword="null"/>.</param>
+        internal StreamCapture(Stream read, System.Runtime.InteropServices.SafeHandle? pipe, StreamDecoding decoding, Lock gate, Action<string>? onLine, StreamKept kept, Func<string, int>? cut, Action? pieced, string? log, bool dropsUnended = false, Stream? bytesTo = null)
         {
             ArgumentNullException.ThrowIfNull(read);
             ArgumentNullException.ThrowIfNull(decoding);
@@ -1616,6 +2076,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             _whole = tail ? null : new StringBuilder();
             _end = tail ? new StreamTail(TailLength) : null;
             _lines = onLine is null ? null : new LineSplitter(Hand, cutting ? LongestLineHandedOn : null, cutting ? cut : null, pieced: cutting ? pieced : null);
+            _dropsUnended = dropsUnended;
             _pipe = new LookedPipe(read, pipe);
 
             if (log is not null)
@@ -1624,14 +2085,16 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 {
                     _log = new StreamWriter(log, append: false, Utf8NoBom);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     // Raised once the child has gone, as a handler's failure is: the stream is still read to its end.
                     _failed = ExceptionDispatchInfo.Capture(ex);
                 }
             }
 
-            Reading = ReadAsync(new StreamReader(_pipe, decoding.Encoding, decoding.Marks, OutputBuffer, leaveOpen: true));
+            Reading = bytesTo is null
+                ? ReadAsync(new StreamReader(_pipe, decoding.Encoding, decoding.Marks, OutputBuffer, leaveOpen: true))
+                : CarryAsync(bytesTo);
         }
 
         /// <summary>
@@ -1706,6 +2169,40 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             }
         }
 
+        /// <summary>
+        /// Writes each read of the stream on to <paramref name="bytesTo"/> as it arrives, byte for byte, keeping nothing: a
+        /// write it refuses - a full disk - is written to no more and raised once the child has gone, the stream still read to
+        /// its end, so the child is never held on a full pipe.
+        /// </summary>
+        private async Task CarryAsync(Stream bytesTo)
+        {
+            var buffer = new byte[ReadBufferSize];
+            int read;
+
+            while ((read = await _pipe.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
+            {
+                lock (_gate)
+                {
+                    if (_taken)
+                    {
+                        return;
+                    }
+
+                    if (_failed is null)
+                    {
+                        try
+                        {
+                            bytesTo.Write(buffer, 0, read);
+                        }
+                        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                        {
+                            _failed = ExceptionDispatchInfo.Capture(ex);
+                        }
+                    }
+                }
+            }
+        }
+
         /// <summary>Writes what arrived to the log, where there is one; a log that cannot be written is raised once the child has gone.</summary>
         private void Logged(ReadOnlySpan<char> arrived)
         {
@@ -1718,7 +2215,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             {
                 _log.Write(arrived);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 _failed ??= ExceptionDispatchInfo.Capture(ex);
                 CloseLog();
@@ -1732,7 +2229,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             {
                 _log?.Flush();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 _failed ??= ExceptionDispatchInfo.Capture(ex);
             }
@@ -1746,7 +2243,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             {
                 _log?.Dispose();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 _failed ??= ExceptionDispatchInfo.Capture(ex);
             }
@@ -1754,13 +2251,24 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             _log = null;
         }
 
-        /// <summary>Hands on the last line, once, whichever of the stream's end and the taking comes first.</summary>
+        /// <summary>
+        /// Hands on the last line, once, whichever of the stream's end and the taking comes first - or drops it, where a last
+        /// line with no line feed after it is one cut short (<see cref="ProcessRequest.DropsUnendedLastLine"/>).
+        /// </summary>
         private void EndLines()
         {
             if (!_linesEnded)
             {
                 _linesEnded = true;
-                _lines?.End();
+
+                if (_dropsUnended)
+                {
+                    _lines?.Drop();
+                }
+                else
+                {
+                    _lines?.End();
+                }
             }
         }
 
@@ -1897,22 +2405,53 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     internal sealed record Captured(string Text, ExceptionDispatchInfo? Failed);
 
     /// <summary>
-    /// Raises what the line handlers raised: nothing where neither failed; the failure where one did, or where both raised
-    /// the same - of one type, saying one thing, as one reason met on each stream does; and both together where they
-    /// differ, since one said and the other lost would send whoever reads it after half the trouble.
+    /// What the line handlers raised, each to be said: none where neither failed; the failure where one did, or where both
+    /// raised the same - of one type, saying one thing, as one reason met on each stream does; and both where they differ,
+    /// since one said and the other lost would send whoever reads it after half the trouble.
     /// </summary>
     /// <param name="output">What the output's handler raised, or <see langword="null"/>.</param>
     /// <param name="error">What the error output's handler raised, or <see langword="null"/>.</param>
-    private static void RaiseHandlerFailures(ExceptionDispatchInfo? output, ExceptionDispatchInfo? error)
+    private static ExceptionDispatchInfo[] HandlerFailures(ExceptionDispatchInfo? output, ExceptionDispatchInfo? error)
     {
         if (output is { SourceException: var first } && error is { SourceException: var second }
             && (first.GetType() != second.GetType() || !string.Equals(first.Message, second.Message, StringComparison.Ordinal)))
         {
-            throw new AggregateException("The handlers of both the output and the error output failed.", first, second);
+            return [output, error];
         }
 
-        (output ?? error)?.Throw();
+        return (output ?? error) is { } one ? [one] : [];
     }
+
+    /// <summary>
+    /// Raises what the line handlers raised (<see cref="HandlerFailures"/>), where the run ended otherwise than at its
+    /// caller's stop: one as it was raised, and two together by the one maker of several raised together
+    /// (<see cref="KnownCauses.Together"/>), so what they come to is read as every other end met beside another is: a
+    /// failure of a file on each - a full disk, a pipe that closed - ends in a file failure's code, both said, and a defect
+    /// among them is raised together with the other, read as the defect it is.
+    /// </summary>
+    /// <param name="failed">What the handlers raised.</param>
+    private static void RaiseHandlerFailures(ExceptionDispatchInfo[] failed)
+    {
+        if (failed.Length > 1)
+        {
+            throw KnownCauses.Together([.. failed.Select(each => each.SourceException)]);
+        }
+
+        failed.FirstOrDefault()?.Throw();
+    }
+
+    /// <summary>
+    /// Raises <paramref name="stop"/>, the stop of a run its caller gave up on, with what the line handlers raised
+    /// (<paramref name="failed"/>) said after it: the stop alone where none failed, else the stop first and each failure
+    /// beside it, raised together by the one maker of several raised together (<see cref="KnownCauses.Together"/>) - so the
+    /// run ends as a stop does, every failure said, the stop read back by whoever reads the end it began as
+    /// (<see cref="KnownCauses.FirstEnd"/>), what it could not reach or end with it.
+    /// </summary>
+    /// <param name="stop">The caller's stop.</param>
+    /// <param name="failed">What the handlers raised.</param>
+    [DoesNotReturn]
+    private static void StopBeside(ProcessStoppedException stop, ExceptionDispatchInfo[] failed)
+        => throw (failed.Length == 0 ? stop : KnownCauses.Together([stop, .. failed.Select(each => each.SourceException)]));
 
     /// <summary>
     /// Writes a child's whole input, then closes it when <paramref name="close"/> is set, which is how the
@@ -1922,8 +2461,12 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// Written on a thread of its own: a writer writes as it makes what it writes, for as long as the child takes to read
     /// it. An input that could not be written whole is closed whatever <paramref name="close"/> says - a child holding its
     /// input open waits for the rest of it, which would never come - and what stopped it, where that was not the child
-    /// ceasing to read, is raised once the child has gone. An input held open is then written <paramref name="beat"/> and
-    /// <paramref name="lines"/>, where they are given, until <paramref name="exited"/> says the child has gone.
+    /// ceasing to read, is raised once the child has gone: the system's abort of a write among it
+    /// (<see cref="KnownCauses.FileFailure"/>), which says nothing of the child - unless the child is already ended or in its
+    /// exit, whose result is kept as that of one that ceased to read. An input held open is then written
+    /// <paramref name="beat"/> and <paramref name="lines"/>, where they are given, until <paramref name="exited"/> says the
+    /// child has gone - or the lines end (<see cref="ChildLines.End"/>), when it is closed after the last of them, so the
+    /// child reads its end.
     /// </remarks>
     /// <param name="writer">The child's input.</param>
     /// <param name="input">What is written to it, or <see langword="null"/> where nothing is.</param>
@@ -1933,12 +2476,14 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// <param name="going">Whether the child is ended or in its exit, as the system says it the moment it is asked (<see cref="ProcessGoing"/>).</param>
     /// <param name="exited">Cancelled once the child has been seen to exit.</param>
     /// <returns>
-    /// Why the beat, or a line, could not be written while the child was still running, or <see langword="null"/> where
-    /// each could. The input is closed then, nothing more being written to it; and the reason is handed back, because a
-    /// beat that fails without a word leaves whoever started the child with nothing to say why its far end gave this
-    /// process up.
+    /// Why the beat, or a line, could not be written while the child was still running - the first that could not - or
+    /// <see langword="null"/> where each could. Where the child no longer takes its input, nothing more is written to it and
+    /// it is closed, which is said beside why (<see cref="BeatLoss.Ended"/>); where the system aborted or denied the one
+    /// write, the next go on after it. The reason is handed back,
+    /// because a beat that fails without a word leaves whoever started the child with nothing to say why its far end gave
+    /// this process up.
     /// </returns>
-    private static async Task<string?> WriteInputAsync(
+    internal static async Task<BeatLoss?> WriteInputAsync(
         StreamWriter writer,
         ChildInput? input,
         bool close,
@@ -1948,7 +2493,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         CancellationToken exited)
     {
         var whole = false;
-        string? beatLost = null;
+        BeatLoss? beatLost = null;
+        var linesEnded = false;
 
         try
         {
@@ -1962,7 +2508,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
             if (!close && (beat is not null || lines is not null))
             {
-                beatLost = await GoOnAsync(writer.BaseStream, beat, lines, going, exited).ConfigureAwait(false);
+                (beatLost, linesEnded) = await GoOnAsync(writer.BaseStream, beat, lines, going, exited).ConfigureAwait(false);
             }
         }
         catch (IOException)
@@ -1970,9 +2516,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             // The child stopped reading, typically by exiting without needing all of it. What it
             // did is reported by its exit code and its output, not by the pipe it left behind.
         }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // The system aborted or denied a write, which says nothing of the child, so it is asked of the system. One
+            // ended, or in its exit, is reported as one that stopped reading is; one still running was given less than it
+            // was to be, and what it makes of that is no result.
+            if (!going())
+            {
+                throw;
+            }
+        }
         finally
         {
-            if (close || !whole || beatLost is not null)
+            if (close || !whole || beatLost is not null || linesEnded)
             {
                 CloseQuietly(writer);
             }
@@ -1982,12 +2538,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     }
 
     /// <summary>
-    /// Writes to <paramref name="input"/>, until <paramref name="exited"/>, <paramref name="beat"/> each time its interval
-    /// passes and each of <paramref name="lines"/> as it comes, a whole line at a time.
+    /// Writes to <paramref name="input"/>, until <paramref name="exited"/> or <paramref name="lines"/> end, <paramref name="beat"/>
+    /// each time its interval passes and each of <paramref name="lines"/> as it comes, a whole line at a time.
     /// </summary>
-    /// <returns>Why one could not be written to a child that was still running, or <see langword="null"/> where every one was.</returns>
-    private static async Task<string?> GoOnAsync(Stream input, InputBeat? beat, ChildLines? lines, Func<bool> going, CancellationToken exited)
+    /// <returns>
+    /// Why the first that could not be written to a child that was still running could not, and whether the child took no
+    /// more, or <see langword="null"/> where every one was written; and whether the lines ended, after the last of them was
+    /// written, so the input is to be closed.
+    /// </returns>
+    private static async Task<(BeatLoss? Lost, bool LinesEnded)> GoOnAsync(Stream input, InputBeat? beat, ChildLines? lines, Func<bool> going, CancellationToken exited)
     {
+        BeatLoss? lost = null;
+        var cut = false;
+
         try
         {
             var due = beat is null ? null : Task.Delay(beat.Every, exited);
@@ -1999,7 +2562,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
                 if (next is not null && (due is null || await Task.WhenAny(next, due).ConfigureAwait(false) == next))
                 {
-                    line = await next.ConfigureAwait(false);
+                    if (await next.ConfigureAwait(false) is not { } written)
+                    {
+                        // The lines have ended: nothing more is written, its beat neither, and the child reads its input's end.
+                        return (lost, true);
+                    }
+
+                    line = written;
                     next = lines!.NextAsync(exited);
                 }
                 else
@@ -2011,22 +2580,37 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
                 try
                 {
-                    await input.WriteAsync(Utf8NoBom.GetBytes(line + "\n"), exited).ConfigureAwait(false);
+                    // What the input took of a line whose write was cut short is ended first, by a space and the line's end:
+                    // a line of its own, which no reader of whole lines takes for the one lost, or runs into the next.
+                    await input.WriteAsync(Utf8NoBom.GetBytes((cut ? " \n" : string.Empty) + line + "\n"), exited).ConfigureAwait(false);
                     await input.FlushAsync(exited).ConfigureAwait(false);
+                    cut = false;
                 }
                 catch (IOException ex)
                 {
                     // Its input no longer takes anything: whatever held it has closed it. Asked of the system now, and never
                     // waited on: a child whose input closed with its exit is already marked as exiting, and lost no beat;
                     // one that closed its input and runs on has stopped hearing this process.
-                    return going() ? null : ex.Message;
+                    return (going() ? lost : new BeatLoss(lost?.Why ?? ex.Message, Ended: true), false);
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    // The system aborted or denied this one write, which says nothing of the child: asked of the system as
+                    // above. A child still running lost this line, which is said, and is written the next ones as they come.
+                    if (going())
+                    {
+                        return (lost, false);
+                    }
+
+                    lost ??= new BeatLoss(ex.Message, Ended: false);
+                    cut = true;
                 }
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        catch (Exception ex) when (KnownCauses.Stop(ex) || ex is ObjectDisposedException)
         {
             // The child has gone, and its input with it.
-            return null;
+            return (lost, false);
         }
     }
 
@@ -2036,9 +2620,17 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         {
             writer.Close();
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // Closing flushes, and the pipe can already be gone because the child exited.
+            // Closing flushes, and the pipe can already be gone because the child exited; it is closed whatever the flush met.
         }
     }
 }
+
+/// <summary>
+/// A directory a PATH lists, as the walk of a PATH reads it (<see cref="ProcessRunner.WholeDirectories"/>).
+/// </summary>
+/// <param name="Entry">The entry, as the PATH holds it - quotes and all, an empty one empty - not the directory it means, which a reason names it by (<see cref="ProcessRunner.EntrySaid"/>).</param>
+/// <param name="Whole">The directory it leads to, whole; none where it is passed by or is no path at all.</param>
+/// <param name="PassedBy">Whether it is no whole path and where the program found starts is not known or cannot be read, so it is passed by.</param>
+internal readonly record struct PathEntry(string Entry, string? Whole, bool PassedBy);

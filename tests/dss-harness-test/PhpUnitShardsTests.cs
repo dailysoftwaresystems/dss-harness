@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -186,7 +187,7 @@ public sealed class PhpUnitShardsTests : IDisposable
 
     /// <summary>A command whose own filter or reports could not be each shard's, or that cannot be given one, is refused before anything is built; any other is not.</summary>
     [Theory]
-    [InlineData("vendor\\bin\\phpunit.bat", "'vendor\\bin\\phpunit.bat' is a batch file, whose arguments cmd.exe reads again, and each shard's '--filter' holds what cmd reads as its own: start PHP, and give it the path of PHPUnit or of Composer")]
+    [InlineData("vendor\\bin\\phpunit.bat", null)]
     [InlineData("composer|ends|--|unit", "its composer.json script ends with '--testsuite', which takes what follows it: give it its value there")]
     [InlineData("composer|filters", "its composer.json script gives '--filter', which each shard is given its own of, and PHPUnit takes it once: give it in args, after '--'")]
     [InlineData("composer|reports", "its composer.json script gives '--log-junit', which each shard is given its own of, and PHPUnit takes it once: give it in args, after '--'")]
@@ -313,7 +314,7 @@ public sealed class PhpUnitShardsTests : IDisposable
             File.WriteAllText(path, log);
         }
 
-        return new ShardRun(new TestCommand("phpunit", [], new Dictionary<string, string>()), results) { About = [path, "App\\\\CartTest"] };
+        return new ShardRun(new TestCommand("phpunit", [], new EnvironmentVariables()), results) { About = [path, "App\\\\CartTest"] };
     }
 
     private SplitTests Tests(string command, Answers? answers = null)

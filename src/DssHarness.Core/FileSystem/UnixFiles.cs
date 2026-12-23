@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using static DssHarness.Core.Platform.UnixErrors;
+using static DssHarness.Core.Platform.UnixFileTypes;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -14,41 +16,12 @@ namespace DssHarness.Core.FileSystem;
 /// listing of a directory (<c>SystemNative_OpenDir</c>, <c>SystemNative_ReadDir</c>, <c>SystemNative_CloseDir</c>: three
 /// exports of <c>libSystem.Native</c> as its <c>entrypoints.c</c> names them at release/10.0, commit
 /// <c>bc2f6acd3e876a7cf1fdb35750f674fa1fa8ad3f</c>), and its table of error numbers; on macOS, which has no link of a
-/// descriptor to stat a name below, by the C library's <c>fstatat</c>.
+/// descriptor to stat a name below, by the C library's <c>fstatat</c>, and the name its volume keeps for one by its
+/// <c>getattrlistat</c>.
 /// </summary>
 [UnsupportedOSPlatform("windows")]
 internal static class UnixFiles
 {
-    /// <summary>S_IFMT: the bits of a mode that say a file's type.</summary>
-    private const int TypeBits = 0xF000;
-
-    /// <summary>S_IFREG: a regular file.</summary>
-    private const int RegularFile = 0x8000;
-
-    /// <summary>S_IFDIR: a directory, which an open refuses rather than waits on.</summary>
-    private const int Directory = 0x4000;
-
-    /// <summary>S_IFLNK: a link.</summary>
-    private const int LinkType = 0xA000;
-
-    /// <summary>ENOENT, the same on every system: nothing is there.</summary>
-    private const int NoSuchEntry = 2;
-
-    /// <summary>
-    /// EINVAL and ENOTDIR, the same on every system: what a link was read of is none, or a name on the way to it is no
-    /// directory - with <see cref="NoSuchEntry"/>, the system's word that no link is there.
-    /// </summary>
-    private const int NotALink = 22, NotADirectory = 20;
-
-    /// <summary>EACCES, the same on every system, as EPERM (<see cref="NotPermitted"/>) is: this process may not look there.</summary>
-    private const int NoAccess = 13;
-
-    /// <summary>
-    /// ENAMETOOLONG, as each system numbers it: the path, a name in it, or what a link on its way says with the rest of it, is
-    /// longer than the system takes.
-    /// </summary>
-    private static readonly int NameTooLong = OperatingSystem.IsMacOS() ? 63 : 36;
-
     /// <summary>FILESTATUS_FLAGS_HAS_BIRTHTIME: System.Native's status holds a time of birth.</summary>
     private const int HasBirthTime = 1;
 
@@ -61,32 +34,51 @@ internal static class UnixFiles
     /// </summary>
     private const int HandleRoom = 128;
 
-    /// <summary>EOVERFLOW, Linux's on every architecture .NET runs on: the handle needs more room than it was given, and says how much.</summary>
-    private const int Overflow = 75;
-
-    /// <summary>
-    /// EOPNOTSUPP, ENOSYS and EPERM, Linux's on every architecture .NET runs on: the file system names its files by no handle,
-    /// the kernel has no such call, or a filter of calls - a container's - refuses it.
-    /// </summary>
-    private const int NoHandles = 95, NoSuchCall = 38, NotPermitted = 1;
-
     /// <summary>The size of macOS's struct stat of 64-bit inodes.</summary>
     private const int MacStatSize = 144;
 
     /// <summary>AT_SYMLINK_NOFOLLOW, as macOS spells it.</summary>
     private const int MacNoFollow = 0x20;
 
+    /// <summary>The size of macOS's struct attrlist: its count of bitmaps and a word kept, then its five bitmaps.</summary>
+    private const int MacAttributeListSize = 24;
+
+    /// <summary>ATTR_BIT_MAP_COUNT: how many bitmaps a struct attrlist holds.</summary>
+    private const ushort MacAttributeBitmaps = 5;
+
+    /// <summary>ATTR_CMN_NAME: the name an entry is kept by, among its common attributes.</summary>
+    private const uint MacCommonName = 0x1;
+
+    /// <summary>FSOPT_NOFOLLOW: an entry that is a link asked about as itself.</summary>
+    private const ulong MacAttributesNoFollow = 0x1;
+
+    /// <summary>
+    /// Room for an answer of a name alone: its length, the name's reference, and the name's bytes ended by a NUL - as many as
+    /// the longest name macOS keeps, 255 UTF-16 code units, takes in UTF-8, three bytes each at most.
+    /// </summary>
+    private const int MacNameRoom = 4 + 8 + (255 * 3) + 1;
+
     /// <summary>EAGAIN in System.Native's own numbering, the one every system's number is turned into: EWOULDBLOCK, which is EAGAIN.</summary>
     private const int WouldBlockError = 0x10006;
+
+    /// <summary>EEXIST in System.Native's own numbering.</summary>
+    private const int ExistsError = 0x10014;
+
+    /// <summary>EPERM in System.Native's own numbering: what Linux's <c>link</c> answers on a file system that keeps no second name for a file.</summary>
+    private const int NotPermittedError = 0x10042;
+
+    /// <summary>ENOTSUP in System.Native's own numbering: what macOS's <c>link</c> answers on such a file system.</summary>
+    private const int NotSupportedError = 0x1003D;
 
     /// <summary>O_RDONLY, O_NONBLOCK, O_NOCTTY and O_CLOEXEC, as each system spells them: an open that never waits on a pipe.</summary>
     private static readonly int ReadNotWaiting = OperatingSystem.IsMacOS() ? 0x4 | 0x20000 | 0x1000000 : 0x800 | 0x100 | 0x80000;
 
     /// <summary>
-    /// O_EVTONLY, O_NONBLOCK and O_CLOEXEC, as macOS spells them: an open that reads nothing, keeps no volume from being
-    /// unmounted, and never waits on a pipe.
+    /// An open that reads nothing of what it opens, only names it, and never waits on a pipe: on macOS O_EVTONLY, O_NONBLOCK
+    /// and O_CLOEXEC, which keep no volume from being unmounted; on Linux O_PATH and O_CLOEXEC, a descriptor that stands for
+    /// a place alone (open(2)).
     /// </summary>
-    private const int ForEventsNotWaiting = 0x8000 | 0x4 | 0x1000000;
+    private static readonly int ToNameAlone = OperatingSystem.IsMacOS() ? 0x8000 | 0x4 | 0x1000000 : 0x200000 | 0x80000;
 
     /// <summary>PATH_MAX, as each system spells it: the bytes of the longest path a call takes, the one that ends it among them.</summary>
     internal static readonly int LongestPath = OperatingSystem.IsMacOS() ? 1024 : 4096;
@@ -146,14 +138,15 @@ internal static class UnixFiles
     }
 
     /// <summary>
-    /// What a link that could not be read at <paramref name="path"/> says: none where the system says none is there;
-    /// otherwise why it was not read, raised (<see cref="LinkBytesOf"/>).
+    /// What a link that could not be read at <paramref name="path"/> says: none where the system says none is there -
+    /// nothing there, what was read is no link, or a name on the way to it is no directory; otherwise why it was not read,
+    /// raised (<see cref="LinkBytesOf"/>).
     /// </summary>
     /// <param name="error">The system's error number.</param>
     /// <param name="path">The path.</param>
     private static byte[]? Unread(int error, string path)
     {
-        if (error is NoSuchEntry or NotALink or NotADirectory)
+        if (error is NoSuchEntry or Invalid or NotADirectory)
         {
             return null;
         }
@@ -169,12 +162,12 @@ internal static class UnixFiles
             throw new UnauthorizedAccessException($"This process may not look up '{path}', so whether a link is there cannot be told.");
         }
 
-        throw new IOException($"Whether a link is at '{path}' cannot be told: {Marshal.GetPInvokeErrorMessage(error)}", error);
+        throw new IOException($"Whether a link is at '{path}' cannot be told: {Said(error)}", error);
     }
 
     /// <summary>
-    /// Opens what is at <paramref name="path"/> on macOS, its links followed, for it to be named and nothing of it read:
-    /// a directory, a file or a pipe, on which it never waits.
+    /// Opens what is at <paramref name="path"/> on macOS or Linux, its links followed, for it to be named and nothing of it
+    /// read: a directory, a file or a pipe, on which it never waits.
     /// </summary>
     /// <param name="path">A path.</param>
     /// <exception cref="FileNotFoundException">Nothing is there.</exception>
@@ -184,7 +177,7 @@ internal static class UnixFiles
     /// <exception cref="ArgumentException">It holds a NUL.</exception>
     public static SafeFileHandle OpenToName(string path)
     {
-        var descriptor = Open(Told(path), ForEventsNotWaiting);
+        var descriptor = Open(Told(path), ToNameAlone);
 
         return descriptor < 0 ? throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path) : new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
     }
@@ -198,19 +191,21 @@ internal static class UnixFiles
     /// <param name="number">The error number.</param>
     public static bool WouldBlock(int number) => ConvertErrorPlatformToPal(number) == WouldBlockError;
 
-    /// <summary>A file's type, by the type's bits of its mode, as a refusal says it.</summary>
-    /// <param name="type">The type's bits.</param>
-    public static string TypeOf(int type) => type switch
-    {
-        RegularFile => "a regular file",
-        Directory => "a directory",
-        0x1000 => "a pipe",
-        0x2000 => "a character device",
-        0x6000 => "a block device",
-        0xA000 => "a link",
-        0xC000 => "a socket",
-        _ => "no regular file",
-    };
+    /// <summary>
+    /// Whether <paramref name="number"/> - this system's own error number, as .NET raises it for the <see cref="IOException"/>
+    /// of a refused create (its <see cref="Exception.HResult"/>) - is EEXIST: an open that makes the file or fails found
+    /// something there. Read by the runtime's own table, as <see cref="WouldBlock"/> is.
+    /// </summary>
+    /// <param name="number">The error number.</param>
+    public static bool Exists(int number) => ConvertErrorPlatformToPal(number) == ExistsError;
+
+    /// <summary>
+    /// Whether <paramref name="number"/> - this system's own error number, as <see cref="Link"/> raises it (its
+    /// <see cref="Exception.HResult"/>) - says the file system keeps no second name for a file: EPERM, as Linux answers on
+    /// exFAT or FAT, or ENOTSUP, as macOS does. Read by the runtime's own table, as <see cref="WouldBlock"/> is.
+    /// </summary>
+    /// <param name="number">The error number.</param>
+    public static bool LinksRefused(int number) => ConvertErrorPlatformToPal(number) is NotPermittedError or NotSupportedError;
 
     /// <summary>The mode of what <paramref name="handle"/> is open on, its type's bits among it; null where it could not be read, the error in <see cref="Marshal.GetLastPInvokeError"/>.</summary>
     /// <param name="handle">An open descriptor.</param>
@@ -240,14 +235,17 @@ internal static class UnixFiles
 
     /// <summary>What tells what <paramref name="handle"/> is open on from every other file this machine holds or held (<see cref="Identity"/>), read by the handle.</summary>
     /// <param name="handle">An open descriptor.</param>
-    /// <param name="path">What it is open on, as a fault names it.</param>
+    /// <param name="path">What it is open on, as a fault names it: its text made only where one does.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not ask it.</exception>
     /// <exception cref="IOException">It could not be asked.</exception>
-    public static byte[] HeldIdentity(SafeFileHandle handle, string path)
+    public static byte[] HeldIdentity(SafeFileHandle handle, WalkedPath path)
     {
-        var (device, inode) = IdentityOf(handle, path);
+        if (FStat(handle, out var status) != 0)
+        {
+            throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path.Text);
+        }
 
-        return Generational(Identity(device, inode), handle, string.Empty, path) ?? throw UnixHeld.Failed(NoSuchEntry, path);
+        return Generational(Identity(status.Device, status.Inode), handle, string.Empty, path) ?? throw UnixHeld.Failed(NoSuchEntry, path.Text);
     }
 
     /// <summary>
@@ -257,10 +255,10 @@ internal static class UnixFiles
     /// </summary>
     /// <param name="parent">A directory's descriptor.</param>
     /// <param name="name">One name in it.</param>
-    /// <param name="path">The entry, as a fault names it.</param>
+    /// <param name="path">The entry, as a fault names it: its text made only where one does.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
     /// <exception cref="IOException">It could not be looked up.</exception>
-    public static byte[]? EntryIdentityAt(SafeFileHandle parent, string name, string path)
+    public static byte[]? EntryIdentityAt(SafeFileHandle parent, string name, WalkedPath path)
         => EntryAt(parent, name, path) is { } entry ? Generational(entry.Identity, parent, name, path) : null;
 
     /// <summary>
@@ -284,8 +282,8 @@ internal static class UnixFiles
         {
             var error = Marshal.GetLastPInvokeError();
 
-            // A socket refuses an open of its own (ENXIO): said as one, as a stat would say it.
-            throw error == 6 ? new IOException($"'{path}' is a socket, which is no file to read") : UnixHeld.Failed(error, path);
+            // A socket refuses an open of its own (SocketNotOpened, as each system answers it): said as one, as a stat would say it.
+            throw error == SocketNotOpened ? new IOException($"'{path}' is a socket, which is no file to read") : UnixHeld.Failed(error, path);
         }
 
         var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
@@ -315,12 +313,12 @@ internal static class UnixFiles
     {
         var mode = (StatusOf(handle) ?? throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path)) & TypeBits;
 
-        if (mode == Directory)
+        if (mode == DirectoryType)
         {
             throw new UnauthorizedAccessException($"Access to the path '{path}' is denied.");
         }
 
-        if (mode != RegularFile)
+        if (mode != RegularType)
         {
             throw new IOException($"'{path}' is {TypeOf(mode)}, which is no file to read");
         }
@@ -332,23 +330,44 @@ internal static class UnixFiles
     }
 
     /// <summary>
-    /// How what is at <paramref name="path"/> stands itself, a link at its end never followed and nothing opened, by the
-    /// runtime's own lstat; null where nothing is there.
+    /// Whether what the system opens at <paramref name="path"/>, every link followed, is none of a regular file, a directory
+    /// and a link - a FIFO, a device, a socket - by the runtime's own stat, nothing opened; false where nothing is there or a
+    /// name on the way is no directory.
     /// </summary>
-    /// <param name="path">A path, the last name of which is asked about.</param>
+    /// <param name="path">A path.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
-    /// <exception cref="IOException">It could not be looked up.</exception>
+    /// <exception cref="IOException">It could not be looked up - a cycle of links among the reasons.</exception>
     /// <exception cref="ArgumentException">It holds a NUL.</exception>
-    public static HeldStanding? StandingAt(string path)
+    public static bool IsSpecialAt(string path)
     {
-        if (LStat(Told(path), out var status) == 0)
+        if (Stat(Told(path), out var status) == 0)
         {
-            return Standing(status);
+            return Standing(status) is { Regular: false, Directory: false, Link: false };
         }
 
         var error = Marshal.GetLastPInvokeError();
 
-        return error == NoSuchEntry ? null : throw UnixHeld.Failed(error, path);
+        return error is NoSuchEntry or NotADirectory ? false : throw UnixHeld.Failed(error, path);
+    }
+
+    /// <summary>
+    /// Whether the system opens nothing at <paramref name="path"/>, every link followed, by the runtime's own stat, nothing
+    /// opened: no entry there, a name on the way no directory, links that lead round, or a name no system takes.
+    /// </summary>
+    /// <param name="path">A path.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    /// <exception cref="ArgumentException">It holds a NUL.</exception>
+    public static bool NothingAt(string path)
+    {
+        if (Stat(Told(path), out _) == 0)
+        {
+            return false;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+
+        return error is NoSuchEntry or NotADirectory || error == Loop || error == NameTooLong ? true : throw UnixHeld.Failed(error, path);
     }
 
     /// <summary>How what <paramref name="handle"/> is open on stands, by the runtime's own stat of a descriptor.</summary>
@@ -358,13 +377,21 @@ internal static class UnixFiles
     public static HeldStanding StandingOf(SafeFileHandle handle, string path)
         => FStat(handle, out var status) == 0 ? Standing(status) : throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path);
 
-    /// <summary>How the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds stands itself; null where nothing is there (<see cref="EntryAt"/>).</summary>
+    /// <summary>How the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds stands itself; null where nothing is there (<see cref="EntryAt(SafeFileHandle, string, string)"/>).</summary>
     /// <param name="parent">A directory's descriptor.</param>
     /// <param name="name">One name in it.</param>
     /// <param name="path">The entry, as a fault names it.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
     /// <exception cref="IOException">It could not be looked up.</exception>
-    public static HeldStanding? StandingAt(SafeFileHandle parent, string name, string path) => EntryAt(parent, name, path)?.Standing;
+    public static HeldStanding? StandingAt(SafeFileHandle parent, string name, string path) => EntryAt(parent, name, WalkedPath.Whole(path))?.Standing;
+
+    /// <summary><see cref="StandingAt(SafeFileHandle, string, string)"/>, the entry as a walk made it: its text made only where a fault names it.</summary>
+    /// <param name="parent">A directory's descriptor.</param>
+    /// <param name="name">One name in it.</param>
+    /// <param name="path">The entry, as a fault names it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    internal static HeldStanding? StandingAt(SafeFileHandle parent, string name, WalkedPath path) => EntryAt(parent, name, path)?.Standing;
 
     /// <summary>
     /// How the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds stands itself, and what tells it
@@ -380,7 +407,15 @@ internal static class UnixFiles
     /// <param name="path">The entry, as a fault names it.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
     /// <exception cref="IOException">It could not be looked up.</exception>
-    public static (HeldStanding Standing, byte[] Identity)? EntryAt(SafeFileHandle parent, string name, string path)
+    public static (HeldStanding Standing, byte[] Identity)? EntryAt(SafeFileHandle parent, string name, string path) => EntryAt(parent, name, WalkedPath.Whole(path));
+
+    /// <summary><see cref="EntryAt(SafeFileHandle, string, string)"/>, the entry as a walk made it: its text made only where a fault names it.</summary>
+    /// <param name="parent">A directory's descriptor.</param>
+    /// <param name="name">One name in it.</param>
+    /// <param name="path">The entry, as a fault names it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    internal static (HeldStanding Standing, byte[] Identity)? EntryAt(SafeFileHandle parent, string name, WalkedPath path)
     {
         if (OperatingSystem.IsLinux())
         {
@@ -388,7 +423,7 @@ internal static class UnixFiles
             {
                 var error = Marshal.GetLastPInvokeError();
 
-                return error == NoSuchEntry ? null : throw UnixHeld.Failed(error, path);
+                return error == NoSuchEntry ? null : throw UnixHeld.Failed(error, path.Text);
             }
 
             return (Standing(status), Identity(status.Device, status.Inode));
@@ -405,7 +440,7 @@ internal static class UnixFiles
         return (MacStanding(told), Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)));
     }
 
-    /// <summary>How an entry stands, from macOS's struct stat of it (<see cref="MacStat"/>): each time its seconds then its nanoseconds, its creation its time of birth, as macOS keeps one.</summary>
+    /// <summary>How an entry stands, from macOS's struct stat of it (<see cref="MacStat(SafeFileHandle, byte[], string)"/>): each time its seconds then its nanoseconds, its creation its time of birth, as macOS keeps one.</summary>
     private static HeldStanding MacStanding(byte[] told)
         => Standing(
             BitConverter.ToUInt16(told, 4),
@@ -440,8 +475,20 @@ internal static class UnixFiles
         => MacStat(parent, Spoken(name), path) is { } told ? BitConverter.ToUInt16(told, 4) & TypeBits : null;
 
     /// <summary>
+    /// The device the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds is on, on macOS by
+    /// <c>fstatat</c>, which opens nothing of it: a volume's own where one is mounted there. Null where nothing is there.
+    /// </summary>
+    /// <param name="parent">A directory's descriptor.</param>
+    /// <param name="name">One name in it.</param>
+    /// <param name="path">The entry, as a fault names it: its text made only where one does.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    public static long? MacDeviceAt(SafeFileHandle parent, string name, WalkedPath path)
+        => MacStat(parent, Spoken(name), path) is { } told ? BitConverter.ToInt32(told, 0) : null;
+
+    /// <summary>
     /// What tells the entry <paramref name="name"/> of the directory <paramref name="parent"/> from every other file, by the
-    /// bytes the listing gave it: on macOS by <c>fstatat</c> (<see cref="EntryAt"/>'s layout); Linux asks such an entry by a
+    /// bytes the listing gave it: on macOS by <c>fstatat</c> (<see cref="EntryAt(SafeFileHandle, string, string)"/>'s layout); Linux asks such an entry by a
     /// descriptor of its own instead (<see cref="UnixHeld.EntryIdentityOf(SafeFileHandle, byte[], string)"/>). Null where
     /// nothing is there.
     /// </summary>
@@ -453,7 +500,7 @@ internal static class UnixFiles
         => MacStat(parent, Spoken(name), path) is { } told ? Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)) : null;
 
     /// <summary>
-    /// A name as the C library takes it, for a call that takes it as bytes (<see cref="MacStat"/>): its bytes ended by a NUL -
+    /// A name as the C library takes it, for a call that takes it as bytes (<see cref="MacStat(SafeFileHandle, byte[], string)"/>): its bytes ended by a NUL -
     /// a name spelt as the tool spells one, or one the listing gave as its bytes (<see cref="HeldName.Bytes"/>), which no
     /// string carries.
     /// </summary>
@@ -465,7 +512,10 @@ internal static class UnixFiles
     internal static byte[] Spoken(byte[] name) => [.. name, 0];
 
     /// <summary>macOS's struct stat of the entry <paramref name="name"/> of <paramref name="parent"/>, read by fstatat with the name's bytes ended by a NUL (<see cref="Spoken(byte[])"/>); null where nothing is there.</summary>
-    private static byte[]? MacStat(SafeFileHandle parent, byte[] name, string path)
+    private static byte[]? MacStat(SafeFileHandle parent, byte[] name, string path) => MacStat(parent, name, WalkedPath.Whole(path));
+
+    /// <summary><see cref="MacStat(SafeFileHandle, byte[], string)"/>, the entry as a walk made it: its text made only where a fault names it.</summary>
+    private static byte[]? MacStat(SafeFileHandle parent, byte[] name, WalkedPath path)
     {
         var status = new byte[MacStatSize];
         var added = false;
@@ -493,10 +543,53 @@ internal static class UnixFiles
         {
             var error = Marshal.GetLastPInvokeError();
 
-            return error == NoSuchEntry ? null : throw UnixHeld.Failed(error, path);
+            return error == NoSuchEntry ? null : throw UnixHeld.Failed(error, path.Text);
         }
 
         return status;
+    }
+
+    /// <summary>
+    /// The name macOS keeps for the entry <paramref name="name"/> of <paramref name="parent"/>, as its volume keeps it
+    /// whatever letter case or form of its accents it was asked by: read by <c>getattrlistat</c> with the entry asked about
+    /// as itself (<c>FSOPT_NOFOLLOW</c>) for its name alone (<c>ATTR_CMN_NAME</c>) - nothing of it opened, and nothing of
+    /// the path above it read. The answer: its length; then the name's reference, where its bytes begin, counted from the
+    /// reference, and how many they are, the NUL that ends them among them.
+    /// </summary>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up, or nothing is there.</exception>
+    internal static string MacName(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        var asked = new byte[MacAttributeListSize];
+        var answer = new byte[MacNameRoom];
+        var added = false;
+        int done;
+
+        BitConverter.TryWriteBytes(asked.AsSpan(0, 2), MacAttributeBitmaps);
+        BitConverter.TryWriteBytes(asked.AsSpan(4, 4), MacCommonName);
+
+        try
+        {
+            parent.DangerousAddRef(ref added);
+
+            done = GetAttributeListAt(parent.DangerousGetHandle().ToInt32(), Spoken(name), asked, answer, (nuint)answer.Length, MacAttributesNoFollow);
+        }
+        finally
+        {
+            if (added)
+            {
+                parent.DangerousRelease();
+            }
+        }
+
+        if (done != 0)
+        {
+            throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path.Text);
+        }
+
+        var at = 4 + BitConverter.ToInt32(answer, 4);
+
+        return Encoding.UTF8.GetString(answer.AsSpan(at, (int)BitConverter.ToUInt32(answer, 8)).TrimEnd((byte)0));
     }
 
     /// <summary>
@@ -509,18 +602,25 @@ internal static class UnixFiles
     /// </summary>
     private static byte[] Identity(long device, long inode)
     {
-        var identity = new byte[16];
+        var identity = new byte[DeviceAndInode];
 
         BitConverter.TryWriteBytes(identity.AsSpan(0, 8), device);
         BitConverter.TryWriteBytes(identity.AsSpan(8), inode);
         return identity;
     }
 
+    /// <summary>How many of an identity's bytes are the device and the inode (<see cref="Identity"/>).</summary>
+    private const int DeviceAndInode = 16;
+
+    /// <summary>The device and inode of <paramref name="identity"/>, without the handle Linux's file system adds to them (<see cref="Identity"/>).</summary>
+    /// <param name="identity">What tells a file, as <see cref="HeldIdentity"/> or <see cref="EntryIdentityAt"/> told it.</param>
+    public static ReadOnlySpan<byte> DeviceAndInodeOf(byte[] identity) => identity.AsSpan(0, DeviceAndInode);
+
     /// <summary>
     /// <paramref name="identity"/> - a file's device and inode (<see cref="Identity"/>) - and on Linux after it the handle
     /// the file system names the file by (<see cref="HandleOf"/>); null where the entry is no longer there.
     /// </summary>
-    private static byte[]? Generational(byte[] identity, SafeFileHandle at, string name, string path)
+    private static byte[]? Generational(byte[] identity, SafeFileHandle at, string name, WalkedPath path)
         => !OperatingSystem.IsLinux() ? identity : HandleOf(at, name, path) is { } handle ? [.. identity, .. handle] : null;
 
     /// <summary>
@@ -532,7 +632,7 @@ internal static class UnixFiles
     /// </summary>
     /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
     /// <exception cref="IOException">It could not be asked.</exception>
-    private static byte[]? HandleOf(SafeFileHandle at, string name, string path)
+    private static byte[]? HandleOf(SafeFileHandle at, string name, WalkedPath path)
     {
         var room = HandleRoom;
 
@@ -568,17 +668,20 @@ internal static class UnixFiles
 
             var error = Marshal.GetLastPInvokeError();
 
+            // The handle needs more room than it was given, and says how much.
             if (error == Overflow && BitConverter.ToInt32(handle, 0) > room)
             {
                 room = BitConverter.ToInt32(handle, 0);
                 continue;
             }
 
-            // EOVERFLOW with no more room asked: the file system could make no handle of this file (an overlay's, where it
-            // is not made to export them, answers so), which is as one that names its files by none.
+            // The file system names its files by no handle, the kernel has no such call, or a filter of calls - a
+            // container's - refuses it; or EOVERFLOW with no more room asked: the file system could make no handle of this
+            // file (an overlay's, where it is not made to export them, answers so), which is as one that names its files by
+            // none.
             return error == NoSuchEntry ? null
-                : error is NoHandles or NoSuchCall or NotPermitted or Overflow ? []
-                : throw UnixHeld.Failed(error, path);
+                : error == NotSupported || error == NoSuchCall || error == NotPermitted || error == Overflow ? []
+                : throw UnixHeld.Failed(error, path.Text);
         }
     }
 
@@ -589,16 +692,18 @@ internal static class UnixFiles
     /// which, unlike its enumeration, asks nothing of an entry, so a link in it is never followed.
     /// </summary>
     /// <param name="path">The directory, which on Linux can be the link of a descriptor under <c>/proc</c>.</param>
+    /// <param name="named">The directory as a fault names it, where <paramref name="path"/> is not how its caller knows it - a
+    /// descriptor's link, which names nothing the caller asked; else <paramref name="path"/>.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not list it.</exception>
     /// <exception cref="IOException">It could not be listed.</exception>
     /// <exception cref="ArgumentException">It holds a NUL.</exception>
-    public static List<(byte[] Name, int Type)> Listed(string path)
+    public static List<(byte[] Name, int Type)> Listed(string path, string? named = null)
     {
         var stream = OpenDirectory(Told(path));
 
         if (stream == IntPtr.Zero)
         {
-            throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path);
+            throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), named ?? path);
         }
 
         try
@@ -624,7 +729,7 @@ internal static class UnixFiles
                 entries.Add((name, entry.InodeType));
             }
 
-            return read < 0 ? entries : throw UnixHeld.Failed(read, path);
+            return read < 0 ? entries : throw UnixHeld.Failed(read, named ?? path);
         }
         finally
         {
@@ -668,7 +773,7 @@ internal static class UnixFiles
         var type = mode & TypeBits;
         var older = written.Seconds < changed.Seconds || (written.Seconds == changed.Seconds && written.Nanoseconds < changed.Nanoseconds) ? written : changed;
 
-        return new HeldStanding(size, Time(written), Time(born ?? older), Link: type == LinkType, Directory: type == Directory, Regular: type == RegularFile, Changed: Time(changed));
+        return new HeldStanding(size, Time(written), Time(born ?? older), Link: type == LinkType, Directory: type == DirectoryType, Regular: type == RegularType, Changed: Time(changed));
 
         static DateTime Time((long Seconds, long Nanoseconds) time)
             => DateTimeOffset.FromUnixTimeSeconds(time.Seconds).AddTicks(time.Nanoseconds / TimeSpan.NanosecondsPerTick).UtcDateTime;
@@ -721,6 +826,11 @@ internal static class UnixFiles
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int FStat(SafeFileHandle descriptor, out Status status);
 
+    /// <summary>SystemNative_Stat: the status of what a path leads to, every link followed; 0, or -1 with the error set.</summary>
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Stat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Stat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out Status status);
+
     /// <summary>SystemNative_LStat: a path's status itself, its last name not followed; 0, or -1 with the error set.</summary>
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_LStat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
@@ -758,6 +868,10 @@ internal static class UnixFiles
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int FStatAt(int directory, byte[] name, byte[] status, int flags);
 
+    [DllImport("libc", EntryPoint = "getattrlistat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int GetAttributeListAt(int directory, byte[] name, byte[] attributes, byte[] answer, nuint size, ulong options);
+
     [DllImport("libc", EntryPoint = "name_to_handle_at", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int NameToHandleAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] handle, out int mount, int flags);
@@ -769,6 +883,105 @@ internal static class UnixFiles
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    /// <summary>
+    /// Makes <paramref name="name"/> a second name of the file <paramref name="existing"/> names (<c>link</c>), in one step
+    /// refused where anything stands at it - never replacing it, as a rename would.
+    /// </summary>
+    /// <param name="existing">The file.</param>
+    /// <param name="name">Its second name, in the same volume.</param>
+    /// <exception cref="IOException">It could not be made; its <see cref="Exception.HResult"/> the system's number of why, which <see cref="Exists"/> reads as something standing there.</exception>
+    public static void Link(string existing, string name)
+    {
+        if (LinkName(existing, name) != 0)
+        {
+            var number = Marshal.GetLastPInvokeError();
+
+            throw new IOException($"'{name}' could not be made a name of '{existing}': {Marshal.GetPInvokeErrorMessage(number)}", number);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="from"/> was renamed <paramref name="to"/>, replacing nothing, in one step no other process
+    /// takes beside it (<see cref="UnixHeld.RenamedReplacingNothing"/>); <see langword="false"/> where no such rename is had
+    /// here - the C library has no such call, or the kernel or the file system takes no such flag.
+    /// </summary>
+    /// <param name="from">What is renamed, a whole path.</param>
+    /// <param name="to">Its new name, a whole path.</param>
+    /// <exception cref="IOException">Something stands at <paramref name="to"/> - EEXIST, its own error number - or the rename failed, in the system's words.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not rename it.</exception>
+    public static bool RenamedReplacingNothing(string from, string to)
+        => UnixHeld.RenamedReplacingNothing(UnixHeld.CurrentDirectory, Told(from), UnixHeld.CurrentDirectory, Told(to)) switch
+        {
+            null => false,
+            0 => true,
+            var error => throw UnixHeld.Failed(error.Value, to),
+        };
+
+    /// <summary>
+    /// The identifier the file system <paramref name="path"/> lies on gives itself (<c>statfs</c>'s <c>f_fsid</c>), as sixteen
+    /// lower-case hexadecimal digits of its eight bytes, in the order the system keeps them - on 64-bit Linux, whose
+    /// <c>struct statfs</c> holds seven words of eight bytes before it (<see cref="FileSystemIdAt"/>).
+    /// </summary>
+    /// <param name="path">A path on the file system, whole.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not ask it.</exception>
+    /// <exception cref="IOException">The system would not say it, in its own words.</exception>
+    public static string FileSystemIdOf(string path)
+    {
+        var answer = new byte[FileSystemAnswerRoom];
+
+        if (StatFileSystem(Told(path), answer) != 0)
+        {
+            throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path);
+        }
+
+        return Convert.ToHexStringLower(answer, FileSystemIdAt, 8);
+    }
+
+    /// <summary>
+    /// Whether what <paramref name="handle"/> holds lies on a file system of a kind a WSL distribution mounts its Windows
+    /// machine's files by, as <c>fstatfs</c>'s <c>f_type</c> says it: 9p's, FUSE's - <c>virtiofs</c> among them - or WSL 1's
+    /// own (statfs(2); Linux's <c>include/uapi/linux/magic.h</c>).
+    /// </summary>
+    /// <param name="handle">A descriptor of Linux's.</param>
+    /// <param name="path">What is asked of, as a fault names it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not ask it.</exception>
+    /// <exception cref="IOException">The system would not say it, in its own words.</exception>
+    public static bool IsOnAWindowsMount(SafeFileHandle handle, WalkedPath path)
+    {
+        var answer = new byte[FileSystemAnswerRoom];
+
+        return StatFileSystemOf(handle, answer) != 0
+            ? throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path.Text)
+            : BitConverter.ToUInt32(answer, BitConverter.IsLittleEndian ? 0 : 4) is NinePKind or FuseKind or Wsl1Kind;
+    }
+
+    /// <summary>V9FS_MAGIC: 9p, by which WSL 2 mounts a drive.</summary>
+    private const uint NinePKind = 0x01021997;
+
+    /// <summary>FUSE_SUPER_MAGIC, which <c>virtiofs</c> gives too.</summary>
+    private const uint FuseKind = 0x65735546;
+
+    /// <summary>What WSL 1's file systems give, <c>drvfs</c> among them.</summary>
+    private const uint Wsl1Kind = 0x53464846;
+
+    [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int StatFileSystemOf(SafeFileHandle handle, byte[] answer);
+
+    /// <summary>Where <c>f_fsid</c> lies in 64-bit Linux's <c>struct statfs</c>: after <c>f_type</c>, <c>f_bsize</c>, <c>f_blocks</c>, <c>f_bfree</c>, <c>f_bavail</c>, <c>f_files</c> and <c>f_ffree</c>, eight bytes each.</summary>
+    private const int FileSystemIdAt = 7 * 8;
+
+    /// <summary>Room for 64-bit Linux's <c>struct statfs</c> (120 bytes) and more.</summary>
+    private const int FileSystemAnswerRoom = 256;
+
+    [DllImport("libc", EntryPoint = "statfs", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int StatFileSystem([MarshalAs(UnmanagedType.LPUTF8Str)] string path, byte[] answer);
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int LinkName([MarshalAs(UnmanagedType.LPUTF8Str)] string existing, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
     [DllImport("libc", EntryPoint = "readlink", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

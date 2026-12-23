@@ -66,7 +66,9 @@ public sealed record LegFinished(string Command, LegEntry Entry) : RunEvent
             Entry.FailedUnits,
             Entry.Retried,
             Entry.Shards,
-            Entry.Affected);
+            Entry.Affected,
+            Entry.Outages,
+            Entry.OutagesRecord);
 
         yield return new(LineKind.Info, Command, $"{Entry.Leg}: {Verdicts.Display(Entry.Verdict)}{(said.Length > 0 ? $" ({said})" : string.Empty)}");
     }

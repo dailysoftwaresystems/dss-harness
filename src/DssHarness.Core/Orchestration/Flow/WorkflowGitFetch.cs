@@ -124,7 +124,7 @@ internal sealed class WorkflowGitFetch(IGitClient git, IFileSystem fileSystem, I
         var named = new Dictionary<string, string>(StringComparer.Ordinal);
         var peeled = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var line in GitLines.Of(listed).Where(line => line.Length > 0))
         {
             var tab = line.IndexOf('\t', StringComparison.Ordinal);
 
@@ -197,8 +197,8 @@ internal sealed class WorkflowGitFetch(IGitClient git, IFileSystem fileSystem, I
 
         if (waited is not { Kind: WaitEndKind.Done, Value: { } result })
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new OperationCanceledException($"the wait for git to {what} ended before git did", cancellationToken);
+            // No bound of its own is given the wait, so only the caller's stop ends it short of git's answer.
+            throw waited.Stopped(cancellationToken);
         }
 
         if (result.Succeeded)
@@ -250,12 +250,12 @@ internal sealed class WorkflowGitFetch(IGitClient git, IFileSystem fileSystem, I
         {
             fileSystem.CreateDirectory(scratch.Path);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
             scratch.Dispose();
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"the clone '{source.Owner}/{source.Repo}' is fetched into could not be made at '{scratch.Path}': {exception.Message}");
+            throw KnownCauses.UnplacedInOtherWords(
+                exception,
+                why => $"the clone '{source.Owner}/{source.Repo}' is fetched into could not be made at '{scratch.Path}': {why}");
         }
 
         return scratch;
@@ -326,7 +326,7 @@ internal sealed class WorkflowClone : IDisposable
                     }
 
                     var read = await _fetch.LocalAsync(Root, ["cat-file", "tag", member.Object], token).ConfigureAwait(false);
-                    var lines = read.Succeeded ? read.StandardOutput.Split('\n') : [];
+                    var lines = read.Succeeded ? read.OutputLines : [];
                     var named = lines.FirstOrDefault(line => line.StartsWith("object ", StringComparison.Ordinal))?["object ".Length..];
                     var type = lines.FirstOrDefault(line => line.StartsWith("type ", StringComparison.Ordinal))?["type ".Length..];
 
@@ -372,7 +372,7 @@ internal sealed class WorkflowClone : IDisposable
     {
         var read = await _fetch.LocalAsync(Root, ["cat-file", "commit", commit], cancellationToken).ConfigureAwait(false);
         var tree = read.Succeeded
-            ? read.StandardOutput.Split('\n').FirstOrDefault(line => line.StartsWith("tree ", StringComparison.Ordinal))?["tree ".Length..]
+            ? read.OutputLines.FirstOrDefault(line => line.StartsWith("tree ", StringComparison.Ordinal))?["tree ".Length..]
             : null;
 
         if (tree is null || !WorkflowRemoteSource.IsCommit(tree))

@@ -1,7 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
-using DssHarness.Core.Walks;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Build;
 
@@ -85,24 +87,34 @@ public sealed class NinjaManifest
     private readonly List<(BuildStatement Line, Rule? Rule, Dictionary<string, string> Bindings, Scope Scope)> _read = [];
 
     private readonly List<(string File, string Why)> _passedOver = [];
+    private readonly List<(string File, Exception Raised)> _unread = [];
 
     private NinjaManifest()
     {
     }
 
-    /// <summary>Reads the manifest <paramref name="buildDirectory"/> holds.</summary>
+    /// <summary>
+    /// Reads the manifest <paramref name="buildDirectory"/> holds, its paths put in a command as ninja run on
+    /// <paramref name="system"/> puts them (<see cref="Quoted"/>).
+    /// </summary>
     /// <param name="fileSystem">Reads the files.</param>
     /// <param name="buildDirectory">The directory ninja runs in, whose <c>build.ninja</c> is read first.</param>
+    /// <param name="system">
+    /// The system ninja runs the build on, as the platform seam says it (<see cref="IHostPlatform.Current"/>): the build runs
+    /// where this tool runs, which reads its manifest where it lies. Asked of the caller, never of the process itself, so
+    /// whoever reads a manifest says the system its commands are read for.
+    /// </param>
     /// <remarks>
     /// A file the manifest names that is not there, or cannot be read, is passed over: what it would
     /// have declared is simply not known, and no object it would have said how to build is excused.
     /// Each is named in <see cref="PassedOver"/>.
     /// </remarks>
-    public static NinjaManifest Read(IFileSystem fileSystem, string buildDirectory)
+    public static NinjaManifest Read(IFileSystem fileSystem, string buildDirectory, PlatformId system)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
 
+        var windows = system == PlatformId.Windows;
         var manifest = new NinjaManifest();
         var read = new HashSet<string>(StringComparer.Ordinal);
 
@@ -111,7 +123,7 @@ public sealed class NinjaManifest
         // A rule's bindings are evaluated when the build runs, so against every file's final values.
         foreach (var (line, rule, bindings, scope) in manifest._read)
         {
-            var edge = Edge(line, rule, bindings, scope);
+            var edge = Edge(line, rule, bindings, scope, windows);
 
             manifest._lines.Add(edge);
 
@@ -134,7 +146,7 @@ public sealed class NinjaManifest
         var whole = IncludeSearch.WholeFrom(buildDirectory);
 
         return PassedOver is [var (file, why), ..]
-            ? throw new IOException($"'{file}', which ninja reads, {why}")
+            ? throw new IOException($"'{file}', which ninja reads, {why}", Unread.FirstOrDefault(unread => unread.File == file).Raised)
             : [.. Edges
                 .Where(edge => edge.Rule != PhonyRule)
                 .Select(edge => new BuildStep(
@@ -162,6 +174,13 @@ public sealed class NinjaManifest
     /// never read for a target never built - asks here first.
     /// </summary>
     public IReadOnlyList<(string File, string Why)> PassedOver => _passedOver;
+
+    /// <summary>
+    /// Each file of <see cref="PassedOver"/> that is there, or may be, and the disk would not give - another program's hold, a
+    /// right this account lacks, a look the system would not answer - with what the read raised: a file failure the harness
+    /// met, kept for its reader to end in its own code, never taken for a file that is not there.
+    /// </summary>
+    public IReadOnlyList<(string File, Exception Raised)> Unread => _unread;
 
     /// <summary>Every path a build line produces, as ninja canonicalizes it, the implicit outputs too.</summary>
     public IReadOnlyCollection<string> Outputs => _edges.Keys;
@@ -245,7 +264,7 @@ public sealed class NinjaManifest
     {
         var components = new List<string>();
 
-        foreach (var component in path.Replace('\\', '/').Split('/'))
+        foreach (var component in SpeltPath.WindowsForward(path).Split('/'))
         {
             if (component is "" or ".")
             {
@@ -274,13 +293,28 @@ public sealed class NinjaManifest
     /// </summary>
     internal static string Evaluate(string text, Func<string, string> variable)
     {
-        var evaluated = new StringBuilder(text.Length);
+        var evaluated = new List<char>(text.Length);
+        var at = 0;
 
-        for (var index = 0; index < text.Length; index++)
+        while (ToTheNextName(text, ref at, evaluated) is { } name)
+        {
+            evaluated.AddRange(variable(name).AsSpan());
+        }
+
+        return new string(CollectionsMarshal.AsSpan(evaluated));
+    }
+
+    /// <summary>
+    /// Adds <paramref name="text"/> from <paramref name="at"/> to <paramref name="evaluated"/>, its escapes undone, up to the next
+    /// variable it names, and answers that name, <paramref name="at"/> after it; <see langword="null"/> where it names no more.
+    /// </summary>
+    private static string? ToTheNextName(string text, ref int at, List<char> evaluated)
+    {
+        for (var index = at; index < text.Length; index++)
         {
             if (text[index] != '$' || index + 1 == text.Length)
             {
-                evaluated.Append(text[index]);
+                evaluated.Add(text[index]);
                 continue;
             }
 
@@ -289,12 +323,12 @@ public sealed class NinjaManifest
 
             if (next is '$' or ' ' or ':')
             {
-                evaluated.Append(next);
+                evaluated.Add(next);
             }
             else if (end > 0)
             {
-                evaluated.Append(variable(text[(index + 1)..end]));
-                index = end;
+                at = end + 1;
+                return text[(index + 1)..end];
             }
             else if (IsVariableCharacter(next))
             {
@@ -305,15 +339,18 @@ public sealed class NinjaManifest
                     index++;
                 }
 
-                evaluated.Append(variable(text[start..(index + 1)]));
+                at = index + 1;
+                return text[start..at];
             }
             else
             {
-                evaluated.Append('$').Append(next);
+                evaluated.Add('$');
+                evaluated.Add(next);
             }
         }
 
-        return evaluated.ToString();
+        at = text.Length;
+        return null;
     }
 
     /// <summary>Whether <paramref name="character"/> may be part of a name ninja reads after a bare <c>$</c>.</summary>
@@ -321,52 +358,75 @@ public sealed class NinjaManifest
 
     /// <summary>
     /// The edge <paramref name="line"/> declares, its variables looked up as ninja looks them up for it:
-    /// <c>$in</c> and <c>$out</c> the line's own explicit paths, then the line's bindings, then its
-    /// rule's - evaluated for it, a rule binding naming itself evaluating to nothing - then its file's.
+    /// <c>$in</c>, <c>$in_newline</c> and <c>$out</c> the line's own explicit paths, each quoted alike, then the line's
+    /// bindings, then its rule's - evaluated for it, a rule binding naming itself evaluating to nothing - then its file's. A
+    /// line with no bindings of its own has its file's in their place, so what its file itself binds comes before its rule's,
+    /// as ninja 1.13.1 reads it (<c>ManifestParser::ParseEdge</c>, <c>BindingEnv::LookupWithFallback</c>).
     /// </summary>
-    private static NinjaEdge Edge(BuildStatement line, Rule? rule, Dictionary<string, string> bindings, Scope scope)
+    /// <remarks>
+    /// The rule's bindings a variable comes to are read on a stack of their own, each once however many others name it, what it
+    /// wrote copied where it is named again: work linear in the bindings and the text they make. Bindings that name one another
+    /// in a ring, which ninja refuses to evaluate, end where one still open is named.
+    /// </remarks>
+    private static NinjaEdge Edge(BuildStatement line, Rule? rule, Dictionary<string, string> bindings, Scope scope, bool windows)
     {
-        var evaluating = new HashSet<string>(StringComparer.Ordinal);
-
         string Variable(string name)
         {
-            switch (name)
+            var evaluated = new List<char>();
+
+            // What each of the rule's bindings read so far wrote, as its place in the text; nothing while it is still open.
+            var wrote = new Dictionary<string, (int Start, int Length)>(StringComparer.Ordinal);
+            var open = new Stack<(string Name, string Text, int At, int Start)>();
+
+            Add(name);
+
+            while (open.TryPop(out var binding))
             {
-                case "in":
-                    return string.Join(' ', line.Inputs.Take(line.ExplicitInputs).Select(Quoted));
+                // One step for each part of a binding between the names it holds.
+                Work.Step();
 
-                case "in_newline":
-                    return string.Join('\n', line.Inputs.Take(line.ExplicitInputs));
-
-                case "out":
-                    return string.Join(' ', line.Outputs.Take(line.ExplicitOutputs).Select(Quoted));
-            }
-
-            if (bindings.TryGetValue(name, out var bound))
-            {
-                return bound;
-            }
-
-            if (rule is not null && rule.Bindings.TryGetValue(name, out var unevaluated))
-            {
-                if (!evaluating.Add(name))
+                if (ToTheNextName(binding.Text, ref binding.At, evaluated) is not { } named)
                 {
-                    return string.Empty;
+                    wrote[binding.Name] = (binding.Start, evaluated.Count - binding.Start);
+                    continue;
                 }
 
-                try
-                {
-                    // A binding naming another is evaluated through it: given the stack the chain's depth needs, however long.
-                    return DeepCalls.Run(() => Evaluate(unevaluated, Variable));
-                }
-                finally
-                {
-                    evaluating.Remove(name);
-                }
+                open.Push(binding);
+                Add(named);
             }
 
-            return scope.Variable(name);
+            return new string(CollectionsMarshal.AsSpan(evaluated));
+
+            void Add(string named)
+            {
+                if (wrote.TryGetValue(named, out var written))
+                {
+                    evaluated.AddRange(CollectionsMarshal.AsSpan(evaluated).Slice(written.Start, written.Length));
+                }
+                else if (Given(named) is { } given)
+                {
+                    evaluated.AddRange(given.AsSpan());
+                }
+                else if (rule is not null && rule.Bindings.TryGetValue(named, out var unevaluated))
+                {
+                    wrote[named] = default;
+                    open.Push((named, unevaluated, 0, evaluated.Count));
+                }
+                else
+                {
+                    evaluated.AddRange(scope.Variable(named).AsSpan());
+                }
+            }
         }
+
+        // What the line itself gives a name, before its rule does.
+        string? Given(string name) => name switch
+        {
+            "in" => string.Join(' ', line.Inputs.Take(line.ExplicitInputs).Select(path => Quoted(path, windows))),
+            "in_newline" => string.Join('\n', line.Inputs.Take(line.ExplicitInputs).Select(path => Quoted(path, windows))),
+            "out" => string.Join(' ', line.Outputs.Take(line.ExplicitOutputs).Select(path => Quoted(path, windows))),
+            _ => (bindings.Count > 0 ? bindings : scope.Variables).GetValueOrDefault(name),
+        };
 
         var deps = Variable("deps");
         var command = Variable("command");
@@ -387,11 +447,48 @@ public sealed class NinjaManifest
         };
     }
 
-    /// <summary>A path as ninja puts it in a command for <c>$in</c> or <c>$out</c> on Windows: quoted where a space or a quote would split it.</summary>
-    private static string Quoted(string path)
-        => path.Any(character => character is ' ' or '\t' or '"')
-            ? "\"" + path.Replace("\"", "\\\"", StringComparison.Ordinal) + "\""
-            : path;
+    /// <summary>
+    /// A path as ninja puts it in a command for <c>$in</c>, <c>$in_newline</c> or <c>$out</c> (its <c>GetWin32EscapedString</c>
+    /// and <c>GetShellEscapedString</c>). On Windows, as it is unless a space or a double quote is in it, then in double quotes,
+    /// each double quote in it after a backslash, and the backslashes before one, and those at its end, doubled. On another system,
+    /// as it is where every character is a letter, a digit or one of <c>_+-./</c>: else in single quotes, each single quote in
+    /// it closing them, said by a backslash, and opening them again.
+    /// </summary>
+    /// <param name="path">The path.</param>
+    /// <param name="windows">Whether ninja runs the build on Windows.</param>
+    internal static string Quoted(string path, bool windows)
+    {
+        if (windows ? !path.Any(character => character is ' ' or '"') : path.All(ShellSafe))
+        {
+            return path;
+        }
+
+        var quoted = new StringBuilder(path.Length + 2);
+
+        if (!windows)
+        {
+            return quoted.Append('\'').Append(path.Replace("'", "'\\''", StringComparison.Ordinal)).Append('\'').ToString();
+        }
+
+        var backslashes = 0;
+        quoted.Append('"');
+
+        foreach (var character in path)
+        {
+            if (character == '"')
+            {
+                quoted.Append('\\', backslashes + 1);
+            }
+
+            backslashes = character == '\\' ? backslashes + 1 : 0;
+            quoted.Append(character);
+        }
+
+        return quoted.Append('\\', backslashes).Append('"').ToString();
+
+        static bool ShellSafe(char character)
+            => character is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '+' or '-' or '.' or '/';
+    }
 
     /// <summary>
     /// Reads the manifest file <paramref name="name"/> and every file it includes or reads as a subninja, each where it is
@@ -508,9 +605,18 @@ public sealed class NinjaManifest
                 return;
             }
 
-            if (!fileSystem.FileExists(path))
+            if (!fileSystem.IsFile(path, out var unlooked))
             {
-                _passedOver.Add((file, "is not there"));
+                // A file the disk would not let be looked at may be there: kept as unread, never said not there.
+                // Nor is one of a name the system takes none by, at which no file is.
+                if (!LookedFiles.MayBeThere(unlooked))
+                {
+                    _passedOver.Add((file, "is not there"));
+                    return;
+                }
+
+                _passedOver.Add((file, $"could not be looked at: {unlooked.Message}"));
+                _unread.Add((file, unlooked));
                 return;
             }
 
@@ -520,9 +626,10 @@ public sealed class NinjaManifest
             {
                 text = fileSystem.ReadAllText(path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 _passedOver.Add((file, $"could not be read: {ex.Message}"));
+                _unread.Add((file, ex));
                 return;
             }
 

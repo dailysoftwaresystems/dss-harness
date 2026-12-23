@@ -82,4 +82,32 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
     /// is asked for (<see cref="ListedTest.Off"/>). Never where its runner lists no more than the unit.
     /// </summary>
     public bool RunsNone => Tests.Count > 0 && Tests.All(test => test.Off);
+
+    /// <summary>
+    /// The names its tests are listed by that its runner runs no test of, as its listing says - every test of that name
+    /// skipped or disabled, or run only where that is asked for (<see cref="ListedTest.Off"/>), so a name two tests share
+    /// runs where either does - each once, in the listing's order. The one owner of which of its names run nothing: what
+    /// <c>list_tests</c> says of the unit (<see cref="Affected.LegListedUnit.Of"/>) and what a call naming one is refused for
+    /// (<see cref="Affected.AffectedTests.Asked"/>) are both read from it. A step for each test (<see cref="Work.Step"/>):
+    /// linear in what it lists.
+    /// </summary>
+    public IReadOnlyList<string> NamesOff()
+    {
+        var runs = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var names = new List<string>();
+
+        foreach (var test in Tests)
+        {
+            Work.Step();
+
+            if (!runs.TryGetValue(test.Name, out var ran))
+            {
+                names.Add(test.Name);
+            }
+
+            runs[test.Name] = ran || !test.Off;
+        }
+
+        return [.. names.Where(name => !runs[name])];
+    }
 }

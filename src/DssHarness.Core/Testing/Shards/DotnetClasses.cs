@@ -24,13 +24,11 @@ internal static class DotnetClasses
     }
 
     /// <summary>
-    /// The unit of <paramref name="listing"/> that holds <paramref name="test"/>: the class that runs it, by the name a .NET
+    /// The units of <paramref name="listing"/> that hold <paramref name="test"/>: the class that runs it, by the name a .NET
     /// runner lists a class by - its namespace and a dot, then the names of the types around it and its own, each after a
-    /// <c>+</c> (<c>Alpha.Outer+Inner</c>). None where no type runs it, and none where a name is of a generic type, whose
-    /// arguments the runner prints and the graph does not: the strategy cannot tell which unit runs it, a doubt. None too
-    /// where the listing holds the class run with arguments - an NUnit fixture given them, listed with them after its name
-    /// (<c>Ns.Cart("eu")</c>): how NUnit names every instance of such a fixture is not read here from NUnit itself, so which
-    /// of the class's units run the test is not told, a doubt that runs the leg whole.
+    /// <c>+</c> (<c>Alpha.Outer+Inner</c>) - and each it is listed as run with arguments: a generic class's types, an NUnit
+    /// fixture's values (<see cref="Declared"/>). None where no type runs it, and none where the listing names the class
+    /// nowhere.
     /// </summary>
     /// <param name="listing">A .NET runner's listing, its units classes.</param>
     /// <param name="test">A test the codebase graph says a change reaches.</param>
@@ -39,23 +37,187 @@ internal static class DotnetClasses
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(test);
 
-        if (test.Types.Count == 0 || test.Types.Any(name => name.Length == 0 || name.IndexOfAny(Generic) >= 0))
+        return NameOf(test) is { } name ? ListingIndex.Keyed(listing, nameof(DotnetClasses), unit => [Declared(unit.Name)], name) : [];
+    }
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> that may be an NUnit fixture run under a name of its source's own
+    /// (<c>[TestFixture(TestName = "eu")]</c>), which NUnit lists in the place of the class's after its namespace, or a case
+    /// whose own name holds a dot (<c>[TestCase(TestName = "1.5 rounds")]</c>), which reads as a class of its own: of those
+    /// told to hold no test the graph knows, each whose name begins with a class the changes reach a test of, or - where
+    /// it begins with none the graph knows - with the namespace of one. None for a test of no framework but xUnit's and
+    /// MSTest's, which list a class by its own name alone. A step for each test and each unit, and for each dot of a
+    /// unit's name (<see cref="Work.Step"/>).
+    /// </summary>
+    /// <param name="listing">A .NET runner's listing, its units classes.</param>
+    /// <param name="ask">What the changes reach there, and what else the graph knows.</param>
+    public static IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(ask);
+
+        var classes = new HashSet<TextSlice>();
+        var scopes = new HashSet<TextSlice>();
+        var anywhere = false;
+
+        foreach (var test in ask.Reached)
+        {
+            Work.Step();
+
+            if (test.Frameworks.Count > 0 && !test.Frameworks.Contains(Codebase.CodeTestFrameworks.NUnit, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            if (NameOf(test) is { } name)
+            {
+                classes.Add(TextSlice.Of(name));
+            }
+
+            if (test.Scope is { Length: > 0 } scope)
+            {
+                scopes.Add(TextSlice.Of(scope));
+            }
+            else
+            {
+                anywhere = true;
+            }
+        }
+
+        if (scopes.Count == 0 && !anywhere)
         {
             return [];
         }
 
-        var type = string.Join('+', test.Types);
-        var name = test.Scope is { Length: > 0 } scope ? $"{scope}.{type}" : type;
+        var known = new HashSet<TextSlice>();
 
-        return ListingIndex.Keyed(listing, nameof(DotnetClasses), Given, name).Any() ? [] : ListingIndex.Named(listing, name);
+        foreach (var test in ask.Reached.Concat(ask.Known))
+        {
+            Work.Step();
 
-        // A class run with arguments, by its name before them: a name of C#'s holds no parenthesis.
-        static IEnumerable<string> Given(TestUnit unit)
-            => unit.Name.IndexOf('(', StringComparison.Ordinal) is var open and > 0 ? [unit.Name[..open]] : [];
+            if (NameOf(test) is { } name)
+            {
+                known.Add(TextSlice.Of(name));
+            }
+        }
+
+        return
+        [
+            .. listing.Units
+                .Where(unit => MayBe(Declared(unit.Name)))
+                .Select(unit => new UntoldUnit(unit, "each is listed by a name of no class the codebase graph knows, as NUnit lists a fixture or a case given a name of its own: one listed by its class's name is told")),
+        ];
+
+        // Of the longest class the graph knows that it begins with, where it begins with one; else of a namespace, or of none.
+        bool MayBe(string name)
+        {
+            Work.Step();
+
+            var slices = new TextSlices(name);
+
+            if (known.Contains(slices.Whole))
+            {
+                return false;
+            }
+
+            var within = anywhere;
+
+            for (var dot = name.LastIndexOf('.'); dot > 0; dot = name.LastIndexOf('.', dot - 1))
+            {
+                Work.Step();
+
+                var before = slices.Slice(0, dot);
+
+                if (known.Contains(before))
+                {
+                    return classes.Contains(before);
+                }
+
+                within |= scopes.Contains(before);
+            }
+
+            return within;
+        }
     }
 
-    /// <summary>What a type's name holds that a runner prints of it otherwise than the graph names it: its arguments, its arity.</summary>
-    private static readonly char[] Generic = ['<', '>', '`', '[', ']', '+', '.'];
+    /// <summary>
+    /// The class <paramref name="test"/> is run by, as source declares it, by its whole name - after a generic one's own a
+    /// <c>`</c> and how many types it takes; <see langword="null"/> where no type is named.
+    /// </summary>
+    private static string? NameOf(AffectedTest test)
+    {
+        if (test.Types.Count == 0 || test.Types.Any(name => name.Length == 0))
+        {
+            return null;
+        }
+
+        var type = string.Join('+', test.Types);
+
+        return test.Scope is { Length: > 0 } scope ? $"{scope}.{type}" : type;
+    }
+
+    /// <summary>
+    /// The class <paramref name="listed"/> names, as source declares it: what a runner prints of the arguments it runs the
+    /// class with left out. NUnit prints a class's own name - each type around it before a <c>+</c> - with the types each
+    /// generic one of them is given in angle brackets, commas between, and then the values its fixture is given in
+    /// parentheses (<c>Ns.Outer&lt;Int32&gt;+Cart&lt;String,List&lt;Int32&gt;&gt;("eu",2)</c>; read of its own
+    /// <c>TypeHelper.GetDisplayName</c>); reflection prints how many types after a <c>`</c> and which in square brackets. A
+    /// name of C#'s holds none of these. Each character is read once.
+    /// </summary>
+    /// <param name="listed">A unit's name, as a .NET runner lists a class.</param>
+    internal static string Declared(string listed)
+    {
+        ArgumentNullException.ThrowIfNull(listed);
+
+        if (listed.AsSpan().IndexOfAny('(', '<', '[') < 0)
+        {
+            return listed;
+        }
+
+        var declared = new System.Text.StringBuilder(listed.Length);
+        var (depth, angled, types) = (0, false, 0);
+
+        foreach (var character in listed)
+        {
+            if (depth == 0 && character == '(')
+            {
+                break;
+            }
+
+            switch (character)
+            {
+                case '<' or '[':
+                    if (depth++ == 0)
+                    {
+                        (angled, types) = (character == '<', 1);
+                    }
+
+                    break;
+
+                case '>' or ']' when depth > 0:
+                    if (--depth == 0 && angled)
+                    {
+                        declared.Append('`').Append(types.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+
+                    break;
+
+                case ',' when depth == 1:
+                    types++;
+                    break;
+
+                default:
+                    if (depth == 0)
+                    {
+                        declared.Append(character);
+                    }
+
+                    break;
+            }
+        }
+
+        return declared.ToString();
+    }
 
     /// <summary>The frameworks a runner of .NET's own runs - <c>dotnet test</c> on VSTest or Microsoft.Testing.Platform.</summary>
     public static IReadOnlyList<string> Frameworks { get; } = [Codebase.CodeTestFrameworks.XUnit, Codebase.CodeTestFrameworks.NUnit, Codebase.CodeTestFrameworks.MSTest];

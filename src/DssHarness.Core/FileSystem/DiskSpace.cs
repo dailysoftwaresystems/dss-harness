@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -6,25 +9,36 @@ namespace DssHarness.Core.FileSystem;
 /// <param name="FreeBytes">What the user asking can still write there.</param>
 /// <param name="TotalBytes">How large the filesystem is.</param>
 /// <param name="Filesystem">Where it is mounted - its drive on Windows - as a reader would look it up.</param>
-public sealed record DiskSpace(long FreeBytes, long TotalBytes, string Filesystem)
+/// <remarks>
+/// Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be
+/// there, as every release that wrote one wrote each: marked so for those readers, as the protocol's reading of a host's
+/// answer holds each by its own rule (<see cref="HostAgentProtocol.JsonOptions"/>).
+/// </remarks>
+public sealed record DiskSpace([property: JsonRequired] long FreeBytes, [property: JsonRequired] long TotalBytes, [property: JsonRequired] string Filesystem)
 {
     /// <summary>A gibibyte: the unit a configuration says room in.</summary>
     public const long Gibibyte = 1L << 30;
 
-    /// <summary>The room on the filesystem <paramref name="path"/> is on, or why it could not be measured.</summary>
+    /// <summary>
+    /// The room on the filesystem <paramref name="path"/> is on, measured, or why it could not be - the reading itself,
+    /// one of its two cases (<see cref="RoomReading.Told"/>) - never a path whose walk met a place it could not see past,
+    /// which is raised, naming the place: what asks says what that means for it (a watch keeps it for its next foreground
+    /// question, a host agent carries it to the machine that asked).
+    /// </summary>
     /// <param name="fileSystem">Measures it.</param>
     /// <param name="path">A path on the filesystem.</param>
-    public static (DiskSpace? Space, string? Unmeasured) Measure(IFileSystem fileSystem, string path)
+    /// <exception cref="UntoldPathException">Where <paramref name="path"/> leads cannot be told past a place, which is named.</exception>
+    public static RoomReading.Told Measure(IFileSystem fileSystem, string path)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         try
         {
-            return (fileSystem.SpaceAt(path), null);
+            return new RoomReading.Measured(fileSystem.SpaceAt(path));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return (null, ex.Message.TrimEnd('.'));
+            return new RoomReading.Unmeasured(ex.Message.TrimEnd('.'));
         }
     }
 

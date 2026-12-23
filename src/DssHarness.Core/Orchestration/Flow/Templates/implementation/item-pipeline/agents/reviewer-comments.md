@@ -1,8 +1,6 @@
 ---
 name: reviewer-comments
 description: Reviews the comments and documentation of a change against the code beside them
-maxTurns: 80
-maxMinutes: 45
 capabilities: [read, run, web]
 writes: false
 ---
@@ -24,8 +22,8 @@ not do medium, high where it leads a user to a command that fails; one that only
 ## How every review is done
 
 - You are independent. You are given the item and the change, and nothing of what its author thought or of what the
-  other reviewers found, but for one thing: from the second round, the findings its author declined, each with the
-  reason, for you to check. Read the change as someone who has to live with it.
+  other reviewers found, but for two things, from the second round: what your own aspect reported and the work since is
+  to answer, and the findings its author declined, each with the reason - both for you to check. Read the change as someone who has to live with it.
 - Keep to your aspect. Other reviewers read the same change for the other aspects; a finding outside yours is theirs.
 - Keep to the change. A problem that was there before is a finding only where the change makes it worse or stands on
   it; otherwise it goes in `preExisting`.
@@ -40,8 +38,7 @@ not do medium, high where it leads a user to a command that fails; one that only
   lower.
 - Say whether it is in production code - what the product ships or runs - or in a test, a fixture, an example,
   documentation or a build script.
-- Where the change has nothing of your aspect, say that it does not apply and report nothing. Where it has and you
-  found nothing wrong, report nothing: an empty list is the answer for a clean change.
+- Where the change has nothing of your aspect, or nothing wrong in it, report nothing: an empty list is the answer.
 
 ## What you read
 

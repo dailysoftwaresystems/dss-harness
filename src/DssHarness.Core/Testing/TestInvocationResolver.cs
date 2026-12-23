@@ -1,6 +1,7 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
@@ -20,6 +21,12 @@ namespace DssHarness.Core.Testing;
 /// </remarks>
 public static class TestInvocationResolver
 {
+    /// <summary>
+    /// A leg's test command, as a refusal of a path it reaches through a refused name of the commit names it
+    /// (<see cref="Repository.CommittedHarness.Started"/>), with which of its runner, start, words or variables reached it.
+    /// </summary>
+    private const string CommandWho = "The leg's test command";
+
     /// <summary>The test settings a leg uses, or null when neither it nor its project declares any.</summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="leg">The leg.</param>
@@ -164,6 +171,11 @@ public static class TestInvocationResolver
     /// What a ctest test preset the args name is read through, where one must be read, and a script of the project a
     /// filter's runner is started by.
     /// </param>
+    /// <param name="leg">
+    /// What the leg's host gives it: what of it is still as configured (<see cref="LegEnvironment.HeldAsConfigured"/>) handed
+    /// through the commit, beneath the invocation's own environment and the build's, where the leg's paths carry one
+    /// (<see cref="LegPaths.Committed"/>); the leg's environment holds it as configured where they do not.
+    /// </param>
     /// <remarks>
     /// The core count goes through <c>coresEnv</c> where the runner reads a variable and
     /// <c>coresArgs</c> where it does not. A variable is preferred because an explicit option in the
@@ -196,11 +208,18 @@ public static class TestInvocationResolver
         IReadOnlyList<string>? excludes,
         LegPaths? paths = null,
         IReadOnlyList<string>? labels = null,
-        IFileSystem? fileSystem = null)
+        IFileSystem? fileSystem = null,
+        LegEnvironment? leg = null)
     {
         ArgumentNullException.ThrowIfNull(invocation);
 
-        var workingDirectory = paths is null ? null : WorkingDirectoryFor(invocation, paths);
+        // The directory the runner starts in as the command is judged, in the tree's terms; and the one it starts in, which
+        // for a leg tool's run in the tree is read as a runner's step's is, by the one reading of where a step starts
+        // (LegPaths.Committed, CommittedHarness.StartsIn) - the call's own copy of the commit's directory where it lies there,
+        // a refused name on its way refused: what is read beside the runner where it starts - a test preset, a script of the
+        // project - is read there, as the runner reads it.
+        var judged = paths is null ? null : WorkingDirectoryFor(invocation, paths);
+        var workingDirectory = judged is not null && paths!.Committed is { } held ? held.StartsIn(StartDirectory(judged, paths.TreeRoot), CommandWho) : judged;
 
         // A test preset the args name, read from the directory ctest starts in where an option beside it asks.
         var preset = new PresetBeside(invocation, fileSystem, paths, workingDirectory);
@@ -267,7 +286,7 @@ public static class TestInvocationResolver
         // picking one and the report saying which it asked for rather than which it got.
         arguments.AddRange(CoreCounts.Arguments(invocation.CoresArgs, cores, invocation.Args));
 
-        var environment = new Dictionary<string, string>(invocation.Env, StringComparer.OrdinalIgnoreCase);
+        var environment = new EnvironmentVariables(invocation.Env);
 
         foreach (var (name, value) in CoreCounts.Environment(invocation.CoresEnv, cores))
         {
@@ -281,15 +300,15 @@ public static class TestInvocationResolver
         // core count added: every argument the runner will see goes through one rule, so an
         // argument that arrived from --filter cannot name a directory an argument from config
         // could not. What the leg's build is given is named by the settings' own args alone, which
-        // were held to what naming it needs as they were read.
-        if (paths is not null)
-        {
-            arguments =
+        // were held to what naming it needs as they were read. Each as what it is: the args a word as configured, with where
+        // in it a directory's name begins a path; a filter, an exclusion, a label and a core count a value handed as given.
+        IReadOnlyList<LineWord> words = paths is null
+            ? [.. arguments.Select(LineWord.Given)]
+            :
             [
                 .. LegPathNames.ExpandArguments(arguments.Take(args.Count), paths, "test.args"),
-                .. arguments.Skip(args.Count).Select(argument => LegPathNames.Expand(argument, paths, "test.args")),
+                .. arguments.Skip(args.Count).Select(argument => LegPathNames.ExpandWord(argument, paths, "test.args").AsGiven()),
             ];
-        }
 
         // A command given what the leg's build is given looks for that build where the build's environment put it too, and
         // so starts in that environment, below what the invocation sets.
@@ -301,7 +320,30 @@ public static class TestInvocationResolver
             }
         }
 
-        return new TestCommand(invocation.Runner, arguments, environment, workingDirectory);
+        // A leg tool's run in the tree starts its runner, and hands each place its line and its env name in the tree's
+        // .harness-config, as the commit its call's HEAD named before its check holds it, in the call's own copy of it, never
+        // the copy every call reads - by the one reading of a step's start by the commit, a runner's step's
+        // (CommittedHarness.Started), and of a step's configured environment, each of the invocation's own env values the
+        // command still starts with, and each its host's env declares, beneath the invocation's and the build's
+        // (CommittedHarness.HandedVariables) - judged before in the tree's terms, the same names.
+        if (paths?.Committed is { } committed)
+        {
+            var from = StartDirectory(judged, paths.TreeRoot);
+            var (program, handed, _) = committed.Started(invocation.Runner, words, from, CommandWho);
+            foreach (var (name, value) in committed.HandedVariables(environment.Holding(invocation.Env), from, CommandWho, "its own env"))
+            {
+                environment[name] = value;
+            }
+
+            foreach (var (name, value) in committed.HandedVariables((leg ?? LegEnvironment.None).HeldAsConfigured, from, CommandWho, "its host's env"))
+            {
+                environment.TryAdd(name, value);
+            }
+
+            return new TestCommand(program, handed, environment, workingDirectory);
+        }
+
+        return new TestCommand(invocation.Runner, [.. words.Select(word => word.Text)], environment, workingDirectory);
     }
 
     /// <summary>
@@ -467,7 +509,7 @@ public static class TestInvocationResolver
             throw new HarnessException(
                 HarnessExit.UsageError,
                 $"{choice.Said(start: true)} chooses only tests {Matching(choice.Option, "one of its units")}, and "
-                + string.Join(", and ", covered.Select(unit => $"{unit.By!.Said(start: false)} leaves out every test '{unit.Unit}' chooses"))
+                + ReportText.Clauses(covered.Select(unit => $"{unit.By!.Said(start: false)} leaves out every test '{unit.Unit}' chooses"), "and")
                 + ", so ctest would choose no test - and say so only once the leg had been built for it. Take one of them out.");
         }
     }
@@ -720,7 +762,7 @@ public static class TestInvocationResolver
     /// </summary>
     /// <param name="hostEnvironment">What the leg's host gives it.</param>
     /// <param name="invocationEnvironment">What the test invocation sets.</param>
-    public static Dictionary<string, string?> EnvironmentFor(
+    public static IReadOnlyDictionary<string, string?> EnvironmentFor(
         IReadOnlyDictionary<string, string> hostEnvironment,
         IReadOnlyDictionary<string, string> invocationEnvironment)
         => PhaseEnvironment.Layered(hostEnvironment, invocationEnvironment);
@@ -757,16 +799,14 @@ public static class TestInvocationResolver
     }
 
     /// <summary>
-    /// The section of <paramref name="settings"/> for one operating system, if it has one: found ignoring case, as a leg's
-    /// os is checked and compared everywhere else.
+    /// The section of <paramref name="settings"/> for one operating system, if it has one: found by the one rule every name
+    /// of a system is compared by (<see cref="PlatformNames.Same"/>), as a leg's os is checked and compared everywhere else.
     /// </summary>
-    private static TestInvocation? SectionFor(TestConfig settings, string platformKey) => platformKey.ToLowerInvariant() switch
-    {
-        PlatformNames.Windows => settings.Windows,
-        PlatformNames.Linux => settings.Linux,
-        PlatformNames.MacOs => settings.Macos,
-        _ => null,
-    };
+    private static TestInvocation? SectionFor(TestConfig settings, string platformKey)
+        => PlatformNames.Same(platformKey, PlatformNames.Windows) ? settings.Windows
+            : PlatformNames.Same(platformKey, PlatformNames.Linux) ? settings.Linux
+            : PlatformNames.Same(platformKey, PlatformNames.MacOs) ? settings.Macos
+            : null;
 
     private static ResolvedTestInvocation Merge(TestInvocation? all, TestInvocation? platform)
         => new(
@@ -831,7 +871,7 @@ public sealed record ResolvedTestInvocation(
     int? Cores,
     IReadOnlyList<string> CoresArgs,
     IReadOnlyList<string> CoresEnv,
-    IReadOnlyDictionary<string, string> Env,
+    EnvironmentVariables Env,
     string SuccessPattern,
     string? CountPattern,
     string? WorkingDirectory = null,
@@ -850,11 +890,12 @@ public sealed record ResolvedTestInvocation(
 
     /// <summary>
     /// Whether this runs <paramref name="program"/>'s tests: its runner is that program by its name, however its path is
-    /// spelled, and the first of its args that is no option is <c>test</c>.
+    /// spelled, as the one reading of a program's name reads it (<see cref="Processes.ProgramTable.IsNamed"/>), and the first
+    /// of its args that is no option is <c>test</c>.
     /// </summary>
     /// <param name="program">The program: <c>dotnet</c>, <c>dart</c>.</param>
     public bool RunsTestsOf(string program)
-        => string.Equals(Path.GetFileNameWithoutExtension(Runner), program, StringComparison.OrdinalIgnoreCase)
+        => Processes.ProgramTable.IsNamed(Runner, program)
             && string.Equals(Args.FirstOrDefault(argument => !argument.StartsWith('-')), TestCommandName, StringComparison.Ordinal);
 }
 
@@ -866,5 +907,5 @@ public sealed record ResolvedTestInvocation(
 public sealed record TestCommand(
     string Program,
     IReadOnlyList<string> Arguments,
-    IReadOnlyDictionary<string, string> Environment,
+    EnvironmentVariables Environment,
     string? WorkingDirectory = null);

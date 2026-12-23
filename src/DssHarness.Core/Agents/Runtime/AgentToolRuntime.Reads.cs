@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -7,6 +8,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Agents.Runtime;
@@ -41,11 +43,6 @@ public sealed partial class AgentToolRuntime
             return Answer.NotRun("page and start_line or end_line are two ways to ask for a part of a file: give page alone, or a range");
         }
 
-        if (page is < 1)
-        {
-            return Answer.NotRun(Paging.BelowTheFirst(page.Value));
-        }
-
         if (RangeProblem(start, end) is { } wrong)
         {
             return wrong;
@@ -61,7 +58,7 @@ public sealed partial class AgentToolRuntime
         var full = place.Full!;
         var files = _host.FileSystem;
 
-        if (files.DirectoryExists(full))
+        if (files.IsDirectory(full, out var unlooked))
         {
             if (page is not null)
             {
@@ -76,7 +73,13 @@ public sealed partial class AgentToolRuntime
                 : Listed($"{Said(full)}/ holds {ReportText.Counted(entries.Count, "entry")}", entries, start, end);
         }
 
-        if (!files.FileExists(full))
+        if (LookedFiles.MayBeThere(unlooked))
+        {
+            // Whether a file or a directory is there could not be told: neither read, nor said to be one or none.
+            return Answer.Failed($"'{Said(full)}' could not be looked at: {unlooked.Message.TrimEnd('.')}");
+        }
+
+        if (!files.IsFileOrUnlooked(full))
         {
             return Answer.Failed($"there is no file or directory at '{Said(full)}'");
         }
@@ -94,7 +97,7 @@ public sealed partial class AgentToolRuntime
         }
         catch (InvalidDataException ex)
         {
-            return Answer.Failed(SaidIn(ex, full));
+            return Answer.Failed(ViewUnread(ex, full));
         }
 
         // A whole read of a parsed file the graph holds is narrowed (graphReads: narrow): answered with the file's outline
@@ -128,7 +131,7 @@ public sealed partial class AgentToolRuntime
         }
         catch (InvalidDataException ex)
         {
-            return Answer.Failed(SaidIn(ex, full));
+            return Answer.Failed(ViewUnread(ex, full));
         }
     }
 
@@ -195,9 +198,9 @@ public sealed partial class AgentToolRuntime
     /// <exception cref="AgentReadRefusedException">The open file stands where the reader may not read.</exception>
     /// <exception cref="InvalidDataException">The file does not read as text.</exception>
     private Task<(TextPagesKept Kept, string? Note)> ViewedAsync(string full, CancellationToken cancellationToken)
-        => _results.LaidAsync(full, PageKey.Of(AgentTools.ViewFile, new JsonObject { ["path"] = full }), $"{AgentTools.ViewFile} {Said(full)}", numbered: true, OpenToView, blocked: false, cancellationToken);
+        => _results.LaidAsync(full, new KeptResults.PagesLay(PageKey.Of(AgentTools.ViewFile, new JsonObject { ["path"] = full }), $"{AgentTools.ViewFile} {Said(full)}", Numbered: true), OpenToView, blocked: false, keptBeside: false, cancellationToken);
 
-    /// <summary>A file a view reads opened as itself, where it stands decided again as a read before a byte is read (<see cref="AgentFiles.OpenedOrRefused"/>).</summary>
+    /// <summary>A file a view reads opened as itself, where it stands decided again as a read before a byte is read (<see cref="AgentFiles.OpenedOrRefused(string, Func{string, AgentPolicyAnswer.Denied?})"/>).</summary>
     private Stream OpenToView(string file) => _host.Files.OpenedOrRefused(file, opened => OpenedPlace(opened, write: false).Denied);
 
     /// <summary>The <paramref name="page"/> of a file's pages, its header saying how to ask for the next; a page past the last refused with the file's range.</summary>
@@ -394,8 +397,19 @@ public sealed partial class AgentToolRuntime
     private int TokensOf(string full)
         => _host.FileSystem.StandingOf(full) is { } standing ? EstimatedTokens.OfBytes(Math.Min(standing.Length, (long)int.MaxValue * EstimatedTokens.BytesPerToken)) : 0;
 
-    /// <summary>Why a file does not read, as a view says it: the file named as every answer names a path.</summary>
-    private string SaidIn(InvalidDataException ex, string full) => ex.Message.Replace($"'{full}'", $"'{Said(full)}'", StringComparison.Ordinal);
+    /// <summary>
+    /// Why a file does not read, as a view says it: by the one shape of the refusal (<see cref="TextUnread"/>), the file it
+    /// is of named as every answer names a path; where its reader refused it in words of its own, the viewed file refused
+    /// by its reader in that shape's words, never the reader's (<see cref="TextUnread.Of(Exception, string)"/>).
+    /// </summary>
+    /// <param name="ex">What the read threw.</param>
+    /// <param name="full">The viewed file, absolute.</param>
+    private string ViewUnread(InvalidDataException ex, string full)
+    {
+        var unread = TextUnread.Of(ex, full);
+
+        return unread.SaidAs($"'{Said(unread.File)}'");
+    }
 
     /// <summary>A directory's entries, a directory's name ending with a separator, in ordinal order.</summary>
     private List<string> Entries(string directory)
@@ -410,18 +424,17 @@ public sealed partial class AgentToolRuntime
     /// <summary>
     /// <c>find_files</c>: every file under a directory whose path matches a pattern, written a line at a time into the
     /// call's answer as it is found - a page of it given, every page of it by <c>read_result</c> - those the agent may not
-    /// read left out and counted.
+    /// read left out and counted, and the harness's own below the directory left out and said (<see cref="HarnessOwnFiles"/>).
     /// </summary>
     private async Task<Answer> FindAsync(string callId, JsonObject input, CancellationToken cancellationToken)
     {
-        var text = Text(input, "pattern")!;
+        var (pattern, wrong) = GlobAsked(input, "pattern");
 
-        if (GlobPattern.Problem(text) is { } wrong)
+        if (wrong is not null)
         {
-            return Answer.NotRun($"pattern '{text}' {wrong}");
+            return wrong;
         }
 
-        var pattern = GlobPattern.Parse(text);
         var path = Text(input, "path") ?? ".";
         var place = SearchPlace(path);
 
@@ -432,12 +445,13 @@ public sealed partial class AgentToolRuntime
 
         var directory = place.Full!;
 
-        if (!_host.FileSystem.DirectoryExists(directory))
+        if (!_host.FileSystem.IsDirectoryOrUnlooked(directory))
         {
             return Answer.NotRun($"there is no directory at '{Said(directory)}'");
         }
 
         var refused = 0;
+        var own = HarnessOwnFiles.Below(_run.Ground!, directory, _host.Platform.PathComparison);
         var listing = await _host.Files.ListAsync(directory, cancellationToken).ConfigureAwait(false);
         await using var lines = _records.Lines(callId);
 
@@ -445,7 +459,7 @@ public sealed partial class AgentToolRuntime
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!pattern.Matches(file, _host.Platform.PathComparison))
+            if (!pattern!.Matches(file, _host.Platform.PathComparison) || own.LeavesOut(file))
             {
                 continue;
             }
@@ -461,9 +475,10 @@ public sealed partial class AgentToolRuntime
             await lines.LineAsync(Said(full), cancellationToken).ConfigureAwait(false);
         }
 
-        if (lines.Count == 0)
+        // Files the pattern takes and the agent may not read are said to be left out, never to be none.
+        if (lines.Count == 0 && refused == 0)
         {
-            await lines.LineAsync($"no file under '{Said(directory)}' matches '{text}'", cancellationToken).ConfigureAwait(false);
+            await lines.LineAsync(own.Count > 0 ? HarnessOwnFiles.NoOther : pattern!.TookNone($"under '{Said(directory)}'"), cancellationToken).ConfigureAwait(false);
         }
 
         if (refused > 0)
@@ -476,11 +491,17 @@ public sealed partial class AgentToolRuntime
             await lines.LineAsync(note, cancellationToken).ConfigureAwait(false);
         }
 
+        if (own.Note(SaidIn(directory)) is { } leftOut)
+        {
+            await lines.LineAsync(leftOut, cancellationToken).ConfigureAwait(false);
+        }
+
         return await EndedAsync(callId, lines, ok: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// <c>search_files</c>: every line under a directory a pattern matches - the pattern matched in time linear in each
+    /// <c>search_files</c>: every line of a file, or under a directory - the harness's own files below it left out and said
+    /// (<see cref="HarnessOwnFiles"/>) - a pattern matches - the pattern matched in time linear in each
     /// line (<see cref="LinearRegex"/>), every file read whatever its size, a line at a time - written into the call's
     /// answer as each hit is found, with as many lines of context around it as are asked: a page of it given, every page
     /// of it by <c>read_result</c>. Where the run has a graph, a hit inside a declaration of a file the graph parsed is
@@ -509,12 +530,23 @@ public sealed partial class AgentToolRuntime
             return Answer.Refused(path, denied);
         }
 
-        var directory = place.Full!;
+        var full = place.Full!;
+        var alone = !_host.FileSystem.IsDirectoryOrUnlooked(full);
 
-        if (!_host.FileSystem.DirectoryExists(directory))
+        // A link is read as what it leads to, as view_file reads it; where that is was decided with the path.
+        if (alone && !_host.FileSystem.IsFileOrUnlooked(full))
         {
-            return Answer.NotRun($"there is no directory at '{Said(directory)}'");
+            return Answer.NotRun($"there is no file or directory at '{Said(full)}'");
         }
+
+        var directory = alone ? Path.GetDirectoryName(full)! : full;
+        var own = HarnessOwnFiles.Below(_run.Ground!, full, _host.Platform.PathComparison);
+
+        // The files taken: the one the path names, or of the directory's those the glob takes and that are not the harness's own.
+        Task<AgentSearch> Searched(Func<string, bool> take, Func<AgentSearchHit, CancellationToken, ValueTask> found)
+            => alone
+                ? _host.Files.SearchFileAsync(full, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, cancellationToken)
+                : _host.Files.SearchAsync(directory, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, read: null, cancellationToken);
 
         // Where the run has a graph, each hit inside a declaration of a file it parsed is shown under that declaration -
         // the innermost that holds the hit's line, as the file stands now - its line said as the graph names a node, the
@@ -587,7 +619,9 @@ public sealed partial class AgentToolRuntime
 
         try
         {
-            var search = await _host.Files.SearchAsync(directory, pattern, glob, _host.Platform.PathComparison, context, MayRead, Found, cancellationToken).ConfigureAwait(false);
+            var search = await Searched(
+                file => (glob is null || glob.Matches(file, _host.Platform.PathComparison)) && !own.LeavesOut(file),
+                Found).ConfigureAwait(false);
 
             if (moved.Count > 0)
             {
@@ -614,17 +648,24 @@ public sealed partial class AgentToolRuntime
                     await WrittenAsync(hit, token).ConfigureAwait(false);
                 }
 
-                _ = await _host.Files.SearchAsync(directory, pattern.IsMatch, again.Contains, context, MayRead, FoundAgain, read: null, cancellationToken).ConfigureAwait(false);
+                _ = await Searched(again.Contains, FoundAgain).ConfigureAwait(false);
             }
 
             if (search.Found == 0)
             {
-                await lines.LineAsync(search.NoneMatched, cancellationToken).ConfigureAwait(false);
+                await lines.LineAsync(
+                    search.Taken == 0 && own.Count > 0 ? HarnessOwnFiles.NoOther : search.NoneMatched(glob, $"under '{Said(directory)}'"),
+                    cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var note in search.LeftOut(SaidIn(directory)))
             {
                 await lines.LineAsync(note, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (own.Note(SaidIn(directory)) is { } leftOut)
+            {
+                await lines.LineAsync(leftOut, cancellationToken).ConfigureAwait(false);
             }
 
             return await EndedAsync(callId, lines, ok: true, cancellationToken).ConfigureAwait(false);
@@ -639,33 +680,23 @@ public sealed partial class AgentToolRuntime
     /// What a search's call asks of the lines it reads, held to the rules - the one reading of it, <c>search_files</c>' and
     /// <c>git_history</c>'s grep alike: its pattern compiled to match in time linear in each line (<see cref="LinearRegex"/>),
     /// case folded where it asks; the glob its files are narrowed by, where it names one; and how many lines of context
-    /// each hit is given, 0 or more. Or why it is not run.
+    /// each hit is given, 0 or more as its schema holds it. Or why it is not run.
     /// </summary>
     private static SearchAsk SearchAsked(JsonObject input)
     {
         var text = Text(input, "pattern")!;
         var asked = Number(input, "context") ?? 0;
 
-        if (asked < 0)
-        {
-            return new SearchAsk(null, null, 0, Answer.NotRun($"context is {Count(asked)}, and is 0 or more"));
-        }
-
         if (!LinearRegex.TryCompile(text, Flag(input, "case_insensitive") ? RegexOptions.IgnoreCase : RegexOptions.None, out var pattern, out var refusal))
         {
             return new SearchAsk(null, null, 0, Answer.NotRun($"{refusal.TrimEnd('.')}: write it without that"));
         }
 
-        GlobPattern? glob = null;
+        var (glob, wrong) = GlobAsked(input, "glob");
 
-        if (Text(input, "glob") is { } globText)
+        if (wrong is not null)
         {
-            if (GlobPattern.Problem(globText) is { } wrong)
-            {
-                return new SearchAsk(null, null, 0, Answer.NotRun($"glob '{globText}' {wrong}"));
-            }
-
-            glob = GlobPattern.Parse(globText);
+            return new SearchAsk(null, null, 0, wrong);
         }
 
         // More lines than a file holds are as many as it holds: a count past an int's is every line around a hit.
@@ -673,22 +704,30 @@ public sealed partial class AgentToolRuntime
     }
 
     /// <summary>
-    /// Why a call's <c>start_line</c> and <c>end_line</c> ask for no lines - one below 1, or an end before its start - the one
-    /// check of a range of lines, <c>view_file</c>'s and <c>git_history</c>'s alike; null where they ask for some, or where
-    /// neither is given.
+    /// The glob a call gives as <paramref name="member"/> (<see cref="AgentGlob"/>), null where it gives none; or why the call
+    /// is not run, where the glob cannot be read: the one reading of every tool's glob.
+    /// </summary>
+    private static (AgentGlob? Glob, Answer? Refusal) GlobAsked(JsonObject input, string member)
+        => Text(input, member) is not { } text ? (null, null)
+            : AgentGlob.Read(text, out var glob, out var problem) ? (glob, null)
+            : (null, Answer.NotRun($"{member} '{text}' {problem}"));
+
+    /// <summary>
+    /// Why a call's <c>start_line</c> and <c>end_line</c> ask for no lines - an end before its start, a bound of one against
+    /// the other that no schema says, each 1 or more as its schema holds it - the one check of a range of lines,
+    /// <c>view_file</c>'s and <c>git_history</c>'s alike; null where they ask for some, or where either is left out.
     /// </summary>
     private static Answer? RangeProblem(long? start, long? end)
-        => start is < 1 || end is < 1 ? Answer.Failed("start_line and end_line count from 1")
-            : start is { } from && end is { } to && to < from ? Answer.Failed($"end_line {to} is before start_line {from}")
-            : null;
+        => start is { } from && end is { } to && to < from ? Answer.Failed($"end_line {to} is before start_line {from}") : null;
 
     /// <summary>What a search's call asks (<see cref="SearchAsked"/>): its pattern, glob and context; or, alone, why it is not run.</summary>
-    private sealed record SearchAsk(Regex? Pattern, GlobPattern? Glob, int Context, Answer? Refusal);
+    private sealed record SearchAsk(Regex? Pattern, AgentGlob? Glob, int Context, Answer? Refusal);
 
     /// <summary>
     /// The answer a call written a line at a time comes to, once its last line is written: the lines whole where they fit
     /// a page; else the first page of the call's file, which holds every one, its header saying how <c>read_result</c>
-    /// gives the next and where the whole is - each after <paramref name="ended"/>, where it is said.
+    /// gives the next and, to a step that reads files, where the whole is - each after <paramref name="ended"/>, where it
+    /// is said.
     /// </summary>
     /// <param name="callId">The call's id, which names its file.</param>
     /// <param name="lines">The call's lines, every one written.</param>
@@ -706,42 +745,160 @@ public sealed partial class AgentToolRuntime
             return ok ? Answer.Done(said) : Answer.Failed(said);
         }
 
-        var first = await _results.FirstPageAsync(callId, cancellationToken).ConfigureAwait(false);
+        return await FirstPageAsync(callId, lines.File!, ok, cancellationToken, ended).ConfigureAwait(false);
+    }
 
-        return Answer.Kept(ok, ended is null ? first : $"{ended}:\n{first}", lines.File!);
+    /// <summary>
+    /// A call's answer kept whole in <paramref name="file"/> already, given as its first page (<see cref="KeptResults.FirstPageAsync"/>);
+    /// where the file kept does not read, what the call ran is said, that its answer stands and why it is not given - the file
+    /// named as the step is told where a file is, never in the system's words - and how <c>read_result</c> gives it.
+    /// </summary>
+    private async Task<Answer> FirstPageAsync(string callId, string file, bool ok, CancellationToken cancellationToken, string? ended = null)
+    {
+        try
+        {
+            var first = await _results.FirstPageAsync(callId, _places.Calls, cancellationToken).ConfigureAwait(false);
+
+            return Answer.Kept(ok, ended is null ? first : $"{ended}:\n{first}", file);
+        }
+        catch (InvalidDataException ex) when (TextUnread.Of(ex) is { } unread)
+        {
+            return Answer.NotSaid(ok, $"its answer, kept whole, is not given: {_places.Unread(unread, ReachOf(unread.File), callId).TrimEnd('.')}; {AgentTools.ReadResult} with id '{ReportText.Printable(callId)}' gives it once it reads", file);
+        }
     }
 
     /// <summary>
     /// <c>read_result</c>: a page of the whole result of a call of this conversation, by the call's id, from the file its
-    /// records keep it in (<see cref="KeptResults"/>) - a message of the step's stored stream a compaction gave by its id,
-    /// and the continuation record the conversation began with, among them - page 1 where none is asked, a page past the
-    /// last refused with the result's range, a page below the first as the graph refuses it, and an id no result is kept
-    /// for named.
+    /// records keep it in (<see cref="KeptResults"/>) - a message of the agent's a compaction gave by its id, kept by it
+    /// or, an earlier release's that kept none, by the one read of the stored stream its first ask makes, and the continuation record the conversation began with, among them - page 1 where none is asked, from 1 as its
+    /// schema holds it, a page past the last refused with the result's range, an id no result is kept for in this
+    /// conversation named, and a result that does not read refused with its file named as the step is told where a file is
+    /// (<see cref="HandedPlaces.Unread"/>), never by a path it may not open - every step's alike, for each reads its own
+    /// conversation's records alone, another's never kept among them.
     /// </summary>
-    private async Task<Answer> ReadResultAsync(JsonObject input, CancellationToken cancellationToken)
+    private async Task<Answer> ReadResultAsync(string callId, JsonObject input, CancellationToken cancellationToken)
     {
+        // A call is named by its number as by its id: the results are kept by the id alone.
         var id = Text(input, "id")!;
-        var page = Number(input, "page") ?? 1;
+        id = _run.Calls?.IdOf(id) ?? id;
 
-        if (page < 1)
+        if (Text(input, "item") is { } item)
         {
-            return Answer.NotRun(Paging.BelowTheFirst(page));
+            return await ItemAsync(callId, id, item, cancellationToken).ConfigureAwait(false);
         }
 
+        var page = Number(input, "page") ?? 1;
         PageAnswer<TextEntry>? answer;
 
         try
         {
             answer = await _results.ReadAsync(id, page, cancellationToken).ConfigureAwait(false);
         }
-        catch (InvalidDataException ex)
+        catch (InvalidDataException ex) when (TextUnread.Of(ex) is { } unread)
         {
-            return Answer.Failed($"the result of '{ReportText.Printable(id)}' does not read: {ex.Message.TrimEnd('.')}");
+            return Answer.Failed($"the result of '{ReportText.Printable(id)}' does not read: {_places.Unread(unread, ReachOf(unread.File), id).TrimEnd('.')}");
+        }
+        catch (Exception ex) when (ex is not StoreWriteFailure && KnownCauses.FileFailure(ex))
+        {
+            // What the conversation keeps of the id - the path kept for a handed file's, the stored stream - and not
+            // the result itself, which the read above names: said by what failed it, never in the system's words, which name
+            // the records' path. A message of the stream's that could not be kept is a write's failure, said as every one is
+            // (KeptCallAsync).
+            await LeftAsync(ex).ConfigureAwait(false);
+            return Answer.Failed($"the result of '{ReportText.Printable(id)}' does not read: {KeptAnswers.FailureSaid(ex, "reading what is kept of it")}");
         }
 
         return answer is null ? Answer.Failed(KeptResults.NoneKept(id))
             : answer.Refusal is null ? Answer.Page(answer.Text)
             : Answer.Failed(answer.Text);
+    }
+
+    /// <summary>
+    /// <c>read_result</c> with an <c>item</c>: the detail of the item of the digest kept for <paramref name="id"/>
+    /// (<see cref="KeptResults.DigestOf"/>) - the item whole, its stack and its error's every level row
+    /// (<see cref="Results.ResultDigest.Item"/>), as one line - then the lines of the log it was read from, numbered as the
+    /// log numbers them; the answer longer than a page kept whole and given a page at a time, as every call's. The log is
+    /// read a line at a time up to the item's last line, never whole, as a page of it reads it; a log that is gone, that ends
+    /// before the item's last line or that does not read is said so after the item, in the words a page of it is refused in
+    /// (<see cref="HandedPlaces.Unread"/>), and where no log was handed with the digest - the step's policy keeps it from it, or
+    /// it was not here to hand - that (<see cref="NoLogHanded"/>), never left out in silence. An id that keeps no digest is refused, saying the id
+    /// a red entry gives is the one; an item the digest does not hold is refused, naming the ids it holds; a
+    /// digest kept that does not read is refused saying why.
+    /// </summary>
+    private async Task<Answer> ItemAsync(string callId, string id, string item, CancellationToken cancellationToken)
+    {
+        (string? Log, Results.ResultDigest Digest)? kept;
+
+        try
+        {
+            kept = _results.DigestOf(id);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is System.Text.Json.JsonException)
+        {
+            return Answer.Failed($"the digest kept for '{ReportText.Printable(id)}' does not read: {Results.DigestKept.WhyUnread(ex)}");
+        }
+
+        if (kept is not { } found)
+        {
+            return Answer.Failed($"'{ReportText.Printable(id)}' keeps no digest in this conversation: an item is read by the id a red entry gives, its read, or its log where that is an id");
+        }
+
+        var (log, digest) = found;
+
+        if (digest.Item(item) is not { } detail)
+        {
+            return Answer.Failed($"the digest of '{ReportText.Printable(id)}' holds no item '{ReportText.Printable(item)}': it holds {digest.Held()}");
+        }
+
+        await using var lines = _records.Lines(callId);
+        await lines.LineAsync(detail.ToJsonString(AgentEnvelope.Written), cancellationToken).ConfigureAwait(false);
+
+        if (detail["log"] is JsonArray { Count: 2 } range)
+        {
+            var why = log is null ? NoLogHanded
+                : await LogLinesAsync(log, range[0]!.GetValue<int>(), range[1]!.GetValue<int>(), lines, cancellationToken).ConfigureAwait(false) is { } unread ? _places.Unread(unread, ReachOf(unread.File), id).TrimEnd('.')
+                : null;
+
+            if (why is not null)
+            {
+                await lines.LineAsync($"not every line it was read from is given: {why}", cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return await EndedAsync(callId, lines, ok: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Why an item's log gives none of the lines it names where its digest was handed with no log: in no path's words, for the step may be kept from it.</summary>
+    internal const string NoLogHanded = "its log was not handed with it";
+
+    /// <summary>
+    /// Writes the lines of <paramref name="log"/> from <paramref name="from"/> to <paramref name="to"/> to
+    /// <paramref name="lines"/>, numbered as the log numbers them; why not every one is there to write - the log gone, not
+    /// reading, or ending before the last - or null where each is written.
+    /// </summary>
+    private async Task<TextUnread?> LogLinesAsync(string log, int from, int to, ResultLines lines, CancellationToken cancellationToken)
+    {
+        if (!_host.FileSystem.IsFileOrUnlooked(log))
+        {
+            return TextUnread.Gone(log);
+        }
+
+        try
+        {
+            var last = await Results.DigestKept.SpanAsync(
+                _host.FileSystem,
+                log,
+                from,
+                to,
+                (at, line) => lines.LineAsync(TextPages.Numbered(at, line), cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+
+            return last < to ? new TextUnread(log, Line: null, string.Create(CultureInfo.InvariantCulture, $"ends at line {last}, before line {to}")) : null;
+        }
+        catch (InvalidDataException ex) when (TextUnread.Of(ex) is { } unread)
+        {
+            return unread;
+        }
     }
 
     /// <summary>How a place under <paramref name="directory"/> is said, from its path relative to it, as every path an answer gives is said.</summary>
@@ -750,6 +907,15 @@ public sealed partial class AgentToolRuntime
 
     /// <summary>Whether the agent may read <paramref name="file"/>, absolute: inside its roots by where it leads, and allowed by the policy.</summary>
     private bool MayRead(string file) => ReadPlace(file).Full is not null;
+
+    /// <summary>Whether the agent may read the file open at <paramref name="opened"/>, as the system names where it stands: the same decision of an open file's place.</summary>
+    private bool MayReadOpened(string opened) => OpenedPlace(opened, write: false).Full is not null;
+
+    /// <summary>
+    /// How the agent may reach <paramref name="file"/>, absolute, a file the engine names to it (<see cref="HandedPlaces.Named"/>),
+    /// by the one decision of it (<see cref="FileReaches.Of"/>).
+    /// </summary>
+    private FileReach ReachOf(string file) => FileReaches.Of(file, _reach);
 
     /// <summary>
     /// <paramref name="full"/> as an answer says it: relative to the agent's working directory with forward separators,

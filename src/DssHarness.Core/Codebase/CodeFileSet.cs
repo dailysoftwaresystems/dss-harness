@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Text;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
@@ -62,31 +64,6 @@ public sealed record CodeFileSet(string Pattern)
         return id.StartsWith(PathsPrefix, StringComparison.Ordinal);
     }
 
-    /// <summary>The set whose node is <paramref name="id"/> (<see cref="Id"/>).</summary>
-    /// <param name="id">A set's id, whether or not a view holds it.</param>
-    internal static CodeFileSet Of(string id)
-    {
-        if (id.StartsWith(EmbeddedPrefix, StringComparison.Ordinal))
-        {
-            return new CodeFileSet(id[EmbeddedPrefix.Length..]) { Embedded = true };
-        }
-
-        // After the first glob, each that begins with a separator is another it holds, and each after those one left out.
-        var globs = id[PathsPrefix.Length..].Split("//");
-        var also = 1;
-
-        while (also < globs.Length && globs[also].StartsWith('/'))
-        {
-            also++;
-        }
-
-        return new CodeFileSet(globs[0])
-        {
-            Also = also > 1 ? [.. globs[1..also].Select(glob => glob[1..])] : null,
-            Except = globs.Length > also ? globs[also..] : null,
-        };
-    }
-
     /// <summary>Every file at <paramref name="path"/>: the one that stands there, and those projects copy there.</summary>
     /// <param name="path">A path, from the tree's root with forward separators.</param>
     public static CodeFileSet At(string path) => new(Named(path));
@@ -136,7 +113,7 @@ public sealed record CodeFileSet(string Pattern)
             : Except is { } except && (except.Count == 0 || except.Any(string.IsNullOrEmpty)) ? "a pattern it leaves out is empty, or it lists none"
             : Also is { } also && (also.Count == 0 || also.Any(string.IsNullOrEmpty)) ? "another pattern it holds is empty, or it lists none"
             : Embedded ? null
-            : Patterns.Concat(Except ?? []).Select(pattern => GlobPattern.Problem(pattern) is { } wrong ? $"its pattern '{pattern}' {wrong}" : null).FirstOrDefault(wrong => wrong is not null)
+            : Patterns.Concat(Except ?? []).Select(pattern => GlobPattern.ProblemOfFiles(pattern) is { } wrong ? $"its pattern '{pattern}' {wrong}" : null).FirstOrDefault(wrong => wrong is not null)
                 ?? (Also ?? []).Where(also => Begins(also) != Directory).Select(also => $"its pattern '{also}' begins in another directory than '{Pattern}' does").FirstOrDefault();
 }
 
@@ -183,7 +160,7 @@ internal sealed class CodeFilesSeen
     {
         ArgumentNullException.ThrowIfNull(files);
 
-        List<(string Path, CodeFileNames? Names)> all = [.. files];
+        List<(string Path, CodeFileNames? Names)> all = [.. Work.Each(files)];
 
         _paths = Ordered(all.SelectMany(file => (file.Names?.Copied ?? []).Prepend(file.Path).Select(seen => (seen, file.Path))));
         _byName = _paths.ToLookup(seen => CodeGraphIds.FileName(seen.Seen), seen => seen.Path, StringComparer.Ordinal);
@@ -355,8 +332,10 @@ internal sealed class CodeFilesLeft
 /// Which sets of files (<see cref="CodeFileSet"/>) hold a file, by its names, over every set of a graph, in work linear in
 /// the file's name beside the sets it may be in, each of those asked once. A set is found by where its pattern begins - a
 /// tree of folders, walked once along the file's path - and, where its pattern names any number of folders and then a run
-/// of names, by that run, which one automaton over the runs of every set finds wherever the path holds it, in one reading
-/// of its names (Aho-Corasick's); of the globs below a folder so found, only those whose literal end the file's name ends
+/// of names, by that run, which one automaton over the runs of every set, each read from its end, finds in one reading of
+/// the path's names from its end (the one search for many runs at once, <see cref="RunsSearch{T}"/>, each name an item) -
+/// each run told once, at the last place the path holds it, and once more where the path ends with it; of the globs below
+/// a folder so found, only those whose literal end the file's name ends
 /// with - a tree of those ends, read back from its name's last character - may hold it, and each of those is matched
 /// whole against the file's path once, however often the path reaches it. An embedded name is read once forwards and once
 /// backwards over trees of the texts embedded sets begin and end with.
@@ -366,8 +345,24 @@ internal sealed class CodeFileSets
     /// <summary>The folders sets begin with, as a tree of their names from the tree's root.</summary>
     private readonly Folder _root = new(0);
 
-    /// <summary>The runs of names sets name at any depth below a folder, as the automaton that finds them (<see cref="Run"/>).</summary>
-    private readonly Run _runs = new(0);
+    /// <summary>The runs of names sets name at any depth below a folder, each once, with the sets of it by the folder each begins in.</summary>
+    private readonly List<(string[] Names, Dictionary<Folder, Ended> Sets)> _runs = [];
+
+    /// <summary>Each run of <see cref="_runs"/> by its names joined, while the sets are indexed: what a pattern's run is kept once by.</summary>
+    private readonly Dictionary<string, int> _runOf = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The search that finds every run of <see cref="_runs"/>, each read from its end, wherever a path's names read from their
+    /// end hold it, made once all are known; null where there is none.
+    /// </summary>
+    private readonly RunsSearch<string>? _search;
+
+    /// <summary>
+    /// What each ask of a path tells the runs it holds by (<see cref="RunsSearch{T}.Marks"/>), handed from one ask to the next
+    /// and let go place by place - those its ask told of - so an ask costs its own path, never every place of the search, and
+    /// asks at once each take their own.
+    /// </summary>
+    private readonly ConcurrentBag<RunsSearch<string>.Marks> _told = [];
 
     /// <summary>The sets of one embedded name by that name.</summary>
     private readonly Dictionary<string, string> _whole = new(StringComparer.Ordinal);
@@ -424,7 +419,7 @@ internal sealed class CodeFileSets
             }
         }
 
-        _runs.Link();
+        _search = _runs.Count == 0 ? null : new RunsSearch<string>([.. _runs.Select(run => (ReadOnlyMemory<string>)run.Names.Reverse().ToArray())]);
     }
 
     /// <summary>Whether there is no set.</summary>
@@ -448,7 +443,8 @@ internal sealed class CodeFileSets
         {
             Holding(path, path, holding);
 
-            foreach (var copied in names?.Copied ?? [])
+            // A place a copy is made at that no pattern reads is asked of no set: the join said so on the file's node (CodeFileJoin).
+            foreach (var copied in (names?.Copied ?? []).Where(GlobPattern.Reads))
             {
                 Holding(copied, path, holding);
             }
@@ -477,9 +473,11 @@ internal sealed class CodeFileSets
     /// <summary>
     /// Takes into <paramref name="into"/> each set that holds the file seen at <paramref name="seen"/>, whose own path is
     /// <paramref name="path"/> - what a set leaves out is a path: its names cut once; the folders sets begin with walked
-    /// once from the root along them; the runs read once by the automaton; of a run found, the sets that begin in a folder
-    /// above it found once, by those folders or by the run's own, whichever are fewer, and each taken the first time an
-    /// occurrence of the run is past its folder.
+    /// once from the root along them; the runs found by the one search for them (<see cref="RunsSearch{T}"/>) in one reading of
+    /// the names from the last but one back - each run told once, where it stands last before the file's own name, which every
+    /// set of it that a place it stands at takes is taken by - and the names the path ends with read back along the runs'
+    /// last names as far as a run goes, for the runs it ends with; of a run found, the sets that begin in a folder above it
+    /// found once, by those folders or by the run's own, whichever are fewer.
     /// </summary>
     private void Holding(string seen, string path, SortedSet<string> into)
     {
@@ -501,56 +499,75 @@ internal sealed class CodeFileSets
             Work.Step();
         }
 
-        if (_runs.Next.Count == 0)
+        if (_search is null)
         {
             return;
         }
 
-        var reached = new Dictionary<Run, Reached>();
-        var state = _runs;
+        var reached = new Dictionary<int, List<(Folder Folder, Ended Ended)>>();
+        var told = _told.TryTake(out var kept) ? kept : _search.NewMarks();
+        var found = new List<int>();
+        var state = 0;
 
-        for (var at = 0; at < names.Length; at++)
+        // Read from the last name but one back: a run is told where it is first met so, the last place it stands at before the
+        // file's own name - where it begins deepest, so every set of it that begins in a folder above any place it stands at
+        // begins above that one.
+        for (var at = names.Length - 2; at >= 0; at--)
         {
-            Work.Step();
+            state = _search.Next(state, names[at]);
+            found.Clear();
+            _search.Ended(state, told, found);
 
-            while (state != _runs && !state.Next.ContainsKey(names[at]))
+            foreach (var run in found)
             {
-                state = state.Fail!;
-            }
-
-            state = state.Next.TryGetValue(names[at], out var next) ? next : _runs;
-
-            for (var run = state.Sets is not null ? state : state.Output; run is not null; run = run.Output)
-            {
-                var first = at - run.Length + 1;
-                var sets = reached.TryGetValue(run, out var known) ? known : reached[run] = new Reached(OnPath(run.Sets!));
-
-                if (at + 1 < names.Length)
+                // Each set that goes on below a folder so named and begins in a folder above this one.
+                foreach (var (begins, sets) in Reached(run))
                 {
-                    // Each set that goes on below a folder so named and begins in a folder above this one, the first time.
-                    for (; sets.Taken < sets.Chain.Count && sets.Chain[sets.Taken].Folder.Depth <= first; sets.Taken++)
-                    {
-                        sets.Chain[sets.Taken].Ended.Below?.Take(asked);
-                    }
-
-                    continue;
-                }
-
-                // A run the path ends with: each set that names a file so and begins in a folder above it.
-                foreach (var (begins, ended) in sets.Chain)
-                {
-                    if (begins.Depth > first)
+                    if (begins.Depth > at)
                     {
                         break;
                     }
 
-                    foreach (var rule in ended.Files)
+                    sets.Below?.Take(asked);
+                }
+            }
+        }
+
+        told.Reset();
+        _told.Add(told);
+
+        // The runs the path ends with: read back from its last name while every name read is of a run's end, the run whole
+        // where as many names as it has are read - each set that names a file so and begins in a folder above it.
+        state = 0;
+
+        for (var at = names.Length - 1; at >= 0; at--)
+        {
+            state = _search.Next(state, names[at]);
+
+            if (_search.Depth(state) != names.Length - at)
+            {
+                break;
+            }
+
+            if (_search.Longest(state) is var run and >= 0 && _runs[run].Names.Length == names.Length - at)
+            {
+                foreach (var (begins, sets) in Reached(run))
+                {
+                    if (begins.Depth > at)
+                    {
+                        break;
+                    }
+
+                    foreach (var rule in sets.Files)
                     {
                         asked.Take(rule, whole: false);
                     }
                 }
             }
         }
+
+        // Of a run the path holds, the sets of it that begin in a folder the path goes through, the shallowest first: found once a path.
+        List<(Folder Folder, Ended Ended)> Reached(int run) => reached.TryGetValue(run, out var known) ? known : reached[run] = OnPath(_runs[run].Sets);
 
         // Of the sets of a run, those that begin in a folder the path goes through, the shallowest first: found by those
         // folders, or by the run's sets, whichever are fewer.
@@ -611,14 +628,16 @@ internal sealed class CodeFileSets
             return;
         }
 
-        var run = _runs;
+        var runNames = names[(first + 1)..next];
+        var key = string.Join('/', runNames);
 
-        foreach (var name in names[(first + 1)..next])
+        if (!_runOf.TryGetValue(key, out var run))
         {
-            run = run.Of(name);
+            _runOf[key] = run = _runs.Count;
+            _runs.Add((runNames, []));
         }
 
-        var sets = run.Sets ??= new Dictionary<Folder, Ended>();
+        var sets = _runs[run].Sets;
         var ended = sets.TryGetValue(folder, out var had) ? had : sets[folder] = new Ended();
 
         if (next == names.Length)
@@ -646,7 +665,7 @@ internal sealed class CodeFileSets
     /// <summary>
     /// One file seen at one path asked of the sets, and the sets taken so far. Each pattern of a set is asked once: each
     /// stands below one folder, or ends one run below one, and each of those is reached once however often the path
-    /// holds the run (<see cref="Reached"/>).
+    /// holds the run: told once where it stands last before the file's own name, and once where the path ends with it.
     /// </summary>
     private sealed class Asked(string seen, string last, string path, SortedSet<string> into)
     {
@@ -680,69 +699,6 @@ internal sealed class CodeFileSets
 
         /// <summary>The folder below it named <paramref name="name"/>, made where it has none yet.</summary>
         public Folder Of(string name) => Names.TryGetValue(name, out var folder) ? folder : Names[name] = new Folder(Depth + 1);
-    }
-
-    /// <summary>
-    /// A place in the automaton that finds the runs of names sets name at any depth below a folder: the runs read so far
-    /// that a run begins with, this many names long; where it goes on by each next name; where a reading goes once the next
-    /// name goes on from no run - the longest end of what was read that a run begins with; the nearest such end that is a
-    /// whole run; and, where this is one, the sets of it by the folder each begins in. Built once all are known
-    /// (<see cref="Link"/>), so a path's names are read once, each step back along an end paid for by a step forward.
-    /// </summary>
-    private sealed class Run(int length)
-    {
-        public int Length { get; } = length;
-
-        public Dictionary<string, Run> Next { get; } = new(StringComparer.Ordinal);
-
-        public Run? Fail { get; private set; }
-
-        public Run? Output { get; private set; }
-
-        public Dictionary<Folder, Ended>? Sets { get; set; }
-
-        /// <summary>The run that goes on from it with <paramref name="name"/>, made where it has none yet.</summary>
-        public Run Of(string name) => Next.TryGetValue(name, out var run) ? run : Next[name] = new Run(Length + 1);
-
-        /// <summary>Gives each place below this, the start, where a reading goes from it, nearest the start first.</summary>
-        public void Link()
-        {
-            var queue = new Queue<Run>();
-
-            foreach (var child in Next.Values)
-            {
-                child.Fail = this;
-                queue.Enqueue(child);
-            }
-
-            while (queue.TryDequeue(out var place))
-            {
-                foreach (var (name, child) in place.Next)
-                {
-                    var fail = place.Fail!;
-
-                    while (fail != this && !fail.Next.ContainsKey(name))
-                    {
-                        fail = fail.Fail!;
-                    }
-
-                    child.Fail = fail.Next.TryGetValue(name, out var to) ? to : this;
-                    child.Output = child.Fail.Sets is not null ? child.Fail : child.Fail.Output;
-                    queue.Enqueue(child);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Of a run one path holds, the sets of it that begin in a folder the path goes through, the shallowest first, and how
-    /// many were taken: each the first time an occurrence of the run stands past its folder, and never again.
-    /// </summary>
-    private sealed class Reached(List<(Folder Folder, Ended Ended)> chain)
-    {
-        public List<(Folder Folder, Ended Ended)> Chain { get; } = chain;
-
-        public int Taken { get; set; }
     }
 
     /// <summary>What follows one run of names at any depth below one folder: the sets that name a file so, and those that go on below a folder so named.</summary>
@@ -879,6 +835,11 @@ internal sealed class CodeFileSets
         }
     }
 
-    /// <summary>Whether <paramref name="pattern"/> matches <paramref name="path"/>: never where the path is one no pattern reads (<see cref="GlobPattern.Reads"/>).</summary>
+    /// <summary>
+    /// Whether <paramref name="pattern"/> matches <paramref name="path"/>: never where the path is one no pattern reads
+    /// (<see cref="GlobPattern.Reads"/>), left out unsaid here, for none reaches it - a file of a graph is one a pattern
+    /// reads (the sync keeps no other, and says why: <c>Sync.Unkept</c>), and a place a copy is made at that none reads is
+    /// asked of no set (<see cref="Holding(string, CodeFileNames)"/>), said on its file's node by the join.
+    /// </summary>
     internal static bool Matches(GlobPattern pattern, string path) => GlobPattern.Reads(path) && pattern.Matches(path);
 }

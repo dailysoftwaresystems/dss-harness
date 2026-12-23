@@ -1,6 +1,8 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -118,12 +120,16 @@ internal sealed class ArmBuilder(
     IProcessRunner processRunner,
     BuildDirectoryGuard buildDirectoryGuard,
     IFileSystem fileSystem,
+    IHostPlatform platform,
     Output.IHarnessOutput? output = null) : IArmBuilder
 {
     private readonly IBuildService _buildService = buildService;
     private readonly IProcessRunner _processRunner = processRunner;
     private readonly BuildDirectoryGuard _buildDirectoryGuard = buildDirectoryGuard;
     private readonly IFileSystem _fileSystem = fileSystem;
+
+    /// <summary>Says the system ninja runs a worker's build on, which its manifest is read for (<see cref="NinjaManifest.Read"/>).</summary>
+    private readonly IHostPlatform _platform = platform;
 
     /// <inheritdoc/>
     public Task<BuildResult> BuildAsync(HarnessConfig config, BuildRequest request, CancellationToken cancellationToken)
@@ -150,16 +156,24 @@ internal sealed class ArmBuilder(
                 TimeProvider.System,
                 cancellationToken)
             .ConfigureAwait(false);
-        var manifest = NinjaManifest.Read(_fileSystem, buildDirectory);
+        var manifest = NinjaManifest.Read(_fileSystem, buildDirectory, _platform.Current);
 
         if (manifest.PassedOver.Count > 0)
         {
             // Read with what was left, the manifest says the build builds less than it does: a target no line builds, a
-            // site no object depends on - each an arm violated, the registry blamed for a file this could not read.
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"ninja's manifest in '{buildDirectory}' could not be read whole, so what the build there builds is not known: "
-                + string.Join("; ", manifest.PassedOver.Select(file => $"'{file.File}' {file.Why}")) + ".");
+            // site no object depends on - each an arm violated, the registry blamed for a file this could not read. A file
+            // the disk would not give is a failure met in the worker's own place, each said by its one owner - a file failure
+            // the harness met (16), or the build's own link (20) - and several read together by the one reader of what was
+            // met together (KnownCauses.Together, KnownCauses.MeaningAmong), never by the first alone; only files not there
+            // are the build's, which failed (20).
+            var said = $"ninja's manifest in '{buildDirectory}' could not be read whole, so what the build there builds is not known: "
+                + ReportText.Apart(manifest.PassedOver.Select(file => $"'{file.File}' {file.Why}")) + ".";
+
+            throw manifest.Unread.Count > 0
+                ? KnownCauses.InOtherWords(
+                    KnownCauses.Together([.. manifest.Unread.Select(unread => (Exception)KnownCauses.InALegsPlace(unread.Raised, why => $"'{unread.File}' could not be read: {why}"))]),
+                    _ => said)
+                : new HarnessException(HarnessExit.CommandFailed, said);
         }
 
         return new NinjaWorkerGraph(
@@ -172,7 +186,7 @@ internal sealed class ArmBuilder(
     {
         var log = Path.Combine(buildDirectory, NinjaLog.FileName);
 
-        if (!_fileSystem.FileExists(log))
+        if (!_fileSystem.IsFileOrUnlooked(log))
         {
             return null;
         }

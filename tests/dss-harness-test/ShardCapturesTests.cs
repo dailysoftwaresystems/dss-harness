@@ -55,7 +55,7 @@ public sealed class ShardCapturesTests : IDisposable
 
         Assert.Equal(capture.Project.Units, listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
         Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(_captures.Text(folder, capture.Report))), reported.Add));
-        Assert.Equal(capture.Project.Reports, reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal));
+        Assert.Equal(capture.Project.Reports, reported.Where(test => !test.Loaded).Select(test => test.Joined).Order(StringComparer.Ordinal));
 
         var names = listing.Units.SelectMany(unit => unit.Names).Concat(listing.Needed).ToHashSet(StringComparer.Ordinal);
 

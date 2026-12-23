@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Text;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
@@ -41,9 +40,6 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
     /// <summary>How many characters a variant's copy key is.</summary>
     public const int CopyKeyLength = 7;
 
-    /// <summary>The digits a copy key is written in.</summary>
-    private const string CopyKeyDigits = "0123456789abcdef";
-
     /// <summary>
     /// The key the copies of a tree kept in it for this variant are named by - a sweep's mutation workers, and the build
     /// directory within each: the first <see cref="CopyKeyLength"/> hexadecimal digits, in lower case, of the SHA-256 of
@@ -75,15 +71,16 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryName);
 
-        return FileContentHash.Of(Encoding.UTF8.GetBytes(directoryName))[..CopyKeyLength];
+        return FileContentHash.OfText(directoryName)[..CopyKeyLength];
     }
 
     /// <summary>
-    /// Whether <paramref name="key"/> is spelt as a copy key is: <see cref="CopyKeyLength"/> hexadecimal digits, in lower
-    /// case, and nothing else, so a copy's name is read back one way.
+    /// Whether <paramref name="key"/> is spelt as a copy key is: the first <see cref="CopyKeyLength"/> digits of a digest, as
+    /// its owner tells them (<see cref="FileContentHash.SpellsPrefix"/>), and nothing else, so a copy's name is read back one
+    /// way.
     /// </summary>
     /// <param name="key">What stands where a key would in a copy's name.</param>
-    public static bool IsCopyKey(ReadOnlySpan<char> key) => key.Length == CopyKeyLength && key.IndexOfAnyExcept(CopyKeyDigits) < 0;
+    public static bool IsCopyKey(ReadOnlySpan<char> key) => key.Length == CopyKeyLength && FileContentHash.SpellsPrefix(key);
 
     /// <summary>The build directory itself, always derived from the leg's own tree root.</summary>
     /// <param name="treeRoot">The root of the tree this leg acts on.</param>
@@ -117,6 +114,25 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
 
     /// <summary>The directory every variant's build directory sits under.</summary>
     public const string BuildRootName = "build";
+
+    /// <summary>
+    /// The ignore rules of everything the tool keeps under a tree's build root for the variants of <paramref name="processor"/>:
+    /// each one's build directory, and what stands beside one under its name after a dot - the aside of a removal
+    /// (<see cref="RemovalAside"/>) and the note of a build removed to make room (<see cref="ReclaimedBuildNote"/>).
+    /// </summary>
+    /// <param name="processor">The processor, as a leg declares it, which every such name begins with.</param>
+    /// <remarks>
+    /// Never the build root whole: a repository may keep files of its own under <c>build/</c> - a CMake project's
+    /// <c>build/cmake</c> - and a rule of the tool's that took them would keep a new one out of git unsaid. By the
+    /// processor rather than by the whole name, so a leg of another toolchain or configuration, declared after init
+    /// wrote the rules, is under them.
+    /// </remarks>
+    public static IReadOnlyList<string> IgnoreRulesOf(string processor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(processor);
+
+        return [$"/{BuildRootName}/{processor}-*", $"/{BuildRootName}/.{processor}-*"];
+    }
 
     /// <summary>
     /// The toolchain part of a variant whose leg compiles nothing.

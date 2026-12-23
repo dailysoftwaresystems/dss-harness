@@ -1130,7 +1130,7 @@ public sealed class AgentRebaseTests
             new LockRequest { Host = HostId.Local.ToString(), Tree = kit.Harness.FileSystem.ResolveLinks(worktree), Variant = "linux-x86_64-debug", Scope = LockScope.TreeShared, RunId = RunId.New(), Command = "build" },
             Token);
 
-        await using (building.Handle)
+        await using (HeldLock.Of(building))
         {
             var held = await RebaseAsync(kit, apply: true);
 
@@ -1141,7 +1141,7 @@ public sealed class AgentRebaseTests
         var unreadable = new UnlookableFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, "docs", "new.md"));
         var unread = await kit.Harness.Agents(unreadable, kit.Harness.AnchorRegistryService, kit.Harness.GitClient).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, unread.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, unread.ExitCode);
         Assert.Equal(
             "The base of agent 'ag' of 'o1' was not moved: what it holds cannot be read - Access to the path is denied. Nothing was changed.",
             unread.Message);
@@ -2172,7 +2172,7 @@ public sealed class AgentRebaseTests
     /// <summary>The real file system, except that writing <paramref name="file"/> holding <paramref name="holding"/> fails, as a full disk would, writing nothing.</summary>
     private sealed class UnwritableFileSystem(IFileSystem inner, string file, string holding) : PassThroughFileSystem(inner)
     {
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             var (contents, again) = WrittenText(write);
 
@@ -2181,7 +2181,7 @@ public sealed class AgentRebaseTests
                 throw new IOException("There is not enough space on the disk.");
             }
 
-            base.WriteAtomic(path, again);
+            base.WriteAtomic(path, again, cancellationToken);
         }
     }
 
@@ -2190,10 +2190,10 @@ public sealed class AgentRebaseTests
     {
         private int _done;
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             var (contents, again) = WrittenText(write);
-            base.WriteAtomic(path, again);
+            base.WriteAtomic(path, again, cancellationToken);
 
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase)
                 && contents.Contains(holding, StringComparison.Ordinal)

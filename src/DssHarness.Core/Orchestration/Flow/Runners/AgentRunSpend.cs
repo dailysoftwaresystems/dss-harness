@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -36,11 +34,31 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
     private int _runsTurns;
     private int _endedTurns;
 
+    // Whether a launch before the one under way began - earned once, and never taken back by a later launch's end - and
+    // whether the one under way has (Began); with when the newest earlier launch that began, and the one under way,
+    // opened their sessions (BeganAt).
+    private bool _earlierBegan;
+    private bool _launchBegan;
+    private DateTimeOffset? _earlierOpened;
+    private DateTimeOffset? _launchOpened;
+
+    // What the run stood on as the walk left the launch under way for another try (LaunchLeft) - its model, effort and the
+    // fallback said of it - for an entry the walk then tried and could not start stands on none of what the move to it said
+    // (FallbackPassedOver.Tried): put back once, by that entry alone; null where the walk left no launch since, or the entry
+    // it went on to put it back already.
+    private (string? Serving, string? Effort, string? FallbackFrom, string? FallbackWhy)? _beforeMove;
+
+    // What the run stood on as the last move was made, the walk's or a client's own: an entry a client moved to inside its
+    // launch that its provider does not serve (FallbackPassedOver.Unserved) stands on none of what that move said. Put back
+    // once; the launch under way, and what it began, is none of it.
+    private (string? Serving, string? Effort, string? FallbackFrom, string? FallbackWhy)? _beforeLastMove;
+
     /// <summary>
-    /// The pages past the first the run's <c>graph</c> calls asked for, by answer - its operation and its inputs less the
-    /// page, keyed as a kept result is (<see cref="Codebase.GraphPageStore.KeyOf"/>): the operation, how many pages past
-    /// the first were asked of that answer, and the deepest page it reached. One entry an answer, in the order the run
-    /// first asked of it.
+    /// The pages past the first the run's <c>graph</c> calls asked for, by answer - the key the graph tool kept the page's
+    /// answer under, its ask as the tool resolved it (<see cref="Agents.Runtime.GraphToolAnswer.PageOf"/>,
+    /// <see cref="GraphPageAsk.Answer"/>), said in the call's end and never read again from its input: the
+    /// operation, how many pages past the first were asked of that answer, and the deepest page it reached. One entry an
+    /// answer, in the order the run first asked of it.
     /// </summary>
     private readonly Dictionary<string, (string Op, int Asked, int Page)> _graphPages = new(StringComparer.Ordinal);
 
@@ -82,6 +100,37 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
     /// <summary>The provider of the model that served the run's last counted turn; null where none was counted.</summary>
     public string? Provider { get; private set; }
 
+    /// <summary>
+    /// Whether a launch of the run began (<see cref="SessionStarted"/>): its agent was given what the launch holds - its
+    /// prompt, the skills in it - and may have worked. What tells a run that made something - however it ended, raised among
+    /// the ways - from one whose agent never started: one stopped, paused or refused before any launch of it began, and one
+    /// whose every launch never started (<see cref="AgentRunStatus.NotStarted"/>, an entry the walk tried and could not start:
+    /// <see cref="FallbackPassedOver.Tried"/>), its session opened on a model its provider served no answer of. Counted a
+    /// launch at a time - a launch ends where the walk says it leaves it for another try, a move or a retry
+    /// (<see cref="LaunchLeft"/>), or another run begins (<see cref="RunStarted"/>); a client's own move or wait, and an entry
+    /// it moved to that its provider does not serve (<see cref="FallbackPassedOver.Unserved"/>), go on in the launch under way - so a launch that never started takes back its own beginning alone, never one an earlier launch of
+    /// the run earned; an entry passed over untried takes back nothing.
+    /// </summary>
+    public bool Began => _earlierBegan || _launchBegan;
+
+    /// <summary>
+    /// When the newest launch of the run that began opened its session, as its stream says it (<see cref="AgentEvent.At"/>):
+    /// its prompt, and the handoff in it, was given then - a launch that never started after it, passed over or ending
+    /// so, never moves it. Null where no launch began (<see cref="Began"/>).
+    /// </summary>
+    public DateTimeOffset? BeganAt => _launchBegan ? _launchOpened : _earlierBegan ? _earlierOpened : null;
+
+    /// <summary>The launch under way ends - the walk leaves it for another try, or another run begins: what it began stands.</summary>
+    private void LaunchEnded()
+    {
+        if (_launchBegan)
+        {
+            (_earlierBegan, _earlierOpened) = (true, _launchOpened);
+        }
+
+        _launchBegan = false;
+    }
+
     /// <summary>The effort the run goes on at - the one it began at, or the one a fallback moved it to.</summary>
     public string? Effort { get; private set; } = effort;
 
@@ -102,11 +151,21 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
             case SessionStarted started:
                 // The session says what it started on - the model and the effort - so a run read back from its stream
                 // alone knows both as the run that wrote it did.
+                (_launchBegan, _launchOpened) = (true, started.At);
                 _serving = started.Model;
                 Effort = started.Effort ?? Effort;
                 break;
 
+            case LaunchLeft:
+                // The walk leaves the launch under way for another try - a move, a retry: what it began stands, whatever the
+                // next comes to, and what the run stands on now is what a next try that cannot start leaves it on.
+                LaunchEnded();
+                _beforeMove = (_serving, Effort, FallbackFrom, FallbackWhy);
+                break;
+
             case FallbackStarted moved:
+                _beforeLastMove = (_serving, Effort, FallbackFrom, FallbackWhy);
+
                 if (_firstModel is null)
                 {
                     _firstModel = moved.FromModel;
@@ -119,9 +178,40 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 break;
 
             case RunStarted:
-                // A run before it that never ended - a crash cut it - took the answers its ended turns held.
+                // A run before it that never ended - a crash cut it - took the answers its ended turns held, and began what
+                // it began.
                 _runsTurns += _endedTurns;
                 _endedTurns = 0;
+                LaunchEnded();
+                _beforeMove = null;
+                _beforeLastMove = null;
+                break;
+
+            case FallbackPassedOver { Unserved: true }:
+                // The entry the client moved to inside its launch is not served: the launch began and goes on, and the run
+                // stands where that move found it - an entry that answered nothing is no model of the run's.
+                if (_beforeLastMove is { } stood)
+                {
+                    (_serving, Effort, FallbackFrom, FallbackWhy) = stood;
+                    _beforeLastMove = null;
+                }
+
+                break;
+
+            case FallbackPassedOver { Tried: true }:
+                // The entry the walk went on to could not be started: whatever session it opened, it began no launch, and
+                // the run stands where the move found it - the model and effort it served on, as the walk's own ending
+                // names the model its last launch stood on, and no fallback said of a move that came to nothing. An entry
+                // passed over untried - before a move, or before the walk's first launch - was never handed a launch, and
+                // changes nothing.
+                _launchBegan = false;
+
+                if (_beforeMove is { } before)
+                {
+                    (_serving, Effort, FallbackFrom, FallbackWhy) = before;
+                    _beforeMove = null;
+                }
+
                 break;
 
             case TurnFinished finished:
@@ -132,6 +222,14 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 // The run's own count stands for what its ended turns held: it holds a launch cut before its turn's end too.
                 _runsTurns += finished.Turns ?? _endedTurns;
                 _endedTurns = 0;
+
+                // A run ends so where its last launch never worked: the session that launch opened is none its agent began
+                // in - an earlier launch's beginning stands.
+                if (finished.Status == AgentRunStatus.NotStarted)
+                {
+                    _launchBegan = false;
+                }
+
                 break;
 
             case Compacted:
@@ -173,11 +271,11 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                     }
 
                     // A page of the graph the call asked for and was answered counts here, past the first: the one
-                    // measure of what a step reached for in pages, read from the call's own input - the graph tool by
-                    // the runtime's name whichever client called it, by the one reading of a stream's tool names.
-                    if (finished.Ok && string.Equals(AgentStreamCalls.ToolOf(tool), AgentGraphSupport.ToolName, StringComparison.Ordinal))
+                    // measure of what a step reached for in pages, by the answer the graph tool kept it as, whichever
+                    // client called it.
+                    if (finished.Ok && finished.GraphPage is { } page)
                     {
-                        CountGraphPages(finished.Input);
+                        CountGraphPage(page);
                     }
                 }
 
@@ -192,7 +290,16 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
 
                 // The price is copied as the turn is counted, from the configuration as it stands now: one changed later
                 // never changes what a past turn cost, for the copy stands in the attempt's record.
-                var turn = new FlowTurnSpend(used.Turn, usd, uncounted, _serving, entry is { } costed ? FlowStepPrice.Of(costed.Provider, costed.Model) : null);
+                // The keys that priced it are kept with it too, so a refusal of a sum it passes names the large-prompt set's
+                // where that set priced it.
+                var turn = entry is { } costed
+                    ? FlowTurnSpend.Priced(used.Turn, usd, uncounted, _serving, costed.Provider, costed.Model)
+                    : new FlowTurnSpend(used.Turn, usd, uncounted, _serving);
+
+                // The run's dollars are held exactly; a sum past the largest number a cost is counted in is refused before
+                // anything of the turn is counted, naming the prices it was counted at.
+                var dollars = Dollars.Plus(FlowDollars.Of(usd, uncounted));
+                _ = AgentPrices.InDecimal(dollars.Counted, "what the agent's run spent", turn.PricedAt);
 
                 if (turn.Price is { } price)
                 {
@@ -201,7 +308,7 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
 
                 Tokens += used.Turn.AllTokens;
                 Usage = Usage.Plus(used.Turn);
-                Dollars = Dollars.Plus(FlowDollars.Of(usd, uncounted));
+                Dollars = dollars;
                 Reported = true;
                 _turns.Add(turn);
                 events?.Used(turn);
@@ -238,41 +345,16 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 : null);
 
     /// <summary>
-    /// One answered <c>graph</c> call's ask of a page past the first, counted by the answer it is a page of - its
-    /// operation and its inputs less the page, keyed as a kept result is, so every page of one answer is counted
-    /// together whatever order its members were written in: the answer's asks grow and its deepest page reaches where
-    /// the call asked. An input that does not read as a call with an operation and a page past the first counts
-    /// nothing - a misused call is answered with a usage line, not a page.
+    /// One answered <c>graph</c> call's page past the first, counted by the answer it is a page of as the graph tool kept it
+    /// (<see cref="GraphPageAsk"/>: its operation and its ask as the tool resolved it - a node by its id, each default filled
+    /// in, a whole number as the tool read it), so every page of one answer is counted together however its call spelled
+    /// the ask: the answer's asks grow and its deepest page reaches the page given.
     /// </summary>
-    /// <param name="input">The call's input, as its stream holds it.</param>
-    private void CountGraphPages(string input)
+    /// <param name="page">The page, as the call's end says the graph tool gave it.</param>
+    private void CountGraphPage(GraphPageAsk page)
     {
-        try
-        {
-            if (Json.JsonDepth.ParseNode(input) is JsonObject { } call
-                && call["op"] is JsonValue op && op.TryGetValue<string>(out var named) && !string.IsNullOrWhiteSpace(named)
-                && call["page"] is JsonValue page && page.TryGetValue<int>(out var asked)
-                && asked > 1)
-            {
-                var inputs = new JsonObject();
-
-                foreach (var (name, value) in call)
-                {
-                    if (name is not ("op" or "page"))
-                    {
-                        inputs[name] = value?.DeepClone();
-                    }
-                }
-
-                var answer = Codebase.GraphPageStore.KeyOf(named, inputs);
-                var held = _graphPages.GetValueOrDefault(answer, (Op: named, Asked: 0, Page: 0));
-                _graphPages[answer] = (named, held.Asked + 1, Math.Max(held.Page, asked));
-            }
-        }
-        catch (JsonException)
-        {
-            // An input that does not read is no page ask to count.
-        }
+        var held = _graphPages.GetValueOrDefault(page.Answer, (Op: page.Op, Asked: 0, Page: 0));
+        _graphPages[page.Answer] = (page.Op, held.Asked + 1, Math.Max(held.Page, page.Page));
     }
 }
 
@@ -280,21 +362,57 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
 /// Dollars spent as the engine counts them, part by part - a turn, an agent run, a run's reasoning: what the parts whose
 /// cost was counted cost together, and - once a part's could not be counted - why, the first such part's. The whole is
 /// then not known past the counted sum, and never read as that sum: the one fold of what the engine's agents spend, an
-/// agent run's turns and a run's steps and advices alike (<see cref="Plus"/>).
+/// agent run's turns and a run's steps and advices alike (<see cref="Plus"/>). The counted sum is held exactly
+/// (<see cref="ExactSum"/>) and rounded once, where it is read, so it is the same to the last bit in whatever order its parts
+/// were added, and the run's is the sum of its steps' to the bit.
 /// </summary>
-/// <param name="Counted">What the parts whose cost was counted cost together, in United States dollars.</param>
-/// <param name="Uncounted">Why a part's cost could not be counted - the price missing, the model no provider lists, a part that came with no cost - the first such part's; null where every part's was counted.</param>
-public readonly record struct FlowDollars(double Counted, string? Uncounted = null)
+public readonly record struct FlowDollars
 {
+    /// <summary>One part's dollars, or a sum's as a record holds it.</summary>
+    /// <param name="counted">What the parts whose cost was counted cost together, in United States dollars: a finite number.</param>
+    /// <param name="uncounted">Why a part's cost could not be counted, the first such part's; null where every part's was counted.</param>
+    public FlowDollars(double counted, string? uncounted = null)
+        : this(ExactSum.Of(counted), uncounted)
+    {
+    }
+
+    /// <summary>Dollars summed exactly.</summary>
+    /// <param name="sum">What the parts whose cost was counted cost together, exactly.</param>
+    /// <param name="uncounted">Why a part's cost could not be counted, the first such part's; null where every part's was counted.</param>
+    internal FlowDollars(ExactSum sum, string? uncounted)
+    {
+        Sum = sum;
+        Uncounted = uncounted;
+    }
+
+    /// <summary>What the parts whose cost was counted cost together, in United States dollars, rounded once from <see cref="Sum"/>.</summary>
+    public double Counted => Sum.Rounded;
+
+    /// <summary>Why a part's cost could not be counted - the price missing, the model no provider lists, a part that came with no cost - the first such part's; null where every part's was counted.</summary>
+    public string? Uncounted { get; }
+
+    /// <summary>What the parts whose cost was counted cost together, exactly.</summary>
+    internal ExactSum Sum { get; }
+
     /// <summary>One part's dollars: its cost where it was counted, else nothing counted of it and why.</summary>
     /// <param name="usd">The part's cost; null where it could not be counted.</param>
     /// <param name="why">Why it could not be counted, where it could not.</param>
     public static FlowDollars Of(double? usd, string? why)
         => usd is { } counted ? new(counted) : new(0, why is { Length: > 0 } ? why : "a part came with no cost said or counted of it");
 
-    /// <summary>These dollars and <paramref name="part"/>'s together: the counted sums added, and the first reason a part could not be counted kept.</summary>
+    /// <summary>
+    /// What a change of a measure's spend from <paramref name="before"/> to <paramref name="after"/> adds to the run's
+    /// dollars: the difference of the two exact sums, so the run's dollars stay the exact sum of its measures' however each
+    /// attempt's own dollars were rounded as its turns were added; with the reason the part charged gives, where it gives one.
+    /// </summary>
+    /// <param name="before">The measure's spend before the change.</param>
+    /// <param name="after">Its spend after it.</param>
+    /// <param name="part">The part the change charged, whose reason it could not be counted is kept.</param>
+    internal static FlowDollars Moved(FlowDollars before, FlowDollars after, FlowDollars part) => new(after.Sum - before.Sum, part.Uncounted);
+
+    /// <summary>These dollars and <paramref name="part"/>'s together: the counted sums added exactly, and the first reason a part could not be counted kept.</summary>
     /// <param name="part">The part to add.</param>
-    public FlowDollars Plus(FlowDollars part) => new(Counted + part.Counted, Uncounted ?? part.Uncounted);
+    public FlowDollars Plus(FlowDollars part) => new(Sum + part.Sum, Uncounted ?? part.Uncounted);
 
     /// <summary>
     /// The dollars as a person reads them - in status, a report, the budget's question and an ask's answer: the sum, of

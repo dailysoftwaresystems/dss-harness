@@ -1,8 +1,6 @@
 ---
 name: reporter
 description: Says how a run stands, or answers a question about it, from the run's own records
-maxTurns: 12
-maxMinutes: 3
 capabilities: [read]
 writes: false
 ---

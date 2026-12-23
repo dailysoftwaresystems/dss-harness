@@ -22,7 +22,7 @@ public sealed class VueAffectedTests
         var extract = Read("src/Shop.vue", """
             <template>
               <img src="./logo.png" srcset="a.png 1x, @/img/b.png 2x">
-              <video src="~media/film.mp4" poster="/img/poster.png"></video>
+              <video src="~media/film.mp4" poster="/img/poster.png"></video><img src="@acme/ui/d.png">
               <svg><use href="./icons.svg#cart"/></svg>
               <a href="./other.html">x</a>
               <Image href="./part.png" />
@@ -35,8 +35,11 @@ public sealed class VueAffectedTests
         Assert.Equal(
             [
                 (CodeImportForms.Relative, "shop.js", 10, false, false),
-                (CodeImportForms.Relative, "logo.png", 2, true, false), (CodeImportForms.Relative, "a.png", 2, true, false), (CodeImportForms.Address, "@/img/b.png", 2, true, false),
-                (CodeImportForms.Address, "~media/film.mp4", 3, true, false), (CodeImportForms.Address, "media/film.mp4", 3, true, true),
+                (CodeImportForms.Relative, "logo.png", 2, true, false), (CodeImportForms.Relative, "a.png", 2, true, false),
+                (CodeImportForms.Mapped, "@/img/b.png", 2, true, false), (CodeImportForms.Address, "@/img/b.png", 2, true, true),
+                (CodeImportForms.Mapped, "~media/film.mp4", 3, true, false), (CodeImportForms.Address, "~media/film.mp4", 3, true, true),
+                (CodeImportForms.Mapped, "media/film.mp4", 3, true, true), (CodeImportForms.Address, "media/film.mp4", 3, true, true),
+                (CodeImportForms.Address, "exports:media/film.mp4", 3, true, true), (CodeImportForms.Mapped, "@acme/ui/d.png", 3, true, false), (CodeImportForms.Address, "@acme/ui/d.png", 3, true, true), (CodeImportForms.Address, "exports:@acme/ui/d.png", 3, true, true),
                 (CodeImportForms.Relative, "icons.svg", 4, true, false), (CodeImportForms.Relative, "bg.png", 8, true, false),
             ],
             extract.Imports.Select(import => (import.Form, import.Target, import.Line, import is { Export: true, Show.Count: 0 }, import.Fallback)));
@@ -51,7 +54,7 @@ public sealed class VueAffectedTests
 
         var extract = Read("src/Shop.vue", Text);
 
-        Assert.Equal([("~/ ", false)], extract.Imports.Select(import => (import.Target, import.Fallback)));
+        Assert.Equal([(CodeImportForms.Mapped, "~/ ", false), (CodeImportForms.Address, "~/ ", true)], extract.Imports.Select(import => (import.Form, import.Target, import.Fallback)));
         Assert.Null(extract.Problem("vue", CodeFileText.Lines(Text).Count));
     }
 
@@ -170,7 +173,7 @@ public sealed class VueAffectedTests
             new CodeGraphFile("src/Cart.vue", "vue", extract),
             new CodeGraphFile("test/cart.test.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("test/cart.test.js", Mounts))),
             new CodeGraphFile("test/cart.spec.ts", "typescript", new TypeScriptExtractor().Extract(new CodeFileInput("test/cart.spec.ts", Mounts))),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [

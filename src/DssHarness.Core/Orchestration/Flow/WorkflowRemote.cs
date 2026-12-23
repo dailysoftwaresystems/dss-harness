@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Git;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -27,13 +28,14 @@ public sealed record WorkflowRemoteSource(string Host, string Owner, string Repo
         : $"{Host}/{Owner}/{Repo}/{File}@{Ref}";
 
     /// <summary>
-    /// Whether <paramref name="ref"/> is a full commit SHA, which is its own commit and resolves nowhere: 40 hex
-    /// characters, lower case as git and the forge spell one - a source spelled in upper case is lowered as it is read
+    /// Whether <paramref name="ref"/> is a full commit SHA, which is its own commit and resolves nowhere: a SHA-1's whole
+    /// object name, as git's one owner of it tells one (<see cref="GitObjectId.IsWhole"/>, <see cref="GitObjectId.Sha1Length"/>
+    /// hex characters), lower case as git and the forge spell one - a source spelled in upper case is lowered as it is read
     /// (<see cref="WorkflowRemote.Source"/>), so one commit has one cache entry and one name.
     /// </summary>
     /// <param name="ref">A ref as written after <c>@</c>, or a commit as the cache and a run record it.</param>
     public static bool IsCommit(string @ref)
-        => @ref.Length == 40 && @ref.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+        => @ref.Length == GitObjectId.Sha1Length && GitObjectId.IsWhole(@ref);
 }
 
 /// <summary>

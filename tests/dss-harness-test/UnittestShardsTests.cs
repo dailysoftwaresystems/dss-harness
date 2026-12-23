@@ -23,8 +23,9 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
 
     /// <summary>
     /// unittest is known by Python given <c>-m unittest</c> after Python's own options alone; by nothing else - not after a
-    /// script, whose arguments they are, nor after an option of Python's that prints and ends, or stays - and <c>py</c> is no
-    /// Python's name here.
+    /// script, whose arguments they are, nor after an option of Python's that prints and ends, or stays; by Windows'
+    /// launcher, <c>py</c>, past the version it takes as its first word alone - not one after Python's options, nor
+    /// <c>pyw</c>, which runs Python with no console.
     /// </summary>
     [Theory]
     [InlineData("python|-m|unittest", true)]
@@ -33,7 +34,11 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     [InlineData("python|tools/run.py|-m|unittest", false)]
     [InlineData("python|-V|-m|unittest", false)]
     [InlineData("python|-i|-m|unittest", false)]
-    [InlineData("py|-m|unittest", false)]
+    [InlineData("py|-m|unittest", true)]
+    [InlineData("py|-3.12|-B|-m|unittest", true)]
+    [InlineData("py.exe|-V:PythonCore/3.12|-m|unittest", true)]
+    [InlineData("py|-B|-3.12|-m|unittest", false)]
+    [InlineData("pyw|-m|unittest", false)]
     [InlineData("python|-m|pytest", false)]
     [InlineData("python|script.py", false)]
     [InlineData("python", false)]
@@ -86,8 +91,8 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     }
 
     /// <summary>
-    /// A shard runs through the same <c>main</c> with a result class of the harness's, given its units by their ids in place of the
-    /// command's own names, in the verbose form, and told by its environment where its one report goes.
+    /// A shard runs through the same <c>main</c> with a result class of the harness's, given its units by their ids after a lone
+    /// <c>--</c> in place of the command's own names, in the verbose form, and told by its environment where its one report goes.
     /// </summary>
     [Fact]
     public void A_shards_tests_run_through_the_same_main_with_a_result_class_of_the_harness()
@@ -98,7 +103,7 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
         Assert.Equal(Path.Combine(run.Results, UnittestShards.ReportName), run.Report);
         Assert.Equal(run.Report, run.Command.Environment[ShardReporters.ReportVariable]);
         Assert.Equal(
-            ["-B", "-c", ShardReporters.TextOf(ShardReporters.Unittest), "-k", "deep", "-v", "tests.test_cart.Nested.test_deep"],
+            ["-B", "-c", ShardReporters.TextOf(ShardReporters.Unittest), "-k", "deep", "-v", "--", "tests.test_cart.Nested.test_deep"],
             run.Command.Arguments);
         Assert.False(run.Command.Environment.ContainsKey(UnittestShards.TopLevelVariable));
     }
@@ -139,7 +144,7 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
         var tests = Tests(command);
         var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("tests.test_cart.Nested.test_deep")], Shards.Next(tests)));
 
-        Assert.Equal(["-c", ShardReporters.TextOf(ShardReporters.Unittest), "-v", "tests.test_cart.Nested.test_deep"], run.Command.Arguments);
+        Assert.Equal(["-c", ShardReporters.TextOf(ShardReporters.Unittest), "-v", "--", "tests.test_cart.Nested.test_deep"], run.Command.Arguments);
         Assert.Equal(Path.GetFullPath(top, _temp.Path), run.Command.Environment[UnittestShards.TopLevelVariable]);
     }
 

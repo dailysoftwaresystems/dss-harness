@@ -25,24 +25,25 @@ public sealed class AgentStepStartTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// A record holds each of its paths in any case, and every directory above one - so a delete of a directory that held
-    /// an untracked path as the step began, or of the path by another spelling a file system folds to it, is never taken
-    /// for the step's own making - and nothing else: no prefix of a name, no path beneath a file, no name met elsewhere.
+    /// A record holds each of its paths by its key, and every directory above one - so a delete of a directory that held
+    /// an untracked path as the step began, or of the path by another spelling a file system takes for it - in another
+    /// case, folded in full, composed or decomposed - is never taken for the step's own making - and nothing else: no
+    /// prefix of a name, no path beneath a file, no name met elsewhere. What it holds it says as git named it.
     /// </summary>
     [Fact]
-    public void ARecord_HoldsEachPathInAnyCase_AndEveryDirectoryAboveIt()
+    public void ARecord_HoldsEachPathByItsKey_AndEveryDirectoryAboveIt()
     {
-        var start = new AgentStepStart(_tree, ["obj/deep/a.o", "b.o"]);
+        var start = new AgentStepStart(_tree, ["obj/deep/a.o", "b.o", "stra\u00DFe/x.o", "cafe\u0301.o"]);
 
-        Assert.Equal(["b.o", "obj/deep/a.o"], start.Untracked);
+        Assert.Equal(["b.o", "cafe\u0301.o", "obj/deep/a.o", "stra\u00DFe/x.o"], start.Untracked);
         Assert.Equal(_tree, start.Worktree);
 
-        foreach (var held in new[] { "b.o", "B.O", "obj/deep/a.o", "OBJ/Deep/A.O", "obj", "obj/deep", "Obj/DEEP" })
+        foreach (var held in new[] { "b.o", "B.O", "obj/deep/a.o", "OBJ/Deep/A.O", "obj", "obj/deep", "Obj/DEEP", "STRASSE/X.O", "strasse", "CAF\u00C9.O" })
         {
             Assert.True(start.Holds(held), held);
         }
 
-        foreach (var other in new[] { "a.o", "ob", "obj/dee", "obj/deep/a", "obj/other", "b.o/x", "deep", "deep/a.o" })
+        foreach (var other in new[] { "a.o", "ob", "obj/dee", "obj/deep/a", "obj/other", "b.o/x", "deep", "deep/a.o", "strase", "cafe.o" })
         {
             Assert.False(start.Holds(other), other);
         }

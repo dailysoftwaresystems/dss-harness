@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -43,6 +44,21 @@ public sealed class HostPlatform : IHostPlatform
     private readonly Lazy<string?> _accountHome;
 
     /// <inheritdoc />
+    /// <remarks>The runtime asks <c>SHGetKnownFolderPath</c> for <c>FOLDERID_RoamingAppData</c>, never the variable.</remarks>
+    public string? RoamingApplicationData
+        => Current == PlatformId.Windows
+            && Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } folder
+                ? folder
+                : null;
+
+    /// <inheritdoc />
+    public WindowsRegistryValue? RegistryValue(RegistryRoot root, string key, string name)
+        => OperatingSystem.IsWindows() ? WindowsRegistry.Read(root, key, name) : null;
+
+    /// <inheritdoc />
+    public AnsiCodePage? AnsiCodePage => OperatingSystem.IsWindows() ? WindowsAnsiCodePage.Instance : null;
+
+    /// <inheritdoc />
     public bool IsPrivilegedProcess => Environment.IsPrivilegedProcess;
 
     /// <inheritdoc />
@@ -50,21 +66,23 @@ public sealed class HostPlatform : IHostPlatform
 
     public int? MaxPathLength => Current == PlatformId.Windows ? WindowsMaxPath : null;
 
-    public string ExecutableName(string command)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(command);
-
-        if (Current != PlatformId.Windows)
-        {
-            return command;
-        }
-
-        return Path.HasExtension(command) ? command : command + ".exe";
-    }
-
     public MachineIdentity MachineId => _machineId ??= ReadMachineId();
 
+    /// <inheritdoc />
+    public MachineNames OwnNames => MachineNames.OfThisMachine();
+
     private MachineIdentity? _machineId;
+
+    /// <summary>
+    /// The files a Linux system keeps its <c>machine-id</c> in, in the order they are read: systemd's first, then D-Bus's,
+    /// which a system without systemd keeps - the first there that holds one is the system's identifier. The one list of
+    /// them, read here of this system (<see cref="ReadMachineId"/>) and of a WSL distribution through <c>wsl.exe</c>
+    /// (<see cref="Hosts.WslHost"/>), so both read a system as the harness there does.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> LinuxMachineIdFiles = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+
+    /// <summary>Why a Linux system none of whose <see cref="LinuxMachineIdFiles"/> holds a <c>machine-id</c> is told by its name.</summary>
+    internal static string NoLinuxMachineId => $"neither {string.Join(" nor ", LinuxMachineIdFiles)} holds one";
 
     /// <summary>The identifier this machine's system keeps for it; where it gives none, the machine's name and why.</summary>
     private static MachineIdentity ReadMachineId()
@@ -100,18 +118,15 @@ public sealed class HostPlatform : IHostPlatform
             }
             else
             {
-                // systemd's, and before it D-Bus's, which a system without systemd keeps.
-                string[] kept = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
-
-                if (kept.Where(File.Exists).Select(path => File.ReadAllText(path).Trim()).FirstOrDefault(id => id.Length > 0) is { } id)
+                if (LinuxMachineIdFiles.Where(File.Exists).Select(path => File.ReadAllText(path).Trim()).FirstOrDefault(id => id.Length > 0) is { } id)
                 {
                     return new(id, null);
                 }
 
-                byName = $"neither {kept[0]} nor {kept[1]} holds one";
+                byName = NoLinuxMachineId;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or DllNotFoundException or EntryPointNotFoundException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is System.Security.SecurityException or DllNotFoundException or EntryPointNotFoundException)
         {
             byName = ex.Message.TrimEnd('.');
         }
@@ -138,9 +153,6 @@ public sealed class HostPlatform : IHostPlatform
             return null;
         }
     }
-
-    /// <summary>ERANGE, the same number on Linux and macOS: the buffer is too short for the entry.</summary>
-    private const int EntryTooLong = 34;
 
     /// <summary>
     /// The home the system keeps for the account this process runs as: on Windows the profile folder, which .NET asks
@@ -184,7 +196,7 @@ public sealed class HostPlatform : IHostPlatform
             {
                 var error = GetPasswdEntry(account, out var entry, buffer, length);
 
-                if (error == EntryTooLong)
+                if (error == UnixErrors.TooShort)
                 {
                     continue;
                 }
@@ -219,7 +231,7 @@ public sealed class HostPlatform : IHostPlatform
     /// <summary>
     /// SystemNative_GetPwUidR: <c>getpwuid_r</c> of <paramref name="account"/> into <paramref name="entry"/>, its texts
     /// kept in <paramref name="buffer"/>, its EINTR retried - 0 with the entry, -1 where the system keeps none, else the
-    /// system's error number (<see cref="EntryTooLong"/> where the buffer is too short).
+    /// system's error number (<see cref="UnixErrors.TooShort"/> where the buffer is too short).
     /// </summary>
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetPwUidR", SetLastError = false)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

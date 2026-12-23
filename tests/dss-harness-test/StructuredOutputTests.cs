@@ -61,9 +61,21 @@ public sealed class StructuredOutputTests
         {
             var envelope = JsonNode.Parse(AgentEnvelope.Schema(new AgentOutput("o", schema, AskRounds: rounds)))!.AsObject();
             var step = JsonNode.Parse(schema)!.AsObject();
+
+            // What the engine alone reads of a schema - which member cites a call - is sent to no client.
+            AgentCitations.Without(step);
             var definitions = step["$defs"]?.DeepClone();
             step.Remove("$defs");
 
+            // An answer to one sent back gives only what changes, so no client requires a top member of every answer: the words say
+            // which the first holds, and the gate holds the whole.
+            var required = step["required"]!.AsArray().Select(name => name!.GetValue<string>()).ToList();
+            step.Remove("required");
+
+            Assert.EndsWith(
+                $" Your first answer holds each of {DssHarness.Core.Output.ReportText.Listed(required, "and")}; one that puts right what was sent back holds only those that change.",
+                envelope["properties"]!["output"]!["description"]!.GetValue<string>(),
+                StringComparison.Ordinal);
             Assert.Empty(JsonSchemaSubset.SubsetProblems(envelope));
             Assert.Equal(["notes", "output", "assumptions"], envelope["required"]!.AsArray().Select(name => name!.GetValue<string>()));
             Assert.True(JsonNode.DeepEquals(new JsonArray(step, new JsonObject { ["type"] = "null" }), envelope["properties"]!["output"]!["anyOf"]));
@@ -218,8 +230,9 @@ public sealed class StructuredOutputTests
 
         Assert.Equal(["about", "assumed", "why"], Members(AgentEnvelope.Assumption()));
         Assert.Equal(Written(new AgentAssumption("a", "b", "c")), Members(AgentEnvelope.Assumption()));
-        Assert.Equal(["question", "problem", "tried", "means", "options", "recommended", "why"], Members(AgentEnvelope.Question()));
-        Assert.Equal(Written(new AgentQuestion("q", "p", "t", "m", ["a", "b"], "a", "w")), Members(AgentEnvelope.Question()));
+        Assert.Equal(["question", "problem", "tried", "means", "options", "recommended", "why", "type", "days", "workaround"], Members(AgentEnvelope.Question()));
+        Assert.Equal(Written(new AgentQuestion("q", "p", "t", "m", ["a", "b"], "a", "w", "how", 1, new AgentWorkaround("d", 1, "l"))), Members(AgentEnvelope.Question()));
+        Assert.Equal(Written(new AgentWorkaround("d", 1, "l")), Members(AgentEnvelope.Question()["properties"]!["workaround"]!["anyOf"]![0]!.AsObject()));
     }
 
     /// <summary>An answer that asks ends the run <see cref="AgentRunStatus.Asked"/>, with its questions masked, its notes and its assumptions, said by a <see cref="PersonAsked"/>.</summary>
@@ -270,6 +283,11 @@ public sealed class StructuredOutputTests
         Assert.Equal(["$.output.severity: \"***\" is not one of \"high\", \"low\", \"High-ish\""], Assert.IsType<OutputRepair>(Assert.Single(_events)).Problems);
         Assert.Equal("the answer did not read against its schema after 1 repairs: $.output.severity: \"***\" is not one of \"high\", \"low\", \"High-ish\"", ended!.Error);
         Assert.Contains("\"sk-1\"", Assert.Single(_sentBack), StringComparison.Ordinal);
+
+        // The answer itself, paid for, is kept with the repair and with the end that refuses it, masked too.
+        var kept = Assert.IsType<OutputRepair>(_events[0]).Answer!;
+        Assert.Equal("***", (string)JsonNode.Parse(kept)!["output"]!["severity"]!);
+        Assert.Equal(kept, ended.FinalText);
     }
 
     /// <summary>A text an enum or a const holds in another case reads as the schema spells it; one two values match alike is left to the check.</summary>
@@ -314,7 +332,7 @@ public sealed class StructuredOutputTests
             new Masking());
 
         Assert.Null(await Checked(gate, Envelopes.Of(Output), "t"));
-        Assert.Equal([StructuredOutputGate.Repair(["$.output.findings[1].at: 'b.cs' is no file of the item's"])], _sentBack);
+        Assert.Equal([StructuredOutputGate.Repair(["$.output.findings[1].at: 'b.cs' is no file of the item's"], keeps: true)], _sentBack);
         Assert.Equal(["$.output.findings[1].at: 'b.cs' is no file of the item's"], Assert.IsType<OutputRepair>(Assert.Single(_events)).Problems);
 
         // What the schema refuses is said alone: the rules read only an output the schema holds.
@@ -349,12 +367,12 @@ public sealed class StructuredOutputTests
         Assert.Null(await Checked(gate, Envelopes.Of(Output), "t"));
         Assert.Equal(
             [
-                StructuredOutputGate.Repair(["$.output.findings: holds 1 item and at least 2 are asked"]),
+                StructuredOutputGate.Repair(["$.output.findings: holds 1 item and at least 2 are asked"], keeps: true),
                 StructuredOutputGate.Correction(["work item 'one' owns 'b.cs' and must not touch it"]),
             ],
             _sentBack);
         Assert.Equal(
-            "Your answer reads against its schema, and the check that reads it next finds this wrong with it:\n- work item 'one' owns 'b.cs' and must not touch it\nAnswer again, whole, with each put right. Where one cannot be put right in your answer, answer again with the output you gave, and say why in your notes: the check then records what is still wrong.",
+            "Your answer reads against its schema, and the check that reads it next finds this wrong with it:\n- work item 'one' owns 'b.cs' and must not touch it\nAnswer again, with each put right. Under output, give only the members that change, each whole: one you leave out keeps its last value. Where one cannot be put right in your answer, answer with an empty output, {}, and say why in your notes: the check then records what is still wrong.",
             _sentBack[1]);
         var correction = Assert.IsType<OutputCorrection>(_events[1]);
         Assert.Equal(1, correction.Round);
@@ -396,8 +414,83 @@ public sealed class StructuredOutputTests
     }
 
     /// <summary>
-    /// The copy the Claude API is sent moves each array bound structured outputs do not take - a minItems above one, and
-    /// every maxItems - into that array's description in words, keeping a minItems of one; every other word stays.
+    /// An answer to one sent back gives only what changes: a member left out keeps its last value, one given replaces it whole,
+    /// and the message says which were kept - after a repair and after a correction alike, over every answer sent back. A member
+    /// the schema does not name, and one it does not require that read wrong, is taken away by leaving it out. An empty output is
+    /// the last one given again, which ends the run as given. Red where an answer has to say again what it said, or where a
+    /// value kept hides the one given.
+    /// </summary>
+    [Fact]
+    public async Task AMemberLeftOutOfAnAnswerToOneSentBack_KeepsItsLastValue()
+    {
+        var read = new List<string>();
+        var gate = new StructuredOutputGate(
+            new AgentOutput("o", Step) { Corrections = output => { read.Add(output.ToJsonString()); return Task.FromResult<IReadOnlyList<string>>(output["severity"]!.GetValue<string>() == "high" ? ["too high"] : []); } },
+            new Masking("sk-1"));
+
+        Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"high","kind":"other","findings":[{"at":"sk-1"}],"extra":1}""")), "t"));
+        Assert.EndsWith("Answer again, as the schema says. Under output, give only the members that change, each whole: one you leave out keeps its last value.", _sentBack[0], StringComparison.Ordinal);
+        Assert.Equal("""{"severity":"high","findings":[{"at":"***"}]}""", Assert.IsType<OutputRepair>(_events[0]).Output!.ToJsonString());
+
+        // Only the findings, whole: the severity is kept, the two members that may be left out are gone.
+        Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"findings":[{"at":"c.cs"},{"at":"d.cs"}]}""")), "t"));
+        Assert.Equal(["""{"findings":[{"at":"c.cs"},{"at":"d.cs"}],"severity":"high"}"""], read);
+        Assert.Contains("keeps its last value. Kept so in this answer: severity. Where one cannot", _sentBack[1], StringComparison.Ordinal);
+        Assert.Equal("""{"findings":[{"at":"c.cs"},{"at":"d.cs"}],"severity":"high"}""", Assert.IsType<OutputCorrection>(_events[1]).Output!.ToJsonString());
+
+        // An empty output gives the last one again, the agent's word that it cannot put it right.
+        var given = await Checked(gate, Envelopes.Of(new JsonObject()), "t");
+
+        Assert.Equal((AgentRunStatus.Completed, """{"findings":[{"at":"c.cs"},{"at":"d.cs"}],"severity":"high"}"""), (given!.Status, given.StructuredOutput));
+
+        // What the first answer leaves out is wanting: nothing was given before it.
+        Assert.Equal(["$.output: 'findings' is required and missing"], Gate().Problems(Envelopes.Of(JsonNode.Parse("""{"severity":"low"}"""))));
+
+        // A run that takes the step up between two answers is handed what was sent back.
+        var again = new StructuredOutputGate(new AgentOutput("o", Step) { Given = new AgentAnswerGiven(Assert.IsType<OutputCorrection>(_events[1]).Output) }, new Masking());
+        var ended = await Checked(again, Envelopes.Of(JsonNode.Parse("""{"severity":"low"}""")), "t");
+
+        Assert.Equal((AgentRunStatus.Completed, """{"severity":"low","findings":[{"at":"c.cs"},{"at":"d.cs"}]}"""), (ended!.Status, ended.StructuredOutput));
+    }
+
+    /// <summary>
+    /// A secret in an output sent back is masked in all that comes of the value kept: what is held for the next answer, both
+    /// events, the output the next answer completes with, and the one a run that takes the step up completes with. Red where any
+    /// of them holds it.
+    /// </summary>
+    [Fact]
+    public async Task ASecretInAMemberKept_IsMaskedInAllThatComesOfIt()
+    {
+        var held = new AgentAnswerGiven();
+        var correct = 0;
+        var gate = new StructuredOutputGate(
+            new AgentOutput("o", Step) { Given = held, Corrections = _ => Task.FromResult<IReadOnlyList<string>>(correct++ == 0 ? ["again"] : []) },
+            new Masking("sk-1"));
+        const string Kept = """{"severity":"low","findings":[{"at":"***"},{"at":"b"}]}""";
+
+        // Sent back for its schema, then for the step that reads it, its findings left out from there on.
+        Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"none","findings":[{"at":"sk-1"},{"at":"b"}]}""")), "t"));
+        Assert.Equal("""{"severity":"none","findings":[{"at":"***"},{"at":"b"}]}""", held.Output!.ToJsonString());
+        Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"low"}""")), "t"));
+        Assert.Equal("""{"findings":[{"at":"***"},{"at":"b"}],"severity":"low"}""", Ordered(held.Output));
+
+        var ended = await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"high"}""")), "t");
+        Assert.Equal("""{"findings":[{"at":"***"},{"at":"b"}],"severity":"high"}""", Ordered(JsonNode.Parse(ended!.StructuredOutput!)!.AsObject()));
+
+        var again = new StructuredOutputGate(new AgentOutput("o", Step) { Given = new AgentAnswerGiven(Assert.IsType<OutputCorrection>(_events[1]).Output) }, new Masking("sk-1"));
+        Assert.Equal(Kept, (await Checked(again, Envelopes.Of(new JsonObject()), "t"))!.StructuredOutput);
+
+        Assert.Equal([typeof(OutputRepair), typeof(OutputCorrection)], _events.Select(happened => happened.GetType()));
+        Assert.DoesNotContain(_events, happened => System.Text.Json.JsonSerializer.Serialize(happened, happened.GetType()).Contains("sk-1", StringComparison.Ordinal));
+        Assert.DoesNotContain(_sentBack, said => said.Contains("sk-1", StringComparison.Ordinal));
+
+        static string Ordered(JsonObject output) => new JsonObject(output.OrderBy(member => member.Key, StringComparer.Ordinal).Select(member => KeyValuePair.Create(member.Key, member.Value?.DeepClone()))).ToJsonString();
+    }
+
+    /// <summary>
+    /// The copy the Claude API is sent moves each bound structured outputs do not take - an array's minItems above one and
+    /// every maxItems, and a number's minimum and maximum, as each is written - into that schema's description in words,
+    /// keeping a minItems of one; every other word stays.
     /// </summary>
     [Theory]
     [InlineData("""{"type":"array","minItems":2,"description":"What was found."}""", """{"type":"array","description":"What was found. At least 2 items."}""")]
@@ -405,6 +498,9 @@ public sealed class StructuredOutputTests
     [InlineData("""{"type":"array","minItems":2,"maxItems":4,"description":""}""", """{"type":"array","description":"At least 2 and at most 4 items."}""")]
     [InlineData("""{"type":"array","minItems":1,"maxItems":3}""", """{"type":"array","minItems":1,"description":"At most 3 items."}""")]
     [InlineData("""{"type":"array","minItems":0}""", """{"type":"array","minItems":0}""")]
+    [InlineData("""{"type":"integer","minimum":1,"maximum":9,"description":"The size."}""", """{"type":"integer","description":"The size. From 1 to 9."}""")]
+    [InlineData("""{"type":"number","minimum":-0.5}""", """{"type":"number","description":"At least -0.5."}""")]
+    [InlineData("""{"type":["integer","null"],"maximum":1000,"description":""}""", """{"type":["integer","null"],"description":"At most 1000."}""")]
     [InlineData(
         """{"type":"object","additionalProperties":false,"properties":{"a":{"anyOf":[{"type":"array","minItems":3},{"type":"null"}]},"b":{"$ref":"#/$defs/b"}},"$defs":{"b":{"type":"array","items":{"type":"array","maxItems":2}}}}""",
         """{"type":"object","additionalProperties":false,"properties":{"a":{"anyOf":[{"type":"array","description":"At least 3 items."},{"type":"null"}]},"b":{"$ref":"#/$defs/b"}},"$defs":{"b":{"type":"array","items":{"type":"array","description":"At most 2 items."}}}}""")]
@@ -432,6 +528,7 @@ public sealed class StructuredOutputTests
             var moved = least > ClaudeApiRequest.MostLeastItems || most is not null;
 
             Assert.False(copy.ContainsKey("maxItems"));
+            Assert.False(copy.ContainsKey("minimum") || copy.ContainsKey("maximum"));
             Assert.False(JsonSchemaSubset.Count(copy["minItems"]) > ClaudeApiRequest.MostLeastItems);
 
             if (moved)
@@ -458,7 +555,7 @@ public sealed class StructuredOutputTests
         Assert.Contains("The choices the person has, at least two, each a sentence that says what it leads to. At least 2 items.", Sent("triage"), StringComparison.Ordinal);
         Assert.Contains("The choices the person has, at least two, each a sentence that says what it leads to. At least 2 items.", Sent("priority"), StringComparison.Ordinal);
         Assert.Contains("Each is shaped as a plan's item - the one definition the plan, a self-audit and a diagnosis share - and sized to one builder's cycle, each deciding item with its classes and each that decides none saying why in noClass. At most 4 items.", Sent("diagnosis"), StringComparison.Ordinal);
-        Assert.Contains($"The choices the person has, at least {AgentEnvelope.FewestOptions}, each a sentence that says what it leads to. At least 2 items.", Sent("summary", rounds: 1), StringComparison.Ordinal);
+        Assert.Contains($"The choices the person has, at least {AgentEnvelope.FewestOptions}, each a sentence that says what it leads to. The person may always answer in their own words instead, so offer no choice for that. At least 2 items.", Sent("summary", rounds: 1), StringComparison.Ordinal);
         Assert.DoesNotContain("maxItems", Sent("diagnosis"), StringComparison.Ordinal);
         Assert.DoesNotContain("\"minItems\":2", Sent("triage"), StringComparison.Ordinal);
     }
@@ -496,7 +593,7 @@ public sealed class StructuredOutputTests
 
         foreach (var (name, value) in schema)
         {
-            if (name is not ("minItems" or "maxItems" or "description" or "properties" or "items" or "anyOf" or "$defs"))
+            if (name is not ("minItems" or "maxItems" or "minimum" or "maximum" or "description" or "properties" or "items" or "anyOf" or "$defs"))
             {
                 bare[name] = value?.DeepClone();
             }

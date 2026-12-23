@@ -132,8 +132,8 @@ public sealed class CodebaseContextPackTests
     /// <summary>
     /// A class's site is read by the pack's own rules of what a prompt names, as the plan check reads it: a path written
     /// with backslashes or a leading <c>./</c> is the path the view holds, and a symbol written with its parameters names
-    /// the symbol - so a site the plan check accepts seeds its declaration at the weight of a named symbol, never its file
-    /// alone or nothing.
+    /// the symbol, as one written with its language's own separators does - so a site the plan check accepts seeds its
+    /// declaration at the weight of a named symbol, never its file alone or nothing.
     /// </summary>
     [Fact]
     public async Task ASitesPathAndSymbol_AreReadAsAPromptsNamesAre_SoASiteThePlanCheckAcceptsSeedsItsDeclaration()
@@ -158,6 +158,36 @@ public sealed class CodebaseContextPackTests
             ["a site of a class the item closes", "the home of a class the item closes"],
             pack.Seeds.Where(seed => seed.Why.EndsWith("a class the item closes", StringComparison.Ordinal)).Select(seed => seed.Why).Order(StringComparer.Ordinal));
         Assert.Contains("; packed from the task: 2 declaration(s) at the sites and homes of the classes it is to close", pack.Text.Split('\n')[0], StringComparison.Ordinal);
+
+        var parted = CodebaseContextPack.Make(
+            queries,
+            new ContextPackRequest("Close the class.", All) { Closure = [new ContextPackClosure("src/Storage/MemoryOrderStore.cs", "MemoryOrderStore::Save", Home: false)] });
+
+        Assert.Equal([Id(queries, "Shop.Storage.MemoryOrderStore.Save")], parted.Seeds.Where(seed => seed.Why == "a site of a class the item closes").Select(seed => seed.Id));
+    }
+
+    /// <summary>
+    /// The sites of one file seed from what the file declares, read once however many sites name it: five sites of one file
+    /// make the cards one makes. Red where the file's declarations are read again for each site.
+    /// </summary>
+    [Fact]
+    public async Task TheSitesOfOneFile_SeedFromItsDeclarationsReadOnce()
+    {
+        using var tree = await ShopAsync();
+
+        async Task<long> CardsMadeFor(int sites)
+        {
+            var queries = await QueriesAsync(tree);
+            var before = queries.CardsMade;
+
+            CodebaseContextPack.Make(
+                queries,
+                new ContextPackRequest("Close the class.", All) { Closure = [.. Enumerable.Repeat(new ContextPackClosure("src/Storage/MemoryOrderStore.cs", "Save", Home: false), sites)] });
+
+            return queries.CardsMade - before;
+        }
+
+        Assert.Equal(await CardsMadeFor(1), await CardsMadeFor(5));
     }
 
     /// <summary>
@@ -225,7 +255,9 @@ public sealed class CodebaseContextPackTests
         Assert.EndsWith(" | named", Line(pack, queries, "Shop.Storage.IOrderStore.Find"), StringComparison.Ordinal);
         Assert.EndsWith(" | named", Line(pack, queries, "Shop.Tests.OrderTests.Total_AddsEveryLine"), StringComparison.Ordinal);
         Assert.StartsWith("codebase graph: view 'base' at ", pack.Text, StringComparison.Ordinal);
-        Assert.Contains("; packed from the task: 6 node(s) it names, 5 declaration(s) of the files it names, ", pack.Text.Split('\n')[0], StringComparison.Ordinal);
+        // OrderLine is a positional record: its file declares the type, its Amount, and the three properties and the Deconstruct
+        // the compiler makes of its parameters - six declarations, as the compiler binds them.
+        Assert.Contains("; packed from the task: 6 node(s) it names, 6 declaration(s) of the files it names, ", pack.Text.Split('\n')[0], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -301,7 +333,7 @@ public sealed class CodebaseContextPackTests
         var all = CodebaseContextPack.Make(crowdedQueries, new ContextPackRequest("see `Go`", path => !path.StartsWith("secret/", StringComparison.Ordinal)));
 
         Assert.Equal(
-            [.. Enumerable.Range(1, 12).Select(at => $"csharp:G{at}.Go()").Order(StringComparer.Ordinal)],
+            [.. Enumerable.Range(1, 12).Select(at => $"csharp:/Repository/G{at}.Go()").Order(StringComparer.Ordinal)],
             all.Seeds.Select(seed => seed.Id).Where(id => id.EndsWith(".Go()", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
         Assert.Equal(
             [("matches the task", 12)],
@@ -315,7 +347,7 @@ public sealed class CodebaseContextPackTests
 
         var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("see `Go`", All));
 
-        Assert.Equal([("csharp:A.Go()", "matches the task"), ("csharp:B.Go()", "matches the task")], pack.Seeds.Select(seed => (seed.Id, seed.Why)));
+        Assert.Equal([("csharp:/Repository/A.Go()", "matches the task"), ("csharp:/Repository/B.Go()", "matches the task")], pack.Seeds.Select(seed => (seed.Id, seed.Why)));
     }
 
     /// <summary>The walk goes on from a seed named and from a word match alike, as far as the pages need: no count of hops ends it.</summary>
@@ -368,29 +400,35 @@ public sealed class CodebaseContextPackTests
         Assert.Contains(pages.SelectMany(page => page.Lines), line => line.Id == Id(queries, "Long.Step8"));
     }
 
+    /// <summary>
+    /// Each node of the pack is scored by its seed's weight halved at each hop and by the confidence of the edge it is reached
+    /// by, and generated code comes last whatever it scores: written by file, each file where its best node stands. Python's
+    /// code, whose call of a member of a value of no known type is a doubt between every member of the name, gives the
+    /// doubted edge - C#'s reader binds each call through the compiler's own model, and makes none.
+    /// </summary>
     [Fact]
     public async Task EachNode_IsScoredByItsSeedsWeightHalvedAtEachHop_AndByTheEdgesConfidence_GeneratedCodeLast()
     {
-        // From the seed, its four callees sharing what a call carries: Near (exact, 0.5), Far through Near (exact, 0.25),
-        // each Loose by a call of candidates (0.15), Made in a generated file (exact, 0.5, but generated) - written by
-        // file, each file where its best node stands.
+        // From the seed, its four callees sharing what a call carries: near_go, the one declaration its import makes visible by
+        // that name (unique), far_go through near_go (unique, a hop further), each run by a call on a value of no type its
+        // reader can tell (doubted), made_go in a generated file (unique, but generated).
         using var tree = await TreeAsync(
-            ("src/Seed.cs", "public static class Seed\n{\n    public static void Start()\n    {\n        Near.Go();\n        Made.Go();\n        Run();\n    }\n}\n"),
-            ("src/Near.cs", "public static class Near\n{\n    public static void Go()\n    {\n        Far.Go();\n    }\n}\n"),
-            ("src/Far.cs", "public static class Far\n{\n    public static void Go()\n    {\n    }\n}\n"),
-            ("src/Loose.cs", "public class L1\n{\n    public void Run()\n    {\n    }\n}\n\npublic class L2\n{\n    public void Run()\n    {\n    }\n}\n"),
-            ("src/Made.g.cs", "// <auto-generated/>\npublic static class Made\n{\n    public static void Go()\n    {\n    }\n}\n"));
+            ("src/seed.py", "from src.near import near_go\nfrom src.made import made_go\n\n\ndef start(thing):\n    near_go()\n    made_go()\n    thing.run()\n"),
+            ("src/near.py", "from src.far import far_go\n\n\ndef near_go():\n    far_go()\n"),
+            ("src/far.py", "def far_go():\n    return 0\n"),
+            ("src/loose.py", "class L1:\n    def run(self):\n        return 1\n\n\nclass L2:\n    def run(self):\n        return 2\n"),
+            ("src/made.py", "# @generated\ndef made_go():\n    return 0\n"));
         var queries = await QueriesAsync(tree);
 
-        var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("`Seed.Start`", All));
+        var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("`start`", All));
 
         // Written by file, each file where its best node stands.
         var files = pack.Nodes.Select(id => queries.Card(id).Path).Distinct(StringComparer.Ordinal).ToList();
-        Assert.Equal(["src/Seed.cs", "src/Near.cs", "src/Far.cs", "src/Loose.cs", "src/Made.g.cs"], files);
-        Assert.EndsWith(" | called by Start", Line(pack, queries, "Near.Go"), StringComparison.Ordinal);
-        Assert.EndsWith(" | called by Go", Line(pack, queries, "Far.Go"), StringComparison.Ordinal);
-        Assert.EndsWith(" | called by Start | candidates", Line(pack, queries, "L1.Run"), StringComparison.Ordinal);
-        Assert.EndsWith(", generated | called by Start", Line(pack, queries, "Made.Go"), StringComparison.Ordinal);
+        Assert.Equal(["src/seed.py", "src/near.py", "src/far.py", "src/loose.py", "src/made.py"], files);
+        Assert.EndsWith(" | called by start | unique", Line(pack, queries, "src.near.near_go"), StringComparison.Ordinal);
+        Assert.EndsWith(" | called by near_go | unique", Line(pack, queries, "src.far.far_go"), StringComparison.Ordinal);
+        Assert.EndsWith(" | called by start | doubted", Line(pack, queries, "src.loose.L1.run"), StringComparison.Ordinal);
+        Assert.EndsWith(", generated | called by start | unique", Line(pack, queries, "src.made.made_go"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -787,14 +825,95 @@ public sealed class CodebaseContextPackTests
         Assert.Equal(["changed:", "their tests:", "their impact:"], sections);
         var impact = lines.SkipWhile(line => line != "their impact:").Skip(1).TakeWhile(line => line.Contains(" | ", StringComparison.Ordinal)).ToList();
         Assert.Equal(
-            ["Circle.Area", "Shape.Measure", "Circle", "Geometry.Total", "Report.Print"],
+            ["Shape.Measure", "Circle", "Circle.Area", "Geometry.Total", "Report.Print"],
             impact.Select(line => pack.Nodes.Select(id => queries.Card(id)).Single(card => line.StartsWith(card.Handle + " ", StringComparison.Ordinal)).Qualified));
+        // Circle's constructor, which the compiler makes, chains to Shape's - a call it binds to the type that declares no
+        // constructor - so Circle is reached by that call and by its derivation at one score, and named by the first.
+        // Geometry.Total and Report.Print take a Shape, which changed: each is reached by that name, as near as a call of Area and nearer than one of Total.
         Assert.Equal(
-            [" | overrides Area", " | answers Measure | unique", " | derives from Shape | unique", " | calls Area", " | calls Total"],
-            impact.Select(line => line[line.IndexOf(" | ", line.IndexOf(" #", StringComparison.Ordinal), StringComparison.Ordinal)..].Replace(" | 2 caller(s), 1 callee(s)", string.Empty, StringComparison.Ordinal).Replace(" | 0 caller(s), 1 callee(s)", string.Empty, StringComparison.Ordinal)));
+            [" | answers Measure", " | calls Shape", " | overrides Area", " | names Shape", " | names Shape"],
+            impact.Select(line => line[line.LastIndexOf(" | ", StringComparison.Ordinal)..]));
         var tests = lines.SkipWhile(line => line != "their tests:").Skip(1).TakeWhile(line => line != "their impact:").ToList();
-        Assert.Equal([" | tests Area", " | tests Total"], tests.Select(line => line[line.LastIndexOf(" | ", StringComparison.Ordinal)..]));
+        // Total_IsTheArea makes a Shape, which is nearer than its test of Total: a test stands with the tests however it is reached.
+        Assert.Equal([" | tests Area", " | makes Shape"], tests.Select(line => line[line.LastIndexOf(" | ", StringComparison.Ordinal)..]));
     }
+
+    /// <summary>
+    /// A member reached from one it answers is listed without its callers where they are that member's, whose line counts
+    /// them; one with a caller of its own, or that calls something, says both. Red where each implementation's line counts an
+    /// interface's callers again.
+    /// </summary>
+    [Fact]
+    public async Task AMemberReachedFromOneItAnswers_SaysItsCallers_WhereTheyAreNotAllThatMembers()
+    {
+        using var tree = await TreeAsync(
+            ("src/Shapes.cs", "public interface IShape\n{\n    double Area();\n}\n\npublic class Round : IShape\n{\n    public double Area() => 3;\n}\n\npublic class Flat : IShape\n{\n    public double Area() => 0;\n}\n\npublic class Tall : IShape\n{\n    public double Area() => Heights.Of();\n}\n\npublic static class Heights\n{\n    public static double Of() => 2;\n}\n"),
+            ("src/Sums.cs", "public static class Sums\n{\n    public static double One(IShape shape) => shape.Area();\n\n    public static double Two(IShape shape) => shape.Area();\n\n    public static double Three(Flat flat) => flat.Area();\n}\n"));
+        var queries = await QueriesAsync(tree);
+
+        var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("Read `IShape.Area`.", All) { Tokens = Wide });
+
+        Assert.Equal(
+            [
+                " | 2 caller(s), 0 callee(s) | named",
+                " | answers Area",
+                " | 3 caller(s), 0 callee(s) | answers Area",
+                " | 2 caller(s), 1 callee(s) | answers Area",
+            ],
+            new[] { "IShape.Area", "Round.Area", "Flat.Area", "Tall.Area" }.Select(name => After(Line(pack, queries, name))));
+    }
+
+    /// <summary>
+    /// The callers of a chain of answers are counted on the line of its first member alone: an override's line, and that of an
+    /// override of it, says what it overrides and no callers, for they are all the first member's. Red where an override is
+    /// not read as answering what it overrides, and its line counts those callers again.
+    /// </summary>
+    [Fact]
+    public async Task TheCallersOfAChainOfOverrides_AreCountedOnTheLineOfItsFirstMember()
+    {
+        using var tree = await TreeAsync(
+            ("src/Shapes.cs", "public class Shape\n{\n    public virtual double Area() => 0;\n}\n\npublic class Round : Shape\n{\n    public override double Area() => 3;\n}\n\npublic class Disc : Round\n{\n    public override double Area() => 4;\n}\n"),
+            ("src/Sums.cs", "public static class Sums\n{\n    public static double One(Shape shape) => shape.Area();\n\n    public static double Two(Shape shape) => shape.Area();\n}\n"));
+        var queries = await QueriesAsync(tree);
+
+        var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("Read `Shape.Area`.", All) { Tokens = Wide });
+
+        Assert.Equal(
+            [
+                " | 2 caller(s), 0 callee(s) | named",
+                " | overrides Area",
+                " | overrides Area",
+            ],
+            new[] { "Shape.Area", "Round.Area", "Disc.Area" }.Select(name => After(Line(pack, queries, name))));
+    }
+
+    /// <summary>
+    /// Where a member in the middle of a chain of overrides has a caller of its own, its line says its callers - that one and
+    /// those of the one it overrides - and an override of it, whose callers are all its own, says none: the nearest member up
+    /// the chain whose line says its callers counts them, never the first, whose line counts but its own. Red where a member
+    /// is held to the first of its chain alone.
+    /// </summary>
+    [Fact]
+    public async Task TheCallersOfAnOverrideOfOneWithACallerOfItsOwn_AreCountedOnThatOnesLine()
+    {
+        using var tree = await TreeAsync(
+            ("src/Shapes.cs", "public class Shape\n{\n    public virtual double Area() => 0;\n}\n\npublic class Round : Shape\n{\n    public override double Area() => 3;\n}\n\npublic class Disc : Round\n{\n    public override double Area() => 4;\n}\n"),
+            ("src/Sums.cs", "public static class Sums\n{\n    public static double One(Shape shape) => shape.Area();\n\n    public static double Two(Round round) => round.Area();\n}\n"));
+        var queries = await QueriesAsync(tree);
+
+        var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("Read `Shape.Area`.", All) { Tokens = Wide });
+
+        Assert.Equal(
+            [
+                " | 1 caller(s), 0 callee(s) | named",
+                " | 2 caller(s), 0 callee(s) | overrides Area",
+                " | overrides Area",
+            ],
+            new[] { "Shape.Area", "Round.Area", "Disc.Area" }.Select(name => After(Line(pack, queries, name))));
+    }
+
+    /// <summary>What a pack's line says after the place its node stands at.</summary>
+    private static string After(string line) => line[line.IndexOf(" | ", line.IndexOf('#', StringComparison.Ordinal), StringComparison.Ordinal)..];
 
     [Fact]
     public async Task UnderChangeFirst_ADeclarationMovedBetweenFiles_IsSaidMoved_AndAPartChangedInEachFile_ListedForEach()
@@ -1009,7 +1128,7 @@ public sealed class CodebaseContextPackTests
     /// <summary>
     /// The walk goes through a set of candidates as no hop of its own, a place on each side it is come to by and on by that
     /// side alone: a member reaches what names the set from itself, and another member from what names them both - as it
-    /// would had each reference an edge to each candidate, as sure as a candidate - never from the set; and the walk itself
+    /// would had each reference an edge to each candidate, as sure as the reference - never from the set; and the walk itself
     /// - each place settled and each step followed - and the pack's walk, which asks a card of each node it reaches, are
     /// linear in what names a set and what the set holds together (each step counted, by <see cref="LinearWork.Holds"/>),
     /// never the two multiplied. A set's card names it by its members' names.
@@ -1034,7 +1153,7 @@ public sealed class CodebaseContextPackTests
         var reached = CodebaseContextPack.BestFirst(queries, [new GraphWalked(A, 1, 0, 0)], CodebaseContextPack.Walked, impact: false, _ => true).ToList();
 
         Assert.Equal<(string, string?, int, GraphSide?, string?)>(
-            [(A, null, 0, null, null), (Go, A, 1, GraphSide.In, CodeConfidences.Candidates), (Keep, A, 1, GraphSide.In, CodeConfidences.Candidates), (B, Go, 2, GraphSide.Out, CodeConfidences.Candidates)],
+            [(A, null, 0, null, null), (Go, A, 1, GraphSide.In, CodeConfidences.Doubted), (Keep, A, 1, GraphSide.In, CodeConfidences.Doubted), (B, Go, 2, GraphSide.Out, CodeConfidences.Doubted)],
             [.. reached.Where(one => !queries.IsCandidates(one.Id)).Select(one => (one.Id, one.From, one.Hop, one.By?.Side, one.By?.Confidence))]);
         Assert.Equal([GraphSide.In, GraphSide.Out], reached.Where(one => queries.IsCandidates(one.Id)).Select(one => one.By!.Side));
         Assert.DoesNotContain(reached, one => one.From is { } from && queries.IsCandidates(from));
@@ -1093,20 +1212,8 @@ public sealed class CodebaseContextPackTests
     internal static Task<CodebaseGraphTree> ShopAsync() => TreeAsync([.. ContextPackFixtures.CSharp]);
 
     /// <summary>A synced tree of <paramref name="files"/>, read by every implementation of this build.</summary>
-    internal static async Task<CodebaseGraphTree> TreeAsync(params (string Path, string Text)[] files)
-    {
-        var tree = await CodebaseGraphTree.CreateAsync();
-        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
-
-        foreach (var (path, text) in files)
-        {
-            tree.Write(path, text);
-        }
-
-        await tree.CommitAsync();
-        await tree.SyncAsync();
-        return tree;
-    }
+    /// <summary>The tree of <paramref name="files"/> as a repository holds them, its C# files compiled by its project (<see cref="CodebaseGraphTree.RepositoryAsync"/>).</summary>
+    internal static Task<CodebaseGraphTree> TreeAsync(params (string Path, string Text)[] files) => CodebaseGraphTree.RepositoryAsync(files);
 
     private static async Task<CodebaseGraphQueries> QueriesAsync(CodebaseGraphTree tree) => new((await tree.CheckAsync(null, null)).Read);
 

@@ -112,7 +112,7 @@ public static class VerifiedFileCopy
                         {
                             read = Hashed(from, into, cancellationToken);
                             RequireMeasured(source, read, expected);
-                        });
+                        }, cancellationToken);
                         permissions.SetExecutable(temporary, executable);
                         return Task.FromResult(read);
                     },
@@ -350,7 +350,7 @@ public static class VerifiedFileCopy
     /// </summary>
     internal static FileContent Hashed(Stream from, Stream to, CancellationToken cancellationToken)
     {
-        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        using var hash = FileContentHash.Running();
         var buffer = new byte[81920];
         long length = 0;
         int read;
@@ -358,12 +358,12 @@ public static class VerifiedFileCopy
         while ((read = from.Read(buffer)) > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            hash.AppendData(buffer, 0, read);
+            hash.Append(buffer.AsSpan(0, read));
             to.Write(buffer, 0, read);
             length += read;
         }
 
-        return new FileContent(length, Convert.ToHexStringLower(hash.GetHashAndReset()));
+        return new FileContent(length, hash.Content());
     }
 
     /// <summary>What is said of a file written at <paramref name="destination"/> that reads back as other bytes than it was given.</summary>
@@ -386,13 +386,18 @@ public static class VerifiedFileCopy
     /// <summary>
     /// Puts a file in place at <paramref name="destination"/>, proved first: made beside it by <paramref name="make"/>,
     /// read back, required to hold what that says it made, and only then renamed over whatever is there. What was made is
-    /// taken back where any of that fails.
+    /// taken back where any of that fails or is stopped; one that cannot be is named with why, beside what ended the copy,
+    /// which is raised as what it was (<see cref="TemporaryBeside.TakeBack"/>) - a stop still a stop, never a failure.
     /// </summary>
     /// <param name="fileSystem">Reads and writes the files.</param>
     /// <param name="destination">Where the file goes; its directory is made.</param>
     /// <param name="make">Makes the file at the temporary path it is given, beside the destination, and answers what it must hold to be put in place.</param>
     /// <param name="mismatch">What to say where the file made holds something else, given what it holds and what it must.</param>
-    /// <param name="cancellationToken">Stops it before the file is put in place.</param>
+    /// <param name="cancellationToken">Stops it before the file is put in place, or in the rename's wait.</param>
+    /// <exception cref="OperationCanceledException">
+    /// It was stopped - where the stop left something, the temporary copy it could not take back or the destination as it
+    /// was, saying so (<see cref="DssHarness.Core.Results.StoppedLeavingException"/>).
+    /// </exception>
     private static async Task<FileContent> PlaceAsync(
         IFileSystem fileSystem,
         string destination,
@@ -407,7 +412,7 @@ public static class VerifiedFileCopy
             fileSystem.CreateDirectory(directory);
         }
 
-        var temporary = destination + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
+        var temporary = TemporaryBeside.For(destination);
 
         try
         {
@@ -420,22 +425,15 @@ public static class VerifiedFileCopy
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            fileSystem.ReplaceFile(temporary, destination);
+            await fileSystem.ReplaceFileAsync(temporary, destination, cancellationToken).ConfigureAwait(false);
             return expected;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception ex)
         {
-            // The copy that failed is taken back, and one that cannot be is named with why the copy failed, never in
-            // place of it: a stray temporary beside the destination is litter, and the first failure is the one to act on.
-            try
-            {
-                fileSystem.DeleteFile(temporary);
-            }
-            catch (Exception left) when (left is IOException or UnauthorizedAccessException)
-            {
-                throw new IOException($"{ex.Message.TrimEnd('.')}; and its temporary copy '{temporary}' could not be removed: {left.Message.TrimEnd('.')}", ex);
-            }
-
+            // Whatever ended the copy, what was made is taken back, and one that cannot be is named with why the copy
+            // ended, never in place of it: a stray temporary beside the destination is litter, and the first failure is
+            // the one to act on.
+            TemporaryBeside.TakeBack(ex, temporary, destination, () => fileSystem.DeleteFile(temporary));
             throw;
         }
     }

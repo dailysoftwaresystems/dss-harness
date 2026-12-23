@@ -1,5 +1,3 @@
-using System.Runtime.ExceptionServices;
-
 namespace DssHarness.Tests;
 
 /// <summary>
@@ -16,32 +14,7 @@ internal static class SmallStack
     /// </summary>
     internal const int Bytes = 1024 * 1024;
 
-    /// <summary>What <paramref name="work"/> answers, run on a thread of <see cref="Bytes"/> of stack; what it throws is thrown here, as it was thrown.</summary>
+    /// <summary>What <paramref name="work"/> answers, run on a thread of <see cref="Bytes"/> of stack (<see cref="TestThread"/>); what it throws is thrown here, as it was thrown.</summary>
     /// <param name="work">The work.</param>
-    internal static T Run<T>(Func<T> work)
-    {
-        ArgumentNullException.ThrowIfNull(work);
-
-        var answer = default(T);
-        ExceptionDispatchInfo? thrown = null;
-        var thread = new Thread(
-            () =>
-            {
-                try
-                {
-                    answer = work();
-                }
-                catch (Exception ex)
-                {
-                    thrown = ExceptionDispatchInfo.Capture(ex);
-                }
-            },
-            Bytes);
-
-        thread.Start();
-        thread.Join();
-        thrown?.Throw();
-
-        return answer!;
-    }
+    internal static T Run<T>(Func<T> work) => TestThread.Run(work, Bytes);
 }

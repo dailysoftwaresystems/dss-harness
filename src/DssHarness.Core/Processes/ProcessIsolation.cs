@@ -12,6 +12,47 @@ public sealed record IsolatedPath(string Path, bool Directory);
 public sealed record IsolatedWrite(string Path, bool Directory, bool Writable);
 
 /// <summary>
+/// A mount the child is given made anew, name by name, without the places hidden on it: how a mechanism whose rule holds the
+/// one spelling it is made at (<see cref="IIsolationMechanism.HoldsEveryCase"/> false) hides a place on a file system that
+/// finds a name in any case. Nothing of it is written.
+/// </summary>
+/// <param name="Point">Where it is mounted.</param>
+/// <param name="Entries">What it holds inside, each directory on the way to a hidden place before what is in it; a hidden place is none of them.</param>
+public sealed record HollowedMount(string Point, IReadOnlyList<HollowedEntry> Entries)
+{
+    /// <summary>The paths that are not there inside: a rule at one, or below it, is laid nowhere. Every other hidden place on the mount keeps its own.</summary>
+    public IReadOnlyList<string> LeftOut { get; init; } = [];
+
+    /// <summary>What stands in its place where a command line cannot hold it (<see cref="ProcessIsolation.Command"/>); null where it may not be given up, for it alone holds a place.</summary>
+    public HollowedLess? Less { get; init; }
+}
+
+/// <summary>What stands in the place of a mount made anew that a command line cannot hold (<see cref="HollowedMount.Less"/>).</summary>
+/// <param name="Mount">The mount made anew for fewer places; null where it is left as it is.</param>
+/// <param name="Unhidden">The paths of <see cref="IsolationProfile.Hidden"/> that are then read, whose rules go with it.</param>
+/// <param name="Said">What is said of each.</param>
+public sealed record HollowedLess(HollowedMount? Mount, IReadOnlyList<string> Unhidden, IReadOnlyList<string> Said);
+
+/// <summary>One name of a mount made anew (<see cref="HollowedMount"/>).</summary>
+/// <param name="Path">Its path, absolute.</param>
+/// <param name="As">How it is made there.</param>
+/// <param name="Target">Where it leads, as it names it, where it is a link; null otherwise.</param>
+public sealed record HollowedEntry(string Path, HollowedAs As, string? Target);
+
+/// <summary>How a name of a mount made anew is made.</summary>
+public enum HollowedAs
+{
+    /// <summary>A directory made anew, on the way to a hidden place.</summary>
+    Way,
+
+    /// <summary>A directory or a file read as it stands.</summary>
+    Read,
+
+    /// <summary>A link, made again.</summary>
+    Link,
+}
+
+/// <summary>
 /// What the operating system lets a contained child do beyond reading the machine, which it reads whole and writes
 /// nowhere: every place in <see cref="Hidden"/> neither read nor written, the writes <see cref="Writes"/> decides - each
 /// place's rule standing over the rule of any place above it, so a place written by nobody inside a writable root stays
@@ -37,6 +78,26 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     /// itself, ssh's <c>known_hosts</c> and <c>config</c> among them.
     /// </summary>
     public IReadOnlyList<string> Reopened { get; init; } = [];
+
+    /// <summary>
+    /// The mounts made anew without the hidden places on them, each such place among <see cref="Hidden"/> all the same: none
+    /// but under a mechanism whose rules hold one spelling, for places on a drive of the Windows machine in a WSL distribution.
+    /// A hidden place on such a mount that was not left out of it is held by its own rule, laid after it.
+    /// </summary>
+    public IReadOnlyList<HollowedMount> Hollowed { get; init; } = [];
+
+    /// <summary>
+    /// This profile with the largest of <see cref="Hollowed"/> that may be given up so (<see cref="HollowedMount.Less"/>), and what
+    /// is said of it; null where none may be.
+    /// </summary>
+    public (IsolationProfile Profile, IReadOnlyList<string> Said)? Lesser()
+        => Hollowed.Where(mount => mount.Less is not null).MaxBy(mount => mount.Entries.Count) is { Less: { } less } given
+            ? (this with
+            {
+                Hollowed = [.. Hollowed.Select(mount => ReferenceEquals(mount, given) ? less.Mount : mount).OfType<HollowedMount>()],
+                Hidden = [.. Hidden.Where(place => !less.Unhidden.Contains(place.Path))],
+            }, less.Said)
+            : null;
 
     /// <summary>
     /// The child's own temporary directory, written and handed it as <c>TMPDIR</c> - on Linux also the system's
@@ -121,6 +182,10 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     /// <param name="path">The path.</param>
     public static int Depth(string path) => Trimmed(path ?? throw new ArgumentNullException(nameof(path))).Count(letter => letter is '/' or '\\');
 
+    /// <summary><paramref name="path"/> and every directory above it, nearest first, short of the file system's root.</summary>
+    /// <param name="path">The path.</param>
+    public static IEnumerable<string> AtAndAbove(string path) => Above(path).Prepend(Trimmed(path));
+
     /// <summary>Every directory above <paramref name="path"/>, nearest first, short of the file system's root.</summary>
     private static IEnumerable<string> Above(string path)
     {
@@ -166,6 +231,12 @@ public interface IIsolationMechanism
     /// </summary>
     bool HoldsEveryCase { get; }
 
+    /// <summary>The directory of the machine in whose place the child sees a temporary directory of its own, so nothing else below it is there inside; null where none is replaced.</summary>
+    string? Replaced => null;
+
+    /// <summary>How many arguments a command line of the mechanism may hold after its own name, what it is given to start among them, above which it starts nothing; null where it says none.</summary>
+    int? MostArguments => null;
+
     /// <summary>
     /// Whether the contained step closes the child to what lies outside every path before it becomes the mechanism - on
     /// Linux, Landlock's scope of abstract Unix sockets and signals, where the kernel has it.
@@ -192,7 +263,8 @@ public interface IIsolationMechanism
     /// <summary>
     /// Whether the mechanism gives the child a temporary directory of its own, removed with it - so an execution's profile
     /// names none (<see cref="IsolationProfile.Temp"/>) and sets no variable for one. A Claude Code launch's names its own
-    /// all the same, in the run's temp, for Claude Code to keep what it leaves there with the run.
+    /// all the same - in the run's temp for a step's of a run, in the launch's own records else - for Claude Code to keep
+    /// what it leaves there with its records.
     /// </summary>
     bool OwnTemp { get; }
 
@@ -210,4 +282,63 @@ public interface IIsolationMechanism
 /// <summary>A contained child's isolation: the mechanism it runs inside, and what that mechanism denies it.</summary>
 /// <param name="Mechanism">The mechanism, found and proved on this machine.</param>
 /// <param name="Profile">What the child is denied.</param>
-public sealed record ProcessIsolation(IIsolationMechanism Mechanism, IsolationProfile Profile);
+public sealed record ProcessIsolation(IIsolationMechanism Mechanism, IsolationProfile Profile)
+{
+    /// <summary>Told what a child can read because its own command line could not hold every mount made anew; null where no mount is.</summary>
+    public Action<string>? Says { get; init; }
+
+    /// <summary>
+    /// The command that runs <paramref name="program"/> inside: the mechanism's (<see cref="IIsolationMechanism.Command"/>), whole
+    /// with the program's own arguments, held to what the mechanism takes on one (<see cref="IIsolationMechanism.MostArguments"/>)
+    /// - the one owner of that count. Over it, the largest mount made anew that may be is given up, and said, until it fits.
+    /// </summary>
+    /// <param name="program">The program, by its resolved path.</param>
+    /// <param name="arguments">The program's own arguments.</param>
+    /// <exception cref="ProgramStartException">It does not fit with none left that may be given up: nothing is started.</exception>
+    public (string Program, IReadOnlyList<string> Arguments) Command(string program, IReadOnlyList<string> arguments)
+    {
+        var fitting = Fitting(program, arguments, [Profile]);
+
+        if (!fitting.Fits)
+        {
+            throw new ProgramStartException(
+                program,
+                $"its command line inside {Mechanism.Name}, {arguments.Count} arguments of its own among it, holds more than the {Mechanism.MostArguments} {Mechanism.Name} takes on one");
+        }
+
+        foreach (var said in fitting.Said)
+        {
+            Says?.Invoke(said);
+        }
+
+        return Mechanism.Command(fitting.Profiles[0], program, arguments);
+    }
+
+    /// <summary>
+    /// <paramref name="profiles"/>, which hold the same mounts made anew, each fitting one command line of the mechanism with
+    /// <paramref name="program"/> and <paramref name="arguments"/> on it, what is said of the mounts given up for it, and
+    /// whether they do fit: not where one does not with every mount given up that may be.
+    /// </summary>
+    /// <param name="program">The program.</param>
+    /// <param name="arguments">The program's own arguments.</param>
+    /// <param name="profiles">The profiles.</param>
+    public (IReadOnlyList<IsolationProfile> Profiles, IReadOnlyList<string> Said, bool Fits) Fitting(string program, IReadOnlyList<string> arguments, IReadOnlyList<IsolationProfile> profiles)
+    {
+        var said = new List<string>();
+
+        while (Mechanism.MostArguments is { } most && profiles.Any(profile => Mechanism.Command(profile, program, arguments).Arguments.Count > most))
+        {
+            var lesser = profiles.Select(profile => profile.Lesser()).OfType<(IsolationProfile Profile, IReadOnlyList<string> Said)>().ToList();
+
+            if (lesser.Count < profiles.Count || lesser.Count == 0)
+            {
+                return (profiles, said, false);
+            }
+
+            said.AddRange(lesser[0].Said);
+            profiles = [.. lesser.Select(one => one.Profile)];
+        }
+
+        return (profiles, said, true);
+    }
+}

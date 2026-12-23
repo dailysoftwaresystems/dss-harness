@@ -22,13 +22,16 @@ public sealed class StoppedDocumentTests
     private static readonly string[] Ledger = ["exitCode", "summary", "runId", "passed", "cancelled", "unfinished", "complete", "legs"];
 
     /// <summary>The flow document's members, in its order: the session a run verb would have run, empty.</summary>
-    private static readonly string[] FlowDocument = ["exitCode", "summary", "session", "run", "status", "questions", "answered", "passedOver", "handoffs", "leftForAPerson", "spent", "records", "named"];
+    private static readonly string[] FlowDocument = ["exitCode", "summary", "session", "run", "status", "blocking", "critical", "questions", "answered", "passedOver", "handoffs", "leftForAPerson", "spent", "records", "named"];
 
     /// <summary>The ask document's members, in its order: the facts and the answer apart, both empty where the command stops before a run.</summary>
-    private static readonly string[] AskDocument = ["exitCode", "summary", "facts", "worded", "answer", "whyNot", "cost", "record"];
+    private static readonly string[] AskDocument = ["exitCode", "summary", "facts", "blocking", "critical", "plans", "worded", "answer", "whyNot", "cost", "record"];
 
     /// <summary>The side-task document's members, in its order: the one document of a one-shot side-task, stopped before its turn.</summary>
-    private static readonly string[] SideTaskDocument = ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "finalText"];
+    private static readonly string[] SideTaskDocument = ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "left", "finalText"];
+
+    /// <summary>The set-up document's members, in its order: the one document of up and down, on every exit.</summary>
+    private static readonly string[] SetUpDocument = ["exitCode", "summary", "direction", "name", "inputs", "platform", "directory", "ran", "notRun"];
 
     /// <summary>
     /// Every command that takes --json, with the members of the document it answers with where it stops before its body
@@ -49,6 +52,7 @@ public sealed class StoppedDocumentTests
         ["ask-orchestrator"] = AskDocument,
         ["queue"] = ["exitCode", "summary", "queue"],
         ["read-orchestrator-report"] = ["exitCode", "summary", "report"],
+        ["read-orchestrator-state"] = ["exitCode", "summary", "run", "definition", "status", "engine", "startedAt", "seconds", "clock", "records", "plan", "steps", "untold", "raw", "item"],
         ["analyze-orchestrator-report"] = ["exitCode", "summary", "analysis", "reportHash", "cost", "record"],
         ["run-side-task"] = SideTaskDocument,
         ["list-side-tasks"] = ["exitCode", "summary", "sideTasks"],
@@ -67,7 +71,7 @@ public sealed class StoppedDocumentTests
         ["check-anchor-citations"] = ["exitCode", "summary", "subject", "roots", "filesScanned", "citationsFound", "registryRows", "passed", "unresolved"],
         ["fix-line-endings"] = ["exitCode", "summary", "scope", "check", "considered", "binary", "undeclared", "excluded", "changed"],
         ["check-ci-legs"] = ["exitCode", "summary", "branch", "runs"],
-        ["validate-workflow"] = ["exitCode", "summary", "workflows", "passed", "cache"],
+        ["validate-workflow"] = ["exitCode", "summary", "workflows", "passed", "cache", "shipped"],
         ["export-workflow"] = ["exitCode", "summary", "workflow", "shipped", "destination", "files", "vendored", "cache"],
         ["legs"] = ["exitCode", "summary", "legs", "hosts"],
         ["install-missing-tools"] = ["exitCode", "summary", "dryRun", "legs"],
@@ -77,10 +81,11 @@ public sealed class StoppedDocumentTests
         ["check-mutations"] = Ledger,
         ["prove-affected-tests"] = Ledger,
         ["stop-run"] = ["exitCode", "summary", "run", "runDirectory", "dispatcher", "stopped", "records"],
-        ["query-codebase-graph"] = ["exitCode", "summary", "run", "view", "head", "graph", "op", "answer", "page", "pages", "total", "entries"],
+        ["read-run-state"] = ["exitCode", "summary", "run", "raw"],
+        ["query-codebase-graph"] = ["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "page", "pages", "total", "entries"],
         ["clean"] = ["exitCode", "summary", "passed", "cancelled", "unfinished", "complete", "legs"],
-        ["up"] = ["exitCode", "summary", "direction"],
-        ["down"] = ["exitCode", "summary", "direction"],
+        ["up"] = SetUpDocument,
+        ["down"] = SetUpDocument,
     };
 
     /// <summary>
@@ -466,7 +471,7 @@ public sealed class StoppedDocumentTests
             "Every other command asked for `--json` that stops before it has anything of its own to say answers in its own document's "
                 + "shape, never the ledger's: the agent verbs with the agent document, empty; `list-orchestrator`, `list-worktree`, `legs`, "
                 + "`install-missing-tools`, `check-ci-legs`, `check-anchor-citations`, `check-anchor-balance`, `check-anchor-arms`, `fix-line-endings`, `validate-workflow`, "
-                + "`export-workflow`, `up`, `down`, `stop-run`, `query-codebase-graph`, `read-orchestrator-report`, `analyze-orchestrator-report` and `queue` with their own document holding nothing, after `exitCode` and `summary` (`ReportJson.Stopped`); the run verbs "
+                + "`export-workflow`, `up`, `down`, `read-run-state`, `stop-run`, `query-codebase-graph`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report` and `queue` with their own document holding nothing, after `exitCode` and `summary` (`ReportJson.Stopped`); the run verbs "
                 + "(`run-orchestrator`, `resume-orchestrator`, `answer-orchestrator`, `pause-orchestrator`, "
                 + "`stop-orchestrator`) with the flow document - the session they would have run, empty "
                 + "(`OrchestrationReports.FlowStopped`); `check-mutations --list` with "

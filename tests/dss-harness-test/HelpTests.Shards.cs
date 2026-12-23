@@ -59,11 +59,14 @@ public sealed partial class HelpTests
             "A test application that runs its own tests is given their classes, or else their methods, where it takes either as xUnit v3 does "
                 + "and the leg's command gives it no filter that goes with neither; else it is given their ids.",
             "has other ids in each, so where ids are what is given it is refused, by name.",
+            "So is a test whose id the file of arguments its ids are given in would read as something else: one that is empty, begins with "
+                + "'-', '@' or '#', or holds a blank or '\"'.",
             "jest, vitest, Playwright, mocha, jasmine, Cypress, PHPUnit, Dart's runner and Flutter's are known where what a shard is given is "
                 + "sure to reach them.",
             "Pest is known where php is given its file, vendor/bin/pest or vendor/pestphp/pest/bin/pest, or where its own program is started. "
                 + "node --test is known where node is given --test before any file; pytest where it is started itself or by python -m pytest; "
-                + "and unittest by python -m unittest, and in no other way.",
+                + "and unittest by python -m unittest - python or Windows' py, past the version py takes as its first word - and in no "
+                + "other way.",
             "Of several --test-case it reads the last, so the shard's takes the place of the command's. A name written across two lines is "
                 + "listed with a blank for the break, and the shard dealt it runs nothing of it and is red: name such a test on one line.",
             "A test it lists as disabled runs where its path is named, so it is dealt to no shard. A test that depends on another has that "
@@ -79,6 +82,8 @@ public sealed partial class HelpTests
             "A file of arguments its command names (@) is read in its place where the pytest that runs reads one - from 8.2, as it says asked "
                 + "--version once as its tests are listed - and a version whose rules are not read refuses the split.",
             "unittest is given its shard's test ids, of discover too.",
+            "Each of them is given its ids after a lone --, which its parser honours, and pytest an id that begins with '-' or '@' from ./ as "
+                + "well: from 8.2 it reads a file of arguments after -- too.",
             "Cypress is the one runner whose way rests on its documentation and its source alone: nothing of it was measured. Its spec files "
                 + "are found by the specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, as "
                 + "Cypress's own search finds them: no '*', '?' or '**' is the first '.' of a name the pattern does not write, '**' with anything "
@@ -126,11 +131,13 @@ public sealed partial class HelpTests
                 + "Boost.Test, the JSON of jest, vitest, Playwright or mocha, or Dart's JSON lines.",
             "dart test, dart run test or flutter test, or any of them after fvm",
             "where there is a file called test it would run that, and is not known.",
-            "Nor is fvm, which hands what it is given to cmd.exe there.",
+            "Nor is fvm given what cmd reads as its own, for it hands what it is given to cmd.exe there unquoted.",
             "A script counts where it is one command of plain words",
             "so one with a pre or a post script around it is refused; a Composer script is started as it is.",
             "pnpm and yarn given a -- are not known, for what they do with it depends on their version.",
-            "so PHPUnit and Composer are refused as one, for each shard's filter is such: start PHP.",
+            "A batch file is started by the system's cmd.exe, its path and each argument quoted as they need, so one under "
+                + "'Program Files (x86)' starts and is handed each shard's filter as it is, PHPUnit's and Pest's among them. One given a '%', "
+                + "a '\"' or a control character, which no line carries to it as it is, is never started.",
             "GoogleTest's filter holds no name that has a ':', '*', '?' or '-' in it.",
             "Catch2's holds none that is empty, of several lines, begins or ends with '*', or begins with exclude:.",
             "so those tests are in one shard, and each shard's tests stand in place of the specs that chose them.",
@@ -141,6 +148,12 @@ public sealed partial class HelpTests
                 + "list over the one before it, and its listing fails, as what it printed does not agree with that list.",
             "jest, vitest, Dart's runner and Flutter's are given their shard's files in place of the ones their command names.",
             "vitest is 3.0 or later: nothing would show that the shards of an older one ran every file between them.",
+            "Each of those files, and each of node --test's and Cypress's, whose path begins with '-' or '@' is given from ./, which names the "
+                + "same file, so that none is read as an option or a file of arguments. vitest takes no word after a lone -- for a file to test, "
+                + "so a command that gives one is refused.",
+            "From Node 21.0.0 node --test reads each file it is given as a pattern of its glob, so each '*', '?', '[' and '(' of a shard's "
+                + "file is given as the class of it alone, as '[*]', by the version node --version says on the leg's machine as its files are "
+                + "listed; a file whose braces Node would expand, or that holds a '\\', is refused then, naming it.",
             "Playwright is 1.56 or later, which reads the tests it runs from a file.",
             "A test left marked only keeps the rest of its shard from running, and that shard is red.",
             $"They end with {new DartShards().NoTests} where they find no test",
@@ -201,7 +214,9 @@ public sealed partial class HelpTests
                 + "environment - one its framework's listing is refused for, as a Catch2 spec that begins with / on a Windows leg, which Catch2 "
                 + "reads there as an option, and xUnit.net's tests given by their ids (-id, -run) or in its file of arguments (@@), or one whose "
                 + "listing fails, as where a second Catch2 file of specs or xUnit.net 3.x's display name filter has the program refuse it, is "
-                + "known to none, and then no entry is said to hold a test a change reaches: the leg's tests run whole.",
+                + "known to none. It is chosen where its program, or the script its command names by its path, runs what changed, as CMake says "
+                + "what the program is made of and links, and otherwise, where nothing tells, is said by name; the other entries are chosen as if it "
+                + "were not there. An entry whose command names a changed file by its path is chosen, whatever reads the file.",
             "Nothing of the kind is kept for .NET, whose listings do not say which tests may not run beside each other.",
             "are kept apart within one process only: in different shards they can overlap.",
             "So do those of GoogleTest, Catch2 and PHPUnit, which run one at a time in one process,",
@@ -210,25 +225,23 @@ public sealed partial class HelpTests
                 + "Playwright's; and so is one that reported a test it was not dealt, each named with the shard it was dealt to, as listed and not "
                 + "chosen, or as never listed.",
             "Where a work item's changes choose a leg's tests, the units dealt are those chosen: listed once on the leg's build, as its command "
-                + "runs them - what its excludes, a host's own and its labels leave out left out - with the units its runner lists for the units "
-                + "named for the item, listed once more, together, or read of its program's whole listing where its runner's own filter is read "
-                + "here.",
-            "A unit listed for the names and not among the leg's own runs only where it is named, as a test case disabled by default does: it "
-                + "is dealt after the leg's own, and on a leg run whole, which never runs it, its line says it ran nowhere there.",
+                + "runs them - what its excludes, a host's own and its labels leave out left out - with the unit each name given for the item is "
+                + "found in: as it is written, a unit's name or a test's name that listing holds, never given to the runner as its filter nor "
+                + "read as a pattern, for an agent wrote it.",
+            "A name the listing holds neither way runs nowhere, said on the leg's line - a unit its runner lists only where it is named, as a "
+                + "test case disabled by default, among them.",
+            "A leg run whole is listed to find them too.",
             "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
                 + "one shard --shard asks for that the units chosen, dealt, do not reach.",
             "A leg whose command has its runner collect its tests by what the codebase graph does not read - pytest given -c, --config-file, "
-                + "--rootdir, -p, or -o of python_files, python_classes or python_functions - runs whole, its line naming each.",
-            "Where the leg's runner reads its own filter here - GoogleTest, doctest, Catch2, Boost.Test and xUnit v3's own runner - what the "
-                + "names choose together is read of the program's whole listing, listed once with no name, and no listing of the names is made.",
-            "Of several names, what each chose is read as GoogleTest, doctest, Catch2 and Boost.Test read their own filters, each name given "
-                + "alone after the invocation's filterArg where what that gives is the filter read here of a ctest entry, --gtest_filter=, the "
-                + "test-case filter, the test spec or the --run_test. A GoogleTest name that holds ':' or '-', which part the names given together "
-                + "otherwise, is not. Catch2 takes one file of specs and refuses a second, so names given together after its --input-file are "
-                + "listed, and list nothing it runs. A name that chose nothing, and one alone, or among names, that listed nothing, is one the "
-                + "leg's runner lists nothing for, said on its line. For every other runner - ctest, .NET's, jest, vitest, mocha, jasmine, node's, "
-                + "Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a shard form - and such a name, the line says whether the "
-                + "runner lists anything for each is not known, and why.",
+                + "--rootdir, -p, or -o of python_files, python_classes or python_functions - has its line name each option, and each unit it lists "
+                + "that is told to hold no test the graph knows, none of which is chosen for it.",
+            "A unit is chosen by the name its runner lists it by: of .NET a class, each time it is run with types or values of its own - "
+                + "NUnit's Cart<Int32>(\"eu\") - among them. Where which tests a unit holds cannot be told, and it may hold one a change "
+                + "reaches, the leg's line names it with why, and it is not chosen for it - one named for the item runs: "
+                + "a unit whose test's file a form's list does not name, an NUnit fixture given "
+                + "a name of its own, and, for a test reached no unit is told to hold, as one whose name code makes, each unit told to hold "
+                + "no test the graph knows.",
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",
             "one phase, as long as at least one of their processes ran; and one digest, each failure in it naming its shard.",
@@ -331,8 +344,8 @@ public sealed partial class HelpTests
                 + "most shards any step asks of them;"),
             (architecture, "each test it chooses on a line, by the name its report gives it, or by its unit, a tab and that name, and then may give a "
                 + "tab and the test's file from where the tests start: every file a unit's lines name is the unit's (`TestUnit.Sources`), and a test "
-                + "a change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list leaves any "
-                + "test's file unnamed holds none, and its leg runs whole. A line's tabs part its columns, so a name holds none, and a line of "
+                + "a change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a unit a line of which "
+                + "names no file is told to hold none, and is named on the leg's line, chosen for no change (`SourceFiles.MayHold`). A line's tabs part its columns, so a name holds none, and a line of "
                 + "more columns is refused."),
             (architecture, "A form they know nothing of, and a test its list leaves out is in no shard, while every shard passes."),
             (architecture, "units so large would let a form that splits nothing pass for one that does."),
@@ -353,7 +366,8 @@ public sealed partial class HelpTests
             (readme, "each says a fingerprint of what it dealt, and they ran every test between them only where those are the same."),
             (readme, "Dart's and Flutter's shards run one at a time, and their leg's line says why."),
             (architecture, "So no two of one leg's shards run at once (`OneAtATime`)"),
-            (architecture, "or, on Windows, one that `fvm` hands on (`RunnerStart.Reread`)."),
+            (architecture, "or, on Windows, one that `fvm` hands on holds what cmd.exe reads as its own (`RunnerStart.Reread`)."),
+            (architecture, "a batch file of it refused only given to `php`, which prints it as text;"),
             (architecture, "(`OptionValues`, the one owner of how an option is given one)"),
             (readme, "is declared with the `=` that ends it, and refused without it."),
             (readme, "A shard whose reports lack a test it was dealt, or hold one it was not, is red, its units and tests named, whatever it exited."),
@@ -371,7 +385,7 @@ public sealed partial class HelpTests
             (architecture, "No report says what a test took, so its units are dealt by how many they are."),
             (readme, "A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or `dart run test` or fvm, is known where what a shard is given is sure to reach it."),
             (readme, "a test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytest and unittest; a test class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and `flutter test` - is dealt to one shard"),
-            (readme, "Pest is known where PHP is given its file or its own program is started, `node --test` where Node is given `--test` before any file, pytest where it is started itself or by `python -m pytest`, and unittest by `python -m unittest`, and in no other way."),
+            (readme, "Pest is known where PHP is given its file or its own program is started, `node --test` where Node is given `--test` before any file, pytest where it is started itself or by `python -m pytest`, and unittest by `python -m unittest` - `python` or Windows' `py`, past the version `py` takes as its first word - and in no other way."),
             (readme, "one verdict - a red shard's before that of one its machine did not take -"),
             (readme, "`processes` of them, or as many as its logical processors where nothing says, whether or not it declares `admission`"),
             (readme, "a leg in a WSL distribution takes its shards' together, from before the first starts until the last has ended, and one for each "

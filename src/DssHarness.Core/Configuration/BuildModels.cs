@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.Configuration;
 
 /// <summary>Environment and cache variables layered onto a build.</summary>
@@ -9,7 +11,7 @@ public class VariantOverlay
     /// <c>PATH</c> and <c>Path</c> is rejected when read rather than resolved one way on
     /// Windows and another elsewhere.
     /// </summary>
-    public Dictionary<string, string> Env { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables Env { get; init; } = new();
 
     /// <summary>
     /// Build system cache variables, such as CMake <c>-D</c> definitions. Names compare
@@ -126,11 +128,7 @@ public sealed class ProjectConfig : VariantOverlay
     /// </remarks>
     public (string? Path, string? Problem) Product(string platformKey)
     {
-        var declared = BuildOutputs
-            .Select(output => output.For(platformKey))
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => path!)
-            .ToList();
+        var declared = DeclaredOutputs(platformKey);
 
         return declared.Count switch
         {
@@ -143,6 +141,19 @@ public sealed class ProjectConfig : VariantOverlay
                 + "this tool can decide"),
         };
     }
+
+    /// <summary>
+    /// Every path <see cref="BuildOutputs"/> names on <paramref name="platformKey"/>, relative to the build directory, in the
+    /// list's order: each read with either slash parting its names (<see cref="Repository.PathPatterns.Slashed"/>), as the
+    /// configuration is read and its check at load reads it, so <c>bin\app</c> is the file <c>bin/app</c> on every system. The
+    /// one reading of them, which a build is held to and <see cref="Product"/> names; an entry naming none there is left out.
+    /// </summary>
+    /// <param name="platformKey">The operating system the leg builds on.</param>
+    public IReadOnlyList<string> DeclaredOutputs(string platformKey)
+        => [.. BuildOutputs
+            .Select(output => output.For(platformKey))
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Repository.PathPatterns.Slashed(path!))];
 
     /// <summary>Default toolchain per platform, used when a leg names none.</summary>
     public Dictionary<string, string> DefaultToolchain { get; init; } = new(StringComparer.OrdinalIgnoreCase);

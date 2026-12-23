@@ -90,11 +90,8 @@ public sealed class StructuralScannerTests
     internal static int AssertionsOnASmallStack(TextWriter output, string[] arguments)
     {
         var scan = CFamilyLexer.Scan($"f({new string('!', int.Parse(arguments[0], CultureInfo.InvariantCulture))}<A>(0));", cpp: true);
-        int? arity = null;
-        var reader = new Thread(() => arity = ScanCalls.At(scan, 0, new ScanCallRules(new HashSet<string>(StringComparer.Ordinal), CppLike))?.Arity, maxStackSize: 256 * 1024);
+        var arity = TestThread.Run(() => ScanCalls.At(scan, 0, new ScanCallRules(new HashSet<string>(StringComparer.Ordinal), CppLike))?.Arity, 256 * 1024);
 
-        reader.Start();
-        reader.Join();
         output.Write($"{arity?.ToString(CultureInfo.InvariantCulture)}\n");
         return 0;
     }

@@ -1,8 +1,6 @@
 ---
 name: shard-builder
 description: Finds how one leg's tests can be run in shards where the harness knows no way - how its runner lists them and is given some of them, what has to change for that, and how CI runs them so
-maxTurns: 80
-maxMinutes: 45
 capabilities: [read, run, web]
 writes: false
 ---

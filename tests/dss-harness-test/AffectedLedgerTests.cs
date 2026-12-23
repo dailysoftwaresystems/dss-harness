@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Testing.Affected;
 using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
@@ -16,18 +17,17 @@ public sealed class AffectedLedgerTests
         10,
         [
             new AffectedUnit("Shop.CartTests", AffectedSources.Changes, ["csharp:Shop.CartTests.Adds()"], [new ChangeAsked("src/Cart.cs") { Id = "csharp:Cart.Add()" }], [new AffectedStep("csharp:Cart.Add()", "Add", "changed")]),
-            new AffectedUnit("Shop.BoxTests", AffectedSources.Doubt, [], [new ChangeAsked("src/Box.cs")], []),
+            new AffectedUnit("Shop.BoxTests", AffectedSources.Changes, [], [new ChangeAsked("src/Box.cs")], []),
             new AffectedUnit("Shop.SlowTests", AffectedSources.Named, [], [], []),
         ],
-        [new AffectedDoubt("untold", "src/Box.cs", "a side of it could not be read") { Projects = ["msbuild:src/Shop/Shop.csproj"], Tests = ["csharp:Shop.BoxTests.Fills()"] }],
-        false,
-        ["csharp:Program.Main(string[])"])
+        [new AffectedDoubt("untold", "src/Box.cs", "a side of it could not be read")],
+        false)
     {
         Elsewhere = ["javascript:web/a.test.js.'adds'"],
         Unlisted = ["Shop.Gone"],
     };
 
-    private static readonly AffectedLeg Whole = new("linux", 0, [], [new AffectedDoubt(AffectedDoubtKinds.NoGraph, string.Empty, "the run graphs no codebase") { Unbounded = true }], true, [])
+    private static readonly AffectedLeg Whole = new("linux", 0, [], [new AffectedDoubt(AffectedDoubtKinds.NoGraph, string.Empty, "the run graphs no codebase") { Unbounded = true }], true)
     {
         WholeBecause = "noGraph: the run graphs no codebase",
     };
@@ -42,7 +42,7 @@ public sealed class AffectedLedgerTests
     [Fact]
     public void TheLegsLine_SaysWhatItsChangesChose_AndSoDoesTheLineSaidAsItEnds()
     {
-        const string Said = "its changes chose 3 of its 10 unit(s), 1 of them named for it; its runner lists nothing for 'Shop.Gone', named for it";
+        const string Said = "its changes chose 3 of its 10 unit(s), 1 of them named for it; it lists no unit and no test named 'Shop.Gone', named for it, and a name is taken only as its listing names it";
         var untold = Chosen with { Unlisted = [], Untold = [new("Shop.SlowTests", "the runner's filter is not read here"), new("Shop.Gone", "the runner's filter is not read here")] };
 
         Assert.Contains(Report(Entry(Chosen)).Render(), row => row.EndsWith(Said, StringComparison.Ordinal));
@@ -80,7 +80,7 @@ public sealed class AffectedLedgerTests
         Assert.Equivalent(Chosen, legs[0].Affected, strict: true);
         Assert.Equivalent(mac, legs[1].Affected, strict: true);
         Assert.Contains(
-            "test: linux: failed (its runner threw; its changes chose 3 of its 10 unit(s), 1 of them named for it; its runner lists nothing for 'Shop.Gone', named for it)",
+            "test: linux: failed (its runner threw; its changes chose 3 of its 10 unit(s), 1 of them named for it; it lists no unit and no test named 'Shop.Gone', named for it, and a name is taken only as its listing names it)",
             factory.StandardOutput.ToString(),
             StringComparison.Ordinal);
     }
@@ -113,15 +113,36 @@ public sealed class AffectedLedgerTests
         using (var json = JsonDocument.Parse(document))
         {
             Assert.Equal(
-                """{"leg":"linux","listed":0,"units":[],"doubts":[{"kind":"noGraph","path":"","why":"the run has no codebase","projects":[],"tests":[],"units":[],"unbounded":true}],"whole":true,"programs":[],"wholeBecause":"noGraph: the run has no codebase","elsewhere":[],"unlisted":[],"untold":[],"again":false,"absent":[],"gone":[],"namedUnits":[]}""",
+                """{"leg":"linux","listed":0,"units":[],"doubts":[{"kind":"noGraph","path":"","why":"the run has no codebase","unbounded":true}],"whole":true,"wholeBecause":"noGraph: the run has no codebase","elsewhere":[],"unbuilt":[],"unlisted":[],"untold":[],"again":false,"absent":[],"off":[],"gone":[],"namedUnits":[],"filters":[]}""",
                 JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("affected"), Plain));
         }
 
         var read = LedgerDocument.Read(Report(Entry(Chosen)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+        var unbuilt = Chosen with { Unbuilt = ["csharp:Shapes.GeometryTests.Describes()"] };
 
         Assert.Equivalent(Chosen, read.Entry(text => text).Affected, strict: true);
+        Assert.Equivalent(unbuilt, LedgerDocument.Read(Report(Entry(unbuilt)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single().Entry(text => text).Affected, strict: true);
         Assert.Equal(["SAID"], read.Entry(_ => "SAID").Affected!.Doubts.Select(doubt => doubt.Why));
         Assert.Equal("SAID", LedgerDocument.Read(document)!.Legs!.Single().Entry(_ => "SAID").Affected!.WholeBecause);
+    }
+
+    /// <summary>
+    /// A line that says nothing of the members no release wrote - the tests only what is not seen builds, the filters a leg
+    /// ran under and the units it left off - is read with each as none, never refused as one
+    /// that left out a member every writer wrote.
+    /// </summary>
+    [Fact]
+    public void ALineSayingNothingOfTheMembersNoReleaseWrote_IsReadWithEachAsNone()
+    {
+        var document = JsonNode.Parse(Report(Entry(Chosen)).ToJson(cancelled: false, unfinished: []))!;
+        var affected = document["legs"]![0]!["affected"]!.AsObject();
+
+        foreach (var member in new[] { "unbuilt", "filters", "off" })
+        {
+            Assert.True(affected.Remove(member), $"the writer wrote '{member}'");
+        }
+
+        Assert.Equivalent(Chosen, LedgerDocument.Read(document.ToJsonString())!.Legs!.Single().Entry(text => text).Affected, strict: true);
     }
 
     /// <summary>A leg given no work item's ask says nothing of one: not on its line, not in the document.</summary>

@@ -29,7 +29,7 @@ public sealed class AgentAncestry(IProcessTable processes, IProcessIdentity iden
     {
         var table = await processes.ReadAsync(cancellationToken).ConfigureAwait(false);
 
-        return Of(table, identity.CurrentId, program.Path, platform.PathComparison, files);
+        return Of(table, identity.CurrentId, program.Path, platform.PathComparison, platform.Current == PlatformId.Windows, files);
     }
 
     /// <summary>
@@ -66,8 +66,9 @@ public sealed class AgentAncestry(IProcessTable processes, IProcessIdentity iden
     /// <param name="currentId">The process whose ancestors are walked: this one.</param>
     /// <param name="ownProgram">The file this process runs as; null where the platform would not say.</param>
     /// <param name="pathComparison">How this machine compares paths.</param>
+    /// <param name="windows">Whether this machine, whose table it is, is Windows: how the paths it gives are spelt.</param>
     /// <param name="files">The file system, which tells a host of the tool's package from a launcher of its name.</param>
-    public static AgentAncestryAnswer Of(ProcessTableReading table, int currentId, string? ownProgram, StringComparison pathComparison, IFileSystem files)
+    public static AgentAncestryAnswer Of(ProcessTableReading table, int currentId, string? ownProgram, StringComparison pathComparison, bool windows, IFileSystem files)
     {
         ArgumentNullException.ThrowIfNull(table);
         ArgumentNullException.ThrowIfNull(files);
@@ -88,7 +89,7 @@ public sealed class AgentAncestry(IProcessTable processes, IProcessIdentity iden
 
         while (child.ParentId is { } parentId && seen.Add(parentId) && byId.TryGetValue(parentId, out var parent))
         {
-            if (IsTheTool(parent, ownProgram, pathComparison, files))
+            if (IsTheTool(parent, ownProgram, pathComparison, windows, files))
             {
                 return new AgentAncestryAnswer(parent, null);
             }
@@ -109,13 +110,17 @@ public sealed class AgentAncestry(IProcessTable processes, IProcessIdentity iden
     /// things, so it is told by the application its command line runs (<see cref="HostedApplication"/>), never by its
     /// file, nor by a word an argument of that application's holds. Only where the table gives no file is a process told
     /// by its name - the tool's command (<see cref="ToolPackage.IsCommand"/>), or the runtime's - as nothing else of it
-    /// can be read.
+    /// can be read. Every path the table gives - a program, the application a runtime's command line runs - is read as
+    /// the system that gave it spells it (<see cref="HostProbes.IsProgram"/>, <see cref="SpeltPath.LastNameOn"/>): either
+    /// slash parts its names on Windows, <c>/</c> alone on Linux and macOS, so a program <c>/opt/x\dotnet</c> there is no
+    /// runtime.
     /// </summary>
     /// <param name="process">One process of the table.</param>
     /// <param name="ownProgram">The file this process runs as; null where the platform would not say.</param>
     /// <param name="pathComparison">How this machine compares paths.</param>
+    /// <param name="windows">Whether this machine, whose table it is, is Windows: how the paths it gives are spelt.</param>
     /// <param name="files">The file system, which tells a host of the tool's package from a launcher of its name.</param>
-    public static bool IsTheTool(SampledProcess process, string? ownProgram, StringComparison pathComparison, IFileSystem files)
+    public static bool IsTheTool(SampledProcess process, string? ownProgram, StringComparison pathComparison, bool windows, IFileSystem files)
     {
         ArgumentNullException.ThrowIfNull(process);
         ArgumentNullException.ThrowIfNull(files);
@@ -123,23 +128,27 @@ public sealed class AgentAncestry(IProcessTable processes, IProcessIdentity iden
         if (process.Executable is not { Length: > 0 } file)
         {
             return string.Equals(process.Name, RuntimeHost, StringComparison.OrdinalIgnoreCase)
-                ? RunsTheAssembly(process.CommandLine)
-                : ToolPackage.IsCommand(process.Name);
+                ? RunsTheAssembly(process.CommandLine, windows)
+                : ToolPackage.IsCommand(process.Name, windows);
         }
 
-        if (string.Equals(Path.GetFileNameWithoutExtension(file.Replace('\\', '/')), RuntimeHost, StringComparison.OrdinalIgnoreCase))
+        if (HostProbes.IsProgram(file, windows, RuntimeHost))
         {
-            return RunsTheAssembly(process.CommandLine);
+            return RunsTheAssembly(process.CommandLine, windows);
         }
 
-        return (ownProgram is { Length: > 0 } own && string.Equals(file, own, pathComparison)) || ToolPackage.HostsPackage(file, files);
+        return (ownProgram is { Length: > 0 } own && string.Equals(file, own, pathComparison)) || ToolPackage.HostsPackage(file, windows, files);
     }
 
-    /// <summary>Whether a runtime host's <paramref name="commandLine"/> runs the tool's assembly as its application (<see cref="HostedApplication"/>).</summary>
-    private static bool RunsTheAssembly(string? commandLine)
+    /// <summary>
+    /// Whether a runtime host's <paramref name="commandLine"/> runs the tool's assembly as its application
+    /// (<see cref="HostedApplication"/>), by its last name as the system that gave the line spells it
+    /// (<paramref name="windows"/>).
+    /// </summary>
+    private static bool RunsTheAssembly(string? commandLine, bool windows)
         => commandLine is not null
             && HostedApplication(commandLine) is { } application
-            && string.Equals(Path.GetFileName(application.Replace('\\', '/')), ToolPackage.Assembly, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(SpeltPath.LastNameOn(application, windows), ToolPackage.Assembly, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The application a runtime host's <paramref name="commandLine"/> runs: the first word after the host's program, its

@@ -65,7 +65,11 @@ public static partial class HelpTopics
         builder.AppendLine("  client        for a step that names none: another client to reach the model through, one");
         builder.AppendLine("                that reaches its provider's type");
         builder.AppendLine("  maxTurns, maxBudgetUsd, maxMinutes, stallSeconds");
-        builder.AppendLine("                limits, each a positive number");
+        builder.AppendLine("                limits, each a positive number, none where the file names none. The agents");
+        builder.AppendLine("                this tool ships name neither maxTurns nor maxMinutes: one that cuts an");
+        builder.AppendLine("                agent at its work leaves all it did paid for and nothing answered. An");
+        builder.AppendLine("                agent that goes on without end stops where its model's context is full,");
+        builder.AppendLine("                and the run asks a person");
         builder.AppendLine("  capabilities  of read, write, run and web; all four where the definition names none");
         builder.AppendLine("  writes        false makes its worktree read-only; true where nothing is said. The");
         builder.AppendLine("                tree of an agent that only reads is its own scratch, never folded, and");

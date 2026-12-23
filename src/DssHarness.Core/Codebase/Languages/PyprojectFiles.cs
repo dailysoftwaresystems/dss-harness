@@ -110,7 +110,7 @@ internal static class PyprojectFiles
     }
 
     /// <summary><paramref name="written"/>, a path or a glob with either separator, as a set of files reads one.</summary>
-    private static string Glob(string written) => PathText.Glob(written.Replace('\\', '/'));
+    private static string Glob(string written) => PathText.Glob(CodeGraphIds.Slashed(written));
 
     /// <summary>
     /// Takes in what <paramref name="patterns"/> name in the directory of <paramref name="package"/> - of every one, where
@@ -136,7 +136,7 @@ internal static class PyprojectFiles
     /// </summary>
     private static string[] Matched(string pattern)
     {
-        var written = pattern.Trim().Replace('\\', '/');
+        var written = CodeGraphIds.Slashed(pattern.Trim());
 
         return written.StartsWith('!') || PathText.Glob(written) is not { Length: > 0 } glob ? []
             : ProjectFiles.WithContents(written.TrimEnd('/').Contains('/', StringComparison.Ordinal) ? glob : $"**/{glob}");

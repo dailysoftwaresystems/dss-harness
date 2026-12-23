@@ -5,7 +5,8 @@ namespace DssHarness.Tests;
 /// <summary>
 /// How one instance of a step is named: a step's name with the groups around it, a <c>repeat</c>'s iteration, a
 /// <c>forEach</c>'s item, a step's visits - and the same id as it names its directory, an item's brackets written
-/// <c>@</c>.
+/// <c>@</c>. Where a question asks of an instance's place among the others, a keyed tree (<see cref="FlowInstanceTree"/>)
+/// answers it of the keys the same spellings read as the spellings answer it.
 /// </summary>
 public sealed class FlowInstanceIdTests
 {
@@ -19,16 +20,14 @@ public sealed class FlowInstanceIdTests
         Assert.Null(FlowInstanceId.Problem(id));
     }
 
-    /// <summary>An id is the same text as its directory, an item's brackets written <c>@</c>, and back again.</summary>
+    /// <summary>An id is the same text as the directory an earlier release named by it, an item's brackets written <c>@</c>.</summary>
     [Fact]
-    public void AnIdAndItsDirectoryName_SayEachOther()
+    public void AnId_NamesItsDirectoryOfAnEarlierRelease()
     {
         const string id = "rounds#2.items[2].fix#3.review.correctness";
 
         Assert.Equal("rounds#2.items@2.fix#3.review.correctness", FlowInstanceId.DirectoryOf(id));
-        Assert.Equal(id, FlowInstanceId.IdOf("rounds#2.items@2.fix#3.review.correctness"));
         Assert.Equal("items@0.items@3", FlowInstanceId.DirectoryOf("items[0].items[3]"));
-        Assert.Equal("items[0].items[3]", FlowInstanceId.IdOf("items@0.items@3"));
     }
 
     /// <summary>A visit is written from the second: the first visit of a step is its id without one.</summary>
@@ -75,7 +74,7 @@ public sealed class FlowInstanceIdTests
     /// <summary>
     /// A visit holds its iterations or items, so a segment's visit is written first, outer to inner: a repeat run
     /// again (<c>rounds+2#1</c>) and a forEach expanded anew (<c>items+2[0]</c>, <c>items+2@0</c> on disk) are well
-    /// formed, and say their directory and back again.
+    /// formed, and say their directory.
     /// </summary>
     [Theory]
     [InlineData("rounds+2#1", "rounds+2#1")]
@@ -85,7 +84,6 @@ public sealed class FlowInstanceIdTests
     {
         Assert.Null(FlowInstanceId.Problem(id));
         Assert.Equal(directory, FlowInstanceId.DirectoryOf(id));
-        Assert.Equal(id, FlowInstanceId.IdOf(directory));
     }
 
     /// <summary>The other order is refused, naming the right one, so no instance is ever named two ways.</summary>
@@ -137,7 +135,13 @@ public sealed class FlowInstanceIdTests
     [InlineData("items[0].fold", "items[0].commit", null)]
     [InlineData("prep", "items[0].commit", null)]
     public void TwoInstances_AreOrderedByTheGroupInstancesAroundThem(string earlier, string later, bool? precedes)
-        => Assert.Equal(precedes, FlowInstanceId.Precedes(earlier, later));
+    {
+        Assert.Equal(precedes, OrchestrationKit.Spelt.Precedes(earlier, later));
+
+        var keyed = new FlowInstanceTree(keyed: true);
+
+        Assert.Equal(precedes, keyed.Precedes(keyed.Named(earlier), keyed.Named(later)));
+    }
 
     /// <summary>
     /// The item an id is a step of is the id through its last item segment - every step of one item's use, its folds and
@@ -152,7 +156,7 @@ public sealed class FlowInstanceIdTests
     [InlineData("notes-fold", "notes-fold")]
     [InlineData("fix#2.revise.refold+2", "fix#2.revise.refold+2")]
     public void AnIdsItem_IsTheIdThroughItsLastItem_OrTheWholeIdWhereNoneIsMarked(string id, string item)
-        => Assert.Equal(item, FlowItems.Of(null).KnownItemOf(id));
+        => Assert.Equal(item, SpeltRun.ItemsOf(null, OrchestrationKit.Spelt).KnownItemOf(id));
 
     /// <summary>A step of no item is of none, where the one above answers its whole id: no step takes itself for a work item.</summary>
     [Theory]
@@ -162,7 +166,13 @@ public sealed class FlowInstanceIdTests
     [InlineData("rounds#1.audit", null)]
     [InlineData("notes-fold", null)]
     public void AnIdWithNoItemMarked_IsOfNoItem(string id, string? item)
-        => Assert.Equal(item, FlowInstanceId.ItemOrNone(id));
+    {
+        Assert.Equal(item, OrchestrationKit.Spelt.ItemOrNone(id));
+
+        var keyed = new FlowInstanceTree(keyed: true);
+
+        Assert.Equal(item, keyed.ItemOrNone(keyed.Named(id)) is { } found ? keyed.Spelt(found) : null);
+    }
 
     /// <summary>
     /// A later visit is one of the same member in the same scope, counted higher - never an item or an iteration a loop
@@ -178,7 +188,13 @@ public sealed class FlowInstanceIdTests
     [InlineData("rounds#1.items+3[0]", "rounds#1.items", false)]
     [InlineData("rounds#1.items+3", "rounds#1.items[0]", false)]
     public void ALaterVisit_IsOfTheSameMemberInTheSameScope_NeverWhatALoopOpened(string id, string earlier, bool later)
-        => Assert.Equal(later, FlowInstanceId.IsLaterVisit(id, earlier));
+    {
+        Assert.Equal(later, OrchestrationKit.Spelt.IsLaterVisit(id, earlier));
+
+        var keyed = new FlowInstanceTree(keyed: true);
+
+        Assert.Equal(later, keyed.IsLaterVisit(keyed.Named(id), keyed.Named(earlier)));
+    }
 
     /// <summary>The loop's own visit that opened an item or an iteration is the id up to the item's or the iteration's mark; none opened any other.</summary>
     [Theory]
@@ -189,5 +205,11 @@ public sealed class FlowInstanceIdTests
     [InlineData("rounds#2.items[1].fold", null)]
     [InlineData("prep", null)]
     public void TheLoopThatOpenedAnId_IsItsOwnVisit_UpToTheMark(string id, string? loop)
-        => Assert.Equal(loop, FlowInstanceId.LoopOf(id));
+    {
+        Assert.Equal(loop, OrchestrationKit.Spelt.LoopOf(id));
+
+        var keyed = new FlowInstanceTree(keyed: true);
+
+        Assert.Equal(loop, keyed.LoopOf(keyed.Named(id)) is { } found ? keyed.Spelt(found) : null);
+    }
 }

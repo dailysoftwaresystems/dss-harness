@@ -165,12 +165,12 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
         Assert.Equal("jasmine did not enumerate its specs as one JSON document: it exited 0: no specs. No test was run.", refused.Message);
     }
 
-    /// <summary>A test was listed by its full name, whatever dots its name holds and the JUnit reader takes for a class's end.</summary>
+    /// <summary>A test was listed by its full name, whatever dots its name holds, and never by its file, which its report names beside it.</summary>
     [Fact]
     public void A_test_was_listed_by_its_full_name()
     {
         Assert.Equal(["cart adds"], _strategy.ListedAs(new ReportedTest("cart adds", null, 0.001)));
-        Assert.Equal([Names[9]], _strategy.ListedAs(new ReportedTest(Names[9][(Names[9].LastIndexOf('.') + 1)..], Names[9][..Names[9].LastIndexOf('.')], 0.001)));
+        Assert.Equal([Names[9]], _strategy.ListedAs(new ReportedTest(Names[9], null, 0.001) { Source = "spec/aSpec.js" }));
     }
 
     /// <summary>A graph test is held by the unit of its full name; a title code makes holds nothing, for the listing names no file.</summary>

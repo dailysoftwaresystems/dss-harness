@@ -1,3 +1,5 @@
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -46,9 +48,9 @@ public sealed class ScratchDirectory : IDisposable
         {
             _fileSystem.DeleteDirectory(Path);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            _warn($"'{Path}' could not be removed: {exception.Message}");
+            _warn($"'{Path}' could not be removed: {ReportText.Sentence(exception.Message)}");
         }
     }
 }

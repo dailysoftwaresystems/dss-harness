@@ -146,7 +146,7 @@ internal sealed record ExternalProject(
                 .Where(match => match.Success && Path.IsPathFullyQualified(Named(match)))
                 .Select(match => SpeltPath.Whole(Named(match), Path.GetDirectoryName(file)))
                 .OfType<string>()
-                .FirstOrDefault(fileSystem.DirectoryExists)
+                .FirstOrDefault(fileSystem.IsDirectoryOrUnlooked)
                 ?? (directories.Count == 0 ? null : holding.Value.Contains(directories[1]) ? directories[1] : directories[0]);
 
         static string Named(Match match)

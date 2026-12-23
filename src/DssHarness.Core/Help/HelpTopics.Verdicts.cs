@@ -59,6 +59,7 @@ public static partial class HelpTopics
                 "Contain the crash or hang in the case, or make",
                 "the runner write its report",
             ]),
+        ([LegVerdict.FileFailed], ["Free or allow what its line names, then run again"]),
         ([LegVerdict.Stopped], ["Find out what stopped its work, then run again"]),
         ([LegVerdict.SkippedUnavailable], ["Make what its line names available, then run again"]),
         ([LegVerdict.SkippedToolMissing], ["Install or update the tool its line names,", "then run again"]),
@@ -82,7 +83,10 @@ public static partial class HelpTopics
 
         builder.AppendLine();
         builder.AppendLine("A run where nothing failed but some leg reached no verdict, or left a set-up it brought up");
-        builder.AppendLine($"running ('help setups'), exits {HarnessExit.Incomplete}, not 0, and names the legs that did not report. A leg that never ran proves nothing about the");
+        builder.AppendLine($"running ('help setups'), exits {HarnessExit.Incomplete}, not 0, and names the legs that did not report. A leg whose");
+        builder.AppendLine("work lost its ssh host, and lost it again on every try made after it -");
+        builder.AppendLine($"{HostOutages.Chained(LedgerReport.FormatDuration)} - is");
+        builder.AppendLine("skipped-unavailable, every try said ('help legs'). A leg that never ran proves nothing about the");
         builder.AppendLine("code, and nor does a build something stopped from outside before it finished, so");
         builder.AppendLine("counting either among the legs that passed reports evidence nobody gathered. A");
         builder.AppendLine("CMake build under ninja that fails with ninja saying nothing of why - which it says");
@@ -92,11 +96,24 @@ public static partial class HelpTopics
         builder.AppendLine("is its file's. A build the harness stopped for hanging stays failed, saying it hung,");
         builder.AppendLine("and so does one under any other build tool, since only ninja's lines are read. A");
         builder.AppendLine("heavy leg's build stopped for leaving less room than its machine's minFreeGiB is");
-        builder.AppendLine("stopped too ('help admission').");
+        builder.AppendLine("stopped too ('help admission'). A leg whose clean a refusal of the run, or an");
+        builder.AppendLine("interruption, ended once something of it had gone is stopped, its line saying what");
+        builder.AppendLine("went ('help space').");
         builder.AppendLine("A run killed, or stopped with its machine, before it finished says nothing more:");
         builder.AppendLine("the next build, test, run or check-mutations in its tree on that machine to own its");
         builder.AppendLine("run directory says it was abandoned - its run id, process and start, and where its");
         builder.AppendLine("records are - and releases its claim on them.");
+        builder.AppendLine("A configuration that does not load, met by a leg's work, ends the run as it ends any");
+        builder.AppendLine($"command, {HarnessExit.ConfigInvalid}, in its own words, and a place made for the run that was removed as it");
+        builder.AppendLine($"worked ends it {HarnessExit.Refused}: the same fact for every leg, so no leg is poisoned for it, nor said once");
+        builder.AppendLine("per leg; legs that end the run for different causes have each cause said, and a");
+        builder.AppendLine("host's one cause for several of its legs is said once, its legs named together;");
+        builder.AppendLine($"each other leg's line is kept, and the run exits {HarnessExit.InternalError} where another leg's line is");
+        builder.AppendLine("poisoned and nothing stopped the run, the refusal said beside it. A full disk, a denied path or a closed pipe the");
+        builder.AppendLine($"harness met as a leg's work ran is the failure of a file a command it ended exits {HarnessExit.FileFailed}");
+        builder.AppendLine($"for: the leg is file-failed, in the failure's own words, and a run it decides exits {HarnessExit.FileFailed} -");
+        builder.AppendLine("never failed, which is the wrapped command's, nor poisoned. So is the harness's own memory running out,");
+        builder.AppendLine("said with how much the process held: a program it ran that ran out of memory failed.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -108,9 +125,32 @@ public static partial class HelpTopics
             + "--now ends the dispatcher's process where it stands, with all it started, and its ledger is never written. A second Ctrl+C is the "
             + "hard stop: the dispatcher ends where it stands, as a kill ends it, and its ledger is never written. On Windows every phase "
             + "a leg runs on its own machine, its keepAwake command, and the ssh or wsl.exe that carries a leg to a host, is bound to its "
-            + "dispatcher - a set-up's up line apart - and ends with it "
+            + "dispatcher - a set-up's up command apart - and ends with it "
             + $"however it ends, a kill among them. On Linux and macOS a kill of the dispatcher alone does not reach its legs, and "
-            + $"{RunStopService.CommandName} --now does.");
+            + $"{RunStopService.CommandName} --now does. A leg's run on an ssh host is held there apart from its connection ('help legs'): "
+            + $"Ctrl+C and {RunStopService.CommandName} reach it at once - and while its leg waits to try its lost host again, end "
+            + "that wait at once, the run left held there - while --now, a second Ctrl+C or a kill leave it running there until "
+            + "its hold ends, or this machine's next run there of that leg in that copy, or one into the same room, stops it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"What a run is doing, or what it came to, is read with '{RunStateService.CommandName} <run id>' typed in the tree that ran it, while it "
+            + "runs and after, however it ended: each leg's state and verdict, its tests passed, failed, skipped and in all, those running now and for "
+            + "how long, and each running or failed phase with the last line it printed and its log. What nothing tells - a runner that prints no line "
+            + "as a test starts, a leg a host ran - is said untold, with why, and never 0. '--legs' tells of those legs alone. '--raw run' answers the "
+            + "run's own record as written, '--raw log --phase <leg>/<phase>' a phase's log, '--raw affected' the tests each leg chose for the changes it was given ('help affected'), each with where to read on from ('--from'), so a log is "
+            + "followed without reading a line twice. '--hosts' asks each host that ran a leg of its own run of it, and tells what it keeps there; "
+            + $"one that does not answer leaves the rest told, exit {HarnessExit.HostUnavailable}, and one that answers why it tells nothing leaves it told in its own words and code. It changes nothing and exits 0 whatever the run came to; {HarnessExit.Refused} where there is no such run here.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "How many tests passed is told while they run where the runner prints each as it ends, and the tool adds nothing to a configured "
+            + "command to make it: dotnet test does with --logger \"console;verbosity=normal\" under VSTest, and with --output detailed under "
+            + "Microsoft's testing platform; go test does with -v, which names the tests running now as well; ctest, cargo test, dart test and "
+            + "a GoogleTest program do unless told to be quiet or brief; jest and vitest count theirs once every file has run. Once the phase has "
+            + "ended, its counts are its results files' where it writes any, and else its summary's; how many failed, and how many there are, is "
+            + "untold where its program died, or was stopped, inside a test its runner does not name as it starts, and no count is told from a log in which "
+            + "a test printed a run of the runner's own.");
         builder.AppendLine();
         builder.AppendLine("check-mutations judges each arm of a repository's mutation registry, and a leg's");
         builder.AppendLine("verdict there is the worst of its own and its arms': violated where an arm's");
@@ -139,6 +179,31 @@ public static partial class HelpTopics
             + "it on a copy: the leg's localCopy, defaults.localCopy, or --local-copy ('help legs'). A leg another machine sent "
             + "here, or one typed in a copy a sync made, is named none: it works in a copy already, and never in one of its own.");
         builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Where a file of the tree, or of the copy, is there and could not be read as the copy was to be made - another "
+            + "program holds it, this account may not read it, the system ended the call - a leg on that copy is unmeasured with "
+            + "nothing of it run, its line naming the file, why, and what to wait for: nothing says the tree moved, so run again "
+            + "once it can be read. So too where the copy could not be written, here or at a host - its root, its marker, a piece "
+            + "of its history, a file, a piece of one, one put in place from its pieces, or the removal of a file, an emptied "
+            + "directory, a file's pieces or an earlier pack - for another program's hold on what is there, a full disk or the "
+            + "system's refusal: its line names the file, the copy and why, so run again once it can be written. A copy that "
+            + "could not be made for any other cause - git could not answer in the tree or failed on the copy (making it a repository, taking its history, its index), "
+            + "a link the copy holds on the way to a "
+            + "file or at its .git, or one at or on the way to the tree's configuration, a file on the way to the copy's root, "
+            + "anything put at a directory's name in the copy since a rename of it held it, "
+            + "a .git file keeping the copy's history outside it, a .git directory whose commondir leads elsewhere, "
+            + "something the sync does not manage in the copy, of "
+            + "the other kind where the tree has a file "
+            + $"or a directory, the copy does not hold what was read - is refused ({HarnessExit.Refused}), naming what was in "
+            + "the way: a refusal of the run, nothing of its legs run, as running again meets it again - never a leg's "
+            + "failure, which is a wrapped command's alone. What the copy's own files hold of the other kind there, the sync "
+            + "removes before it writes, as it does a directory there that holds nothing at all. A tree that spells one place - "
+            + "a directory, a file, a link - two ways the copy's file system finds as one - in case alone where it finds names in "
+            + "any case, or in more than case where it takes the two names for one, as macOS does the two Unicode forms of a name - is refused so too, "
+            + "naming both spellings: before anything is written there, by the one gate every copy's writes pass, or after "
+            + "them, by the guard that reads the copy back, where its file system came to find the two as one only by then.");
+        builder.AppendLine();
 
         // The words such a leg's line opens with, read from where the line is made.
         AppendWrapped(
@@ -156,6 +221,12 @@ public static partial class HelpTopics
             + "user's inotify instances or watches, or raise the limit - or put back the tree the watch was to be put on, then "
             + "run again.");
         builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg whose phase's program writes what can be read no more as it runs - the system failed, denied or ended a read "
+            + "of its output - is unmeasured: the program is stopped there, never waited for on a pipe nobody reads, and what it "
+            + "wrote is no result; its line names the program and why, so run again.");
+        builder.AppendLine();
         builder.AppendLine("A run's closing line names its verdict with the count of legs that reached it, and");
         builder.AppendLine("then the rest, worst first - 'poisoned: 2 of 8 leg(s); 3 failed, 3 passed' - never");
         builder.AppendLine("the verdict beside the total, which reads as every leg having it.");
@@ -168,8 +239,8 @@ public static partial class HelpTopics
         builder.AppendLine("tree of the repository on that machine, a worktree's, an agent's or the main");
         builder.AppendLine("checkout's, or a copy one of them keeps in its .legs, as that tree's leg's:");
         builder.AppendLine("'worktree o1/xa's leg 'linux-debug'', or 'worktree o1/xa's leg copy's leg");
-        builder.AppendLine("'linux-debug''. Only what no tree there accounts for is nobody's known, and where the");
-        builder.AppendLine("other trees could not be listed the line says so. contention.sharedState says what");
+        builder.AppendLine("'linux-debug''. Only what no tree there accounts for is nobody's known, and where not");
+        builder.AppendLine("every other tree could be listed the line says so. contention.sharedState says what");
         builder.AppendLine("each tool shares, in the words the warning uses:");
         builder.AppendLine();
         builder.AppendLine("  \"sharedState\": { \"ccache\": \"the per-user compiler cache\" }");

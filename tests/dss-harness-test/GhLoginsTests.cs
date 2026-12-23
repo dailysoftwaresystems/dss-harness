@@ -185,7 +185,7 @@ public sealed class GhLoginsTests
         var runner = Substitute.For<IProcessRunner>();
         var answers = results.Select(Task.FromResult).ToArray();
 
-        runner.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
         runner.RunAsync(Arg.Do<ProcessRequest>(asked.Add), Arg.Any<CancellationToken>()).Returns(answers[0], answers[1..]);
 
         return (new GhProcess(runner, GitLocalVariables.Fixed([]), _ => null), asked);

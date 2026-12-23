@@ -6,7 +6,7 @@ stands in for the network (`ApiEndpoint`), cut into chunks of a few bytes - a ch
 what the client reads is what it would read off a connection.
 
 These are written from the API's reference, not recorded - a declined request, a context too full and a cut-off cannot
-be asked for - but the `live-` ones, which slice 24b's live smoke (`ClaudeApiClientLiveTests`) met on 2026-10-26: each
+be asked for - but the `live-` ones, which the client's live smoke (`ClaudeApiClientLiveTests`) met on 2026-10-26: each
 answer a live run meets that differs from these is kept beside them, curated the way the Claude Code recordings are
 (`../claude-code/README.md`): a server id is its prefix (`msg_`, `toolu_`, `srvtoolu_`, `req_`, `fct_`) and 24
 counting digits, in order of first appearance; a thinking block's signature is `<elided: the API's signature, N

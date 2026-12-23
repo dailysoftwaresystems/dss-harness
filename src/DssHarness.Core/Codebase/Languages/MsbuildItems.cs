@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
+using DssHarness.Core.Build;
+using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Text;
 
@@ -61,7 +63,16 @@ namespace DssHarness.Core.Codebase.Languages;
 /// (<see cref="IsCarried"/>) is that and no more. Any other is what the build makes something of - a <c>.proto</c>, an
 /// OpenAPI description, an analyzer's or a generator's additional file - so the project is built with each it names by
 /// its path, as with an assembly a <c>Reference</c> takes by its path. Of <c>Compile</c>, what stands below the project
-/// is there already, whatever the item says, and only what it takes from outside is taken in.
+/// is found where it stands, and only what it takes from outside is taken in.
+/// </para>
+/// <para>
+/// Which of the C# below a project is its code (<see cref="Code"/>) is what its <c>Compile</c> items make of it, in their
+/// order: every file, as an SDK includes them by itself - unless <c>EnableDefaultItems</c> or
+/// <c>EnableDefaultCompileItems</c> is false whatever the condition - less what the project leaves out of what it includes
+/// so (<c>DefaultItemExcludes</c>); then each <c>Include</c> takes what it names in, less its <c>Exclude</c>, and each
+/// <c>Remove</c> takes what it names out, but for one under a condition, or by what is said of the files. Every file below
+/// a project is its code where the reader cannot tell which are: a project that takes in no SDK, whose code is what the
+/// files it imports include, and an <c>Include</c> of its code that names what is not seen.
 /// </para>
 /// <para>
 /// Of what an SDK includes by itself, only <c>.resx</c> files are an item, for the name each is embedded by. Nothing
@@ -80,8 +91,38 @@ internal sealed class MsbuildItems
     /// <summary>The type of the items embedded in what is built, each by a name of its own.</summary>
     private const string EmbeddedResource = "EmbeddedResource";
 
+    /// <summary>
+    /// How MSBuild compares the names a project declares - a property's, an item type's, its metadata's: without regard to
+    /// case. The one rule the reading compares them by - every table of names it keeps (<see cref="NameComparer"/>) and every
+    /// name it asks of another, whole or by its start or end - and what the graph's names of a project are compared by
+    /// (<see cref="NameCase"/>).
+    /// </summary>
+    internal const StringComparison NameComparison = StringComparison.OrdinalIgnoreCase;
+
+    /// <summary>The one rule MSBuild compares names by (<see cref="NameComparison"/>), as a table of names keeps them.</summary>
+    internal static StringComparer NameComparer { get; } = StringComparer.FromComparison(NameComparison);
+
+    /// <summary>The scope a property is declared in, MSBuild's: a key of it is a property, which MSBuild reads by its name in any case.</summary>
+    internal const string PropertyScope = "PropertyGroup";
+
+    /// <summary>
+    /// How a written name is compared with a key a project declares, read from the rule the reading compares names by
+    /// (<see cref="NameComparer"/>): a property - a key of the scope a <c>PropertyGroup</c> is (<see cref="PropertyScope"/>) -
+    /// without regard to case where it ignores case; a key of the assembly's metadata, in no scope, as it is written, for code
+    /// reads it by its name as it is written.
+    /// </summary>
+    internal static NameCase NameCase { get; } = NameComparer.Equals("Name", "NAME")
+        ? NameCase.Of(static (kind, subKind, scope) => kind == CodeNodeKinds.Member && subKind == CodeSubKinds.Key && scope == PropertyScope)
+        : NameCase.Exact;
+
+    /// <summary>
+    /// How a written name is compared with a key the XML reading makes of a <c>.props</c> or a <c>.targets</c>: each a child of a
+    /// <c>PropertyGroup</c>, so a property, read in that scope by the one rule (<see cref="NameCase"/>, <see cref="NameCase.Within"/>).
+    /// </summary>
+    internal static NameCase OfBuildFile { get; } = NameCase.Within(PropertyScope);
+
     /// <summary>The item types, besides a package's, whose items MSBuild and its SDKs document as names of something else than files.</summary>
-    private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> Names = new(NameComparer)
     {
         "AssemblyAttribute", "AssemblyMetadata", "AvailableItemName", "BootstrapperPackage", "COMReference", "CompilerVisibleItemMetadata", "CompilerVisibleProperty",
         "DotNetCliToolReference", "Folder", "FrameworkReference", "GlobalPackageReference", "InternalsVisibleTo", "ProjectCapability", "ProjectReference", Assembly,
@@ -91,12 +132,49 @@ internal sealed class MsbuildItems
     /// <summary>The type of a reference to an assembly, by its name or by its path.</summary>
     private const string Assembly = "Reference";
 
+    /// <summary>The type of the items each of which every C# file of the project imports (<see cref="Usings"/>).</summary>
+    private const string Using = "Using";
+
+    /// <summary>
+    /// The sign of the limit a <c>Using</c> item that names what is not seen shows (<see cref="CodeGraphLimit.Signs"/>): what every
+    /// C# file of its project imports is not told, a doubt of every change below it.
+    /// </summary>
+    internal const string UnseenUsing = "unseen-using";
+
+    /// <summary>The property that has the SDK import namespaces for every C# file of the project (<see cref="ImplicitNamespaces"/>).</summary>
+    private const string ImplicitUsings = "ImplicitUsings";
+
+    /// <summary>
+    /// The namespaces the SDKs import for every C# file of a project where <c>ImplicitUsings</c> is on - the plain SDK's, the web's,
+    /// the worker's, Blazor WebAssembly's and the Windows desktop's together, since which SDK a project takes in another file may
+    /// say: one the repository declares into is reached so.
+    /// </summary>
+    private static readonly string[] ImplicitNamespaces =
+    [
+        "System", "System.Collections.Generic", "System.IO", "System.Linq", "System.Net.Http", "System.Net.Http.Json", "System.Threading", "System.Threading.Tasks",
+        "Microsoft.AspNetCore.Builder", "Microsoft.AspNetCore.Hosting", "Microsoft.AspNetCore.Http", "Microsoft.AspNetCore.Routing", "Microsoft.AspNetCore.Components.WebAssembly.Hosting",
+        "Microsoft.Extensions.Configuration", "Microsoft.Extensions.DependencyInjection", "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging",
+        "System.Drawing", "System.Windows.Forms",
+    ];
+
+    /// <summary>The item types of a package the build takes in, whose own build files and analyzers - generators among them - run in it.</summary>
+    private static readonly HashSet<string> Packages = new(NameComparer) { "PackageReference", "GlobalPackageReference" };
+
+    /// <summary>What of a package is MSBuild files the build imports, unseen, which may say anything of the project's items: its own build files.</summary>
+    private static readonly string[] FileAssets = ["build", "buildMultitargeting", "buildTransitive"];
+
+    /// <summary>What of a package runs in the build where it is left in: its analyzers - generators among them - and its own build files (<see cref="FileAssets"/>).</summary>
+    private static readonly string[] RunAssets = ["analyzers", .. FileAssets];
+
+    /// <summary>The beginnings of the names of the SDKs Microsoft ships with .NET and MSBuild, which take in no package of their own.</summary>
+    private static readonly string[] OwnSdks = ["Microsoft.NET.Sdk", "Microsoft.Build."];
+
     /// <summary>
     /// The item types the build only carries along, besides those <see cref="CarriedEndings"/> end: code and views, which
     /// the graph reads, content, and - as of every project file (<see cref="ProjectFiles"/>) - what only says how code is
     /// written and checked.
     /// </summary>
-    private static readonly HashSet<string> Carried = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> Carried = new(NameComparer)
     {
         "ApplicationDefinition", "CodeAnalysisDictionary", Compile, "Content", "EditorConfigFiles", "GlobalAnalyzerConfigFiles", "None", "Page",
     };
@@ -108,27 +186,38 @@ internal sealed class MsbuildItems
     private static readonly string[] CarriedEndings = ["Resource", "Asset", "Image", "Font", "Icon", "SplashScreen"];
 
     /// <summary>The item types whose items from outside the project an SDK links by itself, below their <c>LinkBase</c> and in their <c>RecursiveDir</c>.</summary>
-    private static readonly HashSet<string> SdkLinked = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> SdkLinked = new(NameComparer)
     {
         Compile, "AdditionalFiles", "None", "Content", EmbeddedResource, "Page", "Resource",
     };
 
     /// <summary>The properties that name a file the tests or the restore are run with.</summary>
-    private static readonly HashSet<string> Settings = new(StringComparer.OrdinalIgnoreCase) { "AppConfig", "NuGetLockFilePath", "RestoreConfigFile", "RunSettingsFilePath" };
+    private static readonly HashSet<string> Settings = new(NameComparer) { "AppConfig", "NuGetLockFilePath", "RestoreConfigFile", "RunSettingsFilePath" };
 
-    /// <summary>The properties that, each where it is false, keep the SDK from embedding the <c>.resx</c> files below a project by itself.</summary>
-    private static readonly HashSet<string> Switches = new(StringComparer.OrdinalIgnoreCase) { "EnableDefaultItems", "EnableDefaultEmbeddedResourceItems" };
+    /// <summary>The property that, where it is false, keeps the SDK from including any file below a project by itself.</summary>
+    private const string DefaultItems = "EnableDefaultItems";
 
-    /// <summary>What an item's element says that is read: its lists, and what it says of their files.</summary>
-    private static readonly HashSet<string> Read = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>The property that, where it is false, keeps the SDK from including the code below a project by itself.</summary>
+    private const string DefaultCompileItems = "EnableDefaultCompileItems";
+
+    /// <summary>The property that, where it is false, keeps the SDK from embedding the <c>.resx</c> files below a project by itself.</summary>
+    private const string DefaultResourceItems = "EnableDefaultEmbeddedResourceItems";
+
+    /// <summary>The properties that, each where it is false whatever the condition, keep the SDK from including files below a project by itself (<see cref="IsOn"/>).</summary>
+    private static readonly HashSet<string> Switches = new(NameComparer) { DefaultItems, DefaultCompileItems, DefaultResourceItems };
+
+    /// <summary>What the project leaves out of every file the SDK includes below it by itself, as it says it.</summary>
+    private const string DefaultExcludes = "$(DefaultItemExcludes)";
+
+    /// <summary>
+    /// What an item's element says that is read: its lists, what it says of their files, a <c>Using</c>'s alias, and what of a
+    /// package or a project runs in the build (<see cref="Generates"/>).
+    /// </summary>
+    private static readonly HashSet<string> Read = new(NameComparer)
     {
         "Include", "Exclude", "Update", "Remove", "MatchOnMetadata", "Link", "LinkBase", "TargetPath", "LogicalName", "ManifestResourceName", "HintPath",
+        "Alias", "ExcludeAssets", "IncludeAssets", "OutputItemType",
     };
-
-    /// <summary>A search for the nearest file of a name above a directory - the file's own, where none is given - as a nested <c>Directory.Build.props</c> imports the next.</summary>
-    private static readonly Regex FileAbove = LinearRegex.Compile(
-        """^\s*\$\(\s*\[MSBuild\]::GetPathOfFileAbove\(\s*['"`]?(?<file>[^'"`,()$]+)['"`]?\s*(?:,\s*['"`]?(?<from>(?:\$\([A-Za-z_][A-Za-z0-9_.\-]*\)|[^'"`,()$])*)['"`]?\s*)?\)\s*\)\s*$""",
-        RegexOptions.IgnoreCase);
 
     /// <summary>An item's metadata, as an item says of its place and its name, its type before it or not.</summary>
     private static readonly Regex ItemMetadata = LinearRegex.Compile(@"%\((?:[A-Za-z_][A-Za-z0-9_\-]*\.)?(?<name>[A-Za-z_][A-Za-z0-9_\-]*)\)");
@@ -145,6 +234,9 @@ internal sealed class MsbuildItems
     private readonly bool _project;
     private readonly ProjectFiles _files;
 
+    /// <summary>The reader a <c>Using</c> item's names are read with: the reading of the file's tree, else the one the tool holds.</summary>
+    private readonly IUsingNameReader _names;
+
     /// <summary>How many directories deep the file stands, where the files the SDK includes are included from.</summary>
     private readonly int _depth;
 
@@ -152,17 +244,17 @@ internal sealed class MsbuildItems
     private readonly Dictionary<string, Expression> _values;
 
     /// <summary>What each of <see cref="Settings"/> may be, so far, each with the line it is declared on.</summary>
-    private readonly Dictionary<string, List<(Expression Value, int Line)>> _settings = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(Expression Value, int Line)>> _settings = new(NameComparer);
 
     /// <summary>Each property the file declares, so far.</summary>
-    private readonly HashSet<string> _declared = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _declared = new(NameComparer);
 
     /// <summary>Each of <see cref="Switches"/> that is off, so far.</summary>
-    private readonly HashSet<string> _off = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _off = new(NameComparer);
 
     private readonly Stack<Frame> _open = new();
     private readonly List<Element> _elements = [];
-    private readonly Dictionary<string, OfType> _types = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, OfType> _types = new(NameComparer);
 
     /// <summary>Every item of every type, in the order each was made.</summary>
     private readonly List<Item> _items = [];
@@ -172,6 +264,33 @@ internal sealed class MsbuildItems
 
     /// <summary>Where a project that takes in no SDK sees a file from outside it where nothing says: by its name alone, beside itself, as MSBuild's own targets place it.</summary>
     private readonly Template _named = new(OwnName);
+
+    /// <summary>What the project's items take in and out of its code below it, so far, in their order (<see cref="Code"/>).</summary>
+    private readonly List<ExtractCodeStep> _code = [];
+
+    /// <summary>
+    /// Whether an item of the project's code, or an import - a package's own build files and an SDK of no one's but Microsoft's
+    /// among them - names what is not seen, so which of the code below it is its own is not told.
+    /// </summary>
+    private bool _codeUntold;
+
+    /// <summary>What every C# file of the project imports by what the file says, so far (<see cref="Usings"/>).</summary>
+    private readonly List<ExtractImport> _usings = [];
+
+    /// <summary>The line the file first declares <c>ImplicitUsings</c> on; <see langword="null"/> where it does not.</summary>
+    private int? _implicitUsings;
+
+    /// <summary>Whether what the file says the build takes in may write C# no file of the tree holds, so far (<see cref="Generates"/>).</summary>
+    private bool _generates;
+
+    /// <summary>Of a file projects import, whether it says which of the files below them are their code, so far (<see cref="SaysOfCode"/>).</summary>
+    private bool _saysOfCode;
+
+    /// <summary>Whether what the file says may give a project code to compile against that the projects its own references name do not tell, so far (<see cref="ProjectsUnseen"/>).</summary>
+    private bool _projectsUnseen;
+
+    /// <summary>What the file says the build takes in that may run a source generator, so far, each once, in order (<see cref="Analyzers"/>).</summary>
+    private readonly SortedSet<ExtractAnalyzer> _analyzers = new(ExtractAnalyzer.InOrder);
 
     /// <summary>The line of the file's root element.</summary>
     private int _line = 1;
@@ -190,13 +309,18 @@ internal sealed class MsbuildItems
     /// is told, and what it names from the project's stands below that project already.
     /// </param>
     /// <param name="files">Where what it says is gathered.</param>
-    public MsbuildItems(string path, bool project, ProjectFiles files)
+    /// <param name="names">
+    /// The reader a <c>Using</c> item's names are read with (<see cref="CodeFileInput.Names"/>): the reading of the file's tree,
+    /// else the one the tool holds.
+    /// </param>
+    public MsbuildItems(string path, bool project, ProjectFiles files, IUsingNameReader? names = null)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(files);
 
         _project = project;
         _files = files;
+        _names = names ?? UsingNames.CSharp;
         _depth = Parts(CodeGraphIds.DirectoryOf(path)).Length;
 
         var file = CodeGraphIds.FileName(path);
@@ -220,7 +344,7 @@ internal sealed class MsbuildItems
 
         (string Property, string Value)[] known = project ? [.. ofFile, .. ofProject] : ofFile;
 
-        _values = known.ToDictionary(one => one.Property, one => Expression.Of([new Term(one.Value)]), StringComparer.OrdinalIgnoreCase);
+        _values = known.ToDictionary(one => one.Property, one => Expression.Of([new Term(one.Value)]), NameComparer);
     }
 
     /// <summary>What an element is, told by the one that holds it.</summary>
@@ -255,6 +379,60 @@ internal sealed class MsbuildItems
     /// <param name="name">A property's name.</param>
     public string? Value(string name) => _values.GetValueOrDefault(name)?.Whole is { Length: > 0 } value && IsTold(value) ? value : null;
 
+    /// <summary>
+    /// What of the C# below the project is its code (<see cref="FileExtract.Code"/>), once the whole of the file is read
+    /// (<see cref="End"/>); <see langword="null"/> where every file of it is, where the reader cannot tell which are - an import
+    /// of what is not seen, a package's own build files and an SDK of no one's but Microsoft's among them - and of a file that
+    /// is no project.
+    /// </summary>
+    public ExtractCode? Code { get; private set; }
+
+    /// <summary>
+    /// What every C# file of the project imports by what the file says (<see cref="ExtractImport.Of"/>), once the whole of it is
+    /// read (<see cref="End"/>): each <c>Using</c> item's namespace, the type a static one names - imported as a using directive
+    /// of the type is - or what its <c>Alias</c> stands for, whatever the condition; and, where <c>ImplicitUsings</c> may be on,
+    /// the namespaces an SDK imports so (<see cref="ImplicitNamespaces"/>). One that names what is not seen is a doubt of every
+    /// change below the project instead (<see cref="UnseenUsing"/>).
+    /// </summary>
+    public IReadOnlyList<ExtractImport> Usings => _usings;
+
+    /// <summary>
+    /// The languages the build of the project may write code in that no file of the tree holds (<see cref="FileExtract.Generates"/>),
+    /// once the whole of the file is read: C#, where it takes in a package whose analyzers or build files run - a
+    /// <c>PackageReference</c> or a <c>GlobalPackageReference</c> that leaves neither out - an <c>Analyzer</c>, a project built as
+    /// one (a <c>ProjectReference</c> whose <c>OutputItemType</c> says so), or an SDK of no one's but Microsoft's .NET and MSBuild;
+    /// <see langword="null"/> where it takes in none.
+    /// </summary>
+    public IReadOnlyList<string>? Generates => _generates ? [_names.Language] : null;
+
+    /// <summary>
+    /// What the build takes in that may run a source generator (<see cref="FileExtract.Analyzers"/>), once the whole of the file
+    /// is read: each SDK it names, by its name without its version; each package a <c>PackageReference</c> or a
+    /// <c>GlobalPackageReference</c> takes in that leaves its analyzers in; each <c>Analyzer</c>; each project a
+    /// <c>ProjectReference</c> builds as one - each entry of an <c>Include</c> as written. <see langword="null"/> where it takes in none.
+    /// </summary>
+    public IReadOnlyList<ExtractAnalyzer>? Analyzers => _analyzers.Count > 0 ? [.. _analyzers] : null;
+
+    /// <summary>
+    /// Of a file projects import (a <c>.props</c>, a <c>.targets</c>), whether it says which of the files below a project that
+    /// imports it are that project's code, which the project's own <see cref="Code"/> does not read, once the whole of it is read:
+    /// a <c>Compile</c> item that includes files, <c>EnableDefaultItems</c> or <c>EnableDefaultCompileItems</c> that may be on, or
+    /// an import of what is not seen - a package's own build files and an SDK of no one's but Microsoft's among them. What only
+    /// takes code out - a <c>Remove</c>, a switch that is off - leaves the project more of its code than it builds, and says
+    /// nothing so.
+    /// </summary>
+    public bool SaysOfCode { get; private set; }
+
+    /// <summary>
+    /// Whether what the file says may give the projects it is of - itself, a project, or those that import it - code to compile
+    /// against that the projects a project's own <c>ProjectReference</c>s name, by their file names, do not tell
+    /// (<see cref="FileExtract.ProjectsUnseen"/>), once the whole of it is read: a <c>ProjectReference</c> a file projects import
+    /// holds, or one whose project is named by a wildcard; a <c>Reference</c> that takes an assembly by its path, which may be
+    /// one the repository's code builds; and an SDK of no one's but Microsoft's .NET and MSBuild, whose own files are not seen.
+    /// A package's own build files are taken to add no project to compile against.
+    /// </summary>
+    public bool ProjectsUnseen { get; private set; }
+
     /// <summary>Opens the element <paramref name="reader"/> stands on, and leaves it there.</summary>
     /// <param name="reader">The file's reader.</param>
     /// <param name="line">The line the element is written on.</param>
@@ -263,7 +441,7 @@ internal sealed class MsbuildItems
         ArgumentNullException.ThrowIfNull(reader);
 
         var name = reader.LocalName;
-        var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var attributes = new Dictionary<string, string>(NameComparer);
 
         for (var more = reader.MoveToFirstAttribute(); more; more = reader.MoveToNextAttribute())
         {
@@ -313,10 +491,12 @@ internal sealed class MsbuildItems
         {
             _line = line;
             _sdk = attributes.ContainsKey("Sdk");
+            TakesSdks(attributes.GetValueOrDefault("Sdk"));
         }
         else if (part == Part.Other && name == "Sdk" && _open.Count == 1)
         {
             _sdk = true;
+            TakesSdks(attributes.GetValueOrDefault("Name"));
         }
         else if (part == Part.Other && name == "Import")
         {
@@ -324,6 +504,7 @@ internal sealed class MsbuildItems
             if (attributes.ContainsKey("Sdk"))
             {
                 _sdk = true;
+                TakesSdks(attributes.GetValueOrDefault("Sdk"));
             }
             else
             {
@@ -375,7 +556,7 @@ internal sealed class MsbuildItems
             : root.Length == 0 ? "{dotted}{name}"
             : $"{root}.{{dotted}}{{name}}";
 
-        var definitions = new Dictionary<string, Said>(StringComparer.OrdinalIgnoreCase);
+        var definitions = new Dictionary<string, Said>(NameComparer);
 
         foreach (var element in _elements.Where(element => element.Defines))
         {
@@ -384,19 +565,35 @@ internal sealed class MsbuildItems
 
         OfType Of(string type) => _types.TryGetValue(type, out var of) ? of : _types[type] = new OfType(type, definitions.GetValueOrDefault(type) ?? Said.Nothing);
 
-        if (_project && _sdk && _off.Count == 0)
+        if (_project && IsOn(DefaultResourceItems))
         {
             var resources = Of(EmbeddedResource);
-            Include(resources, "**/*.resx", "bin/**;obj/**;$(DefaultItemExcludes)", resources.Definition, _line);
+            Include(resources, "**/*.resx", $"bin/**;obj/**;{DefaultExcludes}", resources.Definition, _line);
+        }
+
+        // The code the SDK includes by itself is every file below the project, less what the project leaves out of what it
+        // includes so: the first step its code takes, before every item's.
+        var byPlace = IsOn(DefaultCompileItems);
+
+        if (_project && byPlace)
+        {
+            Step(DefaultExcludes, excluded: null, @out: true);
+        }
+
+        if (_implicitUsings is { } implicitLine && !IsOff(_values.GetValueOrDefault(ImplicitUsings)))
+        {
+            _usings.AddRange(ImplicitNamespaces.Select(name => new ExtractImport(CodeImportForms.Scope, name, implicitLine) { Global = true, Of = _names.Language }));
         }
 
         foreach (var element in _elements.Where(element => !element.Defines))
         {
+            Says(element);
+
             var said = SaidBy(element);
 
             if (!said.Any && !NamesFiles(element.Type))
             {
-                if (string.Equals(element.Type, Assembly, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(element.Type, Assembly, NameComparison))
                 {
                     Assemblies(element);
                 }
@@ -416,11 +613,23 @@ internal sealed class MsbuildItems
                 Update(of, files, said, element);
             }
 
-            foreach (var files in element.Conditional || element["MatchOnMetadata"] is not null ? [] : Listed(element["Remove"]))
+            foreach (var files in Listed(Removes(element)))
             {
                 Remove(of, files);
             }
+
+            if (_project && of.Compiles)
+            {
+                TakeCode(element);
+            }
         }
+
+        // Where the project takes in no SDK, its code is what the files it imports include, which this does not read: what its
+        // own items say is kept, and that it is not all.
+        Code = !_project || (byPlace && !_code.Exists(step => step.Out)) ? null
+            : new ExtractCode([_names.Language], [.. _code]) { ByPlace = byPlace, Untold = !_sdk || _codeUntold };
+        SaysOfCode = !_project && _saysOfCode;
+        ProjectsUnseen = _projectsUnseen;
 
         // The items of one element that give their files alike, one after another, are one.
         var alike = new List<Item>();
@@ -459,11 +668,195 @@ internal sealed class MsbuildItems
         }
     }
 
+    /// <summary>Whether the SDK includes the files the property <paramref name="switched"/> is of below the project by itself: the project takes in one, and neither that property nor <see cref="DefaultItems"/> is false whatever the condition.</summary>
+    private bool IsOn(string switched) => _sdk && !_off.Contains(DefaultItems) && !_off.Contains(switched);
+
+    /// <summary>Whether <paramref name="value"/>, a switch's, is off: told whole as <c>false</c> or <c>disable</c> - one not seen may be on.</summary>
+    private static bool IsOff(Expression? value)
+        => value?.Whole is { } whole && (string.Equals(whole.Trim(), "false", StringComparison.OrdinalIgnoreCase) || string.Equals(whole.Trim(), "disable", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Reads what <paramref name="element"/> says of the C# the build makes beyond the files its items name: what a <c>Using</c>
+    /// imports (<see cref="Usings"/>), whether what it takes in may write code unseen (<see cref="Generates"/>), and - of a file
+    /// projects import - whether it includes code (<see cref="SaysOfCode"/>).
+    /// </summary>
+    private void Says(Element element)
+    {
+        if (string.Equals(element.Type, Using, NameComparison))
+        {
+            Imports(element);
+        }
+
+        var package = Packages.Contains(element.Type) && element["Include"] is not null;
+
+        var analyzer = string.Equals(element.Type, "Analyzer", NameComparison) && element["Include"] is not null;
+        var analyzerProject = string.Equals(element.Type, "ProjectReference", NameComparison) && element["OutputItemType"] is { } output && output.Contains("Analyzer", NameComparison);
+
+        _generates |= package && LeftIn(element, RunAssets) || analyzer || analyzerProject;
+
+        // What may run a generator, by what its assemblies declare: a package's analyzers, an analyzer, a project built as one.
+        var kind = package && LeftIn(element, ["analyzers"]) ? CodeAnalyzerKinds.Package : analyzer ? CodeAnalyzerKinds.Analyzer : analyzerProject ? CodeAnalyzerKinds.Project : null;
+
+        if (kind is not null && element["Include"] is { } included)
+        {
+            foreach (var name in included.Split(';').Select(entry => entry.Trim()).Where(entry => entry.Length > 0))
+            {
+                _analyzers.Add(new ExtractAnalyzer(kind, name));
+            }
+        }
+
+        // A package's own build files are imports of what is not seen, which may say anything of the code.
+        if (package && LeftIn(element, FileAssets))
+        {
+            ImportsUnseen();
+        }
+
+        _saysOfCode |= string.Equals(element.Type, Compile, NameComparison) && element["Include"] is not null;
+
+        // What a project compiles against beyond the projects its own references name: a reference an imported file holds,
+        // which is no project's own here; one by a wildcard; an assembly by its path, which the repository's code may build.
+        _projectsUnseen |= string.Equals(element.Type, "ProjectReference", NameComparison) && element["Include"] is { } referenced
+                && (!_project || referenced.IndexOfAny(['*', '?']) >= 0)
+            || string.Equals(element.Type, Assembly, NameComparison)
+                && (element["HintPath"] is not null || (element["Include"] is { } assembly && assembly.IndexOfAny(['/', '\\']) >= 0));
+    }
+
+    /// <summary>
+    /// Whether any of <paramref name="assets"/> of the package <paramref name="element"/> takes in is left in the build: unless
+    /// its <c>ExcludeAssets</c> leaves out all, or each of them, or its <c>IncludeAssets</c> keeps none of them - each as
+    /// written, one not seen keeping them.
+    /// </summary>
+    private static bool LeftIn(Element element, string[] assets)
+    {
+        static HashSet<string>? Told(string? written)
+            => written is null || written.Contains("$(", StringComparison.Ordinal) ? null
+                : new(written.Split(';').Select(asset => asset.Trim()).Where(asset => asset.Length > 0), StringComparer.OrdinalIgnoreCase);
+
+        return !(Told(element["ExcludeAssets"]) is { } excluded && (excluded.Contains("all") || assets.All(excluded.Contains)))
+            && !(Told(element["IncludeAssets"]) is { } included && !included.Contains("all") && !assets.Any(included.Contains));
+    }
+
+    /// <summary>
+    /// Notes the SDKs <paramref name="written"/> names, each as <c>Name</c> or <c>Name/Version</c>, by its name
+    /// (<see cref="Analyzers"/>): one of no one's but Microsoft's .NET and MSBuild is a package whose analyzers run and whose own
+    /// build files the build imports, unseen.
+    /// </summary>
+    private void TakesSdks(string? written)
+    {
+        var sdks = (written ?? string.Empty).Split(';').Select(sdk => sdk.Split('/')[0].Trim()).Where(sdk => sdk.Length > 0).ToList();
+
+        foreach (var sdk in sdks)
+        {
+            _analyzers.Add(new ExtractAnalyzer(CodeAnalyzerKinds.Sdk, sdk));
+        }
+
+        if (sdks.Any(sdk => !OwnSdks.Any(own => sdk.StartsWith(own, StringComparison.OrdinalIgnoreCase))))
+        {
+            _generates = true;
+            _projectsUnseen = true;
+            ImportsUnseen();
+        }
+    }
+
+    /// <summary>
+    /// Keeps what a <c>Using</c> <paramref name="element"/> has every C# file of the project import (<see cref="Usings"/>): each
+    /// entry of its <c>Include</c>, read as a using directive's name is, through its <c>Alias</c> where it says one; a static one
+    /// as a using directive of its type is. Where an entry or the alias names what is not seen, or what is no name, what is
+    /// imported is not told: a doubt of every change below the project.
+    /// </summary>
+    private void Imports(Element element)
+    {
+        if (element["Include"] is not { } included)
+        {
+            return;
+        }
+
+        var value = Valued(included);
+        var alias = element["Alias"] is { } aliased ? Valued(aliased).Whole?.Trim() : null;
+        var told = !value.Untold && (element["Alias"] is null || (alias is { Length: > 0 } && _names.NameOf(alias) is { } one && !one.Contains('.', StringComparison.Ordinal)));
+
+        foreach (var entry in value.Entries())
+        {
+            if (_names.NameOf(entry) is { } target)
+            {
+                _usings.Add(new ExtractImport(CodeImportForms.Scope, target, element.Line) { Global = true, Prefix = told ? alias : null, Of = _names.Language });
+            }
+            else
+            {
+                told = false;
+            }
+        }
+
+        if (!told)
+        {
+            _files.Wide(
+                element.Line,
+                _names.Untold is { } why
+                    ? $"a Using item whose names the tree's {_names.Language} reading reads, which cannot be had: {why} - a namespace, a type or an alias every C# file of its project imports, not told"
+                    : "a Using item that names what the reader does not see - a namespace, a type or an alias every C# file of its project imports",
+                UnseenUsing);
+        }
+    }
+
+    /// <summary>What <paramref name="element"/> removes: its <c>Remove</c>, but for one under a condition, whose files may still be there, and one by what is said of the files.</summary>
+    private static string? Removes(Element element) => element.Conditional || element["MatchOnMetadata"] is not null ? null : element["Remove"];
+
+    /// <summary>
+    /// Says what <paramref name="element"/>, an item of the project's code, makes of its code below it (<see cref="Code"/>):
+    /// one that includes files takes those it names in, less those it leaves out, and one that removes them
+    /// (<see cref="Removes"/>) takes them out. One that includes what is not seen leaves which are its code untold.
+    /// </summary>
+    private void TakeCode(Element element)
+    {
+        if (element["Include"] is { } included)
+        {
+            _codeUntold |= Untold(included);
+            Step(included, element["Exclude"], @out: false);
+        }
+
+        if (Removes(element) is { } removed)
+        {
+            Step(removed, excluded: null, @out: true);
+        }
+    }
+
+    /// <summary>
+    /// Adds the step of the project's code that takes the files <paramref name="written"/> names below the project in - less
+    /// those <paramref name="excluded"/> names - or, where <paramref name="out"/>, out; none where it names none there.
+    /// </summary>
+    private void Step(string written, string? excluded, bool @out)
+    {
+        if (Inside(written) is { Count: > 0 } files)
+        {
+            _code.Add(new ExtractCodeStep(files) { Out = @out, Except = Inside(excluded) is { Count: > 0 } except ? except : null });
+        }
+    }
+
+    /// <summary>The files each entry of <paramref name="written"/>, an item's list, names below the project, each once, as written from its folder.</summary>
+    private List<string> Inside(string? written)
+        => [.. Listed(written).Where(files => !files.Climbs).Select(files => files.Written).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Whether an entry of <paramref name="written"/>, an item's list, names what is not told (<see cref="Path(string, bool)"/>,
+    /// <see cref="ProjectFiles.Place"/>): it holds a value not seen, an item list, an item's metadata or a wildcard written
+    /// by its code, or begins at a directory that is none of the tree's - a path of the machine among them, which the extract
+    /// cannot tell is the tree's, for one extract serves every tree that holds the same text.
+    /// </summary>
+    private bool Untold(string written) => Untold(written, _project, wildcards: false);
+
+    /// <summary>
+    /// Whether an entry of <paramref name="written"/> names what is not told, as <see cref="Untold(string)"/> says, each read from the
+    /// file's own directory where <paramref name="fromHere"/>; and, where <paramref name="wildcards"/>, one a wildcard writes,
+    /// which an import takes none of.
+    /// </summary>
+    private bool Untold(string written, bool fromHere, bool wildcards)
+        => Valued(written) is var value && (value.Untold || value.Entries().Any(entry => Path(entry, fromHere) is not { } path || (wildcards && GlobPattern.IsPattern(path)) || (!path.EndsWith('/') && _files.Place(path) is null)));
+
     /// <summary>Whether the items of <paramref name="type"/> are files where nothing is said of them.</summary>
-    private static bool NamesFiles(string type) => !type.StartsWith("Package", StringComparison.OrdinalIgnoreCase) && !Names.Contains(type);
+    private static bool NamesFiles(string type) => !type.StartsWith("Package", NameComparison) && !Names.Contains(type);
 
     /// <summary>Whether the build only carries the items of <paramref name="type"/> along - code and views, which the graph reads, and what the program's own code finds and reads - and makes nothing of them itself.</summary>
-    private static bool IsCarried(string type) => Carried.Contains(type) || CarriedEndings.Any(ending => type.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+    private static bool IsCarried(string type) => Carried.Contains(type) || CarriedEndings.Any(ending => type.EndsWith(ending, NameComparison));
 
     /// <summary>Whether <paramref name="text"/> is seen whole: it holds no mark of <see cref="PathText"/>'s, nor any other character no name does.</summary>
     private static bool IsTold(string text) => !text.AsSpan().ContainsAnyInRange('\0', '\u001f');
@@ -476,8 +869,16 @@ internal sealed class MsbuildItems
     {
         var value = closed.Text is { } text ? Valued(text.ToString().Trim()) : Expression.Unseen;
 
+        if (string.Equals(closed.Name, ImplicitUsings, NameComparison))
+        {
+            _implicitUsings ??= closed.Line;
+        }
+
         if (Switches.Contains(closed.Name))
         {
+            // A file projects import that may turn the SDK's own code items on says of their code.
+            _saysOfCode |= !string.Equals(closed.Name, DefaultResourceItems, NameComparison) && !IsOff(value);
+
             // Off only where it is so whatever the condition.
             if (!string.Equals(value.Whole, "false", StringComparison.OrdinalIgnoreCase))
             {
@@ -513,25 +914,60 @@ internal sealed class MsbuildItems
         }
     }
 
-    /// <summary>Imports what an <c>Import</c> names by <paramref name="written"/>, on <paramref name="line"/>: each path from its own file's directory, or the nearest file above one it asks for; none by a wildcard.</summary>
+    /// <summary>
+    /// Imports what an <c>Import</c> names by <paramref name="written"/>, on <paramref name="line"/>: each path from its own file's
+    /// directory, one of the machine as it stands (<see cref="ProjectFiles.Import"/>), or the nearest file above one it asks
+    /// for; none by a wildcard. One of the machine, which the extract cannot tell is the tree's, is not seen all the same.
+    /// </summary>
     private void Imported(string written, int line)
     {
-        if (FileAbove.Match(written) is { Success: true } above)
-        {
-            // MSBuild looks from the directory of the file that asks where it names none, and one that begins at no
-            // directory is from its project's; it takes a file's name alone, and a path is an error.
-            var name = above.Groups["file"].Value.Trim();
-            var from = above.Groups["from"].Value.Trim() is not { Length: > 0 } given ? "." : Valued(given).Whole is { } told ? Path(told.Trim(), _project) : null;
+        // A search for the nearest file of a name above a directory, the whole of what it names - as a nested
+        // Directory.Build.props imports the next: the static call as the one reader of one reads it (its type in any case,
+        // its member past blanks), its arguments as MSBuild reads them.
+        var whole = written.Trim();
 
-            if (from is not null && name.IndexOfAny(['/', '\\']) < 0)
+        if (whole.StartsWith("$(", StringComparison.Ordinal)
+            && CSharpFunctions.PropertyCall(whole, 0) is { Open: >= 0, IsFileAbove: true } call
+            && MSBuildArguments.Each(whole, call.Open + 1) is { Arguments: { Count: <= 2 } arguments } called
+            && whole[called.End..].Trim() is ")")
+        {
+            // Where the search starts is the argument the one reading of an Above function's start names
+            // (CSharpProbes.StartOf), the file's name the other. MSBuild gives a call of one argument the directory of the
+            // file that asks by the member's name in one case alone (StaticCall.GivenItsFilesFolder), and one that begins at
+            // no directory is from its project's; it takes a file's name alone, and a path is an error.
+            var starts = CSharpProbes.StartOf(CSharpFunctions.FileAbove, CSharpProbeKind.Above);
+            var name = arguments[1 - starts] is { } file && (arguments.Count == 2 || call.GivenItsFilesFolder) ? Valued(file).Whole?.Trim() : null;
+            var from = arguments.Count <= starts || arguments[starts] is { Length: 0 } ? "." : arguments[starts] is { } given && Valued(given).Whole is { } told ? Path(told.Trim(), _project) : null;
+
+            // A search from a directory of the machine's (CodeGraphTreeRoot.IsAbsolute) begins where no extract can tell.
+            if (name is { Length: > 0 } && from is not null && !CodeGraphTreeRoot.IsAbsolute(from) && name.IndexOfAny(['/', '\\']) < 0)
             {
                 _files.ImportNearest(from, name, line);
+            }
+            else
+            {
+                ImportsUnseen();
             }
 
             return;
         }
 
+        if (Untold(written, fromHere: true, wildcards: true))
+        {
+            ImportsUnseen();
+        }
+
         Import(Paths(Valued(written).Entries(), fromHere: true), line);
+    }
+
+    /// <summary>
+    /// Notes an import of what is not seen - a file, a package's own build files, an SDK's - which may say anything of the code
+    /// below a project: its own is not told, and a file projects import says of theirs.
+    /// </summary>
+    private void ImportsUnseen()
+    {
+        _codeUntold = true;
+        _saysOfCode = true;
     }
 
     /// <summary>Imports each assembly a <c>Reference</c> takes by its path: where its <c>HintPath</c> says, or its own list where an entry is a path and no assembly's name.</summary>
@@ -631,7 +1067,7 @@ internal sealed class MsbuildItems
 
         // The SDK includes what is below the project, from its directory; what it does not, only the update names.
         int? includedFrom = from is not null ? from.Depth
-            : files.Written.StartsWith("../", StringComparison.Ordinal) ? (int?)null
+            : files.Climbs ? (int?)null
             : _depth;
 
         Keep(new Item(of, files, now, element.Line, _items.Count, from?.Origin ?? of.Origin, includedFrom));
@@ -703,7 +1139,7 @@ internal sealed class MsbuildItems
         => _sdk && item.Of.LinkedBySdk && !string.Equals(Value("SetLinkMetadataAutomatically"), "false", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether <paramref name="item"/> is outside the project: what another file names from its own directory is outside the project that imports it, as far as it says.</summary>
-    private bool IsOutside(Item item) => !_project || item.Files.Written.StartsWith("../", StringComparison.Ordinal);
+    private bool IsOutside(Item item) => !_project || item.Files.Climbs;
 
     /// <summary>What <paramref name="item"/> gives each of its files, as the file leaves it.</summary>
     private Given GivenBy(Item item)
@@ -821,7 +1257,7 @@ internal sealed class MsbuildItems
             || string.Equals(copying, "PreserveNewest", StringComparison.OrdinalIgnoreCase)
             || string.Equals(copying, "IfDifferent", StringComparison.OrdinalIgnoreCase);
 
-        Template? Place(string said, bool directory = false) => TemplateOf(element[said]) is { } place ? new Template(place.Replace('\\', '/'), directory) : null;
+        Template? Place(string said, bool directory = false) => TemplateOf(element[said]) is { } place ? new Template(MSBuildPaths.Forward(place), directory) : null;
 
         return new Said(
             Place("Link"),
@@ -869,7 +1305,7 @@ internal sealed class MsbuildItems
             // To MSBuild *.* is every file, one with no extension among them.
             var file = path is "*.*" || path.EndsWith("/*.*", StringComparison.Ordinal) ? path[..^2] : path;
 
-            if (_files.Place(file) is { } place && place.Written.Split('/')[^1] is not ("." or "..") && GlobPattern.Problem(place.Whole) is null)
+            if (_files.Place(file) is { } place && place.Written.Split('/')[^1] is not ("." or "..") && GlobPattern.ProblemOfFiles(place.Whole) is null)
             {
                 yield return new Files(place.Written, place.Whole);
             }
@@ -886,23 +1322,34 @@ internal sealed class MsbuildItems
         => entries.Select(entry => Path(entry, fromHere)).OfType<string>().Where(path => !path.EndsWith('/'));
 
     /// <summary>
-    /// The path <paramref name="entry"/> is from this file's own directory, with forward separators;
-    /// <see langword="null"/> where it is not told: it holds an item list, an item's metadata or a wildcard written by
-    /// its code, which is a name's own character, or begins at a directory that is none of the tree's - or, but where
-    /// <paramref name="fromHere"/>, at another file's.
+    /// Whether <paramref name="text"/> is made of an item list (<c>@(</c>) or an item's metadata (<c>%(</c>), which MSBuild
+    /// fills as it runs, item by item, so no value of a property's tells it: the one rule of it, by which an item's path, a
+    /// call of the machine (<see cref="CSharpProbes"/>) and a name made through a value of the build's
+    /// (the C# resolver's <c>CSharpItemNames.Computed</c>) are each read.
+    /// </summary>
+    /// <param name="text">A text as its project writes it, its properties read or not.</param>
+    internal static bool ItemMade(string text) => text.Contains("@(", StringComparison.Ordinal) || text.Contains("%(", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The path <paramref name="entry"/> is from this file's own directory, with forward separators - one of the machine
+    /// (<see cref="CodeGraphTreeRoot.IsAbsolute"/>) as it stands, the same from any directory, as MSBuild joins a path to its
+    /// directory; <see langword="null"/> where it is not told: it holds an item list, an item's metadata or a wildcard written
+    /// by its code, which is a name's own character, or begins at a disk alone (<see cref="CodeGraphTreeRoot.IsRooted"/>) - or,
+    /// but where <paramref name="fromHere"/>, at another file's directory.
     /// </summary>
     private static string? Path(string entry, bool fromHere)
     {
-        if (entry.Contains("@(", StringComparison.Ordinal) || entry.Contains("%(", StringComparison.Ordinal) || EscapedWildcard.IsMatch(entry))
+        if (ItemMade(entry) || EscapedWildcard.IsMatch(entry))
         {
             return null;
         }
 
         var here = entry.StartsWith(PathText.Here, StringComparison.Ordinal);
-        var path = Unescaped(here ? entry[PathText.Here.Length..] : entry).Replace('\\', '/');
+        var path = MSBuildPaths.Forward(Unescaped(here ? entry[PathText.Here.Length..] : entry));
 
         return here ? path.Length == 0 || path[0] == '/' ? $".{path}" : null
-            : fromHere && path.Length > 0 && path[0] != '/' && (path.Length == 1 || path[1] != ':') ? path
+            : CodeGraphTreeRoot.IsAbsolute(path) ? path
+            : fromHere && path.Length > 0 && !CodeGraphTreeRoot.IsRooted(path) ? path
             : null;
     }
 
@@ -911,25 +1358,48 @@ internal sealed class MsbuildItems
         => Escaped.Replace(text, code => ((char)int.Parse(code.ValueSpan[1..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture)).ToString());
 
     /// <summary>
-    /// <paramref name="written"/> as what it is made of: its text, and the value so far of each property it names - of a
-    /// property function, and of a property the file does not say, one that is not seen.
+    /// <paramref name="written"/> as what it is made of: its text, and the value so far of each property it names - each
+    /// <c>$(</c> the expander reads as a property (<see cref="MSBuildArguments.Properties"/>: to where its walk closes, none
+    /// after one never closed, the rest text) read whole as the expander reads it (<see cref="CSharpFunctions.PropertyRead"/>):
+    /// a name alone its value, one the file does not say not seen; a property function's and the registry's not seen; and
+    /// one that is no property - a name blanks stand around, or with what is no name after it (<c>$(Foo:Bar)</c>) - blank.
     /// </summary>
     private Expression Valued(string written)
     {
         var terms = new List<Term>();
         var past = 0;
+        var properties = new MSBuildArguments.Properties(written, toTheEnd: false);
 
         while (written.IndexOf("$(", past, StringComparison.Ordinal) is var at and >= 0)
         {
-            var end = Closing(written, at + 1);
+            properties.To(at + 2);
+
+            if (properties.Top != at + 2)
+            {
+                break;
+            }
+
+            var end = properties.Close(at + 2);
 
             if (at > past)
             {
                 terms.Add(new Term(written[past..at]));
             }
 
-            terms.Add(new Term(string.Empty, _values.GetValueOrDefault(written[(at + 2)..end].Trim()) ?? Expression.Unseen));
-            past = Math.Min(end + 1, written.Length);
+            var inner = written[(at + 2)..end];
+
+            switch (CSharpFunctions.PropertyRead(inner))
+            {
+                case CSharpPropertyRead.Value:
+                    terms.Add(new Term(string.Empty, _values.GetValueOrDefault(inner) ?? Expression.Unseen));
+                    break;
+
+                case CSharpPropertyRead.Registry or CSharpPropertyRead.Function:
+                    terms.Add(new Term(string.Empty, Expression.Unseen));
+                    break;
+            }
+
+            past = end + 1;
         }
 
         if (past < written.Length)
@@ -938,24 +1408,6 @@ internal sealed class MsbuildItems
         }
 
         return Expression.Of(terms);
-    }
-
-    /// <summary>Where the bracket at <paramref name="open"/> in <paramref name="text"/> is closed, those inside it counted; the text's end where nothing closes it.</summary>
-    private static int Closing(string text, int open)
-    {
-        var depth = 0;
-
-        for (var at = open; at < text.Length; at++)
-        {
-            depth += text[at] == '(' ? 1 : text[at] == ')' ? -1 : 0;
-
-            if (depth == 0)
-            {
-                return at;
-            }
-        }
-
-        return text.Length;
     }
 
     /// <summary>One open element: what it is, its name, whether it or one that holds it is under a condition, and its line.</summary>
@@ -979,7 +1431,7 @@ internal sealed class MsbuildItems
     /// <summary>One item's element as the file writes it, or what it says of every item of its type.</summary>
     private sealed class Element(string type, bool defines, bool conditional, int line)
     {
-        private readonly Dictionary<string, string> _says = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _says = new(NameComparer);
 
         public string Type => type;
 
@@ -999,7 +1451,7 @@ internal sealed class MsbuildItems
         /// <summary>Keeps <paramref name="value"/> as what it says as <paramref name="name"/>, where that is read.</summary>
         public void Say(string name, string value)
         {
-            if (string.Equals(name, "CopyToOutputDirectory", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(name, "CopyToOutputDirectory", NameComparison))
             {
                 Copying.Add(value);
             }
@@ -1130,11 +1582,13 @@ internal sealed class MsbuildItems
             var entry = new List<Piece?>();
             Piece? first = null;
             var parted = false;
+            var untold = false;
 
             void Ends()
             {
                 var ended = Piece.Of(entry);
                 entry.Clear();
+                untold |= ended is null;
 
                 if (!parted)
                 {
@@ -1151,6 +1605,7 @@ internal sealed class MsbuildItems
             {
                 if (term.Named is { } named)
                 {
+                    untold |= named.Untold;
                     entry.Add(named._first);
 
                     if (named._parted)
@@ -1175,6 +1630,7 @@ internal sealed class MsbuildItems
 
             var rest = Piece.Of(entry);
 
+            Untold = untold || rest is null;
             _parted = parted;
             _first = parted ? first : rest;
             _last = parted ? rest : null;
@@ -1185,6 +1641,12 @@ internal sealed class MsbuildItems
 
         /// <summary>The whole of it as one text; <see langword="null"/> where not all of it is seen, or it is longer than any path.</summary>
         public string? Whole => _whole?.ToString();
+
+        /// <summary>
+        /// Whether an entry of the list it is - one a list it names holds among them - is not seen whole, or is longer than any
+        /// path: one <see cref="Entries"/> passes over.
+        /// </summary>
+        public bool Untold { get; }
 
         /// <summary>What <paramref name="terms"/> are, one after another: a property's value itself, where it is that alone.</summary>
         public static Expression Of(IReadOnlyList<Term> terms) => terms is [{ Named: { } named }] ? named : new Expression(terms);
@@ -1326,6 +1788,9 @@ internal sealed class MsbuildItems
     private sealed class Files(string written, string whole)
     {
         public string Written { get; } = written;
+
+        /// <summary>Whether it names what is outside the directory it is written from.</summary>
+        public bool Climbs => Written.StartsWith("../", StringComparison.Ordinal);
 
         public string Whole { get; } = whole;
 
@@ -1779,13 +2244,13 @@ internal sealed class MsbuildItems
         public bool Builds { get; } = !IsCarried(type);
 
         /// <summary>Whether they are the project's code.</summary>
-        public bool Compiles { get; } = string.Equals(type, Compile, StringComparison.OrdinalIgnoreCase);
+        public bool Compiles { get; } = string.Equals(type, Compile, NameComparison);
 
         /// <summary>Whether each is embedded, by a name of its own where none is said.</summary>
-        public bool Embeds { get; } = string.Equals(type, EmbeddedResource, StringComparison.OrdinalIgnoreCase);
+        public bool Embeds { get; } = string.Equals(type, EmbeddedResource, NameComparison);
 
         /// <summary>Whether the build looks among them for the program's configuration: the <c>None</c> and the <c>Content</c> items.</summary>
-        public bool Configures { get; } = string.Equals(type, "None", StringComparison.OrdinalIgnoreCase) || string.Equals(type, "Content", StringComparison.OrdinalIgnoreCase);
+        public bool Configures { get; } = string.Equals(type, "None", NameComparison) || string.Equals(type, "Content", NameComparison);
 
         /// <summary>Whether an SDK links each from outside the project by itself, as it does those of <see cref="SdkLinked"/>.</summary>
         public bool LinkedBySdk { get; } = SdkLinked.Contains(type);

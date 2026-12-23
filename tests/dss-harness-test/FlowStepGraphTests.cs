@@ -49,6 +49,6 @@ public sealed class FlowStepGraphTests
     {
         var root = Path.GetFullPath(".");
 
-        return new AgentPolicyGround(root, [root], [root], [], [], [], [.. rules.Select(rule => new AgentRestriction(rule, AgentPolicySource.Config))], AgentPolicyGround.EveryCapability, null, null, ReporterRoot: null, WorktreeRules: true, ProtectedPaths: true, []);
+        return new AgentPolicyGround(root, [root], [root], [], DssHarness.Core.Agents.Isolation.HiddenGround.None, [.. rules.Select(rule => new AgentRestriction(rule, AgentPolicySource.Config))], AgentPolicyGround.EveryCapability, null, null, ReporterRoot: null, WorktreeRules: true, ProtectedPaths: true, []);
     }
 }

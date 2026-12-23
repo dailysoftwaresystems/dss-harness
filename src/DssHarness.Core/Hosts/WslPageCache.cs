@@ -125,7 +125,7 @@ public sealed class WslPageCache(
         {
             listed = await WaitedAsync(_hostCommands.ListRunningWslDistributionsAsync, "WSL to say which distributions run", "WSL listing the distributions running", cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return PageCacheDrop.NotDropped($"WSL's page cache was not dropped: {ex.Message}");
         }
@@ -158,7 +158,7 @@ public sealed class WslPageCache(
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return PageCacheDrop.NotDropped($"WSL's page cache was not dropped: {ex.Message}");
         }
@@ -197,9 +197,9 @@ public sealed class WslPageCache(
     /// </summary>
     internal static IReadOnlySet<string>? Running(string listed)
     {
-        var names = listed
-            .Replace("\0", string.Empty, StringComparison.Ordinal)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var names = LineSplitter.LinesOf(listed.Replace("\0", string.Empty, StringComparison.Ordinal))
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         return names.Any(name => name.Any(character => character == '\uFFFD' || char.IsControl(character))) ? null : names;

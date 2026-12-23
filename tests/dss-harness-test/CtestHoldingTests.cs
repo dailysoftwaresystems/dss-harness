@@ -11,7 +11,8 @@ namespace DssHarness.Tests;
 /// Which of ctest's entries holds a test a change reaches, as ctest 4.3.2 listed a project of every kind of entry
 /// (<c>fixtures/shards/ctest/programs-show-only.json</c>) and as its doctest program listed itself
 /// (<c>doc-list.xml</c>): an entry's program is asked by the one strategy that knows its command, and says itself which
-/// tests it holds; an entry no strategy knows makes every test a doubt.
+/// tests it holds; an entry no strategy knows holds what the leg's build says its program is made of
+/// (<see cref="CtestProgramsTests"/>), and hides nothing of the others.
 /// </summary>
 public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShards>
 {
@@ -25,12 +26,12 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// An entry whose command names no framework's own option - the bare program, as <c>add_test(NAME doc COMMAND
     /// doc_units)</c> declares it, which would run its tests if asked another framework's listing option - a script, one of
     /// another language, and one its framework's strategy would refuse (<c>--no-run</c>) are unknown, and the listing names
-    /// each; with any of them, no entry is answered for any test - a doubt, so the leg runs whole, never a wrong pass. Each
+    /// each; each entry known is still answered for the tests it holds, and none of those is. Each
     /// known program is asked once for each directory, by its own strategy's listing alone, its entries' own filters - a
     /// wildcard that may choose more among them - taken off and read of that one answer.
     /// </summary>
     [Fact]
-    public async Task An_entry_no_strategy_knows_makes_every_test_a_doubt()
+    public async Task An_entry_no_strategy_knows_hides_nothing_of_the_others()
     {
         var asked = new List<TestCommand>();
         var listing = await _strategy.ListAsync(Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), asked), TestContext.Current.CancellationToken);
@@ -47,13 +48,14 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             ["--list-test-cases", "--list-test-cases"],
             asked.Skip(2).Select(command => string.Join(' ', command.Arguments.TakeWhile(argument => argument != "--reporters=xml"))));
         Assert.Equal(["D:/a/app/app/build", "D:/a/app/app"], asked.Skip(2).Select(command => command.WorkingDirectory));
-        Assert.Empty(_strategy.Holding(listing, Doctest("adds")));
+        Assert.Equal(["fails", "will_fail"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
+        Assert.Equal(["from_a_directory", "disabled"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
     }
 
     /// <summary>
     /// A listing only to deal the tests to shards starts ctest alone - its version, and its description of the entries - and
     /// nothing of any entry's program, which only the selection reads: it names no program, so the selection, were it asked,
-    /// would answer no entry - a doubt, never a wrong pass.
+    /// would be told no entry holds a test.
     /// </summary>
     [Fact]
     public async Task A_listing_to_deal_the_tests_starts_nothing_of_an_entrys()
@@ -93,7 +95,8 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
 
     /// <summary>
     /// Where every entry's program is known, an entry holds a test where its program's own strategy says what it listed
-    /// holds it - doctest's, by the test's name - and a test no program lists is held by none, which is a doubt. The entry
+    /// holds it - doctest's, by the test's name - and a test no program is told to list is held by none, and may be in the
+    /// entry whose program lists a test the graph knows none of; one of another framework alone is in no such program. The entry
     /// is the capture's <c>doc</c>, given an option only doctest takes that chooses nothing (<c>--no-intro</c>), so its
     /// program lists itself as the capture shows.
     /// </summary>
@@ -105,7 +108,14 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         Assert.Equal(["4.3.2"], listing.About);
         Assert.Equal(["doc"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
         Assert.Equal(["doc"], _strategy.Holding(listing, Doctest("sizes", cases: true)).Select(unit => unit.Name));
-        Assert.Empty(_strategy.Holding(listing, Doctest("is listed by no program")));
+
+        var gone = Doctest("is listed by no program");
+        var jest = gone with { Frameworks = ["jest"] };
+
+        Assert.Empty(_strategy.Holding(listing, gone));
+        Assert.Equal(["doc"], _strategy.MayHold(listing, new UntoldAsk([gone], [gone], [Doctest("adds")])).Select(one => one.Unit.Name));
+        Assert.Empty(_strategy.MayHold(listing, new UntoldAsk([Doctest("adds")], [], [])));
+        Assert.Empty(_strategy.MayHold(listing, new UntoldAsk([Doctest("adds"), jest], [jest], [])));
     }
 
     /// <summary>
@@ -378,7 +388,8 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// <summary>
     /// An entry that gives its program a test's name and nothing else - <c>catch_discover_tests</c>' form without the
     /// <c>--order decl</c> 3.16.1 adds - names no framework's option, as a plain program's bare <c>add_test</c> does: it is
-    /// known to no strategy, nothing of its program is asked, and the listing names it, so the leg runs whole.
+    /// known to no strategy, nothing of its program is asked, and the listing names it, so what its program is made of alone
+    /// says what it runs.
     /// </summary>
     [Fact]
     public async Task An_entry_of_a_name_alone_is_known_to_none()

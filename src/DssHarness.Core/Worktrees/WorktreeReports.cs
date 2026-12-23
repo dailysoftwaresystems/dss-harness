@@ -67,7 +67,7 @@ public static class WorktreeReports
 
         if (copies.Unreadable is { } unreadable)
         {
-            return $"{said}; the copies hosts keep of them cannot be listed: {unreadable}";
+            return $"{said}; the copies hosts keep of them cannot be listed: {unreadable.Message}";
         }
 
         if (copies.Gone.Count > 0)
@@ -197,11 +197,12 @@ public static class WorktreeReports
         yield return copies.Count == 0
             ? $"{host} keeps no worktree copy beside {place}"
             : $"{host} keeps {copies.Count} worktree {(copies.Count == 1 ? "copy" : "copies")} beside {place}, "
-                + $"{DiskSpace.Size(copies.Sum(copy => copy.Found.Bytes))} in all";
+                + $"{DiskSpace.Size(SyncServe.Together(copies.Select(copy => copy.Found.Bytes).OfType<long>(), HostCopyFound.KeptCopies))} in all"
+                + (copies.Count(copy => copy.Found.Unmeasured is not null) is > 0 and var unmeasured ? $" beside {unmeasured} that could not be measured" : string.Empty);
 
         foreach (var copy in copies)
         {
-            yield return $"  {copy.Found.Path}  {DiskSpace.Size(copy.Found.Bytes)}  {Standing(copy)}";
+            yield return $"  {copy.Found.Path}  {Held(copy.Found)}  {Standing(copy)}";
         }
     }
 
@@ -262,14 +263,92 @@ public static class WorktreeReports
 
     /// <summary><paramref name="said"/>, with what the copy's marker says where that is out of the ordinary.</summary>
     private static string Noted(string said, HostCopyFound copy)
-        => copy.Origin == CopyOrigin.Made ? said : $"{said}; {Origin(copy)}";
+        => LeftFor(ReadOf(copy)) is { } left ? $"{said}; {left.Why}"
+            : copy.Origin == CopyOrigin.Made ? said
+            : $"{said}; {Origin(copy)}";
 
-    /// <summary>What removing a gone worktree's copy does with it, by what its marker says.</summary>
-    private static string WhatRemovingDoes(HostCopyFound copy) => copy.Origin switch
+    /// <summary>What removing a gone worktree's copy does with it, by what that removal reads of it and goes by.</summary>
+    private static string WhatRemovingDoes(HostCopyFound copy)
     {
-        CopyOrigin.Made => "removes it",
-        CopyOrigin.Unreadable => $"leaves it recorded, as {Origin(copy)}",
-        _ => $"forgets it and leaves it in place, as {Origin(copy)}",
+        var read = ReadOf(copy);
+
+        return LeftFor(read) is { } left ? $"leaves it recorded, as {left.Why}"
+            : read.Removal is CopyRemoval.Adopted or CopyRemoval.NotACopy
+                ? $"forgets it and leaves it in place, as {Origin(copy)}{(read.AsideTaken is { } aside ? $"; it removes what a removal that did not finish left aside, {Held(aside.Read.Holds)}" : string.Empty)}"
+            : copy.Origin == CopyOrigin.Unmarked ? "removes it, as it holds nothing at all"
+            : "removes it";
+    }
+
+    /// <summary>
+    /// What a removal of <paramref name="copy"/> reads of it, as its host's listing found it (<see cref="HostCopyFound.Read"/>);
+    /// what its marker alone says, where the listing was of copies kept in a tree.
+    /// </summary>
+    private static CopyMarkerRead ReadOf(HostCopyFound copy) => copy.Read ?? new CopyMarkerRead(copy.Origin, copy.ProblemCode, copy.Problem);
+
+    /// <summary>
+    /// Why a removal of the copy read leaves it recorded, before any of it goes, and in what code: what is aside of it, or the
+    /// copy itself, whose marker cannot be read, or that has none and cannot be looked in - what is aside first, as the
+    /// removal takes it first - or something aside, where the copy would be moved, that nothing says is the harness's
+    /// (<see cref="CopyMarkerRead.InTheWay"/>). <see langword="null"/> where nothing keeps it. The one answer, for the removal,
+    /// its dry run and a listing.
+    /// </summary>
+    /// <param name="read">The copy, as its host read it.</param>
+    internal static (string Why, int Code)? LeftFor(CopyMarkerRead read)
+    {
+        return Untellable(read.Aside?.Read) ?? Untellable(read) ?? (read.InTheWay is { } aside ? (AsideInTheWay(aside), HarnessExit.Refused) : null);
+
+        static (string Why, int Code)? Untellable(CopyMarkerRead? one) => one switch
+        {
+            { ProblemCode: { } code } => (MarkerUnread(one.Problem), code),
+            { Holds.Unlooked: { } unlooked } => (Unlooked(unlooked), unlooked.Code),
+            _ => null,
+        };
+    }
+
+    /// <summary>What is said of a directory where a copy's removal would move it, that is not the harness's to remove: what it is, and what to do with it.</summary>
+    /// <param name="aside">The directory.</param>
+    internal static string AsideInTheWay(CopyAside aside)
+        => $"'{aside.Path}', where its removal moves it first, is in the way: {Origin(aside.Read.Origin!.Value)}; move or remove that directory, then ask again";
+
+    /// <summary>
+    /// What a found copy holds, as every line that says its size says it: how much, or that it could not be measured and why -
+    /// never a size of nothing for one - and what of that a removal that did not finish left aside.
+    /// </summary>
+    /// <param name="copy">The copy, as a listing found it.</param>
+    internal static string Held(HostCopyFound copy) => Held(new CopyHolding(copy.Bytes, copy.Unmeasured)) + OfItAside(copy.Read);
+
+    /// <summary>What a copy read for its removal holds, with what is aside of it, and what of that was left aside.</summary>
+    /// <param name="read">The copy, weighed.</param>
+    internal static string Held(CopyMarkerRead read)
+    {
+        var (bytes, unmeasured) = read.Together;
+
+        return Held(new CopyHolding(bytes, unmeasured)) + OfItAside(read);
+    }
+
+    /// <summary>
+    /// What one directory holds, as it was weighed - the one sayer of a size, for a copy found and a copy weighed alike: how
+    /// much, nothing at all, or why that is not known (<see cref="CopyHolding.Unknown"/>), and never a size of nothing for a
+    /// size not known, a directory nothing of was asked among them.
+    /// </summary>
+    /// <param name="holds">What looking in it came to; <see langword="null"/> where nothing of it was asked.</param>
+    internal static string Held(CopyHolding? holds) => holds switch
+    {
+        null => "a size not weighed",
+        { Unknown: { } why } => $"an unmeasured size ({why.Why.TrimEnd('.')})",
+        { Nothing: true } => DiskSpace.Size(0),
+        _ => DiskSpace.Size(holds.Bytes!.Value),
+    };
+
+    /// <summary>
+    /// What a size says of what a removal that did not finish left aside: that it is all there is, where the copy itself is
+    /// gone, or how much of it, where it is weighed with the copy (<see cref="CopyMarkerRead.WeighedAside"/>), as the size is.
+    /// </summary>
+    private static string OfItAside(CopyMarkerRead? read) => read switch
+    {
+        { Origin: null, Aside: not null } => ", left aside by a removal that did not finish",
+        { WeighedAside.Read.Holds: { } aside } => $", {Held(aside)} of it left aside by a removal that did not finish",
+        _ => string.Empty,
     };
 
     /// <summary>
@@ -277,13 +356,38 @@ public static class WorktreeReports
     /// as a clean or a sweep that leaves it says.
     /// </summary>
     /// <param name="copy">The copy, as a listing found it.</param>
-    internal static string Origin(HostCopyFound copy) => copy.Origin switch
+    internal static string Origin(HostCopyFound copy)
+        => (copy.Read is { Origin: null, Aside: { } aside } ? aside.Read : copy.Read) is { Origin: CopyOrigin.Unmarked, Removal: CopyRemoval.Removed }
+            ? "nothing there says the harness made it, and it holds nothing at all"
+            : Origin(copy.Origin, copy.CreatedUtc, copy.Problem);
+
+    /// <summary>What a copy's marker says of how it came to be, as a listing found it or as it was read alone (<see cref="CopyMarkerRead"/>).</summary>
+    /// <param name="origin">How it came to be.</param>
+    /// <param name="createdUtc">When its marker says it was made, where that is known.</param>
+    /// <param name="problem">Why its marker could not be read, where it could not.</param>
+    internal static string Origin(CopyOrigin origin, string? createdUtc = null, string? problem = null) => origin switch
     {
-        CopyOrigin.Made => copy.CreatedUtc is { } at ? $"made by the harness at {at}" : "made by the harness",
+        CopyOrigin.Made => createdUtc is { } at ? $"made by the harness at {at}" : "made by the harness",
         CopyOrigin.TakenOver => "the harness took over a directory that was there, which is yours to remove",
         CopyOrigin.Unmarked => "nothing there says the harness made it, so it is yours to remove",
-        _ => $"its marker cannot be read: {copy.Problem?.TrimEnd('.')}",
+        _ => MarkerUnread(problem),
     };
+
+    /// <summary>
+    /// What is said of a copy whose marker cannot be read, given why: as its host reads it for its removal, before any worker in
+    /// it goes (<see cref="CopyMarkerRead.Problem"/>), as a listing finds it (<see cref="Origin(HostCopyFound)"/>), and as its removal is
+    /// answered (<see cref="HarnessException.MarkerUnread"/>), alike.
+    /// </summary>
+    /// <param name="problem">Why its marker could not be read.</param>
+    internal static string MarkerUnread(string? problem) => $"its marker cannot be read: {problem?.TrimEnd('.')}";
+
+    /// <summary>
+    /// What is said of a copy no marker is in that cannot be looked in (<see cref="CopyHolding.Unlooked"/>), by its removal,
+    /// its dry run and a listing alike.
+    /// </summary>
+    /// <param name="unlooked">Why it could not be looked in.</param>
+    internal static string Unlooked(CopyUnmeasured unlooked)
+        => $"no marker says the harness made it, and whether it holds anything cannot be told: {unlooked.Why.TrimEnd('.')}";
 
     /// <summary>
     /// What is said of a directory under the name of a copy of a family - a mutation worker, a leg copy - that nothing
@@ -325,7 +429,7 @@ public static class WorktreeReports
 
         if (copies.Unreadable is { } unreadable)
         {
-            document["recordUnreadable"] = unreadable;
+            document["recordUnreadable"] = unreadable.Message;
         }
 
         return document;
@@ -403,6 +507,10 @@ public static class WorktreeReports
             ["name"] = Shown(copy.Found.Name),
             ["path"] = copy.Found.Path,
             ["bytes"] = copy.Found.Bytes,
+            ["unmeasured"] = copy.Found.Unmeasured?.Why,
+            ["leftAside"] = copy.Found.Read is { Aside: { } aside } read
+                ? new JsonObject { ["path"] = aside.Path, ["bytes"] = Bytes(aside.Read.Holds), ["unmeasured"] = aside.Read.Holds?.Unknown?.Why, ["copyGone"] = read.Origin is null }
+                : null,
             ["origin"] = JsonNamingPolicy.CamelCase.ConvertName(copy.Found.Origin.ToString()),
             ["createdBy"] = copy.Found.CreatedBy,
             ["createdUtc"] = copy.Found.CreatedUtc,
@@ -412,4 +520,7 @@ public static class WorktreeReports
             ["treeHere"] = copy.Standing == CopyStanding.Unrecorded && copy.Tree is not null ? (bool?)copy.TreeHere : null,
             ["why"] = copy.Why.Length > 0 ? copy.Why : null,
         })]);
+
+    /// <summary>How many bytes a directory weighed holds, none where it holds nothing at all; <see langword="null"/> where that is not known.</summary>
+    private static long? Bytes(CopyHolding? holds) => holds is { Nothing: true } ? 0 : holds?.Bytes;
 }

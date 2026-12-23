@@ -11,7 +11,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// A <c>commit</c> step (part 04, "Fold then commit"): commits the folds upstream of it in the flow - every visit and
+/// A <c>commit</c> step: commits the folds upstream of it in the flow - every visit and
 /// iteration of them, never a sibling's - from the run's ledger of its folds (<see cref="FoldLedger.Owed"/>), and no
 /// other work. With nothing upstream owed it is done, <c>committed</c> false, and runs no git at all. Otherwise it works
 /// on the branch the run started on alone (<see cref="FlowRunPlace.OffItsBranch"/>) - the main checkout on another fails
@@ -55,6 +55,8 @@ public sealed class CommitStepRunner(
     IFileSystem fileSystem,
     IAgentIsolation isolation) : IFlowStepTypeRunner
 {
+    private readonly MainTreeCommits _commits = new(git, publisher);
+
     /// <inheritdoc/>
     public string Type => "commit";
 
@@ -71,7 +73,7 @@ public sealed class CommitStepRunner(
 
         // Nothing owed and no intent untold: there is nothing to commit, nor a set an attempt before left staged, for a set
         // stages paths owed until a commit takes them.
-        if (owed.Paths.Count == 0 && owed.Unsettled.Count == 0)
+        if (owed.Paths.Count == 0 && owed.Ignored.Count == 0 && owed.Unsettled.Count == 0)
         {
             return MadeBefore(layout, run, upstream);
         }
@@ -84,7 +86,7 @@ public sealed class CommitStepRunner(
         using var tree = await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
 
         // The run's work is committed on the branch it started on, or not at all.
-        if (place.OffItsBranch(run.Instance, await git.GetBranchAsync(main, cancellationToken).ConfigureAwait(false), "staged") is { } off)
+        if (place.OffItsBranch(run.Spelling, await git.GetBranchAsync(main, cancellationToken).ConfigureAwait(false), "staged") is { } off)
         {
             return FlowStepResult.Ended(passed: false, HarnessExit.Refused, off);
         }
@@ -99,7 +101,7 @@ public sealed class CommitStepRunner(
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.Refused,
-                $"'{run.Instance}' commits the folds upstream of it, and {string.Join(", ", owed.Unsettled.Select(fold => $"'{fold.Instance}'"))} left a fold's intent nobody settled, so what it wrote cannot be told: run that step again, then resume. Nothing was staged.");
+                $"'{run.Spelling}' commits the folds upstream of it, and {string.Join(", ", owed.Unsettled.Select(fold => $"'{run.Ids.Said(fold.Instance)}'"))} left a fold's intent nobody settled, so what it wrote cannot be told: run that step again, then resume. Nothing was staged.");
         }
 
         // The index is the person's until the commit stages: anything in it would be swept into the commit.
@@ -110,18 +112,18 @@ public sealed class CommitStepRunner(
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.Refused,
-                $"'{run.Instance}' commits only what the run's folds wrote, and the index holds {Names.Line([.. held.Select(entry => entry.Line)], "git status")}: commit or unstage it, then resume. Nothing was staged.");
+                $"'{run.Spelling}' commits only what the run's folds wrote, and the index holds {Names.Line([.. held.Select(entry => entry.Line)], "git status")}: commit or unstage it, then resume. Nothing was staged.");
         }
 
         // A path git ignores no commit takes, whatever it holds: it is marked so, and left out - asked again each time, as
         // the rules may have changed. One below a link is none the tree holds, and is asked of nothing that would look
-        // through the link.
-        var linked = owed.Paths.Select(path => path.Path).Where(path => UnfollowedFiles.IsBelowLink(fileSystem, main, path)).ToHashSet(StringComparer.Ordinal);
-        var asked = owed.Paths.Select(path => path.Path).Where(path => !linked.Contains(path)).ToList();
-        var ignored = await git.FindIgnoredAsync(main, asked, cancellationToken).ConfigureAwait(false);
-        ledger.Ignored(layout, asked, ignored);
+        // through the link: git ignores none such. What is owed is read again once each path is marked as git answers now.
+        var uncommitted = owed.Paths.Select(path => path.Path).Concat(owed.Ignored).Distinct(StringComparer.Ordinal).ToList();
+        var linked = uncommitted.Where(path => UnfollowedFiles.IsBelowLink(fileSystem, main, path)).ToHashSet(StringComparer.Ordinal);
+        var ignored = await git.FindIgnoredAsync(main, [.. uncommitted.Where(path => !linked.Contains(path))], cancellationToken).ConfigureAwait(false);
+        ledger.Ignored(layout, uncommitted, ignored);
 
-        var weighed = owed.Paths.Where(path => !ignored.Contains(path.Path)).ToList();
+        var weighed = FoldLedger.Owed(store.ReadFolds(layout), upstream).Paths;
         var head = await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
         var differing = head is null ? null : await FoldLedger.DifferingAsync(git, fileSystem, main, [.. weighed.Select(path => path.Path)], cancellationToken).ConfigureAwait(false);
         var staging = new List<(FoldOwedPath Path, string? Holds)>();
@@ -163,7 +165,7 @@ public sealed class CommitStepRunner(
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.Refused,
-                $"{Names.Line([.. changed.Select(path => $"'{path.Path}' (folded by '{path.LeftBy}')")], $"git status, against the run's {OrchestratorLayout.FoldsFileName}")} {(changed.Count == 1 ? "has" : "have")} changed since; "
+                $"{Names.Line([.. changed.Select(path => $"'{path.Path}' (folded by '{run.Ids.Said(path.LeftBy)}')")], $"git status, against the run's {Path.GetFileName(store.StandsIn(layout.FoldsFile))}")} {(changed.Count == 1 ? "has" : "have")} changed since; "
                 + $"commit or restore {(changed.Count == 1 ? "it" : "them")}, then resume. Nothing was staged.");
         }
 
@@ -174,7 +176,7 @@ public sealed class CommitStepRunner(
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.Refused,
-                $"'{run.Instance}' commits what its folds left at {Names.Line(marked, "git ls-files -v")}, which git add would not stage: clear each mark with git update-index "
+                $"'{run.Spelling}' commits what its folds left at {Names.Line(marked, "git ls-files -v")}, which git add would not stage: clear each mark with git update-index "
                 + "--no-assume-unchanged -- <path>, or --no-skip-worktree, then resume. Nothing was staged.");
         }
 
@@ -191,7 +193,7 @@ public sealed class CommitStepRunner(
         // The message is filled only where there is something to commit, and before anything is staged.
         if (CommitTemplate.Message(context.Config.Commit, run.Step.Message, run.Step.Variables, out var unwritten) is not { } message)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' {unwritten}. Nothing was staged.");
+            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' {unwritten}. Nothing was staged.");
         }
 
         // The commit runs the repository's hooks, the agents' work among what they read: inside the isolation, decided
@@ -201,52 +203,53 @@ public sealed class CommitStepRunner(
         using var hooks = await isolation.ForExecutionAsync(context.Config, ExecutionGrounds.OfHooks(context.Config, context.Layout.MainCheckoutRoot, main, signsWithSsh), context.Layout.MainCheckoutRoot, cancellationToken)
             .ConfigureAwait(false);
 
-        if (hooks.Refusal($"'{run.Instance}'") is { } unisolated)
+        if (hooks.Refusal($"'{run.Spelling}'") is { } unisolated)
         {
             return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, $"{unisolated}. Nothing was staged.");
         }
 
-        var messageFile = layout.InstanceCommitMessageFile(run.Instance);
+        var messageFile = layout.InstanceCommitMessageFile(fileSystem, run.Instance);
         fileSystem.CreateDirectory(Path.GetDirectoryName(messageFile)!);
-        fileSystem.WriteAllTextAtomic(messageFile, message);
+        fileSystem.WriteAllTextAtomic(messageFile, message, cancellationToken);
 
         var id = ledger.Staging(layout, run.Instance, run.Attempt, head, CommitPathsOf(staging), FoldsOf(staging));
         var paths = staging.Select(path => path.Path.Path).ToList();
         var limit = WorkflowStepTypes.CommandLimitOf(run.Step);
-        string sha;
 
         // A command that did not finish in time (21) leaves the set staged as it stands, for the next attempt to settle.
-        try
-        {
-            await publisher.StageAsync(main, [.. staging.Where(path => path.Holds is not null).Select(path => path.Path.Path)], [.. staging.Where(path => path.Holds is null).Select(path => path.Path.Path)], limit, cancellationToken).ConfigureAwait(false);
-            sha = await publisher.CommitAsync(main, messageFile, context.Config.Commit.SignOff, limit, hooks.ForProcess, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HarnessException refused) when (refused.ExitCode == HarnessExit.CommandFailed)
+        var made = await _commits.MadeAsync(
+            main,
+            [.. staging.Where(path => path.Holds is not null).Select(path => path.Path.Path)],
+            [.. staging.Where(path => path.Holds is null).Select(path => path.Path.Path)],
+            messageFile,
+            context.Config.Commit.SignOff,
+            limit,
+            hooks.ForProcess,
+            cancellationToken).ConfigureAwait(false);
+
+        if (made.Refused is { } refused)
         {
             // git said no - a hook among the reasons: what was staged goes back out of the index, owed still, and the step
             // fails with what git said. Where git will not unstage it either, the set stays staged for the next attempt to
             // settle, as a cancelled attempt's does.
-            try
+            if (made.NotUnstaged is { } unstaging)
             {
-                await publisher.UnstageAsync(main, paths, limit, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (HarnessException unstaging) when (unstaging.ExitCode is HarnessExit.CommandFailed or HarnessExit.Incomplete)
-            {
-                return FlowStepResult.Ended(
-                    passed: false,
-                    HarnessExit.CommandFailed,
-                    $"'{run.Instance}': {refused.Message}; and what it staged could not be unstaged ({unstaging.Message}): fix what git reported, then resume, which settles it.",
+                return FlowStepResult.Refused(
+                    refused,
+                    $"'{run.Spelling}': " + ReportText.Clauses([refused.Message, $"what it staged could not be unstaged ({unstaging.Message}): fix what git reported, then resume, which settles it."]),
                     Isolated(hooks));
             }
 
             ledger.Unstaged(layout, id);
-            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Instance}': {refused.Message}; what it staged was unstaged: fix what git reported, then resume.", Isolated(hooks));
+            return FlowStepResult.Refused(refused, $"'{run.Spelling}': {ReportText.Clause(refused.Message)}; what it staged was unstaged: fix what git reported, then resume.", Isolated(hooks));
         }
 
+        var sha = made.Sha!;
+
         // What the hooks left in the main checkout's git directory that no git may go on over ends the step before any is.
-        if (await hooks.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } made)
+        if (await hooks.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } left)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Instance}' made {ReportText.Commit(sha)}, and {made}.", Isolated(hooks));
+            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Spelling}' made {ReportText.Commit(sha)}, and {left}.", Isolated(hooks));
         }
 
         // The commit is held to the set, over the commit the branch named before it: it stands on that one alone - a hook
@@ -254,28 +257,18 @@ public sealed class CommitStepRunner(
         // paths alone against it - a hook may stage more into it, and git may leave a path of it out. One that is not the
         // set's alone is never undone - history is a person's to rewrite - and the set stays staged beside it, for the next
         // attempt to settle from what the person made of it.
-        var parents = await git.ParentsOfAsync(main, sha, cancellationToken).ConfigureAwait(false);
-        var standsElsewhere = !parents.SequenceEqual(head is null ? [] : [head], StringComparer.Ordinal);
-        var took = await TookAsync(main, head, sha, cancellationToken).ConfigureAwait(false);
-        var besides = took.Where(path => !paths.Contains(path, StringComparer.Ordinal)).ToList();
-        var without = paths.Where(path => !took.Contains(path, StringComparer.Ordinal)).ToList();
-
-        if (standsElsewhere || besides.Count > 0 || without.Count > 0)
+        if (await _commits.StrayAsync(main, head, sha, paths, $"the run's {OrchestratorLayout.FoldsFileName}", cancellationToken).ConfigureAwait(false) is { } stray)
         {
-            if (besides.Count > 0 || without.Count > 0)
+            if (stray.Besides.Count > 0 || stray.Without.Count > 0)
             {
-                ledger.Strayed(layout, id, new FlowCommitStray(sha, besides, without));
+                ledger.Strayed(layout, id, new FlowCommitStray(sha, stray.Besides, stray.Without));
             }
 
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.CommandFailed,
-                $"'{run.Instance}' made {ReportText.Commit(sha)}, and it is not what its folds left alone: "
-                + string.Join(", and ", [
-                    .. standsElsewhere ? [$"it stands on {Standing(parents)}, not on {(head is null ? "nothing" : ReportText.Commit(head))} alone, the commit the branch named before it"] : Array.Empty<string>(),
-                    .. besides.Count > 0 ? [$"it took {Quoted(besides, "git show --name-only")} besides"] : Array.Empty<string>(),
-                    .. without.Count > 0 ? [$"it left {Quoted(without, $"the run's {OrchestratorLayout.FoldsFileName}")} out"] : Array.Empty<string>()])
-                + $" - a hook, or git, made it so. The commit is left as it is: keep it, or undo it with {(head is null ? "git update-ref -d HEAD" : $"git reset --soft {head}")}, then resume, which settles it.",
+                $"'{run.Spelling}' made {ReportText.Commit(sha)}, and it is not what its folds left alone: {stray.Said}"
+                + $" - a hook, or git, made it so. The commit is left as it is: keep it, or undo it with {stray.Undo}, then resume, which settles it.",
                 Isolated(hooks));
         }
 
@@ -294,7 +287,7 @@ public sealed class CommitStepRunner(
     /// </summary>
     private async Task<FlowStepResult?> SettleAsync(FlowStepRun run, OrchestratorLayout layout, string main, IReadOnlyList<string> upstream, MachineWideHold tree, CancellationToken cancellationToken)
     {
-        foreach (var left in store.ReadFolds(layout)?.Commits.Where(commit => commit.State == FlowCommitEntry.Staged && commit.Instance == run.Instance).ToList() ?? [])
+        foreach (var left in store.ReadFolds(layout)?.StagedBy(run.Instance) ?? [])
         {
             var head = await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
             var paths = left.Paths.Select(path => path.Path).ToList();
@@ -363,23 +356,6 @@ public sealed class CommitStepRunner(
     }
 
     /// <summary>
-    /// The paths the commit <paramref name="sha"/> took over <paramref name="head"/>, the commit the branch named before it:
-    /// each it changes against that one, or each it holds where there was none - a name that is not UTF-8 as git quotes it.
-    /// </summary>
-    private async Task<IReadOnlyList<string>> TookAsync(string main, string? head, string sha, CancellationToken cancellationToken)
-    {
-        var names = head is null
-            ? await git.ListFilesAtCommitAsync(main, sha, cancellationToken).ConfigureAwait(false)
-            : await git.ListNamesChangedBetweenAsync(main, head, sha, cancellationToken).ConfigureAwait(false);
-
-        return [.. names.Select(name => name.IsUtf8 ? name.Text : name.Quoted).Distinct(StringComparer.Ordinal)];
-    }
-
-    /// <summary>What a commit stands on, as a refusal says it: its parents' short ids, every one the line has room for, or nothing.</summary>
-    private static string Standing(IReadOnlyList<string> parents)
-        => parents.Count == 0 ? "nothing" : Names.Line([.. parents.Select(ReportText.Commit)], "git log -1 --format=%P");
-
-    /// <summary>
     /// The step done with nothing left to commit: with the commit an attempt of it made before - its ending cut off before
     /// it was recorded - where one did, else having committed nothing. A set it marked taken by HEAD, which it found there,
     /// is no commit of its own. Where it found that under the tree's lock, how long it waited for the lock is said.
@@ -389,7 +365,7 @@ public sealed class CommitStepRunner(
         var file = store.ReadFolds(layout);
         var ignored = FoldLedger.IgnoredOf(file, upstream);
 
-        return file?.Commits.LastOrDefault(commit => commit.Instance == run.Instance && commit.State == FlowCommitEntry.Committed && commit.Sha != commit.Head) is { } made
+        return file?.NewestCommits(run.Instance).FirstOrDefault(commit => commit.Sha != commit.Head) is { } made
             ? Done(committed: true, made.Sha, [.. made.Paths.Select(path => path.Path)], ignored, waited)
             : Done(committed: false, sha: null, [], ignored, waited);
     }
@@ -401,11 +377,6 @@ public sealed class CommitStepRunner(
     /// <summary>Every fold the paths settle, each once.</summary>
     private static IReadOnlyList<string> FoldsOf(IEnumerable<(FoldOwedPath Path, string? Holds)> paths)
         => [.. paths.SelectMany(path => path.Path.Folds).Distinct(StringComparer.Ordinal)];
-
-    /// <summary>Paths as a refusal names them: each in single quotes, every one the line has room for, and where the whole list is (<see cref="Names.Line"/>).</summary>
-    /// <param name="paths">The paths.</param>
-    /// <param name="whole">Where every one of them is read.</param>
-    private static string Quoted(IReadOnlyList<string> paths, string whole) => Names.Line([.. paths.Select(path => $"'{path}'")], whole);
 
     /// <summary>
     /// The step done: whether it committed, the commit, the paths it took, those its folds changed that git ignores,

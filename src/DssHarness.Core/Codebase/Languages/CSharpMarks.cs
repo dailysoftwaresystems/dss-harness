@@ -11,15 +11,21 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An attribute is told by its name, since no reference is resolved: a framework's own, with <c>Attribute</c> after it or
-/// not; one whose class the file declares, by what that class is built on; and, on a method no other attribute marks a
-/// test, one that ends as a framework's does - <c>WindowsFact</c>. Which framework it is follows from the namespace
-/// written before it, else from its name, then from the other attributes of its method and its parameters, then from
-/// the file's usings, as far as each tells; where none does, each it may be is said.
+/// Of a file a compiler binds, an attribute is told by the class the compiler binds it to: the framework's attribute that
+/// class is or is built on, each class from its own up, by its documentation id (<see cref="CSharpLibraries.TestAttributes"/>),
+/// its framework the one that declares it - a class of the repository's of any file among them - and none of theirs where
+/// it is built on none, whatever its name; one the compiler cannot bind there means nothing, never what its name would,
+/// and is a doubt of the declaration it is put on (its binder's). Of a file none binds, it is told by its name: a framework's own, with <c>Attribute</c> after it or not; one whose class the file declares, by what that class is
+/// built on; and, on a method no other attribute marks a test, one that ends as a framework's does - <c>WindowsFact</c>.
+/// Which framework it is follows from the namespace written before it, else from its name, then from the other attributes
+/// of its method and its parameters, then from the file's usings, as far as each tells; where none does, each it may be is
+/// said.
 /// </para>
 /// <para>
 /// An attribute hands its declaration on unless it is one of the frameworks' own, which a test says itself, or one the
-/// base library only describes a declaration by, to its compiler, its debugger or its reader (<see cref="Describes"/>).
+/// base library only describes a declaration by, to its compiler, its debugger or its reader (<see cref="CSharpLibraries.DescribingAttributes"/>):
+/// of a file a compiler binds, by its class's documentation id, so one of the repository's of such a name hands on; of one
+/// none binds, by the name it is written by.
 /// Everything else - a route, a command, a serializer's name, one the repository declares - is read by code that finds
 /// what carries it, so none of those is a list of names.
 /// </para>
@@ -27,7 +33,13 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="root">The file's syntax.</param>
 /// <param name="usings">Every using directive of the file, its namespaces' among them.</param>
 /// <param name="constant">The text an attribute's argument says, where it is a constant the file writes out.</param>
-internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<UsingDirectiveSyntax> usings, Func<ExpressionSyntax?, string?> constant)
+/// <param name="sites">
+/// The binder's reading of the file, where a compiler binds it - its compiler's reading (<see cref="CSharpReadSites.Model"/>),
+/// what the classes of the files the binder reads inherit of NUnit's fixture attributes (<see cref="CSharpReadSites.Fixtures"/>),
+/// what their attributes built on those give them (<see cref="CSharpReadSites.Arguments"/>) and what their chains of bases
+/// answer (<see cref="CSharpReadSites.Bases"/>); null where none does.
+/// </param>
+internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<UsingDirectiveSyntax> usings, Func<ExpressionSyntax?, string?> constant, CSharpReadSites? sites = null)
 {
     /// <summary>The property of a data attribute that says the type whose member its cases are.</summary>
     public const string MemberType = "MemberType";
@@ -38,7 +50,7 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
     /// <summary>The property xUnit's data titles a test by, for each case it gives.</summary>
     private const string TestDisplayName = "TestDisplayName";
 
-    /// <summary>What an attribute's class is named by and its use leaves out.</summary>
+    /// <summary>What an attribute's class is named by and its use leaves out: the one owner of it (<see cref="Short"/>, <see cref="Long"/>).</summary>
     private const string Suffix = "Attribute";
 
     private const string TestClass = "TestClass";
@@ -48,85 +60,39 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
     /// <summary>The frameworks read here, in the order a test says them.</summary>
     private static readonly string[] Frameworks = [CodeTestFrameworks.XUnit, CodeTestFrameworks.NUnit, CodeTestFrameworks.MSTest];
 
-    /// <summary>The properties of the frameworks' data attributes that say a text to a reader: a title, a label, a category, why a case is not run.</summary>
-    private static readonly HashSet<string> Texts = new(StringComparer.Ordinal) { "Category", DisplayName, "IgnoreMessage", "Label", "Skip", TestDisplayName };
+    /// <summary>
+    /// The properties of the frameworks' test and data attributes that say a text to a reader: a title, a label, a category,
+    /// why a case is not run, xUnit v3's traits (each a trait's name or value).
+    /// </summary>
+    private static readonly HashSet<string> Texts = new(StringComparer.Ordinal) { "Category", DisplayName, "IgnoreMessage", "Label", "Skip", TestDisplayName, "Traits" };
 
-    /// <summary>The properties of the frameworks' data attributes that name a member beside their cases - what says whether those are run, or titles each - with the one that says its type.</summary>
-    private static readonly Dictionary<string, string> Beside = new(StringComparer.Ordinal)
+    /// <summary>
+    /// The properties of the frameworks' test and data attributes that name a member beside a test's cases - what says
+    /// whether those are run, or titles each - with the one that says its type and the rule its framework finds it by where
+    /// one is read (<see cref="CSharpDataRule.XunitSkip"/>: xUnit v3's FactAttribute and DataAttribute, of the releases of
+    /// xunit.v3.core it was read of, <see cref="CSharpLibraries.DataLines"/>); none where it is found by its name on the type
+    /// said, else the test's.
+    /// </summary>
+    private static readonly Dictionary<string, (string Type, CSharpDataRule? Rule)> Beside = new(StringComparer.Ordinal)
     {
-        ["SkipUnless"] = "SkipType",
-        ["SkipWhen"] = "SkipType",
-        ["DynamicDataDisplayName"] = "DynamicDataDisplayNameDeclaringType",
+        ["SkipUnless"] = ("SkipType", CSharpDataRule.XunitSkip),
+        ["SkipWhen"] = ("SkipType", CSharpDataRule.XunitSkip),
+        ["DynamicDataDisplayName"] = ("DynamicDataDisplayNameDeclaringType", null),
     };
 
-    /// <summary>The frameworks' attributes by name, and the runtime's that marks what it runs for a whole module.</summary>
-    private static readonly Dictionary<string, Meant> Attributes = new(StringComparer.Ordinal)
-    {
-        ["Fact"] = new(Role.Test, CodeTestFrameworks.XUnit),
-        ["Theory"] = new(Role.Test | Role.Cases, CodeTestFrameworks.XUnit, CodeTestFrameworks.NUnit),
-        ["InlineData"] = new(Role.Cases | Role.Row, CodeTestFrameworks.XUnit),
-        ["MemberData"] = new(Role.Cases | Role.Source, CodeTestFrameworks.XUnit),
-        ["ClassData"] = new(Role.Cases | Role.Source, CodeTestFrameworks.XUnit),
-        ["Collection"] = new(Role.None, CodeTestFrameworks.XUnit),
-        ["CollectionDefinition"] = new(Role.None, CodeTestFrameworks.XUnit),
-        ["Trait"] = new(Role.None, CodeTestFrameworks.XUnit),
-        ["TestCaseOrderer"] = new(Role.None, CodeTestFrameworks.XUnit),
-        ["TestMethodOrderer"] = new(Role.None, CodeTestFrameworks.XUnit),
-        ["TestClassOrderer"] = new(Role.None, CodeTestFrameworks.XUnit),
-        ["TestCollectionOrderer"] = new(Role.None, CodeTestFrameworks.XUnit),
-
-        ["Test"] = new(Role.Test, CodeTestFrameworks.NUnit),
-        ["TestCase"] = new(Role.Test | Role.Cases | Role.Row, CodeTestFrameworks.NUnit),
-        ["TestCaseSource"] = new(Role.Test | Role.Cases | Role.Source, CodeTestFrameworks.NUnit),
-        ["Combinatorial"] = new(Role.Test | Role.Cases, CodeTestFrameworks.NUnit),
-        ["Pairwise"] = new(Role.Test | Role.Cases, CodeTestFrameworks.NUnit),
-        ["Sequential"] = new(Role.Test | Role.Cases, CodeTestFrameworks.NUnit),
-        ["Values"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["ValueSource"] = new(Role.Source, CodeTestFrameworks.NUnit),
-        ["Random"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["Datapoint"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["Datapoints"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["DatapointSource"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        [TestFixture] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["TestFixtureSource"] = new(Role.Source, CodeTestFrameworks.NUnit),
-        ["SetUpFixture"] = new(Role.Project, CodeTestFrameworks.NUnit),
-        ["SetUp"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["TearDown"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["OneTimeSetUp"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["OneTimeTearDown"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["TestFixtureSetUp"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["TestFixtureTearDown"] = new(Role.Around, CodeTestFrameworks.NUnit),
-        ["Apartment"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["Explicit"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["FixtureLifeCycle"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["NonParallelizable"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["Parallelizable"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["SingleThreaded"] = new(Role.None, CodeTestFrameworks.NUnit),
-        ["TestOf"] = new(Role.None, CodeTestFrameworks.NUnit),
-
-        ["TestMethod"] = new(Role.Test, CodeTestFrameworks.MSTest),
-        ["DataTestMethod"] = new(Role.Test | Role.Cases, CodeTestFrameworks.MSTest),
-        ["DataRow"] = new(Role.Cases | Role.Row, CodeTestFrameworks.MSTest),
-        ["DataSource"] = new(Role.Cases, CodeTestFrameworks.MSTest),
-        ["DynamicData"] = new(Role.Cases | Role.Source, CodeTestFrameworks.MSTest),
-        [TestClass] = new(Role.Type, CodeTestFrameworks.MSTest),
-        ["TestInitialize"] = new(Role.Around, CodeTestFrameworks.MSTest),
-        ["TestCleanup"] = new(Role.Around, CodeTestFrameworks.MSTest),
-        ["ClassInitialize"] = new(Role.Around, CodeTestFrameworks.MSTest),
-        ["ClassCleanup"] = new(Role.Around, CodeTestFrameworks.MSTest),
-        ["AssemblyInitialize"] = new(Role.Project, CodeTestFrameworks.MSTest),
-        ["AssemblyCleanup"] = new(Role.Project, CodeTestFrameworks.MSTest),
-        ["GlobalTestInitialize"] = new(Role.Project, CodeTestFrameworks.MSTest),
-        ["GlobalTestCleanup"] = new(Role.Project, CodeTestFrameworks.MSTest),
-        ["DeploymentItem"] = new(Role.None, CodeTestFrameworks.MSTest),
-        ["DoNotParallelize"] = new(Role.None, CodeTestFrameworks.MSTest),
-        ["ExpectedException"] = new(Role.None, CodeTestFrameworks.MSTest),
-        ["TestCategory"] = new(Role.None, CodeTestFrameworks.MSTest),
-        ["TestProperty"] = new(Role.None, CodeTestFrameworks.MSTest),
-
-        ["Ignore"] = new(Role.None, CodeTestFrameworks.NUnit, CodeTestFrameworks.MSTest),
-        ["ModuleInitializer"] = new(Role.Project),
-    };
+    /// <summary>
+    /// The frameworks' attributes and the runtime's that marks what it runs for a whole module by the name each is written
+    /// by (<see cref="Written"/>) - the frameworks that declare one of that name together - what a file no compiler binds is
+    /// read by: made of <see cref="CSharpLibraries.TestAttributes"/>, the one table of them.
+    /// </summary>
+    private static readonly Dictionary<string, Meant> Attributes = CSharpLibraries.TestAttributes
+        .GroupBy(attribute => Short(CSharpLibraries.ShortOf(attribute.Key)), StringComparer.Ordinal)
+        .ToDictionary(
+            named => named.Key,
+            named => new Meant(
+                named.Aggregate(CSharpTestRoles.None, (roles, attribute) => roles | attribute.Value.Roles),
+                [.. Frameworks.Where(framework => named.Any(attribute => attribute.Value.Framework == framework))]),
+            StringComparer.Ordinal);
 
     /// <summary>
     /// How the name of an attribute built on one that marks a test ends, and what it is read as: the one it ends with the
@@ -138,51 +104,12 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
         ("Theory", Attributes["Theory"]),
         ("TestCase", Attributes["TestCase"]),
         ("TestMethod", Attributes["TestMethod"]),
-        ("Test", new Meant(Role.Test, Frameworks)),
+        ("Test", new Meant(CSharpTestRoles.Test, Frameworks)),
     ];
 
-    /// <summary>
-    /// The base library's attributes that only describe what carries them - to the compiler, the runtime's loading of it, a
-    /// debugger, an analyzer or a reader - by namespace: no code finds a declaration by one to call it or make it.
-    /// </summary>
-    private static readonly HashSet<string> Describes = new(StringComparer.Ordinal)
-    {
-        // System
-        "AttributeUsage", "CLSCompliant", "ContextStatic", "Flags", "LoaderOptimization", "MTAThread", "NonSerialized", "Obsolete", "STAThread", "ThreadStatic",
+    /// <summary>The names <see cref="CSharpLibraries.DescribingAttributes"/>' attributes are written by: what a file no compiler binds is read by.</summary>
+    private static readonly HashSet<string> Described = CSharpLibraries.DescribingAttributes.Select(id => Short(CSharpLibraries.ShortOf(id))).ToHashSet(StringComparer.Ordinal);
 
-        // System.CodeDom.Compiler, System.Reflection and System.Text.RegularExpressions
-        "GeneratedCode", "DefaultMember", "Obfuscation", "GeneratedRegex",
-
-        // System.ComponentModel
-        "Browsable", "Category", "DefaultValue", "Description", "DesignerCategory", "DesignerSerializationVisibility", "DisplayName", "EditorBrowsable",
-
-        // System.Diagnostics
-        "Conditional", "DebuggerBrowsable", "DebuggerDisableUserUnhandledExceptions", "DebuggerDisplay", "DebuggerHidden", "DebuggerNonUserCode",
-        "DebuggerStepThrough", "DebuggerStepperBoundary", "DebuggerTypeProxy", "DebuggerVisualizer", "StackTraceHidden",
-
-        // System.Diagnostics.CodeAnalysis and System.Diagnostics.Contracts
-        "AllowNull", "ConstantExpected", "DisallowNull", "DoesNotReturn", "DoesNotReturnIf", "DynamicDependency", "DynamicallyAccessedMembers",
-        "ExcludeFromCodeCoverage", "Experimental", "FeatureGuard", "FeatureSwitchDefinition", "MaybeNull", "MaybeNullWhen", "MemberNotNull",
-        "MemberNotNullWhen", "NotNull", "NotNullIfNotNull", "NotNullWhen", "Pure", "RequiresAssemblyFiles", "RequiresDynamicCode",
-        "RequiresUnreferencedCode", "SetsRequiredMembers", "StringSyntax", "SuppressMessage", "UnconditionalSuppressMessage", "UnscopedRef",
-
-        // System.Runtime.CompilerServices
-        "AsyncIteratorMethodBuilder", "AsyncMethodBuilder", "CollectionBuilder", "CompilerFeatureRequired", "CompilerGenerated", "EnumeratorCancellation",
-        "Extension", "IndexerName", "InlineArray", "InterpolatedStringHandler", "InterpolatedStringHandlerArgument", "IsReadOnly", "IsUnmanaged",
-        "MethodImpl", "Nullable", "NullableContext", "OverloadResolutionPriority", "PreserveBaseOverrides", "RequiredMember", "SkipLocalsInit",
-        "SpecialName", "TupleElementNames", "TypeForwardedFrom", "UnsafeAccessor", "UnsafeAccessorType",
-
-        // System.Runtime.InteropServices
-        "BestFitMapping", "DefaultDllImportSearchPaths", "DefaultParameterValue", "DllImport", "FieldOffset", "In", "LibraryImport", "MarshalAs", "Optional",
-        "Out", "PreserveSig", "StructLayout", "SuppressGCTransition", "UnmanagedCallConv", "UnmanagedFunctionPointer",
-
-        // System.Runtime.Versioning
-        "ComponentGuarantees", "NonVersionable", "ObsoletedOSPlatform", "RequiresPreviewFeatures", "ResourceConsumption", "ResourceExposure",
-        "SupportedOSPlatform", "SupportedOSPlatformGuard", "UnsupportedOSPlatform", "UnsupportedOSPlatformGuard",
-
-        // System.Security
-        "SecurityCritical", "SecuritySafeCritical", "SecurityTransparent", "SuppressUnmanagedCodeSecurity",
-    };
 
     /// <summary>The frameworks whose namespaces the file uses.</summary>
     private readonly HashSet<string> _used = usings.Select(directive => FrameworkOf(CSharpExtractor.Written(directive.NamespaceOrType))).OfType<string>().ToHashSet(StringComparer.Ordinal);
@@ -193,12 +120,19 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
     /// <summary>What each attribute whose name is no framework's was found to mean, so a chain of classes of any length is read once.</summary>
     private readonly Dictionary<string, Meant?> _meant = new(StringComparer.Ordinal);
 
-    /// <summary>The name <paramref name="attribute"/> is written by, with no namespace, type arguments or <c>Attribute</c> at its end; <see langword="null"/> where the file is cut inside it.</summary>
+    /// <summary>Each attribute read (<see cref="Read"/>), by its syntax: each bound once however often it is asked of.</summary>
+    private readonly Dictionary<AttributeSyntax, Attributed?> _read = [];
+
+    /// <summary>
+    /// The name of the framework's attribute <paramref name="attribute"/> is - of a file its compiler binds, the one its class
+    /// is or is built on (<see cref="CSharpLibraries.TestAttributes"/>); of one none binds, as it is written (<see cref="Written"/>);
+    /// <see langword="null"/> where its compiler binds it to none of theirs, or to none, or the file is cut inside its name.
+    /// </summary>
     /// <param name="attribute">The attribute.</param>
-    public static string? NameOf(AttributeSyntax attribute)
+    public string? FrameworkNameOf(AttributeSyntax attribute)
     {
         ArgumentNullException.ThrowIfNull(attribute);
-        return CSharpExtractor.NameOf(attribute.Name) is { } named ? Short(CSharpExtractor.Plain(named.Name)) : null;
+        return Read(attribute) is { } read && (read.Meant is not null || !read.Bound) ? read.Name : null;
     }
 
     /// <summary>Whether <paramref name="property"/>, one of a data attribute's, says a text to a reader, and so names no member; none does where it is none.</summary>
@@ -207,11 +141,15 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
 
     /// <summary>The property of a data attribute that says the type of the member <paramref name="property"/> names; <see langword="null"/> where that names none beside its cases.</summary>
     /// <param name="property">The property's name, where an argument gives one.</param>
-    public static string? TypedBy(string? property) => property is null ? null : Beside.GetValueOrDefault(property);
+    public static string? TypedBy(string? property) => property is not null && Beside.TryGetValue(property, out var beside) ? beside.Type : null;
+
+    /// <summary>The rule its framework finds the member <paramref name="property"/> names beside a test's cases by (<see cref="TypedBy"/>); none where it is found by its name.</summary>
+    /// <param name="property">The property's name.</param>
+    public static CSharpDataRule? RuleBeside(string property) => Beside.TryGetValue(property, out var beside) ? beside.Rule : null;
 
     /// <summary>Whether <paramref name="property"/>, one of a data attribute's, says the type of a member named beside its cases (<see cref="TypedBy"/>), and so none of theirs.</summary>
     /// <param name="property">The property's name, where an argument gives one.</param>
-    public static bool IsTypeBeside(string? property) => property is not null && Beside.ContainsValue(property);
+    public static bool IsTypeBeside(string? property) => property is not null && Beside.Values.Any(beside => beside.Type == property);
 
     /// <summary>
     /// What a runner lists <paramref name="method"/> by where its attributes mark it a test, with its own tags alone;
@@ -223,12 +161,13 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
         ArgumentNullException.ThrowIfNull(method);
 
         var own = Of(method.AttributeLists).ToList();
-        var tests = own.Where(attribute => attribute.Is(Role.Test)).ToList();
+        var tests = own.Where(attribute => attribute.Is(CSharpTestRoles.Test)).ToList();
 
-        // A name that only ends as a framework's is one where nothing else marks the test: [Fact, UnitTest] is xUnit's.
+        // A name that only ends as a framework's is one where nothing else marks the test: [Fact, UnitTest] is xUnit's. Of an
+        // attribute its compiler binds, its class says it.
         if (tests.Count == 0)
         {
-            tests = [.. own.Where(attribute => attribute.Meant is null).Select(attribute => attribute with { Meant = EndsAs(attribute.Name) }).Where(attribute => attribute.Is(Role.Test))];
+            tests = [.. own.Where(attribute => attribute is { Meant: null, Bound: false }).Select(attribute => attribute with { Meant = EndsAs(attribute.Name) }).Where(attribute => attribute.Is(CSharpTestRoles.Test))];
         }
 
         if (tests.Count == 0)
@@ -242,14 +181,14 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
         IReadOnlyList<string> frameworks = [.. Frameworks.Where(found.Contains)];
 
         // The one case a test has is the test, and the name it is given is the test's.
-        var rows = own.Where(attribute => attribute.Is(Role.Row)).ToList();
-        var only = rows.Count == 1 && !own.Exists(attribute => attribute.Is(Role.Source)) ? CaseTitle(rows[0]) : null;
+        var rows = own.Where(attribute => attribute.Is(CSharpTestRoles.Row)).ToList();
+        var only = rows.Count == 1 && !own.Exists(attribute => attribute.Is(CSharpTestRoles.Source)) ? CaseTitle(rows[0]) : null;
 
         return new ExtractTest(frameworks)
         {
             Name = method.Identifier.ValueText,
             Title = only ?? DataTitle(own) ?? tests.Select(Title).FirstOrDefault(title => title is not null),
-            Cases = only is null && (method.ParameterList.Parameters.Count > 0 || tests.Concat(own).Any(attribute => attribute.Is(Role.Cases))),
+            Cases = only is null && (method.ParameterList.Parameters.Count > 0 || tests.Concat(own).Any(attribute => attribute.Is(CSharpTestRoles.Cases))),
             ByType = frameworks.All(framework => framework == CodeTestFrameworks.MSTest),
             Tags = Tags(method.AttributeLists),
         };
@@ -267,37 +206,50 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
         var own = Of(part.AttributeLists).ToList();
         var isClass = part is ClassDeclarationSyntax || (part is RecordDeclarationSyntax record && !record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword));
 
-        // NUnit makes a generic class's tests of the types its fixture attribute says, one it inherits among them.
-        var closes = (_used.Count == 0 || _used.Contains(CodeTestFrameworks.NUnit))
-            && (own.Exists(Fills) || (part.BaseList is { Types.Count: > 0 } bases && CSharpExtractor.NameOf(bases.Types[0].Type) is { } first && !CSharpExtractor.LooksLikeInterface(first.Name)));
+        // NUnit makes a generic class's tests of the types a fixture attribute it bears says, one it inherits among them. Of a
+        // file its compiler binds, each attribute it bears is read as the compilation binds it - its own, and each its bases
+        // give it as reflection gives NUnit a class's attributes (CSharpInheritedAttributes) - never by the file's usings or a
+        // name, once a type, and only of a class nothing fills the type parameters of else. Of one none binds, nothing says
+        // a fixture attribute of its own or of a class it is built on fills them, and none does.
+        var closes = isClass && generic && sites is { } binds && binds.Model.GetDeclaredSymbol(part) is INamedTypeSymbol bound
+            && (type.Filled ??= bound.GetAttributes().Concat(binds.Fixtures.Of(bound)).Any(data => FillsTypes(data, binds)));
 
         type.Abstract |= part is InterfaceDeclarationSyntax || part.Modifiers.Any(SyntaxKind.AbstractKeyword);
         type.Static |= part.Modifiers.Any(SyntaxKind.StaticKeyword);
         type.Partial |= part.Modifiers.Any(SyntaxKind.PartialKeyword);
         type.Open |= isClass && generic;
         type.Closed |= closes;
-        type.Test |= own.Exists(attribute => attribute.Is(Role.Type) || attribute.Name.EndsWith(TestClass, StringComparison.Ordinal));
-        type.WithProject |= own.Exists(attribute => attribute.Is(Role.Project));
-        type.Found |= IsFound(part.AttributeLists);
+        type.Test |= own.Exists(attribute => attribute.Is(CSharpTestRoles.Type) || (!attribute.Bound && attribute.Name.EndsWith(TestClass, StringComparison.Ordinal)));
+        type.WithProject |= own.Exists(attribute => attribute.Is(CSharpTestRoles.Project));
         type.Tags = type.Tags.With(Tags(part.AttributeLists));
 
-        // Whether a fixture attribute says types, or arguments they follow from.
-        static bool Fills(Attributed attribute)
-            => attribute.Name == "TestFixtureSource"
-                || (attribute.Name == TestFixture && (CSharpExtractor.NameOf(attribute.Syntax.Name) is { } named && named.Name.Contains('`', StringComparison.Ordinal)
-                    || (attribute.Syntax.ArgumentList?.Arguments.Any(argument => argument.NameEquals is null || argument.NameEquals.Name.Identifier.ValueText == "TypeArgs") ?? false)));
+        // Whether a fixture attribute the compiler binds says types, or arguments they follow from - its class NUnit's, or built
+        // on it: a source of fixtures; else arguments or TypeArgs given NUnit's own attribute, by the usage, up the chain of
+        // constructors it is made by or through the setter of a property of the repository's a named argument sets
+        // (CSharpFixtureArguments), or TypeArgs by a named argument that sets NUnit's own property.
+        static bool FillsTypes(AttributeData data, CSharpReadSites binds)
+        {
+            Work.Step();
+            return data.AttributeClass is { } made && FrameworkAttributeOf(made, binds.Bases) is ({ } name, _)
+                && (name == "TestFixtureSource" || (name == TestFixture && (binds.Arguments.Gives(data)
+                    || (CSharpDataSource.FrameworkNamed(data, CSharpFixtureArguments.TypeArgs, binds.Bases) is { } types && CSharpFixtureArguments.Gives(types)))));
+        }
     }
 
     /// <summary>
     /// Whether what makes, unmakes or runs the type that holds <paramref name="member"/> runs it too: a constructor, a
-    /// finalizer, what disposes of a value or begins it asynchronously, and what a framework runs around its tests. A
-    /// value's own field or property is made so too, where it is given one as it is declared: its extractor says that.
+    /// finalizer, what a framework runs around its tests, and, of a file no compiler binds, what disposes of a value or
+    /// begins it asynchronously, by its name. A value's own field or property is made so too, where it is given one as it
+    /// is declared: its extractor says that. Of a file a compiler binds, no name says it: what answers a contract of code
+    /// outside the repository - <see cref="IDisposable"/>, <see cref="IAsyncDisposable"/>, a framework's set-up - is run by
+    /// the contract (<see cref="CSharpReadSites.RunsByContract"/>), and what a <c>using</c> or a <c>foreach</c> disposes
+    /// by is a call of the code that has it (<see cref="CSharpBinder"/>).
     /// </summary>
     /// <param name="member">The member.</param>
     public bool IsAround(BaseMethodDeclarationSyntax member) => member switch
     {
         ConstructorDeclarationSyntax or DestructorDeclarationSyntax => true,
-        MethodDeclarationSyntax method => IsAround(method.AttributeLists) || (!method.Modifiers.Any(SyntaxKind.StaticKeyword) && method.Identifier.ValueText switch
+        MethodDeclarationSyntax method => IsAround(method.AttributeLists) || (sites is null && !method.Modifiers.Any(SyntaxKind.StaticKeyword) && method.Identifier.ValueText switch
         {
             "Dispose" or "DisposeAsync" => true,
             "InitializeAsync" => method.ParameterList.Parameters.Count == 0,
@@ -308,15 +260,60 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
 
     /// <summary>Whether an attribute of <paramref name="lists"/> has a framework run what carries it around its type's tests, or read it for them.</summary>
     /// <param name="lists">A declaration's attributes.</param>
-    public bool IsAround(SyntaxList<AttributeListSyntax> lists) => Of(lists).Any(attribute => attribute.Is(Role.Around));
+    public bool IsAround(SyntaxList<AttributeListSyntax> lists) => Of(lists).Any(attribute => attribute.Is(CSharpTestRoles.Around));
 
     /// <summary>Whether an attribute of <paramref name="lists"/> has what carries it run for the whole project.</summary>
     /// <param name="lists">A declaration's attributes.</param>
-    public bool IsProject(SyntaxList<AttributeListSyntax> lists) => Of(lists).Any(attribute => attribute.Is(Role.Project));
+    public bool IsProject(SyntaxList<AttributeListSyntax> lists) => Of(lists).Any(attribute => attribute.Is(CSharpTestRoles.Project));
 
-    /// <summary>Whether an attribute of <paramref name="lists"/> hands what carries it to code that does not name it.</summary>
-    /// <param name="lists">A declaration's attributes.</param>
-    public bool IsFound(SyntaxList<AttributeListSyntax> lists) => Of(lists).Any(IsOther);
+    /// <summary>
+    /// Whether <paramref name="attribute"/> marks what carries it for one of .NET's own generators (<see cref="CSharpGenerators.Known"/>):
+    /// of a file a compiler binds, by the class it binds it to, as a generator finds the attributes it keys on - that class's
+    /// full metadata name one of theirs (<see cref="CSharpGenerators.MarkNames"/>), whatever assembly declares it and whatever
+    /// name writes it, and none where it binds it to none, as no generator finds one; of a file none binds, by the name it is
+    /// written by (<see cref="CSharpGenerators.Marks"/>).
+    /// </summary>
+    /// <param name="attribute">The attribute.</param>
+    public bool IsForGenerator(AttributeSyntax attribute)
+    {
+        ArgumentNullException.ThrowIfNull(attribute);
+
+        if (Read(attribute) is not { } read)
+        {
+            return false;
+        }
+
+        return sites is not null
+            ? read.Class is { } type && CSharpGenerators.MarkNames.Contains(FullMetadataName(type.OriginalDefinition))
+            : CSharpGenerators.Marks.Contains(read.Name + Suffix);
+    }
+
+    /// <summary>
+    /// The full metadata name of <paramref name="type"/>, as a generator keys on an attribute's class: its namespace's parts
+    /// joined by '.', then each type it is nested in, outermost first, and its own metadata name, joined by '+'.
+    /// </summary>
+    private static string FullMetadataName(INamedTypeSymbol type)
+    {
+        var outermost = type;
+        var nested = new List<string> { type.MetadataName };
+
+        while (outermost.ContainingType is { } holder)
+        {
+            nested.Add(holder.MetadataName);
+            outermost = holder;
+        }
+
+        var spaces = new List<string>();
+
+        for (var space = outermost.ContainingNamespace; space is { IsGlobalNamespace: false }; space = space.ContainingNamespace)
+        {
+            spaces.Add(space.MetadataName);
+        }
+
+        nested.Reverse();
+        spaces.Reverse();
+        return string.Join('.', spaces.Append(string.Join('+', nested)));
+    }
 
     /// <summary>
     /// The attributes of <paramref name="lists"/> that name where the cases of what carries them are: a framework's own that
@@ -325,17 +322,29 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
     /// <param name="lists">A declaration's attributes.</param>
     /// <param name="others">Whether an attribute no framework declares counts, as it does on a test.</param>
     public IEnumerable<AttributeSyntax> Sources(SyntaxList<AttributeListSyntax> lists, bool others)
-        => Of(lists).Where(attribute => attribute.Is(Role.Source) || (others && IsOther(attribute))).Select(attribute => attribute.Syntax);
+        => Of(lists).Where(attribute => attribute.Is(CSharpTestRoles.Source) || (others && IsOther(attribute))).Select(attribute => attribute.Syntax);
 
-    /// <summary>Whether <paramref name="attribute"/> is none of the frameworks', and more than a description of what carries it.</summary>
-    private static bool IsOther(Attributed attribute) => attribute.Meant is null && !Describes.Contains(attribute.Name);
+    /// <summary>
+    /// The attributes of <paramref name="lists"/> that mark a test and name no cases' source (<see cref="Sources"/>): what they
+    /// name beside its cases is read of them alone (<see cref="TypedBy"/>) - xUnit v3's SkipUnless and SkipWhen of a test.
+    /// </summary>
+    /// <param name="lists">A test's attributes.</param>
+    public IEnumerable<AttributeSyntax> Marking(SyntaxList<AttributeListSyntax> lists)
+        => Of(lists).Where(attribute => attribute.Is(CSharpTestRoles.Test) && !attribute.Is(CSharpTestRoles.Source)).Select(attribute => attribute.Syntax);
+
+    /// <summary>
+    /// Whether <paramref name="attribute"/> is none of the frameworks', and more than a description of what carries it: of one
+    /// its compiler binds, by its class's id (<see cref="CSharpLibraries.DescribingAttributes"/>); of one none binds, by its name (<see cref="Described"/>).
+    /// </summary>
+    private static bool IsOther(Attributed attribute)
+        => attribute.Meant is null && !(attribute.Bound ? attribute.Id is { } id && CSharpLibraries.DescribingAttributes.Contains(id) : Described.Contains(attribute.Name));
 
     /// <summary>The tags <paramref name="lists"/> put on a test or on every test of a type, where each is a constant: a trait's name and value, a category.</summary>
     private List<string> Tags(SyntaxList<AttributeListSyntax> lists)
     {
         var tags = new List<string>();
 
-        foreach (var attribute in Of(lists))
+        foreach (var attribute in Of(lists).Where(attribute => attribute.Meant is not null))
         {
             var arguments = attribute.Syntax.ArgumentList?.Arguments.Where(argument => argument.NameEquals is null).Select(argument => Text(argument.Expression)).ToList() ?? [];
 
@@ -376,7 +385,7 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
     /// one gives another or none.
     /// </summary>
     private string? DataTitle(IEnumerable<Attributed> attributes)
-        => attributes.Where(attribute => attribute.Is(Role.Row | Role.Source) && attribute.Meant is { Frameworks: [CodeTestFrameworks.XUnit] })
+        => attributes.Where(attribute => attribute.Is(CSharpTestRoles.Row | CSharpTestRoles.Source) && attribute.Meant is { Frameworks: [CodeTestFrameworks.XUnit] })
             .Select(attribute => Given(attribute, TestDisplayName))
             .Distinct(StringComparer.Ordinal)
             .ToList() is [{ } title] ? title : null;
@@ -419,15 +428,63 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
 
     /// <summary>The attributes of <paramref name="lists"/>, each with what it means.</summary>
     private IEnumerable<Attributed> Of(SyntaxList<AttributeListSyntax> lists)
+        => lists.SelectMany(list => list.Attributes).Select(Read).OfType<Attributed>();
+
+    /// <summary>
+    /// <paramref name="attribute"/> with what it means: of a file a compiler binds, the framework's attribute the class it binds
+    /// it to is or is built on (<see cref="BoundOf"/>), and nothing where it binds it to none, each read once; of a file none
+    /// binds, by its name. <see langword="null"/> where the file is cut inside its name.
+    /// </summary>
+    private Attributed? Read(AttributeSyntax attribute)
     {
-        foreach (var attribute in lists.SelectMany(list => list.Attributes))
+        if (_read.TryGetValue(attribute, out var done))
         {
-            if (CSharpExtractor.NameOf(attribute.Name) is { } named && Short(CSharpExtractor.Plain(named.Name)) is var name)
-            {
-                yield return new Attributed(attribute, name, named.Qualifier, MeantBy(name));
-            }
+            return done;
         }
+
+        if (Written(attribute) is not ({ } name, var qualifier))
+        {
+            return _read[attribute] = null;
+        }
+
+        if (sites is null)
+        {
+            return _read[attribute] = new Attributed(attribute, name, qualifier, MeantBy(name));
+        }
+
+        // Of a file its compiler binds, one it cannot bind means nothing by its name: its binder says it a doubt of the
+        // declaration it is put on, with the compiler's own words (CSharpBinder's CannotBind).
+        return _read[attribute] = sites.Model.GetTypeInfo(attribute).Type is INamedTypeSymbol { TypeKind: not TypeKind.Error } type
+            ? BoundOf(attribute, name, type, sites.Bases) with { Class = type }
+            : new Attributed(attribute, name, null, null, Bound: true);
     }
+
+    /// <summary>
+    /// The name <paramref name="attribute"/> is written by, with no namespace, type arguments or <c>Attribute</c> at its end,
+    /// and what is written before it; <see langword="null"/> where the file is cut inside it.
+    /// </summary>
+    private static (string Name, string? Qualifier)? Written(AttributeSyntax attribute)
+        => CSharpExtractor.NameOf(attribute.Name) is { } named ? (Short(CSharpExtractor.Plain(named.Name)), named.Qualifier) : null;
+
+    /// <summary>
+    /// <paramref name="attribute"/>, which its compiler binds to <paramref name="type"/>, as the framework's attribute that class
+    /// is or is built on - each class from its own up, by its documentation id (<see cref="CSharpLibraries.TestAttributes"/>) -
+    /// named as that one is; none of theirs, by its written <paramref name="name"/>, where it is built on none.
+    /// </summary>
+    private static Attributed BoundOf(AttributeSyntax attribute, string name, INamedTypeSymbol type, CSharpBases bases)
+        => FrameworkAttributeOf(type, bases) is ({ } framework, { } meant)
+            ? new Attributed(attribute, framework, null, meant, Bound: true)
+            : new Attributed(attribute, name, null, null, Bound: true) { Id = CSharpLibraries.IdOf(type) };
+
+    /// <summary>
+    /// The name and the meaning of the framework's attribute <paramref name="type"/>, an attribute class, is or is built on,
+    /// each class from its own up, by its documentation id (<see cref="CSharpLibraries.TestAttributes"/>), as
+    /// <paramref name="bases"/> keeps each class's (<see cref="CSharpBases.FirstUp{T}"/>); none where it is built on none.
+    /// </summary>
+    private static (string? Name, Meant? Meant) FrameworkAttributeOf(INamedTypeSymbol type, CSharpBases bases)
+        => bases.FirstUp(type, CSharpLibraries.TestAttributes) is (_, var id, var said)
+            ? (Short(CSharpLibraries.ShortOf(id)), new Meant(said.Roles, said.Framework is { } framework ? [framework] : []))
+            : (null, null);
 
     /// <summary>
     /// What the attribute <paramref name="name"/> means: a framework's own by its name, and one whose class the file declares
@@ -481,51 +538,32 @@ internal sealed class CSharpMarks(CompilationUnitSyntax root, IReadOnlyList<Usin
         return bases;
     }
 
-    /// <summary><paramref name="name"/> without <c>Attribute</c> at its end, where more stands before it.</summary>
-    private static string Short(string name)
+    /// <summary><paramref name="name"/> without <c>Attribute</c> at its end, where more stands before it: as a use of the attribute may write it.</summary>
+    internal static string Short(string name)
         => name.Length > Suffix.Length && name.EndsWith(Suffix, StringComparison.Ordinal) ? name[..^Suffix.Length] : name;
 
-    /// <summary>What a framework's attribute is to a test.</summary>
-    [Flags]
-    private enum Role
-    {
-        /// <summary>One of its framework's, and nothing more that is read.</summary>
-        None = 0,
-
-        /// <summary>Its method is a test.</summary>
-        Test = 1,
-
-        /// <summary>Its method is run as several cases.</summary>
-        Cases = 2,
-
-        /// <summary>It is one of the cases itself.</summary>
-        Row = 4,
-
-        /// <summary>Its arguments name where the cases are.</summary>
-        Source = 8,
-
-        /// <summary>Its type is one whose tests are run.</summary>
-        Type = 16,
-
-        /// <summary>What carries it is run around its type's tests, or read for them.</summary>
-        Around = 32,
-
-        /// <summary>What carries it is run for the whole project.</summary>
-        Project = 64,
-    }
+    /// <summary><paramref name="name"/> with <c>Attribute</c> at its end where a use of the attribute leaves it out: the name its class has.</summary>
+    internal static string Long(string name) => name.EndsWith(Suffix, StringComparison.Ordinal) ? name : name + Suffix;
 
     /// <summary>What an attribute means: what it is to a test, and the frameworks that have one of its name.</summary>
-    private sealed record Meant(Role Role, params string[] Frameworks);
+    private sealed record Meant(CSharpTestRoles Role, params string[] Frameworks);
 
-    /// <summary>An attribute as it is written.</summary>
+    /// <summary>An attribute as it is written, or as its compiler binds it.</summary>
     /// <param name="Syntax">The attribute.</param>
-    /// <param name="Name">Its name (<see cref="NameOf"/>).</param>
-    /// <param name="Qualifier">What is written before its name.</param>
+    /// <param name="Name">Its name (<see cref="Written"/>); of one its compiler binds to a framework's, that one's.</param>
+    /// <param name="Qualifier">What is written before its name; none of one its compiler binds.</param>
     /// <param name="Meant">What it means; none where it is no framework's.</param>
-    private sealed record Attributed(AttributeSyntax Syntax, string Name, string? Qualifier, Meant? Meant)
+    /// <param name="Bound">Whether its file is one a compiler binds: what it means is then its class's, never its name's - nothing where none binds it.</param>
+    private sealed record Attributed(AttributeSyntax Syntax, string Name, string? Qualifier, Meant? Meant, bool Bound = false)
     {
+        /// <summary>The documentation id of the class its compiler binds it to, where that is no framework's; none otherwise.</summary>
+        public string? Id { get; init; }
+
+        /// <summary>The class its compiler binds it to; none where none binds it.</summary>
+        public INamedTypeSymbol? Class { get; init; }
+
         /// <summary>Whether it is <paramref name="role"/> to a test.</summary>
-        public bool Is(Role role) => Meant is not null && (Meant.Role & role) != Role.None;
+        public bool Is(CSharpTestRoles role) => Meant is not null && (Meant.Role & role) != CSharpTestRoles.None;
     }
 }
 
@@ -547,6 +585,9 @@ internal sealed class CSharpTypeMarks
     /// <summary>Whether its framework may fill its type parameters.</summary>
     public bool Closed { get; set; }
 
+    /// <summary>Of a type its compiler binds, whether a fixture attribute it bears, its own or one it inherits, says the types its type parameters are filled with: read once of its parts; null till read.</summary>
+    public bool? Filled { get; set; }
+
     /// <summary>Whether an attribute marks it a type whose tests are run.</summary>
     public bool Test { get; set; }
 
@@ -555,9 +596,6 @@ internal sealed class CSharpTypeMarks
 
     /// <summary>Whether it is run for the whole project.</summary>
     public bool WithProject { get; set; }
-
-    /// <summary>Whether an attribute hands it to code that does not name it.</summary>
-    public bool Found { get; set; }
 
     /// <summary>The tags it puts on each of its tests.</summary>
     public CarriedTags Tags { get; set; } = CarriedTags.None;
@@ -577,9 +615,7 @@ internal sealed class CSharpTypeMarks
         {
             Test = Test,
             RunsNone = Abstract || (Static && !Partial && !HoldsTest) || (Open && !Closed),
-            Unmade = Abstract || Static,
             WithProject = WithProject,
-            Found = Found && !Test && !HoldsTest && !WithProject,
         };
     }
 

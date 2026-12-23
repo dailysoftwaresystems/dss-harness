@@ -13,7 +13,7 @@
 # the units its plan names (tests) and those its builder adds in its answer, with every test a review
 # names for it, kept under the key its use gives it (testsKey) before they run, joined to what that
 # key kept - a redo's and an undo's too; both, the two together. The round's gate reads
-# that record. Where nothing is to run - its changes reach no test and leave none in doubt, or it
+# that record. Where nothing is to run - its changes reach no test and it is named no unit, or it
 # names none (noTests) - its verify is skipped, saying why, and its review is asked to judge each
 # change that reaches no test. The prompt its builder is
 # asked with and the name a machine step's failure goes to are handed the same way:
@@ -58,7 +58,7 @@ inputs:
     description: What the item is part of, which its builder reads, and redo and undo with it - in a round the plan's summary of what it set out to do, and for a way to split tests its own; absent where the recovery uses the pipeline, whose remedy reads the diagnosis instead, for a failure the recovery puts right may come before anything is planned.
   - name: testsKey
     required: true
-    description: What the item's entry in the run's record of affected tests is called - the item's name where a round builds it, one of its own everywhere else. Under affectedFrom named it is the key the item's units are kept under, so a redo of the item replaces its entry, an undo removes it and no units stand over another item's; otherwise the entry is kept under the item itself, merged and never smaller, and this names it for a reader.
+    description: What the item's entry in the run's record of affected tests is called - the item's name where a round builds it, one of its own everywhere else. Under affectedFrom named it is the key the item's units are kept under, so a redo's and an undo's units join its entry - an undo is still the item's change - and no item's units ever join another's; otherwise the entry is kept under the item itself, merged and never smaller, and this names it for a reader.
   - name: affectedFrom
     kind: value
     required: true
@@ -92,7 +92,7 @@ steps:
     type: reason
     agent: implementer
     tier: balanced
-    effort: xhigh
+    effort: high
     access: write
     in: item-agent
     writes: 'input.item.ownedPaths'
@@ -100,6 +100,7 @@ steps:
     retries: 3
     backoffSeconds: 30
     onFailure: pause
+    filesIssues: true
     onPreExisting: triage-pre-existing-issue
     prompt: '{input.implementPrompt}'
     outputs: schemas/implement.schema.json
@@ -107,7 +108,7 @@ steps:
     type: reason
     agent: implementer
     tier: balanced
-    effort: xhigh
+    effort: high
     access: write
     in: item-agent
     writes: 'input.item.ownedPaths'
@@ -115,6 +116,7 @@ steps:
     retries: 3
     backoffSeconds: 30
     onFailure: pause
+    filesIssues: true
     onPreExisting: triage-pre-existing-issue
     prompt: prompts/redo.md
     outputs: schemas/implement.schema.json
@@ -122,7 +124,7 @@ steps:
     type: reason
     agent: implementer
     tier: balanced
-    effort: xhigh
+    effort: high
     access: write
     in: item-agent
     writes: 'input.item.ownedPaths'
@@ -130,6 +132,7 @@ steps:
     retries: 3
     backoffSeconds: 30
     onFailure: pause
+    filesIssues: true
     onPreExisting: triage-pre-existing-issue
     prompt: prompts/undo.md
     outputs: schemas/implement.schema.json
@@ -193,7 +196,6 @@ steps:
     in: item-agent
     classes: 'input.item.classes'
     record: 'implement.latest.closure'
-    arms: 'implement.latest.arms'
     base: '{input.orient.startCommit}'
     dependsOn: [verify, mend]
     when: "(item-blocked.answer ?? 'continue') != 'skip'"
@@ -234,8 +236,6 @@ steps:
     type: fold
     of: item-agent
     within: 'input.item.ownedPaths'
-    allow:
-      new: 'implement.latest.newRows'
     answers:
       foldNewRows: allow
       foldTwoChanges: merge
@@ -281,6 +281,7 @@ steps:
     steps:
       - name: balance
         type: anchor-balance
+        letWaiting: true
         base: '{input.orient.startCommit}'
         rows: 'fold.rows'
       - name: citations
@@ -322,14 +323,14 @@ steps:
     dependsOn: [checkpoint]
     when: 'input.orient.hasRemote'
     onFailure: '{input.failTo}'
-  # The item's own arms - those its builder's answer lists, which each class-closure check holds to the arms its record
-  # names, and none where it lists none - swept on a copy of the commit its fold landed as, never the main tree as it
+  # The item's own arms - those the record its newest class-closure check judged names, and none where it names none -
+  # swept on a copy of the commit its fold landed as, never the main tree as it
   # moves, beside the review, holding no tree: the checkpoint and its push are done, no other item waits for this, and
   # only the item's own release waits for its arms to stand.
   - name: item-arms
     type: check-mutations
     pending: true
-    arms: 'implement.latest.arms'
+    arms: 'run.itemArms'
     base: item
     dependsOn: [checkpoint-push]
     when: "input.orient.hasLegs && input.orient.hasMutations && (item-blocked.answer ?? 'continue') != 'skip'"
@@ -391,7 +392,6 @@ steps:
         in: item-agent
         classes: 'input.item.classes'
         record: 'implement.latest.closure'
-        arms: 'implement.latest.arms'
         base: '{input.orient.startCommit}'
         dependsOn: [rearm-work, rearm-verify, rearm-mend]
         onFailure: '{input.failTo}'
@@ -431,8 +431,6 @@ steps:
         type: fold
         of: item-agent
         within: 'input.item.ownedPaths'
-        allow:
-          new: 'implement.latest.newRows'
         answers:
           foldNewRows: allow
           foldTwoChanges: merge
@@ -477,6 +475,7 @@ steps:
         steps:
           - name: balance
             type: anchor-balance
+            letWaiting: true
             base: '{input.orient.startCommit}'
             rows: 'rearm-fold.rows'
           - name: citations
@@ -543,11 +542,24 @@ steps:
       loopBound: accept
     onFailure: '{input.failTo}'
     steps:
+      # What each aspect reads this round, told with no model: the whole in the first round, and in a later one
+      # what changed since that aspect last read it, asked only of the aspects that reported what the rework
+      # answers or that the change is of. A later round starts no scope agent: the change itself says it.
+      - name: review-delta
+        type: review-delta
+        review: review
+        within: 'input.item.ownedPaths'
+        findings: 'previous.review.findings'
+        classes: 'input.item.classes'
+        record: 'implement.latest.closure'
+        onFailure: '{input.failTo}'
       - name: review-scope
+        dependsOn: [review-delta]
+        when: 'review-delta.first'
         type: reason
         agent: review-scope
         tier: fast
-        effort: low
+        effort: medium
         retries: 3
         backoffSeconds: 30
         onFailure: pause
@@ -557,7 +569,7 @@ steps:
         prompt: prompts/review-scope.md
         outputs: schemas/review-scope.schema.json
       - name: review
-        dependsOn: [review-scope]
+        dependsOn: [review-delta, review-scope]
         gather: [findings]
         onFailure: '{input.failTo}'
         steps:
@@ -565,8 +577,9 @@ steps:
             type: reason
             agent: reviewer-correctness
             tier: high
-            effort: xhigh
+            effort: high
             independent: true
+            when: "any(review-delta.aspects, it == 'correctness')"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -578,9 +591,9 @@ steps:
             type: reason
             agent: reviewer-errors
             tier: high
-            effort: xhigh
+            effort: high
             independent: true
-            when: 'review-scope.errors'
+            when: "any(review-delta.aspects, it == 'errors') && (review-scope.errors ?? true)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -592,9 +605,9 @@ steps:
             type: reason
             agent: reviewer-tests
             tier: high
-            effort: xhigh
+            effort: high
             independent: true
-            when: 'review-scope.tests'
+            when: "any(review-delta.aspects, it == 'tests') && (review-scope.tests ?? true)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -608,7 +621,7 @@ steps:
             tier: balanced
             effort: high
             independent: true
-            when: 'review-scope.types'
+            when: "any(review-delta.aspects, it == 'types') && (review-scope.types ?? true)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -622,7 +635,7 @@ steps:
             tier: balanced
             effort: high
             independent: true
-            when: 'review-scope.comments'
+            when: "any(review-delta.aspects, it == 'comments') && (review-scope.comments ?? true)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -636,7 +649,7 @@ steps:
             tier: balanced
             effort: high
             independent: true
-            when: 'review-scope.simplicity'
+            when: "any(review-delta.aspects, it == 'simplicity') && (review-scope.simplicity ?? true)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -645,16 +658,17 @@ steps:
             prompt: prompts/review.md
             outputs: schemas/review.schema.json
           # The closure reviewer runs wherever the item has classes, never gated by
-          # review-scope: it judges the record against the data itself, measures cells
+          # review-scope - and in a later round where a class was reopened, or a home or
+          # a site of one changed: it judges the record against the data itself, measures cells
           # of the universe, and classes every finding of the round reopened or
           # introduced as the rest do.
           - name: closure
             type: reason
             agent: reviewer-closure
             tier: high
-            effort: xhigh
+            effort: high
             independent: true
-            when: '!empty(input.item.classes)'
+            when: "!empty(input.item.classes) && any(review-delta.aspects, it == 'closure')"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -717,7 +731,6 @@ steps:
             in: item-agent
             classes: 'input.item.classes'
             record: 'implement.latest.closure'
-            arms: 'implement.latest.arms'
             base: '{input.orient.startCommit}'
             dependsOn: [rework, reverify, remend]
             onFailure: '{input.failTo}'
@@ -757,8 +770,6 @@ steps:
             type: fold
             of: item-agent
             within: 'input.item.ownedPaths'
-            allow:
-              new: 'implement.latest.newRows'
             answers:
               foldNewRows: allow
               foldTwoChanges: merge
@@ -803,6 +814,7 @@ steps:
             steps:
               - name: balance
                 type: anchor-balance
+                letWaiting: true
                 base: '{input.orient.startCommit}'
                 rows: 'refold.rows'
               - name: citations
@@ -852,8 +864,6 @@ steps:
     type: delete-agent
     of: item-agent
     within: 'input.item.ownedPaths'
-    allow:
-      new: 'implement.latest.newRows'
     answers:
       foldNewRows: allow
       foldTwoChanges: merge

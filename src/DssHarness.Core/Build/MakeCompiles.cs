@@ -77,7 +77,7 @@ internal static class MakeCompiles
             .OfType<string>())];
 
         IEnumerable<string> Values(string file)
-            => !fileSystem.FileExists(file) ? []
+            => !fileSystem.IsFileOrUnlooked(file) ? []
                 : Makes.Match(fileSystem.ReadAllText(file)) is { Success: true } makes ? ValuesIn(makes)
                 : throw new IOException($"'{file}' does not name what is made as it is known to");
     }
@@ -92,12 +92,12 @@ internal static class MakeCompiles
         var fromTop = IncludeSearch.WholeFrom(Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory)));
         var steps = TargetsIn(fileSystem, directory)
             .Select(target => Path.Combine(target, RulesFileName))
-            .Where(fileSystem.FileExists)
+            .Where(fileSystem.IsFileOrUnlooked)
             .SelectMany(rules => Rules(fileSystem.ReadAllText(rules)))
             .ToList();
         var configured = Path.Combine(directory, CMakeBuilds.OwnDirectoryName, ConfiguredFileName);
 
-        if (fileSystem.FileExists(configured))
+        if (fileSystem.IsFileOrUnlooked(configured))
         {
             steps.Add(new(
                 [Path.Combine(directory, "Makefile")],
@@ -138,7 +138,7 @@ internal static class MakeCompiles
         return TargetsIn(fileSystem, directory)
             .Where(target => Path.GetFileName(target) == kept)
             .Select(target => Path.Combine(target, RulesFileName))
-            .Where(fileSystem.FileExists)
+            .Where(fileSystem.IsFileOrUnlooked)
             .Select(rules => Lines(fileSystem.ReadAllText(rules))
                 .SkipWhile(line => line[0] == '\t' || !line.Split(':')[0].EndsWith(name, StringComparison.Ordinal))
                 .SkipWhile(line => line[0] != '\t')
@@ -167,7 +167,7 @@ internal static class MakeCompiles
 
         return [.. TargetsIn(fileSystem, directory)
             .Select(target => Path.Combine(target, InfoFileName))
-            .Where(fileSystem.FileExists)
+            .Where(fileSystem.IsFileOrUnlooked)
             .SelectMany(Of)];
 
         IEnumerable<CompileRead> Of(string info)
@@ -236,7 +236,7 @@ internal static class MakeCompiles
             var found = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             List<string>? of = null;
 
-            foreach (var line in fileSystem.FileExists(file) ? Lines(fileSystem.ReadAllText(file)).Where(line => line[0] != '#') : [])
+            foreach (var line in fileSystem.IsFileOrUnlooked(file) ? Lines(fileSystem.ReadAllText(file)).Where(line => line[0] != '#') : [])
             {
                 if (line[0] == ' ')
                 {
@@ -259,7 +259,7 @@ internal static class MakeCompiles
             return string
                 .Join('\n', Lines(fileSystem.ReadAllText(Path.Combine(target, RulesFileName)))
                     .Where(line => line[0] is '\t' or ' ')
-                    .Concat(fileSystem.FileExists(flags) ? Lines(fileSystem.ReadAllText(flags)).Where(line => line[0] != '#') : []))
+                    .Concat(fileSystem.IsFileOrUnlooked(flags) ? Lines(fileSystem.ReadAllText(flags)).Where(line => line[0] != '#') : []))
                 .Replace("$$", "$", StringComparison.Ordinal);
         }
     }
@@ -272,7 +272,7 @@ internal static class MakeCompiles
 
         var targets = Path.Combine(directory, CMakeBuilds.OwnDirectoryName, CMakeBuilds.TargetsFileName);
 
-        return fileSystem.FileExists(targets)
+        return fileSystem.IsFileOrUnlooked(targets)
             ? Lines(fileSystem.ReadAllText(targets)).Select(target => SpeltPath.WholeOrThrow(target, directory))
             : [];
     }

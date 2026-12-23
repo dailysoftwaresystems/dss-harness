@@ -13,7 +13,8 @@ namespace DssHarness.Core.FileSystem;
 /// put in place since would answer for: Windows by <c>GetFinalPathNameByHandleW</c>, its device prefix taken off; Linux by
 /// the link <c>/proc/self/fd/&lt;descriptor&gt;</c>, its removal mark taken off (<see cref="ProcessKernel.Unmarked"/>);
 /// macOS by libproc's <c>proc_pidfdinfo</c>, the path the kernel keeps for the descriptor's vnode. The one reader of it,
-/// behind <see cref="IFileSystem.FinalPathOf"/>.
+/// behind <see cref="IFileSystem.FinalPathOf"/>: what it reads is taken only once it is checked to name what is open
+/// (<see cref="HeldDirectory.Named"/>), as macOS names a path deeper than it keeps by its last names alone.
 /// </summary>
 /// <remarks>
 /// On macOS <c>fcntl(F_GETPATH)</c> answers the same path, but <c>fcntl</c> takes its third argument as a C variadic one,
@@ -39,12 +40,17 @@ internal static class OpenedFiles
 
     /// <summary>The whole path of the file <paramref name="handle"/> holds, as this system names it.</summary>
     /// <param name="handle">An open file's handle.</param>
-    /// <exception cref="IOException">The system would not name it, or named no file.</exception>
-    public static string FinalPath(SafeFileHandle handle)
+    /// <param name="path">The path it was opened by, which a refusal names.</param>
+    /// <exception cref="IOException">
+    /// The system would not name it - on Windows in its own words, naming <paramref name="path"/>, and never of a type that
+    /// says nothing is there, for what is open is (<see cref="Win32Files.FailedHeld"/>) - or named no file.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">Windows would not name it to this process.</exception>
+    public static string FinalPath(SafeFileHandle handle, string path)
     {
         ArgumentNullException.ThrowIfNull(handle);
 
-        var named = OperatingSystem.IsWindows() ? OnWindows(handle)
+        var named = OperatingSystem.IsWindows() ? OnWindows(handle, path)
             : OperatingSystem.IsMacOS() ? OnMacOs(handle)
             : OnLinux(handle);
 
@@ -55,39 +61,128 @@ internal static class OpenedFiles
 
     /// <summary>
     /// The whole path of the directory or the file at <paramref name="path"/>, every link followed, as the system names it
-    /// opened to read nothing: Windows by a handle with backup semantics, which a directory takes, sharing every access so
-    /// nothing it holds is kept from anyone; macOS by a descriptor for events alone (<see cref="UnixFiles.OpenToName"/>).
-    /// Each takes a name under spellings of its own - another letter case, a short name, an accent written apart from its
-    /// letter - which only the system tells. Linux takes a name as it is, so there it is where its links lead.
+    /// opened to read nothing of what it holds: Windows by a handle with backup semantics, which a directory takes, to read
+    /// its attributes alone, sharing every access so nothing it holds is kept from anyone; macOS by a descriptor for events
+    /// alone (<see cref="UnixFiles.OpenToName"/>) - the name asked through <paramref name="native"/>, and taken only once it
+    /// is checked to name what was opened (<see cref="HeldDirectory.OpenedName"/>). Each takes a name under spellings of its
+    /// own - another letter case, a short name, an accent written apart from its letter - which only the system tells. Linux
+    /// takes a name as it is, so there it is where its links lead.
     /// </summary>
-    /// <param name="path">The directory or the file, absolute.</param>
-    /// <exception cref="IOException">It could not be opened, or the system would not name it.</exception>
+    /// <param name="native">How the name is asked and checked: this system's own, or what a test stands in for it.</param>
+    /// <param name="path">The directory or the file, whole (<see cref="Whole"/>).</param>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is no whole path, so nothing is opened (<see cref="NotWhole"/>).</exception>
+    /// <exception cref="IOException">It could not be opened, the system would not name it, or the name it gives does not name it.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
-    public static string FinalPathAt(string path)
+    public static string FinalPathAt(IHeldNative native, string path)
     {
+        ArgumentNullException.ThrowIfNull(native);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var whole = Whole(path);
 
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
         {
-            return LinkPaths.Resolve(path);
+            return LinkPaths.Resolve(whole);
         }
 
-        using var handle = OperatingSystem.IsWindows() ? OpenToName(path) : UnixFiles.OpenToName(path);
+        using var handle = OperatingSystem.IsWindows() ? OpenToName(whole) : UnixFiles.OpenToName(whole);
 
-        return FinalPath(handle);
+        return HeldDirectory.OpenedName(native, handle, path);
     }
 
-    /// <summary>A handle of what is at <paramref name="path"/>, every link followed, which reads nothing of it.</summary>
+    /// <summary>
+    /// Where the directory or the file at <paramref name="path"/> stands as the system opens it by that whole path - every
+    /// link followed as the system follows it, and on Windows past a folder on the way this process may not open, which the
+    /// system passes where the account may bypass traverse checking, as it passes one to start a program found there - by
+    /// the name the system gives what it opened (<see cref="FinalPath"/>), never walked back by name as
+    /// <see cref="FinalPathAt"/> takes one, which such a folder would stop. Opened on every system, to read nothing of it:
+    /// Windows by a handle with backup semantics, macOS and Linux by a descriptor that only names it
+    /// (<see cref="UnixFiles.OpenToName"/>) - on Linux too, where <see cref="FinalPathAt"/> opens nothing and follows the
+    /// name's links as it is spelt, so there it is the system's open that says where a place stands, and its descriptor's
+    /// link that names it. Null where the system opens nothing there: nothing is at it, or a directory on its way is none. One
+    /// this process may not open is there, and where it stands cannot be told: raised, never answered as nothing there.
+    /// </summary>
+    /// <param name="path">The directory or the file, whole (<see cref="Whole"/>).</param>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is no whole path, so nothing is opened (<see cref="NotWhole"/>).</exception>
+    /// <exception cref="IOException">It is there and could not be opened, or the system would not name it.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    public static string? OpensAt(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var whole = Whole(path);
+        SafeFileHandle handle;
+
+        try
+        {
+            handle = OperatingSystem.IsWindows() ? OpenToName(whole) : UnixFiles.OpenToName(whole);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        using (handle)
+        {
+            return FinalPath(handle, whole);
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/>, where it is whole on this system (<see cref="Path.IsPathFullyQualified(string)"/>); refused
+    /// where it is not (<see cref="NotWhole"/>). The one test every opener of a place asks before the system is asked
+    /// anything of it.
+    /// </summary>
+    /// <param name="path">The path, as it is spelt.</param>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is no whole path.</exception>
+    internal static string Whole(string path) => Path.IsPathFullyQualified(path) ? path : throw NotWhole(path);
+
+    /// <summary>
+    /// The refusal of <paramref name="path"/>, no whole path, by an opener of a place: an argument no caller may give, for
+    /// the system reads such a path against whatever directory is current - on Windows a drive's letter and colon alone as
+    /// the directory current on that drive, and <c>\x</c> on the current drive - so which place it opens depends on where a
+    /// process happens to stand, and nothing is opened by it (<see cref="NeverOpened"/>).
+    /// </summary>
+    /// <param name="path">The path, as it is spelt.</param>
+    internal static ArgumentException NotWhole(string path) => new(NeverOpened(path), nameof(path));
+
+    /// <summary>
+    /// Why <paramref name="path"/>, no whole path, is never opened: the one saying of it, which the refusal of such a path
+    /// (<see cref="NotWhole"/>) and every reader that tells a place opened by one as untold say alike.
+    /// </summary>
+    /// <param name="path">The path, as it is spelt.</param>
+    internal static string NeverOpened(string path)
+        => $"'{path}' is no whole path, which is read against whatever directory is current, so it is never opened";
+
+    /// <summary>
+    /// A handle of what is at <paramref name="path"/>, every link followed, which reads nothing of it but what tells it from
+    /// every other; where Windows will not open it, raised as the runtime's own file calls raise its error
+    /// (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>), so a place with nothing at it - ERROR_FILE_NOT_FOUND, or ERROR_PATH_NOT_FOUND for a
+    /// directory on its way, a link there leading where nothing is among them - is told apart from one that is there and
+    /// will not open.
+    /// </summary>
     [SupportedOSPlatform("windows")]
     private static SafeFileHandle OpenToName(string path)
     {
-        var handle = CreateFileW(path, 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        var handle = CreateFileW(path, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
 
-        return handle.IsInvalid ? throw new IOException($"Windows would not open '{path}'", new Win32Exception(Marshal.GetLastPInvokeError())) : handle;
+        if (!handle.IsInvalid)
+        {
+            return handle;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+
+        handle.Dispose();
+
+        throw Win32Files.Failed(error, path, CancellationToken.None);
     }
 
     /// <summary>FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE.</summary>
     private const uint ShareAll = 7;
+
+    /// <summary>FILE_READ_ATTRIBUTES: what reads what tells a file from every other, and nothing of what it holds.</summary>
+    private const uint ReadAttributes = 0x80;
 
     /// <summary>OPEN_EXISTING.</summary>
     private const uint OpenExisting = 3;
@@ -101,17 +196,33 @@ internal static class OpenedFiles
 
     /// <summary>The path Windows names the file by, every link followed, without its device prefix.</summary>
     [SupportedOSPlatform("windows")]
-    private static string OnWindows(SafeFileHandle handle)
+    private static string OnWindows(SafeFileHandle handle, string path)
+        => NamedByWindows(path, buffer => GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, NormalizedDosName) is > 0 and var length
+            ? (length, 0)
+            : (0, Marshal.GetLastPInvokeError()));
+
+    /// <summary>
+    /// <see cref="OnWindows"/>, the name asked through <paramref name="ask"/> - which fills the room it is handed and answers
+    /// how long the name is, or 0 and the error Windows gave - a test's where it stands in for Windows' own.
+    /// </summary>
+    /// <param name="path">The path the file was opened by, which a refusal names.</param>
+    /// <param name="ask">Asks the name.</param>
+    /// <exception cref="IOException">Windows would not name it: as on a volume with no drive letter, which says nothing of whether the file is there.</exception>
+    /// <exception cref="UnauthorizedAccessException">Windows would not name it to this process.</exception>
+    [SupportedOSPlatform("windows")]
+    internal static string NamedByWindows(string path, Func<char[], (uint Length, int Error)> ask)
     {
+        ArgumentNullException.ThrowIfNull(ask);
+
         var buffer = new char[512];
 
         while (true)
         {
-            var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, NormalizedDosName);
+            var (length, error) = ask(buffer);
 
             if (length == 0)
             {
-                throw new IOException("Windows would not name the open file", new Win32Exception(Marshal.GetLastPInvokeError()));
+                throw Win32Files.FailedHeld(error, path);
             }
 
             // Too short, it answers the room the path needs, its NUL counted; else the path's length, without it.

@@ -11,7 +11,7 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Git;
 
 /// <summary>
-/// What a run's steps publish with (part 04's <c>IGitPublisher</c>), each over one command of a closed list
+/// What a run's steps publish with, each over one command of a closed list
 /// (<see cref="PublisherCommands"/>): a commit's staging, by explicit path in chunks and never <c>git add -A</c>; its one
 /// <c>git commit</c>; the unstaging of what it staged and did not commit; a push of one commit to one branch, never
 /// forced; and the pull request of a branch, found where it is open and opened where it is not. Each path is read
@@ -207,7 +207,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
 
         if (!result.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git did not commit: {result.FailureMessage}");
+            throw new HarnessException(HarnessExit.CommandFailed, $"git did not commit: {result.FailureSentence}");
         }
 
         return await git.ResolveCommitAsync(tree, "HEAD", cancellationToken).ConfigureAwait(false)
@@ -253,7 +253,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
         {
             var refused = line is [_, _, var summary, ..] ? $"{summary.Trim()} - " : string.Empty;
 
-            throw new HarnessException(HarnessExit.CommandFailed, $"git did not push {commit} to {remote}'s '{branch}': {refused}{result.FailureMessage}");
+            throw new HarnessException(HarnessExit.CommandFailed, $"git did not push {commit} to {remote}'s '{branch}': {refused}{result.FailureSentence}");
         }
 
         return line is null
@@ -314,7 +314,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"{GhProcess.Executable} answered something that is no list of pull requests open from '{target.Head}': {exception.Message}");
+            throw new HarnessException(HarnessExit.CommandFailed, $"{GhProcess.Executable} answered something that is no list of pull requests open from '{target.Head}': {ReportText.Sentence(exception.Message)}");
         }
 
         static GitPullRequest Read(JsonElement entry) => new(entry.GetProperty("number").GetInt64(), entry.GetProperty("url").GetString() ?? throw new FormatException("a pull request without its address"));
@@ -342,7 +342,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
             late: $"so whether a pull request was opened from '{target.Head}' to '{target.Base}' is not known").ConfigureAwait(false);
 
         // The tool says the address of what it opened, on its last line.
-        var address = said.Split('\n').Select(line => line.Trim()).LastOrDefault(line => line.Length > 0) ?? string.Empty;
+        var address = LineSplitter.LinesOf(said).Select(line => line.Trim()).LastOrDefault(line => line.Length > 0) ?? string.Empty;
 
         return PullRequestAddress.Match(address) is { Success: true } match
             ? new GitPullRequest(long.Parse(match.Groups["number"].Value, CultureInfo.InvariantCulture), address)
@@ -412,7 +412,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
 
             if (!result.Succeeded)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git could not {what} {ReportText.Counted(batch.Count, "path")}: {result.FailureMessage}");
+                throw new HarnessException(HarnessExit.CommandFailed, $"git could not {what} {ReportText.Counted(batch.Count, "path")}: {result.FailureSentence}");
             }
         }
     }

@@ -102,6 +102,9 @@ internal sealed class RazorAffectedFixture : AffectedCodeFixture
 internal sealed class CAffectedFixture : AffectedCodeFixture
 {
     /// <inheritdoc/>
+    protected override bool Binds => true;
+
+    /// <inheritdoc/>
     public override string Language => "c";
 
     /// <inheritdoc/>
@@ -174,6 +177,9 @@ internal sealed class CAffectedFixture : AffectedCodeFixture
 internal sealed class CppAffectedFixture : AffectedCodeFixture
 {
     /// <inheritdoc/>
+    protected override bool Binds => true;
+
+    /// <inheritdoc/>
     public override string Language => "cpp";
 
     /// <inheritdoc/>
@@ -236,6 +242,9 @@ internal sealed class CppAffectedFixture : AffectedCodeFixture
 internal sealed class JavaScriptAffectedFixture : AffectedCodeFixture
 {
     /// <inheritdoc/>
+    protected override bool Binds => true;
+
+    /// <inheritdoc/>
     public override string Language => "javascript";
 
     /// <inheritdoc/>
@@ -252,6 +261,9 @@ internal sealed class JavaScriptAffectedFixture : AffectedCodeFixture
 internal sealed class TypeScriptAffectedFixture : AffectedCodeFixture
 {
     /// <inheritdoc/>
+    protected override bool Binds => true;
+
+    /// <inheritdoc/>
     public override string Language => "typescript";
 
     /// <inheritdoc/>
@@ -267,6 +279,9 @@ internal sealed class TypeScriptAffectedFixture : AffectedCodeFixture
 /// <summary>What a Vue component reads, by the JavaScript test that mounts it: a component for each way.</summary>
 internal sealed class VueAffectedFixture : AffectedCodeFixture
 {
+    /// <inheritdoc/>
+    protected override bool Binds => true;
+
     /// <inheritdoc/>
     public override string Language => "vue";
 

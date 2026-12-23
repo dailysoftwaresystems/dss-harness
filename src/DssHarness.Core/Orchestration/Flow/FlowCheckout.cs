@@ -1,5 +1,6 @@
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -149,9 +150,10 @@ public sealed record FlowCheckout(
     /// <param name="gitClient">Git.</param>
     /// <param name="root">The main checkout's root.</param>
     /// <param name="definition">The workflow the run runs, whose <c>push</c> step may name the remote.</param>
+    /// <param name="platform">The system git runs on, which says how it reads the remote's address (<see cref="GitRemotes.ForgeAddress"/>).</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
     /// <exception cref="HarnessException">Git could not answer (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public static async Task<FlowCheckout> ReadAsync(IGitClient gitClient, string root, WorkflowDefinition definition, CancellationToken cancellationToken)
+    public static async Task<FlowCheckout> ReadAsync(IGitClient gitClient, string root, WorkflowDefinition definition, IHostPlatform platform, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
@@ -163,7 +165,7 @@ public sealed record FlowCheckout(
         var status = await gitClient.ReadStatusAsync(root, cancellationToken).ConfigureAwait(false);
         var remotes = await gitClient.ListRemotesAsync(root, cancellationToken).ConfigureAwait(false);
 
-        var named = WorkflowFiles.Steps(definition).Select(entry => entry.Step).FirstOrDefault(step => step.Type == "push" && step.Remote is not null)?.Remote;
+        var named = PushRemoteOf(definition);
         var tracked = branch is null ? null : await gitClient.TrackedRemoteAsync(root, branch, cancellationToken).ConfigureAwait(false);
         // A branch may track a branch of this repository itself ('.'), which is no remote a pull request is opened on.
         var remote = named
@@ -180,7 +182,7 @@ public sealed record FlowCheckout(
                 remoteDefault = reference.StartsWith(remote + "/", StringComparison.Ordinal) ? reference[(remote.Length + 1)..] : reference;
             }
 
-            forge = GitRemotes.ForgeAddress(await gitClient.UrlAsync(root, remote, cancellationToken).ConfigureAwait(false));
+            forge = GitRemotes.ForgeAddress(await gitClient.UrlAsync(root, remote, cancellationToken).ConfigureAwait(false), platform);
         }
 
         return new FlowCheckout(
@@ -194,4 +196,13 @@ public sealed record FlowCheckout(
             remoteDefault,
             forge);
     }
+
+    /// <summary>
+    /// The remote the first <c>push</c> step of <paramref name="definition"/> that names one names, in walk order; null where
+    /// none does: found among the steps of that type (<see cref="FlowScope.Tree.OfType"/>), so a step's start reads it from
+    /// the push steps alone, never by a walk of the definition.
+    /// </summary>
+    /// <param name="definition">The workflow the run runs.</param>
+    internal static string? PushRemoteOf(WorkflowDefinition definition)
+        => FlowScope.Of(definition).OfType("push").Select(placed => placed.Step.Remote).FirstOrDefault(remote => remote is not null);
 }

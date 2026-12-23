@@ -16,7 +16,9 @@ namespace DssHarness.Core.Repository;
 /// run. What a context's every load asks of git - the tree's top, the repository's worktrees, the main checkout's git
 /// directory, an agent's repository's mark - and what the worktree services ask of where a tree keeps its things is then
 /// asked once per tree, never at every layer a step's work passes through; the configuration is read where it always is
-/// (<see cref="HarnessContextLoader"/>), for it is the tree's file.
+/// (<see cref="HarnessContextLoader"/>), for it is the tree's file. A command holds its own the same way, for as long as it
+/// runs (<see cref="BeginCommand"/>), where no session stands in its place: what it asked of a tree to load it, it does not
+/// ask again to check it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,7 +31,7 @@ namespace DssHarness.Core.Repository;
 /// </para>
 /// <para>
 /// A fact is served only while the root it was kept for still holds its own <c>.git</c>
-/// (<see cref="WorktreeInspector.HoldsOwnGit"/>), looked at as it is served: a <c>.git</c> taken away by anything but that
+/// (<see cref="WorktreeInspector.HoldsOwnGitOrUnlooked"/>), looked at as it is served: a <c>.git</c> taken away by anything but that
 /// owner - a person, another command - leaves a directory git answers for by whatever repository encloses it, and the
 /// fact is dropped, so the asking finds what the directory is now, and finds it anew should a <c>.git</c> be put back.
 /// </para>
@@ -50,32 +52,58 @@ public sealed class SessionTrees
         _agents = new ConcurrentDictionary<string, AgentRepositoryMark>(byRoot);
     }
 
+    private static readonly AsyncLocal<CommandScope?> Command = new();
+
     /// <summary>
-    /// The session's own, the calling work's (<see cref="EngineSession.Of{T}"/>); null outside a session. Its trees are kept
+    /// Holds where the trees of the command that follows in the calling flow are, for that work and every task it starts,
+    /// until it is disposed: the one owner of a command's life begins it (<see cref="Application.CommandSession"/>). A
+    /// command another serves, as the host's agent serves a request, holds its own.
+    /// </summary>
+    public static IDisposable BeginCommand()
+    {
+        var scope = new CommandScope();
+        Command.Value = scope;
+
+        return scope;
+    }
+
+    private static SessionTrees? OfCommand() => Command.Value?.Trees;
+
+    /// <summary>What <see cref="BeginCommand"/> began: a command's trees until it ends, and none after.</summary>
+    private sealed class CommandScope : IDisposable
+    {
+        private SessionTrees? _trees = new();
+
+        public SessionTrees? Trees => Volatile.Read(ref _trees);
+
+        public void Dispose() => Volatile.Write(ref _trees, null);
+    }
+
+    /// <summary>
+    /// The session's own, the calling work's (<see cref="EngineSession.Of{T}"/>), or its command's outside a session
+    /// (<see cref="BeginCommand"/>); null outside both. Its trees are kept
     /// by the one rule of whether two paths are one place (<see cref="PathCase.Comparer"/>), as every place the
     /// tool tells apart is.
     /// </summary>
     public static SessionTrees? OfSession()
-        => EngineSession.Of(() => new SessionTrees());
+        => EngineSession.Of(() => new SessionTrees()) ?? OfCommand();
 
     /// <summary>
-    /// Drops everything the calling work's session knows of a tree at <paramref name="path"/> or below it: the tree there is
-    /// being made, deleted or made again. Nothing outside a session.
+    /// Drops everything the calling work's session, and the command it runs in, know of a tree at <paramref name="path"/> or
+    /// below it: the tree there is being made, deleted or made again. Nothing outside both.
     /// </summary>
     /// <param name="path">The tree's path.</param>
     public static void Forget(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        if (OfSession() is not { } known)
+        foreach (var known in new[] { OfSession(), OfCommand() }.OfType<SessionTrees>().Distinct())
         {
-            return;
+            known.Drop(known._layouts, path);
+            known.Drop(known._locations, path);
+            known.Drop(known._objects, path);
+            known.Drop(known._agents, path);
         }
-
-        known.Drop(known._layouts, path);
-        known.Drop(known._locations, path);
-        known.Drop(known._objects, path);
-        known.Drop(known._agents, path);
     }
 
     /// <summary>
@@ -192,6 +220,24 @@ public sealed class SessionTrees
     public bool IsMainCheckout(string directory, IFileSystem fileSystem)
         => Find(directory, fileSystem) is { } layout && PathContainment.AreSame(layout.RepositoryRoot, layout.MainCheckoutRoot, PathCase.Compared);
 
+    /// <summary>
+    /// The layout of the agent's tree whose root is <paramref name="directory"/>, made of what the session was told of it
+    /// already, git asked nothing: its mark, lent by a main checkout the session located (<see cref="LentMarkOf"/>), and its
+    /// git directory, asked at that root (<see cref="LocationAsync"/>) and named <c>.git</c> beneath it, whose directory above
+    /// is the root as git spells it. Null where the session lacks any of them.
+    /// </summary>
+    /// <param name="directory">The directory a location starts from.</param>
+    /// <param name="fileSystem">Looks for the roots' <c>.git</c>.</param>
+    public HarnessLayout? AgentTreeOf(string directory, IFileSystem fileSystem)
+        => LentMarkOf(directory, fileSystem) is { } lent
+            && IsMainCheckout(lent.MainCheckout, fileSystem)
+            && Served(_locations, directory, fileSystem, out var location)
+            && string.Equals(Path.GetFileName(location.GitDirectory), ".git", StringComparison.Ordinal)
+            && Path.GetDirectoryName(location.GitDirectory) is { } root
+            && PathContainment.AreSame(root, directory, PathCase.Compared)
+                ? new HarnessLayout(root, lent.MainCheckout)
+                : null;
+
     /// <summary>Keeps <paramref name="layout"/>, found from <paramref name="directory"/>, where that directory is the tree's own root.</summary>
     /// <param name="directory">The directory the location started from.</param>
     /// <param name="layout">What git placed there.</param>
@@ -221,7 +267,7 @@ public sealed class SessionTrees
             return false;
         }
 
-        if (WorktreeInspector.HoldsOwnGit(fileSystem, root))
+        if (WorktreeInspector.HoldsOwnGitOrUnlooked(fileSystem, root))
         {
             return true;
         }

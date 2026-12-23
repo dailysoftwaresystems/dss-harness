@@ -2,6 +2,8 @@ using System.Text;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -149,7 +151,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>Why a pipe, a socket or a device is left out, as a refusal says it.</summary>
     private const string NotRegular = "a pipe, a socket or a device, which an open would wait on or that would act as it is opened";
 
-    /// <summary>Why a file whose identity the system cannot tell is left out (<see cref="IHeldNative.EntryIdentityOf(Microsoft.Win32.SafeHandles.SafeFileHandle, string, string)"/>).</summary>
+    /// <summary>Why a file whose identity the system cannot tell is left out (<see cref="IHeldNative.EntryIdentityOf(Microsoft.Win32.SafeHandles.SafeFileHandle, string, WalkedPath)"/>).</summary>
     private const string Untold = "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of";
 
     /// <summary>Why a name that is no UTF-8 is left out, as a refusal says it.</summary>
@@ -247,11 +249,11 @@ internal sealed partial class TreeMirror : IDisposable
     private readonly Func<IReadOnlyList<GitObjectStore>> _objects;
 
     /// <summary>
-    /// Whether any live launch's work may write the directory given, whole (<see cref="GitDirectoryPins.WorkWrites"/>): what an
+    /// Whether any live launch's work may write the directory given, whole, with why where that cannot be told (<see cref="GitDirectoryPins.Writing"/>): what an
     /// <c>objects/info/alternates</c> the work cannot write may name besides the pinned repositories' objects, and which of
     /// those the mirror keeps a mirror of in its stead (<see cref="BorrowedRoot"/>).
     /// </summary>
-    private readonly Func<string, bool> _workWrites;
+    private readonly Func<string, WrittenAnswer> _workWrites;
 
     /// <summary>What the syncs know of each object directory the mirror keeps a mirror of (<see cref="BorrowedRoot"/>), by that directory, whole.</summary>
     private readonly Dictionary<string, Known> _knownBorrowed = new(Names);
@@ -270,6 +272,9 @@ internal sealed partial class TreeMirror : IDisposable
 
     /// <summary>Reads the environment git reads its home from (<see cref="Platform.GitHome"/>): this process's own, which every git of the tool's inherits.</summary>
     private readonly Func<string, string?> _environment;
+
+    /// <summary>Whether git runs on Windows, where an address that starts with a drive's name is a path (<see cref="GitTransport.Of"/>).</summary>
+    private readonly bool _windows;
 
     /// <summary>What the syncs know of the mirror's work tree, from its root down (<see cref="Known"/>).</summary>
     private Known _known = new();
@@ -293,7 +298,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>The hash of the tree's index's bytes the copy was made from, as they were before any refresh; null while none is.</summary>
     private byte[]? _takenHash;
 
-    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<GitObjectStore>> objects, Func<string, bool> workWrites, Func<IReadOnlyList<string>> configurations, Func<string, string?> environment)
+    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<GitObjectStore>> objects, Func<string, WrittenAnswer> workWrites, Func<IReadOnlyList<string>> configurations, Func<string, string?> environment, bool windows)
     {
         _native = native;
         _hidden = hidden;
@@ -308,6 +313,7 @@ internal sealed partial class TreeMirror : IDisposable
         _workWrites = workWrites;
         _configurations = configurations;
         _environment = environment;
+        _windows = windows;
     }
 
     /// <summary>The configuration files the isolation seals, the person's own, whole, as the mirror was told them now.</summary>
@@ -339,8 +345,39 @@ internal sealed partial class TreeMirror : IDisposable
     /// </summary>
     public bool ConfigurationMade => _knownGit.Made.Contains("config") || _knownGit.LeftOut.ContainsKey("config");
 
-    /// <summary>Whether the mirror of the git directory leaves the records of its linked worktrees out, as the last <see cref="SyncGit"/> left it: where the work writes them.</summary>
-    public bool RecordsLeftOut => _knownGit.LeftOut.ContainsKey(Worktrees);
+    /// <summary>
+    /// Whether the mirror of the git directory leaves the record of a linked worktree out, as the last <see cref="SyncGit"/>
+    /// left it: where the work writes the git directory and its <c>worktrees</c> holds anything now - looked at anew, through
+    /// the git directory held, as the times a sync stands a directory by say nothing of what is below it. An empty one records
+    /// no worktree: git leaves none, but the isolation makes one in every git directory the work writes, to seal it
+    /// (<see cref="AgentIsolation.GitPlacesAsync"/>), so an agent's repository holds one from its first isolated run on.
+    /// </summary>
+    /// <exception cref="IOException">It could not be looked at.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list it.</exception>
+    public bool LeavesARecordOut()
+    {
+        if (!_knownGit.LeftOut.ContainsKey(Worktrees))
+        {
+            return false;
+        }
+
+        using var real = Anchored(_native, _anchor, _commonDirectory);
+
+        switch (real.KindOf(Worktrees))
+        {
+            case PathKind.None:
+                return false;
+
+            case PathKind.Directory:
+                using (var records = real.Below(Worktrees, make: false))
+                {
+                    return records.Entries().Count > 0;
+                }
+
+            default:
+                return true;
+        }
+    }
 
     /// <summary>The copy of the tree's index, where the mirror keeps it (<see cref="TakeIndex"/>); nothing is there until one is taken.</summary>
     public string IndexPath => System.IO.Path.Join(_place, Index);
@@ -400,7 +437,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// asked at each sync, as more are pinned; none where null.
     /// </param>
     /// <param name="commonDirectory">The common directory <paramref name="gitDirectory"/> shares, whole; that one where null.</param>
-    /// <param name="workWrites">Whether any live launch's work may write the directory given, whole (<see cref="GitDirectoryPins.WorkWrites"/>); every one where null.</param>
+    /// <param name="workWrites">Whether any live launch's work may write the directory given, whole, with why where that cannot be told (<see cref="GitDirectoryPins.Writing"/>); every one where null.</param>
     /// <param name="anchor">
     /// The launch's tree, whole, where <paramref name="tree"/> is one met below it: the tree, and each git directory below
     /// the anchor, held from it name by name by handles, never through a link (<see cref="Anchored"/>), so a directory on
@@ -412,13 +449,14 @@ internal sealed partial class TreeMirror : IDisposable
     /// configuration the tool makes is carried whole (<see cref="SealedConfigurations"/>); none where null.
     /// </param>
     /// <param name="environment">Reads the environment git reads its home from; this process's own where null, which every git of the tool's inherits.</param>
+    /// <param name="platform">Says which system git runs on, for how it reads a remote's address (<see cref="GitTransport.Of"/>); this machine where null.</param>
     /// <exception cref="ArgumentException"><paramref name="place"/> is no whole path below a root.</exception>
     /// <exception cref="IOException">
     /// What was there could not be removed, or the place could not be made; or <paramref name="gitDirectory"/> is neither its
     /// common directory nor a linked worktree's record in it, which no mirror holds.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">This process may not remove what was there, or make the place.</exception>
-    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<GitObjectStore>>? objects = null, string? commonDirectory = null, Func<string, bool>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null, Func<string, string?>? environment = null)
+    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<GitObjectStore>>? objects = null, string? commonDirectory = null, Func<string, WrittenAnswer>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null, Func<string, string?>? environment = null, Platform.IHostPlatform? platform = null)
     {
         ArgumentNullException.ThrowIfNull(native);
         ArgumentNullException.ThrowIfNull(hidden);
@@ -454,16 +492,18 @@ internal sealed partial class TreeMirror : IDisposable
 
             own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree + "\0" + common)));
         }
-        catch (Exception ex) when (finished.Count > 0 && ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (finished.Count > 0 && KnownCauses.FileFailure(ex))
         {
             // What the finish did not carry is never dropped: its journal is gone, so the failure carries it.
             throw new IOException(
-                $"{Why(ex)}; and the sync back a crash stopped part way, finished first, did not carry "
-                + string.Join(", ", finished.Select(left => left.Path.Length == 0 ? left.Why : $"'{left.Path}' ({left.Why})")),
+                ReportText.Clauses([
+                    Why(ex),
+                    "the sync back a crash stopped part way, finished first, did not carry "
+                        + string.Join(", ", finished.Select(left => left.Path.Length == 0 ? left.Why : $"'{left.Path}' ({left.Why})"))]),
                 ex);
         }
 
-        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), workWrites ?? (_ => true), configurations ?? (() => []), environment ?? Environment.GetEnvironmentVariable) { Finished = finished };
+        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), workWrites ?? (_ => WrittenAnswer.Written), configurations ?? (() => []), environment ?? Environment.GetEnvironmentVariable, (platform ?? new Platform.HostPlatform()).Current == Platform.PlatformId.Windows) { Finished = finished };
     }
 
     /// <summary>
@@ -476,7 +516,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// </summary>
     private static bool Passed(string inGit, string name, bool own)
         => (inGit.Length == 0 && (Names.Equals(name, GitMirrors.PlaceName) || Names.Equals(name, "hooks")
-                || (!own && (Names.Equals(name, "modules") || Names.Equals(name, "commondir")))))
+                || (!own && (Names.Equals(name, "modules") || Names.Equals(name, AgentIsolation.CommonDirectoryFile)))))
             || (IsRecord(inGit) && Names.Equals(name, GitMirrors.PlaceName));
 
     /// <summary>
@@ -485,7 +525,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// and the git directories of its submodules and its linked worktrees (<see cref="OthersOut"/>).
     /// </summary>
     private static string? GitDirectoryOut(string name)
-        => Names.Equals(name, "config.worktree") || Names.Equals(name, "commondir") || Names.Equals(name, "gitdir") ? GitPointer
+        => Names.Equals(name, "config.worktree") || Names.Equals(name, AgentIsolation.CommonDirectoryFile) || Names.Equals(name, "gitdir") ? GitPointer
             : Names.Equals(name, "modules") || Names.Equals(name, Worktrees) ? OthersOut
             : null;
 
@@ -556,7 +596,7 @@ internal sealed partial class TreeMirror : IDisposable
 
             below = own.Below(Below, make: false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return left;
         }
@@ -577,11 +617,11 @@ internal sealed partial class TreeMirror : IDisposable
                     }
 
                     var (named, common) = OfRead(held);
-                    var from = SpeltPath.Relative(tree, named, PathCase.Compared).Replace(System.IO.Path.DirectorySeparatorChar, '/');
+                    var from = PathContainment.Forward(SpeltPath.Relative(tree, named, PathCase.Compared));
                     var roots = new BackRoots(named, System.IO.Path.Join(nested, Work), common, System.IO.Path.Join(nested, GitRoot)) { Anchor = tree };
                     left.AddRange(FinishPending(native, roots, nested).Select(one => one with { Path = one.Path.Length == 0 ? from : $"{from}/{one.Path}" }));
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     left.Add(new LeftOutOf(string.Empty, $"a sync back of the mirror at '{nested}' stopped part way, and the tree it was of could not be told ({Why(ex)}): what git wrote over it may not all be in that tree"));
                 }
@@ -654,7 +694,7 @@ internal sealed partial class TreeMirror : IDisposable
             bytes = whole.ToArray();
         }
 
-        var hash = System.Security.Cryptography.SHA256.HashData(bytes);
+        var hash = FileContentHash.BytesOf(bytes);
         var same = _takenHash is not null && _takenHash.AsSpan().SequenceEqual(hash) && own.KindOf(Index) == PathKind.File;
 
         if (!same)
@@ -709,9 +749,19 @@ internal sealed partial class TreeMirror : IDisposable
     /// link, and made empty in it - so the init runs where it is asked as the tree has it, and the sync back weighs what it made
     /// against the directories alone (<see cref="Listed"/>), carrying what it made and nothing of the tree's.
     /// </summary>
+    /// <remarks>
+    /// Each directory is weighed against the hidden places below the name the system gives the tree's root, asked once a way
+    /// (<see cref="HeldDirectory.FinalPath"/>) - by its name as the way asks it, and by the name the directory above keeps for
+    /// it (<see cref="HeldDirectory.KeptNameOf"/>), which another letter case or a short name stands for - a name at a time
+    /// from where the one above stands (<see cref="HiddenPlaces.Walked"/>): so a way of n names asks the system and the places
+    /// n names' worth, however deep, never naming each directory anew from the root.
+    /// </remarks>
     /// <param name="ways">Paths of the tree from its root, their names parted by the system's separator; empty for the root.</param>
     /// <returns>For each way, how many of its names the tree holds so, and the mirror now does.</returns>
-    /// <exception cref="IOException">The tree or the mirror's work tree could not be held, or a directory made.</exception>
+    /// <exception cref="IOException">
+    /// The tree or the mirror's work tree could not be held, the name the system gives the tree's root not taken, a name on
+    /// the way not asked, or a directory made.
+    /// </exception>
     internal IReadOnlyList<int> Way(IReadOnlyList<string> ways)
     {
         ArgumentNullException.ThrowIfNull(ways);
@@ -729,14 +779,32 @@ internal sealed partial class TreeMirror : IDisposable
             var real = Anchored(_native, _anchor, _tree);
             var mirror = HeldDirectory.Hold(_native, Path, Path, make: false);
 
+            // Where each directory on the way stands among the hidden places, from the tree's root as the system names it,
+            // asked where the way has a name.
+            var stands = _hidden.Walked();
+            WalkedPath? named = null;
+
             try
             {
                 foreach (var name in way.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (real.KindOf(name) != PathKind.Directory || _hidden.Holding(System.IO.Path.Join(real.FinalPath(), name)) is not null)
+                    if (real.KindOf(name) != PathKind.Directory)
                     {
                         break;
                     }
+
+                    named ??= WalkedPath.Whole(real.FinalPath());
+
+                    var asked = named.Then(name);
+                    var kept = real.KeptNameOf(name, asked);
+                    var keptAs = string.Equals(kept, name, StringComparison.Ordinal) ? asked : named.Then(kept);
+
+                    if (stands.Holding(asked) is not null || stands.Holding(keptAs) is not null)
+                    {
+                        break;
+                    }
+
+                    named = keptAs;
 
                     var realBelow = real.Below(name, make: false);
                     real.Dispose();
@@ -915,12 +983,12 @@ internal sealed partial class TreeMirror : IDisposable
         {
             foreach (var (name, why) in records(at.Known))
             {
-                yield return new LeftOutOf(System.IO.Path.Join(at.Prefix, name), why);
+                yield return new LeftOutOf(BackRoots.Below(at.Prefix, name), why);
             }
 
             foreach (var (name, below) in at.Known.Below)
             {
-                pending.Push((System.IO.Path.Join(at.Prefix, name), below));
+                pending.Push((BackRoots.Below(at.Prefix, name), below));
             }
         }
     }
@@ -1067,7 +1135,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// (<see cref="Bytes(string, out string)"/>) - never into a hidden place, never waiting on a pipe.
         /// </summary>
         private GitAlternatesWalk Alternates => _alternates ??= new GitAlternatesWalk(
-            whole => Stores.TryGetValue(whole, out var store) ? store.Written : owner._workWrites(whole),
+            whole => Stores.TryGetValue(whole, out var store) ? store.Written : owner._workWrites(whole).Writes,
             store => Bytes(System.IO.Path.Join(store, GitAlternates.Information, GitAlternates.FileName), out var held) is { } read
                 ? (read, System.IO.Path.GetDirectoryName(held!)!)
                 : null);
@@ -1217,7 +1285,7 @@ internal sealed partial class TreeMirror : IDisposable
             {
                 told = parent.IdentityOf(name);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return $"a directory that cannot be told from another: {Why(ex)}";
             }
@@ -1404,7 +1472,7 @@ internal sealed partial class TreeMirror : IDisposable
                     using var held = HeldDirectory.Hold(owner._native, home, home, make: false);
                     real = held.FinalPath();
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     real = string.Empty;
                 }
@@ -1471,10 +1539,10 @@ internal sealed partial class TreeMirror : IDisposable
 
                 if (notCarried.Count > 0)
                 {
-                    level.Now.Narrowed[name] = string.Join("; ", notCarried);
+                    level.Now.Narrowed[name] = ReportText.Apart(notCarried);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 LeaveOut(level, name, $"a git directory's configuration the tool could not read: {Why(ex)}");
             }
@@ -1577,10 +1645,13 @@ internal sealed partial class TreeMirror : IDisposable
                 directory = parent.FinalPath();
             }
 
-            // What the work may write is the work's - a sealed place below a written one among it, which the work may replace.
-            if (owner._workWrites(directory))
+            // What the work may write is the work's - a sealed place below a written one among it, which the work may replace -
+            // and so may be what it cannot be told whether the work writes, said so (WrittenAnswer.CannotBeTold).
+            if (owner._workWrites(directory) is { Writes: true } writes)
             {
-                notCarried.Add($"include '{path}' (a file in a place the work writes: what it says is the work's, which git over the mirror reads none of)");
+                notCarried.Add(writes.Untold is { } untold
+                    ? $"include '{path}' ({untold}: what it says may be the work's, which git over the mirror reads none of)"
+                    : $"include '{path}' (a file in a place the work writes: what it says is the work's, which git over the mirror reads none of)");
                 return null;
             }
 
@@ -1669,16 +1740,16 @@ internal sealed partial class TreeMirror : IDisposable
                 names = names with { RemoteAddresses = [.. read.Where(entry => entry is { Section: "remote", Subsection: not null, Key: "url", Value: not null }).Select(entry => entry.Value!)] };
 
                 Settings(file, entries, depth: 0, new Carrying(names, carried, notCarried, sealedConfigurations));
-                var made = GitMirrorSettings.Made(entries, carried);
+                var made = GitMirrorSettings.Made(entries, owner._windows, carried);
                 Made(level, name, Encoding.UTF8.GetBytes(made.Text));
                 List<string> said = [.. made.NotCarried, .. notCarried];
 
                 if (said.Count > 0)
                 {
-                    level.Now.Narrowed[name] = string.Join("; ", said);
+                    level.Now.Narrowed[name] = ReportText.Apart(said);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is FormatException)
             {
                 LeaveOut(level, name, $"a git directory's configuration the tool could not read as git does: {Why(ex)}");
             }
@@ -1903,7 +1974,7 @@ internal sealed partial class TreeMirror : IDisposable
 
                 Made(level, name, Encoding.UTF8.GetBytes(named.ToString()));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
             {
                 LeaveOut(level, name, $"a git directory's alternates the tool keeps no copy of: {Why(ex)}");
             }
@@ -2207,7 +2278,7 @@ internal sealed partial class TreeMirror : IDisposable
                 // No regular file any more - a directory or a link put in its place since it was listed: taken as that the next time.
                 return;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // The system refuses a hard link of this file: under protected_hardlinks, for a file of another user's; on a file
                 // system that keeps none. A refusal is never an exception past the sync: the mirror holds a copy of its bytes,
@@ -2249,7 +2320,7 @@ internal sealed partial class TreeMirror : IDisposable
                 var made = level.Mirror.StandingOf(newName) ?? throw new IOException($"the copy of '{name}' is gone as it was made");
                 held = new HeldCopy(level.Mirror.IdentityOf(newName), made.Length, made.Written, made.Changed, made.Written < now - Settled);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 Gone(level.Mirror, newName);
                 level.Now.Copies.Remove(newName);
@@ -2358,7 +2429,7 @@ internal sealed partial class TreeMirror : IDisposable
                     }
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 Gone(mirror, newName);
                 level.Now.LeftOut[newName] = $"a .git file that could not be taken to be judged: {Why(ex)}";
@@ -2436,7 +2507,7 @@ internal sealed partial class TreeMirror : IDisposable
                 {
                     real.CopyLink(entry.Name, mirror, entry.Name);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     LeaveOut(level, entry.Name, $"a link that could not be copied: {Why(ex)}");
                     return;
@@ -2487,7 +2558,7 @@ internal sealed partial class TreeMirror : IDisposable
                             saying.Known.LeftOut[saying.Name] = saying.Why;
                         }
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
                         Gone(home, saying.Name);
                         saying.Known.LeftOut[saying.Name] = $"{saying.Why}: it could not be weighed: {Why(ex)}";

@@ -72,6 +72,10 @@ public static partial class HelpTopics
         builder.AppendLine("so; a record that names no class closes no row, and a class's arm is named against the");
         builder.AppendLine("registry the lane's worktree holds. A run's own folds are held to no closure.json:");
         builder.AppendLine("the builder's answer is its record, which the run's class-closure check judges.");
+        builder.AppendLine("Nor is an issue an agent closed with close_issue, whoever folds it: it brings its own");
+        builder.AppendLine("proof, what was done and what shows it (done, shown_by).");
+        builder.AppendLine("The fold says every problem a record holds in one list - a count of a class that is");
+        builder.AppendLine("no whole number of none or more among them, said once - and refuses with the list.");
         builder.AppendLine("The default is 'off', and a row closes as it always did.");
         builder.AppendLine("No verdict is read from the prose beside the Status, unless anchors.triggerCarriesVerdict");
         builder.AppendLine("is true: then a closed row's Trigger opens with the closed mark and no other row's");
@@ -125,7 +129,8 @@ public static partial class HelpTopics
         builder.AppendLine("either side of it, into one space, since a row is one line; every other character,");
         builder.AppendLine("a run of spaces or a tab among them, is kept as given, but for whitespace at the");
         builder.AppendLine("value's very start and end. A --<cell>-file is read as UTF-8: one that is not, or");
-        builder.AppendLine("that opens with a byte-order mark, is refused.");
+        builder.AppendLine("that opens with a byte-order mark, is refused; one the disk would not give, or let");
+        builder.AppendLine($"be looked at, ends {HarnessExit.FileFailed}, a file failure the harness met.");
         builder.AppendLine();
         builder.AppendLine($"A value that would be stored cut is refused (exit {HarnessExit.UsageError}): an id cut where a line ends, as");
         builder.AppendLine("check-anchor-citations reads one below; an id with a space after one of its hyphens,");
@@ -192,7 +197,7 @@ public static partial class HelpTopics
         builder.AppendLine($"'{AnchorSettings.DefaultPassWord}' where it names none - is a citation of one sweep's judgement, true only of the");
         builder.AppendLine("bytes that run read: it is reported wherever it does not sit inside a span matching a");
         builder.AppendLine("form of anchors.historyForms, whose {commit} and {run} placeholders stand for a commit");
-        builder.AppendLine("and a run id, a commit spelled as git spells one, in 4 to 64 hex characters. A");
+        builder.AppendLine($"and a run id, a commit spelled as git spells one, in {AgentCommit.Shortest.ToString(CultureInfo.InvariantCulture)} to {AgentCommit.Longest.ToString(CultureInfo.InvariantCulture)} hex characters. A");
         builder.AppendLine("backticked id no A row holds is reported where git history shows an A row declared it");
         builder.AppendLine("once - renamed, or retired - the registry's whole history read, under every name it had,");
         builder.AppendLine("across each of its renames and down both sides of every merge; where the clone is");
@@ -206,7 +211,7 @@ public static partial class HelpTopics
         builder.AppendLine($"lives - a holder that ends lets it go - saying so as it begins, under '{NamedMutexAnchorRegistryLock.TellsAs}', and");
         builder.AppendLine($"every {ReportText.Limit(Waiting.Waits.SaidEvery)} while it lasts; an interruption ends the wait, nothing read or written.");
         builder.AppendLine($"A lock that belongs to another user writes nothing and exits {HarnessExit.Refused}, and one the");
-        builder.AppendLine($"system will not open exits {HarnessExit.HostUnavailable}.");
+        builder.AppendLine($"system will not open exits {HarnessExit.FileFailed}, a file failure of the harness's own.");
         builder.AppendLine();
         builder.AppendLine("Exit codes");
         builder.AppendLine($"  {AnchorExit.Findings,3}  an id was not found, --lint found problems, the balance did not hold,");
@@ -224,12 +229,13 @@ public static partial class HelpTopics
         builder.AppendLine("       anchors.citationRoots declares no root, a file in a root is not named in UTF-8,");
         builder.AppendLine("       or HEAD names no commit for check-anchor-balance or check-anchor-citations");
         builder.AppendLine("       --current-commit or --current-pr");
-        builder.AppendLine($"  {HarnessExit.HostUnavailable,3}  the machine-wide lock on the registries could not be opened");
-        builder.AppendLine($"  {HarnessExit.CommandFailed,3}  a registry is malformed, is a directory or cannot be read, the base");
-        builder.AppendLine("       names no commit or shares no history with HEAD, a shallow clone's history may stop");
-        builder.AppendLine("       before where the two part, git lists a file it cannot read, the directories at");
-        builder.AppendLine("       the top of the tree cannot be listed, or git cannot say what check-anchor-arms asks");
-        builder.AppendLine("       of the tree and the arms registry's history");
+        builder.AppendLine($"  {HarnessExit.FileFailed,3}  a registry, or a file git lists, cannot be read, the directories at the");
+        builder.AppendLine("       top of the tree cannot be listed, or the machine-wide lock on the registries");
+        builder.AppendLine("       could not be opened: a file failure of the harness's own");
+        builder.AppendLine($"  {HarnessExit.CommandFailed,3}  a registry is malformed or is a directory, the base names no commit or");
+        builder.AppendLine("       shares no history with HEAD, a shallow clone's history may stop before where the");
+        builder.AppendLine("       two part, or git cannot say what check-anchor-arms asks of the tree and the arms");
+        builder.AppendLine("       registry's history");
         builder.AppendLine();
         builder.AppendLine("read-anchors --lint, check-anchor-balance and check-anchor-arms report a missing or");
         builder.AppendLine($"malformed registry as one of their findings instead, so for them it exits {AnchorExit.Findings}.");

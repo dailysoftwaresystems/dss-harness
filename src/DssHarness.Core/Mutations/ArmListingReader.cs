@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -109,11 +110,12 @@ public sealed class ArmListingReader(
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <param name="sweeps">Whether what is read is to be swept, rather than listed or checked: a sweep needs more of it.</param>
     /// <exception cref="HarnessException">
-    /// No registry is configured, it or a text it cites cannot be read whole, the registry is not UTF-8 or a line of it
+    /// No registry is configured, a text it cites cannot be read whole, the registry is not UTF-8 or a line of it
     /// opens with a byte order mark (<see cref="RegistryText.TryRead"/>), it or a text it cites is one a sync
     /// withholds from every copy of the tree - by the configuration's rules or by git's - a scope names no leg, or a
     /// selected arm runs a binary with no report arguments configured where <paramref name="sweeps"/> - a listing runs
-    /// none, and needs none (<see cref="HarnessExit.ConfigInvalid"/>); or
+    /// none, and needs none (<see cref="HarnessExit.ConfigInvalid"/>); or the registry could not be read, a file failure
+    /// the harness met (<see cref="HarnessExit.FileFailed"/>); or
     /// <c>--arms</c> names an arm it does not declare (<see cref="HarnessExit.UsageError"/>); or git could not be asked
     /// what it ignores in the tree (<see cref="HarnessExit.CommandFailed"/>), which no sync of it could be made without.
     /// </exception>
@@ -135,7 +137,7 @@ public sealed class ArmListingReader(
         }
 
         var registry = settings.Registry!;
-        var file = TreeRegistryFiles.In(root, registry);
+        var file = TreeRegistryFiles.Configured(root, registry);
 
         byte[] bytes;
 
@@ -143,10 +145,11 @@ public sealed class ArmListingReader(
         {
             bytes = _fileSystem.ReadAllBytes(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // There, and not read: the registry's refusal, as one that is not there is - never a defect of this tool.
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"mutations.registry names '{registry}', which could not be read: {ex.Message}");
+            // There, and not read: a file failure the harness met, in that failure's code - never the configuration's
+            // fault, nor a defect of this tool.
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"mutations.registry names '{registry}', which could not be read: {why}");
         }
 
         // Read as the one reader of a registry's bytes reads it - UTF-8 and nothing else, a byte order mark at its start

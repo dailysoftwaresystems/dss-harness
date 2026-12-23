@@ -26,8 +26,7 @@ public sealed class AgentChildSettingsTests
             new WorkflowStep { Name = "plan", Type = "reason", Prompt = "prompts/plan.md" },
             new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1"),
             webSearchGiven: false,
-            claudeDirectories: [],
-            credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
         var step = Step() with { Ground = ground };
 
         Assert.Equal(["NPM_TOKEN"], ground.Child.KeepEnvironment);
@@ -40,7 +39,7 @@ public sealed class AgentChildSettingsTests
     {
         using var main = new TempDirectory();
 
-        var ground = SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig { AgentPolicy = Policy }, [], []);
+        var ground = SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig { AgentPolicy = Policy }, DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal(["NPM_TOKEN"], ground.Child.KeepEnvironment);
     }
@@ -52,7 +51,7 @@ public sealed class AgentChildSettingsTests
         using var main = new TempDirectory();
 
         Assert.Same(AgentChildSettings.Default, Step().Child);
-        Assert.Empty(SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig(), [], []).Child.KeepEnvironment);
+        Assert.Empty(SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig(), DssHarness.Core.Agents.Isolation.HiddenGround.None).Child.KeepEnvironment);
     }
 
     /// <summary>A step's request with no ground, as the engine makes one.</summary>

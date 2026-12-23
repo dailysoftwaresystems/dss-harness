@@ -45,6 +45,29 @@ public sealed class AgentEndingsTests
         Assert.Equal(("the model declined the request: no", null), (AgentEndings.Declined(null, "no", Mask).Error, AgentEndings.Declined(string.Empty, "no", Mask).DeclinedFor));
     }
 
+    /// <summary>
+    /// A step's turns and budget are met at their most, on every client alike, and not before; a step with neither is
+    /// never met. Red where the one owner both clients ask meets a bound past its most or short of it
+    /// (AgentEndings.TurnsTaken, AgentEndings.BudgetSpent).
+    /// </summary>
+    [Fact]
+    public void AStepsTurnsAndBudget_AreMetAtTheirMost_AndNeverWhereItHasNone()
+    {
+        var limits = new AgentLimits(3, 0.5m, null, null);
+        var none = new AgentLimits(null, null, null, null);
+
+        Assert.Null(AgentEndings.TurnsTaken(2, limits, Mask));
+        var taken = AgentEndings.TurnsTaken(3, limits, Mask);
+        Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 3 turns it may"), (taken?.Status, taken?.Error));
+        Assert.Equal("the step took the 3 turns it may", AgentEndings.TurnsTaken(4, limits, Mask)?.Error);
+        Assert.Null(AgentEndings.TurnsTaken(1000, none, Mask));
+
+        Assert.Null(AgentEndings.BudgetSpent(0.4999m, limits, Mask));
+        var spent = AgentEndings.BudgetSpent(0.5m, limits, Mask);
+        Assert.Equal((AgentRunStatus.BudgetSpent, "the step spent 0.5 of its 0.5 USD budget"), (spent?.Status, spent?.Error));
+        Assert.Null(AgentEndings.BudgetSpent(1000m, none, Mask));
+    }
+
     /// <summary>An account at its limit says who reported it, whether its balance or an allowance is spent and when it lifts, and carries the limit.</summary>
     [Fact]
     public void AnAccountAtItsLimit_SaysWhatIsSpent_AndWhenItLifts()
@@ -106,7 +129,7 @@ public sealed class AgentEndingsTests
     {
         var handed = AgentEndings.HandedOff("done sk-1", null, Mask);
         Assert.Equal((AgentRunStatus.HandedOff, new AgentHandoff("done ***")), (handed.Status, handed.Handoff));
-        Assert.Equal(new HandoffAnswered(true), HandoffAnswered.Of(handed.Handoff!));
+        Assert.Equal(new HandoffAnswered(true, Answer: handed.Handoff!.Answer), HandoffAnswered.Of(handed.Handoff!));
 
         var none = AgentEndings.HandedOff(null, "the bound passed sk-1", Mask);
         Assert.Equal(new AgentHandoff(WhyNone: "the bound passed ***"), none.Handoff);

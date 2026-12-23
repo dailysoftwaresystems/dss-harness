@@ -1351,7 +1351,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
                 new("cpp:shapes.Shape.draw(Canvas&,int)", "cpp:shapes.Shape.log(const std::string&)", CodeEdgeKinds.Calls, 11, CodeConfidences.Exact),
                 new("cpp:shapes.Shape.draw(Canvas&,int)", "cpp:shapes.Shape.name()const", CodeEdgeKinds.Calls, 11, CodeConfidences.Exact),
                 new("cpp:shapes.Shape.draw(Canvas&,int)", "cpp:shapes.Shape.log(const std::string&)", CodeEdgeKinds.Calls, 12, CodeConfidences.Exact),
-                new("cpp:shapes.Circle.area()const", "cpp:square(double)", CodeEdgeKinds.Calls, 23, CodeConfidences.Unique),
+                new("cpp:shapes.Circle.area()const", "cpp:square(double)", CodeEdgeKinds.Calls, 23, CodeConfidences.Doubted),
             ],
         },
         new("src/canvas.hh", CanvasHeader)
@@ -1402,7 +1402,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
                 new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
                 new("cpp:src/main.cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
                 new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:src/main.cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Doubted),
             ],
         },
         new("tests/shape_fixture.hpp", ShapeFixture),

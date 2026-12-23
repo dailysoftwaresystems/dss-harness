@@ -101,6 +101,7 @@ public sealed class WorkflowCacheCommandTests
                 ["prunedEntries"] = null,
                 ["prunedBlobs"] = null,
                 ["notRemoved"] = null,
+                ["stopped"] = null,
             }.ToJsonString(),
             JsonNode.Parse(json.StandardOutput)!.ToJsonString());
     }

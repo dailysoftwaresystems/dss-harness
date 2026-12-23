@@ -64,7 +64,7 @@ internal static class HostHoldCommand
                         {
                             await holds.RunAsync(parseResult.GetValue(GenerationArgument)!, token).ConfigureAwait(false);
                         }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+                        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
                         {
                             // A hold that could not be kept ends: the machine sleeps as it would have without one.
                         }

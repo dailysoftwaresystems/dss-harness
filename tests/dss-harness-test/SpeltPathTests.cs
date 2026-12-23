@@ -1,5 +1,7 @@
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
 
@@ -25,6 +27,22 @@ public sealed class SpeltPathTests
         Assert.Equal(temp.Combine("a"), SpeltPath.WholeOrThrow("a", temp.Path));
         Assert.Throws<IOException>(() => SpeltPath.WholeOrThrow("a\0b", temp.Path));
         Assert.Throws<IOException>(() => SpeltPath.WholeOrThrow(null, temp.Path));
+    }
+
+    /// <summary>
+    /// The directory this process is in is read only for a path that is not whole: a whole one, with a short name's mark in it
+    /// or not, is made whole though it cannot be read, and one that needs it raises what kept it from being read.
+    /// </summary>
+    [Fact]
+    public void ThisProcesssDirectory_IsReadOnlyForAPathThatIsNotWhole()
+    {
+        using var temp = new TempDirectory();
+        var unreadable = () => new UnreadableProcessContext().CurrentDirectory;
+
+        Assert.Equal(temp.Combine("a", "c.h"), SpeltPath.ByNameFrom(Path.Combine(temp.Combine("a", "b"), "..", "c.h"), unreadable));
+        Assert.Equal(temp.Combine("a~1", "c.h"), SpeltPath.ByNameFrom(temp.Combine("a~1", "c.h"), unreadable));
+        Assert.Equal(temp.Combine("a", "c.h"), SpeltPath.ByNameFrom(Path.Combine("a", "c.h"), () => temp.Path));
+        Assert.Equal(UnreadableProcessContext.Why, Assert.Throws<FileNotFoundException>(() => SpeltPath.ByNameFrom("a", unreadable)).Message);
     }
 
     /// <summary>One that is longer than Windows takes any path names nothing there.</summary>
@@ -205,7 +223,7 @@ public sealed class SpeltPathTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells another machine in a path.");
 
-        Assert.Equal(machine, SpeltPath.Machine(path));
+        Assert.Equal(machine, SpeltPath.Machine(path, WindowsDouble.Disks()));
     }
 
     /// <summary>
@@ -236,7 +254,7 @@ public sealed class SpeltPathTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows links a drive letter to a device.");
 
-        Assert.Equal(machine, SpeltPath.Machine(path, letter => letter.Equals(path[..2], StringComparison.OrdinalIgnoreCase) ? linked : null));
+        Assert.Equal(machine, SpeltPath.Machine(path, new WindowsDouble { Devices = { [path[..2]] = linked } }));
     }
 
     /// <summary>
@@ -258,13 +276,155 @@ public sealed class SpeltPathTests
             ["P:"] = @"\??\Q:\loop",
             ["Q:"] = @"\??\P:\loop",
         };
+        var windows = new WindowsDouble { Devices = devices };
 
-        string? Device(string letter) => devices.GetValueOrDefault(letter);
+        Assert.Null(SpeltPath.Machine(@"X:\a", windows));
+        Assert.Equal(@"\\machine.invalid\share", SpeltPath.Machine(@"Y:\a", windows));
+        Assert.Equal(@"\??\Q:\loop", SpeltPath.Machine(@"P:\a", windows));
+        Assert.Equal(@"\??\P:\loop", SpeltPath.Machine(@"Q:\a", windows));
+    }
 
-        Assert.Null(SpeltPath.Machine(@"X:\a", Device));
-        Assert.Equal(@"\\machine.invalid\share", SpeltPath.Machine(@"Y:\a", Device));
-        Assert.Equal(@"\??\Q:\loop", SpeltPath.Machine(@"P:\a", Device));
-        Assert.Equal(@"\??\P:\loop", SpeltPath.Machine(@"Q:\a", Device));
+    /// <summary>
+    /// A letter <c>subst</c> put over a directory of a mapped drive is mapped to the share that drive is, and to what that
+    /// drive is mapped to whole with the directory's folders below it - read through every letter on the way, a drive's root
+    /// adding none - never to the share alone: what a path by the letter is read below, as the place it stands for is. One
+    /// over a disk's directory is the disk's, mapped to nothing. No test substitutes or maps a drive: the devices are a double's.
+    /// </summary>
+    [Fact]
+    public void ALetterSubstPutOverAMappedDrivesDirectory_IsMappedToWhatThatDirectoryIs()
+    {
+        var windows = new WindowsDouble
+        {
+            Devices =
+            {
+                ["C:"] = @"\Device\HarddiskVolume3",
+                ["H:"] = @"\Device\LanmanRedirector\;H:0\machine.invalid\share\folder",
+                ["S:"] = @"\??\H:\work",
+                ["T:"] = @"\??\S:\deeper",
+                ["R:"] = @"\??\H:\",
+                ["X:"] = @"\??\C:\temp",
+            },
+        };
+        string[] letters = ["S:", "T:", "R:", "X:"];
+
+        Assert.Equal(
+            [
+                (false, @"\\machine.invalid\share", @"\\machine.invalid\share\folder\work"),
+                (false, @"\\machine.invalid\share", @"\\machine.invalid\share\folder\work\deeper"),
+                (false, @"\\machine.invalid\share", @"\\machine.invalid\share\folder"),
+                (true, null, null),
+            ],
+            letters.Select(letter => SpeltPath.DriveOf(letter, windows)).Select(told => (told.Disk, told.Share, told.Mapped)));
+        Assert.Equal(letters[..3].Select(letter => SpeltPath.StandsFor(letter, windows)), letters[..3].Select(letter => SpeltPath.DriveOf(letter, windows).Mapped));
+    }
+
+    /// <summary>
+    /// A path by a letter that stands for another place is spelt from that place - a folder <c>subst</c> put it over, through
+    /// another such letter among them, or a share it is mapped to - and any other path from none: a disk's, a device's of its
+    /// own, a letter that stands for nothing, and one from <c>/</c>. A letter standing for what cannot be told is no place's
+    /// spelling: raised, naming the letter and why. By the letters' text alone, so on every system. Red where a letter is taken
+    /// as spelt (SpeltPath.FromWhatItsLetterStandsFor).
+    /// </summary>
+    [Fact]
+    public void APathByALetterStandingForAnotherPlace_IsSpeltFromThatPlace_OrRaisedWhereItIsUntold()
+    {
+        var windows = new WindowsDouble
+        {
+            Devices =
+            {
+                ["D:"] = @"\Device\HarddiskVolume4",
+                ["S:"] = @"\??\D:\work",
+                ["T:"] = @"\??\S:\deep",
+                ["H:"] = @"\Device\LanmanRedirector\;H:0\machine.invalid\share\folder",
+                ["R:"] = @"\Device\ImDisk0",
+                ["V:"] = @"\??\Volume{6c8b3b2a-1111-4222-8333-944455556666}",
+                ["X:"] = @"\??\Y:\a",
+                ["Y:"] = @"\??\X:\b",
+            },
+        };
+
+        Assert.Equal(
+            new[] { @"D:\work\repo", @"D:\work\deep\repo", @"\\machine.invalid\share\folder\repo", null, null, null, null },
+            new[] { @"S:\repo", @"t:\repo", @"H:\repo", @"D:\repo", @"R:\repo", @"Q:\repo", "/mnt/s/repo" }.Select(path => SpeltPath.FromWhatItsLetterStandsFor(path, windows)));
+        Assert.Equal(
+            [
+                ("V:", @"stands for '\??\Volume{6c8b3b2a-1111-4222-8333-944455556666}', which names no drive and no share"),
+                ("X:", "stands for a drive letter that stands for it in turn"),
+            ],
+            new[] { @"V:\repo", @"X:\repo" }
+                .Select(path => Assert.Throws<DssHarness.Core.FileSystem.UntoldPathException>(() => SpeltPath.FromWhatItsLetterStandsFor(path, windows)))
+                .Select(untold => (untold.Place, untold.Why)));
+    }
+
+    /// <summary>
+    /// What Windows stores for a device it is asked of is a list of strings, each ended by a null and the last by one more,
+    /// all counted: the device's mapping is the first string alone - with one string, several, or none.
+    /// </summary>
+    [Fact]
+    public void TheAnswerForADevice_IsItsFirstString_EndedByItsNull()
+    {
+        Assert.Equal(
+            [@"\Device\HarddiskVolume3", @"\??\C:\Users\u", null, null],
+            new[] { "\\Device\\HarddiskVolume3\0\0", "\\??\\C:\\Users\\u\0\\??\\D:\\old\0\0", "\0\0", "\\Device\\HarddiskVolume3" }
+                .Select(stored => DosDeviceAnswer.Mapping(stored)));
+    }
+
+    /// <summary>
+    /// On Windows, the letter of the system's own drive is linked to a device the system names whole, with nothing of the
+    /// nulls that end the answer kept in it.
+    /// </summary>
+    [Fact]
+    public void TheSystemDrivesLetter_IsLinkedToADeviceNamedWhole_OnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows links a drive letter to a device.");
+
+        var device = new WindowsPlaces().DosDevice(Path.GetPathRoot(Environment.SystemDirectory)![..2]);
+
+        Assert.NotNull(device);
+        Assert.StartsWith(@"\Device\", device, StringComparison.Ordinal);
+        Assert.DoesNotContain('\0', device);
+    }
+
+    /// <summary>
+    /// A drive letter stands for the directory <c>subst</c> put it over, read through what the letter that directory is spelt
+    /// by stands for in turn, or for the share it is mapped to with every folder below it the mapping names - this machine's
+    /// share or another's - while the machine it is on is the share's where Windows reads the path, and none on a system that
+    /// spells no machine in one; a letter of a disk of this machine's, one with no
+    /// device, one behind a device the tool cannot tell, and letters that stand for each other stand for nothing. What one
+    /// stands for is whole: a drive's root by its backslash, never its letter and colon alone, which Windows reads as the
+    /// directory current on it. No test substitutes or maps a drive: the devices are a double's.
+    /// </summary>
+    [Fact]
+    public void ADriveLetter_StandsForWhatSubstOrAMappingPutItOver_ReadThroughEachLetter()
+    {
+        var windows = new WindowsDouble
+        {
+            Devices =
+            {
+                ["C:"] = @"\Device\HarddiskVolume3",
+                ["S:"] = @"\??\C:\Users\u",
+                ["T:"] = @"\??\S:\work",
+                ["U:"] = @"\??\UNC\machine.invalid\other\keys",
+                ["W:"] = @"\Device\VendorDisk\Volume0",
+                ["Z:"] = @"\Device\LanmanRedirector\;Z:0\machine.invalid\share",
+                ["H:"] = @"\Device\LanmanRedirector\;H:0000000000012345\localhost\C$\Users\u",
+                ["M:"] = @"\Device\LanmanRedirector\;M:0\machine.invalid\share\folder",
+                ["P:"] = @"\??\Q:\loop",
+                ["Q:"] = @"\??\P:\loop",
+                ["E:"] = @"\??\D:",
+                ["F:"] = @"\??\S:",
+            },
+        };
+
+        Assert.Equal(
+            [
+                null, @"C:\Users\u", @"C:\Users\u\work", @"\\machine.invalid\other\keys", null, @"\\machine.invalid\share",
+                @"\\localhost\C$\Users\u", @"\\machine.invalid\share\folder", null, null, null, @"D:\", @"C:\Users\u",
+            ],
+            new[] { "C:", "S:", "t:", "U:", "W:", "Z:", "H:", "M:", "P:", "Q:", "R:", "E:", "F:" }.Select(letter => SpeltPath.StandsFor(letter, windows)));
+
+        // Which machine a path is on is read as this machine reads the path: only Windows spells another in one.
+        Assert.Equal(OperatingSystem.IsWindows() ? @"\\machine.invalid\share" : null, SpeltPath.Machine(@"M:\x", windows));
     }
 
     /// <summary>
@@ -278,13 +438,13 @@ public sealed class SpeltPathTests
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux mounts /proc and /sys; no other system has the names to judge.");
 
-        Assert.Equal("/proc", SpeltPath.Machine("/proc/self/environ"));
-        Assert.Equal("/proc", SpeltPath.Machine("/proc"));
-        Assert.Equal("/proc", SpeltPath.Machine("/proc/1/fd/0"));
-        Assert.Equal("/sys", SpeltPath.Machine("/sys/kernel/vmcoreinfo"));
-        Assert.Null(SpeltPath.Machine("/dev/null"));
-        Assert.Null(SpeltPath.Machine("/procraft/x"));
-        Assert.Null(SpeltPath.Machine("/home/me/a"));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc/self/environ", WindowsDouble.Disks()));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc", WindowsDouble.Disks()));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc/1/fd/0", WindowsDouble.Disks()));
+        Assert.Equal("/sys", SpeltPath.Machine("/sys/kernel/vmcoreinfo", WindowsDouble.Disks()));
+        Assert.Null(SpeltPath.Machine("/dev/null", WindowsDouble.Disks()));
+        Assert.Null(SpeltPath.Machine("/procraft/x", WindowsDouble.Disks()));
+        Assert.Null(SpeltPath.Machine("/home/me/a", WindowsDouble.Disks()));
     }
 
     /// <summary>

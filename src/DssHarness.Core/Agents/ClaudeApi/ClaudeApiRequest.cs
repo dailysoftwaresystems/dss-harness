@@ -9,8 +9,8 @@ using DssHarness.Core.Schemas;
 namespace DssHarness.Core.Agents.ClaudeApi;
 
 /// <summary>
-/// What the claude-api client sends with every request: one shape for every model (part 03, "How the two API clients
-/// talk to their APIs") - the conversation's system prompt and tools as it began with them and every message as it was
+/// What the claude-api client sends with every request: one shape for every model -
+/// the conversation's system prompt and tools as it began with them and every message as it was
 /// stored, a thinking the model decides and shows summarized, the step's effort, the conversation's tool uses cleared by
 /// the server as it grows, two cache marks, and the envelope an answer is held to where the step names an output - and the
 /// one owner of what a client's <c>requestExtras</c> may add to it, and of the copy of a schema the API is sent.
@@ -18,15 +18,15 @@ namespace DssHarness.Core.Agents.ClaudeApi;
 /// <remarks>
 /// The tool sends no prefill, no tool choice and no thinking budget of its own, and never turns thinking off - a
 /// client's <c>requestExtras</c> may add a tool choice and <c>thinking.budget_tokens</c>, each where the step's model
-/// takes it: the Claude 4.7 and later models refuse a thinking budget, and Claude Fable 5.1 and 5.2, Claude Opus 5.5 and
-/// Claude Sonnet 5.5 a forced tool choice. No sampling parameter is ever sent, nor may <c>requestExtras</c> add one: the
+/// takes it: the Claude 4.7 and later models refuse a thinking budget, and Claude Fable 5.1 and 5.2, Claude Opus 5.5
+/// and 5.6 and Claude Sonnet 5.5 and 5.6 a forced tool choice. No sampling parameter is ever sent, nor may <c>requestExtras</c> add one: the
 /// API version every request is sent on refuses them on every model (<see cref="SamplingRefused"/>). No tool of the
 /// provider's own is declared: the web is the harness's own (values 365 and 382). No request carries <c>fallbacks</c> or
 /// a <c>server-side-fallback-</c> header: the engine's fallback is the only one a step has.
 /// </remarks>
 public static class ClaudeApiRequest
 {
-    /// <summary>The API version every request is sent on (<c>anthropic-version</c>; user, 2026-10-26).</summary>
+    /// <summary>The API version every request is sent on (<c>anthropic-version</c>).</summary>
     public const string Version = "2026-10-21";
 
     /// <summary>The path of the API's messages, under the provider's <c>api</c>.</summary>
@@ -97,10 +97,12 @@ public static class ClaudeApiRequest
     public static IEnumerable<string> ExtrasProblems(JsonElement extras, string where) => ApiBody.ExtrasProblems(extras, where, Owned);
 
     /// <summary>
-    /// The copy of <paramref name="schema"/> the API is sent (user, 2026-10-18: "check here, strip on send"): each bound of
-    /// an array structured outputs do not take - a <c>minItems</c> above <see cref="MostLeastItems"/>, and any
-    /// <c>maxItems</c> - moved into that array's description in words, every other word of the schema as it is. The
-    /// harness's own check still holds the answer to the whole (<see cref="StructuredOutputGate"/>).
+    /// The copy of <paramref name="schema"/> the API is sent, the harness checking what it leaves out: each bound
+    /// structured outputs do not take - an array's <c>minItems</c> above <see cref="MostLeastItems"/> and any
+    /// <c>maxItems</c>, and a number's <c>minimum</c> and <c>maximum</c>, which they take no numerical bound for - moved
+    /// into that schema's description in words, every other word of the schema as it is. The one place a bound the
+    /// provider's subset lacks is stripped; the harness's own check still holds the answer to the whole
+    /// (<see cref="StructuredOutputGate"/>).
     /// </summary>
     /// <param name="schema">The schema, as JSON, free of the subset's problems.</param>
     public static JsonObject Sent(string schema)
@@ -109,32 +111,65 @@ public static class ClaudeApiRequest
 
         foreach (var each in JsonSchemaSubset.SchemasIn(sent))
         {
-            var least = JsonSchemaSubset.Count(each["minItems"]) is > MostLeastItems and var some ? some : (int?)null;
-            var most = JsonSchemaSubset.Count(each["maxItems"]);
-
-            if (least is null && most is null)
+            if ((ItemsMoved(each) ?? ValueMoved(each)) is not { } words)
             {
                 continue;
             }
-
-            if (least is not null)
-            {
-                each.Remove("minItems");
-            }
-
-            each.Remove("maxItems");
-            var words = (least, most) switch
-            {
-                ({ } fewest, { } mostOf) => $"At least {fewest} and at most {mostOf} items.",
-                ({ } fewest, null) => $"At least {fewest} items.",
-                (null, { } mostOf) => $"At most {mostOf} item{(mostOf == 1 ? string.Empty : "s")}.",
-                _ => throw new InvalidOperationException("No bound was moved."),
-            };
 
             each["description"] = each["description"] is JsonValue said && said.GetValue<string>() is { Length: > 0 } text ? $"{text} {words}" : words;
         }
 
         return sent;
+    }
+
+    /// <summary>The words of the array bounds <paramref name="schema"/> says that structured outputs do not take, each taken out of it; null where it says none.</summary>
+    private static string? ItemsMoved(JsonObject schema)
+    {
+        var least = JsonSchemaSubset.Count(schema["minItems"]) is > MostLeastItems and var some ? some : (int?)null;
+        var most = JsonSchemaSubset.Count(schema["maxItems"]);
+
+        if (least is null && most is null)
+        {
+            return null;
+        }
+
+        if (least is not null)
+        {
+            schema.Remove("minItems");
+        }
+
+        schema.Remove("maxItems");
+
+        return (least, most) switch
+        {
+            ({ } fewest, { } mostOf) => $"At least {fewest} and at most {mostOf} items.",
+            ({ } fewest, null) => $"At least {fewest} items.",
+            (null, { } mostOf) => $"At most {mostOf} item{(mostOf == 1 ? string.Empty : "s")}.",
+            _ => throw new InvalidOperationException("No bound was moved."),
+        };
+    }
+
+    /// <summary>The words of the bounds of a number <paramref name="schema"/> says, each taken out of it, written as the schema writes it; null where it says none.</summary>
+    private static string? ValueMoved(JsonObject schema)
+    {
+        var least = schema["minimum"]?.ToJsonString();
+        var most = schema["maximum"]?.ToJsonString();
+
+        if (least is null && most is null)
+        {
+            return null;
+        }
+
+        schema.Remove("minimum");
+        schema.Remove("maximum");
+
+        return (least, most) switch
+        {
+            ({ } fewest, { } mostOf) => $"From {fewest} to {mostOf}.",
+            ({ } fewest, null) => $"At least {fewest}.",
+            (null, { } mostOf) => $"At most {mostOf}.",
+            _ => throw new InvalidOperationException("No bound was moved."),
+        };
     }
 
     /// <summary>The body of <paramref name="request"/>, as JSON: its stored tools and messages as they were stored, byte for byte.</summary>

@@ -5,7 +5,7 @@ namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
 /// The references to other files a YAML file makes: those any data file's members make (<see cref="DataReferences"/>),
-/// its schema's in the comment editors read, a local include tag's, and those of the formats whose own documentation says
+/// what a tool's configuration extends where that tool reads one (<see cref="ConfigExtends.Extended"/>), its schema's in the comment editors read, a local include tag's, and those of the formats whose own documentation says
 /// which key, at which place, names a file of the same tree. A format is told by its file's name or by the members it
 /// must have, never by a word that only looks like a path, and a string at any other place refers to nothing.
 /// </summary>
@@ -74,6 +74,7 @@ internal sealed class YamlReferences
 
             if (Mapping(document) is { } top)
             {
+                Configured(top, members);
                 Format(top);
             }
         }
@@ -117,7 +118,8 @@ internal sealed class YamlReferences
     /// <summary>Every member and item <paramref name="document"/> writes: a reference by its member's name, what an include tag includes, and what a key of a format any of whose files may hold it names.</summary>
     private void Walk(YamlWritten document, DataReferences members)
     {
-        var pending = new Stack<(DataReferencePlace Place, YamlWritten Node, bool Included)>([(DataReferencePlace.Elsewhere, document, false)]);
+        // An item is of the member its list is the value of.
+        var pending = new Stack<(DataReferencePlace Place, string? Member, YamlWritten Node, bool Included)>([(DataReferencePlace.Elsewhere, null, document, false)]);
 
         while (pending.TryPop(out var at))
         {
@@ -135,7 +137,14 @@ internal sealed class YamlReferences
                 {
                     if (Once(item, "reference") is (var written, var line))
                     {
-                        members.Add(written, line);
+                        if (at.Member == DataReferences.Extends)
+                        {
+                            members.Extended(written, line, null);
+                        }
+                        else
+                        {
+                            members.Add(written, line);
+                        }
                     }
                 }
             }
@@ -145,7 +154,7 @@ internal sealed class YamlReferences
             {
                 for (var item = at.Node.Children.Count - 1; item >= 0; item--)
                 {
-                    pending.Push((DataReferences.At(null, at.Place), at.Node.Children[item], included));
+                    pending.Push((DataReferences.At(null, at.Place), at.Member, at.Node.Children[item], included));
                 }
             }
 
@@ -154,7 +163,7 @@ internal sealed class YamlReferences
             {
                 var name = at.Node.Children[2 * pair] is { Kind: YamlWrittenKind.Scalar, Value: { } said } ? said : string.Empty;
 
-                pending.Push((DataReferences.At(name, at.Place), at.Node.Children[(2 * pair) + 1], false));
+                pending.Push((DataReferences.At(name, at.Place), name, at.Node.Children[(2 * pair) + 1], false));
             }
 
             if (at.Node.Kind == YamlWrittenKind.Mapping)
@@ -164,6 +173,31 @@ internal sealed class YamlReferences
                     Keyed(key.Value!, value);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// What <paramref name="top"/>, a document's mapping, extends where a tool reads the file as its configuration
+    /// (<see cref="DataReferences.Reader"/>): at each place that tool reads one (<see cref="ConfigExtends.Extended"/>), the keys
+    /// a mapping merges among its own (<see cref="YamlMembers.Find"/>), an alias what its anchor names, and each text read once.
+    /// </summary>
+    private void Configured(YamlWritten top, DataReferences members)
+    {
+        if (members.Reader != ExtendsReader.None)
+        {
+            members.Tooled(ConfigExtends.Extended(
+                members.Reader,
+                top,
+                (value, name) => value.Kind == YamlWrittenKind.Mapping ? YamlNodes.Resolve(_keys.Find(value, name)?.Value) : null,
+                value => value.Kind == YamlWrittenKind.Sequence ? value.Children.Select(Item).OfType<YamlWritten>() : null,
+                value => Once(value, DataReferences.Extends)));
+        }
+
+        // Each item read a step of the work a list costs.
+        static YamlWritten? Item(YamlWritten written)
+        {
+            Work.Step();
+            return YamlNodes.Resolve(written);
         }
     }
 

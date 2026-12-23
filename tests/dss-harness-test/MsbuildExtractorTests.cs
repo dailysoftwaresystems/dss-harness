@@ -1,5 +1,6 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.MSBuild;
 
 namespace DssHarness.Tests;
 
@@ -41,7 +42,7 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup><Data>data</Data></PropertyGroup>
           <ItemGroup>
-            <None Include="$(Data)/**;../Geometry/Geometry.csproj" Exclude="$(Data)/no/**" Link="seen\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
+            <None Include="$(Data)/**;../Geometry/Geometry.csproj" Exclude="$(DATA)/no/**" Link="seen\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
             <None Update="data/a/*.json"><CopyToOutputDirectory>Never</CopyToOutputDirectory></None>
             <EmbeddedResource Include="Res/*" LogicalName="Res.%(Filename).resources" />
             <EmbeddedResource Remove="Res/old/**;Res/a.txt" />
@@ -234,6 +235,129 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
     }
 
     /// <summary>
+    /// What a <c>$(</c> reads by its name is a use of it as MSBuild's expander reads it, by the one reading of it
+    /// (<see cref="CSharpFunctions.PropertyName"/>): a name alone; the value a member is called of past the blanks at its
+    /// start, or an index right after it; one within a property function's arguments - never a name and its member read as
+    /// one name, nor one blanks stand around or with what is no name after it, which the expander reads as no property.
+    /// </summary>
+    [Fact]
+    public void WhatAPropertyReadsByItsName_IsAUseOfIt_AsMSBuildsExpanderReadsIt()
+    {
+        const string Text = """
+            <Project>
+              <PropertyGroup Condition="'$(One.Length)$( Two.Trim())$(Three[0])$([MSBuild]::Add($(Four), 1))$( Five )$(Six:x)$(Seven )$(Eight!)' != ''">
+              </PropertyGroup>
+            </Project>
+            """;
+
+        var extract = Extractor.Extract(new CodeFileInput("Uses.csproj", Text));
+
+        Assert.Equal(
+            [("One", 2), ("Two", 2), ("Three", 2), ("Four", 2)],
+            extract.References.Select(reference => (reference.Name, reference.Line)));
+        Assert.All(extract.References, reference => Assert.Equal((CodeEdgeKinds.Uses, new ExtractQualifier(CodeQualifierKinds.Key, "xml")), (reference.Kind, reference.Qualifier)));
+        CodeGraphContract.Signed(Extractor, extract, "Uses.csproj");
+    }
+
+    /// <summary>
+    /// What a value's <c>$(</c> reads by its name - an element's text, an attribute's - is read in the value as MSBuild reads
+    /// it, the XML reader's, as a condition's is: each entity the character it stands for, so <c>&amp;#36;(V)</c> and
+    /// <c>$(V&amp;#46;Trim())</c> name V; a CDATA section's as written, where no entity stands for anything; each use told by
+    /// the line its name stands on in the file, past every entity and line break before it, a section's own text walked as
+    /// it is written. Red where a value is read in the file's text with its entities as written, and where a section's is
+    /// walked as if they were decoded, which tells a use lines below where it stands.
+    /// </summary>
+    [Fact]
+    public void WhatAValueReadsByName_IsReadAsMSBuildReadsTheValue_EachEntityTheCharacterItStandsFor()
+    {
+        const string Text = """
+            <Project>
+              <PropertyGroup>
+                <A>&#36;(One)</A>
+                <B>$(Two&#46;Trim())</B>
+                <C Label="&#36;(Three)">x</C>
+                <D><![CDATA[&#36;(Four)$(Five)]]></D>
+                <F><![CDATA[&amp;&amp;&amp;$(Eight)
+
+                ]]></F>
+                <E>&amp;$(Six)
+                &#36;(Seven)</E>
+              </PropertyGroup>
+            </Project>
+            """;
+
+        var extract = Extractor.Extract(new CodeFileInput("Values.csproj", Text));
+
+        Assert.Equal(
+            [("One", 3), ("Two", 4), ("Three", 5), ("Five", 6), ("Eight", 7), ("Six", 10), ("Seven", 11)],
+            extract.References.Select(reference => (reference.Name, reference.Line)));
+        CodeGraphContract.Signed(Extractor, extract, "Values.csproj");
+    }
+
+    /// <summary>
+    /// What a condition reads by name is read as MSBuild's condition scanner cuts it - the one cut of a condition, which every
+    /// reader of a condition's names goes through (<see cref="CSharpFunctions.Named"/>) - in its value as MSBuild reads it,
+    /// each entity the character it stands for: a <c>$(</c> a string leaves never closed read to that string's end, a string
+    /// a double quote's entity quotes read as one; each use told by the line its name stands on in the file, past every
+    /// entity before it. Red where a condition is read as any attribute's text is.
+    /// </summary>
+    [Fact]
+    public void WhatAConditionReadsByName_IsReadThroughTheOneCutOfACondition_OnTheLineItStandsOn()
+    {
+        const string Text = """
+            <Project>
+              <PropertyGroup Condition="'$(Foo' == '' and &quot;$(Bar)&quot; ==
+                '$(Baz)'">
+              </PropertyGroup>
+            </Project>
+            """;
+
+        var extract = Extractor.Extract(new CodeFileInput("Uses.csproj", Text));
+
+        Assert.Equal(
+            [("Foo", 2), ("Bar", 2), ("Baz", 3)],
+            extract.References.Select(reference => (reference.Name, reference.Line)));
+        CodeGraphContract.Signed(Extractor, extract, "Uses.csproj");
+    }
+
+    /// <summary>
+    /// A use a condition makes is made as every use is, by where it stands: an <c>Import</c>'s condition, read as the
+    /// properties are, reads what the property's value may be then; an <c>ItemGroup</c>'s, an item's and a <c>Target</c>'s,
+    /// read once every property is, read every declaration of it, one after them among them. Red where a condition's use is
+    /// read in order wherever it stands.
+    /// </summary>
+    [Fact]
+    public void AUseAConditionMakes_IsReadInOrderInAnImportAlone_InAnItemGroupAnItemAndATargetOnceEveryPropertyIs()
+    {
+        const string Text = """
+            <Project>
+              <PropertyGroup>
+                <V>1</V>
+              </PropertyGroup>
+              <ItemGroup Condition="'$(V)' != ''">
+                <None Include="a" Condition="'$(V)' != ''" />
+              </ItemGroup>
+              <Target Name="T" Condition="'$(V)' != ''" />
+              <Import Project="b.props" Condition="'$(V)' != ''" />
+              <PropertyGroup>
+                <V>2</V>
+              </PropertyGroup>
+            </Project>
+            """;
+
+        var extract = Extractor.Extract(new CodeFileInput("A.csproj", Text));
+
+        Assert.Equal(
+            [
+                (5, new ExtractQualifier(CodeQualifierKinds.Key, "msbuild")),
+                (6, new ExtractQualifier(CodeQualifierKinds.Key, "msbuild")),
+                (8, new ExtractQualifier(CodeQualifierKinds.Key, "msbuild")),
+                (9, new ExtractQualifier(CodeQualifierKinds.Own, "msbuild:A.csproj#V")),
+            ],
+            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Uses, Name: "V" }).Select(reference => (reference.Line, reference.Qualifier)));
+    }
+
+    /// <summary>
     /// A property the project's own <c>PropertyGroup</c> declares is a key of the project's alone, its value its summary;
     /// a <c>$(Name)</c> read as properties are - in a <c>PropertyGroup</c> - reads what its value may be before it, its own
     /// declaration not among them, and one read once every property is - an item's - reads every one; a name the project
@@ -295,7 +419,7 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
             new CodeGraphFile("Other.csproj", "msbuild", other),
             new CodeGraphFile("Directory.Build.props", "xml", new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", Props))),
             new CodeGraphFile("src/Read.cs", "csharp", code),
-        ]));
+        ], TreeRoots.Any));
 
         Assert.Equal(
             [
@@ -305,6 +429,57 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
                 ("msbuild:App.csproj", "msbuild:App.csproj#Version~2", 11, CodeConfidences.Candidates),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => (edge.From, edge.To, edge.Line, edge.Confidence)).OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A property's name is compared as MSBuild compares it, without regard to case: a use written in another case than the
+    /// project declares the property in reads the project's own, by the id of each declaration it reads - read in order or
+    /// read once all are - and is linked to it, never taken for a key an XML file declares; one written as the project
+    /// writes every declaration is a use of the key by its name, as before.
+    /// </summary>
+    [Fact]
+    public void AUseInAnotherCase_ReadsTheProjectsOwnProperty_AsMSBuildComparesItsName()
+    {
+        const string Text = """
+            <Project>
+              <PropertyGroup>
+                <RateLimit>5</RateLimit>
+                <Limit>$(ratelimit)</Limit>
+                <RATELIMIT Condition="'$(X)' == ''">6</RATELIMIT>
+              </PropertyGroup>
+              <ItemGroup>
+                <None Include="$(RateLimit).txt;$(ratelimit).txt" />
+              </ItemGroup>
+            </Project>
+            """;
+
+        var extract = Extractor.Extract(new CodeFileInput("App.csproj", Text));
+
+        Assert.Equal(
+            [
+                ("ratelimit", 4, new ExtractQualifier(CodeQualifierKinds.Own, "msbuild:App.csproj#RateLimit")),
+                ("X", 5, new ExtractQualifier(CodeQualifierKinds.Key, "xml")),
+                ("RateLimit", 8, new ExtractQualifier(CodeQualifierKinds.Own, "msbuild:App.csproj#RateLimit")),
+                ("RateLimit", 8, new ExtractQualifier(CodeQualifierKinds.Own, "msbuild:App.csproj#RATELIMIT")),
+                ("ratelimit", 8, new ExtractQualifier(CodeQualifierKinds.Own, "msbuild:App.csproj#RateLimit")),
+                ("ratelimit", 8, new ExtractQualifier(CodeQualifierKinds.Own, "msbuild:App.csproj#RATELIMIT")),
+            ],
+            extract.References.Select(reference => (reference.Name, reference.Line, reference.Qualifier)));
+
+        var linked = CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([new CodeGraphFile("App.csproj", "msbuild", extract)], TreeRoots.Any));
+
+        Assert.Equal(
+            [
+                ("msbuild:App.csproj#RateLimit", 4),
+                ("msbuild:App.csproj#RATELIMIT", 8),
+                ("msbuild:App.csproj#RateLimit", 8),
+            ],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => (edge.To, edge.Line)).Distinct().OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+
+        // Written as the project writes its one declaration, a use is of the key by its name.
+        Assert.Equal(
+            new ExtractQualifier(CodeQualifierKinds.Key, "msbuild"),
+            Assert.Single(Extractor.Extract(new CodeFileInput("One.csproj", "<Project>\n  <PropertyGroup><A>1</A></PropertyGroup>\n  <ItemGroup><None Include=\"$(A)\" /></ItemGroup>\n</Project>\n")).References).Qualifier);
     }
 
     /// <summary>
@@ -363,15 +538,11 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
     }
 
     /// <summary>
-    /// What a project builds to run it, rather than to call its code, is each project a reference takes no assembly of -
-    /// said as an attribute or as an element - and each an MSBuild task builds for the path of what it builds, with the key
-    /// of the assembly's metadata whose value names the list the task's output is put in; a program a key gives the path of
-    /// is run with that key, whatever reference also says it is run. Each key the metadata gives by a name it writes is a
-    /// key of the project's in no scope; a reference that takes the assembly runs nothing, and one written through a
-    /// property names no program.
+    /// Each key a project gives its assembly's metadata by a name it writes is a key of the project's in no scope: by an item, and by
+    /// the attribute a target of it writes.
     /// </summary>
     [Fact]
-    public void WhatAProjectBuildsToRunIt_IsAProgramItRuns_WithTheKeyOfItsMetadataItsPathIsGivenUnder()
+    public void EachKeyOfItsAssemblysMetadata_IsAKeyOfTheProjects()
     {
         const string Text = """
             <Project Sdk="Microsoft.NET.Sdk">
@@ -402,46 +573,10 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         var extract = Extractor.Extract(new CodeFileInput("tests/App.Tests/App.Tests.csproj", Text));
 
         Assert.Equal(
-            [("../App/App.csproj", 16, "AppPath"), ("../Tool/Tool.csproj", 5, null)],
-            (extract.Runs ?? []).Select(run => (run.Project, run.Line, run.Key)));
-        Assert.Equal(
             [("msbuild:tests/App.Tests/App.Tests.csproj#Built", "Built", 9), ("msbuild:tests/App.Tests/App.Tests.csproj#AppPath", "AppPath", 16)],
             extract.Nodes.Where(node => node.SubKind == CodeSubKinds.Key).Select(node => (node.Id.Whole(), node.Name, node.Start)));
         Assert.All(extract.Nodes.Skip(1), node => Assert.Null(node.Scope));
         Assert.Null(extract.WithDigests(Text).Problem("msbuild", 22));
-
-        // A reference that takes the assembly, and a task that asks for no path, run nothing.
-        Assert.Null(Extractor.Extract(new CodeFileInput("A.csproj", "<Project><ItemGroup><ProjectReference Include=\"B.csproj\" ReferenceOutputAssembly=\"true\" /></ItemGroup><Target Name=\"T\"><MSBuild Projects=\"C.csproj\" Targets=\"Restore\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>\n")).Runs);
-
-        // A task that names no target builds what the project it builds builds by default, which that project's file says.
-        var byDefault = Extractor.Extract(new CodeFileInput("A.csproj", "<Project><Target Name=\"T\"><MSBuild Projects=\"C.csproj\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>\n"));
-
-        Assert.Equal([("C.csproj", 1, "CPath", true)], (byDefault.Runs ?? []).Select(run => (run.Project, run.Line, run.Key, run.ByDefault)));
-        Assert.All(extract.Runs ?? [], run => Assert.False(run.ByDefault));
     }
 
-    /// <summary>
-    /// What a project builds where it is built with no target named, as MSBuild takes it, where that gives no path of what
-    /// it builds: its own DefaultTargets; its first target where it imports nothing; and none where its file cannot tell - a
-    /// value MSBuild computes, or an import's. Nothing where what it builds by default gives its path - an SDK's targets,
-    /// which build, or targets of its own that build or give its path - and for a file that is no project: what reads the
-    /// extract asks no rule of MSBuild's.
-    /// </summary>
-    [Fact]
-    public void WhatAProjectBuildsByDefault_IsWhatItsFileSays_AndNoneWhereItCannotTell()
-    {
-        IReadOnlyList<string>? Defaults(string text) => Extractor.Extract(new CodeFileInput("A.csproj", text)).DefaultTargets;
-
-        Assert.Equal(["Pack", "Test"], Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\" Pack ; Test \" />\n"));
-        Assert.Null(Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\"Pack;build\" />\n"));
-        Assert.Null(Defaults("<Project><Target Name=\"GetTargetPath\" /><Target Name=\"Other\" /></Project>\n"));
-        Assert.Null(Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" />\n"));
-        Assert.Null(Defaults("<Project><Sdk Name=\"Microsoft.NET.Sdk\" /></Project>\n"));
-        Assert.Null(Defaults("<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /></Project>\n"));
-        Assert.Equal(["Make"], Defaults("<Project><Target Name=\"Make\" /><Target Name=\"Other\" /></Project>\n"));
-        Assert.Empty(Defaults("<Project><Import Project=\"build.targets\" /><Target Name=\"Make\" /></Project>\n")!);
-        Assert.Empty(Defaults("<Project DefaultTargets=\"$(Targets)\" />\n")!);
-        Assert.Empty(Defaults("<Project />\n")!);
-        Assert.Null(Extractor.Extract(new CodeFileInput("Shapes.slnx", Solution)).DefaultTargets);
-    }
 }

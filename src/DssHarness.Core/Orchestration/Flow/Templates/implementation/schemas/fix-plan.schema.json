@@ -1,0 +1,75 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "days",
+    "plan",
+    "preExisting"
+  ],
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "What the plan fixes, in one line a person who never saw the run understands."
+    },
+    "days": {
+      "type": "number",
+      "description": "What the whole plan costs a person who builds, tests and reviews it, in working days, more than 0: 0.5 for half a day."
+    },
+    "plan": {
+      "type": "string",
+      "description": "The plan whole, in Markdown, for a person who saw nothing of the run: what is wrong and why, the change, the steps in order with the files and the test of each, the risks, and what is left out."
+    },
+    "preExisting": {
+      "type": "array",
+      "description": "Issues you met that were there before this run - outside what it changed - each reported and never fixed by you. Empty where you met none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "description",
+          "where",
+          "evidence",
+          "blocks"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "One line: what is wrong, and where."
+          },
+          "description": {
+            "type": "string",
+            "description": "What is wrong and what it causes, as you saw it."
+          },
+          "where": {
+            "type": "array",
+            "description": "The paths, from the repository's root, or the command.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "blocks": {
+            "type": "boolean",
+            "description": "True only where it stops your own work."
+          }
+        }
+      }
+    }
+  }
+}

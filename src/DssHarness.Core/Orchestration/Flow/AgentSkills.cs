@@ -1,7 +1,9 @@
 using System.Text;
 using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Yaml;
 using YamlDotNet.RepresentationModel;
 
@@ -388,8 +390,7 @@ public static class AgentSkillFileParser
     /// runs one, and what does its work.
     /// </summary>
     public static string NoCommandTool { get; } =
-        $"which runs a command, and no agent runs one: the leg tools - {Agents.AgentMeasureSupport.ToolName}, "
-        + $"{Agents.AgentLegCalls.BuildToolName} and {Agents.AgentLegCalls.RunRunnerToolName} - build, test and run what config.json declares";
+        $"which runs a command, and no agent runs one: the leg tools - {Agents.AgentLegCalls.Named} - build, test and run what config.json declares";
 
     /// <summary>
     /// Whether <paramref name="tool"/>, as <c>allowed-tools</c> names it, is a tool of Claude Code's that runs a command:
@@ -460,10 +461,10 @@ public sealed record AgentSkillFound(
     /// by, and - where a step's agent is given, for the definition's check - what its <c>allowed-tools</c> asks that the
     /// agent has not.
     /// </summary>
-    /// <param name="step">The step whose prompt names the skill, for the sentence; null where none is being checked.</param>
+    /// <param name="step">The step whose prompt names the skill, for the sentence - made only where a problem says it; null where none is being checked.</param>
     /// <param name="agent">The step's agent's name; null where the step names none.</param>
     /// <param name="may">The capabilities the step's agent has: all four where its definition names none.</param>
-    public IReadOnlyList<string> ProblemsFor(string? step, string? agent, IReadOnlyList<string> may)
+    public IReadOnlyList<string> ProblemsFor(Said? step, string? agent, IReadOnlyList<string> may)
     {
         ArgumentNullException.ThrowIfNull(may);
 
@@ -554,7 +555,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
     public const string Root = "skill";
 
     /// <summary>
-    /// Whether <paramref name="placeholder"/> - what a placeholder's braces hold before a <c>|</c>, trimmed - names a
+    /// Whether <paramref name="placeholder"/> - what a placeholder's braces hold, trimmed - names a
     /// skill: its first segment, read as every read's is, is <see cref="Root"/>. The one test the engine's fill, the
     /// definition's check and a step's start all ask, so a placeholder one of them leaves for the skills is one the
     /// others read as a skill; its name is <see cref="NameIn"/>'s to read.
@@ -656,7 +657,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
     {
         foreach (var (from, folder, _) in PlacesIn(name))
         {
-            if (!_fileSystem.DirectoryExists(folder))
+            if (!_fileSystem.IsDirectoryOrUnlooked(folder))
             {
                 continue;
             }
@@ -664,7 +665,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
             var file = Path.Combine(folder, "SKILL.md");
             var problems = new List<string>();
 
-            if (!_fileSystem.FileExists(file))
+            if (!_fileSystem.IsFileOrUnlooked(file))
             {
                 problems.Add("cannot be used: its folder is there and holds no SKILL.md");
                 return new AgentSkillFound(name, from, folder, file, Digest: null, FolderDigest: null, Files: [], Skill: null, problems);
@@ -676,7 +677,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
             {
                 text = _fileSystem.ReadAllText(file);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (KnownCauses.FileFailure(exception))
             {
                 problems.Add($"cannot be read: {exception.Message}");
                 return new AgentSkillFound(name, from, folder, file, Digest: null, FolderDigest: null, Files: [], Skill: null, problems);
@@ -693,7 +694,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
                 from,
                 folder,
                 file,
-                Digest: FileSystem.FileContentHash.Of(Encoding.UTF8.GetBytes(text)),
+                Digest: FileContentHash.OfText(text),
                 FolderDigest: digest,
                 Files: files,
                 skill,
@@ -748,7 +749,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
 
         if (_fileSystem.EnumerateDirectoryLinks(folder).FirstOrDefault() is { } link)
         {
-            return ([], null, [$"its folder holds a link ('{Path.GetRelativePath(folder, link).Replace('\\', '/')}'), and a skill's folder is copied whole"]);
+            return ([], null, [$"its folder holds a link ('{PathContainment.Forward(Path.GetRelativePath(folder, link))}'), and a skill's folder is copied whole"]);
         }
 
         List<string> files;
@@ -757,7 +758,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
         {
             files = [.. _fileSystem.EnumerateFiles(folder, recursive: true)];
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
             return ([], null, [$"its folder could not be looked in: {exception.Message}"]);
         }
@@ -765,7 +766,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
         // A file that is a link, at any depth: the folder is copied whole, and a link copies what it leads to or nothing.
         if (files.FirstOrDefault(file => _fileSystem.IsLink(file)) is { } through)
         {
-            return ([], null, [$"its folder holds a link ('{Path.GetRelativePath(folder, through).Replace('\\', '/')}'), and a skill's folder is copied whole"]);
+            return ([], null, [$"its folder holds a link ('{PathContainment.Forward(Path.GetRelativePath(folder, through))}'), and a skill's folder is copied whole"]);
         }
 
         if (files.Count > FileLimit)
@@ -779,7 +780,7 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
         {
             size = _fileSystem.DirectorySize(folder);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
             return ([], null, [$"its folder could not be measured: {exception.Message}"]);
         }
@@ -798,16 +799,16 @@ public sealed class AgentSkills(IFileSystem fileSystem, IHostPlatform platform, 
 
         try
         {
-            foreach (var relative in files.Select(file => Path.GetRelativePath(folder, file).Replace('\\', '/')).OrderBy(each => each, StringComparer.Ordinal))
+            foreach (var relative in files.Select(file => PathContainment.Forward(Path.GetRelativePath(folder, file))).OrderBy(each => each, StringComparer.Ordinal))
             {
                 digest.Append(relative).Append('\n').Append(FileSystem.FileContentHash.Of(_fileSystem.ReadAllBytes(Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar))))).Append('\n');
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
             return ([], null, [$"its folder could not be read: {exception.Message}"]);
         }
 
-        return (files, FileSystem.FileContentHash.Of(Encoding.UTF8.GetBytes(digest.ToString())), problems);
+        return (files, FileContentHash.OfText(digest.ToString()), problems);
     }
 }

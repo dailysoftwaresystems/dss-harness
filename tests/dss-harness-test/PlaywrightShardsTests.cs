@@ -1,4 +1,7 @@
 using System.Text.Json;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -128,6 +131,31 @@ public sealed class PlaywrightShardsTests : IDisposable
                 .Replace("{results}", run.Results, StringComparison.Ordinal),
             Line(run.Command));
         Assert.Equal((run.Report, run.Report), (run.Command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"], run.Command.Environment["PLAYWRIGHT_JSON_OUTPUT_NAME"]));
+    }
+
+    /// <summary>
+    /// A shard's JSON report is named by the variables Playwright reads, spelt as it reads them, over a command whose
+    /// environment names one in another case: the harness's spelling and value stand in the configured one's place, the
+    /// rest of the environment kept, so a system that tells spellings apart hands Playwright
+    /// <c>PLAYWRIGHT_JSON_OUTPUT_FILE</c> and the report is written where the shard reads it - kept under the configured
+    /// spelling, Playwright there would write it nowhere the shard looks.
+    /// </summary>
+    [Fact]
+    public void A_shards_report_variables_stand_over_a_configured_one_of_another_case()
+    {
+        var command = Tests("playwright|test");
+        var tests = command with
+        {
+            Command = command.Command with { Environment = new EnvironmentVariables([new("playwright_json_output_file", "elsewhere.json"), new("CI", "1")]) },
+        };
+        var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("[chromium] › a.spec.ts")], Shards.Next(tests)));
+        var report = run.Report;
+
+        Assert.NotNull(report);
+        Assert.Equal(
+            [("CI", "1"), ("PLAYWRIGHT_JSON_OUTPUT_FILE", report), ("PLAYWRIGHT_JSON_OUTPUT_NAME", report)],
+            run.Command.Environment.Select(variable => (variable.Key, variable.Value)).OrderBy(variable => variable.Key, StringComparer.Ordinal));
+        Assert.Equal(report, ProcessRunner.Sees(PhaseEnvironment.Layered(run.Command.Environment))["PLAYWRIGHT_JSON_OUTPUT_FILE"]);
     }
 
     /// <summary>

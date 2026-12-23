@@ -32,6 +32,51 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
+    /// The config topic says which systems a .NET project's file spelt as a solution only in another letter case is refused
+    /// on - those where MSBuild compares a path's letters exactly, Linux alone of the three (SolutionFile.ComparisonOn) - and
+    /// what init seeds of one; red where the rule names another system or the help says it of none.
+    /// </summary>
+    [Fact]
+    public void ConfigTopic_SaysWhereASolutionInAnotherLetterCaseIsRefused()
+        => Assert.Contains(
+            "A .NET project whose path is a solution's only in another letter case, as App.SLN, is refused when config.json is "
+                + "read for each leg that builds it on linux: MSBuild there compares a path's letters exactly, reads the file as a "
+                + "project's and never builds it, and a test of it as the leg's build the same. The refusal names the leg and the "
+                + "name to give the file, its ending as MSBuild spells it; on windows and macos it is a solution. init seeds one "
+                + "only where MSBuild on the system its legs run on takes it for a solution, and says it where not.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+
+    /// <summary>
+    /// The config topic names a web search source's keys as one list, its kind's own keys its last item - every key the
+    /// source reads of its own, then those its kind adds.
+    /// </summary>
+    [Fact]
+    public void ConfigTopic_NamesAWebSearchSourcesKeys_ItsKindsOwnTheLastItem()
+        => Assert.Contains(
+            "the harness's own web search: sources, each by its name - its kind, tags, description, terms, enabled, perMinute, "
+                + "perDay, pageSize, credential and its kind's own keys, laid over the built-in sources key by key,",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+
+    /// <summary>
+    /// The config topic names the files that say which tests a build holds, for CMake and for .NET, each as one list whose
+    /// last item is any other such file - behind "and", never a run of commas - from the build adapters' own kinds.
+    /// </summary>
+    [Fact]
+    public void ConfigTopic_NamesTheFilesThatSayWhichTestsThereAre_EachSystemsAsOneList()
+    {
+        var dotnet = BuildAdapters.For("dotnet").DefinitionKinds!.Entries;
+
+        Assert.Contains(
+            "Those files are, git tracking them or not, for CMake .cmake, CMakeLists.txt, CMakePresets.json, CMakeUserPresets.json "
+                + $"and any other that its last configure, or the last there, read; for .NET {string.Join(", ", dotnet)} and any other "
+                + "that one of those imports or has a task's code in. A change to anything else is not looked for:",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic names every agent section of the file's top level, agentClients among them - its one key, and
     /// that a client holds no size, a model's sizes being its own - and the agent-clients topic the name rules.
     /// </summary>
@@ -123,7 +168,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "init seeds the arguments the shipped runners take for these files - ctest --output-junit, dotnet test --logger "
                 + "trx with --results-directory, dart test --file-reporter - each writing into {resultsDir}, and names the "
-                + "files under results to match; where the root's global.json puts dotnet test on Microsoft.Testing.Platform "
+                + "files under results to match; where the global.json dotnet reads - the nearest at the root or above it, which init names - puts dotnet test on Microsoft.Testing.Platform "
                 + "(test.runner), which refuses VSTest's --logger before a test runs, dotnet test is seeded "
                 + "--results-directory alone and no file, for a report there is each test framework's own option and every "
                 + "test application of the solution is given the same arguments - a repository whose test projects share one "
@@ -220,8 +265,11 @@ public sealed partial class HelpTests
                 + "before the build, or else the one beside each test application the leg's build made, as MSBuild said them as each "
                 + $"project's build ended (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.TestApplications)}`), which is read as the "
                 + "tests start, a run of them whole as each shard - by the one reader of that file "
-                + $"(`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.Entries)}`), through no link; one "
-                + "that cannot be read is refused, for nothing could say what it asks.",
+                + $"(`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.Entries)}`), through no link: one "
+                + "reached through a link, which the leg's own work put there, fails the leg and one the disk would not give is a file "
+                + "failure the harness met, each in the code the one owner of a failure in a leg's place gives it "
+                + $"(`{nameof(KnownCauses)}.{nameof(KnownCauses.InALegsPlace)}`), and one that is none the platform reads is refused, "
+                + "for nothing could say what it asks.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -420,8 +468,9 @@ public sealed partial class HelpTests
             "in shards over what `DotnetTest.ApplicationGiven` reads of what each application is given and the response files it names",
             "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` are "
                 + "read from any such file",
-            "compared as the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of the "
-                + "nearest directory of the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
+            "compared as the directory's file system compares names, by which `Find` finds it there, or a pattern, never of a path no "
+                + "pattern reads (`GlobPattern.Reads`), which `Find` lists none of - asked once of the leg, of the nearest directory of "
+                + "the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
             "The file is placed under the results directory the applications read, wherever they read it - a property, after `--`, in a "
                 + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`, over "
                 + "`DotnetTest.ResultsDirectoryGiven`, which the platform's shards read too: a shard is given its own only where that "
@@ -485,7 +534,8 @@ public sealed partial class HelpTests
                 + "beside it kept, and a stop while the evidence crosses keeps what is already kept and names what it left. "
                 + "The leg's line names the directory, how many files were kept and their size, and how many were refused "
                 + "over the cap, could not be read, were left as links, named nothing or were left uncopied by a stop, and "
-                + "how many directories could not be read - a path naming nothing is said, not refused, for "
+                + "how many directories could not be read, how many paths a pattern met that no pattern reads, with why, and "
+                + "how many files left a part-copy that could not be removed - a path naming nothing is said, not refused, for "
                 + "the failure may have been before it was written. A keepOnFailureCapBytes given where no keepOnFailure it "
                 + "applies to names a path caps nothing, and is refused. On a "
                 + "leg a WSL or ssh host runs, the copy is kept beside that host's own log and crosses back over the host's "
@@ -565,6 +615,17 @@ public sealed partial class HelpTests
         }
     }
 
+    /// <summary>The help says what decides it, how a file is recorded so on Windows, and what a copy that keeps no bit is.</summary>
+    [Fact]
+    public void ConfigTopic_SaysWhichFilesASyncGivesAsOnesToRun()
+        => Assert.Contains(
+            "A sync gives each file whether it can be run, as git has it here - by the file's execute bit, or, where git goes by its index "
+            + "(Windows, or core.filemode false), as the index records it, a submodule's by its own, a file in none being one that cannot - so a script a step starts "
+            + "by its path starts in the copy too. On Windows, 'git add --chmod=+x <path>' records one. A file whose execute bit alone differs "
+            + "is a change, which the next sync writes; a file system that keeps no execute bit is never found changed for it.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+
     /// <summary>
     /// The config topic says how test --filter, --exclude and --label reach a runner, what each is
     /// for ctest, that a label can now be chosen as well as left out, how several exclusions reach
@@ -613,14 +674,15 @@ public sealed partial class HelpTests
             "only a test every --name matches, jest reads every -t as one expression joined by ',',",
             "vitest refuses a second -t, and Playwright's --grep and PHPUnit's --filter keep only",
             "does not begin with a letter or a digit, or holds '/', '@' or '#' - is refused, to be",
-            "argument holds what cmd reads as its own, a '|' joining units among it.",
+            "given in a run of its own. A batch file's run is refused where an argument holds a '%',",
+            "which hands what it is given to cmd.exe unquoted, where one holds what cmd reads as its",
             "are held to the same where their command shows them; one started by a script of its",
             "given its value in the next argument, or in its own where it ends with '=', as",
             "GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as",
             "one to leave out: its units are joined by ':', and one of several that holds a '-' is",
             "without its '=' is refused, for given its value apart GoogleTest prints its help, runs",
             "dart test that is declared with a '='.",
-            "declares. A workflow's test step gives its filter's units the same way.",
+            "declares. A workflow's test step gives a filter written out as a list the same way.",
             "the test invocation's env, and its",
             "shard form's where its tests are split by one",
             "given - of several filter units, where it is so of every one. With excludeArg '-LE',",
@@ -687,11 +749,21 @@ public sealed partial class HelpTests
             $"    {MSBuildResponseFiles.AboveName} or {MSBuildResponseFiles.BesideName} it reads, with the files and the",
             "    or a linker reads, such as CFLAGS, for .NET Configuration or Platform - but",
             "    PATH, and where temporary files go, only where the configuration sets them;",
+            "    for .NET every variable, where its files read them all or one by a name",
+            "    neither their properties nor the SDK's or a package's tell, or import one, or",
+            "    have a task's code in one (<Code Source=\"...\" />), that cannot be told, which",
+            "    the line says, and why where a file of the SDK's, of a package's or above the",
+            "    repository could not be read to tell it;",
+            "    for CMake each one a name its files make of their own variables can be, as",
+            "    variable CMake itself or a package sets, or of any where project() runs a file",
+            "    none of the tree's, as a toolchain's installed elsewhere, each build says which",
+            "    read of which file it does not track, and none starts from clean by it;",
             "    read, or MSBuild made one thing there of more than one project, as of one that",
             "  - for .NET, a file that says what there is to build - .csproj, .vbproj, .fsproj,",
-            "    packages.lock.json, git tracking it or not - was added, changed or removed, whatever",
-            "    its date, as Visual Studio changes a .csproj.user: MSBuild compares the dates of",
-            "    that is imported by any other kind of name is not seen to",
+            "    packages.lock.json or one of any other name that one of them imports or has a task's",
+            "    code in, git tracking it or not - was added, changed or removed, whatever its date,",
+            "    as Visual Studio changes a .csproj.user: MSBuild compares the dates of what a step",
+            "    is made from alone, and what such a file says can reach any step",
             "  - for CMake or .NET, a file of the tree is gone, and the directory holds one with",
             "    its name and a size it had, at any build since the directory was started: a step",
             "    remove that; or a link of the tree, or a junction, leads elsewhere, or took a",
@@ -869,6 +941,55 @@ public sealed partial class HelpTests
             "by the rule's own reading, first: one of those properties after any spelling the SDK gives that option - `--property`, "
                 + "`-property`, `/property`, `/p`, `-p`, `--p` (its `PropertyOption` of `CommonOptions`) - word by word, a response file among "
                 + $"them read as the application reads one (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture say where a problem met as config.json is read stands - its
+    /// place and line, (at &lt;path&gt;, line N), where its own words do not say them - and that a map's key written twice
+    /// is named in both spellings, and a null value at its own place, as <c>ConfigStoreTests</c> holds them; and how a
+    /// map sees its null value as it is added.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhereAProblemOfConfigJsonStands_AndAMapsKeyWrittenTwiceInBothSpellings()
+    {
+        Assert.Contains(
+            "The file is checked when it is read: unknown keys, a key written twice - in any case, a map's named in both spellings - "
+                + "and references to undeclared names are rejected, with every problem listed at once. A value of the wrong form is said by what stands there and what is "
+                + "wanted. A problem met as the file is read "
+                + "says where it stands, ending (at <path>, line N) where its own words do not - a map's null value among them, named "
+                + "by its key at its own place.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "is rejected when it is read, with every problem listed at once, several each on a line of its own - a map's key written twice named in both spellings, and "
+                + "a problem met as the file is read ending `(at <path>, line N)` where its own words do not say where it stands. A value "
+                + "of the wrong form is said by what stands there and what is wanted, a text, a number or a list of what, never by a type of .NET's.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "with the place in the file and the line it concerns where the parser knows them, `(at <path>, line N)` where the message "
+                + "does not say them (`JsonRefusal.Said`, which says a host's refused description of itself so too, and says each value of the "
+                + "wrong form, key nothing reads, key left out, null and key written twice in the file's own words, read from the type that would "
+                + "have held it and never by that type's name):",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"A map's key too, its keys compared ignoring case (`{nameof(CaseInsensitiveDictionaries)}`): each map is made with a "
+                + "comparer of its own, which the map asks of every key it adds and which, until the map is read whole, refuses one the "
+                + "same as a key it holds, naming both spellings - `'local' is written twice, once as 'LOCAL'` - at the second key's own "
+                + "place, `$.legs.LOCAL`. The serializer's own refusal there names no key.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a map's null value as the serializer adds it, named by its key at its own place and line, `$.legs.local` "
+                + $"(`{nameof(CaseInsensitiveDictionaries)}`): each map is made one of the harness's own, still a `Dictionary`, and read "
+                + $"as an `IDictionary` (its converter, added with what makes the map by one member, `{nameof(CaseInsensitiveDictionaries.Apply)}`, "
+                + "since either alone reads a map with its keys compared as written or a null value let through), so the serializer adds "
+                + "each value through that interface, which the map takes up again to refuse a null one. Read as itself, a `Dictionary` is filled through "
+                + "members no type can override, and a converter of the value's type would read every value of it outside the "
+                + "serializer's place.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

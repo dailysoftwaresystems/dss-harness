@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Build;
 
@@ -39,7 +40,7 @@ public static class ReclaimedBuildNote
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(said);
 
-        fileSystem.WriteAllTextAtomic(PathOf(buildDirectory), said.ReplaceLineEndings(" ") + "\n");
+        fileSystem.WriteAllTextAtomic(PathOf(buildDirectory), said.ReplaceLineEndings(" ") + "\n", CancellationToken.None);
     }
 
     /// <summary>
@@ -59,13 +60,13 @@ public static class ReclaimedBuildNote
 
         try
         {
-            var said = fileSystem.DirectoryExists(buildDirectory) || fileSystem.IsLink(note) ? null : Read().Trim();
+            var said = fileSystem.IsDirectoryOrRaise(buildDirectory) || fileSystem.IsLink(note) ? null : Read().Trim();
 
             UnfollowedFiles.Delete(fileSystem, beside, note);
 
             return said is { Length: > 0 } ? said : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }

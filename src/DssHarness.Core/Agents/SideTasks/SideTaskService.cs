@@ -185,8 +185,8 @@ public sealed class SideTaskService(
         + "Every action you ask for is decided and recorded by DssHarness.";
 
     /// <summary>
-    /// The rule a side-task's name follows, as a refusal says it. Its length is the machine's own to bound: a name is taken
-    /// where the machine's paths hold its records (<see cref="SideTaskOwner.ClaimNew"/>).
+    /// The rule a side-task's name follows, as a refusal says it. Its length is the file system's own to bound: a name is
+    /// refused for it only where the file system refuses it (<see cref="SideTaskOwner.ClaimNew"/>).
     /// </summary>
     public const string NameRule = "letters, digits, '-' and '_' only, beginning with a letter or a digit";
 
@@ -203,14 +203,10 @@ public sealed class SideTaskService(
     private readonly FlowLegTools _legTools = legTools ?? throw new ArgumentNullException(nameof(legTools));
     private readonly ChildSessions _children = children ?? throw new ArgumentNullException(nameof(children));
 
-    // This machine's limit on a path's length - the one owner of it - which a new side-task's records are held to.
-    private readonly IPathBudget _paths = new PathBudget(platform ?? throw new ArgumentNullException(nameof(platform)));
-
     // What a side-task is launched with beyond its model - its order, the Claude Code directories its ground keeps it
     // from, the mask, the program - built as a step's launch builds them, by the one builder of each.
     private readonly ReasonLaunch _launch = new(
         fileSystem ?? throw new ArgumentNullException(nameof(fileSystem)),
-        platform ?? throw new ArgumentNullException(nameof(platform)),
         keys ?? throw new ArgumentNullException(nameof(keys)),
         updates,
         isolation ?? throw new ArgumentNullException(nameof(isolation)));
@@ -248,9 +244,11 @@ public sealed class SideTaskService(
         {
             return await StartAsync(call, stop.Token, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        catch (Exception stopped) when (stop.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(stopped))
         {
-            return Unwritten(CommandOutcome.Failed(HarnessExit.Cancelled, $"'{RunCommand}' was stopped before the side-task began. Nothing was started."));
+            // What was met beside the stop, and what the stop left, on its way out are said after the side-task's own words,
+            // never dropped with the stop; a stop raised together with a defect goes on as the defect it is.
+            return Unwritten(CommandOutcome.Failed(HarnessExit.Cancelled, StoppedLeavingException.Told(KnownCauses.StopWords($"'{RunCommand}' was stopped before the side-task began. Nothing was started.", stopped), stopped)));
         }
     }
 
@@ -265,7 +263,18 @@ public sealed class SideTaskService(
             return Unwritten(CommandOutcome.Usage("--name with --resume is a usage error: a side-task opened again keeps the name it has. Give --resume alone to open it, or --name alone to begin a new one."));
         }
 
-        var prompt = ReadPrompt(call);
+        PromptRead? prompt;
+
+        try
+        {
+            prompt = ReadPrompt(call);
+        }
+        catch (HarnessException unread) when (KnownCauses.UnplacedOrPlace(unread))
+        {
+            // The file the command line names is one the system takes no file by (10), or one the disk would not give, a file
+            // failure the harness met (16): nothing written.
+            return Unwritten(Refused(unread));
+        }
 
         if (prompt is { Problem: { } problem })
         {
@@ -295,9 +304,10 @@ public sealed class SideTaskService(
         {
             context = await _contextLoader.LoadAsync(call.StartDirectory, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            return Unwritten(new CommandOutcome(ex.ExitCode, ex.Message));
+            // Refused before the side-task is claimed - a file failure or a place among the ways: nothing of it was written.
+            return Unwritten(Refused(ex));
         }
 
         if (AgentProviders.Resolve(context.Config) is not { Providers: { } providers })
@@ -324,26 +334,9 @@ public sealed class SideTaskService(
                 return Unwritten(CommandOutcome.Refused($"{unignored} Nothing was started."));
             }
         }
-        catch (HarnessException ex)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            return Unwritten(new CommandOutcome(ex.ExitCode, ex.Message));
-        }
-
-        // What an earlier process of the side-task this command names - opened again, or begun by the person's name - left
-        // running once it had gone, the groups its leg tools' work leads, recorded in its own directory, is ended before
-        // anything of this command runs or the side-task is claimed, as every command over an orchestrator ends what its
-        // steps left; a name derived for a new side-task is one no entry holds, so it holds no records. One that holds this
-        // very process refuses the side-task, nothing changed: its work would run inside what the next command run from
-        // outside ends.
-        if ((call.Resume ?? call.Name) is { } named)
-        {
-            var own = SideTaskLayout.Of(context.Layout, named);
-            var swept = await _children.SweepAsync(own, RunCommand).ConfigureAwait(false);
-
-            if (swept.Refusal($"side-task '{named}' was not opened", "its work inside it would be ended with it by the next command run from outside", RunCommand) is { } holding)
-            {
-                return Told(CommandOutcome.Refused(holding), call.Json, own);
-            }
+            return Unwritten(Refused(ex));
         }
 
         // What the side-task keeps going on its web search: every source turned on, each key read as a step's is; the mask
@@ -370,7 +363,7 @@ public sealed class SideTaskService(
             search,
             mask,
             [.. appointed.Select(one => one.Name)]);
-        var owner = new SideTaskOwner(_fileSystem, _store, _identity, _paths, _clock);
+        var owner = new SideTaskOwner(_fileSystem, _store, _identity, _clock);
         var asked = new SideTaskRunsOn(call.Tier, call.Model, effort, effortByModel, call.Client);
 
         return call.Resume is { } again
@@ -387,34 +380,57 @@ public sealed class SideTaskService(
         {
             context = await _contextLoader.LoadAsync(startDirectory, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            return new CommandOutcome(ex.ExitCode, ex.Message);
+            // Refused before anything is listed - a file failure or a place among the ways - by the one rule a side-task's
+            // own start answers it by.
+            return Refused(ex);
         }
 
         var root = context.Layout.SideTasksDirectory;
-        var owner = new SideTaskOwner(_fileSystem, _store, _identity, _paths, _clock);
+        var owner = new SideTaskOwner(_fileSystem, _store, _identity, _clock);
 
         try
         {
             var listed = new SideTaskStore(_fileSystem).List(root);
+            var tasks = listed
+                .Select(one => (one.Layout, one.Record, Open: owner.Open(one.Layout)))
+                .ToList();
 
-            // What an earlier process of each side-task left running once it had gone is ended first, as list-orchestrator
-            // ends what every run's steps left.
+            // What an earlier process of each side-task left running once it had gone is ended once every side-task listed is
+            // read - its owner among it, which refuses the listing where it does not read - as list-orchestrator ends what
+            // the runs it lists left: a refused listing ends nothing.
             foreach (var (layout, _) in listed)
             {
                 await _children.SweepAsync(layout, ListCommand).ConfigureAwait(false);
             }
 
-            var tasks = listed
-                .Select(one => (one.Layout, one.Record, Open: owner.Open(one.Layout)))
-                .ToList();
-
             return SideTaskReports.List(root, tasks, json);
         }
-        catch (HarnessException ex)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            return new CommandOutcome(ex.ExitCode, ex.Message, [$"Records: {root}"]);
+            return Refused(ex) with { Details = [$"Records: {root}"] };
+        }
+    }
+
+    /// <summary>
+    /// Ends what an earlier process of the side-task left running once it had gone - the groups its leg tools' work leads,
+    /// recorded in its own directory - as every command over an orchestrator ends what its steps left, by the same one entry
+    /// order, once every refusal it gives has passed and right before its first write, so a refused one ends nothing: a new
+    /// side-task, set up before its claim, at the claim, before its owner is written (<see cref="SideTaskOwner.ClaimNew"/>);
+    /// one opened again, whose set-up comes once its record is read under the claim, once that set-up has passed, under the
+    /// owner the claim holds and right before its work's first write - a refusal there giving the owner back.
+    /// A name derived for a new side-task is one no entry holds, so it holds no records, and is not swept. One that holds
+    /// this very process refuses the side-task, nothing changed: its work would run inside what the next command run from
+    /// outside ends.
+    /// </summary>
+    /// <param name="layout">The side-task claimed.</param>
+    /// <exception cref="HarnessException">The sweep keeps a record whose session holds this very process (<see cref="HarnessExit.Refused"/>).</exception>
+    private void Swept(SideTaskLayout layout)
+    {
+        if (_children.SweepAsync(layout, RunCommand).GetAwaiter().GetResult().Refusal($"side-task '{layout.Name}' was not opened", "its work inside it would be ended with it by the next command run from outside", RunCommand) is { } holding)
+        {
+            throw new HarnessException(HarnessExit.Refused, holding);
         }
     }
 
@@ -437,19 +453,38 @@ public sealed class SideTaskService(
         try
         {
             string? reclaimed;
-            (layout, record, reclaimed) = owner.ClaimNew(common.Context.Layout.SideTasksDirectory, name, derived, taken => new SideTaskRecord(taken, _clock.GetUtcNow(), RunsOn: asked));
+            (layout, record, reclaimed) = owner.ClaimNew(common.Context.Layout.SideTasksDirectory, name, derived, taken => new SideTaskRecord(taken, _clock.GetUtcNow(), RunsOn: asked), derived ? null : Swept);
             Said(reclaimed);
         }
-        catch (HarnessException ex)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            // The claim refused - the name taken, or held by another process - wrote nothing of this command's: the
-            // records the name holds are the other side-task's, and are named as its.
-            var other = SideTaskLayout.Of(common.Context.Layout, name);
-            var refusal = Unwritten(new CommandOutcome(ex.ExitCode, ex.Message));
+            // The claim's refusal, a failure of a file's or a place met at it, answered by the one rule, its records told by
+            // what the claim came to (SideTaskOwner.CameTo): where it made the side-task's directory - its first record
+            // unmade, the owner given back - that directory, the name it chose, a derived name's suffix and all, named
+            // where it stands (Told); where it chose a name but made nothing - the name taken, held by another process,
+            // its record unread - nothing of this command's was written, and a directory the name holds is the other
+            // side-task's, named as its; where it raised before it chose one, no records said written.
+            // The isolation its set-up made is let go however the claim was refused (Left).
+            var claim = Refused(ex);
+            var came = SideTaskOwner.CameTo(ex);
 
-            return _fileSystem.KindOf(other.Directory) == PathKind.Directory
-                ? refusal with { Details = [.. refusal.Details ?? [], $"Side-task '{name}' keeps its own records in {other.Directory}"] }
-                : refusal;
+            if (came is { Made: true })
+            {
+                return Left(Told(claim, call.Json, came.Layout), setUp.Isolation.Dispose);
+            }
+
+            var unwritten = Unwritten(claim);
+
+            return Left(
+                new SideTaskAnswer(came is not null && Stands(came.Layout.Directory)
+                    ? unwritten with { Details = [.. unwritten.Details ?? [], $"Side-task '{came.Layout.Name}' keeps its own records in {came.Layout.Directory}"] }
+                    : unwritten),
+                setUp.Isolation.Dispose);
+        }
+        catch (Exception raised)
+        {
+            // A defect at the claim: raised as it came, the isolation its set-up made let go first (Raising).
+            throw Raising(raised, setUp.Isolation.Dispose);
         }
 
         return await WorkAsync(call, common, owner, layout, record, setUp, prompt, cancellationToken, command).ConfigureAwait(false);
@@ -457,7 +492,8 @@ public sealed class SideTaskService(
 
     /// <summary>
     /// A side-task opened again: claimed with its record read inside the claim, then set up from what it ran on as the
-    /// person last set it - where the command line names no model and no tier - and worked; released however it ends.
+    /// person last set it - where the command line names no model and no tier - and worked; released however it ends, what
+    /// giving it back meets said beside what it answered (<see cref="Left"/>) or raised beside what it raised.
     /// </summary>
     private async Task<CommandOutcome> AgainAsync(SideTaskCall call, SideTaskCommon common, SideTaskOwner owner, SideTaskLayout layout, SideTaskRunsOn asked, string? prompt, CancellationToken cancellationToken, CancellationToken command)
     {
@@ -469,9 +505,10 @@ public sealed class SideTaskService(
             (record, reclaimed) = owner.ClaimAgain(layout);
             Said(reclaimed);
         }
-        catch (HarnessException ex)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            return Told(new CommandOutcome(ex.ExitCode, ex.Message), call.Json, layout);
+            // The claim refused, or its record could not be read: nothing of it was changed, and its records are named.
+            return Told(Refused(ex), call.Json, layout).Written;
         }
 
         (SideTaskSetUp? SetUp, CommandOutcome? Refused) setting;
@@ -480,21 +517,37 @@ public sealed class SideTaskService(
         {
             setting = await SetUpAsync(common, GoesOnWith(record.RunsOn, asked, call), layout.Name, "--effort", cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception stopped) when (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(stopped))
         {
-            owner.Release(layout);
-            return Told(CommandOutcome.Failed(HarnessExit.Cancelled, $"side-task '{layout.Name}' was stopped before it was opened again. Nothing of it was changed; --resume {layout.Name} opens it again."), call.Json, layout);
+            return Left(Told(CommandOutcome.Failed(HarnessExit.Cancelled, StoppedLeavingException.Told(KnownCauses.StopWords($"side-task '{layout.Name}' was stopped before it was opened again. Nothing of it was changed; --resume {layout.Name} opens it again.", stopped), stopped)), call.Json, layout), () => owner.Release(layout));
         }
-        catch
+        catch (Exception raised)
         {
-            owner.Release(layout);
-            throw;
+            throw Raising(raised, () => owner.Release(layout));
         }
 
         if (setting.SetUp is not { } setUp)
         {
-            owner.Release(layout);
-            return Told(setting.Refused!, call.Json, layout);
+            return Left(Told(setting.Refused!, call.Json, layout), () => owner.Release(layout));
+        }
+
+        // Every refusal of the command, of the claim and of the set-up has passed: what an earlier process of it left running
+        // is swept under the owner the claim holds, right before the work's first write - and whatever ends the command there,
+        // a refusal answered or anything else raised, lets go of the isolation the set-up made and gives the owner back, the
+        // way out of its work (Swept, Raising).
+        Action[] unbegun = [setUp.Isolation.Dispose, () => owner.Release(layout)];
+
+        try
+        {
+            Swept(layout);
+        }
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
+        {
+            return Left(Told(Refused(ex), call.Json, layout), unbegun);
+        }
+        catch (Exception raised)
+        {
+            throw Raising(raised, unbegun);
         }
 
         return await WorkAsync(call, common, owner, layout, record, setUp, prompt, cancellationToken, command).ConfigureAwait(false);
@@ -523,96 +576,213 @@ public sealed class SideTaskService(
         };
     }
 
-    /// <summary>One side-task's work, its owner released however it ends.</summary>
+    /// <summary>
+    /// One side-task's work, and its way out however it ends (<see cref="Left"/>): what letting it go meets said beside what
+    /// the work answered, or raised beside what it raised - never in its place.
+    /// </summary>
     private async Task<CommandOutcome> WorkAsync(SideTaskCall call, SideTaskCommon common, SideTaskOwner owner, SideTaskLayout layout, SideTaskRecord record, SideTaskSetUp setUp, string? prompt, CancellationToken cancellationToken, CancellationToken command)
     {
+        SideTaskGraph? own = null;
+        Working? working = null;
+        SideTaskAnswer ended;
+
+        // Its way out, once its work is over: what its work holds open let go, its graph's read let go, the one temporary
+        // directory every launch of it shares - its records' directory names it - taken away, and its owner given back, each
+        // done whatever another raises.
+        Action[] leaving = [() => working?.Dispose(), () => own?.Dispose(), setUp.Isolation.Dispose, () => owner.Release(layout)];
+
         try
         {
-            var spend = new AgentKeySpend(_fileSystem, _store, _clock);
-
-            // The side-task's own graph, opened unless the person turned it off: synced whole - seeded from the newest
-            // graph of the repository - before the first message is sent, its map made once from the base as it stands.
-            // A graph that cannot be made takes nothing away from the conversation: the side-task goes on without one,
-            // and says so once, with why - in its chat or its one shot's answer, and in its graph's record.
-            string? withoutGraph = null;
-            var own = new SideTaskGraph(
-                graph,
-                _fileSystem,
-                platform,
-                git,
-                _store,
-                _clock,
-                common.Context.Layout,
-                layout,
-                common.Context.Config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot,
-                common.Mask);
-
-            if (!call.NoGraph)
+            try
             {
-                try
+                var spend = new AgentKeySpend(_fileSystem, _store, _clock);
+
+                // The side-task's own graph, opened unless the person turned it off: synced whole - seeded from the newest
+                // graph of the repository - before the first message is sent, its map made once from the base as it stands.
+                // A graph that cannot be made - a failure no place made (KnownCauses.Unplaced), or a stop on a token that is not
+                // the command's - takes nothing away from the conversation: the side-task goes on without one, and says so once,
+                // with why - in its chat or its one shot's answer, and in its graph's record. A place met there, bare or carried
+                // by a refusal, passes by, to refuse the side-task in the place's own words (13).
+                string? withoutGraph = null;
+                own = new SideTaskGraph(
+                    graph,
+                    _fileSystem,
+                    platform,
+                    git,
+                    _store,
+                    _clock,
+                    common.Context.Layout,
+                    layout,
+                    common.Context.Config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot,
+                    common.Mask);
+
+                if (!call.NoGraph)
                 {
-                    await own.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await own.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when ((!KnownCauses.Stopped(ex) && KnownCauses.Unplaced(ex))
+                        || (KnownCauses.StoppedWithoutDefect(ex) && !cancellationToken.IsCancellationRequested))
+                    {
+                        own.Dispose();
+                        own = null;
+                        withoutGraph = WithoutGraph(layout, ex);
+                    }
                 }
-                catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException
-                    || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+                else
                 {
                     own = null;
-                    withoutGraph = WithoutGraph(layout, ex);
                 }
+
+                working = new Working(
+                    _runner,
+                    _clients,
+                    _fileSystem,
+                    _output,
+                    _clock,
+                    call,
+                    common,
+                    layout,
+                    owner,
+                    record,
+                    setUp,
+                    (runsOn, form, token) => SetUpAsync(common, runsOn, layout.Name, form, token),
+                    spend.RecordingIn(common.Context.Layout),
+                    own,
+                    withoutGraph,
+
+                    // The leg tools, by the ground each turn runs on, as a reason step's: run in the main tree the side-task works
+                    // over, as the person's own build there would - its legs holding the lock on the main tree once each that
+                    // works in it is admitted, as the call's runtime hands it - each call's records kept in the side-task's own.
+                    (ground, token) => _legTools.OfAsync(new FlowLegToolsGround(
+                        common.Context,
+                        common.Context.Layout.MainCheckoutRoot,
+                        LocalCopy: false,
+                        ground,
+                        layout.Directory,
+                        layout.CommittedDirectory,
+                        $"the side-task '{layout.Name}'",
+                        "side-task",
+                        RedLogs: false), token));
+
+                ended = prompt is null
+                    ? new SideTaskAnswer(await working.ChatAsync(cancellationToken, command).ConfigureAwait(false))
+                    : await working.OneShotAsync(prompt, call.Json, cancellationToken).ConfigureAwait(false);
             }
-            else
+            catch (Exception raised) when (KnownCauses.UnplacedOrPlace(raised))
             {
-                own = null;
+                // Refused before its work began, or as it ended - a record that could not be written among the ways. A record of
+                // work that never began is ended here, what that meets said beside the refusal.
+                raised = Unbegun(working, owner, layout, record, raised);
+                ended = Told(Refused(raised), call.Json, layout);
             }
+            catch (Exception stopped) when (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(stopped))
+            {
+                // Stopped before its work began - while its graph was opened - or as it ended, what was met beside the stop said
+                // after its words: a record of work that never began ended here, what that meets among them. A stop raised
+                // together with a defect is no stop here (KnownCauses.StoppedWithoutDefect): raised as the defect it is.
+                stopped = Unbegun(working, owner, layout, record, stopped);
+                ended = Told(CommandOutcome.Failed(HarnessExit.Cancelled, StoppedLeavingException.Told(KnownCauses.StopWords($"side-task '{layout.Name}' was stopped where it stood; its records hold what it did, and --resume {layout.Name} opens it again.", stopped), stopped)), call.Json, layout);
+            }
+            catch (Exception broke) when (working is null)
+            {
+                // A defect while its graph was opened: raised as the defect it is, the record of work that never began ended
+                // first, what that meets raised beside it.
+                var raising = Unbegun(working, owner, layout, record, broke);
 
-            var working = new Working(
-                _runner,
-                _clients,
-                _fileSystem,
-                _output,
-                _clock,
-                call,
-                common,
-                layout,
-                owner,
-                record,
-                setUp,
-                (runsOn, form, token) => SetUpAsync(common, runsOn, layout.Name, form, token),
-                spend.RecordingIn(common.Context.Layout),
-                own,
-                withoutGraph,
+                if (ReferenceEquals(raising, broke))
+                {
+                    throw;
+                }
 
-                // The leg tools, by the ground each turn runs on, as a reason step's: run in the main tree the side-task works
-                // over, as the person's own build there would - its legs holding the lock on the main tree once each that
-                // works in it is admitted, as the call's runtime hands it - each call's records kept in the side-task's own.
-                ground => _legTools.Of(new FlowLegToolsGround(
-                    common.Context,
-                    common.Context.Layout.MainCheckoutRoot,
-                    LocalCopy: false,
-                    ground,
-                    layout.Directory,
-                    $"the side-task '{layout.Name}'",
-                    "side-task",
-                    RedLogs: false)));
+                throw raising;
+            }
+        }
+        catch (Exception raised)
+        {
+            // What its work raised goes on as it came, what its way out meets raised beside it.
+            throw Raising(raised, leaving);
+        }
 
-            return prompt is null
-                ? await working.ChatAsync(cancellationToken, command).ConfigureAwait(false)
-                : await working.OneShotAsync(prompt, call.Json, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HarnessException ex)
+        return Left(ended, leaving);
+    }
+
+    /// <summary>
+    /// What a side-task's command raises where <paramref name="raised"/> ended it - its set-up, the claim of a new one, the
+    /// sweep of one opened again, its work: its way out done, each of <paramref name="leaving"/> whatever another raises
+    /// (<see cref="EachPart.Met"/>), then <paramref name="raised"/> raised as it came, where it was first raised kept, where
+    /// none of them raised - or together with what they raised, never in its place. The one way out of every raise, as
+    /// <see cref="Left"/> is of every answer. It raises itself and never returns: it is declared to give what its caller
+    /// throws, so the caller's flow ends there.
+    /// </summary>
+    /// <param name="raised">What ended the command.</param>
+    /// <param name="leaving">The parts of its way out.</param>
+    private static Exception Raising(Exception raised, params IEnumerable<Action> leaving)
+    {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(EachPart.Met(raised, leaving)!);
+        return raised;
+    }
+
+    /// <summary>
+    /// What a side-task ends with where its work - or its opening again, refused or stopped before its work began, or the
+    /// claim of a new one, refused - answered
+    /// <paramref name="ended"/>: its way out done, each of <paramref name="leaving"/> whatever another raises
+    /// (<see cref="EachPart.Met"/>), and what that meets said beside the answer, never in its place
+    /// (<see cref="KnownCauses.MetOnTheWayOut"/>) - an answer then ending in the failure's own code (16), a stop keeping 130
+    /// and any other end its own, its lines and its records named kept, and its document, where <c>--json</c> asked for one,
+    /// made from its typed parts once that end stands (<see cref="SideTaskAnswer.Written"/>). A defect met there is raised as
+    /// the defect it is, what else was met beside it.
+    /// </summary>
+    /// <param name="ended">What the work answered.</param>
+    /// <param name="leaving">The parts of its way out.</param>
+    private static CommandOutcome Left(SideTaskAnswer ended, params IEnumerable<Action> leaving)
+    {
+        if (EachPart.Met(null, leaving) is not { } met)
         {
-            return Told(new CommandOutcome(ex.ExitCode, ex.Message), call.Json, layout);
+            return ended.Written;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+        if (!KnownCauses.UnplacedOrPlace(met))
         {
-            return Told(CommandOutcome.Failed(HarnessExit.Cancelled, $"side-task '{layout.Name}' was stopped where it stood; its records hold what it did, and --resume {layout.Name} opens it again."), call.Json, layout);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(met);
         }
-        finally
+
+        return (ended with { Outcome = KnownCauses.MetOnTheWayOut(ended.Outcome, met) }).Written;
+    }
+
+    /// <summary>
+    /// What a side-task's work ends with where <paramref name="ending"/> ended it: where its work never began
+    /// (<paramref name="working"/> null) - refused, stopped, or a defect while its graph was opened - its record is ended
+    /// here, never left open as it was claimed, and what that meets is raised beside <paramref name="ending"/>, never in its
+    /// place (<see cref="KnownCauses.BesideFailure"/>): a failure no place made, or a place, handed back with it for the
+    /// end's own answer - a stop keeping 130 - and anything else, a defect, raised with it. Work that began keeps its
+    /// record ended itself, and <paramref name="ending"/> comes back as it came.
+    /// </summary>
+    /// <param name="working">The side-task's turns, where its work began.</param>
+    /// <param name="owner">Its claim's keeper.</param>
+    /// <param name="layout">Its layout.</param>
+    /// <param name="record">The record it was claimed with.</param>
+    /// <param name="ending">What ended its work.</param>
+    private static Exception Unbegun(Working? working, SideTaskOwner owner, SideTaskLayout layout, SideTaskRecord record, Exception ending)
+    {
+        if (working is not null)
         {
-            // Every launch of the side-task shares the one temporary directory its records' directory names: taken away
-            // once its work is over.
-            setUp.Isolation.Dispose();
-            owner.Release(layout);
+            return ending;
+        }
+
+        try
+        {
+            owner.Keep(layout, record with { Status = SideTaskStatus.Ended }, record.Turns.Count);
+            return ending;
+        }
+        catch (Exception unkept) when (KnownCauses.UnplacedOrPlace(unkept))
+        {
+            return KnownCauses.BesideFailure(ending, unkept);
+        }
+        catch (Exception broke)
+        {
+            throw KnownCauses.BesideFailure(ending, broke);
         }
     }
 
@@ -627,17 +797,30 @@ public sealed class SideTaskService(
     /// <param name="task">The side-task's name, as Claude Code's readiness names what needs it.</param>
     /// <param name="form">How the person gives a level of a model's own, as a refusal's remedy says it: <c>--effort</c>, or the chat's <c>/effort</c>.</param>
     /// <param name="cancellationToken">Stops the setting up.</param>
-    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing (14).</returns>
+    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused or a place (13), the program missing (14), a file failure (16).</returns>
     private async Task<(SideTaskSetUp? SetUp, CommandOutcome? Refused)> SetUpAsync(SideTaskCommon common, SideTaskRunsOn runsOn, string task, string form, CancellationToken cancellationToken)
     {
         try
         {
             return await SetUpOrThrowAsync(common, runsOn, task, form, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (Exception raised) when (KnownCauses.UnplacedOrPlace(raised))
         {
-            return (null, new CommandOutcome(ex.ExitCode, ex.Message));
+            return (null, Refused(raised));
         }
+    }
+
+    /// <summary>
+    /// The answer of a side-task <paramref name="raised"/> refused, by the one answer of it (<see cref="KnownCauses.PartWay(Exception)"/>):
+    /// a refusal's own code and words, a file failure's words failed (16), and for a place the walk could not see past that
+    /// place's refusal (13), the place carried on the answer.
+    /// </summary>
+    /// <param name="raised">The refusal, the file failure or the untold place.</param>
+    private static CommandOutcome Refused(Exception raised)
+    {
+        var stopped = KnownCauses.PartWay(raised);
+
+        return stopped.Outcome(stopped.Why);
     }
 
     /// <inheritdoc cref="SetUpAsync"/>
@@ -669,7 +852,7 @@ public sealed class SideTaskService(
                 runsOn.Effort,
                 runsOn.EffortByModel,
                 definition: null,
-                "the side-task",
+                Output.Said.Of("the side-task"),
                 (code, nearest, _) => $"Give it a level of its own: {form} {code}={nearest}, with all=<level> for the rest") is [_, ..] problems)
         {
             return (null, CommandOutcome.Usage(string.Join("; ", problems)));
@@ -695,8 +878,7 @@ public sealed class SideTaskService(
         var ground = SideTaskPolicy.Ground(
             layout,
             common.Context.Config,
-            _launch.ClaudeDirectories(common.Context.Config, layout),
-            _launch.CredentialPlaces(common.Context.Config),
+            await _launch.HiddenAsync(common.Context.Config, layout, cancellationToken).ConfigureAwait(false),
             liveRun: () => LiveRunOf(layout));
 
         // The operating system's isolation the agent's launch runs under: a launch that starts Claude Code's process starts
@@ -723,19 +905,21 @@ public sealed class SideTaskService(
     /// <summary>
     /// What a side-task whose graph could not be opened says of it, once: that it runs without one, and why. Its graph's
     /// record says the same, as a prompt line that names why no pack is given; where even that cannot be written, the
-    /// sentence it returns still says it.
+    /// sentence it returns still says it. A stop is read as what it began as (<see cref="KnownCauses.Stopped"/>), never by
+    /// the type it was raised together with more as, and said with what was met beside it after it
+    /// (<see cref="KnownCauses.StopWords"/>).
     /// </summary>
     /// <param name="layout">The side-task's layout.</param>
     /// <param name="failure">What opening the graph met.</param>
     private string WithoutGraph(SideTaskLayout layout, Exception failure)
     {
-        var why = failure is OperationCanceledException ? "its opening was stopped" : failure.Message.TrimEnd('.');
+        var why = (KnownCauses.Stopped(failure) ? KnownCauses.StopWords("its opening was stopped", failure) : failure.Message).TrimEnd('.');
 
         try
         {
             _store.AppendGraphStepLine(layout.Directory, new Runtime.GraphPromptLine(0, 0, 0, 0, 0, $"the side-task's graph could not be opened: {why}"));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             // The sentence returned says it all the same.
         }
@@ -760,20 +944,51 @@ public sealed class SideTaskService(
     /// An exit once the side-task is known: its records named where its directory holds them - in text, and in its
     /// document where <c>--json</c> asked for one - and said to be none where it holds none.
     /// </summary>
-    private CommandOutcome Told(CommandOutcome outcome, bool json, SideTaskLayout layout)
+    private SideTaskAnswer Told(CommandOutcome outcome, bool json, SideTaskLayout layout)
     {
-        var written = _fileSystem.KindOf(layout.Directory) == PathKind.Directory;
+        var written = Stands(layout.Directory);
         var told = outcome with { Details = [.. outcome.Details ?? [], written ? $"Records: {layout.Directory}" : NoRecords] };
 
-        return json && written
-            ? told with { Data = [SideTaskReports.Stopped(outcome.ExitCode, outcome.Message, layout.Name, layout.Directory)] }
-            : told;
+        return new SideTaskAnswer(told, json && written ? (code, summary) => SideTaskReports.Stopped(code, summary, layout.Name, layout.Directory) : null);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="directory"/> - a side-task's - stands as one: a look that meets a failure of a file's - a
+    /// directory this user may not look in, a disk that cannot be read - says it does not, so no records are named written
+    /// where none can be seen, and the failure that ended the work is said as it came, never replaced by the look's.
+    /// </summary>
+    /// <param name="directory">The side-task's directory.</param>
+    private bool Stands(string directory)
+    {
+        try
+        {
+            return _fileSystem.KindOf(directory) == PathKind.Directory;
+        }
+        catch (Exception unseen) when (KnownCauses.FileFailure(unseen))
+        {
+            return false;
+        }
     }
 
     /// <summary>The one message read, or why it could not be.</summary>
     private sealed record PromptRead(string? Text, string? Problem);
 
-    /// <summary>Reads the one message of a one-shot side-task, where its command line names one.</summary>
+    /// <summary>
+    /// Reads the one message of a one-shot side-task, where its command line names one: a path no system takes, or one
+    /// where no file is - nothing, a directory, one gone by the read - is the command line's problem (10), told by the one look
+    /// and read of a file a person names (<see cref="LookedFiles.ReadNamedFile"/>), and so is a name the system takes no file by, as the one owner of a look
+    /// that failed tells it (<see cref="KnownCauses.Unwalked(Exception, int, Func{string, string})"/>); and a file the disk
+    /// would not let be looked at or give is raised, a file failure the harness met (16), never said not to be there.
+    /// </summary>
+    /// <exception cref="HarnessException">
+    /// The path is text no path of this platform holds, or names what the system takes no file by
+    /// (<see cref="HarnessExit.UsageError"/>, through <see cref="KnownCauses.Unwalked(Exception, int, Func{string, string})"/>),
+    /// or the file could not be looked at or read (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the file's way, or where a link at it leads, cannot be told past a place: refused naming it
+    /// (<see cref="HarnessExit.Refused"/>), never said not to be a file.
+    /// </exception>
     private PromptRead? ReadPrompt(SideTaskCall call)
     {
         if (call.Prompt is { Length: > 0 } prompt)
@@ -786,16 +1001,32 @@ public sealed class SideTaskService(
             return null;
         }
 
+        string path;
+
         try
         {
-            var text = _fileSystem.ReadAllText(Path.GetFullPath(file, Path.GetFullPath(call.StartDirectory)));
-            return new PromptRead(text, text.Length == 0 ? "--prompt-file is empty: one message is asked" : null);
+            path = Path.GetFullPath(file, Path.GetFullPath(call.StartDirectory));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (ArgumentException ex)
         {
-            return new PromptRead(null, $"--prompt-file '{file}' could not be read: {ex.Message}");
+            // Text no path of this platform can hold: the command line's, as the one owner of a path given says it.
+            throw KnownCauses.Unwalked(ex, HarnessExit.UsageError, why => $"--prompt-file '{file}' could not be read: {why}");
         }
+
+        return _fileSystem.ReadNamedFile(
+            path,
+            static (files, at) => files.ReadAllText(at),
+            why => $"--prompt-file '{file}' could not be looked at: {why}",
+            why => $"--prompt-file '{file}' could not be read: {why}") switch
+        {
+            null => new PromptRead(null, NoPromptFile(file)),
+            var text => new PromptRead(text, text.Length == 0 ? "--prompt-file is empty: one message is asked" : null),
+        };
     }
+
+    /// <summary>The command line's problem where its --prompt-file names no file: nothing there, or a directory.</summary>
+    /// <param name="file">The path as given.</param>
+    private static string NoPromptFile(string file) => $"--prompt-file names '{file}', which is not a file: one message is asked";
 
     /// <summary>Whether <paramref name="name"/> is a name a side-task's directory may take (<see cref="NameRule"/>).</summary>
     /// <param name="name">The name.</param>

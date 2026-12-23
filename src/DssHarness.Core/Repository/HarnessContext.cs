@@ -3,6 +3,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
 
@@ -42,6 +43,15 @@ public sealed record HarnessContext(HarnessLayout Layout, HarnessConfig Config)
     /// nothing for a context made from a configuration alone.
     /// </summary>
     public Secrets.HostItems HostItems { get; init; } = Secrets.HostItems.None;
+
+    /// <summary>
+    /// Where work in this context's tree reads the tree's .harness-config from: a leg tool's run's, the commit the tree's
+    /// HEAD named as the call began, before its check, as its copy in the run's own place holds it (<see cref="CommittedHarness"/>), whose
+    /// configuration <see cref="Config"/> is, read from <see cref="CommittedHarness.ConfigFile"/> and never from the tree's
+    /// file (<see cref="IHarnessContextLoader.LoadAtAsync"/>); <see langword="null"/> where the tree's own is read, and for
+    /// a copy of the tree, whose .harness-config is the commit's already (<see cref="IHarnessContextLoader.ForCopy"/>).
+    /// </summary>
+    public CommittedHarness? Committed { get; init; }
 }
 
 /// <summary>
@@ -58,6 +68,21 @@ public interface IHarnessContextLoader
     /// been initialised.
     /// </exception>
     Task<HarnessContext> LoadAsync(string startDirectory, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Loads the context for <paramref name="startDirectory"/> as a run given <paramref name="committed"/> reads it - a leg
+    /// tool's run's, the commit the tree's HEAD named as the call began, before its check, as its copy in the run's own
+    /// place holds it: its
+    /// configuration the commit's (<see cref="HarnessContext.Committed"/>), the tree's config.json never read, so a file
+    /// written there after the check - one no reader takes, or one that would steer the call - changes nothing in it; as
+    /// <see cref="LoadAsync"/> loads it where none is given. The one place a run's use cases take a leg tool's call's
+    /// configuration.
+    /// </summary>
+    /// <param name="startDirectory">The directory the command acts in.</param>
+    /// <param name="committed">Where the run reads the tree's .harness-config from; null where the tree's own is read.</param>
+    /// <param name="cancellationToken">Stops the load.</param>
+    /// <exception cref="HarnessException">As <see cref="LoadAsync"/>: git is missing, or the directory is not a repository.</exception>
+    Task<HarnessContext> LoadAtAsync(string startDirectory, CommittedHarness? committed, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The context for work that happens in <paramref name="copy"/>: <paramref name="of"/>'s layout over the copy, and the
@@ -125,19 +150,30 @@ public sealed class HarnessContextLoader(
             ? Secrets.HostItems.Told(dispatched.Distributions)
             : Secrets.HostItems.Reading(_secrets, layout);
 
-    public async Task<HarnessContext> LoadAsync(
+    public Task<HarnessContext> LoadAsync(
         string startDirectory,
+        CancellationToken cancellationToken = default)
+        => LoadAtAsync(startDirectory, committed: null, cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<HarnessContext> LoadAtAsync(
+        string startDirectory,
+        CommittedHarness? committed,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(startDirectory);
 
         if (!_gitClient.IsInstalled())
         {
-            throw new HarnessException(HarnessExit.ToolMissing, "git is not installed or not on PATH.");
+            throw new HarnessException(HarnessExit.ToolMissing, GitClient.Missing(null));
         }
 
-        var layout = await _repositoryLocator
-            .LocateAsync(startDirectory, cancellationToken)
+        // git a look could not place is left to its start, and one that start finds none of is missing in the words its
+        // client said it in (UnplacedStarts).
+        var layout = await UnplacedStarts.OrSaidMissingAsync(
+                GitClient.GitExecutable,
+                () => _repositoryLocator.LocateAsync(startDirectory, cancellationToken),
+                why => throw new HarnessException(HarnessExit.ToolMissing, GitClient.Missing(why)))
             .ConfigureAwait(false);
 
         if (layout is null)
@@ -145,6 +181,14 @@ public sealed class HarnessContextLoader(
             throw new HarnessException(
                 HarnessExit.Refused,
                 $"'{startDirectory}' is not inside a git repository.");
+        }
+
+        // A leg tool's run reads the configuration its commit holds, never the tree's file: one written there after the
+        // call's check is read by no part of the call, so one no reader takes does not end it, and one that would steer it
+        // does not.
+        if (committed is not null)
+        {
+            return await CheckedAsync(Made(layout, committed.Config, committed.ConfigFile, committed), cancellationToken).ConfigureAwait(false);
         }
 
         // Read from the tree being acted on, which for a worktree is that worktree. config.json
@@ -160,14 +204,14 @@ public sealed class HarnessContextLoader(
         // records, which belong to the tree that ran it (HarnessLayout.RunsDirectory).
         var configFile = layout.ConfigFile;
 
-        if (!_fileSystem.FileExists(configFile))
+        if (!_fileSystem.IsFileOrUnlooked(configFile))
         {
             // A worktree of a branch that predates the harness has no tracked copy to read. The
             // main checkout's is then the only configuration there is, and using it silently would
             // be the same silence this rule exists to end.
             var fallback = Path.Combine(layout.MainHarnessDirectory, HarnessLayout.ConfigFileName);
 
-            if (layout.IsWorktree(_platform) && _fileSystem.FileExists(fallback))
+            if (layout.IsWorktree(_platform) && _fileSystem.IsFileOrUnlooked(fallback))
             {
                 _output.Warn(
                     "config",
@@ -175,15 +219,7 @@ public sealed class HarnessContextLoader(
                     + $"so the main checkout's is being used: '{fallback}'. Anything this tree changes "
                     + "about its configuration is not what is running.");
 
-                return await CheckedAsync(
-                        new HarnessContext(layout, _configStore.Load(fallback))
-                        {
-                            ConfigFile = fallback,
-                            IsSyncedCopy = _fileSystem.FileExists(layout.SyncedCopyMarkerFile),
-                            HostItems = ItemsOf(layout),
-                        },
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                return await CheckedAsync(Made(layout, _configStore.Load(fallback), fallback, committed: null), cancellationToken).ConfigureAwait(false);
             }
 
             throw new HarnessException(
@@ -191,15 +227,23 @@ public sealed class HarnessContextLoader(
                 $"No harness configuration at '{configFile}'. Run '{ToolPackage.Command} init' first.");
         }
 
-        return await CheckedAsync(
-                new HarnessContext(layout, _configStore.Load(configFile))
-                {
-                    IsSyncedCopy = _fileSystem.FileExists(layout.SyncedCopyMarkerFile),
-                    HostItems = ItemsOf(layout),
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
+        return await CheckedAsync(Made(layout, _configStore.Load(configFile), configFile, committed: null), cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The context of <paramref name="layout"/>'s repository read with <paramref name="config"/>, from
+    /// <paramref name="configFile"/> - the tree's own file, the main checkout's for a worktree that has none, or the
+    /// commit's copy's (<paramref name="committed"/>) - whether it is a synced copy, and what the hosts' items declare for
+    /// it: the one making of a loaded context, whichever way its configuration was read.
+    /// </summary>
+    private HarnessContext Made(HarnessLayout layout, HarnessConfig config, string configFile, CommittedHarness? committed)
+        => new(layout, config)
+        {
+            ConfigFile = configFile,
+            Committed = committed,
+            IsSyncedCopy = _fileSystem.IsFileOrRaise(layout.SyncedCopyMarkerFile),
+            HostItems = ItemsOf(layout),
+        };
 
     /// <summary>
     /// <paramref name="context"/>, once a command typed in a synced copy has been told whether the
@@ -223,7 +267,7 @@ public sealed class HarnessContextLoader(
         var layout = of.Layout with { RepositoryRoot = copy };
         var configFile = layout.ConfigFile;
 
-        return _fileSystem.FileExists(configFile)
+        return _fileSystem.IsFileOrUnlooked(configFile)
             ? new HarnessContext(layout, _configStore.Load(configFile)) { ConfigFile = configFile, IsSyncedCopy = true, HostItems = of.HostItems }
             : throw new HarnessException(
                 HarnessExit.NotInitialized,
@@ -246,7 +290,7 @@ public sealed class HarnessContextLoader(
         // A leg's own copy, kept in a tree's .legs, is of that tree's repository: of a tree git holds here, its main checkout.
         if (HostCopies.HolderOf(root, _platform.PathComparison) is { } holder
             && await _repositoryLocator.LocateAsync(holder, cancellationToken).ConfigureAwait(false) is { } held
-            && !_fileSystem.FileExists(held.SyncedCopyMarkerFile))
+            && !_fileSystem.IsFileOrRaise(held.SyncedCopyMarkerFile))
         {
             return Whole(held.MainCheckoutRoot);
         }

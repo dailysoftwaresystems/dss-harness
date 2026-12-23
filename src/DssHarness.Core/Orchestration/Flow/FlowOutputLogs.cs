@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -59,23 +60,25 @@ public sealed record OutputLogsEnd(
 /// link or a junction is never followed, wherever it stands, so nothing outside the run is carried into the zip. Left out,
 /// each named with why: every link, every key store and dotenv file at any depth and every copy the run keeps of one by its
 /// digest - one shared with an agent, or a side of what an agent changed - each side of a change that no readable record
-/// names, the run's temporary directory, the caches of its codebase graph that are made again from the tree, and each
+/// names, the run's temporary directory, a reporter's and an analyst's Claude Code temporary directory in its call's own
+/// (<c>asks/*/claude-tmp/</c>, <c>analysis/*/claude-tmp/</c>, <see cref="LaunchTempWhy"/>), the caches of its codebase graph that are made again from the tree, and each
 /// agent's worktree, which is outside the run. Nothing is capped, cut or dropped: a file that could not be read whole is
 /// said so.
 /// </para>
 /// <para>
-/// Every byte of the zip is held to the mask the command's own sessions kept their records through
-/// (<see cref="FlowRunReached.Masks"/>, <see cref="SessionMasks"/>) - every secret the configuration appoints that the key
+/// Every byte of the zip is held to the mask the command built as it read the configuration, and those its own sessions kept
+/// their records through (<see cref="FlowRunReached.Masks"/>, <see cref="SessionMasks"/>) - every secret the configuration appoints that the key
 /// slot answers, as each session began, every form each web-search key a step was given is sent in, and every gh login
 /// token a step came to hold - never built again at the end, read byte for byte (<see cref="ActionValues.ReadByteForByte"/>:
 /// as Latin-1, as UTF-8 and as UTF-16 in either byte order), the configuration, the command line and the command's output
 /// among it. That is the mask of this command's sessions, not of every session whose records the run holds: an earlier
 /// session's records were masked as they were written, and a file it kept as it came may hold a secret this command's
 /// sessions no longer hold - a key since rotated out of the slot, a provider taken out of the configuration - for nothing
-/// derived from a secret is kept across sessions. Where no session of the command built a mask - none began, as where an
-/// answer is handed to an engine running elsewhere or a resume is refused, or none could build it - every place the run's
-/// layout marks as kept as it came (<see cref="OrchestratorLayout.IsKeptAsItCame"/>), which no record's mask was ever
-/// applied to, is left out, each named with why: never an unmasked copy of it.
+/// derived from a secret is kept across sessions. Where no mask could be built - the key slot does not read, the
+/// configuration's providers do not resolve - every place the run's layout marks as holding what no mask was applied to, an
+/// input's value and a person's words among it (<see cref="OrchestratorLayout.IsKeptAsItCame"/>), is left out, each named
+/// with why, and so are the run's questions and the command's output in the manifest: never an unmasked copy of it. What the
+/// command line gave as an input or as words is masked there itself.
 /// </para>
 /// </remarks>
 /// <param name="fileSystem">Reads the run and writes the zip.</param>
@@ -132,8 +135,14 @@ public sealed class FlowOutputLogs(
     /// <summary>Why a side of what an agent changed itself is left out where no record that reads names its file.</summary>
     public const string UnnamedWhy = "a side of a change whose file no readable record names, which may be a key store or a dotenv file";
 
+    /// <summary>Why a copy an agent was handed is left out where no seed of it there names it: no seed there, or none that names it.</summary>
+    public const string UnseededWhy = "a copy an agent was handed that no seed of it names, which may be of a key store or a dotenv file";
+
     /// <summary>Why the run's temporary directory is left out.</summary>
     public const string TempWhy = "the run's temporary directory: what its launches and their children left as temp";
+
+    /// <summary>Why a Claude Code launch's own temporary directory in a call's directory is left out (<see cref="OrchestratorLayout.IsLaunchTemp"/>).</summary>
+    public const string LaunchTempWhy = "a Claude Code launch's own temporary directory: what it and its children left as temp, never masked";
 
     /// <summary>Why a cache of the run's codebase graph is left out.</summary>
     public const string GraphCacheWhy = "a cache of the run's codebase graph, made again from the tree";
@@ -147,13 +156,20 @@ public sealed class FlowOutputLogs(
     /// <summary>The commands that take <see cref="Option"/>: the three that drive a session of a run.</summary>
     public static IReadOnlyList<string> Commands { get; } = [FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand];
 
-    /// <summary>The names in the graph's directory that are its caches, made again from the tree: its database, its link result, the extracts and the agents' views.</summary>
+    /// <summary>The names in the graph's directory that are its caches, made again from the tree: its database and its journal, its link by what an ask looks up, what an earlier release kept that in, the extracts with the marks of those found not to read, the agents' views with their index and its journal, and what the resolvers keep of each tree.</summary>
     public static IReadOnlyList<string> GraphCaches { get; } =
     [
         OrchestratorLayout.GraphManifestFileName,
+        OrchestratorLayout.GraphJournalFileName,
         OrchestratorLayout.GraphSymbolsFileName,
+        OrchestratorLayout.GraphSymbolsJournalFileName,
+        OrchestratorLayout.GraphLookupsDirectoryName,
         OrchestratorLayout.GraphExtractsDirectoryName,
+        OrchestratorLayout.GraphExtractsUnreadDirectoryName,
         OrchestratorLayout.GraphViewsDirectoryName,
+        OrchestratorLayout.GraphViewsIndexFileName,
+        OrchestratorLayout.GraphViewsIndexJournalFileName,
+        OrchestratorLayout.GraphResolvedDirectoryName,
     ];
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -242,13 +258,31 @@ public sealed class FlowOutputLogs(
     /// only as it starts; outside the repository's main checkout and its agents' trees wherever such a tree does not ignore
     /// it, as git reads it - a zip such a tree does not ignore is one of its uncommitted files, handed to every agent a run
     /// of it makes, and so into the next zip once for each - while any other work tree is none of the run's, and takes it;
-    /// and in a directory that is there or can be made, which is made now.
+    /// and in a directory that is there or can be made, no file on its way, which is made now. What the path is - a
+    /// directory, a file on its way, a link on its way to a file or to nothing - is the asker's, refused; a path no file can
+    /// be at - text the platform cannot express, a name the system takes no file by, a link that leads round, told by the
+    /// harness's own walk of the links on every system (<see cref="LookedFiles.KindOfNamed"/>) - is the
+    /// command line's, a usage error, as it is for every option naming a file (<see cref="KnownCauses.Unwalked(Exception, int, Func{string, string})"/>);
+    /// what the harness met looking at it or making its directory, and what git met saying whether a tree holds it, ends in
+    /// its own code through the one owner of each (<see cref="KnownCauses.Unwalked(Exception, int, Func{string, string})"/>,
+    /// <see cref="KnownCauses.UnplacedInOtherWords"/>, <see cref="KnownCauses.InOtherWords"/>), never as a refusal of the
+    /// path; and so does what kept the repository the
+    /// directory is in from being located - never taken for a directory in none, whose zip no check of the run's records or
+    /// its work trees would hold (<see cref="LocateAsync"/>).
     /// </summary>
     /// <param name="path">Where the zip is asked to be written, as the front end was given it.</param>
     /// <param name="commandLine">The command line as it was typed, the tool's name first, for the manifest.</param>
     /// <param name="directory">The directory the command acts on; null where it names none that could be.</param>
     /// <param name="cancellationToken">Stops the look at the repository.</param>
     /// <returns>The refusal, saying nothing was started; null where the path holds, from then on the zip's <see cref="Target"/>.</returns>
+    /// <exception cref="UntoldPathException">Where the path or the orchestrators lead cannot be told past a place; nothing was held.</exception>
+    /// <exception cref="HarnessException">
+    /// The path is none a file can be at (<see cref="HarnessExit.UsageError"/>); a relative path, where the current directory
+    /// could not be read, in the code its one owner gives (<see cref="CurrentDirectory.Read"/>); what is on the zip's way could not be looked
+    /// at or its directory made - a file failure the harness met (<see cref="HarnessExit.FileFailed"/>) - or git could not
+    /// say whether a work tree of the run's holds it, or the repository the directory is in could not be located, in the
+    /// code of what it met; nothing was held, saying nothing was started.
+    /// </exception>
     public async Task<string?> CheckAsync(string path, IReadOnlyList<string> commandLine, string? directory, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -258,26 +292,36 @@ public sealed class FlowOutputLogs(
 
         try
         {
-            target = Path.GetFullPath(path, process.CurrentDirectory);
+            // The current directory is read only for a path relative to it, through the one owner of that read: a whole path
+            // is held wherever the shell stands, even one standing in a directory since removed.
+            target = CurrentDirectory.Whole(path, () => process.CurrentDirectory, Option, out var unread)
+                ?? throw KnownCauses.InOtherWords(unread!, static why => $"{why} Nothing was started.");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (ArgumentException ex)
         {
-            return $"{Option} names '{path}', which is no path a file can be written at: {Why(ex)}; name a file. Nothing was started.";
+            // The path's text alone: no disk is read to make it whole. Text the platform cannot express is the asker's path, as
+            // a name the system takes no file by is at the look below - one rule of both.
+            throw KnownCauses.Unwalked(ex, HarnessExit.UsageError, why => $"{Option} names '{path}', which is no path a file can be written at: {why.TrimEnd('.')}; name a file. Nothing was started.");
         }
 
         try
         {
-            if (fileSystem.KindOf(target) == PathKind.Directory)
+            if (fileSystem.KindOfNamed(target) == PathKind.Directory)
             {
                 return $"{Option} names '{target}', which is a directory; name the file the zip is written to. Nothing was started.";
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return $"{Option} names '{target}', which could not be looked at: {Why(ex)}; name a file that can be written. Nothing was started.";
+            throw KnownCauses.Unwalked(ex, HarnessExit.UsageError, why => $"{Option} names '{target}', which could not be looked at: {why.TrimEnd('.')}; name a file that can be written. Nothing was started.");
         }
 
-        var repository = directory is null ? null : await LocateAsync(directory, cancellationToken).ConfigureAwait(false);
+        var (repository, unlocated) = directory is null ? (null, null) : await LocateAsync(directory, cancellationToken).ConfigureAwait(false);
+
+        if (unlocated is not null)
+        {
+            throw KnownCauses.InOtherWords(unlocated, why => $"{Option} names '{target}', and {Unlocated(directory!, why)}. Nothing was started.");
+        }
 
         if (repository is not null && PathContainment.IsInsideOrSame(Resolved(repository.OrchestratorsDirectory), Resolved(target), PathCase.Compared))
         {
@@ -285,7 +329,14 @@ public sealed class FlowOutputLogs(
                 + "name a file outside it. Nothing was started.";
         }
 
-        if (repository is not null && await UnignoredInAsync(target, repository, cancellationToken).ConfigureAwait(false) is { } unignored)
+        var (there, below, unusable) = Nearest(target);
+
+        if (unusable is not null)
+        {
+            return unusable;
+        }
+
+        if (repository is not null && await UnignoredInAsync(target, there, below, repository, cancellationToken).ConfigureAwait(false) is { } unignored)
         {
             return unignored;
         }
@@ -296,9 +347,9 @@ public sealed class FlowOutputLogs(
         {
             fileSystem.CreateDirectory(parent);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return $"{Option} names '{target}', whose directory '{parent}' could not be made: {Why(ex)}; name a file in a directory that can be. Nothing was started.";
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"{Option} names '{target}', whose directory '{parent}' could not be made: {why.TrimEnd('.')}; name a file in a directory that can be. Nothing was started.");
         }
 
         lock (_gate)
@@ -322,7 +373,7 @@ public sealed class FlowOutputLogs(
     /// <param name="summary">The line it ends on.</param>
     /// <param name="json">Whether it answers with its <c>--json</c> document.</param>
     /// <param name="report">The events it ends with, not yet written.</param>
-    /// <param name="cancellationToken">Stops the reading of the configuration and the key slot; the zip is written whole or not at all.</param>
+    /// <param name="cancellationToken">Stops the reading of the configuration and the key slot, and the zip's put in place where it waits on a holder; the zip is written whole or not at all.</param>
     /// <exception cref="InvalidOperationException">No path was held (<see cref="CheckAsync"/>).</exception>
     /// <exception cref="IOException">The zip could not be written; what was there before is as it was.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not write the zip; what was there before is as it was.</exception>
@@ -358,7 +409,7 @@ public sealed class FlowOutputLogs(
     /// </summary>
     /// <param name="target">Where the zip is written, whole.</param>
     /// <param name="end">How the command ended.</param>
-    /// <param name="cancellationToken">Stops the reading of the configuration and the key slot; the zip is written whole or not at all.</param>
+    /// <param name="cancellationToken">Stops the reading of the configuration and the key slot, and the zip's put in place where it waits on a holder; the zip is written whole or not at all.</param>
     /// <exception cref="IOException">The zip could not be written; what was there before is as it was.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not write the zip; what was there before is as it was.</exception>
     public async Task WriteAsync(string target, OutputLogsEnd end, CancellationToken cancellationToken)
@@ -366,15 +417,23 @@ public sealed class FlowOutputLogs(
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
         ArgumentNullException.ThrowIfNull(end);
 
-        var repository = end.Run?.Repository
-            ?? (end.Directory is not null ? await LocateAsync(end.Directory, cancellationToken).ConfigureAwait(false) : null);
-        var (mask, masked, unmasked) = MaskOf(repository);
-        var bytes = mask?.ReadByteForByte();
+        var (repository, unlocated) = end.Run?.Repository is { } run
+            ? (run, null)
+            : end.Directory is not null ? await LocateAsync(end.Directory, cancellationToken).ConfigureAwait(false) : (null, null);
+
+        // What kept the repository from being located is said where the zip says why no mask stands for it and where it says
+        // what of the configuration it holds, alike - never as no repository found: the zip is written whatever the end met.
+        var unlocatedSaid = unlocated is null ? null : Unlocated(end.Directory!, ReportText.Sentence(KnownCauses.Meaning(unlocated).Message));
+        var (built, masked, unmasked) = MaskOf(repository, unlocatedSaid);
+        var bytes = built?.ReadByteForByte();
+        var mask = unmasked is null ? built : GivenOn(end.CommandLine);
         var written = _clock.GetLocalNow();
 
-        fileSystem.WriteAtomic(target, stream =>
+        // The archive and each entry closed by the one frame of a write through what it closes: what ended the writing raised
+        // as it came, never the close's failure after it - the archive's close writes its central directory, an entry's
+        // its last block.
+        fileSystem.WriteAtomic(target, stream => TemporaryBeside.Written(new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true, Encoding.UTF8), zip =>
         {
-            using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true, Encoding.UTF8);
             var entries = new List<(string Path, long Size, string? Incomplete)>();
             var leftOut = new List<(string Path, string Why)>();
 
@@ -384,16 +443,20 @@ public sealed class FlowOutputLogs(
             }
 
             var config = repository is null ? null : Path.Combine(repository.MainHarnessDirectory, HarnessLayout.ConfigFileName);
-            var configSaid = config is null ? "no repository was found" : AddConfig(zip, config, bytes, written, entries);
+            var configSaid = config is null ? unlocatedSaid ?? "no repository was found" : AddConfig(zip, config, bytes, written, entries);
 
-            var manifest = Manifest(end, run: end.Run, configSaid, masked, entries, leftOut);
+            if (unmasked is not null && end.Run is not null)
+            {
+                leftOut.Add((ManifestName, $"the command's output and the run's open questions, in it: {unmasked}"));
+            }
+
+            var manifest = Manifest(end, run: end.Run, configSaid, masked, entries, leftOut, told: unmasked is null || end.Run is null);
             Mask(manifest, mask);
 
             var entry = zip.CreateEntry(ManifestName, CompressionLevel.Optimal);
             entry.LastWriteTime = written;
-            using var into = entry.Open();
-            into.Write(Encoding.UTF8.GetBytes(manifest.ToJsonString(ReportJson.Options) + "\n"));
-        });
+            TemporaryBeside.Written(entry.Open(), into => into.Write(Encoding.UTF8.GetBytes(manifest.ToJsonString(ReportJson.Options) + "\n")));
+        }), cancellationToken);
     }
 
     /// <summary>Its documents name the zip no more: it could not be written.</summary>
@@ -406,25 +469,75 @@ public sealed class FlowOutputLogs(
     }
 
     /// <summary>
-    /// Why <paramref name="target"/> is refused as a place in a tree of <paramref name="repository"/>'s (<see cref="IsTheRunsAsync"/>)
-    /// that does not ignore it, as git reads it, a path the tree tracks never ignored; or that git could not be asked about;
-    /// null where it is in no work tree, in one of another repository, which no run of this one hands or folds from, or in
-    /// one that ignores it. Asked from the nearest directory on its way that is there, its links followed, for the zip's
-    /// own may not be made yet.
+    /// The nearest directory on the way to <paramref name="target"/> that is there - its links followed where git is asked
+    /// from it - and the names below it, nearest first, still to be made; or why the path is refused: a file on its way,
+    /// in which no directory can be made, or a link on its way that leads to nothing. A link on the way is told by where it
+    /// leads, as every path the harness reads is (<see cref="IFileSystem.ResolveLinks(string)"/>): to a directory, the walk
+    /// stops at it, git asked from where it leads; to a file, it is a file on the way; to nothing, no directory can be made
+    /// through it - each of those two the asker's, refused. The one walk of the zip's way, linear in its depth.
     /// </summary>
-    private async Task<string?> UnignoredInAsync(string target, HarnessLayout repository, CancellationToken cancellationToken)
+    /// <exception cref="HarnessException">
+    /// A place on the way could not be looked at - a file failure the harness met - or is none a file can be under: a link that
+    /// leads round, a name the system takes no file by, a usage error (<see cref="KnownCauses.Unwalked(Exception, int, Func{string, string})"/>).
+    /// </exception>
+    /// <exception cref="UntoldPathException">Where a link on the way leads cannot be told past a place.</exception>
+    private (string There, Stack<string> Below, string? Refusal) Nearest(string target)
     {
         var there = Path.GetDirectoryName(target)!;
         var below = new Stack<string>();
 
         try
         {
-            while (fileSystem.KindOf(there) != PathKind.Directory && Path.GetDirectoryName(there) is { } up)
+            for (var kind = fileSystem.KindOf(there); kind != PathKind.Directory; kind = fileSystem.KindOf(there))
             {
+                if (kind == PathKind.Link)
+                {
+                    var leads = fileSystem.KindOf(fileSystem.ResolveLinks(there));
+
+                    if (leads == PathKind.Directory)
+                    {
+                        break;
+                    }
+
+                    return (there, below, $"{Option} names '{target}', whose directory '{there}' is a link "
+                        + (leads == PathKind.File ? "to a file" : "that leads to nothing")
+                        + "; name a file in a directory that is there or can be made. Nothing was started.");
+                }
+
+                if (kind == PathKind.File)
+                {
+                    return (there, below, $"{Option} names '{target}', whose directory '{there}' is a file; name a file in a directory that is there or can be made. Nothing was started.");
+                }
+
+                if (Path.GetDirectoryName(there) is not { } up)
+                {
+                    break;
+                }
+
                 below.Push(Path.GetFileName(there));
                 there = up;
             }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.Unwalked(ex, HarnessExit.UsageError, why => $"{Option} names '{target}', whose directory '{there}' could not be looked at: {why.TrimEnd('.')}; name a file in a directory that can be. Nothing was started.");
+        }
 
+        return (there, below, null);
+    }
+
+    /// <summary>
+    /// Why <paramref name="target"/> is refused as a place in a tree of <paramref name="repository"/>'s (<see cref="IsTheRunsAsync"/>)
+    /// that does not ignore it, as git reads it, a path the tree tracks never ignored; null where it is in no work tree, in
+    /// one of another repository, which no run of this one hands or folds from, or in one that ignores it. Asked from
+    /// <paramref name="there"/>, the nearest directory on its way that is there (<see cref="Nearest"/>), its links
+    /// followed, for the zip's own may not be made yet.
+    /// </summary>
+    /// <exception cref="HarnessException">git could not say: in the code of what it met (<see cref="KnownCauses.InOtherWords"/>), saying nothing was started.</exception>
+    private async Task<string?> UnignoredInAsync(string target, string there, Stack<string> below, HarnessLayout repository, CancellationToken cancellationToken)
+    {
+        try
+        {
             if (await git.GetRepositoryRootAsync(there, cancellationToken).ConfigureAwait(false) is not { } tree)
             {
                 return null;
@@ -436,7 +549,7 @@ public sealed class FlowOutputLogs(
                 return null;
             }
 
-            var relative = Path.GetRelativePath(tree, Path.Combine([Resolved(there), .. below, Path.GetFileName(target)])).Replace('\\', '/');
+            var relative = PathContainment.Forward(Path.GetRelativePath(tree, Path.Combine([Resolved(there), .. below, Path.GetFileName(target)])));
 
             if (await git.IsIgnoredAsync(tree, relative, cancellationToken, asTheIndexHolds: true).ConfigureAwait(false))
             {
@@ -447,10 +560,10 @@ public sealed class FlowOutputLogs(
                 + "does not ignore it: it would be handed to the run's agents as uncommitted state; name a path outside the tree or "
                 + "one git ignores. Nothing was started.";
         }
-        catch (Exception ex) when (ex is HarnessException or ProgramStartException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
-            return $"{Option} names '{target}', and git could not say whether a work tree holds it unignored: {Why(ex)}; name a "
-                + "path outside every work tree, or one git ignores. Nothing was started.";
+            throw KnownCauses.InOtherWords(ex, why => $"{Option} names '{target}', and git could not say whether a work tree holds it unignored: "
+                + $"{why.TrimEnd('.')}; name a path outside every work tree, or one git ignores. Nothing was started.");
         }
     }
 
@@ -478,45 +591,58 @@ public sealed class FlowOutputLogs(
             && PathContainment.AreSame(Resolved(mark.MainCheckout), Resolved(repository.MainCheckoutRoot), PathCase.Compared);
     }
 
-    /// <summary>The repository <paramref name="directory"/> is in; null where it is in none, or git could not say.</summary>
-    private async Task<HarnessLayout?> LocateAsync(string directory, CancellationToken cancellationToken)
+    /// <summary>
+    /// The repository <paramref name="directory"/> is in, null where it is in none; or what kept it from being located - a
+    /// file the disk would not give, git missing or failing, a tree the locator refuses as one this tool runs nothing from,
+    /// a place on its way the walk could not see past - for the caller to end in or to say, never taken for a directory in
+    /// none, and never keeping the zip written at the end from being written.
+    /// </summary>
+    private async Task<(HarnessLayout? Repository, Exception? Unlocated)> LocateAsync(string directory, CancellationToken cancellationToken)
     {
         try
         {
-            return await repositories.LocateAsync(directory, cancellationToken).ConfigureAwait(false);
+            return (await repositories.LocateAsync(directory, cancellationToken).ConfigureAwait(false), null);
         }
-        catch (Exception ex) when (ex is HarnessException or ProgramStartException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
-            return null;
+            return (null, ex);
         }
     }
 
-    /// <summary><paramref name="path"/> with its links followed, as spelled where they cannot be read: compared, never acted on.</summary>
+    /// <summary>That the repository <paramref name="directory"/> is in could not be located, and <paramref name="why"/>.</summary>
+    private static string Unlocated(string directory, string why) => $"the repository '{directory}' is in could not be located: {why.TrimEnd('.')}";
+
+    /// <summary>
+    /// <paramref name="path"/> with its links followed, as spelled where they lead round to themselves or it is no path the
+    /// system takes: compared, never acted on - but never where it leads past a place the walk could not see past, a link it
+    /// could not read or follow among them, which is raised, naming the place (<see cref="UntoldPathException"/>).
+    /// </summary>
     private string Resolved(string path)
     {
         try
         {
             return fileSystem.ResolveLinks(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return path;
         }
     }
 
     /// <summary>
-    /// The mask the zip is held to - the one the command's sessions kept their records through
+    /// The mask the zip is held to - the command's own and those its sessions kept their records through
     /// (<see cref="FlowRunReached.Masks"/>), never built again here - with how many secrets it masks, or why there is none;
-    /// and, where no session built it, why the places the run keeps as they came are left out
+    /// and, where none could be built, why the places the run keeps as they came are left out
     /// (<see cref="OrchestratorLayout.IsKeptAsItCame"/>).
     /// </summary>
-    private (ActionValues? Mask, JsonObject Said, string? Unmasked) MaskOf(HarnessLayout? repository)
+    private (ActionValues? Mask, JsonObject Said, string? Unmasked) MaskOf(HarnessLayout? repository, string? unlocated)
     {
         var masks = reached.Masks();
         var why = masks switch
         {
+            null when unlocated is not null => $"{unlocated}, so no configuration's secrets are known",
             null when repository is null => "no repository was found, so no configuration appoints a secret",
-            null => "the command began no session of a run, so no mask of a run's records was built",
+            null => "the command ended before it read the repository's configuration, so no mask of its secrets was built",
             { Unbuilt: { } unbuilt } => unbuilt,
             _ => null,
         };
@@ -524,6 +650,32 @@ public sealed class FlowOutputLogs(
         return why is null
             ? (masks!.Value.Mask, new JsonObject { ["secrets"] = masks.Value.Mask?.SecretNames.Count ?? 0 }, null)
             : (null, new JsonObject { ["secrets"] = 0, ["whyNone"] = why }, $"kept in the run as it came, and no mask of the run's records stands for the zip: {why}");
+    }
+
+    /// <summary>
+    /// What masks the manifest where no mask of the configuration's secrets stands: every value the command line itself gave as
+    /// an input or as a person's words, for one of them may be a secret nothing here can tell. Null where it gave none.
+    /// </summary>
+    private static ActionValues? GivenOn(IReadOnlyList<string> commandLine)
+    {
+        var given = new EnvironmentVariables();
+
+        for (var at = 0; at < commandLine.Count; at++)
+        {
+            foreach (var option in new[] { "--input", "--text" })
+            {
+                var value = commandLine[at] == option && at + 1 < commandLine.Count ? commandLine[at + 1]
+                    : commandLine[at].StartsWith($"{option}=", StringComparison.Ordinal) ? commandLine[at][(option.Length + 1)..]
+                    : null;
+
+                if (value is not null && (option == "--input" ? value[(value.IndexOf('=', StringComparison.Ordinal) + 1)..] : value) is { Length: > 0 } words)
+                {
+                    given[$"given{at.ToString(CultureInfo.InvariantCulture)}"] = words;
+                }
+            }
+        }
+
+        return given.Count == 0 ? null : new ActionValues(new EnvironmentVariables(), given);
     }
 
     /// <summary>
@@ -555,7 +707,7 @@ public sealed class FlowOutputLogs(
         {
             root = fileSystem.Hold(run.Directory, run.Directory, make: false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             leftOut.Add((RunFolder, $"the run's directory '{run.Directory}' could not be read: {Why(ex)}"));
             return;
@@ -621,7 +773,7 @@ public sealed class FlowOutputLogs(
                         leftOut.Add((path, LinkWhy));
                         break;
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
                         leftOut.Add((path, $"could not be read: {Why(ex)}"));
                         break;
@@ -656,7 +808,7 @@ public sealed class FlowOutputLogs(
         {
             return held.Entries().OrderBy(entry => entry.Said, StringComparer.Ordinal).ToList().GetEnumerator();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             leftOut.Add((path, $"could not be listed: {Why(ex)}"));
             return Enumerable.Empty<HeldName>().GetEnumerator();
@@ -666,14 +818,23 @@ public sealed class FlowOutputLogs(
     /// <summary>
     /// Why the entry at <paramref name="relative"/>, in the run's directory, is left out; null where it is kept. A place the
     /// run's layout marks as kept as it came (<see cref="OrchestratorLayout.IsKeptAsItCame"/>) is left out whole where
-    /// <paramref name="unmasked"/> says why no mask stands for it, and a side of what an agent changed itself wherever
-    /// <paramref name="copies"/> does not name it.
+    /// <paramref name="unmasked"/> says why no mask stands for it, and a copy the run keeps by its digest alone - one an
+    /// agent was handed, a side of what an agent changed itself - wherever <paramref name="copies"/> does not name it: a
+    /// copy is kept only where a record that reads says it is of no key store.
     /// </summary>
     private static string? LeftOutBecause(string relative, HeldName entry, Copies copies, string? unmasked)
     {
         if (IsKeyStore(entry.Name) || copies.OfKeyStores.Contains(relative))
         {
             return KeyStoreWhy;
+        }
+
+        // Anything below an agent's copies that its seed does not name - a copy, or whatever else stands there - is left
+        // out whole: what it holds no record says, so it may be a key store's bytes.
+        if (relative.Split('/') is [OrchestratorLayout.AgentsDirectoryName, var agent, OrchestratorLayout.SharedDirectoryName, _, ..]
+            && !copies.OfSeeds.Contains(relative))
+        {
+            return copies.Unseeded.TryGetValue(agent, out var unseeded) ? unseeded : UnseededWhy;
         }
 
         if (unmasked is not null && entry.Kind is PathKind.Directory or PathKind.File && OrchestratorLayout.IsKeptAsItCame(relative, entry.Kind == PathKind.Directory))
@@ -691,6 +852,11 @@ public sealed class FlowOutputLogs(
             return TempWhy;
         }
 
+        if (entry.Kind == PathKind.Directory && OrchestratorLayout.IsLaunchTemp(relative))
+        {
+            return LaunchTempWhy;
+        }
+
         var graph = OrchestratorLayout.GraphDirectoryName + "/";
 
         return relative.StartsWith(graph, StringComparison.Ordinal) && GraphCaches.Contains(relative[graph.Length..], StringComparer.Ordinal)
@@ -702,11 +868,14 @@ public sealed class FlowOutputLogs(
     /// <summary>
     /// What the run keeps a copy of by its digest alone, as its records name it: the shared copy of each file an agent was
     /// handed, which the agent's seed names, and each content of what an agent changed itself, which the record of an entry
-    /// of the run's ledger of its folds does.
+    /// of the run's ledger of its folds does. An agent whose seed does not read names none of its copies, and why is kept
+    /// for each to be left out with; a failure no place made alone is so - a place, or a refusal carrying one, is raised.
     /// </summary>
     private Copies CopiesOf(OrchestratorLayout run)
     {
         var keyStores = new HashSet<string>(StringComparer.Ordinal);
+        var seeds = new HashSet<string>(StringComparer.Ordinal);
+        var unseeded = new Dictionary<string, string>(StringComparer.Ordinal);
         var changes = new HashSet<string>(StringComparer.Ordinal);
 
         static bool OfKeyStore(string path) => path.Split('/').Any(IsKeyStore);
@@ -719,16 +888,21 @@ public sealed class FlowOutputLogs(
             {
                 seed = store.ReadSeed(run, agent.Name);
             }
-            catch (HarnessException)
+            catch (Exception ex) when (KnownCauses.Unplaced(ex))
             {
+                unseeded[agent.Name] = $"a copy agent '{agent.Name}' was handed, whose seed '{agent.Place.SeedFile}' does not read, so whether it is of a key store or a dotenv file cannot be told: {Why(ex)}";
                 continue;
             }
 
             foreach (var (path, digest) in seed?.Paths ?? [])
             {
+                var copy = $"{OrchestratorLayout.AgentsDirectoryName}/{agent.Name}/{OrchestratorLayout.SharedDirectoryName}/{digest}";
+
+                seeds.Add(copy);
+
                 if (OfKeyStore(path))
                 {
-                    keyStores.Add($"{OrchestratorLayout.AgentsDirectoryName}/{agent.Name}/{OrchestratorLayout.SharedDirectoryName}/{digest}");
+                    keyStores.Add(copy);
                 }
             }
         }
@@ -746,7 +920,7 @@ public sealed class FlowOutputLogs(
             }
         }
 
-        return new Copies(keyStores, changes);
+        return new Copies(keyStores, seeds, unseeded, changes);
     }
 
     /// <summary>What each entry of the run's ledger of its folds recorded its agent changed itself, of each whose record reads; none where the ledger does not.</summary>
@@ -758,7 +932,7 @@ public sealed class FlowOutputLogs(
         {
             folds = store.ReadFolds(run);
         }
-        catch (HarnessException)
+        catch (Exception ex) when (KnownCauses.Unplaced(ex))
         {
             return [];
         }
@@ -774,7 +948,7 @@ public sealed class FlowOutputLogs(
                     changes.Add(told);
                 }
             }
-            catch (HarnessException)
+            catch (Exception ex) when (KnownCauses.Unplaced(ex))
             {
                 // Nothing says what its contents are, so they are left out, each with why.
             }
@@ -785,17 +959,22 @@ public sealed class FlowOutputLogs(
 
     /// <summary>The copies a run keeps by their digests alone, relative to its directory, as its records name them.</summary>
     /// <param name="OfKeyStores">Each that is of a key store or a dotenv file.</param>
+    /// <param name="OfSeeds">Each copy an agent was handed that its seed names.</param>
+    /// <param name="Unseeded">Why, for each agent whose seed does not read, none of its copies is named.</param>
     /// <param name="OfChanges">Each content of what an agent changed itself that a record names.</param>
-    private sealed record Copies(IReadOnlySet<string> OfKeyStores, IReadOnlySet<string> OfChanges);
+    private sealed record Copies(IReadOnlySet<string> OfKeyStores, IReadOnlySet<string> OfSeeds, IReadOnlyDictionary<string, string> Unseeded, IReadOnlySet<string> OfChanges);
 
-    /// <summary>The run's agents, each with its record where it reads; none where they cannot be listed.</summary>
+    /// <summary>
+    /// The run's agents, each with its record where it reads; none where they cannot be listed for a failure no place made
+    /// (<see cref="KnownCauses.Unplaced"/>) - a place the walk could not see past, or a refusal carrying one, raised, naming it.
+    /// </summary>
     private IReadOnlyList<AgentEntry> SafeAgents(OrchestratorLayout run)
     {
         try
         {
             return store.Agents(run);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+        catch (Exception ex) when (KnownCauses.Unplaced(ex))
         {
             return [];
         }
@@ -806,7 +985,7 @@ public sealed class FlowOutputLogs(
     {
         var leftOut = new List<(string Path, string Why)>();
 
-        if (!fileSystem.FileExists(config))
+        if (!fileSystem.IsFileOrUnlooked(config))
         {
             return $"'{config}' is not there";
         }
@@ -846,7 +1025,7 @@ public sealed class FlowOutputLogs(
             leftOut.Add((path, "was gone by the time it was read"));
             return false;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             leftOut.Add((path, $"could not be read: {Why(ex)}"));
             return false;
@@ -856,9 +1035,11 @@ public sealed class FlowOutputLogs(
         {
             var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
             entry.LastWriteTime = written;
-            using var into = entry.Open();
-            var (size, incomplete) = MaskedCopy(read, into, mask);
-            entries.Add((path, size, incomplete));
+            TemporaryBeside.Written(entry.Open(), into =>
+            {
+                var (size, incomplete) = MaskedCopy(read, into, mask);
+                entries.Add((path, size, incomplete));
+            });
             return true;
         }
     }
@@ -884,7 +1065,7 @@ public sealed class FlowOutputLogs(
             {
                 read = from.Read(buffer);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 incomplete = $"could not be read whole: {Why(ex)}";
                 break;
@@ -936,7 +1117,8 @@ public sealed class FlowOutputLogs(
         string configSaid,
         JsonObject masked,
         List<(string Path, long Size, string? Incomplete)> entries,
-        List<(string Path, string Why)> leftOut)
+        List<(string Path, string Why)> leftOut,
+        bool told)
     {
         var identity = tool.Current;
 
@@ -950,13 +1132,13 @@ public sealed class FlowOutputLogs(
             ["commandLine"] = new JsonArray([.. end.CommandLine.Select(token => JsonValue.Create(token))]),
             ["directory"] = end.Directory,
             ["exitCode"] = end.ExitCode,
-            ["summary"] = end.Summary,
-            ["run"] = run is { } reached ? RunOf(reached.Run) : null,
+            ["summary"] = told ? end.Summary : null,
+            ["run"] = run is { } reached ? RunOf(reached.Run, told) : null,
             ["output"] = new JsonObject
             {
                 ["json"] = end.Output.Json,
-                ["document"] = end.Output.Document is { } document ? DocumentOf(document) : null,
-                ["lines"] = new JsonArray([.. end.Output.Lines.Select(line => JsonValue.Create(line))]),
+                ["document"] = told && end.Output.Document is { } document ? DocumentOf(document) : null,
+                ["lines"] = new JsonArray([.. (told ? end.Output.Lines : []).Select(line => JsonValue.Create(line))]),
             },
             ["config"] = configSaid,
             ["mask"] = masked,
@@ -978,26 +1160,67 @@ public sealed class FlowOutputLogs(
         return said;
     }
 
-    /// <summary>What the manifest says of the run: its name, workflow, state, directory and open questions, as its records hold them.</summary>
-    private JsonObject RunOf(OrchestratorLayout run)
+    /// <summary>What the manifest says of the run: its name, workflow, state, directory and open questions, as its records hold them, what each asks said only where <paramref name="told"/>.</summary>
+    private JsonObject RunOf(OrchestratorLayout run, bool told)
     {
+        var facts = SafeRead(() => store.ReadFlowState(run));
         var flow = SafeRead(() => store.ReadFlow(run));
         var questions = SafeRead(() => store.ReadFlowQuestions(run));
+
+        // A question's step is said by its whole spelling, as every document of the run names it: read of the run's state,
+        // and, where that does not read, spelt from the links the steps' own records keep - the records gone through once,
+        // and only where a question needs them.
+        var ids = FlowInstanceTree.Of(flow);
+        FlowInstanceTree? kept = null;
 
         return new JsonObject
         {
             ["name"] = run.Name,
-            ["workflow"] = flow?.Definition ?? SafeRead(() => store.ReadDefinition(run))?.Name,
-            ["state"] = flow?.Status,
+            ["workflow"] = facts?.Definition ?? SafeRead(() => store.ReadDefinition(run))?.Name,
+            ["state"] = facts?.Status,
             ["directory"] = run.Directory,
             ["questions"] = new JsonArray([.. (questions?.Open ?? []).Select(question => (JsonNode)new JsonObject
             {
                 ["id"] = question.Id,
                 ["kind"] = question.Kind,
-                ["step"] = question.RaisedBy?.Step,
-                ["question"] = question.ProblemShown?.Happened,
+                ["step"] = question.RaisedBy?.Step is { } step ? ids.Reads(step) ? ids.Spelt(step) : (kept ??= KeptLinks(run)).Said(step) : null,
+                ["question"] = told ? question.ProblemShown?.Happened : null,
             })]),
         };
+    }
+
+    /// <summary>
+    /// The run's instances as the steps it keeps a record of link them - each the key it stands in and its own mark - for a
+    /// run whose state does not read: each record read once, wherever the run keeps a step
+    /// (<see cref="OrchestratorLayout.StepRoots"/>), and held by the one rule of which links hold (<see cref="FlowInstanceTree.Hold"/>),
+    /// so a step is spelt where it is said, never from a spelling a record copies. A question names the agent that asked it,
+    /// which is not always the one its step is kept in, so its step is looked up among them all; a place that cannot be
+    /// listed, a record that does not read, or one an earlier release wrote, which links nothing, leaves out its own steps
+    /// alone - said by the id the question names.
+    /// </summary>
+    private FlowInstanceTree KeptLinks(OrchestratorLayout run)
+    {
+        var kept = new List<(string Id, string? Parent, string? Mark)>();
+
+        _ = SafeRead(() =>
+        {
+            foreach (var (_, root) in run.StepRoots(fileSystem))
+            {
+                foreach (var directory in SafeRead(() => OrchestratorLayout.StepDirectoriesIn(fileSystem, root)) ?? [])
+                {
+                    if (SafeRead(() => store.ReadStepRecord(Path.Combine(directory, OrchestratorLayout.StepRecordFileName))) is { Mark: not null } record)
+                    {
+                        kept.Add((record.Instance, record.Parent, record.Mark));
+                    }
+                }
+            }
+
+            return kept;
+        });
+
+        var tree = new FlowInstanceTree(keyed: true);
+        _ = tree.Hold(kept);
+        return tree;
     }
 
     /// <summary>The command's document as it printed it: read as the JSON it is, or kept as its text where it is not.</summary>
@@ -1039,7 +1262,11 @@ public sealed class FlowOutputLogs(
         }
     }
 
-    /// <summary>A record read for the manifest that must not fail it: null where it is not there or does not read.</summary>
+    /// <summary>
+    /// A record read for the manifest that must not fail it: null where it is not there or does not read for a failure no
+    /// place made (<see cref="KnownCauses.Unplaced"/>) - a place the walk could not see past, or a refusal carrying one,
+    /// raised, naming it.
+    /// </summary>
     private static T? SafeRead<T>(Func<T?> read)
         where T : class
     {
@@ -1047,7 +1274,7 @@ public sealed class FlowOutputLogs(
         {
             return read();
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.Unplaced(ex))
         {
             return null;
         }

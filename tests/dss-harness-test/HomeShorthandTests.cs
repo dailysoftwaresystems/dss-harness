@@ -123,6 +123,7 @@ public sealed class HomeShorthandTests
         var home = HomeShorthand.Of(platform, fileSystem);
 
         Assert.Equal("'~/src' and '~/bin'", home.Shown("'/var/home/alice/src' and '/home/alice/bin'"));
+        Assert.Null(home.Unfollowed);
     }
 
     /// <summary>
@@ -156,15 +157,31 @@ public sealed class HomeShorthandTests
         Assert.Equal("~/x", supported.Shown("/home/alice/x"));
     }
 
-    /// <summary>A home whose links cannot be read is written as the platform names it.</summary>
+    /// <summary>
+    /// A home whose links cannot be read is written as the platform names it, with why, whatever kept them from being
+    /// read - a failure of the file system's, links that lead round, and a place the walk cannot see past among them: it is
+    /// never raised, for every line a command says is written through it.
+    /// </summary>
     [Fact]
     public void AHomeWhoseLinksCannotBeRead_IsWrittenAsNamed()
     {
         var platform = HostDoubles.Platform(PlatformId.Linux, home: "/home/alice");
-        var fileSystem = Substitute.For<IFileSystem>();
-        fileSystem.ResolveLinks(Arg.Any<string>()).Returns(_ => throw new IOException("More than 40 links along '/home/alice'."));
 
-        Assert.Equal("~/src", HomeShorthand.Of(platform, fileSystem).Shown("/home/alice/src"));
+        foreach (var raised in new Exception[]
+        {
+            new IOException("More than 40 links along '/home/alice'."),
+            new UnauthorizedAccessException("Access to the path '/home/alice' is denied."),
+            new UntoldPathException("/home/alice", "/home/alice", "is a link whose target could not be read"),
+            new ArgumentException("It holds a NUL."),
+        })
+        {
+            var fileSystem = Substitute.For<IFileSystem>();
+            fileSystem.ResolveLinks(Arg.Any<string>()).Returns(_ => throw raised);
+
+            var home = HomeShorthand.Of(platform, fileSystem);
+
+            Assert.Equal(("~/src", raised.Message), (home.Shown("/home/alice/src"), home.Unfollowed));
+        }
     }
 
     private static HomeShorthand Posix(string home) => HomeShorthand.For([home], PlatformNames.Linux);

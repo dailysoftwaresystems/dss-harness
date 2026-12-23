@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Xml;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Build;
@@ -78,7 +79,7 @@ public sealed record UpwardLookup(string Name, UpwardReach Reach, bool OfProject
     {
         try
         {
-            using var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true });
+            using var reader = MSBuildXml.Reader(new StringReader(text));
 
             while (reader.Read())
             {
@@ -176,6 +177,15 @@ public static class UpwardLookups
     /// <summary>The name of the .NET CLI's manifest of a repository's tools.</summary>
     public const string ToolManifest = ".config/dotnet-tools.json";
 
+    /// <summary>The name of the file that says which SDK the .NET CLI runs, and which SDKs a project's <c>Sdk</c> attribute finds.</summary>
+    public const string GlobalJson = "global.json";
+
+    /// <summary>
+    /// The names a NuGet configuration file is found by, in the order NuGet looks - each spelling it reads where case tells
+    /// names apart: the one list of them, which its rows of <see cref="Lookups"/> are made of and a restore's search reads.
+    /// </summary>
+    public static IReadOnlyList<string> NuGetConfigurations { get; } = ["nuget.config", "NuGet.config", "NuGet.Config"];
+
     /// <summary>
     /// Each name looked for upward, with how its reader reads it, as that reader's documentation says - the one table of
     /// them, in the order the codebase graph lists them in.
@@ -197,16 +207,14 @@ public static class UpwardLookups
         new("Directory.Solution.targets", UpwardReach.Nearest, OfProject: false, OfSolution: true, Imports: true),
 
         // MSBuild, "MSBuild response files": the first Directory.Build.rsp in the directory of what it builds or above it.
-        new("Directory.Build.rsp", UpwardReach.Nearest, OfProject: true, OfSolution: true),
+        new(MSBuildResponseFiles.AboveName, UpwardReach.Nearest, OfProject: true, OfSolution: true),
 
         // The .NET SDK, "global.json overview": the first global.json in the directory it starts in or above it.
-        new("global.json", UpwardReach.Nearest, OfProject: true, OfSolution: true),
+        new(GlobalJson, UpwardReach.Nearest, OfProject: true, OfSolution: true),
 
         // NuGet, "Common NuGet configurations": every NuGet.Config from the directory of what it restores up to the drive's
         // root, merged - a <clear/> clears one list, never the rest.
-        new("nuget.config", UpwardReach.EveryAbove, OfProject: true, OfSolution: true),
-        new("NuGet.config", UpwardReach.EveryAbove, OfProject: true, OfSolution: true),
-        new("NuGet.Config", UpwardReach.EveryAbove, OfProject: true, OfSolution: true),
+        .. NuGetConfigurations.Select(name => new UpwardLookup(name, UpwardReach.EveryAbove, OfProject: true, OfSolution: true)),
 
         // The .NET CLI, "dotnet tool" local tools: manifests are read from the directory it starts in up, until one says
         // "isRoot": true.
@@ -220,6 +228,22 @@ public static class UpwardLookups
         // directory up, until one says root = true.
         new(EditorConfig, UpwardReach.EveryAbove, OfProject: true, OfSolution: false, Style: true),
     ];
+
+    /// <summary>
+    /// The folders a name is looked for in upward from <paramref name="folder"/>: that folder, then each that holds it, up to the
+    /// root of its file system, ended sooner by what is found: what each look for a file the .NET build tools find by its name
+    /// takes, and the C# binding's for the root of a project's tree. Another tool's - a package manager's for its workspace or
+    /// its project - and one kept below a tree's root by how the tree spells it walk by themselves. A step each folder looked at.
+    /// </summary>
+    /// <param name="folder">The folder the look starts in, whole.</param>
+    public static IEnumerable<string> FoldersFrom(string folder)
+    {
+        for (var at = folder; at is not null; at = Path.GetDirectoryName(at))
+        {
+            Work.Step();
+            yield return at;
+        }
+    }
 
     /// <summary>What a build of a project looks for in its directory and in each above it, that the codebase graph links it to.</summary>
     public static IReadOnlyList<string> AboveProject { get; } = [.. Lookups.Where(lookup => lookup is { OfProject: true, Style: false }).Select(lookup => lookup.Name)];

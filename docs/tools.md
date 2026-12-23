@@ -13,14 +13,26 @@ and every member of its input.
   `mcp__dssharness__<name>`, such as `mcp__dssharness__view_file`. It is the same tool, run by the same code.
 - **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
   names none gets all four. `run` gives the leg tools: no tool runs a command. A tool is offered only where its
-  capability is given - `graph` excepted, offered wherever the run gives it, its operations chosen by the capabilities
-  already. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
+  capability is given - three excepted: `read_result`, offered to every step, for it reads the step's own
+  conversation's records alone; `graph`, offered wherever the run gives it, its operations chosen by the capabilities
+  already; and `search_issues`, offered wherever the run gives the step a look at its issues. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
   or `harness_read`, which read past them.
-- **The run's tools.** `graph` and the leg tools - `measure`, `build_leg` and `run_runner` - are the run's: offered
-  only where the run gives them - a step whose graph is `tools`; a repository that declares legs, and for `run_runner`
-  runners - and never by a capability alone. A reason step and a side-task are given the leg tools alike.
+- **The run's tools.** `graph`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `search_issues`,
+  and `file_issue`, `amend_issue` and `close_issue` are the run's: offered only where the run gives them - a step whose graph is `tools`; a repository that declares legs,
+  and for `run_runner` runners; a reason step that reports issues, and a triage, for `search_issues`; a reason step that says `filesIssues`, where the
+  repository keeps issues for later, for the last three and `search_issues` - and never by a
+  capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
   and the calls after it wait for it. Answers come back in the order the calls were made.
+- **Whole numbers.** Every whole number a tool takes says its bounds in its schema - its `minimum`, and its `maximum`:
+  the most an int holds where what the value goes on to reach holds no more (a page of `web_search`, `harness_read`'s `top` and `lines`, a commit's
+  `ancestor` and `parent`, the graph's `page` and `depth`), the one its action declares for a `run_runner` integer
+  input that declares one, the most a long holds, 9223372036854775807, for every other
+  - and a call past one is refused by the schema, naming the number as the call gave it and the bound, before the tool
+  does any of its work. A whole number is read exactly as it is written, never rounded, so a refusal names the number
+  the call gave, and `2.0` is the `2` the schema took wherever it is read - a `run_runner` integer input reaching the
+  runner as `2`. A bound one member holds against another, or against a file, is the tool's own, said in its refusal:
+  an `end_line` before its `start_line`, a `line` past one after a file's last.
 
 ## The tools
 
@@ -33,39 +45,76 @@ and every member of its input.
   `page k of n`; a line wider than a page comes in pieces marked `…`. A directory's entries, whole.
 - **Touches:** reads one file or directory inside the agent's read roots; writes nothing.
 - **Refuses:** a path outside the roots; a pipe, or anything else a read would wait on; a place a `Read(...)`
-  restriction refuses.
+  restriction refuses; a file that does not read as text, naming it as its path is said and why, a reader's refusal in
+  words of its own said as refused by its reader, never in its words.
 - Viewing a file is what lets the agent edit it. In a step whose graph was built, a range is headed by the declarations
   it meets, and where the step's reads are narrowed a whole read of a long parsed file is answered with its outline.
 
 ### `find_files`
 
 - **Names:** `find_files`; Claude Code: `mcp__dssharness__find_files`. **Capability:** read.
-- **For:** listing the files under a directory whose paths match a pattern in gitignore's grammar (`*.cs`,
-  `src/**/*.ts`).
+- **For:** listing the files under a directory whose paths match a glob (`*.{c,h}`, `src/**/*.ts`), in the grammar
+  every tool's glob is read by ([below](#how-tools-are-decided)).
 - **Input:** `pattern` (required); `path` (the working directory where it is left out).
-- **Answers:** every matching path, a page at a time. In a git work tree, what git lists, its ignore rules applied.
+- **Answers:** every matching path, a page at a time; where there is none, that no file's path matches the glob. In a
+  git work tree, what git lists, its ignore rules applied. The harness's own files below the directory - `.harness-config`
+  and what it keeps beside it - are left out, and a last line says how many and the `path` that reaches them.
 - **Touches:** reads the names under the directory; writes nothing.
-- **Refuses:** a directory outside the roots. A credential slot below it is left out and counted, never read.
+- **Refuses:** a directory outside the roots; a glob that cannot be read. A credential slot below it is left out and
+  counted, never read.
 
 ### `search_files`
 
 - **Names:** `search_files`; Claude Code: `mcp__dssharness__search_files`. **Capability:** read.
 - **For:** searching the text of files for a .NET regular expression, a line at a time.
-- **Input:** `pattern` (required); `path`; `glob`; `case_insensitive`; `context` (lines given around each hit).
+- **Input:** `pattern` (required); `path` (a directory or one file; the working directory where it is left out); `glob`; `case_insensitive`; `context` (lines given around each hit).
 - **Answers:** each matching line as `path:line: text`, context as `path-line- text`, every hit, a page at a time.
-  Binary files and files that are no text are passed over; a file that could not be read is counted with why.
+  Binary files and files that are no text are passed over; a file that could not be read is counted with why. With no
+  hit, that no file's path matches the `glob`, where it takes none; else that no line matches, in how many files read. The harness's own files below the directory are left out
+  and said as `find_files` says them; a `path` inside `.harness-config` searches them. A file given as `path` is searched
+  though git ignores it.
 - **Touches:** reads every file under the directory, each decided as its own read; writes nothing.
 - **Refuses:** a pattern that needs backtracking (a backreference, a lookaround, an atomic group), naming what it
   holds, for the match takes time linear in each line; `max_results`, which is retired (every hit is given).
 
 ### `read_result`
 
-- **Names:** `read_result`; Claude Code: `mcp__dssharness__read_result`. **Capability:** read.
-- **For:** reading the rest of an answer that was longer than a page.
-- **Input:** `id` (required: a call's id, a compacted message's id, or the continuation record's id); `page`.
-- **Answers:** one page of whole lines; a line wider than a page comes in pieces marked `…`.
-- **Touches:** reads the step's own `tool-results/` and stored stream; writes its page index in the step's directory.
-- **Refuses:** an id nothing is kept for; a page past the last, with the range.
+- **Names:** `read_result`; Claude Code: `mcp__dssharness__read_result`. **Capability:** read; given to every step,
+  whatever its capabilities and whether it is given any other tool - any answer may be longer than a page, and any step
+  may be given a compaction's record or a continuation record by their ids - and reads the step's own conversation's
+  records alone, every step's alike: an id of another conversation's finds nothing kept in this one. A step not given
+  `view_file` is told where each thing kept for it is by the id this tool reads it by, never a path it cannot open; a
+  result a record replays from another conversation, longer than a page, is given as this conversation's first page of
+  its copy, never the page that conversation was given - save where that conversation's file of it was gone before
+  the copy was made, nothing copied, when it is the page that conversation was given.
+- **For:** reading the rest of an answer that was longer than a page, and what a record names by an id.
+- **Input:** `id` (required: a call's number or its id, a compacted message's id, the continuation record's id, or a handed file's id,
+  `handed-` and the digest of its path, of the red entry it was handed with, or of a red entry's digest handed with no log); `page`, never with `item`; `item` (an item of the digest the id keeps, as a root's row names it: `d`,
+  `f` or `u` and a whole number from 1).
+- **Answers:** one page of whole lines; a line wider than a page comes in pieces marked `…`. With `item`, by the id a
+  red entry gives - in `read`, or in `log` where the entry names its log by an id: a leg tool's answer's, a step's in a prompt - a red leg's or a red check of CI's - or a continuation record's - its digest
+  kept whole for it: the item whole on one line (every
+  member, every frame of its stack, its error's every level row), then, where the item names them, the lines of the log it
+  was read from, each numbered as the log numbers them - the log read as a page of it is, a line at a time up to the
+  item's last line, never whole, and where it was not handed - the step's policy keeping it from it, or none here - is
+  there no more, ends before that line or does not read, why after them,
+  the log named as the step is told where a file is - an answer longer than a page kept and paged by this call's own id as any other's. Without `item` the id gives the log itself, or the digest itself where it was handed with no log.
+- **Touches:** reads the step's own `tool-results/` - a compacted message among them, kept there by the compaction that
+  named it - and a file handed the step by the path kept
+  for its id there, and the digest kept beside that path (`.digest.json`) where it is asked for an item; writes its page index in the step's directory. A message an earlier release's compaction named and
+  kept none of is kept there by the first ask of a message not kept, which reads the step's stored stream once, keeps
+  every message of the agent's it holds and writes `tool-results/stream-messages.kept`.
+- **Refuses:** an id nothing is kept for; an `item` that is no item's id, before anything is read; `page` with `item`, for each page after an item's first is read by this
+  call's own id; an `item` by an
+  id that keeps no digest, saying the id a red entry gives is the one; an item the digest does not hold, naming
+  the ids it holds (`d1 to d12, f1 to f3 and u1`); a digest kept for the id that does not read, saying why; a page past the last, with the range; a result that does not read - a handed file gone since among them, as there no more - naming its
+  file as the step is told where a file is - its path, the id it is asked by, the conversation's stored stream as that, or
+  no place where its policy keeps it from the file - and why, with the line it stopped at where it reads a line at a time, a reader's refusal in words of its
+  own said as refused by its reader, never in its words, which may name any path. Where a whole line of the stored
+  stream read for a message not kept is
+  no event, the messages before it are kept and `stream-messages.kept` holds that line and why - where the stream's
+  reader refuses it in words of its own, that its reader refused it, at no line: every later ask of one not kept is told
+  them, the stream never read again.
 
 ### `git_history`
 
@@ -76,27 +125,42 @@ and every member of its input.
   that tree holds it: the main tree's `HEAD` as the step started, never a commit the main tree moved on to since.
 - **Input:** `op` (required), one of:
   - `log`: `from`, `to` (HEAD where it is left out), `paths`, `format` (`subject` or `full`);
-  - `diff`: `from` (required), `to` (the tree's tracked files as they stand where it is left out), `paths`, `names_only`;
+  - `diff`: `from` (HEAD where both ends are left out; needed beside `to`), `to` (the tree's tracked files as they stand where it is left out), `paths`, `names_only`;
   - `show`: `commit` (required), `paths`;
   - `file`: `commit` and `path` (both required), `start_line`, `end_line`;
-  - `grep`: `commit` and `pattern` (both required), `glob`, `case_insensitive`, `context`;
+  - `grep`: `commit` and `pattern` (both required), `path` (a file or a directory; the whole commit where it is left out), `glob`, `case_insensitive`, `context`;
   - `blame`: `path` (required), `commit` (HEAD where it is left out), `start_line`, `end_line`;
-  - `status`: nothing more.
+  - `status`: nothing more;
+  - `refs`: nothing more.
+
+  `from`, `to` and `commit` each name a commit as an object, never a text: an object of `id` - a commit's id or its start, 4 to 64 of the hex digits 0-9 and a-f, as `log`, `blame` and `refs` give it - or `ref` - a ref's full name exactly as `git_history`'s `refs` lists it (`refs/heads/main`), or `HEAD`; with `ancestor` N to step N first parents back, then `parent` N to take that commit's Nth parent, the first 1. The
+  harness resolves an `id` by the repository's objects alone, never through a ref's name: the one commit whose id begins
+  with it is taken, by its whole id, and an id that begins no commit's id, or several, is refused naming how many; a `ref`
+  among the refs the repository lists, by its name exactly; then it walks the steps itself, `ancestor` first parents
+  back and the `parent`-th parent of the commit stepped to, each step read from the commit's own object (`cat-file
+  commit`). An `id` of `HEAD`, which no commit's id can be, is read as the `ref` `HEAD`. git is handed a commit's id alone, never a word of its revision grammar.
 - **Answers:** `log` - each commit's short hash, date, author and subject, or its whole message; `diff` - the unified
   diff, or each changed path and how (`A`, `D`, `M`, `T`); `show` - a commit's message and its change against its first
   parent; `file` - a file's lines as a commit holds them, each as `<line>\t<text>`; `grep` - each hit as `search_files`
-  gives it; `blame` - each line with the commit that last changed it, then each of those commits' subject; `status` -
-  the tree's staged, changed and untracked paths. Every path an answer gives is from the repository's root. Every answer
+  gives it, with no hit the same two answers, and the harness's own files left out and said the same way; `blame` - each line with the commit that last changed it, then each of those commits' subject; `status` -
+  the tree's staged, changed and untracked paths; `refs` - `HEAD`, then every ref by its full name, each with the
+  short id of the commit it names (a tag's own object peeled to what it names). Every path an answer gives is from the
+  repository's root. Every answer
   is given a page at a time.
 - **Touches:** reads the repository's objects, and for `diff` without `to` and `status` the work tree; every file an
   answer would show is decided as its own read, and one the agent may not read is left out and counted, never shown;
   writes nothing. No program the configuration names is run: no filter, to clean or smudge a file, whatever the tree's
   attributes ask of it - so `status` and `diff` without `to` compare a file one would convert as its bytes stand - no
   external diff, no text conversion, and no hook.
-- **Refuses:** an operation's member it does not take, or a required one left out, naming what it takes; a commit named
-  otherwise than by a hash, a branch, a tag or `HEAD`, each with `~N` or `^N` steps to an ancestor - a search of the
-  messages (`:/text`, `^{/text}`), a reflog's entry (`@{...}`), a range, a path in a tree, a word that begins with `-` -
-  saying why before git is asked, or one that names no commit; a path outside the repository; a pattern that needs
+- **Refuses:** an operation's member it does not take, or a required one left out, naming what it takes; a `diff` given `to` without `from`, saying both ways to ask; a commit
+  given as a text - any word of git's revision grammar, `HEAD~1`, `:/text`, `@{...}`, a range - and an `ancestor`
+  below 0 or a `parent` below 1, or either past the most an int holds, by the schema; one that
+  gives neither or both of `id` and `ref`, an `id` that is neither `HEAD` nor a run of 4 to 64 hex digits in lower case, or a `ref` that is
+  empty or holds a control character - each saying why before git is
+  asked; an `id` that begins the id of no commit, or the ids of several commits, naming how many - an `id` is read by
+  the objects' ids alone, never as a ref's name; a `ref` the repository does not list by that name, or one that names no commit; an `ancestor` past the commit's
+  first one, or a `parent` past the commit's parents, and a step to a commit the repository does not hold - past a
+  shallow clone's first; a path outside the repository; a pattern that needs
   backtracking, as `search_files` refuses it.
 
 ### `harness_read`
@@ -105,24 +169,39 @@ and every member of its input.
   whose reads are held to one root - the run's reporter and its report analyst - for a verb reads past it.
 - **For:** running one of this tool's own verbs that read local state alone, and reading what it answers.
 - **Input:** `verb` (required), one of the verbs below; every other member is one of the verb's options, named without
-  its dashes in snake_case, or its argument:
+  its dashes in snake_case, or its argument. Each value reaches the verb as one word with its option (`--opt=value`),
+  its argument after `--`, so the verb reads no value as an option, whatever it begins with. A choice is one of those
+  the schema lists, read from its owner; a name is held to the rule of what it names (`HarnessReadMember.Rule`), given
+  as the verb that lists those names gives it. Each verb's item quotes the verb and its members alone, in the table's
+  order; what else it names is said plain:
   - `queue`: nothing more;
-  - `read-orchestrator-report`: `orchestrator` (required), `steps` (a list of step instance ids), `by`, `top`;
-  - `read-anchor`: `ids` (required), `pending`, `done`;
-  - `read-anchors`: `pending`, `done`, `band`, `open`, `closed`, `lint`;
-  - `check-anchor-balance`: `base`, a commit's name - a hash, a branch, a tag or HEAD, each with ~N or ^N to step to
-    an ancestor - and refused, before anything starts, where it asks more of git's revision grammar: a search of the
-    commits' messages, which git matches in time no bound holds, a reflog's entry, a range or a path, as git_history
-    refuses a commit's name, by the one check of every name a tool hands git;
-  - `check-anchor-arms`: `legs`;
+  - `read-orchestrator-report`: `orchestrator` (required), a run's name as list-orchestrator lists it; `steps`, a
+    list of step instances by their spellings as list-orchestrator's steps lists them; `by`, one of model, provider, step, agent,
+    type (FlowRunReport.Groupings); `top`;
+  - `read-orchestrator-state`: `orchestrator` (required), a run's name; `steps`, a list of step instances by their
+    spellings, ended ones among them; `all` (a flag); `raw`, one of OrchestratorStateService.RawNames, a record as
+    written in place of the state; `from`, with raw of a log, the next an earlier reading of it answered (LogCursor);
+    `lines`, with raw of a log, 1 or more;
+  - `read-run-state`: `run` (required), a build's, test's, run's or sweep's id as its first line names it (RunId);
+    `legs`, each one leg's name; `raw`, one of run, log, affected (RunStateService.RawChoices), in place of the
+    state a record as written, or with affected the tests each leg chose for its changes; `phase`, with raw log, as leg/phase; `from`, with raw, the next an earlier reading of the same file
+    answered (LogCursor); `lines`, with raw, 1 or more;
+  - `read-anchor`: `ids` (required), anchor ids as read-anchors lists them; `pending`, `done`;
+  - `read-anchors`: `pending`, `done`, `band` (each one of P0 to P5, AnchorPriority.Bands), `open`, `closed`, `lint`;
+  - `check-anchor-balance`: `base`, a commit named as the git_history tool names one (AgentCommit), never a text; the
+    harness resolves it to its id in the repository of the working directory before the verb runs, and the verb's
+    command line holds that id alone - a working directory in no work tree, and every refusal git_history gives of a
+    commit, refuse the call before anything starts;
+  - `check-anchor-arms`: `legs`, each one leg's or leg set's name as config.json declares it - no comma and no space
+    (LegSelection.NameProblem);
   - `check-anchor-citations`: `current_commit`, `current_tree`;
-  - `validate-workflow`: `workflow`;
+  - `validate-workflow`: `workflow`, a workflow's name (WorkflowName);
   - `check-root-litter`: nothing more;
   - `list-worktree`: nothing more;
-  - `list-orchestrator`: `orchestrator`, `steps` (a flag), `questions`;
+  - `list-orchestrator`: `orchestrator`, a run's name; `steps` (a flag), `questions`;
   - `list-side-tasks`: nothing more;
   - `verify-git`: nothing more;
-  - `help`: `topic`.
+  - `help`: `topic`, one of the help topics' names.
 - **Answers:** what the verb answers: its JSON document, the one its `--json` gives on every exit, or what it writes on
   its standard output; these answer in text, on both their streams: `check-root-litter`, `verify-git`, `help`. A page at
   a time. A verb that exits other than 0 is a failed call, its exit said before its document.
@@ -151,11 +230,20 @@ and every member of its input.
   An option that is not given, saying why:
   - `--markdown` of `read-orchestrator-report`: it is a person's form of the report, and the verb answers in its JSON
     document;
+  - `--item` of `read-orchestrator-state`: it is a person's look at one work item, and reads the worktree of the agent
+    that builds it; steps and raw tell what each of its steps did;
+  - `--transcript` of `read-orchestrator-state`: it is a person's form of the streams raw stream gives, a step at a time;
+  - `--follow` of `read-orchestrator-state`: it goes on until the work item ends, for a person who watches;
+  - `--diff` of `read-orchestrator-state`: it reads another agent's worktree, and the credential slot whose secrets it
+    masks;
+  - `--hosts` of `read-run-state`: it asks each declared host over ssh, with the person's own access;
   - `--current-pr` of `check-anchor-citations`: it reaches GitHub with the person's own credential;
   - `--hosts` of `list-worktree`: it asks each declared host over ssh, with the person's own access.
 
-  A member the verb does not take, or a required one left out, naming what it takes; a text that begins with `-` or
-  `@`, which the verb would read as an option or as a file of words to read; a command line holding a secret.
+  A member the verb does not take - said so before the schema, which holds every verb's members in one, reads it - or a
+  required one left out, naming what it takes; a choice none of those listed,
+  by the schema; a name its rule refuses, saying why; a command line holding a secret. A value that begins with `-` or
+  `@` is that value: the verb is given it where it reads no option, and the tool reads no file of words.
 
 ### `create_file`
 
@@ -168,8 +256,8 @@ and every member of its input.
   between the check and the write reaches nothing. The codebase graph is synced after it. A side-task's call holds the
   main tree's write lock.
 - **Refuses:** a file that is there, unless `overwrite` is true; a path outside the writable roots or through a link; a
-  place a `Write(...)` restriction refuses; git's own files; Claude Code's protected paths (where
-  `agentPolicy.protectedPaths` is on).
+  place a `Write(...)` restriction refuses; git's own files; the protected paths, those Claude Code
+  guards and this tool's own (where `agentPolicy.protectedPaths` is on).
 
 ### `replace_in_file`
 
@@ -261,13 +349,26 @@ and every member of its input.
   `depth`, `full`, `data`, `hash`, `text`, `reason`, `page`. Operations: `find`, `node`, `related`, `outline`,
   `around`, `impact`, `body`, `sites`; `edit` where the agent writes; `wholeFile` where the step's reads are narrowed;
   `pack`, `changes` and `map` where the step has them.
-- **Answers:** nodes as handle, kind, signature and `path:start-end #hash`, a page at a time.
+- **Answers:** nodes as handle, kind, signature and `path:start-end #hash`, a page at a time; what names a node,
+  by `node` and by `related` one hop off, as its references: how many, by project, then each line with its code, by
+  file and by the declaration that makes it, of a declaration outside the repository too, and of `path` alone where it
+  is given; a declaration only
+  generated code declares - a C# type or member a generator wrote - that something names, or that runs code of the
+  repository's, is a node of the kind `generated`, in no file, named by its assembly and its compiler's
+  id of it: between each reference to it and what its own code names, said once by its own project, and between each call of
+  one and each member that answers or overrides it. What calls, reads or
+  writes, names or tests a member it overrides, or an interface's member it answers for its type, is listed with the
+  member's own callers, users, references and tests, its line ending `| through` and that member, by the edges the
+  graph holds, never by a name; `node`'s answer says what the node's resolver could not bind of it, with why -
+  of a declaration only generated code declares too, by the file it is in.
 - **Touches:** reads the step's view of the graph and the files it parsed; `edit` replaces one node's lines where its
   hash is unchanged.
 - **How:** reads run with other reads; `edit` and `wholeFile` stand alone in their turns by their operation, and an
   `edit` holds a side-task's lock and is synced after. Each call, escape and outlined read is a line of the step's
   `graph.jsonl`.
 - **Refuses:** an operation the step was not given; an edit whose hash moved; a path the policy refuses.
+- **Outside a run:** a person asks the read operations of a checkout's own graph by `query-codebase-graph`, and gives them
+  to their own agent, the same tool with no `edit`, by `query-codebase-graph --serve`.
 
 ### `measure`
 
@@ -275,25 +376,115 @@ and every member of its input.
   offered where the repository declares legs.
 - **For:** building and testing the agent's work on one leg the configuration declares, through the same test service
   the engine's own test steps use.
-- **Input:** `leg`, `variant` (the build configuration the leg declares), `filter` (the tests, as the leg's runner takes
-  a filter; empty for all), `cell` (what is measured, as the agent's record names it). All required.
-- **Answers:** JSON: `leg`, `variant`, `filter`, `cell`, `result` (`passed`, `failed` or `unmeasured`), and where they
-  apply `verdict`, `detail`, `reason`, `red`, `unpassed`, `runDirectory`, `records`. A failed leg's `red` is the entry a
+- **Input:** `leg` (required: one of the legs the configuration declares, the schema listing them; built as its own
+  configuration declares), `tests` (each exactly as `list_tests` gives it - a unit's name runs the unit, a test's the
+  unit that holds it - never a runner's filter; absent or empty for every test of the leg), `cell` (required: what is
+  measured, as the agent's record names it).
+- **Answers:** JSON: `leg`, `tests`, `cell`, `result` (`passed`, `failed` or `unmeasured`), and where they
+  apply `verdict`, `detail`, `reason`, `red`, `unpassed`, `waited`, `runDirectory`, `records`. `waited` is how long the leg was
+  held back by its machine before its work was let start, read from the run's own record: `leg`, `for` (`queue`, `memory` or
+  `room`) and `seconds` of each cause - time of the call no build or test took - left out where it did not wait; `waitedUntold`
+  says why where that record does not read. A failed leg's `red` is the entry a
   leg step hands of it: the phase that did not pass, the digest of what it printed with the lines the digest does not
-  hold, and its log where the agent may read it. A leg that neither passed nor failed - refused, skipped, stopped, a
-  filter that matched no test, no verdict reached - holds the same entry as `unpassed`. The call's id is what a closure
-  record's `measuredBy` cites.
+  hold, and its log by its path where the agent may open it, else by the id `read_result` gives it by - a log its roots
+  do not hold among them - or by nothing where its policy keeps it from the log, its last lines told beside the digest
+  all the same - as where the log, named, does not read - all the lines of a log no longer than they are;
+  `read_result` with an `item` of the root's rows gives that item whole and, where it names them, the log's lines it was
+  read from, or why not, the digest kept whole for it, by the id the entry gives once: its `log`, where that is an id, else its
+  `read`, beside a digest whose log is a path or is not named - the same entry wherever a leg tool hands one.
+  A leg that neither passed nor failed - refused, skipped, stopped, a
+  name its listing does not hold, no verdict reached - holds the same entry as `unpassed`. One run
+  shows every cell whose tests its reports name as run, until the tree is edited: a closure record names the cell, the leg and the tests, and its check finds the run, the workflow's own test steps among them.
 - **Touches:** the agent's tree, as a build and a test run do; its records in `measures/<call id>/` of the step's
-  directory, `measure.json` holding the answer.
+  directory, `measure.json` holding the answer; and, for each red entry with a digest, in the step's `tool-results/` the
+  path kept for the id the entry gives and the digest whole beside it (`.digest.json`), which `read_result` reads.
 - **How:** run as every leg step's legs are: admitted onto the machine's slots at the run's priority (a side-task's at
   the least, for it belongs to no run), under the isolation of the executions agents' work runs in, its ledger kept. An
   agent that only reads and has no tree of its own measures in a local copy of the main tree; a side-task's agent works
   over the main tree itself, and its call's legs hold the main tree's write lock in the leg run's order: each leg that
   works in the main tree once it is admitted, for its work, and the reading a copy is made of before any leg waits -
   never while a leg waits for its slot, so the run's folds are not held back by its wait.
-- **Answers unmeasured, with why:** a leg not declared; a variant the leg does not build; a leg refused, skipped or
-  stopped; a filter that matched no test; a machine with no isolation where `agentPolicy.isolation` is `required`.
-- **Refuses:** a call holding a secret of the run.
+- **Answers unmeasured, with why:** a leg not declared; a test named by nothing; a name the leg's listing does not
+  hold, or one whose tests its runner runs none of (skipped or disabled, or run only where that is asked for), each such
+  name said once, in `detail` as the leg's line says it, the `reason` naming `list_tests`; a leg that passed where a test named did not run - its reports say it was skipped or
+  disabled - or where no report of its run names it, each such name said, for its verdict is that of every unit that
+  ran; a leg that failed where its reports name none of the tests named red (a unit's name is red where a test of
+  it is) - each that passed, did not run or no report names said, with the tests they name red and its `red` entry: a
+  leg is `failed` only where its build failed or a test named came out red (any test of it where the call names none);
+  a leg whose runner no shard strategy of the harness lists, or whose
+  runner cannot be given a choice of its tests, given tests by name - refused before the build where its test command
+  is known then, nothing run, with the `reason` alone (no `verdict`, no `red` entry), and failed, for it ran none of what
+  it was asked, with its `red` entry, where it is met only after the build - and one that could not list its tests to
+  find those named, failed so with its `red` entry; a leg refused, skipped or stopped; a machine with
+  no isolation where `agentPolicy.isolation` is `required`; a tree whose `.harness-config` differs from its HEAD - every
+  leg tool reads that directory as HEAD holds it, so an action file the agent wrote there, or a configuration it
+  changed, runs only once committed - each file named, to commit or revert (the tool's own state there, and the
+  credential slots, which no commit holds, never). A call's run reads `.harness-config` - the configuration, a
+  `run_runner` call's each action with the scripts beside it, and what a test leg's runner is, starts in or is handed
+  there, whether a line starts one, runs beside it or names it among its words - whole, from a directory's name inside
+  a word to its end, or relative to where a step that starts in the tree starts (one that starts in that directory reads
+  it there by itself) - and what a runner's or its step's `env` value, a test leg's `env` value, a value of the leg's
+  host's `env` still as configured (handed to its build, its test leg's runner and its runner's steps alike) or a CMake
+  toolchain's `CMAKE_TOOLCHAIN_FILE` names there; an
+  input's value as it is given; a place the tool writes or keeps there, as `{stepBuild}` and a test leg's results
+  directory, the tree's - and one a link of the commit leads a path to, the place that link leads to in the tree; every
+  other word - an address, an option, a path anywhere else - exactly as written, a separator it ends in kept, as a path
+  read at the commit's place keeps one; a build's other words, which take no name in braces, as they name the tree - as the commit the tree's HEAD named as the call began,
+  before its check, holds it - as its copy holds it, one for each address of that directory - a digest of what it holds
+  and of the build of the tool that writes it (`CommittedHarness.AddressOf`) - kept in the run's own place
+  (`committed/<digest>` of the run's or the side-task's directory), written once by the first call whose
+  commit holds it and read by every call after it, never rewritten, so a build is handed one path while the
+  directory is unchanged,
+  its files read-only, so no one edits it, and handed to no step - read by the tool, and by a build it hands a CMake
+  toolchain's file or a value of its host's `env` there (a step or a test leg's runner whose program, start,
+  word or env value lies in that directory is started at, in and handed a copy of its own for the call, made from what the commit
+  wrote, in the call's records, so no call's writes there reach another's) - and never into the tree,
+  so nothing written there after the check is what runs - a
+  commit whose `config.json` the reader refuses, that holds none, or that holds it as a link, refusing the call, naming
+  the commit's file (a link in its own words), and
+  every refusal of what was read from the commit naming the commit's file as `<commit>:<path>`, never the run's
+  copy; a
+  copy a leg runs in is given that commit's `.harness-config`, and is carried what that commit's sync keys
+  (`sync.exclude`, `sync.neverTransfer`) leave of the tree. A link the commit holds there - each link on its way
+  followed as the tree follows it, a link to a directory read through where it leads, and a `..` after one taken as
+  this machine's system takes it, one after what is no directory the commit holds refused, as that system's reader
+  fails it, in a link's way and a run's path alike - is followed only inside the
+  actions directory, to a file or a directory the commit holds there, and refused otherwise, naming it a link: the
+  refusal of the runner whose action it reaches or whose action's directory holds it alone, and of the runner, the
+  test leg or the build a step, a runner, a toolchain's file or a value of a host's `env` of which starts in, starts
+  or names a place reached through it, before anything of it starts - the build named by the CMake value it sets, by
+  that value's name, or by its host's variable's name, never by a value.
+- **Refuses:** `variant` and `filter`, which an earlier release's `measure` took, each saying what does its work now;
+  a call holding a secret of the run; a call selecting a leg the commit's configuration has act on another worktree
+  (`worktree`), whose tree holds what was written there since, which no check looked at - before any host is measured,
+  every such leg it selects named in the one refusal, each with its worktree.
+
+### `list_tests`
+
+- **Names:** `list_tests`; Claude Code: `mcp__dssharness__list_tests`. **Capability:** run. **Alone in its turn.** The
+  run's: offered where the repository declares legs.
+- **For:** listing the tests of one leg the configuration declares, on the leg's own build, running none of them.
+- **Input:** `leg` (required: one of the legs the configuration declares, the schema listing them).
+- **Answers:** JSON, a member and a name to a line: `leg`, `listed`, and where the leg listed its tests `units` - each
+  unit its runner lists, `unit` its own name and `tests` the names its tests are listed by, each exactly as the listing
+  names it, and `off`, where any, those its runner runs none of - skipped or disabled, or run only where that is asked
+  for - which a `measure` naming one runs nothing of; a unit's own name runs the unit whole. Where it listed none: `verdict`, `detail`, `reason` and the leg's
+  `red` entry where its build or its listing failed, as `measure` gives it, or `unpassed` for any other verdict. Then `waited`, as `measure` gives it, `runDirectory` and
+  `records`. A listing longer than a page is given a page at a time, each page of whole lines: `read_result` with the
+  call's id gives the rest.
+- **Touches:** the agent's tree, as a build does; its records in `listings/<call id>/` of the step's directory,
+  `call.json` holding the answer; and what a red entry keeps in `tool-results/`, as `measure`.
+- **How:** as `measure`: the leg built and its runner asked for its listing through the test service (a host's leg by
+  the host), by the one shard strategy that serves its runner.
+- **Lists nothing, with why:** a leg whose runner no shard strategy of the harness lists, or whose runner cannot be
+  given a choice of its tests - refused before the build where its test command is known then, nothing run, with the
+  `reason` alone (no `verdict`, no `red` entry), and failed with its `red` entry where it is met only after the build -
+  and one whose build or listing failed, failed with its `red` entry; a leg refused, skipped or stopped; a machine with
+  no isolation
+  where `agentPolicy.isolation` is `required`.
+- **Refuses:** a leg the configuration does not declare; a call holding a secret of the run; a call selecting a leg
+  that acts on another worktree, as `measure` refuses it; a tree whose `.harness-config` differs from its HEAD, as
+  `measure` answers it.
 
 ### `build_leg`
 
@@ -301,16 +492,18 @@ and every member of its input.
   run's: offered where the repository declares legs.
 - **For:** building legs the configuration declares, through the same build service the engine's own build steps use,
   testing nothing: a proof that what is written builds.
-- **Input:** `legs` (required: at least one leg or leg set); `keep_going` (each leg's build goes on past its first
-  failing units, so every one is named).
+- **Input:** `legs` (required: at least one, each a leg or a leg set the configuration declares, which the schema
+  lists); `keep_going` (each leg's build goes on past its first failing units, so every one is named).
 - **Answers:** JSON: `legs` and `keepGoing` said back, then what a build step answers - `passed`, `exitCode`, each leg's
   verdict, `red` (each failed leg's entry, as `measure` gives it, with the units that failed to build), `runDirectory`
-  - with `summary` (the run's own line), `isolation` and `records`; or `passed` false and `refused` with why nothing ran.
+  - with `summary` (the run's own line), `isolation`, `waited` (each leg's, as `measure` gives it) and `records`; or `passed`
+  false and `refused` with why nothing ran.
 - **Touches:** the agent's tree, as a build does; its records in `builds/<call id>/` of the step's directory,
-  `call.json` holding the answer.
+  `call.json` holding the answer; and what a red entry keeps in `tool-results/`, as `measure`.
 - **How:** as `measure`.
 - **Refuses:** a leg not declared; a machine with no isolation where `agentPolicy.isolation` is `required`; a call
-  holding a secret of the run.
+  holding a secret of the run; a call selecting a leg that acts on another worktree, as `measure` refuses it; a tree
+  whose `.harness-config` differs from its HEAD, as `measure` answers it.
 
 ### `run_runner`
 
@@ -319,32 +512,43 @@ and every member of its input.
   in its schema; no key narrows which, so a runner declared is one an agent may run, reaching what it reaches (below).
 - **For:** running a runner the configuration declares on its legs, through the same runner service the engine's own run
   steps use: the runner's own phases or action steps, never a command the agent writes.
-- **Input:** `runner` (required); `legs` (among the runner's own where its declaration names them; the runner's own
-  where it is left out); `inputs` (a list of `name` and `value`, one for each of the runner's action inputs given; the
-  rest take what the runner's `.env` supplies, else their defaults). An agent's value never stands in for one the
-  runner's `.env` or its secrets supply; never stands where a shell reads it as commands, an interpreter runs it as
-  code or it chooses what runs - spliced by a step's line into the script it hands a shell (`sh -c`'s and the words
-  after it, which the script may run, `cmd /c`'s, `pwsh -Command`'s, the command line `ssh` hands the remote shell:
-  each script the reader of heavy commands reads; `fish -c`'s and `csh -c`'s, whose grammar it does not read), or into
-  the code it hands an interpreter on its command line (`python -c`'s, `node -e`'s, `perl -e`'s, `ruby -e`'s,
-  `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s), or standing where the line names what runs: the program a
-  command runs, a shell's script file (`bash x.sh`, `setsid bash x.sh`, `fish x.fish`), a variable's name and the value
-  of each variable that chooses what runs - by the shell's own table and a cited table of them, in any case
-  (`LD_LIBRARY_PATH`, `PYTHONPATH`, `NODE_OPTIONS`, `GOFLAGS`), one of a family a program reads as its own the table
-  does not name (`NODE_FOO`) refused as unread - and the script, module, package or loaded file an interpreter or a
-  package runner is given (`node x.js`, `python -m x`, `node -r x`, `deno run x`, `npx x`, `npm run x`), each package
-  an install takes (`npm install x`, `pip install x`, `cargo install x`, `go install x`, `dotnet tool install x`), each
-  file a test runner runs (`deno test x`, `node --test x`, `bun test x`) and where it takes the code it runs from
-  (`php -c x`, `php -d x`, `node --env-file=x`, `deno --config x`, `python -W x`), each place the one table of
-  interpreters and package runners holds, which `help runners` lists, and what a program a package runner runs by its
-  name runs in turn (`npx env FOO=x node y`); or after a program another input's value names, which reads it by a
-  grammar of its own; or named anywhere in a line that reader cannot read whole, an option of a wrapper's, a runner's
-  or an interpreter's that it does not name, or a command it does not name of one whose commands it reads whole, among
-  what leaves one unread - unless the input declares a `pattern`, the
-  person's own word on what its value may be; and never begins with `-` - which the program it reaches would read as
-  an option - unless the input's declared `pattern` takes it. Each is refused naming the input, and a line that
-  splices it with its step; a person's own `run --input` is held to none of these. A refusal of an input with no
-  value, or of a name no step reads, speaks of the call's `inputs`, never `--input`.
+- **Input:** `runner` (required); `legs` (each a leg or a leg set the configuration declares, which the schema lists -
+  among the runner's own where its declaration names them; the runner's own where it is left out); `inputs` (an
+  object of typed values by the input's name, the rest taking what the runner's `.env` supplies, else their defaults).
+  The schema is one closed object, never an `anyOf` at its top, which the Claude API refuses: `inputs` holds a
+  property for every name an input of a kind takes among the runners, as the commit the agent's tree's HEAD names
+  declares them and their actions - the commit a call's run reads, so a file written there since is offered only once
+  committed - typed by its kind (a choice's values, a whole
+  number, `true` or `false`, a list's items, a name's, a path's and a commit's form as a `pattern` the call is held to -
+  a name Windows gives a device said in words, which no such pattern can leave out - an integer's bounds as `minimum`
+  and `maximum`, the most a long holds its `maximum` where the action declares none, the call held to them too),
+  saying the runners that take it, and a nested `anyOf` of the forms where
+  runners declare one name differently. Each value reaches the run as the text `--input` gives - a whole number as the
+  plain digits of the one exact reading of it (`7.0`, `1e2` and `-0` as `7`, `100` and `0`, the digits the runner's
+  declaration reads), a boolean as JSON writes it, a list's items joined by one space and an empty list as no text -
+  which a host running
+  one of the call's legs reads as given - an item that is not one word refused - and the
+  chosen runner's own declaration holds it: a name it does not declare is refused, naming its inputs. A runner whose
+  action file cannot be read as the tools are offered - one the parser refuses, or a file that cannot be opened - takes
+  no input of the schema, and a call naming it is answered with that refusal, whatever inputs it gives; every other
+  runner, and every other tool, is offered as ever. An agent's value goes only to an input that
+  declares a `kind` (`help runners`), held to that kind - a path, and each item of a list of paths, asked of the
+  agent's own policy as the input's `access` says, and filled as the whole absolute path in the leg's tree; a commit,
+  its id or the start of one, resolved by the object's id alone - once for the whole call, in the tree the run is
+  started in, before any leg is placed - and every leg handed the one commit's full id where every declaration of
+  its name takes a commit (one another declaration takes as something else is handed as given, each leg resolving
+  it). A value of a
+  kind but `choice` stands only as a word of its own, whole, after the name of a plain program - never a batch file,
+  which cmd runs reading its words again as code - which the action file
+  is held to when it is read (`help runners`), so no line is read again for an agent's value: as the schema is made,
+  each runner's file is read on its lines' words as a run here fills them - the runner's env, and this machine's `.env`
+  as it stands then making a program word the program it names - and a runner whose lines so read place a value where
+  it runs as code, or every runner while this machine's runner values cannot be read, gives `inputs` no property. An agent's value never
+  stands in for one the runner's `.env` or its secrets supply. Each is refused naming the input; a person's own
+  `run --input` is held to none of these. A step's
+  `workingDirectory` filled in to an absolute path or one climbing out with `..` is refused whoever gave the value,
+  before anything runs. A refusal of an input with no value, or of a name no step reads, speaks of the call's `inputs`,
+  never `--input`.
 - **Answers:** JSON: `runner`, `legs` and `inputs` said back, then what a run step answers, as `build_leg` gives it; or
   `passed` false and `refused` with why nothing ran.
 - **Reaches:** what a person's `run` of the runner reaches: the runner's own `.env` values and its secrets on the
@@ -356,14 +560,88 @@ and every member of its input.
   inside what the legs hold of the tree - a side-task's call the main tree's write lock - so the sync reads the tree as
   the runner left it, never once a fold that waited for the lock has begun to write it. Its records in
   `runner-runs/<call id>/` of the step's directory,
-  `call.json` holding the answer.
+  `call.json` holding the answer; and what a red entry keeps in `tool-results/`, as `measure`.
 - **How:** as `measure`, a side-task's call's legs holding the main tree's write lock as every leg tool's do.
 - **Refuses:** a runner not declared; a leg not declared, one outside the runner's own where its declaration names
   them, or one none of the runner's steps runs on; an input its action does not declare, or one given twice; a value
-  for an input the runner's `.env` or secrets supply; a value beginning with `-` its input's pattern does not take; a
+  for an input the runner's `.env` or secrets supply; a value for an input that declares no `kind`, one its kind
+  refuses, or a path the agent's own policy does not let it reach as its input's `access` says; a step whose
+  `workingDirectory` its values fill in to an absolute path or one climbing out with `..`; a
   runner that writes the tree where the agent writes no file, where its step's `writes` narrow what it writes (a
   runner's writes cannot be held to them), or where the agent has no tree of its own; a machine with no isolation where
-  `agentPolicy.isolation` is `required`; a call holding a secret of the run.
+  `agentPolicy.isolation` is `required`; a call holding a secret of the run; a call selecting a leg that acts on
+  another worktree, as `measure` refuses it; a tree whose `.harness-config` differs from its HEAD, as `measure` answers
+  it.
+
+### `search_issues`
+
+- **Names:** `search_issues`; Claude Code: `mcp__dssharness__search_issues`. **Capability:** read. The run's: offered to
+  a reason step whose `onPreExisting` names a triage, and to a triage, whatever the step's capabilities: it reads the
+  run's state, never a file.
+- **For:** looking up the issues that were there before the run which the run holds now, in place of being told every
+  one in the prompt - for a triage, only those taken before its own, which are all its answer may name.
+- **Input:** `text` (optional: what an issue's line holds, its marks among it - a word of its title, a path where it
+  is, its id, a mark - case folded; every issue the step may look up where it is left out).
+- **Answers:** a line an issue, as `{run.preExisting}` words it - `<id>: <what became of it> - <title> (<where>)`, in the
+  order the run took them, a duplicate left out for its issue is there under its own - then each still being triaged,
+  with its triage's id. One is said fixed, with the commit and the agent, from the moment the main tree holds its fix,
+  and closed when that fix's last steps end while they still run. A triage's line ends `[may join]` where its issue may join that one - being triaged, being
+  fixed or fixed - and `[fixed before yours was met]` where that one's fix was done before its issue was met: that fix
+  did not hold, and the course is fix, never duplicate - or `[worked around before yours was met]` where what was built
+  is a workaround a person chose: that one is still open, and the course is duplicate. An answer longer than a page is given a page at a time:
+  `read_result` with the call's id gives the rest.
+- **Touches:** nothing: the run's state as the engine holds it when it takes the call, read between its other changes.
+- **Of a step that files issues:** after the run's own, each issue the repository keeps for later, and each this run's
+  agents filed that no fold took yet, as `<id>: kept for later, <open, waiting, there before or closed> - <title>
+  (<where>)`; with `text`, each that holds it anywhere, not in its line alone.
+- **How:** the engine's one reader of the issues taken before a triage's own answers it - the same that refuses a
+  triage's answer naming an issue it may not - so the step is never offered an id its answer would be refused for.
+
+### `file_issue`
+
+- **Names:** `file_issue`; Claude Code: `mcp__dssharness__file_issue`. **Capability:** write. The run's: offered to a
+  reason step that says `filesIssues`, or goes on with one that does, where the repository keeps an anchor registry its
+  files cite (`anchors.citationRoots`).
+- **For:** filing something the step's work puts off, or finds and leaves, among the issues the repository keeps for
+  later. Every field is named for what it means; nothing the agent gives or reads says how the repository keeps it.
+- **Input:** `title` (one short sentence in any script, which the issue's id is made of), `problem`, `remaining` (what is left to do),
+  `priority` (`P0` to `P5`), `in_the_way` and `lifted_by` (optional, both or neither: what is in the way of doing it
+  now, and what would lift it), `was_there_before` (optional: it was there before this run's work), `places` and
+  `relates_to` (optional lists: where it is, and the ids of the issues it has to do with).
+- **Answers:** `filed <id> (<open, waiting or there before>): ...`, with the open issues that name the same place, for
+  the agent to tell whether one is the same; and, for one that counts against the run's check, that it does.
+- **Refuses:** an issue whose id is there already, naming it; one the agent filed already; one another agent of the run
+  filed first, naming that agent - what the call gave is kept beside the caller's own work and is filed with it where
+  that agent's is not in by then, so none is lost; a title of too few words; a field that says nothing; `in_the_way`
+  without `lifted_by`, or the other way round; an id no issue has; an id or a path cut in two; a call holding a secret
+  of the run. Every problem of a call is said at once. The same call again files nothing twice, and says so.
+- **Touches:** the agent's own records, never the worktree: it goes into the registries as the agent's work is folded.
+
+### `amend_issue`
+
+- **Names:** `amend_issue`; Claude Code: `mcp__dssharness__amend_issue`. **Capability:** write. The run's: offered where
+  `file_issue` is.
+- **For:** saying more of an issue: one the agent filed that no fold took yet is said anew in the fields given; to any
+  other they are added, and nothing it says is taken away.
+- **Input:** `id`, and what changes of `file_issue`'s fields but the title: `problem`, `remaining`, `priority`, `in_the_way`
+  with `lifted_by`, `was_there_before`, `places`, `relates_to`; and `open_again` (optional: why an issue that is closed is
+  open again).
+- **Answers:** `changed <id> (<what it is now>): ...`, or `opened again <id> (<what it is now>): ...`. A close of the
+  agent's own that no fold took is taken back whole; one that is in is opened again with the reason added.
+- **Refuses:** an id no issue has; one that is closed, with no `open_again`, and `open_again` for one that is open; one another agent of the run filed or changed whose work is not
+  folded yet, naming it; and what `file_issue` refuses of a field.
+- **Touches:** what `file_issue` does.
+
+### `close_issue`
+
+- **Names:** `close_issue`; Claude Code: `mcp__dssharness__close_issue`. **Capability:** write. The run's: offered where
+  `file_issue` is.
+- **For:** closing an issue the step's work finishes.
+- **Input:** `id`, `done` (what was done), `shown_by` (what shows it: a test, a measurement, by name).
+- **Answers:** `closed <id> (closed): ...`: it counts once the agent's work passes the run's checks and is folded, and
+  the issue stays open where it is not.
+- **Refuses:** what `amend_issue` refuses, and a `done` or a `shown_by` that says nothing.
+- **Touches:** what `file_issue` does.
 
 ## Claude Code's own tools
 
@@ -382,22 +660,45 @@ continuation record's account.
 
 - **Was:** a program run with its arguments (`program`, `args`, `cwd`, `stdin`, `timeout_seconds`), under `run`.
 - **Refused with:** run_command is retired: no agent runs a command; then each part of its work whose tool the step is
-  given - build with build_leg, test with measure, run a runner config.json declares with run_runner, read history with
-  git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
+  given - build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares
+  with run_runner, read history with git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
   given. A tool it is not given is never named, for a call of it would only be refused again.
 
 ## How tools are decided
 
+- **Globs.** Every tool's glob - `find_files`' `pattern`, `search_files`' and `git_history`'s `glob` - is read alike
+  (`AgentGlob`). A glob takes '*' and '?' within a name, '**' for any directories, '{a,b}', '[a-z]' and '[!x]', and '!'
+  first for all but what the rest matches; one with no '/' matches at any depth, and a name that holds brackets or
+  braces matches itself. `!vendor/**` takes every file but those beneath `vendor`, one whose own name begins with '!'
+  among them. A choice's alternatives may hold
+  separators, wildcards and choices; one that leaves the first name empty or `.`, a '/' after it, names
+  the root's own (`{.,src}/*.cs`), one that leaves the last name empty takes all beneath the directory before it
+  (`src/{,a.c}` takes `src/` whole), and one that leaves any other name so, or makes one `..`, is refused; `{}` is its two
+  characters; `[^x]` is `[!x]`. Each class, and each choice in no other, is met by its own
+  letters too: `app/[id]/*.{ts,tsx}` finds `app/[id]/page.tsx`. One whose brace or bracket nothing closes is refused,
+  naming the form, and one that takes no file is answered so, never as files in which no line matches. The patterns of
+  `config.json`, a workflow, a plan and a rule are read by the same grammar (`GlobPattern`), but for a '!' first, which
+  those refuse: each is one of a list.
 - **Refusals every tool shares.** A tool the step was not given is refused, naming the tools it has; a retired tool,
   saying what does its work now. An input its
   schema does not hold is refused, saying how the tool is called.
 - **Paths.** A path is refused where it is empty, holds a NUL or starts with `~`; on Windows also a share, a device's
   name, a drive's own directory or an alternate data stream. A path is held to the agent's roots, its links followed. No
-  tool reads or writes a credential slot or the harness's own state.
+  tool reads or writes a credential slot; none writes the harness's own state, which only its verbs write (an agent's
+  own place inside it excepted).
 - **Records.** Every call and its end are in the step's stored stream (`stream.jsonl`), every refusal in
   `denials.jsonl`, every request of the web in `web.jsonl` - in the step's own directory, under the run's
   `.orchestrators/` place for a step and under `.side-tasks/` for a side-task.
+- **Call numbers.** Where a step answers a schema, the answer of `view_file`, `find_files`, `search_files`, the graph's
+  reads, `git_history`, `list_tests`, `build_leg`, `measure` and `run_runner` says the call's number first: `call 7` on a
+  line of its own, or `"call":7` inside a JSON answer. A later page says its first page's. The numbers go on over every step
+  and attempt of one agent's work; a record cites a call by its number alone, and `read_result` takes it for the id. The
+  agent's `calls.jsonl` keeps what each asked and found: a build's or a runner's legs by verdict, how many units and tests
+  a listing holds. A step that goes on with the agent's work, and the next attempt of one that was cut off, is told such
+  calls on a line each, and reads the answer of each by its number; one is told as current only where nothing wrote in
+  the agent's tree after it, whatever step or runner wrote.
 - **Pages.** An answer longer than a page is kept whole in the step's `tool-results/` folder; the agent gets its first
-  page and reads the rest with `read_result`. Nothing is cut.
+  page and reads the rest with `read_result`. Nothing is cut. One that could not be kept fails its call, saying why and,
+  where the tool ran, that it did and whether it did what it was asked, or was cut before its end.
 - **Side-tasks.** A side-task works on the main tree. Each of its calls that writes or runs holds the main tree's write
   lock while it runs, so a run's folds and commits never interleave with it.

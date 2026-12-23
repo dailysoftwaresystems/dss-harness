@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Output;
 
@@ -170,7 +171,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
             {
                 _fileSystem.DeleteFile(made);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // Left in the temporary directory, holding nothing anyone reads.
             }
@@ -198,7 +199,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
             _file.AppendFlushed(bytes);
             _written += _page.Count;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             for (var index = 0; index < _page.Count; index++)
             {
@@ -229,7 +230,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
 
             return document.RootElement.TryGetProperty(HeldMember, out _) && _held.Remove(number, out var held) ? held : Made(document.RootElement);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException)
         {
             // What is left of the file cannot be read on: every record left in it is taken as lost, but for the events held
             // in memory in their place, which wait after the notice in their order, ahead of what was never written.
@@ -264,7 +265,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
             _file?.TruncateTo(0);
             (_next, _written, _taken) = (0, 0, 0);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Left as it was: the next records go after what it holds, and are read from where they begin.
             (_next, _written, _taken) = (_file!.Length, 0, 0);

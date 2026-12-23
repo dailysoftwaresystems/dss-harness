@@ -1,8 +1,10 @@
+using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Sync;
 
 namespace DssHarness.Tests;
 
@@ -1811,9 +1813,111 @@ public sealed class AgentFoldTests
 
         var failed = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
         Assert.Contains("what it changed cannot be read", failed.Message);
         Assert.False(File.Exists(Path.Combine(kit.Main, "new.txt")));
+    }
+
+    /// <summary>
+    /// A fold whose measure cannot read what the agent changed, over a lock file that does not read: its --apply measures under
+    /// its hold, which the lock refuses first, so the dry run is refused as the --apply is, 13, the request refused as the
+    /// lock's failure has it - never the measure's 16 and a request nothing could correct, which only an --apply that took its
+    /// hold would meet. Red where what its --apply measures under its hold keeps its code over the lock (DryRuns.Answer), or
+    /// stands as it was (DryRuns.StandingOver).
+    /// </summary>
+    [Fact]
+    public async Task AFoldWhoseMeasureCannotRead_OverALockThatDoesNotRead_IsRefusedAsItsHoldRefusesIt_DryRunAndApplyAlike()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        var agents = kit.Harness.Agents(new UnaskableFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, "b.txt")), kit.Harness.AnchorRegistryService);
+        File.WriteAllText(layout.LockFile, "not the lock");
+        var locked = Assert.Throws<HarnessException>(() => kit.Harness.RunLock.Read(layout)).Message;
+
+        var dry = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: false, TestContext.Current.CancellationToken, json: true);
+        var applied = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken, json: true);
+        var (dried, done) = (JsonNode.Parse(Assert.Single(dry.Data))!, JsonNode.Parse(Assert.Single(applied.Data))!);
+
+        Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (dry.ExitCode, applied.ExitCode));
+        Assert.Equal(("refused", "refused"), (dried["request"]!.GetValue<string>(), done["request"]!.GetValue<string>()));
+        Assert.Contains("what it changed cannot be read", dried["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.EndsWith(
+            $"; whether a run holds what --apply needs cannot be told: {locked.TrimEnd('.')}; --apply is refused until the lock file can be read",
+            dried["summary"]!.GetValue<string>(),
+            StringComparison.Ordinal);
+        Assert.Equal($"{locked} Nothing was changed; run it again once the lock file can be read.", done["summary"]!.GetValue<string>());
+        Assert.Equal("two\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+    }
+
+    /// <summary>
+    /// A path the agent changed whose walk in the main tree meets a place it cannot see past is never taken for a link that
+    /// cannot be followed, nor the fold for one that could not read what it changed: it is raised as the walk raised it,
+    /// naming the place, before anything is written.
+    /// </summary>
+    [Fact]
+    public async Task APathWhoseWalkMeetsAnUntoldPlace_IsRaisedAsTheFoldMeasures_NeverALinkThatCannotBeFollowed()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "docs/x.md", "x\nagent edit\n");
+        OrchestrationKit.Write(worktree, "new.txt", "new\n");
+        var main = (await kit.Harness.ContextLoader.LoadAsync(kit.Main, TestContext.Current.CancellationToken)).Layout.MainCheckoutRoot;
+        var untold = new UntoldPast(kit.Harness.FileSystem, Path.Combine(main, "docs"));
+        var agents = kit.Harness.Agents(untold, kit.Harness.AnchorRegistryService);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(Path.Combine(main, "docs/x.md")), raised.Message);
+        Assert.Equal("x\n", OrchestrationKit.Read(kit.Main, "docs/x.md"));
+        Assert.False(File.Exists(Path.Combine(kit.Main, "new.txt")));
+    }
+
+    /// <summary>
+    /// A fold whose write meets a place the walk cannot see past after it wrote part of itself into the main tree ends 13
+    /// naming the place, through the one owner of a stop part way - never as nothing done: what it wrote is said, recorded
+    /// as shared in its seed, and carried in its answer's facts as what it folded.
+    /// </summary>
+    [Fact]
+    public async Task AFoldThatMeetsAnUntoldPlaceAfterItWrote_EndsRefusedNamingIt_WithWhatItWroteSaidAndRecorded()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var copies = new Dictionary<string, string>(StringComparer.Ordinal) { ["b.txt"] = "two\nagent edit\n", ["new.txt"] = "new\n" };
+
+        foreach (var (path, content) in copies)
+        {
+            OrchestrationKit.Write(worktree, path, content);
+        }
+
+        var main = (await kit.Harness.ContextLoader.LoadAsync(kit.Main, TestContext.Current.CancellationToken)).Layout.MainCheckoutRoot;
+        var untold = new UntoldAtTheSecondWrite(kit.Harness.FileSystem, main, [.. copies.Keys]);
+        var agents = kit.Harness.Agents(untold, kit.Harness.AnchorRegistryService);
+
+        var stopped = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken);
+
+        var raised = Assert.IsType<UntoldPathException>(untold.Raised);
+        var (first, second) = (untold.Held[0], untold.Held[1]);
+        Assert.Equal(HarnessExit.Refused, stopped.ExitCode);
+        Assert.StartsWith(
+            $"Folding agent 'ag' of 'o1' stopped part way, after writing 1 of 2 path(s) and removing 0 of 0: {KnownCauses.Refusal(raised).Message} "
+                + "What it wrote is in the main tree and recorded as shared, and its rows were not applied",
+            stopped.Message,
+            StringComparison.Ordinal);
+        Assert.Equal([first], Assert.IsType<AgentVerbFacts>(stopped.Facts).Folded!.Written);
+        Assert.Equal(copies[first], OrchestrationKit.Read(kit.Main, first));
+        Assert.NotEqual(copies[second], File.Exists(Path.Combine(kit.Main, second)) ? OrchestrationKit.Read(kit.Main, second) : null);
+
+        var seed = kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!;
+
+        Assert.Contains(first, seed.Paths.Keys);
+        Assert.DoesNotContain(second, seed.Paths.Keys);
     }
 
     /// <summary>
@@ -2031,6 +2135,235 @@ public sealed class AgentFoldTests
         Assert.True(created.Succeeded, OrchestrationKit.Describe(created));
         Assert.Contains(created.Details!, line => line.StartsWith("not handed: ", StringComparison.Ordinal) && line.Contains("nested", StringComparison.Ordinal));
         Assert.False(Directory.Exists(Path.Combine(kit.Worktree("ag"), "nested")));
+    }
+
+    /// <summary>
+    /// A copy a host keeps in the main checkout that git does not ignore - where a host's repositoryPath names a directory of
+    /// it - is no work of the main tree's: what create-agent hands, and what seed-agent hands again, leave out what lies under
+    /// each copy the walk of that family finds, so nothing of the copy reaches the agent, nor is it named as not handed,
+    /// while the main tree's own change beside it is handed each time. Red where the main tree's status is read whole
+    /// (AgentFold.MainChangedAsync), which hands the copy's files as the main tree's.
+    /// </summary>
+    [Fact]
+    public async Task AHostCopyInTheMainCheckoutGitDoesNotIgnore_IsNoWorkOfTheMainTrees_NeverHandedToAnAgent()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        var copy = Path.Combine(kit.Main, "hosts", "repo");
+        await kit.Harness.LocalTransport.CreateRootAsync(copy, CopyMark.Complete, token);
+        File.WriteAllText(Path.Combine(copy, "main.c"), "int main;");
+
+        var created = await kit.Harness.AgentService.CreateAsync(kit.Main, "o1", "ag", "model-b", false, null, token);
+
+        Assert.True(created.Succeeded, OrchestrationKit.Describe(created));
+        Assert.DoesNotContain(created.Details ?? [], line => line.Contains("hosts", StringComparison.Ordinal));
+        Assert.Equal("one\nmain edit\n", OrchestrationKit.Read(kit.Worktree("ag"), "a.txt"));
+        Assert.False(Directory.Exists(Path.Combine(kit.Worktree("ag"), "hosts")), "nothing of the copy is handed to the agent");
+
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit again\n");
+
+        var seeded = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, token);
+
+        Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+        Assert.DoesNotContain(seeded.Details ?? [], line => line.Contains("hosts", StringComparison.Ordinal));
+        Assert.Equal("one\nmain edit again\n", OrchestrationKit.Read(kit.Worktree("ag"), "a.txt"));
+        Assert.False(Directory.Exists(Path.Combine(kit.Worktree("ag"), "hosts")), "nothing of the copy is handed again");
+    }
+
+    /// <summary>
+    /// A volume mounted in the main checkout - on a directory of it, as Linux and macOS mount one, or at a link, as Windows
+    /// keeps a folder mount point - is passed over by the walk of the main checkout for the copies hosts keep in it, as a link
+    /// is: never gone into, claimed or refused, so create-agent, seed-agent and refresh-agent each hand the main tree's change
+    /// and nothing on the volume - neither a file git does not track there, nor the deletion of one it does that the volume does
+    /// not hold - though git, which looks into a mount, lists both; refresh-agent asked for a path there says the mount was
+    /// passed over. Every walk of a worktree - a deletion's, a fold's, a rebase's reads - refuses a mount: the main checkout's
+    /// hand-over alone passes one over. Red where the hand-over's walk refuses it (LocalSyncTransport.HostCopiesInOff): each verb
+    /// then ends 16 naming the mount; and where what lies on it is left in what the main tree is read to hand
+    /// (AgentFold.MainChangedAsync, AgentFold.MovedAsync).
+    /// </summary>
+    /// <param name="verb">The verb that hands the main tree's change.</param>
+    /// <param name="link">Whether the volume is mounted at a link, rather than on a directory.</param>
+    [Theory]
+    [InlineData("create", false)]
+    [InlineData("seed", false)]
+    [InlineData("refresh", false)]
+    [InlineData("create", true)]
+    [InlineData("seed", true)]
+    [InlineData("refresh", true)]
+    public async Task AVolumeMountedInTheMainCheckout_IsPassedOverByTheHandOver_AndNothingOnItIsHanded(string verb, bool link)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var name = link ? "vol" : "disk";
+        var mounted = Path.Combine(kit.Main, name);
+
+        // Tracked below where the volume is mounted, and one of them not on the volume, which git's status lists deleted.
+        OrchestrationKit.Write(kit.Main, $"{name}/kept.txt", "kept\n");
+        OrchestrationKit.Write(kit.Main, $"{name}/gone.txt", "gone\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "a directory a volume is mounted on", token);
+
+        if (verb != "create")
+        {
+            await kit.CreateAgentAsync("ag");
+        }
+
+        if (link)
+        {
+            var elsewhere = Directory.CreateDirectory(Path.Combine(temp.Path, "elsewhere")).FullName;
+            File.WriteAllText(Path.Combine(elsewhere, "kept.txt"), "kept\n");
+            File.WriteAllText(Path.Combine(elsewhere, "on-it.txt"), "on the volume\n");
+            Directory.Delete(mounted, recursive: true);
+            TestLinks.OrSkip(() => TestLinks.DirectoryLink(mounted, elsewhere));
+        }
+        else
+        {
+            OrchestrationKit.Write(kit.Main, "disk/on-it.txt", "on the volume\n");
+            File.Delete(Path.Combine(mounted, "gone.txt"));
+        }
+
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmain edit\n");
+
+        var agents = kit.Harness.Agents(new MountedIn(kit.Harness.FileSystem, mounted, link, denied: false), kit.Harness.AnchorRegistryService);
+        var handed = verb switch
+        {
+            "create" => await agents.CreateAsync(kit.Main, "o1", "ag", "model-b", false, null, token),
+            "seed" => await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, token),
+            _ => await agents.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under("docs", $"{name}/on-it.txt", $"{name}/gone.txt"), apply: true, token),
+        };
+
+        Assert.True(handed.Succeeded, OrchestrationKit.Describe(handed));
+        Assert.Equal("x\nmain edit\n", OrchestrationKit.Read(kit.Worktree("ag"), "docs/x.md"));
+        Assert.Equal(["gone.txt", "kept.txt"], Directory.EnumerateFiles(Path.Combine(kit.Worktree("ag"), name)).Select(path => Path.GetFileName(path)).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            verb == "refresh" ? [$"not handed: what lies in {name} - a volume mounted in the main tree, passed over as a link is, never handed to an agent"] : [],
+            (handed.Details ?? []).Where(line => line.StartsWith("not handed", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A path refresh-agent is given by <c>--stale</c>, <c>--except</c> or <c>--merge</c> that lies on a volume mounted in the
+    /// main checkout names the mount: a stale copy there, proved by the main tree's history and all, is never handed the
+    /// volume's file, the agent's left as it is; and one that names nothing the refresh weighs is refused saying the mount
+    /// beside the spelling to check. Red where the volume's file is weighed as the main tree's (AgentFold.MeasureRefreshAsync),
+    /// and where a refusal says the spelling alone (AgentService.RefreshLiveAsync).
+    /// </summary>
+    /// <param name="named">The option the path is given by.</param>
+    /// <param name="weighed">Whether the path is under what is refreshed.</param>
+    [Theory]
+    [InlineData("stale", true)]
+    [InlineData("stale", false)]
+    [InlineData("except", false)]
+    [InlineData("merge", false)]
+    public async Task APathOnAVolumeMountedInTheMainCheckout_NamedToARefresh_IsNeverHanded_TheMountNamed(string named, bool weighed)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        const string path = "disk/kept.txt";
+
+        // The agent's copy is an earlier one of the main tree's history, which --stale proves; the volume holds another file there.
+        OrchestrationKit.Write(kit.Main, path, "earlier\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "a directory a volume is mounted on", token);
+        OrchestrationKit.Write(kit.Main, path, "later\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "the file on it, later", token);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, path, "earlier\n");
+        OrchestrationKit.Write(kit.Main, path, "on the volume\n");
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmain edit\n");
+
+        var agents = kit.Harness.Agents(new MountedIn(kit.Harness.FileSystem, Path.Combine(kit.Main, "disk"), link: false, denied: false), kit.Harness.AnchorRegistryService);
+        var under = RefreshRequest.Under(weighed ? ["docs", "disk"] : ["docs"]);
+        var refreshed = await agents.RefreshAsync(
+            kit.Main,
+            "o1",
+            "ag",
+            named switch
+            {
+                "stale" => under with { Stale = [path] },
+                "except" => under with { Except = [path] },
+                _ => under with { Merge = [path] },
+            },
+            apply: true,
+            token);
+
+        Assert.Equal(weighed ? HarnessExit.Success : HarnessExit.Refused, refreshed.ExitCode);
+        Assert.Contains(
+            "not handed: what lies in disk - a volume mounted in the main tree, passed over as a link is, never handed to an agent",
+            refreshed.Details ?? []);
+        Assert.Equal(("earlier\n", weighed ? "x\nmain edit\n" : "x\n"), (OrchestrationKit.Read(worktree, path), OrchestrationKit.Read(worktree, "docs/x.md")));
+
+        if (!weighed)
+        {
+            Assert.EndsWith("check its spelling. Nothing was copied.", refreshed.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A volume mounted in the main checkout whose root this user may not open - another's, 0700 - is passed over by the
+    /// hand-over as any mount is: told for a mount without being opened to read. A directory there that is no mount and may
+    /// not be opened refuses it still (16), naming it, as it may hold a copy a host keeps. Red where a directory that will not
+    /// open is refused before whether it is a mount is asked (LocalSyncTransport.HostCopiesInOff, HeldDirectory.IsMountedUnopened).
+    /// </summary>
+    /// <param name="mount">Whether a volume is mounted there, rather than a directory that will not open.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AVolumeMountedInTheMainCheckoutThisUserMayNotOpen_IsPassedOverByTheHandOver(bool mount)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var disk = Path.Combine(kit.Main, "disk");
+        OrchestrationKit.Write(kit.Main, "disk/kept.txt", "kept\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "a directory a volume is mounted on", token);
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmain edit\n");
+
+        var agents = kit.Harness.Agents(new MountedIn(kit.Harness.FileSystem, disk, link: false, denied: true, mount), kit.Harness.AnchorRegistryService);
+        var created = await agents.CreateAsync(kit.Main, "o1", "ag", "model-b", false, null, token);
+
+        if (mount)
+        {
+            Assert.True(created.Succeeded, OrchestrationKit.Describe(created));
+            Assert.Equal("x\nmain edit\n", OrchestrationKit.Read(kit.Worktree("ag"), "docs/x.md"));
+            return;
+        }
+
+        Assert.Equal(
+            (HarnessExit.FileFailed,
+                $"Agent 'ag' of 'o1' was not created: what the main tree holds cannot be read - '{disk}' could not be looked in: the disk would not open it. Nothing was created."),
+            (created.ExitCode, created.Message));
+    }
+
+    /// <summary>
+    /// The real file system as <paramref name="inner"/> has it, but for a volume mounted at <paramref name="mounted"/>: on the
+    /// directory there, or at the link there, as <paramref name="link"/> says; one this user may not open where
+    /// <paramref name="denied"/> says so; and no volume, a directory alone, where <paramref name="mount"/> says there is none.
+    /// </summary>
+    private sealed class MountedIn(IFileSystem inner, string mounted, bool link, bool denied, bool mount = true) : PassThroughFileSystem(inner)
+    {
+        private readonly Native _native = new(mounted, link, denied, mount);
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => HeldDirectory.Hold(_native, anchor, directory, make, asked);
+
+        private sealed class Native(string mounted, bool link, bool denied, bool mount) : PassThroughNative
+        {
+            public override HeldOpen OpenDirectory(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, string path)
+                => denied && Is(path) ? throw new UnauthorizedAccessException("the disk would not open it.") : base.OpenDirectory(parent, name, path);
+
+            public override bool IsMountedAt(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, WalkedPath path)
+                => (mount && !link && Is(path.Text)) || base.IsMountedAt(parent, name, path);
+
+            public override bool IsMountedOn(Microsoft.Win32.SafeHandles.SafeFileHandle parent, Microsoft.Win32.SafeHandles.SafeFileHandle child, string path)
+                => (mount && !link && Is(path)) || base.IsMountedOn(parent, child, path);
+
+            public override LinkTarget? LinkAt(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, WalkedPath path)
+                => link && Is(path.Text) ? new LinkTarget(@"\??\Volume{00000000-0000-0000-0000-000000000001}\", LinkTargetKind.MountedVolume) : base.LinkAt(parent, name, path);
+
+            private bool Is(string path) => string.Equals(Path.GetFullPath(path), Path.GetFullPath(mounted), StringComparison.Ordinal);
+        }
     }
 
     /// <summary>
@@ -2327,6 +2660,37 @@ public sealed class AgentFoldTests
 
         private bool IsTheFile(string path)
             => string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The real file system, save that of the main-tree files a fold writes, named, the second it begins to write is past a
+    /// place the walk cannot see past: the first is written, and the second's hold raises the place.
+    /// </summary>
+    private sealed class UntoldAtTheSecondWrite(IFileSystem inner, string main, IReadOnlyList<string> files) : PassThroughFileSystem(inner)
+    {
+        /// <summary>The files whose write began, in order, as their paths in the tree.</summary>
+        public List<string> Held { get; } = [];
+
+        /// <summary>What was raised; null until it is.</summary>
+        public UntoldPathException? Raised { get; private set; }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            if (make && Raised is null && asked is not null && files.FirstOrDefault(one => Same(Path.Combine(main, one), asked)) is { } file && !Held.Contains(file))
+            {
+                Held.Add(file);
+
+                if (Held.Count == 2)
+                {
+                    Raised = new UntoldPathException(asked, main, UntoldPast.Why);
+                    throw Raised;
+                }
+            }
+
+            return base.Hold(anchor, directory, make, asked);
+        }
+
+        private static bool Same(string one, string other) => string.Equals(Path.GetFullPath(one), Path.GetFullPath(other), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The real file system, except that what is at one path cannot be asked, as under a directory this process may not look in.</summary>

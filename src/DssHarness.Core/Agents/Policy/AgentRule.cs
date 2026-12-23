@@ -34,7 +34,10 @@ public enum AgentRuleVerb
 /// <para>
 /// A <c>Write</c> and <c>Read</c> pattern is a path pattern as <see cref="GlobPattern"/> reads it -
 /// the grammar of a rule the engine hands to a client as one of its own deny rules, which is
-/// gitignore's - matched against the path as it stands relative to each of the agent's roots.
+/// gitignore's - matched against the path as it stands relative to each of the agent's roots, over
+/// the key a refusal compares names by (<see cref="GlobPattern.Refuses"/>), so every spelling a file
+/// system takes for a name it refuses is refused. A pattern the key cannot match soundly is refused
+/// where the rule is read, saying which and why (<see cref="GlobPattern.RefusingProblem"/>).
 /// </para>
 /// <para>
 /// A <c>Web</c> pattern is one domain - <c>Web(pastebin.com)</c> - which refuses the domain and
@@ -120,6 +123,12 @@ public sealed class AgentRule
         if (GlobPattern.Problem(pattern) is { } shape)
         {
             return $"'{text}' does not read: the pattern '{pattern}' {shape}";
+        }
+
+        // A rule refuses: a pattern it cannot refuse every spelling of by the key is no rule it holds.
+        if (GlobPattern.RefusingProblem(pattern) is { } unsound)
+        {
+            return $"'{text}' does not read: the pattern '{pattern}' {unsound}";
         }
 
         return null;
@@ -221,22 +230,23 @@ public sealed class AgentRule
             || host.EndsWith("." + Pattern, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The pattern of a <see cref="AgentRuleVerb.Write"/> or <see cref="AgentRuleVerb.Read"/> rule as <see cref="Matches"/> reads it; null for a rule of another verb.</summary>
+    /// <summary>The pattern of a <see cref="AgentRuleVerb.Write"/> or <see cref="AgentRuleVerb.Read"/> rule as <see cref="Refuses"/> reads it; null for a rule of another verb.</summary>
     internal GlobPattern? PathPattern => _pattern;
 
     /// <summary>
     /// Whether the path <paramref name="relativePath"/> is refused by this <see cref="AgentRuleVerb.Write"/>
     /// or <see cref="AgentRuleVerb.Read"/> rule: the path as it stands relative to one of the agent's
-    /// roots, matched as <see cref="GlobPattern"/> reads the rule's pattern.
+    /// roots, matched as <see cref="GlobPattern"/> reads the rule's pattern, over the key a refusal
+    /// compares names by (<see cref="GlobPattern.Refuses"/>).
     /// </summary>
     /// <exception cref="InvalidOperationException">The rule is not a path rule.</exception>
-    public bool Matches(string relativePath, StringComparison comparison)
+    public bool Refuses(string relativePath)
     {
         if (_pattern is null)
         {
             throw new InvalidOperationException($"'{Text}' refuses a host, not a path");
         }
 
-        return _pattern.Matches(relativePath, comparison);
+        return _pattern.Refuses(relativePath);
     }
 }

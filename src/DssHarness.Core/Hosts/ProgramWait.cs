@@ -22,7 +22,7 @@ public static class ProgramWait
     /// <param name="tell">Told where the wait stands, each time as <see cref="WaitTold.Line"/> says it.</param>
     /// <param name="clock">The clock the wait is measured on; the machine's own where none is given.</param>
     /// <param name="cancellationToken">Ends the wait and the program.</param>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> ended the wait.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> ended the wait, with what its stop left (<see cref="WaitEnd{T}.Stopped"/>).</exception>
     public static async Task<T> ToItsEndAsync<T>(
         Func<CancellationToken, Task<T>> run,
         string subject,
@@ -38,7 +38,7 @@ public static class ProgramWait
             .ForAsync(run, new WaitWatch(subject, tell, Bound: null, clock ?? TimeProvider.System), cancellationToken)
             .ConfigureAwait(false);
 
-        return ended.Kind == WaitEndKind.Done ? ended.Value! : throw new OperationCanceledException(cancellationToken);
+        return ended.Kind == WaitEndKind.Done ? ended.Value! : throw ended.Stopped(cancellationToken);
     }
 
     /// <summary>

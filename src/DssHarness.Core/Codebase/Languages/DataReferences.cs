@@ -25,8 +25,11 @@ internal enum DataReferencePlace
 /// <c>operationRef</c>, a discriminator's <c>mapping</c>), the schema a file says it is written by (<c>$schema</c>), and
 /// the files one is made from (<c>extends</c>, <c>$include</c>). One names the file beside this one; where its document
 /// says its own address (<c>$id</c>), also the one whose address it is from there, as JSON Schema reads it; and an
-/// address, the file whose own it is. A value that is no file's name - a package an <c>extends</c> names, a schema a
-/// <c>mapping</c> names by its name alone - names nothing the tree holds.
+/// address, the file whose own it is. An <c>extends</c> of a file a tool this reading knows reads - ESLint's, stylelint's,
+/// TypeScript's, Babel's - is one only where that tool reads one, and names what it finds (<see cref="Tooled"/>,
+/// <see cref="ConfigExtends"/>): a package by its name among it, which the tree's package roots resolve where it holds the
+/// package. A value that is no file's name and no such package's - a schema a <c>mapping</c> names by its name alone - names
+/// nothing the tree holds.
 /// </summary>
 /// <remarks>
 /// A file is found by its whole address. Where the document says a web address of its own, a relative reference in it is kept
@@ -71,10 +74,18 @@ internal sealed class DataReferences
     public DataReferences(string file, FileLinks links, string? id)
     {
         _links = links;
+        Reader = ConfigExtends.ReaderOf(file);
         _id = id is null ? null : Address(id);
         _fromId = _id is not null && IsWeb(_id, out _);
         Roots = _id is null ? [] : [new ExtractAddressRoot(_id, CodeGraphIds.FileName(file)) { Whole = true }];
     }
+
+    /// <summary>
+    /// The tool that reads the file's configuration (<see cref="ConfigExtends.ReaderOf"/>), whose places its <c>extends</c> is
+    /// read at (<see cref="Tooled"/>); <see cref="ExtendsReader.None"/> where its format alone reads it, wherever it stands
+    /// (<see cref="Extended"/>).
+    /// </summary>
+    public ExtendsReader Reader { get; }
 
     /// <summary>The address the file says is its own, as the one file of it; none where it says none.</summary>
     public IReadOnlyList<ExtractAddressRoot> Roots { get; }
@@ -88,6 +99,58 @@ internal sealed class DataReferences
             : around == DataReferencePlace.Discriminator && name == "mapping" ? DataReferencePlace.Mapping
             : name == "discriminator" ? DataReferencePlace.Discriminator
             : DataReferencePlace.Elsewhere;
+
+    /// <summary>
+    /// Adds what the <c>extends</c> <paramref name="written"/>, wherever the file writes it, names, where no tool this reading
+    /// knows reads the file (<see cref="Reader"/>): what a reference names (<see cref="Add"/>), the file named with
+    /// <paramref name="ending"/> standing in where it leaves that out. None where a tool does, which reads one only at the
+    /// places it reads its configuration (<see cref="Tooled"/>).
+    /// </summary>
+    /// <param name="written">The value of the <c>extends</c>, or an item of its list.</param>
+    /// <param name="line">The line it is written on.</param>
+    /// <param name="ending">The extension such a file leaves out of what it extends, which its format adds; <see langword="null"/> where it adds none.</param>
+    public void Extended(string written, int line, string? ending)
+    {
+        if (Reader == ExtendsReader.None)
+        {
+            Add(written, line, ending);
+        }
+    }
+
+    /// <summary>
+    /// Adds what the file's tool finds that its configuration names, <paramref name="named"/> (<see cref="ConfigExtends.Named"/>,
+    /// <see cref="ConfigExtends.Extended"/>): each target the tool tries an import standing in for the one before, a path's
+    /// from this file's directory, a package's an address the tree's package roots resolve, and an absolute path's the
+    /// machine's, read by the link where the tree stands (<see cref="CodeImportForms.Machine"/>) - each making none of the
+    /// configuration's names visible, as every import of what a tool's configuration names (<see cref="ExtendsRun.Import"/>).
+    /// </summary>
+    /// <param name="named">What each names, with the line it is written on.</param>
+    public void Tooled(IEnumerable<(ExtendsRun Run, int Line)> named)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+
+        foreach (var (run, line) in named)
+        {
+            Import(run, line);
+        }
+    }
+
+    /// <summary>Imports each target <paramref name="run"/> tries, each standing in for the one before, from the line <paramref name="line"/>.</summary>
+    private void Import(ExtendsRun run, int line)
+    {
+        var first = true;
+
+        foreach (var (target, through) in run.Tried)
+        {
+            // A path the tool reads is the machine's, no URI: no escape or query of it read.
+            var named = run.Form != CodeImportForms.Relative ? target : FileAddress.OfPath(target) is { Rooted: false, Folder: false } path ? path.Names : null;
+
+            if (named is not null && _links.Import(ExtendsRun.Import(run.Form, named, line, through, fallback: !first)))
+            {
+                first = false;
+            }
+        }
+    }
 
     /// <summary>Adds what the reference <paramref name="written"/> names.</summary>
     /// <param name="written">The reference.</param>

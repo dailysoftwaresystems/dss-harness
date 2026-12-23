@@ -168,7 +168,7 @@ public sealed partial class HelpTests
         var readme = Prose.Document("README.md");
 
         Assert.Contains("| `build [--legs a,b] [--time] [--keep-going]` |", readme, StringComparison.Ordinal);
-        Assert.Contains("| `test [--legs a,b] [--time] [--set-up] [--keep-going] [--shards n [--shard i]] [--prove-shards]` |", readme, StringComparison.Ordinal);
+        Assert.Contains("| `test [--legs a,b] [--affected [ref]] [--time] [--set-up] [--keep-going] [--shards n [--shard i]] [--prove-shards]` |", readme, StringComparison.Ordinal);
         Assert.Contains("| `run <runner> [--legs a,b] [--time] [--input name=value] [--set-up] [--keep-going]` |", readme, StringComparison.Ordinal);
         Assert.Contains(
             "`--keep-going`, on `build`, `test` and `run` - and `keepGoing` on a workflow's `build`, `test` and `run` steps - has "
@@ -273,6 +273,65 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The legs topic says that a leg whose tests ran under a filter given their runner as written keeps every test its
+    /// reports named, and why they may not be every one - and the README and the architecture say the same, the
+    /// architecture naming each owner by the type that is it.
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysALegRunUnderAFilterAsWrittenKeepsEveryTestItsReportsNamed()
+    {
+        Assert.Contains(
+            "A leg whose tests ran under a filter given their runner as written keeps, whatever it came to, every test its reports "
+                + "named, each once by its name - what that filter selected, known from its own run, for no listing is run for it - "
+                + "and --json carries them on the leg as reported: tests; skipped, those every report that named them says did not "
+                + "run - skipped, disabled, or left for a run that asks for them - where any is; and unknown, which says why they may "
+                + "not be every test it ran - a run a bound stopped, naming the bound, for what it had still to run went unreported, "
+                + $"'{DssHarness.Core.Testing.LegReported.NoReport}', a report that could not be read whole, a shard that did not report what it was "
+                + "dealt whole or ran alone here, a run that failed though its reports name no red test or may have failed beyond its "
+                + "red tests - a crash of its tests' process among them - or one that neither passed nor failed. A run stopped by the "
+                + "harness or by the user reaches no verdict, and its leg has no line to keep them. A work item's own run of a leg keeps "
+                + "them the same way, whatever it chose of its tests - its changes' choice, units given by name, or every test, the leg "
+                + "run whole - so a test of a unit, or of a leg run whole, that passed in a work item's own run, or was red there by other "
+                + "tests alone, is judged at the gate by how the test itself came out there: skipped where its reports said it did not "
+                + "run, and not known, saying why, where they do not say it ran - its tests write no report of each test among them - "
+                + "never passed from its unit's pass nor red from its unit's red.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A work item's own run of a leg keeps them the same way, whatever it chose of its tests - its changes' choice, units "
+                + "given by name, or every test, the leg run whole - so the gate judges a test of a unit, or of a leg run whole, that "
+                + "passed in a work item's own run, or was red there by other tests alone, by how the test itself came out there",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg whose tests ran under a filter given their runner as written keeps, whatever it came to, every test its reports "
+                + "named, each once by its name, and why they may not be every test it ran - a bound stopped its run, naming the bound",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        foreach (var owner in new[]
+        {
+            $"{nameof(LegEntry)}.{nameof(LegEntry.Reported)}",
+            nameof(DssHarness.Core.Testing.LegReported),
+            $"{nameof(DssHarness.Core.Testing.LegReported)}.{nameof(DssHarness.Core.Testing.LegReported.NoReport)}",
+            $"{nameof(DssHarness.Core.Testing.LegReported)}.{nameof(DssHarness.Core.Testing.LegReported.Unfinished)}",
+            $"{nameof(DssHarness.Core.Testing.LegReported)}.{nameof(DssHarness.Core.Testing.LegReported.Stopped)}",
+            $"{nameof(PhaseResult)}.{nameof(PhaseResult.StoppedWhy)}",
+            $"{nameof(DssHarness.Core.Testing.LegReported)}.{nameof(DssHarness.Core.Testing.LegReported.Uncollected)}",
+            $"{nameof(DssHarness.Core.Testing.LegReported)}.{nameof(DssHarness.Core.Testing.LegReported.Skipped)}",
+            nameof(DssHarness.Core.Orchestration.Flow.FlowAffectedReported),
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowAffectedResults)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowAffectedResults.UnderFilter)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowAffectedResults)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowAffectedResults.NoneKept)}",
+            $"{nameof(DssHarness.Core.Testing.TestRequest)}.{nameof(DssHarness.Core.Testing.TestRequest.EachTest)}",
+        })
+        {
+            Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// The legs topic says that a leg whose tests failed names every test its run reported red, however many, by the rule
     /// each form's failures are read by, with its unit and its shard, and why which are red is not known where it is not -
     /// and the README and the architecture say the same, the architecture naming each owner by the type that is it.
@@ -284,7 +343,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "A leg whose tests failed names each test its run reported red, by its name - its class and its name where its report "
-                + "says both - however many there are, read from every report of each test it wrote - a TRX's, JUnit's, Catch2's, "
+                + "says both, else the file that holds it and its name where its report says that file - however many there are, read from every report of each test it wrote - a TRX's, JUnit's, Catch2's, "
                 + "doctest's, Boost.Test's, jest's and vitest's, Playwright's, Mocha's and Dart's: one its report says failed, errored, "
                 + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them; of Playwright's, as "
                 + "its last try ended, so a pass on a retry is none; of Dart's, one an error names after it ended in success too; of "
@@ -296,11 +355,11 @@ public sealed partial class HelpTests
                 + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report whole, a "
                 + "failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no red test, or a process, "
                 + "a shard or the whole command that failed though its reports name no red test - never that "
-                + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.",
+                + "none was. The digest beside them keeps every failure for a reader; this list cuts none either.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the units that hold them, each found in its listing by the names its runner lists a test its report named by; one no unit holds is absent, and never given to the runner; it runs whole where no strategy serves its runner. Where nothing names a red test of it - its build failed, or which of its tests are red is not known whole - the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, so a red elsewhere in the leg never stands for it: the units that run chose, each found by its name and dealt as a shard of them is, those named for its work item listed again by the names they were named by - none of its tests runs where none of them is listed now, or they cannot be chosen so - or every test the filter it was given chooses, or every test where it ran whole. Its line says it ran its red tests again, they are listed beneath the table with how each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries them on the leg as again: each one's name, unit and came.",
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the units that hold them, each found in its listing by the names its runner lists a test its report named by; one no unit holds is absent, and never given to the runner; it runs whole where no strategy serves its runner. Where nothing names a red test of it - its build failed, or which of its tests are red is not known whole - the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, so a red elsewhere in the leg never stands for it: the units that run chose, each found by its name and dealt as a shard of them is, those named for its work item found again in its listing as they were named, and those it listed under a filter as a person wrote it listed under that filter again, as written, so one listed only so is found again - none of its tests runs where none of them is listed now, or they cannot be chosen so - or every test the filter it was given chooses, or every test where it ran whole. Its line says it ran its red tests again, they are listed beneath the table with how each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries them on the leg as again: each one's name, unit and came.",
             prose,
             StringComparison.Ordinal);
 
@@ -313,7 +372,7 @@ public sealed partial class HelpTests
                 + "given - as Mocha's for a hook that threw - which is no red test, or a process, a shard or the whole command failed "
                 + "though its reports name no red test, so its failure is none of their tests'. A test is red where its report says it failed, errored, "
                 + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's "
-                + "first failures are among them; the digest keeps the first for a reader, and this list cuts none.",
+                + "first failures are among them; the digest keeps every failure for a reader, and this list cuts none either.",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
 
@@ -336,7 +395,8 @@ public sealed partial class HelpTests
                 + "units that hold them, each found by the names its runner lists a test its report named by - one no unit holds is "
                 + "absent, never given to the runner - or runs whole where no strategy serves its runner. Where nothing names a red "
                 + "test of it, the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, "
-                + "so a red elsewhere in the leg never stands for it: the units that run chose, by their names - none of its tests "
+                + "so a red elsewhere in the leg never stands for it: the units that run chose, by their names, and those it listed "
+                + "under a filter as a person wrote it under that filter again - none of its tests "
                 + "where none of them is listed now - or under the filter it was given, or whole where it ran whole. Its line says "
                 + "how each came out - passed, red, skipped, absent or unreported - beneath the ledger and in `--json` as `again`.",
             Prose.Document("README.md"),
@@ -345,7 +405,6 @@ public sealed partial class HelpTests
         foreach (var owner in new[]
         {
             $"{nameof(LegEntry)}.{nameof(LegEntry.Red)}",
-            $"{nameof(ResultDigest)}.{nameof(ResultDigest.Bound)}",
             $"{nameof(DssHarness.Core.Results.ResultFiles)}.{nameof(DssHarness.Core.Results.ResultFiles.ReadTests)}",
             $"{nameof(DssHarness.Core.Mutations.JUnitCase)}.{nameof(DssHarness.Core.Mutations.JUnitCase.RanRed)}",
             "TrxFailedAs",
@@ -373,6 +432,9 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.Filters)}",
             $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.AsRan)}",
             $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.NamedFor)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.Filters)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTogether)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTogether.Filters)}",
+            "TestService.PersonsFilters",
             $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.Kept)}",
             "TestService.Filtered",
             $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unnamed)}",
@@ -487,7 +549,8 @@ public sealed partial class HelpTests
                 + "history from 8.3.2), any other - a pre-release, a development build, an older or a newer one - leaving it "
                 + "untold; where what started it was pytest (`PytestShards.Started`): its own program, bare, the console script "
                 + "an installer writes for its command, named by a path and read from its text, or Python - by the one rule of its "
-                + "names (`PythonStart.Reads`), bare or by a path - given `-m pytest` where it starts holds no module or package "
+                + "names (`PythonStart.Reads`), Windows' launcher `py` among them, bare or by a path - given `-m pytest` where it "
+                + "starts holds no module or package "
                 + "of pytest's name, which Python imports first; where its reports hold an outcome of each test it was to run - "
                 + "each a shard was dealt, and of one process as many as its line of what it collected says "
                 + "(`PytestShards.Collected`), none read where it says an error collecting - its output says nothing between rows "
@@ -628,6 +691,24 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The legs topic says that a host's DssHarness ending with 3 or 16 and no line for the leg - the machine's failure there -
+    /// is an unmeasured leg, naming the host, the code and what the host said, its check before admission read the same way,
+    /// as the runner reads it (LegExit.UnmeasuredAtAHost).
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysAHostsDssHarnessEndingOnTheMachinesFailureWithNoLine_IsAnUnmeasuredLeg()
+    {
+        Assert.Contains(
+            $"A leg whose host's DssHarness ends with exit {LegExit.InputsMoved} or {HarnessExit.FileFailed} and no line for it - the "
+                + "machine's failure there before the leg had its line: a file of its copy that could not be read, written or "
+                + "removed, a child whose output could be read no more, a file its DssHarness met that the disk or the system "
+                + "refused - is unmeasured, its line naming the host, the code and what the host said; its check there before "
+                + "admission is read the same way.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The legs topic says that a host's DssHarness failing as a defect is a poisoned leg, that one failing so before
     /// anything ran is started once more for each cause not met before - never a count of starts - how the line, or what
     /// ends the leg with none, says it, and that a WSL distribution's check of a heavy leg before its slot is asked once
@@ -655,6 +736,9 @@ public sealed partial class HelpTests
                 + "check runs nothing - and one that fails of a cause met before is the leg's poisoned line, with no slot waited "
                 + "for; what its failed starts said is said on whatever line the leg then reaches, before what its run's own "
                 + "starts said.",
+            "A defect the host's command met in its own end, once the leg had its line, leaves the leg its verdict - poisoned "
+                + $"among them, whose exit {HarnessExit.InternalError} is the same - and is said on its line after its own words "
+                + $"as '<host>: <defect>', as its --json document says each, in {Core.Application.CommandSession.MetAtItsEnd}.",
         })
         {
             Assert.Contains(text, words, StringComparison.Ordinal);
@@ -737,6 +821,64 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// sync's --pull says a directory is named by a separator at its end - on Windows a backslash too, as this machine
+    /// reads a path given to it - and that each path is spelt plainly below the copy's root, one holding a '.' or '..' name
+    /// refused (10). Red where the option said a <c>/</c> alone, or nothing of the dots.
+    /// </summary>
+    [Fact]
+    public async Task SyncsPull_SaysADirectoryIsNamedByASeparatorAtItsEnd_OnWindowsABackslashToo()
+    {
+        var result = await CliRunner.RunAsync(["sync", "--help"], TestContext.Current.CancellationToken);
+
+        Assert.Contains(
+            "Bring these paths back from each host's copy instead of syncing to it, verified on arrival: each a file, or with a '/' "
+                + "at its end (on Windows a '\\' too) a directory, whose every file comes back, each named. Each is spelt plainly below "
+                + "the copy's root, name by name: one holding a '.', '..' or empty name, or naming the whole copy, is refused (10) before "
+                + "any host is asked.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// sync's --pull-by-host says where each host's files land - under its kind and name - and that it lifts two hosts'
+    /// clashes alone. Red where the option said a host's name alone, or that it lifted every clash.
+    /// </summary>
+    [Fact]
+    public async Task SyncsPullByHost_SaysEachHostsFilesLandUnderItsKindAndName_LiftingTwoHostsClashesAlone()
+    {
+        var result = await CliRunner.RunAsync(["sync", "--help"], TestContext.Current.CancellationToken);
+
+        Assert.Contains(
+            "Land each host's pulled files under the host's kind and name in the tree - <kind>/<name>/<path>, ssh/pi/out/x.bin or "
+                + "wsl/pi/out/x.bin, the name the configuration gives it - so two hosts' files of one path land apart, a wsl and an ssh "
+                + "host of one name too; without it a pull whose files would land on one place is refused (13). It lifts two hosts' "
+                + "clashes alone: a host's own two spellings of a name the file system finds as one, or a path named in another such spelling than its host "
+                + "lists it, stay refused (13). Only with --pull.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// sync says what it keeps where it ends at one host, and that each copy it writes is held as a run's legs hold it. Red
+    /// where either was left out, or said otherwise than the command does.
+    /// </summary>
+    [Fact]
+    public async Task Sync_SaysWhatItKeepsWhereItEndsAtOneHost_AndThatItHoldsEachCopyItWrites()
+    {
+        var result = await CliRunner.RunAsync(["sync", "--help"], TestContext.Current.CancellationToken);
+
+        Assert.Contains(
+            "A sync, a carry or a pull that ends at one host - lost, refused or interrupted - still says what it did for the hosts "
+                + "before it, and leaves the hosts after it as they are. Each copy it writes is held as a run's legs hold it, before any "
+                + "host is written: one a run works in, or another sync writes, is refused (13), naming its holder, and nothing is changed. "
+                + "Each write holds the copy's place as it writes: a worktree's deletion holding it refuses the sync there (13), part way, "
+                + "naming the deletion - what was written before stays, and --dry-run cannot see it; on a disk with no room to record the "
+                + "place, where nothing holds it, the write goes on unheld, warned.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+    }
+
     /// <summary>sync's --dry-run says it exits as the sync would, naming each refusal it would make.</summary>
     [Fact]
     public async Task SyncsDryRun_SaysItExitsAsTheSyncWould()
@@ -744,7 +886,8 @@ public sealed partial class HelpTests
         var result = await CliRunner.RunAsync(["sync", "--help"], TestContext.Current.CancellationToken);
 
         Assert.Contains(
-            "List what would be written and deleted, change nothing, and exit as the sync would: 13 where it would refuse - a "
+            "List what would be written and deleted, and each directory that would be renamed to the tree's spelling, change nothing, "
+                + "and exit as the sync would: 13 where it would refuse - a "
                 + "directory it did not make, without --adopt; more deleted than sync.maxDeleteFraction allows; a worktree's copy "
                 + "another worktree of the same name holds.",
             Prose.Words(result.StandardOutput),
@@ -813,14 +956,55 @@ public sealed partial class HelpTests
         }
 
         Assert.Contains($"{LegsExit.Unavailable,3}  legs, sync:", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains(
+            $"{LegExit.InputsMoved,3}  sync: a file of the tree or of a copy could not be read, written or removed, here or at a host",
+            result.StandardOutput,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"sync --dry-run exits as the sync would: {HarnessExit.Refused} with each refusal of a host the sync would refuse - one whose directory "
+                + "the harness did not create, one whose deletions are over sync.maxDeleteFraction - also where a later host ended the dry run, "
+                + "lost or refused, which is said after them. A copy a run works in, or another sync writes, is asked of every host first: one "
+                + $"held ends it before any host is listed, naming each holder, {HarnessExit.Refused} too.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "For a directory the tool did not create, and for one whose deletions are over the bound, the dry run lists what the sync would do",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "13 with each refusal of a host whose directory the harness did not create or whose deletions are over the bound, also where a later "
+                + "host ended the dry run, said after them, any other refusal ending it at that host as it ends the sync - but a copy a run works "
+                + "in, or another sync writes, asked of every host first, which ends it before any host is listed, naming each holder;",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "those refusals and their 13, then what ended the dry run (`SyncService.DryRunRefusal`, the one maker of them, whichever way it ends). "
+                + "Any other refusal - of a worktree's copy another worktree of the same name still holds, of another tree's copy - lists nothing of "
+                + "that host and ends the dry run there (`13`), as it ends the sync, the hosts after it not looked at. A copy a run works in, or "
+                + "another sync writes, comes before any of it: every host's copy is asked who holds it first, and one held ends the dry run, as it "
+                + "ends the sync, before any host is listed, naming each holder (`13`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "here or at a host, whichever way it was carried: synced, pulled - named or listed - or an artifact carried",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Every end of a host's work - its sync, a run's artifacts carried to it, a pull from it, and what each asks of every host before "
+                + "the first is written or read: whether its copy can be carried into, the places hidden there, the listing of a directory "
+                + "pulled - is read in one place (`SyncService.EndOf`), so a file a machine could not read ends `3` whichever request met it, "
+                + "a kept artifact this machine cannot read to carry it, and a directory of kept artifacts it cannot list, among them (`SyncRefusals.Unread`),",
+            Prose.Words(Prose.Document("docs", "architecture.md")),
+            StringComparison.Ordinal);
         Assert.Contains($"{HarnessExit.HostUnavailable,3}  host-exec:", result.StandardOutput, StringComparison.Ordinal);
 
         // What ends a run on its hosts, from the numbers both ends count by.
         var prose = Prose.Words(result.StandardOutput);
 
         Assert.Contains(
-            "No leg, host-exec or sync's operation a host runs for this machine outlives the command that asked for it, whatever carries it there; "
-            + "only what holds a host awake between commands (holdAwakeSeconds) is started to outlast one.",
+            "No host-exec, sync's operation or leg's work in a WSL distribution that a host runs for this machine outlives the command that asked "
+            + "for it, whatever carries it there; only what holds a host awake between commands (holdAwakeSeconds) is started to outlast one, "
+            + "and a leg's run on an ssh host outlasts a connection lost under it by its hold (above).",
             prose,
             StringComparison.Ordinal);
 
@@ -835,8 +1019,8 @@ public sealed partial class HelpTests
         Assert.Equal((15, 8, 4), (HostAgentProtocol.BeatSeconds, HostAgentProtocol.BeatsMissed, HostAgentProtocol.SilenceLooks));
         Assert.Contains(
             "when the beat this machine writes on it every 15 seconds has gone unheard for 120, which the host looks for every 30: a dispatcher "
-            + "killed where nothing closes its end of the connection leaves a leg that is cancelled within 150 seconds of its last beat, on an ssh "
-            + "host as in a WSL distribution",
+            + "killed where nothing closes its end of the connection leaves what it asked cancelled within 150 seconds of its last beat - but for "
+            + "a leg's run on an ssh host, which is held from then - and the host says why where this machine would read it.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("On Linux and macOS a session hung up cancels it the same way.", prose, StringComparison.Ordinal);
@@ -848,8 +1032,8 @@ public sealed partial class HelpTests
             + "command reading the output of something its child left running, or writing a line nobody reads - it is ended, and the host's "
             + "DssHarness with it, so the host is never held by a run nobody reads, as it is where the host's DssHarness is itself stopped "
             + "meanwhile. A command that finishes what it began - a deletion, a fold, a hand-over - is waited for to its end, as it is where it "
-            + "is typed and interrupted. Where this machine can no longer write to the connection while a host works, it says so here, with why: the host hears no more of "
-            + "it, and stops what it was asked. To end a run on its hosts, stop the command that dispatched it.",
+            + "is typed and interrupted. Where this machine cannot write to the connection while a host works, it says so here, with why: a host that hears no more of "
+            + "it stops what it was asked. To end a run on its hosts, stop the command that dispatched it.",
             prose,
             StringComparison.Ordinal);
 
@@ -960,6 +1144,607 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The legs topic says an ssh host lost under a leg's work is tried again on the schedule the code waits by - what is
+    /// tried, how a run is taken up, the build directory cleared after a restart and kept otherwise, what is never tried
+    /// again, how a run whose keeper ended is read, the leg spent - and where each try is said and kept; and how long the host holds the run, from the settings
+    /// and the schedule the hold is worked out from. The exit codes, the verdicts, the README and the architecture say the
+    /// same.
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysAHostLostUnderALegsWork_IsTriedAgain_AndHowLongTheHostHoldsItsRun()
+    {
+        var legs = Prose.Words(HelpText.Of("legs").StandardOutput);
+
+        // The schedule and the hold's terms, so the numbers below are the code's: 5, 10 and 30 seconds; 3 connects a try;
+        // 330 seconds with the defaults (keep-alive 30, connect 25, wake 0).
+        Assert.Equal(new[] { 5d, 10d, 30d }, HostOutages.Schedule.Select(wait => wait.TotalSeconds).ToArray());
+        Assert.Equal(3, HostOutages.ConnectsPerTry);
+
+        var defaults = new SshHostConfig { RepositoryPath = string.Empty };
+
+        Assert.Equal((25, 30, 0), (defaults.ConnectTimeoutSeconds, defaults.KeepAliveSeconds, defaults.WakeWaitSeconds));
+        Assert.Equal(
+            330,
+            HostOutages.HoldSeconds(new HostConnection
+            {
+                Host = HostId.Ssh("host"),
+                ConnectTimeoutSeconds = defaults.ConnectTimeoutSeconds,
+                KeepAliveSeconds = defaults.KeepAliveSeconds,
+                WakeWaitSeconds = defaults.WakeWaitSeconds,
+            }));
+
+        Assert.Contains(
+            "The window is kept again by each request of a sync, and by each try made of an ssh host lost under a leg's work (below).",
+            legs,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "An ssh host lost under a leg's work - the connection ended, or ssh or the machine went, with no word from the host of how the "
+            + "work finished - is tried again 5s after the try that lost it, and again 10s after that one, and again 30s after that, each wait "
+            + "said as it begins, as a warning naming the "
+            + "legs that wait: the leg's run there - a build and its tests, a clean, a sweep - its check before this machine takes its slot, "
+            + "the sync of its copy and of the copy its own copy is kept in, and the read of a log brought back. A run is taken up where it "
+            + "was - reattached where it went on, its result read where it ended meanwhile, started again from its start where nothing of it "
+            + "runs - each said, and a try that found it going on or ended and handed on lines of it, or its end, starts the waits over, so a "
+            + "connection that comes and goes is followed for as long as the run lasts; one that handed on nothing, or started the run again, "
+            + "waits the next wait, so a host that finds the run and cannot relay it spends the tries. A run is started again at most 3 times "
+            + "in a stage, counted for the whole stage whatever the waits did: found gone once more, the leg is unavailable, the try recorded "
+            + "as gone-again. A piece of a file a sync or a log's read carries, or a file a sync carries whole, that arrives otherwise than it "
+            + "was sent - its bytes hashing otherwise, cut short, out of its turn, or reading back otherwise where they landed - is the "
+            + "connection's alike, never the leg's failure: over a WSL distribution the leg is "
+            + "unavailable at once. A sync, or a log's read, is made again whole once the request lost before it has ended "
+            + "on the host. A run found gone after its host restarted under it has the leg's build directory cleared before it starts again, "
+            + "said, since an object its build was cut short writing may look newer than its source; one gone on the same boot keeps it, as a "
+            + "stopped build does. A restart is told on every system alike, by the boot it names: Linux's boot id, macOS's boot session, "
+            + "Windows' boot count. A build or a test that failed, crashed or aborted on its own is a result, and is never tried again; nor is "
+            + "the host's own DssHarness failing as a defect with no report - the runtime saying an exception ended it after the agent's own "
+            + "started line, whatever the code, or, where the program there gave a code of its own (over ssh none above 128), anywhere, or "
+            + $"exit {HarnessExit.InternalError} - which is said at once, in its "
+            + "words; nor host-exec, nor work in a WSL distribution. A later "
+            + "try that meets an end no waiting changes - that defect, ssh refusing the host's key or the host its login, the host's agent "
+            + "ending before it served the work - ends the leg as that end always did, recorded as final with what ended it, never counted "
+            + "as a time the host was lost. A command stopped while a leg waits to try its host again ends the wait at once, "
+            + "with no try after it, the stop the leg's last try; its run there stays held until its hold ends, or until this machine next "
+            + "asks that host a run of the same leg in the same copy, or one into the same room (below). Lost on every try, "
+            + $"the leg is skipped-unavailable, every try said, and the run exits {HarnessExit.Incomplete} where nothing failed. Each try is on "
+            + "the leg's line - 'lost the host twice (sync started-again, run reattached), its tries in ...' - beneath it in --json, as "
+            + "outages: its stage (sync, holder-sync, run, check, bring-back), its try, the wait before it (waitedSeconds), how it lost the "
+            + "host, or what ended the work where it came to final (cause) and what it came to (lost, started, reattached, ended-meanwhile, started-again, started-again-after-restart, "
+            + "gone-again, lost-again, final, spent, stopped) - and in the run's records as it is made, one line of JSON to a try, in "
+            + "<run>/<leg>/outages.jsonl, which the run's closing lines ('outages of <leg>: ...') and --json (outageRecords) name on every "
+            + "exit, for a leg stopped with no line too - as does the run's own record, run.jsonl, as its legs run, from each leg's first try "
+            + "kept, and every ledger read back as the run saved it.",
+            legs,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg's run on an ssh host - a build and its tests, a clean, a sweep, and its check before this machine's slot - is served there "
+            + "by a keeper of its own, apart from the connection it was asked over, so a connection lost while it works ends nothing of it: the "
+            + "host holds it for 330 seconds with the defaults, and stops it as any run whose machine has gone only once no machine has come "
+            + "back for it within that time. The hold is this machine's to work out, from the host's own settings, so that it outlasts every "
+            + "try: two keep-alives (keepAliveSeconds), for this machine may notice the loss that much after the host; the 45 seconds the "
+            + "waits between tries add up to; and for each of the 3 tries the wake window (wakeWaitSeconds) and 3 connect timeouts "
+            + "(connectTimeoutSeconds) - a pinned address, the name once its pin is dropped, and the name's own lookup. A command interrupted "
+            + "or stopped here stops the run at once all the same: the stop is written to the run, then its input is ended, so the host's agent "
+            + "ends whether or not the host answers - nothing here waits for the run's end, no try follows, and the host forgets the run once "
+            + "its hold has passed. A run whose "
+            + "dispatcher was killed is held, and stopped at once, said, before the next run this machine asks that host starts: one of the "
+            + "same leg in the same copy, or one into the same room - the filesystem the leg's build fills there; one that has ended "
+            + "meanwhile is passed over, and one whose stop the host cannot write ends the connection, the next try asking again. A held "
+            + "run names the "
+            + "process that asked it, and the host's survey names the runs it holds, so this machine names to the host those a process of "
+            + "its own left as it ended, never another machine's; one left after a command's survey is named by the next command's. "
+            + "Each agent that relays the run says first that it serves it, then how it found it, and relays each stream from the line this "
+            + "machine last read, each of the run's lines framed by its length and the agent's name, so ssh's own words, which travel beside "
+            + "the run's errors, are never taken for one, and each line reaches this machine once; this machine acknowledges the run's end once "
+            + "it has read both "
+            + "streams to it, and the host then forgets it. A Windows host's ssh server may end the keeper with its connection, so a run "
+            + "there may be found gone and started again from its start rather than taken up.",
+            legs,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A keeper that ends with no result while its run is relayed - killed, or stopped by the host - ends that connection there and "
+            + "then, so the next try finds the run gone and starts it again; a run whose keeper wrote its result is read, after the host "
+            + "restarted too, and never run again; and a keeper's own defect, recorded where its journal can still take it, or an end "
+            + "it recorded that the host cannot read, is said as the run's end, never started again - one met once the run wrote its "
+            + "result is said after that result, which is read, whether this machine relayed the run then or takes it up later; a "
+            + "defect its journal cannot take is recorded nowhere, so a run that wrote its result is read as that result, and any "
+            + "other is found gone and started again; a keeper whose record the host cannot read is never "
+            + "taken for one that ended, nor "
+            + "a run whose output it cannot read for one that ended with no result, so the connection ends and the next try finds how "
+            + "the run stands; nor is an earlier run whose keeper's record or request the "
+            + "host cannot read taken for one that is not there: the host reads each field that decides it alone, so one another build "
+            + "wrote is judged as any other, and only a new run that a field it cannot read even so may concern is not started beside "
+            + "it, the connection ending with which run, why and where its journal is - which may be removed once nothing of that run "
+            + "runs - and the next try asks again. A run's journal the host cannot remove - a file of it held elsewhere - is kept and "
+            + "said, with where it is and why, and the host removes it later, once nothing of that run runs: it never fails what the "
+            + "host was doing. A run's journal is seen there whole or not at all: made under another name and moved into place with "
+            + "what names its run, so a try that comes meanwhile never finds the run gone while it may yet start; one the host cannot "
+            + "make ends the connection, the next try asking again. A keeper the host's journal cannot take up - its record or its "
+            + "streams refused, or its journal removed once it read the run's request, which nothing makes again - ends as the host's "
+            + "file failure (exit 15); one whose journal was removed before it read that request finds no run kept there and ends so "
+            + "(exit 10); and one whose streams fail as it serves the run ends in its own; none is its own defect, nor recorded, so "
+            + "the next try finds the run gone and starts it again - unless it then meets a defect as it ends, recorded as the run's end where its "
+            + "journal can still take it, which is never started again - where it cannot, nothing is recorded, and the run is found "
+            + "gone and started again. A keeper whose journal refuses the record of its run's stop records its own defect in that record's "
+            + "place, where the journal takes that, so the run is said as that defect, never started again. A keeper that ends with no report "
+            + "while the agent that started it relays it is said by that agent with how it ended - its exit code and the last line it "
+            + "said, read off its own standard error, a failure its work raised said there last, in the code that failure comes to - so "
+            + "the try is recorded with that cause, in outages.jsonl and the ledger, and the "
+            + "leg's reason names it once the tries are spent. A keeper the host's agent started "
+            + "that has not recorded itself yet is untold: a new run of its leg in its copy is not started beside it, nor is its run "
+            + "found gone - the try ends as the host's, and is tried again - until it has recorded itself, or the agent that started "
+            + "it has ended and nobody has written to the run's journal for its hold.",
+            legs,
+            StringComparison.Ordinal);
+
+        // The exit codes, in the legs topic and the exit codes topic.
+        Assert.Contains(
+            $"{HarnessExit.Incomplete} legs: the legs that answered can run, and a host did not answer a command that runs legs: a leg's ssh "
+            + "host was lost on every try, and nothing failed",
+            legs,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"so it may have run only in part, which is never tried again {HarnessExit.FileFailed} host-exec: the host could not look at its copy of the tree, "
+            + $"and nothing ran {HarnessExit.Refused} host-exec: a link leads that copy past a place the host cannot look in, and nothing ran host-exec otherwise returns",
+            legs,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{HarnessExit.HostUnavailable} when nothing ran there, or the command never reported how it finished, which is never tried again; "
+            + $"or, with nothing run, {HarnessExit.FileFailed} where the host could not look at its copy of the tree and {HarnessExit.Refused} where a link leads the copy past a "
+            + "place the host cannot look in. A leg's work on an ssh host is tried again when the host is lost under it, 5s after the try that lost it, and again 10s "
+            + "after that one, and again 30s after that, and then the leg is skipped-unavailable ('help legs').",
+            Prose.Words(HelpText.Of("exit-codes").StandardOutput),
+            StringComparison.Ordinal);
+
+        // The verdicts: the leg spent, and what a stop reaches of a held run.
+        var verdicts = Prose.Words(HelpText.Of("verdicts").StandardOutput);
+
+        Assert.Contains(
+            $"exits {HarnessExit.Incomplete}, not 0, and names the legs that did not report. A leg whose work lost its ssh host, and lost it "
+            + "again on every try made after it - 5s after the try that lost it, and again 10s after that one, and again 30s after that - is "
+            + "skipped-unavailable, every try said ('help legs').",
+            verdicts,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"A leg's run on an ssh host is held there apart from its connection ('help legs'): Ctrl+C and {RunStopService.CommandName} reach "
+            + "it at once - and while its leg waits to try its lost host again, end that wait at once, the run left held there - while --now, "
+            + "a second Ctrl+C or a kill leave it running there until its hold ends, or this machine's next run there of that leg in that "
+            + "copy, or one into the same room, stops it.",
+            verdicts,
+            StringComparison.Ordinal);
+
+        // The README and the architecture say the hold, the schedule, the clear after a restart and the orphan's stop.
+        var readme = Prose.Document("README.md");
+
+        Assert.Contains(
+            "A leg's run on an ssh host is served there by a keeper of its own, apart from its connection, so losing the connection, ssh or "
+            + "the machine ends nothing of it. The host holds it for 330 seconds with the default settings - two keep-alives, the 45 seconds "
+            + "the waits between tries add up to, and for each of the three tries the wake window and three connect timeouts - and this "
+            + "machine tries the host again 5 s after the try that lost it, and again 10 s after that one, and again 30 s after that: it takes the "
+            + "run up where it was, reads its result "
+            + "where it ended meanwhile, and starts it again where nothing of it runs, with the leg's build directory cleared first where the "
+            + "host restarted under it.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Each of the run's lines comes framed by its length, so ssh's own words as a connection ends are never taken for one, and the "
+            + "next try names the lines read whole.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A run whose keeper wrote its result is read, after a restart too, and never run again; one whose keeper ended with no result - "
+            + "killed, or stopped by the host - is started again, the connection relaying it ended there and then; and a keeper's own defect, "
+            + "recorded where its journal can still take it, or an end it recorded that the host cannot read, is said as the run's "
+            + "end, never started again - one met once the run wrote its result is said after that result, which is read, whether "
+            + "this machine relayed the run then or takes it up later; a defect its journal cannot take is recorded nowhere, so a run "
+            + "that wrote its result is read as that result, and any other is found gone and started again; a keeper whose record the "
+            + "host cannot read is never taken for one that ended, nor a run whose output it cannot read for one that ended with no "
+            + "result, so the connection ends and the next try finds how the run stands; nor is "
+            + "an earlier run whose keeper's record or request the host cannot read taken for one that is not there: the host reads each "
+            + "field that decides it alone, so one another build wrote is judged as any other, and only a new run that a field it cannot "
+            + "read even so may concern is not started beside it, the connection ending with which run, why and where its journal is - "
+            + "which may be removed once nothing of that run runs - and the next try asks again. A run's journal the host cannot "
+            + "remove - a file of it held elsewhere - is kept and said, with where it is and why, and the host removes it later, once "
+            + "nothing of that run runs: it never fails what the host was doing. A run's journal is seen there whole or not at all: "
+            + "made under another name and moved into place with what names its run, so a try that comes meanwhile never finds the run "
+            + "gone while it may yet start; one the host cannot make ends the connection, the next try asking again. A keeper the "
+            + "host's journal cannot take up - its record or its streams refused, or its journal removed once it read the run's "
+            + "request, which nothing makes again - ends as the host's file failure (exit 15); one whose journal was removed before "
+            + "it read that request finds no run kept there and ends so (exit 10); and one whose streams fail as it serves the run "
+            + "ends in its own; none is its own defect, nor recorded, so the next try finds the run gone and starts it again - unless it then meets a "
+            + "defect as it ends, recorded as the run's end where its journal can still take it, which is never started again - "
+            + "where it cannot, nothing is recorded, and the run is found gone and started again. A keeper whose journal refuses the "
+            + "record of its run's stop records its own defect in that record's place, where the journal takes that, so the run is "
+            + "said as that defect, never started again. "
+            + "A keeper that ends with no report while the agent that started it relays it is said by that agent "
+            + "with how it ended - its exit code and the last line it said, read off its own standard error, a failure its work raised "
+            + "said there last, in the code that failure comes to - so the try is recorded "
+            + "with that cause, in outages.jsonl and the ledger, and the leg's reason names it once the tries are spent. A keeper the "
+            + "host's agent started that has not recorded itself yet is untold: a new run of its "
+            + "leg in its copy is not started beside it, nor is its run found gone - the try ends as the host's, and is tried again - "
+            + "until it has recorded itself, or the agent that started it has ended and nobody has written to the run's journal for "
+            + "its hold. "
+            + "A try that found the run going on and handed on lines of it starts the waits "
+            + "over; one that handed on nothing, or started the run again, waits the next wait, so a host that finds the run and cannot "
+            + "relay it spends the tries. A run is started again at most three times in a stage, however the waits went: found gone once "
+            + "more, the leg is unavailable.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A sync and a log brought back are made again whole the same way. A build or a test that failed on its own is a result and is "
+            + "never tried again; nor is the host's own DssHarness failing as a defect with no report - the runtime saying an exception "
+            + "ended it after the agent's own started line, whatever the code, or, where the program there gave a code of its own (over "
+            + $"ssh none above 128), anywhere, or exit {HarnessExit.InternalError} - which is said at once, in its words; nor `host-exec`.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A later try that meets an end no waiting changes - that defect, the host's key or the login refused - ends the leg as that "
+            + "end always did, recorded `final` with what ended it, never counted as a time the host was lost.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"Lost on every try, the leg is `skipped-unavailable` and the run exits {HarnessExit.Incomplete}. Stopping the command still stops "
+            + "the run at once - the stop is written to the run, then its input ended, so nothing waits on the host's answer and no try "
+            + "follows - and a stop while the leg waits to try the host again ends that wait at once, leaving the run held there; a "
+            + "run whose dispatcher was killed, or left so, stays held until the hold ends, or until this machine next asks that host a run "
+            + "of the same leg in the same copy, or one into the same room - the filesystem the leg's build fills there. A host's restart is "
+            + "told on every system, a Windows host's by its boot count; a Windows host's ssh server may end the keeper with the "
+            + "connection, so the work there may be started again rather than taken up. Each try is said as it happens, on the leg's line, "
+            + "in `--json` (`outages` beneath the leg, `outageRecords` beside the legs, and in the run's `run.jsonl` as its legs run) and in "
+            + "`<run>/<leg>/outages.jsonl`, written as each try is made (`help legs`).",
+            readme,
+            StringComparison.Ordinal);
+
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        // The protocol held runs came in, as the paragraph names it: every later protocol keeps them, so the paragraph's
+        // number is never the one this build speaks.
+        Assert.Contains(
+            "**Held runs (protocol 19).** A leg's run on an ssh host - a build and its tests, a clean, a sweep, and "
+            + "its check before this machine's slot - is held instead (`HostAgentRequest.HoldSeconds`)",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Each line of the run's journal is relayed framed (`HostAgentProtocol.Framed`: the agent's name and the line's length before it, "
+            + "the agent's name after it), so the asker counts, and hands on as the run's, only the lines it unframes whole (`TryUnframe`): "
+            + "a line a lost connection cut short, on either stream, and ssh's own words as it ends, which travel on standard error beside "
+            + "the run's lines, glued onto a line cut short as often as not, are never counted nor shown - the cause of the host lost, and "
+            + "the end of a run that never reported, quote standard error's with the agent's own words, never the run's lines "
+            + "(`HostAgentProtocol.Unrelayed`) - so a `Resume` names the lines read whole, none passed over "
+            + "and none read twice.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A stop asked here is written to the run (`stop`), and the input then ended (`ChildLines.End`: the process runner closes a "
+            + "child's input held open once the last line written before is), so a held run is stopped at once as one that is not held is, "
+            + "and the relay ends as it reads the input's end: no wait here hangs on the host answering, the connection is never cut, and no "
+            + "try follows a stop - a run found gone meanwhile is never started again.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Otherwise the asker acknowledges the run's end (`ack`) once it has read both streams to it - the relayed line (`RelayedLine`) "
+            + "and the completion line, in whichever order they come - exactly once: the mark that brings the second of them in claims the "
+            + "acknowledgement in the same atomic transition of the run's one end state, which every taker goes through "
+            + $"(`{nameof(HeldRunEnding)}`, a compare-and-set of one immutable value; a stop, or the keeper's defect, refuses an "
+            + "acknowledgement not claimed yet), and the host then forgets it;",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and a relay whose keeper ended with no report it may read as the run's result ends its connection there and then, saying "
+            + "so - with how the keeper ended where the agent relaying it started it: its exit code and the last line it said, which that "
+            + "agent reads off the keeper's own standard error for as long as it runs (`IDetachedProcessLauncher.StartSelf`, "
+            + "`DetachedProcess`), the keeper saying there all it says while its console is not the run's (`HostKeeperStart.Said`), and "
+            + "what ended it said there last as its failure line, in the code the one reader of an end gives it - never the command "
+            + "line's own handler's 1 with a stack frame for its last line (`HostKeeperStart.RunAsync`) - so "
+            + "the asker's try is recorded with that cause - and the asker's next try finds the run gone and starts it again:",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A keeper asked for a run this host does not keep is refused and writes nothing under `host-runs/<nonce>`: an end is recorded "
+            + "only into a run's journal that is kept, never beginning one (`HostRunJournal.RecordEnd`), and a journal left naming no run "
+            + "- removed as the end was recorded, or only in part - is removed by the next sweep (`HostRunJournal.NamesNoRun`).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Each record of a run's journal is read one of three ways - read, not there, or there and unreadable, with why "
+            + "(`HostRunRecord`) - so a record that cannot be read is never taken for one that is not there: an end recorded that cannot "
+            + "be read is the run's defect, said with why, never its report read as its result nor a run gone to start again; a keeper's "
+            + "record, or the record of the agent preparing the run and starting its keeper, that cannot be read answers nothing of the "
+            + "run - the connection asking ends, saying why "
+            + "(`HostHeldRuns.JournalFailedAsync`), never the run answered gone and started a second time - and so does a stream of the run's "
+            + "that cannot be read, relayed or read for its report as a run whose keeper has ended is settled (`HostHeldRuns.NextOf`), "
+            + "never taken for no report: the next try takes the run up again. The journal is every build's on the host account, so what "
+            + "any agent decides of a run by it - the keeper's process, stamp and boot, the agent's process and stamp, the end's defect and "
+            + "whether it came after the run's report, and the request's hold, copy, leg, room and asker - is read field by field, each alone, by one reader (`HostRunJournal.Fields`), "
+            + "whatever else a build wrote beside it, and a journal another build began is judged as any other; the keeper alone reads its "
+            + "run's request whole, to run it. An earlier run's keeper's record, or a field of its request, that cannot be read even so, "
+            + "where whether a new run stops it first turns on it, refuses the new run - and only a run it may concern: each rule is told "
+            + "no by any field it reads that says another, a request whose copy reads as another none of a run in this one whatever its "
+            + "leg, and untold only where nothing read tells no (`HostHeldRuns.StopOf`) - every earlier run decided before any is stopped, "
+            + "the connection ending with which run, why and where its journal is, which may be removed once nothing of that run runs, the "
+            + "new run's journal removed (`HostHeldRuns.Stoppable`) - never a run started beside one that may still run in its copy; and the "
+            + "sweep removes a journal on a definite answer alone, leaving one whose keeper's or agent's record, or whose request naming its "
+            + "hold, cannot be read - each said, once nothing else keeps it, with why, where it is and that it may be removed once nothing "
+            + "of that run runs, as a warning of the host's agent (`HostHeldRuns.Unjudged`): a keeper's record past its hold, since within "
+            + "it the journal is kept whatever its keeper. The sweep reads a run's hold alone from its request (`HostRunJournal.Hold`), "
+            + "whatever else of it this build reads, so a journal another build began is removed once its hold has passed as any other is; "
+            + "one whose hold still cannot be read is kept - a hold taken for none would remove an ended run's result inside its hold - and "
+            + "said so. Every removal of a journal - a run forgotten, refused or left before it started, one not held once served, the "
+            + "sweep's - goes through one owner (`HostHeldRuns.RemoveJournal`): one that cannot be removed whole, a file of it held "
+            + "elsewhere, is kept, what was removed before staying removed, said as a warning of the host's agent with where it is and "
+            + "why, and removed by a later sweep once nothing of that run runs - never a defect of what the agent was doing, which goes "
+            + "on as it would have.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A sync, a holder's sync and a log brought back are made again whole (`HostOutages.StageAsync`): their requests are many and "
+            + "short, so one that came to no report carries how it ended and what ended it (`HostOutages.NoReport`, `HostOutages.Unreported`, "
+            + "`HostWorkUnreportedException`) - a lost one is made again once the transport that asked it settles it - waits, through a "
+            + "`Resume`, until the host says nothing of it runs - before its next request, one transport for every try of a stage; and a "
+            + "later try that meets an end no waiting changes ends the stage as that end always did, recorded `final` with what ended it, "
+            + "as a run's is.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and nothing is started or taken up for a machine that has stopped or gone, nor an earlier run stopped for it (`StopLeftAsync` "
+            + "looks before each stop); a held run's journal is begun, with the agent preparing it recorded (`HostRunJournal.Begin`), "
+            + "before any wait - the sweep's the first - so a `Resume` that comes meanwhile waits for that agent until it records the "
+            + "keeper it starts, and a leg is never run by two keepers in one copy. Each file of a journal has one writer: the keeper "
+            + "alone records itself (`HostHeldRuns.Keep`), and the agent that began the journal its own record, kept as long as the "
+            + "journal is - with the keeper it starts: that it starts one, before the keeper's process is started, and the keeper's "
+            + "process, stamp and boot once it is (`HostRunJournal.RecordStart`). Every reader - the survey's held runs, the stop of an "
+            + "earlier run, a `Resume`, the relay and the sweep - reads a run's keeper from one owner (`HostHeldRuns.KeeperOf`): its own "
+            + "record, else that agent's, the agent judged ended before what it recorded is read. A keeper recorded as starting and not "
+            + "by itself yet is untold: a new run of its leg in its copy is refused as the host's file failure - tried again, exit 21 "
+            + "once the tries are spent - and a `Resume` answered so too, never gone, nor a wait on the agent that started it, until "
+            + "the keeper records itself, or that agent has ended and nobody has written to the journal for its hold, when the sweep "
+            + "removes it. A record written late never makes a journal again (`IFileSystem.WriteAtomicIntoExisting`), so a keeper "
+            + "whose journal went before it took its run up runs nothing; a keeper whose journal cannot take its record or open its "
+            + "streams ends as the host's file failure, never its defect, so the run is found gone and started again - but where its "
+            + "way out then meets a defect, recorded crashed where its journal can still take it, the run's end, never started again "
+            + "- else nothing is recorded, and the run is found gone and started again (`HostAgentService.KeepAsync`); a run whose "
+            + "keeper ended before it recorded itself, or whose agent ended before it started one, is settled as any whose keeper "
+            + "ended, its defect read where its keeper recorded one as it ended; and the sweep removes at once the journal of an "
+            + "agent that ended before it started any keeper. An agent serving a run that is not held records that it serves it "
+            + "(`HostHeldRuns.Serving`, `HostRunJournal.BeginServed`), so a `Resume` that comes meanwhile waits for it, removes the "
+            + "record as it ends, and sweeps as a relay does once it has said it serves the run: the record an agent killed outright "
+            + "left goes with the next run served on that host, held or not, however long ago it was left. Journals the sweep cannot "
+            + "list are said, none removed, and the next sweep looks again; a way to them, or to one of them, past a place the walk "
+            + "cannot see past is never taken for one that cannot be listed, read or removed, but raised, naming the place "
+            + "(`HostHeldRuns.Listed`, `SweepAsync`, `Removing`), so the run served ends refused (13). A journal is seen whole or not "
+            + "at all: made under a name no reader nor the "
+            + "sweep takes for a run's - its nonce, its agent's process id, stamp and boot, and `.begun` - the agent's record first, then "
+            + "the request and "
+            + "the streams, and moved into place at once (`HostRunJournal.Made`, for a run not held too), so none is ever seen without what "
+            + "names its run, nor a `Resume` answered gone in between; one that cannot be made ends the connection as the host's file "
+            + "failure, tried again, and what was made of it is removed - as it is where the agent's stop ends a wait for a holder as "
+            + "it is made - of a record's put in place or its move - the stop raised (`HostHeldRuns.Begin`), or, for a held run's, "
+            + "where the machine that asked stops the run or "
+            + "leaves meanwhile, which ends that wait as it ends every later wait of the relay, said as a run that machine stopped or "
+            + "left before it was started (`HostHeldRuns.RelayAsync`) - or, where that cannot be removed, said and left to the sweep, "
+            + "which removes a journal begun once the agent that began it has ended - that agent named whole, as a keeper's record names a "
+            + "keeper (`HostRunProcess`), so a later process given its id, or one of another boot, keeps nothing (`HostRunJournal.Begun`); "
+            + "and a run another agent "
+            + "began meanwhile is a run kept already, refused.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "its keeper's defect, recorded whole - the exception's every line, one no catch took on any thread among them "
+            + "(`HostHeldRuns.RecordsDefects`), one met as its console was put back or the run's streams let go of, however its serving "
+            + "ended - its run answered, stopped, or its journal failing, where that journal can still take the record, else nothing "
+            + "is recorded: a run that answered and recorded no stop is its completion line; a stopped one, and any other, is found gone "
+            + "and started again - but where a "
+            + "defect stands recorded already, the first a keeper "
+            + "records being its run's end, never written over (`HostAgentService.KeepAsync`, `HostRunRecorder`; a failure is that defect "
+            + "where it, read over all raised together, means a defect's code (70) - a defect, or a failure of the keeper's own raised "
+            + "in that code, a request it cannot read among them, `KnownCauses.Meaning`, recorded as it is met, by its serving before "
+            + "its way out runs or by its way out, beside a place too; the end whole recorded, once the way out is done, where it "
+            + "means that code and no defect stands recorded - a defect's record refused as it was met among it - in the words the "
+            + "keeper ends in, "
+            + $"`{nameof(HostRunRecorder)}.{nameof(HostRunRecorder.RecordsAsItsDefect)}`; any other - a stop, a file failure of its "
+            + "journal or its streams, a place - records nothing: met on the way out it leaves the run's end as its completion line, or "
+            + "what ended its serving, says it, and met serving the run it ends the keeper in its own code, the run found gone and "
+            + "started again; a place the walk cannot see past, or a defect, met "
+            + "as such a defect is recorded is raised beside the defect, never in its place, `HostRunRecorder.Crash`), a request the "
+            + "keeper could not read, and whatever ended the keeper before it took its "
+            + "run up, from its process's first step: its session not begun, its services not built, the session refusing it in its own "
+            + "words, or its exit code where it said nothing (`HostKeeperStart`, a place or a defect met as its failure is recorded raised beside "
+            + "that failure, never in its place, an exit code of a defect's (70) raised as the defect it is) - and said by its first line,",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ended too, where that defect was recorded once the run's own completion line stood in its journal and no abandonment before "
+            + "it (`HostRunEnd.AfterItsReport`, judged by its one recorder, `HostRunRecorder`, by what the keeper knows - its completion "
+            + "line written and flushed, no abandonment recorded - never by reading the journal back): its report relayed as an ended "
+            + "run's is",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A stop whose abandonment the run's journal cannot take, or whose record meets a defect as it is made, is never read as the "
+            + "run's result, the run stopped all the same: the keeper records its defect in its place, told with the record's failure, "
+            + "where the journal can take that, and ends on the run's path in the code they come to (16 for a file failure alone, 13 "
+            + "where a place is met by either record and no defect, 70 where a defect was met, a place beside it too) - any other as that defect (70) only by its last resort - writing no completion line "
+            + "(`HostRunRecorder.Abandon`, `Gone.Unrecorded`) but the record's failure on the run's error stream, in the words the one "
+            + "reader of an end gives it (`KnownCauses.Words`, `Gone.LineOf`), by whichever path it ends "
+            + "(`HostAgentProtocol.UnrecordedStopLine`)",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "every other end - a key not the one known, a login refused, a bound the person set, and, for every request alike, the host's own "
+            + "DssHarness failing as a defect with no report, the runtime saying an exception ended it (`DotNetStackParser.EndedTheProcess`) "
+            + "after the agent's own started line whatever the code - read by the reader of the connection's lines as they arrive "
+            + "(`HostAgentStart`), never searched for in the stream's kept end, which past its length holds nothing of that line - or, "
+            + "where the program there gave a code of its own "
+            + "(`HostOutages.GaveItsOwnCode`: over ssh none above 128, which an `ssh` here a signal ended has as well), anywhere, or exit "
+            + $"{HarnessExit.InternalError}, which running it again only meets again - is as it "
+            + "was, carrying what ended it, "
+            + "classified and said in its own words (`HostCallEnd.Ended.Cause`)), the schedule",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A later try that meets an end no waiting changes ends the run as that end always did, recorded `final` with what ended it "
+            + "(`HostOutageTries.Final`), never counted as a time the host was lost (`HostOutage.LostTheHost`).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a try that took the same run up - found it going on or ended - and handed on new lines of it, or its end, starts the waits "
+            + "over, for as long as the run brings itself on, which its own end bounds, so a connection that comes and goes is followed for "
+            + "as long as the run lasts, while one that handed on nothing - whatever it found - and one that started it again do not, so a "
+            + "host that finds the run and cannot relay it spends the schedule. How many times a run is started again is counted for the "
+            + "whole stage apart from the waits, and never started over (`HostOutageTries.TryStartAgain`): a run is started again at most "
+            + "three times in a stage - as many times as the schedule waits - and a try that finds it gone once more ends the leg "
+            + "unavailable, recorded `gone-again` (`HostOutageTries.GoneAgain`).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "How a run whose keeper no longer runs ended is read one way, by a relay as its keeper ends and by an agent asked to take it up "
+            + "alike (`HostHeldRuns.SettledAsync`): ended, where its completion line was written and its keeper recorded neither an "
+            + "abandonment nor a defect - on whichever boot, so a result is never run again after a restart;",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A machine that starts a new run of a leg while an earlier run of that leg is held in the same copy is the one that left it, so "
+            + "the earlier run is stopped at once, and said so (`HostHeldRuns.StopLeftAsync`). So is a run of another leg, or in another "
+            + "copy, that the machine names as left by a process of its own that has ended, where it was asked into the same room - the "
+            + "filesystem the new run's build directory is on (`HostAgentRequest.Room`, `HostPlaces.RoomOf`, the one reading of a place a "
+            + "request names on the host). Each earlier run is decided before any is stopped, and one whose journal has gone by its stop "
+            + "has ended meanwhile - removed by the agent that saw it end, or the sweep - and is passed over, never a defect; a stop that "
+            + "cannot be written for anything else ends the connection as the host's file failure, which the machine tries again as a "
+            + "lost one (`HostHeldRuns.StoppedAsync`).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Which boot a host is on is what the system says (`IMachineBoot`, the one reading): Linux's boot id, macOS's boot session and "
+            + "Windows' boot count (`BootId`, `MachineBoot.WindowsBootKey`), so a restart is told on each alike, and a run gone after one "
+            + "has its build directory cleared on each.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A stop that comes while a try waits ends the wait at once - `Retrying.RunAsync` waits on the stop's token - and no try is made "
+            + "after it: it is recorded as the stage's last try, `stopped`, numbered as the try it stopped, its wait as far as it went "
+            + "(`HostOutageTries.Stopped`),",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Each try's stage and what it came to are written as their words through one table (`HostOutageWords`), read back "
+            + "from it alone, a word it does not hold refused naming those it does, and listed by the help from it; and a try read back from a ledger is held to "
+            + "the kinds of try a stage makes (`HostOutage.Problem`: numbered from 1, a cause where it came to `lost`, "
+            + "`lost-again` or `final`, none where it came to `gone-again`, `spent` or `stopped`), refused naming the leg before anything "
+            + "counts it.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A ledger read back holds each record to the members it must have - a try's stage, number and end, a kept record's "
+            + "leg and file, a set-up's leg and name, a phase's name, and of each record another owner keeps beneath a leg's line "
+            + "(a compiler, a build's space, an arm's hold, a shard and the rest) every member every release that wrote the record "
+            + "wrote, each record's remarks naming the others and what each is read as where it is left out - every member "
+            + "declared never null to a value, and every list to items that are not null (`LedgerDocument.Read`, `NonNullLists`): "
+            + "one left out, or null, is refused, saying where in the document it was wanted, never read as the first stage or "
+            + "end there is, nor as nothing.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "(`Schedule`: waits of 5 s, 10 s and 30 s, each taken after the try before it, so the tries come 5, 15 and 45 s after the "
+            + "loss, through `Retrying`, with no setting of its own; said by one wording of them, `Chained`)",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A clean on an ssh host is held as any leg's run there, but keeps no run directory of records, so its tries are on its line "
+            + "alone, with no `outages.jsonl`.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "pieces that could not be removed once it is there said beside it and cleared by the next carrying of it (`PiecesPlaced.LeftAside`), "
+            + "never a file that was not placed - so a pull lists it as brought back and a carry goes on -,",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and what a carry that stopped part way had written is taken back (`SyncService.TakeBackAsync`) - a file counted as one that may be "
+            + "there before the one request that can put it in place, and uncounted only where what ended that request proves nothing was put "
+            + "there (`SyncPieces.PutNothing`: the landing refused it, it arrived otherwise than it was sent, or the host never served the "
+            + "request), so one whose answer was lost is taken back too, or named as one that may be there - as one that is there, what it holds "
+            + "untold, where a file stood in its place before the carry; a file is said to be there only where its removal was not asked, or "
+            + "what it ended with proves it was not made (`SyncPieces.RemovedNothing`) - the host refused it, or never served it: told by the "
+            + "request, not sent as the wait for an earlier one ended first or ended before its agent started (`HostOutages.NeverServed`), never "
+            + "by what its end is called - and one whose removal may have been made, its answer lost or its output read here no more, is said to "
+            + "be one that may have been removed, each such file of them; what the copy holds of the run is "
+            + "asked once before the first write (`ISyncTransport.ReadHeldAsync`, `held`), and a file there holding the same is left, neither "
+            + "sent nor counted as this carry's, so a carry made again and stopped never takes back part of what an earlier one landed, and "
+            + "\"That run has nothing there\" is said only where nothing of the run is left there, else each file that stood there and was not "
+            + "written over is named and the run "
+            + "said to be there in part - or not there as it was kept, where one holds something else than the run kept, named so: which do "
+            + "is told by content, each kept file that has one there hashed here before the first write, never by how many of the run's "
+            + "names stand there; one never compared - the carry ended first, or the kept file could not be read here - is named as not "
+            + "compared, never left to read as alike, and the run is then not told to be there as it was kept; where the carry ended once it had "
+            + "asked a copy anything - whether it is one to carry into, which names it takes for one, whether it can hold each, what it holds - "
+            + "and before that copy said what it holds of the run, at that copy's question or another's, or between them (the holds on the "
+            + "copies, a stop before its files), by any end but a refusal, which says what it refused - a host lost, a stop, a file there that "
+            + "could not be read, a defect of this tool's, raised as it is once they are named - every file of the run is named as "
+            + "untold there, once, at the command's one end (`SyncService.SayUntold`, the copies asked kept by `SyncService.CarryQuestions`, "
+            + "a copy whose host answered that it is not there told by that answer), but never in a dry run, which "
+            + "carries nothing, as none is named where the carry ended before it asked that copy anything; past that, nothing is said only where the carry had put nothing there and was told that either none of the run "
+            + "stands there or every file of it does as it was kept; and a second interrupt, which ends the process with nothing more taken back, first names each "
+            + "file the copy may then hold of what the carry wrote (`LeftByAHardStop`, told by `SyncService.CarryAsync` from the request that can "
+            + "put a file in place until it is seen removed) and, beside any such, each file of the run that stood there before it and was not "
+            + "written over, with what was told of it, in the words the carry itself says them -, each under the one rule of "
+            + "a clean-up after a stop (`SyncPieces.CleanUpUnder`): never cut short by the stop that ended the carrying, which is what it "
+            + "answers, but by one that comes while it waits for the host; the removals asked in one request, and one the host did not answer, or that such a stop "
+            + "ended, leaves each file it had not answered and every one after them named as stayed, none asked again (`SyncPieces.Unanswered`) - one that came to "
+            + "no report, told by what raised it (`HostOutages.UnreportedIn`), never by its code, which a host that answered in a shape "
+            + "this build cannot read ends in too, whose files after the one it ended at are still asked - so a host lost "
+            + "under a carry is waited for once, never once a file, and a stopped carrying's pieces that stayed are said by the same "
+            + "reading of what ended their removal (`SyncPieces.WhyStayed`).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A request carrying what no request of its kind does - every member belongs to the kinds named for it: what to look for "
+            + "and where to measure the room to an `Info`; a hold of the host awake to a `Hold`; the command that keeps the host "
+            + "awake, with its environment and directories, to a `Run` or a `Hold`; the directory, the command, its run and that "
+            + "run's priority, its shards and slots, a WSL leg's drive, admission and distributions, a hold, and a build directory "
+            + "cleared first, to a `Run`; a held run's asker, room and runs left to a held run; the run taken up and the lines read "
+            + "of it to a `Resume`; a beat to a `Run` or a `Resume`, the only kinds whose asker writes one, and by default to no "
+            + "other; and a nonce to any but a `Resume`, which names its run by the run it takes up - or a count of lines read "
+            + "below none is refused where the agent reads it (`HostAgentRequest.Problem`), never ignored.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "`outageRecords` beside the legs, a leg once, its first record standing (`LegOutageRecords`, the one keeping of them for a "
+            + "run's ledger, a flow step's and a saved one read back)",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Tries that came to no answer - the schedule spent, or a stop - end through one owner for a held run and a stage alike "
+            + "(`HostOutageTries.Unanswered`): it records the last try, says a stop that came in a wait, and gives what the work ends with.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "The tries are made for the work they try - a stage made whole again (`HostStage`) or a held run (`HeldRunPlan`) - so the "
+            + "host their ends name, the work and a held run's hold are that work's, given once (`HostOutageTries.Of`).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A run's own record, kept as its legs run, names each leg's file from its first try kept (`ILegRunWatch.OutagesKept`, "
+            + "`RunLog`); and a saved ledger read back names each as the run did "
+            + "(`LedgerDocument.Report`, the one reader of that shape).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "With the defaults (keep-alive 30, connect 25, wake 0) it is 330 seconds, where a run that is not held is stopped two to two and "
+            + "a half minutes after its last beat.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A run found gone after its host restarted (`GoneAfterRestart`) is asked again with the leg's build directory cleared first "
+            + "(`HostOutages.ClearsTheBuild`: a run's stage alone, never a check, which builds nothing), said on the console and recorded as "
+            + "`started-again-after-restart`;",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and every arm of the leg with it; or its ssh host was lost under its work on every try | warning |",
+            architecture,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The legs topic says that, for a host whose name is looked up here, no address its name resolved to is named,
     /// wherever ssh names one - and where the name is looked up again, and how far that reaches.
     /// </summary>
@@ -979,6 +1764,206 @@ public sealed partial class HelpTests
             + "not through a ProxyJump or a ProxyCommand, or once its pin is dropped - so an address it has moved to is withheld "
             + "too, wherever this machine's own lookup finds it as well.",
             text,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The legs topic, the README and the architecture document say that a host's copy's own marker names the tree of the
+    /// machine it is a copy of, and that a sync from another tree - a separate clone - is refused naming that tree, with the
+    /// setting that keeps the clone a copy of its own: the rule a consumer's two runs into one copy needed.
+    /// </summary>
+    [Fact]
+    public void TheLegsTopic_SaysASyncFromAnotherTreeIsRefusedItsCopy()
+    {
+        Assert.Contains(
+            "A copy's own marker says which tree of which machine it is a copy of: a sync from another tree - a separate clone of the "
+                + "repository, its own main checkout, names the main checkout's copy - is refused (13), naming that tree, and "
+                + "REPOSITORY_PATH in the clone's item for the host keeps a copy of its own. A copy whose marker names no tree, as a release "
+                + "before trees were recorded left it, or a tree of this machine seen to be gone, becomes the syncing tree's, said.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A run, test or build whose legs reach a host says, before anything syncs and whether or not --legs named them, each leg and "
+                + "where it works: a host's leg the tree here and the copy on that host it syncs to, as 'legs' says the copy's place, one "
+                + "here the tree it works in; --json carries them as copies beside the legs.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"every sync into a host's copy reads that before it plans anything (`{nameof(HostCopyRecord)}.{nameof(HostCopyRecord.Marked)}`, the "
+                + "rule the claim records by, read from the copy)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a copy whose marker names another tree - a separate clone's sync into the main checkout's - is refused, naming that tree",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A `run`, `test` or `build` whose legs reach a host says, before anything syncs and whether or not `--legs` named them, "
+                + "each leg and where it works: a host's leg the tree here and the copy on that host it syncs to, as `legs` says the "
+                + "copy's place; `--json` carries them as `copies` beside the legs.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"said by `{nameof(LegRunService)}.CopiesOf` through the ledger (`{nameof(LegLedger)}.{nameof(LegLedger.Copies)}`), whether "
+                + "or not `--legs` named them, and carried in `--json` as `copies` beside the legs on every exit that placed a leg",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The legs topic, the README and the architecture document say that one checkout synced into a host's copy from Windows
+    /// and from its WSL is one tree, told by which it is and never by its spelling, through WSL's mount of the drive, and
+    /// one machine, told by its MachineGuid, which WSL asks it for through its interop, and never by a name.
+    /// </summary>
+    [Fact]
+    public void TheLegsTopic_SaysOneCheckoutSyncedFromWindowsAndFromItsWslIsOneTree()
+    {
+        Assert.Contains(
+            "A tree is told by which it is, never by its spelling: one checkout synced from Windows and from its WSL - "
+                + @"D:\work\repo and /mnt/d/work/repo - is one tree, WSL's mount of the drive telling its place on Windows, and one machine, "
+                + "told by that machine's own MachineGuid, which WSL asks it for through its interop (powershell.exe), never by a name: a "
+                + "wsl.conf hostname splits nothing. Where WSL cannot ask it, the tree is its own system's; where Windows cannot read its own "
+                + "MachineGuid, the tree is recorded under the machine's name, saying why - a name WSL never records for it; either way a copy "
+                + "the other marked is refused it, saying why. The record of which hosts hold a copy of which worktree tells its trees so too: a worktree's "
+                + "copy synced from Windows is its own to a sync from its WSL, and the other way round.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"A tree is told by which it is, never by its spelling (`{nameof(CopiedFrom)}.{nameof(CopiedFrom.Identity)}`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"The two are one machine, told by what tells a machine from every other, never by a name (`{nameof(TreeMachines)}`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"The record of copies tells its trees by which each is too, as the marker does (`{nameof(HostCopyRecord)}.{nameof(HostCopyRecord.SameTree)}`, "
+                + $"over `{nameof(HostCopyEntry)}.{nameof(HostCopyEntry.Identity)}`: two whole paths of this system by where each leads",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a place by a drive letter that stands for another place is keyed as that place, on Windows and on its WSL alike, by the rule a "
+                + $"hold of it is spelt by (`{nameof(TreeMachines)}.{nameof(TreeMachines.ByItsLetter)}`), so one checkout spelt `S:\\repo` and "
+                + "`D:\\work\\repo` is one tree, a letter that cannot be told leaving it as spelt - never recorded so, for a release before "
+                + "this one compares what is recorded as it is spelt)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "is refused, naming that tree, while one checkout synced from Windows and from its WSL is one tree of one machine, told by its "
+                + "MachineGuid and never by a name;",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The legs topic, the README and the architecture document say that a sync holds the place of a copy in the record of the
+    /// system whose files the copy lies on, as that system spells it - from Windows, a copy in a WSL distribution's files in
+    /// the record that distribution keeps, asked through wsl.exe - so Windows and its WSL meet, and that where that record
+    /// cannot be named the write is refused (13), naming the copy and why, with nothing changed.
+    /// </summary>
+    [Fact]
+    public void TheLegsTopic_SaysACopysPlaceIsHeldInTheRecordOfTheSystemWhoseFilesItLiesOn()
+    {
+        Assert.Contains(
+            "A copy's place is held in the record of the system whose files it lies on, as that system spells it: from Windows, a copy "
+                + @"under \\wsl$ or \\wsl.localhost in the record its WSL distribution keeps, which wsl.exe asks the distribution where its "
+                + "user's records live and which machine-id names it - as a program wsl.exe starts there is given them, no shell's start-up "
+                + "file read; from WSL, a copy in the mount of a Windows drive in the record its Windows machine keeps - so Windows and its "
+                + "WSL holding one copy meet, and one reached through a junction, a link, a short name or a drive letter standing for a folder or a share is the copy it leads to, to both. Where that record cannot be named - from Windows, the distribution cannot be reached, or "
+                + "tells no machine-id or home, or not where the copy leads; from WSL, what is mounted cannot be read, or not told which place of Windows it is "
+                + "(a virtiofs mount, or a drive letter or a short name not told), or Windows cannot be asked through interop, tells no identifier or directory, or keeps that directory on no drive mounted there - the "
+                + $"write is refused ({HarnessExit.Refused}), naming the copy and why, and nothing is changed; a run's take of such a "
+                + "copy is refused alike.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "its place held in the record of the system whose files the copy lies on, as that system spells it - from Windows a copy "
+                + "under `\\\\wsl$` or `\\\\wsl.localhost` in the record its WSL distribution keeps, asked through `wsl.exe` where that "
+                + "user's records live and which machine-id names it, from WSL a copy in the mount of a Windows drive in the record its "
+                + "Windows machine keeps - so Windows and its WSL holding one copy meet, one reached through a junction, a link, a short name "
+                + "or a drive letter standing for a folder or a share being the copy it leads to, and refused (13) naming the copy and why, nothing "
+                + "changed, where that record cannot be named;",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Each copy's place is held in the record of the system whose files it lies on, spelt as that system spells it, and said "
+                + $"back as this one does (`{nameof(TreeMachines)}.{nameof(TreeMachines.PlaceOf)}`, `{nameof(PlaceRecord)}`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"distribution keeps, which that distribution is asked through `wsl.exe` - argument lists, no shell - where its user's records "
+                + $"live and which machine-id names it (`{nameof(WslHost)}`), as the harness there reads them - the files a Linux system "
+                + "keeps its machine-id in read in the one order both read (`HostPlatform.LinuxMachineIdFiles`);",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A place is told and recorded by where it leads, never as asked, since the system that reads the record cannot follow the "
+                + "other's links: a junction, a link, a short name, or a drive letter `subst` put over a folder or mapped to a share "
+                + "(`TreeMachines.Led`, the run lock's key of a tree too) is followed by Windows, and a link in a distribution by the distribution "
+                + "itself, asked by `readlink -f` - what is not there yet spelt as asked only where `test` shows its first name missing - "
+                + "and, for one leading back to a drive of Windows, its table of mounts "
+                + $"(`{nameof(WslHost)}.{nameof(WslHost.PlaceAsync)}`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A letter a distribution mounts is read by the same rule (`TreeMachines.ByWhatLettersStandFor`), from what Windows tells of its "
+                + $"letters in the one ask of it (`{nameof(WindowsHostTold)}.{nameof(WindowsHostTold.Letters)}`), the way to the folder it stands for "
+                + "walked through the mount of that folder's drive: a letter Windows names nothing for, or a folder on a drive mounted nowhere there, is "
+                + "untold. Where this user may not open a directory above the folder a letter stands for, the folder is the one the letter "
+                + "was told to stand for, since the letter opens it, and the names below it are as they were walked through the letter.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A Windows short name is one place with its long one on both: Windows tells a folder a letter stands for by its long names in that "
+                + $"one ask (`{nameof(ToldLetters)}`); under a mount of Windows files, told by the kind of its file system "
+                + "(`IHeldNative.IsOnAWindowsMount`), a name spelled as a short one is walked as the name its directory lists for that very "
+                + "entry (`HeldDirectory.KeptNameOf`), itself where the listing holds it; and a mount that names its folder by one is walked "
+                + "through a mount above it that names none (`TreeMachines.ByLongNames`) - one whose long name is told by none of these is untold.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Where that record cannot be named - from Windows, the distribution cannot be reached, or tells no machine-id or home, or not "
+                + "where the place leads; from WSL, the mounts cannot be read, or do not say which place of Windows the mount holding the copy is "
+                + $"(`{nameof(WindowsMountTable)}.{nameof(WindowsMountTable.OnWindows)}`: a `virtiofs` mount, a place WSL 1 mounts twice, a line "
+                + "that does not read), or Windows cannot be asked through interop, does not tell what the mount's drive letter stands for, tells no "
+                + "identifier or directory, or keeps that directory on no drive the distribution mounts - what holds or asks of the place, "
+                + "a run's take of the copy's own lock among them, is refused, 13, naming the copy and why, with nothing changed (`RunLock.PlaceOf`). Where the "
+                + "copy's way cannot be walked to tell which system's files it lies on, that is said alike, naming the copy, in the code of what "
+                + "the walk met - 16, or 13 for a place it could not see past or a way that leads nowhere - never held as it is "
+                + "spelt, which the other system's hold would not meet, nor let out bare.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The legs topic, the README and the architecture document say that the sync command holds each host's copy it writes
+    /// as a run's legs do, and that one a run works in, or another sync writes, is refused naming its holder.
+    /// </summary>
+    [Fact]
+    public void TheLegsTopic_SaysTheSyncCommandHoldsEachCopyItWrites()
+    {
+        Assert.Contains(
+            "The sync command holds each copy it writes as a run's legs hold it, before any host is written, until it ends: one a run "
+                + "works in, or another sync writes, is refused (13), naming its holder, and nothing is changed; a dry run takes nothing "
+                + "and exits so too. Each write into a copy holds the copy's place for as long as it writes: a worktree's deletion holding "
+                + $"that place refuses the write ({HarnessExit.Refused}) part way through the sync, naming the "
+                + "deletion; what it wrote before stays, and a dry run, which writes nothing, cannot see it. Where the disk has no room to "
+                + "record the place and nothing holds it, the write goes on unheld, warned.",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "each write into a copy holds its place as it writes, so a worktree's deletion holding it refuses the sync (13) part way, "
+                + "naming the deletion, what was written before staying and no dry run seeing it, and on a disk with no room to record the "
+                + "place, where nothing holds it, the write goes on unheld, warned;",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"the copy taken whole (`{nameof(LegCopies)}.{nameof(LegCopies.Whole)}`), in the one record of holds on hosts' copies",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a copy a run works in, or another sync writes, is refused (13), naming its holder, nothing changed, for the sync holds each copy it writes as a run's legs do, its place held in the record of the system whose files the copy lies on,",
+            Prose.Document("README.md"),
             StringComparison.Ordinal);
     }
 }

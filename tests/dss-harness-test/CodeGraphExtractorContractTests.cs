@@ -199,7 +199,7 @@ public static class CodeGraphContract
         var unlike = new ConcurrentQueue<string>();
         using var go = new ManualResetEventSlim();
 
-        var threads = Enumerable.Range(0, Math.Clamp(Environment.ProcessorCount, 4, 16)).Select(index => new Thread(() =>
+        var threads = Enumerable.Range(0, Math.Clamp(Environment.ProcessorCount, 4, 16)).Select(index => TestThread.Start(() =>
         {
             go.Wait();
 
@@ -222,10 +222,8 @@ public static class CodeGraphContract
                     }
                 }
             }
-        })
-        { IsBackground = true }).ToList();
+        }, background: true)).ToList();
 
-        threads.ForEach(thread => thread.Start());
         go.Set();
 
         Assert.All(threads, thread => Assert.True(thread.Join(TimeSpan.FromMinutes(2)), "a thread extracting the fixtures did not end in two minutes"));
@@ -386,7 +384,9 @@ public static class CodeGraphContract
     /// <summary>
     /// Each fixture's extract is the one stored under <paramref name="directory"/> for its implementation and version,
     /// whatever line endings the stored file was checked out with; one is written where none is and <paramref name="store"/>
-    /// says so; and the version's folder holds no extract of a fixture the implementation no longer gives.
+    /// says so; the version's folder holds no extract of a fixture the implementation no longer gives; and no extract is
+    /// stored for a later version of it - a raise of its version taken back, while what the raise stored stands, fails, so
+    /// each implementation's version is held by what it stored.
     /// </summary>
     /// <param name="extractor">The implementation.</param>
     /// <param name="fixtures">Its fixtures.</param>
@@ -394,7 +394,16 @@ public static class CodeGraphContract
     /// <param name="store">Whether an extract not stored yet is written.</param>
     public static void Stored(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures, string directory, bool store)
     {
-        var version = Path.Combine(directory, extractor.Language, $"v{extractor.Version}");
+        var versions = Path.Combine(directory, extractor.Language);
+        var later = (Directory.Exists(versions) ? Directory.EnumerateDirectories(versions) : [])
+            .Select(Path.GetFileName)
+            .Where(name => name is ['v', .. var number] && int.TryParse(number, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var stored) && stored > extractor.Version)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(later.Count == 0, $"'{extractor.Language}' is at version {extractor.Version}, and extracts are stored for a later one of it in {versions}: {string.Join(", ", later)}; a raise of its version is never taken back");
+
+        var version = Path.Combine(versions, $"v{extractor.Version}");
         var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var fixture in fixtures)
@@ -429,11 +438,11 @@ public static class CodeGraphContract
     /// </summary>
     public static void Linked(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
-        var linked = CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. fixtures.Select(fixture => new CodeGraphFile(fixture.Path, extractor.Language, extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))))]));
+        var linked = CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. fixtures.Select(fixture => new CodeGraphFile(fixture.Path, extractor.Language, extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))))], TreeRoots.Any));
 
         foreach (var expected in fixtures.SelectMany(fixture => fixture.Edges))
         {
-            Assert.Contains(expected, linked.Edges);
+            EdgeAssert.Held(expected, linked);
         }
     }
 

@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -33,8 +34,9 @@ public sealed record NinjaDependencyReport(
 /// </remarks>
 /// <param name="processRunner">Runs ninja.</param>
 /// <param name="fileSystem">Reads the build directory.</param>
+/// <param name="platform">Says the system ninja runs the build on, which its manifest is read for.</param>
 /// <param name="clock">Times the wait for ninja's answer; the system's where none is given.</param>
-public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSystem fileSystem, TimeProvider? clock = null)
+public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSystem fileSystem, IHostPlatform platform, TimeProvider? clock = null)
 {
     /// <summary>The file a ninja build directory describes itself in.</summary>
     public const string ManifestFileName = "build.ninja";
@@ -73,6 +75,9 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
 
     private readonly IProcessRunner _processRunner = processRunner;
     private readonly IFileSystem _fileSystem = fileSystem;
+
+    /// <summary>Says the system ninja runs a build on, which a manifest is read for (<see cref="NinjaManifest.Read"/>).</summary>
+    private readonly IHostPlatform _platform = platform;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     /// <summary>Checks one build directory.</summary>
@@ -114,7 +119,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
     {
         ArgumentNullException.ThrowIfNull(programDirectories);
 
-        if (!_fileSystem.DirectoryExists(buildDirectory))
+        if (!_fileSystem.IsDirectoryOrRaise(buildDirectory))
         {
             throw new HarnessException(
                 HarnessExit.Refused,
@@ -123,7 +128,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
 
         var manifest = Path.Combine(buildDirectory, ManifestFileName);
 
-        if (!_fileSystem.FileExists(manifest))
+        if (!_fileSystem.IsFileOrRaise(manifest))
         {
             // The one legitimate skip: a build system other than ninja records dependencies its own
             // way, and there is nothing here to read.
@@ -168,7 +173,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
         Action<Waiting.WaitTold>? told = null,
         CancellationToken cancellationToken = default)
     {
-        if (!_fileSystem.FileExists(Path.Combine(buildDirectory, RecordsFileName)))
+        if (!_fileSystem.IsFileOrRaise(Path.Combine(buildDirectory, RecordsFileName)))
         {
             return [];
         }
@@ -178,7 +183,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
                 _processRunner, buildDirectory, programDirectories, program, environment, say, told, _clock, cancellationToken, empty: true)
             .ConfigureAwait(false);
 
-        var manifest = NinjaManifest.Read(_fileSystem, buildDirectory);
+        var manifest = NinjaManifest.Read(_fileSystem, buildDirectory, _platform.Current);
 
         var whole = IncludeSearch.WholeFrom(buildDirectory);
 
@@ -193,7 +198,11 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
                 record.Count == 0 && edge is not { Deps: "msvc" } ? null : [.. record.Dependencies.Select(whole).OfType<string>()],
                 edge?.Command,
                 buildDirectory,
-                AsCl: edge is null or { Deps: "msvc" });
+                AsCl: edge is null or { Deps: "msvc" })
+            {
+                Makes = (edge?.Outputs ?? []).Select(whole).OfType<string>(),
+                From = (edge?.Inputs ?? []).Select(whole).OfType<string>(),
+            };
         })];
     }
 
@@ -256,7 +265,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
     {
         var graph = new NinjaRebuildGraph(
             buildDirectory,
-            NinjaManifest.Read(_fileSystem, buildDirectory),
+            NinjaManifest.Read(_fileSystem, buildDirectory, _platform.Current),
             records,
             _fileSystem,
             PathCase.In(_fileSystem, buildDirectory));

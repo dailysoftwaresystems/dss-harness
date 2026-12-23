@@ -54,7 +54,7 @@ public sealed class CMakeGlobCheckTests
 
         CMakeGlobsSaid? said;
 
-        using (PhaseIsolation.Enter(isolation))
+        using (PhaseIsolation.Enter(isolation, WindowsDouble.Disks()))
         {
             said = await new CMakeGlobCheck(runner, fileSystem)
                 .CheckAsync(build, cmake, directories, environment, UnreachedSaid.Nowhere, told: null, TestContext.Current.CancellationToken);
@@ -108,6 +108,8 @@ public sealed class CMakeGlobCheckTests
             }
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

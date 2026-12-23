@@ -5,6 +5,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -49,9 +50,9 @@ public sealed class MachineSettingsTests
     /// object at all. A machine whose own count could not be read is never admitted by a tree's in its place.
     /// </summary>
     [Theory]
-    [InlineData("""{ "admision": { "heavyLegs": 3 } }""", "'admision' could not be mapped")]
-    [InlineData("""{ "admission": { "heavyLeg": 3 } }""", "'heavyLeg' could not be mapped")]
-    [InlineData("""{ "admission": { "heavyLegs": 3, "heavyLegs": 4 } }""", "Duplicate")]
+    [InlineData("""{ "admision": { "heavyLegs": 3 } }""", "'admision' is a key nothing reads there; the keys read are 'admission' (at $.admision, line 1)")]
+    [InlineData("""{ "admission": { "heavyLeg": 3 } }""", "'heavyLeg' is a key nothing reads there; the keys read are 'heavyLegs', ")]
+    [InlineData("""{ "admission": { "heavyLegs": 3, "heavyLegs": 4 } }""", "'heavyLegs' is written twice; write it once (at $.admission.heavyLegs, line 1)")]
     [InlineData("""{ "admission": { "heavyLegs": 0 } }""", "could not be read: admission heavyLegs must be at least 1, found 0. ")]
     [InlineData("""{ "admission": { "minFreeGiB": -1, "pollSeconds": 0 } }""", "could not be read: admission pollSeconds must be from 1 to 3600, found 0; admission minFreeGiB must be from 0 and under 8589934592, the GiB a count of bytes holds, found -1. ")]
     [InlineData("null", "could not be read: it holds null where an object is expected. ")]
@@ -130,7 +131,7 @@ public sealed class MachineSettingsTests
             AdmissionSection.Defaults(new AdmissionSettings { HeavyLegs = 1, MinFreeGiB = 8, MaxMemoryPercent = 80 }))!;
 
         Assert.Equal(
-            new AdmissionRule(3, 80, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(60), 4L << 30)
+            new AdmissionRule(3, 80, TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(60), 4L << 30)
             {
                 ReclaimIdleBuilds = true,
                 Processes = null,
@@ -204,7 +205,8 @@ public sealed class MachineSettingsTests
     /// <summary>
     /// A machine whose settings file declares its count takes every leg in line by it, whatever count the legs ahead were
     /// asked under: two legs of a worktree committed when the count was 2 hold no third leg back on a machine that declares
-    /// 3. Each entry still carries its own command's count, which a build before this one weighs.
+    /// 3. Each entry still carries its own command's count, which a build before this one weighs. By a rule with no settle, for
+    /// a leg a build before this one let start says not when, and is waited for one settle.
     /// </summary>
     [Fact]
     public async Task AMachinesOwnCount_IsEveryLegsInLine_WhateverCountTheLegsAheadCarry()
@@ -217,8 +219,8 @@ public sealed class MachineSettingsTests
 
         var slots = new MachineDispatchQueue(harness.FileSystem, harness.Output, harness.Identity, record, () => 3);
 
-        using var admitted = await AdmissionKit.Admission(slots, new ScriptedGauge(10), new ManualClock(), settle: TimeSpan.Zero)
-            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 3, maxWaitMinutes: 1), []), TestContext.Current.CancellationToken);
+        using var admitted = await AdmissionKit.Admission(slots, new ScriptedGauge(10), new ManualClock())
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 3, settleMost: 0, maxWaitMinutes: 1), []), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
         Assert.Equal(0, admitted.Fact.WaitedSeconds);
@@ -266,7 +268,7 @@ public sealed class MachineSettingsTests
         var wanted = new LockRequest { Host = "local", Tree = "/src/tree", Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "delete-agent" };
 
         var refused = Assert.Throws<HarnessException>(() => slots.Line());
-        var held = new TreeHolders(harness.RunLock, slots, harness.Identity).Refused(wanted, holder).Held;
+        var held = new TreeHolders(harness.RunLock, slots, harness.Identity).Refused(new HarnessLayout(temp.Path, temp.Path), wanted, new LockAttempt(null, null, holder)).Held;
 
         Assert.Equal((HarnessExit.ConfigInvalid, Unread), (refused.ExitCode, refused.Message));
         Assert.Equal(Unread.TrimEnd('.'), held.StandingUnread);
@@ -289,7 +291,7 @@ public sealed class MachineSettingsTests
         const string Unread = "This machine's settings file '/u/settings.json' could not be read: admission heavyLegs must be at least 1, found 0.";
         var slots = new MachineDispatchQueue(harness.FileSystem, harness.Output, harness.Identity, record, () => throw new ConfigException(Unread));
         var admission = AdmissionKit.Admission(slots, new ScriptedGauge(10), new ManualClock());
-        var rule = AdmissionKit.Rule(heavyLegs: 3, settleLeast: 0, settleMost: 0, maxWaitMinutes: 1);
+        var rule = AdmissionKit.Rule(heavyLegs: 3, settleMost: 0, maxWaitMinutes: 1);
         var begun = new AdmissionReading(null, new AdmissionSettings { HeavyLegs = 3 }, null);
         var taken = new List<(bool Admitted, double Waited)>();
 

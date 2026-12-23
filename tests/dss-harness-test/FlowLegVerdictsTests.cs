@@ -19,6 +19,7 @@ public sealed class FlowLegVerdictsTests
     [InlineData(LegVerdict.Unwitnessed, FlowLegClass.FailureThatIsNotRed)]
     [InlineData(LegVerdict.LogHeld, FlowLegClass.FailureThatIsNotRed)]
     [InlineData(LegVerdict.Poisoned, FlowLegClass.FailureThatIsNotRed)]
+    [InlineData(LegVerdict.FileFailed, FlowLegClass.FailureThatIsNotRed)]
     [InlineData(LegVerdict.Unmeasured, FlowLegClass.Incomplete)]
     [InlineData(LegVerdict.InputsMoved, FlowLegClass.Incomplete)]
     [InlineData(LegVerdict.Contended, FlowLegClass.Incomplete)]
@@ -86,12 +87,13 @@ public sealed class FlowLegVerdictsTests
         }
     }
 
-    /// <summary>A failure that is not red keeps its own code: unwitnessed 5, log-held 6, poisoned 70.</summary>
+    /// <summary>A failure that is not red keeps its own code: unwitnessed 5, log-held 6, file-failed 16, poisoned 70.</summary>
     [Fact]
     public void AFailureThatIsNotRed_KeepsItsOwnCode()
     {
         Assert.Equal(LegExit.Unwitnessed, FlowLegVerdicts.CodeOf(LegVerdict.Unwitnessed));
         Assert.Equal(LegExit.LogHeld, FlowLegVerdicts.CodeOf(LegVerdict.LogHeld));
+        Assert.Equal(HarnessExit.FileFailed, FlowLegVerdicts.CodeOf(LegVerdict.FileFailed));
         Assert.Equal(HarnessExit.InternalError, FlowLegVerdicts.CodeOf(LegVerdict.Poisoned));
     }
 }

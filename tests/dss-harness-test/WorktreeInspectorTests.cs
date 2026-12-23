@@ -1,7 +1,10 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -12,6 +15,123 @@ namespace DssHarness.Tests;
 public sealed class WorktreeInspectorTests
 {
     private static readonly WorktreeSettings Relaxed = new() { PathBudgetReserve = 5, PathBudgetMargin = 2 };
+
+    /// <summary>
+    /// Where a worktree's path leads cannot be told past a place the walk could not see past: raised as it is, the harness
+    /// unable to look - never the file failure (16) a link that could not be followed is - and a removal of the copies under it
+    /// looks for none by its spelling and raises it too, so the command ends 13 naming the place, git never asked - never
+    /// a line said beside a command that otherwise succeeds.
+    /// </summary>
+    [Fact]
+    public async Task AWorktreePathUntoldPastAPlace_IsRaisedAsIt_AndNoCopyUnderItIsLookedFor()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var untold = new UntoldPast(factory.FileSystem, temp.Combine("locked"));
+        var directory = temp.Combine("locked", "o1");
+        var git = Substitute.For<IGitClient>();
+        var service = new WorktreeService(
+            factory.ContextLoader, git, untold, factory.PathBudget, factory.Platform, factory.Output, factory.HostCopies, factory.Local(untold), new RunLock(untold, factory.Output, factory.Identity, factory.HostCopyRecord), factory.ProcessContext);
+
+        Assert.Equal(
+            untold.Message(directory),
+            Assert.Throws<UntoldPathException>(() => new WorktreeInspector(git, untold, factory.Platform, factory.Output).ResolveLinks(directory)).Message);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => service.RemoveCopiesUnderAsync(temp.Path, directory));
+
+        Assert.Equal(untold.Message(directory), raised.Message);
+        Assert.Equal((HarnessExit.Refused, false), (KnownCauses.Meaning(raised).ExitCode, KnownCauses.Meaning(raised).Defect));
+        Assert.Empty(git.ReceivedCalls());
+    }
+
+    /// <summary>
+    /// Where git's record of a worktree moved by hand leads cannot be told past a place the walk could not see past: raised
+    /// as it is - the harness unable to look - never the file failure (16) of a record that could not be read. The worktree's
+    /// <c>.git</c> file names its record through a link, so the record and the place it names are spelt two ways and each is
+    /// walked (<see cref="PathContainment.LeadToOnePlace"/>): spelt alike, they are one place with no walk at all.
+    /// </summary>
+    [Fact]
+    public async Task ARecordOfAMovedWorktreeUntoldPastAPlace_IsRaisedAsIt_NeverAFailureToReadIt()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var created = await harness.WorktreeService.CreateAsync(temp.Path, "moved", useRandomName: false, cancellationToken);
+
+        Assert.True(created.Succeeded, created.Outcome.Message);
+
+        var record = (await harness.RunGitAsync(created.Path, ["rev-parse", "--absolute-git-dir"], cancellationToken)).StandardOutput.Trim();
+        var elsewhere = temp.Combine("elsewhere");
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(record));
+        var through = temp.Combine("git-through");
+        TestLinks.DirectoryLink(through, Path.GetDirectoryName(Path.GetDirectoryName(whole))!);
+
+        Directory.Move(created.Path, elsewhere);
+        File.SetAttributes(Path.Combine(elsewhere, ".git"), FileAttributes.Normal);
+        await File.WriteAllTextAsync(Path.Combine(elsewhere, ".git"), $"gitdir: {Path.Combine(through, "worktrees", Path.GetFileName(whole))}\n", cancellationToken);
+
+        var untold = new UntoldPast(harness.FileSystem, record);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => new WorktreeInspector(harness.GitClient, untold, harness.Platform, harness.Output).MovedFromAsync(temp.Path, elsewhere, cancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+    }
+
+    /// <summary>
+    /// Where the place git's record of a worktree moved by hand names leads cannot be told past a place the walk could not
+    /// see past: raised as it is, never the file failure (16) of a record that could not be read.
+    /// </summary>
+    [Fact]
+    public async Task ThePlaceARecordOfAMovedWorktreeNamesUntoldPastAPlace_IsRaisedAsIt_NeverAFailureToReadIt()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var created = await harness.WorktreeService.CreateAsync(temp.Path, "named", useRandomName: false, cancellationToken);
+
+        Assert.True(created.Succeeded, created.Outcome.Message);
+
+        // Where git's record says the worktree is, as git spells it.
+        var record = (await harness.RunGitAsync(created.Path, ["rev-parse", "--absolute-git-dir"], cancellationToken)).StandardOutput.Trim();
+        var gitdir = (await File.ReadAllTextAsync(Path.Combine(record, "gitdir"), cancellationToken)).Trim();
+        var recorded = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(record, gitdir))))!;
+        var elsewhere = temp.Combine("elsewhere");
+
+        Directory.Move(created.Path, elsewhere);
+
+        var untold = new UntoldPast(harness.FileSystem, recorded);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => new WorktreeInspector(harness.GitClient, untold, harness.Platform, harness.Output).MovedFromAsync(temp.Path, elsewhere, cancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+    }
+
+    /// <summary>
+    /// Where a worktree's directory of submodule repositories leads cannot be told past a place the walk could not see past:
+    /// raised as it is, never the file failure (16) of a look for submodule repositories.
+    /// </summary>
+    [Fact]
+    public async Task AModulesDirectoryUntoldPastAPlace_IsRaisedAsIt_NeverAFailureToLookForSubmodules()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var created = await harness.WorktreeService.CreateAsync(temp.Path, "walked", useRandomName: false, cancellationToken);
+
+        Assert.True(created.Succeeded, created.Outcome.Message);
+
+        var administrative = (await harness.RunGitAsync(created.Path, ["rev-parse", "--absolute-git-dir"], cancellationToken)).StandardOutput.Trim();
+        var modules = Directory.CreateDirectory(Path.Combine(administrative, "modules")).FullName;
+        var identity = await Inspector(harness).IdentifyAsync(temp.Path, WorktreeAddress.Plain("walked"), created.Path, cancellationToken);
+        var untold = new UntoldPast(harness.FileSystem, modules);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => new WorktreeInspector(harness.GitClient, untold, harness.Platform, harness.Output).FindAsync(temp.Path, created.Path, identity, [], cancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+    }
 
     /// <summary>
     /// A <c>.git</c> file's gitdir line is read whole, as git reads it: a worktree moved by hand whose <c>.git</c> file
@@ -65,8 +185,9 @@ public sealed class WorktreeInspectorTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => Inspector(harness).MovedFromAsync(temp.Path, temp.Path, token));
 
+        // A file of git's records the harness could not read: the code of a file failure it met, as every such read ends.
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"Could not read '{file}': the path it names is no UTF-8, which no name the tool takes says"),
+            (HarnessExit.FileFailed, $"Could not read '{file}': the path it names is no UTF-8, which no name the tool takes says."),
             (refused.ExitCode, refused.Message));
 
         await File.WriteAllTextAsync(file, "gitdir: a\0b\n", token);
@@ -102,7 +223,7 @@ public sealed class WorktreeInspectorTests
         {
             var inspector = Inspector(harness);
             var identity = await inspector.IdentifyAsync(temp.Path, WorktreeAddress.Plain("looped"), created.Path, cancellationToken);
-            var findings = await inspector.FindAsync(temp.Path, created.Path, identity, cancellationToken);
+            var findings = await inspector.FindAsync(temp.Path, created.Path, identity, [], cancellationToken);
 
             Assert.True(findings.HoldsSubmodules);
             Assert.Empty(findings.Submodules);
@@ -112,6 +233,36 @@ public sealed class WorktreeInspectorTests
             // The link alone, never what it leads to.
             Directory.Delete(back);
         }
+    }
+
+    /// <summary>
+    /// The record of one worktree that cannot be read is a failure only for a path it could be the record of: the one git names
+    /// so a worktree made there - the path's last name, with a number after it where that was taken - whether or not it is. For
+    /// any other path, one whose name only starts alike among them, no record names it and none is found. Red where a record
+    /// that could not be read is said of every path, or of none (GitWorktreeRecords.Untold).
+    /// </summary>
+    [Fact]
+    public async Task ARecordThatCannotBeRead_FailsTheLookForAPathItCouldBeTheRecordOf_AndNoOther()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        Directory.CreateDirectory(temp.Combine("a"));
+        Directory.CreateDirectory(temp.Combine("b"));
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", temp.Combine("a", "feat")], token);
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", temp.Combine("b", "feat")], token);
+        var second = (await harness.GitClient.GetLocationAsync(temp.Combine("b", "feat"), token))!.GitDirectory;
+        var inspector = new WorktreeInspector(harness.GitClient, new Held(harness.FileSystem, Path.Combine(second, "gitdir")), harness.Platform, harness.Output);
+
+        Assert.Equal("feat1", Path.GetFileName(second));
+        Assert.Equal("feat", Path.GetFileName(await inspector.RecordDirectoryAsync(temp.Path, temp.Combine("a", "feat"), token)));
+        Assert.Null(await inspector.RecordDirectoryAsync(temp.Path, temp.Combine("elsewhere"), token));
+        Assert.Null(await inspector.RecordDirectoryAsync(temp.Path, temp.Combine("fea"), token));
+
+        var untold = await Assert.ThrowsAsync<HarnessException>(() => inspector.RecordDirectoryAsync(temp.Path, temp.Combine("b", "feat"), token));
+
+        Assert.Equal(HarnessExit.FileFailed, untold.ExitCode);
+        Assert.Equal($"Could not read git's worktree record '{Path.Combine(Path.GetFullPath(second), "gitdir")}': {Held.Why}", untold.Message.TrimEnd('.'));
     }
 
     /// <summary>The inspector a deletion looks through, over the harness's own git and disk.</summary>

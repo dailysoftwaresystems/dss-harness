@@ -1,0 +1,88 @@
+using System.Text;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Orchestration;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Testing.Shards;
+
+namespace DssHarness.Core.Help;
+
+public static partial class HelpTopics
+{
+    /// <summary>The topic <c>affected</c>: a person's <c>test --affected</c>.</summary>
+    private static string RenderAffected()
+    {
+        var builder = new StringBuilder();
+        var test = $"{ToolPackage.Command} {TestService.CommandName} {AffectedSince.Option}";
+
+        builder.AppendLine("Affected tests: only the tests what you changed affects");
+        builder.AppendLine();
+        builder.AppendLine($"  {test}                    since your branch left the default branch");
+        builder.AppendLine($"  {test} HEAD               what is not committed");
+        builder.AppendLine($"  {test} v1.2 --legs a,b    since a commit, tag or branch, on two legs");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"{AffectedSince.Option} [ref] compares the checkout, committed or not, with the commit where its history left the ref's: "
+            + "what the other branch did since is none of your changes. With no ref it is the remote's default branch, or main or master "
+            + $"here where there is no remote; where none is found, or HEAD names no commit, the command is refused ({HarnessExit.Refused}), "
+            + $"and a ref that names no commit, or shares no history with HEAD, ends it {HarnessExit.CommandFailed}. A file git does not "
+            + "follow yet counts, one it ignores does not, and a repository inside the checkout, a submodule among them, is not read. A leg that "
+            + "names a worktree is given what that worktree changed, compared with the same ref.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "The changes are asked of the checkout's own codebase graph ('help codebase-graph'), kept in "
+            + $"{HarnessLayout.CodebaseGraphDirectoryRelative} and brought up to date first, no workflow or run needed. Each leg then "
+            + "builds and chooses, of the tests its own runner lists, those the changes reach - here, in WSL and on an ssh host "
+            + "alike: a host is sent the answer made here and never asks its copy. A test is chosen only by references the compiler "
+            + "bound, member by member: one that reads a changed file, or finds what it runs by a name, is not - but one of "
+            + "ctest's whose command names the changed file by its path. A test of a runner another leg has is that leg's.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A test of ctest's may be a program of its own, with a main and no framework. It runs where that main comes to what "
+            + "changed: CMake says which files each program is compiled from and which libraries it links, one of which may hold its "
+            + "main, and ctest which program each test starts. Of several definitions of one function it runs the one its linker takes, "
+            + "and it runs what a shared library it links does as it loads. A test that says neither is named on the leg's record with what would "
+            + "tell; so is a program no test starts, and a file a main is in that CMake makes no program of. None is chosen for any.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg whose changes reach no test ends skipped-not-selected, unbuilt where none of the changes reaches any, and does not fail the command; one of ctest's is built "
+            + "whatever changed, for its build alone says what its tests run. "
+            + "A leg nothing can choose on runs whole, its line saying why: its runner is one no shard way serves ('help shards'), as cargo's and go's, it "
+            + "could not list its tests, or what a worktree changed could not be told. The tests are chosen by the tree as it stood when "
+            + "the command began.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"--exclude, --label, {ShardSplit.ShardsOption} and --no-build work as without it. --filter beside it is refused ({HarnessExit.UsageError}), for "
+            + $"nothing says whether it adds tests or takes them away, and so are {ShardSplit.ProveOption} and --use-staged.");
+        builder.AppendLine();
+        builder.AppendLine("What was chosen, and why");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Each leg's line says how many of its units were chosen of how many it listed, and how many of its tests they hold - "
+            + "all of which run - or that it ran whole, and why. The list is read a page at a time, while the run works and after:");
+        builder.AppendLine();
+        builder.AppendLine($"  {ToolPackage.Command} {RunStateService.CommandName} <run> --raw {RunStateService.RawAffected} [--legs a,b] [--lines 50] [--from <next>]");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "It gives each test chosen, the changed member that brought it and each step between, and says where the next page "
+            + "begins; --json gives the same as objects. The records it is made of are in the run's "
+            + $"directory: {OrchestratorLayout.AffectedAskFileName} holds each test reached with the path "
+            + "from the change to it, and each change that reaches none; <leg>/affected.json what the leg chose, unit by unit, each "
+            + $"with the changes that chose it, and for a leg another machine ran <leg>/{LegRecords.HostLedgerFile}. A leg "
+            + $"that acts on a worktree has an answer of its own, <leg>-{OrchestratorLayout.AffectedAskFileName}. --json gives the same of each leg "
+            + "as 'affected': chosenTests of listedTests, units of listed, whole and wholeBecause.");
+
+        return builder.ToString();
+    }
+}

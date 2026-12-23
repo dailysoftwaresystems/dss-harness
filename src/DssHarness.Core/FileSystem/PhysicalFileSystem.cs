@@ -2,7 +2,9 @@ using System.Globalization;
 using System.IO.Enumeration;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.FileSystem;
@@ -10,11 +12,28 @@ namespace DssHarness.Core.FileSystem;
 /// <inheritdoc cref="IFileSystem"/>
 /// <param name="filePermissions">How this platform expresses a file's permissions.</param>
 /// <param name="told">
-/// Told each wait a rename makes while another program holds a file it needs, as it begins and while it lasts; nothing
-/// is told where none is given.
+/// Told each wait a rename makes while another program holds a file it needs, as it begins and while it lasts; nothing is
+/// told where none is given.
 /// </param>
 public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<WaitTold>? told = null) : IFileSystem
 {
+    /// <summary>Makes a second name for a file (<see cref="CreateNew"/>); <see langword="null"/> for the system's <c>link</c>.</summary>
+    private readonly Action<string, string>? _secondName;
+
+    /// <summary>Renames a file replacing nothing (<see cref="CreateNew"/>); <see langword="null"/> for the system's.</summary>
+    private readonly Func<string, string, bool>? _renaming;
+
+    /// <summary>
+    /// The disk, its second names for a file made by <paramref name="secondName"/> and its renames that replace nothing by
+    /// <paramref name="renaming"/>: a file system that refuses them, as exFAT does, stood for where none is at hand.
+    /// </summary>
+    /// <param name="filePermissions">Sets and reads permissions.</param>
+    /// <param name="secondName">Makes a second name for a file, raising as <see cref="UnixFiles.Link"/> does.</param>
+    /// <param name="renaming">Renames a file replacing nothing, answering and raising as <see cref="UnixFiles.RenamedReplacingNothing"/> does; <see langword="null"/> for the system's.</param>
+    internal PhysicalFileSystem(IFilePermissions filePermissions, Action<string, string> secondName, Func<string, string, bool>? renaming = null)
+        : this(filePermissions)
+        => (_secondName, _renaming) = (secondName, renaming);
+
     /// <summary>
     /// The first wait before a refused rename is tried again, doubled each wait after it up to
     /// <see cref="Waits.SaidEvery"/>: a holder of a file just written - a virus scanner, an indexer - mostly lets go in
@@ -25,6 +44,25 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     private readonly IFilePermissions _filePermissions = filePermissions;
     private readonly Action<WaitTold> _told = told ?? (static _ => { });
 
+    /// <summary>
+    /// Writes what a file <see cref="CreateNew"/> makes holds into it - all of it in the file once it answers, since each is
+    /// opened with nothing held back (<see cref="Temporary"/>, <see cref="MadeInPlace"/>): the system's own, or what a test
+    /// stands in for a disk that fills.
+    /// </summary>
+    internal Action<FileStream, byte[]> Writing { get; init; } = static (made, contents) => made.Write(contents);
+
+    /// <summary>Asks the system for a file <see cref="CreateNew"/> wrote whole to be on the disk once it answers: its own, or what a test stands in for a disk that will not say so.</summary>
+    internal Action<FileStream> Settling { get; init; } = static made => made.Flush(flushToDisk: true);
+
+    /// <summary>
+    /// How held directories are acted on, and the name the system gives an open file asked and checked
+    /// (<see cref="FinalPathOf"/>, <see cref="FinalPathAt"/>): this system's own, or what a test stands in for it.
+    /// </summary>
+    internal IHeldNative Native { get; init; } = HeldDirectory.SystemNative;
+
+    /// <summary>Told each directory a measure (<see cref="DirectorySize"/>) is about to list, so a test changes the tree there; <see langword="null"/> for nobody.</summary>
+    internal Action<string>? Measuring { get; init; }
+
     public bool FileExists(string path) => File.Exists(path);
 
     public bool DirectoryExists(string path) => Directory.Exists(path);
@@ -33,13 +71,147 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public string ResolveLinks(string path, Action<string, string> followed) => LinkPaths.Resolve(path, followed);
 
-    public void CreateDirectory(string path) => Directory.CreateDirectory(path);
+    public OpenedPath Opened(string spelt, string directory) => LinkPaths.Opened(spelt, directory);
 
+    public void CreateDirectory(string path) => Made(path);
+
+    public IDisposable MadeOnce(string place)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(place);
+
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(place));
+
+        lock (_madeOnce)
+        {
+            _madeOnce[whole] = _madeOnce.GetValueOrDefault(whole) + 1;
+        }
+
+        return new MadeOnceHold(this, whole);
+    }
+
+    /// <summary>The places held made once (<see cref="MadeOnce"/>), each with how many holds stand on it.</summary>
+    private readonly Dictionary<string, int> _madeOnce = new(PathCase.Comparer);
+
+    /// <summary>
+    /// Makes <paramref name="directory"/> and every directory on its way that is not there - the one maker of directories of
+    /// this file system, a write's own among them: one at or beneath a place held made once (<see cref="MadeOnce"/>) only
+    /// through a handle on that place as it stands (<see cref="Hold"/>), never the place or anything above it, so a place
+    /// removed stays removed.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="making">What the directory is made for, which the place's removal names as not made - a whole write's file (<see cref="Beside"/>); null for the directory itself.</param>
+    /// <exception cref="PlaceRemovedException">The place held made once it lies at or beneath was removed: nothing was made.</exception>
+    private void Made(string directory, string? making = null)
+    {
+        if (HeldPlaceOf(directory) is not { } place)
+        {
+            Directory.CreateDirectory(directory);
+            return;
+        }
+
+        try
+        {
+            using var held = Hold(place.Place, place.Directory, make: true);
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            RaiseWhereRemoved(making ?? directory, met);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Raises what a file failure (<see cref="KnownCauses.FileFailure"/>) <paramref name="met"/> comes to where
+    /// <paramref name="path"/> lies at or beneath a place held made once (<see cref="MadeOnce"/>) that no longer stands: the
+    /// place removed (<see cref="PlaceRemovedException"/>), the failure kept as its cause. The one reading of a failure a
+    /// write met beneath such a place, wherever in the write it was met - a directory's make (<see cref="Made"/>), a whole
+    /// write's temporary or its put in place, a file opened to append or to write, a copy, a directory moved or a file renamed
+    /// there (<see cref="PutInPlaceAsync"/>) - so a place removed as its writers
+    /// worked is one thing to each of them. Nothing where the place stands, where the path lies beneath none, or where what
+    /// was met is no file failure: it is raised as it came.
+    /// </summary>
+    /// <param name="path">The directory or file the write was to make or write.</param>
+    /// <param name="met">What the write met.</param>
+    /// <exception cref="PlaceRemovedException">The place held made once the path lies at or beneath no longer stands.</exception>
+    private void RaiseWhereRemoved(string path, Exception met)
+    {
+        if (KnownCauses.FileFailure(met) && met is not PlaceRemovedException && HeldPlaceOf(path) is { } place && !Directory.Exists(place.Place))
+        {
+            throw new PlaceRemovedException(place.Place, place.Directory, met);
+        }
+    }
+
+    /// <summary>
+    /// The place held made once that <paramref name="directory"/> is at or beneath, nearest first, and the directory whole;
+    /// null where it lies beneath none - found by the directory's own way up, so the asking is as long as its path whatever
+    /// number of places are held.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    private (string Place, string Directory)? HeldPlaceOf(string directory)
+    {
+        lock (_madeOnce)
+        {
+            if (_madeOnce.Count == 0)
+            {
+                return null;
+            }
+
+            var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+
+            for (var at = whole; !string.IsNullOrEmpty(at); at = Path.GetDirectoryName(at))
+            {
+                if (_madeOnce.ContainsKey(at))
+                {
+                    return (at, whole);
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>One hold of a place made once, let go once.</summary>
+    /// <param name="files">The file system that holds it.</param>
+    /// <param name="place">The place, whole.</param>
+    private sealed class MadeOnceHold(PhysicalFileSystem files, string place) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0)
+            {
+                return;
+            }
+
+            lock (files._madeOnce)
+            {
+                if (files._madeOnce[place] == 1)
+                {
+                    files._madeOnce.Remove(place);
+                }
+                else
+                {
+                    files._madeOnce[place]--;
+                }
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// What stands at the name itself is asked (<see cref="LookedFiles.KindAtName"/>), which raises what kept the look. A link
+    /// is removed as <see cref="DeleteDirectory"/> removes one: Windows deletes no link to a directory as the file it is asked for.
+    /// </remarks>
     public void DeleteFile(string path)
     {
-        if (!File.Exists(path))
+        switch (this.KindAtName(path))
         {
-            return;
+            case PathKind.None or PathKind.Directory:
+                return;
+            case PathKind.Link:
+                DeleteMarked(path);
+                return;
         }
 
         try
@@ -82,6 +254,18 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     }
 
     /// <inheritdoc/>
+    /// <remarks>On Linux and macOS the runtime's own <c>stat</c> of the path (<see cref="UnixFiles.IsSpecialAt"/>); on Windows, which keeps none, false.</remarks>
+    public bool IsSpecialFile(string path) => !OperatingSystem.IsWindows() && UnixFiles.IsSpecialAt(path);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// On Linux and macOS the runtime's own <c>stat</c> of the path, which follows each link as an open does
+    /// (<see cref="UnixFiles.NothingAt"/>); on Windows, which keeps no link of its own to what is at no path, the harness's
+    /// walk of the links and one look where it ends (<see cref="PathContainment.EndsAtNothing"/>).
+    /// </remarks>
+    public bool OpensNothing(string path) => OperatingSystem.IsWindows() ? PathContainment.EndsAtNothing(this, path) : UnixFiles.NothingAt(path);
+
+    /// <inheritdoc/>
     public string TemporaryDirectory => Path.GetTempPath();
 
     /// <inheritdoc/>
@@ -101,10 +285,12 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         {
             CopyFile(opened, copy);
         }
-        catch
+        catch (Exception ex)
         {
-            // A copy that failed part way must not stay behind as a partial file.
-            TryDelete(copy);
+            // A copy that failed part way must not stay behind as a partial file: whatever ended it, the part copied goes,
+            // and one that cannot be removed is said beside why the copy ended, never in its place, nor dropped
+            // (TemporaryBeside.TakeBack) - a copy of a moment's own, put nowhere.
+            TemporaryBeside.TakeBack(ex, copy, destination: null, () => Remove(copy));
             throw;
         }
 
@@ -128,42 +314,63 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             : throw new NotSupportedException($"a {opened.GetType().Name} is open on no file this file system opened, so what the copy keeps of it cannot be read");
 
         // Opened without cutting it first, so the file being copied - the same file by another name - is told before any of
-        // it is lost; Windows refuses it itself, as what holds it open shares no deletion with this.
-        using var copy = new FileStream(destination, overwrite ? FileMode.OpenOrCreate : FileMode.CreateNew, FileAccess.Write, FileShare.None);
-
-        if (overwrite && !OperatingSystem.IsWindows() && UnixFiles.IdentityOf(copy.SafeFileHandle, destination) == UnixFiles.IdentityOf(source, destination))
+        // it is lost; Windows refuses it itself, as what holds it open shares no deletion with this. Whatever ends the copy
+        // is what is raised: its close after it - its last bytes flushed to a full disk - is no end of its own, by the one
+        // rule of a close after an ending (TemporaryBeside.Written), so a read that failed with bytes still in the copy's
+        // buffer is never said as what their flush met; a close once the copy returned is the copy's own failure. A failure
+        // met beneath a place held made once that is gone is the place's removal (RaiseWhereRemoved).
+        try
         {
-            throw new IOException($"'{destination}' is the file it is to be a copy of, which is left as it is.");
+            CopyInto(source, opened, destination, overwrite);
         }
-
-        copy.SetLength(0);
-        opened.CopyTo(copy);
-        copy.Flush();
-
-        // Kept as the system's own copy keeps them: dated last, after the last byte is written.
-        if (OperatingSystem.IsWindows())
+        catch (Exception met) when (KnownCauses.FileFailure(met))
         {
-            File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
-            File.SetAttributes(copy.SafeFileHandle, File.GetAttributes(source) & Copied);
-        }
-        else
-        {
-            File.SetUnixFileMode(copy.SafeFileHandle, File.GetUnixFileMode(source));
-            File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+            RaiseWhereRemoved(destination, met);
+            throw;
         }
     }
+
+    /// <summary>The copy of <see cref="CopyFile(Stream, string, bool)"/>, made into <paramref name="destination"/>.</summary>
+    /// <param name="source">The handle of the file copied.</param>
+    /// <param name="opened">The file copied, open.</param>
+    /// <param name="destination">The copy.</param>
+    /// <param name="overwrite">Whether a file there is written over.</param>
+    private static void CopyInto(Microsoft.Win32.SafeHandles.SafeFileHandle source, Stream opened, string destination, bool overwrite)
+        => TemporaryBeside.Written(new FileStream(destination, overwrite ? FileMode.OpenOrCreate : FileMode.CreateNew, FileAccess.Write, FileShare.None), copy =>
+        {
+            if (overwrite && !OperatingSystem.IsWindows() && UnixFiles.IdentityOf(copy.SafeFileHandle, destination) == UnixFiles.IdentityOf(source, destination))
+            {
+                throw new IOException($"'{destination}' is the file it is to be a copy of, which is left as it is.");
+            }
+
+            copy.SetLength(0);
+            opened.CopyTo(copy);
+            copy.Flush();
+
+            // Kept as the system's own copy keeps them: dated last, after the last byte is written.
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+                File.SetAttributes(copy.SafeFileHandle, File.GetAttributes(source) & Copied);
+            }
+            else
+            {
+                File.SetUnixFileMode(copy.SafeFileHandle, File.GetUnixFileMode(source));
+                File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+            }
+        });
 
     /// <summary>The attributes a copy keeps on Windows, as Windows' own copy keeps them: those a file can be given.</summary>
     private const FileAttributes Copied = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive | FileAttributes.NotContentIndexed;
 
+    /// <inheritdoc/>
+    /// <remarks>What stands at the name itself is asked (<see cref="LookedFiles.KindAtName"/>), which raises what kept the look.</remarks>
     public void DeleteDirectory(string path)
     {
-        if (!Directory.Exists(path))
+        if (this.KindAtName(path) is PathKind.Directory or PathKind.Link)
         {
-            return;
+            DeleteMarked(path);
         }
-
-        DeleteMarked(path);
     }
 
     /// <summary>
@@ -173,10 +380,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// volume mounted on a directory in it refused and never unmounted, and a link a process still writing there swaps in
     /// while the removal runs reaching nothing. The directory itself, where it is a link, is removed as the link.
     /// </summary>
-    /// <param name="path">The directory, which is there.</param>
+    /// <param name="path">The directory, which is there, or the link there in its place.</param>
     /// <exception cref="JunctionRemovalException">A volume is mounted on a directory in it; what was removed before stays removed.</exception>
     /// <exception cref="IOException">An entry could not be removed; what was removed before it stays removed.</exception>
-    internal static void DeleteMarked(string path)
+    private static void DeleteMarked(string path)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var parent = Path.GetDirectoryName(full) ?? throw new IOException($"'{path}' is a volume's own root, which is never removed");
@@ -186,17 +393,20 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         held.DeleteDirectory(Path.GetFileName(full));
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Looked at as <see cref="DeleteDirectory"/> looks at one.</remarks>
     public void EmptyDirectory(string path, IReadOnlyCollection<string> keeping, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(keeping);
 
-        if (!Directory.Exists(path))
+        if (this.KindAtName(path) is not (PathKind.Directory or PathKind.Link))
         {
             return;
         }
 
         // Held from its parent, as DeleteMarked holds a directory it removes: a link at the directory itself is refused
-        // there, never entered, and everything below it is reached relative to a handle, however long its path.
+        // there wherever it leads, to nothing too, never entered, and everything below it is reached relative to a handle,
+        // however long its path.
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var parent = Path.GetDirectoryName(full) ?? throw new IOException($"'{path}' is a volume's own root, which is never emptied");
 
@@ -205,9 +415,31 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         held.Empty(keeping, cancellationToken);
     }
 
-    public void MoveDirectory(string source, string destination) => Directory.Move(source, destination);
+    public Task MoveDirectoryAsync(string source, string destination, CancellationToken cancellationToken)
+        => PutInPlaceAsync(destination, ReplaceWithAsync(source, destination, (from, to, _) => Directory.Move(from, to), _told, TimeProvider.System, cancellationToken));
 
-    public void ReplaceFile(string source, string destination) => ReplaceWith(source, destination);
+    public Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
+        => PutInPlaceAsync(destination, ReplaceWithAsync(source, destination, cancellationToken));
+
+    /// <summary>
+    /// Awaits <paramref name="put"/>, a directory moved or a file renamed to <paramref name="destination"/>: a failure it
+    /// meets beneath a place held made once that is gone is that place's removal (<see cref="RaiseWhereRemoved"/>), as every
+    /// other write's is; anything else is raised as it came.
+    /// </summary>
+    /// <param name="destination">Where it is put.</param>
+    /// <param name="put">The put in place, under way.</param>
+    private async Task PutInPlaceAsync(string destination, Task put)
+    {
+        try
+        {
+            await put.ConfigureAwait(false);
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            RaiseWhereRemoved(destination, met);
+            throw;
+        }
+    }
 
     public bool IsLink(string path) => LinkPaths.IsLinkAt(path);
 
@@ -215,20 +447,52 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public string? SymbolicLinkTarget(string path) => LinkPaths.StoredTargetOf(path);
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Looked at by the one rule of every reader that lists a directory it was told of (<see cref="LookedFiles.IsDirectoryOrUnlooked"/>),
+    /// and listed as any listing is where the look failed, so the listing raises what kept it - neither failure measured as
+    /// nothing; below it, a directory this user cannot read counts as nothing, rather than ending the count: a leftover of a
+    /// build run as another user would otherwise stop every clean of the directory it is in. Each entry is listed once.
+    /// </remarks>
     public long DirectorySize(string path)
     {
-        if (!Directory.Exists(path))
+        if (!this.IsDirectoryOrUnlooked(path))
         {
             return 0;
         }
 
+        return SizeIn(
+            path,
+            directory => Walk(directory, recursive: false, static (ref FileSystemEntry _) => true, (ref FileSystemEntry entry) => (entry.IsDirectory, entry.Length, entry.IsDirectory && !IsLink(ref entry) ? entry.ToSpecifiedFullPath() : null)),
+            entry => !entry.IsDirectory ? entry.Length
+                : entry.Item3 is not { } entered ? 0
+                : SizeIn(
+                    entered,
+                    directory => Walk(directory, recursive: true, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.Length, ignoreInaccessible: true),
+                    static length => length));
+    }
+
+    /// <summary>
+    /// What each entry <paramref name="walk"/> lists in <paramref name="directory"/> holds, together: nothing more where the
+    /// directory is gone by the time it is listed - removed since it was looked at, or since the directory above it was listed,
+    /// by whatever else works there - as one that was never there holds nothing.
+    /// </summary>
+    private long SizeIn<T>(string directory, Func<string, IEnumerable<T>> walk, Func<T, long> holds)
+    {
         var total = 0L;
 
-        // A directory this user cannot read counts as nothing, rather than ending the count: a leftover of a
-        // build run as another user would otherwise stop every clean of the directory it is in.
-        foreach (var length in Walk(path, recursive: true, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.Length, ignoreInaccessible: true))
+        try
         {
-            total += length;
+            Measuring?.Invoke(directory);
+
+            foreach (var entry in walk(directory))
+            {
+                total += holds(entry);
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Gone meanwhile: what was counted of it before stands, and the rest of the measure goes on.
         }
 
         return total;
@@ -250,7 +514,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
         catch (ArgumentException ex)
         {
-            throw new IOException($"The room on the filesystem of '{path}' cannot be asked: {ex.Message}", ex);
+            throw new IOException($"The room on the filesystem of '{path}' cannot be asked: {ReportText.Sentence(ex.Message)}", ex);
         }
     }
 
@@ -264,10 +528,15 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// on a chain would leave the path as written. A build directory linked onto another disk is on that disk, and
     /// measured through the path as written it was the room of the disk the link sits on. A directory not made yet will be
     /// made on the filesystem of the nearest one above it that exists, which is the room it has: a copy a first sync has
-    /// still to create, the build directory of a leg that never built. A link nobody may read, or links that lead back to
-    /// themselves, leave the path measured where it is written: it is still somewhere.
+    /// still to create, the build directory of a leg that never built. Links that lead back to themselves leave the path
+    /// measured where it is written: it is still somewhere. A walk that met a place it could not see past - a link whose
+    /// target this process may not read or that it cannot follow, a directory it may not pass,
+    /// a root it cannot hold or place, the directory a <c>..</c> leads to where no open holds one - leaves it nowhere that
+    /// can be told, as a link past that place may lead onto any disk: it is raised, naming the place, never measured where
+    /// it is written.
     /// </remarks>
     /// <param name="path">The path asked about.</param>
+    /// <exception cref="UntoldPathException">Where it leads cannot be told past a place the walk could not see past.</exception>
     internal static string MeasuredAt(string path)
     {
         var existing = Path.GetFullPath(path);
@@ -276,7 +545,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         {
             existing = LinkPaths.Resolve(existing);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Measured where it is written.
         }
@@ -310,7 +579,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                 .OrderByDescending(root => root.Length)
                 .FirstOrDefault() ?? path;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Named by the path itself where the mounts cannot be listed: the room is still measured.
             return path;
@@ -347,7 +616,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                 files = [.. Walk(directory, recursive: false, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath())];
                 beneath = [.. Walk(directory, recursive: false, (ref FileSystemEntry entry) => entry.IsDirectory && !IsLink(ref entry), (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath())];
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && !ReferenceEquals(directory, path))
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) && !ReferenceEquals(directory, path))
             {
                 unread(directory, ex);
                 continue;
@@ -441,10 +710,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                         break;
 
                     case JunctionKind.MountedVolume:
-                        throw new JunctionRemovalException(link, HeldDirectory.MountedThere, [.. removed]);
+                        throw JunctionRemovalException.Mounted(link, [.. removed]);
                 }
             }
-            catch (IOException ex) when (ex is not JunctionRemovalException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) && ex is not JunctionRemovalException)
             {
                 throw new JunctionRemovalException(link, ex.Message, [.. removed]);
             }
@@ -453,7 +722,13 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         return removed;
     }
 
-    public IReadOnlyList<HeldEntry> FindHeld(string path, CancellationToken cancellationToken = default)
+    public IReadOnlyList<HeldEntry> FindHeld(string path, CancellationToken cancellationToken = default) => HeldUnder(path, cancellationToken);
+
+    /// <summary>
+    /// What another program holds of the directory at <paramref name="path"/> - the directory first, then each entry under
+    /// it - on Windows; nothing elsewhere, or where no directory is there (<see cref="IFileSystem.FindHeld"/>).
+    /// </summary>
+    private static IReadOnlyList<HeldEntry> HeldUnder(string path, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsWindows() || !Directory.Exists(path))
         {
@@ -525,27 +800,140 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public IEnumerable<string> EnumerateDirectories(string path) => Directory.EnumerateDirectories(path);
 
-    public void WriteAtomic(string path, Action<Stream> write)
+    public void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        => WrittenWhole(path, write, makeDirectory: true, cancellationToken);
+
+    public void WriteAtomicIntoExisting(string path, Action<Stream> write, CancellationToken cancellationToken)
+        => WrittenWhole(path, write, makeDirectory: false, cancellationToken);
+
+    public bool WriteAtomicOver(string path, Action<Stream> write, Func<bool> stands, CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(stands);
+
+        return WrittenWhole(path, write, makeDirectory: true, cancellationToken, stands);
+    }
+
+    /// <summary>
+    /// A whole write (<see cref="WholeAsync"/>) of a writer that writes as it is handed its stream, its caller's thread
+    /// held through the put in place's waits, as the synchronous members are.
+    /// </summary>
+    private bool WrittenWhole(string path, Action<Stream> write, bool makeDirectory, CancellationToken cancellationToken, Func<bool>? stands = null)
+    {
         ArgumentNullException.ThrowIfNull(write);
 
-        var temporary = TemporaryBeside(path);
+        return WholeAsync(
+            path,
+            stream =>
+            {
+                write(stream);
+                return Task.CompletedTask;
+            },
+            makeDirectory,
+            cancellationToken,
+            stands).GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// How the file made beside <paramref name="path"/> is opened: where one stands there, its owner's alone until it is given
+    /// that one's mode, so a file kept to its owner is never read by another as it is made.
+    /// </summary>
+    private static FileStreamOptions Begun(string path)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.Read };
+
+        if (!OperatingSystem.IsWindows() && File.Exists(path))
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return options;
+    }
+
+    /// <summary>
+    /// Writes a file whole - the one body of every whole write, <see cref="IFileSystem.WriteAtomic"/>,
+    /// <see cref="IFileSystem.WriteAtomicIntoExisting"/> and <see cref="IFileSystem.WriteAllBytesAtomicAsync"/> - its
+    /// directory made first where <paramref name="makeDirectory"/> says so, and otherwise never: a directory that is not
+    /// there fails the temporary file's making, and one removed meanwhile its renaming. Beneath a place held made once that
+    /// is gone, whatever it met is the place's removal naming the file, from its directory's make on
+    /// (<see cref="Made"/>, <see cref="RaiseWhereRemoved"/>). <paramref name="cancellationToken"/> ends the put in place's
+    /// wait on a holder, which holds no thread (<see cref="ReplaceWithAsync(string, string, CancellationToken)"/>).
+    /// </summary>
+    /// <param name="path">The file written.</param>
+    /// <param name="write">What writes its bytes into the temporary's stream.</param>
+    /// <param name="makeDirectory">Whether its directory is made where it is not there.</param>
+    /// <param name="cancellationToken">The stop of the put in place's wait.</param>
+    /// <param name="stands">Asked before each try of the put in place, which is not made where it answers false (<see cref="IFileSystem.WriteAtomicOver"/>); none where it is made whatever stands there.</param>
+    /// <returns>Whether it was put in place.</returns>
+    private async Task<bool> WholeAsync(string path, Func<Stream, Task> write, bool makeDirectory, CancellationToken cancellationToken, Func<bool>? stands = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var temporary = Beside(path, makeDirectory);
+        FileStream? stream = null;
 
         try
         {
-            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.Read))
+            stream = new FileStream(temporary, Begun(path));
+            await write(stream).ConfigureAwait(false);
+
+            // Closed once the writer returned, its last bytes flushed: a close that fails here is the write's own failure.
+            stream.Dispose();
+            _filePermissions.CopyMode(path, temporary);
+
+            var put = true;
+
+            await ReplaceWithAsync(
+                temporary,
+                path,
+                (from, to, stop) =>
+                {
+                    // Asked within the try, so a look the holder keeps from being made is waited out as the rename is.
+                    if (put = stands?.Invoke() ?? true)
+                    {
+                        Replace(from, to, stop);
+                    }
+                },
+                _told,
+                TimeProvider.System,
+                cancellationToken).ConfigureAwait(false);
+
+            if (!put)
             {
-                write(stream);
+                Remove(temporary);
             }
 
-            _filePermissions.CopyMode(path, temporary);
-            ReplaceWith(temporary, path);
+            return put;
         }
-        finally
+        catch (Exception ex)
         {
-            TryDelete(temporary);
+            // Whatever ended it - a failure, a stop, what the writer raised of its own, a defect - the temporary is taken
+            // back, its stream closed first by the one rule of a close after an ending, whose failure never takes the
+            // ending's place (TemporaryBeside.Closed), and one that cannot be removed is said beside why the write ended,
+            // never in its place, nor dropped.
+            TemporaryBeside.TakeBack(ex, temporary, path, () =>
+            {
+                if (stream is not null)
+                {
+                    TemporaryBeside.Closed(stream);
+                }
+
+                Remove(temporary);
+            });
+            RaiseWhereRemoved(path, ex);
+            throw;
         }
+    }
+
+    public void PutOnDisk(Stream written)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+
+        if (written is not FileStream file)
+        {
+            throw new NotSupportedException($"a {written.GetType().Name} is open on no file this file system opened, so what it holds cannot be put on the disk");
+        }
+
+        file.Flush(flushToDisk: true);
     }
 
     public DateTime LastWriteTimeUtc(string path)
@@ -630,8 +1018,8 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     {
         ArgumentNullException.ThrowIfNull(opened);
 
-        return opened is FileStream { SafeFileHandle: var handle }
-            ? OpenedFiles.FinalPath(handle)
+        return opened is FileStream { SafeFileHandle: var handle } file
+            ? HeldDirectory.OpenedName(Native, handle, file.Name)
             : throw new NotSupportedException($"a {opened.GetType().Name} is open on no file this file system opened, so where it stands cannot be named");
     }
 
@@ -639,8 +1027,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        return OpenedFiles.FinalPathAt(path);
+        return OpenedFiles.FinalPathAt(Native, path);
     }
+
+    public string? OpensAt(string path) => OpenedFiles.OpensAt(path);
 
     public Stream OpenRead(string path)
     {
@@ -668,7 +1058,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     }
 
     public HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
-        => HeldDirectory.Hold(anchor, directory, make, asked);
+        => HeldDirectory.Hold(Native, anchor, directory, make, asked);
 
     public IAppendFile OpenForAppend(string path)
     {
@@ -676,46 +1066,552 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
         // Read and written by its one writer, and read beside it: a live step's record is read while it grows, and a
         // second writer would interleave its lines with the first's - or cut one the first is still writing.
-        return PhysicalAppendFile.Open(path);
+        try
+        {
+            return PhysicalAppendFile.Open(path);
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            RaiseWhereRemoved(path, met);
+            throw;
+        }
     }
 
-    public async Task WriteAllBytesAtomicAsync(
+    public IAppendFile OpenExistingForAppend(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        try
+        {
+            return PhysicalAppendFile.Open(path, existing: true);
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            RaiseWhereRemoved(path, met);
+            throw;
+        }
+    }
+
+    public Stream OpenToWrite(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        // Shared for reading and writing while it is open: a reader shares writing with whoever writes it, and a phase that
+        // hangs must have a log that can be read while it hangs, which is the only evidence of what it was doing.
+        try
+        {
+            return new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            RaiseWhereRemoved(path, met);
+            throw;
+        }
+    }
+
+    public FileMade CreateNew(string path, byte[] contents, string making, byte[]? held = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(contents);
+        ArgumentException.ThrowIfNullOrWhiteSpace(making);
+
+        if (held is not null && held.Length != contents.Length)
+        {
+            throw new ArgumentException($"What '{path}' holds once its hold is told is {held.Length} bytes and what it is made holding {contents.Length}, so the one cannot be written over the other.", nameof(held));
+        }
+
+        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(making)), Path.GetDirectoryName(Path.GetFullPath(path)), StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"The temporary '{making}' of '{path}' is not beside it, so it cannot be put in place in one step.", nameof(making));
+        }
+
+        // Made only where nothing stands: one standing there is refused and left as it stands, its removal its caller's,
+        // which alone can know its maker ended. Sharing nothing but its renaming: on Windows a reader of a claim its
+        // holder still keeps open is refused it, which is the claim held, the system removing it as its last handle closes, at
+        // whichever name it then has; elsewhere the exclusive lock .NET asks of an open that shares nothing, which stays on the
+        // file at its second name but which this class's own reads ask nothing of (UnixFiles.OpenRegular), so the claim reads
+        // whole there and its holder is judged by whether it stands.
+        FileStream made;
+
+        try
+        {
+            made = Temporary(making);
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            RaiseWhereRemoved(making, met);
+            throw;
+        }
+
+        // Whether the file stands at its second name: a step after that fails takes it back from there before anything is
+        // raised, since it names its maker, alive - left there, another system's process, which cannot ask after this one,
+        // waits on it as a live holder's until this system next changes the record, and so does this system's own where the
+        // file system keeps no lock to tell by that nothing holds it.
+        var placed = false;
+
+        try
+        {
+            // Told from the first on Windows, where the open itself refuses every other at whichever name the file has.
+            Writing(made, OperatingSystem.IsWindows() ? held ?? contents : contents);
+            Settling(made);
+
+            if (OperatingSystem.IsWindows())
+            {
+                File.Move(making, path, overwrite: false);
+                return new FileMade(made);
+            }
+
+            if (Named(making, path))
+            {
+                placed = true;
+
+                // Said before anything after it can fail: one then left there says so itself.
+                SaysItsHold(made, path, held);
+                File.Delete(making);
+
+                return new RemovedOnClose(Native, made, path);
+            }
+
+            // A file system that keeps no second name for a file - exFAT, FAT - still takes a rename that never replaces,
+            // where the kernel and the C library have one: the open stays on the file at its new name.
+            if (Renamed(making, path))
+            {
+                SaysItsHold(made, path, held);
+
+                return new RemovedOnClose(Native, made, path);
+            }
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            // What it raises is raised beside what was met, neither hidden: a take-back that fails leaves the file naming its
+            // live maker at its place, which the failure names. Once the file stands at its second name, what was met is its
+            // temporary's own removal: never asked again, its one failure said twice. A place held made once that was removed
+            // beneath them is what all of it met - its temporary's removal failing there too - raised as that.
+            RaiseBeside(
+                path,
+                met,
+                placed ? EachPart.Met(met, () => TakenBack(path, () => File.Delete(path), NamingItsMaker), made.Dispose) : EachPart.Met(met, () => Abandon(made, making)));
+
+            if (FileHolds.MadeAlready(met))
+            {
+                throw new FileStandsException(path, met);
+            }
+
+            throw;
+        }
+
+        // Neither a second name nor a rename that never replaces: made in place by an exclusive create, the one step left
+        // that no other process takes beside it - part-made until written, so a reader that cannot read it waits on it,
+        // naming it, and never removes it (Execution.SystemsClaim).
+        Abandon(made, making);
+
+        return MadeInPlace(path, contents, held);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="held"/> over what <paramref name="made"/> was made holding, once the file stands at
+    /// <paramref name="path"/> and its hold is told there: the lock its open holds (<see cref="HeldAlone"/>) is of the very file
+    /// that name holds (<see cref="HeldDirectory.StillHolds"/>). Left as it was made anywhere else, where
+    /// <paramref name="held"/> is <see langword="null"/>, and where it cannot be asked or written: the file stands whole and
+    /// held all the same, and only whether its hold still lasts is then told to nobody by it.
+    /// </summary>
+    private void SaysItsHold(FileStream made, string path, byte[]? held)
+    {
+        if (held is null || !HeldAlone(made, path))
+        {
+            return;
+        }
+
+        var whole = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(whole)!;
+
+        try
+        {
+            using var directory = HeldDirectory.Hold(Native, parent, parent, make: false);
+
+            if (directory.StillHolds(Path.GetFileName(whole), made.SafeFileHandle) is true)
+            {
+                made.Position = 0;
+                Writing(made, held);
+            }
+        }
+        catch (Exception unsaid) when (KnownCauses.FileFailure(unsaid))
+        {
+            // No end of the make: whoever meets the file waits on it, as on one whose file system keeps no lock.
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="made"/>, a file <see cref="CreateNew"/> made, is held alone in the way every other open of
+    /// this system is told by (<see cref="RemoveUnheld"/>): on Windows by its open, which shares nothing of it; elsewhere by the
+    /// system's lock of it, asked here by itself, since .NET, whose open asks it too, says nothing where a file system keeps none
+    /// or where its locks are turned off. Let go as the open is closed.
+    /// </summary>
+    private bool HeldAlone(FileStream made, string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return true;
+        }
+
+        try
+        {
+            return Native.Lock(made.SafeFileHandle, shared: false, wait: false, path);
+        }
+        catch (Exception refused) when (KnownCauses.FileFailure(refused))
+        {
+            // A file system that keeps no lock stops no make: the file says itself that its hold cannot be told.
+            return false;
+        }
+    }
+
+    public UnheldRemoval RemoveUnheld(string path, Func<byte[], bool> itIs)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(itIs);
+
+        var opened = OpenedToHold(path, FileAccess.ReadWrite, out var instead);
+
+        if (opened is null && instead.End == UnheldEnd.Untold)
+        {
+            // One this process may read and not write, another user's: held by a lock all the same wherever the system gives one to
+            // an open that only reads. Asked to write first, since a network mount gives it to no other.
+            opened = OpenedToHold(path, FileAccess.Read, out instead);
+        }
+
+        if (opened is null)
+        {
+            return instead;
+        }
+
+        using (opened)
+        {
+            byte[] contents;
+
+            try
+            {
+                // Asked by itself, as its maker's is (HeldAlone). Let go as the open is closed.
+                if (!Native.Lock(opened.SafeFileHandle, shared: false, wait: false, path))
+                {
+                    return new UnheldRemoval(UnheldEnd.Held);
+                }
+
+                contents = new byte[opened.Length];
+                opened.ReadExactly(contents);
+            }
+            catch (Exception untold) when (KnownCauses.FileFailure(untold))
+            {
+                return new UnheldRemoval(UnheldEnd.Untold, ReportText.Sentence(untold.Message));
+            }
+
+            if (!itIs(contents))
+            {
+                return new UnheldRemoval(UnheldEnd.NotIt);
+            }
+
+            return RemovedFrom(Native, opened, path) switch
+            {
+                true => new UnheldRemoval(UnheldEnd.Removed),
+                false => new UnheldRemoval(UnheldEnd.NotIt),
+                null => new UnheldRemoval(UnheldEnd.Untold, "Its file system tells no file from another."),
+            };
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> opened as a hold of it is asked (<see cref="RemoveUnheld"/>), with nothing held back; or
+    /// <see langword="null"/>, and what the asking came to <paramref name="instead"/>: another open's hold, nothing there, or why
+    /// it could not be opened.
+    /// </summary>
+    private static FileStream? OpenedToHold(string path, FileAccess access, out UnheldRemoval instead)
+    {
+        instead = new UnheldRemoval(UnheldEnd.NotIt);
+
+        try
+        {
+            return new FileStream(path, new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = access,
+                // On Windows the maker's open refuses this one whatever it shares, and the removal's own open is let in beside it.
+                Share = OperatingSystem.IsWindows() ? FileShare.ReadWrite | FileShare.Delete : FileShare.None,
+                BufferSize = 0,
+            });
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            if (met is not (FileNotFoundException or DirectoryNotFoundException))
+            {
+                instead = FileHolds.HeldWhy(met) is null ? new UnheldRemoval(UnheldEnd.Untold, ReportText.Sentence(met.Message)) : new UnheldRemoval(UnheldEnd.Held);
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Removes the file <paramref name="held"/> is open on from <paramref name="path"/>, where that name holds it still
+    /// (<see cref="HeldDirectory.StillHolds"/>): <see langword="true"/> where nothing of it is left there, removed here or gone
+    /// already, alone or with the directory it stood in; <see langword="false"/> where the name holds another file, left as it
+    /// stands; <see langword="null"/> where this system tells no file from another there, and nothing was removed.
+    /// </summary>
+    private static bool? RemovedFrom(IHeldNative native, FileStream held, string path)
+    {
+        var whole = Path.GetFullPath(path);
+        var name = Path.GetFileName(whole);
+        var parent = Path.GetDirectoryName(whole)!;
+
+        try
+        {
+            using var directory = HeldDirectory.Hold(native, parent, parent, make: false);
+            var still = directory.StillHolds(name, held.SafeFileHandle);
+
+            if (still is true)
+            {
+                directory.DeleteFile(name);
+            }
+
+            return still is false && directory.IdentityOf(name) is null ? true : still;
+        }
+        catch (Exception gone) when (gone is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Met at the hold of the directory or at the removal alike, in whichever of the two the system says it
+            // (UnixHeld.Failed): nothing of the file is left to remove.
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="making"/>, a temporary of <see cref="CreateNew"/>, made and opened sharing nothing but its renaming, and
+    /// with nothing held back: what a full disk did not take is not written again as it is closed, its one failure said twice.
+    /// </summary>
+    /// <exception cref="IOException">Something stands there, or it could not be made.</exception>
+    private static FileStream Temporary(string making)
+        => new(making, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            Share = OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None,
+            Options = OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None,
+            BufferSize = 0,
+        });
+
+    /// <summary>
+    /// Whether <paramref name="making"/> was renamed <paramref name="path"/>, replacing nothing (<see cref="UnixFiles.RenamedReplacingNothing"/>);
+    /// <see langword="false"/> where the kernel, the C library or the file system has no such rename.
+    /// </summary>
+    /// <exception cref="IOException">Something stands at <paramref name="path"/> (EEXIST), or the rename failed.</exception>
+    [UnsupportedOSPlatform("windows")]
+    private bool Renamed(string making, string path)
+        => _renaming is { } rename ? rename(making, path) : UnixFiles.RenamedReplacingNothing(making, path);
+
+    public string FileSystemIdOf(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return OperatingSystem.IsLinux() && Environment.Is64BitProcess
+            ? UnixFiles.FileSystemIdOf(path)
+            : throw new PlatformNotSupportedException($"What file system '{path}' lies on is told by its identifier on 64-bit Linux alone.");
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> was made a second name of <paramref name="making"/>; <see langword="false"/> where the
+    /// file system keeps no second name for a file (<see cref="UnixFiles.LinksRefused"/>).
+    /// </summary>
+    [UnsupportedOSPlatform("windows")]
+    private bool Named(string making, string path)
+    {
+        try
+        {
+            if (_secondName is { } name)
+            {
+                name(making, path);
+            }
+            else
+            {
+                UnixFiles.Link(making, path);
+            }
+
+            return true;
+        }
+        catch (Exception refused) when (KnownCauses.FileFailure(refused))
+        {
+            // Read in the catch, never its filter: a filter's own failure would be lost, and the failure taken for none.
+            if (UnixFiles.LinksRefused(refused.HResult))
+            {
+                return false;
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> made holding <paramref name="contents"/> by an exclusive create, on a file system that keeps no
+    /// second name for a file and takes no rename that never replaces (<see cref="CreateNew"/>), so never on Windows: part-made
+    /// until it is written, as whoever reads it meanwhile finds it - this class's reads ask for no lock, so its open keeps none
+    /// off - and whole from then; removed by its holder before that open is let go. Opened with nothing held back: what a full
+    /// disk did not take would be written again, and fail again, as the file's handle is asked for, which its removal does
+    /// first, so the file would never be removed and would stand there part-made.
+    /// </summary>
+    /// <exception cref="FileStandsException">Something stands at the path already.</exception>
+    private RemovedOnClose MadeInPlace(string path, byte[] contents, byte[]? told)
+    {
+        FileStream held;
+
+        try
+        {
+            held = new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None, BufferSize = 0 });
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            if (FileHolds.MadeAlready(met))
+            {
+                throw new FileStandsException(path, met);
+            }
+
+            RaiseWhereRemoved(path, met);
+            throw;
+        }
+
+        var made = new RemovedOnClose(Native, held, path);
+
+        // How it stands where it cannot be taken back: part-made, nobody could read whose it is, so every later change of the
+        // record would wait on it until it is removed by hand; written whole, and only not known to be on the disk, it names its
+        // maker, whose next change of the record removes it.
+        var standing = "part-made";
+
+        try
+        {
+            // Opened by the very name it stands at, so its hold is told there from the first.
+            Writing(held, HeldAlone(held, path) ? told ?? contents : contents);
+            standing = NamingItsMaker;
+            Settling(held);
+
+            return made;
+        }
+        catch (Exception met) when (KnownCauses.FileFailure(met))
+        {
+            // What kept it from going is said beside what ended its make, neither hidden.
+            RaiseBeside(path, met, EachPart.Met(met, () => TakenBack(path, made.Dispose, standing)));
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Raises what <paramref name="met"/>, which ended a make of <paramref name="path"/>, is raised as: the removal of a place
+    /// made once, where that is what it met (<see cref="RaiseWhereRemoved"/>); or <paramref name="raised"/>, where taking back
+    /// what was made met more beside it. Nothing where it is raised as it came.
+    /// </summary>
+    private void RaiseBeside(string path, Exception met, Exception? raised)
+    {
+        RaiseWhereRemoved(path, met);
+
+        if (raised is not null && !ReferenceEquals(raised, met))
+        {
+            ExceptionDispatchInfo.Throw(raised);
+        }
+    }
+
+    /// <summary>
+    /// A file <see cref="CreateNew"/> made at <paramref name="path"/>, taken back from there by <paramref name="remove"/> as a
+    /// step after it stood there failed - its temporary's removal, or, where it is made in place, its writing or the request
+    /// to hold it on the disk.
+    /// </summary>
+    /// <param name="path">Where it stands.</param>
+    /// <param name="remove">Removes it.</param>
+    /// <param name="standing">How it stands where it cannot be: <see cref="NamingItsMaker"/>, or <c>part-made</c>.</param>
+    /// <exception cref="IOException">It could not be taken back, so it is left at its place: the words say so, and how it stands.</exception>
+    private static void TakenBack(string path, Action remove, string standing)
+    {
+        try
+        {
+            remove();
+        }
+        catch (Exception unremoved) when (KnownCauses.FileFailure(unremoved))
+        {
+            throw new IOException(
+                $"'{path}' is left standing, {standing}: it could not be taken back as its make failed: {ReportText.Sentence(unremoved.Message)}",
+                unremoved);
+        }
+    }
+
+    /// <summary>How a file <see cref="CreateNew"/> made stands once it was written whole, as the words of a take-back that failed say it.</summary>
+    private const string NamingItsMaker = "naming its maker";
+
+    /// <summary>A file <see cref="CreateNew"/> made and never put in place, gone with nothing of it left: on Windows by the system as it is closed.</summary>
+    private static void Abandon(FileStream made, string making)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.Delete(making);
+            }
+        }
+        finally
+        {
+            made.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A file <see cref="CreateNew"/> put in place where the system removes nothing as it is closed: removed by its holder
+    /// before its open is let go, and only where its name still holds the very file held (<see cref="HeldDirectory.StillHolds"/>)
+    /// - one put at that name since, after another removed this one there, is that other's, never removed by its path here,
+    /// and answered as left (<see cref="FileMade.AnotherStands"/>): no end of the work it was held for.
+    /// </summary>
+    /// <param name="native">How the directory it stands in is acted on.</param>
+    /// <param name="held">The file, open.</param>
+    /// <param name="path">Where it stands.</param>
+    private sealed class RemovedOnClose(IHeldNative native, FileStream held, string path) : FileMade(held)
+    {
+        private readonly FileStream _held = held;
+        private bool _another;
+
+        public override bool AnotherStands => _another;
+
+        protected override void LetGo()
+        {
+            try
+            {
+                _another = RemovedFrom(native, _held, path) is false;
+            }
+            finally
+            {
+                base.LetGo();
+            }
+        }
+    }
+
+    public Task WriteAllBytesAtomicAsync(
         string path,
         byte[] contents,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(contents);
 
-        var temporary = TemporaryBeside(path);
-
-        try
-        {
-            await File.WriteAllBytesAsync(temporary, contents, cancellationToken).ConfigureAwait(false);
-            _filePermissions.CopyMode(path, temporary);
-            await ReplaceWithAsync(temporary, path, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            TryDelete(temporary);
-        }
+        // Written whatever stop came, as every whole write's file is: the stop ends only the put in place's wait on a
+        // holder, so bytes of what already happened are never dropped by a stop asked before them.
+        return WholeAsync(path, stream => stream.WriteAsync(contents, CancellationToken.None).AsTask(), makeDirectory: true, cancellationToken);
     }
 
     public void ProtectSecretFile(string path) => _filePermissions.ProtectSecret(path);
 
     /// <summary>
-    /// A temporary file's name beside <paramref name="path"/>, its directory made where it is not there: an atomic write
-    /// renames the one over the other, which only one volume can do.
+    /// A temporary file's name beside <paramref name="path"/> (<see cref="TemporaryBeside.For(string)"/>), its directory made where
+    /// it is not there and <paramref name="makeDirectory"/> says so (<see cref="Made"/>, whose place's removal names the
+    /// file): an atomic write renames the one over the other, which only one volume can do.
     /// </summary>
-    private static string TemporaryBeside(string path)
+    private string Beside(string path, bool makeDirectory)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(directory))
+        if (makeDirectory && !string.IsNullOrEmpty(directory))
         {
-            Directory.CreateDirectory(directory);
+            Made(directory, path);
         }
 
-        return path + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
+        return TemporaryBeside.For(path);
     }
 
     /// <summary>
@@ -728,44 +1624,55 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// One overwriting rename has no such window. Windows can still refuse the rename
     /// while another program holds the destination or the file just written - a concurrent
     /// writer, a virus scanner, an indexer - so a refusal is tried again while it can change
-    /// (<see cref="ReplaceWithAsync(string, string, Action{string, string}, Action{WaitTold}, TimeProvider, CancellationToken)"/>):
-    /// the one wait every replace takes, which the rename itself never adds to.
-    /// </remarks>
-    private void ReplaceWith(string source, string destination)
-        => ReplaceWithAsync(source, destination, Replace, _told, TimeProvider.System, CancellationToken.None).GetAwaiter().GetResult();
-
-    /// <summary>
-    /// <see cref="ReplaceWith(string, string)"/> without blocking the thread between tries, and stopping when the caller
-    /// does.
-    /// </summary>
-    /// <remarks>
-    /// The synchronous form blocks its thread for as long as a holder holds the file. A tree sync writes thousands of
-    /// files, and the parallel legs above it are sharing the thread pool: blocking in it makes a hold on one file look like
-    /// a stall in every other leg.
+    /// (<see cref="ReplaceWithAsync(string, string, Action{string, string, CancellationToken}, Action{WaitTold}, TimeProvider, CancellationToken)"/>):
+    /// the one wait every replace takes, which the rename itself never adds to, and which
+    /// <paramref name="cancellationToken"/> - the stop of the whole write's caller - ends, as the asynchronous form's
+    /// caller's ends it. The wait holds no thread between tries: a tree sync writes thousands of files, and the parallel
+    /// legs above it are sharing the thread pool, so a blocked wait would make a hold on one file look like a stall in every
+    /// other leg - only a synchronous whole write's caller holds its own through it (<see cref="WrittenWhole"/>).
     /// </remarks>
     private Task ReplaceWithAsync(string source, string destination, CancellationToken cancellationToken)
         => ReplaceWithAsync(source, destination, Replace, _told, TimeProvider.System, cancellationToken);
 
     /// <summary>
-    /// Renames <paramref name="source"/> over <paramref name="destination"/> through <paramref name="replace"/>, trying
-    /// again while the refusal can change (<see cref="Retrying"/>): for as long as another program holds the file there or
-    /// the file just written - a holder Windows reports by a sharing or a lock violation, or one a look at either file
-    /// finds - each wait told, the held file named; and once more after any other refusal, which is raised where it meets
-    /// the same state again. A directory standing at the destination is refused at once: no wait moves it. No count of
-    /// tries ends it - an indexer holding a file for two minutes is waited out - and the last refusal is raised as it was
-    /// raised where the tries end.
+    /// Renames <paramref name="source"/> over <paramref name="destination"/> through <paramref name="replace"/> - a file
+    /// over whatever file is there, or a directory moved whole to where none is (<see cref="MoveDirectoryAsync"/>) - trying
+    /// again while the refusal can change (<see cref="Retrying"/>): for as long as another program holds the file there,
+    /// the file just written or an entry of the directory moved - a holder Windows reports by a sharing or a lock
+    /// violation, or one a look at either file, or at each entry of the directory, finds - each wait told, the held entry
+    /// named; and once more after any other refusal, which is raised where it meets the same state again. A directory
+    /// standing at the destination is refused at once: no wait moves it. No count of tries ends it - an indexer holding a
+    /// file for two minutes is waited out - and the last refusal is raised as it was raised where the tries end. The first
+    /// rename is made whatever <paramref name="cancellationToken"/> says, so what is written of what already happened is put in
+    /// place; the stop ends only a wait after a refused rename, said as the stop that left the destination as it was, with
+    /// what the rename waited on (<see cref="StoppedLeavingException.LeftUndone"/>). A rename the system ends as aborted -
+    /// ERROR_OPERATION_ABORTED, which the runtime raises as a stop whoever asked for one, of Windows' own move as of a failed
+    /// Windows file call - is read as every failed Windows file call is
+    /// (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>): the stop of <paramref name="cancellationToken"/>
+    /// where it is cancelled, raised at once as the stop that left the destination as it was, no wait told; while it stands,
+    /// no stop anyone asked for but a refusal like any other, said in Windows' words, so whoever reads the rename's failure
+    /// as a failure - a take-out that leaves the file marked, a write that fails naming it - reads it so, and no command ends
+    /// as interrupted for it.
     /// </summary>
-    /// <param name="source">The file to put in place.</param>
+    /// <param name="source">The file to put in place, or the directory to move.</param>
     /// <param name="destination">Where to put it.</param>
-    /// <param name="replace">Renames the one over the other once (<see cref="Replace"/>): a test's where it stands in for the rename.</param>
+    /// <param name="replace">
+    /// Renames the one over the other once, handed <paramref name="cancellationToken"/> as its caller's stop
+    /// (<see cref="Replace"/>, or <see cref="Directory.Move"/> for a directory, which takes none): a test's where it stands
+    /// in for the rename.
+    /// </param>
     /// <param name="told">Told each wait, as it begins and while it lasts.</param>
     /// <param name="clock">Times the waits: a test's where it stands in for the clock.</param>
-    /// <param name="cancellationToken">Stops it, in a wait.</param>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> stopped it.</exception>
+    /// <param name="cancellationToken">Stops it, in a wait after a refused rename or where the system aborts the rename; none where the put must stand whatever stop came, as <see cref="IFileSystem.WriteAtomic"/> says.</param>
+    /// <exception cref="StoppedLeavingException">
+    /// <paramref name="cancellationToken"/> stopped it, as it waited to try again or as the system aborted the rename: the
+    /// destination as it was, and what it waited on, or the abort, said.
+    /// </exception>
+    /// <exception cref="IOException">The rename was refused, the system's abort of it while the caller's stop stands among the refusals.</exception>
     internal static async Task ReplaceWithAsync(
         string source,
         string destination,
-        Action<string, string> replace,
+        Action<string, string, CancellationToken> replace,
         Action<WaitTold> told,
         TimeProvider clock,
         CancellationToken cancellationToken)
@@ -785,39 +1692,88 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             return;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        // The first rename is always tried, so a stop ends only a wait after a refused one - leaving the destination as it
+        // was, which is said, with what the rename waited on, never a stop that says nothing of the put it left undone.
+        if (end.Kind == RetryEndKind.Cancelled)
+        {
+            throw StoppedLeavingException.LeftUndone(
+                $"nothing was put at '{destination}', which stands as it stood: the stop came as the put waited to try again - {end.Failure ?? refusal?.Message.TrimEnd('.')}",
+                cancellationToken);
+        }
+
         ExceptionDispatchInfo.Throw(refusal ?? throw new InvalidOperationException($"the rename over '{destination}' ended {end.Kind} without a refusal"));
 
         RetryTry<bool> Tried()
         {
             try
             {
-                replace(source, destination);
+                replace(source, destination, cancellationToken);
                 return new RetryTry<bool>.Done(true);
             }
-            catch (Exception refused) when (refused is IOException or UnauthorizedAccessException)
+            catch (OperationCanceledException aborted)
             {
-                refusal = refused;
+                // The system ended the rename - Windows' own move's abort, which the runtime raises as a stop whoever asked
+                // for one, among it: the caller's stop only where its own is given - said, as a stop in the wait is, as what
+                // it left undone, and why - else a refusal like any other.
+                var read = Aborted(aborted, destination, cancellationToken);
 
-                if (Directory.Exists(destination))
-                {
-                    return new RetryTry<bool>.Final(refused.Message);
-                }
-
-                return HolderOf(refused, source, destination) is { } held
-                    ? new RetryTry<bool>.Passing($"another program holds '{held.Path}' ({held.Reason.TrimEnd('.')})", After: null)
-                    : new RetryTry<bool>.Failed(refused.Message, $"{refused.GetType().Name} {refused.HResult}: {refused.Message} - {StateOf(source)} - {StateOf(destination)}");
+                return read is IOException refused
+                    ? Refused(refused)
+                    : throw StoppedLeavingException.LeftUndone(
+                        $"nothing was put at '{destination}', which stands as it stood: the stop came as the system ended the rename - {read.Message.TrimEnd('.')}",
+                        cancellationToken);
             }
+            catch (Exception refused) when (KnownCauses.FileFailure(refused))
+            {
+                return Refused(refused);
+            }
+        }
+
+        RetryTry<bool> Refused(Exception refused)
+        {
+            refusal = refused;
+
+            if (Directory.Exists(destination))
+            {
+                return new RetryTry<bool>.Final(refused.Message);
+            }
+
+            return HolderOf(refused, source, destination) is { } held
+                ? new RetryTry<bool>.Passing(held, After: null)
+                : new RetryTry<bool>.Failed(refused.Message, $"{refused.GetType().Name} {refused.HResult}: {refused.Message} - {StateOf(source)} - {StateOf(destination)}");
         }
     }
 
     /// <summary>
-    /// The file another program holds that <paramref name="refused"/> - a refused rename of <paramref name="source"/> over
-    /// <paramref name="destination"/> - was refused for, where one is: on Windows, the one a look finds held, or, where
-    /// Windows said a sharing or a lock violation and the holder let go before the look, the destination in Windows' own
-    /// words. None elsewhere, where a rename is never refused for another program's hold.
+    /// What a rename to <paramref name="destination"/> that the system ended as aborted is -
+    /// <paramref name="aborted"/>, which the runtime raises as a stop whoever asked for one: on Windows its error,
+    /// ERROR_OPERATION_ABORTED, read as every failed Windows file call is
+    /// (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>) - the stop of <paramref name="cancellationToken"/>,
+    /// the caller's own, where it is cancelled; else a refusal in Windows' own words naming the destination, as every other
+    /// refusal of the rename is said. Elsewhere, where no rename is ended so, a refusal in its own words, as of a call that
+    /// takes no stop: the caller's own is raised by its wait.
     /// </summary>
-    private static HeldEntry? HolderOf(Exception refused, string source, string destination)
+    private static Exception Aborted(OperationCanceledException aborted, string destination, CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Win32Files.Failed(Win32Files.OperationAborted, Path.GetFullPath(destination), cancellationToken);
+        }
+
+        return new IOException(aborted.Message, aborted);
+    }
+
+    /// <summary>
+    /// What a wait says another program holds, where <paramref name="refused"/> - a refused rename of
+    /// <paramref name="source"/> over <paramref name="destination"/> - was refused for one: on Windows, the entry a look finds
+    /// held, with what holds it - at either file, or, for a directory moved whole, which Windows refuses while any entry in it
+    /// is held, at the directory and each entry under it (<see cref="HeldUnder"/>); or, where Windows said a sharing or a lock
+    /// violation and the holder let go before the look, what Windows refused, in its own words - the one its refusal names
+    /// (<see cref="Win32Files.RefusedPath"/>): the source where the rename's open of it was refused, the destination where the
+    /// rename itself was - and, where it names none, as the runtime's own move names none, the directory moved, or either of
+    /// the two files. None elsewhere, where a rename is never refused for another program's hold.
+    /// </summary>
+    private static string? HolderOf(Exception refused, string source, string destination)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -825,9 +1781,26 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
 
         var full = (Source: Path.GetFullPath(source), Destination: Path.GetFullPath(destination));
-        var found = WindowsHolds.Held(full.Source, isDirectory: false) ?? WindowsHolds.Held(full.Destination, isDirectory: false);
+        var directory = Directory.Exists(full.Source);
+        var held = directory
+            ? HeldUnder(full.Source, CancellationToken.None).FirstOrDefault()
+            : WindowsHolds.Held(full.Source, isDirectory: false) ?? WindowsHolds.Held(full.Destination, isDirectory: false);
 
-        return found ?? (refused is IOException io && WindowsHolds.HeldBy(io) ? new HeldEntry(full.Destination, refused.Message) : null);
+        if (held is { } found)
+        {
+            return Holds($"'{found.Path}'", found.Reason);
+        }
+
+        if (refused is not IOException io || !WindowsHolds.HeldBy(io))
+        {
+            return null;
+        }
+
+        return Holds(
+            Win32Files.RefusedPath(io) is { } named ? $"'{named}'" : directory ? $"'{full.Source}'" : $"'{full.Source}' or '{full.Destination}'",
+            io.Message);
+
+        static string Holds(string held, string reason) => $"another program holds {held} ({reason.TrimEnd('.')})";
     }
 
     /// <summary>
@@ -844,7 +1817,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                 ? $"{file.Length.ToString(CultureInfo.InvariantCulture)} bytes written at {file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture)}"
                 : "no file";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"unread ({ex.Message})";
         }
@@ -854,11 +1827,15 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// Renames <paramref name="source"/> over <paramref name="destination"/> once: on Windows as POSIX does, so a file a
     /// reader holds open is replaced all the same and the reader goes on reading the old one, as on every other system -
     /// a record is streamed while it is read, and a writer may replace it meanwhile - and Windows' own way where the volume
-    /// cannot (<see cref="Win32Files.TryReplace(string, string)"/>). A refusal is raised at once; the wait is the caller's.
+    /// cannot (<see cref="Win32Files.TryReplace(string, string, CancellationToken)"/>). A refusal is raised at once; the
+    /// wait is the caller's.
     /// </summary>
-    internal static void Replace(string source, string destination)
+    /// <param name="source">The file to put in place.</param>
+    /// <param name="destination">Where to put it.</param>
+    /// <param name="stop">The caller's own stop, which alone makes the system's abort of the rename a stop.</param>
+    internal static void Replace(string source, string destination, CancellationToken stop)
     {
-        if (OperatingSystem.IsWindows() && Win32Files.TryReplace(Path.GetFullPath(source), Path.GetFullPath(destination)))
+        if (OperatingSystem.IsWindows() && Win32Files.TryReplace(Path.GetFullPath(source), Path.GetFullPath(destination), stop))
         {
             return;
         }
@@ -871,20 +1848,12 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// caused it: losing "there is not enough space on the disk" behind "cannot access
     /// the temporary file" sends the reader after the wrong problem entirely.
     /// </summary>
-    private static void TryDelete(string path)
+    /// <summary>Removes a temporary file where one is there, raising why it cannot be.</summary>
+    private static void Remove(string path)
     {
-        try
+        if (File.Exists(path))
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            File.Delete(path);
         }
     }
 

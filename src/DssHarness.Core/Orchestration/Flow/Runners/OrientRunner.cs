@@ -49,7 +49,7 @@ public sealed class OrientRunner(
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var config = context.Config;
         var root = context.Layout.MainCheckoutRoot;
-        var checkout = await FlowCheckout.ReadAsync(gitClient, root, place.Definition, cancellationToken).ConfigureAwait(false);
+        var checkout = await FlowCheckout.ReadAsync(gitClient, root, place.Definition, platform, cancellationToken).ConfigureAwait(false);
 
         // What the output must say is there, or the step says why it is not: a run commits on a branch, and starts from
         // a commit.
@@ -65,14 +65,26 @@ public sealed class OrientRunner(
 
         var baseBranch = checkout.BaseBranch(run.Read is { } read && read.TryGetValue("base", out var filled) && !filled.IsMissing ? filled.AsTemplateText() : null);
         var legs = LegSelection.Resolve(config, null).Legs;
-        var held = treeHolders.Read(context.Layout, runLock.LocalTreesWhole(Type, RunId.New(), root), [], []);
+        var held = treeHolders.Read(context.Layout, runLock.LocalTreesWhole(Type, RunId.New(), root), [], KeptCopiesAsked.None);
 
         if (held.Unread is { } unread)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"who holds the main tree could not be read: {unread}");
+            // In the code the lock's refusal carries: a lock file that does not read is no failure of the step's work.
+            return FlowStepResult.Ended(passed: false, unread.ExitCode, $"who holds the main tree could not be read: {unread.Message.TrimEnd('.')}");
         }
 
-        var listed = await worktrees.ListAsync(root, cancellationToken).ConfigureAwait(false);
+        if (held.FirstFailed is { } failed)
+        {
+            // The lock reads, and who holds could not be told all the same - a tree an entry of it names whose way cannot be
+            // walked: in the code the failure carries, its words the one wording of it, a place its way could not be seen past
+            // carried on by the one factory of a stop part way (KnownCauses.PartWayOf.Outcome), answered as the step's result,
+            // never raised out of it.
+            return FlowStepResult.Failed(KnownCauses.PartWay(failed.Failure).Outcome($"who holds the main tree could not be told: {failed.Words}"));
+        }
+
+        // The listed worktrees read once, by the run whose agent each is: each run takes its own by its name, never every
+        // worktree read again for each run.
+        var trees = WorktreeAddress.AgentsByOrchestrator(await worktrees.ListAsync(root, cancellationToken).ConfigureAwait(false), worktree => worktree.Name);
 
         var output = new JsonObject
         {
@@ -101,9 +113,7 @@ public sealed class OrientRunner(
                 ["shards"] = alike.Shards,
             })]),
             ["dirtyPaths"] = new JsonArray([.. checkout.Dirty.Select(path => (JsonNode)path)]),
-            ["openAgents"] = new JsonArray([.. store.Orchestrators(context.Layout)
-                .SelectMany(orchestrator => OrchestrationRules.OpenAgents(orchestrator.Name, store.Agents(orchestrator), listed.Select(worktree => worktree.Name))
-                    .Select(agent => (JsonNode)new JsonObject { ["run"] = orchestrator.Name, ["agent"] = agent }))]),
+            ["openAgents"] = new JsonArray([.. OpenAgents(store, context.Layout, trees)]),
             ["inFlight"] = new JsonArray([.. held.Holders.Select(holder => (JsonNode)holder.Said)]),
         };
 
@@ -111,10 +121,35 @@ public sealed class OrientRunner(
     }
 
     /// <summary>
+    /// The open agents of every run of the repository, each run's agents read held to that run
+    /// (<see cref="OrchestrationStore.RecordsOfTheRun{T}"/>): a run deleted as they are read - gone from the moment its
+    /// deletion begins (<see cref="OrchestrationStore.Gone"/>) - is passed over, never another run's removal failing this
+    /// one's step.
+    /// </summary>
+    /// <param name="store">The repository's runs.</param>
+    /// <param name="layout">The repository.</param>
+    /// <param name="trees">The listed worktrees, by the run whose agent each is.</param>
+    private static IEnumerable<JsonNode> OpenAgents(OrchestrationStore store, HarnessLayout layout, ILookup<string, (string Agent, WorktreeListing Listed)> trees)
+    {
+        foreach (var orchestrator in store.Orchestrators(layout))
+        {
+            if (store.RecordsOfTheRun(orchestrator, () => store.Agents(orchestrator)) is not { Read: { } agents })
+            {
+                continue;
+            }
+
+            foreach (var agent in OrchestrationRules.OpenAgents(agents, trees[orchestrator.Name].Select(tree => tree.Agent)))
+            {
+                yield return new JsonObject { ["run"] = orchestrator.Name, ["agent"] = agent };
+            }
+        }
+    }
+
+    /// <summary>
     /// How <paramref name="leg"/> tests, where it does - its test invocation as <see cref="TestInvocationResolver"/>
-    /// merges it for the leg's operating system: the program, the option a filter is given through, the exclusions its
-    /// arguments apply and those a leg on a host leaves out - so a planner writes a filter in what the leg's runner takes;
-    /// null for a leg that runs no tests.
+    /// merges it for the leg's operating system: the program, the option a person's filter is given through, the exclusions
+    /// its arguments apply and those a leg on a host leaves out - so a planner knows how each leg runs its tests; the names
+    /// it writes are found in the leg's own listing, never given that option. Null for a leg that runs no tests.
     /// </summary>
     private static JsonObject? TestsOf(Configuration.HarnessConfig config, SelectedLeg leg)
     {

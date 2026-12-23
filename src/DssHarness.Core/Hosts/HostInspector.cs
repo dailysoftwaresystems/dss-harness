@@ -82,8 +82,7 @@ public sealed record HostReport
     /// What the host declares under <c>env</c> for itself, which its <see cref="KeepAwake"/> command starts
     /// under, as a leg's own work does. Empty where it declares none.
     /// </summary>
-    public IReadOnlyDictionary<string, string> KeepAwakeEnvironment { get; init; }
-        = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables KeepAwakeEnvironment { get; init; } = new();
 
     /// <summary>What checking each emulator found there, by name.</summary>
     public IReadOnlyDictionary<string, EmulatorCheck> Emulators { get; init; }
@@ -117,26 +116,34 @@ public sealed record HostReport
     public IReadOnlyList<string> Actions { get; init; } = [];
 
     /// <summary>
-    /// The room on the filesystem its copies of the repository are kept on - the main checkout, for this
-    /// machine - or <see langword="null"/> where it was not asked, or could not be measured.
+    /// The room on the filesystem its copies of the repository are kept on - the main checkout, for this machine - as it
+    /// was read: measured, or not measured and why, one of the two (<see cref="RoomReading.Told"/>) - a place the walk of
+    /// its path could not see past is raised as the host's answer is read, naming the place, and cannot stand here;
+    /// <see langword="null"/> where it was not asked.
     /// </summary>
-    public FileSystem.DiskSpace? Space { get; init; }
-
-    /// <summary>Why <see cref="Space"/> could not be measured, where it could not.</summary>
-    public string? SpaceUnmeasured { get; init; }
+    public RoomReading.Told? Space { get; init; }
 
     /// <summary>
-    /// For a WSL distribution, the room on this machine's drive holding the distribution's disk, which grows
-    /// there as the distribution writes whatever room it measures for itself; <see langword="null"/> for any
-    /// other host, or where it was not asked or could not be measured.
+    /// For a WSL distribution, the room on this machine's drive holding the distribution's disk, which grows there as the
+    /// distribution writes whatever room it measures for itself, as it was read: measured, or not measured and why - a
+    /// place its walk could not see past raised as this machine's own walk raises it; <see langword="null"/> for any other
+    /// host, or where it was not asked.
     /// </summary>
-    public FileSystem.DiskSpace? DiskImageSpace { get; init; }
+    public RoomReading.Told? DiskImage { get; init; }
 
-    /// <summary>Why <see cref="DiskImageSpace"/> could not be measured, where it was asked and could not.</summary>
-    public string? DiskImageUnmeasured { get; init; }
+    /// <summary>
+    /// What each build directory it was asked about holds, as its record says, and the room where it is - each told, as
+    /// <see cref="Space"/> is.
+    /// </summary>
+    public IReadOnlyList<ReportedBuildRoom> Builds { get; init; } = [];
 
-    /// <summary>What each build directory it was asked about holds, as its record says, and the room where it is.</summary>
-    public IReadOnlyList<BuildDirectoryRoom> Builds { get; init; } = [];
+    /// <summary>
+    /// Each held run the host keeps whose keeper still runs there, with the process of the machine that asked it: what a run
+    /// of a leg there names as left by a process of this machine's that has ended, so the host stops it at once where it
+    /// is in the room the run is asked into (<see cref="HostAgentRequest.Left"/>). Empty where it keeps none: this machine
+    /// and a WSL distribution, whose runs are never held, among them.
+    /// </summary>
+    public IReadOnlyList<HostHeldRunAsked> Held { get; init; } = [];
 
     /// <summary>
     /// What the settings file of the machine that admits its heavy legs says: its own, for this machine and an ssh host,
@@ -164,6 +171,19 @@ public sealed record HostReport
     public HostSession? Session { get; init; }
 }
 
+/// <summary>
+/// What a build directory on a host holds, as its record says, and the room where it is, as the host's report holds it:
+/// the room told - measured, or not measured and why - a place its walk could not see past raised as the answer was read.
+/// </summary>
+/// <param name="Path">The directory, as it was asked about.</param>
+/// <param name="Exists">Whether it is there.</param>
+/// <param name="RecordedBytes">
+/// What its files held together when a build last finished there, as that build recorded it; <see langword="null"/>
+/// where no build recorded it - one that never finished, or an earlier version.
+/// </param>
+/// <param name="Room">The room on its filesystem - where it will be, where it is not there - as it was read: one of its two.</param>
+public sealed record ReportedBuildRoom(string Path, bool Exists, long? RecordedBytes, RoomReading.Told Room);
+
 /// <summary>Measures whether legs can run on a host.</summary>
 public interface IHostInspector
 {
@@ -176,6 +196,11 @@ public interface IHostInspector
     /// The host has a newer DssHarness than this machine. Versions only move up, so nothing runs until
     /// this machine is updated.
     /// </exception>
+    /// <remarks>
+    /// A host that cannot be measured is said so in its report, never thrown: its transport stopped starting, or a program
+    /// of its own was refused before it started - one no command line sent there carries as its program
+    /// (<see cref="ProgramStartException"/>) - each its reason, so the other hosts are still measured.
+    /// </remarks>
     /// <param name="context">The repository and its configuration.</param>
     /// <param name="host">The host to measure.</param>
     /// <param name="emulators">The emulators to check there, by name.</param>
@@ -286,7 +311,7 @@ public sealed class HostInspector(
             room ?? RoomQuestions.None,
             [.. (inDeveloperEnvironments ?? []).Select(look => look with
             {
-                Environment = new Dictionary<string, string>(hostEnvironment, StringComparer.OrdinalIgnoreCase),
+                Environment = new EnvironmentVariables(hostEnvironment),
             })]);
 
         return host.Kind switch
@@ -313,12 +338,10 @@ public sealed class HostInspector(
 
         if (_wslDiskImages.DirectoryOf(report.Host.Name) is not { Length: > 0 } directory)
         {
-            return report with { DiskImageUnmeasured = "WSL names no directory holding its disk" };
+            return report with { DiskImage = new RoomReading.Unmeasured("WSL names no directory holding its disk") };
         }
 
-        var (space, unmeasured) = DiskSpace.Measure(_fileSystem, directory);
-
-        return report with { DiskImageSpace = space, DiskImageUnmeasured = unmeasured };
+        return report with { DiskImage = DiskSpace.Measure(_fileSystem, directory) };
     }
 
     /// <summary>This machine is measured in-process: the build doing the measuring is the one that would run its legs.</summary>
@@ -351,7 +374,7 @@ public sealed class HostInspector(
             // Read here, where the configuration is, so that what is sent to this host can have it hold
             // itself awake: its own copy has no configuration to read until a first sync has put one there.
             KeepAwake = context.Config.Hosts.SettingsFor(host).KeepAwake is { Count: > 0 } awake ? [.. awake] : [],
-            KeepAwakeEnvironment = new Dictionary<string, string>(context.Config.Hosts.SettingsFor(host).Env, StringComparer.OrdinalIgnoreCase),
+            KeepAwakeEnvironment = new EnvironmentVariables(context.Config.Hosts.SettingsFor(host).Env),
 
             // Said with what inspection did there, so how long a host took to wake is seen beside the window
             // it was given.
@@ -376,11 +399,18 @@ public sealed class HostInspector(
 
             return prepared;
         }
-        catch (HarnessException ex) when (HostConnector.Unreached(ex) is { } reason)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostConnector.Unreached(ex) is { } reason)
         {
             // Its transport stopped starting part way through: this host cannot take legs, and the
             // others are still measured.
             return found with { Reason = reason };
+        }
+        catch (ProgramStartException ex)
+        {
+            // A program of the host's own no command line sent there carries as its program - its dotnet off the PATH at
+            // a path holding a space - refused before anything was sent, saying why and where to move it: this host
+            // cannot take legs, and the others are still measured.
+            return found with { Reason = ex.Message };
         }
     }
 
@@ -547,7 +577,7 @@ public sealed class HostInspector(
         // kind of host. They are usually not on the PATH of a command run over ssh or with wsl.exe
         // --exec, which reads no login profile, so the path is spelt out.
         var toolPath = ToolPackage.PathFromHome(windowsHost, connection.Shell);
-        var shownTool = $"~/{toolPath.Replace('\\', '/')}";
+        var shownTool = ToolPackage.ShownFromHome(windowsHost);
 
         // Carried so the host marks where its own answer begins: an inspection that fails quotes what the
         // host said into this host's reason, and unmarked that quotation is whatever reached its streams ahead of
@@ -580,7 +610,7 @@ public sealed class HostInspector(
             answer = await RunAsync(connection, toolPath, [HostAgentProtocol.CommandName], cancellationToken, HostAgentProtocol.Input(request), holdOpen: true)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (HostConnector.Unreached(ex) is { } unreached)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostConnector.Unreached(ex) is { } unreached)
         {
             // Its transport stopped starting: said as coming after whatever bringing it here took, as any other stop is.
             return Stopped(unread, unreached);
@@ -589,10 +619,15 @@ public sealed class HostInspector(
         // From the host's own marker on, on each stream, before any of this is quoted or read: a host that
         // never reached its agent wrote no marker, and then the whole of what it said is all there is to go
         // on. A profile that prints a '{' would otherwise be read as the start of the answer, too.
+        var served = HostAgentProtocol.SinceServing(answer.StandardError, nonce);
+
         answer = answer with
         {
             StandardOutput = HostAgentProtocol.SinceServing(answer.StandardOutput, nonce),
-            StandardError = HostAgentProtocol.SinceServing(answer.StandardError, nonce),
+            StandardError = served,
+
+            // What a call made before this one said is ahead of the marker as the shell's words are.
+            EarlierError = served.Length < answer.StandardError.Length ? string.Empty : answer.EarlierError,
         };
 
         if (!answer.Succeeded)
@@ -639,9 +674,15 @@ public sealed class HostInspector(
         {
             info = JsonSerializer.Deserialize<HostAgentInfo>(document, HostAgentProtocol.JsonOptions);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
-            return Stopped(read, $"{ToolPackage.Id} at {shownTool} answered in a form this build cannot read: {ex.Message}");
+            // A shape the serializer refuses, or a member its record refuses as it is set - a room measured below none
+            // among them (RoomReading.Measured) - alike: an answer no build of this tool gives. The serializer's refusal
+            // is said with where it stands in the answer as a file's refusal is (JsonRefusal), '$.programs[0]'; a record's
+            // own says what it refused by its own words alone, the member and the count it names.
+            return Stopped(
+                read,
+                $"{ToolPackage.Id} at {shownTool} answered in a form this build cannot read: {(ex is JsonException json ? Json.JsonRefusal.Said(json) : ex.Message)}");
         }
 
         return info is null
@@ -669,8 +710,8 @@ public sealed class HostInspector(
                     Programs = [.. look.Programs.Select(location => Said(location, connection))],
                     Unestablished = Said(look.Unestablished, connection),
                 })],
-                SpaceUnmeasured = Said(info.SpaceUnmeasured, connection),
-                Builds = [.. info.Builds.Select(room => room with { Unmeasured = Said(room.Unmeasured, connection) })],
+                Space = info.Space is { } space ? Said(space, connection) : null,
+                Builds = [.. info.Builds.Select(room => room with { Room = Said(room.Room, connection) })],
 
                 // A WSL distribution runs on this machine, which admits its heavy legs by its own settings file: the
                 // distribution's is another machine's to them.
@@ -751,22 +792,20 @@ public sealed class HostInspector(
     {
         var sdk = $"the .NET {ToolPackage.MinimumSdkMajor} SDK";
 
-        if (dotnet is null or { Found: ProgramFound.Unreadable })
+        if (dotnet is not { There: true })
         {
-            // The search's own reason where it has one: the host answered, and the search could not
-            // look where it was told to, which running again does not change. A host that did not
+            // Asked of the look as every reader of one that started nothing asks it (ProgramLocation.Unstarted): none there
+            // only where it found none, and otherwise the search's own reason where it has one - the host answered, and the
+            // search could not look where it was told to, which running again does not change. A host that did not
             // answer leaves no reason, and running again may well change that.
             var located = dotnet ?? new ProgramLocation(DotnetProgram, ProgramFound.Unreadable);
 
-            return $"whether {sdk} is installed there could not be established: {located.WhyUnestablished()}"
-                + (located.Reason is null ? $"; run again once it does, and see '{ToolPackage.Id} legs' for what answered" : string.Empty);
-        }
-
-        if (dotnet.Found == ProgramFound.Nowhere)
-        {
-            return $"{sdk} is not installed there: 'dotnet' is neither on the PATH of a command run without a login "
-                + $"shell nor in any of the directories an installer uses; install it there, or run "
-                + $"'{ToolPackage.Id} {ToolProvisionService.CommandName}'";
+            return located.Unstarted(
+                $"{sdk} is not installed there: 'dotnet' is neither on the PATH of a command run without a login "
+                    + $"shell nor in any of the directories an installer uses; install it there, or run "
+                    + $"'{ToolPackage.Id} {ToolProvisionService.CommandName}'",
+                why => $"whether {sdk} is installed there could not be established: {why}"
+                    + (located.Reason is null ? $"; run again once it does, and see '{ToolPackage.Id} legs' for what answered" : string.Empty));
         }
 
         // Reached only when dotnet was found and then would not run: a partial install, a broken
@@ -811,6 +850,10 @@ public sealed class HostInspector(
     /// <summary><paramref name="text"/>, which the host said, under the name the configuration declares; nothing where it said nothing.</summary>
     private static string? Said(string? text, HostConnection connection) => text is null ? null : HostProbes.AsConfigured(text, connection);
 
+    /// <summary><paramref name="room"/>, why it could not be measured - what the host said - under the name the configuration declares.</summary>
+    private static RoomReading Said(RoomReading room, HostConnection connection)
+        => room is RoomReading.Unmeasured { Why: var why } ? new RoomReading.Unmeasured(Said(why, connection)!) : room;
+
     /// <summary><paramref name="location"/>, with what the host said of it - why it is held, what a copy printed - under the name the configuration declares.</summary>
     private static ProgramLocation Said(ProgramLocation location, HostConnection connection) => location with
     {
@@ -819,7 +862,13 @@ public sealed class HostInspector(
         PassedOver = location.PassedOver is { } first ? first with { Problem = Said(first.Problem, connection) } : null,
     };
 
-    /// <summary>What the DssHarness on a host said about it, recorded in the report.</summary>
+    /// <summary>
+    /// What the DssHarness on a host said about it, recorded in the report - each room it read told as it was told, but a
+    /// place the walk of a path it measured the room at could not see past, which it carries (<see cref="UntoldPlace"/>),
+    /// raised here, naming the place, as this machine's own walk raises it (<see cref="RoomReading.ToldOrRaised"/>): the
+    /// one way an answer's rooms become the report's, so no reader of a report meets a room that tells nothing.
+    /// </summary>
+    /// <exception cref="UntoldPathException">The host's room could not be told past a place, which is named.</exception>
     private static HostReport Answered(HostReport found, HostAgentInfo info, HostSession? session) => found with
     {
         Os = info.Os,
@@ -836,9 +885,11 @@ public sealed class HostInspector(
             .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal),
         ProgramDirectories = new Processes.ProgramDirectories(info.RaisedDirectories, info.AppendedDirectories),
         InDeveloperEnvironments = info.InDeveloperEnvironments,
-        Space = info.Space,
-        SpaceUnmeasured = info.SpaceUnmeasured,
-        Builds = info.Builds,
+
+        // Its own room first, then each build directory's, in the order they were asked: the first untold is raised.
+        Space = info.Space?.ToldOrRaised(),
+        Builds = [.. info.Builds.Select(build => new ReportedBuildRoom(build.Path, build.Exists, build.RecordedBytes, build.Room.ToldOrRaised()))],
+        Held = info.Held,
         MachineSettings = info.MachineSettings,
         Session = session,
     };

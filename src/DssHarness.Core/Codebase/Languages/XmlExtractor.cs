@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using System.Xml;
+using DssHarness.Core.Build;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Codebase.Languages;
@@ -21,9 +22,10 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>x:Class</c> makes the root a <c>type</c> marked a part of that C# type, which the linker joins
 /// to it, and each element it names by <c>x:Name</c> a field of that type, of the element's type, as the build generates
 /// one - which its code-behind reaches by the field's name, as it reaches any field of its own. Every element is read,
-/// however deep; a file with a DTD is refused, nothing in it read but the files its DTD names, none of which is opened;
-/// where a file stops reading as XML, what was read before is kept and the line it stops at is marked dynamic, with the
-/// reader's reason.
+/// however deep; a <c>.props</c> or <c>.targets</c> as MSBuild reads it, a DTD of it read past
+/// (<see cref="MSBuildXml"/>), and any other file with a DTD is refused, nothing in it read but the files its DTD names,
+/// none of which is opened; where a file stops reading as XML, what was read before is kept and the line it stops at is
+/// marked dynamic, with the reader's reason.
 /// </summary>
 public sealed class XmlExtractor : ICodeGraphExtractor
 {
@@ -43,7 +45,35 @@ public sealed class XmlExtractor : ICodeGraphExtractor
     public string Language => "xml";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    /// <remarks>A <c>.props</c> or <c>.targets</c>'s <c>Using</c> item's names, read as C# reads a using directive's (<see cref="MsbuildItems"/>); every other XML file writes none.</remarks>
+    public IReadOnlyList<string> NamesReadBy(string path) => KindOf(path) == XmlKind.Build ? [UsingNames.CSharp.Language] : [];
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A <c>.props</c> or a <c>.targets</c>'s keys - each a child of a <c>PropertyGroup</c>, a property - by MSBuild's rule, without
+    /// regard to case (<see cref="MsbuildItems.OfBuildFile"/>); every other file's names as they are written.
+    /// </remarks>
+    public NameCase NameCaseOf(string path, CodeText? text = null) => KindOf(path) == XmlKind.Build ? MsbuildItems.OfBuildFile : NameCase.Exact;
+
+    /// <summary>The kind of XML file the file at <paramref name="path"/> is, by its extension.</summary>
+    /// <param name="path">The file's path.</param>
+    private static XmlKind KindOf(string path)
+    {
+        var name = CodeGraphIds.FileName(path);
+        return name[Math.Max(name.LastIndexOf('.'), 0)..].ToLowerInvariant() switch
+        {
+            ".props" or ".targets" => XmlKind.Build,
+            ".resx" => XmlKind.Resources,
+            ".xaml" or ".axaml" => XmlKind.View,
+            ".config" => XmlKind.Configuration,
+            ".nuspec" => XmlKind.Package,
+            ".wxs" or ".wxi" => XmlKind.Installer,
+            _ => XmlKind.Data,
+        };
+    }
+
+    /// <inheritdoc/>
+    public int Version => 7;
 
     /// <summary>
     /// The names PHPUnit looks for its configuration by, in the order it looks: what it loads before any test - its
@@ -64,8 +94,9 @@ public sealed class XmlExtractor : ICodeGraphExtractor
         "XML data files (.xml, .config, .props, .targets, .resx, .xaml, .axaml, .manifest, .nuspec, .xsd, .xsl, .xslt, .rng, .wsdl, .wxs, .wxi, and PHPUnit's phpunit.xml.dist), every element however deep: the root element as a section, each element with a name, key, id or x:Name attribute as an element node named by its path and that attribute, a .resx's data name=, a .props or .targets's PropertyGroup children and a .config's appSettings <add key> and connectionStrings <add name> as keys named by the key they are (appSettings.Timeout, connectionStrings.Main, a key holding a dot quoted in brackets: appSettings[\"Serilog.MinimumLevel\"]), their value or connection string as the summary, a .xaml or .axaml root's x:Class as a part of that C# type, and each element the view names by x:Name as a field of that type, of the element's type, which its code-behind reaches by the field's name; and each reference its format defines as an import of the file it names: an xi:include's href, a schema's include, import, redefine and override, a WSDL's import and include, an XSLT's import, include and import-schema, a RELAX NG include and externalRef, a phpunit element's bootstrap, the schemas xsi:schemaLocation and xsi:noNamespaceSchemaLocation give, an xml-stylesheet instruction's href, the files a DTD names itself and its entities by, a .config's configSource and appSettings file=, and the file a .resx keeps a resource in (ResXFileRef); a .props or .targets's Import Project= and what its items take in, as a project's, of what it names from its own directory; what each source a .nuspec's file src= lists matches; and as paths looked for anywhere, since only a build knows where they begin, a .nuspec source past a $...$ it begins with, what begins with a / and has an extension, a view's Source, ImageSource, UriSource, StartupUri, NavigateUri and Icon (pack:, ms-appx: and avares: addresses among them, one in an assembly it names also below a folder of that name), and a .wxs or .wxi's Source, SourceFile and <?include ?>, what a $(...), a !(...) or a nuspec's $...$ writes any text",
         [
             ("msbuild-files", "MSBuild projects and solutions (.csproj, .slnx), which the msbuild extractor reads"),
-            new CodeGraphLimit("dtd", "a file with a DTD: refused, nothing in it read but the files the DTD names, which are never opened, the line of the DTD marked dynamic") { Signs = [RefusedDtd] },
-            new CodeGraphLimit("broken-xml", "what follows the point a file stops reading as XML, a line its extract marks dynamic with the reader's reason - in PHPUnit's configuration (phpunit.xml, phpunit.dist.xml, phpunit.xml.dist) a doubt of every change below its project, for what it has PHPUnit load first may be among it") { Signs = [DataNodes.Stop] },
+            new CodeGraphLimit("dtd", "a file with a DTD, but a .props or a .targets, whose DTD is read past as MSBuild reads past it: refused, nothing in it read but the files the DTD names, which are never opened, the line of the DTD marked dynamic") { Signs = [RefusedDtd] },
+            new CodeGraphLimit("unseen-usings", "a .props or .targets's Using item whose namespace, type or alias needs a value the reader does not read, or whose names the tree's C# reading reads where it cannot be had - said with its why: what every C# file of the projects that import it imports is not told") { Signs = [MsbuildItems.UnseenUsing] },
+            new CodeGraphLimit("broken-xml", "what follows the point a file stops reading as XML, a line its extract marks dynamic with the reader's reason") { Signs = [DataNodes.Stop] },
             ("unnamed-elements", "an attribute named otherwise than name, key, id or x:Name, and an element with none of them: no node of its own, its lines its parent's"),
             ("other-keys", "a key that is no .resx's data, .props's property or .config's appSettings or connectionStrings entry - an <add key> of a custom configuration section among them: an element node, which the keys' join does not reach"),
             ("xaml-names", "an element a XAML view names by Name alone, without the x: prefix, and an x:Name of a view with no x:Class: an element node, which no code reaches"),
@@ -74,28 +105,25 @@ public sealed class XmlExtractor : ICodeGraphExtractor
         ]);
 
     /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Markup(input.Text);
+    }
+
+    /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
 
         var lines = input.Lines;
         var name = CodeGraphIds.FileName(input.Path);
-        var kind = name[Math.Max(name.LastIndexOf('.'), 0)..].ToLowerInvariant() switch
-        {
-            ".props" or ".targets" => XmlKind.Build,
-            ".resx" => XmlKind.Resources,
-            ".xaml" or ".axaml" => XmlKind.View,
-            ".config" => XmlKind.Configuration,
-            ".nuspec" => XmlKind.Package,
-            ".wxs" or ".wxi" => XmlKind.Installer,
-            _ => XmlKind.Data,
-        };
+        var kind = KindOf(input.Path);
         var nodes = new DataNodes(Language, input.Path, lines.Count);
         var links = new FileLinks(input.Path, lines.Count);
         var references = new XmlReferences(kind, links);
         var files = new ProjectFiles(input.Path, lines.Count);
-        var items = kind == XmlKind.Build ? new MsbuildItems(input.Path, project: false, files) : null;
-        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, IgnoreComments = true };
+        var items = kind == XmlKind.Build ? new MsbuildItems(input.Path, project: false, files, input.Names) : null;
         var stack = new Stack<Frame>();
 
         // What an element is known to be once it is read whole, or as far as the file is: its last line, and the file its
@@ -115,7 +143,9 @@ public sealed class XmlExtractor : ICodeGraphExtractor
 
         try
         {
-            using var reader = XmlReader.Create(input.Text.Reader(), settings);
+            using var reader = kind == XmlKind.Build
+                ? MSBuildXml.Reader(input.Text.Reader())
+                : XmlReader.Create(input.Text.Reader(), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, IgnoreComments = true });
             var at = (IXmlLineInfo)reader;
 
             for (var more = reader.Read(); more;)
@@ -181,11 +211,11 @@ public sealed class XmlExtractor : ICodeGraphExtractor
         {
             // What follows the first fault is not read: the file is graphed as far as it parses, and its extract says where
             // it stopped, so a reference missing after it is never taken for one the file does not make.
-            var stopped = Stopped(ex, lines, refusesDtd: true);
+            var stopped = Stopped(ex, lines, refusesDtd: kind != XmlKind.Build);
             var declared = stopped.Kind == RefusedDtd ? Declared(lines) : null;
 
             // What PHPUnit's configuration has it load past that - its bootstrap among it - may be any file of its project.
-            nodes.Stopped(declared?.Line ?? ex.LineNumber, stopped.Why, stopped.Kind, projectWide: PhpUnitConfigurations.Contains(name, StringComparer.OrdinalIgnoreCase));
+            nodes.Stopped(declared?.Line ?? ex.LineNumber, stopped.Why, stopped.Kind);
 
             if (declared is { } at)
             {
@@ -204,10 +234,14 @@ public sealed class XmlExtractor : ICodeGraphExtractor
 
         return new FileExtract([.. nodes.Nodes])
         {
-            Imports = [.. files.Imports, .. links.Imports],
+            Imports = [.. files.Imports, .. links.Imports, .. items?.Usings ?? []],
             Paths = links.Paths,
             Items = files.Items,
-            Dynamic = nodes.Dynamic,
+            Dynamic = [.. nodes.Dynamic, .. files.Doubts],
+            Generates = items?.Generates,
+            Analyzers = items?.Analyzers,
+            SaysOfCode = items?.SaysOfCode ?? false,
+            ProjectsUnseen = items?.ProjectsUnseen ?? false,
         };
     }
 

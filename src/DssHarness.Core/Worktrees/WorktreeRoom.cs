@@ -26,6 +26,7 @@ public static class WorktreeRoom
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="reserve">The reserve to count in place of the configured one, which asks what another would come to.</param>
     /// <remarks>
     /// The build directory is counted here rather than folded into the reserve, because the harness knows every
     /// variant's name and the reserve could only guess at one: when build directories came to be keyed by variant, a
@@ -35,7 +36,7 @@ public static class WorktreeRoom
     /// whatever its os says. Every such leg is counted, whichever step names it, for a worktree is made before anything
     /// says which legs its work will build.
     /// </remarks>
-    public static int ForBuilds(HarnessConfig config, string platformKey)
+    public static int ForBuilds(HarnessConfig config, string platformKey, int? reserve = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(platformKey);
@@ -48,7 +49,7 @@ public static class WorktreeRoom
 
         // A separator between 'build' and the variant, and one after the variant. The one before 'build' joins the tree
         // to what lies below it, which the budget counts itself.
-        return longest < 0 ? 0 : VariantKey.BuildRootName.Length + longest + 2 + config.Worktrees.PathBudgetReserve;
+        return longest < 0 ? 0 : VariantKey.BuildRootName.Length + longest + 2 + (reserve ?? config.Worktrees.PathBudgetReserve);
     }
 
     /// <summary>

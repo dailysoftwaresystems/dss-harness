@@ -11,10 +11,15 @@ The record of each class so far, as the last report gave it:
 
 {implement.latest.closure}
 
+Each search and measurement it cites is the engine's own record of the call. What the engine could not tell of its
+searches - whether they looked for the class at all - is yours to judge:
+
+{run.itemUntold}
+
 A finding of yours that is another instance of a class the item closes - the same data decided again somewhere the
-change or its class's sites reach - is not a new defect: class it `reopened`, and name the class id in `reopens`,
-exactly as the classes or the record above name it. Every other finding is `introduced`, a defect the diff made. Where
-the item declares no class, every finding of yours is `introduced`, and `reopens` is empty. A `reopens` that names no
+change or its class's sites reach - is not a new defect: name the class id in `reopens`,
+exactly as the classes or the record above name it. Every other finding is a defect the diff made, and leaves `reopens`
+out. A `reopens` that names no
 class of the item's, or a severity off the schema's scale, is sent back to you to answer again.
 
 ## The item
@@ -52,20 +57,24 @@ read in full that reaches no test, with what it reached:
 
 These are for the `tests` aspect to judge: each change that reaches no test, beside changes that reach one, and the
 item's reason where it gives one. Where such a change reaches code a test reads, or adds a behaviour no test pins, that
-is a `tests` finding naming in its `tests` the tests the item should run, each a unit as every leg's runner takes it
-after its filter option: the engine runs each for the item and at the gate. Other aspects leave them; any finding may
+is a `tests` finding naming in its `tests` the tests the item should run, each a unit's or a test's name exactly as a leg's runner lists it - never a pattern: the
+engine finds each in each leg's listing and runs it for the item and at the gate; one no listing holds runs nowhere. Other aspects leave them; any finding may
 name tests all the same, and they run.
 
 ## The change
 
-It is what this run changed under the item's paths since commit `{input.orient.startCommit}`, folded and committed in
+The item is what this run changed under its paths since commit `{input.orient.startCommit}`, folded and committed in
 the main tree, as your tree holds it - the main tree's `HEAD` as your step started: `git_history` shows it, its `diff`
-from `{input.orient.startCommit}` to `HEAD` with the item's paths in `paths`. In a later round or a repair it can also hold earlier work in the same paths: report on that
+from the commit whose `id` is `{input.orient.startCommit}` to the `ref` `HEAD`, with the item's paths in `paths`. In a later round or a repair it can also hold earlier work in the same paths: report on that
 only where this item's instructions or definition of done concern it. Read the code around it in the main tree too; a
 change is right or wrong in its surroundings.
 
-This is round {iteration} of the review of this item. You are told nothing of earlier rounds but what its builder
-declined, below: review what is there now.
+This is round {iteration} of the review of this item. What of it you read:
+
+{run.toReview}
+
+Of earlier rounds you are told nothing else but what its builder declined, below. Where you read what changed since your
+aspect last read it, the `correctness` aspect reads the failure handling the rework added too: no other may be asked for it.
 
 ## What its builder declined
 
@@ -76,12 +85,18 @@ wrong, with its reason. In the first round the list is empty. For each entry of 
 code. Where it holds, the decline stands: do not report that finding again. Where it does not hold, report the finding
 again, and say in its text why the reason does not hold. Entries of other aspects are not yours.
 
+## What its builder says does not hold
+
+{implement.latest.done}
+
+Each is a statement of the item's definition of done its builder could not make hold, with why; an empty list is its
+word that every one holds. It is the `correctness` aspect's to judge.
+
 ## What to return
 
-Whether the change has anything of your aspect, and each finding: your aspect, the file and line, what goes wrong and
-in which case, what would put it right, how much it matters, whether it is in production code, and its class -
-introduced, a defect the diff made, or reopened, another instance of a class the item closes, with the class id in
-`reopens` - and in `tests` the tests the item should run that it is about, none where it names none. A statement of the
+Each finding: your aspect, the file and line, what goes wrong and
+in which case, what would put it right, how much it matters, whether it is in production code, the class it reopens in
+`reopens`, where it does, and in `tests` the tests the item should run that it is about, none where it names none. A statement of the
 item's definition of done that the change does not hold is a `correctness` finding; other aspects leave it.
 
 Report what you confirmed in the code. An empty list is the answer for a change with nothing wrong in your aspect.

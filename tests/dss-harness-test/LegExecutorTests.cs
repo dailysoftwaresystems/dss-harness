@@ -1,5 +1,8 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 
 namespace DssHarness.Tests;
 
@@ -280,6 +283,30 @@ public sealed class LegExecutorTests
         Assert.Empty(ledger.Entries);
     }
 
+    /// <summary>
+    /// Legs that resolve to one build directory are said as a list, with the word their count reads - both and neither of
+    /// two, all and no of three - so the refusal never says neither of three legs.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "Selected legs share a build directory, so neither result would describe its own leg: a and b both build in '{0}'")]
+    [InlineData(3, "Selected legs share a build directory, so no result would describe its own leg: a, b and c all build in '{0}'")]
+    public async Task LegsResolvingToOneBuildDirectory_AreSaidByTheirCount(int count, string expected)
+    {
+        var factory = new HarnessFactory();
+        var directory = Path.Combine(Path.GetTempPath(), "build", "shared");
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [.. new[] { "a", "b", "c" }.Take(count).Select(name => Leg(name) with { BuildDirectory = directory })],
+                RunLeg = (leg, _) => Task.FromResult<LegEntry?>(Passed(leg)),
+            },
+            new LegLedger(factory.Output, "test"),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(string.Format(System.Globalization.CultureInfo.InvariantCulture, expected, directory), refusal.Message);
+    }
+
     [Fact]
     public async Task TheSameBuildDirectoryOnTwoHosts_IsNotACollision()
     {
@@ -366,6 +393,38 @@ public sealed class LegExecutorTests
         Assert.DoesNotContain('\0', said);
     }
 
+    /// <summary>
+    /// A copy of a leg's tree refused for what stood in its way (<see cref="Core.Sync.SyncRefusals.Unmade"/>) ends the run in
+    /// its own code, 13, that refusal raised whole: no leg of it is run, and none is reported failed, for a leg's failure is
+    /// its wrapped command's alone. Red where such a copy left its legs failed (20).
+    /// </summary>
+    [Fact]
+    public async Task ACopyRefusedForWhatStoodInItsWay_EndsTheRun_NeverALegsFailure()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var refusal = Core.Sync.SyncRefusals.Unmade("'/repo/.git' is a link, which a sync never goes through. Remove what is there, then run again.");
+        var ran = new List<string>();
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("wsl") with { TreeKey = "wsl Ubuntu:/repo" }],
+                SyncTree = (_, _) => Task.FromException(refusal),
+                RunLeg = (leg, _) =>
+                {
+                    ran.Add(leg.Name);
+                    return Task.FromResult<LegEntry?>(Passed(leg));
+                },
+            },
+            ledger,
+            TestContext.Current.CancellationToken));
+
+        Assert.Same(refusal, raised);
+        Assert.Equal(HarnessExit.Refused, raised.ExitCode);
+        Assert.Empty(ran);
+    }
+
     [Fact]
     public async Task ALegThatReachesNoVerdict_IsPoisonedRatherThanDropped()
     {
@@ -444,6 +503,644 @@ public sealed class LegExecutorTests
         Assert.Equal("3 arm(s): 2 passed, 1 stopped", ledger.Entries.Single(entry => entry.Leg == "swept").Detail);
     }
 
+    /// <summary>
+    /// Every end the legs end the run with is said, once each, in the order the legs were selected: two legs' ends of other
+    /// words both, in the code of the first - a refusal of the run; the end two legs of one host met alike once, the two named
+    /// together where the first met it; and the one two legs were given by the sync they shared once, as it came. Red where the
+    /// legs are awaited together alone - the second cause is said by nothing - or a host's one cause is said once per leg.
+    /// </summary>
+    [Fact]
+    public async Task EveryEndTheLegsEndTheRunWith_IsSaidOnce_InTheOrderTheLegsWereSelected()
+    {
+        var factory = new HarnessFactory();
+        var sync = new HarnessException(HarnessExit.Refused, "the copy could not be placed");
+        var ends = new Dictionary<string, HarnessException>(StringComparer.Ordinal)
+        {
+            ["pi"] = Of("pi", HarnessExit.Refused, "the lock there does not read", "pi"),
+            ["mac"] = Of("mac", HarnessExit.ConfigInvalid, "its copy holds no configuration", "mac"),
+            ["again"] = Of("pi", HarnessExit.Refused, "the lock there does not read", "again"),
+            ["other"] = Of("pi", HarnessExit.Refused, "a place there could not be told", "other"),
+            ["one"] = sync,
+            ["two"] = sync,
+        };
+
+        static HarnessException Of(string host, int code, string words, string leg)
+            => KnownCauses.EndOfAHostsRun(new HostsEnd(HostId.Ssh(host).ToString(), "clean", code, words, [leg]))!;
+
+        Task<HarnessException> RaisedAsync(params string[] names) => Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [.. names.Select(name => Leg(name))],
+                RunLeg = (leg, _) => Task.FromResult<LegEntry?>(Passed(leg) with { Verdict = LegVerdict.Stopped, EndsTheRun = ends[leg.Name] }),
+            },
+            new LegLedger(factory.Output, "clean"),
+            TestContext.Current.CancellationToken));
+
+        var each = await RaisedAsync("pi", "mac", "again", "other");
+        var alike = await RaisedAsync("pi", "again");
+
+        Assert.Equal(
+            (HarnessExit.Refused, "ssh pi refused 'clean' for legs 'pi' and 'again': the lock there does not read. "
+                + "Then, met beside it: ssh mac refused 'clean' for leg 'mac': its copy holds no configuration. "
+                + "Then, met beside it: ssh pi refused 'clean' for leg 'other': a place there could not be told."),
+            (each.ExitCode, each.Message));
+        Assert.Equal((HarnessExit.Refused, "ssh pi refused 'clean' for legs 'pi' and 'again': the lock there does not read"), (alike.ExitCode, alike.Message));
+        Assert.Same(ends["pi"], await RaisedAsync("pi"));
+        Assert.Same(sync, await RaisedAsync("one", "two"));
+    }
+
+    /// <summary>
+    /// The end one host met alike for legs started there another number of times each is said once, every leg named, and the
+    /// starts that failed before it said of the legs they were for: together where they said the same, apart where they did
+    /// not, and of no leg started once. Red where a leg's restarts are part of what tells its end from another's, or are said
+    /// of every leg named.
+    /// </summary>
+    [Fact]
+    public void TheEndOneHostMetForLegsStartedAgain_IsSaidOnce_WithTheStartsOfEachLeg()
+    {
+        var once = HostRestarts.None.Then("one");
+        var twice = once.Then("two");
+
+        Exception Ended(string leg, HostRestarts starts)
+        {
+            var end = KnownCauses.EndOfAHostsRun(new HostsEnd("ssh pi", "clean", HarnessExit.Refused, "the lock there does not read", [leg]))!;
+
+            return starts.On(end) ?? end;
+        }
+
+        var raised = Assert.IsType<HarnessException>(KnownCauses.EndsOfTheRun(
+            [Ended("a", once), Ended("b", HostRestarts.None), Ended("c", twice), Ended("d", once)]));
+
+        Assert.Equal(
+            (HarnessExit.Refused, "ssh pi refused 'clean' for legs 'a', 'b', 'c' and 'd': the lock there does not read "
+                + "(legs 'a' and 'd' retried once: one; leg 'c' retried twice: one; two)"),
+            (raised.ExitCode, raised.Message));
+        Assert.Equal("ssh pi refused 'clean' for leg 'c': the lock there does not read (retried twice: one; two)", Ended("c", twice).Message);
+
+        // One group alone retried, beside a leg that was not, names its legs: never said as if every leg was retried.
+        var alone = Assert.IsType<HarnessException>(KnownCauses.EndsOfTheRun([Ended("a", once), Ended("b", HostRestarts.None)]));
+
+        Assert.Equal("ssh pi refused 'clean' for legs 'a' and 'b': the lock there does not read (leg 'a' retried once: one)", alone.Message);
+    }
+
+    /// <summary>
+    /// A run stopped while its legs met refusals of the run ends as the stop, whichever leg was selected first: the stop once,
+    /// though two legs' own ends each hold it too, then each refusal, the one a host met beside its stop there saying so - and
+    /// the legs left without a line, the two a refusal ended and the one nothing had answered for, are named and kept. Red
+    /// where the first refusal ends the stopped run in its own code, or is raised before the legs left are named, and where
+    /// the stop is said again for the second leg that holds it.
+    /// </summary>
+    [Fact]
+    public async Task AStopMetBesideRefusals_EndsTheRunAsTheStop_SaysEachRefusal_AndNamesTheLegsLeft()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "clean");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var there = new HostsEnd("ssh pi", "clean", HarnessExit.FileFailed, "the lock file there could not be read", ["pi"], Stopped: true);
+        var working = 0;
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("pi"), Leg("here"), Leg("beside"), Leg("endless")],
+                RunLeg = async (leg, token) =>
+                {
+                    // Stopped once every leg works: one the stop met before it began would raise nothing of its own.
+                    if (Interlocked.Increment(ref working) == 4)
+                    {
+                        await stop.CancelAsync();
+                        stopped.SetResult();
+                    }
+
+                    await stopped.Task;
+
+                    return leg.Name switch
+                    {
+                        "pi" => Passed(leg) with { Verdict = LegVerdict.Stopped, EndsTheRun = KnownCauses.EndOfAHostsRun(there) },
+                        "here" => throw KnownCauses.Together(
+                            [new OperationCanceledException(token), new HarnessException(HarnessExit.Refused, "a place here could not be told")]),
+                        "beside" => throw KnownCauses.Together(
+                            [new OperationCanceledException(token), new HarnessException(HarnessExit.Refused, "a lock here does not read")]),
+                        _ => throw new OperationCanceledException(token),
+                    };
+                },
+            },
+            ledger,
+            stop.Token));
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, "Interrupted before completion. Then, met beside it: a place here could not be told. "
+                + "Then, met beside it: a lock here does not read. "
+                + "Then, met beside it: ssh pi ended 'clean' for leg 'pi', as it was stopped there: the lock file there could not be read."),
+            (raised.ExitCode, raised.Message));
+        Assert.Equal(["pi"], ledger.Entries.Select(entry => entry.Leg));
+        Assert.Equal(["here", "beside", "endless"], ledger.Unfinished);
+        Assert.Contains("The run was interrupted; 3 leg(s) reached no verdict: here, beside, endless", factory.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run stopped while one leg met a refusal of the run, and no leg's own end is the stop, ends as the stop all the same.
+    /// Red where the executor raises the refusal alone: the stopped run ends in the refusal's code, the stop said by nothing.
+    /// </summary>
+    [Fact]
+    public async Task AStopThatNoLegRaised_BesideARefusal_StillEndsTheRun()
+    {
+        var factory = new HarnessFactory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("only")],
+                RunLeg = async (_, _) =>
+                {
+                    await stop.CancelAsync();
+                    throw new HarnessException(HarnessExit.Refused, "the lock here does not read");
+                },
+            },
+            new LegLedger(factory.Output, "clean"),
+            stop.Token));
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, "Interrupted before completion. Then, met beside it: the lock here does not read."),
+            (raised.ExitCode, raised.Message));
+    }
+
+    /// <summary>
+    /// A leg whose work met a path whose destination could not be told refuses the run, naming the place the walk could not
+    /// see past: the harness could not run there, which is neither the leg failing nor a defect - never poisoned, and no
+    /// verdict of the leg's that says otherwise. The refusal carries the place itself (HarnessException.Untold), raised for
+    /// the bare path by the one owner of a refusal of the run (KnownCauses.RefusalOfTheRun), so whoever reads the run's end
+    /// finds the place, never only its words. Red where the refusal made for a bare untold path leaves the place out.
+    /// </summary>
+    [Fact]
+    public async Task ALegThatMetAnUntoldPath_RefusesTheRun_NamingThePlace_NeverPoisoned()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/tree/.legs/locked/x", "/tree/.legs/locked", "is a directory this process may not look in");
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("locked")],
+                RunLeg = (_, _) => throw untold,
+            },
+            ledger,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.Refused, raised.ExitCode);
+        Assert.Equal(
+            "Where '/tree/.legs/locked/x' leads cannot be told past '/tree/.legs/locked', which is a directory this process may not look in: "
+                + "a name past it may be a link that leads anywhere, so nothing was done through that path; let this user look there, or use "
+                + "a path that does not pass it.",
+            raised.Message);
+        Assert.Same(untold, raised.InnerException);
+        Assert.Same(untold, raised.Untold);
+        Assert.DoesNotContain(ledger.Entries, entry => entry.Verdict == LegVerdict.Poisoned);
+    }
+
+    /// <summary>
+    /// An end a leg's work raised that what it means refuses the run (KnownCauses.Meaning) - a configuration that does not
+    /// load, a place held made once that was removed - is that refusal of the run, as a command it ended would be: the run
+    /// ends in its code, 12 or 13, in its own words, the end kept as its cause, and no line recorded for one fact that is the
+    /// same for every leg - never poisoned, read by the type it was raised as. Red where the one owner of a refusal of the
+    /// run (KnownCauses.RefusalOfTheRun) reads only the types raised as refusals.
+    /// </summary>
+    [Theory]
+    [InlineData("config")]
+    [InlineData("removed")]
+    public async Task AnEndWhoseMeaningRefusesTheRun_RefusesItInThatCode_NeverPoisoned(string end)
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        Exception ending = end == "config"
+            ? new DssHarness.Core.Configuration.ConfigException("config.json: 'defaults.maxParallelLegs' must be a number.")
+            : new PlaceRemovedException("/runs/r1/asks/s1", "/runs/r1/asks/s1/work", new DirectoryNotFoundException("gone"));
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) => throw ending,
+            },
+            ledger,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (end == "config" ? HarnessExit.ConfigInvalid : HarnessExit.Refused, ending.Message),
+            (raised.ExitCode, raised.Message));
+        Assert.Same(ending, raised.InnerException);
+        Assert.Empty(ledger.Entries);
+    }
+
+    /// <summary>
+    /// A leg's end kept beside a place the walk could not see past, met as its set-ups were let go
+    /// (KnownCauses.BesideFailure), reads as that end alone, by its own type - a program that would not start failed, never
+    /// skipped-tool-missing; a heavy program given no slot not-admitted, and a phase's output unread or inputs unwatched
+    /// unmeasured, never poisoned - the place said after its words; its line is recorded, and then the place refuses the
+    /// run (13). Red where the verdict is read from the type the two were raised together as, or where the place no longer
+    /// refuses the run (KnownCauses.KeptBeside, Verdicts.ForFailure, LegExecutor, LegEntry.WithRefusalMet).
+    /// </summary>
+    [Theory]
+    [InlineData("start", "failed")]
+    [InlineData("slot", "not-admitted")]
+    [InlineData("unread", "unmeasured")]
+    [InlineData("unwatched", "unmeasured")]
+    [InlineData("failed", "failed")]
+    public async Task ALegsEndKeptBesideAPlaceMetLettingItGo_ReadsAsThatEndAlone_ThenThePlaceRefusesTheRun(string end, string verdict)
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        Exception ending = end switch
+        {
+            "start" => new DssHarness.Core.Processes.ProgramStartException("build/bench", "'build/bench' could not be started: Exec format error"),
+            "slot" => new ProcessSlotRefusedException("native", "build", "not admitted after 1 minute(s)"),
+            "unread" => new PhaseOutputUnreadException("build.log", "it was written again since"),
+            "unwatched" => InputsUnwatchedException.BySystem(new IOException("the system's limit on watches was reached")),
+            _ => new HarnessException(HarnessExit.CommandFailed, "the leg's own end."),
+        };
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) => throw KnownCauses.BesideFailure(ending, untold),
+            },
+            ledger,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (raised.ExitCode, raised.Message));
+        Assert.Same(untold, raised.Untold);
+
+        var line = Assert.Single(ledger.Entries);
+
+        Assert.Equal(
+            (verdict, KnownCauses.Then(ending.Message, KnownCauses.Refusal(untold).Message), (HarnessException?)null),
+            (Verdicts.Describe(line.Verdict).Display, line.Detail, line.EndsTheRun));
+    }
+
+    /// <summary>
+    /// A refusal of the run a leg's work raised, kept beside a place met as its set-ups were let go, ends the run in the
+    /// refusal's own code - a configuration's 12, never the place's 13 - its words first and the place's after them, the
+    /// place carried, and no line recorded, as a refusal of the run alone ends it (KnownCauses.MeaningAmong,
+    /// KnownCauses.RefusalBegun). Red where the place's code replaces the refusal's.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalOfTheRunKeptBesideAPlaceMetLettingItGo_EndsTheRunInItsOwnCode_ThePlaceSaidAfterIt()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var refused = new HarnessException(HarnessExit.ConfigInvalid, "the leg's runner names no program.");
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) => throw KnownCauses.BesideFailure(refused, untold),
+            },
+            ledger,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, KnownCauses.Then(refused.Message, KnownCauses.Refusal(untold).Message)),
+            (raised.ExitCode, raised.Message));
+        Assert.Same(untold, raised.Untold);
+        Assert.Empty(ledger.Entries);
+    }
+
+    /// <summary>
+    /// A leg's end kept beside a place met as its set-ups were let go, and that kept beside a defect met after it - each
+    /// level an end kept beside what was met - is the defect among them, as the one reader of several things met together
+    /// reads them (KnownCauses.MeaningAmong): recorded poisoned, its first end's own type and words first and each thing met
+    /// said after them in the order met, every line kept, and the run ends 70 by it - never the verdict its first end comes
+    /// to alone, nor refused by the place beside the defect. Red where the line is read from its first end alone
+    /// (Verdicts.ForFailure), or the place refuses the run over the defect (LegEntry.WithRefusalMet).
+    /// </summary>
+    [Theory]
+    [InlineData("start")]
+    [InlineData("slot")]
+    [InlineData("unread")]
+    [InlineData("unwatched")]
+    [InlineData("failed")]
+    public async Task ALegsEndKeptBesideAPlaceThenADefect_IsRecordedPoisoned_AndTheRunEnds70_SayingEach(string end)
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var defect = new InvalidOperationException("the holds' record was disposed.");
+        Exception ending = end switch
+        {
+            "start" => new DssHarness.Core.Processes.ProgramStartException("build/bench", "'build/bench' could not be started: Exec format error"),
+            "slot" => new ProcessSlotRefusedException("native", "build", "not admitted after 1 minute(s)"),
+            "unread" => new PhaseOutputUnreadException("build.log", "it was written again since"),
+            "unwatched" => InputsUnwatchedException.BySystem(new IOException("the system's limit on watches was reached")),
+            _ => new HarnessException(HarnessExit.CommandFailed, "the leg's own end."),
+        };
+
+        var execution = await Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) => throw KnownCauses.BesideFailure(KnownCauses.BesideFailure(ending, untold), defect),
+            },
+            ledger,
+            TestContext.Current.CancellationToken);
+
+        var line = Assert.Single(ledger.Entries);
+
+        Assert.Equal((LegVerdict.Poisoned, (HarnessException?)null), (line.Verdict, line.EndsTheRun));
+        Assert.StartsWith(
+            $"{KnownCauses.Then(KnownCauses.Then($"{ending.GetType().Name}: {ending.Message}", KnownCauses.Refusal(untold).Message), KnownCauses.Meaning(defect).Message)} (this process held ",
+            line.Detail,
+            StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.InternalError, ledger.Build(0).ExitCodeGiven(execution.Cancelled, execution.Unfinished));
+    }
+
+    /// <summary>
+    /// A leg stopped as its set-ups were let go, where letting them go met a place the walk could not see past, reaches no
+    /// verdict: the stop ends the run as a stop does (130), the place said after its words - never a poisoned line read from
+    /// the type the two were raised together as (LegExecutor, KnownCauses.KeptBeside).
+    /// </summary>
+    [Fact]
+    public async Task ALegsStopKeptBesideAPlaceMetLettingItGo_EndsTheRunAsAStop()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        using var stop = new CancellationTokenSource();
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) =>
+                {
+                    stop.Cancel();
+                    throw KnownCauses.BesideFailure(new OperationCanceledException(stop.Token), untold);
+                },
+            },
+            ledger,
+            stop.Token));
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, KnownCauses.Then("Interrupted before completion.", KnownCauses.Refusal(untold).Message)),
+            (raised.ExitCode, raised.Message));
+        Assert.Empty(ledger.Entries);
+    }
+
+    /// <summary>
+    /// A leg stopped, where letting it go met one thing and then another, is still a stop: the end each kept end keeps is
+    /// read back to the first (KnownCauses.FirstEnd), so the run ends as a stop does (130), each thing met said after the
+    /// stop's words in the order met - never a poisoned line read from the stop's words kept beside the first thing met.
+    /// </summary>
+    [Fact]
+    public async Task ALegsStopKeptBesideOneThingMetThenAnother_EndsTheRunAsAStop()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var start = new DssHarness.Core.Processes.ProgramStartException("compose", "'compose' could not be started: No such file or directory");
+        using var stop = new CancellationTokenSource();
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) =>
+                {
+                    stop.Cancel();
+                    throw KnownCauses.BesideFailure(KnownCauses.BesideFailure(new OperationCanceledException(stop.Token), start), untold);
+                },
+            },
+            ledger,
+            stop.Token));
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, KnownCauses.Then(KnownCauses.Then("Interrupted before completion.", start.Message), KnownCauses.Refusal(untold).Message)),
+            (raised.ExitCode, raised.Message));
+        Assert.Empty(ledger.Entries);
+    }
+
+    /// <summary>
+    /// A leg stopped beside a place met letting it go, the two said in other words - a host's restarts said on what ended it
+    /// (HostRestarts.On) - is still a stop: read through those words back to the first end (KnownCauses.FirstEnd), so the
+    /// run ends as a stop does (130) in them - never a poisoned line read from a refusal in the stop's code. Red where the
+    /// first end is read through ends kept beside what was met alone.
+    /// </summary>
+    [Fact]
+    public async Task ALegsStopBesideAPlace_SaidInAHostsRestartsWords_EndsTheRunAsAStop()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var restarts = HostRestarts.None.Then("the host's DssHarness exited 70");
+        using var stop = new CancellationTokenSource();
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) =>
+                {
+                    stop.Cancel();
+                    throw restarts.On(KnownCauses.Beside(new OperationCanceledException(stop.Token), untold))!;
+                },
+            },
+            ledger,
+            stop.Token));
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"{KnownCauses.Then("Interrupted before completion.", KnownCauses.Refusal(untold).Message)} (retried once: the host's DssHarness exited 70)"),
+            (raised.ExitCode, raised.Message));
+        Assert.Empty(ledger.Entries);
+    }
+
+    /// <summary>
+    /// A leg stopped, where letting it go met a defect, is recorded poisoned - the stop's own type and words, the defect said
+    /// after them - and the run ends stopped with every other leg's line: never the two raised on together as a defect, which
+    /// the run's own reading cannot read, so its report and every line were lost to an exit 70 (LegExecutor, Verdicts.Unnamed).
+    /// </summary>
+    [Fact]
+    public async Task ALegsStopKeptBesideADefectMetLettingItGo_IsRecordedPoisoned_AndTheRunEndsStopped()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        using var stop = new CancellationTokenSource();
+
+        var execution = await Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native"), Leg("other")],
+                RunLeg = (leg, _) =>
+                {
+                    if (leg.Name == "other")
+                    {
+                        return Task.FromResult<LegEntry?>(Passed(leg));
+                    }
+
+                    stop.Cancel();
+                    throw KnownCauses.BesideFailure(new OperationCanceledException("the run was stopped.", stop.Token), new InvalidOperationException("the holds' record was disposed."));
+                },
+            },
+            ledger,
+            stop.Token);
+
+        var native = ledger.Entries.Single(entry => entry.Leg == "native");
+
+        Assert.True(execution.Cancelled);
+        Assert.Equal(LegVerdict.Passed, ledger.Entries.Single(entry => entry.Leg == "other").Verdict);
+        Assert.Equal((LegVerdict.Poisoned, (HarnessException?)null), (native.Verdict, native.EndsTheRun));
+        Assert.StartsWith(
+            "OperationCanceledException: the run was stopped. Then, met beside it: Unexpected InvalidOperationException: the holds' record was disposed. (this process held ",
+            native.Detail,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A leg whose work a refusal of the run ended - its configuration refused, or a place the walk could not see past - where
+    /// letting it go met a defect, is recorded poisoned, the refusal's own type and words first and the defect after them,
+    /// every other leg's line kept; and the run ends 70 by that line, the refusal said on it - a defect is never hidden behind
+    /// a refusal or a place (KnownCauses.MeaningAmong). Never the two raised on together as a defect past the run's own
+    /// reading, nor the run refused over the defect (LegExecutor, LegEntry.WithRefusalMet, Verdicts.ForFailure).
+    /// </summary>
+    [Theory]
+    [InlineData("config")]
+    [InlineData("place")]
+    public async Task ARefusalOfTheRunKeptBesideADefectMetLettingItGo_IsRecordedPoisoned_AndTheRunEnds70(string end)
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var defect = new InvalidOperationException("the holds' record was disposed.");
+        Exception ending = end == "config" ? new HarnessException(HarnessExit.ConfigInvalid, "the leg's runner names no program.") : untold;
+
+        var execution = await Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native"), Leg("other")],
+                RunLeg = (leg, _) => leg.Name == "other" ? Task.FromResult<LegEntry?>(Passed(leg)) : throw KnownCauses.BesideFailure(ending, defect),
+            },
+            ledger,
+            TestContext.Current.CancellationToken);
+
+        var native = ledger.Entries.Single(entry => entry.Leg == "native");
+        var said = end == "config"
+            ? "HarnessException: the leg's runner names no program. Then, met beside it: Unexpected InvalidOperationException: the holds' record was disposed. (this process held "
+            : $"UntoldPathException: {untold.Message} Then, met beside it: Unexpected InvalidOperationException: the holds' record was disposed. (this process held ";
+
+        Assert.Equal(LegVerdict.Passed, ledger.Entries.Single(entry => entry.Leg == "other").Verdict);
+        Assert.Equal((LegVerdict.Poisoned, (HarnessException?)null), (native.Verdict, native.EndsTheRun));
+        Assert.StartsWith(said, native.Detail, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.InternalError, ledger.Build(0).ExitCodeGiven(execution.Cancelled, execution.Unfinished));
+    }
+
+    /// <summary>
+    /// A leg's defect beside a place the walk could not see past - its work's defect kept beside a place met letting it go, or,
+    /// as its set-ups raise what letting them go met, the place a down command's ask met first and the defect another's met
+    /// after it (LegSetUps.AroundAsync) - reaches no verdict: it is recorded poisoned by its first end's own type and words, the
+    /// other said after them - never the type the two were raised together as - and the run ends 70 by that line, the place
+    /// said on it, for a defect is never hidden behind a place (KnownCauses.MeaningAmong). Red where the place refuses the run
+    /// over the defect (LegExecutor, Verdicts.Unnamed, LegEntry.WithRefusalMet).
+    /// </summary>
+    [Theory]
+    [InlineData("work")]
+    [InlineData("letting go")]
+    public async Task ALegsDefectBesideAPlace_IsRecordedPoisonedSayingBoth_AndTheRunEnds70(string met)
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var defect = new InvalidOperationException("the phase runner was disposed.");
+
+        var execution = await Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) => throw (met == "work" ? KnownCauses.BesideFailure(defect, untold) : KnownCauses.Together([untold, defect])),
+            },
+            ledger,
+            TestContext.Current.CancellationToken);
+
+        var line = Assert.Single(ledger.Entries);
+        var said = met == "work"
+            ? $"InvalidOperationException: the phase runner was disposed. Then, met beside it: {KnownCauses.Refusal(untold).Message} (this process held "
+            : $"UntoldPathException: {untold.Message} Then, met beside it: Unexpected InvalidOperationException: the phase runner was disposed. (this process held ";
+
+        Assert.Equal((LegVerdict.Poisoned, (HarnessException?)null), (line.Verdict, line.EndsTheRun));
+        Assert.StartsWith(said, line.Detail, StringComparison.Ordinal);
+        Assert.False(execution.Cancelled);
+        Assert.Equal(HarnessExit.InternalError, ledger.Build(0).ExitCodeGiven(execution.Cancelled, execution.Unfinished));
+    }
+
+    /// <summary>
+    /// A defect kept beside a place met letting its leg go, and that kept again beside a second defect met letting more go,
+    /// is recorded poisoned by the first defect's own type and words, each thing met after it said in the order it was met -
+    /// each end it keeps read so in turn, never the type any two were raised together as - and the run ends 70 by it, never
+    /// refused by the place (Verdicts.Unnamed, LegEntry.WithRefusalMet). Red where the end kept is read one level down alone:
+    /// the line said by the type the first two were raised together as.
+    /// </summary>
+    [Fact]
+    public async Task ALegsDefectKeptBesideAPlaceThenADefect_IsRecordedPoisonedByTheFirstDefect_EachMetSaidInTurn()
+    {
+        var factory = new HarnessFactory();
+        var ledger = new LegLedger(factory.Output, "test");
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var then = new InvalidOperationException("the holds' record was disposed.");
+
+        var execution = await Executor(factory).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Leg("native")],
+                RunLeg = (_, _) => throw KnownCauses.BesideFailure(KnownCauses.BesideFailure(new InvalidOperationException("the phase runner was disposed."), untold), then),
+            },
+            ledger,
+            TestContext.Current.CancellationToken);
+
+        var line = Assert.Single(ledger.Entries);
+
+        Assert.Equal(HarnessExit.InternalError, ledger.Build(0).ExitCodeGiven(execution.Cancelled, execution.Unfinished));
+        Assert.Equal((LegVerdict.Poisoned, (HarnessException?)null), (line.Verdict, line.EndsTheRun));
+        Assert.StartsWith(
+            $"InvalidOperationException: the phase runner was disposed. Then, met beside it: {KnownCauses.Refusal(untold).Message} Then, met beside it: "
+                + "Unexpected InvalidOperationException: the holds' record was disposed. (this process held ",
+            line.Detail,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A leg's line kept beside what letting its leg go met ends the run once recorded where that refuses the run - after any
+    /// refusal the line ends the run with already, said beside it, its code kept and the place carried - and is as it was
+    /// where what was met refuses no run, or holds a defect beside the place: a defect is never hidden behind a place
+    /// (KnownCauses.MeaningAmong). Red where the line's own refusal is dropped for the place, a failure that refuses nothing is
+    /// made one, or a place is lifted out of a defect (LegEntry.WithRefusalMet).
+    /// </summary>
+    [Fact]
+    public void ALinesRefusalMetBeside_IsSaidAfterTheRefusalItEndsTheRunWithAlready()
+    {
+        var untold = new UntoldPathException("/state/slots.json", "/state", "is a directory this process may not look in");
+        var own = new HarnessException(HarnessExit.Refused, "the run's own refusal.");
+        var line = new LegEntry { Leg = "native", Verdict = LegVerdict.Stopped, Detail = "3 arm(s): 2 passed, 1 stopped", EndsTheRun = own };
+
+        var both = line.WithRefusalMet(untold).EndsTheRun;
+        var keptBesideADefect = line.WithRefusalMet(KnownCauses.BesideFailure(new InvalidOperationException("the holds' record was disposed."), untold)).EndsTheRun;
+        var alone = (line with { EndsTheRun = null }).WithRefusalMet(untold).EndsTheRun;
+        var unrefusing = line.WithRefusalMet(new HarnessException(HarnessExit.CommandFailed, "a failure that refuses no run."));
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.Then(own.Message, KnownCauses.Refusal(untold).Message), untold),
+            (both?.ExitCode, both?.Message, both?.Untold));
+
+        // A place raised together with a defect refuses nothing: the defect is read by the line, never hidden behind the place.
+        Assert.Same(own, keptBesideADefect);
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (alone?.ExitCode, alone?.Message));
+        Assert.Equal(line, unrefusing);
+        Assert.Same(own, unrefusing.EndsTheRun);
+    }
+
     [Fact]
     public async Task ALegThatThrows_IsPoisoned_AndTheOthersStillReport()
     {
@@ -469,13 +1166,13 @@ public sealed class LegExecutorTests
     }
 
     /// <summary>
-    /// A leg poisoned by an exception says how much memory this process held as it gave the leg up, and how much of that
+    /// A leg the harness ran out of memory in is file-failed, one another exception ended poisoned; each says how much memory this process held as it gave the leg up, and how much of that
     /// was its managed heap: an OutOfMemoryException reads the same for one object too large to make as for a machine with
     /// nothing left, and only what the process held tells the two apart. A leg whose own work reached no verdict, which is
     /// no exception, says nothing of it.
     /// </summary>
     [Fact]
-    public async Task ALegPoisonedByAnException_SaysHowMuchMemoryThisProcessHeld()
+    public async Task ALegAnExceptionEnded_SaysHowMuchMemoryThisProcessHeld()
     {
         var factory = new HarnessFactory();
         var ledger = new LegLedger(factory.Output, "test");
@@ -483,9 +1180,10 @@ public sealed class LegExecutorTests
         var execution = await Executor(factory).RunAsync(
             new LegExecutionRequest
             {
-                Legs = [Leg("flooded"), Leg("silent")],
+                Legs = [Leg("flooded"), Leg("silent"), Leg("broken")],
                 RunLeg = (leg, _) => leg.Name == "flooded"
                     ? throw new OutOfMemoryException("Insufficient memory to continue the execution of the program.")
+                    : leg.Name == "broken" ? throw new InvalidOperationException("a defect")
                     : Task.FromResult<LegEntry?>(null),
             },
             ledger,
@@ -493,9 +1191,12 @@ public sealed class LegExecutorTests
 
         var flooded = execution.Entries.Single(entry => entry.Leg == "flooded");
 
-        Assert.Equal(LegVerdict.Poisoned, flooded.Verdict);
+        var broken = execution.Entries.Single(entry => entry.Leg == "broken");
+
+        Assert.Equal((LegVerdict.FileFailed, LegVerdict.Poisoned), (flooded.Verdict, broken.Verdict));
+        Assert.Matches(@"^InvalidOperationException: a defect \(this process held ", broken.Detail);
         Assert.Matches(
-            @"^OutOfMemoryException: Insufficient memory to continue the execution of the program\. "
+            @"^the harness ran out of memory: .*, then run again\. "
             + @"\(this process held [0-9.]+ (bytes|KiB|MiB|GiB|TiB) as it gave the leg up, [0-9.]+ (bytes|KiB|MiB|GiB|TiB) of it its managed heap\)$",
             flooded.Detail);
         Assert.DoesNotContain("this process held", execution.Entries.Single(entry => entry.Leg == "silent").Detail, StringComparison.Ordinal);

@@ -86,12 +86,42 @@ internal static class GivenText
         int room,
         Func<IReadOnlyList<string>, ShardRun> run,
         (string Around, Func<string, int> Length)? joined = null)
+        => Runs(runner, units, given, text => text, room, run, joined);
+
+    /// <summary>
+    /// <paramref name="units"/> given to their runner as what it is told to test in place of its command's own, each placed
+    /// as it reads it (<see cref="PlacedTarget"/>), as many in each run as fit on a command line by the text each is given
+    /// as, in the order the units are; the ways of one file together, as a runner given names unplaced has them.
+    /// </summary>
+    /// <param name="runner">The runner, as a refusal names it.</param>
+    /// <param name="units">The units, each a file or a test.</param>
+    /// <param name="placed">What the runner is given for a unit, placed (<see cref="RunnerOptions.Placed(string)"/>).</param>
+    /// <param name="room">How much of the line a run's targets may take.</param>
+    /// <param name="run">The run that is given them.</param>
+    /// <exception cref="HarnessException">No command line holds one of them, or those that must run together.</exception>
+    internal static IReadOnlyList<ShardRun> Runs(
+        string runner,
+        IReadOnlyList<TestUnit> units,
+        Func<TestUnit, PlacedTarget> placed,
+        int room,
+        Func<IReadOnlyList<PlacedTarget>, ShardRun> run)
+        => Runs(runner, units, placed, target => target.Text, room, run, joined: null);
+
+    /// <summary>The one dividing of what a runner is given into runs, each measured by its text.</summary>
+    private static IReadOnlyList<ShardRun> Runs<T>(
+        string runner,
+        IReadOnlyList<TestUnit> units,
+        Func<TestUnit, T> given,
+        Func<T, string> text,
+        int room,
+        Func<IReadOnlyList<T>, ShardRun> run,
+        (string Around, Func<string, int> Length)? joined)
     {
         ArgumentNullException.ThrowIfNull(run);
 
         var runs = Divide(
             Whole(units).Select(part => part.Select(given).ToList()),
-            part => part.Sum(joined?.Length ?? LengthOf),
+            part => part.Sum(each => (joined?.Length ?? LengthOf)(text(each))),
             around: joined is { } argument ? LengthOf(argument.Around) : 0,
             out var tooLong,
             room);
@@ -100,7 +130,7 @@ internal static class GivenText
             ? throw new HarnessException(
                 HarnessExit.CommandFailed,
                 $"{runner} is told on its command line what to test, and "
-                + (tooLong!.Count == 1 ? $"'{tooLong[0]}' is" : $"{tooLong.Count} of the files it is to test, which it can be given only together, are")
+                + (tooLong!.Count == 1 ? $"'{text(tooLong[0])}' is" : $"{tooLong.Count} of the files it is to test, which it can be given only together, are")
                 + " longer than one command line holds. Nothing of them was run.")
             : [.. runs.Select(parts => run([.. parts.SelectMany(part => part)]))];
     }

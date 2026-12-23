@@ -64,11 +64,26 @@ public sealed record JUnitCase(
     public bool RanRed => Ran && Red;
 
     /// <summary>
-    /// The class its own <c>class</c> attribute names, as PHPUnit and Pest write it - the class whose dotted form its
-    /// <c>classname</c> is - which says exactly where its <see cref="Id"/> splits into the class and the name, a name that
-    /// holds a dot of its own as much as one that does not; <see langword="null"/> where the report writes none.
+    /// Its <c>name</c> as the report writes it, a dot it holds of its own as much a part of it as any other; behind the names
+    /// of the groups it stands in where Node.js wrote it, whose report holds each group as a suite and in the name only the
+    /// test's own title.
     /// </summary>
-    public string? Owner { get; init; }
+    public string Name { get; init; } = Id;
+
+    /// <summary>
+    /// Its <c>classname</c> as the report writes it; <see langword="null"/> where it writes none, and where Node.js wrote the
+    /// case, whose <c>classname</c> is the word <c>test</c>, or the names of the test's groups, which its <see cref="Name"/> holds.
+    /// </summary>
+    public string? Class { get; init; }
+
+    /// <summary>The file its own <c>file</c> attribute names, never one its failure's body does (<see cref="File"/>); <see langword="null"/> where it has none.</summary>
+    public string? Source { get; init; }
+
+    /// <summary>
+    /// Whether Catch2 wrote it, whose report holds a case for a test and one for each section of it that asserts, right after
+    /// it, named by the test's name, a <c>/</c> and the section's: each says what stood in itself alone.
+    /// </summary>
+    public bool Sectioned { get; init; }
 }
 
 /// <summary>
@@ -87,6 +102,11 @@ public sealed record JUnitCase(
 /// <c>Timeout</c>, <c>SEGFAULT</c> and the other ends of a process - so that case's outcome is read from those words
 /// by the one owner of them (<see cref="CTestParser.OutcomeOf"/>); no other runner writes that status, and
 /// another's message is what its assertion said, never how its test ended.
+/// </para>
+/// <para>
+/// Node.js writes a test that holds subtests as it writes a <c>describe</c>: a suite, with no word of which it is nor of how
+/// it came out itself. So neither is told as a test here, and its subtests are, by its name before theirs; the harness's own
+/// Node reporter, which is told which each is, tells such a test too.
 /// </para>
 /// <para>
 /// Read from the report, never from what the binary printed: a case name parsed out of a test's output is whatever the
@@ -212,8 +232,53 @@ public sealed class JUnitReport
     {
         ArgumentNullException.ThrowIfNull(each);
 
-        ElementsOf(reader, () => reader.LocalName == "testcase" && reader.NamespaceURI.Length == 0, @case => each(Read(@case)));
+        var suites = new Stack<Suite>();
+
+        ElementsOf(reader, Wanted, @case => each(Read(@case, suites.TryPeek(out var suite) ? suite : null)));
+
+        // The suites the element stands in are those met above its depth.
+        bool Wanted()
+        {
+            while (suites.TryPeek(out var ended) && ended.Depth >= reader.Depth)
+            {
+                suites.Pop();
+            }
+
+            if (reader.LocalName == "testsuite")
+            {
+                suites.Push(Suite.Of(reader, suites.TryPeek(out var around) ? around : null));
+            }
+
+            return reader.LocalName == "testcase" && reader.NamespaceURI.Length == 0;
+        }
     }
+
+    /// <summary>A suite of a report, as far as the cases in it are read by it.</summary>
+    /// <param name="Depth">How deep in the document it stands.</param>
+    /// <param name="Catch2">Whether Catch2 wrote it, which in every version writes the one word <c>tbd</c> for the machine it ran on.</param>
+    /// <param name="Groups">
+    /// Its name behind those of the suites it stands in, parted as Node.js parts them in a test's full name; null where it, or
+    /// one of those, is not as Node.js writes a group, which says of each both how many are disabled and the machine.
+    /// </param>
+    /// <param name="Dotted">The same names, a dot between, as Node.js writes them for a case's class in its later versions.</param>
+    private sealed record Suite(int Depth, bool Catch2, string? Groups, string? Dotted)
+    {
+        /// <summary>The suite <paramref name="reader"/> stands on, in <paramref name="around"/>.</summary>
+        public static Suite Of(XmlReader reader, Suite? around)
+        {
+            var machine = reader.GetAttribute("hostname");
+            var group = machine is not null && reader.GetAttribute("disabled") is not null && (around is null || around.Groups is not null) ? reader.GetAttribute("name") : null;
+
+            return new Suite(
+                reader.Depth,
+                machine == "tbd",
+                around is null || group is null ? group : around.Groups + GroupParts + group,
+                around is null || group is null ? group : $"{around.Dotted}.{group}");
+        }
+    }
+
+    /// <summary>What parts the names of a test's groups and its title in its full name, as Node.js itself parts them.</summary>
+    private const string GroupParts = " > ";
 
     /// <summary>
     /// The one reading of a report's elements one at a time: each that <paramref name="wanted"/> takes, from where
@@ -269,8 +334,33 @@ public sealed class JUnitReport
             : $"it is no XML: {ex.Message}";
     }
 
-    /// <summary>One case, whole: its identity as ever, and - where it failed - how long, what it said, where, and what its test printed.</summary>
-    private static JUnitCase Read(XElement @case)
+    /// <summary>One case, whole: how it is named and where it is, and what <see cref="CameOf"/> reads of how it came out.</summary>
+    /// <param name="case">The case.</param>
+    /// <param name="suite">The suite it stands in; null where it stands in none.</param>
+    private static JUnitCase Read(XElement @case, Suite? suite)
+    {
+        var owner = (string?)@case.Attribute("classname");
+        var source = (string?)@case.Attribute("file");
+
+        // Node.js writes a test of no group in no suite, as no other runner does, and for a class the one word, or the
+        // groups, which it writes only beside the test's file: jasmine-reporters' cases name their suite whole too, and no
+        // file. CTest, whose suites say as much as Node's, writes a status, PHPUnit a class of its own.
+        var node = suite is null or { Groups: not null }
+            && (owner == "test" || (suite is not null && source is not null && owner == suite.Dotted))
+            && @case.Attribute("line") is null && @case.Attribute("status") is null && @case.Attribute("class") is null;
+        var name = (string?)@case.Attribute("name") ?? string.Empty;
+
+        return CameOf(@case) with
+        {
+            Name = node && suite is not null ? suite.Groups + GroupParts + name : name,
+            Class = node || string.IsNullOrEmpty(owner) ? null : owner,
+            Source = string.IsNullOrEmpty(source) ? null : source,
+            Sectioned = suite is { Catch2: true } && (string?)@case.Attribute("status") == "run",
+        };
+    }
+
+    /// <summary>How a case came out: its identity as ever, and - where it failed - how long, what it said, where, and what its test printed.</summary>
+    private static JUnitCase CameOf(XElement @case)
     {
         var failed = @case.Elements().FirstOrDefault(child => child.Name.LocalName is "failure" or "error");
         var ran = (string?)@case.Attribute("status") is not ("notrun" or "disabled");
@@ -278,8 +368,6 @@ public sealed class JUnitReport
         // Where it was: the case's own place where the runner wrote one, whatever it came to.
         var file = (string?)@case.Attribute("file");
         var line = int.TryParse((string?)@case.Attribute("line"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var placed) ? placed : (int?)null;
-
-        var owner = (string?)@case.Attribute("class");
 
         if (failed is null)
         {
@@ -290,7 +378,7 @@ public sealed class JUnitReport
                 Time: SecondsIn(@case),
                 File: file,
                 Line: file is null ? null : line,
-                Skipped: !ran || @case.Elements().Any(child => child.Name.LocalName == "skipped")) { Owner = owner };
+                Skipped: !ran || @case.Elements().Any(child => child.Name.LocalName == "skipped"));
         }
 
         // What the failure said: the runner's own summary of it where it gave one, else the first line of the detail
@@ -322,7 +410,7 @@ public sealed class JUnitReport
                 : ctest && said is not null ? CTestParser.OutcomeOf(said) ?? "failed"
                 : "failed",
             Output: [.. Printed(failed), .. Printed(@case, "system-out"), .. Printed(@case, "system-err")],
-            SaysOnlyHowItEnded: said is null || (ctest && CTestParser.OutcomeOf(said) is not null)) { Owner = owner };
+            SaysOnlyHowItEnded: said is null || (ctest && CTestParser.OutcomeOf(said) is not null));
     }
 
     /// <summary>What the case's own <paramref name="stream"/> elements hold, a line at a time; none where it has none.</summary>

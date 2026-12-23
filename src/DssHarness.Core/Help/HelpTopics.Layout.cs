@@ -68,6 +68,7 @@ public static partial class HelpTopics
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; what each orchestrator and its agents keep, in the "
             + $"main checkout, and never sent to a host by sync ('{ToolPackage.Command} help orchestrators')"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.RecordFileName}", "ignored; the orchestrator's record"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.DeletionMarkFileName}", "ignored; the mark of its deletion begun, beside its record, which keeps its shape: from it on, the orchestrator reads as being deleted; removed after the record"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.LogsDirectoryName}/<name>{OrchestratorLayout.LogExtension}",
             "ignored; a line for each run that reached it or one of its agents, refusals included; a dry run writes none"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.PlansDirectoryName}/<name>/",
@@ -76,9 +77,10 @@ public static partial class HelpTopics
             "ignored; an agent's scratch and task files"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AgentsDirectoryName}/<agent>/",
             "ignored; an agent's record, seed, the bytes it shares, rows, the rows applied, kept evidence"),
-        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AgentsDirectoryName}/<agent>/{OrchestratorLayout.StepsDirectoryName}/<instance>/",
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AgentsDirectoryName}/<agent>/{OrchestratorLayout.StepsDirectoryName}/<step-key>/",
             "ignored; one step the agent runs, or that runs in or for its worktree: everything of the step, its "
-            + $"{OrchestratorLayout.HandoffFileName} where one stopped it, and for a reason step the {OrchestratorLayout.PolicyFileName} it started under - the agents' "
+            + $"{OrchestratorLayout.HandoffFileName} where one stopped it, its {OrchestratorLayout.StepToldFileName} where a plan update told it (a line for each "
+            + $"telling and each taking out of one, written once, its {OrchestratorLayout.StepRecordFileName} naming how far it reads), and for a reason step the {OrchestratorLayout.PolicyFileName} it started under - the agents' "
             + "configuration read when each step starts, as its prompts are, so an edit of config.json reaches the steps "
             + "that start after it and never one under way - and, where its writes narrow its worktree, the "
             + $"{OrchestratorLayout.StepUntrackedFileName} its first start took (the paths the worktree held untracked then, which "
@@ -88,17 +90,51 @@ public static partial class HelpTopics
             + "seeds of the packs of the steps after it"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AgentsDirectoryName}/<agent>/{OrchestratorLayout.SessionsDirectoryName}/<id>/",
             "ignored; API clients only: one conversation with the provider, in the provider's own form"),
-        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.StepsDirectoryName}/<instance>/",
-            "ignored; one step of a run that no agent owns, the create-agent that makes an agent included; every "
-            + "step's own record holds what its work measured (`measure` in `step.json` and `flow.json`: when it was "
-            + "ready, its waits by cause whole across sessions, its run time, its pause, and one entry per attempt - "
-            + "what served it, the price copied as its cost was counted, the tokens by kind, the dollars, the turns, "
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.StepsDirectoryName}/<step-key>/",
+            "ignored; one step of a run that no agent owns, the create-agent that makes an agent included: everything of the step; under its step key - "
+            + $"'{OrchestratorLayout.StepDirectoryMark}' and the first {OrchestratorLayout.StepDirectoryDigits} hexadecimal digits of the SHA-256 of the key of the step "
+            + "instance it stands in and its own name, visit, iteration or item there, one length however deep the step nests, "
+            + "its step.json linking it - the key it stands in (`parent`) and its own mark (`mark`), one length at any depth, its whole dotted name spelt from those links where it is said, as an agent's steps are named, beside the declared step's own name "
+            + "(`step`) and its number among the steps of the run's definition (`place`, from 0: a group before its members, a used "
+            + "workflow's recovery after the members of the step that uses it, the workflow's own recovery last), as each event of "
+            + "events.jsonl names one too; a run an earlier release began names its "
+            + "steps by their dotted instance ids to its end: the steps that release made are read where it kept them, under "
+            + $"those ids, and each made from now on is kept under '{OrchestratorLayout.StepDirectoryMark}' and as many digits of the SHA-256 of its dotted id; every "
+            + "step's own record holds what its work measured (`measure` in `step.json` and `steps.jsonl`: when it was "
+            + "ready, its waits by cause whole across sessions, its run time, its pause, how many times its machine held it back or let it start again (`holds`), and one entry per attempt - "
+            + "what served it, each price its turns were counted at, copied as they were, the tokens by kind, the dollars, the turns, "
             + "the tools, the compactions, the pages past the first its graph calls asked for - with the advisor's spend beside them; the run's `spent` is the sum of its "
             + "steps' and of what the advisor spent on the run's own question, its budget's - kept as `spent.advice`, "
-            + "its records under `steps/run/advice/<n>/`), and an attempt a crash cut off has its measure completed at the resume from the step's stored "
+            + "its records under `steps/<step-key>/advice/<n>/` of the instance `run`; every dollar there - an attempt's, each part's of it, an advice's, a step's totals - "
+            + "the exact sum of what it adds, rounded once in each session that adds to it, `spent` the exact sum of the steps' "
+            + "spends, not of their `totals.usd`, and a record whose attempts' dollars "
+            + "sum past the largest number a record holds refused as it is read; a hold or let-go of the step's machine that is all "
+            + "that changed of it is said by a `holds` entry of a `steps.jsonl` line alone and rewrites no file of the step's own, so "
+            + "a running step's `step.json` is folded with the holds the log said since by every reader and by the resume), a step that has not started says what it waits on of its own there (`waitsOn`, its measure's open wait, as "
+            + "the last walk that admits steps said it: what a change frees is said at the first change after the walk that "
+            + "follows it) - or, ready and not looked at by the walk that admits steps, or held by its whole class's word or "
+            + "a plan update's hold alone, the number of the queue it waits in (`queue`), and in a queue of steps in agents' "
+            + "trees with a limit the tree of its own it claims there (`ownTree`: its `claim` and its `tree` - the agent's name, or, "
+            + "for an agent every visit of a step shares, `the agent of <place>`, and in the recovery `for <digest>` after it, of "
+            + "the failure or the issue the visit puts right), save one put there since "
+            + "the last walk, which says `not yet weighed` and no queue -, while the word that holds its "
+            + "whole class - the resume, the always phase, an issue's work, the stop - or a plan update's hold over every "
+            + "step outside what it covers, and each queue's word and the quiet such steps wait for, are said once for all "
+            + "of them in a `steps.jsonl` line's `waits` - with the place of each such tree past which its steps wait on a "
+            + "claim in the place of their queue's word (a step "
+            + "of a queue of steps in agents' trees closed on its limit whose own tree the walk holds against its claim at "
+            + "its turn waits on a claim, said once for every step past that place as it turns, by the tree and the claim; a "
+            + "log of the earlier form, which said that word by each step's id, is refused naming its schema), with the walk that "
+            + "weighed what such a word or hold had let out, each step of which is `not yet weighed` from the lift to that walk (`weighed`), and with each step "
+            + "the run takes back, once, where it stood, so a queue's word said up to it before reads as it stood -, which "
+            + "`list-orchestrator` and every reader of the run's state put back in each step it holds (where the run's "
+            + "frozen definition, which tells each step's class, does not read, each step says its own words alone, or the "
+            + "quiet, a claim past its tree's place, or its queue's word, and the reader says so once, naming the file and why)"
+            + ", and an attempt a crash cut off has its measure completed at the resume from the step's stored "
             + "stream"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/<launch>-{Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory}/",
-            "ignored; the temporary directory of a claude-code launch's own process where a mechanism holds it, one "
+            "ignored; the temporary directory of a claude-code launch's own process where a mechanism holds it - a "
+            + "reporter's or an analyst's apart, kept in its call's own directory - one "
             + "directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its "
             + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; "
             + "taken away whole with the run's directory"),
@@ -107,6 +143,21 @@ public static partial class HelpTopics
             + "item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again "
             + "only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs "
             + "and moves so its builds stay incremental, and taken away with its agent and with the run"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{Orchestration.Flow.SweepStepRunner.CopyPrefix}<step-key>/",
+            $"ignored; the copy a {MutationService.CommandName} step sweeps its arms on: a worktree of the commit its base "
+            + "names, the item's own newest where it names the item, made as the step starts and taken away as its legs end, "
+            + "however they end, both under the main tree's write lock; one an earlier attempt of the step left - a stop, a "
+            + "pause or a crash - taken away as it runs again, and made again where it was: under the step's dotted instance id where an "
+            + "earlier release left it there"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{CommittedHarness.DirectoryName}/<digest>/",
+            "ignored; each commit's .harness-config the run's leg tool calls read and run_runner offers from, one copy for "
+            + "each address of it - a digest of what it holds and of the build of the tool that writes it: written once, by the "
+            + "first call whose commit holds it, into a part beside it moved into place whole, and read by every call after it "
+            + "- so a build is handed one path while that directory is unchanged - never rewritten, its files read-only, so no "
+            + "one edits it, and handed to no step - read by the tool, and by a build it hands a CMake toolchain's file or a "
+            + "value of its host's env there; a step whose program, start, word or env value lies in it started at, in and "
+            + "handed a copy of the call's own in the call's records, made from what the commit wrote; kept for the run's life "
+            + "and taken away with the run's directory"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorArtifactsDirectoryName}/",
             "ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they "
             + "are asked for while it runs, and taken away with the run's directory"),
@@ -118,7 +169,7 @@ public static partial class HelpTopics
             "ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and "
             + "file, both sides of each file by their digests, what led from what it changed before it, as the graph told it "
             + "or why it could not, and each doubt - written "
-            + "before the entry of folds.json that names it and kept for the run's life"),
+            + $"before the entry of {OrchestratorLayout.FoldsFileName} that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl",
             "ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for "
             + "each path with what it left there, and one more before it records what both trees hold as shared - so, "
@@ -127,37 +178,52 @@ public static partial class HelpTopics
             "ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows "
             + "change, each content once: what both trees held or the agent's own, never what a fold merged them to; "
             + "written before the record that names it and kept for the run's life"),
-        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/.../<instance>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/.../<step-key>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
             "ignored; in either kind of step, on Linux and macOS: a session a contained child of the step leads while it "
-            + "runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what "
+            + "runs, or the process group a phase of its legs - a set-up's up command apart - its keepAwake command or what "
             + "carries a leg to a host leads while anything is in it, ended by the next command over the orchestrator - and "
             + "by stop-orchestrator --now - once its starter has gone, by one that runs outside it"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AsksDirectoryName}/",
-            "ignored; one directory for each call of ask-orchestrator and ask-orchestrator-status: the facts it was given, "
-            + $"the files of its reporter's attempt, the conversations its client stores ({OrchestratorLayout.SessionsDirectoryName}/) and ask.json; "
+            "ignored; one directory for each call of ask-orchestrator and ask-orchestrator-status: the facts it answered from, as a person reads them, "
+            + $"the files of its reporter's attempt, the conversations its client stores ({OrchestratorLayout.SessionsDirectoryName}/), "
+            + $"its claude-code launch's own temporary directory ({Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory}/) where a mechanism holds it, and ask.json; "
             + "the engine never reads it"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AnalysisDirectoryName}/",
             "ignored; one directory for each call of analyze-orchestrator-report whose analyst ran: the report it read "
-            + $"({OrchestratorLayout.AnalysisReportFileName}, the bytes its hash names), the files of its analyst's attempt (its stream), "
-            + $"the conversations its client stores ({OrchestratorLayout.SessionsDirectoryName}/), {OrchestratorLayout.AnalysisFileName} - the analysis, each impact as the tool "
+            + $"({OrchestratorLayout.AnalysisReportFileName}, the bytes its hash names), the repository's configuration it was given beside it ({HarnessLayout.ConfigFileName}), the files of its analyst's attempt (its stream), "
+            + $"the conversations its client stores ({OrchestratorLayout.SessionsDirectoryName}/), its claude-code launch's own temporary directory "
+            + $"({Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory}/) where a mechanism holds it, {OrchestratorLayout.AnalysisFileName} - the analysis, each impact as the tool "
             + $"wrote it with its template beside it, or why it was refused, with the report's hash and what it cost - and {OrchestratorLayout.AnalysisMarkdownFileName} where an analysis was given; the engine never reads it"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.WebDirectoryName}/{OrchestratorLayout.WebSearchesFileName}",
             "ignored; a run's web search: what each source found once for the run, and each query it answered, which the "
             + "same query again is answered from; written by every client whose step searches"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.RefusedKeysFileName}",
+            "ignored; each key a provider refused in the run, by its name and never its value, with the session of the run it was "
+            + "refused in: every step that starts later in that session passes it over, and a run resumed asks it again"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/{OrchestratorLayout.WebIndexesDirectoryName}/<source>/",
             "ignored; the harness's own index of a sitemap search source's site: its state, its pages and the pages it "
             + "could not read, and its fill's record of each address it asked"),
-        ($"{HarnessLayout.OrchestratorsDirectoryName}/{DssHarness.Core.Agents.AgentKeySpend.FileName}",
-            "ignored; what each key spent, by its name and never its value: a line for each key and model of each entry of a step's order or of "
-            + "a side-task's turn that ran, its lines older than seven days dropped when it is next written, read where "
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/{DssHarness.Core.Agents.AgentKeySpend.DirectoryName}/<week>{DssHarness.Core.Agents.AgentKeySpend.FileExtension}",
+            "ignored; what each key spent, by its name and never its value: a file for each week, named by its first day, a line appended "
+            + "for each key and model of each entry of a step's order or of a side-task's turn that ran, however it ended, a week's file "
+            + "dropped whole once its week ended seven days before an entry is recorded, read where "
             + $"balanceKeyUsage chooses a key ('{ToolPackage.Command} help agent-clients')"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/{DssHarness.Core.Agents.AgentKeySpend.EarlierFileName}",
+            "ignored; what each key spent as an earlier release kept it, whole: read with the week's files until none of its lines is "
+            + "within the week, then dropped"),
         ($"{HarnessLayout.SideTasksDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the side-tasks' records, in the main checkout, "
             + $"and never sent to a host by sync ('{ToolPackage.Command} help side-tasks')"),
         ($"{HarnessLayout.SideTasksDirectoryName}/<task>/",
-            "ignored; one side-task: its task.json, stored stream, transcript, denials and web, its conversation where "
+            "ignored; one side-task: its task.json and turns, stored stream, transcript, denials and web, its conversation where "
             + "its client stores one, and its own codebase graph (graph/, its map and each call of the graph tool) where it "
             + $"was given one, and {OrchestratorLayout.StepPagesDirectoryName}/ (the whole result of each ask of more than one page its graph tool answered, and where each page of a call's whole result read_result reads begins, which their later pages read); <task>.owner.json beside it while a side-task holds it open"),
+        ($"{HarnessLayout.SideTasksDirectoryName}/<task>/{CommittedHarness.DirectoryName}/<digest>/",
+            "ignored; each commit's .harness-config the side-task's leg tool calls read, one copy for each address of it - a "
+            + "digest of what it holds and of the build of the tool that writes it - written once and read by every call whose "
+            + "commit holds it, never rewritten, its files read-only and handed to no step - read by the tool, and by a build "
+            + "it hands a CMake toolchain's file or a value of its host's env there; a step whose program, start, word or env "
+            + "value lies in it is started at, in and handed a copy of the call's own, in the call's records"),
         ($"{HarnessLayout.SideTasksDirectoryName}/<task>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
             "ignored; on Linux and macOS: a session or process group what one of the side-task's leg tool calls starts "
             + "leads while anything is in it, ended by the next run-side-task of the side-task - before anything of it runs - "
@@ -172,19 +238,48 @@ public static partial class HelpTopics
             + "tree's mutation workers, never made again: "
             + "never sent to a host by sync nor deleted by one, and what is left there removed by clean --former-workers, or "
             + "with the tree"),
+        ($"{VariantKey.BuildRootName}/<variant>/",
+            "ignored, by the processor its name begins with; where a leg of that variant builds in the tree itself, with what the tool "
+            + "keeps beside it under its name after a dot - any other file under build/ is the repository's own, and no rule of init's rules on it"),
         ($"{HarnessLayout.LegsDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the copies of the tree its legs work in, in every "
             + "tree, never sent to a host by sync"),
-        ($"{HarnessLayout.RunsDirectoryRelative}/", "ignored; one directory of records per run, in the tree that ran it"),
-        ($"{HarnessLayout.DirectoryName}/{HarnessLayout.LockFileName}", "ignored; records in-progress runs"),
+        ($"{HarnessLayout.RunsDirectoryRelative}/", $"ignored; one directory of records per run, in the tree that ran it: its own record as it goes ({Execution.RunLog.FileName}), and a directory a leg with each phase's log"),
+        ($"{HarnessLayout.DirectoryName}/{HarnessLayout.LockFileName}",
+            "ignored; records in-progress runs, but for their holds on a host's copy, kept in this machine's own record of them, so every "
+            + "tree naming one copy - a separate clone among them - meets one lock; Windows and its WSL keep one such record, the Windows "
+            + "user's, and a holder of the other system stands until '--force-lock' takes it (a command without that option names "
+            + "instead every lock file the hold is kept in - for a host's copy, this machine's record of the holds and the tree's own "
+            + "lock.json - each to be removed once that holder has ended, as removing fewer leaves it held), as a log directory's or a mutation "
+            + "worker's owner does, every other record of a process (a flow's owner, the claim on a record both systems change, which "
+            + "no command takes: its wait names its file, removed once its holder has ended or, where it can be read, is known to hold nothing) told by "
+            + "its system "
+            + "alike and never taken back from "
+            + "the other, each recording its system in a file beside it, "
+            + $"'{RecordedSystems.FileOf("<record>")}', which a release before this one never reads, so each record still reads as that "
+            + "release wrote it; each hold on a host's copy is written in this lock file as well, where a release before this one looks "
+            + "for it, so its runs on the same system never take a copy this one holds - one on the other system judges a hold by the "
+            + "machine's name, as it judges its own, and one in a separate clone reads only its own lock file - and a hold such a "
+            + "release keeps here is honoured too; each change of "
+            + "it is made under a claim both systems honour, since both reach a checkout on a drive of the machine; the file of "
+            + $"its holders' systems, '{PathContainment.Forward(RecordedSystems.FileOf(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.LockFileName)))}', "
+            + $"and that claim, '{PathContainment.Forward(SystemsClaim.Of(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.LockFileName)))}', "
+            + "lie in the sync pieces directory, which ignores itself as a run makes it - whatever .gitignore block a release wrote, one "
+            + "before 0.6.22's naming it nowhere - and nothing links elsewhere, so a run leaves no file git lists"),
         ($"{HarnessLayout.SyncPiecesDirectoryRelative}/",
             "ignored; the pieces of a file a sync is bringing in, kept until the whole of it has arrived and removed once it is "
-            + "placed, never sent by a sync nor deleted by one"),
+            + "placed, and the files kept beside the run lock and a copy's marker and the run lock's claim, never sent by a sync nor "
+            + "deleted by one"),
         ($"{HarnessLayout.DependencySourcesDirectoryRelative}/<name>/",
             "a mutation worker's alone, never sent by a sync nor deleted by one: its own copy of each dependency source its "
             + $"leg's build fetched ('{ToolPackage.Command} help mutations')"),
-        ($"{HarnessLayout.DirectoryName}/{HarnessLayout.SyncedCopyMarkerName}",
-            "a host's copy's alone: the mark the sync that made it leaves, which tells a synced copy from a tree of its own"),
+        (HarnessLayout.SyncedCopyMarkerRelative,
+            "a host's copy's alone: the mark the sync that made it leaves, which tells a synced copy from a tree of its own; "
+            + "the machine of the tree it was made from and its place on Windows in a file kept for it in the sync pieces directory, "
+            + $"'{PathContainment.Forward(BesideRecord.FileOf(HarnessLayout.SyncedCopyMarkerRelative, LocalSyncTransport.OriginKind))}', "
+            + "which a release before this one never reads, kept out of the copy's git by the sync pieces directory's own ignore file "
+            + "whatever .gitignore block a release wrote; the marker is ignored by init's block from 0.6.22 on, and listed by the copy's "
+            + "own git under a block from before 0.6.22"),
         ($"{HarnessLayout.HostCopiesDirectoryRelative}/",
             "ignores itself; which hosts hold a copy of which worktree, in the main checkout"),
         ($"{HarnessLayout.MutationRecordDirectoryRelative}/",
@@ -195,6 +290,10 @@ public static partial class HelpTopics
             + "directory and project, which its tests are held to and its own work cannot write - replaced as the next build "
             + "of that directory begins - and which project each thing the builds of a directory made was made of, added to as "
             + "each ends; gone with the directory, a build of it from clean, or the tree"),
+        ($"{HarnessLayout.CodebaseGraphDirectoryRelative}/",
+            $"ignores itself; the checkout's own codebase graph, which '{ToolPackage.Command} {Codebase.CodebaseGraphQueryService.CommandName}' with no run and its "
+            + $"{Codebase.CodebaseGraphServer.Option} make and sync, in the tree they are typed in, never sent to a host by sync ('{ToolPackage.Command} help codebase-graph'); "
+            + "gone with the tree, or when you delete it"),
         (AnchorSettings.DefaultPendingAnchorsPath, "tracked; live anchors (anchors.pendingAnchorsPath)"),
         (AnchorSettings.DefaultDoneAnchorsPath, "tracked; closed anchors (anchors.doneAnchorsPath)"),
     ];
@@ -221,6 +320,18 @@ public static partial class HelpTopics
         builder.AppendLine("init creates each anchor registry that is missing, from a skeleton holding an");
         builder.AppendLine("introduction and an empty table, and never touches one that exists. A registry");
         builder.AppendLine("git tracks belongs to the branch, so it is created in the tree init runs in.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "The configuration init writes has legs only for a project it finds at the tree's root, by one of "
+            + $"{Projects.ProjectDetector.Looked}; where it finds none it writes no legs, and says so, naming what it looked for. A leg declared of a "
+            + "processor no leg was of has its build directory ignored by the next init.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Where the repository's own path leaves a run of a workflow it declares, or else a worktree, too little room under this "
+            + "machine's path limit, init says so in a note, as the start or create-worktree would refuse it, and with the longest "
+            + $"worktrees.pathBudgetReserve it would fit with where one would ('{ToolPackage.Command} help worktrees').");
         builder.AppendLine();
         builder.AppendLine("init adds these rules to .gitignore inside a marked block, replacing that");
         builder.AppendLine("block on later runs and leaving every other rule untouched. It then asks git which");
@@ -270,7 +381,38 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("Ignored state lives in the main checkout. A worktree receives the tracked part of");
         builder.AppendLine(".harness-config through git but never the ignored part, so connection data and the");
-        builder.AppendLine("run lock resolve back to the originating checkout. A run's records are an");
+        builder.AppendLine("run lock resolve back to the originating checkout - but for its holds on a host's");
+        builder.AppendLine("copy, kept in this machine's own record of them for the user, so every tree that");
+        builder.AppendLine("names one copy - a separate clone, its own main checkout, among them - meets one");
+        builder.AppendLine("lock there. Windows and its WSL keep one such record, the Windows user's, which");
+        builder.AppendLine("WSL - told by WSL's own marks of one: its interop, its state directory, a mount of");
+        builder.AppendLine("a drive by whatever type, never the kernel's name alone, which a container on WSL's");
+        builder.AppendLine("kernel carries too - reaches through its mount of the drive, asking Windows where it");
+        builder.AppendLine("is through its");
+        builder.AppendLine("interop, so a run or a sync of either holds a copy off from the other, each change");
+        builder.AppendLine("of it made under a claim file beside it, '<record>.lock', which both systems honour");
+        builder.AppendLine("and its holder removes as the change ends - named by Windows' MachineGuid alone, so");
+        builder.AppendLine("a Windows that cannot read it is refused it, saying why; a holder is");
+        builder.AppendLine("told by the system it runs on, never by the machine's name, and one of the other");
+        builder.AppendLine("system stands until --force-lock takes it (a command without that option - sync,");
+        builder.AppendLine("a worktree's deletion, clean, an agent - names instead every lock file the hold is");
+        builder.AppendLine("kept in - for a host's copy, this machine's record of the holds and the tree's own");
+        builder.AppendLine("lock.json - each to be removed once that holder has ended, as removing fewer leaves it");
+        builder.AppendLine("held, and what removing it does; the option takes what stood as its command began, and");
+        builder.AppendLine("what another run took since is met as without it) - as a log directory's or a mutation");
+        builder.AppendLine("worker's owner does, every other record of a process (a flow's owner, the claim on");
+        builder.AppendLine("a record both systems change, which no command takes: its wait names its file,");
+        builder.AppendLine("removed once its holder has ended or, where it can be read, is known to hold nothing)");
+        builder.AppendLine("told by its system alike and never taken back from the other - each recording its system");
+        builder.AppendLine("in a file beside it, '<record>.systems', which a release before this one never reads,");
+        builder.AppendLine("so each record still reads as that release wrote it; a record with none beside it is");
+        builder.AppendLine("told by its machine's name, as before. Each hold on a host's copy is written in the");
+        builder.AppendLine("tree's own run lock as well, where a release before this one looks for it, so a");
+        builder.AppendLine("run of that release on the same system never takes a copy this one holds, and a");
+        builder.AppendLine("hold that release keeps there is honoured too; a run of that release on the other");
+        builder.AppendLine("system judges a hold by the machine's name, as it judges its own, and one in a");
+        builder.AppendLine("separate clone reads only its own lock file.");
+        builder.AppendLine("A run's records are an");
         builder.AppendLine($"exception, and so are a tree's {HarnessLayout.MutationsDirectoryName} and {HarnessLayout.LegsDirectoryName}: each belongs to the tree that");
         builder.AppendLine("ran or made it, so a run started inside a worktree writes its records there, and");
         builder.AppendLine("build, test, run and check-mutations name the directory in");
@@ -282,12 +424,25 @@ public static partial class HelpTopics
         builder.AppendLine("too, in its first line, 'run <id>', and as runId in --json, however it ended: a run");
         builder.AppendLine("refused before it had a directory keeps no records, and is cited by that id alone.");
         builder.AppendLine("check-mutations --list begins no run, and names neither.");
+        AppendWrapped(
+            builder,
+            $"A run's directory holds its own record too, {Execution.RunLog.FileName}: one line of JSON appended for each thing the run "
+            + "tells as it goes - that it began, the legs it placed and where each works, each copy made, each stage of an admission, "
+            + "the run a host runs a leg under, each phase as it begins and ends, each leg's line as the ledger writes it - and last the code, the verdict and the line it "
+            + "ended on, whatever ended it. A run killed where it stood keeps every line told until then; a line the disk refuses is "
+            + "said once and never ends the run.");
+        builder.AppendLine("Beside each phase's log, '<phase>.log', is '<phase>.clock': when each write to the log");
+        builder.AppendLine("was made, by the monotonic clock of the machine that ran it. It is no evidence of the");
+        builder.AppendLine("phase: one that cannot be written is said, and the phase goes on.");
         builder.AppendLine("A host runs a leg under a run of its own: the dispatcher names it once, '<leg>: run");
         builder.AppendLine("<id> on <host>', never relaying the host's own line, and the leg's --json holds it as");
         builder.AppendLine("hostRunId. The log of the phase such a leg did not pass is brought back as it ends,");
         builder.AppendLine("into this run's records beside a local leg's ('<leg>/<phase>.log'), and the leg's --json");
         builder.AppendLine("names it as logBroughtBack; one that cannot be brought back is said on the leg's");
-        builder.AppendLine("progress, and named on no line.");
+        builder.AppendLine("progress, and named on no line. Whatever such a leg reached, the line its host");
+        builder.AppendLine($"answered is kept there too, as a ledger of the one leg ('<leg>/{Execution.LegRecords.HostLedgerFile}'),");
+        builder.AppendLine("naming where its records and each log are on the host as the host spells them; the");
+        builder.AppendLine("closing lines name it ('ledger of <leg> from <host>: <file>'), and --json as hostLedger.");
         builder.AppendLine("Action files are tracked, so a worktree has its own and a runner acts on the tree it");
         builder.AppendLine("was asked about.");
 

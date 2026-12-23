@@ -31,6 +31,26 @@ public sealed class RealPathsTests
         Assert.Equal((root, root, string.Empty), (real.Of(root), real.PlaceOf(root), real.Of(string.Empty)));
     }
 
+    /// <summary>
+    /// A link whose walk meets a place it could not see past is raised, naming that place, and never read as spelt - two
+    /// spellings of one file it could not match would hide a change from the build that asked - and it is raised again
+    /// when asked again, where it is on the way and where it is asked itself, never kept as spelt in between.
+    /// </summary>
+    [Fact]
+    public void ALinkUntoldPastAPlace_IsRaised_NeverReadAsSpelt_EvenAskedAgain()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("a", "file.h"));
+        TestLinks.DirectoryLink(temp.Combine("link"), temp.Combine("a"));
+        var untold = new UntoldPast(new HarnessFactory().FileSystem, temp.Combine("link"));
+        var real = new RealPaths(untold);
+
+        Assert.Equal(untold.Message(temp.Combine("link")), Assert.Throws<UntoldPathException>(() => real.Of(temp.Combine("link", "file.h"))).Message);
+        Assert.Equal(untold.Message(temp.Combine("link")), Assert.Throws<UntoldPathException>(() => real.Of(temp.Combine("link", "file.h"))).Message);
+        Assert.Equal(untold.Message(temp.Combine("link")), Assert.Throws<UntoldPathException>(() => real.PlaceOf(temp.Combine("link", "file.h"))).Message);
+        Assert.Equal(untold.Message(temp.Combine("link")), Assert.Throws<UntoldPathException>(() => real.Of(temp.Combine("link"))).Message);
+    }
+
     /// <summary>A link to a file leads to that, and is where it is; one that leads nowhere, or round to itself, says so far.</summary>
     [Fact]
     public void ALinkToAFile_LeadsToIt_AndIsWhereItIs()

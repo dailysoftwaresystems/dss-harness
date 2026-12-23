@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Xml;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
@@ -155,6 +156,8 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set(
             "test-case test-case-exclude source-file source-file-exclude test-suite test-suite-exclude subcase subcase-exclude "
             + "reporters out order-by rand-seed first last abort-after subcase-filter-levels strip-file-prefixes"),
@@ -201,13 +204,6 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Doctest];
-
-    /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    /// <remarks>Read as an entry's own test-case filter is (<see cref="NamedByFilter"/>).</remarks>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)
@@ -259,7 +255,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
                 return keys.SelectMany(alike => alike).ToHashSet(StringComparer.Ordinal);
             }
 
-            if (tests.Platform == PlatformNames.Windows && patterns.Any(pattern => pattern.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F)))
+            if (PlatformNames.Same(tests.Platform, PlatformNames.Windows) && patterns.Any(pattern => pattern.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F)))
             {
                 return null;
             }
@@ -459,10 +455,6 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
     }
 
     /// <inheritdoc/>
-    /// <remarks>None: doctest's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
-    public bool Reads(string program) => false;
-
-    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -507,7 +499,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
             tests.Command with { Arguments = words.With(["--list-test-cases", "--reporters=xml", $"--out={list}"], null, Reporters, Out) },
             cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             throw Unlisted($"did not list its tests as XML, as its XML reporter does: {answer.Said}");
         }
@@ -547,7 +539,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
         // A filter is a wildcard pattern matched without regard to case: whatever else a name given as one would run is tied
         // to it, so the two are never dealt apart and the shard that runs one runs exactly what it was dealt; a name no filter
         // of it chooses alone is given by its place, the test's number among those listed, which doctest's range reads.
-        var (placed, tied, patterns) = Chosen([.. cases.Select(test => test.Name).Distinct(StringComparer.Ordinal)], IsCaseSensitive(tests.Command.Arguments), tests.Platform == PlatformNames.Windows);
+        var (placed, tied, patterns) = Chosen([.. cases.Select(test => test.Name).Distinct(StringComparer.Ordinal)], IsCaseSensitive(tests.Command.Arguments), PlatformNames.Same(tests.Platform, PlatformNames.Windows));
         var together = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var alike in tied)

@@ -431,7 +431,7 @@ public sealed partial class GitClient
             {
                 return _fileSystem.KindOf(Path.Combine(directory, file)) == PathKind.File;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return false;
             }
@@ -594,7 +594,9 @@ public sealed partial class GitClient
         {
             var own = store ?? await StoreAsync(directory, scratch, cancellationToken).ConfigureAwait(false);
             var lines = Path.Combine(scratch, AttributesFile);
-            await File.WriteAllTextAsync(lines, string.Concat(declared.Select(path => Declaration(path.Key, path.Value) + '\n')), cancellationToken).ConfigureAwait(false);
+            await _fileSystem
+                .WriteAllBytesAtomicAsync(lines, Encoding.UTF8.GetBytes(string.Concat(declared.Select(path => Declaration(path.Key, path.Value) + '\n'))), cancellationToken)
+                .ConfigureAwait(false);
 
             var blob = (await HashAsync(directory, [lines], new Hashing(Written: true, Filtered: false, Store: own), what, cancellationToken).ConfigureAwait(false))[0];
             var tree = await RunCoreAsync(directory, ["mktree"], echoOutput: false, indexFile: null, $"100644 blob {blob}\t{AttributesFile}\n", cancellationToken, objects: own)
@@ -637,7 +639,7 @@ public sealed partial class GitClient
         {
             var store = await StoreAsync(directory, scratch, cancellationToken).ConfigureAwait(false);
             var held = Path.Combine(scratch, "staged");
-            await File.WriteAllBytesAsync(held, staged, cancellationToken).ConfigureAwait(false);
+            await _fileSystem.WriteAllBytesAtomicAsync(held, staged, cancellationToken).ConfigureAwait(false);
 
             // Stored as the bytes stand - they are the staged form already - and then read back as a checkout of the
             // path would write them.
@@ -674,9 +676,10 @@ public sealed partial class GitClient
             {
                 ids = await StoredVersionsAsync(directory, path, versions, scratch, store, $"read '{path}' as git would store it", cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {
-                // A version git cannot bring to the form it stores - a filter that fails on it - is an answer: nothing to merge.
+                // A version git cannot bring to the form it stores - a filter that fails on it, or a file of the question's own
+                // the disk would not take, in its own code - is an answer: nothing to merge.
                 return GitTextMerge.Unstored(ex.Message);
             }
 
@@ -689,7 +692,7 @@ public sealed partial class GitClient
 
             // The merge is written over a copy of ours, a file on disk, and never through this process; ours itself is kept,
             // for the hunks it changed are counted against what both held.
-            File.Copy(Path.Combine(scratch, OursFile), Path.Combine(scratch, MergedFile));
+            _fileSystem.CopyFile(Path.Combine(scratch, OursFile), Path.Combine(scratch, MergedFile));
 
             // Run where the three are, outside any repository, and told how a conflict is written: --diff3, so no
             // configuration changes what is shown, and markers no line of the three could be taken for.
@@ -748,31 +751,60 @@ public sealed partial class GitClient
     /// <summary>
     /// Hands <paramref name="use"/> the file <paramref name="make"/> writes in a scratch of the question's own, removed once
     /// <paramref name="use"/> has answered. What <paramref name="use"/> raises is its own, and reaches the caller as it was
-    /// raised: never taken for a scratch that could not be written.
+    /// raised (<see cref="TheirsAsync"/>): never taken for a scratch that could not be written.
     /// </summary>
-    private async Task<T> HandedAsync<T>(string what, Func<string, Task<string>> make, Func<string, Task<T>> use)
+    private Task<T> HandedAsync<T>(string what, Func<string, Task<string>> make, Func<string, Task<T>> use)
+        => HandingAsync(what, async scratch =>
+        {
+            var file = await make(scratch).ConfigureAwait(false);
+            T answer = default!;
+
+            await TheirsAsync(async () => answer = await use(file).ConfigureAwait(false)).ConfigureAwait(false);
+
+            return answer;
+        });
+
+    /// <summary>
+    /// <paramref name="ask"/> in a scratch of the question's own (<see cref="InScratchAsync{T}"/>), handing its caller's own
+    /// work what git answered, each part run by <see cref="TheirsAsync"/>: what that work raised reaches the caller as it was
+    /// raised, never worded as a scratch that could not be written - a copy the caller writes from each file a commit holds,
+    /// for one, which fails as its own write did. The one way every question that hands its answer on as it is read keeps
+    /// the caller's failure the caller's.
+    /// </summary>
+    private async Task<T> HandingAsync<T>(string what, Func<string, Task<T>> ask)
     {
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failed = null;
+        try
+        {
+            return await InScratchAsync(what, ask).ConfigureAwait(false);
+        }
+        catch (TheirsException theirs)
+        {
+            theirs.Raised.Throw();
+            throw;
+        }
+    }
 
-        var answer = await InScratchAsync(what, async scratch =>
-            {
-                var file = await make(scratch).ConfigureAwait(false);
+    /// <summary>
+    /// Runs <paramref name="work"/>, the caller's own, inside a question's scratch (<see cref="HandingAsync{T}"/>): a file
+    /// failure it raises is carried past the scratch's wording of its own failures, to be raised as it was.
+    /// </summary>
+    private static async Task TheirsAsync(Func<Task> work)
+    {
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw new TheirsException(System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex));
+        }
+    }
 
-                try
-                {
-                    return await use(file).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    failed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
-                    return default!;
-                }
-            })
-            .ConfigureAwait(false);
-
-        failed?.Throw();
-
-        return answer;
+    /// <summary>A file failure the caller's own work raised inside a question's scratch, carried out of it as it was (<see cref="TheirsAsync"/>).</summary>
+    private sealed class TheirsException(System.Runtime.ExceptionServices.ExceptionDispatchInfo raised) : Exception(raised.SourceException.Message, raised.SourceException)
+    {
+        /// <summary>What the work raised, to be raised again as it was.</summary>
+        public System.Runtime.ExceptionServices.ExceptionDispatchInfo Raised { get; } = raised;
     }
 
     /// <summary>
@@ -805,7 +837,7 @@ public sealed partial class GitClient
                     files.Add((at, held));
                     break;
                 case GitContent.Bytes bytes:
-                    await File.WriteAllBytesAsync(held, bytes.Content, cancellationToken).ConfigureAwait(false);
+                    await _fileSystem.WriteAllBytesAtomicAsync(held, bytes.Content, cancellationToken).ConfigureAwait(false);
                     files.Add((at, held));
                     break;
                 case GitContent.BlobAsFile { CheckedOutIn: null } raw:
@@ -852,13 +884,13 @@ public sealed partial class GitClient
         {
             using var directory = _fileSystem.Hold(parent, parent, make: false);
             await using var read = directory.OpenRead(Path.GetFileName(whole));
-            await using var write = new FileStream(into, FileMode.CreateNew, FileAccess.Write);
 
-            await read.CopyToAsync(write, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            _fileSystem.CopyFile(read, into);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: '{whole}' could not be read as a regular file - {ex.Message}");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"Could not {what}: '{whole}' could not be read as a regular file - {why}");
         }
     }
 
@@ -895,20 +927,22 @@ public sealed partial class GitClient
             throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git unpack-file named '{name}', which is no file of the directory it ran in.");
         }
 
-        File.Move(Path.Combine(scratch, name), into);
+        await _fileSystem.ReplaceFileAsync(Path.Combine(scratch, name), into, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// The repository of the question's own that <see cref="UnpackAsync"/> tells git, in <paramref name="scratch"/>, made
     /// the first time it is asked for: a git directory that holds nothing but what git needs to read one - its HEAD, its refs
     /// and its objects directory, empty, as the store of the question's own stands in for it - and the format the
-    /// repository at <paramref name="directory"/> names its objects by.
+    /// repository at <paramref name="directory"/> names its objects by. Made beside its place and moved into it whole, through
+    /// the file system's one move of a directory (<see cref="IFileSystem.MoveDirectoryAsync"/>), which waits out another
+    /// program's hold on an entry in it until the question's caller asks it to stop.
     /// </summary>
     private async Task<string> UnpackingAsync(string directory, string scratch, CancellationToken cancellationToken)
     {
         var repository = Path.Combine(scratch, "unpacking.git");
 
-        if (Directory.Exists(repository))
+        if (_fileSystem.DirectoryExists(repository))
         {
             return repository;
         }
@@ -916,12 +950,15 @@ public sealed partial class GitClient
         var format = await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false);
         var made = repository + ".new";
 
-        Directory.CreateDirectory(Path.Combine(made, "refs"));
-        Directory.CreateDirectory(Path.Combine(made, "objects"));
-        await File.WriteAllTextAsync(Path.Combine(made, "HEAD"), "ref: refs/heads/unpacked\n", cancellationToken).ConfigureAwait(false);
-        await File.WriteAllTextAsync(Path.Combine(made, "config"), $"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = {format}\n", cancellationToken)
+        _fileSystem.CreateDirectory(Path.Combine(made, "refs"));
+        _fileSystem.CreateDirectory(Path.Combine(made, "objects"));
+        await _fileSystem.WriteAllBytesAtomicAsync(Path.Combine(made, "HEAD"), Encoding.UTF8.GetBytes("ref: refs/heads/unpacked\n"), cancellationToken).ConfigureAwait(false);
+        await _fileSystem.WriteAllBytesAtomicAsync(
+                Path.Combine(made, "config"),
+                Encoding.UTF8.GetBytes($"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = {format}\n"),
+                cancellationToken)
             .ConfigureAwait(false);
-        Directory.Move(made, repository);
+        await _fileSystem.MoveDirectoryAsync(made, repository, cancellationToken).ConfigureAwait(false);
 
         return repository;
     }
@@ -960,7 +997,7 @@ public sealed partial class GitClient
 
         Ensure(result, $"size {ReportText.Counted(objects.Count, "object")}");
 
-        var lines = result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).ToList();
+        var lines = result.OutputLines;
 
         if (lines.Count != objects.Count)
         {
@@ -1011,7 +1048,7 @@ public sealed partial class GitClient
                 {
                     throw new HarnessException(
                         HarnessExit.CommandFailed,
-                        $"git check-attr failed, so {unread ?? $"what git's attributes declare for {ReportText.Counted(batch.Count, "path")} could not be read"}: {result.FailureMessage}");
+                        $"git check-attr failed, so {unread ?? $"what git's attributes declare for {ReportText.Counted(batch.Count, "path")} could not be read"}: {result.FailureSentence}");
                 }
 
                 // NUL-separated triples of path, attribute and value. A path carrying a space or a quote
@@ -1102,14 +1139,14 @@ public sealed partial class GitClient
     /// <see cref="DefaultMarkerSize"/>, or one more than the longest run of a marker's character that begins a line of any
     /// of them, so that a file holding such a line cannot have it taken for a conflict.
     /// </summary>
-    private static int MarkerSize(IReadOnlyList<string> versions)
+    private int MarkerSize(IReadOnlyList<string> versions)
     {
         var longest = 0;
         var buffer = new byte[64 * 1024];
 
         foreach (var version in versions)
         {
-            using var read = File.OpenRead(version);
+            using var read = _fileSystem.OpenRead(version);
 
             // Where the scan stands: at a line's start, inside a run of one marker character from a line's start, or past it.
             var atStart = true;
@@ -1151,7 +1188,7 @@ public sealed partial class GitClient
     /// write, which no line of the three versions does. A line outside a conflict is read past and held nowhere, so the
     /// merged file's size costs nothing but its conflicts.
     /// </summary>
-    private static (int Conflicts, List<string> Shown) ConflictsOf(string merged, int markerSize)
+    private (int Conflicts, List<string> Shown) ConflictsOf(string merged, int markerSize)
     {
         var opening = new string('<', markerSize);
         var closing = new string('>', markerSize);
@@ -1174,7 +1211,7 @@ public sealed partial class GitClient
 
             if (inside)
             {
-                shown.Add(Shown(text));
+                shown.Add(ReportText.Visible(text));
 
                 if (text.StartsWith(closing, StringComparison.Ordinal))
                 {
@@ -1185,7 +1222,7 @@ public sealed partial class GitClient
             line.Clear();
         }
 
-        using (var read = File.OpenRead(merged))
+        using (var read = _fileSystem.OpenRead(merged))
         {
             var last = (byte)'\n';
 
@@ -1227,13 +1264,6 @@ public sealed partial class GitClient
     }
 
     /// <summary>
-    /// A line of a file as a report shows it: as it is, a tab included, which breaks no line - and quoted and escaped
-    /// (<see cref="ReportText.Printable"/>) where it holds any other control character, which could.
-    /// </summary>
-    private static string Shown(string line)
-        => line.Any(character => char.IsControl(character) && character != '\t') ? ReportText.Printable(line) : line;
-
-    /// <summary>
     /// How many hunks <paramref name="side"/> changed from what both held, as <c>git diff</c> counts them between the two
     /// files in <paramref name="scratch"/>: with no context, so each run of changed lines is a hunk of its own.
     /// </summary>
@@ -1251,10 +1281,10 @@ public sealed partial class GitClient
         // 1 is git's answer that the two differ, as 0 is that they do not: neither is a failure.
         if (result.TimedOut || result.ExitCode is not (0 or 1))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not count the hunks of a merge: {result.FailureMessage}");
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not count the hunks of a merge: {result.FailureSentence}");
         }
 
-        if (!File.Exists(hunks))
+        if (!_fileSystem.IsFileOrUnlooked(hunks))
         {
             return 0;
         }
@@ -1265,7 +1295,7 @@ public sealed partial class GitClient
         var matched = 0;
         var buffer = new byte[64 * 1024];
 
-        using var read = File.OpenRead(hunks);
+        using var read = _fileSystem.OpenRead(hunks);
 
         for (var got = read.Read(buffer); got > 0; got = read.Read(buffer))
         {
@@ -1300,9 +1330,9 @@ public sealed partial class GitClient
     private async Task<ObjectStore> StoreAsync(string directory, string scratch, CancellationToken cancellationToken)
     {
         var own = Path.Combine(scratch, "objects");
-        Directory.CreateDirectory(own);
+        _fileSystem.CreateDirectory(own);
 
-        return new ObjectStore(own, await GitPathAsync(directory, "objects", "find where the repository keeps its objects", cancellationToken).ConfigureAwait(false));
+        return new ObjectStore(own, await GitPathAsync(directory, "objects", names: true, "find where the repository keeps its objects", cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -1320,13 +1350,13 @@ public sealed partial class GitClient
 
         try
         {
-            Directory.CreateDirectory(path);
+            _fileSystem.CreateDirectory(path);
 
             return await ask(path).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: what git was to be handed could not be written under '{path}' - {ex.Message}");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"Could not {what}: what git was to be handed could not be written under '{path}' - {why}");
         }
     }
 
@@ -1337,15 +1367,16 @@ public sealed partial class GitClient
     /// <param name="Directory">Where git writes objects: a directory of the question's own.</param>
     /// <param name="Alternate">
     /// The repository's own object directory, read and never written: as git named it, and given git as the mirror of the
-    /// repository's git directories holds it where git meets one (<see cref="GitMet.Objects"/>).
+    /// repository's git directories holds it where git meets one (<see cref="GitMet.Objects"/>); null for a question that
+    /// asks of no object but those it writes.
     /// </param>
-    private sealed record ObjectStore(string Directory, string Alternate)
+    private sealed record ObjectStore(string Directory, string? Alternate)
     {
         /// <summary>
         /// <see cref="Alternate"/> as git's list of alternate object directories takes one entry: in double quotes, with
         /// a backslash and a quote escaped, so a path holding the character that parts the list's entries - a colon, a
         /// semicolon on Windows - is still one entry.
         /// </summary>
-        public string AlternateList => $"\"{Alternate.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"";
+        public string? AlternateList => Alternate is null ? null : $"\"{Alternate.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"";
     }
 }

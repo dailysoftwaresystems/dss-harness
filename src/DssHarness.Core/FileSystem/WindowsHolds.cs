@@ -63,8 +63,117 @@ internal static class WindowsHolds
         return refusal.HResult == HResultOf(SharingViolation) || refusal.HResult == HResultOf(LockViolation);
     }
 
-    /// <summary>The HRESULT .NET gives a Win32 <paramref name="error"/>: its code in the Win32 facility, marked a failure.</summary>
-    private static int HResultOf(int error) => unchecked((int)0x80070000) | error;
+    /// <summary>ERROR_FILE_EXISTS: a create of a new file met one there.</summary>
+    private const int FileExists = 80;
+
+    /// <summary>ERROR_ALREADY_EXISTS: a create of a new file met something there.</summary>
+    private const int AlreadyExists = 183;
+
+    /// <summary>
+    /// Whether <paramref name="refusal"/> - what .NET raised for a create of a new file Windows refused, its
+    /// <see cref="Exception.HResult"/> the system's error as an HRESULT - says something stands at the path already, and
+    /// nothing else: read by that number alone, whatever type carries it.
+    /// </summary>
+    /// <param name="refusal">What the create raised.</param>
+    public static bool Exists(Exception refusal)
+    {
+        ArgumentNullException.ThrowIfNull(refusal);
+
+        return refusal.HResult == HResultOf(FileExists) || refusal.HResult == HResultOf(AlreadyExists);
+    }
+
+    /// <summary>ERROR_HANDLE_DISK_FULL: the disk took no more of what was written to a file.</summary>
+    private const int HandleDiskFull = 39;
+
+    /// <summary>ERROR_DISK_FULL: the disk has no room.</summary>
+    private const int DiskFull = 112;
+
+    /// <summary>ERROR_DISK_QUOTA_EXCEEDED: the disk gives this user no more room.</summary>
+    private const int QuotaExceeded = 1295;
+
+    /// <summary>
+    /// Whether <paramref name="refusal"/> - what .NET raised for a write Windows refused, its <see cref="Exception.HResult"/>
+    /// the system's error as an HRESULT - says there is no room for it: the disk full, or this user's share of it. Read back as
+    /// <see cref="RefusesName"/> reads a name refused (<see cref="ErrorOf"/>).
+    /// </summary>
+    /// <param name="refusal">What the write raised.</param>
+    public static bool NoRoom(IOException refusal)
+    {
+        ArgumentNullException.ThrowIfNull(refusal);
+
+        return ErrorOf(refusal.HResult) is HandleDiskFull or DiskFull or QuotaExceeded;
+    }
+
+    /// <summary>ERROR_INVALID_NAME: no file can be named so.</summary>
+    private const int InvalidName = 123;
+
+    /// <summary>ERROR_BAD_PATHNAME: the path is none Windows takes.</summary>
+    private const int BadPathName = 161;
+
+    /// <summary>
+    /// Whether Windows' <paramref name="error"/> says no entry can have the name asked of it - a form or characters Windows
+    /// takes in none (ERROR_INVALID_NAME, ERROR_BAD_PATHNAME), never its length, which has an error and a type of its own:
+    /// the one owner of those codes, which the reading of what .NET raised (<see cref="RefusesName"/>) and the held walk's own
+    /// reading of a failed call by a name (<c>WindowsHeld.Failed</c>) both ask.
+    /// </summary>
+    /// <param name="error">The system's error, as Windows gave it.</param>
+    internal static bool NamesNoEntry(int error) => error is InvalidName or BadPathName;
+
+    /// <summary>
+    /// Whether <paramref name="refusal"/> - what .NET raised for an act on a file, its <see cref="Exception.HResult"/> the
+    /// system's error as an HRESULT - says no file can be named so: an invalid name or path (<see cref="NamesNoEntry"/>), for
+    /// which .NET raises no type of its own, as it does for one too long (<see cref="PathTooLongException"/>).
+    /// </summary>
+    /// <param name="refusal">What the act raised.</param>
+    public static bool RefusesName(IOException refusal)
+    {
+        ArgumentNullException.ThrowIfNull(refusal);
+
+        return ErrorOf(refusal.HResult) is { } error && NamesNoEntry(error);
+    }
+
+    /// <summary>ERROR_CANT_RESOLVE_FILENAME: the name cannot be resolved - the system's word for links that lead round.</summary>
+    private const int CantResolveFileName = 1921;
+
+    /// <summary>
+    /// Whether <paramref name="met"/> - what .NET raised for an act on a path, its <see cref="Exception.HResult"/> the system's
+    /// error as an HRESULT - is Windows' word that the links on the path lead round (ERROR_CANT_RESOLVE_FILENAME), for which
+    /// .NET raises no type of its own: read back as <see cref="RefusesName"/> reads a name refused (<see cref="ErrorOf"/>).
+    /// </summary>
+    /// <param name="met">What the act raised.</param>
+    public static bool LeadsRound(IOException met)
+    {
+        ArgumentNullException.ThrowIfNull(met);
+
+        return ErrorOf(met.HResult) == CantResolveFileName;
+    }
+
+    /// <summary>
+    /// The HRESULT .NET gives a Win32 <paramref name="error"/>: its code in the Win32 facility, marked a failure; one that is
+    /// already an HRESULT - a bit of its upper half set - as it is. The runtime's own conversion (dotnet/runtime,
+    /// <c>src/libraries/Common/src/System/IO/Win32Marshal.cs</c>, <c>MakeHRFromErrorCode</c>), the one place here that
+    /// knows it: every <see cref="IOException"/> a failed Windows file call raises for an error given no type of its own
+    /// carries it (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>), ERROR_OPERATION_ABORTED's while the
+    /// caller's stop stands among them - the types it gives carry their own, the caller's stop raised for an abort the
+    /// runtime's COR_E_OPERATIONCANCELED, as the runtime's own does - and <see cref="HeldBy"/> reads it, and
+    /// <see cref="RefusesName"/> reads it back (<see cref="ErrorOf"/>).
+    /// </summary>
+    /// <param name="error">The system's error, as Windows gave it.</param>
+    internal static int HResultOf(int error) => (error & ~Win32Code) != 0 ? error : Win32Failure | error;
+
+    /// <summary>
+    /// The system's error an HRESULT .NET gave carries - the code in its lower half, where it is one of the Win32 facility
+    /// marked a failure, as <see cref="HResultOf"/> makes it - or null where it carries none: the one reading back of that
+    /// conversion.
+    /// </summary>
+    /// <param name="hresult">The HRESULT, as an exception carries it.</param>
+    internal static int? ErrorOf(int hresult) => (hresult & ~Win32Code) == Win32Failure ? hresult & Win32Code : null;
+
+    /// <summary>The bits of an HRESULT of the Win32 facility that hold the system's error.</summary>
+    private const int Win32Code = 0xFFFF;
+
+    /// <summary>The upper half of an HRESULT of the Win32 facility marked a failure, which <see cref="HResultOf"/> sets over the system's error.</summary>
+    private const int Win32Failure = unchecked((int)0x80070000);
 
     /// <summary>The entry at <paramref name="path"/> where another program holds it; otherwise <see langword="null"/>.</summary>
     /// <param name="path">A fully qualified path.</param>

@@ -10,14 +10,15 @@ public static class DeclaredName
 {
     /// <summary>
     /// The spelling <paramref name="names"/> declares <paramref name="typed"/> with, or <see langword="null"/>
-    /// when none of them is that name.
+    /// when none of them is that name: a step for each name gone through (<see cref="Work.Each"/>), so a caller that asks
+    /// it for each of many names counts as the work it is.
     /// </summary>
     public static string? In(IEnumerable<string> names, string typed)
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(typed);
 
-        return names.FirstOrDefault(name => string.Equals(name, typed, StringComparison.OrdinalIgnoreCase));
+        return Work.Each(names).FirstOrDefault(name => string.Equals(name, typed, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

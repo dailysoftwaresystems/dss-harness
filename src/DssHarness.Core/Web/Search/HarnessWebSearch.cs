@@ -6,7 +6,9 @@ using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Web.Index;
 
 namespace DssHarness.Core.Web.Search;
@@ -85,7 +87,10 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
         var run = _runs.GetOrAdd(step.RunDirectory, directory => new(() => new WebSearchRun(_fileSystem, _clock, directory), LazyThreadSafetyMode.PublicationOnly)).Value;
 
         // Each source in its own part, asked together: a slow source or a long pace holds none of the others back - and a
-        // defect of one never hides another's, every one raised where more than one failed.
+        // defect of one never hides another's, every one raised where more than one failed, each part as it was raised, by
+        // the one maker of several raised together (KnownCauses.Together), never flattened. Parts that each met a place the
+        // harness cannot look into, however its end was worded - their run's records' place, the same for all - raise the
+        // first as it came, ending the command in its own code, naming it: 13, or 130 for a stop the place was met beside.
         var asking = Task.WhenAll(asked.Select(source => GuardedPartAsync(step, run, source, query, page, cancellationToken)));
         WebSearchPart[] parts;
 
@@ -93,9 +98,9 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
         {
             parts = await asking.ConfigureAwait(false);
         }
-        catch when (asking.Exception is { InnerExceptions.Count: > 1 } every)
+        catch when (asking.Exception is { InnerExceptions.Count: > 1 } every && every.InnerExceptions.Any(failed => KnownCauses.Meaning(failed).Untold is null))
         {
-            throw every.Flatten();
+            throw KnownCauses.Together(every.InnerExceptions);
         }
 
         foreach (var part in parts)
@@ -117,8 +122,10 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
 
     /// <summary>
     /// <paramref name="source"/>'s part, whatever stops it: what this machine could not do for it - read or write the pace's
-    /// record or the run's, reach a file - is that part's failure, said as this machine's and never the source's, and never
-    /// hides another source's answer. What the source was asked and answered before it, the step's record holds.
+    /// record or the run's, reach a file (<see cref="KnownCauses.Unplaced"/>) - is that part's failure, said as this
+    /// machine's and never the source's, and never hides another source's answer. What the source was asked and answered
+    /// before it, the step's record holds. A place the harness cannot look into, bare or carried by a refusal, is no such
+    /// failure: it ends the command 13, naming the place; nor is a defect.
     /// </summary>
     private async Task<WebSearchPart> GuardedPartAsync(WebSearchStep step, WebSearchRun run, WebSearchSource source, string query, int page, CancellationToken cancellationToken)
     {
@@ -126,14 +133,11 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
         {
             return await PartAsync(step, run, source, query, page, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (OnThisMachine(ex))
+        catch (Exception ex) when (KnownCauses.Unplaced(ex))
         {
             return PartOf(step, source, Kind(source), query, WebSearchAnswer.Failed($"its search failed on this machine, not at the source: {ex.Message}")) with { Page = page };
         }
     }
-
-    /// <summary>Whether <paramref name="failure"/> is this machine's - a record, a pace, a file - rather than a defect.</summary>
-    private static bool OnThisMachine(Exception failure) => failure is Results.HarnessException or IOException or UnauthorizedAccessException;
 
     private async Task<WebSearchPart> PartAsync(WebSearchStep step, WebSearchRun run, WebSearchSource source, string query, int page, CancellationToken cancellationToken)
     {
@@ -238,7 +242,7 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
         {
             answer = refusal ?? kind.Read(source, found, response!);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && response is WebSearchResponse.Http http)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && response is WebSearchResponse.Http http)
         {
             // A kind's defect still leaves its source held for the pause its answer's headers asked for.
             if (Beside(ex, unrecorded, () => Pause(step, source, WebRateLimit.Read(http.Status, http.Headers, http.At, http.Unsaid), null, "it", http.Unsaid)) is { } both)
@@ -284,10 +288,11 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
 
     /// <summary>
     /// <paramref name="defect"/>, raised with what failed beside it, never in its place: holding its source for a pause its
-    /// answer asked for, done first, and recording that answer (<paramref name="unrecorded"/>) - so a defect is never told as
+    /// answer asked for, done first, and recording that answer (<paramref name="unrecorded"/>), each by the one rule of an
+    /// end and what was met on its way out (<see cref="KnownCauses.BesideFailure"/>) - so a defect is never told as
     /// this machine's failure, nor hides one. <see langword="null"/> where nothing did, the defect raised alone.
     /// </summary>
-    private static AggregateException? Beside(Exception defect, Exception? unrecorded, Action holding)
+    private static Exception? Beside(Exception defect, Exception? unrecorded, Action holding)
     {
         Exception? unheld = null;
 
@@ -300,7 +305,10 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
             unheld = ex;
         }
 
-        return unheld is null && unrecorded is null ? null : new AggregateException([defect, .. new[] { unheld, unrecorded }.OfType<Exception>()]);
+        // Gathered first and raised together once (KnownCauses.Together), never one beside the other beside the defect.
+        Exception[] met = [.. new[] { unheld, unrecorded }.OfType<Exception>()];
+
+        return met.Length == 0 ? null : KnownCauses.Together([defect, .. met]);
     }
 
     /// <summary>The kind of <paramref name="source"/>, which the configuration's check holds to one this build has.</summary>
@@ -439,7 +447,7 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
         {
             found = answers.Count == 0 || unrecorded is not null ? WebSearchFound.None : kind.Found(source, answers);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex))
         {
             if (Beside(ex, null, () => Pause(step, source, asked, null, "its lookup")) is { } both)
             {
@@ -567,10 +575,10 @@ public sealed class HarnessWebSearch(WebSearchKinds kinds, HarnessFetch fetch, W
         {
             fetched = await _fetch.FetchAsync(request.Address, ask, gate, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (unrecorded is not null && ex is not OperationCanceledException && !OnThisMachine(ex))
+        catch (Exception ex) when (unrecorded is not null && !KnownCauses.Stop(ex) && !KnownCauses.UnplacedOrPlace(ex))
         {
             // A defect never hides what failed recording an answer: both are raised, the defect first.
-            throw new AggregateException(ex, unrecorded);
+            throw KnownCauses.BesideFailure(ex, unrecorded);
         }
 
         if (fetched.Denial is { } denied)
@@ -972,6 +980,6 @@ public sealed record WebSearched(string Query, IReadOnlyList<WebSearchPart> Part
             notes.Add(held);
         }
 
-        return notes.Count == 0 ? null : $"({string.Join("; ", notes)})";
+        return notes.Count == 0 ? null : $"({ReportText.Apart(notes)})";
     }
 }

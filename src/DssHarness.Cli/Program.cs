@@ -15,6 +15,12 @@ using DssHarness.Core.Repository;
 // how the program writes its output from how it writes it started as any other child.
 using var consoleEncoding = args is [ContainExec.CommandName or MxcProcessContainer.CommandName, ..] ? null : ConsoleEncoding.UseUtf8();
 
+// No word of a command line is a file of words to read: a word that begins with '@' is that word, on every command - the
+// ones typed here and the ones a host's agent runs for the machine that asks alike, since both are read by this one parse.
+// Read as a response file, a word handed on to a host's leg - a filter a person wrote that begins with '@', say - would
+// hand the command there whatever options a file of that name held.
+var parsing = new ParserConfiguration { ResponseFileTokenReplacer = null };
+
 var root = new RootCommand(
     $"{ToolPackage.Id} - cross-platform repository harness. Run '{ToolPackage.Command} help' for reference material.");
 
@@ -37,6 +43,7 @@ root.Subcommands.Add(StopOrchestratorCommand.Create());
 root.Subcommands.Add(AskOrchestratorStatusCommand.Create());
 root.Subcommands.Add(AskOrchestratorCommand.Create());
 root.Subcommands.Add(ReadOrchestratorReportCommand.Create());
+root.Subcommands.Add(ReadOrchestratorStateCommand.Create());
 root.Subcommands.Add(AnalyzeOrchestratorReportCommand.Create());
 root.Subcommands.Add(RunSideTaskCommand.Create());
 root.Subcommands.Add(ListSideTasksCommand.Create());
@@ -69,6 +76,7 @@ root.Subcommands.Add(RunCommand.Create());
 root.Subcommands.Add(CheckMutationsCommand.Create());
 root.Subcommands.Add(ProveAffectedTestsCommand.Create());
 root.Subcommands.Add(StopRunCommand.Create());
+root.Subcommands.Add(ReadRunStateCommand.Create());
 root.Subcommands.Add(QueryCodebaseGraphCommand.Create());
 root.Subcommands.Add(CleanCommand.Create());
 root.Subcommands.Add(UpCommand.Create());
@@ -86,6 +94,7 @@ root.Subcommands.Add(HostAgentCommand.Create(RunInAsync));
 
 // Started by a host agent asked to hold its machine awake between commands, detached, and never typed.
 root.Subcommands.Add(HostHoldCommand.Create());
+root.Subcommands.Add(HostKeeperCommand.Create(RunInAsync));
 
 // Started by the process runner itself, as the step that places a contained child, and never typed.
 root.Subcommands.Add(ContainExecCommand.Create());
@@ -97,7 +106,7 @@ return await RunAsync(args, atTheTerminal: true, CancellationToken.None).Configu
 
 async Task<int> RunAsync(string[] arguments, bool atTheTerminal, CancellationToken cancellationToken)
 {
-    var parseResult = root.Parse(arguments);
+    var parseResult = root.Parse(arguments, parsing);
 
     // A command line the parser refused reaches no command's action: it is answered as a usage error, with its
     // command's document where --json asked for it.

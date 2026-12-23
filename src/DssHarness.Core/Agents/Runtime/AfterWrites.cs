@@ -51,22 +51,24 @@ public static class AfterWrites
 {
     /// <summary>
     /// Follows <paramref name="write"/>, a write or a writing runner of <paramref name="run"/>'s that ran: the run's graph synced by
-    /// it where the run is given one (<see cref="AgentGraphSupport.AfterWriteAsync"/>), never stopped part way, and - for a
-    /// side-task's write of <c>config.json</c> while a run is working over the tree - the chat told where the edit reaches.
+    /// it where the run is given one (<see cref="AgentGraphSupport.AfterWriteAsync"/>), never stopped part way - a sync that
+    /// failed said as a notice of the run's, as its sync log says it - and, for a side-task's write of <c>config.json</c>
+    /// while a run is working over the tree, the chat told where the edit reaches.
     /// </summary>
     /// <param name="run">The run that wrote.</param>
     /// <param name="write">What it wrote.</param>
-    /// <param name="events">Where the notice is emitted.</param>
+    /// <param name="events">Where the notices are emitted.</param>
     /// <param name="comparison">How this platform compares paths.</param>
+    /// <exception cref="FileSystem.UntoldPathException">Where a file the sync looked at leads cannot be told past a place, which is named.</exception>
     public static async Task FollowAsync(AgentRun run, AgentGraphWrite write, IAgentEventSink events, StringComparison comparison)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(events);
 
-        if (run.Graph is { AfterWriteAsync: { } sync })
+        if (run.Graph is { AfterWriteAsync: { } sync } && await sync(write, CancellationToken.None).ConfigureAwait(false) is { } unsynced)
         {
-            await sync(write, CancellationToken.None).ConfigureAwait(false);
+            await events.EmitAsync(new Notice(unsynced)).ConfigureAwait(false);
         }
 
         if (ConfigurationNotice(run, write, comparison) is { } notice)
@@ -102,25 +104,49 @@ public static class AfterWrites
     /// The one sync of a graph after an agent's write or a runner of its that writes the tree: the tree of <paramref name="request"/> - the agent's
     /// worktree where the request names one, else the main checkout - synced by the paths <paramref name="write"/> wrote
     /// beneath it (a directory naming every file beneath it, <see cref="ICodebaseGraphService.SyncPathsAsync"/>), or whole for
-    /// such a runner; then <paramref name="tool"/>, where one answers from that view, made to answer from the view the sync left.
+    /// such a runner; then <paramref name="tool"/>, which answers from that view, made to answer from the view the sync left -
+    /// held by its owner's holder (<see cref="CodebaseGraphCheckAgain.Held"/>) in place of the one the holder held before,
+    /// which lets go: a view an earlier check or sync left, or a side-task's opening read; a step's opening read is held
+    /// by the step itself until it ends, never by the holder, so no check or sync of the step lets it go, and the first
+    /// view the step's holder takes - a check's or a sync's, whichever comes first - lets go of none.
     /// A write outside the tree syncs nothing. A sync that cannot be made - a record that does not read, git that fails, a
-    /// disk that refuses - says nothing to the agent, whose write stands as written: the graph's records stand as they were,
-    /// and the tool reads a body fresh against its hash either way.
+    /// disk that refuses - stops nothing, the agent's write standing as written and the graph's records as they were (the tool
+    /// reads a body fresh against its hash either way), and is said: a line of the graph's sync log that says why and what
+    /// the view owes - each path it was given, or its whole tree - which every answer of the tests changes affect over that
+    /// view takes as changed until a sync of it takes it: a path by a sync by paths that took it, or whole, or by a check that
+    /// looked at the file there (<see cref="CodeGraphSyncLine.TakesAPlace"/>), and the whole tree by a whole sync
+    /// (<see cref="CodeGraphSyncLine.OwedOf"/>); and what the run
+    /// is told, naming each place, with that line where it could not be written. A file whose walk meets a place it could
+    /// not see past is raised, naming the place, never a sync that failed.
     /// </summary>
     /// <param name="graph">The one graph service every graph is read and written by.</param>
+    /// <param name="store">Keeps the line of a sync that failed in the graph's sync log.</param>
+    /// <param name="clock">Dates that line.</param>
     /// <param name="request">The tree's sync, its <see cref="CodebaseGraphSync.Why"/> naming the write.</param>
     /// <param name="write">What the agent wrote.</param>
     /// <param name="comparison">How this platform compares paths.</param>
-    /// <param name="tool">The graph tool answering from the tree's view; null where none does.</param>
+    /// <param name="tool">The graph tool answering from the tree's view.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
-    /// <returns>The view as the sync left it; null where nothing was synced.</returns>
-    public static async Task<CodebaseGraphQueries?> SyncGraphAsync(ICodebaseGraphService graph, CodebaseGraphSync request, AgentGraphWrite write, StringComparison comparison, CodebaseGraphTool? tool, CancellationToken cancellationToken)
+    /// <returns>What the run is told of a sync that failed; null where none did - the view the sync left is the tool's.</returns>
+    /// <exception cref="FileSystem.UntoldPathException">Where a file the sync looked at leads cannot be told past a place, which is named.</exception>
+    public static async Task<string?> SyncGraphAsync(
+        ICodebaseGraphService graph,
+        Orchestration.OrchestrationStore store,
+        TimeProvider clock,
+        CodebaseGraphSync request,
+        AgentGraphWrite write,
+        StringComparison comparison,
+        CodebaseGraphTool tool,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(write);
+        ArgumentNullException.ThrowIfNull(tool);
 
-        var tree = request.Worktree?.Path ?? request.Repository.MainCheckoutRoot;
+        var tree = request.Tree;
         IReadOnlyList<string>? paths = null;
 
         if (write.Paths is { } written)
@@ -148,17 +174,35 @@ public static class AfterWrites
             async Task<CodebaseGraphQueries> SyncedAsync(CancellationToken token)
                 => new((await graph.CheckAsync(request, [], token).ConfigureAwait(false)).Read);
 
-            if (tool is null)
-            {
-                return await SyncedAsync(cancellationToken).ConfigureAwait(false);
-            }
-
             await tool.RefreshAsync(SyncedAsync, cancellationToken).ConfigureAwait(false);
-            return tool.Queries;
-        }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
-        {
             return null;
         }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+        {
+            return Unsynced(store, clock, request, write, paths, ex);
+        }
+    }
+
+    /// <summary>
+    /// What a sync after <paramref name="write"/> that failed with <paramref name="failure"/> leaves: a line of the graph's
+    /// sync log that says why and what the view owes - <paramref name="paths"/>, or its whole tree where they are null - and
+    /// what the run is told of it, naming each place, with that line where it could not be written.
+    /// </summary>
+    private static string Unsynced(Orchestration.OrchestrationStore store, TimeProvider clock, CodebaseGraphSync request, AgentGraphWrite write, IReadOnlyList<string>? paths, Exception failure)
+    {
+        var view = request.Agent ?? CodebaseGraphService.BaseView;
+        var wrote = paths is null ? $"{write.Tool} may have written anywhere in the tree" : $"{write.Tool} wrote {string.Join(", ", paths.Select(path => $"'{path}'"))}";
+        var failed = $"{wrote}, and the view was not synced after it: {HarnessException.CauseOf(failure).TrimEnd('.')}";
+
+        try
+        {
+            store.AppendGraphSync(request.Run, new CodeGraphSyncLine(clock.GetUtcNow(), view, request.Why, 0, 0, 0, 0, 0, 0) { Failed = failed, Owed = paths ?? [] });
+        }
+        catch (Exception unwritten) when (KnownCauses.FileFailure(unwritten) || unwritten is InvalidOperationException)
+        {
+            return $"the codebase graph's view '{view}' owes a sync: {failed}. The write stands; the line of the graph's sync log that says so was not written, so no answer of the tests changes affect takes it as changed: {HarnessException.CauseOf(unwritten).TrimEnd('.')}.";
+        }
+
+        return $"the codebase graph's view '{view}' owes a sync: {failed}. The write stands; every answer of the tests changes affect over the view takes {(paths is null ? "every test to be run until a whole sync of it goes through" : $"each of those places as changed until {CodeGraphSyncLine.TakesAPlace}")}.";
     }
 }

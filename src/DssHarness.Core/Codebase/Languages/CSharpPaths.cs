@@ -29,13 +29,16 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </para>
 /// <para>
 /// The classes are told by their names as the file writes them - alone, after <c>System.IO</c> or <c>System</c>, by an
-/// alias, or left out after a <c>using static</c> - since no reference is resolved. An expression is worked out on a stack
+/// alias, or left out after a <c>using static</c> - since no reference is resolved; but of a file a compiler binds, a
+/// search's option and a path's separators are what it binds them to, by documentation id (<see cref="IsNamed"/>): a
+/// member of the code's own that shares their names is none of them. An expression is worked out on a stack
 /// of its own into one text, each call's part the end of it, so it costs what it writes however it nests.
 /// </para>
 /// </remarks>
 /// <param name="usings">Every using directive of the file, its namespaces' among them.</param>
 /// <param name="lines">Where the file's lines begin.</param>
-internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, CodeLineIndex lines)
+/// <param name="model">The semantic model of the file's tree, where a compiler binds it; none of a file read by its text alone.</param>
+internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, CodeLineIndex lines, SemanticModel? model = null)
 {
     /// <summary>How many names the longest name read here has: of one that writes more, no more are read.</summary>
     private const int MostNames = 3;
@@ -64,6 +67,26 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
         [("Directory", "GetFileSystemEntries")] = Call.ListsFiles,
         [("Directory", "EnumerateDirectories")] = Call.ListsDirectories,
         [("Directory", "GetDirectories")] = Call.ListsDirectories,
+        [("Path", "GetTempPath")] = Call.Elsewhere,
+        [("Path", "GetTempFileName")] = Call.Elsewhere,
+        [("Directory", "CreateTempSubdirectory")] = Call.Elsewhere,
+        [("Environment", "GetFolderPath")] = Call.Elsewhere,
+        [("File", "WriteAllText")] = Call.Writes,
+        [("File", "WriteAllTextAsync")] = Call.Writes,
+        [("File", "WriteAllBytes")] = Call.Writes,
+        [("File", "WriteAllBytesAsync")] = Call.Writes,
+        [("File", "WriteAllLines")] = Call.Writes,
+        [("File", "WriteAllLinesAsync")] = Call.Writes,
+        [("File", "AppendAllText")] = Call.Writes,
+        [("File", "AppendAllTextAsync")] = Call.Writes,
+        [("File", "AppendAllLines")] = Call.Writes,
+        [("File", "AppendAllLinesAsync")] = Call.Writes,
+        [("File", "Create")] = Call.Writes,
+        [("File", "CreateText")] = Call.Writes,
+        [("File", "AppendText")] = Call.Writes,
+        [("File", "OpenWrite")] = Call.Writes,
+        [("File", "Delete")] = Call.Writes,
+        [("Directory", "Delete")] = Call.Writes,
     };
 
     /// <summary>The classes read here, which are all a <c>using static</c> or an alias is read for, however many a file writes.</summary>
@@ -91,6 +114,9 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
     private readonly bool _globs = usings.Any(directive => Names(directive.NamespaceOrType) == Globbing);
 
     private readonly List<ExtractPath> _made = [];
+
+    /// <summary>Where among <see cref="_made"/> the path made at each expression is.</summary>
+    private readonly Dictionary<SyntaxNode, int> _madeAt = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The expressions worked out as parts of a wider one, which begin none.</summary>
     private readonly HashSet<SyntaxNode> _read = new(ReferenceEqualityComparer.Instance);
@@ -120,13 +146,23 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
             return;
         }
 
+        // What the code writes, makes anew or deletes it reads nothing of: the path it names that by is none, and none of its
+        // strings names a file of its own either.
+        if (WrittenTo(expression))
+        {
+            var written = Worked(expression);
+            _read.UnionWith(written.Parts);
+            _joined.UnionWith(written.Texts);
+            return;
+        }
+
         if (expression is InvocationExpressionSyntax invocation)
         {
             if (Listing(invocation) is { } listing)
             {
                 var directory = Worked(listing.Directory);
 
-                if (Make(directory, holder, listing.Below) && listing.Pattern is { } pattern)
+                if (Make(directory, holder, invocation, listing.Below) && listing.Pattern is { } pattern)
                 {
                     _joined.UnionWith(pattern.Texts);
                 }
@@ -137,13 +173,13 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
 
             foreach (var glob in Globs(invocation))
             {
-                Make(Worked(glob), holder, pattern: true);
+                Make(Worked(glob), holder, (SyntaxNode?)glob ?? invocation, pattern: true);
             }
         }
 
         if (IsMade(expression))
         {
-            Make(Worked(expression), holder);
+            Make(Worked(expression), holder, expression);
         }
     }
 
@@ -173,14 +209,25 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
         _ => false,
     };
 
-    /// <summary>Makes the path <paramref name="worked"/> came to, where it says one: its strings are part of it, and its expressions begin none of their own either way.</summary>
-    private bool Make(Working worked, QualifiedName? holder, string? below = null, bool pattern = false)
+    /// <summary>
+    /// Makes the path <paramref name="worked"/> came to, where it says one, as made at <paramref name="at"/>: its strings are
+    /// part of it, and its expressions begin none of their own either way.
+    /// </summary>
+    private bool Make(Working worked, QualifiedName? holder, SyntaxNode at, string? below = null, bool pattern = false)
     {
         _read.UnionWith(worked.Parts);
 
         if (worked.Start is not { } start)
         {
             return false;
+        }
+
+        // A path that begins at a folder of the machine's own - its temporary one, a user's or the system's - names nothing
+        // of the tree; its strings are part of it all the same.
+        if (worked.Elsewhere)
+        {
+            _joined.UnionWith(worked.Texts);
+            return true;
         }
 
         var text = worked.Marked();
@@ -193,8 +240,26 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
             return false;
         }
 
+        _madeAt[at] = _made.Count;
         _made.Add(path);
         _joined.UnionWith(worked.Texts);
+        return true;
+    }
+
+    /// <summary>
+    /// Says of the path made at <paramref name="node"/>, where one is, the type its code reads each file it names into
+    /// (<see cref="ExtractPath.Binds"/>); answers whether one is.
+    /// </summary>
+    /// <param name="node">An expression the code writes.</param>
+    /// <param name="binds">The type.</param>
+    public bool Bind(SyntaxNode node, ExtractBinding binds)
+    {
+        if (!_madeAt.TryGetValue(node, out var at))
+        {
+            return false;
+        }
+
+        _made[at] = _made[at] with { Binds = binds };
         return true;
     }
 
@@ -228,8 +293,8 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
 
             var pattern = Given(arguments, place, "searchPattern") is { } given ? Worked(given) : null;
             var option = Given(arguments, place + 1, "searchOption") ?? Given(arguments, place + 1, "enumerationOptions");
-            var deep = option is not null && !IsNamed(option, "SearchOption", "TopDirectoryOnly");
-            var seen = pattern is { Whole: true } ? pattern.Text.ToString().Replace('\\', '/') : string.Empty;
+            var deep = option is not null && !IsNamed(option, "SearchOption", "TopDirectoryOnly", CSharpLibraries.TopDirectoryOnly);
+            var seen = pattern is { Whole: true } ? CodeGraphIds.Slashed(pattern.Text.ToString()) : string.Empty;
 
             // The directories a pattern begins with are the directory's, as .NET reads it; what it ends with is each name's,
             // where nothing, a dot and *.* are every one.
@@ -333,7 +398,7 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
                     }
                     else if (content is not InterpolationSyntax { AlignmentClause: null, FormatClause: null } hole || !Seen(working, hole.Expression))
                     {
-                        working.Hide();
+                        Hide(working, (content as InterpolationSyntax)?.Expression);
                     }
                 }
 
@@ -353,7 +418,7 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
 
         if (apart || expression is null || Operation(expression) is not { } operation)
         {
-            working.Hide();
+            Hide(working, expression);
             return;
         }
 
@@ -506,6 +571,31 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
         }
     }
 
+    /// <summary>
+    /// Puts <paramref name="unseen"/>, a value not seen: where it is the first of the text and a folder of the machine's own
+    /// (<see cref="Call.Elsewhere"/>), the whole path begins there.
+    /// </summary>
+    private void Hide(Working working, ExpressionSyntax? unseen)
+    {
+        if (working.Text.Length == 0 && CSharpExtractor.Bare(unseen) is { } value
+            && (value is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "FullName" } info && info.IsKind(SyntaxKind.SimpleMemberAccessExpression) ? CSharpExtractor.Bare(info.Expression) : value) is InvocationExpressionSyntax called
+            && CallOf(called) == Call.Elsewhere)
+        {
+            working.Elsewhere = true;
+        }
+
+        working.Hide();
+    }
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> is the path a call writes, makes anew or deletes by (<see cref="Call.Writes"/>):
+    /// its first argument, or the one named so.
+    /// </summary>
+    private bool WrittenTo(ExpressionSyntax expression)
+        => expression.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax invocation } list }
+            && CallOf(invocation) == Call.Writes
+            && ReferenceEquals(Given(list, 0, "path"), expression);
+
     /// <summary>What <paramref name="expression"/> makes a path of; <see langword="null"/> where it makes none.</summary>
     private Making? Operation(ExpressionSyntax expression)
     {
@@ -610,9 +700,16 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
         }
     }
 
-    /// <summary>Whether <paramref name="expression"/> names the member <paramref name="member"/> of the class <paramref name="type"/>.</summary>
-    private bool IsNamed(ExpressionSyntax expression, string type, string member) => expression switch
+    /// <summary>
+    /// Whether <paramref name="expression"/> names the member <paramref name="member"/> of the class <paramref name="type"/>:
+    /// of a file a compiler binds, the one of documentation id <paramref name="id"/> as the compiler binds it; of one none
+    /// binds, by the names it writes.
+    /// </summary>
+    private bool IsNamed(ExpressionSyntax expression, string type, string member, string id) => expression switch
     {
+        MemberAccessExpressionSyntax or IdentifierNameSyntax when model is not null
+            => (expression is MemberAccessExpressionSyntax access ? access.Name : (SimpleNameSyntax)expression).Identifier.ValueText == member
+                && CSharpLibraries.IdOf(model.GetSymbolInfo(expression).Symbol) == id,
         MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText == member && access.IsKind(SyntaxKind.SimpleMemberAccessExpression) && ClassOf(access.Expression) == type,
         IdentifierNameSyntax name => name.Identifier.ValueText == member && _statics.Contains(type),
         _ => false,
@@ -622,7 +719,8 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
     private bool IsSeparator(ExpressionSyntax expression) => expression is LiteralExpressionSyntax { Token.ValueText: "/" or "\\" } || IsSeparatorNamed(expression);
 
     /// <summary>Whether <paramref name="expression"/> is a separator <c>Path</c> names.</summary>
-    private bool IsSeparatorNamed(ExpressionSyntax expression) => IsNamed(expression, "Path", "DirectorySeparatorChar") || IsNamed(expression, "Path", "AltDirectorySeparatorChar");
+    private bool IsSeparatorNamed(ExpressionSyntax expression)
+        => IsNamed(expression, "Path", "DirectorySeparatorChar", CSharpLibraries.DirectorySeparator) || IsNamed(expression, "Path", "AltDirectorySeparatorChar", CSharpLibraries.AltDirectorySeparator);
 
     /// <summary>
     /// The class <paramref name="written"/> names, by its own name, an alias read as what it stands for; <see langword="null"/>
@@ -850,6 +948,12 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
 
         /// <summary>The directories of a directory.</summary>
         ListsDirectories,
+
+        /// <summary>A folder of the machine's own - its temporary one, a user's or the system's - which is never the tree.</summary>
+        Elsewhere,
+
+        /// <summary>What it writes, makes anew or deletes by the path its first argument names, which it reads nothing of.</summary>
+        Writes,
     }
 
     /// <summary>What an expression makes a path of.</summary>
@@ -880,6 +984,9 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
 
         /// <summary>Whether every value put is seen.</summary>
         public bool Whole => _unseen.Count == 0;
+
+        /// <summary>Whether it begins at a folder of the machine's own, which is never the tree (<see cref="Call.Elsewhere"/>).</summary>
+        public bool Elsewhere { get; set; }
 
         /// <summary>
         /// Where the text is kept to: where its last value not seen ends, or where a name that holds one was last found to

@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.Configuration;
 
 /// <summary>
@@ -35,7 +37,7 @@ public sealed class ShardForm
     /// may, and <c>{resultsDir}</c>, the directory the process's own report goes under; one of the two names
     /// <c>{units}</c>. One that does not is set for the whole command too, where the shards are shown to run what it does.
     /// </summary>
-    public Dictionary<string, string>? Env { get; init; }
+    public EnvironmentVariables? Env { get; init; }
 
     /// <summary>
     /// What follows the invocation's command to have the runner write its report, where neither its args nor

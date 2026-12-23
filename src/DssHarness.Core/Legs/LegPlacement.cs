@@ -1,6 +1,7 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Tools;
@@ -61,7 +62,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
 
         // A WSL distribution runs Linux and nothing else. Measuring one for a leg on another operating system
         // would install DssHarness there for a leg it can never run, or stop the check over its version.
-        var distributions = Same(leg.Os, PlatformNames.Linux)
+        var distributions = PlatformNames.Same(leg.Os, PlatformNames.Linux)
             ? config.Hosts.Wsl.Keys.Select(HostId.Wsl)
             : Enumerable.Empty<HostId>();
 
@@ -162,7 +163,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
                 : new LegPlacement(selected, report, null);
         }
 
-        return new LegPlacement(selected, null, reasons.Count == 0 ? "no host was measured for it" : string.Join("; ", reasons));
+        return new LegPlacement(selected, null, reasons.Count == 0 ? "no host was measured for it" : ReportText.Apart(reasons));
     }
 
     /// <summary>
@@ -183,14 +184,14 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
             return host.Reason;
         }
 
-        if (!Same(host.Os, leg.Os))
+        if (!PlatformNames.Same(host.Os, leg.Os))
         {
             return $"it runs {host.Os}, and the leg needs {leg.Os}";
         }
 
         if (leg.Emulator is null)
         {
-            return Same(host.Processor, leg.Processor)
+            return PlatformNames.Same(host.Processor, leg.Processor)
                 ? null
                 : $"it is {host.Processor}, and the leg runs natively on {leg.Processor}";
         }
@@ -351,12 +352,13 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
 
             switch (location)
             {
-                case { Present: true }:
+                case null:
+                    unasked.Add(program);
                     break;
 
                 // Its reason says what each copy said; only every copy being older is one an install settles.
                 case { Found: ProgramFound.BelowFloor } when floorRemedy(program) is { } remedy:
-                    below.Add($"{location.Reason}; {remedy}");
+                    below.Add($"{ReportText.Clause(location.Reason)}; {remedy}");
                     break;
                 case { Found: ProgramFound.FloorShadowed } when floorRemedy(program) is not null:
                     below.Add(location.Reason!);
@@ -364,17 +366,17 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
                 case { Found: ProgramFound.FloorUnknown } when floorRemedy(program) is not null:
                     unknown.Add(location.Reason!);
                     break;
-                case { HeldToFloor: true }:
-                    // A minimum that is another leg's: the copy is there, and this leg starts it.
-                    break;
-                case { Found: ProgramFound.Nowhere }:
-                    (ProcessRunner.IsPath(program) ? nothingAt : absent).Add(program);
-                    break;
-                case { Found: ProgramFound.Unreadable }:
-                    unknown.Add(location.Unestablished());
+                case { There: true }:
+                    // Found - or held to a minimum that is another leg's: the copy is there, and this leg starts it.
                     break;
                 default:
-                    unasked.Add(program);
+                    // The look started nothing: missing only where it established that nothing is there, by the one
+                    // reading of a look that started nothing.
+                    var (into, line) = location.Unstarted<(List<string>, string)>(
+                        none: (ProcessRunner.IsPath(program) ? nothingAt : absent, program),
+                        unestablished: _ => (unknown, location.Unestablished()));
+
+                    into.Add(line);
                     break;
             }
         }
@@ -417,10 +419,8 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
             : absent.Count + nothingAt.Count + below.Count > 0 ? LegVerdict.SkippedToolMissing
             : LegVerdict.SkippedUnavailable;
 
-        return (string.Join("; ", said), verdict);
+        return (ReportText.Apart(said), verdict);
     }
 
     private static string Quoted(IEnumerable<string> programs) => string.Join(", ", programs.Select(program => $"'{program}'"));
-
-    private static bool Same(string? first, string? second) => string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
 }

@@ -36,6 +36,13 @@ public sealed class OutputLogsCliTests
 
         CliRunner.ExitedWith(first, asked);
 
+        // The run's advisor is sought by the command line itself, and it finds no Claude Code that is paid for.
+        var recommended = repository.Harness.OrchestrationStore.ReadFlowQuestions(FlowServiceTests.RunOf(repository))!.Questions.Single().Recommendation!;
+        Assert.Equal("notObtained", recommended.State);
+        Assert.True(
+            recommended.Why!.Contains(TestHost.NoClaude, StringComparison.Ordinal) || recommended.Why.Contains("no npm is on the PATH", StringComparison.Ordinal),
+            recommended.Why);
+
         var document = JsonNode.Parse(asked.StandardOutput)!;
         var manifest = FlowOutputLogsTests.Manifest(json);
 

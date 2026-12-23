@@ -5,9 +5,9 @@ namespace DssHarness.Core.Execution;
 /// <summary>
 /// The isolation is not held: a place of its own - a tree, a root it lets work write, its temporary directory - stands by a
 /// drive letter whose device this tool can neither place on a disk of this machine nor read as a share's
-/// (<see cref="SpeltPath.DriveOf(string, Func{string, string?})"/>). While isolation is held, a path by that letter is hidden as
+/// (<see cref="SpeltPath.DriveOf(string, Platform.IDriveLetters)"/>). While isolation is held, a path by that letter is hidden as
 /// another machine's, so the tool could not work over what is its own there: refused by name, the device and the place, before
-/// any work is held over it (<see cref="PhaseIsolation.Enter(ProcessIsolation, Func{string, string?}?)"/>).
+/// any work is held over it (<see cref="PhaseIsolation.Enter(ProcessIsolation, Platform.IWindowsPlaces)"/>).
 /// </summary>
 /// <param name="place">The place, as the isolation names it.</param>
 /// <param name="letter">The drive letter it stands by, with its colon.</param>

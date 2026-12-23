@@ -1,5 +1,6 @@
 using System.CommandLine;
 using DssHarness.Core.Agents.SideTasks;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 
@@ -121,7 +122,7 @@ internal static class RunSideTaskCommand
                             context.ParseResult.GetValue(ClientOption),
                             context.ParseResult.GetValue(EffortOption),
                             context.Json,
-                            oneShot ? null : Console(output))
+                            oneShot ? null : SideTaskChat.Typed(TerminalLines.OfThisProcess(), line => output.Raw(line)))
                         {
                             Interrupts = terminal.Interrupts,
                             NoGraph = context.ParseResult.GetValue(NoGraphOption),
@@ -132,42 +133,6 @@ internal static class RunSideTaskCommand
             SideTaskCommands.Answer);
 
         return command;
-    }
-
-    /// <summary>
-    /// The terminal's own chat front end: the person's lines read from the console on a reader of their own - left
-    /// behind where the chat ends first, for the command's end ends the process - and the chat's own lines said
-    /// unprefixed. The interrupts are the side-task's own (<see cref="SideTaskTerminal"/>), which end a chat whatever its
-    /// reading is doing.
-    /// </summary>
-    /// <param name="output">Where the chat's own lines are said, unprefixed.</param>
-    private static SideTaskChat Console(IHarnessOutput output)
-    {
-        var lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
-
-        _ = System.Threading.Tasks.Task.Run(() =>
-        {
-            while (true)
-            {
-                string? read;
-
-                try
-                {
-                    read = System.Console.ReadLine();
-                }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException)
-                {
-                    read = null;
-                }
-
-                if (!lines.Writer.TryWrite(read) || read is null)
-                {
-                    return;
-                }
-            }
-        });
-
-        return new SideTaskChat(cancellationToken => lines.Reader.ReadAsync(cancellationToken).AsTask(), line => output.Raw(line));
     }
 }
 

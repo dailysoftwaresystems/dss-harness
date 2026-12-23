@@ -30,7 +30,7 @@ public sealed class LegBuildNamesTests
                 "test", "/tree/App.slnx", "-p:ArtifactsPath=/tree/{odd}/v", "--configuration", "Release", "{x}", "--of=/tree/App.slnx",
                 "-p:ArtifactsPath=/tree/{odd}/v", "--configuration", "Release",
             ],
-            LegPathNames.ExpandArguments(["test", "{buildProject}", "{buildArgs}", "{{x}}", "--of={buildProject}", "{buildArgs}"], Paths(Build), "test.args"));
+            LegPathNames.ExpandArguments(["test", "{buildProject}", "{buildArgs}", "{{x}}", "--of={buildProject}", "{buildArgs}"], Paths(Build), "test.args").Select(word => word.Text));
     }
 
     /// <summary>
@@ -108,24 +108,30 @@ public sealed class LegBuildNamesTests
     /// <summary>
     /// dotnet test is run on the leg's build by the file it builds, with nothing more built and by what chooses that build:
     /// Microsoft.Testing.Platform takes a solution and a project each by an option of its own, and is told to read no
-    /// launch profile.
+    /// launch profile. A solution named in capitals is one to MSBuild on Windows and macOS, which compare a path's letters
+    /// in any case, and a project to MSBuild on Linux (SolutionFile.ComparisonOn): it is handed by the option of what MSBuild
+    /// on the legs' system takes it for, whatever system this test runs on.
     /// </summary>
     [Theory]
-    [InlineData("App.slnx", false, null)]
-    [InlineData("src/App.csproj", false, null)]
-    [InlineData("App.slnx", true, "--solution")]
-    [InlineData("src/App.SLN", true, "--solution")]
-    [InlineData("App.slnf", true, "--solution")]
-    [InlineData("src/App.csproj", true, "--project")]
-    [InlineData("src/App.fsproj", true, "--project")]
-    public void DotnetTest_IsRunOnTheLegsBuild_ByTheFileItBuilds(string project, bool testingPlatform, string? option)
+    [InlineData("App.slnx", false, "linux", null)]
+    [InlineData("src/App.csproj", false, "windows", null)]
+    [InlineData("App.slnx", true, "linux", "--solution")]
+    [InlineData("App.slnf", true, "linux", "--solution")]
+    [InlineData("src/App.csproj", true, "macos", "--project")]
+    [InlineData("src/App.fsproj", true, "windows", "--project")]
+    [InlineData("src/App.SLN", true, "windows", "--solution")]
+    [InlineData("src/App.SLN", true, "macos", "--solution")]
+    [InlineData("src/App.SLN", true, "linux", "--project")]
+    [InlineData("App.Slnx", true, "Linux", "--project")]
+    [InlineData("App.Slnx", true, "MacOS", "--solution")]
+    public void DotnetTest_IsRunOnTheLegsBuild_ByTheFileItBuilds(string project, bool testingPlatform, string os, string? option)
         => Assert.Equal(
             [
                 .. option is null ? Array.Empty<string>() : [option],
                 "{buildProject}", "--no-build", "{buildArgs}",
                 .. testingPlatform ? ["--no-launch-profile"] : Array.Empty<string>(),
             ],
-            DotnetTest.OnTheLegsBuild(project, testingPlatform));
+            DotnetTest.OnTheLegsBuild(project, testingPlatform, os));
 
     /// <summary>
     /// A dotnet test is held to the leg's build by what chooses it, or by testing a file that build makes: an assembly or

@@ -26,7 +26,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// functions and <c>Test*</c> classes, a <c>TestCase</c> subclass wherever it is declared, a test class's <c>test*</c> methods, and
 /// any other class's, for the test classes built on it - each fixture a parameter of a test or of a fixture names a reference of it,
 /// but a name a parameter set gives in its place; what is run with what holds it and never by its name - a special method, a set-up,
-/// a hook, a fixture used for every test; and what a decorator hands to code that does not name it (<see cref="HandsOn"/>).
+/// a hook, a fixture used for every test.
 /// </summary>
 /// <remarks>
 /// Python's blocks are made by indentation, which is no token: each token says its line, and the reader finds its column
@@ -231,9 +231,6 @@ internal sealed class PythonReading
     {
         "setUpModule", "tearDownModule", "setup_module", "teardown_module", "setup_function", "teardown_function", "load_tests",
     };
-
-    /// <summary>The prefix what is run before a file's own top is reached by (<see cref="RunBefore"/>): one no code writes.</summary>
-    private const string BeforeTop = "(before)";
 
     /// <summary>The names pytest reads from a module or a class: the marks of its tests, the plugins it loads, what it collects.</summary>
     private static readonly HashSet<string> RunnerNames = new(StringComparer.Ordinal) { "pytestmark", "pytest_plugins", "__test__", "collect_ignore", "collect_ignore_glob" };
@@ -753,7 +750,7 @@ internal sealed class PythonReading
         var depth = _path.Count(character => character == '/');
 
         void Runs(int level, string name)
-            => _extract.Import(new ExtractImport(CodeImportForms.Relative, string.Concat(Enumerable.Repeat("../", level)) + name, 1) { Prefix = BeforeTop });
+            => _extract.Import(new ExtractImport(CodeImportForms.Relative, string.Concat(Enumerable.Repeat("../", level)) + name, 1) { Prefix = ExtractImport.BeforeTop });
 
         // What stands at the tree's root is in no package of the tree.
         var around = _package ? 1 : 0;
@@ -1631,6 +1628,13 @@ internal sealed class PythonReading
             if (frame.Depth == 1 ? _pytestFile && _naming.CollectsFunction(_extract.Node(key).Name) : frame.Owner is not null && Testlike(_extract.Node(key).Name))
             {
                 var (start, stop) = apart && mine >= 0 ? pieces[mine] : (value, end);
+
+                // pytest collects a callable alone: a name bound to what never is one is no test.
+                if (NeverCalled(start, stop))
+                {
+                    continue;
+                }
+
                 var holds = apart ? mine >= 0 : mine == given.Count - 1;
                 _boundTests.Add((key, frame.Depth == 1 ? null : frame.Parent, holds && Says(start, stop), _scan[start].Line));
             }
@@ -1708,13 +1712,87 @@ internal sealed class PythonReading
     }
 
     /// <summary>
+    /// Whether the value from <paramref name="start"/> to <paramref name="stop"/> is never a callable, so never a test pytest
+    /// collects: a literal - a number, a string, bytes, an f-string, strings written one after another, <c>True</c>,
+    /// <c>False</c>, <c>None</c>, <c>...</c> - a list, a set or a dict written out, a tuple, and what an operator gives: a
+    /// comparison, <c>not</c>, <c>in</c>, <c>is</c>, arithmetic - but <c>and</c> and <c>or</c>, which give one of their
+    /// operands, a conditional, a lambda, an <c>await</c> or a <c>yield</c> and a <c>:=</c>, any of which may give one. Each
+    /// token at its top read once, and parentheses around one value gone through on a loop.
+    /// </summary>
+    private bool NeverCalled(int start, int stop)
+    {
+        while (_scan.Is(start, "(") && _scan.Past(start) >= stop)
+        {
+            var close = _scan.Match(start);
+            var inner = _scan.Next(start);
+
+            if (close < 0)
+            {
+                return false;
+            }
+
+            // An empty pair, or one a comma at its top is in, is a tuple; any other holds one value.
+            if (inner >= close || ScanCalls.Split(_scan, inner, close, null).Count > 1)
+            {
+                return true;
+            }
+
+            (start, stop) = (inner, close);
+        }
+
+        if (start >= stop)
+        {
+            return false;
+        }
+
+        if ((_scan.Is(start, "[") || _scan.Is(start, "{")) && _scan.Past(start) >= stop)
+        {
+            return true;
+        }
+
+        var (operated, other) = (false, false);
+
+        for (var at = start; at < stop; at = _scan.Opens(at) ? _scan.Past(at) : _scan.Next(at))
+        {
+            var token = _scan[at];
+
+            // A call, an element or what a bracket holds after something else may give a callable.
+            if (_scan.Opens(at))
+            {
+                other = true;
+            }
+            else if (_scan.Is(at, ",") || (token.Kind == ScanTokenKind.Punctuation && NeverCallableOperators.Contains(_scan.Text(at))) || (token.Kind == ScanTokenKind.Name && _scan.Text(at) is "not" or "in" or "is"))
+            {
+                operated = true;
+            }
+            else if (token.Kind == ScanTokenKind.Name && _scan.Text(at) is "and" or "or" or "if" or "else" or "lambda" or "await" or "yield" || _scan.Is(at, ":="))
+            {
+                return false;
+            }
+            else if (!(token.Kind is ScanTokenKind.Number or ScanTokenKind.Text || _scan.Is(at, "...") || (token.Kind == ScanTokenKind.Name && _scan.Text(at) is "True" or "False" or "None")))
+            {
+                other = true;
+            }
+        }
+
+        return operated || !other;
+    }
+
+    /// <summary>The operators whose result is never a callable where a test is bound: comparisons, arithmetic and bitwise ones, and a comma's tuple is told apart.</summary>
+    private static readonly HashSet<string> NeverCallableOperators = new(StringComparer.Ordinal)
+    {
+        "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "//", "%", "**", "@", "<<", ">>", "&", "|", "^", "~",
+    };
+
+    /// <summary>
     /// Lists each test* name the file binds to a value (<see cref="_boundTests"/>) as a test* function or method is listed: at
     /// a pytest file's top a test of pytest's; in a class by the one rule of a class's members (<see cref="RunsOwn"/>,
     /// <see cref="NamesMember"/>) - a test where the class is a test class and a run of the file runs it there, a test by its type
     /// where the class may be one, and listed for the test classes built on it whatever it is - in groups its caller makes where
     /// a function makes the class - one no run of the file runs there run by those alone (<see cref="ExtractTest.BuiltOn"/>), and
     /// none of a <c>TestCase</c>'s that pytest's naming alone names. One whose value says nothing of what it
-    /// runs is marked: the test may run any code of the file's projects (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// runs is marked: the test may run any code of the file's projects. A name
+    /// bound to what is never a callable is none of them (<see cref="NeverCalled"/>).
     /// </summary>
     private void BoundTests()
     {
@@ -1740,7 +1818,7 @@ internal sealed class PythonReading
             // Listed, it runs what its value is wherever it is run - on its class, or on one built on it alone.
             if (!read)
             {
-                _extract.Dynamic(line, $"the test {name}, bound to a value the reader does not read", BoundTest, projectWide: true);
+                _extract.Dynamic(line, $"the test {name}, bound to a value the reader does not read", BoundTest);
             }
         }
     }
@@ -1836,7 +1914,7 @@ internal sealed class PythonReading
             }
             else
             {
-                _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);
+                _extract.Dynamic(line, ComputedModule, DynamicImport);
             }
         }
     }
@@ -2187,8 +2265,7 @@ internal sealed class PythonReading
     /// a parameter set of pytest's gives it - asked for alone, where nothing says its class is a test class; a function
     /// pytest's or pytest-asyncio's fixture decorator decorates is a fixture named by the decorator's <c>name=</c> where one is given,
     /// never a test. A special method, a set-up, a hook of pytest's and a fixture used for every test run with what holds them
-    /// (<see cref="ExtractNode.WithHolder"/>), and any other function a decorator hands on is found by code that does not name it
-    /// (<see cref="HandsOn"/>). A <c>def</c> whose head cannot be read is marked so, its lines the code around it.
+    /// (<see cref="ExtractNode.WithHolder"/>). A <c>def</c> whose head cannot be read is marked so, its lines the code around it.
     /// </summary>
     private void Function(int at, int to, ScanFrame frame, List<(int From, int To)> decorators)
     {
@@ -2336,10 +2413,6 @@ internal sealed class PythonReading
                         TestByType = byType,
                         Listed = listedBy,
                     });
-                }
-                else if (fixture is null && decorators.Any(decorator => HandsOn(decorator, defined, holder)))
-                {
-                    _extract.Change(key, node => node with { Found = true });
                 }
 
                 var needs = new List<string>();
@@ -2641,26 +2714,6 @@ internal sealed class PythonReading
     }
 
     /// <summary>
-    /// Whether <paramref name="decorator"/>, above the declaration named <paramref name="declared"/> in the node of
-    /// <paramref name="holder"/>, hands it to code that does not name it (<see cref="ExtractNode.Found"/>), told by its form: an
-    /// attribute of a value - <c>@app.route("/")</c>, <c>@cli.command</c>, <c>@admin.register(Cart)</c> - which keeps what it is
-    /// given; and any expression that is no dotted name called at most once, which nothing tells from one. Never a name written
-    /// alone - <c>@dataclass</c>, <c>@lru_cache(8)</c> - nor one reached through an imported module - <c>@functools.wraps(f)</c> -
-    /// which describes the declaration or stands around it, as what puts a mock in another's place does, nor an attribute of the
-    /// declaration's own name - <c>@total.setter</c> - which is a part of that property.
-    /// </summary>
-    private bool HandsOn((int From, int To) decorator, string declared, QualifiedName holder)
-    {
-        var last = Callee(decorator);
-        var head = decorator.From;
-
-        return last < 0
-            || (last != head && !Is(head, declared)
-                && (Local(Text(head), null) || BindingOf(Text(head), holder) is not { Kind: BindingKind.Module })
-                && !(Packaged(decorator, holder) is { } dotted && (TargetCalls.ContainsKey(dotted) || AttributeCalls.ContainsKey(dotted))));
-    }
-
-    /// <summary>
     /// Whether <paramref name="decorator"/> is the language's own <paramref name="builtin"/> - <c>@staticmethod</c> - written alone,
     /// a name the code of the node of <paramref name="holder"/> binds to nothing of its own.
     /// </summary>
@@ -2848,8 +2901,7 @@ internal sealed class PythonReading
     /// keyword of the class its code; its suite's statements read in its own frame, the names it declares found first so an attribute a
     /// method assigns is told from them, and what the suite holds outside its declarations the class's code. Its head - its decorators,
     /// its type parameters' bounds, its bases - is read where the class is defined, once every name of the file is bound, and its bases
-    /// say whether it is a test class (<see cref="Tested"/>); any other that a decorator hands on is found by code that does not name
-    /// it (<see cref="HandsOn"/>). A class another's body holds - a model's <c>Meta</c>, a settings class's <c>Config</c> - is used by
+    /// say whether it is a test class (<see cref="Tested"/>). A class another's body holds - a model's <c>Meta</c>, a settings class's <c>Config</c> - is used by
     /// that one, which what it is built on reads it from by no name the code writes. A <c>class</c> whose head cannot be read is
     /// marked so, its lines the code around it.
     /// </summary>
@@ -2978,11 +3030,6 @@ internal sealed class PythonReading
                 }
 
                 Tested(key, name, cases, abstracted && _abstract.Contains(key));
-
-                if (!_testTypes.Contains(key) && !_maybeTestTypes.Contains(key) && decorators.Any(decorator => HandsOn(decorator, name, frame.Parent!)))
-                {
-                    _extract.Change(key, node => node with { Found = true });
-                }
             },
             () =>
             {
@@ -3148,7 +3195,7 @@ internal sealed class PythonReading
     /// collects by its name that may be one by a base another file declares says so (<see cref="ExtractNode.TestByType"/>), for the
     /// linker to decide. Its methods named <c>test*</c> are tests, or tests by their type, as it is. No runner runs its own tests
     /// (<see cref="ExtractNode.RunsNone"/>) where it cannot be made, an <paramref name="abstracted"/> method of its own left to the
-    /// classes built on it - of which no value is made, in any file (<see cref="ExtractNode.Unmade"/>) - nor - of a class pytest
+    /// classes built on it - nor - of a class pytest
     /// alone runs - where it says <c>__test__ = False</c> or makes itself, by an <c>__init__</c> or a <c>__new__</c> of its own.
     /// </summary>
     private void Tested(QualifiedName key, string name, Cases cases, bool abstracted)
@@ -3177,11 +3224,6 @@ internal sealed class PythonReading
         {
             var none = abstracted || (cases == Cases.None && (collects == false || _extract.Holds(key, "__init__") || _extract.Holds(key, "__new__")));
             _extract.Change(key, node => node with { Test = test, TestBase = testBase, TestByType = byType, RunsNone = none });
-        }
-
-        if (abstracted)
-        {
-            _extract.Change(key, node => node with { Unmade = true });
         }
     }
 
@@ -4168,7 +4210,7 @@ internal sealed class PythonReading
         // whatever it is reached by.
         if (called && scan.Text(last) == "__subclasses__")
         {
-            _extract.Dynamic(line, "declarations found by __subclasses__: the classes built on one", FoundDeclarations, reflects: true);
+            _extract.Dynamic(line, "declarations found by __subclasses__: the classes built on one", FoundDeclarations);
         }
 
         // A function's or a frame's globals - f.__globals__, sys._getframe().f_globals - hold the names of its module's top.
@@ -4225,6 +4267,11 @@ internal sealed class PythonReading
         // repository's; the types isinstance and issubclass are given are named.
         if (Builtins.Contains(word) && !Shadows(word, bound, key))
         {
+            if (scan.Is(next, "("))
+            {
+                _extract.BuiltIn(new ExtractBuiltInCall($"builtins.{word}", line) { Node = Holder(key) });
+            }
+
             // type(self)(...): the class the method's receiver is, made again (<see cref="Remade"/>); what the call is given, the code's.
             if (word == "type" && scan.Is(next, "(") && scan.Next(next) is var given && scan.IsName(given) && scan.Text(given) == "self"
                 && scan.Next(given) == scan.CloseOf(next) && scan.Is(scan.Next(scan.CloseOf(next)), "(") && Remade(key, owner, line))
@@ -4322,10 +4369,13 @@ internal sealed class PythonReading
         // A decorator's name is called with the function it decorates: of one argument where it is written alone. One an import of a
         // package binds asks whether the repository declares it (<see cref="ExtractReference.Probe"/>) - a framework's, a decorator
         // library's - as a name the repository's own code binds names it.
+        // Through a class - Cart.total(cart) - the value a method is of is one of the arguments written, where a class's own method or a
+        // static one takes none: how many the call gives is not known by them.
         if (calls)
         {
             var makes = Capital(target) && !_functions.Contains(target);
-            Reference(key, makes ? CodeEdgeKinds.Instantiates : CodeEdgeKinds.Calls, target, line, makes ? null : called ? ScanCalls.CallArity(scan, after, scan.CloseOf(after), PythonMemberCalls) : 1, qualifier,
+            var classed = called && (qualifier is { Kind: CodeQualifierKinds.Type } || (qualifier is { Kind: CodeQualifierKinds.Prefix } && through is { Kind: not BindingKind.Module }));
+            Reference(key, makes ? CodeEdgeKinds.Instantiates : CodeEdgeKinds.Calls, target, line, makes || classed ? null : called ? ScanCalls.CallArity(scan, after, scan.CloseOf(after), PythonMemberCalls) : 1, qualifier,
                 probe: decorates && through is { Bare: true });
         }
         else if (chain.Count == 1)
@@ -4400,7 +4450,7 @@ internal sealed class PythonReading
                 }
                 else if (!Asked(Constant(scan, (scan.Next(open), close)), beside: false, line))
                 {
-                    _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);
+                    _extract.Dynamic(line, ComputedModule, DynamicImport);
                 }
             }
 
@@ -4419,7 +4469,7 @@ internal sealed class PythonReading
 
         if (Finders.TryGetValue(name, out var found))
         {
-            _extract.Dynamic(line, found.Why, found.Kind, reflects: true);
+            _extract.Dynamic(line, found.Why, found.Kind);
             return;
         }
 
@@ -4439,7 +4489,7 @@ internal sealed class PythonReading
             // type("Cart", (Base,), {}) makes a class; type(cart) is what cart's is.
             if (arguments.Count > 1)
             {
-                _extract.Dynamic(line, "a class made by type", FoundDeclarations, reflects: true);
+                _extract.Dynamic(line, "a class made by type", FoundDeclarations);
             }
         }
         else if (FixtureCalls.Contains(name))
@@ -4453,7 +4503,7 @@ internal sealed class PythonReading
                 }
                 else
                 {
-                    _extract.Dynamic(line, "a fixture the code asks for by a computed name", FoundDeclarations, reflects: true);
+                    _extract.Dynamic(line, "a fixture the code asks for by a computed name", FoundDeclarations);
                 }
             }
         }
@@ -4467,7 +4517,7 @@ internal sealed class PythonReading
 
             if (!Asked(first, arguments.Exists(argument => IsOwnName(scan, argument)), line))
             {
-                _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);
+                _extract.Dynamic(line, ComputedModule, DynamicImport);
             }
             else if (name == RunModule)
             {
@@ -4480,22 +4530,35 @@ internal sealed class PythonReading
         }
         else if (finds)
         {
-            _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);
+            _extract.Dynamic(line, ComputedModule, DynamicImport);
         }
         else if (attributes)
         {
             var written = name == AttributeGetter ? arguments : arguments.Skip(position).Take(1).ToList();
             var strings = written.Select(argument => Constant(scan, argument)).OfType<string>().ToList();
 
+            // What the attribute is of, where the code says it as it would itself: a module or a class an import binds -
+            // patch.object(shop.cart, "TAX") - its member of that name, as shop.cart.TAX names it; else a value whose type the
+            // file does not say, of which it may name any member of the name, a doubt.
+            var of = position == 1 && arguments.Count > 1 && DottedNames(scan, arguments[0]) is { } chain && Named(chain, run) is { } dotted
+                && !dotted.StartsWith("builtins.", StringComparison.Ordinal) ? dotted : null;
+
             // A name the language keeps to itself - __name__, __class__ - is no declaration's (<see cref="Member"/>).
             foreach (var attribute in strings.SelectMany(chained => chained.Split('.')).Where(attribute => IsIdentifier(attribute) && !attribute.StartsWith("__", StringComparison.Ordinal)))
             {
-                Reference(key, CodeEdgeKinds.Uses, attribute, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Value));
+                if (of is not null)
+                {
+                    UseNamed($"{of}.{attribute}", line, key);
+                }
+                else
+                {
+                    Reference(key, CodeEdgeKinds.Uses, attribute, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Value));
+                }
             }
 
             if ((strings.Count == 0 || strings.Count < written.Count) && ComputedAttributes.TryGetValue(name, out var reads))
             {
-                _extract.Dynamic(line, $"an attribute reached by {Simple(name)}: a name the code computes", ComputedAttribute, reads);
+                _extract.Dynamic(line, $"an attribute reached by {Simple(name)}: a name the code computes", ComputedAttribute);
             }
         }
     }
@@ -4662,6 +4725,21 @@ internal sealed class PythonReading
         }
 
         return named;
+    }
+
+    /// <summary>
+    /// The names of <paramref name="argument"/> of <paramref name="scan"/> where it is names joined by dots and nothing else -
+    /// <c>shop.cart.Cart</c> - its head first; <see langword="null"/> where it is anything else.
+    /// </summary>
+    private static List<string>? DottedNames(ScannedText scan, (int From, int To) argument)
+    {
+        if (!scan.IsName(argument.From))
+        {
+            return null;
+        }
+
+        var chain = Chain(scan, argument.From);
+        return scan.Next(chain[^1]) >= argument.To ? [.. chain.Select(index => scan.Text(index))] : null;
     }
 
     /// <summary>

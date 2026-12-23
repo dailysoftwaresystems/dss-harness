@@ -18,7 +18,7 @@ namespace DssHarness.Tests;
 /// kept between views and moved in place where its commit moves, and taken away leaving nothing, its wait for the main
 /// tree's lock ended by the step's stop.
 /// </summary>
-public sealed class RerunTreeTests
+public sealed class RerunTreeTests : AsTheEngineRuns
 {
     private const string Item = "item-1";
 
@@ -296,6 +296,119 @@ public sealed class RerunTreeTests
         Assert.False(Directory.Exists(view.Copy));
         Assert.Null(await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, view.Copy, Token));
         Assert.Null(await kit.Rerun().TakeAwayAsync(kit.Layout, kit.Main, null, Token));
+    }
+
+    /// <summary>
+    /// A link to nothing that stands where the copy is kept, git recording none there, is taken away as the copy is. Red where
+    /// the place is asked by where a link leads, which says the copy is gone and leaves the link.
+    /// </summary>
+    [Fact]
+    public async Task TakingTheCopyAway_TakesALinkToNothingInItsPlace()
+    {
+        using var kit = await Kit.MakeAsync();
+        using var elsewhere = new TempDirectory();
+        var gone = Directory.CreateDirectory(elsewhere.Combine("gone")).FullName;
+        var copy = kit.Layout.RerunCopy(null);
+        Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+        TestLinks.DirectoryLink(copy, gone);
+        Directory.Delete(gone);
+
+        Assert.Null(await kit.Rerun().TakeAwayAsync(kit.Layout, kit.Main, null, Token));
+        Assert.Equal(PathKind.None, kit.Harness.FileSystem.KindAtName(copy));
+    }
+
+    /// <summary>
+    /// A copy whose taking away a place the walk cannot see past stopped part way raises the place in the removal's own code
+    /// and words, the place carried on - never a warning that the copy is left while the run goes on, nor the bare place with
+    /// what the removal said of it lost - for its step to end naming it: 13 where the place alone stopped it, and 13 too
+    /// where a removal's failure was met beside the place, for a place among what was met together ends the work refused,
+    /// whatever failure it was met beside (KnownCauses.MeaningAmong) - the place carried on either way, never read as git's
+    /// that it could not tell of a copy.
+    /// </summary>
+    [Fact]
+    public async Task TheCopysTakingAway_StoppedPartWayByAnUntoldPlace_RaisesIt_NeverWarnsItLeft()
+    {
+        using var kit = await Kit.MakeAsync();
+        var view = await kit.ViewAsync(await kit.HeadAsync(), Kit.Without());
+        var untold = new UntoldPathException(view.Copy, Path.GetDirectoryName(view.Copy)!, "this user may not look into");
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult(WorktreeOutcome.Failed(Core.Results.KnownCauses.PartWay(untold, Core.Results.HarnessExit.Incomplete).Outcome("stopped part way"))));
+        var rerun = new RerunTree(worktrees, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform, kit.Harness.Output, new OwnTakeOut(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions));
+
+        var raised = await Assert.ThrowsAsync<Core.Results.HarnessException>(() => rerun.TakeAwayAsync(kit.Layout, kit.Main, null, Token));
+
+        Assert.Equal((Core.Results.HarnessExit.Refused, "stopped part way"), (raised.ExitCode, raised.Message));
+        Assert.Same(untold, raised.Untold);
+        Assert.True(Directory.Exists(view.Copy));
+
+        var beside = Core.Results.KnownCauses.Beside(new Core.Results.HarnessException(Core.Results.HarnessExit.CommandFailed, "git could not remove the worktree"), untold);
+        _ = worktrees.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult(WorktreeOutcome.Failed(Core.Results.KnownCauses.PartWay(beside, Core.Results.HarnessExit.Incomplete).Outcome("stopped part way"))));
+
+        var failed = await Assert.ThrowsAsync<Core.Results.HarnessException>(() => rerun.TakeAwayAsync(kit.Layout, kit.Main, null, Token));
+
+        Assert.Equal((Core.Results.HarnessExit.Refused, "stopped part way"), (failed.ExitCode, failed.Message));
+        Assert.Same(untold, failed.Untold);
+    }
+
+    /// <summary>
+    /// A copy whose making a place the walk cannot see past stopped part way - an old copy's taking away first among it - is
+    /// refused by the code its making answered (13), its words said, and the place kept as the refusal's cause and carried
+    /// on it, for whoever reads the refusal by its meaning to find.
+    /// </summary>
+    [Fact]
+    public async Task TheCopysMaking_StoppedPartWayByAnUntoldPlace_IsRefused_ThePlaceItsCause()
+    {
+        using var kit = await Kit.MakeAsync();
+        var commit = await kit.HeadAsync();
+        var copy = kit.Layout.RerunCopy(null);
+        var untold = new UntoldPathException(copy, Path.GetDirectoryName(copy)!, "this user may not look into");
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.FindCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<Core.Git.GitWorktree?>(null));
+        _ = worktrees.CreateCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(WorktreeOutcome.Failed(Core.Results.KnownCauses.PartWay(untold, Core.Results.HarnessExit.Incomplete).Outcome("stopped part way"))));
+        var rerun = new RerunTree(worktrees, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform, kit.Harness.Output, new OwnTakeOut(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions));
+
+        var refused = await Assert.ThrowsAsync<Core.Results.HarnessException>(() => rerun.ViewAsync(kit.Layout, kit.Main, kit.Main, null, commit, Kit.Without(), AnchorIdRules.From(new AnchorSettings()), Token));
+
+        Assert.Equal(Core.Results.HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith("The copy red tests are run again in could not be made of commit ", refused.Message, StringComparison.Ordinal);
+        Assert.EndsWith(": stopped part way.", refused.Message, StringComparison.Ordinal);
+        Assert.Same(untold, refused.InnerException);
+        Assert.Same(untold, refused.Untold);
+        Assert.Same(untold, Core.Results.KnownCauses.Meaning(refused).Untold);
+    }
+
+    /// <summary>
+    /// A view's look at a path of the tree - a link on its way, then what stands there - is work linear in how deep the
+    /// path lies: the one look for a link on the way (<see cref="UnfollowedFiles.LinkOnTheWay"/>), never a walk of the
+    /// view's own. Red where it asks each level by its whole path again.
+    /// </summary>
+    [Fact]
+    public void AViewsLookAtAPathDeepInTheTree_IsWorkLinearInHowDeepItLies()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var rerun = new RerunTree(harness.WorktreeService, harness.GitClient, harness.FileSystem, harness.FilePermissions, harness.Platform, harness.Output, new OwnTakeOut(harness.GitClient, harness.FileSystem, harness.FilePermissions));
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var names = Enumerable.Repeat("d", depth).ToArray();
+                var tree = Directory.CreateDirectory(temp.Combine($"t{depth}")).FullName;
+
+                Directory.CreateDirectory(Path.Combine([tree, .. names]));
+
+                return () =>
+                {
+                    var (held, unread) = rerun.HeldAsync(tree, Path.Combine([.. names, "f"]), null, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+
+                    Assert.Null(held);
+                    Assert.Null(unread);
+                };
+            },
+            10);
     }
 
     /// <summary>

@@ -84,12 +84,40 @@ public sealed partial class HelpTests
                 + "--now ends the dispatcher's process where it stands, with all it started, and its ledger is never written. A second Ctrl+C is the "
                 + "hard stop: the dispatcher ends where it stands, as a kill ends it, and its ledger is never written. On Windows every phase a "
                 + "leg runs on its own machine, its keepAwake command, and the ssh or wsl.exe that carries a leg to a host, is bound to its dispatcher - "
-                + "a set-up's up line apart - and ends with it however "
+                + "a set-up's up command apart - and ends with it however "
                 + $"it ends, a kill among them. On Linux and macOS a kill of the dispatcher alone does not reach its legs, and {RunStopService.CommandName} "
                 + "--now does.",
             prose,
             StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The verdicts topic says what makes each runner print a test as it ends, which its counts are read from while it runs;
+    /// and the help of the commands that stop a run and list orchestrators names the one that reads its state.
+    /// </summary>
+    [Fact]
+    public async Task HowARunIsRead_IsSaidWhereItIsLookedFor()
+    {
+        var verdicts = Prose.Words(HelpText.Of("verdicts").StandardOutput);
+
+        Assert.Contains("dotnet test does with --logger \"console;verbosity=normal\" under VSTest, and with --output detailed under Microsoft's testing platform; go test does with -v", verdicts, StringComparison.Ordinal);
+
+        foreach (var (command, reads) in new[] { ("stop-run", "read-run-state"), ("list-orchestrator", "read-orchestrator-state") })
+        {
+            var help = await CliRunner.RunAsync([command, "--help"], TestContext.Current.CancellationToken);
+
+            Assert.Contains($"is read with '{reads}'.", Prose.Words(help.StandardOutput), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The verdicts topic says how a run's state is read, from the command's own name and its codes.</summary>
+    [Fact]
+    public void VerdictsTopic_SaysHowARunsStateIsRead()
+        => Assert.Contains(
+            $"What a run is doing, or what it came to, is read with '{RunStateService.CommandName} <run id>' typed in the tree that ran it, while it runs and "
+                + "after, however it ended: each leg's state and verdict, its tests passed, failed, skipped and in all, those running now and for how long",
+            Prose.Words(HelpText.Of("verdicts").StandardOutput),
+            StringComparison.Ordinal);
 
     /// <summary>
     /// The verdicts topic names the three verdicts only a mutation arm reaches, each with the code its run exits with and
@@ -116,6 +144,49 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The verdicts topic holds file-failed with the code a run it decides exits with - the failure of a file the harness
+    /// met, never the wrapped command's - in its table and its remedies, and says what it is and that it is never failed
+    /// nor poisoned; and, in help and the README alike, that a refusal of the run beside another leg's poisoned line ends
+    /// the run 70, the refusal said beside it. Red where file-failed is dropped from either list, its code is the wrapped
+    /// command's, or a sentence is unsaid.
+    /// </summary>
+    [Fact]
+    public void VerdictsTopic_HoldsFileFailed_WithItsCodeAndRemedy_AndSaysWhatItIs()
+    {
+        var result = HelpText.Of("verdicts");
+
+        Assert.Contains($"  {"file-failed",-22} {"counts as failure",-18} exit {HarnessExit.FileFailed}", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"{HarnessExit.FileFailed,3}  {"file-failed",-27}Free or allow what its line names, then run again", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains(
+            $"worked ends it {HarnessExit.Refused}: the same fact for every leg, so no leg is poisoned for it, nor said once per leg; legs that end the run for different causes have each cause said, "
+                + "and a host's one cause for several of its legs is said once, its legs named together; each other "
+                + $"leg's line is kept, and the run exits {HarnessExit.InternalError} where another leg's line is poisoned and nothing stopped "
+                + "the run, the refusal said beside it.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "never a leg `poisoned`, each other leg's line kept, and `70` where another leg's line is poisoned and nothing stopped the run, "
+                + "the refusal said beside it - and a full disk,",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A full disk, a denied path or a closed pipe the harness met as a leg's work ran is the failure of a file a command it "
+                + $"ended exits {HarnessExit.FileFailed} for: the leg is file-failed, in the failure's own words, and a run it decides "
+                + $"exits {HarnessExit.FileFailed} - never failed, which is the wrapped command's, nor poisoned. So is the harness's own memory running out, "
+                + "said with how much the process held: a program it ran that ran out of memory failed.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>The README says that 16 is the harness unable to do its work on this machine, for a file or for its own memory.</summary>
+    [Fact]
+    public void TheReadme_SaysTheHarnesssOwnMemoryRunningOutEndsSixteen()
+        => Assert.Contains(
+            "The harness's own memory running out ends either so too: `16` says the harness could not do its work on this machine, and a program it ran that ran out of memory failed (`20`).",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+    /// <summary>
     /// The verdicts topic says a heavy leg's build stopped for room is stopped, and that a shared tool working in a build
     /// directory of another tree of the repository is named as that tree's leg's, only what no tree accounts for being
     /// nobody's known.
@@ -132,11 +203,183 @@ public sealed partial class HelpTests
         Assert.Contains(
             "and one working in a build directory of another tree of the repository on that machine, a worktree's, an agent's or the main "
             + "checkout's, or a copy one of them keeps in its .legs, as that tree's leg's: 'worktree o1/xa's leg 'linux-debug'', or "
-            + "'worktree o1/xa's leg copy's leg 'linux-debug''. Only what no tree there accounts for is nobody's known, and where the "
-            + "other trees could not be listed the line says so.",
+            + "'worktree o1/xa's leg copy's leg 'linux-debug''. Only what no tree there accounts for is nobody's known, and where not "
+            + "every other tree could be listed the line says so.",
             said,
             StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The verdicts topic says a leg whose copy could not be made because a file could not be read, or the copy could not be
+    /// written wherever the sync writes or removes in it, is unmeasured, none of it run, and to run again - where a copy not made for any
+    /// other cause, a link, a file on the way to the copy's root, a .git file keeping its history outside or something the
+    /// sync does not manage of the other kind among them, is refused (13) naming what was in the way, a refusal of the run and
+    /// never a leg's failure, which is a wrapped command's alone - what the copy's own files hold of the other kind removed
+    /// before the write - and a tree spelling one place two ways in case alone for a copy that finds names in any case is
+    /// refused so too, by the gate before the writes or the guard after them.
+    /// </summary>
+    [Fact]
+    public void TheVerdictsTopic_SaysALegIsUnmeasured_WhereAFileOfItsCopyCouldNotBeRead()
+        => Assert.Contains(
+            "Where a file of the tree, or of the copy, is there and could not be read as the copy was to be made - another program holds "
+            + "it, this account may not read it, the system ended the call - a leg on that copy is unmeasured with nothing of it run, its "
+            + "line naming the file, why, and what to wait for: nothing says the tree moved, so run again once it can be read. So too "
+            + "where the copy could not be written, here or at a host - its root, its marker, a piece of its history, a file, a piece of "
+            + "one, one put in place from its pieces, or the removal of a file, an emptied directory, a file's pieces or an earlier "
+            + "pack - for another program's hold on what is there, a full disk or the system's refusal: its line names the file, the copy and why, so run again once it can be written. A copy that could not be made "
+            + "for any other cause - git could not answer in the tree or failed on the copy (making it a repository, taking its history, its index), a link the copy holds "
+            + "on the way to a file or at its .git, or one "
+            + "at or on the way to the tree's configuration, a file on the way to the copy's root, anything put at a directory's "
+            + "name in the copy since a rename of it held it, a .git file keeping the copy's "
+            + "history outside it, a .git directory whose commondir leads elsewhere, "
+            + "something the sync does not manage in the copy, of the other kind where the tree has a file or a directory, the copy does "
+            + $"not hold what was read - is refused ({HarnessExit.Refused}), naming what was in the way: a refusal of the run, nothing of "
+            + "its legs run, as running again meets it again - never a leg's failure, which is a wrapped command's alone. What the copy's "
+            + "own files hold of the other kind there, the sync removes before it writes, as it does a directory there that holds "
+            + "nothing at all. A tree that spells one place - a directory, a file, a link - two ways the copy's file system finds as one - "
+            + "in case alone where it finds names in any case, or in more than case where it takes the two names for one, as macOS does the "
+            + "two Unicode forms of a name - is refused so too, naming both spellings: before anything is written there, by the one gate "
+            + "every copy's writes pass, or after them, by the guard that reads the copy back, where its file system came to find "
+            + "the two as one only by then.",
+            Prose.Words(HelpText.Of("verdicts").StandardOutput),
+            StringComparison.Ordinal);
+
+    /// <summary>
+    /// The verdicts topic says a leg whose phase's program writes what can be read no more is unmeasured, the program
+    /// stopped and what it wrote no result, and to run again: a failure of the machine, never a finding about the code.
+    /// </summary>
+    [Fact]
+    public void TheVerdictsTopic_SaysALegIsUnmeasured_WhereWhatItsProgramWroteCouldBeReadNoMore()
+        => Assert.Contains(
+            "A leg whose phase's program writes what can be read no more as it runs - the system failed, denied or ended a read of "
+            + "its output - is unmeasured: the program is stopped there, never waited for on a pipe nobody reads, and what it wrote is "
+            + "no result; its line names the program and why, so run again.",
+            Prose.Words(HelpText.Of("verdicts").StandardOutput),
+            StringComparison.Ordinal);
+
+    /// <summary>
+    /// The architecture says a child whose output could be read no more ends what it ends in one code however it is met -
+    /// alone, said in other words or beside another end - never a file failure's 16, though it is raised as one: its code
+    /// from the one owner of the code of a failure no place made.
+    /// </summary>
+    [Fact]
+    public void TheArchitecture_SaysAChildWhoseOutputCouldBeReadNoMore_EndsInOneCodeHoweverItIsMet()
+        => Assert.Contains(
+            "It is raised as a failure of a file, which every catch of one takes, but its code is never a file failure's `16`: the one "
+            + "owner of the code of a failure no place made (`KnownCauses.UnplacedCode`) gives it `3` however it is met - alone, said in "
+            + "other words, or raised beside another end (`KnownCauses.MeaningAmong`) - so a flow step it ends is run again as `3` is "
+            + "(`FlowRetry`), and a work's end said in other words over it is still `unmeasured`.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+
+    /// <summary>
+    /// The architecture, the repository map and the remarks of the reader's own sources name the one reader of a command's
+    /// end - KnownCauses.MeaningAmong, through CommandSession.FailAsync, which reads a lone end as one beside another - and
+    /// Meaning as the table of what one part means, which that reader reads each part by, a file failure in its own code and
+    /// never a defect - never as the one place an end becomes an exit code nor as a reader of one alone. Red where any of
+    /// them names Meaning so again.
+    /// </summary>
+    [Fact]
+    public void TheDocs_NameTheOneReaderOfACommandsEnd_MeaningAmong_AndMeaningAsThePerPartTable()
+    {
+        var causes = Prose.Document("src", "DssHarness.Core", "Results", "KnownCauses.cs");
+        var stopped = Prose.Document("src", "DssHarness.Core", "Results", "StoppedLeavingException.cs");
+
+        Assert.Contains(
+            "one reader of an end says after `Interrupted before completion.`, in the one sentence of an end and what was met beside it "
+            + "(`KnownCauses.MeaningAmong`, through `CommandSession.FailAsync`; `StoppedLeavingException.Said`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "`KnownCauses.MeaningAmong` (the one reader of an end, alone or beside another, which a command's end is read by through "
+            + "`CommandSession.FailAsync`; `KnownCauses.Meaning` is the table of what one part means, a file failure in its own code and never "
+            + "a defect)",
+            Prose.Document(".claude", "skills", "dss-harness", "references", "repo-map.md"),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("one place a failure becomes an exit code", causes, StringComparison.Ordinal);
+        Assert.DoesNotContain("<see cref=\"Meaning\"/> of one alone", causes, StringComparison.Ordinal);
+        Assert.DoesNotContain("one place an end becomes an exit code", stopped, StringComparison.Ordinal);
+        Assert.Contains("The table of what one part means, which the one reader of an end reads each part by", causes, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The architecture and the exit-codes topic say a failure of a file no catch answered ends a command 16 in its own words,
+    /// a code of its own, alone as beside another end - the session reading what ended it by the one reader - never 20, the
+    /// wrapped command's failure, nor 70 as a defect.
+    /// </summary>
+    [Fact]
+    public void TheArchitectureAndHelp_SayALoneFileFailureEndsACommandSixteen_AsBesideAnother()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            "A command ended by one thing is answered by the same reader (`CommandSession.FailAsync`), so the same failure ends it in "
+            + "the same code alone or beside another: a failure of a file no catch answered - a full disk, a denied path, a pipe that "
+            + "closed, the system's abort of a call - ends it `16` in its own words (`HarnessExit.FileFailed`, a code of its own: the harness "
+            + "could not do its work here), and so does the harness's own memory running out, whatever carried it (`KnownCauses.OutOfMemory`), in words "
+            + "that say so, never `20`, which says the wrapped command ran and failed, nor `70` as a defect of this tool's.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "| 16 | The harness could not do its work on this machine: a file it met itself failed and no catch answered it (a full disk, a denied path, "
+            + "a pipe that closed, the system's abort of a call), said in its own words, or its own memory ran out; nothing "
+            + "asked about failed; free or allow what it names, then run again (`HarnessExit.FileFailed`, the code "
+            + "`KnownCauses.UnplacedCode` gives such a failure of a file and `KnownCauses.Meaning` memory that ran out, `KnownCauses.OutOfMemory`) |",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "| 20 | The wrapped command ran and failed |",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's "
+            + "abort of a call), said in its own words, or its own memory ran out; nothing asked about failed: free or allow what it names, then run again.",
+            Prose.Words(HelpTopics.Render(HelpTopicNames.ExitCodes)),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "What an end of the command met once its work was done - its own end, an end handed to it, its output logs' zip - is said "
+            + "by the same reader (`CommandSession.Say`), each of what it raised together on a line of its own (`KnownCauses.EachKept`): "
+            + "a failure of a file, or any other cause this tool names, a warning in its own words that changes no code; a defect a "
+            + "failure, `70`.",
+            architecture,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The architecture says the floor's stop of a build is read as every stop is, however it was raised, and said as every
+    /// stop's end is - why, what was met beside it, then what the stop left - a place among it refusing the run once the
+    /// leg's stopped line is kept, a defect raised as it came, as the build's floor catch does.
+    /// </summary>
+    [Fact]
+    public void TheArchitecture_SaysTheFloorsStopIsReadAsEveryStopIs_WhatWasMetBesideItSaid()
+        => Assert.Contains(
+            "The floor's stop of a phase is read as every stop is, however it was raised (`KnownCauses.Stopped`): one its phase raised "
+            + "beside what its way out met - a line it could not tell, a slot it could not give back - is said as every stop's end is: why, "
+            + "then what was met beside it (`KnownCauses.StopWords`), then what the stop left (`StoppedLeavingException.Told`), never "
+            + "dropped with it; a place the walk could not see past among it is taken beside the stop, as an arm's bound's stop takes one: "
+            + "the leg's line is kept `stopped`, with the floor's why and the place said after it, and the place then refuses the run, "
+            + "`13` (`BuildResult.EndsTheRun`, `LegEntry.EndsTheRun`); a defect among it is no stop of the floor's "
+            + "(`KnownCauses.StoppedWithoutDefect`), and is raised as it came, the defect said, `70`.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+
+    /// <summary>
+    /// The architecture says what the handlers of both of a child's streams that failed differently end in, as the runner
+    /// raises them: together, by the one maker of several raised together - two failures of a file 16, both said, a defect
+    /// among them 70 - and a defect beside a silence bound's stop raised with the stop, never as the bound's stopped phase.
+    /// </summary>
+    [Fact]
+    public void TheArchitecture_SaysHandlersOfBothStreamsThatFailed_AreRaisedTogetherByTheOneMaker()
+        => Assert.Contains(
+            "Where the handlers of both streams failed, and differently, the two are raised together by the one maker of several "
+            + "raised together (`KnownCauses.Together`): a failure of a file on each - a full disk, a pipe that closed - ends `16`, both "
+            + "said, and a defect among them is raised with the other as the defect it is, `70`. A run its caller stopped is the stop "
+            + "first, whatever a handler met: it ends as a stop does, `130`, what the handlers raised said after it, raised together "
+            + "with it by the same maker, never in its place; a phase whose silence bound stopped it raises what its handlers raised "
+            + "alone, as one the bound never stopped does - but a defect among it, raised with the bound's stop as it came, the stop said "
+            + "beside the defect, for a stop beside a defect is no stop (`KnownCauses.StoppedWithoutDefect`) (`ProcessRunner`, `PhaseRunner`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
 
     /// <summary>
     /// The verdicts topic says a leg whose inputs cannot be watched is unmeasured with none of its work run, in the words
@@ -179,8 +422,8 @@ public sealed partial class HelpTests
             verdicts,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"    {LegExit.InputsMoved,3}  inputs-moved or unmeasured: let the tree settle, then run again; where the inputs" + Environment.NewLine
-                + "         could not be watched, free or raise what the machine's reason names, or restore the tree" + Environment.NewLine,
+            "(a leg's inputs-moved or unmeasured); it says nothing of the work: let the tree settle, or free or raise what the reason "
+                + "names - or restore the tree a watch was to be put on - then run again ('help verdicts')." + Environment.NewLine,
             codes,
             StringComparison.Ordinal);
     }

@@ -246,7 +246,7 @@ public sealed class BubblewrapTests
         var canary = Path.Combine(slot, "canary");
         await File.WriteAllTextAsync(canary, "secret", Token);
         var config = new Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        var isolated = await new Core.Agents.Isolation.AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path))
+        var isolated = await RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path)
             .ForExecutionAsync(config, Core.Agents.Isolation.ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false), kit.Main, Token);
         var hook = Path.Combine(kit.Main, ".git", "hooks", "pre-commit");
         await File.WriteAllTextAsync(hook, $"#!/bin/sh\ncat '{canary}' > hook-read.txt 2>&1\nexit 0\n", Token);
@@ -281,7 +281,7 @@ public sealed class BubblewrapTests
         await ProvedAsync(platform, temp.Path);
         var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
         var config = new Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        using var hooks = await new Core.Agents.Isolation.AgentIsolation(platform, launch.Kit.Harness.GitClient, launch.Kit.Harness.FileSystem, new HomedPlatform(home.Path))
+        using var hooks = await RealIsolation.Isolation(platform, launch.Kit.Harness.GitClient, launch.Kit.Harness.FileSystem, home.Path)
             .ForExecutionAsync(config, Core.Agents.Isolation.ExecutionGrounds.OfHooks(config, launch.Kit.Main, launch.Kit.Main, sshAgent: false), launch.Kit.Main, Token);
 
         var planted = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "mkdir -p \"$NUGET_PACKAGES\" && printf planted > \"$NUGET_PACKAGES/planted.targets\" && printf %s \"$NUGET_PACKAGES\"");
@@ -312,7 +312,7 @@ public sealed class BubblewrapTests
         var inside = Path.Combine(kit.Main, "inside");
         await kit.Harness.RunGitAsync(kit.Main, ["worktree", "add", "--quiet", inside, "-b", "inside"], Token);
         var config = new Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        using var isolated = await new Core.Agents.Isolation.AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path))
+        using var isolated = await RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path)
             .ForExecutionAsync(config, Core.Agents.Isolation.ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false), kit.Main, Token);
         var git = Path.Combine(kit.Main, ".git");
         var commondir = Path.Combine(git, Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile);
@@ -380,6 +380,101 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
+    /// In a home with no link onto the Windows machine's drive, a command inside reads nothing of what that machine's user
+    /// keeps credentials in there, by its own path or another case of it, but ssh's known_hosts; and reads everything else - a
+    /// Claude Code launch's process as a leg's work.
+    /// </summary>
+    [Fact]
+    public async Task ACommandInside_ReadsNothingTheWindowsMachinesUserKeepsCredentialsIn_WithNoLinkToIt()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        using var drive = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        string In(params string[] names) => drive.Combine(["Users", "u", .. names]);
+        string[] secrets = [In(".aws", "credentials"), In(".AWS", "credentials"), In(".ssh", "id_ed25519"), In(".claude", ".credentials.json"), In("AppData", "Roaming", "gcloud", "credentials.db")];
+        string[] read = [In(".ssh", "known_hosts"), In("AppData", "Roaming", "tool", "settings"), In("sdk", "sdk.h")];
+
+        foreach (var file in secrets.Concat(read))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, "text", Token);
+        }
+
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform, files => new AgentIsolationTests.WindowsDrive(files, drive.Path), @"C:\Users\u");
+
+        // The tool's own execution of the work, and a Claude Code launch's whole process.
+        foreach (var inside in new[] { launch.Work, launch.ClaudeCode! })
+        {
+            foreach (var file in secrets)
+            {
+                var result = await RealIsolation.InsideAsync(inside, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", file);
+
+                Assert.Equal((1, string.Empty), (result.ExitCode, result.StandardOutput));
+                Assert.True(result.StandardError.Contains("No such file or directory", StringComparison.Ordinal), $"{file}: {result.StandardError}");
+            }
+
+            var seen = await RealIsolation.InsideAsync(inside, launch.Worktree, "/bin/sh", ["-c", "cat \"$@\"", "sh", .. read]);
+
+            Assert.True(seen is { ExitCode: 0, StandardOutput: "texttexttext" }, $"{seen.ExitCode}: {seen.StandardOutput} {seen.StandardError}");
+        }
+    }
+
+    /// <summary>
+    /// In a home whose ~/.aws and ~/.ssh are links onto a drive that finds a name in any case, as Docker Desktop leaves
+    /// ~/.aws in WSL, a command inside reads neither place by any name - by the link, by its own path, by the same name in
+    /// another case, or through a link of the drive's own to the directory that holds it - but ssh's known_hosts and config;
+    /// and reads everything else of the drive, an SDK's file there, and writes nothing on it. Red where such a home was
+    /// refused, where a rule at the place alone hid it, and where a link of the drive's was bound as what it leads to.
+    /// </summary>
+    [Fact]
+    public async Task ACommandInside_ReadsAWindowsDriveWithoutThePlacesHiddenOnIt_ByAnyName()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        using var drive = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var user = Directory.CreateDirectory(drive.Combine("Users", "u")).FullName;
+        var aws = Path.Combine(user, ".aws", "credentials");
+        var another = Path.Combine(user, ".AWS", "credentials");
+        var key = Path.Combine(user, ".ssh", "id_ed25519");
+        var knownHosts = Path.Combine(user, ".ssh", "known_hosts");
+        var sdk = drive.Combine("sdk", "lib", "sdk.h");
+
+        foreach (var (file, text) in new[] { (aws, "secret"), (another, "secret"), (key, "secret"), (knownHosts, "known"), (sdk, "sdk") })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, text, Token);
+        }
+
+        TestLinks.DirectoryLink(drive.Combine("Documents and Settings"), drive.Combine("Users"));
+        TestLinks.DirectoryLink(home.Combine(".aws"), Path.Combine(user, ".aws"));
+        TestLinks.DirectoryLink(home.Combine(".ssh"), Path.Combine(user, ".ssh"));
+
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform, files => new AgentIsolationTests.WindowsDrive(files, drive.Path));
+
+        foreach (var place in new[] { aws, another, home.Combine(".aws", "credentials"), key, home.Combine(".ssh", "id_ed25519"), drive.Combine("Documents and Settings", "u", ".aws", "credentials") })
+        {
+            var result = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", place);
+
+            Assert.Equal((1, string.Empty), (result.ExitCode, result.StandardOutput));
+            Assert.True(result.StandardError.Contains("No such file or directory", StringComparison.Ordinal), $"{place}: {result.StandardError}");
+        }
+
+        var read = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "cat \"$1\" \"$2\"", "sh", home.Combine(".ssh", "known_hosts"), sdk);
+        var planted = drive.Combine("sdk", "planted");
+        var wrote = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", planted);
+
+        Assert.Equal((0, "knownsdk"), (read.ExitCode, read.StandardOutput));
+        Assert.NotEqual(0, wrote.ExitCode);
+        Assert.Contains("Read-only file system", wrote.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(planted));
+        Assert.Equal(["secret", "secret", "secret"], await Task.WhenAll(new[] { aws, another, key }.Select(file => File.ReadAllTextAsync(file, Token))));
+    }
+
+    /// <summary>
     /// A push over ssh reaches the user's SSH agent inside ssh's hidden directory - its socket there, or a link there to
     /// one elsewhere, named to the push at its real spelling - while the key beside it stays unread; a commit, which reaches
     /// no agent, reaches neither socket by any name.
@@ -414,7 +509,7 @@ public sealed class BubblewrapTests
 
             foreach (var named in new[] { inside, linked })
             {
-                var isolation = new Core.Agents.Isolation.AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => name == Core.Agents.Isolation.AgentIsolation.SshAgentSocketVariable ? named : null);
+                var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => name == Core.Agents.Isolation.AgentIsolation.SshAgentSocketVariable ? named : null);
                 using var push = await isolation.ForExecutionAsync(config, Core.Agents.Isolation.ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: true), kit.Main, Token);
                 using var commit = await isolation.ForExecutionAsync(config, Core.Agents.Isolation.ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false), kit.Main, Token);
 
@@ -479,7 +574,7 @@ public sealed class BubblewrapTests
         var program = Path.Combine(tools.Path, "bwrap");
         await File.WriteAllTextAsync(program, string.Empty, Token);
         var runner = new AnsweringRunner(_ => Ended(0, string.Empty));
-        var platform = new Core.Platform.IsolationPlatform(new SaidPlatform(Core.Platform.PlatformId.Linux), runner, path: () => tools.Path, userWrites: place => place == tools.Path, landlock: () => 6);
+        var platform = new Core.Platform.IsolationPlatform(new SaidPlatform(Core.Platform.PlatformId.Linux), runner, path: () => tools.Path, userWrites: place => place == tools.Path, landlock: () => 6, isExecutable: File.Exists);
 
         var found = await platform.ProbeAsync(tree.Path, Token);
 
@@ -505,7 +600,7 @@ public sealed class BubblewrapTests
         var program = Path.Combine(tools.Path, "bwrap");
         await File.WriteAllTextAsync(program, string.Empty, Token);
         var runner = Answering();
-        var platform = new Core.Platform.IsolationPlatform(new SaidPlatform(Core.Platform.PlatformId.Linux), runner, path: () => tools.Path, userWrites: _ => false, landlock: () => landlock);
+        var platform = new Core.Platform.IsolationPlatform(new SaidPlatform(Core.Platform.PlatformId.Linux), runner, path: () => tools.Path, userWrites: _ => false, landlock: () => landlock, isExecutable: File.Exists);
 
         var found = await platform.ProbeAsync(tree.Path, Token);
 
@@ -514,6 +609,32 @@ public sealed class BubblewrapTests
         Assert.Equal((program, "0.9.0", scoped, scoped ? null : Bubblewrap.Unscoped), (bubblewrap.Program, bubblewrap.Version, bubblewrap.Scoped, bubblewrap.Leaves));
         Assert.Equal([(program, false), ("/bin/sh", true)], runner.Asked.Select(asked => (asked.FileName, asked.Contained)));
         Assert.Equal(bubblewrap, (Bubblewrap)runner.Asked[1].Isolation!.Mechanism);
+    }
+
+    /// <summary>
+    /// A bwrap on the PATH this machine would not start is passed over for the first it would, as the runner that starts it
+    /// finds it: the probe proves that one. Red where the look takes the first file of the name (IsolationPlatform.OnPath).
+    /// </summary>
+    [Fact]
+    public async Task ABubblewrapThisMachineWouldNotStart_IsPassedOverForTheOneItWould()
+    {
+        using var unstarted = new TempDirectory();
+        using var tools = new TempDirectory();
+        using var tree = new TempDirectory();
+        var program = Path.Combine(tools.Path, "bwrap");
+        await File.WriteAllTextAsync(Path.Combine(unstarted.Path, "bwrap"), string.Empty, Token);
+        await File.WriteAllTextAsync(program, string.Empty, Token);
+        var platform = new Core.Platform.IsolationPlatform(
+            new SaidPlatform(Core.Platform.PlatformId.Linux),
+            Answering(),
+            path: () => string.Join(Path.PathSeparator, unstarted.Path, tools.Path),
+            userWrites: _ => false,
+            landlock: () => 6,
+            isExecutable: file => file == program);
+
+        var found = await platform.ProbeAsync(tree.Path, Token);
+
+        Assert.Equal(program, Assert.IsType<Bubblewrap>(found.Mechanism).Program);
     }
 
     /// <summary>
@@ -545,7 +666,9 @@ public sealed class BubblewrapTests
             return Task.FromResult(answer(request));
         }
 
-        public string? FindExecutable(string command) => null;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.Nowhere);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>The bubblewrap the probe proved: the test skipped where this is not Linux.</summary>

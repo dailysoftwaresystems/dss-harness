@@ -4,7 +4,9 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -27,31 +29,42 @@ public sealed record RunnerRunRequest
     public Func<Runs.UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
     /// <summary>
-    /// What the host the leg runs on gives it, beneath the runner's values, its secrets, its own
-    /// environment and each step's: what the host declares under <c>env</c>, with the developer
-    /// environment the leg's toolchain names set up over it.
+    /// What the host the leg runs on gives it, whole (<see cref="Runs.PlacedLeg.LegEnvironment"/>): its environment beneath
+    /// the runner's values, its secrets, its own environment and each step's (<see cref="LegEnvironment.Whole"/>), and what of
+    /// it is still as configured, which a run given the commit hands each step through it, laid over that environment, as
+    /// it hands the runner's env and the step's own (<see cref="LegEnvironment.HeldAsConfigured"/>).
     /// </summary>
-    public IReadOnlyDictionary<string, string> HostEnvironment { get; init; } = new Dictionary<string, string>();
+    public LegEnvironment LegEnvironment { get; init; } = LegEnvironment.None;
 
     /// <summary>The runner, as <c>predefinedRunners</c> keys it and a run check names it.</summary>
     public required string RunnerName { get; init; }
+
+    /// <summary>
+    /// Where the run reads the tree's <see cref="Repository.HarnessLayout.DirectoryName"/> from: the commit the tree's HEAD
+    /// named as a leg tool's call began, before its check, as its copy in the run's own place holds it (<see cref="Repository.CommittedHarness"/>),
+    /// handed on from the run's own
+    /// (<see cref="Application.Legs.LegWorkRequest.Committed"/>) - the runner's action, and each step's directory and
+    /// program that lies there, an action's own directory and each script beside it - so what a leg runs is what the run
+    /// was planned by, never a write of the tree after the check. Null where the tree's own are read: a person's
+    /// <c>run</c>, and a leg in a copy, which its sync gave the commit's.
+    /// </summary>
+    public Repository.CommittedHarness? Committed { get; init; }
 
     /// <summary>The runner's configuration: its steps, its bounds and the failures it is allowed to produce.</summary>
     public required RunnerConfig Runner { get; init; }
 
     /// <summary>
-    /// What <c>run --input</c> gave the action's inputs, by name: over the runner's <c>.env</c> values
-    /// and each input's own default. Only the runner the command line named is given them; a runner
-    /// a run check starts reads its own values.
+    /// What the run gave the action's inputs, by name, over the runner's <c>.env</c> values and each input's own default,
+    /// with who gave them, which an agent produced and the place tables each path those name is judged by - held to what
+    /// their giver may give by the one rule (<see cref="ActionInputs"/>). Only the runner the run named is given values; a
+    /// runner a run check starts is given none, by the same giver (<see cref="InputsGiven.GivingNothing"/>), and reads its
+    /// own values.
     /// </summary>
-    public IReadOnlyDictionary<string, string> Inputs { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
-
-    /// <summary>Who gave <see cref="Inputs"/>: a person, or an agent's call, whose values are held to more (<see cref="ActionInputs"/>).</summary>
-    public InputsGivenBy InputsGivenBy { get; init; }
+    public InputsGiven Inputs { get; init; } = InputsGiven.None;
 
     /// <summary>
     /// Whether the run named this runner - the command line, or an agent's <c>run_runner</c> call - and so
-    /// reaches it with the values its giver gives (<see cref="InputsGivenBy"/>): false for a runner a run
+    /// reaches it with the values its giver gives (<see cref="Inputs"/>): false for a runner a run
     /// check starts, whose refusals then never offer a value that way.
     /// </summary>
     public bool NamedOnCommandLine { get; init; }
@@ -62,6 +75,19 @@ public sealed record RunnerRunRequest
     /// a run check starts runs its own steps.
     /// </summary>
     public IReadOnlyList<string> ManualSteps { get; init; } = [];
+
+    /// <summary>
+    /// The place of each run check that led here, this one last (<see cref="RunCheckCall.Place"/>); empty for the leg's own runner. A run a
+    /// check started confirms a failure of the leg's: it runs every step, whatever steps of the same names the leg's run
+    /// completed, and is no attempt at that run - it neither reads nor writes the leg's segment record, and its steps' logs
+    /// and kept outputs are each in a directory of its own below the leg's (<see cref="LegRecords.OfChecks"/>).
+    /// </summary>
+    /// <remarks>
+    /// Sharing the record, a check whose runner names a step as the leg's own does found it done, skipped it, and confirmed or
+    /// refused the failure by the very run it was to measure again; sharing the logs, it wrote over the one the failure is
+    /// read from.
+    /// </remarks>
+    public IReadOnlyList<string> Checks { get; init; } = [];
 
     /// <summary>The leg, as the configuration names it and as the ledger shows it.</summary>
     public required string Leg { get; init; }
@@ -150,15 +176,14 @@ public sealed record RunnerRunRequest
     public bool Emulated { get; init; }
 
     /// <summary>
-    /// Runs another predefined runner by name, for the checks that confirm an expected exception.
+    /// Runs the predefined runner a check names, for the checks that confirm an expected exception.
     /// </summary>
     /// <remarks>
     /// Taken from the caller so the gate's re-entry is wired in one place and cannot recurse: a
-    /// check names a runner that is never the one carrying it, and the runner it names carries no
-    /// checks of its own. Left out, a check cannot be run, so it cannot pass, so the failure it
+    /// check names a runner that is never one it confirms for. Left out, a check cannot be run, so it cannot pass, so the failure it
     /// would have excused stays genuine — which is the bias every doubtful case here takes.
     /// </remarks>
-    public Func<string, CancellationToken, Task<RunOutcome>>? InvokeRunner { get; init; }
+    public Func<RunCheckCall, CancellationToken, Task<RunOutcome>>? InvokeRunner { get; init; }
 }
 
 /// <summary>What running one predefined runner on one leg established.</summary>
@@ -171,7 +196,8 @@ public sealed record RunnerRunRequest
 /// <param name="Phases">Every step this attempt ran, in order.</param>
 /// <param name="Union">
 /// The outcome of every step any segment of this run completed. What a resumed run reports: a suite
-/// that ran two thirds of its steps, aborted and finished the rest did the whole suite once.
+/// that ran two thirds of its steps, aborted and finished the rest did the whole suite once. None
+/// for a run check's run, which is no attempt at the leg's (<see cref="RunnerRunRequest.Checks"/>).
 /// </param>
 /// <param name="ExpectedException">The entry that matched the failure, when one did.</param>
 /// <param name="Gate">
@@ -366,11 +392,10 @@ public sealed class RunnerRunService(
                 cancellationToken)
             .ConfigureAwait(false);
 
-        var record = await _runSegments
-            .BeginAsync(request.RunDirectory, request.RunId, request.Leg, request.SegmentId, DateTimeOffset.UtcNow, cancellationToken)
-            .ConfigureAwait(false);
-
-        var remaining = new HashSet<string>(record.Remaining(steps.Phases.Select(phase => phase.Name)), StringComparer.OrdinalIgnoreCase);
+        var segment = request.Checks.Count > 0
+            ? null
+            : _runSegments.Begin(request.RunDirectory, request.RunId, request.Leg, request.SegmentId, DateTimeOffset.UtcNow, cancellationToken);
+        var remaining = new HashSet<string>((segment?.Record ?? RunSegmentRecord.Begun(request.RunId)).Remaining(steps.Phases.Select(phase => phase.Name)), StringComparer.OrdinalIgnoreCase);
         var state = new RunState { Leg = request.Leg };
 
         // Said before the first one starts, naming every step. A parallel run weaves several legs'
@@ -379,7 +404,7 @@ public sealed class RunnerRunService(
         _output.Info(
             CommandName,
             $"{request.Leg}: starting {ReportText.Counted(steps.Phases.Count, "step")}: "
-            + string.Join(", ", steps.Phases.Select(phase => values.Redact(phase.Name))));
+            + string.Join(", ", steps.Phases.Select(phase => phase.Name)));
 
         try
         {
@@ -395,14 +420,14 @@ public sealed class RunnerRunService(
                 {
                     // Already carried to an outcome by an earlier segment. Skipped rather than repeated,
                     // because a suite that aborts near its end otherwise costs its whole duration again.
-                    _output.Detail(CommandName, $"{request.Leg}: '{values.Redact(phase.Name)}' is already done; skipping it");
+                    _output.Detail(CommandName, $"{request.Leg}: '{phase.Name}' is already done; skipping it");
                     state.Skipped.Add(phase.Name);
                     continue;
                 }
 
-                _output.Info(CommandName, $"{request.Leg}: '{values.Redact(phase.Name)}' started");
+                _output.Info(CommandName, $"{request.Leg}: '{phase.Name}' started");
 
-                var result = await RunPhaseAsync(config, request, phase, values, steps.InputsFor(phase.StepName), scratch, cancellationToken)
+                var result = await RunPhaseAsync(config, request, phase, values, steps.InputsFor(phase.StepName), steps.DeclaredFor(phase.StepName), steps.Filled, scratch, cancellationToken)
                     .ConfigureAwait(false);
 
                 result = WithDeclaredOutputs(result, phase, scratch);
@@ -420,20 +445,10 @@ public sealed class RunnerRunService(
 
                 _output.Info(
                     CommandName,
-                    $"{request.Leg}: '{values.Redact(phase.Name)}' finished "
+                    $"{request.Leg}: '{phase.Name}' finished "
                     + $"{(result.Passed ? "ok" : "failed")} in {LedgerReport.FormatDuration(result.Duration)}");
 
-                await _runSegments
-                    .RecordCompletedAsync(
-                        request.RunDirectory,
-                        request.RunId,
-                        request.Leg,
-                        request.SegmentId,
-                        phase.Name,
-                        state.Outcomes[^1],
-                        state.FinishedAt[^1],
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                segment?.Completed(phase.Name, state.Outcomes[^1], state.FinishedAt[^1], cancellationToken);
 
                 if (state.Stopped)
                 {
@@ -456,9 +471,7 @@ public sealed class RunnerRunService(
             $"{request.Leg}: finished {state.Outcomes.Count} of {ReportText.Counted(steps.Phases.Count, "step")} in "
             + $"{LedgerReport.FormatDuration(elapsed.Elapsed)}");
 
-        await _runSegments
-            .EndAsync(request.RunDirectory, request.RunId, request.Leg, request.SegmentId, DateTimeOffset.UtcNow, cancellationToken)
-            .ConfigureAwait(false);
+        segment?.End(DateTimeOffset.UtcNow, cancellationToken);
 
         var seen = await guards.CloseAsync(cancellationToken).ConfigureAwait(false);
 
@@ -489,7 +502,7 @@ public sealed class RunnerRunService(
                 Outcome = RunOutcome.Failed(Verdicts.ExitCodeFor(folded.Verdict), folded.Detail),
                 Digest = null,
             };
-        var union = _runSegments.Load(request.RunDirectory, request.RunId, request.Leg).Union;
+        var union = (segment?.Record ?? RunSegmentRecord.Begun(request.RunId)).Union;
 
         decided = Carried(decided, state, union);
 
@@ -499,20 +512,22 @@ public sealed class RunnerRunService(
             Verdict = decided.Verdict.Verdict,
             Detail = decided.Verdict.Detail,
             Named = decided.Verdict.Named,
+            Lacks = decided.Verdict.Lacks,
             Duration = elapsed.Elapsed,
             CommandTime = state.CommandTime,
             Emulated = request.Emulated,
             Phases = [.. state.Phases.Select(phase => new PhaseRecord(phase.Phase, phase.Duration, phase.ClockStepped))],
             TimingNotes = [.. state.Phases
                 .Where(phase => phase.ClockStepped)
-                .Select(phase => $"'{values.Redact(phase.Phase)}' spanned a clock step or a host sleep, so its duration is suspect")],
+                .Select(phase => $"'{phase.Phase}' spanned a clock step or a host sleep, so its duration is suspect")],
 
             // Redacted like every other line that leaves a run: a timing pattern matches the phase's
             // own output, and a phase that printed a secret would otherwise have it copied into the
-            // ledger and the JSON a script keeps. Read from each phase's timing record each time they are asked for, never
+            // ledger and the JSON a script keeps. The phase's name is the step's: configured, never a
+            // secret, and redacted by no line that names a step. Read from each phase's timing record each time they are asked for, never
             // gathered here.
             Timings = state.Phases.SelectMany(phase => phase.Timings.Select(timing => new TimingMark(
-                values.Redact(phase.Phase),
+                phase.Phase,
                 values.Redact(timing.Text),
                 values.Redact(timing.Value)))),
 
@@ -557,11 +572,11 @@ public sealed class RunnerRunService(
     /// </summary>
     /// <param name="runnerName">The runner, a positional argument rather than an option.</param>
     /// <param name="time">Whether <c>--time</c> was given.</param>
-    /// <param name="inputs">What <c>--input</c> gave, each handed over as it was read.</param>
+    /// <param name="inputs">What the run was given, each value handed over as it was read, with who gave them (<see cref="CommandLineInputs.GiverArguments"/>).</param>
     /// <param name="manualSteps">What <c>--manual-step</c> named, each handed over by name.</param>
-    /// <param name="givenBy">Who gave <paramref name="inputs"/>: an agent's call's are handed over saying so (<see cref="CommandLineInputs.AgentOption"/>).</param>
     /// <remarks>
-    /// <c>--legs</c> and <c>--json</c> are the dispatch's own; the lock and the staging are this
+    /// Each option given a value is one word with it (<see cref="ToolCommandLine.Valued"/>), so a value that begins with
+    /// <c>-</c> is that value there, never an option. <c>--legs</c> and <c>--json</c> are the dispatch's own; the lock and the staging are this
     /// machine's decisions about its own state. The inputs are not: a leg on another machine running
     /// an input's default where the command line gave a value is a verdict about a run nobody asked
     /// for. Nor are the manual steps: a leg there running the runner's own steps where the command line
@@ -570,21 +585,21 @@ public sealed class RunnerRunService(
     public static IReadOnlyList<string> RemoteArguments(
         string runnerName,
         bool time,
-        IReadOnlyDictionary<string, string> inputs,
-        IReadOnlyList<string>? manualSteps,
-        InputsGivenBy givenBy = InputsGivenBy.Person)
+        InputsGiven inputs,
+        IReadOnlyList<string>? manualSteps)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runnerName);
+        ArgumentNullException.ThrowIfNull(inputs);
 
         return
         [
             runnerName,
             .. time ? ["--time"] : Array.Empty<string>(),
-            .. CommandLineInputs.Arguments(inputs),
+            .. CommandLineInputs.Arguments(inputs.Values),
 
             // Who gave them goes with them: the machine the leg runs on holds an agent's values to more, by its own.
-            .. givenBy == InputsGivenBy.Agent ? [CommandLineInputs.AgentOption] : Array.Empty<string>(),
-            .. (manualSteps ?? []).SelectMany(step => new[] { StepSelection.Option, step }),
+            .. CommandLineInputs.GiverArguments(inputs),
+            .. (manualSteps ?? []).SelectMany(step => ToolCommandLine.Valued(StepSelection.Option, step)),
         ];
     }
 
@@ -609,7 +624,7 @@ public sealed class RunnerRunService(
 
     /// <summary>
     /// The thrown error the failing step's digest holds, where its log printed a stack: its type, message, stack and
-    /// causes, held to the bounds every record is, read by the parsers chosen for the runner's steps - every runtime's
+    /// causes, every frame and every cause kept, read by the parsers chosen for the runner's steps - every runtime's
     /// stack form and the matchers the runner reads - through the one owner of a phase's digest, the one read of the
     /// step's log the entry's digest is read by too. Null where the log printed no stack, or could not be read back.
     /// </summary>
@@ -642,6 +657,7 @@ public sealed class RunnerRunService(
         IReadOnlyList<string> unselected = [];
         IReadOnlyList<string> manual = [];
         string? actionDirectory = null;
+        IReadOnlyDictionary<string, string> filled = new Dictionary<string, string>(StringComparer.Ordinal);
 
         if (vetted.File is { } file)
         {
@@ -680,7 +696,8 @@ public sealed class RunnerRunService(
 
             performed = actions.Performed;
             actionDirectory = file.DirectoryName;
-            phases = [.. file.ToPhases().Select(phase => WithInputs(phase, actions.Environment))];
+            phases = [.. file.ToPhases()];
+            filled = actions.Environment;
         }
         else
         {
@@ -707,10 +724,12 @@ public sealed class RunnerRunService(
 
         return new RunnerSteps(phases, performed, vetted.Inputs.Action, actionDirectory)
         {
+            Filled = filled,
             SkippedSteps = skipped,
             UnselectedSteps = unselected,
             ManualSteps = manual,
             StepInputs = vetted.Inputs.Steps,
+            File = vetted.File,
         };
     }
 
@@ -729,7 +748,7 @@ public sealed class RunnerRunService(
         // The steps as they would start, with nothing performed: what a predefined action performs sets what they read in
         // their environment, and never what they start, with what, or from where.
         var steps = vetted.File is { } file
-            ? new RunnerSteps([.. file.ToPhases()], [], vetted.Inputs.Action, file.DirectoryName) { StepInputs = vetted.Inputs.Steps }
+            ? new RunnerSteps([.. file.ToPhases()], [], vetted.Inputs.Action, file.DirectoryName) { StepInputs = vetted.Inputs.Steps, File = file }
             : new RunnerSteps(request.Runner.Phases, [], vetted.Inputs.Action, ActionDirectory: null);
 
         await RefuseUnstartableAsync(request, steps, values, cancellationToken).ConfigureAwait(false);
@@ -756,7 +775,7 @@ public sealed class RunnerRunService(
 
         if (runner.Action is not { Length: > 0 } action)
         {
-            CommandLineInputs.RequireDeclared(request.RunnerName, file: null, request.Inputs, request.InputsGivenBy);
+            CommandLineInputs.RequireDeclared(request.RunnerName, file: null, request.Inputs);
 
             // Refused as 'run' refuses it before anything starts, and here as well, so no leg runs the
             // runner's phases while the command line said to run a step of an action it does not have.
@@ -771,8 +790,10 @@ public sealed class RunnerRunService(
             return new VettedSteps(Declared: null, File: null, Unselected: [], Left: [], ResolvedInputs.None);
         }
 
+        // As the commit the tree's HEAD named as a leg tool's call began, before its check, holds it - its copy in the run's own
+        // place - where a leg tool's run runs it in the tree (RunnerRunRequest.Committed).
         var declared = await _actionFileParser
-            .LoadAsync(request.Layout.RunnerActionsDirectory, action, cancellationToken)
+            .LoadAsync(ActionsAt.Of(request.Layout.RunnerActionsDirectory, request.Committed), action, cancellationToken)
             .ConfigureAwait(false);
 
         // The steps this run runs, chosen first: every step that is not manual, the runner's own
@@ -783,12 +804,19 @@ public sealed class RunnerRunService(
 
         // 'run' refuses these before anything starts; refused here as well, so a value given for
         // an input no step this run runs reads cannot reach a leg as though it had been used.
-        CommandLineInputs.RequireRead(request.RunnerName, chosen, request.Inputs, request.InputsGivenBy);
+        CommandLineInputs.RequireRead(request.RunnerName, chosen, request.Inputs);
 
         // The steps this leg's operating system runs, taken before anything else reads the file:
         // the policy vets, the names are demanded and the phases are made from what will run, so
         // a step for another system never refuses this leg over a program it never starts.
         var (file, left) = OnThisLeg(chosen.File, request);
+
+        // The file's lines judged again on their words as they will run, by the judgment the file was read with: the runner's
+        // own env reaches every step - one of its variables that hands code makes every line's program read its words as
+        // code, as a step's own env does where the file is read - and this machine's .env, as it stands as this leg starts,
+        // which may have moved since the run's legs were placed, fills the names a line holds, so a program word its value
+        // makes python is python.
+        ActionFileParser.RefuseHandedKinds(file, new ActionLineValues(runner.Env, values.Supplied), _platform.PlatformKey);
 
         // Refused before anything starts by 'run'; refused here as well, as a leg that runs no step is.
         if (request.Identity?.Os is { } os)
@@ -805,9 +833,10 @@ public sealed class RunnerRunService(
         // for a leg it runs, and again before the leg waits for its slot; for a leg a WSL distribution runs, by the
         // distribution's, asked of it before the leg waits; and on an ssh host by the host's, before the host admits it -
         // and refused here as well, as the last line of defence, by the values of the machine this leg runs on.
-        var resolved = ActionInputs.Resolve(file, request.Inputs, values.Supplied, request.InputsGivenBy, values.SecretNames);
+        var given = ActionInputs.Resolve(file, request.Inputs, values.Supplied, values.SecretNames);
+        var (resolved, unheld) = await HeldAsync(given, request.TreeRoot, cancellationToken).ConfigureAwait(false);
 
-        ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, resolved.Refused, values.Redact, request.InputsGivenBy);
+        ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, [.. resolved.Refused, .. unheld], values.Redact, request.Inputs);
 
         // What each step's lines can have filled in, and so what every check below judges them
         // by: the one set the expansion fills them from.
@@ -816,7 +845,17 @@ public sealed class RunnerRunService(
         var scratch = ScratchFor(request, file.DirectoryName);
 
         // Before the tool policy and before RefuseUnknownNames, for the reasons it gives.
-        ActionInputs.RefuseUnvalued(file, step => SuppliedTo(step).Keys, values, request.Layout.RunnerEnvDirectory, request.NamedOnCommandLine, request.InputsGivenBy);
+        ActionInputs.RefuseUnvalued(file, step => SuppliedTo(step).Keys, values, request.Layout.RunnerEnvDirectory, request.NamedOnCommandLine, request.Inputs);
+
+        // The file's rule for where a step runs, asked of the directory its values fill in - before the tool policy judges
+        // a program from there, and before anything starts in it.
+        foreach (var step in file.Steps)
+        {
+            if (step.FilledDirectoryProblem(SuppliedTo(step), request.RunnerName) is { } problem)
+            {
+                throw new HarnessException(HarnessExit.ConfigInvalid, problem);
+            }
+        }
 
         // Before anything starts, and over the whole file rather than step by step: a file whose
         // last step names an undeclared program is refused with its first step not yet run. Each
@@ -846,6 +885,73 @@ public sealed class RunnerRunService(
     }
 
     /// <summary>
+    /// <paramref name="resolved"/> with each <see cref="InputKind.Commit"/>'s value - each item of a list of them - the full
+    /// id of the one commit of the tree at <paramref name="root"/> it names (<see cref="InputCommits.HeldAsync"/>, the one
+    /// resolution of every commit an input names), which the steps' words, their environment and the run's record all hold;
+    /// and each value that names what that tree does not hold, as a refusal says it: a commit none or more than one of whose
+    /// ids it begins, and a <see cref="InputKind.Path"/> that declares <see cref="ActionInput.Exists"/> - or an item of a
+    /// list of them - that names no file or directory there. Asked on the machine the steps run on, of the tree they run in,
+    /// whoever gave the value: a value the run was given reaches every leg as the full id the run resolved once
+    /// (<see cref="InputCommits.GivenAsync"/>), which this tree holds or refuses, never as a start it could read otherwise.
+    /// </summary>
+    private async Task<(ResolvedInputs Held, IReadOnlyList<string> Unheld)> HeldAsync(ResolvedInputs resolved, string root, CancellationToken cancellationToken)
+    {
+        var unheld = new List<string>();
+        Dictionary<string, string>? action = null;
+        var steps = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+
+        foreach (var taken in resolved.Taken)
+        {
+            var (input, value, step) = taken;
+            var named = taken.Named;
+
+            if (input.FormKind == InputKind.Commit)
+            {
+                var (full, refused) = await InputCommits.HeldAsync(_gitClient, root, input, value, named, cancellationToken).ConfigureAwait(false);
+
+                unheld.AddRange(refused);
+
+                if (full is not null)
+                {
+                    // Each copied once, the first time one of its values is filled.
+                    var own = step is null
+                        ? (action ??= new(resolved.Action, StringComparer.Ordinal))
+                        : steps.TryGetValue(step, out var copied) ? copied : (steps[step] = new(resolved.Steps[step], StringComparer.Ordinal));
+
+                    own[input.Name] = full;
+                }
+            }
+
+            if (input.Exists)
+            {
+                foreach (var path in input.PathsIn(value))
+                {
+                    var whole = ActionInput.Absolute(root, path);
+
+                    if (!_fileSystem.IsFileOrRaise(whole) && !_fileSystem.IsDirectoryOrRaise(whole))
+                    {
+                        unheld.Add($"{named} names '{path}', which the tree at '{root}' does not hold, and it declares that it exists");
+                    }
+                }
+            }
+        }
+
+        if (action is null && steps.Count == 0)
+        {
+            return (resolved, unheld);
+        }
+
+        var held = new Dictionary<string, IReadOnlyDictionary<string, string>>(resolved.Steps, StringComparer.Ordinal);
+
+        foreach (var (step, own) in steps)
+        {
+            held[step] = own;
+        }
+
+        return (resolved with { Action = action ?? resolved.Action, Steps = held }, unheld);
+    }
+
+    /// <summary>
     /// Refuses a step that cannot start as it would start - its action's working space or kept output not ignored by git
     /// in the leg's tree, or a step that names no program, starts nothing once its names are filled in, names something
     /// this leg has nothing for, or puts a secret in its argument list - over every step, before the first one starts:
@@ -872,24 +978,46 @@ public sealed class RunnerRunService(
     {
         foreach (var phase in steps.Phases)
         {
-            var (program, arguments, working) = Starting(
+            var (program, arguments, working, variables, host) = Starting(
                 request,
                 phase,
                 PathsFor(request, scratch, phase.StepName),
-                ActionInputs.Supplied(values, steps.InputsFor(phase.StepName)));
+                ActionInputs.Supplied(values, steps.InputsFor(phase.StepName)),
+                steps.DeclaredFor(phase.StepName),
+                steps.Filled);
 
-            if (HeavyCommands.Read([program, .. arguments], Place(request, working, EnvironmentFor(request, phase, values))).Mixed is { } mixed)
+            if (HeavyCommands.Read([program, .. arguments], Place(request, working, EnvironmentFor(request, values, host, variables), variables)).Mixed is { } mixed)
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
-                    $"Step '{values.Redact(phase.Name)}' of runner '{request.RunnerName}' {values.Redact(mixed)}: run each as a step of its own.");
+                    $"Step '{phase.Name}' of runner '{request.RunnerName}' {values.Redact(mixed)}: run each as a step of its own.");
             }
         }
     }
 
-    /// <summary>Where a step starts, read as <see cref="HeavyCommands"/> reads a command: in <paramref name="working"/>, in the leg's tree, with <paramref name="environment"/>.</summary>
-    private CommandPlace Place(RunnerRunRequest request, string working, IReadOnlyDictionary<string, string?> environment)
-        => new(working, request.TreeRoot, _platform.PlatformKey, _fileSystem, name => environment.GetValueOrDefault(name), () => environment);
+    /// <summary>
+    /// Where a step starts, read as <see cref="HeavyCommands"/> reads a command: in <paramref name="working"/>, in the leg's
+    /// tree, with <paramref name="environment"/>, and <paramref name="variables"/> assigned it (<see cref="CommandPlace.Assigned"/>)
+    /// - what <see cref="Starting"/> answers the step starts with, its runner's env, what its action's predefined steps fill
+    /// and its own, as it is handed them: the one reading of them, so the check before the first step and the start's slot
+    /// read what the step starts with.
+    /// </summary>
+    private CommandPlace Place(
+        RunnerRunRequest request,
+        string working,
+        IReadOnlyDictionary<string, string?> environment,
+        IReadOnlyList<KeyValuePair<string, string>> variables)
+        => new(
+            working,
+            request.TreeRoot,
+            _platform.PlatformKey,
+            _fileSystem,
+            name => environment.GetValueOrDefault(name),
+            () => environment,
+            PhaseEnvironment.Layered(variables))
+        {
+            AccountHome = _platform.AccountHome,
+        };
 
     /// <summary>What <see cref="VetStepsAsync"/> found of a runner's steps on one leg.</summary>
     /// <param name="Declared">The action file as read, every step in it; <see langword="null"/> for a runner of phases.</param>
@@ -932,7 +1060,7 @@ public sealed class RunnerRunService(
         var sharing = given
             .GroupBy(PhaseLogs.NameFor, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() > 1)
-            .Select(group => $"{string.Join(" and ", group.Select(name => $"'{name}'"))} as '{group.Key}.log'")
+            .Select(group => $"{ReportText.Listed(group.Select(name => $"'{name}'"), "and")} as '{group.Key}.log'")
             .ToList();
 
         if (sharing.Count > 0)
@@ -1055,7 +1183,7 @@ public sealed class RunnerRunService(
 
             return (tracked, null);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             // Unmeasured rather than clean: a step asked for its inputs to be held still, and
             // nothing here can say whether they were.
@@ -1070,6 +1198,8 @@ public sealed class RunnerRunService(
         RunnerPhase phase,
         ActionValues values,
         IReadOnlyDictionary<string, string> inputs,
+        IReadOnlyDictionary<string, ActionInput> declared,
+        IReadOnlyDictionary<string, string> filled,
         ActionScratch? scratch,
         CancellationToken cancellationToken)
     {
@@ -1084,36 +1214,41 @@ public sealed class RunnerRunService(
         {
             if (UnfollowedFiles.LinkOnTheWay(_fileSystem, request.TreeRoot, stepBuild, itself: true) is { } link)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"'{values.Redact(phase.Name)}' was not run: its own directory '{stepBuild}' is reached through the link '{link}', which the tool never "
-                    + "follows in a place an isolated process writes, so nothing was made through it; an earlier step put the link there - "
-                    + "write each step's work in its own {stepBuild}");
+                // The leg's own work, in the code the one owner of a failure in a leg's place gives it.
+                throw KnownCauses.InALegsPlace(
+                    new LinkOnTheWayException(link, stepBuild),
+                    _ => $"'{phase.Name}' was not run: its own directory '{stepBuild}' is reached through the link '{link}', which the tool "
+                        + "never follows in a place an isolated process writes, so nothing was made through it; an earlier step put the link "
+                        + "there - write each step's work in its own {stepBuild}");
             }
 
             UnfollowedFiles.CreateDirectory(_fileSystem, request.TreeRoot, stepBuild);
         }
 
-        var (program, arguments, working) = Starting(request, phase, paths, ActionInputs.Supplied(values, inputs));
-        var environment = EnvironmentFor(request, phase, values);
+        var (program, arguments, working, variables, host) = Starting(request, phase, paths, ActionInputs.Supplied(values, inputs), declared, filled);
+        var environment = EnvironmentFor(request, values, host, variables);
+
+        var records = new LegRecords(request.RunDirectory, request.Leg);
+        var kept = LegRecords.OfChecks(request.Checks);
 
         var result = await _phaseRunner
             .RunAsync(
                 new PhaseRequest
                 {
-                    Leg = request.Leg,
+                    Leg = records.Named(kept),
                     Phase = phase.Name,
                     FileName = program,
                     Arguments = arguments,
-                    LogFile = new LegRecords(request.RunDirectory, request.Leg).PhaseLog(PhaseLogs.NameFor(phase.Name)),
+                    LogFile = PhaseLogs.In(records.Under(kept), PhaseLogs.NameFor(phase.Name)),
                     WorkingDirectory = working,
                     Environment = environment,
                     ProgramDirectories = request.ProgramDirectories,
                     SuccessPattern = phase.SuccessPattern,
+                    Reads = PhaseParsers.ForRun(config, request.Runner),
 
                     // A step whose program builds or runs tests holds one of its machine's process slots for its run, as a
                     // phase of the leg's build does.
-                    ProcessSlot = HeavyCommands.SlotOf([program, .. arguments], Place(request, working, environment), phase.Name, request.AdmitUnit),
+                    ProcessSlot = HeavyCommands.SlotOf([program, .. arguments], Place(request, working, environment, variables), phase.Name, request.AdmitUnit),
 
                     // The step's own bound, else the runner's, else the repository's. A stall bound
                     // rather than a budget: output cadence stays stable even when duration does not.
@@ -1135,8 +1270,10 @@ public sealed class RunnerRunService(
     }
 
     /// <summary>
-    /// The environment a step runs with: the host's own, the values it reads and the secrets among
-    /// them over that, then the runner's own environment and the step's over the top.
+    /// The environment a step runs with: the host's own, with <paramref name="host"/> over it - what its host's env declares,
+    /// as the step is handed it - the values it reads and the secrets among them over that, then <paramref name="variables"/>
+    /// over the top - the runner's own environment, the variables its action's predefined steps fill and the step's own, in
+    /// that order, as the step is handed them (<see cref="Starting"/>).
     /// </summary>
     /// <remarks>
     /// <see cref="ActionValues.RevealSecrets"/> is called here and in no other place. This is the
@@ -1145,9 +1282,10 @@ public sealed class RunnerRunService(
     /// </remarks>
     private static IReadOnlyDictionary<string, string?> EnvironmentFor(
         RunnerRunRequest request,
-        RunnerPhase phase,
-        ActionValues values)
-        => PhaseEnvironment.Layered(request.HostEnvironment, values.Values, values.RevealSecrets(), request.Runner.Env, phase.Env);
+        ActionValues values,
+        IReadOnlyList<KeyValuePair<string, string>> host,
+        IReadOnlyList<KeyValuePair<string, string>> variables)
+        => PhaseEnvironment.Layered(request.LegEnvironment.Whole, host, values.Values, values.RevealSecrets(), variables);
 
     /// <summary>Records what one step did, and whether the run goes on.</summary>
     private void Record(RunState state, RunnerPhase phase, PhaseResult result, ActionValues values)
@@ -1197,7 +1335,7 @@ public sealed class RunnerRunService(
         {
             // Recorded and passed over, which is what the step asked for. Reported all the same: a
             // failure nobody is told about is a failure nobody fixes.
-            _output.Warn(CommandName, $"{state.Leg}: {detail}; the runner declared continueOnError, so the run goes on.");
+            _output.Warn(CommandName, $"{state.Leg}: {ReportText.Clause(detail)}; the runner declared continueOnError, so the run goes on.");
             state.PassedOver.Add(detail);
             return;
         }
@@ -1251,7 +1389,7 @@ public sealed class RunnerRunService(
         {
             var detail = state.PassedOver.Count == 0
                 ? string.Empty
-                : $"{ReportText.Counted(state.PassedOver.Count, "step")} failed and were passed over: {string.Join("; ", state.PassedOver)}";
+                : $"{ReportText.Counted(state.PassedOver.Count, "step")} failed and were passed over: {ReportText.Apart(state.PassedOver)}";
 
             return new Decision(
                 ReachedVerdict.Of(LegVerdict.Passed, detail),
@@ -1366,10 +1504,10 @@ public sealed class RunnerRunService(
     /// What a check does when nothing wired the re-entry: it cannot be run, so it cannot confirm,
     /// so the failure it would have excused stays genuine.
     /// </summary>
-    private static Task<RunOutcome> Unwired(string runner, CancellationToken cancellationToken)
+    private static Task<RunOutcome> Unwired(RunCheckCall check, CancellationToken cancellationToken)
         => throw new HarnessException(
-            HarnessExit.InternalError,
-            $"nothing here can invoke predefined runner '{runner}', so this check confirms nothing");
+            HarnessExit.Refused,
+            $"nothing here can invoke predefined runner '{check.Runner}', so this check confirms nothing");
 
     /// <summary>
     /// Refuses every step that cannot be run, before the first one starts.
@@ -1388,7 +1526,7 @@ public sealed class RunnerRunService(
     /// by being convenient, and the leak that costs a credential is a failed command echoing what it
     /// was asked to run.
     /// </exception>
-    private static void Refuse(RunnerRunRequest request, RunnerSteps steps, ActionValues values, ActionScratch? scratch)
+    private void Refuse(RunnerRunRequest request, RunnerSteps steps, ActionValues values, ActionScratch? scratch)
     {
         foreach (var phase in steps.Phases)
         {
@@ -1399,11 +1537,13 @@ public sealed class RunnerRunService(
                     $"Step '{phase.Name}' of runner '{request.RunnerName}' names no program.");
             }
 
-            var (program, arguments, _) = Starting(
+            var (program, arguments, _, _, _) = Starting(
                 request,
                 phase,
                 PathsFor(request, scratch, phase.StepName),
-                ActionInputs.Supplied(values, steps.InputsFor(phase.StepName)));
+                ActionInputs.Supplied(values, steps.InputsFor(phase.StepName)),
+                steps.DeclaredFor(phase.StepName),
+                steps.Filled);
 
             // A program filled in to nothing - an empty value in the runner's .env - starts nothing,
             // and is refused before the first step rather than reaching the start as a program with
@@ -1473,7 +1613,9 @@ public sealed class RunnerRunService(
     {
         foreach (var declared in request.Runner.CleanDirectories)
         {
-            var path = Path.GetFullPath(Path.Combine(request.TreeRoot, declared));
+            // Read as the configuration reads every path it writes, as the check of it at load reads it: either slash parts
+            // its names on every system.
+            var path = Path.GetFullPath(Path.Combine(request.TreeRoot, PathPatterns.Slashed(declared)));
 
             // This machine's own comparison, and only it. A path inside under Ordinal is inside
             // under OrdinalIgnoreCase too, so testing both reduces to the looser of the two — and
@@ -1488,7 +1630,8 @@ public sealed class RunnerRunService(
                 continue;
             }
 
-            if (!_fileSystem.DirectoryExists(path))
+            // A link in its place is removed as itself wherever it leads: one to nothing would fail the runner's own making of it.
+            if (_fileSystem.KindAtName(path) is not (PathKind.Directory or PathKind.Link))
             {
                 continue;
             }
@@ -1514,34 +1657,6 @@ public sealed class RunnerRunService(
     }
 
     /// <summary>
-    /// Adds the action file's inputs to a step's environment, without replacing anything the step
-    /// declares for itself.
-    /// </summary>
-    /// <remarks>
-    /// The step wins, because a step that names a variable is saying what that variable is for this
-    /// step, and a file-wide input silently overriding it would make the file's own text wrong.
-    /// </remarks>
-    private static RunnerPhase WithInputs(RunnerPhase phase, IReadOnlyDictionary<string, string> inputs)
-    {
-        if (inputs.Count == 0)
-        {
-            return phase;
-        }
-
-        var environment = new Dictionary<string, string>(inputs, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (name, value) in phase.Env)
-        {
-            environment[name] = value;
-        }
-
-        // A copy with one field changed. Written out member by member this dropped
-        // WatchContention and RequireInputsUnmoved, so an action that declared inputs ran with both
-        // guards off while its own text said they were on.
-        return phase with { Env = environment };
-    }
-
-    /// <summary>
     /// The phase's result, with any output it declared and did not produce named on it.
     /// </summary>
     /// <param name="result">What the phase reported.</param>
@@ -1562,8 +1677,8 @@ public sealed class RunnerRunService(
         var directory = Path.Combine(scratch.Build, PhaseLogs.NameFor(phase.StepName));
 
         var missing = phase.Outputs
-            .Where(output => !_fileSystem.FileExists(Path.Combine(directory, output))
-                && !_fileSystem.DirectoryExists(Path.Combine(directory, output)))
+            .Where(output => !_fileSystem.IsFileOrRaise(Path.Combine(directory, output))
+                && !_fileSystem.IsDirectoryOrRaise(Path.Combine(directory, output)))
             .ToList();
 
         return missing.Count == 0 ? result : result with { MissingOutputs = missing };
@@ -1601,7 +1716,7 @@ public sealed class RunnerRunService(
             (HarnessLayout.ActionArtifactsDirectoryName, HarnessLayout.ActionArtifactsRelative(action, request.RunId, request.Leg)),
         })
         {
-            var probe = Path.Combine(relative, "probe").Replace('\\', '/');
+            var probe = PathContainment.Forward(Path.Combine(relative, "probe"));
 
             // A question git cannot answer leaves this leg unable to run in its tree, as every such question does.
             if (!await SlotIgnored.IsIgnoredAsync(_gitClient, request.TreeRoot, probe, $"what this run writes in this action's '{kind}/'", cancellationToken).ConfigureAwait(false))
@@ -1615,7 +1730,7 @@ public sealed class RunnerRunService(
             return;
         }
 
-        var directories = string.Join(" and ", uncovered.Select(kind => $"'{kind}/'"));
+        var directories = ReportText.Listed(uncovered.Select(kind => $"'{kind}/'"), "and");
         var rules = string.Join(", ", uncovered.Select(kind => $"'{HarnessLayout.ActionScratchIgnoreRule(kind)}'"));
 
         throw new HarnessException(
@@ -1667,13 +1782,13 @@ public sealed class RunnerRunService(
                         continue;
                     }
 
-                    if (_fileSystem.DirectoryExists(source))
+                    if (_fileSystem.IsDirectoryOrUnlooked(source))
                     {
                         // A directory is as ordinary an output as a file: a step that emits a run of
                         // samples emits a directory of them. Skipped here — which is what this did —
                         // it passed the witness, was never copied, and went with the build directory,
                         // leaving a passed run and no measurements.
-                        var unfollowed = KeepDirectory(scratch.Root, source, destination);
+                        var unfollowed = KeepDirectory(_fileSystem, scratch.Root, source, destination);
 
                         if (unfollowed.Count > 0)
                         {
@@ -1689,7 +1804,7 @@ public sealed class RunnerRunService(
                         continue;
                     }
 
-                    if (!_fileSystem.FileExists(source))
+                    if (!_fileSystem.IsFileOrUnlooked(source))
                     {
                         continue;
                     }
@@ -1699,14 +1814,14 @@ public sealed class RunnerRunService(
                     UnfollowedFiles.CreateDirectory(_fileSystem, scratch.Root, Path.GetDirectoryName(destination) ?? into);
                     UnfollowedFiles.Copy(_fileSystem, scratch.Root, source, scratch.Root, destination);
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                catch (Exception exception) when (KnownCauses.FileFailure(exception))
                 {
                     // Said rather than swallowed. What a later run will not find is worth a line
                     // now, while somebody can still see which step produced it.
                     _output.Warn(
                         CommandName,
                         $"'{phase.StepName}' asked to keep '{output}', which could not be copied to "
-                        + $"'{destination}': {exception.Message}");
+                        + $"'{destination}': {ReportText.Sentence(exception.Message)}");
                 }
             }
         }
@@ -1728,7 +1843,7 @@ public sealed class RunnerRunService(
 
         try
         {
-            if (_fileSystem.DirectoryExists(scratch.Build))
+            if (_fileSystem.StandsAtNameOrUnlooked(scratch.Build))
             {
                 _fileSystem.DeleteDirectory(scratch.Build);
             }
@@ -1736,21 +1851,22 @@ public sealed class RunnerRunService(
             // And the run's own directory once its last leg has gone. Left behind it is a husk:
             // empty, gitignored, and one per run for ever on every host that ran the action.
             if (Path.GetDirectoryName(scratch.Build) is { Length: > 0 } run
-                && _fileSystem.DirectoryExists(run)
+                && _fileSystem.IsDirectoryOrUnlooked(run)
                 && _fileSystem.IsEmpty(run))
             {
                 _fileSystem.DeleteDirectory(run);
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailureOrUntoldPlace(exception))
         {
             _output.Warn(
                 CommandName,
-                $"this run's working directory '{scratch.Build}' could not be removed: {exception.Message}");
+                $"this run's working directory '{scratch.Build}' could not be removed: {ReportText.Sentence(exception.Message)}");
         }
     }
 
     /// <summary>Copies a directory output, with everything under it.</summary>
+    /// <param name="fileSystem">The file system the tree is on.</param>
     /// <param name="root">The tree the action's directories are in, which the step's work writes.</param>
     /// <param name="source">The directory the step produced.</param>
     /// <param name="destination">Where it is kept.</param>
@@ -1759,27 +1875,27 @@ public sealed class RunnerRunService(
     /// step's work may not read - or back into it and round again, so what it leads to is not copied, and is named
     /// rather than left out without a word. An output reached through a link is never handed here.
     /// </returns>
-    private List<string> KeepDirectory(string root, string source, string destination)
+    internal static List<string> KeepDirectory(IFileSystem fileSystem, string root, string source, string destination)
     {
-        UnfollowedFiles.CreateDirectory(_fileSystem, root, destination);
+        UnfollowedFiles.CreateDirectory(fileSystem, root, destination);
         var unfollowed = new List<string>();
 
-        foreach (var file in _fileSystem.EnumerateFiles(source, recursive: true))
+        foreach (var file in fileSystem.EnumerateFiles(source, recursive: true))
         {
             var relative = Path.GetRelativePath(source, file);
             var into = Path.Combine(destination, relative);
 
-            if (UnfollowedFiles.LinkOnTheWay(_fileSystem, root, file, itself: true) is not null)
+            if (UnfollowedFiles.LinkOnTheWay(fileSystem, root, file, itself: true) is not null)
             {
-                unfollowed.Add(relative.Replace('\\', '/'));
+                unfollowed.Add(PathContainment.Forward(relative));
                 continue;
             }
 
-            UnfollowedFiles.CreateDirectory(_fileSystem, root, Path.GetDirectoryName(into) ?? destination);
-            UnfollowedFiles.Copy(_fileSystem, root, file, root, into);
+            UnfollowedFiles.CreateDirectory(fileSystem, root, Path.GetDirectoryName(into) ?? destination);
+            UnfollowedFiles.Copy(fileSystem, root, file, root, into);
         }
 
-        unfollowed.AddRange(_fileSystem.EnumerateDirectoryLinks(source).Select(link => Path.GetRelativePath(source, link).Replace('\\', '/')));
+        unfollowed.AddRange(fileSystem.EnumerateDirectoryLinks(source).Select(link => PathContainment.Forward(Path.GetRelativePath(source, link))));
         return unfollowed;
     }
 
@@ -1788,14 +1904,15 @@ public sealed class RunnerRunService(
     /// </summary>
     /// <param name="Root">The tree both are in, which the steps' work writes: what is copied between them is read and written from it down.</param>
     /// <param name="Build">Where this run's steps write. Emptied when the action finishes.</param>
-    /// <param name="Artifacts">Where this run's persisted outputs are kept.</param>
+    /// <param name="Artifacts">Where this run's persisted outputs are kept: the leg's, or a run check's own below them.</param>
+    /// <param name="RunArtifacts">The run's persisted outputs, of every leg.</param>
     /// <remarks>
     /// Both are gitignored and neither is written into directly: everything goes under a directory
     /// named for the run, and below that for the step that produced it. An action that wrote into
     /// the roots would have two runs of itself sharing one directory, and the second would measure
     /// what the first left behind.
     /// </remarks>
-    private sealed record ActionScratch(string Root, string Build, string Artifacts);
+    private sealed record ActionScratch(string Root, string Build, string Artifacts, string RunArtifacts);
 
     /// <summary>The steps a runner declares, and the predefined actions performed before they ran.</summary>
     private sealed record RunnerSteps(
@@ -1804,6 +1921,14 @@ public sealed class RunnerRunService(
         IReadOnlyDictionary<string, string> Inputs,
         string? ActionDirectory)
     {
+        /// <summary>
+        /// The variables the action's predefined steps fill for every step after them - harness/read-inputs' one for each
+        /// input, <c>INPUT_&lt;NAME&gt;</c> - over the runner's own env and beneath a step's own, for a step that names a
+        /// variable says what it is for that step, and a file-wide input overriding it would make the file's own text wrong;
+        /// none before anything is performed. An input's value, handed as given (<see cref="Starting"/>).
+        /// </summary>
+        public IReadOnlyDictionary<string, string> Filled { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
         /// <summary>The steps this leg's operating system does not run, by name, in declared order.</summary>
         public IReadOnlyList<string> SkippedSteps { get; init; } = [];
 
@@ -1820,20 +1945,57 @@ public sealed class RunnerRunService(
         /// <summary>What the step <paramref name="stepName"/> can name: the action's inputs, and its own.</summary>
         public IReadOnlyDictionary<string, string> InputsFor(string stepName)
             => ActionInputs.ForStep(Inputs, StepInputs, stepName);
+
+        private readonly ActionFile? _file;
+        private readonly Dictionary<string, ActionStep> _steps = new(StringComparer.Ordinal);
+
+        /// <summary>The steps this leg runs, as declared; null for a runner of phases of its own, which declares no input.</summary>
+        public ActionFile? File
+        {
+            get => _file;
+            init
+            {
+                _file = value;
+
+                foreach (var step in value?.Steps ?? [])
+                {
+                    _steps.TryAdd(step.Name, step);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The inputs the step <paramref name="stepName"/> can name, declared, by name: the action's, and its own - what says
+        /// how a value fills a run line's word that names one alone (<see cref="ActionInput.Words"/>).
+        /// </summary>
+        public IReadOnlyDictionary<string, ActionInput> DeclaredFor(string stepName)
+            => (_file?.Inputs ?? [])
+                .Concat(_steps.TryGetValue(stepName, out var step) ? step.Inputs : [])
+                .ToDictionary(input => input.Name, StringComparer.Ordinal);
     }
 
     /// <summary>
     /// The action's working space for this run, or <see langword="null"/> for a runner that declares
     /// phases of its own. Keyed by the run, under the action's own directory: two runs of one action
-    /// on one machine - two legs, or a retry - would otherwise write over each other's files.
+    /// on one machine - two legs, or a retry - would otherwise write over each other's files. A run check keeps its
+    /// outputs in a place of its own below the leg's (<see cref="LegRecords.OfChecks"/>), as its logs: a runner of the
+    /// leg's own action would else keep them over the ones the leg's steps kept, which the failure it judges is read beside.
     /// </summary>
     private static ActionScratch? ScratchFor(RunnerRunRequest request, string? actionDirectory)
-        => actionDirectory is { Length: > 0 } owned
-            ? new ActionScratch(
-                request.TreeRoot,
-                Path.Combine(request.TreeRoot, HarnessLayout.ActionBuildRelative(owned, request.RunId, request.Leg)),
-                Path.Combine(request.TreeRoot, HarnessLayout.ActionArtifactsRelative(owned, request.RunId, request.Leg)))
-            : null;
+    {
+        if (actionDirectory is not { Length: > 0 } owned)
+        {
+            return null;
+        }
+
+        var kept = Path.Combine(request.TreeRoot, HarnessLayout.ActionArtifactsRelative(owned, request.RunId, request.Leg));
+
+        return new ActionScratch(
+            request.TreeRoot,
+            Path.Combine(request.TreeRoot, HarnessLayout.ActionBuildRelative(owned, request.RunId, request.Leg)),
+            Path.Combine([kept, .. LegRecords.OfChecks(request.Checks)]),
+            Path.GetDirectoryName(kept)!);
+    }
 
     /// <summary>
     /// The directories a step's placeholders name: the leg's own, and the action's working space with
@@ -1855,7 +2017,7 @@ public sealed class RunnerRunService(
         Compilers = request.Built ? request.Compilers : LegCompilers.AheadOfTheBuild,
         ActionBuild = scratch?.Build,
         ActionArtifacts = scratch?.Artifacts,
-        RunArtifacts = scratch is null ? null : Path.GetDirectoryName(scratch.Artifacts),
+        RunArtifacts = scratch?.RunArtifacts,
         StepBuild = scratch is not null && stepName is { Length: > 0 } ? Path.Combine(scratch.Build, PhaseLogs.NameFor(stepName)) : null,
     };
 
@@ -1919,37 +2081,107 @@ public sealed class RunnerRunService(
     }
 
     /// <summary>
-    /// What <paramref name="phase"/> starts: its program and the directory it starts in, as
-    /// <see cref="Started"/> works them out, and its arguments with their names filled in. The one
-    /// reading both the start and the check before the first step use, so a step that check passed
-    /// is the step that starts.
+    /// What <paramref name="phase"/> starts (<see cref="StepStart"/>): its program and the directory it starts in, as
+    /// <see cref="Started"/> works them out, its arguments with their names filled in, the variables its configuration
+    /// and its action assign it - its runner's env, those <paramref name="filled"/> holds over it and its own over both, in
+    /// that order - and what its host's env declares, each as the step is handed it. The one reading both the start and the
+    /// check before the first step use - and what each reads as heavy (<see cref="Place"/>) - so a step that check passed is
+    /// the step that starts, and a step read light is one that starts with what was read.
     /// </summary>
     /// <param name="request">The leg's run.</param>
     /// <param name="phase">The step, its command as written.</param>
     /// <param name="paths">The directories the placeholders name.</param>
     /// <param name="supplied">The values the placeholders are filled from.</param>
-    private static (string Program, IReadOnlyList<string> Arguments, string WorkingDirectory) Starting(
+    /// <param name="declared">
+    /// The inputs the step can name, declared: an argument that is one's name alone (<c>{name}</c>) is filled with the
+    /// words its kind gives its value (<see cref="ActionInput.Words"/>) - a list's items each a word, a boolean's word or
+    /// none, a path's whole absolute path in the leg's tree - and every other with its text.
+    /// </param>
+    /// <param name="filled">The variables the action's predefined steps fill for it (<see cref="RunnerSteps.Filled"/>).</param>
+    private StepStart Starting(
         RunnerRunRequest request,
         RunnerPhase phase,
         LegPaths paths,
-        IReadOnlyDictionary<string, string> supplied)
+        IReadOnlyDictionary<string, string> supplied,
+        IReadOnlyDictionary<string, ActionInput> declared,
+        IReadOnlyDictionary<string, string> filled)
     {
-        IReadOnlyList<string> arguments =
+        // Each word as what it is: an input's own - the words its kind gives its value, or its value, where the word is its
+        // name alone - a value handed as it is given; every other a word of the line as configured, filled in, with where in
+        // it a directory's name begins a path.
+        IReadOnlyList<LineWord> words =
         [
             .. phase.Command
                 .Skip(1)
-                .Select(argument => LegPathNames.Expand(
-                    argument,
-                    paths,
-                    $"'{phase.Name}' run line",
-                    PlaceholderPolicy.LeaveAsWritten,
-                    supplied)),
+                .SelectMany(argument => LegPathNames.NameAlone(argument) is { } name
+                    && declared.TryGetValue(name, out var input)
+                    && supplied.TryGetValue(name, out var value)
+                        ? (input.Words(value, request.TreeRoot) ?? [value]).Select(LineWord.Given)
+                        : [LegPathNames.ExpandWord(
+                            argument,
+                            paths,
+                            $"'{phase.Name}' run line",
+                            PlaceholderPolicy.LeaveAsWritten,
+                            supplied)]),
         ];
 
         var (program, working) = Started(request, phase.Command[0], phase.WorkingDirectory, paths, supplied, phase.Name);
 
-        return (program, arguments, working);
+        // A leg tool's run in the tree starts, and hands each place its program, its start, its line, its host's, its runner's
+        // and its own env name in the tree's .harness-config - a path a directory's name begins in a word, or a configured
+        // word or value naming one from where the step starts in the tree - as the commit its call's HEAD named before its
+        // check holds it (RunnerRunRequest.Committed), in the call's own copy of it, so what a step writes there - beside its
+        // program among it - reaches no other call, nor the copy every call reads, which no step is handed; and a place the
+        // tool writes or keeps there - {stepBuild} and its siblings - the tree's: by the one reading of a step's start
+        // (CommittedHarness.Started) and of its configured environment (CommittedHarness.HandedVariables) - a refusal naming
+        // the step, and which word or variable of it. An input's value -
+        // its words, and the variable its action fills for it - is handed as given, as a person's run hands it. Judged before
+        // in the tree's terms, as every step is, the same names.
+        var committed = request.Committed;
+        var who = $"Step '{phase.Name}' of runner '{request.RunnerName}'";
+        var started = committed?.Started(program, words, working, who);
+
+        // A configured layer of its variables - whose env it is - as the step is handed it: through the commit where the run
+        // is given one, as configured where not.
+        IEnumerable<KeyValuePair<string, string>> Configured(IReadOnlyDictionary<string, string> layer, string env)
+            => committed is null ? layer : committed.HandedVariables(layer, working, who, env);
+
+        // The variables its configuration and its action assign it, in the one order they are laid in: its runner's env,
+        // those its action's predefined steps fill over it, and its own over both.
+        IReadOnlyList<KeyValuePair<string, string>> variables =
+            [.. Configured(request.Runner.Env, "its runner's env"), .. filled, .. Configured(phase.Env, "its own env")];
+
+        // What its host's env declares, as the step is handed it over the leg's environment, which holds it as configured:
+        // through the commit where the run is given one; nothing over it where not.
+        IReadOnlyList<KeyValuePair<string, string>> host = committed is null ? [] : [.. Configured(request.LegEnvironment.HeldAsConfigured, "its host's env")];
+
+        if (started is { } handed)
+        {
+            return new(handed.Program, handed.Words, handed.WorkingDirectory, variables, host);
+        }
+
+        return new(program, [.. words.Select(word => word.Text)], working, variables, host);
     }
+
+    /// <summary>What a step starts, as <see cref="Starting"/> reads it.</summary>
+    /// <param name="Program">Its program.</param>
+    /// <param name="Arguments">Its arguments, their names filled in.</param>
+    /// <param name="WorkingDirectory">The directory it starts in.</param>
+    /// <param name="Variables">
+    /// The variables its configuration and its action assign it - its runner's env, those its action's predefined steps
+    /// fill and its own, in that order - as it is handed them: what it starts with over the rest, and what it is read heavy
+    /// by (<see cref="CommandPlace.Assigned"/>).
+    /// </param>
+    /// <param name="Host">
+    /// What its host's env declares, as it is handed it, laid over the leg's environment, which holds it as configured: the
+    /// commit's where the run is given one (<see cref="LegEnvironment.HeldAsConfigured"/>); none where not.
+    /// </param>
+    private sealed record StepStart(
+        string Program,
+        IReadOnlyList<string> Arguments,
+        string WorkingDirectory,
+        IReadOnlyList<KeyValuePair<string, string>> Variables,
+        IReadOnlyList<KeyValuePair<string, string>> Host);
 
     /// <summary>
     /// The step whose failure ended the run, with what it reported, the directory it ran in

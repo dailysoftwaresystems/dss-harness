@@ -1,8 +1,6 @@
 ---
 name: auditor
 description: Checks, at the end of a round, that the work is what the run says it is, and names what is left
-maxTurns: 120
-maxMinutes: 60
 capabilities: [read, run, web]
 writes: false
 ---
@@ -24,7 +22,7 @@ reasoning, on purpose.
   would catch it, or say that none would.
 - Look for a class left open, the instance-closure lens. The tells: a diff that touches one site and whose closing
   names a case - one format, one target, one form - instead of a universe; the same theme in earlier commit subjects
-  of the run (`git_history`'s `log` from `<startCommit>`); a path among the hotspots your task names; a pin that lists
+  of the run (`git_history`'s `log` from the commit whose `id` is `<startCommit>`); a path among the hotspots your task names; a pin that lists
   the reported case by hand. The disproof: search the data across every tier, format and file kind and compare with
   the records, and measure two cells of the universe the pin does not name, plus the optimised form, with `measure` on
   each leg and reference it reaches. A site still deciding the same thing, or a neighbour that fails, is a finding,
@@ -36,7 +34,7 @@ reasoning, on purpose.
 
 ## What you answer
 
-Whether the round is clean; each finding, with what you checked; what you could not verify; and the work items of a
+Each finding, with what you checked; what you could not verify; and the work items of a
 further round that would settle the findings, shaped as a plan's items, no file under two items, each sized to one
 builder's cycle: what one agent builds whole, with its tests, in one sitting. A finding is what the request, a
 definition of done or this repository's rules ask for and the tree lacks; anything else is a wish, and gets no item.

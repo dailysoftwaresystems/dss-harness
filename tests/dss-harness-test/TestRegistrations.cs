@@ -1,5 +1,6 @@
 using DssHarness.Core.Application;
 using DssHarness.Core.Composition;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -18,7 +19,9 @@ namespace DssHarness.Tests;
 /// mistake would hang the test host there, rather than run and fail the assertion that it waits. And their machine is a
 /// user's process whose account's home is the test process's own (<see cref="Elevation.User"/>): what every process of
 /// the account shares - the lock of every mirror's place, the record of what each launch's work writes - is kept in the
-/// test's own directory, never the machine user's, which no variable moves.
+/// test's own directory, never the machine user's, which no variable moves. And the run's service they make holds each
+/// engine it makes as every service a test makes by hand does (<see cref="TestAdvice.Looks"/>, given as
+/// <see cref="FlowServiceLooks"/>), so a run a command drives in process is held to its records and its rules too.
 /// </summary>
 /// <remarks>
 /// <see cref="CompositionRootTests"/> alone builds the registrations bare, for its subject is the root as a command
@@ -38,6 +41,7 @@ internal static class TestRegistrations
         Func<IServiceProvider, ISuperuserPrompt>? prompt = null)
         => new ServiceCollection()
             .AddDssHarness(options, operation, output, prompt)
+            .AddSingleton(new FlowServiceLooks(TestAdvice.Looks))
             .Replace(ServiceDescriptor.Singleton<IHostPlatform>(Elevation.User))
             .Replace(ServiceDescriptor.Singleton<IProcessRunner>(provider => new ProcessRunner(
                 provider.GetRequiredService<IHostPlatform>(),

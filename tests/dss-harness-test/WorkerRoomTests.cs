@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Mutations;
 
 namespace DssHarness.Tests;
@@ -29,8 +30,8 @@ public sealed class WorkerRoomTests
     public void EightWslWorkers_RunWhereRoomAllows()
     {
         Assert.Equal(8, WorkerRoom.Wanted(8, 20));
-        Assert.Equal(WorkerPlan.Running(8), Plan([.. Enumerable.Repeat(Gibibyte, 8)], Room(8 * Gibibyte), null, null));
-        Assert.Equal(5, Plan([.. Enumerable.Repeat(Gibibyte, 8)], Room(5 * Gibibyte), null, null).Count);
+        Assert.Equal(WorkerPlan.Running(8), Plan([.. Enumerable.Repeat(Gibibyte, 8)], Room(8 * Gibibyte), null));
+        Assert.Equal(5, Plan([.. Enumerable.Repeat(Gibibyte, 8)], Room(5 * Gibibyte), null).Count);
     }
 
     /// <summary>
@@ -53,7 +54,7 @@ public sealed class WorkerRoomTests
     /// <summary>Every worker wanted runs where they fit together, the last to the byte.</summary>
     [Fact]
     public void EveryWorkerRuns_WhereTheyFitTogether()
-        => Assert.Equal(WorkerPlan.Running(2), Plan([6 * Gibibyte, 4 * Gibibyte], Room(10 * Gibibyte), null, null));
+        => Assert.Equal(WorkerPlan.Running(2), Plan([6 * Gibibyte, 4 * Gibibyte], Room(10 * Gibibyte), null));
 
     /// <summary>
     /// Workers are counted in order, each beside the ones before it: a sweep runs those that fit, and says it runs fewer,
@@ -62,7 +63,7 @@ public sealed class WorkerRoomTests
     [Fact]
     public void FewerWorkersRun_WhereFewerFit_SayingSo()
     {
-        var plan = Plan([6 * Gibibyte, 5 * Gibibyte, 0], Room(10 * Gibibyte), null, "as its buildSpaceGiB, 4, declares");
+        var plan = Plan([6 * Gibibyte, 5 * Gibibyte, 0], Room(10 * Gibibyte), "as its buildSpaceGiB, 4, declares");
 
         Assert.Equal(
             WorkerPlan.Running(1, "1 of 3 workers: running 2 needs ~11 GiB, each worker's build as its buildSpaceGiB, 4, declares; 10 GiB free on '/srv'"),
@@ -74,7 +75,7 @@ public sealed class WorkerRoomTests
     [Fact]
     public void NoWorkerRuns_WhereTheFirstDoesNotFit()
     {
-        var none = Plan([12 * Gibibyte, 0], Room(10 * Gibibyte), null, "what its last build there came to");
+        var none = Plan([12 * Gibibyte, 0], Room(10 * Gibibyte), "what its last build there came to");
 
         Assert.Equal(
             WorkerPlan.None("its first worker needs ~12 GiB, each worker's build what its last build there came to; 10 GiB free on '/srv'"),
@@ -83,22 +84,19 @@ public sealed class WorkerRoomTests
         Assert.Equal((0, null), (none.Count, none.Unchecked));
         Assert.Equal(
             WorkerPlan.None("its first worker needs ~3 GiB; 1 GiB free on '/srv'"),
-            Plan([3 * Gibibyte], Room(Gibibyte), null, null));
+            Plan([3 * Gibibyte], Room(Gibibyte), null));
     }
 
     /// <summary>
-    /// Where the room could not be measured every worker wanted runs, unchecked, saying why - with whatever reason
-    /// nothing gave said as that.
+    /// Where the room could not be measured every worker wanted runs, unchecked, saying why it could not, as the reading
+    /// told it.
     /// </summary>
     [Fact]
     public void AnUnmeasuredRoom_RunsEveryWorker_Unchecked()
     {
         Assert.Equal(
             WorkerPlan.Running(2, null, "the room for its workers could not be measured: the drive is gone"),
-            Plan([100 * Gibibyte, 100 * Gibibyte], null, "the drive is gone", null));
-        Assert.Equal(
-            WorkerPlan.Running(1, null, "the room for its workers could not be measured: no reason was given"),
-            Plan([100 * Gibibyte], null, null, null));
+            Plan([100 * Gibibyte, 100 * Gibibyte], new RoomReading.Unmeasured("the drive is gone"), null));
     }
 
     /// <summary>
@@ -119,8 +117,7 @@ public sealed class WorkerRoomTests
             [.. Enumerable.Repeat(4 * Gibibyte, within)],
             wanted: 4,
             beyond: $"worker {within + 1} is past the limit",
-            freeGiB is { } free ? Room(free * Gibibyte) : null,
-            "the drive is gone",
+            freeGiB is { } free ? Room(free * Gibibyte) : new RoomReading.Unmeasured("the drive is gone"),
             "as declared");
 
         Assert.Equal((count, fewer, unmeasured), (plan.Count, plan.Fewer, plan.Unchecked));
@@ -129,24 +126,26 @@ public sealed class WorkerRoomTests
 
     /// <summary>
     /// A plan is made for a sweep that wants a worker, of no more workers than it wanted, with why those beyond the path
-    /// limit are not run said where there are any and only there; and a plan that runs some runs at least one, where one
-    /// that runs none says why.
+    /// limit are not run said where there are any and only there, and with the room read where any worker is within the
+    /// limit - none is asked where none is; and a plan that runs some runs at least one, where one that runs none says why.
     /// </summary>
     [Fact]
     public void APlan_IsMadeOnlyOfWhatASweepCanWant()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => WorkerRoom.Plan([], 0, null, Room(Gibibyte), null, null));
-        Assert.Throws<ArgumentOutOfRangeException>(() => WorkerRoom.Plan([1, 1], 1, null, Room(Gibibyte), null, null));
-        Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 2, null, Room(Gibibyte), null, null));
-        Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 2, " ", Room(Gibibyte), null, null));
-        Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 1, "worker 2 is past the limit", Room(Gibibyte), null, null));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorkerRoom.Plan([], 0, null, Room(Gibibyte), null));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorkerRoom.Plan([1, 1], 1, null, Room(Gibibyte), null));
+        Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 2, null, Room(Gibibyte), null));
+        Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 2, " ", Room(Gibibyte), null));
+        Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 1, "worker 2 is past the limit", Room(Gibibyte), null));
+        Assert.Throws<ArgumentNullException>(() => WorkerRoom.Plan([1], 1, null, null, null));
+        Assert.Equal(WorkerPlan.None("worker 1 is past the limit"), WorkerRoom.Plan([], 1, "worker 1 is past the limit", null, null));
         Assert.Throws<ArgumentOutOfRangeException>(() => WorkerPlan.Running(0));
         Assert.Throws<ArgumentException>(() => WorkerPlan.None(" "));
     }
 
-    private static DiskSpace Room(long free) => new(free, 100 * Gibibyte, "/srv");
+    private static RoomReading.Measured Room(long free) => new(new DiskSpace(free, 100 * Gibibyte, "/srv"));
 
     /// <summary>The plan of a sweep that wants a worker for each of <paramref name="needs"/>, every one within the path limit.</summary>
-    private static WorkerPlan Plan(long[] needs, DiskSpace? room, string? unmeasured, string? source)
-        => WorkerRoom.Plan(needs, needs.Length, beyond: null, room, unmeasured, source);
+    private static WorkerPlan Plan(long[] needs, RoomReading.Told room, string? source)
+        => WorkerRoom.Plan(needs, needs.Length, beyond: null, room, source);
 }

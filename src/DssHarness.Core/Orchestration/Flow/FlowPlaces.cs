@@ -53,8 +53,9 @@ internal sealed class FlowEarlier(bool told, bool alone, bool recorded, Func<IRe
 /// before. An earlier release never said whose place a visit took: there, a visit after the first may have taken that of
 /// the one before it - of those one ending raised, where an ending raised it.
 /// </remarks>
+/// <param name="ids">The run's instances, which say each visit's, round's and item's place (<see cref="FlowInstanceTree"/>).</param>
 /// <param name="find">Each instance the run made, by its id; null for one it did not.</param>
-internal sealed class FlowPlaces(Func<string, FlowItemStep?> find)
+internal sealed class FlowPlaces(FlowInstanceTree ids, Func<string, FlowItemStep?> find)
 {
     private readonly Dictionary<string, FlowEarlier> _visits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FlowEarlier> _rounds = new(StringComparer.Ordinal);
@@ -103,11 +104,11 @@ internal sealed class FlowPlaces(Func<string, FlowItemStep?> find)
             return place == visit ? FlowEarlier.None : One(place, told: true, alone: true, recorded: true);
         }
 
-        var (scope, name, number) = FlowInstanceId.MemberOf(visit);
+        var (scope, name, number) = ids.MemberOf(visit);
 
         if (number > 1)
         {
-            var before = step?.RaisedBy is null ? FlowInstanceId.OfVisit(FlowInstanceId.SiblingOf(visit, name), number - 1) : RaisedBefore(visit, name);
+            var before = step?.RaisedBy is null ? ids.OfVisit(ids.SiblingOf(visit, name), number - 1) : RaisedBefore(visit, name);
 
             return before is null ? FlowEarlier.None : One(before, told: false, alone: true, recorded: false);
         }
@@ -121,34 +122,38 @@ internal sealed class FlowPlaces(Func<string, FlowItemStep?> find)
 
         return scopes == FlowEarlier.None ? scopes
             : scopes.Members.TryGetValue(name, out var found) ? found
-            : scopes.Members[name] = Opened(scopes, within => StandingVisitsOf($"{within}.{name}"), ScopesBefore);
+            : scopes.Members[name] = Opened(scopes, within => StandingVisitsOf(ids.Member(within, name, 1)), ScopesBefore);
     }
 
     /// <summary>The instances whose place <paramref name="scope"/> took: a block's visit, an item or a round, each by its own instance.</summary>
     private FlowEarlier ScopesBefore(string scope)
     {
-        if (FlowInstanceId.LoopOf(scope) is not { } loop)
+        if (ids.LoopOf(scope) is not { } loop)
         {
             return VisitsBefore(scope);
         }
 
-        if (FlowInstanceId.IterationOf(scope) is not null)
+        if (ids.IterationOf(scope) is not null)
         {
             return _rounds.TryGetValue(loop, out var rounds) ? rounds : _rounds[loop] = RoundsBefore(loop);
         }
 
-        if (find(scope)?.CarriesOn is { } carried)
+        var item = find(scope);
+
+        if (item?.CarriesOn is { } carried)
         {
             return carried == scope ? FlowEarlier.None : One(carried, told: true, alone: true, recorded: true);
         }
 
-        return _items.TryGetValue(scope, out var found) ? found : _items[scope] = MayCarryOn(scope, loop);
+        return _items.TryGetValue(scope, out var found) ? found
+            : _items[scope] = item?.MayCarryOn is { } may ? new FlowEarlier(told: false, item.MayCarryOnAlone, recorded: true, () => may)
+            : MayCarryOn(scope, loop);
     }
 
     /// <summary>
     /// What <paramref name="item"/> may carry on, where neither its record nor a reader of them all (<see cref="Carries"/>)
-    /// says: nothing, where its visit took no other's place and no plan update's piece is its own, and otherwise what is
-    /// not told.
+    /// says - an earlier release's record, which says none of it: nothing, where its visit took no other's place and no
+    /// plan update's piece is its own, and otherwise what is not told.
     /// </summary>
     private FlowEarlier MayCarryOn(string item, string loop)
     {
@@ -213,10 +218,10 @@ internal sealed class FlowPlaces(Func<string, FlowItemStep?> find)
     }
 
     /// <summary>The items <paramref name="visit"/>, a <c>forEach</c>'s own instance, opened.</summary>
-    private List<string> ItemsOf(string visit) => Numbered(0, number => FlowInstanceId.ItemAt(visit, number));
+    private List<string> ItemsOf(string visit) => Numbered(0, number => ids.ItemAt(visit, number));
 
     /// <summary>The rounds <paramref name="visit"/>, a <c>repeat</c>'s own instance, opened.</summary>
-    private List<string> RoundsOf(string visit) => Numbered(1, number => FlowInstanceId.IterationAt(visit, number));
+    private List<string> RoundsOf(string visit) => Numbered(1, number => ids.IterationAt(visit, number));
 
     /// <summary>The visits of the member whose first is <paramref name="first"/> whose place no other took.</summary>
     private List<string> StandingVisitsOf(string first)
@@ -229,7 +234,7 @@ internal sealed class FlowPlaces(Func<string, FlowItemStep?> find)
 
     /// <summary>Each visit of the member whose first is <paramref name="first"/>.</summary>
     private IReadOnlyList<FlowItemStep> VisitsOf(string first)
-        => [.. Numbered(1, number => FlowInstanceId.OfVisit(first, number)).Select(id => find(id)!)];
+        => [.. Numbered(1, number => ids.OfVisit(first, number)).Select(id => find(id)!)];
 
     /// <summary>Each instance the run made of those <paramref name="id"/> names from number <paramref name="from"/> on, which it numbers without a gap.</summary>
     private List<string> Numbered(int from, Func<int, string> id)
@@ -250,7 +255,7 @@ internal sealed class FlowPlaces(Func<string, FlowItemStep?> find)
     /// </summary>
     private string? RaisedBefore(string visit, string name)
     {
-        var first = FlowInstanceId.SiblingOf(visit, name);
+        var first = ids.SiblingOf(visit, name);
 
         if (!_raisedBefore.TryGetValue(first, out var found))
         {

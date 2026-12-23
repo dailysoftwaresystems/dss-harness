@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 
@@ -10,8 +11,8 @@ namespace DssHarness.Tests;
 /// class is the item's own to change and there in the tree where it exists; a site is marked home exactly where it is
 /// the home, and every other site, which must change, is the item's too, for patching some of a class's sites is never
 /// done; more than one site means consolidate, as one site that is not the home does; a class is searched by data it
-/// can name again, and its universe answers each axis one of the two ways an axis is answered and counts the cells its
-/// axes that apply make; and one home belongs to one item. And of
+/// can name again, and its universe answers each axis one of the two ways an axis is answered, and holds no count of
+/// its cells; and one home belongs to one item. And of
 /// its tests (P-C9): an item names the units of the tests its change affects, or says why it affects none. Each rule
 /// is red with itself removed, held by the reverts this file's twin methods name.
 /// </summary>
@@ -124,6 +125,36 @@ public sealed class PlanValidatorTests : IDisposable
     }
 
     /// <summary>
+    /// Whether an item's owned paths meet its forbidden ones is found in work linear in how many it names: the two lists
+    /// weighed against each other at once, by the tree of their names (<see cref="GlobMeetings"/>) - an item owning 20, 40
+    /// and 60 directories and forbidden as many others, none meeting. Red where each owned path is matched against every
+    /// forbidden one, a look through every pair.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsOwnedAndForbiddenPaths_AreWeighedInWorkLinearInHowManyItNames()
+    {
+        var (harness, repository) = await RepositoryAsync();
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var startTree = await harness.StartTreeAsync(repository.Path, Token);
+        var validator = new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform);
+
+        // A first check reads once what every check after it shares, so the counted ones weigh the paths alone.
+        Assert.Empty(validator.Check([Item()], context, "r1", Flow, startTree));
+
+        LinearWork.Holds(
+            size =>
+            {
+                var item = Item();
+                item["ownedPaths"] = new JsonArray([.. Enumerable.Range(0, size).Select(at => (JsonNode?)$"src/owned{at}/**"), "src/one/**"]);
+                item["forbiddenPaths"] = new JsonArray([.. Enumerable.Range(0, size).Select(at => (JsonNode?)$"lib/kept{at}/**")]);
+
+                return () => Assert.Empty(validator.Check([item], context, "r1", Flow, startTree));
+            },
+            20,
+            "the paths an item names");
+    }
+
+    /// <summary>
     /// Each path an item owns or must not touch is read from the repository's root, as its agent's writes and its fold's
     /// within read it: the plans the live runs had refused pass - an item owning the root's calc.c, calc.h and main.c that
     /// must not touch the root's Makefile, and one owning src/click's types.py and a test beside one owning the root's
@@ -177,6 +208,35 @@ public sealed class PlanValidatorTests : IDisposable
 
             return item;
         }
+    }
+
+    /// <summary>
+    /// A plan's paths take choices and classes: two items whose choices share a file are told so, two routes named by their
+    /// brackets are two names and share none, and a path nothing closes is a problem of its item.
+    /// </summary>
+    [Fact]
+    public async Task OwnedPaths_TakeChoicesAndClasses_AndTwoRoutesAreTwoNames()
+    {
+        var repository = new TempDirectory();
+        _made.Add(repository);
+        repository.WriteFile("file.txt", "content\n");
+
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(repository.Path, Token);
+        await harness.CommitAllAsync(repository.Path, "initial", Token);
+
+        Assert.Empty(await CheckAsync(repository, Owning("one", "app/[id]/**"), Owning("two", "app/[userId]/page.tsx"), Owning("three", "src/calc.{c,h}"), Owning("four", "src/calc.cs")));
+
+        var shared = Assert.Single(await CheckAsync(repository, Owning("one", "src/calc.{c,h}"), Owning("two", "src/*.h")));
+        Assert.Contains("src/calc.{c,h}", shared, StringComparison.Ordinal);
+        Assert.Contains("src/*.h", shared, StringComparison.Ordinal);
+
+        Assert.Contains(
+            "which holds a '{' no '}' closes: write a choice '{a,b}', or '?' where the character is part of a name",
+            string.Join('\n', await CheckAsync(repository, Owning("one", "src/calc.{c,h"), Owning("two", "src/b.h"))),
+            StringComparison.Ordinal);
+
+        static JsonObject Owning(string name, string owned) => Item(name, owned);
     }
 
     /// <summary>A plan whose items carry sound classes - and one that decides nothing and says why - passes.</summary>
@@ -234,7 +294,7 @@ public sealed class PlanValidatorTests : IDisposable
                 "work item 'two' names no test and says no reason: an item is tested on the tests its change affects alone, so it names them in tests, or says in noTests why its change affects none - a document, a comment, a file no test reads",
                 "work item 'three' gives both tests and noTests: noTests says why an item's change affects no test, and this one names tests",
                 "work item 'four' names a test unit that is empty, or spaces alone: a runner reads it as no filter at all, or as one that matches every test - name the tests, or take it out",
-                "work item 'five' gives tests that are not a list of units: each entry names the tests of one unit, written as a leg's runner takes it after its filter option",
+                "work item 'five' gives tests that are not a list of units: each entry names the tests of one unit, a unit's or a test's name exactly as a leg's runner lists it",
             ],
             await CheckAsync(repository, neither, absent, both, blank, shapeless));
         Assert.Empty(await CheckAsync(repository, Item(tests: ["OneTests", "OtherTests"]), Item("two", "src/two/**", noTests: "it carries a document")));
@@ -494,45 +554,54 @@ public sealed class PlanValidatorTests : IDisposable
         Assert.Equal(
             [
                 "work item 'one''s C1 names no search: the sites are found by searching the data, and each search is recorded",
-                "work item 'two''s C2 has a search that gives no query: a search is made again by its query",
+                "work item 'two''s C2 has a search that names no call: a search is the call that made it, by its number",
             ],
             await CheckAsync(repository, unsearched, unqueried));
-    }
 
-    /// <summary>
-    /// P-C7: a universe counts the cells its axes that apply make - the product of the counts of their values, a further
-    /// axis's among them, and 1 where none applies - its count written as JSON writes a whole number; a count that is not
-    /// the product, or no count at all, is a problem naming the product and what makes it. Which axes a universe answers
-    /// is its schema's to hold, never the check's: a universe in which no axis applies is checked for its count alone.
-    /// </summary>
-    [Fact]
-    public async Task AUniverseWhoseCellsAreNotTheProductOfItsAxesThatApply_IsAProblem()
-    {
-        var (_, repository) = await RepositoryAsync();
-        var miscounted = Universes.Of(("formats", ["cs", "md"]), ("directions", ["in", "out", "both"]));
-        miscounted["cells"] = 4;
-        var further = Universes.Of(("formats", ["cs", "md"]), ("region", ["eu", "us", "asia"]));
-        further["cells"] = 2;
-        var none = Universes.Of();
-        none["cells"] = 2;
-        var uncounted = Universes.Of(("kinds", ["weekly", "monthly"]));
-        uncounted.Remove("cells");
-        var whole = Universes.Of(("kinds", ["weekly", "monthly"]), ("tiers", ["parse", "check", "emit"]));
-        whole["cells"] = JsonNode.Parse("6.0");
-        const string Rule = "a universe's cells are the product of the counts of the values of its axes that apply";
+        // A search is its call, by its number, filled in or as the planner wrote it; so is what was searched before creating.
+        var created = Item(classes: [Class(searches: [new JsonObject { ["call"] = 7, ["tool"] = "graph", ["asked"] = "{}", ["found"] = "3 lines" }])]);
+        ((JsonArray)created["classes"]![0]!["searches"]!).Add((JsonNode?)8);
+        created["creates"] = new JsonArray(new JsonObject { ["what"] = "a frame", ["why"] = "none is there", ["searched"] = new JsonArray(7) });
+
+        Assert.Empty(await CheckAsync(repository, created));
+
+        // One no log filled in names no call that searched: kept as the planner gave it again, it is refused here.
+        var none = new JsonObject { ["call"] = 99, ["tool"] = "", ["asked"] = "", ["found"] = "99 is the number of no call of this work" };
+        ((JsonArray)created["classes"]![0]!["searches"]!).Add((JsonNode?)none.DeepClone());
+        created["creates"]![0]!["searched"] = new JsonArray(none);
 
         Assert.Equal(
             [
-                $"work item 'one''s C1 counts 4 cells in its universe, and its axes that apply make 6 (formats 2 x directions 3): {Rule}",
-                $"work item 'two''s C2 counts 2 cells in its universe, and its axes that apply make 6 (formats 2 x region 3): {Rule}",
-                $"work item 'two''s C3 counts 2 cells in its universe, and no axis of it applies, which makes 1: {Rule}",
-                $"work item 'two''s C4 counts no cells in its universe, and its axes that apply make 2 (kinds 2): {Rule}",
+                "work item 'one' creates 'a frame' and cites a search that was not made: 99 is the number of no call of this work",
+                "work item 'one''s C1 cites a search that was not made: 99 is the number of no call of this work",
             ],
-            await CheckAsync(
-                repository,
-                Item(classes: [Class(universe: miscounted)]),
-                Item("two", "src/two/**", classes: [Class("C2", "src/two/home.cs", universe: further), Class("C3", "src/two/home.cs", universe: none), Class("C4", "src/two/home.cs", universe: uncounted)]),
-                Item("three", "src/created/**", classes: [Class("C5", "src/created/home.cs", universe: whole), Class("C6", "src/created/home.cs", universe: Universes.Of())])));
+            (await CheckAsync(repository, created)).Order(StringComparer.Ordinal));
+
+        ((JsonArray)created["classes"]![0]!["searches"]!).RemoveAt(2);
+        created["creates"]![0]!["searched"] = new JsonArray();
+
+        Assert.Equal(["work item 'one' creates 'a frame' and does not say where it looked: what is made from nothing says why, and where it searched first"], await CheckAsync(repository, created));
+    }
+
+    /// <summary>
+    /// P-C7: a universe holds no count of its cells - its size is what its axes that apply say, the counts of their values
+    /// as factors - so the plan's check reads its axes alone: a universe of many axes that apply, a further axis's among
+    /// them, writing no count is right, and a count written all the same is no rule of the check's but its schema's, which
+    /// names no such member (<see cref="WorkflowTemplatesTests.APlanWhoseUniverseCountsItsCells_IsSentBackWithinThePlanStep_ItsSizeSaidByItsAxes"/>).
+    /// Red where the check asks for a count of the cells, or compares one with what the axes make.
+    /// </summary>
+    [Fact]
+    public async Task AUniverse_IsCheckedByItsAxesAlone_NeverByACountOfItsCells()
+    {
+        var (_, repository) = await RepositoryAsync();
+        var uncounted = Universes.Of(("formats", ["cs", "md"]), ("directions", ["in", "out", "both"]), ("region", ["eu", "us", "asia"]));
+        var miscounted = Universes.Of(("kinds", ["weekly", "monthly"]), ("tiers", ["parse", "check", "emit"]));
+        miscounted["cells"] = 4;
+
+        // The premise: neither universe names a count its axes make, and the second names one they do not.
+        Assert.False(uncounted.ContainsKey("cells"));
+
+        Assert.Empty(await CheckAsync(repository, Item(classes: [Class(universe: uncounted), Class("C2", universe: miscounted), Class("C3", universe: Universes.Of())])));
     }
 
     /// <summary>
@@ -606,8 +675,9 @@ public sealed class PlanValidatorTests : IDisposable
     }
 
     /// <summary>
-    /// A home and a site are paths inside the tree, as the paths an item reuses and replaces are: one that climbs out, is
-    /// rooted, or holds a doubled separator is the plan's problem, said by the rule that owns it, and nothing more is
+    /// A home and a site are paths inside the tree, as the paths an item reuses and replaces are, and paths a pattern reads:
+    /// one that climbs out, is rooted, holds a doubled separator or a name of white space alone - a no-break space, which
+    /// every system keeps in a name - is the plan's problem, said by the rule that owns it, and nothing more is
     /// asked of it - never matched against the item's paths, which would end the check as the engine's own failure, nor
     /// looked for in the tree, which a rooted path would leave. The rest of its class is still checked.
     /// </summary>
@@ -619,6 +689,7 @@ public sealed class PlanValidatorTests : IDisposable
         var doubled = Item("two", "src/two/**", classes: [Class("C2", "src/two/home.cs", action: "consolidate", sites: [Site("src/two/home.cs"), Site("src//two/site.cs", then: "reads-home")])]);
         var beside = Item("created", "src/created/**", classes: [Class("C3", "src/created/home.cs", action: "consolidate", sites: [Site("src/created/home.cs"), Site("../shared/site.cs", then: "reads-home")])]);
         var rooted = Item("four", "src/four/**", classes: [Class("C4", "/src/four/home.cs", searches: [])]);
+        var blank = Item("five", "src/five/**", classes: [Class("C5", "src/five/\u00A0/home.cs")]);
 
         Assert.Equal(
             [
@@ -629,8 +700,10 @@ public sealed class PlanValidatorTests : IDisposable
                 "the home work item 'four''s C4 names, '/src/four/home.cs', is not a path relative to the tree, spelt with forward slashes",
                 "a site work item 'four''s C4 names, '/src/four/home.cs', is not a path relative to the tree, spelt with forward slashes",
                 "work item 'four''s C4 names no search: the sites are found by searching the data, and each search is recorded",
+                "the home work item 'five''s C5 names, 'src/five/\u00A0/home.cs', is no path a pattern reads: it holds a name of white space alone",
+                "a site work item 'five''s C5 names, 'src/five/\u00A0/home.cs', is no path a pattern reads: it holds a name of white space alone",
             ],
-            await CheckAsync(repository, climbing, doubled, beside, rooted));
+            await CheckAsync(repository, climbing, doubled, beside, rooted, blank));
     }
 
     /// <summary>

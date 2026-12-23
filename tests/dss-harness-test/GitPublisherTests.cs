@@ -1,5 +1,6 @@
 using DssHarness.Core.Ci;
 using DssHarness.Core.Git;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using NSubstitute;
@@ -16,6 +17,9 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class GitPublisherTests
 {
+    /// <summary>The checkout git's push starts its ssh in, where ssh is asked what it dials.</summary>
+    private static readonly string Checkout = Path.Combine(TestHost.TemporaryRoot, "publisher", "checkout");
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
@@ -32,7 +36,7 @@ public sealed class GitPublisherTests
         var (said, _) = await UnreachedSaid.ByAsync(
             harness,
             stopped,
-            (stop, token) => new SshHostNames(UnreachingRunner.For(stop, _ => HostResults.Ok("hostname github.com\n")), harness.Output).HostNameAsync("work-gh", token));
+            (stop, token) => new SshHostNames(UnreachingRunner.For(stop, _ => HostResults.Ok("hostname github.com\n")), harness.Output).HostNameAsync("work-gh", Checkout, token));
 
         Assert.Equal([UnreachedSaid.Warned(SshHostNames.Said, "'ssh -G work-gh'")], said);
     }
@@ -279,37 +283,45 @@ public sealed class GitPublisherTests
     /// <summary>
     /// The repository on a forge a remote's address names, as the forge's tool takes it - host, owner and name, the user
     /// and .git left out, and the port but a web address's - of every form git writes one in, an address over ssh said
-    /// so; none of a path on this machine, a file address, a path from an ssh server's root, or an address of more or
-    /// fewer parts than an owner and a name.
+    /// so - its scp-like form as git reads one, a host in brackets among it, a port in its brackets ssh's, a drive's name a path's where git runs on
+    /// Windows and a host's elsewhere, a port as its transport reads it (+22 git's 22); none of a path on the machine git runs on, a file address, a path
+    /// from an ssh server's root, an address of more or fewer parts than an owner and a name, or a web port no web client reads. Red where the port's digits
+    /// are read a second time, git's +22 refused (GitRemotes.ForgeAddress, GitAddress.PortRead).
     /// </summary>
     [Theory]
-    [InlineData("https://github.com/acme/widgets.git", "github.com/acme/widgets", false)]
-    [InlineData("https://user@github.example.com:8443/acme/widgets/", "github.example.com:8443/acme/widgets", false)]
-    [InlineData("http://[::1]:8080/acme/widgets", "[::1]:8080/acme/widgets", false)]
-    [InlineData("ssh://git@github.com:22/acme/widgets.git", "github.com/acme/widgets", true)]
-    [InlineData("ssh://git@[::1]:2222/acme/widgets", "[::1]/acme/widgets", true)]
-    [InlineData("git://github.com:9418/acme/widgets", "github.com/acme/widgets", false)]
-    [InlineData("git@github.com:acme/widgets.git", "github.com/acme/widgets", true)]
-    [InlineData("work-gh:acme/widgets", "work-gh/acme/widgets", true)]
-    [InlineData("git@server:/acme/widgets", null, false)]
-    [InlineData("C:acme/widgets", null, false)]
-    [InlineData("https://github.com:x/acme/widgets", null, false)]
-    [InlineData("git@[::1]:acme/widgets", null, false)]
-    [InlineData("https://[::1/acme/widgets", null, false)]
-    [InlineData("C:\\repos\\widgets", null, false)]
-    [InlineData("C:/repos/acme/widgets", null, false)]
-    [InlineData("C:/acme/widgets", null, false)]
-    [InlineData("/srv/git:acme/widgets", null, false)]
-    [InlineData("ftps://example.com/acme/widgets.git", null, false)]
-    [InlineData("/srv/git/acme/widgets.git", null, false)]
-    [InlineData("../acme/widgets", null, false)]
-    [InlineData("file:///srv/acme/widgets.git", null, false)]
-    [InlineData("https://dev.azure.com/acme/project/_git/widgets", null, false)]
-    [InlineData("https://github.com/acme", null, false)]
-    [InlineData("https://github.com/acme/.git", null, false)]
-    public void AForgesRepository_IsReadFromItsRemotesAddress(string url, string? repository, bool overSsh)
+    [InlineData("https://github.com/acme/widgets.git", false, "github.com/acme/widgets", false)]
+    [InlineData("https://user@github.example.com:8443/acme/widgets/", false, "github.example.com:8443/acme/widgets", false)]
+    [InlineData("http://[::1]:8080/acme/widgets", false, "[::1]:8080/acme/widgets", false)]
+    [InlineData("ssh://git@github.com:22/acme/widgets.git", false, "github.com/acme/widgets", true)]
+    [InlineData("ssh://git@github.com:+22/acme/widgets.git", false, "github.com/acme/widgets", true)]
+    [InlineData("git+ssh://git@github.com/acme/widgets.git", false, "github.com/acme/widgets", true)]
+    [InlineData("ssh://git@[::1]:2222/acme/widgets", false, "[::1]/acme/widgets", true)]
+    [InlineData("git://github.com:9418/acme/widgets", false, "github.com/acme/widgets", false)]
+    [InlineData("git@github.com:acme/widgets.git", false, "github.com/acme/widgets", true)]
+    [InlineData("work-gh:acme/widgets", false, "work-gh/acme/widgets", true)]
+    [InlineData("git@[::1]:acme/widgets", false, "[::1]/acme/widgets", true)]
+    [InlineData("[github.com:22]:acme/widgets", false, "github.com/acme/widgets", true)]
+    [InlineData("C:acme/widgets", false, "C/acme/widgets", true)]
+    [InlineData("git@server:/acme/widgets", false, null, false)]
+    [InlineData("C:acme/widgets", true, null, false)]
+    [InlineData("https://github.com:x/acme/widgets", false, null, false)]
+    [InlineData("https://[::1/acme/widgets", false, null, false)]
+    [InlineData("C:\\repos\\widgets", true, null, false)]
+    [InlineData("C:\\repos\\widgets", false, null, false)]
+    [InlineData("C:/repos/acme/widgets", true, null, false)]
+    [InlineData("C:/acme/widgets", true, null, false)]
+    [InlineData("C:/acme/widgets", false, null, false)]
+    [InlineData("/srv/git:acme/widgets", false, null, false)]
+    [InlineData("ftps://example.com/acme/widgets.git", false, null, false)]
+    [InlineData("/srv/git/acme/widgets.git", false, null, false)]
+    [InlineData("../acme/widgets", false, null, false)]
+    [InlineData("file:///srv/acme/widgets.git", false, null, false)]
+    [InlineData("https://dev.azure.com/acme/project/_git/widgets", false, null, false)]
+    [InlineData("https://github.com/acme", false, null, false)]
+    [InlineData("https://github.com/acme/.git", false, null, false)]
+    public void AForgesRepository_IsReadFromItsRemotesAddress_OnTheSystemGitRunsOn(string url, bool windows, string? repository, bool overSsh)
     {
-        var address = GitRemotes.ForgeAddress(url);
+        var address = GitRemotes.ForgeAddress(url, new SaidPlatform(windows ? PlatformId.Windows : PlatformId.Linux));
 
         Assert.Equal((repository, overSsh), (address?.Repository, address?.OverSsh ?? false));
     }
@@ -317,31 +329,53 @@ public sealed class GitPublisherTests
     /// <summary>
     /// The host an address over ssh reaches is the one ssh's configuration names it, read as ssh would dial it and
     /// dialing nothing - a forge's ssh-only host named as the forge's own, as its tool names it; none where ssh is not
-    /// here, did not say, or the host would read as an option of ssh's.
+    /// here, did not say, or the host would read as an option of ssh's. ssh is asked where git's push starts the ssh that
+    /// dials it, the checkout, so a PATH entry that is no whole path finds the ssh git runs. Red where ssh starts wherever
+    /// this process stands (SshHostNames.HostNameAsync).
     /// </summary>
     [Fact]
     public async Task AHostOverSsh_IsTheOneSshsConfigurationNamesIt()
     {
         var requests = new List<ProcessRequest>();
         var runner = Substitute.For<IProcessRunner>();
-        runner.FindExecutable("ssh").Returns("ssh");
+        runner.Locate("ssh").Returns(HostDoubles.Found("ssh"));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Token).ReturnsForAnyArgs(
             Task.FromResult(new ProcessResult(0, "user git\r\nhostname github.example.com\r\nport 22\r\n", string.Empty, TimeSpan.Zero, TimedOut: false)),
             Task.FromResult(new ProcessResult(0, "user git\nhostname SSH.github.com\nport 443\n", string.Empty, TimeSpan.Zero, TimedOut: false)),
             Task.FromResult(new ProcessResult(255, string.Empty, "Bad configuration option", TimeSpan.Zero, TimedOut: false)));
         var hosts = new SshHostNames(runner);
 
-        var aliased = await hosts.HostNameAsync("work-gh", Token);
-        var throughTheWebsPort = await hosts.HostNameAsync("github.com", Token);
-        var unsaid = await hosts.HostNameAsync("work-gh", Token);
-        var option = await hosts.HostNameAsync("-oProxyCommand=x", Token);
-        runner.FindExecutable("ssh").Returns((string?)null);
-        var noSsh = await hosts.HostNameAsync("work-gh", Token);
+        var aliased = await hosts.HostNameAsync("work-gh", Checkout, Token);
+        var throughTheWebsPort = await hosts.HostNameAsync("github.com", Checkout, Token);
+        var unsaid = await hosts.HostNameAsync("work-gh", Checkout, Token);
+        var option = await hosts.HostNameAsync("-oProxyCommand=x", Checkout, Token);
+        runner.Locate("ssh").Returns(HostDoubles.Missing("ssh"));
+        var noSsh = await hosts.HostNameAsync("work-gh", Checkout, Token);
 
         Assert.Equal(("github.example.com", "github.com", null, null, null), (aliased, throughTheWebsPort, unsaid, option, noSsh));
         Assert.Equal(3, requests.Count);
-        Assert.Equal(["-G", "work-gh"], requests[0].Arguments);
-        Assert.All(requests, request => Assert.Null(request.Timeout));
+        Assert.Equal(["-G", "--", "work-gh"], requests[0].Arguments);
+        Assert.All(requests, request => Assert.Equal<(TimeSpan?, string?)>((null, Checkout), (request.Timeout, request.WorkingDirectory)));
+    }
+
+    /// <summary>
+    /// ssh a look could not place is asked, never taken for missing; where its start then finds none there is no host
+    /// ssh's configuration names, as where it is known missing - whoever asks goes on without it, never failing on it. Red
+    /// where the look's not-established verdict is taken for missing (SshHostNames' precheck), or where the start's
+    /// failure is let through (UnplacedStarts).
+    /// </summary>
+    [Fact]
+    public async Task ASshALookCannotPlace_IsAsked_AndAStartThatFindsNoneNamesNoHost()
+    {
+        var requests = new List<ProcessRequest>();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate("ssh").Returns(HostDoubles.Unplaced("ssh"));
+        runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>()).Returns(Task.FromException<ProcessResult>(new ExecutableNotFoundException("ssh")));
+
+        var named = await new SshHostNames(runner).HostNameAsync("work-gh", Checkout, Token);
+
+        Assert.Null(named);
+        Assert.Equal(["-G", "--", "work-gh"], Assert.Single(requests).Arguments);
     }
 
     /// <summary>
@@ -357,12 +391,12 @@ public sealed class GitPublisherTests
         var requests = new List<ProcessRequest>();
         var told = new List<string>();
         var runner = Substitute.For<IProcessRunner>();
-        runner.FindExecutable("ssh").Returns("ssh");
+        runner.Locate("ssh").Returns(HostDoubles.Found("ssh"));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>()).Returns(said.Task);
         var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
         output.Info(SshHostNames.Said, Arg.Do<string>(told.Add));
 
-        var asked = new SshHostNames(runner, output, clock).HostNameAsync("work-gh", Token);
+        var asked = new SshHostNames(runner, output, clock).HostNameAsync("work-gh", Checkout, Token);
 
         await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
 
@@ -399,7 +433,7 @@ public sealed class GitPublisherTests
             .ToList();
         var asked = new List<int>();
         var runner = Substitute.For<IProcessRunner>();
-        runner.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
         runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             var arguments = call.Arg<ProcessRequest>().Arguments;
@@ -441,7 +475,7 @@ public sealed class GitPublisherTests
         var own = Directory.CreateDirectory(Path.Combine(temp.Path, "state", "step")).FullName;
         var requests = new List<ProcessRequest>();
         var runner = Substitute.For<IProcessRunner>();
-        runner.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ProcessResult(0, "[]", string.Empty, TimeSpan.Zero, TimedOut: false)));
         var publisher = new GitPublisher(harness.GitClient, new GhProcess(runner, GitLocalVariables.Fixed([]), _ => null));

@@ -54,6 +54,7 @@ public sealed class ArmBuilderTests
                     UnreachingRunner.For(stop, _ => HostResults.Ok(records)),
                     new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
                     harness.FileSystem,
+                    harness.Platform,
                     harness.Output)
                 .ReadGraphAsync(new HarnessConfig(), request, token));
 
@@ -199,7 +200,8 @@ public sealed class ArmBuilderTests
             NSubstitute.Substitute.For<IBuildService>(),
             asked,
             new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
-            harness.FileSystem);
+            harness.FileSystem,
+            harness.Platform);
         var request = new BuildRequest("native/workers/1", worker, new ProjectConfig { Name = "app", Type = "cmake" }, Variant, harness.Platform.PlatformKey, 2, temp.Combine("runs"))
         {
             BuildDirectory = build,
@@ -218,15 +220,16 @@ public sealed class ArmBuilderTests
 
     /// <summary>
     /// A worker's graph whose manifest could not be read whole - <c>build.ninja</c>, or the rules it includes, held by
-    /// another process the instant after the build, or not there - is no graph: it is refused, naming each file and why.
-    /// Read with what was left, it said the build builds less than it does, and every arm the worker drew was violated
-    /// for a target no line builds or a site nothing depends on - the registry blamed for a file this could not read.
+    /// another process the instant after the build, or not there - is no graph: it ends naming each file and why. Read with
+    /// what was left, it said the build builds less than it does, and every arm the worker drew was violated for a target no
+    /// line builds or a site nothing depends on - the registry blamed for a file this could not read. A file held ends in
+    /// the code of a file failure the harness met (16); one not there is the build's, which failed (20).
     /// </summary>
     [Theory]
-    [InlineData("build.ninja", true, "'build.ninja' could not be read: it is held by another process")]
-    [InlineData("CMakeFiles/rules.ninja", true, "'CMakeFiles/rules.ninja' could not be read: it is held by another process")]
-    [InlineData("CMakeFiles/rules.ninja", false, "'CMakeFiles/rules.ninja' is not there")]
-    public async Task AWorkersGraphWhoseManifestCouldNotBeReadWhole_IsRefused_NamingEachFileAndWhy(string file, bool held, string said)
+    [InlineData("build.ninja", true, "'build.ninja' could not be read: it is held by another process", HarnessExit.FileFailed)]
+    [InlineData("CMakeFiles/rules.ninja", true, "'CMakeFiles/rules.ninja' could not be read: it is held by another process", HarnessExit.FileFailed)]
+    [InlineData("CMakeFiles/rules.ninja", false, "'CMakeFiles/rules.ninja' is not there", HarnessExit.CommandFailed)]
+    public async Task AWorkersGraphWhoseManifestCouldNotBeReadWhole_EndsNamingEachFileAndWhy_InTheCodeOfWhatItMet(string file, bool held, string said, int code)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -250,7 +253,100 @@ public sealed class ArmBuilderTests
             NSubstitute.Substitute.For<IBuildService>(),
             new Answering($"{FixtureObject}: #deps 1, deps mtime 1 (VALID)\n    {temp.Combine("src", "fixture.cpp").Replace('\\', '/')}\n"),
             new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
-            files);
+            files,
+            harness.Platform);
+        var request = new BuildRequest("native/workers/1", worker, new ProjectConfig { Name = "app", Type = "cmake" }, Variant, harness.Platform.PlatformKey, 2, temp.Combine("runs"))
+        {
+            BuildDirectory = build,
+        };
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => builder.ReadGraphAsync(new HarnessConfig(), request, TestContext.Current.CancellationToken));
+
+        Assert.Equal(code, refusal.ExitCode);
+        Assert.Equal($"ninja's manifest in '{build}' could not be read whole, so what the build there builds is not known: {said}.", refusal.Message);
+    }
+
+    /// <summary>
+    /// A worker's manifest of which several files the disk would not give - one held by another process, one not this
+    /// user's to read - ends naming each, in the code the one reader of what was met together gives them all
+    /// (<see cref="KnownCauses.MeaningAmong"/>), each kept as it was met: never the first's alone, the rest dropped.
+    /// </summary>
+    [Fact]
+    public async Task AWorkersManifestWithSeveralFilesUnread_EndsInTheCodeTheyComeToTogether_KeepingEach()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var worker = MutationWorkers.PathOf(temp.Combine("tree"), Variant, 1);
+        var build = MutationWorkers.BuildDirectoryOf(worker);
+        var held = Path.Combine(build, "CMakeFiles", "rules.ninja");
+        var denied = Path.Combine(build, "CMakeFiles", "more.ninja");
+
+        WriteBuild(temp, build);
+        File.WriteAllText(
+            Path.Combine(build, NinjaDependencyCheck.ManifestFileName),
+            "include CMakeFiles/rules.ninja\ninclude CMakeFiles/more.ninja\n" + File.ReadAllText(Path.Combine(build, NinjaDependencyCheck.ManifestFileName)));
+        Directory.CreateDirectory(Path.Combine(build, "CMakeFiles"));
+        File.WriteAllText(held, "rule extra\n  command = true\n");
+        File.WriteAllText(denied, "rule more\n  command = true\n");
+
+        var builder = new ArmBuilder(
+            NSubstitute.Substitute.For<IBuildService>(),
+            new Answering($"{FixtureObject}: #deps 1, deps mtime 1 (VALID)\n    {temp.Combine("src", "fixture.cpp").Replace('\\', '/')}\n"),
+            new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
+            new Held(new Held(harness.FileSystem, held), denied, denied: true),
+            harness.Platform);
+        var request = new BuildRequest("native/workers/1", worker, new ProjectConfig { Name = "app", Type = "cmake" }, Variant, harness.Platform.PlatformKey, 2, temp.Combine("runs"))
+        {
+            BuildDirectory = build,
+        };
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => builder.ReadGraphAsync(new HarnessConfig(), request, TestContext.Current.CancellationToken));
+        var each = KnownCauses.EachKept(refusal.InnerException!).ToList();
+
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
+        Assert.Equal(
+            $"ninja's manifest in '{build}' could not be read whole, so what the build there builds is not known: "
+                + $"'CMakeFiles/rules.ninja' could not be read: {Held.Why}; 'CMakeFiles/more.ninja' could not be read: {Held.Why}.",
+            refusal.Message);
+        Assert.Equal(
+            [
+                $"'CMakeFiles/rules.ninja' could not be read: {Held.Why}.",
+                $"'CMakeFiles/more.ninja' could not be read: {Held.Why}.",
+            ],
+            each.Select(part => part.Message));
+        Assert.Equal([typeof(IOException), typeof(UnauthorizedAccessException)], each.Select(part => part.InnerException!.GetType()));
+    }
+
+    /// <summary>
+    /// A worker's manifest whose included files are each reached through a link, which the tool never follows, is the
+    /// build's own work failing: it ends in the code a link means wherever it is met (20, failed), each named - read
+    /// together as each reads alone, never as the file failure the harness met (16) that a link's type is raised as. Red
+    /// where several links read together come to another code than one alone.
+    /// </summary>
+    [Fact]
+    public async Task AWorkersManifestWhoseFilesAreReachedThroughLinks_FailsTheBuild_AsOneLinkAloneDoes()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var worker = MutationWorkers.PathOf(temp.Combine("tree"), Variant, 1);
+        var build = MutationWorkers.BuildDirectoryOf(worker);
+        var rules = Path.Combine(build, "CMakeFiles", "rules.ninja");
+        var more = Path.Combine(build, "CMakeFiles", "more.ninja");
+
+        WriteBuild(temp, build);
+        File.WriteAllText(
+            Path.Combine(build, NinjaDependencyCheck.ManifestFileName),
+            "include CMakeFiles/rules.ninja\ninclude CMakeFiles/more.ninja\n" + File.ReadAllText(Path.Combine(build, NinjaDependencyCheck.ManifestFileName)));
+        Directory.CreateDirectory(Path.Combine(build, "CMakeFiles"));
+        File.WriteAllText(rules, "rule extra\n  command = true\n");
+        File.WriteAllText(more, "rule more\n  command = true\n");
+
+        var builder = new ArmBuilder(
+            NSubstitute.Substitute.For<IBuildService>(),
+            new Answering($"{FixtureObject}: #deps 1, deps mtime 1 (VALID)\n    {temp.Combine("src", "fixture.cpp").Replace('\\', '/')}\n"),
+            new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
+            new LinkedAtOpen(new LinkedAtOpen(harness.FileSystem, rules), more),
+            harness.Platform);
         var request = new BuildRequest("native/workers/1", worker, new ProjectConfig { Name = "app", Type = "cmake" }, Variant, harness.Platform.PlatformKey, 2, temp.Combine("runs"))
         {
             BuildDirectory = build,
@@ -259,7 +355,8 @@ public sealed class ArmBuilderTests
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => builder.ReadGraphAsync(new HarnessConfig(), request, TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
-        Assert.Equal($"ninja's manifest in '{build}' could not be read whole, so what the build there builds is not known: {said}.", refusal.Message);
+        Assert.Equal(ReachedVerdict.Of(LegVerdict.Failed, refusal.Message), Verdicts.ForFailure(refusal));
+        Assert.Equal([typeof(LinkOnTheWayException), typeof(LinkOnTheWayException)], KnownCauses.EachKept(refusal.InnerException!).Select(part => part.InnerException!.GetType()));
     }
 
     /// <summary>A worker's ninja log is read as ninja wrote it; one it did not write, or of a version not read, is none.</summary>
@@ -268,7 +365,7 @@ public sealed class ArmBuilderTests
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var builder = new ArmBuilder(NSubstitute.Substitute.For<IBuildService>(), new Answering(string.Empty), new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions), harness.FileSystem);
+        var builder = new ArmBuilder(NSubstitute.Substitute.For<IBuildService>(), new Answering(string.Empty), new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions), harness.FileSystem, harness.Platform);
 
         Assert.Null(builder.ReadLog(temp.Combine("none")));
 
@@ -310,7 +407,7 @@ public sealed class ArmBuilderTests
         ]);
         var fileSystem = new PhysicalFileSystem(FilePermissionsFactory.Create());
 
-        return new NinjaWorkerGraph(new NinjaRebuildGraph(build, NinjaManifest.Read(fileSystem, build), records, fileSystem, PathCase.In(fileSystem, build)), null);
+        return new NinjaWorkerGraph(new NinjaRebuildGraph(build, NinjaManifest.Read(fileSystem, build, new HostPlatform().Current), records, fileSystem, PathCase.In(fileSystem, build)), null);
     }
 
     /// <summary>Writes the sources, and the manifest of a build of them in <paramref name="build"/>.</summary>
@@ -344,6 +441,20 @@ public sealed class ArmBuilderTests
             + $"build edit_template: phony {Source("src", "config.h.in")}\n");
     }
 
+    /// <summary>The real file system, save that <paramref name="path"/> is reached through a link, which a read never follows.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="path">The file reached through a link.</param>
+    private sealed class LinkedAtOpen(IFileSystem inner, string path) : OpeningFileSystem(inner)
+    {
+        protected override void Opening(string open)
+        {
+            if (Path.GetFullPath(open) == Path.GetFullPath(path))
+            {
+                throw new LinkOnTheWayException(Path.GetDirectoryName(path)!, path);
+            }
+        }
+    }
+
     /// <summary>A ninja whose every answer is <paramref name="output"/>, recording what it was asked.</summary>
     private sealed class Answering(string output) : IProcessRunner
     {
@@ -355,6 +466,8 @@ public sealed class ArmBuilderTests
             return Task.FromResult(new ProcessResult(0, output, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

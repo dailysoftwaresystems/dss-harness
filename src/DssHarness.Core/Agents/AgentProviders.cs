@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Agents;
@@ -260,8 +261,8 @@ public sealed class AgentProviders
         // by one provider, each is said of that provider alone, never as two providers that share it.
         foreach (var twice in providers.GroupBy(provider => provider.Name, StringComparer.Ordinal).Where(group => group.Count() > 1))
         {
-            var ats = providers.Select((provider, at) => (provider, at)).Where(entry => string.Equals(entry.provider.Name, twice.Key, StringComparison.Ordinal)).Select(entry => entry.at + 1);
-            problems.Add($"providers {string.Join(" and ", ats.Select(entry => entry.ToString(CultureInfo.InvariantCulture)))} are both named '{twice.Key}': a provider's name is listed once");
+            var ats = providers.Select((provider, at) => (provider, at)).Where(entry => string.Equals(entry.provider.Name, twice.Key, StringComparison.Ordinal)).Select(entry => entry.at + 1).ToList();
+            problems.Add($"providers {ReportText.Listed(ats.Select(entry => entry.ToString(CultureInfo.InvariantCulture)), "and")} are {ReportText.All(ats.Count)} named '{twice.Key}': a provider's name is listed once");
         }
 
         var resolved = new AgentProviders(config);
@@ -365,6 +366,11 @@ public sealed class AgentProviders
             if (provider.Currency is { Length: > 0 } currency && !CurrencyName.IsMatch(currency))
             {
                 problems.Add($"{where} currency '{currency}' is not three capital letters");
+            }
+
+            if (provider.PricePerThousandSearches is { } searches && PriceProblem(where, "pricePerThousandSearches", searches) is { } searchesProblem)
+            {
+                problems.Add(searchesProblem);
             }
 
             foreach (var (model, number) in provider.Models.Select((model, index) => (model, index + 1)))
@@ -472,7 +478,7 @@ public sealed class AgentProviders
                 {
                     [var alone] => $"{where} names {key}, a key of the {alone} client alone: {what}",
                     _ when of.Order(StringComparer.Ordinal).SequenceEqual(apis.Order(StringComparer.Ordinal), StringComparer.Ordinal) => $"{where} names {key}, a key of the API clients alone ({string.Join(", ", of)}): {what}",
-                    _ => $"{where} names {key}, a key of the {string.Join(" and ", of)} clients alone: {what}",
+                    _ => $"{where} names {key}, a key of the {ReportText.Listed(of, "and")} clients alone: {what}",
                 });
             }
 
@@ -820,7 +826,7 @@ public sealed class AgentProviders
 
     private static void ModelRules(IReadOnlyDictionary<string, List<string>> tiers, AgentProviderConfig provider, AgentModelConfig model, string where, List<string> problems)
     {
-        // 'all' is the word a step's effort uses for every model it does not name (part 04), so no model may take it
+        // 'all' is the word a step's effort uses for every model it does not name, so no model may take it
         // as its code: a step could never name it and every map would mean two things.
         if (string.Equals(model.Code, "all", StringComparison.Ordinal))
         {
@@ -861,9 +867,12 @@ public sealed class AgentProviders
             problems.Add($"{where} serves tier '{tier}', which tierConfig does not define. Defined: {string.Join(", ", tiers.Keys.OrderBy(key => key, StringComparer.Ordinal))}");
         }
 
-        foreach (var price in PricesOf(model).Where(price => price.Value < 0))
+        foreach (var price in PricesOf(model))
         {
-            problems.Add($"{where} {price.Key} {price.Value.ToString(CultureInfo.InvariantCulture)} is below zero");
+            if (PriceProblem(where, price.Key, price.Value) is { } problem)
+            {
+                problems.Add(problem);
+            }
         }
 
         if (model.PriceInputMiss is null != (model.PriceOutput is null))
@@ -882,6 +891,22 @@ public sealed class AgentProviders
             problems.Add($"{where} largePrompt.overTokens {large.OverTokens.ToString(CultureInfo.InvariantCulture)} is not a positive whole number");
         }
     }
+
+    /// <summary>
+    /// What is wrong with the price <paramref name="key"/> of <paramref name="where"/>; null where nothing is: the one rule of
+    /// a price, a model's and a provider's alike. A price is a finite number - every cost and every sum of costs is counted
+    /// from it exactly (<see cref="Orchestration.Flow.ExactSum"/>), which only a finite number is - never below zero, and
+    /// never past the largest number a cost is counted in (<see cref="AgentPrices.PastCountingProblem"/>), so no request is
+    /// sent at a price no cost can be counted at.
+    /// </summary>
+    /// <param name="where">The provider or the model, as a refusal names it.</param>
+    /// <param name="key">The price's key.</param>
+    /// <param name="value">Its value.</param>
+    private static string? PriceProblem(string where, string key, double value)
+        => !double.IsFinite(value) ? $"{where} {key} {value.ToString(CultureInfo.InvariantCulture)} is not a finite number"
+            : value < 0 ? $"{where} {key} {value.ToString(CultureInfo.InvariantCulture)} is below zero"
+            : AgentPrices.PastCountingProblem($"{where} {key}", value) is { } past ? $"{past}; give the model a price a cost can be counted at"
+            : null;
 
     /// <summary>Every price a model's entry names, with its value.</summary>
     internal static IEnumerable<KeyValuePair<string, double>> PricesOf(AgentModelConfig model)

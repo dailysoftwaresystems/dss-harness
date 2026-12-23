@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
 namespace DssHarness.Core.Execution;
@@ -12,7 +13,7 @@ namespace DssHarness.Core.Execution;
 /// </summary>
 /// <remarks>
 /// Held for the work alone - the configure, build and test commands, a runner's steps, a sweep's arms, and each program
-/// asked what they are to do (<see cref="RunAsync"/>) - and never for a set-up's lines, which the configuration gives and
+/// asked what they are to do (<see cref="RunAsync"/>) - and never for a set-up's commands, which the configuration gives and
 /// which bring up what outlives the leg, nor for the tool's own git and transports, which start no phase.
 /// </remarks>
 public static class PhaseIsolation
@@ -31,21 +32,21 @@ public static class PhaseIsolation
     /// any work is held over it (<see cref="IsolationNotHeldException"/>).
     /// </summary>
     /// <param name="isolation">The isolation.</param>
-    /// <param name="dosDevice">What a drive letter's device is linked to (<see cref="SpeltPath.DosDeviceOf"/>); the system's own where left out, or what a test stands in for it.</param>
+    /// <param name="windows">What Windows says of where a place is: the one owner of what a drive letter's device is linked to, held with the isolation for every path read while it is.</param>
     /// <returns>What puts back the isolation held before.</returns>
     /// <exception cref="IsolationNotHeldException">A place of the isolation's own is on a device that is neither a disk of this machine's nor a share's.</exception>
-    public static IDisposable Enter(ProcessIsolation isolation, Func<string, string?>? dosDevice = null)
+    public static IDisposable Enter(ProcessIsolation isolation, IWindowsPlaces windows)
     {
         ArgumentNullException.ThrowIfNull(isolation);
 
         // A place of the isolation's own behind a drive letter whose device this tool cannot tell would be hidden as another
         // machine's the whole while, and every path of the tool's own there would name nothing: refused here, by name.
-        if (SpeltPath.UntoldDrive(Own(isolation.Profile), dosDevice ?? SpeltPath.DosDeviceOf) is { } untold)
+        if (SpeltPath.UntoldDrive(Own(isolation.Profile), windows) is { } untold)
         {
             throw new IsolationNotHeldException(untold.Path, untold.Drive.Letter, untold.Drive.Device);
         }
 
-        return Set(new HeldIsolation(isolation));
+        return Set(new HeldIsolation(isolation, windows));
     }
 
     /// <summary>
@@ -56,7 +57,7 @@ public static class PhaseIsolation
         => [.. profile.Writes.Select(write => (string?)write.Path), .. profile.Reads.Select(read => (string?)read), profile.Temp];
 
     /// <summary>
-    /// Holds <paramref name="held"/> as <see cref="Enter(ProcessIsolation, Func{string, string?})"/> holds one, or none where it is null: for what
+    /// Holds <paramref name="held"/> as <see cref="Enter(ProcessIsolation, IWindowsPlaces)"/> holds one, or none where it is null: for what
     /// is asked for a leg's work in another flow than the one that holds it, as of a watch that began there.
     /// </summary>
     /// <param name="held">What was held there.</param>
@@ -100,8 +101,15 @@ public static class PhaseIsolation
 /// each time it is asked, as what it lets that work write can change at any moment (<see cref="Agents.Isolation.HiddenPlaces.Of"/>).
 /// </summary>
 /// <param name="isolation">The isolation.</param>
-internal sealed class HeldIsolation(ProcessIsolation isolation)
+/// <param name="windows">
+/// What Windows says of where a place is: the one reference every path read while it is held is judged by - each path's way
+/// (<see cref="SpeltPath"/>) and its hidden places (<see cref="Agents.Isolation.IsolatedFiles"/>) alike.
+/// </param>
+internal sealed class HeldIsolation(ProcessIsolation isolation, IWindowsPlaces windows)
 {
     /// <summary>The isolation.</summary>
     public ProcessIsolation Isolation { get; } = isolation;
+
+    /// <summary>What Windows says of where a place is, which every path read while the isolation is held is judged by.</summary>
+    public IWindowsPlaces Windows { get; } = windows;
 }

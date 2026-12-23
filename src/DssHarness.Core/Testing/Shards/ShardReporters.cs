@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 
@@ -57,7 +58,7 @@ internal static class ShardReporters
 
         var path = run.Results + ending;
 
-        files.WriteAllTextAtomic(path, TextOf(name));
+        files.WriteAllTextAtomic(path, TextOf(name), CancellationToken.None);
 
         return path;
     }
@@ -78,7 +79,7 @@ internal static class ShardReporters
         var drive = path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
         var url = new StringBuilder(share ? "file:" : drive ? "file:///" : "file://");
 
-        foreach (var part in Encoding.UTF8.GetBytes(share || drive ? path.Replace('\\', '/') : path))
+        foreach (var part in Encoding.UTF8.GetBytes(share || drive ? SpeltPath.WindowsForward(path) : path))
         {
             if (part < 0x80 && (char.IsAsciiLetterOrDigit((char)part) || Plain.Contains((char)part, StringComparison.Ordinal)))
             {

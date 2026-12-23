@@ -123,6 +123,20 @@ public sealed class HostCommandRunnerTests
         }
     }
 
+    /// <summary>
+    /// A command whose last line a lost connection may cut short - a held run's relay - has the process that carries it drop
+    /// that line, never hand it on as a whole one, to whichever host; any other command hands it on.
+    /// </summary>
+    [Fact]
+    public void ACommandThatDropsAnUnendedLastLine_HasTheProcessThatCarriesItDropIt_OnEveryKindOfHost()
+    {
+        foreach (var connection in new[] { new HostConnection { Host = HostId.Local }, new HostConnection { Host = HostId.Wsl("wsl-a"), Distribution = "Example-Linux" }, Ssh() })
+        {
+            Assert.True(HostCommandRunner.BuildRequest(connection, ListSdks with { DropsUnendedLastLine = true }).DropsUnendedLastLine);
+            Assert.False(HostCommandRunner.BuildRequest(connection, ListSdks).DropsUnendedLastLine);
+        }
+    }
+
     [Fact]
     public void Wsl_StartsTheProgramWithoutAShell_InTheHomeDirectory()
     {
@@ -208,8 +222,10 @@ public sealed class HostCommandRunnerTests
                 "-o", "ConnectTimeout=10",
                 "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=1",
+                "-o", "LogLevel=INFO",
                 "-p", "2222",
                 "-T",
+                "--",
                 "harness@host.invalid",
                 "dotnet --list-sdks",
             ],
@@ -259,15 +275,15 @@ public sealed class HostCommandRunnerTests
         var asked = HostCommandRunner.SshSettingsRequest(connection);
 
         Assert.Equal(HostCommandRunner.SshProgram, asked.FileName);
-        Assert.Equal(["-G", .. call.SkipLast(3), "harness@host.invalid"], asked.Arguments);
+        Assert.Equal(["-G", .. call.SkipLast(4), "--", "harness@host.invalid"], asked.Arguments);
         Assert.Equal("/repo", asked.WorkingDirectory);
     }
 
     /// <summary>
     /// A pinned call that failed before any session - the address took no connection, or showed a key the
-    /// name is not known by - is run once more with the pin dropped, for every later call too, and what both
-    /// printed is kept. One that failed for any other reason - its login refused, a connection closed part
-    /// way, where the command may have run - is run once.
+    /// name is not known by - is run once more with the pin dropped, for every later call too, and what each
+    /// printed is kept apart, the first's shown ahead. One that failed for any other reason - its login refused, a connection closed part
+    /// way, where the command may have run, whatever a startup file's own ssh said before it - is run once.
     /// </summary>
     [Theory]
     [InlineData("ssh: connect to host 192.0.2.10 port 2222: Connection timed out\n", true)]
@@ -276,6 +292,8 @@ public sealed class HostCommandRunnerTests
     [InlineData("Host key for [host.invalid]:2222 has changed and you have requested strict checking.\nHost key verification failed.\n", true)]
     [InlineData("Connection to host.invalid closed by remote host.\n", false)]
     [InlineData("harness@host.invalid: Permission denied (publickey).\n", false)]
+    [InlineData("Host key verification failed.\nConnection to host.invalid closed by remote host.\n", false)]
+    [InlineData("ssh: connect to host git.example.invalid port 22: Connection timed out\n", false)]
     public async Task APinThatFailedBeforeAnySession_IsDropped_AndTheCallRunAgainWithout(string said, bool again)
     {
         var requests = new List<ProcessRequest>();
@@ -291,7 +309,7 @@ public sealed class HostCommandRunnerTests
         Assert.Equal(again ? 2 : 1, requests.Count);
         Assert.Equal(!again, pin.Holds);
         Assert.Equal(again ? 0 : 255, result.ExitCode);
-        Assert.StartsWith(said, result.StandardError, StringComparison.Ordinal);
+        Assert.Equal((again ? said : string.Empty, again ? string.Empty : said, said), (result.EarlierError, result.StandardError, result.SaidOnError));
 
         if (again)
         {
@@ -465,8 +483,63 @@ public sealed class HostCommandRunnerTests
         Assert.Equal(["192.0.2.10", "192.0.2.23"], learnt.All);
         Assert.Equal(
             "ssh: connect to host host.invalid port 2222: Connection timed out\nConnection reset by host.invalid port 2222\n",
-            HostProbes.AsConfigured(result.StandardError, connection));
+            HostProbes.AsConfigured(result.SaidOnError, connection));
         Assert.Equal(2, lookup.Asked);
+    }
+
+    /// <summary>
+    /// What ends a call before ssh or wsl.exe is started gave the host nothing, and is marked so as it is raised: a stop in the
+    /// lookup of the name, before the first call or before the second once a pinned one reached nothing, a stop before the
+    /// start, a transport that would not start. One that ends it once the transport has started is marked by nobody: the host
+    /// may have been given the request - and so is a stop the runner says came once the child had started, before it told
+    /// the start. Red where a stop in a lookup read as one that came while the request ran, and where a stop the runner said
+    /// came after the start read as one before it.
+    /// </summary>
+    /// <param name="when">When the call is ended.</param>
+    /// <param name="unserved">Whether its host is known never to have been given it.</param>
+    [Theory]
+    [InlineData("in the lookup", true)]
+    [InlineData("in the lookup after the pinned call", true)]
+    [InlineData("before the start", true)]
+    [InlineData("by a start that failed", true)]
+    [InlineData("once started", false)]
+    [InlineData("stopped once started, before it was told", false)]
+    public async Task WhatEndsACallBeforeItsTransportStarted_IsMarkedNeverServed(string when, bool unserved)
+    {
+        var resolver = Substitute.For<IHostAddressResolver>();
+        var connection = Ssh() with
+        {
+            Pin = when == "in the lookup after the pinned call" ? new SshPin("192.0.2.10", "[host.invalid]:2222") : null,
+            Resolved = new ResolvedAddresses(new AddressResolution("host.invalid", Attempts: 1, ["192.0.2.10"]), resolver),
+        };
+        var processRunner = Substitute.For<IProcessRunner>();
+
+        resolver.ResolveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ => when.StartsWith("in the lookup", StringComparison.Ordinal)
+            ? Task.FromException<AddressResolution>(new OperationCanceledException())
+            : Task.FromResult(new AddressResolution("host.invalid", Attempts: 1, ["192.0.2.10"])));
+        processRunner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            switch (when)
+            {
+                case "in the lookup after the pinned call":
+                    return Task.FromResult(HostResults.Failed(255, "ssh: connect to host 192.0.2.10 port 2222: Connection timed out\n"));
+                case "by a start that failed":
+                    return Task.FromException<ProcessResult>(HostResults.TransportStart(connection.Host));
+                case "once started":
+                    call.Arg<ProcessRequest>().OnStarted!();
+                    return Task.FromException<ProcessResult>(new OperationCanceledException());
+                case "stopped once started, before it was told":
+                    return Task.FromException<ProcessResult>(new ProcessStoppedException(new CancellationToken(canceled: true)));
+                default:
+                    return Task.FromException<ProcessResult>(new OperationCanceledException());
+            }
+        });
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(
+            () => new HostCommandRunner(processRunner).RunAsync(connection, ListSdks, TestContext.Current.CancellationToken));
+
+        Assert.Equal((unserved, when == "by a start that failed"), (HostOutages.NeverServed(raised), raised is HarnessException));
+        _ = processRunner.Received(when == "in the lookup" ? 0 : 1).RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>());
     }
 
     /// <summary>
@@ -614,30 +687,91 @@ public sealed class HostCommandRunnerTests
         Assert.Equal("git", connection.Spell("git"));
         Assert.Equal("cmake", connection.Spell("cmake"));
         Assert.Null(connection.Located("ninja"));
-        Assert.Equal(ProgramFound.Unknown, connection.Forget("dotnet").Located("dotnet")?.Found ?? ProgramFound.Unknown);
+        Assert.Null(connection.Forget("dotnet").Located("dotnet"));
     }
 
     /// <summary>
     /// The copy a host's survey found is started by its path - on the PATH too, since the survey looks where the PATH of
     /// a command run there does not - with one the host wrote from its home as <c>~</c> spelt from the home a command
-    /// there starts in; by the program's name where a command line to an ssh host cannot carry the path, or the survey
-    /// found none.
+    /// there starts in. By the program's name only where a command line to an ssh host cannot carry the path as its
+    /// program and the survey shows the PATH of a command run there resolves the name to that same copy: found on it, with
+    /// no copy a minimum version passed over and in no directory raised ahead of it, on the host's own PATH. Anywhere else
+    /// the path is spelt as it is, and refused as it is started - never swapped for the name, which may start another
+    /// copy. A program the survey found nowhere is spelt by its name.
     /// </summary>
     [Fact]
-    public void ACopyAHostsSurveyFound_IsStartedByItsPath_WhereACommandLineThereCanCarryIt()
+    public void ACopyAHostsSurveyFound_IsStartedByItsPath_ByItsNameOnlyWhereThePathThereNamesThatCopy()
     {
         var wsl = new HostConnection { Host = HostId.Wsl("wsl-a"), Distribution = "Example-Linux" };
         var cmd = Ssh("win-box") with { Shell = RemoteShell.Cmd };
+        var none = ProgramDirectories.None;
+        const string Spaced = @"C:\Program Files\CMake\bin\cmake.exe";
 
-        Assert.Equal("/opt/cmake-3.31/bin/cmake", Ssh().Spell(new ProgramLocation("cmake", ProgramFound.OnPath, "/opt/cmake-3.31/bin/cmake")));
-        Assert.Equal(".local/bin/ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.OffPath, "~/.local/bin/ninja")));
-        Assert.Equal(@".dotnet\tools\ninja.exe", cmd.Spell(new ProgramLocation("ninja", ProgramFound.OffPath, @"~\.dotnet\tools\ninja.exe")));
-        Assert.Equal("ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.OffPath, "/opt/my tools/ninja")));
-        Assert.Equal("/opt/my tools/ninja", wsl.Spell(new ProgramLocation("ninja", ProgramFound.OffPath, "/opt/my tools/ninja")));
+        Assert.Equal("/opt/cmake-3.31/bin/cmake", Ssh().Spell(new ProgramLocation("cmake", ProgramFound.OnPath, "/opt/cmake-3.31/bin/cmake"), none));
+        Assert.Equal(".local/bin/ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.OffPath, "~/.local/bin/ninja"), none));
+        Assert.Equal(@".dotnet\tools\ninja.exe", cmd.Spell(new ProgramLocation("ninja", ProgramFound.OffPath, @"~\.dotnet\tools\ninja.exe"), none));
+        Assert.Equal("/opt/my tools/ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.OffPath, "/opt/my tools/ninja"), none));
+        Assert.Equal("ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.OnPath, "/opt/my tools/ninja"), none));
+        Assert.Equal("ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.OnPath, "/opt/my tools/ninja"), new ProgramDirectories(["/opt/newer/bin"], [])));
+        Assert.Equal("cmake", cmd.Spell(new ProgramLocation("cmake", ProgramFound.OnPath, Spaced), none));
+        Assert.Equal("cmake", cmd.Spell(new ProgramLocation("cmake", ProgramFound.OnPath, @"C:\a=b\cmake.exe"), none));
+        Assert.Equal(Spaced, cmd.Spell(new ProgramLocation("cmake", ProgramFound.OnPath, Spaced), new ProgramDirectories([@"c:\program files\cmake\bin\"], [])));
+        Assert.Equal(Spaced, cmd.Spell(new ProgramLocation("cmake", ProgramFound.OnPath, Spaced), null));
         Assert.Equal(
-            @"C:\Program Files\CMake\bin\cmake.exe",
-            new HostConnection { Host = HostId.Local }.Spell(new ProgramLocation("cmake", ProgramFound.OnPath, @"C:\Program Files\CMake\bin\cmake.exe")));
-        Assert.Equal("ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.Nowhere)));
+            Spaced,
+            cmd.Spell(
+                new ProgramLocation("cmake", ProgramFound.OnPath, Spaced) { PassedOver = new DssHarness.Core.Tools.FloorCopy(@"C:\cmake\bin\cmake.exe", "3.20.0", null, Meets: false) },
+                none));
+        Assert.Equal(Spaced, cmd.Spell(new ProgramLocation("cmake", ProgramFound.OffPath, Spaced), none));
+        Assert.Equal("/opt/a=b/bin/cmake", Ssh().Spell(new ProgramLocation("cmake", ProgramFound.OnPath, "/opt/a=b/bin/cmake"), none));
+        Assert.Equal("a=b/bin/cmake", Ssh().Spell(new ProgramLocation("cmake", ProgramFound.OffPath, "~/a=b/bin/cmake"), none));
+        Assert.Equal("/opt/my tools/ninja", wsl.Spell(new ProgramLocation("ninja", ProgramFound.OffPath, "/opt/my tools/ninja"), none));
+        Assert.Equal(Spaced, new HostConnection { Host = HostId.Local }.Spell(new ProgramLocation("cmake", ProgramFound.OnPath, Spaced), none));
+        Assert.Equal("ninja", Ssh().Spell(new ProgramLocation("ninja", ProgramFound.Nowhere), none));
+    }
+
+    /// <summary>
+    /// A program a command line to an ssh host cannot carry exactly as its program - one holding a space, one holding an '='
+    /// to cmd, one a POSIX shell reads as NAME=value - is refused as a program that could not start, naming it, why and the
+    /// path to move it to: never started by its name, which would start whatever the host finds by it. One whose '='
+    /// follows a '/' a POSIX shell starts.
+    /// </summary>
+    [Fact]
+    public void AProgramTheShellThereWouldNotReadAsOne_IsRefused_NeverSwappedForItsName()
+    {
+        var cmd = Ssh("win-box") with { Shell = RemoteShell.Cmd };
+
+        var windows = Assert.Throws<ProgramStartException>(
+            () => HostCommandRunner.BuildRequest(cmd, new HostCommand { Program = @"C:\a=b\cmake.exe", Arguments = ["--version"] }));
+        var posix = Assert.Throws<ProgramStartException>(
+            () => HostCommandRunner.BuildRequest(Ssh(), new HostCommand { Program = "a=b/bin/cmake", Arguments = ["--version"] }));
+        var spaced = Assert.Throws<ProgramStartException>(
+            () => HostCommandRunner.BuildRequest(Ssh(), new HostCommand { Program = "/opt/my tools/ninja", Arguments = ["--version"] }));
+        var spacedOnWindows = Assert.Throws<ProgramStartException>(
+            () => HostCommandRunner.BuildRequest(cmd, new HostCommand { Program = @"C:\Program Files\CMake\bin\cmake.exe", Arguments = ["--version"] }));
+
+        Assert.Equal(
+            @"'C:\a=b\cmake.exe' could not be started on ssh win-box: cmd ends a program's name at an '=' in it, so no command line sent "
+            + @"there starts it as its program; move it to a path of letters, digits and any of '._-/:+\' alone.",
+            windows.Message);
+        Assert.Equal(
+            "'a=b/bin/cmake' could not be started on ssh build-box: a POSIX shell reads it as NAME=value, setting a variable for the "
+            + "command after it, so no command line sent there starts it as its program; move it to a path of letters, digits and any "
+            + "of '._-/:+' alone.",
+            posix.Message);
+        Assert.Equal(
+            "'/opt/my tools/ninja' could not be started on ssh build-box: it holds a character other than letters, digits and any of "
+            + "'._-/=:+', which alone a command line sent there carries as they are, so no command line sent there starts it as its "
+            + "program; move it to a path of letters, digits and any of '._-/:+' alone.",
+            spaced.Message);
+        Assert.Equal(
+            @"'C:\Program Files\CMake\bin\cmake.exe' could not be started on ssh win-box: it holds a character other than letters, "
+            + @"digits and any of '._-/=:+\', which alone a command line sent there carries as they are, so no command line sent there "
+            + @"starts it as its program; move it to a path of letters, digits and any of '._-/:+\' alone.",
+            spacedOnWindows.Message);
+        Assert.Equal(
+            "/opt/a=b/bin/cmake --version",
+            HostCommandRunner.BuildRequest(Ssh(), new HostCommand { Program = "/opt/a=b/bin/cmake", Arguments = ["--version"] }).Arguments[^1]);
     }
 
     /// <summary>
@@ -658,23 +792,31 @@ public sealed class HostCommandRunnerTests
             () => hosts.RunAsync(Ssh(), command, TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.HostUnavailable, unavailable.ExitCode);
-        Assert.Equal("ssh build-box could not be reached: 'ssh' could not be started: Permission denied", unavailable.Message);
+        Assert.Equal("ssh build-box could not be reached: 'ssh' could not be started: Permission denied.", unavailable.Message);
 
         await Assert.ThrowsAsync<ProgramStartException>(
             () => hosts.RunAsync(new HostConnection { Host = HostId.Local }, command, TestContext.Current.CancellationToken));
     }
 
     /// <summary>
-    /// The probes start the transport too, and one that will not start is said the same way: WSL
-    /// that is not installed is WSL that cannot be reached, in the words the system gave - never a
-    /// program of this machine's own that is missing, which ended the command as one.
+    /// The probes start the transport too, and one that will not start is said the same way: WSL that is not installed is
+    /// WSL that cannot be reached - never a program of this machine's own that is missing, which ended the command as one.
+    /// A transport whose start finds none of it, left to that start by a look that could not place it, is missing as one
+    /// the look found nowhere is, with whether it was there could not be established before it started said beside, the
+    /// host refused in those words (HostConnector.Unreached) - asked of a look on the start's failure, so one the look finds
+    /// nowhere, which no caller looked for before (host-exec's default distribution), reads as found nowhere, nothing said
+    /// beside; another program's start that finds none is let through in its own words. Red where the transport's start is
+    /// said in its own words (HostCommandRunner.TransportMissing, UnplacedStarts), or where it is said not established
+    /// though the look finds it nowhere.
     /// </summary>
     [Fact]
     public async Task AProbeWhoseTransportWillNotStart_LeavesTheHostUnavailable()
     {
+        const string Beside = ": whether it is there could not be established before it started, and its start found none";
         var processRunner = Substitute.For<IProcessRunner>();
+        processRunner.Locate(Arg.Any<string>()).Returns(call => HostDoubles.Unplaced(call.Arg<string>()));
         processRunner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new ExecutableNotFoundException("wsl.exe"));
+            .Returns(call => Task.FromException<ProcessResult>(new ExecutableNotFoundException(call.Arg<ProcessRequest>().FileName)));
         var hosts = new HostCommandRunner(processRunner);
 
         var wsl = await Assert.ThrowsAsync<HarnessException>(
@@ -684,11 +826,33 @@ public sealed class HostCommandRunnerTests
         var ssh = await Assert.ThrowsAsync<HarnessException>(
             () => hosts.ProbeShellAsync(Ssh(), TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.HostUnavailable, wsl.ExitCode);
-        Assert.Equal("WSL could not be reached: Executable 'wsl.exe' was not found on PATH.", wsl.Message);
+        processRunner.Locate(Arg.Any<string>()).Returns(call => HostDoubles.Missing(call.Arg<string>()));
+
+        var nowhere = await Assert.ThrowsAsync<HarnessException>(
+            () => hosts.ProbeDefaultWslDistributionAsync(TestContext.Current.CancellationToken));
+
+        processRunner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ExecutableNotFoundException("wsl.exe"));
+
+        var another = await Assert.ThrowsAsync<HarnessException>(
+            () => hosts.ProbeDefaultWslDistributionAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.HostUnavailable, $"WSL could not be reached: wsl.exe was not found, so WSL is not installed on this machine{Beside} (Executable 'wsl' was not found on PATH)."),
+            (wsl.ExitCode, wsl.Message));
         Assert.Equal((wsl.ExitCode, wsl.Message), (running.ExitCode, running.Message));
-        Assert.Equal(HarnessExit.HostUnavailable, ssh.ExitCode);
-        Assert.StartsWith("ssh build-box could not be reached: ", ssh.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            (HarnessExit.HostUnavailable, $"ssh build-box could not be reached: ssh was not found on this machine{Beside} (Executable 'ssh' was not found on PATH)."),
+            (ssh.ExitCode, ssh.Message));
+        Assert.Equal(
+            [$"wsl.exe was not found, so WSL is not installed on this machine{Beside} (Executable 'wsl' was not found on PATH)", "wsl.exe was not found, so WSL is not installed on this machine"],
+            [HostConnector.Unreached(wsl), HostCommandRunner.TransportMissing(HostCommandRunner.WslProgram, why: null)]);
+        Assert.Equal(
+            (HarnessExit.HostUnavailable, "WSL could not be reached: wsl.exe was not found, so WSL is not installed on this machine."),
+            (nowhere.ExitCode, nowhere.Message));
+        Assert.Equal(
+            (HarnessExit.HostUnavailable, "WSL could not be reached: Executable 'wsl.exe' was not found on PATH."),
+            (another.ExitCode, another.Message));
     }
 
     /// <summary>

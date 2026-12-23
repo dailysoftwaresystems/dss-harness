@@ -6,6 +6,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Waiting;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
@@ -131,6 +132,219 @@ public sealed class ArmVerdictRecordTests : IDisposable
 
         // The header and one line to each verdict: every change appended its own, and nothing else was written.
         Assert.Equal(366, File.ReadAllLines(Record.FileOf(Leg)).Length);
+    }
+
+    /// <summary>
+    /// What one change of a leg's record reads and writes of its log is the same however much the log holds, to the byte: the
+    /// lines it adds, and the one line that says the log is still the one it was read of.
+    /// </summary>
+    [Fact]
+    public void WhatAChangeOfTheRecordCosts_IsTheSame_HoweverMuchItHolds()
+    {
+        var costs = new List<(long Read, long Written)>();
+
+        foreach (var held in new[] { 10, 1_000, 10_000 })
+        {
+            var leg = $"leg{held:D5}";
+            var files = new CountedFiles(_harness.FileSystem);
+            var record = new ArmVerdictRecord(files, Layout);
+            var log = Path.GetFileName(record.FileOf(leg));
+
+            Holding(record, leg, held);
+            Assert.Null(record.Merge(leg, "charge", Verdict("passed", "a", Noon), []));
+            files.Forget();
+
+            Assert.Null(record.Merge(leg, "charge", Verdict("passed", "b", Noon), []));
+
+            costs.Add((files.ReadFrom(log), files.WrittenTo(log)));
+            Assert.Equal(new FileInfo(record.FileOf(leg)).Length, File.ReadAllLines(record.FileOf(leg)).Sum(line => line.Length + 1L));
+            Assert.Equal(File.ReadAllLines(record.FileOf(leg))[^1].Length + 1, costs[^1].Written);
+            Assert.Equal(held + 2, record.Read(leg).Arms["charge"].Count);
+        }
+
+        Assert.Single(costs.Distinct());
+    }
+
+    /// <summary>
+    /// An arm's entries are read back in work linear in the lines that made them - each recorded twice on its key, then marked
+    /// as verified - one to a key, in the order of the later of the two.
+    /// </summary>
+    [Fact]
+    public void AnArmsEntries_AreReadInWorkLinearInItsLines()
+        => LinearWork.Holds(
+            size =>
+            {
+                var leg = $"leg{size}";
+                var by = new RecordedRun("20261013-090000-0c11aa02", Noon.AddHours(1));
+
+                Holding(Record, leg, size);
+                Holding(Record, leg, size);
+                Assert.Null(Record.Verified(leg, Enumerable.Range(0, 1).ToDictionary(_ => "charge", _ => "k0"), by));
+
+                var lines = File.ReadAllLines(Record.FileOf(leg));
+
+                File.AppendAllText(
+                    Record.FileOf(leg),
+                    string.Concat(Enumerable.Range(1, size - 1).Select(n => lines[^1].Replace("\"k0\"", $"\"k{n}\"", StringComparison.Ordinal) + "\n")));
+
+                return () =>
+                {
+                    var entries = Record.Read(leg).Arms["charge"];
+
+                    Assert.Equal(Enumerable.Range(0, size).Select(n => $"k{n}"), entries.Select(entry => entry.Key));
+                    Assert.All(entries, entry => Assert.Equal(by, entry.Verified));
+                };
+            },
+            200);
+
+    /// <summary>
+    /// What a writer that stopped part way left at the log's end - a line half written, or what a power loss left of the
+    /// lines a change put on the disk together, which begins at the first NUL though whole lines follow it - is set aside by a
+    /// record that read the log before and by one that did not, which change nothing of it, and cut by the next change: the
+    /// leg's verdicts before it all stand, and the record is never unreadable for it.
+    /// </summary>
+    [Theory]
+    [InlineData("{\"arm\":\"floor\",\"entry\":{")]
+    [InlineData("{\"arm\":\"floor\",\"en\0\0\0\0\0\0")]
+    [InlineData("\0\0\0\0\n{\"arm\":\"charge\",\"key\":\"k1\",\"verified\":{\"run\":\"r\",\"at\":\"2026-10-12T12:00:00+00:00\"}}\n")]
+    public void WhatAStoppedWriterLeft_IsSetAside_AndCutByTheNextChange(string left)
+    {
+        Assert.Null(Record.Merge(Leg, "charge", Verdict("passed", "k1", Noon), []));
+
+        var file = Record.FileOf(Leg);
+        var whole = File.ReadAllText(file);
+        var another = new ArmVerdictRecord(_harness.FileSystem, Layout);
+
+        File.AppendAllText(file, left);
+
+        Assert.All(new[] { Record, another }, record => Assert.Null(Assert.Single(record.Read(Leg).Arms["charge"]).Verified));
+        Assert.Equal(whole + left, File.ReadAllText(file));
+
+        Assert.Null(Record.Merge(Leg, "charge", Verdict("violated", "k2", Noon), []));
+        Assert.Null(another.Merge(Leg, "charge", Verdict("passed", "k3", Noon), []));
+
+        Assert.StartsWith(whole + "{\"arm\":\"charge\",\"entry\":{\"verdict\":\"violated\"", File.ReadAllText(file), StringComparison.Ordinal);
+        Assert.Equal(4, File.ReadAllLines(file).Length);
+        Assert.Equal([("passed", "k1"), ("violated", "k2"), ("passed", "k3")], Entries("charge"));
+    }
+
+    /// <summary>
+    /// The whole document an earlier build kept a leg's verdicts in is carried into the log by the leg's first change, and
+    /// left as it was: the log is on the disk, every byte of it, before it stands, for from then on the document is not read.
+    /// </summary>
+    [Fact]
+    public void TheWholeDocumentAnEarlierBuildKept_IsCarriedIntoTheLog_OnTheDiskBeforeItStands()
+    {
+        const string held = """{ "format": 1, "leg": "native", "arms": { "charge": [ { "verdict": "passed", "run": "r1", "at": "2026-10-12T14:58:11Z", "sweptIn": "the main checkout" } ] }, "tables": {} }""";
+        var document = Record.DocumentOf(Leg);
+        var files = new PutsSeen(_harness.FileSystem);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(document)!);
+        File.WriteAllText(document, held);
+
+        Assert.Null(new ArmVerdictRecord(files, Layout).Merge(Leg, "floor", Verdict("passed", "k1", Noon), []));
+
+        var lines = File.ReadAllLines(Record.FileOf(Leg));
+        var made = System.Text.Encoding.UTF8.GetByteCount($"{lines[0]}\n{lines[1]}\n");
+        var name = Path.GetFileName(Record.FileOf(Leg));
+
+        Assert.Equal(3, lines.Length);
+        Assert.Equal([$"{name} on the disk, {made} bytes", $"{name} put"], files.Done.Where(done => done.StartsWith(Leg, StringComparison.Ordinal)));
+        Assert.Equal(held, File.ReadAllText(document));
+        Assert.Equal(["charge", "floor"], Record.Read(Leg).Arms.Keys.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A record deleted and begun again by another process while a sweep of the leg goes on is read anew, though the new log
+    /// is longer than what was read of the first and a line of it ends at the same byte: so the sweep's next entry brings the
+    /// index of the table it names, which the first log held and the second does not.
+    /// </summary>
+    [Fact]
+    public void ARecordBegunAgainByAnother_IsReadAnew_HoweverAlikeTheTwoLogsAre()
+    {
+        var (table, other) = (Table("fixture_tests", "src/fixture.cpp"), Table("fixture_cases", "src/fixture.cpp"));
+        var another = new ArmVerdictRecord(_harness.FileSystem, Layout);
+        var file = Record.FileOf(Leg);
+
+        Assert.Null(Record.Merge(Leg, "charge", Verdict("passed", "k1", Noon, table), [table]));
+        var first = new FileInfo(file).Length;
+
+        File.Delete(file);
+        Assert.Null(another.Merge(Leg, "charge", Verdict("passed", "k1", Noon, other), [other]));
+        Assert.Equal(first, new FileInfo(file).Length);
+        Assert.Null(another.Merge(Leg, "depth", Verdict("passed", "k2", Noon, other), [other]));
+
+        Assert.Null(Record.Merge(Leg, "floor", Verdict("passed", "k3", Noon, table), [table]));
+
+        var read = Record.Read(Leg);
+
+        Assert.Equal(["charge", "depth", "floor"], read.Arms.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { table.Digest(), other.Digest() }.Order(StringComparer.Ordinal), read.Tables.Keys.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A log another program holds as a verdict is recorded - one that looks at it, and shares no writing of it - is waited
+    /// for, each wait told to the running operation's teller, and no verdict of the sweep is lost to it.
+    /// </summary>
+    [Fact]
+    public void ALogAnotherProgramHolds_IsWaitedFor_AndTheVerdictIsRecorded()
+    {
+        var files = new EntryLogTests.HeldLog(_harness.FileSystem, () => new AppendFileHeldException("another writer holds its claim.", new IOException("held"))) { Refusals = 2 };
+        var sink = new RecordSink(new ArmVerdictRecord(files, Layout), Leg, _harness.Output, MutationService.CommandName);
+        var told = new List<string>();
+
+        using (Waits.TellingTo(wait => told.Add(wait.Line())))
+        {
+            sink.Judged("charge", Verdict("passed", "k1", Noon), []);
+        }
+
+        Assert.Null(sink.Unrecorded);
+        Assert.Empty(_harness.StandardError.ToString());
+        Assert.Equal((3, 2), (files.Openings, told.Count));
+        Assert.StartsWith($"waits for '{Record.FileOf(Leg)}' to be opened for writing: another program holds it (another writer holds its claim)", told[0], StringComparison.Ordinal);
+        Assert.Equal([("passed", "k1")], Entries("charge"));
+    }
+
+    /// <summary>
+    /// A log another program holds as a verdict is recorded is waited for whatever stop came, as the record's whole writes
+    /// stand: a sweep interrupted while it waits keeps the verdict it judged, recorded once the holder lets go - never one
+    /// lost to the stop of its work, unsaid.
+    /// </summary>
+    [Fact]
+    public void ALogHeldAsAnInterruptedSweepRecordsAVerdict_IsWaitedFor_AndTheVerdictIsKept()
+    {
+        using var interrupted = new CancellationTokenSource();
+        var files = new EntryLogTests.HeldLog(_harness.FileSystem, () => new AppendFileHeldException("another writer holds its claim.", new IOException("held"))) { Refusals = 2 };
+        var sink = new RecordSink(new ArmVerdictRecord(files, Layout), Leg, _harness.Output, MutationService.CommandName);
+
+        interrupted.Cancel();
+
+        using (FileHolds.StoppedBy(interrupted.Token))
+        {
+            sink.Judged("charge", Verdict("passed", "k1", Noon), []);
+        }
+
+        Assert.Null(sink.Unrecorded);
+        Assert.Equal(3, files.Openings);
+        Assert.Equal([("passed", "k1")], Entries("charge"));
+    }
+
+    /// <summary>
+    /// A verdict is said to be recorded only once its line is on the disk: where the disk fails at that, the sweep says from
+    /// which arm on its verdicts were not recorded.
+    /// </summary>
+    [Fact]
+    public void AVerdictTheDiskFailedAt_IsNotSaidToBeRecorded()
+    {
+        var files = new FailingFlushes(_harness.FileSystem) { Failing = true };
+        var sink = new RecordSink(new ArmVerdictRecord(files, Layout), Leg, _harness.Output, MutationService.CommandName);
+
+        sink.Judged("charge", Verdict("passed", "k1", Noon), []);
+
+        Assert.StartsWith(
+            $"its verdicts from arm 'charge' on were not recorded: '{Record.FileOf(Leg)}' could not be written: {FailingFlushes.Why}",
+            sink.Unrecorded,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -542,6 +756,21 @@ public sealed class ArmVerdictRecordTests : IDisposable
         => Directory.Exists(layout.MutationRecordDirectory)
             ? Directory.EnumerateFiles(layout.MutationRecordDirectory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToDictionary(path => path, File.ReadAllText)
             : new Dictionary<string, string>();
+
+    /// <summary>
+    /// Has <paramref name="leg"/>'s log in <paramref name="record"/> hold <paramref name="entries"/> more entries of one arm,
+    /// on the keys <c>k0</c> and on: the first recorded, and each other the same line on its own key.
+    /// </summary>
+    private static void Holding(ArmVerdictRecord record, string leg, int entries)
+    {
+        Assert.Null(record.Merge(leg, "charge", Verdict("passed", "k0", Noon), []));
+
+        var line = File.ReadAllLines(record.FileOf(leg))[^1];
+
+        File.AppendAllText(
+            record.FileOf(leg),
+            string.Concat(Enumerable.Range(1, entries - 1).Select(n => line.Replace("\"k0\"", $"\"k{n}\"", StringComparison.Ordinal) + "\n")));
+    }
 
     /// <summary>Each of the arm's entries, oldest first, as its verdict and its key.</summary>
     private IReadOnlyList<(string Verdict, string? Key)> Entries(string arm)

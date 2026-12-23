@@ -45,7 +45,7 @@ public sealed class ExecutionIsolationTests
         var records = Path.Combine(worktree, HarnessLayout.DirectoryName, "runs", "r1");
         Directory.CreateDirectory(copy);
         var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()));
-        var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var ground = ExecutionGrounds.OfLeg(config, kit.Main, worktree, copy, [workers]);
 
@@ -94,7 +94,7 @@ public sealed class ExecutionIsolationTests
         Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { Mechanism = "test", Version = "1.0" }, isolated.Record);
         Assert.True(Directory.Exists(isolated.Profile.Temp));
 
-        // The empty directory its set-ups' lines run from, outside every tree, beside the isolation's caches - written by no child.
+        // The empty directory its set-ups' commands run from, outside every tree, beside the isolation's caches - written by no child.
         Assert.Equal(Path.Combine(UserState.IsolationDirectory(home.Path, new HostPlatform().Current, _ => null), IsolationCaches.OutsideDirectory), Path.GetDirectoryName(isolated.Outside));
         Assert.Empty(Directory.EnumerateFileSystemEntries(isolated.Outside!));
         Assert.False(isolated.Profile.Writable(isolated.Outside!));
@@ -134,7 +134,7 @@ public sealed class ExecutionIsolationTests
             _ => null,
         };
 
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path, account.Path), Given);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path, account.Path), Given);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var ground = ExecutionGrounds.OfLeg(config, kit.Main, worktree, copy, []);
 
@@ -173,7 +173,7 @@ public sealed class ExecutionIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateLegacyAgentAsync("a1");
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLeg(config, kit.Main, worktree, worktree, []), kit.Main, Token);
 
@@ -195,7 +195,7 @@ public sealed class ExecutionIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var socket = Path.Combine(home.Path, "agent.sock");
         await File.WriteAllTextAsync(socket, string.Empty, Token);
-        var isolation = new AgentIsolation(
+        var isolation = IsolationOver.Environment(
             new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
             kit.Harness.GitClient,
             kit.Harness.FileSystem,
@@ -230,13 +230,13 @@ public sealed class ExecutionIsolationTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var first = await kit.CreateAgentAsync("a1");
         var second = await kit.CreateAgentAsync("a2");
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
 
         async Task<string> LaunchCachesAsync(string worktree, string agent)
         {
             var work = Directory.CreateDirectory(kit.Layout.WorkDirectory(agent)).FullName;
-            var ground = AgentStepGround.Of(config, definition: null, new WorkflowStep { Name = "think", Type = "reason" }, new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory), webSearchGiven: false, [], []);
+            var ground = AgentStepGround.Of(config, definition: null, new WorkflowStep { Name = "think", Type = "reason" }, new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory), webSearchGiven: false, HiddenGround.None);
             using var launched = await isolation.ForLaunchAsync(config, ground, kit.Main, Path.Combine(kit.Layout.Directory, "steps", agent), Token);
 
             return Caches(launched.ClaudeCode!);
@@ -311,26 +311,31 @@ public sealed class ExecutionIsolationTests
             .Distinct(StringComparer.Ordinal));
 
     /// <summary>
-    /// git's own transport reads an address as ssh where it names ssh's scheme or is scp-like, and as none where it names
-    /// another scheme, a path, or a Windows drive.
+    /// git's own transport reads an address as ssh where it names ssh's scheme or is scp-like - its first <c>:</c> before
+    /// any <c>/</c>, a host in brackets among it - and as none where it names another scheme or a path: on Windows, one that
+    /// starts with a drive's name, which elsewhere is a host's.
     /// </summary>
     [Theory]
-    [InlineData("ssh://git@example.com/r.git", true)]
-    [InlineData("git+ssh://example.com/r.git", true)]
-    [InlineData("ssh+git://example.com/r.git", true)]
-    [InlineData("SSH://example.com/r.git", false)]
-    [InlineData("git@example.com:team/r.git", true)]
-    [InlineData("example.com:r.git", true)]
-    [InlineData("https://example.com/r.git", false)]
-    [InlineData("git://example.com/r.git", false)]
-    [InlineData("file:///srv/r.git", false)]
-    [InlineData("/srv/r.git", false)]
-    [InlineData("../r.git", false)]
-    [InlineData("./a:b", false)]
-    [InlineData(@"C:\repos\r.git", false)]
-    [InlineData("C:/repos/r.git", false)]
-    public void AnAddress_IsSshAsGitsTransportReadsIt(string address, bool ssh)
-        => Assert.Equal(ssh, GitSsh.IsSshAddress(address));
+    [InlineData("ssh://git@example.com/r.git", false, true)]
+    [InlineData("git+ssh://example.com/r.git", false, true)]
+    [InlineData("ssh+git://example.com/r.git", false, true)]
+    [InlineData("SSH://example.com/r.git", false, false)]
+    [InlineData("git@example.com:team/r.git", false, true)]
+    [InlineData("example.com:r.git", false, true)]
+    [InlineData("[a:b/c]:r.git", false, true)]
+    [InlineData("https://example.com/r.git", false, false)]
+    [InlineData("git://example.com/r.git", false, false)]
+    [InlineData("file:///srv/r.git", false, false)]
+    [InlineData("/srv/r.git", false, false)]
+    [InlineData("../r.git", false, false)]
+    [InlineData("./a:b", false, false)]
+    [InlineData(@"C:\repos\r.git", true, false)]
+    [InlineData("C:/repos/r.git", true, false)]
+    [InlineData("1:/repos/r.git", true, false)]
+    [InlineData(@"C:\repos\r.git", false, true)]
+    [InlineData("C:/repos/r.git", false, true)]
+    public void AnAddress_IsSshAsGitsTransportReadsIt_OnTheSystemItRunsOn(string address, bool windows, bool ssh)
+        => Assert.Equal(ssh, GitSsh.IsSshAddress(address, windows));
 
     /// <summary>
     /// A push reaches the agent where any address git pushes the remote to goes over ssh, its rewrites applied; a commit
@@ -352,13 +357,16 @@ public sealed class ExecutionIsolationTests
         await Run("remote", "set-url", "--add", "--push", "both", "git@example.com:r.git");
         await Run("remote", "add", "rewritten", "https://mirror.example/r.git");
         await Run("config", "url.git@example.com:.pushInsteadOf", "https://mirror.example/");
+        await Run("remote", "add", "drive", "C:/r.git");
 
         Assert.Equal(
-            (false, true, true, true),
-            (await GitSsh.PushesOverSshAsync(git, temp.Path, "web", Token),
-                await GitSsh.PushesOverSshAsync(git, temp.Path, "both", Token),
-                await GitSsh.PushesOverSshAsync(git, temp.Path, "rewritten", Token),
-                await GitSsh.PushesOverSshAsync(git, temp.Path, "ssh://example.com/r.git", Token)));
+            (false, true, true, true, false, true),
+            (await GitSsh.PushesOverSshAsync(git, temp.Path, "web", harness.Platform, Token),
+                await GitSsh.PushesOverSshAsync(git, temp.Path, "both", harness.Platform, Token),
+                await GitSsh.PushesOverSshAsync(git, temp.Path, "rewritten", harness.Platform, Token),
+                await GitSsh.PushesOverSshAsync(git, temp.Path, "ssh://example.com/r.git", harness.Platform, Token),
+                await GitSsh.PushesOverSshAsync(git, temp.Path, "drive", new SaidPlatform(PlatformId.Windows), Token),
+                await GitSsh.PushesOverSshAsync(git, temp.Path, "drive", new SaidPlatform(PlatformId.Linux), Token)));
 
         var signs = new List<bool> { await GitSsh.SignsCommitsWithSshAsync(git, temp.Path, Token) };
         await Run("config", "commit.gpgSign", "true");
@@ -402,7 +410,7 @@ public sealed class ExecutionIsolationTests
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.None("bubblewrap is not here", "install it")), harness.GitClient, harness.FileSystem, new HomedPlatform(temp.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.None("bubblewrap is not here", "install it")), harness.GitClient, harness.FileSystem, new HomedPlatform(temp.Path), _ => null);
         var preferring = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
 
         var legs = await isolation.ForExecutionAsync(new HarnessConfig(), ExecutionGrounds.OfLegs(new HarnessConfig(), temp.Path, temp.Path), temp.Path, Token);
@@ -454,7 +462,7 @@ public sealed class ExecutionIsolationTests
 
         PhaseResult inside, leftRunning;
 
-        using (PhaseIsolation.Enter(new ProcessIsolation(mechanism, profile)))
+        using (PhaseIsolation.Enter(new ProcessIsolation(mechanism, profile), WindowsDouble.Disks()))
         {
             inside = await phases.RunAsync(Phase("build"), Token);
             leftRunning = await phases.RunAsync(Phase("up", leftRunning: true), Token);
@@ -506,7 +514,7 @@ public sealed class ExecutionIsolationTests
         await ListAsync();
         Assert.Equal([null, null], asked);
 
-        using var held = PhaseIsolation.Enter(isolation);
+        using var held = PhaseIsolation.Enter(isolation, WindowsDouble.Disks());
 
         asked.Clear();
         await AskAsync();
@@ -516,7 +524,7 @@ public sealed class ExecutionIsolationTests
 
         asked.Clear();
 
-        using (PhaseIsolation.Enter(other))
+        using (PhaseIsolation.Enter(other, WindowsDouble.Disks()))
         {
             await AskAsync();
         }

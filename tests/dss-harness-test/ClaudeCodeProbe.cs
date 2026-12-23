@@ -50,6 +50,18 @@ internal static class ClaudeCodeProbe
     /// <param name="Input">The call's input, whole.</param>
     internal sealed record Reason(string Tool, string ReasonType, JsonNode? Input);
 
+    /// <summary>
+    /// The channels a recording is kept of, each with the version it ran: the oldest version this tool takes, and
+    /// what the npm <c>stable</c> and <c>latest</c> tags named on the day they were recorded.
+    /// </summary>
+    internal static IReadOnlyList<(string Channel, string Version)> Recorded { get; } = [("oldest", "2.1.331"), ("stable", "2.1.352"), ("latest", "2.1.354")];
+
+    /// <summary>The model the probe's scenario runs on, one of the models <c>init</c> writes.</summary>
+    internal const string ScenarioModel = "claude-sonnet-5-6";
+
+    /// <summary>The other Claude models <c>init</c> writes, each a launch of its own.</summary>
+    internal static IReadOnlyList<string> OtherModels { get; } = ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5"];
+
     /// <summary>A channel's curated recordings in the test tree, or a path below them.</summary>
     /// <param name="channel">The channel: <c>oldest</c>, <c>stable</c> or <c>latest</c>.</param>
     /// <param name="below">The segments below the channel's folder, if any.</param>

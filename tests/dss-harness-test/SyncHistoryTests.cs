@@ -1,8 +1,11 @@
 using NSubstitute;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
 
@@ -579,7 +582,9 @@ public sealed class SyncHistoryTests
 
     /// <summary>
     /// A piece of a pack that does not follow what arrived before it is refused, and nothing of it kept: a pack with a
-    /// piece lost, or twice over, is no pack. A piece at the start begins again, whatever an earlier pack left aside.
+    /// piece lost, or twice over, is no pack. Each piece is kept as a file of its own in the pack's directory of pieces,
+    /// named by where it ends, as a file's pieces are (ArrivingPieces). A piece at the start begins again, whatever an
+    /// earlier pack left aside: what is kept is its own pieces alone.
     /// </summary>
     [Fact]
     public async Task APieceThatDoesNotFollowWhatArrived_IsRefused_AndOneAtTheStartBeginsAgain()
@@ -596,16 +601,377 @@ public sealed class SyncHistoryTests
         await harness.GitClient.ReceiveHistoryAsync(temp.Path, first, 0, [1, 2, 3], token);
         await harness.GitClient.ReceiveHistoryAsync(temp.Path, first, 3, [4, 5], token);
 
-        Assert.Equal([1, 2, 3, 4, 5], await File.ReadAllBytesAsync(Path.Combine(kept, first + ".pack"), token));
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(Path.Combine(kept, first, "0000000000000000003"), token));
+        Assert.Equal([4, 5], await File.ReadAllBytesAsync(Path.Combine(kept, first, "0000000000000000005"), token));
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.ReceiveHistoryAsync(temp.Path, first, 9, [6], token));
 
-        Assert.Contains("did not follow what arrived before it: it starts at byte 9, and 5 byte(s) had arrived", refused.Message, StringComparison.Ordinal);
-        Assert.Equal(5, new FileInfo(Path.Combine(kept, first + ".pack")).Length);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"A piece of the history sent to '{temp.Path}' did not follow what arrived before it: it starts at byte 9, and 5 byte(s) had arrived. Nothing of it was kept.", true),
+            (refused.ExitCode, refused.Message, refused.ArrivedOtherwise));
+        Assert.Equal(["0000000000000000003", "0000000000000000005"], Directory.GetFileSystemEntries(Path.Combine(kept, first)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
 
         await harness.GitClient.ReceiveHistoryAsync(temp.Path, second, 0, [7], token);
 
-        Assert.Equal([second + ".pack"], Directory.GetFiles(kept).Select(Path.GetFileName));
+        Assert.Equal([second], Directory.GetFileSystemEntries(kept).Select(Path.GetFileName));
+        Assert.Equal(["0000000000000000001"], Directory.GetFileSystemEntries(Path.Combine(kept, second)).Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A piece that holds nothing - of a pack of history, or of a file - is refused as another build's, naming what it was
+    /// a piece of and where it was sent, and nothing of it is kept: no directory of pieces is made for it. Named by where
+    /// it ends, a piece of nothing would take the name of the one before it, and stand for it. Red where it was kept.
+    /// </summary>
+    /// <param name="of">What the piece is of: a pack of history, or a file of the tree.</param>
+    [Theory]
+    [InlineData("history")]
+    [InlineData("file")]
+    public async Task APieceThatHoldsNothing_IsRefusedAsAnotherBuilds_AndNothingOfItIsKept(string of)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = new HarnessFactory();
+        var pack = new string('a', 40);
+        var copy = temp.Combine("copy");
+
+        await harness.RunGitAsync(temp.Path, ["init", "--quiet", "."], token);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => of == "history"
+            ? harness.GitClient.ReceiveHistoryAsync(temp.Path, pack, 0, [], token)
+            : SyncKit.Transport(harness).WritePieceAsync(copy, "big.bin", 0, ReadOnlyMemory<byte>.Empty, token));
+        var said = of == "history"
+            ? $"A piece of the history sent to '{temp.Path}' holds nothing, and every piece of a pack holds some of it. The two ends are different builds."
+            : $"A piece of 'big.bin' sent to '{copy}' holds nothing, and every piece of a file holds some of it. The two ends are different builds.";
+
+        Assert.Equal((HarnessExit.HostUnavailable, said), (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(Path.Combine(temp.Path, ".git", "dssharness-incoming")));
+        Assert.False(Directory.Exists(copy));
+    }
+
+    /// <summary>
+    /// What stands at a pack's pieces, or on the way to them, between one piece and the next leads nothing outside the copy:
+    /// each piece is kept held from the copy's root (ArrivingPieces), so a '.git' swapped for a link to another repository's,
+    /// or the pack's directory of pieces swapped for a link to a directory outside, refuses the piece naming the link, and
+    /// nothing lands where it leads; a link put where the pieces are joined at the take is replaced, never written through,
+    /// and the take goes on. Red where a piece was appended to a file opened by its path, or the pack joined through one.
+    /// </summary>
+    [Theory]
+    [InlineData("git")]
+    [InlineData("pieces")]
+    [InlineData("joined")]
+    public async Task WhatIsSwappedInBetweenAPacksPieces_LeadsNothingOutsideTheCopy(string site)
+    {
+        using var temp = new TempDirectory();
+        using var hidden = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        using var bare = new TempDirectory();
+        await harness.RunGitAsync(bare.Path, ["init", "--quiet", "."], token);
+        await harness.RunGitAsync(hidden.Path, ["init", "--quiet", "."], token);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        var pack = await harness.GitClient.PackHistoryAsync(temp.Path, wanted, null, temp.Combine("out"), token);
+        var bytes = await File.ReadAllBytesAsync(pack.File, token);
+        var git = bare.Combine(".git");
+        var kept = Path.Combine(git, "dssharness-incoming", pack.Name);
+        var outside = hidden.WriteFile("outside.pack", "the user's own file");
+
+        await harness.GitClient.ReceiveHistoryAsync(bare.Path, pack.Name, 0, bytes[..1], token);
+
+        if (site == "joined")
+        {
+            await harness.GitClient.ReceiveHistoryAsync(bare.Path, pack.Name, 1, bytes[1..], token);
+
+            if (!UnfollowedFilesTests.TryLink(kept + ".pack", outside, file: true))
+            {
+                Assert.Skip("Creating a link needs a privilege this machine did not grant.");
+            }
+
+            var moved = await harness.GitClient.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token);
+
+            Assert.True(moved.Moved);
+            Assert.Equal(["outside.pack"], Directory.GetFiles(hidden.Path).Select(Path.GetFileName));
+            Assert.Equal("the user's own file", await File.ReadAllTextAsync(outside, token));
+
+            return;
+        }
+
+        var (swapped, to) = site == "git" ? (git, hidden.Combine(".git")) : (kept, hidden.Path);
+        Directory.Move(swapped, swapped + "-real");
+
+        if (!UnfollowedFilesTests.TryLink(swapped, to))
+        {
+            Assert.Skip("Creating a link needs a privilege this machine did not grant.");
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.ReceiveHistoryAsync(bare.Path, pack.Name, 1, bytes[1..], token));
+
+        Assert.Equal(
+            (HarnessExit.Refused, false, $"A piece of the history sent to '{bare.Path}' could not be kept at '{kept}': '{kept}' is reached through the link "
+                + $"'{swapped}', which the tool never follows in a place an isolated process writes."),
+            (refused.ExitCode, refused.Unmeasured, refused.Message));
+        Assert.Equal(["outside.pack"], Directory.GetFiles(hidden.Path).Select(Path.GetFileName));
+        Assert.False(Directory.Exists(hidden.Combine(".git", "dssharness-incoming")));
+    }
+
+    /// <summary>
+    /// What a take kept aside is removed held from the copy's root, as its clearing for a pack's first piece is: a copy whose
+    /// '.git' is a link to another repository's, given only a HEAD to move, removes nothing through it - what that
+    /// repository holds where packs on their way are kept stays, and the take says what it could not remove and why. Red
+    /// where the take removed it by its path, following the link.
+    /// </summary>
+    [Fact]
+    public async Task WhatATakeKeptAside_IsRemovedHeldFromTheCopysRoot_NeverThroughALinkAtItsGitDirectory()
+    {
+        using var temp = new TempDirectory();
+        using var copy = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        var theirs = temp.WriteFile(Path.Combine(".git", "dssharness-incoming", "earlier.pack"), "theirs");
+        var git = copy.Combine(".git");
+        var kept = Path.Combine(git, "dssharness-incoming");
+
+        if (!UnfollowedFilesTests.TryLink(git, temp.Combine(".git")))
+        {
+            Assert.Skip("Creating a link needs a privilege this machine did not grant.");
+        }
+
+        var moved = await harness.GitClient.TakeHistoryAsync(copy.Path, new GitHistoryTaken(wanted, null, null), token);
+
+        Assert.Equal(
+            (false, $"'{kept}', where the pack sent was kept until it was taken, could not be removed: '{kept}' is reached through the link '{git}', "
+                + "which the tool never follows in a place an isolated process writes. The next pack sent there clears it, or says why it cannot."),
+            (moved.Moved, moved.LeftAside));
+        Assert.Equal("theirs", await File.ReadAllTextAsync(theirs, token));
+    }
+
+    /// <summary>
+    /// A copy whose '.git' is a directory holding a <c>commondir</c> naming another repository's - which git reads first of any
+    /// repository, and which has it keep the objects, refs and packs in the repository it names, as a linked worktree's - is
+    /// refused at the copy's door
+    /// to git as one whose '.git' is a file: the copy is refused (13), a refusal of the run, naming it, with the remedy of
+    /// removing it, and nothing is written
+    /// or moved in the repository it names. Red where the door looked only at what the '.git' itself is: git ran there,
+    /// and the history sent landed in the other repository.
+    /// </summary>
+    [Fact]
+    public async Task ACopyWhoseGitDirectoryNamesACommonDirectory_IsRefusedAsACopy_NothingWrittenWhereItLeads()
+    {
+        using var temp = new TempDirectory();
+        using var theirs = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = place.Combine("copy");
+        var common = Path.Combine(copy, ".git", "commondir");
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+
+        await harness.RunGitAsync(theirs.Path, ["init", "--quiet", "."], token);
+        Directory.CreateDirectory(copy);
+        await harness.RunGitAsync(copy, ["init", "--quiet", "."], token);
+        await File.WriteAllTextAsync(common, Path.Combine(theirs.Path, ".git") + "\n", token);
+        var objects = Directory.GetFileSystemEntries(Path.Combine(theirs.Path, ".git", "objects"), "*", SearchOption.AllDirectories).Length;
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => SyncKit.Transport(harness).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+        var said = $"git was not run in '{copy}', whose repository is its '.git': '{common}' has git keep the copy's history in the "
+            + "repository it names, outside the copy. Remove what is there, then run again.";
+
+        Assert.Equal((HarnessExit.Refused, false, said), (refused.ExitCode, refused.Unmeasured, refused.Message));
+        Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
+        Assert.Equal(objects, Directory.GetFileSystemEntries(Path.Combine(theirs.Path, ".git", "objects"), "*", SearchOption.AllDirectories).Length);
+    }
+
+    /// <summary>
+    /// A copy whose '.git' directory holds a <c>commondir</c> leading nowhere but to that directory itself - naming it as a
+    /// leg's isolated run leaves it there (<see cref="AgentIsolation.ItsOwnDirectory"/>, made where the isolation holds the
+    /// place), or by its whole path - keeps its history where every sync makes it, so it passes the door to git, by the one
+    /// reading of where the file leads (<see cref="AgentIsolation.LeadsToItself(IFileSystem, string)"/>): the next sync
+    /// carries the tree's new commit into it and leaves the file as it was. Red where the door refused any file at that name,
+    /// as it once did: a copy a leg ran in isolated was refused at every later sync, its legs failed with a sentence that
+    /// was false.
+    /// </summary>
+    [Theory]
+    [InlineData("itself")]
+    [InlineData("whole")]
+    public async Task ACopyWhoseCommonDirectoryLeadsToItsOwnGitDirectory_AsAnIsolatedLegRunLeavesIt_IsSyncedAgain(string named)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, token);
+        var copy = SyncKit.CopyPath(temp);
+        var common = Path.Combine(copy, ".git", AgentIsolation.CommonDirectoryFile);
+        var holds = named == "itself" ? AgentIsolation.ItsOwnDirectory : Path.Combine(copy, ".git");
+
+        try
+        {
+            await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), token);
+            await File.WriteAllTextAsync(common, holds, token);
+            await File.WriteAllTextAsync(Path.Combine(temp.Path, "src", "c.c"), "c\n", token);
+            await harness.CommitAllAsync(temp.Path, "add c", token);
+
+            await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), token);
+
+            Assert.Equal(await HeadAsync(harness, temp.Path, token), await HeadAsync(harness, copy, token));
+            Assert.Equal("c\n", await GitAsync(harness, copy, token, "show", "HEAD:src/c.c"));
+            Assert.Equal(holds, await File.ReadAllTextAsync(common, token));
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>
+    /// A copy whose '.git' directory holds a <c>commondir</c> that leads nowhere it can be told - naming a link cycle, or a
+    /// path that leads nowhere for any process, or itself a link or a directory - leads elsewhere than the copy's own git
+    /// directory: it is refused at the door to git as one naming another repository, the copy refused (13) naming it with the
+    /// remedy of removing it, as the isolation reads the same file (<see cref="AgentIsolation.LeadsToItself(IFileSystem, string)"/>).
+    /// Red where a path leading nowhere escaped the reading as a file failure: the copy was unread, its legs unmeasured at
+    /// every later sync, and the remedy never said.
+    /// </summary>
+    /// <param name="how">What the file is or names: a link cycle, a path that leads nowhere, a link, a directory.</param>
+    [Theory]
+    [InlineData("cycle")]
+    [InlineData("nowhere")]
+    [InlineData("link")]
+    [InlineData("directory")]
+    public async Task ACopyWhoseCommonDirectoryLeadsNowhereItCanBeTold_IsRefusedAtTheDoorToGit_TheCopyRefusedWithTheRemedy(string how)
+    {
+        using var temp = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = place.Combine("copy");
+        var common = Path.Combine(copy, ".git", AgentIsolation.CommonDirectoryFile);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+
+        Directory.CreateDirectory(copy);
+        await harness.RunGitAsync(copy, ["init", "--quiet", "."], token);
+
+        switch (how)
+        {
+            case "link":
+                Directory.CreateDirectory(place.Combine("elsewhere"));
+                TestLinks.DirectoryLink(common, place.Combine("elsewhere"));
+                break;
+            case "directory":
+                Directory.CreateDirectory(common);
+                break;
+            default:
+                await File.WriteAllTextAsync(common, "loop\n", token);
+                break;
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => SyncKit.Transport(harness, new CommonDirectoryLooks(harness.FileSystem, how)).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+        var said = $"git was not run in '{copy}', whose repository is its '.git': '{common}' has git keep the copy's history in the "
+            + "repository it names, outside the copy. Remove what is there, then run again.";
+
+        Assert.Equal((HarnessExit.Refused, false, said), (refused.ExitCode, refused.Unmeasured, refused.Message));
+        Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
+    }
+
+    /// <summary>
+    /// A copy whose '.git' <c>commondir</c> could not be looked at - the device not ready - is the machine's failure, never
+    /// the copy's: the copy unread, its legs unmeasured, naming why and what to wait for. Red where the door read a look it
+    /// could not make as a file leading elsewhere: the legs failed, and the remedy of removing a file that may be sound.
+    /// </summary>
+    [Fact]
+    public async Task ACopyWhoseCommonDirectoryCouldNotBeLookedAt_IsUnread_ItsLegsUnmeasured()
+    {
+        using var temp = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = place.Combine("copy");
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+
+        Directory.CreateDirectory(copy);
+        await harness.RunGitAsync(copy, ["init", "--quiet", "."], token);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => SyncKit.Transport(harness, new CommonDirectoryLooks(harness.FileSystem, "unread")).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+
+        Assert.Equal(
+            (LegExit.InputsMoved, true, $"git was not run in '{copy}': what its '.git' is could not be looked at: The device is not ready. Run again once it can be read."),
+            (refused.ExitCode, refused.Unmeasured, refused.Message));
+        Assert.Equal(LegVerdict.Unmeasured, Verdicts.ForFailure(refused)?.Verdict);
+    }
+
+    /// <summary>
+    /// The machine's file system, but that a look at a '.git' directory's <c>commondir</c> fails where <paramref name="how"/> is
+    /// <c>unread</c> (the device not ready), and following the links to what it names - a path ending at <c>loop</c> -
+    /// meets a link cycle (<c>cycle</c>) or a path leading nowhere for any process (<c>nowhere</c>).
+    /// </summary>
+    private sealed class CommonDirectoryLooks(IFileSystem inner, string how) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string path)
+            => how == "unread" && path.EndsWith(Path.Combine(".git", AgentIsolation.CommonDirectoryFile), StringComparison.Ordinal) ? throw new IOException("The device is not ready.") : base.KindOf(path);
+
+        public override string ResolveLinks(string path)
+            => string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), "loop", StringComparison.Ordinal)
+                ? how switch
+                {
+                    "cycle" => throw new LinkCycleException(path, path),
+                    "nowhere" => throw new NoPathException($"'{path}' leads nowhere a process can reach"),
+                    _ => base.ResolveLinks(path),
+                }
+                : base.ResolveLinks(path);
+    }
+
+    /// <summary>
+    /// A linked worktree, git keeping its own outside it, given only a HEAD to move: as a copy, it is refused at its door to
+    /// git - its HEAD left where it was, the copy refused (13), a refusal of the run, naming its '.git' with the remedy - and
+    /// through the git client alone,
+    /// which is given a repository, its HEAD is moved; either way nothing is removed where git keeps it: nothing of this
+    /// tool's is kept outside a copy, so nothing there is its to remove. Red where the copy's HEAD was moved in a repository
+    /// that is not the copy's, and where the take asked to remove what git keeps outside, held from the copy's root, which it
+    /// is not below.
+    /// </summary>
+    [Theory]
+    [InlineData("copy")]
+    [InlineData("repository")]
+    public async Task ALinkedWorktreeGivenOnlyAHeadToMove_IsRefusedAsACopy_AndNothingRemovedWhereGitKeepsItOutside(string given)
+    {
+        using var temp = new TempDirectory();
+        using var theirs = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = place.Combine("copy");
+        var git = Path.Combine(copy, ".git");
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+
+        await harness.RunGitAsync(theirs.Path, ["clone", "--quiet", temp.Path, "."], token);
+        await harness.RunGitAsync(theirs.Path, ["worktree", "add", "--quiet", "-b", "linked", copy, "HEAD~1"], token);
+
+        var before = await HeadAsync(harness, copy, token);
+        var kept = Path.GetFullPath(Path.Combine(copy, (await GitAsync(harness, copy, token, "rev-parse", "--git-path", "dssharness-incoming")).Trim()));
+        var earlier = Path.Combine(kept, "earlier.pack");
+        Directory.CreateDirectory(kept);
+        await File.WriteAllTextAsync(earlier, "earlier", token);
+
+        if (given == "copy")
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(
+                () => SyncKit.Transport(harness).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+            var said = $"git was not run in '{copy}', whose repository is its '.git': Could not find a part of the path '{git}': '{git}' is "
+                + "no directory. Remove what is there, then run again.";
+
+            Assert.Equal((HarnessExit.Refused, false, said), (refused.ExitCode, refused.Unmeasured, refused.Message));
+            Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
+            Assert.Equal(before, await HeadAsync(harness, copy, token));
+        }
+        else
+        {
+            var moved = await harness.GitClient.TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token);
+
+            Assert.Equal((true, (string?)null), (moved.Moved, moved.LeftAside));
+            Assert.Equal(wanted.Commit, await HeadAsync(harness, copy, token));
+        }
+
+        Assert.Equal("earlier", await File.ReadAllTextAsync(earlier, token));
     }
 
     /// <summary>
@@ -713,7 +1079,7 @@ public sealed class SyncHistoryTests
         Assert.True(GitObjectId.IsWhole(new string('0', 64)));
 
         async Task RefusedAsync(Func<Task> asked)
-            => Assert.Equal(HarnessExit.UsageError, (await Assert.ThrowsAsync<HarnessException>(asked)).ExitCode);
+            => Assert.Equal(HarnessExit.HostUnavailable, (await Assert.ThrowsAsync<HarnessException>(asked)).ExitCode);
 
         await RefusedAsync(() => harness.GitClient.ReceiveHistoryAsync(temp.Path, name, 0, [1], token));
         await RefusedAsync(() => harness.GitClient.ReadHistoryAsync(temp.Path, new GitHistoryWanted(name, false, "sha1", []), token));
@@ -748,12 +1114,13 @@ public sealed class SyncHistoryTests
         var unknown = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, "everything", "sha1"), token);
         var noCommit = await CliRunner.RunAsync(Ask(SyncServe.TakeHistory, SyncServe.Nothing, SyncServe.Nothing), token);
         var noName = await CliRunner.RunAsync(Ask(SyncServe.TakeHistory, SyncServe.Nothing, SyncServe.Nothing, "HEAD", GitHistoryWanted.HeadOnly, "sha1"), token);
-        var noOffset = await CliRunner.RunAsync(Ask(SyncServe.HistoryPiece, other, "start", Convert.ToBase64String([1])), token);
+        var noOffset = await CliRunner.RunAsync(Ask(SyncServe.HistoryPiece, other, "start", FileContentHash.Of([1]), Convert.ToBase64String([1])), token);
+        var noHash = await CliRunner.RunAsync(Ask(SyncServe.HistoryPiece, other, "0", Convert.ToBase64String([1])), token);
         var noFormat = await CliRunner.RunAsync(Ask(SyncServe.InitRepository, "--template=/elsewhere"), token);
 
-        foreach (var refused in new[] { short_, unknown, noCommit, noName, noOffset, noFormat })
+        foreach (var refused in new[] { short_, unknown, noCommit, noName, noOffset, noHash, noFormat })
         {
-            Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+            Assert.Equal(HarnessExit.HostUnavailable, refused.ExitCode);
             Assert.Contains("The two ends are different builds.", refused.StandardError, StringComparison.Ordinal);
         }
 
@@ -761,6 +1128,11 @@ public sealed class SyncHistoryTests
         Assert.Contains("was given no commit to take", noCommit.StandardError, StringComparison.Ordinal);
         Assert.Contains("'HEAD' is not the whole name of a git object", noName.StandardError, StringComparison.Ordinal);
         Assert.Contains("'start' is not how many bytes of a pack came before a piece of it", noOffset.StandardError, StringComparison.Ordinal);
+        Assert.Contains(
+            "The piece of a pack of history to keep arrived in a shape this build cannot read: 3 argument(s) after the copy's root, where a piece is "
+                + "its pack's name, the bytes before it, its hash and its content.",
+            noHash.StandardError,
+            StringComparison.Ordinal);
         Assert.Contains("'--template=/elsewhere' is not how a git repository names its objects", noFormat.StandardError, StringComparison.Ordinal);
         Assert.Equal(head, await HeadAsync(harness, temp.Path, token));
 
@@ -997,6 +1369,12 @@ public sealed class SyncHistoryTests
                 Assert.Equal(new FileInfo(pack).Length, counted);
                 Assert.True(File.Exists(kept + ".owner.json"));
                 Assert.Contains($"\"processId\": {Environment.ProcessId}", await File.ReadAllTextAsync(kept + ".owner.json", token), StringComparison.Ordinal);
+
+                // Read as the release before this one reads it, strictly; the system of its process kept beside it.
+                var owner = ReleasedRecordsTests.ReadBy072<HistoryOwnerOf072>(kept + ".owner.json");
+                Assert.Equal(
+                    harness.Identity.CurrentSystem,
+                    RecordedSystems.Read(harness.FileSystem, kept + ".owner.json").Of(new DssHarness.Core.Sync.HistoryPacks.Owner(owner.Machine, owner.ProcessId, owner.ProcessStamp)));
                 Assert.Equal(await HeadAsync(harness, temp.Path, token), await HeadAsync(harness, first, token));
                 Assert.Equal(await HeadAsync(harness, temp.Path, token), await HeadAsync(harness, second, token));
 
@@ -1106,7 +1484,7 @@ public sealed class SyncHistoryTests
     /// What a sync that was killed left packed in the tree's git directory is removed by the next reading that packs,
     /// with the record that it was that process's: nothing else ever would. What a process still running holds is left,
     /// as is what another machine recorded, which cannot be asked, and what a record that cannot be read names, which is
-    /// said.
+    /// said - and what a record names whose systems file beside it does not read, said naming that file.
     /// </summary>
     [Fact]
     public async Task WhatAKilledSyncLeftPacked_IsRemovedByTheNextReadingThatPacks_AndALiveProcesssIsLeft()
@@ -1141,6 +1519,8 @@ public sealed class SyncHistoryTests
         var live = Left("live", "{ \"machine\": \"here\", \"processId\": 8 }");
         var away = Left("away", "{ \"machine\": \"elsewhere\", \"processId\": 7 }");
         var torn = Left("torn", "{ \"machine\": ");
+        var sided = Left("sided", "{ \"machine\": \"here\", \"processId\": 7, \"processStamp\": \"seven\" }");
+        File.WriteAllText(sided + ".owner.json.systems", "not json");
 
         try
         {
@@ -1149,7 +1529,7 @@ public sealed class SyncHistoryTests
             Assert.False(Directory.Exists(dead));
             Assert.False(File.Exists(dead + ".owner.json"));
 
-            foreach (var kept in new[] { live, away, torn })
+            foreach (var kept in new[] { live, away, torn, sided })
             {
                 Assert.True(File.Exists(Path.Combine(kept, "history-left.pack")), kept);
                 Assert.True(File.Exists(kept + ".owner.json"), kept);
@@ -1160,8 +1540,18 @@ public sealed class SyncHistoryTests
                 harness.StandardError.ToString(),
                 StringComparison.Ordinal);
 
+            // The systems file beside a record that reads is named itself, with what removing it does, never as the record.
+            Assert.Contains(
+                $"'{sided}.owner.json.systems', beside '{sided}.owner.json', does not read as this build writes it:",
+                harness.StandardError.ToString(),
+                StringComparison.Ordinal);
+            Assert.Contains(
+                $"{BesideRecord.Removing(RecordedSystems.Kind)} The packs '{sided}.owner.json' records, which an earlier sync left in '{own}', were left.",
+                harness.StandardError.ToString(),
+                StringComparison.Ordinal);
+
             // Its own is gone with its reading, and the record of it named this process.
-            Assert.Equal(3, Directory.GetDirectories(own, "dssharness-history-*").Length);
+            Assert.Equal(4, Directory.GetDirectories(own, "dssharness-history-*").Length);
             Assert.Equal(await HeadAsync(harness, temp.Path, token), await HeadAsync(harness, copy, token));
         }
         finally
@@ -1227,6 +1617,223 @@ public sealed class SyncHistoryTests
         Assert.Equal(own, Own());
         Assert.Equal(wanted.Commit, await HeadAsync(harness, bare.Path, token));
         Assert.True((await harness.GitClient.RunAsync(bare.Path, ["fsck", "--connectivity-only"], cancellationToken: token)).Succeeded);
+    }
+
+    /// <summary>
+    /// Every file the git client acts on itself in carrying a history is acted on through the file system, never around
+    /// it: the directory a pack is made in, the file git's pack is written into as git writes it, and that file named by
+    /// what it holds; the place its pieces are kept cleared for the first,
+    /// held from the copy's root, and each piece kept in its directory of pieces held so; those pieces held again and joined
+    /// into the pack through its directory held, the pack looked for before git is started to take it, then the place
+    /// among the repository's own made, each part looked for, what an earlier take left
+    /// in its place removed and the part put there, in that order; and the record of where history stops written through
+    /// its directory held by the file system. Red where any of them goes around it (GitClient.PackHistoryAsync,
+    /// ReceiveHistoryAsync, PlaceAsync - its first look and its parts' alike - PutAmongAsync, WriteShallow).
+    /// </summary>
+    [Fact]
+    public async Task EveryFileTheGitClientActsOnInCarryingAHistory_IsActedOnThroughTheFileSystem()
+    {
+        using var temp = new TempDirectory();
+        using var bare = new TempDirectory();
+        using var scratch = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var packed = new GitClientTests.RecordsScratch(harness.FileSystem, scratch.Path);
+        var taken = new GitClientTests.RecordsScratch(harness.FileSystem, bare.Path);
+        var packing = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), fileSystem: packed, localVariables: harness.LocalVariables);
+        var taking = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), fileSystem: taken, localVariables: harness.LocalVariables);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        await harness.RunGitAsync(bare.Path, ["init", "--quiet", "."], token);
+
+        var pack = await packing.PackHistoryAsync(temp.Path, wanted, null, scratch.Combine("out"), token);
+        var bytes = await File.ReadAllBytesAsync(pack.File, token);
+        var incoming = ".git/dssharness-incoming";
+        var kept = $"{incoming}/{pack.Name}";
+        var own = $".git/objects/pack/pack-{pack.Name}";
+
+        Assert.Equal(new FileInfo(pack.File).Length, pack.Bytes);
+        Assert.Superset(
+            new HashSet<(string, string)> { ("CreateDirectory", "out"), ("OpenToWrite", "out/history.pack.writing"), ("ReplaceFileAsync", $"out/history-{pack.Name}.pack") },
+            packed.Done);
+
+        await taking.ReceiveHistoryAsync(bare.Path, pack.Name, 0, bytes[..1], token);
+        await taking.ReceiveHistoryAsync(bare.Path, pack.Name, 1, bytes[1..], token);
+
+        Assert.Superset(new HashSet<(string, string)> { ("Hold", ".git"), ("Hold", kept) }, taken.Done);
+        Assert.DoesNotContain(taken.Done, done => done.Done is "OpenForAppend" or "CreateDirectory" or "FileExists");
+
+        taken.Done.Clear();
+        taken.InOrder.Clear();
+        var moved = await taking.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token);
+
+        Assert.True(moved.Moved);
+
+        // The pack looked for where it was kept before git is started, then the place among the repository's own made and
+        // each part looked for as it is put there - the pack among them: two looks at the pack, told apart by their order.
+        (string, string)[] placing =
+        [
+            ("FileExists", kept + ".pack"),
+            ("CreateDirectory", ".git/objects/pack"),
+            ("FileExists", kept + ".idx"),
+            ("FileExists", kept + ".rev"),
+            ("FileExists", kept + ".pack"),
+        ];
+        Assert.Equal(placing, taken.InOrder.Where(done => placing.Contains(done)));
+        Assert.Superset(
+            new HashSet<(string, string)>
+            {
+                ("FileExists", kept + ".pack"),
+                ("CreateDirectory", ".git/objects/pack"),
+                ("FileExists", own + ".idx"),
+                ("FileExists", kept + ".idx"),
+                ("DeleteFile", own + ".idx"),
+                ("ReplaceFileAsync", own + ".idx"),
+                ("DeleteFile", own + ".pack"),
+                ("ReplaceFileAsync", own + ".pack"),
+                ("Hold", ".git"),
+                ("Hold", kept),
+                ("Hold", incoming),
+            },
+            taken.Done);
+        Assert.DoesNotContain(("DeleteDirectory", incoming), taken.Done);
+
+        // The whole history taken after, nothing records where it stops: the record removed.
+        var whole = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: true, token);
+        var all = await harness.GitClient.PackHistoryAsync(temp.Path, whole, null, scratch.Combine("all"), token);
+        await taking.ReceiveHistoryAsync(bare.Path, all.Name, 0, await File.ReadAllBytesAsync(all.File, token), token);
+        await taking.TakeHistoryAsync(bare.Path, new GitHistoryTaken(whole, all.Name, null), token);
+
+        Assert.False(File.Exists(Path.Combine(bare.Path, ".git", "shallow")));
+    }
+
+    /// <summary>
+    /// The record of where history stops is written as every file git guards with a lock whose bytes the tool made is, by
+    /// git's own protocol through its directory held (GitLockFile): its staging written beside it and renamed to its lock,
+    /// the lock renamed over it - and, once nothing records where history stops, the record removed under the lock and the
+    /// lock let go - each through the directory the file system holds, and nothing of the write's own left beside it. Red
+    /// where the record is written by its path, past git's lock, around the held directory, or its staging, lock or record
+    /// is left (GitClient.WriteShallow, GitLockFile.Put).
+    /// </summary>
+    [Fact]
+    public async Task WhereHistoryStops_IsWrittenByGitsLockProtocol_ThroughItsDirectoryHeld()
+    {
+        using var temp = new TempDirectory();
+        using var bare = new TempDirectory();
+        using var scratch = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var acts = new ActsOn("shallow");
+        var taking = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), fileSystem: new HeldThrough(harness.FileSystem, acts), localVariables: harness.LocalVariables);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        var pack = await harness.GitClient.PackHistoryAsync(temp.Path, wanted, null, scratch.Combine("one"), token);
+        var git = Path.Combine(bare.Path, ".git");
+        await harness.RunGitAsync(bare.Path, ["init", "--quiet", "."], token);
+
+        await taking.ReceiveHistoryAsync(bare.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, token), token);
+        await taking.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token);
+
+        Assert.Equal(
+            [
+                "rename shallow.harness-sync shallow.lock replace:False",
+                "rename shallow.lock shallow replace:True",
+                "remove shallow.harness-sync.taken",
+            ],
+            acts.Done);
+        Assert.Equal(wanted.Commit + "\n", await File.ReadAllTextAsync(Path.Combine(git, "shallow"), token));
+        Assert.Equal(["shallow"], Directory.EnumerateFiles(git, "shallow*").Select(Path.GetFileName));
+
+        acts.Done.Clear();
+        var whole = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: true, token);
+        var all = await harness.GitClient.PackHistoryAsync(temp.Path, whole, null, scratch.Combine("all"), token);
+        await taking.ReceiveHistoryAsync(bare.Path, all.Name, 0, await File.ReadAllBytesAsync(all.File, token), token);
+        await taking.TakeHistoryAsync(bare.Path, new GitHistoryTaken(whole, all.Name, null), token);
+
+        Assert.Equal(
+            [
+                "rename shallow.harness-sync shallow.lock replace:False",
+                "remove shallow",
+                "remove shallow.lock",
+                "remove shallow.harness-sync.taken",
+            ],
+            acts.Done);
+        Assert.Empty(Directory.EnumerateFiles(git, "shallow*"));
+    }
+
+    /// <summary>
+    /// A take ended where it stood between renaming the staging of where history stops to its lock and the lock over it - its
+    /// process killed, as a dropped connection kills a host's tool - stops no take after it: the lock it left is proved its
+    /// own by the record it wrote first, and the next take lets it go and writes the record; left, every sync after was
+    /// refused, taking it for a git's at work there, until somebody removed it by hand. Red where the record is not written,
+    /// or the next take does not read it (GitLockFile.Put, GitLockFile.LetGoOwnLeft).
+    /// </summary>
+    [Fact]
+    public async Task ATakeEndedBetweenTheRenamesOfWhereHistoryStops_LeavesALockTheNextTakeLetsGo()
+    {
+        using var temp = new TempDirectory();
+        using var bare = new TempDirectory();
+        using var scratch = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        var pack = await harness.GitClient.PackHistoryAsync(temp.Path, wanted, null, scratch.Path, token);
+        var shallow = Path.Combine(bare.Path, ".git", "shallow");
+        var ended = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), fileSystem: new HeldThrough(harness.FileSystem, new FailingRename("shallow.lock", () => new StoppedException())), localVariables: harness.LocalVariables);
+        await harness.RunGitAsync(bare.Path, ["init", "--quiet", "."], token);
+        await ended.ReceiveHistoryAsync(bare.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, token), token);
+
+        await Assert.ThrowsAsync<StoppedException>(() => ended.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token));
+
+        Assert.True(File.Exists(shallow + ".lock"));
+        Assert.True(File.Exists(shallow + ".harness-sync.taken"));
+
+        await harness.GitClient.ReceiveHistoryAsync(bare.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, token), token);
+        await harness.GitClient.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token);
+
+        Assert.Equal(wanted.Commit + "\n", await File.ReadAllTextAsync(shallow, token));
+        Assert.Equal(["shallow"], Directory.EnumerateFiles(Path.GetDirectoryName(shallow)!, "shallow*").Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A rename of the lock over where history stops the system refuses fails the take in its words, and lets go the lock it
+    /// took and its record, so no git meets a lock nothing holds; one that cannot be let go either is said beside why the
+    /// take failed, never in its place - the lock and its record left, the next take's to let go. Red where a removal's
+    /// failure takes the place of the first, or the lock is left unsaid (GitLockFile.Put).
+    /// </summary>
+    /// <param name="lockRemovable">Whether the lock the take took can be removed.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARenameOverWhereHistoryStopsRefused_SaysWhy_AndLetsGoTheLockItTook_OrSaysItLeftIt(bool lockRemovable)
+    {
+        using var temp = new TempDirectory();
+        using var bare = new TempDirectory();
+        using var scratch = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        var pack = await harness.GitClient.PackHistoryAsync(temp.Path, wanted, null, scratch.Path, token);
+        var shallow = Path.Combine(bare.Path, ".git", "shallow");
+        var native = new FailingRename("shallow.lock", () => new IOException("the system refused the rename"), lockRemovable ? null : "shallow.lock");
+        var taking = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), fileSystem: new HeldThrough(harness.FileSystem, native), localVariables: harness.LocalVariables);
+        await harness.RunGitAsync(bare.Path, ["init", "--quiet", "."], token);
+        await taking.ReceiveHistoryAsync(bare.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, token), token);
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(() => taking.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token));
+
+        Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
+        Assert.Equal(
+            $"Could not write '{shallow}', where git records where history stops: the system refused the rename."
+            + (lockRemovable
+                ? string.Empty
+                : $" '{shallow}.lock', which this write took, could not be let go either (the lock is held); its record beside it proves it "
+                    + "this tool's, and the next write there lets it go."),
+            failed.Message);
+        string[] left = lockRemovable ? [] : ["shallow.harness-sync.taken", "shallow.lock"];
+
+        Assert.Equal(
+            left,
+            Directory.EnumerateFiles(Path.GetDirectoryName(shallow)!, "shallow*").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Null(await harness.GitClient.ResolveCommitAsync(bare.Path, "HEAD", token));
     }
 
     /// <summary>
@@ -1452,8 +2059,8 @@ public sealed class SyncHistoryTests
 
     /// <summary>
     /// A lock on the record of where history stops that some git holds, or left, is not written past: the take fails
-    /// naming it and what to do, the lock is as it was, and HEAD stays where it was. One this tool's own write made and
-    /// could not finish under is removed, never left to be taken for another git's.
+    /// naming it and what to do, the lock is as it was, nothing of the take's own write is left, and HEAD stays where it
+    /// was; the lock is looked for through the directory the file system holds (GitClient.WriteShallow, GitLockFile.Put).
     /// </summary>
     [Fact]
     public async Task ALockOnWhereHistoryStops_IsNeverWrittenPast_AndThisToolsOwnIsNeverLeftBehind()
@@ -1466,13 +2073,15 @@ public sealed class SyncHistoryTests
         var wanted = (await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token))!;
         var pack = await harness.GitClient.PackHistoryAsync(temp.Path, wanted, null, scratch.Path, token);
         var shallow = Path.Combine(bare.Path, ".git", "shallow");
+        var looked = new GitClientTests.RecordsScratch(harness.FileSystem, bare.Path);
+        var taking = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), fileSystem: looked, localVariables: harness.LocalVariables);
 
         async Task<HarnessException> TakeFailsAsync()
         {
-            await harness.GitClient.ReceiveHistoryAsync(bare.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, token), token);
+            await taking.ReceiveHistoryAsync(bare.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, token), token);
 
             return await Assert.ThrowsAsync<HarnessException>(
-                () => harness.GitClient.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token));
+                () => taking.TakeHistoryAsync(bare.Path, new GitHistoryTaken(wanted, pack.Name, null), token));
         }
 
         await harness.RunGitAsync(bare.Path, ["init", "--quiet", "."], token);
@@ -1480,35 +2089,16 @@ public sealed class SyncHistoryTests
 
         var locked = await TakeFailsAsync();
 
-        Assert.Contains($"'{shallow}.lock' is there", locked.Message, StringComparison.Ordinal);
-        Assert.Contains("Once no git runs there, remove it and sync again.", locked.Message, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.FileFailed, locked.ExitCode);
+        Assert.Equal(
+            $"Could not write '{shallow}', where git records where history stops: '{shallow}.lock' is there - a git that may still run "
+            + $"there holds the record's lock - and git's own protocol writes nothing past it. Once no git runs in '{bare.Path}', remove "
+            + $"'{shallow}.lock' and run again.",
+            locked.Message);
         Assert.Equal("another git's", await File.ReadAllTextAsync(shallow + ".lock", token));
+        Assert.Equal(["shallow.lock"], Directory.EnumerateFiles(Path.GetDirectoryName(shallow)!, "shallow*").Select(Path.GetFileName));
         Assert.Null(await harness.GitClient.ResolveCommitAsync(bare.Path, "HEAD", token));
-
-        File.Delete(shallow + ".lock");
-
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        // Where the record itself cannot be replaced - Windows replaces no file marked read-only - the lock this write
-        // made goes with the failure.
-        await File.WriteAllTextAsync(shallow, string.Empty, token);
-        File.SetAttributes(shallow, FileAttributes.ReadOnly);
-
-        try
-        {
-            var unwritten = await TakeFailsAsync();
-
-            Assert.Contains($"Could not write '{shallow}'", unwritten.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain("is there, which a git at work", unwritten.Message, StringComparison.Ordinal);
-            Assert.False(File.Exists(shallow + ".lock"));
-        }
-        finally
-        {
-            File.SetAttributes(shallow, FileAttributes.Normal);
-        }
+        Assert.Contains(("Hold", ".git"), looked.Done);
     }
 
     /// <summary>
@@ -1562,11 +2152,15 @@ public sealed class SyncHistoryTests
     }
 
     /// <summary>
-    /// A copy that is a linked worktree of somebody's repository has its own HEAD moved, and nothing of the repository
-    /// it belongs to: the main worktree's HEAD, and the branch the linked one was on, name what they named.
+    /// A copy that is a linked worktree of somebody's repository - its '.git' a file naming where git keeps its history,
+    /// outside it - is refused at its door to git, before the sync writes anything: the copy refused (13), a refusal of the
+    /// run, naming its '.git' with the
+    /// remedy, and nothing of it, or of the repository it belongs to, moves - its files and HEAD, the main worktree's HEAD
+    /// and the branch the linked one is on name what they named, and nothing is kept where git keeps that worktree's own.
+    /// Red where the sync took it and moved its HEAD, its index and its packs in that other repository.
     /// </summary>
     [Fact]
-    public async Task ACopyThatIsALinkedWorktree_HasItsOwnHeadMoved_AndNothingOfTheRepositoryItBelongsTo()
+    public async Task ACopyThatIsALinkedWorktree_IsRefusedBeforeAnythingIsWritten_AndNothingOfItOrTheRepositoryItBelongsToMoves()
     {
         using var temp = new TempDirectory();
         using var theirs = new TempDirectory();
@@ -1581,18 +2175,26 @@ public sealed class SyncHistoryTests
 
             var main = await HeadAsync(harness, theirs.Path, token);
             var on = (await GitAsync(harness, theirs.Path, token, "symbolic-ref", "--short", "HEAD")).Trim();
+            var git = Path.Combine(copy, ".git");
 
             await File.WriteAllTextAsync(Path.Combine(temp.Path, "src", "c.c"), "c\n", token);
             await harness.CommitAllAsync(temp.Path, "add c", token);
 
-            await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(Adopt: ["local"]), token);
+            var refused = await Assert.ThrowsAsync<HarnessException>(
+                () => service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(Adopt: ["local"]), token));
+            var said = $"git was not run in '{copy}', whose repository is its '.git': Could not find a part of the path '{git}': '{git}' is "
+                + "no directory. Remove what is there, then run again.";
 
-            Assert.Equal(await HeadAsync(harness, temp.Path, token), await HeadAsync(harness, copy, token));
+            Assert.Equal((HarnessExit.Refused, false, said), (refused.ExitCode, refused.Unmeasured, refused.Message));
+            Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
+            Assert.Equal(main, await HeadAsync(harness, copy, token));
+            Assert.False(File.Exists(Path.Combine(copy, "src", "c.c")));
+            Assert.False(File.Exists(Path.Combine(copy, HarnessLayout.DirectoryName, LocalSyncTransport.MarkerFileName)));
             Assert.Equal(main, await HeadAsync(harness, theirs.Path, token));
             Assert.Equal(on, (await GitAsync(harness, theirs.Path, token, "symbolic-ref", "--short", "HEAD")).Trim());
             Assert.Equal(main, await harness.GitClient.ResolveCommitAsync(theirs.Path, "linked", token));
 
-            // What was kept aside for it was kept where git keeps that worktree's own, and is gone.
+            // Nothing was kept aside for it where git keeps that worktree's own.
             var kept = (await GitAsync(harness, copy, token, "rev-parse", "--git-path", "dssharness-incoming")).Trim();
 
             Assert.False(Directory.Exists(Path.GetFullPath(Path.Combine(copy, kept))));
@@ -1726,6 +2328,38 @@ public sealed class SyncHistoryTests
     }
 
     /// <summary>
+    /// The history packed for a copy is read back through the file system the sync is given, as every file it reads is:
+    /// where it cannot be read back there, the sync stops saying from where, as any file it could not read stops it, and
+    /// nothing of it is sent.
+    /// </summary>
+    [Fact]
+    public async Task APackThatCannotBeReadBack_IsReadThroughTheFileSystemTheSyncIsGiven_AndStopsItSayingFromWhere()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var files = new PackUnread(harness.FileSystem);
+        var service = SyncKit.Service(harness, fileSystem: files);
+        var copy = SyncKit.CopyPath(temp);
+        var transport = new RecordingTransport(SyncKit.Transport(harness));
+
+        try
+        {
+            var failed = await Assert.ThrowsAsync<HarnessException>(() => service.SyncAsync(temp.Path, transport, copy, new SyncOptions(), token));
+
+            Assert.Equal((LegExit.InputsMoved, true), (failed.ExitCode, failed.Unmeasured));
+            Assert.Equal(
+                $"{transport.Host}: the history packed for '{copy}' could not be read back from '{files.Refused}': {PackUnread.Why} Run again once it can be read.",
+                failed.Message);
+            Assert.Empty(transport.HistorySent);
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>
     /// A directory a sync has not been told to take over is refused saying, with what else taking it over replaces,
     /// that its git HEAD is moved to this tree's commit - in the short form too, where nothing would be deleted - and a
     /// dry run of it moves nothing.
@@ -1830,6 +2464,7 @@ public sealed class SyncHistoryTests
         }
     }
 
+
     /// <summary>A file system that does what the one it wraps does, and holds every directory it was asked to remove.</summary>
     private sealed class RemovalsSeen(DssHarness.Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
     {
@@ -1842,8 +2477,82 @@ public sealed class SyncHistoryTests
         }
     }
 
+    /// <summary>A file system that does what the one it wraps does, but read back a pack packed for a copy.</summary>
+    private sealed class PackUnread(DssHarness.Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What it says of a pack it is asked to read back, whole.</summary>
+        public const string Why = "the disk went away.";
+
+        /// <summary>The pack it would not read back, as it was asked for.</summary>
+        public string? Refused { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            if (!path.EndsWith(".pack", StringComparison.Ordinal)
+                || !(Path.GetFileName(Path.GetDirectoryName(path)) ?? string.Empty).StartsWith("dssharness-history-", StringComparison.Ordinal))
+            {
+                return base.OpenRead(path);
+            }
+
+            Refused = path;
+            throw new IOException(Why);
+        }
+    }
+
     private static async Task<string?> HeadAsync(HarnessFactory harness, string directory, CancellationToken cancellationToken)
         => await harness.GitClient.ResolveCommitAsync(directory, "HEAD", cancellationToken);
+
+    /// <summary>
+    /// A copy whose '.git' the machine could not look at - a stale handle on a mounted copy, a denied look - is the
+    /// machine's failure at the copy's door to git, whichever git command was to run: named with the copy, the work
+    /// unmeasured (3), and no git command run. Red where the look's failure escaped raw, read as a defect in this tool
+    /// (70) and the leg poisoned.
+    /// </summary>
+    /// <param name="asked">What was asked of the copy: to index, to take a history, or to say what it holds.</param>
+    [Theory]
+    [InlineData("index")]
+    [InlineData("take")]
+    [InlineData("inspect")]
+    public async Task ACopyWhoseGitCouldNotBeLookedAt_IsTheMachinesFailure_NamedAndUnmeasured(string asked)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, token);
+        var copy = SyncKit.CopyPath(temp);
+
+        try
+        {
+            Assert.True((await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), token)).Verified);
+
+            var git = Path.Combine(copy, ".git");
+            var transport = SyncKit.Transport(harness, new LookRaising(harness.FileSystem, git, new IOException("The handle is stale.")));
+            var head = await HeadAsync(harness, copy, token);
+
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => asked switch
+            {
+                "index" => transport.IndexAsync(copy, ["src/a.c"], token),
+                "take" => transport.TakeHistoryAsync(copy, new GitHistoryTaken(new GitHistoryWanted(head, Whole: false, GitHistoryWanted.DefaultObjectFormat, []), null, null), token),
+                _ => transport.InspectAsync(copy, null, token),
+            });
+
+            Assert.Equal(
+                (LegExit.InputsMoved, true, $"git was not run in '{copy}': what its '.git' is could not be looked at: The handle is stale. Run again once it can be read."),
+                (refused.ExitCode, refused.Unmeasured, refused.Message));
+            Assert.Equal(head, await HeadAsync(harness, copy, token));
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>A file system whose look at what stands at <paramref name="at"/> raises <paramref name="raised"/>.</summary>
+    private sealed class LookRaising(IFileSystem inner, string at, Exception raised) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string path) => string.Equals(path, at, StringComparison.Ordinal) ? throw raised : base.KindOf(path);
+
+        public override PathKind KindOf(string path, bool linkKind) => string.Equals(path, at, StringComparison.Ordinal) ? throw raised : base.KindOf(path, linkKind);
+    }
 
     private static async Task<string> GitAsync(HarnessFactory harness, string directory, CancellationToken cancellationToken, params string[] arguments)
         => (await harness.RunGitAsync(directory, arguments, cancellationToken)).StandardOutput;
@@ -1866,4 +2575,7 @@ public sealed class SyncHistoryTests
 
         return (harness, SyncKit.Service(harness));
     }
+
+    /// <summary>The owner of a directory of history packs as 0.7.2 reads it.</summary>
+    private sealed record HistoryOwnerOf072(string Machine, int ProcessId, string? ProcessStamp = null);
 }

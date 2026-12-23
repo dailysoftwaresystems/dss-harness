@@ -2,6 +2,7 @@ using System.Text.Json;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 
@@ -16,6 +17,9 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class DotnetTestEndToEndTests
 {
+    /// <summary>The system the legs of these tests run on: this machine's, as each leg declares it.</summary>
+    private static readonly string LegsSystem = new HostPlatform().PlatformKey;
+
     /// <summary>
     /// A project: its tests pass where the assembly of the configuration and directory <c>dotnet test</c> chose is there,
     /// saying which it is and whether the leg's own MSBuild property and environment reached it too, and each build of it
@@ -171,7 +175,7 @@ public sealed class DotnetTestEndToEndTests
                     CacheVars = { ["Marked"] = "yes" },
                     Env = { ["Flavor"] = "built" },
                     BuildOutputs = [$"bin/App/{BuildOutput.ConfigDirectoryPlaceholder}/App.dll"],
-                    Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false), "--results-directory", "{resultsDir}"]),
+                    Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false, LegsSystem), "--results-directory", "{resultsDir}"]),
                 },
             },
         };
@@ -314,7 +318,7 @@ public sealed class DotnetTestEndToEndTests
             Processor = harness.Platform.Processor,
             Project = "main",
             Config = build,
-            Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false), .. more], variables),
+            Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false, LegsSystem), .. more], variables),
         };
 
         string Made(string leg, string directory)
@@ -448,7 +452,7 @@ public sealed class DotnetTestEndToEndTests
             Project = "main",
             Config = "shipped",
             Test = Testing(
-                ["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false)],
+                ["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false, LegsSystem)],
                 ("STANDSIN", "true"),
                 ("RUNSOWN", own)),
         };
@@ -482,6 +486,66 @@ public sealed class DotnetTestEndToEndTests
                 + "test task of the SDK's or of Microsoft.Testing.Platform's: a project or a file it imports defines VSTest or "
                 + "InvokeTestingPlatform, or names another in InnerVSTestTargets, so nothing says which tests it ran; remove it there",
                 leg.GetProperty("detail").GetString());
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// A solution that declares no buildOutputs is held to the assembly the SDK itself says each of its projects' builds put in
+    /// place, asked of no project again: one with a list of frameworks, one whose assembly has another name than its file, on a
+    /// debug and a release leg alike; and one that puts none in place, whose path the SDK names all the same, is not missed.
+    /// </summary>
+    [Fact]
+    public async Task ASolutionThatDeclaresNoOutputs_IsHeldToWhatTheSdkSaysItsBuildMade()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real .NET build", "dotnet");
+
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        using var clock = new ClockWatch();
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration { DotnetConfiguration = "Debug" }, ["shipped"] = new BuildConfiguration { DotnetConfiguration = "Release" } },
+            Projects = { new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.slnx" } },
+        };
+
+        foreach (var name in new[] { "debug", "shipped" })
+        {
+            config.Legs[name] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = name };
+        }
+
+        await harness.InitializeHarnessAsync(temp.Path, token, config);
+        temp.WriteFile("App.slnx", "<Solution><Project Path=\"src/A/A.csproj\" /><Project Path=\"src/Each/Each.csproj\" /><Project Path=\"src/None/None.csproj\" /></Solution>\n");
+
+        foreach (var (name, project) in new[]
+        {
+            ("A", Project.Replace("<UseAppHost>", "<AssemblyName>Other.Name</AssemblyName><UseAppHost>", StringComparison.Ordinal)),
+            ("Each", Outer),
+            ("None", Project.Replace("<UseAppHost>", "<CopyBuildOutputToOutputDirectory>false</CopyBuildOutputToOutputDirectory><UseAppHost>", StringComparison.Ordinal)),
+        })
+        {
+            temp.WriteFile(Path.Combine("src", name, $"{name}.csproj"), project);
+            temp.WriteFile(Path.Combine("src", name, $"{name}.cs"), $"public static class {name} {{ }}\n");
+        }
+
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "a solution that declares nothing", token);
+
+        try
+        {
+            var built = await CliRunner.RunAsync(["build", "--json", "-C", temp.Path], token);
+
+            Assert.True(built.ExitCode == HarnessExit.Success, built.StandardError + built.StandardOutput);
+
+            using var document = JsonDocument.Parse(built.StandardOutput);
+            Assert.All(
+                document.RootElement.GetProperty("legs").EnumerateArray().ToList(),
+                leg => Assert.Contains("witnessed by 2 file(s) MSBuild names for what it builds", leg.GetProperty("detail").GetString(), StringComparison.Ordinal));
         }
         catch (Exception ex) when (clock.Explains(ex))
         {
@@ -533,7 +597,7 @@ public sealed class DotnetTestEndToEndTests
             Processor = harness.Platform.Processor,
             Project = project,
             Config = "shipped",
-            Test = Testing(["test", .. DotnetTest.OnTheLegsBuild(config.Projects.Single(of => of.Name == project).Path, testingPlatform: false), .. more]),
+            Test = Testing(["test", .. DotnetTest.OnTheLegsBuild(config.Projects.Single(of => of.Name == project).Path, testingPlatform: false, LegsSystem), .. more]),
         };
 
         Leg("all", "main");
@@ -670,7 +734,7 @@ public sealed class DotnetTestEndToEndTests
 
                     // Made wherever the build puts the rest, so its tests are reached either way.
                     BuildOutputs = ["obj/App/project.assets.json"],
-                    Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: true)], ("SAID", said)),
+                    Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: true, LegsSystem)], ("SAID", said)),
                 },
             },
         };
@@ -686,7 +750,7 @@ public sealed class DotnetTestEndToEndTests
                 Processor = harness.Platform.Processor,
                 Project = "main",
                 Config = "shipped",
-                Test = more.Length == 0 ? null : Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: true), .. more], ("SAID", said)),
+                Test = more.Length == 0 ? null : Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: true, LegsSystem), .. more], ("SAID", said)),
             };
         }
 
@@ -844,7 +908,7 @@ public sealed class DotnetTestEndToEndTests
                 Processor = harness.Platform.Processor,
                 Project = "main",
                 Config = "shipped",
-                Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform), .. more], [("CHOOSES", chooses), .. variables]),
+                Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform, LegsSystem), .. more], [("CHOOSES", chooses), .. variables]),
             };
         }
 
@@ -1096,7 +1160,7 @@ public sealed class DotnetTestEndToEndTests
                     Name = "native",
                     Type = "cmake",
                     Path = ".",
-                    Test = new TestConfig { All = new TestInvocation { Runner = "dotnet", Args = ["test", .. DotnetTest.OnTheLegsBuild(".", testingPlatform: false)], SuccessPattern = "." } },
+                    Test = new TestConfig { All = new TestInvocation { Runner = "dotnet", Args = ["test", .. DotnetTest.OnTheLegsBuild(".", testingPlatform: false, LegsSystem)], SuccessPattern = "." } },
                 },
             },
             Toolchains = { ["any"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey], Env = { ["CC"] = "cc" } } },
@@ -1126,9 +1190,7 @@ public sealed class DotnetTestEndToEndTests
         {
             Runner = "dotnet",
             Args = [.. args],
-            Env = new Dictionary<string, string>(
-                variables.Append(("DOTNET_CLI_UI_LANGUAGE", "en")).Select(variable => KeyValuePair.Create(variable.Item1, variable.Item2)),
-                StringComparer.OrdinalIgnoreCase),
+            Env = new EnvironmentVariables(variables.Append(("DOTNET_CLI_UI_LANGUAGE", "en")).Select(variable => KeyValuePair.Create(variable.Item1, variable.Item2))),
             SuccessPattern = "Passed!",
             CountPattern = @"[Tt]otal:\s+(?<total>\d+)",
         },

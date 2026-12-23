@@ -27,7 +27,7 @@ Where a line says that a step left no output, that thing was not read or did not
    should do, with the choices you can see and the one you recommend. Say in the request that the work waits for
    that answer.
 5. Write each stop as a question to the person who has to lift it: the problem, what you checked, what it means, the
-   choices, the one you recommend, and why.
+   choices, the one you recommend with its days, and why, and a quick win beside them only where a sensible one exists.
 
 ## How recommendations are made in this repository
 

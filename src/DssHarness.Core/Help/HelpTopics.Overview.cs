@@ -60,6 +60,7 @@ public static partial class HelpTopics
         builder.AppendLine("Every command accepts");
         builder.AppendLine("  -C, --directory <dir>              Operate on this directory (default: current)");
         builder.AppendLine("  -v, --verbose                      Show per-phase detail and child process output");
+        builder.AppendLine(NoFileOfWords);
         builder.AppendLine();
         AppendWrapped(builder, StoppedDocument);
         builder.AppendLine();
@@ -92,7 +93,7 @@ public static partial class HelpTopics
         }
 
         builder.AppendLine();
-        builder.AppendLine("Codes 1-9 are reserved for a command's own contract:");
+        builder.AppendLine($"Codes 1-9 are reserved for a command's own contract, but {LegExit.InputsMoved}, which every command shares:");
         builder.AppendLine();
         builder.AppendLine("  verify-git");
 
@@ -118,8 +119,6 @@ public static partial class HelpTopics
         builder.AppendLine($"    {HarnessExit.Incomplete,3}  a read of the forge did not answer in time: run it again");
         builder.AppendLine();
         builder.AppendLine("  build, test, run, check-mutations");
-        builder.AppendLine($"    {LegExit.InputsMoved,3}  inputs-moved or unmeasured: let the tree settle, then run again; where the inputs");
-        builder.AppendLine("         could not be watched, free or raise what the machine's reason names, or restore the tree");
         builder.AppendLine($"    {LegExit.Contended,3}  contended: wait for the other run");
         builder.AppendLine($"    {LegExit.Unwitnessed,3}  unwitnessed: find out what actually ran");
         builder.AppendLine($"    {LegExit.LogHeld,3}  log-held: find out which run still owns this leg's logs");
@@ -146,10 +145,25 @@ public static partial class HelpTopics
         builder.AppendLine($"  {FlowService.RunCommand}, {FlowService.ResumeCommand}, {FlowService.AnswerCommand}");
         builder.AppendLine($"    {FlowExit.Paused,3}  paused: a question waits - a step's, or the budget's at its reserve - for {FlowService.AnswerCommand}");
         builder.AppendLine($"         A session otherwise ends {HarnessExit.Success} done, {HarnessExit.CommandFailed} failed, {HarnessExit.Incomplete} failed where every failure that ended it");
-        builder.AppendLine($"         was incomplete after its retries, and {HarnessExit.Cancelled} at a safe pause or a stop");
+        builder.AppendLine($"         was incomplete after its retries, {HarnessExit.Cancelled} at a safe pause or a stop, {HarnessExit.FileFailed} where a file");
+        builder.AppendLine($"         the harness met failed - a full disk as it wrote the run's state - or");
+        builder.AppendLine($"         its own memory ran out, {HarnessExit.Refused} where a");
+        builder.AppendLine($"         refusal or a place it could not see past ended it, and {HarnessExit.InternalError} where a defect did;");
+        builder.AppendLine($"         a start whose declared workflow does not hold ends {HarnessExit.ConfigInvalid}, and one whose check");
+        builder.AppendLine($"         of it could not run in that check's own code ({HarnessExit.ToolMissing} where git is missing for a");
+        builder.AppendLine($"         remote use's fetch, {HarnessExit.CommandFailed} where the forge was not reached with nothing standing");
+        builder.AppendLine($"         in or git failed otherwise or answered what does not read, {HarnessExit.FileFailed} where the");
+        builder.AppendLine($"         scratch directory the fetch's clone is made in could not be made, {HarnessExit.FileFailed} where the");
+        builder.AppendLine($"         disk would not give or write a file of the workflow cache, {WorkflowCache.FailedExit} where the");
+        builder.AppendLine("         cache's own work could not be done)");
         builder.AppendLine();
         builder.AppendLine("host-exec returns the exit code of the command it ran on the host, unchanged, or");
-        builder.AppendLine($"{HarnessExit.HostUnavailable} when nothing ran there, or the command never reported how it finished.");
+        builder.AppendLine($"{HarnessExit.HostUnavailable} when nothing ran there, or the command never reported how it finished,");
+        builder.AppendLine($"which is never tried again; or, with nothing run, {HarnessExit.FileFailed} where the host could not look");
+        builder.AppendLine($"at its copy of the tree and {HarnessExit.Refused} where a link leads the copy past a place the host cannot");
+        builder.AppendLine("look in. A leg's work on an ssh host is tried again when the host is");
+        builder.AppendLine($"lost under it, {HostOutages.Chained(LedgerReport.FormatDuration)},");
+        builder.AppendLine("and then the leg is skipped-unavailable ('help legs').");
 
         return builder.ToString();
     }

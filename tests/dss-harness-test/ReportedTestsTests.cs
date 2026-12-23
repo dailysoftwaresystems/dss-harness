@@ -68,6 +68,160 @@ public sealed class ReportedTestsTests
         => Assert.Equal([new ReportedTest("a", null, null, ran) { Red = red }], Read(report));
 
     /// <summary>
+    /// A JUnit case is named by the class and the name its report writes, whichever holds a dot: nothing is joined and taken
+    /// apart again. Each form is as its runner's source writes it: pytest, Catch2, doctest, Pest, GoogleTest - whose test may
+    /// be named as its suite is - and unittest's by the harness, which writes no class. A file only the failure's body names is not the test's own.
+    /// </summary>
+    [Theory]
+    [InlineData("""classname="tests.test_rate" name="test_value[1.5]" time="0.001"/>""", "tests.test_rate", "test_value[1.5]", null, "tests.test_rate.test_value[1.5]")]
+    [InlineData("""classname="test" name="test_value[1.5]" file="test.py" line="3" time="0.001"/>""", "test", "test_value[1.5]", "test.py", "test.test_value[1.5]")]
+    [InlineData("""classname="units.global" name="rate.slow" time="0.001" status="run"/>""", "units.global", "rate.slow", null, "units.global.rate.slow")]
+    [InlineData("""classname="units.cpp" name="rate.slow" time="0.001" status="run"><failure message="no" type="CHECK">units.cpp(64): no</failure></testcase>""", "units.cpp", "rate.slow", null, "units.cpp.rate.slow")]
+    [InlineData("""name="it costs 1.5" file="tests/RateTest.php::it costs 1.5" class="Tests\RateTest" classname="Tests.RateTest" assertions="1" time="0.001"/>""", "Tests.RateTest", "it costs 1.5", "tests/RateTest.php::it costs 1.5", "Tests.RateTest.it costs 1.5")]
+    [InlineData("""name="Rate" file="rate.cc" line="3" status="run" result="completed" time="0.001" classname="Rate"/>""", "Rate", "Rate", "rate.cc", "Rate.Rate")]
+    [InlineData("""name="tests.test_rate.Rate.test_holds" time="0.001"/>""", null, "tests.test_rate.Rate.test_holds", null, "tests.test_rate.Rate.test_holds")]
+    public void A_junit_case_is_named_as_its_report_writes_it(string @case, string? owner, string name, string? source, string full)
+    {
+        var test = Assert.Single(Read($"<testsuites><testsuite name=\"s\"><testcase {@case}</testsuite></testsuites>"));
+
+        Assert.Equal((owner, name, source, full), (test.Class, test.Name, test.Source, test.Full));
+    }
+
+    /// <summary>
+    /// Node.js's own report holds each group as a suite and each test by its title alone, so a test is named by its groups
+    /// and its title: two of one title in two groups are two tests, and the one that passed hides nothing of the one that
+    /// skipped. Its class is no class: one word for every test, or, in later versions, the groups again. The stored report is
+    /// Node.js 22.12.0's; the later form, with a class and a file, is as its source writes it. A suite of another runner's
+    /// report is no group: pytest's of a module named test.py keeps its class, and so does each of jasmine-reporters', whose
+    /// case names its suite whole for its class, as its source writes them, and no file. A test that holds subtests, one that
+    /// failed of itself among them, is a suite there with no word of it, as a <c>describe</c> is, as Node.js 22.12.0 wrote it:
+    /// neither is told as a test.
+    /// </summary>
+    [Fact]
+    public void A_node_test_is_named_by_its_groups_and_its_title()
+    {
+        Assert.Equal(
+            [
+                "cart > adds", "cart > removes", "cart > when empty > counts nothing", "cart > when empty > is pending by option", "cart > when empty > is a todo",
+                "cart > waits", "cart > fails", "cart > skips itself",
+                @"special (chars) [here] + * ? ^ $ | \ / > a.b|c (d) [e] f+ g* h? i$ j^ k\l /m", @"special (chars) [here] + * ? ^ $ | \ / > adds", @"special (chars) [here] + * ? ^ $ | \ / > café ✓",
+                "counts", @"test\helper.js", "order > holds rows > a|b", "order > holds rows > c & d", "order > multiplies",
+            ],
+            Read(ShardFixtures.Text("node", "junit.xml")).Select(test => test.Full));
+
+        const string suite = """time="0.001" disabled="0" errors="0" tests="1" failures="0" skipped="0" hostname="runner-host">""";
+
+        Assert.Equal(
+            [("/app/a.test.js › json > rounds", TestOutcome.Skipped), ("/app/a.test.js › xml > deep > rounds", TestOutcome.Passed), ("/app/a.test.js › rounds", TestOutcome.Passed)],
+            Read($"""
+                <testsuites>
+                <testsuite name="json" {suite}<testcase name="rounds" time="0.001" classname="json" file="/app/a.test.js"><skipped type="skipped" message="true"/></testcase></testsuite>
+                <testsuite name="xml" {suite}<testsuite name="deep" {suite}<testcase name="rounds" time="0.001" classname="xml.deep" file="/app/a.test.js"/></testsuite></testsuite>
+                <testcase name="rounds" time="0.001" classname="test" file="/app/a.test.js"/>
+                </testsuites>
+                """).Select(test => (test.Full, test.Outcome)));
+        Assert.Equal(
+            [("cart.adds", "cart"), ("cart.when empty.counts nothing", "cart.when empty")],
+            Read("""
+                <testsuites>
+                <testsuite name="cart" timestamp="2026-12-22T09:00:00" hostname="localhost" time="0.002" errors="0" tests="1" skipped="0" disabled="0" failures="0"><testcase classname="cart" name="adds" time="0.001"/></testsuite>
+                <testsuite name="cart.when empty" timestamp="2026-12-22T09:00:00" hostname="localhost" time="0.001" errors="0" tests="1" skipped="0" disabled="0" failures="0"><testcase classname="cart.when empty" name="counts nothing" time="0.001"/></testsuite>
+                </testsuites>
+                """).Select(test => (test.Full, test.Class)));
+        Assert.Equal(
+            ["cart > adds", "own > fine", "group > in"],
+            Read($"""
+                <testsuites>
+                <testsuite name="cart" {suite}<testcase name="adds" time="0.000408" classname="test"/></testsuite>
+                <testsuite name="own" {suite}<testcase name="fine" time="0.001141" classname="test"/></testsuite>
+                <testsuite name="group" {suite}<testcase name="in" time="0.000144" classname="test"/></testsuite>
+                </testsuites>
+                """).Select(test => test.Full));
+        Assert.Equal(
+            "test.test_holds",
+            Assert.Single(Read("""<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01" timestamp="2026-12-22T09:00:00" hostname="runner-host"><testcase classname="test" name="test_holds" time="0.001"/></testsuite></testsuites>""")).Full);
+    }
+
+    /// <summary>
+    /// A test's whole name is its file's and its title where its report names a file and no class, so a title two files share
+    /// is two tests, and a red one kept by it is read back as its report named it, its file and its project too.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "src/a.test.ts", null, "rounds", "src/a.test.ts › rounds")]
+    [InlineData(null, "src/b.test.ts", null, "rounds", "src/b.test.ts › rounds")]
+    [InlineData(null, "a.spec.ts", "web", "menu > opens", "[web] › a.spec.ts › menu > opens")]
+    [InlineData(null, "a.spec.ts", "", "opens", "a.spec.ts › opens")]
+    [InlineData(null, "a.phpt", null, "a.phpt", "a.phpt")]
+    [InlineData("Ns.Rate", "Rate.php", null, "holds 1.5", "Ns.Rate.holds 1.5")]
+    [InlineData(null, null, null, "rate.slow", "rate.slow")]
+    public void A_whole_name_holds_the_file_where_the_report_gives_one_and_no_class(string? owner, string? source, string? project, string name, string full)
+    {
+        var test = new ReportedTest(name, owner, null) { Source = source, Project = project, Red = true };
+
+        Assert.Equal(full, test.Full);
+        Assert.Equal(test, DssHarness.Core.Testing.LegRedTest.Of(test).Reported());
+        Assert.Equal(name, (test with { Loaded = true, Class = null }).Full);
+    }
+
+    /// <summary>
+    /// A test of Catch2's JUnit report is the worst of itself and its sections, which the report writes as cases of their own
+    /// right after it, by the test's name, a slash and theirs: one whose only section skipped did not run, one whose section
+    /// failed is red, whatever stands in itself - and nothing of the test beside it, one whose name begins alike among them.
+    /// Another runner's report of the same names - gotestsum's of Go's subtests - keeps each as it is: the parent says itself
+    /// what it came to. The form is the one Catch2 3.8.0's source writes.
+    /// </summary>
+    [Fact]
+    public void A_catch2_junit_test_is_the_worst_of_itself_and_its_sections()
+    {
+        const string cases = """
+            <testcase classname="units.global" name="rate" time="0.000" status="run"/>
+            <testcase classname="units.global" name="rate/xml" time="0.000" status="run"><skipped type="SKIP">SKIPPED</skipped></testcase>
+            <testcase classname="units.global" name="rates" time="0.000" status="run"/>
+            <testcase classname="units.global" name="sums" time="0.000" status="run"/>
+            <testcase classname="units.global" name="sums/a" time="0.000" status="run"/>
+            <testcase classname="units.global" name="sums/a/deep" time="0.000" status="run"><failure message="1 == 2" type="REQUIRE">FAILED:</failure></testcase>
+            <testcase classname="units.Cart" name="sums/b" time="0.000" status="run"><skipped type="SKIP">SKIPPED</skipped></testcase>
+            <testcase classname="units.Cart" name="holds" time="0.000" status="run"/>
+            <testcase classname="units.Cart" name="holds/once" time="0.000" status="run"/>
+            """;
+
+        Assert.Equal(
+            [
+                ("units.global.rate/xml", TestOutcome.Skipped), ("units.global.rate", TestOutcome.Skipped), ("units.global.rates", TestOutcome.Passed),
+                ("units.global.sums/a", TestOutcome.Passed), ("units.global.sums/a/deep", TestOutcome.Failed), ("units.global.sums", TestOutcome.Failed),
+                ("units.Cart.sums/b", TestOutcome.Skipped), ("units.Cart.holds/once", TestOutcome.Passed), ("units.Cart.holds", TestOutcome.Passed),
+            ],
+            Outcomes($"""<testsuites><testsuite name="units" errors="0" failures="1" skipped="2" tests="9" hostname="tbd" time="0.000">{cases}</testsuite></testsuites>"""));
+        Assert.Contains(("units.global.rate", TestOutcome.Passed), Outcomes($"<testsuites><testsuite name=\"units\">{cases}</testsuite></testsuites>"));
+
+        // Cut short, the test held for its sections is told still, with what the report said of them.
+        var cut = new List<ReportedTest>();
+
+        Assert.NotNull(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes($"""<testsuites><testsuite hostname="tbd">{cases[..cases.IndexOf("<testcase classname=\"units.global\" name=\"rates\"", StringComparison.Ordinal)]}<testc""")), cut.Add));
+        Assert.Equal([("units.global.rate/xml", TestOutcome.Skipped), ("units.global.rate", TestOutcome.Skipped)], cut.Select(test => (test.Full, test.Outcome)));
+
+        static IEnumerable<(string, TestOutcome)> Outcomes(string report) => Read(report).Select(test => (test.Full, test.Outcome));
+    }
+
+    /// <summary>What Catch2 3's JUnit report and Boost.Test's of a whole run name is what their listings do: a test by its own name, and by its path.</summary>
+    [Fact]
+    public void A_stored_junit_report_names_each_test_as_its_listing_does()
+    {
+        var catch2 = Read(ShardFixtures.Text("catch2", "whole-junit.xml"));
+
+        Assert.Equal(26, catch2.Count);
+        Assert.Equal(["checks", "keeps", "Scenario: sells"], catch2.Where(test => test.Class == "units.exe.Cart").Select(test => test.Name));
+        Assert.Equal(["skips"], catch2.Where(test => !test.Ran).Select(test => test.Name));
+        Assert.Equal(["fails"], catch2.Where(test => test.Red).Select(test => test.Name));
+
+        var boost = new DssHarness.Core.Testing.Shards.BoostTestShards();
+
+        Assert.Equal(
+            ["shop/adds", "shop/cart/holds", "shop/cart/sells", "shop/cart/decorated", "sizes<int>"],
+            Read(ShardFixtures.Text("boost", "whole-junit.xml")).Take(5).SelectMany(boost.ListedAs));
+    }
+
+    /// <summary>
     /// Every test a report says red is named, however many: a JUnit report and a TRX of 120 red tests each name 120, where
     /// the digest beside them keeps the first 50 for a reader - nothing that names them for a run again is cut.
     /// </summary>
@@ -80,7 +234,6 @@ public sealed class ReportedTestsTests
 
         Assert.Equal([.. names.Select(name => $"Suite.{name}")], Read(junit).Where(test => test.Red).Select(test => test.Full));
         Assert.Equal([.. names.Select(name => $"Suite.{name}")], Read(trx).Where(test => test.Red).Select(test => test.Full));
-        Assert.True(names.Count > ResultDigest.Bound, "the report names more red tests than the digest keeps");
     }
 
     /// <summary>

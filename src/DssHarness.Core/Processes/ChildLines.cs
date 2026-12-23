@@ -5,7 +5,8 @@ namespace DssHarness.Core.Processes;
 /// <summary>
 /// Further lines for a running child's standard input, each written as it comes - once the child's own input is, for as long
 /// as it is held open (<see cref="ProcessRequest.HoldStandardInputOpen"/>) - and never within its beat's, or its beat
-/// within one of them. One that comes once the child has gone is written to nobody.
+/// within one of them. Once they end (<see cref="End"/>) the input is closed after the last of them, so the child reads its
+/// end. One that comes once the child has gone, or once they ended, is written to nobody.
 /// </summary>
 public sealed class ChildLines
 {
@@ -20,7 +21,24 @@ public sealed class ChildLines
         _lines.Writer.TryWrite(line);
     }
 
-    /// <summary>The next line to write, once there is one.</summary>
+    /// <summary>
+    /// Ends the lines: once every one written before is, the child's input is closed - its beat with it - so the child reads
+    /// its end. From any thread, waiting for nothing.
+    /// </summary>
+    public void End() => _lines.Writer.TryComplete();
+
+    /// <summary>The next line to write, once there is one; <see langword="null"/> once they have ended and every one was taken.</summary>
     /// <param name="cancellationToken">Stops the wait, with no line taken.</param>
-    internal Task<string> NextAsync(CancellationToken cancellationToken) => _lines.Reader.ReadAsync(cancellationToken).AsTask();
+    internal async Task<string?> NextAsync(CancellationToken cancellationToken)
+    {
+        while (await _lines.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (_lines.Reader.TryRead(out var line))
+            {
+                return line;
+            }
+        }
+
+        return null;
+    }
 }

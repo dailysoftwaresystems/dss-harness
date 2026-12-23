@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Cli;
 
@@ -28,7 +29,7 @@ internal sealed class ConsoleEncoding : IDisposable
             Console.OutputEncoding = Utf8NoBom;
             return new ConsoleEncoding(original);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is PlatformNotSupportedException)
         {
             // There is no console to configure, as for a process started without one. The streams
             // are still written as UTF-8, directly.
@@ -49,7 +50,7 @@ internal sealed class ConsoleEncoding : IDisposable
         {
             Console.OutputEncoding = _original;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is PlatformNotSupportedException)
         {
             // The console went away first; there is nothing left to restore.
         }

@@ -107,6 +107,22 @@ public sealed record PhaseResult(
     public int? ProgramExit => Stopped == PhaseStop.None ? ExitCode : null;
 
     /// <summary>
+    /// Why the phase ended otherwise than on its own, by the bound that stopped it, as its verdict says it: it hung, going
+    /// <see cref="StallSeconds"/> without a line, or it ran past its own wall-clock bound; <see langword="null"/> where its
+    /// program ended on its own. The one owner of what a stopped phase is said to have met - its verdict's reason, and why
+    /// what its tests reported may not be every test it was to run (<see cref="Testing.LegReported.Stopped"/>).
+    /// </summary>
+    public string? StoppedWhy
+        => Stopped switch
+        {
+            // Named by the bound that stopped it, whichever others were in force: a phase stopped by its own clock with a
+            // silence bound beside it was not hung, and is not said to be.
+            PhaseStop.Silence => $"{Phase} hung: no output for {StallSeconds}s",
+            PhaseStop.WallClock => $"{Phase} passed its own wall-clock bound and was stopped",
+            _ => null,
+        };
+
+    /// <summary>
     /// The characters the last lines a phase is shown by may take, each with its ending: a page of a tool's answer
     /// (<see cref="Pages.PageRoom"/>), the one owner of how much one look gives - what a reader is shown first, never what
     /// there is: the whole output is in <see cref="LogFile"/>, read by page.
@@ -185,15 +201,9 @@ public sealed record PhaseResult(
     /// </summary>
     public ReachedVerdict Verdict()
     {
-        // Named by the bound that stopped it, whichever others were in force: a phase stopped by its
-        // own clock with a silence bound beside it was not hung, and is not said to be.
-        switch (Stopped)
+        if (StoppedWhy is { } stopped)
         {
-            case PhaseStop.Silence:
-                return ReachedVerdict.Of(LegVerdict.Failed, $"{Phase} hung: no output for {StallSeconds}s");
-
-            case PhaseStop.WallClock:
-                return ReachedVerdict.Of(LegVerdict.Failed, $"{Phase} passed its own wall-clock bound and was stopped");
+            return ReachedVerdict.Of(LegVerdict.Failed, stopped);
         }
 
         if (ExitCode != 0)

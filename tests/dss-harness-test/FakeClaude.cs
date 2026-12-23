@@ -32,10 +32,10 @@ namespace DssHarness.Tests;
 /// host wrote - and each echo carries that id; a turn's <c>waitForMessage</c> waits once its calls are done for a
 /// message written while it works, and takes it into the same turn, as 2.1.296 was seen to take one written while a
 /// call was asked. A call can run <c>unasked</c> (or fail after running unasked, <c>unaskedFailed</c>, with Claude
-/// Code's input-error mark, <c>unaskedFailedMarked</c>, or <c>unaskedFailedBare</c> as a version that stamps nothing
-/// beside a result), fail on its input before anything is asked (<c>invalidInput</c>), be refused by Claude Code itself
-/// (<c>refusedByClaude</c>), by its own deny rule as a file tool's call is - told by its result alone, stamped as 2.1.308
-/// stamps it (<c>deniedByRule</c>) or bare as 2.1.287 writes it (<c>deniedByRuleBare</c>) - or told by a
+/// Code's input-error mark, <c>unaskedFailedMarked</c>, or with nothing stamped beside its result,
+/// <c>unaskedFailedBare</c>, which no version taken was seen to do), fail on its input before anything is asked (<c>invalidInput</c>), be refused by Claude Code itself
+/// (<c>refusedByClaude</c>), by its own deny rule as a file tool's call is - told by its result alone, the rejected
+/// decision stamped beside it (<c>deniedByRule</c>) - or told by a
 /// <c>permission_denied</c> line and that result both (<c>deniedByRuleTold</c>), run though the host denied it (<c>ranThoughDenied</c>), or be cut by the interrupt while
 /// it is asked, whatever the host answered (<c>cutWhileAsked</c>: the ask withdrawn, the call stamped
 /// <c>user-rejected</c>, as 2.1.296 was seen to do). A turn can be <c>declined</c> (the category, or empty for none;
@@ -58,8 +58,9 @@ namespace DssHarness.Tests;
 /// turn's <c>initMcpServers</c> is what its init says of them; a call's <c>calledUnasked</c> sends <c>tools/call</c> with no
 /// ask, its <c>calledThoughDenied</c> sends it though the host denied it, its <c>otherCallId</c> names another call in it -
 /// one never made - its <c>otherToolsCallId</c> the turn's call before it, of another tool, its <c>noCallId</c> none, its
-/// <c>calledTwice</c> sends it twice, its <c>otherServer</c> names a server it was not given, and its <c>cancelCall</c>
-/// cancels it as it is sent.
+/// <c>calledTwice</c> sends it twice, its <c>sentWithNext</c> sends it only as the turn's next call is, one right after the other, its <c>otherServer</c> names a server it was not given, and its <c>cancelCall</c>
+/// cancels it as it is sent - or, given <c>cancelOnceFile</c>, only once that file stands, which its test makes when the
+/// call reached what it asks, so the cancellation meets the call running.
 /// </para>
 /// </remarks>
 internal static class FakeClaude
@@ -130,6 +131,10 @@ internal static class FakeClaude
         var waitingForHeld = false;
         var callAt = 0;
         string? waitingOn = null;
+
+        // Calls allowed and not sent yet, sent with the next; and those sent and not answered, by the id each was sent as.
+        var together = new List<(JsonObject Call, string Tool)>();
+        var sent = new Dictionary<int, JsonObject>();
         var calls = new List<JsonObject>();
         int? exit = null;
 
@@ -245,6 +250,7 @@ internal static class FakeClaude
             }
 
             var id = ++rpc;
+            sent[id] = call;
             Mcp(Flag(call, "otherServer") ? "other" : server, new JsonObject { ["method"] = "tools/call", ["params"] = parameters, ["jsonrpc"] = "2.0", ["id"] = id }, "call");
 
             if (Flag(call, "calledTwice"))
@@ -254,6 +260,15 @@ internal static class FakeClaude
 
             if (Flag(call, "cancelCall"))
             {
+                if (Text(call["cancelOnceFile"]) is { } cancelOnce)
+                {
+                    // Reading nothing until its test says the call reached what it asks.
+                    while (!File.Exists(cancelOnce))
+                    {
+                        Thread.Sleep(20);
+                    }
+                }
+
                 Mcp(server, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/cancelled", ["params"] = new JsonObject { ["requestId"] = id, ["reason"] = "the fake cancelled it" } }, "ack");
             }
         }
@@ -322,13 +337,13 @@ internal static class FakeClaude
                 }
 
                 if (Flag(call, "unasked") || Flag(call, "unaskedFailed") || Flag(call, "unaskedFailedMarked") || Flag(call, "unaskedFailedBare") || Flag(call, "invalidInput") || Flag(call, "refusedByClaude")
-                    || Flag(call, "deniedByRule") || Flag(call, "deniedByRuleBare") || Flag(call, "deniedByRuleTold"))
+                    || Flag(call, "deniedByRule") || Flag(call, "deniedByRuleTold"))
                 {
-                    if (Flag(call, "deniedByRule") || Flag(call, "deniedByRuleBare"))
+                    if (Flag(call, "deniedByRule"))
                     {
                         // As every version refuses a file tool's call its deny rules refuse: as it reads the input, the host
                         // never asked, nothing said but the result.
-                        ToolResult(id, ok: false, DssHarness.Core.Agents.ClaudeCode.ClaudeLine.DeniedByRuleResult, Flag(call, "deniedByRule") ? Meta(id, null, "reject", "config", "rule") : null);
+                        ToolResult(id, ok: false, DssHarness.Core.Agents.ClaudeCode.ClaudeLine.DeniedByRuleResult, Meta(id, null, "reject", "config", "rule"));
                     }
                     else if (Flag(call, "deniedByRuleTold"))
                     {
@@ -349,7 +364,7 @@ internal static class FakeClaude
                     }
                     else if (Flag(call, "unaskedFailedBare"))
                     {
-                        // As a version before 2.1.303 writes a call that ran and failed: nothing stamped beside it.
+                        // A failure that says nothing of whether its call ran: no version taken was seen to write one.
                         ToolResult(id, ok: false, "ran unasked", null);
                     }
                     else if (Flag(call, "unaskedFailedMarked"))
@@ -774,12 +789,20 @@ internal static class FakeClaude
                         Next();
                         break;
                     case "call":
-                        var served = calls[callAt];
+                        var served = reply?["id"] is JsonValue answered && sent.Remove(answered.GetValue<int>(), out var was) ? was : calls[callAt];
                         var servedId = Text(served["id"])!;
                         var failed = Text(node["response"]?["subtype"]) == "error" ? Text(node["response"]?["error"]) : reply?["error"] is { } error ? $"MCP error {error["code"]}: {Text(error["message"])}" : null;
                         var said = failed ?? string.Join('\n', (reply?["result"]?["content"] as JsonArray ?? []).Select(block => Text(block?["text"])));
                         var isError = failed is not null || (reply?["result"]?["isError"] is JsonValue flagged && flagged.GetValue<bool>());
                         ToolResult(servedId, ok: !isError, said, Meta(servedId, null, "accept", "user_temporary"));
+
+                        if (sent.Count > 0 && together.Count > 0)
+                        {
+                            // One sent with it is still to be answered.
+                            break;
+                        }
+
+                        together.Clear();
                         callAt++;
                         Play();
                         break;
@@ -802,6 +825,15 @@ internal static class FakeClaude
                 else if (behavior == "allow" && tool.StartsWith("mcp__", StringComparison.Ordinal) && servers.Contains(tool.Split("__")[1]))
                 {
                     // A call of the server's, allowed: sent to it, its result its answer.
+                    if (Flag(call, "sentWithNext"))
+                    {
+                        together.Add((call, tool));
+                        callAt++;
+                        Play();
+                        continue;
+                    }
+
+                    together.ForEach(before => CallServer(before.Call, before.Tool));
                     CallServer(call, tool);
                     continue;
                 }

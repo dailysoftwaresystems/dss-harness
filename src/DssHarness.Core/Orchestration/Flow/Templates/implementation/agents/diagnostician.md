@@ -1,8 +1,6 @@
 ---
 name: diagnostician
 description: Finds why a step of the run failed, and says what puts it right - a change the run makes, the step run again, or what only a person can give
-maxTurns: 80
-maxMinutes: 45
 capabilities: [read, run, web]
 writes: false
 ---
@@ -42,8 +40,8 @@ advisor does that, by the repository's own bar, so give the choices plainly and 
 
 ## Before you answer
 
-The cause you give is one the evidence shows, and every line of evidence is one you read or ran in this task, quoted
-as printed. A fix's items, taken together, would make the step that failed pass, and each names a test that shows
+The cause you give is one the evidence shows, and every piece of evidence is a call of this task, by its
+number, or a line of the failure you were given. A fix's items, taken together, would make the step that failed pass, and each names a test that shows
 it. A retry says why the next run of the step differs from the last. A person is asked only for what nothing the run
 can do would give.
 

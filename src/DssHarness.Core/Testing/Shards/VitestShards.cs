@@ -22,7 +22,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// </para>
 /// <para>
 /// A path given to vitest chooses every file whose own begins with it, or, below the directory its project is read from,
-/// holds it, whatever its case; it reads no file of them, and takes them no other way. Files that are chosen together are
+/// holds it, whatever its case; it reads no file of them, and takes them no other way. One that begins with <c>-</c> or
+/// <c>@</c> is given from <c>./</c>, which it reads against the same directory. A lone <c>--</c> ends what it takes for a
+/// file to test (its parser, <c>cac</c>, puts every word after it apart), so a command that gives one is refused: what
+/// follows it is not read here. Files that are chosen together are
 /// kept together: those that a path may choose (<see cref="PartsOfPaths"/>), where the one listing given every such path
 /// has them, or each that it may, where one command line holds no such listing: a listing reads every file, and more than
 /// one would read them all again for each. Of several projects that hold a file, each runs and reports it.
@@ -73,6 +76,7 @@ public sealed class VitestShards : ITestShardStrategy
             + "--fileParallelism --globals --hideSkippedTests --includeTaskLocation --isolate --logHeapUsage --passWithNoTests "
             + "--printConsoleTrace --run --standalone --strictTags --coverage.enabled --browser.headless"),
         Named = Camel,
+        Place = TargetPlace.Path,
     };
 
     private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
@@ -94,14 +98,12 @@ public sealed class VitestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Vitest];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("vitest reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <inheritdoc/>
     /// <remarks>Read of vitest 4.1.12's code: its report's <c>success</c> is that it found files and none of them, nor of their tests, failed; it ends 1 by that, by a coverage threshold missed, by an error outside its tests and by the bound on its imports.</remarks>
@@ -116,10 +118,6 @@ public sealed class VitestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    /// <remarks>Vitest's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsNode(program, "vitest");
-
-    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -130,6 +128,7 @@ public sealed class VitestShards : ITestShardStrategy
 
         return start.Problem
             ?? words.UnclearProblem
+            ?? (words.Ended ? $"its args give '{RunnerOptions.Ends}', after which vitest takes no word for a file to test, and what it does with them is not read here" : null)
             ?? words.Refused(Refused)
             ?? (command is null or Run ? null : $"its args have vitest run '{command}', and not its tests alone: give '{Run}'")
             ?? (files.FirstOrDefault(file => OfALine.IsMatch(file)) is { } line ? $"its args name a line of a file, '{line}', and a shard is given whole files" : null)
@@ -176,7 +175,7 @@ public sealed class VitestShards : ITestShardStrategy
 
             IReadOnlyList<TestUnit> asked = [.. units.Where(unit => may.Contains(unit.Name))];
             var sources = new SourceFiles(tests.Files, tests.Start);
-            var chosen = GivenText.Divide(asked, unit => GivenText.LengthOf(unit.Given!), around: 0, out _, GivenText.RoomOf(tests.Command, start.ByShell)) is [_]
+            var chosen = GivenText.Divide(asked, unit => GivenText.LengthOf(Options.Placed(unit.Given!).Text), around: 0, out _, GivenText.RoomOf(tests.Command, start.ByShell)) is [_]
                 ? (await FilesAsync([.. asked.Select(unit => unit.Given!)]).ConfigureAwait(false)).Select(sources.Name).ToHashSet(StringComparer.Ordinal)
                 : null;
 
@@ -189,10 +188,10 @@ public sealed class VitestShards : ITestShardStrategy
 
             tests.Files.DeleteFile(list);
 
-            var asked = words.With(["--filesOnly", $"--json={list}"], files);
+            var asked = words.With(["--filesOnly", $"--json={list}"], [.. files.Select(Options.Placed)]);
             var answer = await tests.Ask(start.Giving(tests.Command, ["list", .. asked]), cancellationToken).ConfigureAwait(false);
 
-            return answer.ExitCode == 0 && tests.Files.FileExists(list) && Read(tests.Files.ReadAllText(list)) is { } found
+            return answer.ExitCode == 0 && tests.Files.IsFileOrUnlooked(list) && Read(tests.Files.ReadAllText(list)) is { } found
                 ? found
                 : throw new HarnessException(HarnessExit.CommandFailed, $"vitest could not list the files it would test as JSON: {answer.Said}. No test was run.");
         }
@@ -209,7 +208,7 @@ public sealed class VitestShards : ITestShardStrategy
         return GivenText.Runs(
             Runner,
             units,
-            unit => unit.Given!,
+            unit => Options.Placed(unit.Given!),
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             paths => Reported(tests, next(), paths));
     }
@@ -233,7 +232,7 @@ public sealed class VitestShards : ITestShardStrategy
     /// directory beside every reporter its command names: the default one, which says what they came to, where it names
     /// none.
     /// </summary>
-    private static ShardRun Reported(SplitTests tests, ShardRun run, IReadOnlyList<string> files)
+    private static ShardRun Reported(SplitTests tests, ShardRun run, IReadOnlyList<PlacedTarget> files)
     {
         var start = StartOf(tests, run.Command)!;
         var words = Options.Read(start.Own);

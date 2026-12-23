@@ -291,6 +291,27 @@ public sealed class ClaudeApiClientTests : IDisposable
     }
 
     /// <summary>
+    /// A credit the API refuses on a conversation's first request leaves the model that took over standing: the same request is
+    /// sent again without the credit, and nothing else of it changed.
+    /// </summary>
+    [Fact]
+    public async Task ACreditTheApiRefuses_LeavesTheModelStanding_AskedTheSameWithoutIt()
+    {
+        _endpoint
+            .Then(ApiReply.Fixture("refusal.sse"))
+            .Then(ApiReply.Error(400, "invalid_request_error", "fallback_credit_token: does not belong to this organization"))
+            .Then(ApiReply.Stream(ClaudeApiFixtures.Read("answer.sse").Replace("claude-opus-5-5", "claude-opus-5", StringComparison.Ordinal)));
+
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-5", "anthropic", ClaudeApiClient.ClientName)] });
+        var (carrying, without) = (JsonNode.Parse(_endpoint.Asked[1].Body)!.AsObject(), JsonNode.Parse(_endpoint.Asked[2].Body)!.AsObject());
+
+        Assert.Equal((AgentRunStatus.Completed, 3), (result.Status, _endpoint.Asked.Count));
+        Assert.True(carrying.Remove("fallback_credit_token"));
+        Assert.Equal(carrying.ToJsonString(), without.ToJsonString());
+        Assert.Empty(_events.All.OfType<FallbackPassedOver>());
+    }
+
+    /// <summary>
     /// A move to a model the step gives another effort is told on the wire as the API takes it: the change appended to
     /// the conversation under the mid-conversation beta, the request's top-level effort staying the conversation's
     /// first, and no credit token.
@@ -576,7 +597,7 @@ public sealed class ClaudeApiClientTests : IDisposable
             (ApiReply.Stream("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"), "the API's stream failed: overloaded_error: Overloaded"),
             (
                 ApiReply.Error(400, "invalid_request_error", "web search is not enabled for this organization"),
-                $"the API answered 400 invalid_request_error: web search is not enabled for this organization (request req_000000000000000000000009); if the request itself is not at fault, the organization this key belongs to is not given '{Model}' - a model that needs 30-day data retention is refused this way where the organization keeps less - and another model can be put first under its tier in tierConfig, or named on the step"),
+                $"the API answered 400 invalid_request_error: web search is not enabled for this organization (request req_000000000000000000000009); if the request itself is not at fault, the organization this key belongs to is not given '{Model}', and another model can be put first under its tier in tierConfig, or named on the step"),
             (ApiReply.Unreachable("no route to host"), "the API could not be reached: no route to host"),
             (ApiReply.Cut("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n"), "the answer's stream was cut: the connection was reset"),
             (ApiReply.Stream(

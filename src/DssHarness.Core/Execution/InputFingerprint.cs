@@ -1,7 +1,9 @@
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Execution;
 
@@ -146,6 +148,10 @@ public sealed class InputFingerprint
     /// <param name="root">The tree the paths are relative to.</param>
     /// <param name="inputs">The inputs, relative to the tree; the caller resolves whatever globbed them.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
+    /// <exception cref="UntoldPathException">
+    /// An input, or a link it is, leads past a place the walk could not see past: raised, naming the place, never recorded
+    /// as an input that could not be read nor read without its times.
+    /// </exception>
     public async Task<InputSnapshot> TakeAsync(
         string root,
         IReadOnlyList<string> inputs,
@@ -164,7 +170,7 @@ public sealed class InputFingerprint
             var relative = Normalize(input);
             var full = Path.Combine(root, input);
 
-            if (!_fileSystem.FileExists(full))
+            if (!_fileSystem.IsFileOrUnlooked(full))
             {
                 files.Add(new FileFingerprint(relative, AbsentLength, AbsentContent));
                 continue;
@@ -174,11 +180,12 @@ public sealed class InputFingerprint
             {
                 files.Add(await FingerprintAsync(relative, full, cancellationToken).ConfigureAwait(false));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is NotSupportedException)
             {
                 // Recorded, never passed over. An input that could not be read is what makes the
                 // whole snapshot unusable, and a snapshot short of one file would otherwise compare
-                // equal to another snapshot short of the same file.
+                // equal to another snapshot short of the same file. One that leads past a place the
+                // walk could not see past is no unread input: it is raised, naming the place.
                 unreadable.Add(new UnreadableInput(relative, ex.Message));
             }
         }
@@ -199,6 +206,10 @@ public sealed class InputFingerprint
     /// <see cref="InputWatch.ReportsEarlierWrites"/>.
     /// </remarks>
     /// <exception cref="InputsUnwatchedException">The watch could not start: it holds nothing, and the work it was for is not to begin.</exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the tree, or a link on the way to an input, leads met a place the walk could not see past: it holds nothing,
+    /// and the place is named, never left unwatched.
+    /// </exception>
     public InputWatch Watch(string root, IReadOnlyList<string> inputs, InputSnapshot found) => Watch(root, inputs, found, heardElsewhere: null);
 
     /// <summary>
@@ -210,6 +221,7 @@ public sealed class InputFingerprint
     /// <param name="found">The inputs as the work found them.</param>
     /// <param name="heardElsewhere">Told of each path no input is, relative to the tree, as the watch hears of it.</param>
     /// <exception cref="InputsUnwatchedException">The watch could not start.</exception>
+    /// <exception cref="UntoldPathException">Where the tree, or a link on the way to an input, leads cannot be told past a place.</exception>
     internal InputWatch Watch(string root, IReadOnlyList<string> inputs, InputSnapshot found, Action<string>? heardElsewhere)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
@@ -237,10 +249,19 @@ public sealed class InputFingerprint
     /// <param name="before">The snapshot taken before the phase.</param>
     /// <param name="after">The snapshot taken after it.</param>
     /// <param name="watch">The watch kept while it ran, when one was kept.</param>
+    /// <exception cref="UntoldPathException">
+    /// A look the watch took again at an input met a place the walk could not see past (<see cref="InputWatch.Untold"/>):
+    /// raised, naming the place, never compared.
+    /// </exception>
     public static InputComparison Compare(InputSnapshot before, InputSnapshot after, InputWatch? watch = null)
     {
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(after);
+
+        if (watch?.Untold is { } untold)
+        {
+            ExceptionDispatchInfo.Throw(untold);
+        }
 
         var unmeasured = before.Unreadable
             .Concat(after.Unreadable)
@@ -312,9 +333,10 @@ public sealed class InputFingerprint
         {
             standing = StandingOf(_fileSystem, full);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // A reading without its times confirms nothing, and is never taken for one that held still.
+            // A reading without its times confirms nothing, and is never taken for one that held still. Nor is a link
+            // whose walk met a place it could not see past read without them: that is raised, naming the place.
             standing = null;
         }
 
@@ -348,8 +370,12 @@ public sealed class InputFingerprint
     /// </summary>
     internal const string WholeList = "the leg's named, in the ledger and --json";
 
-    /// <summary>Forward slashes everywhere, so one input is one name in the report on every platform.</summary>
-    private static string Normalize(string path) => path.Replace('\\', '/').TrimStart('/');
+    /// <summary>
+    /// This system's separators written <c>/</c> (<see cref="PathContainment.Forward"/>), so one input is one name in the
+    /// report on every platform - and on Linux and macOS a <c>\</c> is a character of a name, so <c>a\b/x.c</c> is never
+    /// named as <c>a/b/x.c</c>, another file.
+    /// </summary>
+    private static string Normalize(string path) => PathContainment.Forward(path).TrimStart('/');
 
     /// <summary>How input paths compare: as this platform compares paths, since that is what decides whether two names are one file.</summary>
     private StringComparer Comparer => _platform.PathComparer();
@@ -377,7 +403,9 @@ public sealed class InputFingerprint
 /// A link on the way to an input is followed as the watch starts, and where it leads in the tree is watched, never through
 /// the link itself: what happens to the file there is heard by the name it has there, made and undone included, and the
 /// link being put elsewhere by its own. Nothing is watched where a link leads out of the tree, nor a link that another
-/// leads through. There only the snapshots tell, so a change that is undone between them is not seen.
+/// leads through. There only the snapshots tell, so a change that is undone between them is not seen. Where a link leads
+/// past a place the walk could not see past, nothing is watched and the watch is not made, naming the place; met by a look
+/// as the watch is told of something, it is kept, and raised by what reads what the watch saw (<see cref="Untold"/>).
 /// </para>
 /// </remarks>
 public sealed class InputWatch : IDisposable, IWatchSink
@@ -402,6 +430,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
     private readonly Action<string>? _heardElsewhere;
     private readonly HashSet<string> _holding;
     private string? _failure;
+    private UntoldPathException? _untold;
 
     /// <summary>Watches <paramref name="inputs"/> under <paramref name="root"/>.</summary>
     /// <param name="fileSystem">What the inputs are looked up in: what <paramref name="found"/> was read from.</param>
@@ -417,6 +446,9 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// </param>
     /// <exception cref="InputsUnwatchedException">
     /// The tree is not there, or <paramref name="kind"/> could not watch a directory: nothing is held.
+    /// </exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the tree, or a link on the way to an input, leads met a place the walk could not see past: nothing is held.
     /// </exception>
     internal InputWatch(
         IFileSystem fileSystem,
@@ -456,7 +488,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
             }
         }
 
-        if (!Looked(() => _fileSystem.DirectoryExists(_root)))
+        if (!Looked(() => _fileSystem.IsDirectoryOrRaise(_root)))
         {
             // Nothing to watch and nothing watched. Left unsaid this would answer every question
             // about the span with "nothing changed", which is the one answer it has not earned.
@@ -605,14 +637,17 @@ public sealed class InputWatch : IDisposable, IWatchSink
             => made(Full(name), Full(string.Join('/', name.Split('/').TakeWhile(part => part == ".."))));
     }
 
-    /// <summary>What <paramref name="look"/> says; null where it cannot, so there is nothing there to watch.</summary>
+    /// <summary>
+    /// What <paramref name="look"/> says; null where it cannot, so there is nothing there to watch - but never where its walk
+    /// met a place it could not see past, which may lead to an input: that is raised, naming the place, and nothing is held.
+    /// </summary>
     private static T? Asked<T>(Func<T?> look)
     {
         try
         {
             return look();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
         {
             return default;
         }
@@ -664,9 +699,12 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// <summary>Where what is called <paramref name="name"/> in the tree is.</summary>
     private string Full(string name) => name.Length == 0 ? _root : SpeltPath.ByName(name, _root);
 
-    /// <summary>What <paramref name="full"/> is called in the tree at <paramref name="tree"/>: the empty name for that itself.</summary>
+    /// <summary>
+    /// What <paramref name="full"/> is called in the tree at <paramref name="tree"/>, this system's separators written
+    /// <c>/</c> (<see cref="PathContainment.Forward"/>): the empty name for that itself.
+    /// </summary>
     private string NameIn(string tree, string full)
-        => SpeltPath.Relative(tree, full, _paths) is var name and not "." ? name.Replace('\\', '/') : string.Empty;
+        => SpeltPath.Relative(tree, full, _paths) is var name and not "." ? PathContainment.Forward(name) : string.Empty;
 
     /// <summary>Whether this watch can be told of a write made before it began, as one on macOS can.</summary>
     /// <remarks>
@@ -718,6 +756,22 @@ public sealed class InputWatch : IDisposable, IWatchSink
         }
     }
 
+    /// <summary>
+    /// Where a look the watch took again at an input, as it was told of something, met a place the walk could not see past
+    /// - the first such, naming the place - or <see langword="null"/> where none did. Never read as a change, nor as a span
+    /// the watch could not answer for: whatever reads what the watch saw raises it (<see cref="InputFingerprint.Compare"/>).
+    /// </summary>
+    public UntoldPathException? Untold
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _untold;
+            }
+        }
+    }
+
     /// <summary>Stops watching. The changes already recorded stay readable.</summary>
     public void Dispose() => _watching.Dispose();
 
@@ -728,7 +782,11 @@ public sealed class InputWatch : IDisposable, IWatchSink
     void IWatchSink.Named(string fullPath) => Named(fullPath);
 
     /// <inheritdoc/>
-    void IWatchSink.Lost(string why)
+    void IWatchSink.Lost(string why) => Fail(why);
+
+    /// <summary>Keeps <paramref name="why"/> as why the watch can no longer be trusted, where nothing was kept before it: the first failure is the one said (<see cref="Failure"/>).</summary>
+    /// <param name="why">Why.</param>
+    private void Fail(string why)
     {
         lock (_gate)
         {
@@ -762,11 +820,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
                     continue;
 
                 default:
-                    lock (_gate)
-                    {
-                        _failure ??= $"{why}, and the input '{ReportText.Printable(declared)}' cannot be looked at again against how the work found it";
-                    }
-
+                    Fail($"{why}, and the input '{ReportText.Printable(declared)}' cannot be looked at again against how the work found it");
                     return;
             }
         }
@@ -850,7 +904,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// <paramref name="fullPath"/> as the inputs are spelt, relative to the tree; <see langword="null"/> where it is no path.
     /// By what it says alone: it is whole, as the directory it was heard in is, and the work can have put a link on the way.
     /// </summary>
-    private string? Relative(string fullPath) => string.IsNullOrEmpty(fullPath) ? null : SpeltPath.Relative(_root, fullPath, _paths).Replace('\\', '/');
+    private string? Relative(string fullPath) => string.IsNullOrEmpty(fullPath) ? null : PathContainment.Forward(SpeltPath.Relative(_root, fullPath, _paths));
 
     /// <summary>
     /// Counts the input <paramref name="declared"/> as changed: where the watch can be told of a write made before
@@ -866,8 +920,29 @@ public sealed class InputWatch : IDisposable, IWatchSink
             }
         }
 
-        // What is hidden is not there, whatever happens to it: told of, it would say that something is.
-        if (Looked(() => _fileSystem.IsHidden(Full(declared))) || (ReportsEarlierWrites && AsFound(declared)))
+        // What is hidden is not there, whatever happens to it: told of, it would say that something is. Where that cannot be
+        // told, it is read as hidden - nothing of it looked at - and the span is left unanswered for, never up to date: no
+        // raise leaves the watch's own thread, which a platform's watcher tells it on. Where the walk to it met a place it
+        // could not see past, that place is kept, for what reads what the watch saw to raise (Keep), as every look the
+        // watch takes keeps one.
+        bool hidden;
+
+        try
+        {
+            hidden = Looked(() => _fileSystem.IsHidden(Full(declared)));
+        }
+        catch (UntoldPathException ex)
+        {
+            Keep(ex);
+            return;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            Fail(Unjudged(declared, ex));
+            return;
+        }
+
+        if (hidden || (ReportsEarlierWrites && AsFound(declared)))
         {
             return;
         }
@@ -877,6 +952,13 @@ public sealed class InputWatch : IDisposable, IWatchSink
             _changed.Add(declared);
         }
     }
+
+    /// <summary>
+    /// Why the span is unanswered for where whether the input <paramref name="declared"/> is kept from the work cannot be
+    /// told (<see cref="IFileSystem.IsHidden"/>): the input, and what the walk to it raised.
+    /// </summary>
+    internal static string Unjudged(string declared, Exception why)
+        => $"whether the input '{ReportText.Printable(declared)}' is kept from the work cannot be told ({why.Message.TrimEnd('.')}), so nothing of it was read";
 
     /// <summary>
     /// Whether the input <paramref name="declared"/> stands now as the work found it, looked at again: absent then and
@@ -896,7 +978,12 @@ public sealed class InputWatch : IDisposable, IWatchSink
         {
             now = Standing(declared);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (UntoldPathException ex)
+        {
+            Keep(ex);
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -924,9 +1011,27 @@ public sealed class InputWatch : IDisposable, IWatchSink
         {
             return found.Standing.StandsAs(Standing(declared));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (UntoldPathException ex)
+        {
+            Keep(ex);
+            return false;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="untold"/>, where none was kept before, for whatever reads what the watch saw to raise
+    /// (<see cref="Untold"/>): a look taken as the watch is told of something is taken on whichever thread hears it, where
+    /// nothing raised would reach the work.
+    /// </summary>
+    private void Keep(UntoldPathException untold)
+    {
+        lock (_gate)
+        {
+            _untold ??= untold;
         }
     }
 

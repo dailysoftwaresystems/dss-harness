@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Build;
 
@@ -71,7 +72,7 @@ internal sealed record FilesFound(
 
         var file = Path.Combine(buildDirectory, Name);
 
-        if (!fileSystem.FileExists(file))
+        if (!fileSystem.IsFileOrUnlooked(file))
         {
             return null;
         }
@@ -85,7 +86,7 @@ internal sealed record FilesFound(
         }
         catch (JsonException ex)
         {
-            throw new IOException($"what the last build there found cannot be read: {ex.Message}", ex);
+            throw new IOException($"what the last build there found cannot be read: {ReportText.Sentence(JsonStateFile.Placed(ex) ?? ex.Message)}", ex);
         }
     }
 

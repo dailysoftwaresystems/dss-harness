@@ -378,9 +378,9 @@ public sealed class CiChecksService(
                 {
                     annotations = await jobSource.Within(readTimeLimit).ReadAnnotationsAsync(root, checkRunId, check.Annotations, cancellationToken).ConfigureAwait(false);
                 }
-                catch (HarnessException ex)
+                catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
-                    annotationsUnread = $"Its annotations could not be read: {ex.Message}";
+                    annotationsUnread = $"Its annotations could not be read: {ReportText.Sentence(ex.Message)}";
                 }
             }
 
@@ -396,9 +396,9 @@ public sealed class CiChecksService(
                 {
                     classified = (await legs.ClassifyRunAsync(startDirectory, runId, readTimeLimit, cancellationToken).ConfigureAwait(false), null);
                 }
-                catch (HarnessException ex)
+                catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
-                    classified = (null, $"Its run could not be read or classified: {ex.Message}");
+                    classified = (null, $"Its run could not be read or classified: {ReportText.Sentence(ex.Message)}");
                 }
 
                 runs[runId] = classified;
@@ -415,9 +415,9 @@ public sealed class CiChecksService(
             {
                 log = await jobSource.Within(readTimeLimit).ReadJobLogAsync(root, jobId, cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
-                unread = unread is null ? ex.Message : $"{unread} {ex.Message}";
+                unread = unread is null ? ReportText.Sentence(ex.Message) : $"{unread} {ReportText.Sentence(ex.Message)}";
             }
 
             red.Add(new CiRedCheck(

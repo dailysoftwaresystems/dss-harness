@@ -57,7 +57,8 @@ public sealed class YamlReadingTests
 
     /// <summary>
     /// Loading says where and why a text is no document of one mapping - its fault's line and column, a rule's, the top
-    /// that is no mapping - and the whole file's where it is empty or of several documents: what Root's refusals say.
+    /// that is no mapping - and the whole file's where it is empty or of several documents: what Root's refusals say. Whether
+    /// it holds nothing at all - no document, a null - is told apart (YamlStop.Empty).
     /// </summary>
     [Fact]
     public void Loading_SaysWhereAndWhyATextIsNoMapping()
@@ -77,6 +78,11 @@ public sealed class YamlReadingTests
         Assert.Null(YamlReading.Load("", "one", null, out var empty));
         Assert.Equal((0, 0, "the file is empty."), (empty!.Line, empty.Column, empty.Why));
 
+        // A text that holds nothing, told from one that holds what is no mapping; a place that is the whole file's names no line.
+        Assert.Equal(
+            new (bool, string?)[] { (true, null), (true, null), (true, "line 1, column 1"), (true, "line 1, column 1"), (false, "line 1, column 1"), (false, "line 1, column 1"), (false, null) },
+            new[] { "", "# nothing\n", "~\n", "null\n", "'~'\n", "- a\n", "a: 1\n---\nb: 2\n" }.Select(text => (Stop(text).Empty, Stop(text).Place)));
+
         Assert.Null(YamlReading.Load("a: 1\n---\nb: 2\n", "a test file is one document", null, out var several));
         Assert.Equal((0, 0, "the file holds 2 YAML documents; a test file is one document."), (several!.Line, several.Column, several.Why));
 
@@ -84,6 +90,12 @@ public sealed class YamlReadingTests
         // never of a line it would make up.
         Assert.Null(YamlReading.Load("a: 1\nb: 2\na: 3\n", "one", null, out var twice));
         Assert.Equal((3, 1, "the file is not valid YAML (Duplicate key a)."), (twice!.Line, twice.Column, twice.Why));
+
+        static YamlStop Stop(string text)
+        {
+            Assert.Null(YamlReading.Load(text, "one", null, out var stop));
+            return Assert.IsType<YamlStop>(stop);
+        }
 
         Assert.Null(YamlReading.Load("a: 1\nb: !<> c\n", "one", null, out var placeless));
         Assert.Equal((0, 0, "the file does not read as YAML, at a place its reader does not say (Tag value must not be empty. (Parameter 'value'))."), (placeless!.Line, placeless.Column, placeless.Why));
@@ -171,13 +183,13 @@ public sealed class YamlReadingTests
 
     /// <summary>
     /// An alias in a key that names a mapping or a list is refused where it is met, before the file is read: the model
-    /// hashes a key by walking all of it, so such a key would be walked again at each alias, and one whose node holds
-    /// itself - a list or a mapping that names itself - for ever, past any stack. An alias of a scalar in a key is read.
+    /// hashes a key by walking all of it, so such a key - one whose node holds itself among them - would be walked again at
+    /// each alias it holds. An alias of a scalar in a key is read.
     /// </summary>
     [Fact]
     public async Task AKeyThatHoldsWhatAnAliasNames_IsRefusedBeforeItIsRead()
     {
-        const string Why = "makes part of a key of a mapping or a list; a key is a plain name, and such a key would be read by walking all it names again at each alias - without end where it holds itself - so the file is not read.";
+        const string Why = "makes part of a key of a mapping or a list; a key is a plain name, and such a key would be read by walking all it names again at each alias, so the file is not read.";
 
         Assert.Equal(
             new ChildRunAnswer(0, $"line 1, column 7: the alias '*x' {Why}\nline 1, column 10: the alias '*x' {Why}\nline 2, column 4: the alias '*x' {Why}", ""),

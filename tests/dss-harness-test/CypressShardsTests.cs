@@ -405,23 +405,20 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// walks into, whose reading fails fast-glob's search, a spec file it lists, a path it looks for or the path of an
     /// excluding pattern dir-glob looks at that cannot be looked at here, which is not there to the asks of whether a file
     /// or a directory is, as this machine answers for a path this process may not look at, an entry its directory read gives
-    /// that is not there to look at again, a link it looks for, through - on its way too - or past that cannot be followed
-    /// here, and, on a Windows leg, a link whose own kind, asked once the walk of links followed it, is gone since: where
-    /// what the leg's system answers it cannot be told. An entry that is not there to look at again is refused the same
+    /// that is not there to look at again, and a link whose own kind, asked once the walk of links followed it, is gone
+    /// since: where what the leg's system answers it cannot be told. A link on the way past which the walk of links could not
+    /// see lets that place through (<c>A_link_the_walk_cannot_see_past_lets_the_place_through_naming_it</c>), and outside
+    /// Windows a link it walks past whose following is denied is passed over instead
+    /// (<c>A_link_its_walk_meets_whose_following_is_denied_is_passed_over_outside_windows</c>). An entry that is not there
+    /// to look at again is refused the same
     /// under a held isolation, as a leg's work runs. So is an entry the walk would only walk into, were it a link to a
-    /// directory, that the one ask finds nothing at and this machine hides: hidden is never nothing there.
+    /// directory, that the one ask finds nothing at and this machine hides: hidden is never nothing there - nor one whether
+    /// this machine hides cannot be told.
     /// </summary>
     [Theory]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "directory", "cypress/e2e/sub", false, "its search cannot read the directory 'cypress/e2e/sub', and fails there")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "name", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/a.cy.js'", "name", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "link", "cypress/e2e/linked", true, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(true, "'cypress/e2e/*.cy.js'", "link", "cypress/e2e/b.cy.js", true, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "link", "cypress/e2e/linked", false, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(true, "'cypress/e2e/*.cy.js'", "link", "cypress/e2e/b.cy.js", false, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(true, "'cypress/e2e/b.cy.js'", "link", "cypress/e2e/b.cy.js", false, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "link", "cypress/e2e/linked", false, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "link", "cypress/e2e/linked", true, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", null, true)]
@@ -430,6 +427,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData(true, "'cypress/e2e/*.cy.js'", "own", "cypress/e2e/b.cy.js", true, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "hidden", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "hidden", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "untold", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "untold", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why, string? excludeSpecPattern = null, bool held = false)
     {
         if (files)
@@ -452,9 +451,68 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
+    /// A link on the way of Cypress's search past which the walk of links could not see - a directory on the way it is
+    /// denied passing, on a Windows leg, or where the search names what is through it - lets that place through as itself,
+    /// naming it, to end the command refused (13) by its one owner: never read as a search that fails, nor passed over.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "cypress/e2e/linked", true)]
+    [InlineData(true, "'cypress/e2e/*.cy.js'", "cypress/e2e/b.cy.js", true)]
+    [InlineData(true, "'cypress/e2e/b.cy.js'", "cypress/e2e/b.cy.js", false)]
+    [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "cypress/e2e/linked", false)]
+    [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "cypress/e2e/linked", true)]
+    public async Task A_link_the_walk_cannot_see_past_lets_the_place_through_naming_it(bool files, string specPattern, string place, bool windows)
+    {
+        if (files)
+        {
+            FileLinked(specPattern);
+        }
+        else
+        {
+            Linked(specPattern, null);
+        }
+
+        var unreadable = new Unreadable("link", _temp.Combine(place));
+        var tests = Tests("cypress|run") with { Files = unreadable, Platform = windows ? PlatformNames.Windows : PlatformNames.Linux };
+
+        var untold = await Assert.ThrowsAsync<UntoldPathException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+
+        Assert.Same(Assert.Single(unreadable.Raised), untold);
+        Assert.Equal(HarnessExit.Refused, KnownCauses.Refusal(untold).ExitCode);
+    }
+
+    /// <summary>
+    /// A link Cypress's search walks past whose following this process is denied on the way is passed over on a leg outside
+    /// Windows, a link to a directory and one to a file alike: the walk of links is denied there where the system's stat of
+    /// the link is, and fast-glob keeps a link whose stat fails as the link it is. On a Windows leg the place is let through
+    /// (<c>A_link_the_walk_cannot_see_past_lets_the_place_through_naming_it</c>): Windows passes a directory the walk cannot
+    /// hold where the account bypasses traverse checking, so what the stat finds past it cannot be told.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "'cypress/e2e/*.cy.js'", "cypress/e2e/b.cy.js", "cypress/e2e/a.cy.js")]
+    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "cypress/e2e/linked", "cypress/e2e/sub/b.cy.js")]
+    public async Task A_link_its_walk_meets_whose_following_is_denied_is_passed_over_outside_windows(bool files, string specPattern, string place, string found)
+    {
+        if (files)
+        {
+            FileLinked(specPattern);
+        }
+        else
+        {
+            Linked(specPattern, null);
+        }
+
+        var tests = Tests("cypress|run") with { Files = new Unreadable("link", _temp.Combine(place)), Platform = PlatformNames.Linux };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal([found], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
     /// A link Cypress's search walks past whose bytes of where it leads are no UTF-8, which Linux follows as they are and this
-    /// machine's walk of links cannot spell, is refused naming it, a link to a directory and one to a file alike: never passed
-    /// over as one whose stat fails, which would leave out what the whole run finds through it. The same under a held
+    /// machine's walk of links cannot spell, lets the place through, naming it, to end the command - a link to a directory and
+    /// one to a file alike: never passed over as one whose stat fails, as one this process is denied on the way is, which
+    /// would leave out what the whole run finds through it. The same under a held
     /// isolation, as a leg's work runs, whose listing takes such a link for a file - it cannot follow it - and which is
     /// asked about where the search would walk into it: never read as a hidden place. Linux alone keeps such a name:
     /// macOS's file system keeps none, where the test is skipped, and on Windows every name is text.
@@ -487,9 +545,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
             using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
 
-            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+            var untold = await Assert.ThrowsAsync<UntoldPathException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
 
-            Assert.Equal($"Cypress's spec files could not be found: what is at '{link}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
+            Assert.Equal(
+                (Path.Combine(LinkPaths.Resolve(_temp.Path), link), "is a link that leads to no place that can be followed", false),
+                (untold.Place, untold.Why, untold.Denied));
         }
         finally
         {
@@ -1232,8 +1292,9 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// its directory read gives is, which the one ask finds nothing at, as at a name this machine cannot look at again, or,
     /// as <c>own</c>, the kind a link is of itself, which the one look finds nothing at, as at a link gone since, or, as
     /// <c>hidden</c>, what an entry its directory read gives is, which the one ask finds nothing at and this machine hides,
-    /// as a held isolation can answer where its listing and its ask spell a name each its own way. Every other ask is
-    /// passed on to <paramref name="inner"/>, this machine's file system where none is given.
+    /// as a held isolation can answer where its listing and its ask spell a name each its own way, or, as <c>untold</c>,
+    /// such an entry whether this machine hides cannot be told, as where the walk to it cannot follow a link on the way.
+    /// Every other ask is passed on to <paramref name="inner"/>, this machine's file system where none is given.
     /// </summary>
     private sealed class Unreadable(string what, string place, IFileSystem? inner = null) : PassThroughFileSystem(inner ?? new PhysicalFileSystem(FilePermissionsFactory.Create()))
     {
@@ -1245,20 +1306,31 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         public override IEnumerable<string> EnumerateDirectories(string path) => Is("directory", path) ? throw Denied(path) : base.EnumerateDirectories(path);
 
-        public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : Is("gone", path) || Is("hidden", path) ? PathKind.None : base.KindOf(path);
+        public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : Is("gone", path) || Is("hidden", path) || Is("untold", path) ? PathKind.None : base.KindOf(path);
 
-        public override bool IsHidden(string path) => Is("hidden", path) || base.IsHidden(path);
+        public override bool IsHidden(string path) => Is("untold", path) ? throw new IOException($"Where '{path}' leads cannot be told.") : Is("hidden", path) || base.IsHidden(path);
 
         public override PathKind KindOf(string path, bool linkKind) => linkKind && IsOwn(path) ? PathKind.None : base.KindOf(path, linkKind);
 
-        public override string ResolveLinks(string path) => Is("link", path) ? throw Denied(path) : base.ResolveLinks(path);
+        /// <summary>Each place the walk of links raised it could not see past, in order.</summary>
+        public List<UntoldPathException> Raised { get; } = [];
 
-        public override string ResolveLinks(string path, Action<string, string> followed) => Is("link", path) ? throw Denied(path) : base.ResolveLinks(path, followed);
+        public override string ResolveLinks(string path) => Is("link", path) ? throw Unpassed(path) : base.ResolveLinks(path);
+
+        public override string ResolveLinks(string path, Action<string, string> followed) => Is("link", path) ? throw Unpassed(path) : base.ResolveLinks(path, followed);
 
         private bool Is(string kind, string path)
             => string.Equals(what, kind, StringComparison.Ordinal) && string.Equals(Path.GetFullPath(path), Path.GetFullPath(place), StringComparison.Ordinal);
 
         private static UnauthorizedAccessException Denied(string path) => new($"Access to the path '{path}' is denied.");
+
+        /// <summary>What the walk of links raises at a directory on the way to <paramref name="path"/> it is denied passing: untold, denied.</summary>
+        private UntoldPathException Unpassed(string path)
+        {
+            var untold = new UntoldPathException(path, Path.GetDirectoryName(Path.GetFullPath(path))!, "is a directory this process may not pass through, so a link past it cannot be followed", Denied(path));
+            Raised.Add(untold);
+            return untold;
+        }
 
         /// <summary>Whether <paramref name="path"/> is the link at the place, as the walk of links names it: the directory it is in with every link along that followed.</summary>
         private bool IsOwn(string path)

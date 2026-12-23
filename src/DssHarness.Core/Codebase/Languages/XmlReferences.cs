@@ -33,8 +33,8 @@ internal enum XmlKind
 /// The references to other files an XML file makes, told as its reader goes through it: those its elements' namespaces
 /// define - XInclude's, a schema's, WSDL's, a style sheet's, RELAX NG's and WiX's - the schemas an element says it is
 /// written by, the style sheet its instructions name, what a PHPUnit configuration loads before its tests, and those of
-/// the formats an extension tells - and, of a file refused for its document type, those its declarations name, none of
-/// which is ever opened. Where one begins is its format's to say: beside the file, or at a root, in an assembly or below
+/// the formats an extension tells - and, of a file refused for its document type, as each but a project's is, those its
+/// declarations name, none of which is ever opened. Where one begins is its format's to say: beside the file, or at a root, in an assembly or below
 /// a value only its build knows, which makes it a path looked for anywhere.
 /// </summary>
 /// <param name="kind">What the file is for.</param>

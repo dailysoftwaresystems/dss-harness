@@ -43,6 +43,41 @@ public static class AgentEndings
         return new(status, Error: mask.Redact(error));
     }
 
+    /// <summary>
+    /// How a run ends where it took every turn its step may - its turns counted over the run, on whichever client - null
+    /// where the step's limits leave it another: the one owner of whether the step's <c>maxTurns</c> is met.
+    /// </summary>
+    /// <param name="turns">The turns the run took.</param>
+    /// <param name="limits">The step's limits.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult? TurnsTaken(int turns, AgentLimits limits, ILineMask mask)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+
+        return limits.MaxTurns is { } most && turns >= most ? Ended(AgentRunStatus.MaxTurns, $"the step took the {most} turns it may", mask) : null;
+    }
+
+    /// <summary>
+    /// How a run ends where what it cost reached its step's budget, null where it did not or the step has none: the one
+    /// owner of whether the budget is spent, on whichever client.
+    /// </summary>
+    /// <param name="cost">What it cost, in <see cref="AgentPrices.BudgetCurrency"/>.</param>
+    /// <param name="limits">The step's limits.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult? BudgetSpent(decimal cost, AgentLimits limits, ILineMask mask)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+
+        return limits.MaxBudgetUsd is { } budget && cost >= budget
+            ? Ended(AgentRunStatus.BudgetSpent, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the step spent {cost:0.######} of its {budget} {AgentPrices.BudgetCurrency} budget"), mask)
+            : null;
+    }
+
+    /// <summary>A run past its step's time.</summary>
+    /// <param name="duration">The step's time.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult PastItsTime(TimeSpan? duration, ILineMask mask) => Ended(AgentRunStatus.TimedOut, $"the step ran past its {duration}", mask);
+
     /// <summary>A run ended by a message of a model the engine did not ask for.</summary>
     /// <param name="asked">The model the step asked for.</param>
     /// <param name="named">The model the message names.</param>
@@ -148,7 +183,7 @@ public sealed class AgentUsageTally
         }
         else
         {
-            _perModel[at] = _perModel[at] with { Usage = _perModel[at].Usage.Plus(usage), Cost = AgentCost.Sum(_perModel[at].Cost, priced) };
+            _perModel[at] = _perModel[at] with { Usage = _perModel[at].Usage.Plus(usage), Cost = AgentCost.Sum(_perModel[at].Cost, priced, () => AgentPrices.PricedAt(null, model, [])) };
         }
 
         // The model that served the run from its first turn, and that turn: the first counted, and each later model

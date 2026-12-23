@@ -175,11 +175,11 @@ public sealed class MutationFixtureTests
     }
 
     /// <summary>
-    /// A fixture that cannot be written where it is kept refuses the self-test, naming where and why: no self-test runs on
-    /// the machine until it can be.
+    /// A fixture that cannot be written where it is kept ends the self-test in the code of a file failure the harness met
+    /// (16), never a refusal of what was asked, naming where and why: no self-test runs on the machine until it can be.
     /// </summary>
     [Fact]
-    public void AFixtureThatCannotBeWritten_RefusesTheSelfTest_NamingWhere()
+    public void AFixtureThatCannotBeWritten_EndsTheSelfTestInTheCodeOfAFileFailure_NamingWhere()
     {
         using var temp = new TempDirectory();
 
@@ -188,7 +188,7 @@ public sealed class MutationFixtureTests
 
         var refusal = Assert.Throws<HarnessException>(new MutationFixtureStore(new HarnessFactory().FileSystem, directory).Write);
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.StartsWith($"The self-test's fixture '{directory}' could not be written: ", refusal.Message, StringComparison.Ordinal);
         Assert.EndsWith("Until it can be, no self-test runs on this machine.", refusal.Message, StringComparison.Ordinal);
     }

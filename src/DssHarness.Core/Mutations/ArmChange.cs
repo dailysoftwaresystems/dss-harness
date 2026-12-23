@@ -40,7 +40,7 @@ public static class ArmChange
         {
             var path = TreeRegistryFiles.In(tree, site.Site);
 
-            if (!fileSystem.FileExists(path))
+            if (!fileSystem.IsFileOrUnlooked(path))
             {
                 return ([], $"its site '{site.Site}' is no file there");
             }
@@ -61,7 +61,7 @@ public static class ArmChange
             {
                 return ([], wrong is [var first, ..]
                     ? first.Edit.Occurrences != 1
-                        ? $"the text in '{first.Text.Before}' stands {first.Edit.Occurrences.ToString(CultureInfo.InvariantCulture)} times in '{site.Site}', not once"
+                        ? new TextCount(first.Text.Before, site.Site, first.Edit.Occurrences).Said
                         : $"the text in '{first.Text.Before}' is what replaces it"
                     : $"its texts in '{site.Site}' share a byte of it");
             }
@@ -73,11 +73,9 @@ public static class ArmChange
     }
 
     /// <summary>
-    /// The ask of an arm's change, as a work item's test step asks of its item's: the tree of <paramref name="request"/>
-    /// synced into its graph - its view, or the base where it names no worktree - both sides of each file kept in
-    /// <paramref name="sides"/> and compared over that view with what reached them before told
-    /// (<see cref="ICodebaseGraphService.CompareAsync"/>), told as a fold tells a change (<see cref="ItemChanges.Tell"/>),
-    /// and walked (<see cref="ItemAffected.Affecting"/>, <see cref="CodebaseAffected"/>, <see cref="AffectedTests.Of"/>).
+    /// The ask of an arm's change, as a work item's test step asks of its item's: both sides of each file kept in
+    /// <paramref name="sides"/> and asked of the graph of the tree of <paramref name="request"/>, its view, or the base
+    /// where it names no worktree, as any change given by its sides is (<see cref="SidesAffected"/>).
     /// The arm is the item: its instance and its name are the arm's id. The tree may hold either side of each file: what
     /// was before is told by the sides, whatever the tree holds of them.
     /// </summary>
@@ -87,6 +85,7 @@ public static class ArmChange
     /// <param name="arm">The arm's id.</param>
     /// <param name="files">Each file the arm changes (<see cref="Made"/>).</param>
     /// <param name="sides">The directory both sides of each file are kept in, a pair a file in order.</param>
+    /// <param name="programs">Whether a leg of the repository starts programs (<see cref="AffectedRunners.StartPrograms"/>), so the files one may be made of are asked too.</param>
     /// <param name="cancellationToken">Stops the sync, the compare and the reads.</param>
     public static async Task<AffectedAsk> AskAsync(
         ICodebaseGraphService graphs,
@@ -95,6 +94,7 @@ public static class ArmChange
         string arm,
         IReadOnlyList<ArmFile> files,
         string sides,
+        bool programs,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(graphs);
@@ -123,43 +123,6 @@ public static class ArmChange
                 new CodeFileSide.Bytes(made, FileContentHash.Of(file.Edited))));
         }
 
-        // The tree's graph made or brought up to date first, as a step's start syncs the tree it works in: a compare
-        // makes no graph where there is none.
-        var agent = request.Agent;
-
-        await graphs.SyncAsync(request, cancellationToken).ConfigureAwait(false);
-
-        var compared = await graphs.CompareAsync(request, told, reach: true, cancellationToken).ConfigureAwait(false);
-        var declarations = new List<FlowOwnDeclaration>();
-        var changed = new List<FlowOwnFile>();
-        var doubts = new List<FlowOwnDoubt>();
-
-        foreach (var file in compared.Files)
-        {
-            if (file.Uncompared is { } why)
-            {
-                doubts.Add(new FlowOwnDoubt(file.Path, why));
-            }
-            else
-            {
-                ItemChanges.Tell(file, null, declarations, changed);
-            }
-        }
-
-        var own = ItemOwnChanges.Of(
-            arm,
-            [new ItemPart(new FlowOwnChanges(FlowOwnChanges.CurrentSchema, null, declarations, changed, [], doubts) { Before = compared.Before, Unheld = compared.Unheld }, agent ?? CodebaseGraphService.BaseView, Fold: null, Partly: false)],
-            [],
-            []);
-
-        if (await graphs.ReadOnlyAsync(request.Run, agent, cancellationToken).ConfigureAwait(false) is not { } read)
-        {
-            return AffectedAsk.NoGraph(arm, arm, [], $"the graph holds no view of '{request.Worktree?.Path ?? request.Repository.MainCheckoutRoot}', so nothing says which tests the arm's change reaches");
-        }
-
-        var view = new CodebaseGraphQueries(read);
-        var (affecting, before, untold) = ItemAffected.Affecting(own, view);
-
-        return new AffectedAsk(arm, arm, [], AffectedTests.Of(CodebaseAffected.Of(view, affecting, before, untold)));
+        return await SidesAffected.AskAsync(graphs, request, arm, arm, told, [], programs, cancellationToken).ConfigureAwait(false);
     }
 }

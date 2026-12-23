@@ -15,7 +15,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// runner's configuration, a test's set-up. The project's own code and the data its code reads never are - neither its
 /// entry nor what it embeds, copies or packs - since what reaches those follows from what uses them; nor is what only
 /// says how code is written, checked, measured or reported on - an <c>.editorconfig</c>, a linter's, a formatter's or a
-/// coverage tool's configuration - which changes nothing a test finds.
+/// coverage tool's configuration - which changes nothing a test finds; but what the manifest itself gives a linter by a
+/// section of its own (<see cref="ConfigExtends.PackageMembers"/>) is what the file names, and is.
 /// </para>
 /// <para>
 /// Each import makes no name visible (<see cref="ExtractImport.Show"/> lets none), so no reference is looked for
@@ -32,8 +33,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="lines">How many lines it has.</param>
 internal sealed class ProjectFiles(string path, int lines)
 {
-    /// <summary>The longest path any system opens, in characters, which is Windows': text that is longer names no file.</summary>
-    public const int LongestPath = 32_767;
+    /// <summary>The longest path that names a file (<see cref="CodeGraphIds.LongestPath"/>).</summary>
+    public const int LongestPath = CodeGraphIds.LongestPath;
 
     private readonly List<ExtractImport> _imports = [];
     private readonly List<ExtractItem> _items = [];
@@ -49,14 +50,13 @@ internal sealed class ProjectFiles(string path, int lines)
     public IReadOnlyList<ExtractDynamic> Doubts => _doubts;
 
     /// <summary>
-    /// Marks <paramref name="line"/>, where what the project's tools load is not told: it may be any file of the project
-    /// (<see cref="ExtractDynamic.ProjectWide"/>), a doubt of every change below it.
+    /// Marks <paramref name="line"/>, where what the project's tools load is not told: it may be any file of the project.
     /// </summary>
     /// <param name="line">The line, from 1.</param>
     /// <param name="why">What is not told there.</param>
     /// <param name="kind">The mark's kind, the sign of the limit that says it (<see cref="CodeGraphLimit.Signs"/>).</param>
     public void Wide(int line, string why, string kind)
-        => _doubts.Add(new ExtractDynamic(FileExtract.LineWithin(line, lines), ExtractText.Whole(why), kind) { ProjectWide = true });
+        => _doubts.Add(new ExtractDynamic(FileExtract.LineWithin(line, lines), ExtractText.Whole(why), kind));
 
     /// <summary>
     /// The path <paramref name="name"/> in <paramref name="directory"/>, as written; <see langword="null"/> where it would
@@ -104,25 +104,44 @@ internal sealed class ProjectFiles(string path, int lines)
 
     /// <summary>
     /// Imports the first of <paramref name="tried"/> that is a file of the tree, each standing in for the one before it;
-    /// one that names no file a tree can hold is passed over.
+    /// one that names no file a tree can hold is passed over. A path of the machine (<see cref="CodeGraphTreeRoot.IsAbsolute"/>)
+    /// is what every tool that joins a path to a directory - Node's, Python's, MSBuild's, a compiler's - reads as it stands,
+    /// whatever the directory: it is imported as one (<see cref="CodeImportForms.Machine"/>), kept as written, its separators
+    /// forward ones, and read by the link where the tree stands.
     /// </summary>
     /// <param name="tried">The paths, from the file's own directory, or - of the address form - the addresses.</param>
     /// <param name="line">The line it is written on.</param>
-    /// <param name="form">How each is read: <see cref="CodeImportForms.Relative"/> or <see cref="CodeImportForms.Address"/>.</param>
+    /// <param name="form">How each is read: <see cref="CodeImportForms.Relative"/>, <see cref="CodeImportForms.Address"/> or <see cref="CodeImportForms.Machine"/>.</param>
     public void Import(IEnumerable<string> tried, int line, string form = CodeImportForms.Relative)
     {
         ArgumentNullException.ThrowIfNull(tried);
 
+        ImportRun(new ExtendsRun(form, [.. tried.Select(target => (ExtendsTarget)target)]), line);
+    }
+
+    /// <summary>
+    /// Imports the first target of <paramref name="run"/>, what a configuration's value names, that is a file of the tree, as
+    /// <see cref="Import"/> imports one, each by the lookup it is tried by.
+    /// </summary>
+    /// <param name="run">What the value names, as the tool that reads it finds the file.</param>
+    /// <param name="line">The line it is written on.</param>
+    public void ImportRun(ExtendsRun run, int line)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+
+        var form = run.Form;
         var first = true;
 
-        foreach (var written in tried)
+        foreach (var (written, through) in run.Tried)
         {
-            if ((form == CodeImportForms.Relative ? Place(written)?.Written : Text(written)) is not { } target)
+            var read = form == CodeImportForms.Relative ? CodeImportForms.OfPath(written) : form;
+
+            if ((read == CodeImportForms.Relative ? Place(written)?.Written : read == CodeImportForms.Machine ? CodeGraphIds.Slashed(Text(written)) : Text(written)) is not { } target)
             {
                 continue;
             }
 
-            _imports.Add(new ExtractImport(form, target, FileExtract.LineWithin(line, lines)) { Show = [], Fallback = !first });
+            _imports.Add(ExtendsRun.Import(read, target, FileExtract.LineWithin(line, lines), through, fallback: !first));
             first = false;
         }
     }
@@ -203,12 +222,13 @@ internal sealed class ProjectFiles(string path, int lines)
     /// <summary>
     /// Where <paramref name="written"/>, from the file's own directory, is: as an extract writes it from there - cleaned,
     /// with no climb where it is below that directory - and whole, from the tree's root; <see langword="null"/> where it
-    /// names nothing, begins at a root or a drive, climbs out of the tree, is longer than any path, or is no path's text.
+    /// names nothing, begins at a root of the machine (<see cref="CodeGraphTreeRoot.IsRooted"/>), climbs out of the tree, is
+    /// longer than any path, or is no path's text.
     /// </summary>
     /// <param name="written">A path or a glob, with either separator.</param>
     public (string Written, string Whole)? Place(string written)
     {
-        if (Text(written) is not { } text || text[0] is '/' or '\\' || (text.Length > 1 && text[1] == ':') || CodeGraphIds.Beside(path, text) is not { } whole || whole.Length > LongestPath)
+        if (Text(written) is not { } text || CodeGraphTreeRoot.IsRooted(text) || CodeGraphIds.Beside(path, text) is not { } whole || whole.Length > LongestPath)
         {
             return null;
         }

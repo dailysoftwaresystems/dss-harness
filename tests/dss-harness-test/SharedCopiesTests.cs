@@ -133,7 +133,7 @@ public sealed class SharedCopiesTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "o1");
-        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout, "ag");
+        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout.AgentPlaceAt(harness.FileSystem, "ag"));
         var source = temp.WriteFile("source.txt", "shared\n");
         var digest = Digest("shared\n");
 
@@ -150,6 +150,85 @@ public sealed class SharedCopiesTests
         Assert.Equal(new KeptContent(layout.SharedFile("ag", digest), Holds: false), await copies.FindAsync(digest, Token));
     }
 
+    /// <summary>
+    /// The agent's place is asked again at each keeping, pruning and removal of its copies: over a link put there since, none is
+    /// written, pruned or removed, and the link's refusal is why. Red where a copy is kept, the copies pruned, or removed, by the
+    /// place their agent was asked at first (SharedCopies, without AgentPlace.BehindNow).
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutAtTheAgentsPlace_IsWhyNoCopyIsKeptPrunedOrRemoved()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "o1");
+        var link = layout.AgentDirectory("ag");
+        var put = false;
+        var files = new LinkOnceArmed(harness.FileSystem, link, () => put);
+        var copies = new SharedCopies(files, harness.FilePermissions, layout.AgentPlaceAt(files, "ag"));
+
+        Assert.Null(await copies.KeepAsync(Digest("shared\n"), root: null, temp.WriteFile("one.txt", "shared\n"), Token));
+        put = true;
+
+        var why = $"No agent of 'o1' is reached through a link: '{link}' is a link to '{link}{LinkOnceArmed.EndSuffix}'. Nothing was read, written or run through it; "
+            + "remove the link, or put the agent's directory back in its place";
+
+        Assert.Equal(why, await copies.KeepAsync(Digest("other\n"), root: null, temp.WriteFile("two.txt", "other\n"), Token));
+        Assert.Equal(
+            [$"the copies kept in '{copies.Directory}' were not pruned to what the seed names: {why}; the next write of the seed prunes them"],
+            copies.Prune(new SeedRecord { SeededAt = DateTimeOffset.UnixEpoch, Empty = true, Paths = [] }));
+        Assert.Equal($"the bytes of the files it shared were not removed: {why}", copies.Remove());
+        Assert.Equal([layout.SharedFile("ag", Digest("shared\n"))], Directory.GetFiles(copies.Directory));
+        Assert.Contains(
+            Prose.Words("the bytes kept of what an agent shares are kept, pruned and removed only once its place is asked again (`SharedCopies`), a link there said as why they were not"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A link put at the agent's place once its record says it is deleted, before its copies go, leaves the deletion done: the
+    /// link is said as why the copies stay. Red where the removal of the copies asks the place as a reader that opens it
+    /// (AgentService.RemoveAsync), whose refusal says the agent was not deleted.
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutAtTheAgentsPlace_OnceItIsRecordedDeleted_IsWhyItsCopiesStay_TheDeletionDone()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        await kit.CreateAgentAsync("ag");
+        var link = kit.Layout.AgentDirectory("ag");
+        var files = new LinkOnceArmed(kit.Harness.FileSystem, link, () => File.ReadAllText(kit.Layout.AgentRecordFile("ag")).Contains("\"state\": \"deleted\"", StringComparison.Ordinal));
+
+        var deleted = await kit.Harness.Agents(files, kit.Harness.AnchorRegistryService)
+            .DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, discardUncommitted: false, Token);
+
+        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
+        Assert.Equal(AgentStates.Deleted, kit.Record("ag").State);
+        Assert.Contains(
+            $"the bytes of the files it shared were not removed: No agent of 'o1' is reached through a link: '{link}' is a link to '{link}{LinkOnceArmed.EndSuffix}'. Nothing was read, "
+                + "written or run through it; remove the link, or put the agent's directory back in its place",
+            deleted.Details ?? []);
+        Assert.NotEmpty(Directory.GetFiles(kit.Layout.SharedDirectory("ag")));
+    }
+
+    /// <summary>
+    /// A link to nothing among the kept copies, which no seed names, is pruned as any copy is: removed, with nothing said of
+    /// it. Red where the removal asks where the link leads, and the prune leaves it at every write of the seed unsaid.
+    /// </summary>
+    [Fact]
+    public void ALinkToNothingAmongTheKeptCopies_IsPruned()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "o1");
+        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout.AgentPlaceAt(harness.FileSystem, "ag"));
+        var link = Path.Combine(Directory.CreateDirectory(copies.Directory).FullName, "link");
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(link, temp.Combine("gone.txt")));
+
+        Assert.Equal([], copies.Prune(new SeedRecord { SeededAt = DateTimeOffset.UnixEpoch, Empty = true, Paths = [] }));
+        Assert.Equal(PathKind.None, harness.FileSystem.KindOf(link));
+    }
+
     /// <summary>A copy is never kept that is not the bytes recorded: a file that holds other bytes than the digest names is not kept, and why is said.</summary>
     [Fact]
     public async Task AFileThatDoesNotHoldTheDigestRecorded_IsNotKept()
@@ -157,7 +236,7 @@ public sealed class SharedCopiesTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "o1");
-        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout, "ag");
+        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout.AgentPlaceAt(harness.FileSystem, "ag"));
         var source = temp.WriteFile("source.txt", "changed since\n");
 
         var why = await copies.KeepAsync(Digest("shared\n"), temp.Path, source, Token);
@@ -180,7 +259,7 @@ public sealed class SharedCopiesTests
         var tree = Path.Combine(temp.Path, "tree");
         OrchestrationKit.Write(tree, Path.Combine("docs", "source.txt"), "shared\n");
         outside.WriteFile("source.txt", "shared\n");
-        var copies = new SharedCopies(new LinkedAtOpen(harness.FileSystem, Path.Combine(tree, "docs"), outside.Path), harness.FilePermissions, layout, "ag");
+        var copies = new SharedCopies(new LinkedAtOpen(harness.FileSystem, Path.Combine(tree, "docs"), outside.Path), harness.FilePermissions, layout.AgentPlaceAt(harness.FileSystem, "ag"));
 
         var why = await copies.KeepAsync(Digest("shared\n"), tree, Path.Combine(tree, "docs", "source.txt"), Token);
 
@@ -606,7 +685,7 @@ public sealed class SharedCopiesTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "o1");
-        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout, "ag");
+        var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout.AgentPlaceAt(harness.FileSystem, "ag"));
         var digest = Digest("shared\n");
         var source = temp.WriteFile("source.txt", "shared\n");
         var again = temp.WriteFile("again.txt", "shared\n");
@@ -712,10 +791,10 @@ public sealed class SharedCopiesTests
             base.CopyFile(source, destination, overwrite);
         }
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             Refuse(path);
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
 
         private void Refuse(string destination)
@@ -730,10 +809,10 @@ public sealed class SharedCopiesTests
     /// <summary>The real file system, except that nothing can be put in place at one path, as while another program holds the file open.</summary>
     private sealed class UnplaceableFileSystem(IFileSystem inner, string file) : PassThroughFileSystem(inner)
     {
-        public override void ReplaceFile(string source, string destination)
+        public override Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
         {
             Refuse(destination);
-            base.ReplaceFile(source, destination);
+            return base.ReplaceFileAsync(source, destination, cancellationToken);
         }
 
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
@@ -758,14 +837,14 @@ public sealed class SharedCopiesTests
     /// <summary>The real file system, except that one record cannot be written, as onto a disk with no room left.</summary>
     private sealed class UnwritableFileSystem(IFileSystem inner, string record) : PassThroughFileSystem(inner)
     {
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(record), StringComparison.OrdinalIgnoreCase))
             {
                 throw new IOException("There is not enough space on the disk.");
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 

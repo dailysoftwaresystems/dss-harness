@@ -26,7 +26,7 @@ internal sealed class SourceFiles(IFileSystem files, string start)
         // A runner names a file where its links lead, as Node's do, or where it was told of it.
         return PlatformPaths.RelativeAsWritten(_start, path, _start)
             ?? PlatformPaths.RelativeAsWritten(_reached.Value, path, _start)
-            ?? Path.GetRelativePath(_reached.Value, Path.GetFullPath(PlatformPaths.AsAPath(path) ?? path, _start)).Replace(Path.DirectorySeparatorChar, '/');
+            ?? PathContainment.Forward(Path.GetRelativePath(_reached.Value, Path.GetFullPath(PlatformPaths.AsAPath(path) ?? path, _start)));
     }
 
     /// <summary>A unit of each of the files at <paramref name="paths"/>, once, that its runner is given by its path as it wrote it.</summary>
@@ -91,8 +91,7 @@ internal sealed class SourceFiles(IFileSystem files, string start)
     /// <summary>
     /// The units of <paramref name="listing"/> of a runner whose units are files that hold <paramref name="test"/>: those
     /// whose files hold one of the files that declare the type that runs it, or its own where no type does
-    /// (<see cref="Holders"/>). None where it is declared in a file no unit is - a helper another file runs - which the
-    /// selection takes as a doubt.
+    /// (<see cref="Holders"/>). None where it is declared in a file no unit is, which the selection says as a doubt.
     /// </summary>
     /// <param name="listing">What the strategy listed.</param>
     /// <param name="test">A test the codebase graph says a change reaches.</param>
@@ -106,13 +105,37 @@ internal sealed class SourceFiles(IFileSystem files, string start)
         return files.SelectMany(file => ListingIndex.OfFile(listing, file)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
 
+    /// <summary>
+    /// The units of <paramref name="listing"/>, of a runner whose units are files, that name no file: whatever the test, which
+    /// of them holds it is not told (<see cref="ITestShardStrategy.MayHold"/>). A step for each unit (<see cref="Work.Step"/>).
+    /// </summary>
+    /// <param name="listing">What the strategy listed.</param>
+    public static IEnumerable<UntoldUnit> MayHold(TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+
+        return listing.Units
+            .Where(unit =>
+            {
+                Work.Step();
+
+                return unit.Sources.Count == 0;
+            })
+            .Select(unit => new UntoldUnit(unit, "the listing does not name the file of each test of theirs, which would tell it"));
+    }
+
+    /// <summary>
+    /// Where <paramref name="start"/> leads, its links followed: as spelt where they cannot be, but never past a place the
+    /// walk could not see past (<see cref="UntoldPathException"/>), which is raised - a file named from a start it cannot
+    /// tell would name another unit's, and the tests reached would be told wrong.
+    /// </summary>
     private static string Reached(IFileSystem files, string start)
     {
         try
         {
             return files.ResolveLinks(start);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return start;
         }

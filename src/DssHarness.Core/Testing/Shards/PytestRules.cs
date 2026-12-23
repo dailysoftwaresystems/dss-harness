@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -65,7 +66,7 @@ internal sealed record PytestRules(string Release, bool CutAtRoot, bool ArgsFile
             return (null, $"pytest {version}, a version whose rules are not read here: those of its final releases from {Oldest.ToString(3)} through {Newest.ToString(2)} are");
         }
 
-        var bin = platform == PlatformNames.Windows ? "Scripts" : "bin";
+        var bin = PlatformNames.Same(platform, PlatformNames.Windows) ? "Scripts" : "bin";
         var rules = new PytestRules(version, CutAtRoot: false, ArgsFiles: false, [.. Activates.Select(script => $"{bin}/{script}")]);
 
         return (Changes.Where(change => read >= change.Since).Aggregate(rules, (held, change) => change.Holds(held)), null);
@@ -133,7 +134,7 @@ internal sealed record PytestRules(string Release, bool CutAtRoot, bool ArgsFile
                 {
                     text = files.ReadAllText(path);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     return $"'{word}', a file of arguments that could not be read: {ex.Message.TrimEnd('.')}";
                 }

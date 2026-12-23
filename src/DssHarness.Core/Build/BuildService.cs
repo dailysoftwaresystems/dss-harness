@@ -5,6 +5,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
@@ -50,16 +51,15 @@ public sealed record BuildRequest(
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
-    /// What the host the leg runs on gives it, beneath the variant's own environment: what the host
-    /// declares under <c>env</c>, with the developer environment the toolchain names set up over it.
+    /// What the host the leg runs on gives it, whole (<see cref="Runs.PlacedLeg.LegEnvironment"/>): its environment beneath
+    /// the variant's own (<see cref="LegEnvironment.Whole"/>), what of it is still as configured, which a leg tool's build in
+    /// its tree is handed through the commit (<see cref="LegEnvironment.HeldAsConfigured"/>), and what the configuration
+    /// sets, which the build records it was given (<see cref="LegEnvironment.Configured"/>).
     /// </summary>
-    public IReadOnlyDictionary<string, string> HostEnvironment { get; init; } = new Dictionary<string, string>();
-
-    /// <summary>What of <see cref="HostEnvironment"/> the configuration sets: what the host declares under <c>env</c>.</summary>
-    public IReadOnlyDictionary<string, string> HostDeclares { get; init; } = new Dictionary<string, string>();
+    public LegEnvironment LegEnvironment { get; init; } = LegEnvironment.None;
 
     /// <summary>
-    /// The developer environment that set up the rest of <see cref="HostEnvironment"/>; <see langword="null"/> where the
+    /// Which developer environment set up the rest of <see cref="LegEnvironment"/>; <see langword="null"/> where the
     /// toolchain names none.
     /// </summary>
     public DeveloperEnvironmentFact? DeveloperEnvironment { get; init; }
@@ -97,6 +97,15 @@ public sealed record BuildRequest(
     public string? CopyOf { get; init; }
 
     /// <summary>
+    /// Where a leg tool's build in its tree reads the tree's .harness-config from - the commit its call's HEAD named as the
+    /// call began, before its check, as its copy in the run's own place holds it (<see cref="CommittedHarness"/>) - for each value of the build
+    /// the tool knows names a file its build system reads as it builds, a CMake toolchain's file
+    /// (<see cref="CMakeAdapter.ToolchainFile"/>); <see langword="null"/> for every other build, a leg's in a copy among
+    /// them, whose .harness-config is the commit's already.
+    /// </summary>
+    public CommittedHarness? Committed { get; init; }
+
+    /// <summary>
     /// Whether the build goes on past the units that fail to build (<see cref="Build.KeepGoing.Option"/>), its tool told so as its
     /// adapter says (<see cref="IBuildAdapter.KeepGoingFor"/>), so a build that fails names every unit it failed and not
     /// only its first.
@@ -124,12 +133,47 @@ public sealed record BuildResult(
     public IReadOnlyList<CompilerFact> Compilers { get; init; } = [];
 
     /// <summary>
+    /// The files CMake named for what the build makes, each there after it, where its project declares no
+    /// <c>buildOutputs</c> and they witnessed it in their place (<see cref="BuildMakes"/>); empty for every other build.
+    /// </summary>
+    public IReadOnlyList<string> Witnessed { get; init; } = [];
+
+    /// <summary>What names <see cref="Witnessed"/>, as a sentence names it (<see cref="BuildMakes.By"/>).</summary>
+    public string WitnessedBy { get; init; } = string.Empty;
+
+    /// <summary>What <see cref="Witnessed"/> says on a leg's line, so no pass reads as one taken on an exit code; null where it says nothing.</summary>
+    public string? WitnessedSaid
+        => Witnessed.Count > 0 ? $"witnessed by {ReportText.Counted(Witnessed.Count, "file")} {WitnessedBy} names for what it builds" : null;
+
+    /// <summary>
+    /// <paramref name="entry"/>, the line of a leg this build was made for - its tests', a runner's - saying what witnessed the
+    /// build too, where the leg passed. Its detail, never one of <see cref="Notes"/>, which mark a leg's timings as suspect.
+    /// </summary>
+    /// <param name="entry">The leg's line.</param>
+    public LegEntry SaidOn(LegEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        return entry.Verdict == LegVerdict.Passed && WitnessedSaid is { } said
+            ? entry with { Detail = LedgerReport.DetailOf(entry) is { Length: > 0 } detail ? $"{detail}; its build {said}" : $"its build {said}" }
+            : entry;
+    }
+
+    /// <summary>
     /// Why a phase of the build was not let start, where its machine gave it no process slot in the time its rule allows -
     /// the build then not admitted (<see cref="LegVerdict.NotAdmitted"/>), nothing of that phase run; <see langword="null"/>
     /// where every phase it ran was let start. What a sweep raises for the arm whose build it was, which ends the arm not
     /// admitted rather than judged on a build that never ran.
     /// </summary>
     public ProcessSlotRefusedException? NotLetStart { get; init; }
+
+    /// <summary>
+    /// The refusal of the run a place the walk could not see past, met beside the floor's stop of a phase, comes to
+    /// (<see cref="KnownCauses.RefusalAmong"/>): the build is <c>stopped</c>, with the floor's why, and the place refuses the
+    /// run once the leg's line is kept (<see cref="LegEntry.EndsTheRun"/>, carried by <see cref="Line"/>) - or, in a sweep,
+    /// once the line of the arm or worker it was built for is. <see langword="null"/> where none was met.
+    /// </summary>
+    public HarnessException? EndsTheRun { get; init; }
 
     /// <summary>
     /// What a leg's line says about this build beyond its verdict: why it started from clean, and each
@@ -183,6 +227,7 @@ public sealed record BuildResult(
         Verdict = Verdict.Verdict,
         Detail = Verdict.Detail,
         Named = Verdict.Named,
+        Lacks = Verdict.Lacks,
         Duration = duration,
         Emulated = emulated,
         TimingNotes = Notes,
@@ -191,6 +236,7 @@ public sealed record BuildResult(
         TailPhase = TailPhase,
         FailedUnits = FailedUnits,
         Digest = Digest,
+        EndsTheRun = EndsTheRun,
     };
 }
 
@@ -201,6 +247,11 @@ public interface IBuildService
     /// <param name="config">The whole configuration.</param>
     /// <param name="request">The leg's build.</param>
     /// <param name="cancellationToken">Stops the build.</param>
+    /// <exception cref="UntoldPathException">
+    /// Where a path of the tree or the build directory leads could not be told: no build decides on it - none goes on
+    /// from what is there, none starts from clean through it, no link is recorded as leading nowhere - and the leg refuses
+    /// the run naming the place (<see cref="KnownCauses.RefusalOfTheRun"/>).
+    /// </exception>
     Task<BuildResult> BuildAsync(
         HarnessConfig config,
         BuildRequest request,
@@ -212,7 +263,7 @@ public interface IBuildService
     /// (<see cref="BuildProof"/>) says nothing against them. Nothing says what that build came to, for none is recorded; or
     /// it did not pass, so what it did not make is what an earlier one left; or it was given otherwise than one would be
     /// now; or what says which tests there are to build is not what it was for it
-    /// (<see cref="IBuildAdapter.DefinitionKinds"/>). What a test or the code is written in is no part of it: those tests
+    /// (<see cref="IBuildAdapter.DefinitionKinds"/>, and what those bring in). What a test or the code is written in is no part of it: those tests
     /// are asked for as they were built. Where nothing is built there is nothing to doubt, nor for a project whose tests
     /// need no build.
     /// </summary>
@@ -229,6 +280,16 @@ public interface IBuildService
     /// </summary>
     /// <param name="request">The leg's build, which is not made.</param>
     string? NotKept(BuildRequest request);
+
+    /// <summary>
+    /// What each compile of the last build of <paramref name="request"/>'s project in its directory read, as ninja or make kept
+    /// it; <see langword="null"/> where the project is not built with CMake or neither builds it, for nothing says it then.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="request">The leg's build, which is not made.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <exception cref="HarnessException">The build tool could not say what it built.</exception>
+    Task<IReadOnlyList<CompiledSource>?> CompiledAsync(HarnessConfig config, BuildRequest request, CancellationToken cancellationToken = default);
 }
 
 /// <inheritdoc cref="IBuildService"/>
@@ -244,6 +305,8 @@ public sealed class BuildService(
     ProcessSampler processSampler,
     Git.IGitClient gitClient,
     IFileSystem fileSystem,
+    Platform.IWindowsPlaces windows,
+    IHostPlatform platform,
     IHarnessOutput output,
     TimeProvider? wallClock = null,
     Func<TimeSpan, CancellationToken, Task>? floorWait = null) : IBuildService
@@ -265,6 +328,9 @@ public sealed class BuildService(
     /// <summary>The clock this build dates its own work by, so that what it wrote is told from what it found.</summary>
     private readonly TimeProvider _wallClock = wallClock ?? TimeProvider.System;
     private readonly IFileSystem _fileSystem = fileSystem;
+
+    /// <summary>Says the system a build runs on, which its manifest's commands are read for (<see cref="NinjaManifest.Read"/>).</summary>
+    private readonly IHostPlatform _platform = platform;
     private readonly IHarnessOutput _output = output;
 
     /// <summary>Waits between readings of the room a heavy leg's build leaves: the real time, unless a test needs its own.</summary>
@@ -355,7 +421,12 @@ public sealed class BuildService(
         // What the build system does not wholly work out again, and what says which tests there are: read here, before
         // anything decides by them or is built from them, and recorded as they were read, so a change of one while this
         // builds is one the next build sees.
-        var (given, says, tree) = await GivenAsync(config, request, adapter, environment, cancellationToken).ConfigureAwait(false);
+        var (given, says, untracked, tree) = await GivenAsync(config, request, adapter, environment, cancellationToken).ConfigureAwait(false);
+
+        foreach (var read in untracked)
+        {
+            _output.Info(CommandName, $"{request.Leg}: which variable {read} reads cannot all be told, so one that changes starts no build from clean by it");
+        }
 
         var (rebuilt, taken) = replaced is not null
             ? (replaced, null)
@@ -452,7 +523,7 @@ public sealed class BuildService(
 
         // Nothing is built in a copy that holds no build directory yet: said, because a copy is expected to keep a warm
         // build, and this one starts cold - every path of it made new.
-        else if (rebuilt is null && request.CopyOf is not null && !_fileSystem.DirectoryExists(buildDirectory))
+        else if (rebuilt is null && request.CopyOf is not null && !_fileSystem.IsDirectoryOrUnlooked(buildDirectory))
         {
             _output.Info(CommandName, $"{request.Leg}: nothing is built in its copy yet, so this build starts from nothing");
         }
@@ -570,9 +641,10 @@ public sealed class BuildService(
                 asked = adapter is CMakeAdapter ? _toolchainReader.Ask(buildDirectory) : null;
                 witness?.BeginBuild();
             }
-            catch (IOException) when (floor?.Now(recording) is not null)
+            catch (Exception ex) when (floor is not null && Filled(ex))
             {
                 // Filled since the room was read: the floor has stopped the build, and its first turn below ends it.
+                _ = floor.Explains(ex, recording);
             }
         }
 
@@ -603,6 +675,7 @@ public sealed class BuildService(
                         phase with
                         {
                             TimingPatterns = request.Time ? config.BuildTimingRegex : [],
+                            Reads = PhaseParsers.ForBuild(config, request.Project.Type, request.Variant.Toolchain),
                             ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
                             StallSeconds = config.Defaults.StallSeconds,
 
@@ -612,15 +685,25 @@ public sealed class BuildService(
                         building.Token)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && floor?.Why is { } why)
+            catch (Exception stopped) when (building.IsCancellationRequested && !cancellationToken.IsCancellationRequested && floor?.Why is { } why
+                && KnownCauses.StoppedWithoutDefect(stopped))
             {
-                return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, why), null).ConfigureAwait(false);
+                // The floor stopped the phase - read as every stop is, however it was raised (KnownCauses.Stopped), alone or
+                // kept beside what the phase met on its way out - and said as every stop's end is: why, then what was met
+                // beside it (KnownCauses.StopWords), then what the stop left of the phase's making
+                // (StoppedLeavingException.Told), none of it dropped with the stop. A place the walk could not see past among
+                // it is taken beside the stop, as an arm's bound's stop takes one (ArmRunResult.EndsTheRun): the leg's line is
+                // kept stopped, with the floor's why, and the place then refuses the run (BuildResult.EndsTheRun). A defect
+                // among it is no stop of the floor's (KnownCauses.StoppedWithoutDefect): raised as it came, for the leg's end to
+                // say it.
+                return (await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, StoppedLeavingException.Told(KnownCauses.StopWords(why, stopped), stopped)), null).ConfigureAwait(false))
+                    with { EndsTheRun = KnownCauses.RefusalAmong(stopped) };
             }
-            catch (IOException) when (floor?.Now(readings) is { } full)
+            catch (Exception ex) when (floor is not null && Filled(ex))
             {
                 // What the phase wrote - its log - failing on a filesystem under its floor, filled between two readings,
                 // failed for want of room: stopped, as the next reading would have stopped it.
-                return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, full), null).ConfigureAwait(false);
+                return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, readings)), null).ConfigureAwait(false);
             }
             catch (ProcessSlotRefusedException refused)
             {
@@ -651,9 +734,9 @@ public sealed class BuildService(
                 {
                     Record(buildDirectory, recorded);
                 }
-                catch (IOException) when (floor?.Now(readings) is { } full)
+                catch (Exception ex) when (floor is not null && Filled(ex))
                 {
-                    return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, full), null).ConfigureAwait(false);
+                    return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, readings)), null).ConfigureAwait(false);
                 }
             }
 
@@ -694,7 +777,7 @@ public sealed class BuildService(
                 // A build its own tool failed names the units it failed to build, and where its tool stops at its first
                 // failures, how far it got: a unit it never reached is not one that built.
                 var units = buildPhase && stopped is null && result.Stopped == PhaseStop.None && result.ExitCode != 0
-                    ? adapter.FailedUnitsOf(new FailedBuild(result, phase.Arguments, request, buildDirectory, configured, _fileSystem))
+                    ? adapter.FailedUnitsOf(new FailedBuild(result, phase.Arguments, request, buildDirectory, configured, _fileSystem, _platform.Current))
                     : null;
 
                 return await FinishAsync(stopped ?? result.Verdict(), null, units).ConfigureAwait(false);
@@ -717,9 +800,9 @@ public sealed class BuildService(
                         // Where this is stopped before it does, the next build starts from clean for it.
                         Record(buildDirectory, recorded with { Unordered = recorded.Unordered ?? clean });
                     }
-                    catch (IOException) when (floor?.Now(readings) is { } full)
+                    catch (Exception ex) when (floor is not null && Filled(ex))
                     {
-                        return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, full), null).ConfigureAwait(false);
+                        return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, readings)), null).ConfigureAwait(false);
                     }
 
                     fromClean.Why = clean;
@@ -744,9 +827,9 @@ public sealed class BuildService(
         {
             witness?.EndBuild();
         }
-        catch (IOException) when (floor?.Now(ending) is { } full)
+        catch (Exception ex) when (floor is not null && Filled(ex))
         {
-            return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, full), null).ConfigureAwait(false);
+            return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, ending)), null).ConfigureAwait(false);
         }
 
         // Said of every build that passes, and never its verdict: what it left to is its own only where nothing else made
@@ -764,17 +847,39 @@ public sealed class BuildService(
             await floor.DisposeAsync().ConfigureAwait(false);
         }
 
-        if (request.Project.BuildOutputs.Count == 0)
+        // Nothing declared is nothing witnessed by itself: a build tool exits 0 having produced nothing often enough - a target
+        // filtered out, a generator writing somewhere else - that the exit code alone is not evidence, and an empty list
+        // makes the check below vacuously true rather than absent, which reads as a pass nobody performed. What the build tool itself
+        // names of what this very build makes is evidence, and the build is held to that; anything else is said, never passed.
+        var told = request.Project.BuildOutputs.Count > 0 ? null
+            : adapter switch
+            {
+                CMakeAdapter => _toolchainReader.Makes(request.Project, buildDirectory, asked),
+                DotnetAdapter when witness is not null => witness.Makes(),
+                DartAdapter => DartAdapter.Makes,
+                _ => BuildMakes.Untold($"{adapter.Program} names none of what it makes"),
+            };
+
+        if (told is { Why: { } untold })
         {
-            // Nothing declared is nothing witnessed. A build tool exits 0 having produced nothing
-            // often enough — a target filtered out, a generator writing somewhere else — that the
-            // exit code alone is not evidence, and an empty list makes the check below vacuously
-            // true rather than absent, which reads as a pass nobody performed.
+            BuildOutputsList.Keep(
+                _fileSystem,
+                new LegRecords(request.RunDirectory, request.Leg),
+                buildDirectory,
+                began,
+                adapter switch
+                {
+                    CMakeAdapter => _toolchainReader.KindsIn(request.Project, buildDirectory),
+                    DotnetAdapter => DotnetAdapter.KindOf,
+                    _ => _ => BuiltFileKind.Unsaid,
+                });
+
             return await FinishAsync(
                 ReachedVerdict.Of(
                     LegVerdict.Unwitnessed,
-                    $"project '{request.Project.Name}' declares no buildOutputs, so nothing established that "
-                    + "this build produced anything; a zero exit code is not that evidence"),
+                    $"project '{request.Project.Name}' declares no buildOutputs, and {untold}, so nothing established that this build "
+                    + "produced anything; a zero exit code is not that evidence. Declare a file it makes, by its path in the build "
+                    + "directory, in that project's entry of config.json: \"buildOutputs\": [\"bin/app\"]") with { Lacks = BuildLacks.Undeclared },
                 null)
                 .ConfigureAwait(false);
         }
@@ -803,9 +908,8 @@ public sealed class BuildService(
                 .ConfigureAwait(false);
         }
 
-        var missing = ExpectedOutputs(request, buildDirectory)
-            .Where(path => !_fileSystem.FileExists(path))
-            .ToList();
+        var expected = told?.Files.Select(path => SpeltPath.WholeOrThrow(path, buildDirectory)) ?? ExpectedOutputs(request, buildDirectory);
+        var missing = expected.Where(path => !_fileSystem.IsFileOrRaise(path)).ToList();
 
         if (missing.Count > 0)
         {
@@ -815,7 +919,10 @@ public sealed class BuildService(
             return await FinishAsync(
                 ReachedVerdict.Of(
                     LegVerdict.Unwitnessed,
-                    $"the build exited 0 and produced none of: {string.Join(", ", missing)}"),
+                    told is null
+                        ? $"the build exited 0 and produced none of: {string.Join(", ", missing)}"
+                        : $"the build exited 0 and {missing.Count} of the {ReportText.Counted(told.Files.Count, "file")} {told.By} names for what it "
+                            + $"builds are not there: {string.Join(", ", missing)}") with { Lacks = BuildLacks.Missing },
                 null)
                 .ConfigureAwait(false);
         }
@@ -850,7 +957,7 @@ public sealed class BuildService(
                 .ConfigureAwait(false);
         }
 
-        return await FinishAsync(ReachedVerdict.Of(LegVerdict.Passed), dependencies).ConfigureAwait(false);
+        return (await FinishAsync(ReachedVerdict.Of(LegVerdict.Passed), dependencies).ConfigureAwait(false)) with { Witnessed = told?.Files ?? [], WitnessedBy = told?.By ?? string.Empty };
 
         // Closes the guards, folds what they saw into the verdict, and records what this build was
         // built from. Local because every exit from this method has to do all three: a build that
@@ -858,6 +965,18 @@ public sealed class BuildService(
         // nothing watched.
         async Task<BuildResult> FinishAsync(ReachedVerdict reached, NinjaDependencyReport? dependencies, FailedUnits? failedUnits = null)
         {
+            // Each directory met at the name of what a build makes is said here alone, where the build has gone on from what it
+            // found to its end: any of its phases can have it start from clean, which removes the build directory and makes
+            // all again, and what was said before that would be false. And only where one stands there still, asked again now:
+            // a rule of the build can have put a file in its place since.
+            if (rebuilt is null)
+            {
+                foreach (var directory in making.Directories.Where(directory => _fileSystem.KindAtNameOrUnlooked(directory) == PathKind.Directory))
+                {
+                    SayDirectory(request, directory);
+                }
+            }
+
             // A build that ended without finishing keeps which project each thing it made was made of, as it said it, with every
             // earlier build's, before anything reads them; where that cannot be kept, it stays one that began and did not end,
             // whose making cannot be told until the directory starts from clean.
@@ -865,7 +984,7 @@ public sealed class BuildService(
             {
                 witness?.Ended();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 _output.Warn(CommandName, $"{request.Leg}: which project each thing its build made was made of could not be kept, so what it made cannot be told until the directory starts from clean: {ex.Message.TrimEnd('.')}");
             }
@@ -905,6 +1024,13 @@ public sealed class BuildService(
                             : recorded.Generated,
                     };
 
+                    // Which variables its files read can be told only now, by what its own restore wrote.
+                    if (tree?.Again is { } again)
+                    {
+                        recorded = recorded with { Given = BuildAdapters.Retold(given, Hashes(GivenBy(config, request, adapter, environment, tree, again()).Unkept)) };
+                        proof = proof! with { Given = Asked(request, recorded.Given) };
+                    }
+
                     Record(buildDirectory, recorded with
                     {
                         Unordered = recorded.Unordered ?? Unordered(phases, seen, guards.Opening) ?? witness?.MadeOfAnother(),
@@ -922,14 +1048,15 @@ public sealed class BuildService(
                         FilesFound.Forget(_fileSystem, request.TreeRoot, buildDirectory);
                     }
                 }
-                catch (IOException ex) when (floor?.Now(finishing) is not null)
+                catch (Exception ex) when (floor is not null && Filled(ex))
                 {
                     // A build stopped for want of room may have none left for its record: the one it wrote as it began
                     // stands, as it does for a build stopped part way any other way.
+                    _ = floor.Explains(ex, finishing);
                     _output.Warn(
                         CommandName,
                         $"{request.Leg}: the record of what it built could not be written with this little room, so the one it wrote as it began "
-                        + $"stands: {ex.Message.TrimEnd('.')}");
+                        + $"stands: {KnownCauses.Words(ex).TrimEnd('.')}");
                 }
             }
 
@@ -1116,7 +1243,7 @@ public sealed class BuildService(
     /// </param>
     private Left Survey(string buildDirectory, DateTime? began = null, NinjaDeadOutputs? dead = null)
     {
-        if (!_fileSystem.DirectoryExists(buildDirectory))
+        if (!_fileSystem.IsDirectoryOrUnlooked(buildDirectory))
         {
             return new Left(string.Empty, null, null);
         }
@@ -1180,11 +1307,11 @@ public sealed class BuildService(
 
                 if (newest is null || file.LastWriteTimeUtc > newest.LastWriteTimeUtc)
                 {
-                    newest = new WrittenFile(below.Replace(Path.DirectorySeparatorChar, '/'), file.LastWriteTimeUtc);
+                    newest = new WrittenFile(PathContainment.Forward(below), file.LastWriteTimeUtc);
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return new Left(string.Empty, null, ex.Message, Bytes: null);
         }
@@ -1425,7 +1552,57 @@ public sealed class BuildService(
 
         /// <summary>What <see cref="BuildRecord.Unsaid"/> is now.</summary>
         public Dictionary<string, HeldContent> Unsaid { get; } = new(StringComparer.Ordinal);
+
+        private readonly HashSet<string> _met = new(paths);
+        private readonly List<string> _directories = [];
+
+        /// <summary>
+        /// Each directory it has met at the name of what a build makes, whole, once, in the order met: held until the build
+        /// ends, which says each there still, only where it went on from what it found all the way (<see cref="Meet"/>).
+        /// </summary>
+        public IReadOnlyList<string> Directories => _directories;
+
+        /// <summary>Holds <paramref name="directory"/>, met at the name of what a build makes, once however often it is met.</summary>
+        /// <param name="directory">The directory, whole.</param>
+        public void Meet(string directory)
+        {
+            if (_met.Add(directory))
+            {
+                _directories.Add(directory);
+            }
+        }
     }
+
+    /// <summary>
+    /// Whether <paramref name="output"/>, which a build here makes, stands at its name, for what is decided by it - whether it
+    /// is in doubt, removed to be made again, or dated: a file, or a link wherever it leads, to nothing too, which goes as
+    /// itself and is dated as itself (<see cref="LookedFiles.WrittenAtName"/>); or may, where the look failed, never taken for
+    /// one that is gone (<see cref="LookedFiles.KindAtNameOrUnlooked"/>). A directory there is no output that stands: it is
+    /// never removed, dated, nor said to be made again, and is held (<see cref="Making.Meet"/>) until the build ends, which
+    /// says it once where it went on from what it found all the way, left as it stands. Every filter of what a build made
+    /// asks it, or its judgement alone (<see cref="LookedFiles.IsAnOutputThatStands"/>), so one output is judged one way in one build.
+    /// </summary>
+    /// <param name="making">What this build has had made again, and the directories it has met.</param>
+    /// <param name="output">What a build makes, whole.</param>
+    private bool OutputStands(Making making, string output)
+    {
+        var kind = _fileSystem.KindAtNameOrUnlooked(output);
+
+        if (kind == PathKind.Directory)
+        {
+            making.Meet(output);
+        }
+
+        return LookedFiles.IsAnOutputThatStands(kind);
+    }
+
+    /// <summary>Says a directory met at the name of what a build makes, and there still, as a build that went on from what it found ends.</summary>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="output">The directory, whole.</param>
+    private void SayDirectory(BuildRequest request, string output)
+        => _output.Info(
+            CommandName,
+            $"{request.Leg}: '{Below(request.BuildDirectory, output)}', which a build here makes, is a directory as the build ends: the harness left it as it stands, and removed nothing of it to have it made again");
 
     /// <summary>
     /// What of <paramref name="unsaid"/> is kept beside <paramref name="files"/> (<see cref="BuildRecord.Unsaid"/>): of each file
@@ -1481,7 +1658,7 @@ public sealed class BuildService(
         {
             now = Take(request, buildDirectory);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return ($"an unreadable build directory: what it holds, and what its rules make there, could not be read: {ex.Message.TrimEnd('.')}", [], null);
         }
@@ -1494,7 +1671,7 @@ public sealed class BuildService(
 
         try
         {
-            var caches = outdated is { } kept ? CachesIn(buildDirectory, now.Builds, kept) : (null, []);
+            var caches = outdated is { } kept ? CachesIn(request, buildDirectory, now.Builds, kept, making) : (null, []);
 
             if (caches.Rebuilt is not null)
             {
@@ -1507,14 +1684,14 @@ public sealed class BuildService(
             var unfinished = FilesFound.In(_fileSystem, request.TreeRoot, buildDirectory);
             var (came, gone, edited) = Since(request, last, tree, unfinished is not null);
 
-            if (await InDoubtAsync(request, buildDirectory, environment, says, now, came, gone, _ => true, cancellationToken).ConfigureAwait(false) is not { } doubted)
+            if (await InDoubtAsync(request, buildDirectory, environment, says, now, came, gone, _ => true, making, cancellationToken).ConfigureAwait(false) is not { } doubted)
             {
                 return ($"what its compiles read is not told: {HowChanged(request, now.Paths, came.Concat(gone).Min(StringComparer.Ordinal)!, came, gone)}, which one "
                     + "of them may include or ask for, and what they read is told where ninja or make built it, and CMake's cache "
                     + "says so", [], null);
             }
 
-            var (clean, again) = await OutdatedByTreeAsync(request, environment, now, tree, came, gone, edited, cancellationToken).ConfigureAwait(false);
+            var (clean, again) = await OutdatedByTreeAsync(request, environment, now, tree, came, gone, edited, making, cancellationToken).ConfigureAwait(false);
             RunAgain? since = null;
 
             if (clean is null && unfinished is not null)
@@ -1546,7 +1723,7 @@ public sealed class BuildService(
 
             return (null, caches.Removed, found);
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             return ($"what was built here could not be told, or what is to be made again removed: {ex.Message.TrimEnd('.')}", [], null);
         }
@@ -1622,7 +1799,7 @@ public sealed class BuildService(
 
             return (now, doubted.Count > 0 || again is not null, null);
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             return (null, false, $"what this build made could not be told, nor whether what was compiled before would include it: {ex.Message.TrimEnd('.')}");
         }
@@ -1669,6 +1846,7 @@ public sealed class BuildService(
                 In(now.Files, notIn: seen),
                 In(seen, notIn: now.Files),
                 IsEarlier,
+                making,
                 cancellationToken)
             .ConfigureAwait(false) ?? [];
         var (clean, outdated, again) = await OutdatedSinceAsync(request, environment, found, seen, now, making, built, cancellationToken).ConfigureAwait(false);
@@ -1686,8 +1864,9 @@ public sealed class BuildService(
 
     /// <summary>
     /// What <paramref name="buildDirectory"/> holds, but for what is the harness's, and each source its build generates
-    /// elsewhere, with how long each is; where each link to a directory there leads; and the builds in it, with what their
-    /// rules make. Not what each holds (<see cref="HeldInAsync"/>).
+    /// elsewhere, with how long each is, a link as itself wherever it leads, to nothing too, in both; where each link to a
+    /// directory there leads; and the builds in it, with what their rules make. Not what each holds
+    /// (<see cref="HeldInAsync"/>).
     /// </summary>
     /// <exception cref="IOException">Something there could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read something there.</exception>
@@ -1706,22 +1885,22 @@ public sealed class BuildService(
             lengths[named] = file.Length;
         }
 
-        foreach (var file in _toolchainReader.GeneratedOutside(request.Project, buildDirectory).Where(_fileSystem.FileExists))
+        foreach (var file in _toolchainReader.GeneratedOutside(request.Project, buildDirectory).Where(_fileSystem.OutputStandsAtName))
         {
-            files[file] = _fileSystem.LastWriteTimeUtc(file);
+            files[file] = _fileSystem.WrittenAtName(file);
             lengths[file] = _fileSystem.StandingOf(file)?.Length ?? 0;
         }
 
         // Windows has one that leads to no directory be such a link too.
         foreach (var link in _fileSystem.EnumerateDirectoryLinks(buildDirectory))
         {
-            if (_fileSystem.ResolveLinks(link) is var to && _fileSystem.DirectoryExists(to))
+            if (_fileSystem.ResolveLinks(link) is var to && _fileSystem.IsDirectoryOrUnlooked(to))
             {
                 links[SpeltPath.ByName(link, buildDirectory)] = to;
             }
         }
 
-        var builds = new CMakeBuilds(_fileSystem, _buildDirectoryGuard, buildDirectory, files.Keys, paths);
+        var builds = new CMakeBuilds(_fileSystem, _buildDirectoryGuard, buildDirectory, files.Keys, paths, _platform.Current);
 
         return new(
             new(files, links, [.. builds.All.SelectMany(builds.MadeBy).Distinct(StringComparer.Ordinal)], lengths, new Dictionary<string, string>()),
@@ -1805,7 +1984,12 @@ public sealed class BuildService(
     /// </remarks>
     /// <exception cref="IOException">What ExternalProject writes there could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
-    private (string? Rebuilt, IReadOnlyList<string> Removed) CachesIn(string buildDirectory, CMakeBuilds builds, (string Why, bool Changed) outdated)
+    private (string? Rebuilt, IReadOnlyList<string> Removed) CachesIn(
+        BuildRequest request,
+        string buildDirectory,
+        CMakeBuilds builds,
+        (string Why, bool Changed) outdated,
+        Making making)
     {
         var removed = new List<string> { Path.Combine(buildDirectory, BuildDirectoryGuard.CMakeCacheFileName) };
 
@@ -1826,13 +2010,13 @@ public sealed class BuildService(
             {
                 removed.AddRange(configured);
             }
-            else if (outdated.Changed && _fileSystem.FileExists(Path.Combine(build.Directory, BuildDirectoryGuard.CMakeCacheFileName)))
+            else if (outdated.Changed && OutputStands(making, Path.Combine(build.Directory, BuildDirectoryGuard.CMakeCacheFileName)))
             {
                 return (KeepsACache(buildDirectory, build, outdated.Why), []);
             }
         }
 
-        return (null, [.. removed.Distinct(PathCase.In(_fileSystem, buildDirectory)).Where(_fileSystem.FileExists)]);
+        return (null, [.. removed.Distinct(PathCase.In(_fileSystem, buildDirectory)).Where(cache => OutputStands(making, cache))]);
     }
 
     /// <summary>Why to start from clean where <paramref name="why"/> says what a build that nothing is known to configure again was configured by.</summary>
@@ -1958,7 +2142,7 @@ public sealed class BuildService(
             before.Keys
                 .Where(path => !tree.Files.ContainsKey(path))
                 .Select(Whole)
-                .Where(path => !_fileSystem.FileExists(path))
+                .Where(path => !_fileSystem.IsFileOrRaise(path))
                 .Concat(away)
                 .ToHashSet(StringComparer.Ordinal),
             edited);
@@ -1980,14 +2164,39 @@ public sealed class BuildService(
     {
         if (!now.Compiled.TryGetValue(build.Directory, out var compiled))
         {
-            now.Compiled[build.Directory] = compiled = Ninja.Generates(build.Generator)
-                ? await _dependencyCheck
-                    .CompilesAsync(build.Directory, request.ProgramDirectories, Said(request), build.MakeProgram, environment, Told(request), cancellationToken)
-                    .ConfigureAwait(false)
-                : MakeCompiles.Generates(build.Generator) ? MakeCompiles.In(_fileSystem, build.Directory, TextOf) : null;
+            now.Compiled[build.Directory] = compiled = await CompiledAsync(request, environment, build, cancellationToken).ConfigureAwait(false);
         }
 
         return compiled;
+    }
+
+    private async Task<IReadOnlyList<CompileRead>?> CompiledAsync(BuildRequest request, IReadOnlyDictionary<string, string?> environment, CMakeBuild build, CancellationToken cancellationToken)
+        => Ninja.Generates(build.Generator)
+            ? await _dependencyCheck
+                .CompilesAsync(build.Directory, request.ProgramDirectories, Said(request), build.MakeProgram, environment, Told(request), cancellationToken)
+                .ConfigureAwait(false)
+            : MakeCompiles.Generates(build.Generator) ? MakeCompiles.In(_fileSystem, build.Directory, TextOf) : null;
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<CompiledSource>?> CompiledAsync(HarnessConfig config, BuildRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (BuildAdapters.For(request.Project.Type) is not CMakeAdapter || _buildDirectoryGuard.Read(request.BuildDirectory) is not { } configured)
+        {
+            return null;
+        }
+
+        var environment = BuildAdapters.EnvironmentFor(request.Variant.Overlay(config, request.Project), request);
+        var build = new CMakeBuild(Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.BuildDirectory)), configured.Generator, configured.MakeProgram);
+        var compiles = await CompiledAsync(request, environment, build, cancellationToken).ConfigureAwait(false);
+
+        return compiles is null ? null
+            : CompiledSource.Of(
+                compiles,
+                MakeCompiles.Generates(build.Generator) ? MakeCompiles.StepsIn(_fileSystem, build.Directory) : [],
+                PathCase.In(_fileSystem, build.Directory));
     }
 
     /// <summary>
@@ -2004,7 +2213,7 @@ public sealed class BuildService(
 
             return start.AsSpan(0, read).Contains('\0') ? string.Empty : string.Concat(start.AsSpan(0, read), reader.ReadToEnd());
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -2025,6 +2234,7 @@ public sealed class BuildService(
         IReadOnlySet<string> came,
         IReadOnlySet<string> gone,
         Func<string, bool> counts,
+        Making making,
         CancellationToken cancellationToken)
     {
         if (came.Count + gone.Count == 0)
@@ -2058,10 +2268,11 @@ public sealed class BuildService(
             now.Paths,
             file => TextOf(file) ?? string.Empty,
             everywhere,
-            systems.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            systems.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            windows);
 
         return [.. search.InDoubt(compiles, came, gone, cancellationToken)
-            .Where(one => _fileSystem.FileExists(one.Output))
+            .Where(one => OutputStands(making, one.Output))
             .Select(one => new Doubt(one.Output, HowChanged(request, now.Paths, one.File, came, gone), MadeAgainWith(request, now, madeBy[one.Output], one.Output)))];
     }
 
@@ -2135,6 +2346,7 @@ public sealed class BuildService(
     /// <param name="came">Those that came, whole.</param>
     /// <param name="gone">Those that are gone, whole.</param>
     /// <param name="edited">Those that were written again, or may have been, whole.</param>
+    /// <param name="making">What this build has had made again, and the directories it has met (<see cref="OutputStands"/>).</param>
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <exception cref="HarnessException">A build tool could not say what it built.</exception>
     /// <exception cref="IOException">What says that a glob of a build found otherwise could not be looked up.</exception>
@@ -2147,6 +2359,7 @@ public sealed class BuildService(
         IReadOnlySet<string> came,
         IReadOnlySet<string> gone,
         IReadOnlySet<string> edited,
+        Making making,
         CancellationToken cancellationToken)
     {
         var builds = now.Builds;
@@ -2157,7 +2370,7 @@ public sealed class BuildService(
         // What a glob with CONFIGURE_DEPENDS finds, wherever it looks and whatever the tree says, as each build's own cmake says.
         foreach (var build in builds.All.Skip(1))
         {
-            var globbed = await GlobbedAsync(request, environment, now, build, cancellationToken).ConfigureAwait(false);
+            var globbed = await GlobbedAsync(request, environment, now, build, making, cancellationToken).ConfigureAwait(false);
 
             if (globbed.Clean is not null)
             {
@@ -2173,7 +2386,7 @@ public sealed class BuildService(
 
         if (changed.Count == 0 || (builds.All.Count == 1 && builds.Projects.Count == 0))
         {
-            return (null, Again(says, why));
+            return (null, Again(making, says, why));
         }
 
         // What a directory holds is changed by one that came, or is gone, which a glob takes, and nothing records: a plain
@@ -2248,7 +2461,7 @@ public sealed class BuildService(
             }
         }
 
-        return (null, Again(says, why));
+        return (null, Again(making, says, why));
 
         void Add(IEnumerable<string> stamps, string of)
         {
@@ -2297,14 +2510,15 @@ public sealed class BuildService(
         IReadOnlyDictionary<string, string?> environment,
         Taken now,
         CMakeBuild build,
+        Making making,
         CancellationToken cancellationToken)
     {
         var builds = now.Builds;
         var stamps = builds.StampsTo(build.Directory).Stamps;
 
         // CMake writes the script only for a build that has such a glob.
-        if (!_fileSystem.FileExists(Path.Combine(build.Directory, CMakeBuilds.OwnDirectoryName, CMakeGlobCheck.ScriptFileName))
-            || !stamps.Concat(builds.ConfiguredAgain(build)).Any(_fileSystem.FileExists))
+        if (!_fileSystem.IsFileOrUnlooked(Path.Combine(build.Directory, CMakeBuilds.OwnDirectoryName, CMakeGlobCheck.ScriptFileName))
+            || !stamps.Concat(builds.ConfiguredAgain(build)).Any(stamp => OutputStands(making, stamp)))
         {
             return (null, [], null);
         }
@@ -2326,9 +2540,12 @@ public sealed class BuildService(
             : (null, [], null);
     }
 
-    /// <summary><paramref name="says"/> as what to remove, for the first of <paramref name="why"/>, where any of it is there.</summary>
-    private RunAgain? Again(IEnumerable<string> says, IEnumerable<string> why)
-        => says.Where(_fileSystem.FileExists).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } there ? new(there, why.First()) : null;
+    /// <summary>
+    /// <paramref name="says"/> as what to remove, for the first of <paramref name="why"/>, where any of it stands at its name
+    /// (<see cref="OutputStands"/>), a link to nothing among it, which goes as itself.
+    /// </summary>
+    private RunAgain? Again(Making making, IEnumerable<string> says, IEnumerable<string> why)
+        => says.Where(stamp => OutputStands(making, stamp)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } there ? new(there, why.First()) : null;
 
     /// <summary>
     /// What is made of a file in the build directory that is not as it was <paramref name="seen"/>, where some of that
@@ -2478,7 +2695,7 @@ public sealed class BuildService(
             foreach (var output in OutputsOf(mark.Build, step))
             {
                 var doubt = mark.All
-                    ? _fileSystem.FileExists(output)
+                    ? OutputStands(making, output)
                     : IsAsItStood(output) && mark.Earliest - Coarsest <= DateOf(output);
 
                 if (doubt && doubting.Add(output))
@@ -2504,7 +2721,7 @@ public sealed class BuildService(
             }
         }
 
-        return (null, doubted, Again(says, why));
+        return (null, doubted, Again(making, says, why));
 
         // Whether it was written again with what it held as what reads it was made, where no rule of a build that reads it
         // makes it. What it holds now is kept for the next.
@@ -2584,9 +2801,9 @@ public sealed class BuildService(
                 : builds.StampsTo(build.Directory).All ? step.Makes : [];
 
         // One that is not listed, as it is outside the directory or below a link, can be as it was.
-        bool IsAsItStood(string output) => now.Listed.Contains(output) ? now.IsAsIn(seen, output) : _fileSystem.FileExists(output);
+        bool IsAsItStood(string output) => now.Listed.Contains(output) ? now.IsAsIn(seen, output) : OutputStands(making, output);
 
-        DateTime DateOf(string output) => now.Listed[output].FirstOrDefault() is { } listed ? now.Files.Files[listed] : _fileSystem.LastWriteTimeUtc(output);
+        DateTime DateOf(string output) => now.Listed[output].FirstOrDefault() is { } listed ? now.Files.Files[listed] : _fileSystem.WrittenAtName(output);
 
         static string ConfiguredOf(CMakeBuild build) => Path.Combine(build.Directory, CMakeBuilds.OwnDirectoryName, CMakeBuilds.ConfiguredFileName);
 
@@ -2654,6 +2871,8 @@ public sealed class BuildService(
     /// Why what a CMake build made is not its leg's alone (<see cref="IBuildService.NotKept"/>): what its own targets make,
     /// what the builds below it do, and the directories that each project of ExternalProject's is built, installed and
     /// recorded in, be it through a link. Where its sources are is none of them, as what is built there is in another's too.
+    /// What a build below makes inside the tree counts where it stands, judged as every filter of what a build made judges it
+    /// (<see cref="LookedFiles.OutputStandsAtName"/>): a link to nothing among it too, which goes as itself.
     /// </summary>
     /// <param name="request">The leg's build.</param>
     /// <param name="buildDirectory">The build directory.</param>
@@ -2672,7 +2891,7 @@ public sealed class BuildService(
             var others = builds.Projects.SelectMany(project => project.Kept).Select(directory => (Path: directory, Real: now.Real.Of(directory)))
                 .Concat(builds.All.Skip(1)
                     .SelectMany(builds.MadeBy)
-                    .Where(file => !SpeltPath.Holds(request.TreeRoot, file, comparison) || _fileSystem.FileExists(file))
+                    .Where(file => !SpeltPath.Holds(request.TreeRoot, file, comparison) || _fileSystem.OutputStandsAtName(file))
                     .Select(file => (Path: file, Real: now.Real.PlaceOf(file))))
                 .Where(one => !SpeltPath.Holds(own, one.Real, comparison))
                 .Select(one => one.Path)
@@ -2682,7 +2901,7 @@ public sealed class BuildService(
 
             return _toolchainReader.NotKept(request.Project, request.TreeRoot, buildDirectory, others);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"what the builds its build runs make could not be read: {ex.Message.TrimEnd('.')}";
         }
@@ -2747,6 +2966,10 @@ public sealed class BuildService(
     /// is finer than that, and was ahead of the date of a file written after it was read. A file that is none of the
     /// tree's is what the configure itself fetched or made, as one it has put outside the build directory.
     /// </remarks>
+    /// <exception cref="UntoldPathException">
+    /// Where one of the tree's that is a link leads could not be told past a place: never taken for one written since, by
+    /// which the next build would configure without its cache through it.
+    /// </exception>
     private async Task<IReadOnlyDictionary<string, string>?> ConfiguredAsync(
         BuildRequest request,
         string buildDirectory,
@@ -2774,7 +2997,7 @@ public sealed class BuildService(
         // A directory in the tree is one a person can add to, wherever git lists none of what it holds.
         bool IsTheTrees(string name)
             => !Path.IsPathRooted(name)
-                && (tree is null || tree.Files.ContainsKey(name) || _fileSystem.DirectoryExists(Path.Combine(request.TreeRoot, name)));
+                && (tree is null || tree.Files.ContainsKey(name) || _fileSystem.IsDirectoryOrUnlooked(Path.Combine(request.TreeRoot, name)));
 
         bool WrittenSince(string name)
         {
@@ -2782,7 +3005,7 @@ public sealed class BuildService(
             {
                 return WrittenAt(request, name) >= _fileSystem.LastWriteTimeUtc(Path.Combine(buildDirectory, BuildRecord.FileName));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return true;
             }
@@ -2809,7 +3032,7 @@ public sealed class BuildService(
 
             try
             {
-                if (_fileSystem.DirectoryExists(whole))
+                if (_fileSystem.IsDirectoryOrUnlooked(whole))
                 {
                     held[file] = Hashed(string.Join('\n', _fileSystem.EnumerateFiles(whole, recursive: false)
                         .Concat(_fileSystem.EnumerateDirectories(whole))
@@ -2825,7 +3048,7 @@ public sealed class BuildService(
             {
                 held[file] = BuildRecord.Absent;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
             {
                 held[file] = BuildRecord.Untold;
             }
@@ -2839,7 +3062,7 @@ public sealed class BuildService(
     /// <param name="path">The path, whole.</param>
     /// <param name="comparison">How paths are compared there, for one that what is there was not found by.</param>
     private static string Below(string directory, string path, StringComparison comparison = StringComparison.Ordinal)
-        => SpeltPath.Relative(directory, path, comparison).Replace(Path.DirectorySeparatorChar, '/');
+        => PathContainment.Forward(SpeltPath.Relative(directory, path, comparison));
 
     /// <summary>
     /// Why what the last build here was given is not what this one is, in what its build system does not wholly work out
@@ -2868,9 +3091,22 @@ public sealed class BuildService(
 
         return Changed(before, now) is { } changed
             ? $"a build given otherwise: {changed} is not as the last build here recorded it, and the build system does not "
-                + "work out again all that came of it, so it would take what that build made for this one's"
+                + $"work out again all that came of it, so it would take what that build made for this one's{EveryRead(now, changed)}"
             : null;
     }
+
+    /// <summary>
+    /// Why a variable counts that no file of the tree names, after a sentence that says another value of <paramref name="changed"/>
+    /// is why a build is not gone on from: the read of every variable the files make (<see cref="BuildAdapters.EveryRead"/>);
+    /// nothing where they make none, or <paramref name="changed"/> is no variable.
+    /// </summary>
+    /// <param name="given">What the build is given.</param>
+    /// <param name="changed">What of it is another, as a sentence names it.</param>
+    private static string EveryRead(IReadOnlyDictionary<string, string> given, string changed)
+        => changed.StartsWith(BuildAdapters.VariableGiven, StringComparison.Ordinal)
+            && given.Keys.FirstOrDefault(name => name.StartsWith(BuildAdapters.EveryRead, StringComparison.Ordinal)) is { } every
+                ? $" - its files read every variable, by {every[BuildAdapters.EveryRead.Length..]}, so another value of any one counts"
+                : string.Empty;
 
     /// <summary>What of <paramref name="given"/> cannot all be told, and why; <see langword="null"/> where all of it is.</summary>
     private static string? Untold(IReadOnlyDictionary<string, string> given)
@@ -2935,7 +3171,7 @@ public sealed class BuildService(
         }
 
         var environment = BuildAdapters.EnvironmentFor(request.Variant.Overlay(config, request.Project), request);
-        var (given, _, tree) = await GivenAsync(config, request, adapter, environment, cancellationToken).ConfigureAwait(false);
+        var (given, _, _, tree) = await GivenAsync(config, request, adapter, environment, cancellationToken).ConfigureAwait(false);
 
         if (Untold(given) is { } untold)
         {
@@ -2944,7 +3180,7 @@ public sealed class BuildService(
 
         if (Changed(last.Given, Asked(request, given)) is { } otherwise)
         {
-            return $"{otherwise} is not as {lastBuild} recorded it, so a build would make other than what they run{Rebuild}";
+            return $"{otherwise} is not as {lastBuild} recorded it, so a build would make other than what they run{EveryRead(given, otherwise)}{Rebuild}";
         }
 
         if (last.Defined is not { } then || tree?.Defined is not { } now)
@@ -2981,13 +3217,22 @@ public sealed class BuildService(
             [BuildProof.Asked] = Hashed(string.Join('\n', [request.Project.Type.ToLowerInvariant(), request.Project.Path, .. request.Project.Targets ?? []])),
         };
 
-    private static string Hashed(string text) => FileContentHash.Of(Encoding.UTF8.GetBytes(text));
+    private static string Hashed(string text) => FileContentHash.OfText(text);
+
+    /// <summary>
+    /// Whether <paramref name="raised"/>, met by the work of a build under a floor, is what want of room may explain, asked of
+    /// the room (<see cref="RoomFloorWatch.Explains"/>): a write that failed - or several raised together, each one, as a
+    /// phase raises the lines it could not tell beside the write that ended it (<see cref="KnownCauses.EachIs"/>). A denial
+    /// and the system's abort of a call are no want of room, nor is anything met beside them: each passes, said as what it is.
+    /// </summary>
+    private static bool Filled(Exception raised) => KnownCauses.EachIs(raised, static part => part is IOException);
 
     /// <summary>
     /// What <paramref name="request"/>'s build is given that its build system does not wholly work out again
-    /// (<see cref="IBuildAdapter.GivenUnkept"/>), each by its hash, and as it stands; and what the files of its tree say of it.
+    /// (<see cref="IBuildAdapter.GivenUnkept"/>), each by its hash, and as it stands; each read of its tree's files that can be
+    /// of a variable none of it is (<see cref="BuildGiven.Untracked"/>); and what those files say of it.
     /// </summary>
-    private async Task<(IReadOnlyDictionary<string, string> Given, IReadOnlyCollection<string> Says, TreeSays? Tree)> GivenAsync(
+    private async Task<(IReadOnlyDictionary<string, string> Given, IReadOnlyCollection<string> Says, IReadOnlyList<string> Untracked, TreeSays? Tree)> GivenAsync(
         HarnessConfig config,
         BuildRequest request,
         IBuildAdapter adapter,
@@ -2995,26 +3240,51 @@ public sealed class BuildService(
         CancellationToken cancellationToken)
     {
         var tree = await TreeSaysAsync(config, request, adapter, cancellationToken).ConfigureAwait(false);
-        var given = adapter.GivenUnkept(config, request, ProcessRunner.Sees(environment), tree?.Variables, _fileSystem);
+        var (given, untracked) = GivenBy(config, request, adapter, environment, tree, tree?.Made ?? adapter.NoReads());
 
-        return (
-            given.ToDictionary(pair => pair.Key, pair => pair.Value is { } value ? Hashed(value) : BuildRecord.Untold, StringComparer.Ordinal),
-            [.. given.Values.OfType<string>()],
-            tree);
+        return (Hashes(given), [.. given.Values.OfType<string>()], untracked, tree);
     }
+
+    /// <summary>What <paramref name="request"/>'s build is given, by what the files of its tree say of it and <paramref name="made"/>, their reads no one text of them tells.</summary>
+    private BuildGiven GivenBy(
+        HarnessConfig config,
+        BuildRequest request,
+        IBuildAdapter adapter,
+        IReadOnlyDictionary<string, string?> environment,
+        TreeSays? tree,
+        MadeVariables made)
+        => adapter.GivenUnkept(
+            config,
+            request,
+            ProcessRunner.Sees(environment),
+            tree?.Variables,
+            made,
+            _fileSystem,
+            program => _buildDirectoryGuard.Starts(program, PathSearch.For(environment, request.ProgramDirectories)));
+
+    /// <summary>What a build is given, each by its hash.</summary>
+    private static Dictionary<string, string> Hashes(IReadOnlyDictionary<string, string?> given)
+        => given.ToDictionary(pair => pair.Key, pair => pair.Value is { } value ? Hashed(value) : BuildRecord.Untold, StringComparer.Ordinal);
 
     /// <summary>What the files of a tree say of its build, whatever it makes of them.</summary>
     /// <param name="Files">How many bytes each of them holds, by path: of a link, the file it leads to.</param>
     /// <param name="Dated">When each of them that says was last written, likewise.</param>
     /// <param name="Links">Where each link leads, by path, as <see cref="BuildRecord.Links"/> says it.</param>
-    /// <param name="Defined">The content hash, by path, of each file that says what there is to build (<see cref="IBuildAdapter.DefinitionKinds"/>).</param>
+    /// <param name="Defined">The content hash, by path, of each file that says what there is to build (<see cref="IBuildAdapter.DefinitionKinds"/>), what one of them brings in (<see cref="MadeImports"/>) among them.</param>
     /// <param name="Variables">The variables those files name (<see cref="IBuildAdapter.VariablesNamedIn"/>), in any case.</param>
+    /// <param name="Made">Their reads of the environment whose variable no one text of them tells.</param>
+    /// <param name="Again">
+    /// Reads those anew, of the same texts, for a build whose restore can have told more of them by its end
+    /// (<see cref="BuildAdapters.Retold"/>); <see langword="null"/> where nothing beyond the files is asked of them.
+    /// </param>
     private sealed record TreeSays(
         IReadOnlyDictionary<string, long> Files,
         IReadOnlyDictionary<string, DateTime> Dated,
         IReadOnlyDictionary<string, string> Links,
         IReadOnlyDictionary<string, string> Defined,
-        IReadOnlySet<string> Variables);
+        IReadOnlySet<string> Variables,
+        MadeVariables Made,
+        Func<MadeVariables>? Again);
 
     /// <summary>
     /// What the files of <paramref name="request"/>'s tree say of its build - those git tracks; those it would add, as a
@@ -3056,16 +3326,19 @@ public sealed class BuildService(
                 null,
                 path => !adapter.MakesWhileItBuilds(path) && !made.Any(directory => path.StartsWith(directory, comparison))).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             // Which variables they name cannot be told either, and no build goes on from one given what cannot all be told.
             return null;
         }
 
         var defined = new Dictionary<string, string>(StringComparer.Ordinal);
-        var variables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var variables = new HashSet<string>(EnvironmentVariables.ConfiguredNames);
+        var reads = Reads();
+        var texts = new List<(string Path, string Whole, string Text)>();
+        var open = new Queue<string>(files.Keys.Where(kinds.Names));
 
-        foreach (var path in files.Keys.Where(kinds.Names))
+        while (open.TryDequeue(out var path) || reads.Take(out path))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -3073,7 +3346,9 @@ public sealed class BuildService(
             {
                 using var content = new MemoryStream();
 
-                using (var stream = _fileSystem.OpenRead(SpeltPath.ByName(path, request.TreeRoot)))
+                var whole = SpeltPath.ByName(path, request.TreeRoot);
+
+                using (var stream = _fileSystem.OpenRead(whole))
                 {
                     await stream.CopyToAsync(content, cancellationToken).ConfigureAwait(false);
                 }
@@ -3082,20 +3357,49 @@ public sealed class BuildService(
                 content.Position = 0;
 
                 using var reader = new StreamReader(content, Encoding.UTF8);
+                var text = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
 
-                variables.UnionWith(adapter.VariablesNamedIn(await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false)));
+                texts.Add((path, whole, text));
+                reads.In(path, whole);
+                variables.UnionWith(adapter.VariablesNamedIn(text, reads));
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
                 // Gone since it was listed, or a link to nothing, which its build system can read no more of.
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return null;
             }
         }
 
-        return new TreeSays(files, dated, links, defined, variables);
+        return new TreeSays(files, dated, links, defined, variables, reads, adapter is DotnetAdapter && reads.Asks ? Again : null);
+
+        MadeVariables Reads()
+        {
+            var made = adapter.NoReads();
+
+            made.Among(files.Keys, kinds.Names);
+            return made;
+        }
+
+        MadeVariables Again()
+        {
+            var made = Reads();
+
+            foreach (var (path, whole, text) in texts)
+            {
+                made.In(path, whole);
+                _ = adapter.VariablesNamedIn(text, made);
+
+                while (made.Take(out _))
+                {
+                    // Read in its turn: the texts hold each file found so.
+                }
+            }
+
+            return made;
+        }
 
         // Adds each file that counts, of the tree's own repository or of one nested in it, and of every repository git lists
         // in that as one name: each submodule, and any other.
@@ -3140,7 +3444,7 @@ public sealed class BuildService(
                         dated[path] = written;
                     }
                 }
-                else if (WorktreeInspector.HoldsOwnGit(_fileSystem, whole)
+                else if (WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, whole)
                     && UnfollowedFiles.LinkOnTheWay(_fileSystem, request.TreeRoot, whole, itself: true) is null
                     && await NestedRepository.AtAsync(_fileSystem, whole, cancellationToken).ConfigureAwait(false) is var found
                     && !await IsTheTreesAsync(found).ConfigureAwait(false))
@@ -3178,20 +3482,21 @@ public sealed class BuildService(
             {
                 ways[directory] = known = Counts(Path.GetDirectoryName(directory)!, counts)
                     && (!_fileSystem.IsLink(Path.Combine(request.TreeRoot, directory))
-                        || LeadsTo(directory.Replace(Path.DirectorySeparatorChar, '/'), counts, ignored: false) is not null);
+                        || LeadsTo(PathContainment.Forward(directory), counts, ignored: false) is not null);
             }
 
             return known;
         }
 
-        // Where a link that counts leads, which is kept: nowhere, where that cannot be told, as of links that lead round to
-        // each other.
+        // Where a link that counts leads, which is kept: nowhere, for links that lead round to
+        // each other. But not past a place the walk could not see past, which may hide a change behind the link: that is
+        // raised, and the build refused naming the place.
         string? LeadsTo(string link, Func<string, bool> counts, bool ignored)
         {
             try
             {
                 var to = _fileSystem.ResolveLinks(Path.Combine(request.TreeRoot, link));
-                var directory = _fileSystem.DirectoryExists(to);
+                var directory = _fileSystem.IsDirectoryOrUnlooked(to);
                 var below = Below(request.TreeRoot, to, comparison);
 
                 if (!counts(below + "/") || (ignored && directory))
@@ -3227,12 +3532,12 @@ public sealed class BuildService(
 
         try
         {
-            if (_fileSystem.DirectoryExists(root))
+            if (_fileSystem.IsDirectoryOrUnlooked(root))
             {
-                builds.AddRange(_fileSystem.EnumerateDirectories(root).Where(directory => _fileSystem.FileExists(Path.Combine(directory, BuildRecord.FileName))));
+                builds.AddRange(_fileSystem.EnumerateDirectories(root).Where(directory => _fileSystem.IsFileOrUnlooked(Path.Combine(directory, BuildRecord.FileName))));
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // A build no leg names any more, where the builds cannot be listed, is at worst one whose files fail this one.
         }
@@ -3255,10 +3560,7 @@ public sealed class BuildService(
     /// <param name="request">The build, carrying the platform it ran on.</param>
     /// <param name="buildDirectory">The directory the paths are relative to.</param>
     private static IEnumerable<string> ExpectedOutputs(BuildRequest request, string buildDirectory)
-        => request.Project.BuildOutputs
-            .Select(output => output.For(request.PlatformKey))
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.Combine(buildDirectory, path!));
+        => request.Project.DeclaredOutputs(request.PlatformKey).Select(path => Path.Combine(buildDirectory, path));
 
     /// <summary>
     /// The tracked files whose content decides whether this variant's build directory can be kept,
@@ -3292,12 +3594,12 @@ public sealed class BuildService(
                 .Select(entry => entry.Path)
                 .Distinct(StringComparer.Ordinal)];
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             // Told apart from a set that is legitimately empty, which the caller reads as nothing
             // to watch. Nobody asked git and git said nothing are different facts, and only one of
             // them means the tree can be said to have held still.
-            _output.Warn(CommandName, $"{request.Leg}: the files git tracks could not be listed: {ex.Message}");
+            _output.Warn(CommandName, $"{request.Leg}: the files git tracks could not be listed: {ReportText.Sentence(ex.Message)}");
             return ([], $"the files git tracks in '{request.TreeRoot}' could not be listed: {ex.Message}");
         }
 
@@ -3434,7 +3736,7 @@ public sealed class BuildService(
         // Asked of the file itself too: one git lists no more, since it was told to ignore its directory, is still there.
         return StillThere(
             [.. before
-                .Where(file => !tree.Files.ContainsKey(file.Key) && !_fileSystem.FileExists(Path.Combine(request.TreeRoot, file.Key)))
+                .Where(file => !tree.Files.ContainsKey(file.Key) && !_fileSystem.IsFileOrRaise(Path.Combine(request.TreeRoot, file.Key)))
                 .OrderBy(file => file.Key, StringComparer.Ordinal)],
             buildDirectory);
 
@@ -3469,7 +3771,7 @@ public sealed class BuildService(
 
                 dated = own < written ? own : written;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return $"an undated input: '{path}' changed, or may have, and could not be dated against what "
                     + $"this directory holds: {ex.Message.TrimEnd('.')}";
@@ -3515,8 +3817,8 @@ public sealed class BuildService(
 
     /// <summary>
     /// Why what the last build made can be of what was said of it before: a file that says what there is to build
-    /// (<see cref="IBuildAdapter.DefinitionKinds"/>) is not as that build read it, came or is gone, or may not be as one
-    /// that never finished read it. Or why that could not be told; <see langword="null"/> where each is as it was.
+    /// (<see cref="IBuildAdapter.DefinitionKinds"/>, and what those bring in) is not as that build read it, came or is gone,
+    /// or may not be as one that never finished read it. Or why that could not be told; <see langword="null"/> where each is as it was.
     /// </summary>
     private string? Redefined(BuildRequest request, BuildRecord previous, TreeSays tree, bool finished)
     {
@@ -3541,7 +3843,7 @@ public sealed class BuildService(
                     return $"what there is to build may have been said otherwise: '{path}' {WrittenAgain}, and {Stands}";
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return $"an undated input: whether '{path}' was written again since the last build began could not be told: "
                     + ex.Message.TrimEnd('.');
@@ -3590,7 +3892,7 @@ public sealed class BuildService(
 
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"an unreadable build directory: '{gone[0].Key}' is gone, and whether this directory holds a copy of it "
                 + $"could not be read: {ex.Message.TrimEnd('.')}";
@@ -3636,9 +3938,10 @@ public sealed class BuildService(
             {
                 written[path] = WrittenAt(request, path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                // Left out: this one is compared by its content alone.
+                // Left out: this one is compared by its content alone - but never one whose link leads past a place the
+                // walk could not see past, which is raised, naming the place.
             }
         }
 
@@ -3665,17 +3968,21 @@ public sealed class BuildService(
     /// When what the file or directory at <paramref name="path"/> of <paramref name="request"/>'s tree holds was last
     /// written: of a link, what it leads to.
     /// </summary>
+    /// <exception cref="UntoldPathException">
+    /// It is a link whose walk met a place it could not see past: never dated by its caller, nor left undated, but raised,
+    /// naming the place, for the leg to refuse the run.
+    /// </exception>
     private DateTime WrittenAt(BuildRequest request, string path)
     {
         var whole = Path.Combine(request.TreeRoot, path);
         var there = _fileSystem.IsLink(whole) ? _fileSystem.ResolveLinks(whole) : whole;
 
-        return _fileSystem.DirectoryExists(there) ? _fileSystem.DirectoryLastWriteTimeUtc(there) : _fileSystem.LastWriteTimeUtc(there);
+        return _fileSystem.IsDirectoryOrUnlooked(there) ? _fileSystem.DirectoryLastWriteTimeUtc(there) : _fileSystem.LastWriteTimeUtc(there);
     }
 
     /// <summary>Writes <paramref name="record"/> into <paramref name="buildDirectory"/>, over the one there.</summary>
     private void Record(string buildDirectory, BuildRecord record)
-        => _fileSystem.WriteAllTextAtomic(Path.Combine(buildDirectory, BuildRecord.FileName), record.Write());
+        => _fileSystem.WriteAllTextAtomic(Path.Combine(buildDirectory, BuildRecord.FileName), record.Write(), CancellationToken.None);
 
     /// <summary>
     /// Why nothing a build stamped can be ordered because one of <paramref name="phases"/> spanned a
@@ -3760,7 +4067,7 @@ public sealed class BuildService(
     /// </remarks>
     private string? Unaccounted(string buildDirectory)
     {
-        if (!_fileSystem.DirectoryExists(buildDirectory))
+        if (!_fileSystem.IsDirectoryOrUnlooked(buildDirectory))
         {
             return null;
         }
@@ -3770,11 +4077,11 @@ public sealed class BuildService(
             return _fileSystem.EnumerateWrittenFiles(buildDirectory)
                 .Select(file => SpeltPath.Relative(buildDirectory, file.Path, StringComparison.Ordinal))
                 .FirstOrDefault(below => !BuildRecord.Holds(below)) is { } found
-                ? $"no record to compare: the directory holds files - '{found.Replace(Path.DirectorySeparatorChar, '/')}' "
+                ? $"no record to compare: the directory holds files - '{PathContainment.Forward(found)}' "
                     + "among them - and no record of what they were built from, so nothing here can say the tree held still"
                 : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return "an unreadable build directory: it holds no record, and whether it holds anything else could not be read: "
                 + ex.Message.TrimEnd('.');
@@ -3833,9 +4140,9 @@ public sealed class BuildService(
 
             return (await _dependencyCheck.CheckAsync(buildDirectory, request.ProgramDirectories, Said(request), recorded, environment, Told(request), cancellationToken).ConfigureAwait(false), null);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
-            _output.Warn(CommandName, $"{request.Leg}: dependency records could not be read: {ex.Message}");
+            _output.Warn(CommandName, $"{request.Leg}: dependency records could not be read: {ReportText.Sentence(ex.Message)}");
             return (null, ex.Message);
         }
     }

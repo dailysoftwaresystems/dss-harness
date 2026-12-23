@@ -1,4 +1,8 @@
+using DssHarness.Core.Agents.ClaudeCode;
+using DssHarness.Core.Application;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -149,6 +153,39 @@ public sealed class UserStateTests
         TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(Elevation.User)!);
         TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(new SaidPlatform(platform.Current))!);
         TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(HostDoubles.Platform(platform.Current))!);
+    }
+
+    /// <summary>
+    /// Nothing a test runs finds the machine's Claude Code, which is paid for: npm, asked by this process or a child of it, names
+    /// a global place of this process's own, the services a command resolves refuse what stands there by the words that name the
+    /// test's fault - asked to find one, and asked to install one, which they never do - and a CLI given no directory starts in
+    /// no repository, so its keys are no developer's.
+    /// </summary>
+    [Fact]
+    public async Task NothingATestRuns_FindsTheMachinesClaudeCode_NorTheCheckoutsKeys()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var manifest = Assert.Single(Directory.EnumerateFiles(TestHost.NpmGlobal, "*", SearchOption.AllDirectories));
+
+        TestHost.IsKeptInTheProcesssOwnState(TestHost.NpmGlobal);
+        Assert.Equal(TestHost.NpmGlobal, System.Environment.GetEnvironmentVariable(TestHost.NpmPrefixVariable));
+        Assert.False(CliRunner.Request(["--version"]).Environment!.ContainsKey(TestHost.NpmPrefixVariable));
+        Assert.Equal(TestHost.TemporaryRoot, CliRunner.Request(["--version"]).WorkingDirectory);
+        Assert.NotEqual(0, (await new HarnessFactory().GitClient.RunAsync(TestHost.TemporaryRoot, ["rev-parse", "--show-toplevel"], cancellationToken: token)).ExitCode);
+
+        await using var provider = TestRegistrations.Of(new SessionOptions { Command = "test" }, OperationId.New()).BuildServiceProvider();
+        var service = provider.GetRequiredService<ClaudeCodeUpdateService>();
+        var asker = ClaudeCodeAsker.Run();
+
+        foreach (var answer in new[] { await service.FoundAsync(null, [], null, asker, token), await service.ReadyAsync(null, [], null, asker, token) })
+        {
+            Assert.False(answer.Ready);
+            Assert.True(
+                answer.Message.Contains(TestHost.NoClaude, StringComparison.Ordinal) || answer.Message.Contains("no npm is on the PATH", StringComparison.Ordinal),
+                answer.Message);
+        }
+
+        Assert.Equal([manifest], Directory.EnumerateFiles(TestHost.NpmGlobal, "*", SearchOption.AllDirectories));
     }
 
     /// <summary>

@@ -28,9 +28,11 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
-    /// The workflows topic says how a test step's filter is read as units, joined by the invocation's filterJoin, skipped
-    /// where it reads none, switched by filterWhen and kept under its affected key for run.affectedTests, and what union
-    /// joins; the orchestrators topic names the run's record of affected tests among its files.
+    /// The workflows topic says how a test step's filter is read as units by who wrote them - a person's list given as
+    /// written, joined by the invocation's filterJoin, an expression's names found in each leg's listing - skipped where it
+    /// reads none, switched by filterWhen and kept under its affected key for run.affectedTests, and what union joins; the
+    /// orchestrators topic names the run's record of affected tests among its files. It says whose an entry is - after a
+    /// later visit's item is found one with earlier ones too - and what a result kept nowhere says.
     /// </summary>
     [Fact]
     public void WorkflowsTopic_SaysHowATestStepsUnitsAreRead_Kept_AndJoined()
@@ -38,43 +40,101 @@ public sealed partial class HelpTests
         var prose = Prose.Words(HelpText.Of("workflows").StandardOutput);
 
         Assert.Contains(
-            "A test step's filter names the tests it runs as units - a list, or an expression read where it starts - each given after "
-                + "the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, "
-                + "where it declares none; a filter that reads no unit runs no test, and the step ends skipped, saying its noTests. Its "
-                + "filterWhen switches the filter: where it reads "
-                + "false every test of its legs runs, as the shipped gate does where the run's input finalTests is all. Its affected keeps "
-                + "the units it runs in the run's affected-tests.json under the key it fills, before the step runs: a later step under "
-                + "that key joins its units to them - a redo's and an undo's too, for an undo is still its work item's change - and "
-                + "one its when skips removes them. A work item's test step runs, beside its filter's units, each unit a check named "
-                + "for the item. run.affectedTests reads every unit kept, each once. The shipped verify steps take their filterFrom from the "
-                + "implementation workflow's input affectedFrom - changes, its default, named or both; a later round's items, a remedy's "
-                + "and a way to split tests' always both - and its gate says filterFrom items.",
+            "A test step's filter names the tests it runs as units, read by who wrote them. A list written out in the flow "
+                + "configuration is a person's: each unit is given as written after the invocation's filterArg, all joined into "
+                + "one value by its filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' "
+                + "names, and ':' for GoogleTest, where it declares none. An expression, read where the step starts, yields names "
+                + "- an agent's, a plan's or a check's: each is found as written in what each leg's runner lists after its own "
+                + "build, a unit's name or a test's, never read as a pattern and never given to the runner as text, so a name its "
+                + "listing does not hold runs nowhere, which the leg's line says, and a leg whose runner gives no exact choice "
+                + "runs whole, saying why. A filter that reads no unit runs no test, and the step ends skipped, saying its "
+                + "noTests. Its filterWhen switches the filter: where it reads false every test of its legs runs, as the shipped "
+                + "gate does where the run's input finalTests is all. Its affected keeps the units it runs in the run's "
+                + "affected-tests.jsonl under the key it fills, before the step runs - where its filterWhen reads false, that it "
+                + "runs every test of its legs, so the gate runs every leg whole for it, as a step under changes or both whose "
+                + "filterWhen reads false says under its work item, each leg it ran kept as that leg's whole choice: a later step "
+                + "under that key joins its units to them - a redo's and an undo's too, for an undo is still its work item's "
+                + "change - and one its when skips removes them, its own entry alone. An entry holds one owner's units, whichever "
+                + "step came first: a key another work item's entry holds - or one a step of no work item kept, where the step is "
+                + "of a work item, or the reverse - fails the step 12, naming both; so does a step under changes or both whose "
+                + "work item's own key another owner's step filled - a key spelled like a work item, items[0], is that item's own, "
+                + "whether the run has made the item yet or not - and a step whose check named units for its work item, or for "
+                + "itself where it is of none, under a key another owner's entry holds, none kept - where a plan update, a stop's "
+                + "drain or its time limit ends it in their own words, the refusal is said beside them, never in their place. "
+                + "That, and a result a step answered that is kept nowhere - its entry taken out while it ran, or its key another "
+                + "owner's since - is said with why beside the step's output, never in it, whatever ends the step once its runner "
+                + "has answered; and where its runner does not end within 90 s of a stop or of its time limit, what its answer "
+                + "would keep - a work item's choice, how a step's units came out, whatever a route-findings step's check names - "
+                + "is said kept nowhere, for no answer came, and one that comes later is not read: each on the attempt's own "
+                + "entry of the step's record (keptNowhere), each attempt's its own, and in the run's report. An "
+                + "entry is of the work item it was kept for as the run's steps read it now: where a later visit's work item "
+                + "could not be told from earlier ones, they are one item, the first the run made standing for them, and an entry "
+                + "any of them kept is that item's. An entry a release from 0.6.21 to 0.7.2 kept is of the work item of the step "
+                + "that kept it, as the run's steps read it, or of none. The units a check named for a work item never join a "
+                + "filter: its steps under changes or both and the gate find them by name. run.affectedTests reads every unit "
+                + "kept, each once, with who gave it: a name as its text, a filter a person wrote as {\"filter\": text}, and a step "
+                + "under a key that ran every test of its legs as {\"unknown\": text}, saying why, for which a step's filter that "
+                + "reads it runs every leg whole too, though the entry is removed since: the record keeps every why it said for "
+                + "the run's whole life, and an object saying one it never said fails the step 12. A step's filter that reads one "
+                + "back gives its runner the filter as written, never looked up as a name, and finds each name in the listing; an "
+                + "object holding a filter no person wrote fails the step 12, so an agent's text never becomes a runner's filter. "
+                + "The shipped verify steps take their filterFrom from the implementation workflow's input affectedFrom - "
+                + "changes, its default, named or both; a later round's items, a remedy's and a way to split tests' always both - "
+                + "and its gate says filterFrom items.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("'union(list, list, ...)' for the lists joined, each value once in the order first read and a null read as none", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "A test step's filterFrom says where its units come from - named, changes, both, items, or a template that fills to one: "
+            "A test step's filterFrom says where its units come from - named, changes, both, items or a template that fills to one: "
                 + "named, the default, its filter; changes, what its work item's own changes affect, found from the run's codebase graph "
-                + "and chosen by each leg's runner after its own build - with each unit no test the graph knows is held by, for a doubt "
-                + "that names it - more tests and never fewer; both, those and its filter's units "
-                + "together, named for the item; items, what the run's work items kept, leg by leg.",
+                + "and chosen by each leg's runner after its own build: each test whose code comes, by references its language "
+                + "binds, to what changed - a change being one of the code itself, told declaration by declaration by its own tokens and by "
+                + "what its references bind to, so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each "
+                + "leg's runner in a listing of its own, whose units run beside what the changes chose, and an expression's names "
+                + "named for the item; items, what the run's work items kept, leg by leg.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             $"Such a step asks before any of its legs runs, keeping the ask in its directory ({OrchestratorLayout.AffectedAskFileName}); "
-                + "it ends skipped, saying its noTests, without building or listing, where its item's changes reach no test, leave none "
-                + "in doubt and no unit is named for it - a unit no test the graph knows is held by is caught wherever a leg is listed "
-                + "anyway: an item step that runs, the gate, and CI, and where every item's step was skipped the gate holds nothing and "
-                + $"only CI catches it; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
+                + "it ends skipped, saying its noTests, without building or listing, where its item's changes reach no test, "
+                + "no unit is named for it and each leg's runner can choose - a leg whose runner no shard way serves runs whole, and one of "
+                + "ctest's is built and asked which of its tests runs what changed - a unit no test the graph knows is held by runs where every test does: a leg run whole, "
+                + $"and CI; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
                 + "a unit once chosen stays, a leg once run whole stays whole, and a leg the newest visit did not choose on owed again "
                 + "until a later one does - and a step of no work item runs every test, saying why. The test service runs nothing of a "
                 + "leg given an ask that selects nothing, wherever it is asked: a step, the test command, the proof of affected tests. "
                 + "items gives no filter and no affected: each leg runs the units the items kept on it, found by their names in what its "
-                + "runner lists after its build, and the units given every leg - those of a step's filter, those named for an item - "
-                + "listed as an item step lists the units named for it, all of them given as a shard of them is and never as the "
-                + "runner's filter, which reads a unit's name in another language; every test where an item ran it whole, kept no "
-                + "choice on it, or owes it one for its newest changes - its line says which and why - and none where nothing was "
-                + "kept for it; a unit kept that its runner lists no more ran nowhere, which its line says.",
+                + "runner lists after its build, the names given every leg - those an expression of a step's filter read, those named "
+                + "for an item - found in it as an item step finds the units named for it: as written, a unit's name or a test's, never "
+                + "read as a pattern - and the units its runner lists under every filter a step's list wrote out, given it as written "
+                + "in a listing of its own; all of them given as a shard of them is and never as the runner's filter; every test "
+                + "where an item ran it whole, kept no "
+                + "choice on it, or owes it one for its newest changes, where a run a release from 0.6.21 to 0.7.2 began kept units without saying "
+                + "who gave each - a filter a person wrote or an agent's names, so none is given a runner or reaches run.affectedTests "
+                + "- or where an item's step ran every test of its legs - its filter read that which tests it reads is not known, its "
+                + "filterWhen read false, whatever its filterFrom, or it gave no filter - its line says which and why - and none where nothing was "
+                + "kept for it; a unit kept that its runner lists no more ran nowhere, which its line says. run.affectedTests holds no "
+                + "leg an item ran whole, so a filter that reads it - itself, through an input of a used workflow that its use's "
+                + "with fills with it, or through an output a used workflow declares from it, or a list a block gathers of such an "
+                + "output - is refused in a flow with a step that may choose by changes; and "
+                + "while the record holds units of no known giver - a run a release from 0.6.21 to 0.7.2 began, whose gate read them so - it holds, "
+                + "for each entry that kept them, an object that says under unknown why which tests they select is not known, and a "
+                + "step whose filter yields one runs every leg whole, whatever its filterFrom, its line saying which and why, never "
+                + "skipped as naming no test - one that keeps its units under affected keeps each such why with them, so items runs "
+                + "every leg whole for it too and run.affectedTests says it again, though the entry whose units it read is removed "
+                + "later - and so does one that reads a value that release made from run.affectedTests - an "
+                + "input a use it opened was filled with, an output a use it ended declares, a list a block it ended gathers, or a "
+                + "use's input filled from one of these after the resume, each the list itself or one a member of it holds, as a "
+                + "use's or a block's output read whole holds it - read back as this release reads the record, at the depth the "
+                + "list sits, a text no entry holds as a unit of no known giver - one an entry since replaced or removed held, or a "
+                + "name this release made, which no reading tells apart - read as one whose tests are not known too, for the run's "
+                + "whole life: its record marks a run a release from 0.6.21 to 0.7.2 began (beganSchema1), with this release's first change of it, and a value "
+                + "that says what is not known of an entry since removed is read so, never refused; any other "
+                + "expression that decides what runs - "
+                + "a forEach, a when, a filterWhen, a "
+                + "repeat's until or blocking, a preAnswer's when - and reads run.affectedTests, itself or through such an input "
+                + "or output, is refused, for none can run "
+                + "whole where it is not known.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -87,8 +147,9 @@ public sealed partial class HelpTests
                 $"{OrchestratorLayout.AffectedTestsFileName} the run's record of affected tests: the units each test step that keeps them (affected) ran, "
                 + "under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work "
                 + "item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg "
-                + "- and how each unit each of those steps ran came out, each red test with its verdict, the newest kept, which the gate reads "
-                + "as the item's own result"),
+                + "- and how each unit each of those steps ran came out, each red test with its verdict - one no unit it ran holds kept once "
+                + "for the run, red in every result of it - the newest kept - of a leg one ran "
+                + "under a filter as written, every test its run reported - which the gate reads as the item's own result"),
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
     }
@@ -177,10 +238,30 @@ public sealed partial class HelpTests
             "A test step of no work item - the gate - proves its red legs too: each red test runs again in the same tree, and one "
                 + "red again there is red, never before, so its leg fails as it would. It names every work item whose own record "
                 + "selected it, with how the test came out in that item's own run - each item's test step keeps, under its item in "
-                + "the run's affected tests, how each unit it ran came out, each red test with its verdict, the newest kept - and "
-                + "says it is red only in the combined code where each of them passed it in its own run, or that no work item "
-                + "selected it; a test no run's listing named the unit of says whose choices of its leg's units could not be matched "
-                + "to it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the copy of "
+                + "the run's affected tests, how each unit it ran came out, each red test with its verdict - one no unit it ran holds "
+                + "kept once for the run, red in every result of it - the newest kept - and "
+                + "says it is red only in the combined code where each of them passed it in its own run - a test of a unit, or of a leg "
+                + "run whole, that passed there, or was red there by other tests alone, told by how the test itself came out, as that run's "
+                + "reports said it, which an item's own "
+                + "run keeps whatever it chose: skipped where they said it did not run, "
+                + "and not known where they do not say it ran, selectedBy's why saying why, never passed from its unit's pass nor red from its unit's red - or that no work item "
+                + "selected it; a name an item gives every leg selects what a listing of the leg found it to be, a unit's name or a "
+                + "test's - the item's own listing of the leg where it kept one, else the gate's own, where the red test's unit's own "
+                + "name is that unit - and a test no listing ties to it says whose choices of its leg's units could not be matched to "
+                + "it - each item whose own listing of the leg chose units of it, where no run's listing named the test's unit, or "
+                + "that kept no listing of the leg and gives names every leg the gate's listing did not find or, for such a test, "
+                + "found units for, which may hold it - never that no work item selected it, and a leg whose one red test is itself "
+                + "says so of each item of the second kind; a test only a filter given its runner as written, listing nothing, could have selected is selected by it "
+                + "where that run reported the test - skipped in its own run where its reports said it did not run, never passed, and as "
+                + "that run came out where it came out neither passed nor red - by no "
+                + "work item where its reports name every test it ran and not this one, and "
+                + "only where they may not is whether it did said not to be known, saying why. Who may have selected a red test, though whether they did is not known - units a run a release from 0.6.21 to 0.7.2 began "
+                + "kept without saying who gave each, which may have selected any test and keep none of its results, a choice no listing ties "
+                + "it to, a filter whose reports may not name every test - is said of it by one rule: in place of who broke it where no item "
+                + "selected it, after them where items did, and it is red only in the combined code only where each of them kept runs of its "
+                + "leg that each passed, or were red by other tests alone, the test passing in each that ran it - its reports naming it as one "
+                + "that ran - and some run naming "
+                + "it - the leg itself, where it is the one red test, passing in each - for not known is no pass. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the copy of "
                 + "that tree ('help space'), and named only where it alone is needed and its changes alone - every other work "
                 + "item's folded changes taken out - make the test red; where they do not, each other item it needs is found and "
                 + "named with it, and where two or more are needed none is named, for the test is red only with their changes "
@@ -235,10 +316,10 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The workflows topic says what a red leg's entry carries of the errors its phase printed: digest, said for a
-    /// model - the first error whole with its stack rendered to its frames in the tree, the next distinct to four as
-    /// one line each, the rest counted by code and by file - and every line reaching a model once: the lines no parser
-    /// held said in the digest with how many it left out and no tail where it holds a problem, the tail whole and only
-    /// those the tail does not hold where it holds none; the ledger's --json keeps the whole digest typed, its bounds said, a red leg's
+    /// model - the first error whole with its stack rendered to its frames in the tree, a row for every other item, none
+    /// left out - and every line reaching a model once: the lines no parser held rows of the digest and no tail where it
+    /// holds a problem, the tail whole and only those the tail does not hold where it holds none; the ledger's --json keeps the
+    /// whole digest typed, a red leg's
     /// first error is said on {run.red}'s line and in a block below the text ledger's table, and the entry names the log
     /// its digest's ranges number.
     /// </summary>
@@ -248,14 +329,26 @@ public sealed partial class HelpTests
         var prose = Prose.Words(HelpText.Of("workflows").StandardOutput);
 
         Assert.Contains(
-            "Each red leg's entry also carries, in digest, what the phase that did not pass printed, typed: the first error whole - its "
-                + "stack rendered to the frames inside the tree, its log's line range one read away - the next distinct errors to four as "
-                + "one line each, every test failure of the four with its stack, and the rest - what the four do not say - counted by "
-                + "code and by file, a count of none and an empty list left out; every line reaching a model once and none out of its reach: where the digest "
-                + "holds an error or a failure and the phase's log is one read away, it says the lines no parser held - the last 50, "
-                + "the nearest the failure, with how many it left out - and the entry's tail holds none, and otherwise - it holds "
-                + "neither, or no log of the phase is on this machine - the tail holds the phase's last lines whole and the digest says "
-                + "those lines no parser held that the tail does not; and in log, the log that phase wrote, whose lines the "
+            "Each red leg's entry also carries, in digest, what the phase that did not pass printed, typed - its root: the counts, "
+                + "the first error whole by its id - its stack rendered to the frames inside the tree, its log's line range one read away - and "
+                + "one short row for every other item the digest holds, none left out: each diagnostic, each test failure and each line no "
+                + "parser held, with its id (d1, f1, u1), its kind, its one line and its log range, each fact once - a row's line saying "
+                + "no kind again, the first's facts each a member of its own and its message alone its line - a count of none and an empty list "
+                + "left out, the entry whole in the prompt that reads it; every line reaching a model once and none out of its reach: where the digest "
+                + "holds an error or a failure and the phase's log is one read away, every line no parser held is a row of it and the "
+                + "entry's tail holds none, and otherwise - it holds "
+                + "neither, no log of the phase is on this machine, or the log, named, does not open or read - the tail holds the phase's last lines whole and the digest's "
+                + "rows of lines no parser held are those the tail does not say - and where the digest was read from that log "
+                + "alone, what an entry hands never costs more than the log: where the root, alone or beside the tail, would cost "
+                + "more than the whole log, the whole log goes alone in tail, every line once, and no digest - never in the place of "
+                + "a digest that holds what the log does not, an item of a results file, of another shard or of the forge's own; beside a digest, in read, where a conversation is handed the "
+                + "entry - a reason step whose prompt is filled with it, by whatever route: the step's own name, source, previous, "
+                + "a use's input or output, a list a group gathers - or a continuation record - the id its read_result gives each item of the "
+                + "root by, whole, the digest kept among its records as the step's ledger holds it, with the phase's log beside it, read by the same id, unless the step's policy keeps it from the log; where the step's records no longer give the digest, or a CI check's page its entry does not hold, why is said once after the prompt's words, in the record and as the step's warning, and an attempt that goes on with an answer in its own conversation, or from its compaction's record, sent no prompt, is "
+                + "handed nothing again and keeps what it was handed, the record of its own work, sent where a new conversation begins, handing the red legs again, only a digest that was read replacing one kept, the last lines its ledger gives no more said not given - and a prompt and a record say each log of an entry, a shard's and a CI check's "
+                + "too, as the step that reads them reaches it, as a leg tool's answer does: by its path, by an id where its roots do not hold it - "
+                + "the entry's own, said once, as its log - or by nothing where its policy keeps it from the log, the phase's last lines, or of a CI check the page where its job failed, told with the "
+                + "root all the same, all the lines of a log no longer than they are, and never the whole log in their place; and in log, the log that phase wrote, whose lines the "
                 + "digest's ranges number as the file numbers them - the copy kept in the step's directory in an agent's worktree, "
                 + "else the run's own, a leg's a host ran brought back by its run as the leg ended - null only where a host's could "
                 + "not be brought back; the digest of a leg a host ran, made there, travels on its "
@@ -264,10 +357,14 @@ public sealed partial class HelpTests
                 + "and was not dealt (undealt), and its own log. Where each of them passed, and the whole command they were held to ran "
                 + "other tests, it carries that instead, in whole: its verdict, why, each test the shards missed (missed) and each they "
                 + "added (added), and its log. "
-                + "The ledger's --json keeps the digest typed for a reader that asks, its bounds said - the first 50 diagnostics "
-                + "of each severity, the first 50 failures and the last 50 lines no parser held, the rest counted, a stack held to its "
-                + "first 48 and last 16 frames with the cut counted - the text ledger says each red leg's first error in a block below "
-                + "its table, and {run.red} says it on its line. Where the run keeps a codebase graph of the tree the step's legs ran "
+                + "The ledger's --json keeps the digest typed and whole for a reader that asks - every diagnostic, every failure and "
+                + "every line no parser held, none left out (a digest an earlier release wrote, which kept 50 of each, says what it "
+                + "left out), every frame of each "
+                + "stack kept, and each cause chain kept whole as rows, one a cause, each with its level (0 the error itself, 1 its "
+                + "cause, and so on), a digest an earlier release wrote read too - the text ledger says each red leg's first error in "
+                + "a block below "
+                + "its table and every other item of its digest under it, one line each by its id, none left out, and {run.red} says "
+                + "the first on its line. Where the run keeps a codebase graph of the tree the step's legs ran "
                 + "in, each red leg's digest is joined to it before the step's ledger is kept: each place inside the tree carries the "
                 + "declaration the graph holds enclosing it - its kind, its qualified name, its handle - the first error's as its "
                 + "symbol and each frame of a stack inside the tree with it in brackets after its line, where its file holds what its "
@@ -293,8 +390,9 @@ public sealed partial class HelpTests
         Assert.Contains(
             "fold, delete-agent, refresh and rebase make their verb's dry run first and read what it stood, typed, never its "
                 + "code: sound, they apply; a run holding the tree the apply takes is waited out, as a held "
-                + $"lock is ({HarnessExit.Refused} after the retries), and one holding only a copy a deletion removes is run again, as an "
-                + $"incomplete step is ({HarnessExit.Incomplete} after them);",
+                + $"lock is ({HarnessExit.Refused} after the retries), and one holding only a copy a deletion removes, or another program its "
+                + $"files, is run again as an incomplete step is ({HarnessExit.Incomplete} after them) where the deletion writes of its "
+                + $"own before its removal, and waited out as a held lock is ({HarnessExit.Refused} after the retries) where it does not;",
             workflows,
             StringComparison.Ordinal);
 
@@ -400,6 +498,19 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains($"{OrchestratorLayout.FoldsFileName} the ledger of the run's folds:", orchestrators, StringComparison.Ordinal);
         Assert.Contains(
+            "a line for each change, which holds each entry it makes or changes whole, the newest of an entry standing (a run a release up to 0.7.2 began keeps it, "
+                + "and every record of the run kept so, whole in the .json of its name until a change of it is written)",
+            orchestrators,
+            StringComparison.Ordinal);
+        Assert.Contains($"{OrchestratorLayout.QuestionsFileName} every question the run raised, its answers, and who gave each; a line for each change, as the folds are", orchestrators, StringComparison.Ordinal);
+        Assert.Contains($"{OrchestratorLayout.UpdatesFileName} every plan update the run took - ", orchestrators, StringComparison.Ordinal);
+        Assert.Contains("and what became of it; a line for each change, as the folds are", orchestrators, StringComparison.Ordinal);
+        Assert.Contains($"{OrchestratorLayout.PreExistingIssuesFileName} each pre-existing issue the run listed, proven, one a person ignored, had planned or had a workaround built of saying so, by whom, the plan and what is still open; a line for each change, as the folds are", orchestrators, StringComparison.Ordinal);
+        Assert.Contains(
+            $"{OrchestratorLayout.NextRoundFileName} each issue the run owes its next round, with its size and, once one did, the work item that settled it; a line for each change, as the folds are",
+            orchestrators,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: "
                 + "by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed",
             orchestrators,
@@ -440,15 +551,30 @@ public sealed partial class HelpTests
             "{run.leftover}, {run.assumptions} and {run.preExisting} - what the run's loops left, what its agents assumed (each "
                 + "'<step>' assumed about <what>: <assumption> (<why>), joined by '; ') and the issues it found there before - say 'none' alike where they name nothing, "
                 + "as do {run.closure}, {run.claims}, {run.hotspots}, {run.reopened} and {run.counts}: of each item, the class record "
-                + "its newest class-closure check that ended done judged, whole, and each class's claim alone, the hotspots that check "
+                + "its newest class-closure check that ended done judged, whole, and each class's claim alone, as its text (a claim that "
+                + "is no text said empty, alike in the report) - an entry naming no class left out, as the counts leave it - the "
+                + "hotspots that check "
                 + "named, the classes its reviews reopened with how many rounds, as its newest routing counted them, and its counts - "
                 + "the rounds of review that routed it, each routing that ended done one round, its home audits, and of each class of "
                 + "that record the sites consolidated into its home (reads-home) and those deleted, the cells its pin covers "
                 + "(cellsPinned), the neighbours measured and those not, and how many rounds a review sent it back - a step known by "
-                + "its type, so no other step's closure member is read as an item's record, and an item no check judged has none.",
+                + "its type, so no other step's closure member is read as an item's record, and an item no check judged, or whose record "
+                + "names no class, has none.",
             workflows,
             StringComparison.Ordinal);
-        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "counts", "hotspots", "itemAffected", "leftover", "notRun", "preExisting", "ran", "red", "reopened"]);
+        Assert.Contains(
+            "A count such an output holds - a hotspot's touches, a class's rounds reopened - that is no whole "
+                + "number, or below none (below one for a hotspot's touches), is "
+                + "refused, naming the step's output, where the count stands and what is not made of it - the run's report, or the "
+                + "value being read - never read as none; a class's cells pinned that a check's output holds as no count - one an "
+                + "earlier release stored, or one changed by hand - are always said uncounted, left out of the item's counts with a "
+                + "note naming the step's output and where the count stands, never refused, for records an earlier release wrote read "
+                + "forever; the implement step's schema "
+                + "gives cellsPinned and cellsArmed a least of 0 and a most of 2147483647, so an answer past either is sent back, and a "
+                + "whole number written with a point or an exponent (7.0) is the count it writes.",
+            workflows,
+            StringComparison.Ordinal);
+        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "counts", "hotspots", "itemAffected", "itemUntold", "leftover", "notRun", "preExisting", "ran", "red", "reopened", "toReview"]);
         Assert.Contains(
             "push pushes the commit the run's commit steps recorded last, else the one the run started on - never what the branch "
                 + "names by then, which a hook or a build working in the main checkout could have moved - to the branch of the name "
@@ -514,7 +640,8 @@ public sealed partial class HelpTests
     /// inside the repository by its path from the root or an absolute one inside it, committed or not, decided as an
     /// agent's read of it is - refused with no run started where it names none, where it or a link on its way leads out
     /// of the repository, into a credential slot, a place the user keeps credentials in or a Claude Code directory, or where
-    /// the configuration's restrictions refuse its read, and read through the file as it was opened - copied into the run's
+    /// the configuration's restrictions refuse its read, every file input refused while one of those places is one no reader
+    /// can tell, and read through the file as it was opened - copied into the run's
     /// inputs as it starts, and read there - its copy's path - by every step of every session and every agent of the run,
     /// whatever became of the file since; the orchestrators topic and the layout name the place.
     /// </summary>
@@ -526,7 +653,8 @@ public sealed partial class HelpTests
                 + $"inside it, committed or not, which the run copies into its own {HarnessLayout.OrchestratorInputsDirectoryName}/<input>/ as it starts, decided as an agent's "
                 + "read of it is (one that names none, or that leads out of the repository, into a credential slot, a place the user "
                 + "keeps credentials in - agentPolicy.hiddenPlaces among them - or a Claude Code directory, by its own path or a link on "
-                + $"its way, or whose read agentPolicy.restrictions refuse, is refused, {HarnessExit.Refused}, no run started) and read through the file as it was opened, so a link put on its way "
+                + $"its way, or whose read agentPolicy.restrictions refuse, is refused, {HarnessExit.Refused}, no run started, as is every file input while one of those "
+                + "places is one no reader can tell, in that place's words and remedy) and read through the file as it was opened, so a link put on its way "
                 + "since reaches nothing: every step of every session reads that copy for it - {input.<name>} the copy's path - "
                 + "whatever became of the file since, and every agent of the run reads it, wherever its own tree was cut from;",
             Prose.Words(HelpText.Of("workflows").StandardOutput),
@@ -547,7 +675,8 @@ public sealed partial class HelpTests
                 + $"it - committed or not, decided as an agent's read of it is: refused ({HarnessExit.Refused}) with nothing made where it names none, "
                 + "where it or a link on its way leads out of the repository, into a credential slot, a place the user keeps credentials "
                 + "in (`agentPolicy.hiddenPlaces` among them) or a Claude Code directory, or where `agentPolicy.restrictions` refuse its "
-                + "read, and read through the file "
+                + "read - every file input refused so, before any is decided, while one of those places is one no reader can tell, in "
+                + "that place's words and remedy - and read through the file "
                 + $"as it was opened - which the run copies into its own `{HarnessLayout.OrchestratorInputsDirectoryName}/<input>/` as it starts",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
@@ -579,32 +708,37 @@ public sealed partial class HelpTests
                 + $"base - is the copy's full path (`{nameof(FlowInputs)}.{nameof(FlowInputs.AsRead)}`, the one owner of what a step reads for an input, "
                 + "which every session hands the engine), so every step of every session, a resume's included, reads the file the run "
                 + "was started with, whatever the person did to it since; the run's records keep the value as it was given. That the run "
-                + $"keeps its copies is a fact of its own, recorded as it is made (`{nameof(FlowRunContext)}.{nameof(FlowRunContext.InputCopies)}`, `flow.json`'s "
-                + "`inputCopies`) and read back by every session: a run an older build made kept none and its `flow.json` says nothing of "
-                + "them, so its steps read each file input as it was given, as that build handed it to them, never the path of a copy that "
-                + $"was never made. Every agent of the run reads the run's `{HarnessLayout.OrchestratorInputsDirectoryName}/` as a root of its own (`{nameof(DssHarness.Core.Agents.Policy.AgentStepGround)}`)",
+                + $"keeps its copies is a fact of its own, recorded as it is made (`{nameof(FlowState)}.{nameof(FlowState.InputCopies)}`, `flow.json`'s "
+                + "`inputCopies`): a run given a file whose `flow.json` says nothing of them is one only a release older than 0.7.2 made, and its "
+                + $"take-up is refused, {HarnessExit.Refused}, naming the input (`{nameof(FlowInputs)}.{nameof(FlowInputs.OnlyOlderReleasesWrote)}`). Every agent of the run reads the run's `{HarnessLayout.OrchestratorInputsDirectoryName}/` as a root of its own (`{nameof(DssHarness.Core.Agents.Policy.AgentStepGround)}`)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// The README and the architecture say that a start whose file input's copy cannot be made is refused, naming the
-    /// input, with what the start had made of the run taken back, so no directory is left holding no run's record.
+    /// The README and the architecture say that a start whose file input's copy cannot be made ends in the code of a file
+    /// failure the harness met (16), naming the input, with what the start had made of the run taken back, so no directory is left holding no run's record; and the
+    /// architecture that a stop as a copy waits on a holder takes it back the same.
     /// </summary>
     [Fact]
-    public void TheDocuments_SayAStartWhoseFileInputsCopyCannotBeMade_IsRefused_WhatItMadeTakenBack()
+    public void TheDocuments_SayAStartWhoseFileInputsCopyCannotBeMade_EndsInTheCodeOfAFileFailure_WhatItMadeTakenBack()
     {
         Assert.Contains(
-            $"which the run copies into its own `{HarnessLayout.OrchestratorInputsDirectoryName}/<input>/` as it starts, a copy that cannot be made refusing the start "
-                + $"({HarnessExit.Refused}) as well, what the start had made of the run taken back",
+            $"which the run copies into its own `{HarnessLayout.OrchestratorInputsDirectoryName}/<input>/` as it starts, a copy that cannot be made ending the start "
+                + $"in the code of a file failure the harness met ({HarnessExit.FileFailed}) as well, what the start had made of the run taken back - as a record, a first status or an owner of "
+                + "the run that cannot be written refuses it, by that failure's code and naming the file - ",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
             "The file's bytes are first read there: a place of the run or a copy that cannot be made - a file on a share gone, a "
-                + "locked range, a full disk - takes back what the start had made of the run, or says what it could not, and refuses "
-                + $"the start ({HarnessExit.Refused}), naming the input and why and that no run was started (`{nameof(FlowInputFiles)}.{nameof(FlowInputFiles.Keep)}`, "
-                + $"`{nameof(FlowSessions)}.{nameof(FlowSessions.CreateAsync)}`), so no directory is left holding no run's record, which a start of "
-                + "that name would be refused over.",
+                + "locked range, a full disk - takes back what the start had made of the run, or says what it could not, and ends "
+                + $"the start in the code of a file failure the harness met ({HarnessExit.FileFailed}), naming the input and why and that no run was started (`{nameof(FlowInputFiles)}.{nameof(FlowInputFiles.Keep)}`, "
+                + $"`{nameof(FlowSessions)}.{nameof(FlowSessions.CreateAsync)}`); and so does a record, a first status or an owner that cannot be "
+                + "written, by the failure's own code, naming the file and why - never in the words of a claim refused of a run that stands "
+                + $"(`{nameof(ProcessOwner)}.{nameof(ProcessOwner.NotWritten)}`) - so no directory is left holding a run that never began, which a start of "
+                + "that name would be refused over. The start's stop ends a copy's put in place where it waits on another program's hold of "
+                + "its place, and takes back the same: the stop it is, carrying what of the run could not be taken back "
+                + $"(`{nameof(StoppedLeavingException)}`).",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -650,7 +784,7 @@ public sealed partial class HelpTests
     [Fact]
     public void TheDocuments_SayAReasonStepHoldsWriteOnTheTreeOfTheAgentItWorksIn_WhateverItsAccess()
     {
-        Assert.Equal(["read main", "write the tree of the agent it works in"], WorkflowStepTypes.Find("reason")!.ClaimsOf);
+        Assert.Equal(["read main where it names no commit", "write the tree of the agent it works in"], WorkflowStepTypes.Find("reason")!.ClaimsOf);
         Assert.Contains(
             "no two steps work in one agent's tree at once, for a reason step holds write on the tree of the agent it works in "
                 + "whatever its access, and an advice of the run's advisor holds the tree it works in while it runs - of two that go "
@@ -673,7 +807,8 @@ public sealed partial class HelpTests
                 + $"(`{nameof(FlowCoordinator)}.ClaimsOf`, read again once `Start` names it), so what its attempt keeps held past its end names "
                 + "the tree too. A step that waits on a question holds nothing, so the second may start while the first waits - and the "
                 + "first's going on brings the tree there again; an advice of the run's advisor holds read on the tree it works in until "
-                + $"its runner ends (`{nameof(FlowClaims)}.{nameof(FlowClaims.OfAdvice)}`, the tree named as the asking step's own claims name it, "
+                + "the loop has read its end (`Advising.Ended`), or lets it go once it has read the bound's passing first "
+                + $"(`{nameof(FlowClaims)}.{nameof(FlowClaims.OfAdvice)}`, the tree named as the asking step's own claims name it, "
                 + $"`{nameof(FlowCoordinator)}.AdvisedTreeOf`), so no step's start brings that tree elsewhere under the advice.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
@@ -705,6 +840,24 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"step attempt it was last brought for as `readiedFor` (`{nameof(AgentRecord)}.{nameof(AgentRecord.ReadiedFor)}`: the instance and the attempt,",
             Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The workflows topic and the README say what an advisor is told of a red step's entry its prompt reads - by the
+    /// question, an input or what the run's loops left, as its own policy lets it read the entry's log - and offer no read of
+    /// the run's values whole, which no checked prompt can hold.
+    /// </summary>
+    [Fact]
+    public void TheWorkflowsTopicAndTheReadme_SayWhatAnAdvisorIsToldOfARedEntry()
+    {
+        Assert.Contains(
+            "a red step's entry, or a part of one, that its prompt says by the question, an input or {run.leftover} told it as its own policy lets it read the entry's log, as a reason step's prompt says one, its answer held to the engine's own schema",
+            Prose.Words(HelpText.Of("workflows").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a red step's entry, or a part of one, that a question, an input or `{run.leftover}` says told it as its own policy lets it read the entry's log, as a reason step's prompt says one -",
+            Prose.Document("README.md"),
             StringComparison.Ordinal);
     }
 
@@ -779,7 +932,7 @@ public sealed partial class HelpTests
     public void TheWorkflowsTopic_SaysWhichCheckHoldsTheIssuesOwedTheNextRound_AndWhatSettlesOne()
     {
         Assert.Contains(
-            "in next-round.json, which run.nextRound reads as the issues no work item has settled, and every check whose list the next "
+            "in next-round.jsonl, which run.nextRound reads as the issues no work item has settled - as run.itemArms reads the arms the record of the work item it is read in names, as its newest closure check judged it - and every check whose list the next "
                 + "round opens with holds that list to: the check that opens a round - a validate-plan the forEach beside it expands from, "
                 + "where that group runs in rounds, in an iteration of a repeat or as the group plan updates add a round to with no loop "
                 + "around it - and the plan's while that round is the first, or the plan update under way, raised by the check that opens "
@@ -790,9 +943,9 @@ public sealed partial class HelpTests
                 + "the one a plan update sends the run back to - takes an item that settles one of those issues, and refuses one whose "
                 + "settles names an issue the run does not owe; any other check - a recovery's - refuses every settles. A forEach item that "
                 + "names an issue in settles settles "
-                + "it once it ends done with a commit of its own made, whatever the run takes plan updates by, and next-round.json says "
+                + "it once it ends done with a commit of its own made, whatever the run takes plan updates by, and next-round.jsonl says "
                 + "which item did; one that ends done with nothing committed - an item a person skipped - settles nothing, and the issue "
-                + "stays owed. It lists the rest, proven, with a title and a description, in the run's pre-existing-issues.json, shown in "
+                + "stays owed. It lists the rest, proven, with a title and a description, in the run's pre-existing-issues.jsonl, shown in "
                 + "the pull request's body and the handoff.",
             Prose.Words(HelpText.Of("workflows").StandardOutput),
             StringComparison.Ordinal);
@@ -817,7 +970,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "This build checks a workflow's definition, with 'dssharness validate-workflow <name>', and starts and drives a run of one with "
                 + "'dssharness run-orchestrator <name>' (see 'help orchestrators'). The steps served so far are orient, graphify-codebase, validate-plan, "
-                + "create-agent, reason, build, test, run, check-mutations, shard-form, anchor-balance, anchor-citations, class-closure, route-findings, ci-read, ci-wait, fold, delete-agent, "
+                + "create-agent, reason, build, test, run, check-mutations, shard-form, anchor-balance, anchor-citations, class-closure, route-findings, review-delta, ci-read, ci-wait, fold, delete-agent, "
                 + "refresh, rebase, commit, push, pull-request, each below; a step of "
                 + "any other type fails, saying no runner serves its type.",
             prose,
@@ -841,11 +994,11 @@ public sealed partial class HelpTests
                 + "paths and there in the tree where it exists, a site marked home exactly where it is the home by its path and "
                 + "symbol, every other site - which changes, reading the home or deleted - the item's too - patching some of a "
                 + "class's sites is never done - more than one site consolidated at the home, as one site that is not the home is, "
-                + "each class searched by data its queries name again, its universe answering each axis in one of the two ways an axis "
+                + "each class giving the searches that found its sites, its universe answering each axis in one of the two ways an axis "
                 + "is answered - values with where they are declared and no why, or no value with why and nothing declared - and "
-                + "counting the cells its axes that apply make - the "
-                + "product of the counts of their values, 1 where none applies, the plan's schema holding in the step that answers it "
-                + "that it answers every axis, in the one shape of an axis - and "
+                + "holding no count of its cells, its size the counts of the values of its axes that apply as factors (kinds 2 x tiers "
+                + "3), the plan's schema holding in the step that answers it "
+                + "that it answers every axis, in the one shape of an axis, and refusing a cells it does not name - and "
                 + "one home belonging to one item, two classes of one item sharing one as they may; and each item naming the tests its change affects in "
                 + "tests, one unit to an entry and none blank, or saying in noTests why it affects none - exactly one of the two - and naming in newTests, where it has any, those of its tests it has still to write, each among its tests.",
             prose,
@@ -879,7 +1032,7 @@ public sealed partial class HelpTests
             Assert.Contains(said, readme, StringComparison.Ordinal);
         }
         Assert.Contains(
-            "create-agent makes the agent the engine named for it - a<N>, one past the highest the run's agent directories and step records hold, never given twice - for the model of the first reason step that works in it, or the default tier's first model where none does, or, where there is none, that of the first reason step of its workflow that names the same definition, both written to the step's record before the agent is made.",
+            "create-agent makes the agent the engine named for it - a<N>, one past the highest the run's agent directories and step records hold, never given twice, the run's own name passed over - for the model of the first reason step that works in it, or the default tier's first model where none does, or, where there is none, that of the first reason step of its workflow that names the same definition, both written to the step's record before the agent is made.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -895,21 +1048,38 @@ public sealed partial class HelpTests
                 + "('help agent-clients'); its prompt file read and filled where the step starts, its writes given as an expression read there too - the names it yielded narrowing what it may write as a written-out list does - "
                 + "and each skill it names looked up again and the folder handed over in the agent's work directory; the work it goes on with rendered as its continuation record, "
                 + "and its going on by the client's kind - the stored conversation handed where the client goes on with one, a new launch rendered where it does not; and its answer, held to the schema its outputs names - one the engine reads, "
-                + "refused otherwise where the workflow is checked and again before any client is asked - the step's output. Where the repository declares legs, a step whose agent runs (its capabilities hold run) is given the leg tools on every client - a side-task's agent alike, over the main tree - among them the measure tool: one call takes a leg, its "
-                + "variant - the build configuration the leg's own configuration declares - a test filter and the cell of a universe being measured, runs those tests of that leg through the test service as a test step's legs are run, in the agent's worktree "
-                + "where it has one - an agent that only reads measures its own tree, at the main checkout's HEAD or the commit its step names - and in a local copy of the main tree where it does not, under the agents' isolation and the step's own record of what its legs start, and answers what they showed - passed where the leg passed, failed where its "
-                + "build or its tests failed, and unmeasured with why for anything else: a leg refused by another run's lock, skipped, stopped, a filter that matched no test, a leg not declared - the verdict as the ledger spells it, a failed "
-                + "leg's red entry as a leg step hands it - the phase, the digest of what it printed with the lines it does not hold, its log only where the agent may read it - "
+                + "refused otherwise where the workflow is checked and again before any client is asked - the step's output. Where the repository declares legs, a step whose agent runs (its capabilities hold run) is given the leg tools on every client - a side-task's agent alike, over the main tree - among them the measure tool: one call takes a leg, the "
+                + "tests to run - each exactly as list_tests gives it, a unit's name or a test's, never a runner's filter, the unit that holds each run whole, and every test of the leg where it names none - and the cell of a universe being "
+                + "measured, runs those tests of that leg, built as its own configuration declares, through the test service as a test step's legs are run, in the agent's worktree "
+                + "where it has one - an agent that only reads measures its own tree, at the main checkout's HEAD or the commit its step names - and in a local copy of the main tree where it does not, under the agents' isolation and the step's own record of what its legs start, and answers what they showed, each test named judged by how it came out itself, "
+                + "as its reports say - passed where the leg passed and each test named ran, failed where its build failed or a test named came out red (a unit's name red where a test of it is; any test of the leg where it names none), and "
+                + "unmeasured with why for anything else: a leg refused by another run's lock, skipped, stopped, a name the leg's listing does not hold or one whose tests its "
+                + "runner runs none of - each such name said once, in detail as the leg's line says it, the reason naming list_tests - a leg that passed where a test named did not run, its reports saying it skipped or disabled, or where no report names it, each such name said, "
+                + "a leg that failed where its reports name none of the tests named red - each that passed, did not run or no report names said, with the tests they name red and its red entry - "
+                + "a leg whose runner takes no tests by name - refused before the build where its test command is known then, nothing run, with the reason alone (no verdict, no red entry), "
+                + "and failed with its red entry, for it ran none of what it was asked, only where that is met after the build - "
+                + "a leg that failed because it could not list its tests to find those named, with its red entry, a leg not declared - the verdict as the ledger spells it, a failed "
+                + "leg's red entry as a leg step hands it - the phase, the digest of what it printed with the lines it does not hold, its log by its path where the agent may open it, else by the id read_result gives it by - a log its roots do not hold among them - or by nothing where its policy keeps it from the log, its last lines told beside the digest all the same - as where the log, named, does not read - all the lines of a log no longer than they are - and an item of the root's rows given whole, with the log's lines it was read from where it names them, or why not, by read_result with the item and the id the entry gives once: its log, where that is an id, else its read, beside a digest whose log is a path or is not named - "
                 + "and the same entry of a leg that neither passed nor failed, as unpassed - with the run's directory and the call's own records (measures/<call id>/ "
-                + "of the step's directory: the ledger, and what the call answered, which is what class-closure reads of what it measured); the call is a tool call of the step's stored stream, its id what a closure record's measuredBy cites. "
-                + "Beside it, build_leg builds the legs a call names through the build service as a build step builds them, and - where the repository declares runners - run_runner runs one through the runner service as a run step runs it, "
+                + "of the step's directory: the ledger, and what the call answered, which is what class-closure reads of what it measured); the call is a tool call of the step's stored stream, and the number its answer gives as call is what a closure record cites it by. "
+                + "A call that gives variant or filter, which an earlier release's measure took, is refused saying what does their work now, nothing run. "
+                + "Beside it, list_tests lists a leg's tests: the leg built as a measure call builds it and its runner asked for what it "
+                + "lists of that build through the test service, none of its tests run - on a host's leg, by the host - each unit "
+                + "answered with the names its tests are listed by and, as off, those its runner runs none of (skipped or disabled, or "
+                + "run only where that is asked for), a member and a name to a line so a page of a long listing holds "
+                + "each name whole, and a leg whose runner no shard strategy lists, or whose build or listing failed, answered why, a "
+                + "failed build's or listing's red entry as measure gives it, its records in listings/<call id>/ of the step's "
+                + "directory. Beside them, "
+                + "build_leg builds the legs a call names through the build service as a build step builds them, and - where the repository declares runners - run_runner runs one through the runner service as a run step runs it, "
                 + "on the legs and with the values of its action's inputs the call gives, never a command of the agent's; a runner that writes the tree runs in the agent's tree itself, and is refused where the agent writes no file, where its "
                 + "step's writes narrow what it writes, and where it has no tree of its own. Each answers what a leg step of the same work answers, with the run's own summary and the isolation it ran under, and keeps its records in builds/<call id>/ "
-                + "or runner-runs/<call id>/ of the step's directory; each leg tool's call asks the machine's queue at the run's priority - a side-task's at the least, for it belongs to no run, its legs holding the main tree's write lock once each that works in it is admitted, for its work, never while it waits for its slot - runs nothing where agentPolicy.isolation is required and this machine has none, and refuses a call "
-                + "holding a secret of the run. A failed "
+                + "or runner-runs/<call id>/ of the step's directory; each leg tool's call asks the machine's queue at the run's priority - a side-task's at the least, for it belongs to no run, its legs holding the main tree's write lock once each that works in it is admitted, for its work, never while it waits for its slot - runs nothing where agentPolicy.isolation is required and this machine has none, refuses a call "
+                + "holding a secret of the run or selecting a leg that acts on another worktree, which no check looked at, and runs nothing while the agent's tree's "
+                + ".harness-config differs from its HEAD - an action file the agent wrote there, "
+                + "a configuration it changed - answering with each file to commit or revert, for each reads that directory as HEAD holds it: each path of it a run_runner call's step or a test leg's runner starts, starts in or names - whole, begun by a directory's name inside a word, or relative to where a step that starts in the tree starts, as one that starts in that directory reads it there by itself - and each a runner's or its step's env value, a test leg's env value, a value of the leg's host's env still as configured (handed to its build, its test leg's runner and its runner's steps alike) or a CMake toolchain's file names, is read as that commit holds it, an input's value as it is given, every other word - an address, an option, a path anywhere else - exactly as written, a place the tool writes or keeps there ({stepBuild} and its siblings, a run's records, a test leg's results) as the tree's - and one a link of the commit leads a path to, as the place that link leads to in the tree - and a build's other words, which take no name in braces, as they name the tree; a commit whose config.json the reader refuses, that holds none, or that holds it as a link, refuses the call, naming the commit's file (a link in its own words), and at the offer every runner with an action; and a refusal of what was read from the commit names the commit's file as <commit>:<path>, never the run's copy of it - one for each address of that directory - a digest of what it holds and of the build of the tool that writes it - kept in the run's own place, written once and read by every call whose commit holds it, so a build is handed one path while the directory is unchanged, its files read-only, so no one edits it, and handed to no step - read by the tool, and by a build it hands a CMake toolchain's file or a value of its host's env there; a step or a test leg's runner whose program, start, word or env value lies in that directory started at, in and handed a copy of its own for the call, made from what the commit wrote, in the call's records, so no call's writes there reach another's. A failed "
                 + "agent is tried again on its model - the step's retries, absent the workflow's maxRetries, waiting its backoffSeconds, absent the workflow's, twice as long before each later try - and then on each model of its order; a run that ended "
                 + "on a key the provider refused moves to the next key at once, with no wait, and the run's pause ends the wait before a try and begins no "
-                + "launch after one ended, the step handed off with no handoff, saying so; what its agents "
+                + "launch after a try ended, whether that try began one or not, the step handed off with no handoff, saying so; what its agents "
                 + "assumed without asking is kept, read as the step's own assumptions fact and named in the run's. Where the step may ask (ask) its agent's questions pause it - askRounds times in one attempt, the answer or decide going on in the same "
                 + "attempt as the agent's next message; a limit of its own (turns, budget, a truncated answer, a full context) asks, more offered only where a stored conversation of the attempt can be handed, and compact for a full context goes on "
                 + "from the engine's reduction of it, the attempt's bounds counting still; every account at a limit, and a provider's service failing past the client's own tries, pause the run safely, and the resume runs that very step. What a "
@@ -918,33 +1088,51 @@ public sealed partial class HelpTests
                 + "allow more and the step runs again given its handoff, or else the run pauses for its budget - and a launch whose share was reckoned before more was granted runs again given its handoff, its share reckoned anew. "
                 + "A turn whose cost could not be counted leaves the run's dollars known only as at least what was counted: status, the report, flow.json and every --json say so, uncounted beside usd naming why; "
                 + "in a run budgeted in dollars such a turn reaches the run's reserve for the grant that stands, so the run asks, and a grant of more lets it go on, each launch held to what is left as far as the dollars were counted. "
-                + "A safe pause asks each reason step in flight for its handoff in its own conversation, all at once, and waits for the agent's answer within the "
-                + "workflow's handoffSeconds; an agent that has not answered by then is ended. Where an "
+                + "A safe pause asks each reason step still at work for its handoff in its own conversation, all at once - one whose runner has answered already is left to that answer - and waits for the agent's answer within the "
+                + "workflow's handoffSeconds; an agent that has not answered by then is ended, and its step is recorded stopped, saying so, where its runner does not end within 90 s of that. Where an "
                 + "agent gave no handoff of its own - a limit ended its run, a crash cut the attempt off, its handoff turn passed its bound or failed - the engine writes one from the stored stream of the step, its first line saying why: the files the "
                 + "attempt wrote, every command and leg tool call it ran and how each ended, its last messages word for word, and the steps before it that left notes, named by step.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            "Beside it, `list_tests` lists a leg's tests: the leg built as a `measure` call builds it and its runner asked for what it "
+                + "lists of that build through the test service, none of its tests run - on a host's leg, by the host - each unit "
+                + "answered with the names its tests are listed by and, as `off`, those its runner runs none of (skipped or disabled, or run only where that is asked for), a member and a name to a line so a page of a long listing holds "
+                + "each name whole, and a leg whose runner no shard strategy lists, or whose build or listing failed, answered why, a failed "
+                + "build's or listing's `red` entry as `measure` gives it, its records in `listings/<call id>/` of the step's directory. Beside them, "
+                + "`build_leg` builds the legs a call names",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
             "its answer held to the engine's own schema - one of the question's answers, with a text where that answer takes one - bounded by its own definition alone "
                 + "(maxTurns, maxBudgetUsd, maxMinutes), never by the run's budget or its reserve, so a question raised once the run is past its reserve is recommended as "
                 + "any other is, and retried as every agent; "
-                + "the question is open while the advice runs - an answer ends the asking, the question saying so, and the step that asked starts again only once the advice's runner has ended; "
+                + "the question is open while the advice runs - an answer ends the asking, the question saying so, and the step that asked starts again only once the engine has read that "
+                + "the advice's runner ended, or has let the advice go where that runner outlived the wait a stop's drain gives a runner, its end not read yet - what it spent still counted where its end reaches the engine, its session's way out among it; "
                 + "a pause never ends it - it finishes as a machine step the pause leaves running does, the session waiting for it, and its recommendation is kept, so a resume that "
                 + "comes back to a pause pays for it once - and a stop ends it, one once the pause is complete among them, which starts no advice after it either, "
                 + "the question saying the recommendation is sought at the resume, which seeks it, unless the advice it ended still returns its recommendation, "
                 + "which the question keeps so the resume never pays for it again - "
                 + "the recommendation written to the question with who gave it and where its records are, "
-                + "and none obtained said so, a bar that could not be read among the reasons; what every advice spent, an ended one's among them, is counted against the run's budget "
+                + "and none obtained said so, a bar or an advisor's prompt that could not be read where the question was raised among the reasons; what every advice spent, an ended one's among them, is counted against the run's budget "
                 + "as it is taken, an advice that spends the run to its reserve pausing it at once, and one taken while the run pauses already asking no second pause; "
                 + "and an advisor that obtains none - it failed past its retries among the reasons - leaves the question saying why, and the person is asked all the same. "
                 + "A question raised while the run is pausing says its recommendation is deferred, and once the pause is complete - whatever asked for it - every open question "
                 + "still owing its recommendation is advised before the session ends. "
                 + "The budget's own question is recommended too, raised once the budget's pause is complete and advised before the session ends: the advisor is asked of the run as a whole - "
-                + "its records under steps/run/advice/<n>/, {question.step} reading run, {question.record} the run's facts as ask-orchestrator-status gives them - held, as every "
+                + "its records under steps/<step-key>/advice/<n>/ of the instance run, {question.step} reading run, {question.record} the run's facts as ask-orchestrator-status gives them - held, as every "
                 + "advice is, to its own definition's bounds alone, and what it spends is the run's own, kept in flow.json's "
-                + "spent.advice and counted in the run's spend. Only an agent's own questions carry their recommendation within them and are not advised - a step's own agent's, "
-                + "and a pause step's that shows an upstream step's questions - nor is one the run's input or its configuration answers, which no person is asked. "
-                + "A person answers a question recommended: an answer to one still owing its recommendation that no advisor seeks now - between sessions, or while a pause defers it - "
+                + "spent.advice and counted in the run's spend. The advisor is not asked where the recommendation is there already: an agent's own questions carry theirs within them - "
+                + "a step's own agent's, and a pause step's that shows an upstream step's questions - the engine gives its own to buildOutputs, compilerId and the failure of a step "
+                + "the configuration is to put right, and a disagreement has that of the step that judged it; nor is it asked where the run's input or its configuration answers, which no person is asked. ",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "The last answer of every question is idea, the person's own words: answer-orchestrator <run> --text \"...\" with no answer gives it. ",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A person answers a question recommended: an answer to one still owing its recommendation that no advisor seeks now - between sessions, or while a pause defers it - "
                 + "is refused (13), nothing answered, and abort is taken; resume-orchestrator seeks it first, and a pause once it is complete, unless a stop came after it. "
                 + "The run's report, ask-orchestrator-status and every refusal of an answer name each open question's next step by one rule, over what the run's engine is doing: "
                 + "for one still owing its recommendation, resume-orchestrator, which seeks it first, where no engine runs the run; its answer, taken now and ending the asking, "
@@ -977,7 +1165,7 @@ public sealed partial class HelpTests
                 + "into a work item a plan update is bringing to rest - and a failure of its own work, past its steps' retries, does what its onFailure says: pause or stop; the recovery "
                 + "never calls itself. A step that fails again goes to the recovery again by its own onFailure, until it passes, a person is asked, or maxVisits is met (absent, "
                 + $"{FlowRecover.MostVisits} visits of one step's failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound), with the advisor's recommendation of a fix: "
-                + "more, one more recovery; direct, with the fix in words, for the next one; skip, where the step is skippable; or abort. "
+                + "fix, one more recovery told the solution; more, one more; skip, where the step is skippable; or abort. "
                 + $"A refresh or a rebase among the recovery's steps may say of: {WorkflowStep.OfSource}, and nowhere else: never scheduled, it is "
                 + "raised for each step the run is sent back to, at the moment it is sent back - the failed step as the visit ends, or a reporter "
                 + "once its last stopping issue is settled, however late - and works on that step's agent, where it is open; the step runs again "
@@ -1030,8 +1218,8 @@ public sealed partial class HelpTests
                 + "the copy init writes, so it comes back whole in one run - so a file taken out with its step stays out - and keeps each "
                 + "one that is there, whatever it holds, so an init that stopped part way is "
                 + "finished by the next - where a file is missing and the definition there does not read, or uses a workflow of the "
-                + "repository's that does not resolve, init refuses (12, naming each problem; 13 where it "
-                + "cannot be read), since which files it names cannot be told; nothing that exists is ever overwritten, and a config that "
+                + "repository's that does not resolve, init refuses (12, naming each problem; 16 where it "
+                + "cannot be read), since which files it names cannot be told; nothing that exists is overwritten unless --update-workflows asks for it, and a config that "
                 + "does not declare it gets none of it; and so it does for shard-tests, where config.json declares that. A file such a "
                 + "definition names that this tool ships elsewhere now - one of the item "
                 + "pipeline's, moved into its own folder - is not brought back, and init says so.",
@@ -1042,14 +1230,26 @@ public sealed partial class HelpTests
         // statuses are the code's one list of them, so the sentence cannot name another.
         Assert.Contains(
             "every path it reads is typed by what holds it - a reason step's schema, the output a built-in type answers, the "
-                + "engine's facts of a step, the run's own names - and every operator takes what it says: !, && and || a boolean, == and != "
+                + "engine's facts of a step, what a source holds in a handler - the output of the step whose ending raised it and how it ended, never a step inside it - the five members of a pre-existing issue, the run's own names, a used workflow's declared output by what its from yields, a block's "
+                + "gathered list by what each member's output holds of that name, a use among them by the output it declares, and uses of "
+                + "a loop that are each given back what another held the iteration before by what any of them takes from elsewhere, so a forEach "
+                + "only ever given a text through them is refused, and by nothing, which may be anything, where none takes something - and every "
+                + "operator takes what it says: !, && and || a boolean, == and != "
                 + "no list and no object, any a list and a test that yields a boolean, union lists. A when, an until and a blocking yield a boolean, and "
                 + "a forEach and a key that takes a list a list; how the run stands without its always steps "
                 + $"({string.Join(", ", WorkflowExpressions.RunStatuses.Select(status => $"run.{status}"))}) is read by an always step "
                 + "alone. A placeholder in braces - '{step.member}' - in a template key reads the same names, typed the same way, as one in "
-                + "a prompt does; one in any other key is refused, and a pull request's base reads nothing but the run's inputs and "
+                + "a prompt does; in a key read as an expression - a when, for one - it names one path and is read as its text; in an onFailure, a "
+                + "handler's then and the file a reason step is asked with it is one whole input of the used workflow, {input.<name>}, and in "
+                + "a use's with it is read as the input it fills declares; one in any other key is refused, and a pull request's base reads nothing but the run's inputs and "
                 + "run.name, the same for every pull request. A brace meant literally is written twice, {{ and }} alike, another "
-                + "expander's ${...} is left as written, and a placeholder that names nothing is refused. Every template key of a step "
+                + "expander's ${...} is left as written, a placeholder that names nothing is refused, and one whose name the expression "
+                + "grammar does not parse - the fill parses it - is refused in the grammar's words; each path one that parses reads, on "
+                + "either side of an operator, is checked as a read of its own, and the placeholder is typed whole as the fill reads it - "
+                + "each path walked by its keys and its indexes alike, a step, an input or a group's member found by the names before "
+                + "its first index alone, each operator held to what it takes - so '{!input.target}' over a "
+                + "text is refused where the definition is checked, never left for the fill to refuse. All its braces hold is the "
+                + "expression, || among its operators as any other; a single | is none, and is refused as the grammar refuses it. Every template key of a step "
                 + $"is filled where the step starts, and one that reads nothing fails it ({HarnessExit.ConfigInvalid}) before its runner is asked. "
                 + "A prompt alone is filled further: a placeholder in it that names a step this run left no output - it was skipped, or "
                 + "failed and was passed over - is filled with a sentence that says so and why, as (step 'ci' left no output: it failed "
@@ -1064,21 +1264,45 @@ public sealed partial class HelpTests
                 + $"citations of its subject ({string.Join(", ", AnchorCitationSubjects.Names)}; "
                 + $"{AnchorCitationSubjects.Default} where it names none) - each held to its rows or its paths where it names them: the anchors "
                 + "among those rows the change opened, closed and lost, a problem at a line of one of them and every problem of a registry as a "
-                + "whole, or the citations in those files; a rows or paths expression that reads nothing names nothing. Each answers passed and "
+                + "whole, or the citations in those files; a rows or paths expression that reads nothing names nothing; a path written or yielded "
+                + "rooted, holding a '..' segment, naming nothing ('./', '.') or with a '.' segment or a doubled separator is refused, naming the "
+                + "spelling to write where there is one. Each answers passed and "
                 + "findings, each a line as the check prints it. class-closure runs before every fold of an item, judging the work of the agent "
                 + "its in names: it judges the classes the item's plan declares against the closing record its builder answered - every planned "
-                + "site accounted for and the planned home kept or its move said (homeMoved), a deleted site no longer declaring its symbol in "
-                + "the worktree (the graph's view of it, synced where the step starts, or its text), a site that reads its home among the paths "
+                + "site accounted for and the planned home kept or its move said (homeMoved), every site and home named by its path inside the tree - one "
+                + "absolute or climbing out with '..', or one the agent's own file tools may not read (through a link out of the tree, or a read "
+                + "agentPolicy refuses), is refused, and nothing of it is read, nor anything a link put on a read file's way after its "
+                + "judgement leads to where they may not read it, whether a file stands there or none does, each file looked at and opened as those tools reach one, "
+                + "and a link that leads to a directory or to nothing holds no file - a deleted site no longer declaring its symbol in "
+                + "the worktree (the graph's view of it, synced where the step starts, and once more where it no longer holds the file's extract; "
+                + "where the graph does not answer what the file declares - the run has none, or its view does not hold the file, holds it read "
+                + "by no implementation of a language, still holds no extract of it, or is not sure of it - a file whose text holds what a "
+                + "source writes of the symbol's last name, whose text does not read, or whose extract is still not held, is never passed as "
+                + "deleted, and neither, whatever the graph answers, is a whole file that still stands - its site naming no symbol, or the file "
+                + "by its path, its node's id or its handle - a symbol that holds no name, a file's line among them - its path parted by a "
+                + "separator, the site's own file, by its path or its file's name, or one the graph's view holds, else a key path (Servers:0), "
+                + "or, with no view, one that may be either - "
+                + "whose file stands, or a "
+                + "literal - in its quotes, or a number, read whole and never a key path a separator parts (2FA:Enabled), read first, so a quoted value that holds a colon and digits is never a file's line - whose file's text still holds it: that it cannot be told is a problem, saying why; a "
+                + "symbol is read without its parameters, so one overload of several is named by its id in the graph, and a configuration "
+                + "entry by its key path, a setter's own name - current= - naming the setter alone and its bare name naming it beside its getter, and a name its file's language compares without regard to case - SQL's, and PHP's of a class, a "
+                + "function or a method, the letters A to Z alone of those - in any case, MSBuild's property keys (a project's own and a .props or .targets's, never an assembly's metadata key) and AppleScript's names in any case too, Nim's as Nim compares an identifier (its first character as written, the rest in any case and an underscore within it left out), and a file its name says no language of (no extension, or one that says none) as the one its first line says runs it - never a snapshot's (.snap, *.verified.txt), which is data - each part of it by the declaration that part names, so payments.RATE names the constant RATE of PHP's class Payments), "
+                + "a site that reads its home among the paths "
                 + "the agent changed (what its fold would write and what its earlier folds of the run changed), every search a tool call of the "
                 + "item's stored streams that ran, whatever it found - a search that found nothing was made all the same - and never one refused or "
-                + "whose input did not read, one of whose input's texts holds its query, every neighbour measured by a measure call of the same "
+                + "whose input did not read, one of a class's searches having looked for a name of the class, whole, or found a place in one of its files, whatever it was asked by - refused where each found something and none did, said in untold, for the review, where that cannot be told - every neighbour measured by a measure call of the same "
                 + "streams - whichever client called it, whatever it answered - whose own record (measures/<call id>/measure.json of the "
-                + "directory of the step whose stream holds it) can be read, names the neighbour's cell and answered its result, failed for "
-                + "failed-fixed - the newest call of that measurement, the same leg, variant, filter and cell, to measure anything answering "
-                + "passed: the call cited or a later one for passed, one whose record was written after the failing call's for failed-fixed - "
-                + "or reasoned why not, every test of the pin declared, the arm one of the registry its "
+                + "directory of the step whose stream holds it) can be read and answered its result, failed for "
+                + "failed-fixed - the newest call of the same tests on the same leg - which the check finds itself, whatever cell it was given, one showing every cell whose tests its reports name as run - to measure anything answering "
+                + "passed: the call cited or a later one for passed, one whose record was written after the failing call's for failed-fixed, "
+                + "the run's own test steps in the worktree counting as its calls do, a run of a tree edited since (tree.json beside its ledger holds what it ran on) counting for nothing, "
+                + "a test or a unit shown only by its whole name, as the leg's reports or its listing give it (a test told by its file and its title by both, by the title alone where one file of a whole run gives it), where the run says it ran and passed - one written in part refused with the whole names of the newest run that end so, a unit never by a run under a filter as written, which may have left tests of it - never one skipped, nor any of a run that does not say which ran - and a pass taken back by a later failed run that does not say what is red, and a cell nothing ran yet waiting, at the answer, on the tests to come - "
+                + "or reasoned why not, every test of the pin declared (one a run of the tree as it is told is there, by the name the run gave it, passed, red or skipped, and at the answer any other waits on the tests to come; the refusal of one nothing told says what its runs leave to do: run it once more where only a run of a tree edited since told it, name it as its source writes it where a run does not say which tests it ran, else write it whole and run it once with measure; one no file read writes is untold where a file its name was sought "
+                + "in was not read - refused, as it is looked at or as it is opened, changed while it was read, or no text the graph reads - "
+                + "or the agent changed one its own file tools may not read, naming each such file and "
+                + "why), the arm one of the registry its "
                 + "worktree holds and mutating the home's own file or a reason the class has nothing to mutate, the universe holding every "
-                + "axis the planned class's universe says applies and the claim naming each, the arms the builder's answer lists for the item's own sweep (the step's arms) "
+                + "axis the planned class's universe says applies and the claim naming each, the arms the step is given, where it is given any (its arms), "
                 + "the arms the record names and no other, an id one arm however its case is written - and each home's touches since its "
                 + "base, the item's own commits left out, a record "
                 + "without a home audit refused where the home was touched by other work; a class's paths - the plan's and the record's, the "
@@ -1100,9 +1324,29 @@ public sealed partial class HelpTests
                 + "them all and graded by the worst of them, and a class reopened twice or more goes to homeAudit instead, for the next action "
                 + "is the home audit; it answers rework, homeAudit and reopened, the rounds per class. A reopened finding names a class of the "
                 + "item's - its classes' or its record's, exactly - and every finding is graded critical, high, medium, low, nit: each reviewer "
-                + "whose answer it routes is held to that at its own answer and asked again where it does not hold, and an answer that still "
+                + "whose answer it routes is held to that at its own answer, and asked again where it does not hold, where the route comes "
+                + "straight after it: its findings name, beside it, the reviewer's step or the group that gathers its reviewers' findings, "
+                + "each reviewer nothing in the group follows, and none the run goes back to by a handler's then or amend's; "
+                + "the route waits for that step, and for nothing the step does not wait for too, and nothing else waits for the step or is "
+                + "raised by its ending; and the route's when, which holds as the reviewer starts, its classes and its record read only "
+                + "input, item, index, iteration, previous and steps outside the review - none a plan update, a changed answer, a triage, a "
+                + "recovery or another work item may give anew, nor the input amend names. What a step beside the review may give anew is read as it stands: the reviewer is held "
+                + "to what it was shown as it started, the same record its prompt is filled with. Every other answer is left to the route, "
+                + $"which refuses it ({HarnessExit.ConfigInvalid}). An answer that still "
                 + $"does not hold after its repairs fails the reviewer's step ({HarnessExit.CommandFailed}), as one its schema refuses does, "
                 + $"nothing routed; findings that reach the route unheld fail it ({HarnessExit.ConfigInvalid}), nothing routed. "
+                + "review-delta tells each round of a review what it reads, with no model. Its review names the "
+                + "group beside it whose steps are the aspects, which waits for it. The first round asks every "
+                + "aspect that runs for the whole - closure runs only where the work declares a class "
+                + "(classes). A later one asks an aspect that reported something in the round before "
+                + "(findings), and one that what changed since is of, among the paths within names: changed code "
+                + "correctness, a test file's tests, a type or a header types, a comment or a document comments, a "
+                + "home or a site of a class (classes, record) or a class reopened closure - told by the codebase "
+                + "graph from the two commits, never by a file's name; a change nothing tells of goes to "
+                + "correctness, and is said, as a finding of an aspect that does not run goes to correctness. Each reads from the commit its aspect last read, and the whole where "
+                + "it read none or that commit is gone. It answers first, commit, aspects, asks (each aspect with "
+                + "why, since and its findings), left (each it did not ask, and why), untold and read. "
+                + "{run.toReview} gives a reviewer its own part of it. "
                 + "ci-read reads the legs check-ci-legs reads, of its branch - the one checked out "
                 + "in the main checkout where it names none - and its newest limit runs, answering passed, branch, matrixRan, legs and red, each leg as "
                 + "check-ci-legs --json gives it. ci-wait waits for every check run and commit status the forge lists for its commit - the "
@@ -1123,7 +1367,10 @@ public sealed partial class HelpTests
                 + "read as the runner wrote it and named relative to it, a Go test's place - printed relative to its package's directory, "
                 + "which no file of the job's tells - left as printed; every line reaching a model once, as a leg's entry says them: "
                 + "where the digest holds an error or a failure, it says the lines no parser held and failing holds none, and where it "
-                + "holds neither, failing is the page whole and the digest says those lines no parser held that the page does not; and in unread why "
+                + "holds neither, failing is the page whole and the digest says those lines no parser held that the page does not - "
+                + "and where the digest was read from that log alone and would cost a model more than the whole log, failing holds the whole log, "
+                + "every line by its number, and there is no digest; beside a digest, in read, the id a conversation handed the entry "
+                + "reads each item of it by, as a red leg's has, the digest kept whole in the step's directory, with what the entry hands a conversation its log is kept from; and in unread why "
                 + "any of that could not be "
                 + "read; every check ended green - success, neutral or skipped - on two reads running that found the same checks, at its "
                 + "wait's end on the last alone, passes it; and no check within "
@@ -1172,15 +1419,27 @@ public sealed partial class HelpTests
                 + "Each answers passed, true where every leg passed; exitCode, the command's; "
                 + "verdicts, each leg's own; red, the red legs alone - a leg that failed, with the phase that did not pass, the ledger's "
                 + "line and, in tail, what it printed that its digest does not say, and of a sweep each arm that violated, survived or was unattributed, with its arm "
-                + "and its line; runDirectory, null where the run made none; and isolation, what the work of its legs ran under. Each "
-                + "red leg's entry also carries, in digest, what the phase that did not pass printed, typed: the first error whole - its "
-                + "stack rendered to the frames inside the tree, its log's line range one read away - the next distinct errors to four "
-                + "as one line each, every test failure of the four with its stack, and the rest - what the four do not say - counted "
-                + "by code and by file, a count of none and an empty list left out; every line reaching a model once and none out of its reach: where the digest "
-                + "holds an error or a failure and the phase's log is one read away, it says the lines no parser held - the last 50, "
-                + "the nearest the failure, with how many it left out - and the entry's tail holds none, and otherwise - it holds "
-                + "neither, or no log of the phase is on this machine - the tail holds the phase's last lines whole and the digest says "
-                + "those lines no parser held that the tail does not; and in log, the log that phase wrote, whose lines the "
+                + "and its line; runDirectory, null where the run made none; and isolation, what the work of its legs ran under. "
+                + "Each red leg's entry also carries, in digest, what the phase that did not pass printed, typed - its root: the counts, "
+                + "the first error whole by its id - its stack rendered to the frames inside the tree, its log's line range one read away - and "
+                + "one short row for every other item the digest holds, none left out: each diagnostic, each test failure and each line no "
+                + "parser held, with its id (d1, f1, u1), its kind, its one line and its log range, each fact once - a row's line saying "
+                + "no kind again, the first's facts each a member of its own and its message alone its line - a count of none and an empty list "
+                + "left out, the entry whole in the prompt that reads it; every line reaching a model once and none out of its reach: where the digest "
+                + "holds an error or a failure and the phase's log is one read away, every line no parser held is a row of it and the "
+                + "entry's tail holds none, and otherwise - it holds "
+                + "neither, no log of the phase is on this machine, or the log, named, does not open or read - the tail holds the phase's last lines whole and the digest's "
+                + "rows of lines no parser held are those the tail does not say - and where the digest was read from that log "
+                + "alone, what an entry hands never costs more than the log: where the root, alone or beside the tail, would cost "
+                + "more than the whole log, the whole log goes alone in tail, every line once, and no digest - never in the place of "
+                + "a digest that holds what the log does not, an item of a results file, of another shard or of the forge's own; beside a digest, in read, where a conversation is handed the "
+                + "entry - a reason step whose prompt is filled with it, by whatever route: the step's own name, source, previous, "
+                + "a use's input or output, a list a group gathers - or a continuation record - the id its read_result gives each item of the "
+                + "root by, whole, the digest kept among its records as the step's ledger holds it, with the phase's log beside it, read by the same id, unless the step's policy keeps it from the log; where the step's records no longer give the digest, or a CI check's page its entry does not hold, why is said once after the prompt's words, in the record and as the step's warning, and an attempt that goes on with an answer in its own conversation, or from its compaction's record, sent no prompt, is "
+                + "handed nothing again and keeps what it was handed, the record of its own work, sent where a new conversation begins, handing the red legs again, only a digest that was read replacing one kept, the last lines its ledger gives no more said not given - and a prompt and a record say each log of an entry, a shard's and a CI check's "
+                + "too, as the step that reads them reaches it, as a leg tool's answer does: by its path, by an id where its roots do not hold it - "
+                + "the entry's own, said once, as its log - or by nothing where its policy keeps it from the log, the phase's last lines, or of a CI check the page where its job failed, told with the "
+                + "root all the same, all the lines of a log no longer than they are, and never the whole log in their place; and in log, the log that phase wrote, whose lines the "
                 + "digest's ranges number as the file numbers them - the copy kept in the step's directory in an agent's worktree, "
                 + "else the run's own, a leg's a host ran brought back by its run as the leg ended - null only where a host's could "
                 + "not be brought back; the digest of a leg a host ran, made there, travels on its "
@@ -1189,10 +1448,14 @@ public sealed partial class HelpTests
                 + "and was not dealt (undealt), and its own log. Where each of them passed, and the whole command they were held to ran "
                 + "other tests, it carries that instead, in whole: its verdict, why, each test the shards missed (missed) and each they "
                 + "added (added), and its log. "
-                + "The ledger's --json keeps the digest typed for a reader that asks, its bounds said - the first 50 diagnostics "
-                + "of each severity, the first 50 failures and the last 50 lines no parser held, the rest counted, a stack held to its "
-                + "first 48 and last 16 frames with the cut counted - the text ledger says each red leg's first error in a block below "
-                + "its table, and {run.red} says it on its line. Where the run keeps a codebase graph of the tree the step's legs ran "
+                + "The ledger's --json keeps the digest typed and whole for a reader that asks - every diagnostic, every failure and "
+                + "every line no parser held, none left out (a digest an earlier release wrote, which kept 50 of each, says what it "
+                + "left out), every frame of each "
+                + "stack kept, and each cause chain kept whole as rows, one a cause, each with its level (0 the error itself, 1 its "
+                + "cause, and so on), a digest an earlier release wrote read too - the text ledger says each red leg's first error in "
+                + "a block below "
+                + "its table and every other item of its digest under it, one line each by its id, none left out, and {run.red} says "
+                + "the first on its line. Where the run keeps a codebase graph of the tree the step's legs ran "
                 + "in, each red leg's digest is joined to it before the step's ledger is kept: each place inside the tree carries the "
                 + "declaration the graph holds enclosing it - its kind, its qualified name, its handle - the first error's as its "
                 + "symbol and each frame of a stack inside the tree with it in brackets after its line, where its file holds what its "
@@ -1201,7 +1464,7 @@ public sealed partial class HelpTests
                 + "a fold landing while the legs worked - carries none; a plain build, test or run "
                 + "command asks no graph, and its digest's symbols are null. What "
                 + "its legs build, test and run is what the run's agents wrote, so the work of each leg this machine runs - every phase "
-                + "it starts, a set-up's lines apart - runs inside the operating system's isolation of the agents' work ('help "
+                + "it starts, a set-up's commands apart - runs inside the operating system's isolation of the agents' work ('help "
                 + "agent-clients'); where this machine has none, agentPolicy.isolation required fails the step "
                 + $"({HarnessExit.ToolMissing}) with nothing run, and preferred runs its legs outside, each leg's line saying so. "
                 + "A leg that works in a copy - its own under .legs, or a "
@@ -1211,9 +1474,10 @@ public sealed partial class HelpTests
                 + "the tree holds write on it, and its legs work in the tree itself. A leg run refused part way, cut off, or ended with a "
                 + "leg it placed left with no line ends the step with the run's own code; one its legs ended - none could run, another "
                 + "run owns its records - is read by their verdicts. The step keeps the ledger in its directory "
-                + $"({OrchestratorLayout.StepLedgerFileName}) - written as its legs' run begins, naming the run and its records, and "
-                + "again as each leg ends, so a crash while they work is read where their work stopped (a write of it the file system "
-                + "refuses while they work is said once, and they work on: the write as their run ends is the one that must succeed) - "
+                + $"({OrchestratorLayout.StepLedgerFileName}) - written as its legs' run begins, naming the run and its records, "
+                + "whose run.jsonl holds each leg's line as it ends, and whole as their run ends, so a crash while they work is read "
+                + "where their work stopped (a first write the file system refuses is said, and they work on: the write as their run "
+                + "ends is the one that must succeed) - "
                 + "and, in an agent's worktree, "
                 + "the log of each red leg's phase that did not pass, and of each of its shards that did not, whole, as it is on this machine "
                 + $"({OrchestratorLayout.StepLogsDirectoryName}/<leg>.<phase>{PhaseLogs.Extension}, the phase named as its log is), "
@@ -1265,5 +1529,20 @@ public sealed partial class HelpTests
 
         // The type that has one says it beside its name, from the table.
         Assert.Contains("graphify-codebase (timeoutMinutes 30 by default)", result.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The architecture says what the session's end does with every other asking where one raised a defect: charged, and
+    /// recorded only where the session's records are written - its token, a place or any other failure but a defect ended it -
+    /// never where a defect ended the session, whose questions stay as a crash leaves them (FlowCoordinator.EndAdviceAsync).
+    /// </summary>
+    [Fact]
+    public void Architecture_SaysAnAskingTheSessionsEndTakesIsRecordedOnlyWhereItsRecordsAreWritten()
+    {
+        Assert.Contains(
+            "(`FlowCoordinator.EndAdviceAsync`, every other asking still charged, and recorded where the session's records are written "
+                + "(its token, a place or any other failure but a defect ended it), and the session's last record - a stop's `cancelled` among them - still written)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
     }
 }

@@ -5,7 +5,12 @@
 // with its assertionResults - which the harness's results reader reads with each test's file. Measured with Node.js
 // 22.12.0: the events are objects {type, data}; a test's end is test:pass or test:fail, and one that did not run says so
 // whichever it is - data.skip for one skipped by its option or by itself, data.todo for a todo - so those are read
-// before the type; a suite's end has details.type 'suite'. A file that holds tests is told by test:complete alone,
+// before the type; a suite's end has details.type 'suite', and a test that holds subtests, which Node counts as a test and
+// which may fail of itself though each of them passed, has not, so it is told as the test it is - Node's junit reporter
+// writes both as a testsuite, with no word of which it is or of how it came out. An event names a test by its own title alone and says how deep
+// it nests, and test:start of each group and test comes before the end of any in it, so a test's fullName is the names of
+// the groups it stands in and its title, parted as Node's own fullName parts them; a test run several times is told by
+// which time it was, as Node's reporters tell it. A file that holds tests is told by test:complete alone,
 // which is no test's end; one that holds none is reported by Node as one test named by the file, passed, which is a test
 // of that file here as it is in Node's own reports. Each text is written as Unicode text: half of a surrogate pair, which
 // a name may hold and JSON.stringify writes as an escape no Unicode text holds, as U+FFFD, as the jasmine reporter and
@@ -31,8 +36,22 @@ function fileOf(event) {
   return file;
 }
 
+function named(data) {
+  const { name, repetition } = data;
+  return repetition === undefined ? name : `${name} [${repetition.index + 1}/${repetition.count}]`;
+}
+
 export default async function* (source) {
+  const started = [];
+
   for await (const event of source) {
+    if (event && event.type === 'test:start' && event.data) {
+      const nesting = event.data.nesting || 0;
+
+      started.length = Math.min(started.length, nesting);
+      started[nesting] = named(event.data);
+    }
+
     if (!event || typeof event !== 'object' || (event.type !== 'test:pass' && event.type !== 'test:fail')) {
       continue;
     }
@@ -47,8 +66,8 @@ export default async function* (source) {
     const error = data.details && data.details.error;
 
     fileOf(data).assertionResults.push({
-      title: clean(data.name),
-      fullName: clean(data.name),
+      title: clean(named(data)),
+      fullName: clean([...started.slice(0, data.nesting || 0), named(data)].join(' > ')),
       status,
       duration: data.details && Number(data.details.duration_ms) || 0,
       failureMessages: status === 'failed' && error ? [clean(String(error.cause && error.cause.message || error.message || error))] : [],

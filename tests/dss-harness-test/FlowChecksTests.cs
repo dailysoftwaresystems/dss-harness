@@ -5,7 +5,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The texts of what a run checked (part 04, "What ran, in words"): which steps are checks - by their type, or an
+/// The texts of what a run checked: which steps are checks - by their type, or an
 /// independent reason step, never by name - every check that ended with where it ran and its verdict, each leg's for a
 /// step that runs legs; what did not check, with why, and the checks not run yet; and each red result not seen green
 /// since - none where there is none.
@@ -64,8 +64,8 @@ public sealed class FlowChecksTests
                 "review (independent) in a1's worktree: done",
                 "ci (ci-wait) on CI: failed (1): 1 check red; passed over",
                 "lint (run) in the main tree: failed (20); handled by fix"),
-            FlowChecks.Ran(checks));
-        Assert.Equal(FlowChecks.None, FlowChecks.Ran([]));
+            FlowChecks.Ran(Ids, checks));
+        Assert.Equal(FlowChecks.None, FlowChecks.Ran(Ids, []));
     }
 
     /// <summary>
@@ -90,9 +90,9 @@ public sealed class FlowChecksTests
                 "audit (independent) in the main tree: skipped - its when read false",
                 "ci (ci-wait) on CI: not run - the run stopped before it",
                 "mutations (check-mutations)"),
-            FlowChecks.NotRun(checks, ["mutations (check-mutations)"], passedOver: false));
-        Assert.Contains("lint (run) in the main tree: failed and passed over - no runner", FlowChecks.NotRun(checks, [], passedOver: true), StringComparison.Ordinal);
-        Assert.Equal(FlowChecks.None, FlowChecks.NotRun([checks[0]], [], passedOver: true));
+            FlowChecks.NotRun(Ids, checks, ["mutations (check-mutations)"], passedOver: false));
+        Assert.Contains("lint (run) in the main tree: failed and passed over - no runner", FlowChecks.NotRun(Ids, checks, [], passedOver: true), StringComparison.Ordinal);
+        Assert.Equal(FlowChecks.None, FlowChecks.NotRun(Ids, [checks[0]], [], passedOver: true));
     }
 
     /// <summary>
@@ -124,12 +124,38 @@ public sealed class FlowChecksTests
                 "anchors (anchor-balance) in the main tree: 2 finding(s)",
                 "plan (validate-plan) in the main tree: 1 problem(s)",
                 "lint (run) in the main tree: failed (20): no runner"),
-            FlowChecks.Red(checks));
+            FlowChecks.Red(Ids, checks));
 
         // A red seen after the green is red again.
-        Assert.Contains("fix#3.check (build)", FlowChecks.Red([.. checks, Check("fix#3.check", "build", FlowInstanceState.Failed, null, at: 11, exit: 1)]), StringComparison.Ordinal);
-        Assert.Equal(FlowChecks.None, FlowChecks.Red([checks[1]]));
+        Assert.Contains("fix#3.check (build)", FlowChecks.Red(Ids, [.. checks, Check("fix#3.check", "build", FlowInstanceState.Failed, null, at: 11, exit: 1)]), StringComparison.Ordinal);
+        Assert.Equal(FlowChecks.None, FlowChecks.Red(Ids, [checks[1]]));
+        Assert.Equal(
+            "lint (run) in the main tree: failed (20): no runner\naudit+3 (independent) in the main tree: failed (20)",
+            FlowChecks.Red(Ids, [checks[5], checks[8], checks[9], Check("audit+3", FlowChecks.Independent, FlowInstanceState.Failed, null, at: 11, exit: 20)]));
     }
+
+    /// <summary>
+    /// What is red is read in one walk back from the last check that ended, however many ended red and however many visits
+    /// one step made: 10, 1,000 and 100,000 steps each red once, and one step's as many red visits, which a last green one
+    /// clears. Red where each red check looks for a green through every one that ended after it.
+    /// </summary>
+    [Fact]
+    public void WhatIsRed_IsRead_InWorkLinearInTheChecks()
+        => LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                var ids = new FlowInstanceTree(keyed: true);
+                var gate = ids.Member(null, "gate", 1);
+                FlowCheck[] steps = [.. Enumerable.Range(1, size).Select(at => Check(ids.Member(null, DeepFlow.Name("s", at), 1), "run", FlowInstanceState.Failed, null, at: at, exit: 1))];
+                FlowCheck[] visits = [.. Enumerable.Range(1, size).Select(at => Check(ids.OfVisit(gate, at), "run", at == size ? FlowInstanceState.Done : FlowInstanceState.Failed, null, at: at))];
+
+                return () =>
+                {
+                    Assert.Equal(size, FlowChecks.Red(ids, steps).Split('\n').Length);
+                    Assert.Equal(FlowChecks.None, FlowChecks.Red(ids, visits));
+                };
+            },
+            "what is red of many checks");
 
     /// <summary>
     /// A red check of a visit of the recovery is cleared only by a later green of the same step checking the same - a
@@ -145,10 +171,10 @@ public sealed class FlowChecksTests
             Check("recover+2.check", "validate-plan", FlowInstanceState.Done, Output("""{"ok":true,"problems":[],"items":[]}"""), at: 2) with { Work = "second" },
         ];
 
-        Assert.Equal("recover.check (validate-plan) in the main tree: 1 problem(s)", FlowChecks.Red(checks));
+        Assert.Equal("recover.check (validate-plan) in the main tree: 1 problem(s)", FlowChecks.Red(Ids, checks));
         Assert.Equal(
             FlowChecks.None,
-            FlowChecks.Red([.. checks, Check("recover+3.check", "validate-plan", FlowInstanceState.Done, Output("""{"ok":true,"problems":[],"items":[]}"""), at: 3) with { Work = "first" }]));
+            FlowChecks.Red(Ids, [.. checks, Check("recover+3.check", "validate-plan", FlowInstanceState.Done, Output("""{"ok":true,"problems":[],"items":[]}"""), at: 3) with { Work = "first" }]));
     }
 
     /// <summary>The help and the architecture say a red result stands until a visit checking the same ends green: within the recovery, one for the same failure or issue.</summary>
@@ -188,16 +214,62 @@ public sealed class FlowChecksTests
             string.Join("\n",
                 "gate (build) in the main tree: win failed at build - 2 unit(s) failed to build; ninja went on past them",
                 "gate (build) in the main tree: linux failed at test"),
-            FlowChecks.Red([Check("gate", "build", FlowInstanceState.Done, output, at: 1)]));
+            FlowChecks.Red(Ids, [Check("gate", "build", FlowInstanceState.Done, output, at: 1)]));
     }
 
     /// <summary>
-    /// A red leg whose entry holds a digest says its first error on the line - what printed it, its code, its place and
-    /// its message's first line - so a reader starts there and not at the tail; a leg whose entry carries none says
-    /// nothing more, as one whose digest holds no error does not.
+    /// A red leg whose phase was digested says its first error on the line - what printed it, its code, its place and its
+    /// message's first line - so a reader starts there and not at the tail, whatever its entry hands a model: the digest's
+    /// root, or the whole short log alone with no digest. A leg nothing was digested of, or whose digest holds no error,
+    /// says nothing more. Red where the line is read from what the entry hands (FlowChecks.RedLines).
     /// </summary>
     [Fact]
-    public void ARedLegHoldingADigest_SaysItsFirstErrorOnTheLine()
+    public void ARedLegDigested_SaysItsFirstErrorOnTheLine_WhateverItsEntryHands()
+    {
+        const string Line = "src/Program.cs(12,35): error CS0103: no x";
+        var error = ResultDigest.Of([new Diagnostic("msbuild", "error", "CS0103", "no x", "src/Program.cs", 12, 35)], [], []);
+        var warning = ResultDigest.Of([new Diagnostic("msbuild", "warning", "CS0168", "unused", "src/Program.cs", 1, 1)], [], []);
+        ResultDigest?[] digests = [error, error, warning, null];
+        WholeLog?[] logs = [ResultDigestRecordTests.LongLog, WholeLog.OfText(Line, (_, line) => line), ResultDigestRecordTests.LongLog, null];
+        string[] legs = ["root", "whole", "warned", "unread"];
+        var handed = digests.Select((digest, at) => ResultDigest.Handed(digest, [], PhaseParsers.AsRead, logs[at])).ToList();
+        var output = Legs(passed: false, [.. legs.Select(leg => (leg, "failed"))]);
+
+        output["red"] = new JsonArray([.. legs.Select((leg, at) => (JsonNode)new JsonObject
+        {
+            ["leg"] = leg,
+            ["verdict"] = "failed",
+            ["phase"] = "build",
+            ["tail"] = new JsonArray([.. handed[at].Lines.Select(line => (JsonNode?)line)]),
+            ["digest"] = handed[at].Digest,
+        })]);
+
+        Assert.NotNull(handed[0].Digest);
+        Assert.Equal((null, Line), (handed[1].Digest, Assert.Single(handed[1].Lines)));
+
+        var firsts = new FlowStepMeasure().Running(1, At).Red(1, digests).RedFirsts;
+
+        Assert.Equal(
+            string.Join("\n",
+                "gate (build) in the main tree: root failed at build - msbuild CS0103 src/Program.cs(12,35): no x",
+                "gate (build) in the main tree: whole failed at build - msbuild CS0103 src/Program.cs(12,35): no x",
+                "gate (build) in the main tree: warned failed at build",
+                "gate (build) in the main tree: unread failed at build"),
+            FlowChecks.Red(Ids, [Check("gate", "build", FlowInstanceState.Done, output, at: 1) with { RedFirsts = firsts }]));
+
+        // A conversation's text says the id an entry's items are read by, ending its line; a commit's message says none.
+        output["red"]![0]!["read"] = "handed-1";
+
+        Assert.DoesNotContain("handed-1", FlowChecks.Red(Ids, [Check("gate", "build", FlowInstanceState.Done, output, at: 1)]), StringComparison.Ordinal);
+        Assert.EndsWith(" - its items, whole: read_result with id 'handed-1'", FlowChecks.Red(Ids, [Check("gate", "build", FlowInstanceState.Done, output, at: 1)], reads: true).Split('\n')[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A red leg of a run an earlier release kept, whose digest held its first error's line itself, says it on the line as
+    /// that release did; a leg whose entry carries no digest says nothing more.
+    /// </summary>
+    [Fact]
+    public void ARedLegAnEarlierReleaseKept_SaysTheFirstErrorItsDigestHeld()
     {
         var output = Legs(passed: false, ("win", "failed"), ("linux", "failed"));
 
@@ -210,16 +282,16 @@ public sealed class FlowChecksTests
                 ["digest"] = new JsonObject
                 {
                     ["errors"] = 2,
-                    ["first"] = new JsonObject { ["kind"] = "diagnostic", ["said"] = "msbuild CS0103 src/Program.cs(12,35): The name 'x' does not exist in the current context (printed 2 times)" },
+                    ["first"] = new JsonObject { ["kind"] = "diagnostic", ["said"] = "msbuild CS0103 src/Program.cs(12,35): The name 'x' does not exist in the current context (printed twice)" },
                 },
             },
             new JsonObject { ["leg"] = "linux", ["verdict"] = "failed", ["phase"] = "test", ["digest"] = null });
 
         Assert.Equal(
             string.Join("\n",
-                "gate (build) in the main tree: win failed at build - msbuild CS0103 src/Program.cs(12,35): The name 'x' does not exist in the current context (printed 2 times)",
+                "gate (build) in the main tree: win failed at build - msbuild CS0103 src/Program.cs(12,35): The name 'x' does not exist in the current context (printed twice)",
                 "gate (build) in the main tree: linux failed at test"),
-            FlowChecks.Red([Check("gate", "build", FlowInstanceState.Done, output, at: 1)]));
+            FlowChecks.Red(Ids, [Check("gate", "build", FlowInstanceState.Done, output, at: 1)]));
     }
 
     /// <summary>
@@ -253,7 +325,7 @@ public sealed class FlowChecksTests
                 $"rounds#1.items[0].verify (test) in a1's worktree: win - Shop.RateTests.Holds: {Before}",
                 $"rounds#1.items[0].verify (test) in a1's worktree: win - Shop.CartTests.Adds: {Own}",
                 "rounds#1.items[0].verify (test) in a1's worktree: linux failed at test"),
-            FlowChecks.Red([Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
+            FlowChecks.Red(Ids, [Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
     }
 
     /// <summary>
@@ -284,8 +356,11 @@ public sealed class FlowChecksTests
                 $"rounds#1.items[0].verify (test) in a1's worktree: win failed at test - {Beyond}",
                 $"rounds#1.items[0].verify (test) in a1's worktree: win - Shop.RateTests.Holds: {Before}",
                 "rounds#1.items[0].verify (test) in a1's worktree: linux failed at test"),
-            FlowChecks.Red([Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
+            FlowChecks.Red(Ids, [Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
     }
+
+    /// <summary>The run's instances, as a run an earlier release made spells them: each check here is named by its spelling.</summary>
+    private static FlowInstanceTree Ids { get; } = new(keyed: false);
 
     private static FlowCheck Check(
         string instance,

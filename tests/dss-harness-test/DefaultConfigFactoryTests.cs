@@ -42,13 +42,13 @@ public sealed class DefaultConfigFactoryTests
         Assert.Equal("balanced", config.Defaults.AgentTier);
         Assert.Equal(agentTier, config.Defaults.AgentTier);
         Assert.Equal(
-            ["anthropic: claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5", "zai: glm-5.4, glm-5.3-flash"],
+            ["anthropic: claude-fable-5-2, claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5", "zai: glm-5.4, glm-5.3-flash"],
             config.Providers.Select(provider => $"{provider.Name}: {string.Join(", ", provider.Models.Select(model => model.Code))}"));
         Assert.Equal(providers.Select(provider => provider.Name), config.Providers.Select(provider => provider.Name));
         // The tier the analysis of a run's report runs on is seeded as every other tier is, so a configuration init wrote
         // analyses a run as it stands.
         Assert.Equal(["best", "high", "balanced", "fast", "reporting"], config.TierConfig.Keys);
-        Assert.Equal(["claude-sonnet-5-5", "glm-5.3-flash"], config.TierConfig["reporting"]);
+        Assert.Equal(["claude-sonnet-5-6", "glm-5.3-flash"], config.TierConfig["reporting"]);
         Assert.All(tierConfig, tier => Assert.Equal(tier.Value, config.TierConfig[tier.Key]));
         Assert.Null(config.BalanceKeyUsage);
         Assert.Empty(config.AgentClients);
@@ -246,6 +246,24 @@ public sealed class DefaultConfigFactoryTests
         Assert.Equal(
             ["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
+    }
+
+    /// <summary>
+    /// The seeded dotnet test on Microsoft.Testing.Platform names the file by the option of what MSBuild on the seeded legs'
+    /// system takes it for (SolutionFile.IsSolutionOn): a solution named in capitals is one on Windows and macOS and a
+    /// project's on Linux, whatever system this test runs on.
+    /// </summary>
+    [Theory]
+    [InlineData("windows", "--solution")]
+    [InlineData("macos", "--solution")]
+    [InlineData("linux", "--project")]
+    public void ADotnetSolutionInCapitals_IsSeededAsWhatMSBuildOnTheLegsSystemTakesItFor(string os, string option)
+    {
+        var config = DefaultConfigFactory.Create([new DetectedProject("dotnet", "App.SLN", "App.SLN", TestingPlatform: true)], os, "x86_64");
+
+        Assert.Equal(
+            ["test", option, "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}"],
+            Assert.Single(config.Projects).Test?.All?.Args);
     }
 
     [Fact]

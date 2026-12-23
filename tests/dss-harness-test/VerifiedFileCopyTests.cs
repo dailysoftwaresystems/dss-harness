@@ -2,6 +2,7 @@ using System.Text;
 using NSubstitute;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -243,18 +244,141 @@ public sealed class VerifiedFileCopyTests
         Assert.Equal(["kept.txt"], Directory.EnumerateFiles(temp.Path).Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// A copy whose temporary cannot be taken back once its put in place ended - a holder of the destination holding it too,
+    /// as on Windows - names the temporary left beside why it ended, never in its place: a failure as the file failure it
+    /// is, both said; a stop as the stop it is, of the caller's own token, carrying what it left - raised as a file failure,
+    /// a caller that takes one for an answer of its own went on past the stop. The destination is as it was either way.
+    /// Red where the stop is raised as a file failure, or what was left is not named (VerifiedFileCopy.PlaceAsync).
+    /// </summary>
+    /// <param name="stopped">Whether the put in place ends by a stop, rather than a refusal.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATemporaryThatCannotBeTakenBack_IsNamedBesideWhyTheCopyEnded_AStopStayingAStop(bool stopped)
+    {
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var harness = new HarnessFactory();
+        var destination = temp.WriteFile("kept.txt", "what was there");
+        var fileSystem = new HeldWhilePutInPlace(harness.FileSystem, stopped ? stop : null);
+
+        var ended = await Record.ExceptionAsync(()
+            => VerifiedFileCopy.WriteAsync(fileSystem, harness.FilePermissions, Merged, destination, executable: false, stop.Token));
+        var temporary = Assert.Single(Directory.EnumerateFiles(temp.Path, "kept.txt.tmp-*"));
+
+        if (stopped)
+        {
+            var leaving = Assert.IsType<StoppedLeavingException>(ended);
+            Assert.Equal(stop.Token, leaving.CancellationToken);
+            Assert.Equal($"'{temporary}', the temporary copy made for '{destination}', could not be removed: the temporary copy is held", leaving.Left);
+            Assert.Equal(
+                $"Interrupted before completion. Then, met beside it: '{temporary}', the temporary copy made for '{destination}', could not be removed: "
+                + "the temporary copy is held.",
+                KnownCauses.Meaning(leaving).Message);
+        }
+        else
+        {
+            var failed = Assert.IsType<TemporaryLeftException>(ended);
+            Assert.Equal(
+                $"the destination is held. Then, met beside it: '{temporary}', the temporary copy made for '{destination}', could not be removed: the temporary copy is held.",
+                failed.Message);
+            Assert.Equal("the destination is held.", failed.Ended.Message);
+        }
+
+        Assert.Equal("what was there", File.ReadAllText(destination));
+    }
+
+    /// <summary>
+    /// A copy the system ends - its abort of a call, which the runtime raises as a cancellation nobody gave - and whose
+    /// temporary then cannot be taken back is the file failure that abort is (KnownCauses.FileFailure), both said: never a
+    /// stop, which would end a command as interrupted that no one interrupted. The destination is as it was. Red where a
+    /// cancellation is read as a stop by its type alone (TemporaryBeside.TakeBack).
+    /// </summary>
+    [Fact]
+    public async Task ATemporaryThatCannotBeTakenBack_AfterTheSystemsAbort_IsNamedBesideAFileFailure_NeverAStop()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var destination = temp.WriteFile("kept.txt", "what was there");
+        var fileSystem = new HeldWhilePutInPlace(harness.FileSystem, stop: null, new OperationCanceledException("the system ended the call."));
+
+        var failed = await Assert.ThrowsAsync<TemporaryLeftException>(()
+            => VerifiedFileCopy.WriteAsync(fileSystem, harness.FilePermissions, Merged, destination, executable: false, TestContext.Current.CancellationToken));
+        var temporary = Assert.Single(Directory.EnumerateFiles(temp.Path, "kept.txt.tmp-*"));
+
+        Assert.Equal(
+            $"the system ended the call. Then, met beside it: '{temporary}', the temporary copy made for '{destination}', could not be removed: the temporary copy is held.",
+            failed.Message);
+        Assert.Equal("what was there", File.ReadAllText(destination));
+    }
+
+    /// <summary>
+    /// A copy whose put in place ends by what is neither a file failure nor a stop - a refusal of its own, of the code it ends
+    /// with - and whose temporary then cannot be taken back is that refusal still: its code kept and its words first, the
+    /// temporary left named after them (KnownCauses.BesideFailure) - never the temporary unsaid, nor the refusal read as a
+    /// file failure. The destination is as it was. Red where what is neither a file failure nor a stop ends the copy with its
+    /// temporary dropped unsaid (VerifiedFileCopy.PlaceAsync).
+    /// </summary>
+    [Fact]
+    public async Task ATemporaryThatCannotBeTakenBack_AfterARefusal_IsTheRefusalStill_TheTemporaryNamedAfterIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var destination = temp.WriteFile("kept.txt", "what was there");
+        var fileSystem = new HeldWhilePutInPlace(harness.FileSystem, stop: null, new HarnessException(HarnessExit.CommandFailed, "the destination is refused."));
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(()
+            => VerifiedFileCopy.WriteAsync(fileSystem, harness.FilePermissions, Merged, destination, executable: false, TestContext.Current.CancellationToken));
+        var temporary = Assert.Single(Directory.EnumerateFiles(temp.Path, "kept.txt.tmp-*"));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"the destination is refused. Then, met beside it: '{temporary}', the temporary copy made for '{destination}', could not be removed: the temporary copy is held."),
+            (raised.ExitCode, raised.Message));
+        Assert.Equal("what was there", File.ReadAllText(destination));
+    }
+
     /// <summary>A file system that writes other bytes than it is given, as a disk that garbles a write would.</summary>
     private sealed class WritingOtherBytes(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         public override Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
             => base.WriteAllBytesAtomicAsync(path, "other"u8.ToArray(), cancellationToken);
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
             => base.WriteAtomic(path, into =>
             {
                 write(Stream.Null);
                 into.Write("other"u8);
-            });
+            }, cancellationToken);
+    }
+
+    /// <summary>
+    /// A file system whose put of a temporary in place ends - by a stop of <paramref name="stop"/>'s, as a wait for a holder
+    /// its caller ended does, or, where none is given, by <paramref name="ending"/>, refused as held where none is given -
+    /// and whose temporaries, once made, cannot be removed.
+    /// </summary>
+    private sealed class HeldWhilePutInPlace(IFileSystem inner, CancellationTokenSource? stop, Exception? ending = null) : PassThroughFileSystem(inner)
+    {
+        public override async Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
+        {
+            if (stop is null)
+            {
+                throw ending ?? new IOException("the destination is held.");
+            }
+
+            await stop.CancelAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        public override void DeleteFile(string path)
+        {
+            if (Path.GetFileName(path).Contains(".tmp-", StringComparison.Ordinal) && File.Exists(path))
+            {
+                throw new IOException("the temporary copy is held.");
+            }
+
+            base.DeleteFile(path);
+        }
     }
 
     /// <summary>A file system that writes no bytes already in hand: what is written is made as it is written.</summary>

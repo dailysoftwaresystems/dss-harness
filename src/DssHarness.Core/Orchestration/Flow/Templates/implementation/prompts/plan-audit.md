@@ -63,6 +63,13 @@ each that is not there yet must be in it, or the baseline looks for tests that a
 under way, below, newTests is no finding: what it was right to name may be written since, an item the change does not
 touch keeps its own word for word, and an item given after the baseline may leave it out.
 
+## What the recovery is fixing
+
+Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,
+what became of it, its title and where.
+
+{text.fixes}
+
 ## The universe this repository declares
 
 {text.closure}
@@ -115,9 +122,9 @@ The work of this run: {update.work}
 
 ## What to return
 
-Go, or the findings; what you checked; and, for each class you audited, what your closure part found - the sites you
-searched out that the plan's site list lacks, and the cells of its universe it leaves out. Go means the plan can be
-built as it stands; each of these is a finding that holds it back: a site the plan missed, an axis said not to apply
+The findings; what you could not check; and, for each class you audited, what your closure part found - the sites you
+searched out that the plan's site list lacks, and the cells of its universe it leaves out. An empty list of findings
+has the plan built as it stands; each of these is a finding that holds it back: a site the plan missed, an axis said not to apply
 that the decision ranges over, an axis whose values leave out a cell, an item that patches one site of several, a short
 site list, a home that is one of the sites and not the place that decides, and an item that changes a decision and
 declares no class.

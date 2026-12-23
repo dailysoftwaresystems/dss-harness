@@ -72,9 +72,11 @@ internal sealed class DartReading
         Configuration = "flutter_test_config.dart",
         Executable = "testExecutable";
 
-    /// <summary>The name of a type's unnamed constructor, the function a program begins at, and the mark of an override.</summary>
+    /// <summary>The name of a type's unnamed constructor, which a source calls by its type's name alone (<see cref="DartExtractor.UnnamedConstructor"/>).</summary>
+    internal const string Unnamed = "new";
+
+    /// <summary>The function a program begins at, and the mark of an override.</summary>
     private const string
-        Unnamed = "new",
         Main = "main",
         Override = "@override";
 
@@ -95,6 +97,9 @@ internal sealed class DartReading
         "on", "show", "hide", "async", "sync", "static", "external", "abstract", "factory", "get", "set", "operator", "typedef",
         "deferred", "export", "import", "library", "part", "of", "extension", "mixin", "base", "interface", "sealed", "augment",
     };
+
+    /// <summary>The name the language writes its root type by, the one every value is of.</summary>
+    internal const string ObjectType = "Object";
 
     /// <summary>The types <c>dart:core</c> declares, which every library sees and the repository does not: no type a reference names.</summary>
     private static readonly HashSet<string> Builtins = new(StringComparer.Ordinal)
@@ -134,22 +139,6 @@ internal sealed class DartReading
 
     /// <summary>The functions of <c>dart:mirrors</c> everything it finds is found from.</summary>
     private static readonly HashSet<string> Mirrors = new(StringComparer.Ordinal) { "currentMirrorSystem", "reflect", "reflectClass", "reflectType" };
-
-    /// <summary>
-    /// The annotations that only describe what they mark, to the compiler, the analyzer or a reader - <c>dart:core</c>'s
-    /// and <c>package:meta</c>'s - and those of <c>package:test</c>, which say how its file's tests are run. Any other is
-    /// one a generator or a framework finds what it marks by, and so is another library's of one of these names
-    /// (<see cref="Marking"/>).
-    /// </summary>
-    private static readonly HashSet<string> Descriptive = new(StringComparer.Ordinal)
-    {
-        "Deprecated", "deprecated", "override",
-        "Immutable", "RecordUse", "Required", "Target", "UseResult", "alwaysThrows", "awaitNotRequired", "checked", "doNotStore", "doNotSubmit",
-        "experimental", "factory", "immutable", "internal", "isTest", "isTestGroup", "literal", "mustBeConst", "mustBeOverridden", "mustCallSuper",
-        "nonVirtual", "optionalTypeArgs", "protected", "redeclare", "reopen", "required", "sealed", "useResult", "virtual", "visibleForOverriding",
-        "visibleForTesting", "visibleOutsideTemplate",
-        "OnPlatform", "Retry", "Skip", "Tags", "TestOn", "Timeout",
-    };
 
     /// <summary>The members Dart itself, or its libraries, call on whatever value they are given, with no name of them written, besides its operators.</summary>
     private static readonly HashSet<string> CalledByDart = new(StringComparer.Ordinal) { "call", "hashCode", "noSuchMethod", "toJson", "toString" };
@@ -689,19 +678,6 @@ internal sealed class DartReading
     }
 
     /// <summary>
-    /// Whether an annotation from <paramref name="at"/> to <paramref name="end"/> hands what they mark to code that does not
-    /// name it: any but those that only describe it (<see cref="Descriptive"/>), and of the compiler's the one that keeps
-    /// what a program's platform calls - <c>@pragma('vm:entry-point')</c>.
-    /// </summary>
-    private bool IsFound(int at, int end)
-        => Annotated(_scan, at, end).Exists(annotation => Marking(annotation.Written) switch
-        {
-            null => true,
-            "pragma" => annotation.Arguments >= 0 && Arguments(_scan, annotation.Arguments) is [var kind, ..] && WrittenStrings.Of(_scan, kind.Start, kind.End) == "vm:entry-point",
-            var name => !Descriptive.Contains(name),
-        });
-
-    /// <summary>
     /// The name of what the annotation <paramref name="written"/> is of, where that may be one of the libraries' the reading
     /// knows the annotations of (<see cref="_marking"/>): past its import's prefix - <c>Tags</c> of <c>t.Tags</c> - and with
     /// no constructor or constant of it - <c>Timeout</c> of <c>Timeout.factor</c>. <see langword="null"/> where there is none,
@@ -827,6 +803,7 @@ internal sealed class DartReading
             at = _scan.Next(at);
         }
 
+        var parametersAt = at;
         var typeParameters = _scan.Is(at, "<") ? TypeParameters(at, end) : [];
 
         if (_scan.Is(at, "<"))
@@ -853,6 +830,12 @@ internal sealed class DartReading
         var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, named, "extension", [], marks, signatureEnd: open, seenIn: hidden ? _library : null);
         var added = typeParameters.Where(_typeParameters.Add).ToList();
         var extended = ExtendedType(on, open);
+
+        // One on its own type parameter extends every type that parameter may be: its bound's, or every value's.
+        if (typeParameters.Contains(extended, StringComparer.Ordinal))
+        {
+            extended = BoundOf(parametersAt, end, extended) is { } bound && !typeParameters.Contains(bound, StringComparer.Ordinal) ? bound : ObjectType;
+        }
 
         // What it extends and whether it is private are its members', read later on the stack, as its type parameters are.
         using (_walks.Holding(() => _typeParameters.UnionWith(added), () => _typeParameters.ExceptWith(added)))
@@ -1058,8 +1041,6 @@ internal sealed class DartReading
             Summary = ScanComments.Summary(_scan, start),
             Modifiers = [.. modifiers, .. marks],
             SeenIn = seenIn ?? (IsPrivate(name) ? _library : null),
-            Unmade = subKind is "mixin" or "extension" || modifiers.Contains("abstract", StringComparer.Ordinal) || modifiers.Contains("sealed", StringComparer.Ordinal),
-            Found = IsFound(start, head),
         });
 
         AnnotationArguments(start, head, key, frame.Owner);
@@ -1389,7 +1370,6 @@ internal sealed class DartReading
             WithHolder = frame.Owner is not null && instance && (subKind == "operator" || CalledByDart.Contains(name) || marks.Contains(Override, StringComparer.Ordinal)),
 
             // What marks main is read for what it names: main is the program's own.
-            Found = !(top && name == Main) && IsFound(start, head),
         });
 
         if (executable)
@@ -1516,7 +1496,6 @@ internal sealed class DartReading
 
             // A named one is called by its name alone, and the unnamed one by what makes its type, a type built on it too.
             WithHolder = name == Unnamed,
-            Found = IsFound(start, head),
         });
 
         foreach (var (spanStart, spanEnd) in parameters.TypeSpans)
@@ -1836,6 +1815,29 @@ internal sealed class DartReading
         => scan.Previous(at) is var before && (scan.Is(before, "=") || scan.Is(before, "(") || scan.Is(before, ",") || scan.Is(before, ":") || scan.Is(before, ">") || scan.Is(before, "const")
             || scan.Is(before, "=>") || scan.Is(before, "[") || scan.Is(before, "?") || scan.Is(before, "??") || scan.Is(before, "return") || scan.Is(before, "yield") || scan.Is(before, "await")
             || scan.Is(before, "...") || scan.Is(before, "...?") || scan.Is(before, "in"));
+
+    /// <summary>
+    /// The type the list at <paramref name="less"/> bounds its type parameter <paramref name="name"/> by - the one its
+    /// <c>extends</c> names - as an extended type is read; <see langword="null"/> where it bounds it by none.
+    /// </summary>
+    private string? BoundOf(int less, int end, string name)
+    {
+        var past = _scan.AngleEnd(less, end);
+
+        foreach (var piece in ScanCalls.Split(_scan, less + 1, past - 1, DartTypes))
+        {
+            var at = _scan.Code(piece.Start, piece.End).FirstOrDefault(index => _scan.IsName(index) && !_scan.Is(index, "covariant"), -1);
+
+            if (at >= 0 && string.Equals(_scan.Text(at), name, StringComparison.Ordinal))
+            {
+                var bound = _scan.Next(at);
+
+                return _scan.Is(bound, "extends") && _scan.Next(bound) < piece.End ? ExtendedType(_scan.Next(bound), piece.End) : null;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>The names of the type parameters the list at <paramref name="less"/> declares.</summary>
     private List<string> TypeParameters(int less, int end)
@@ -2255,7 +2257,7 @@ internal sealed class DartReading
 
         if (Finds(scan, at, word) is { } finds)
         {
-            _extract.Dynamic(line, finds, Reflection, reflects: true);
+            _extract.Dynamic(line, finds, Reflection);
         }
 
         if (member)

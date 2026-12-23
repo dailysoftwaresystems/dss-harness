@@ -95,6 +95,9 @@ internal sealed class MarkdownAffectedFixture : AffectedLinkFixture
 
     /// <inheritdoc/>
     protected override (string Name, string Text) To => ("notes.md", "# Notes\n\n## First\n");
+
+    /// <inheritdoc/>
+    protected override string? ToReaches => null;
 }
 
 /// <summary>A file of no kind the graph reads the inside of: what reads it is all there is to know of it.</summary>

@@ -1,11 +1,12 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -18,7 +19,7 @@ namespace DssHarness.Tests;
 /// work and never what its agent was handed, the same before and after a fold, a refresh, a rebase, a pause and a crash -
 /// with each thing that cannot be told a doubt, and each change that may be another's nobody's to blame.
 /// </summary>
-public sealed class ItemChangesTests
+public sealed class ItemChangesTests : AsTheEngineRuns
 {
     private const string Planned = "changed Planner.Plan | src/Planner.cs";
 
@@ -247,14 +248,39 @@ public sealed class ItemChangesTests
     /// <summary>
     /// A removal, of a run with a graph: what an item's change changed was before it is told with the change, by this build
     /// of the graph - asked of its unfolded work, and kept with its fold for good - so when no tree holds what it took out
-    /// any more, the graph still follows it to what reached it: its caller, and what it overrode, which answers in its place.
-    /// Red where a fold kept what it changed and not what was before it.
+    /// any more, the graph still follows it to what reached it: its caller, and the test that calls what it overrode on a value
+    /// of its type, which what it overrode answers now - never one that calls that on another value. Red where a fold kept
+    /// what it changed and not what was before it. The tree holds the project that compiles its C#, built by the build tool's double (<see cref="MsbuildDouble"/>): what a file no project
+    /// compiles calls, no compiler says.
     /// </summary>
     [Fact]
     public async Task WhatAnItemTookOut_IsFollowedPastItsFold_ByWhatItsFoldKeptOfWhatWasBefore()
     {
         using var temp = new TempDirectory();
-        var (kit, items) = await ReadyAsync(temp);
+        using var msbuild = new MsbuildDouble();
+        var (kit, items) = await ReadyAsync(temp, inner => new CheckStepRunnerTests.BuildToolDoubled(inner, msbuild));
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "Shop.csproj"), CodebaseGraphTree.RepositoryBuild.Text);
+        File.AppendAllText(Path.Combine(kit.Main, ".gitignore"), "bin/\nobj/\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "ShapeTests.cs"), """
+            public class ShapeTests
+            {
+                [Fact]
+                public void MeasuresASquare()
+                {
+                    Shape shape = new Square();
+                    shape.Size();
+                }
+
+                [Fact]
+                public void MeasuresAShape()
+                {
+                    Shape shape = new Shape();
+                    shape.Size();
+                }
+            }
+
+            """);
+        await kit.Harness.CommitAllAsync(kit.Main, "what measures the shapes", Token);
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
         string[] mineSaid = ["changed Shop.Open | src/Shop.cs", "removed Planner.Rank | src/Planner.cs", "removed Square.Size | src/Shapes.cs"];
         var mine = await items.AgentAsync(ItemSteps.One, "a1");
@@ -285,14 +311,14 @@ public sealed class ItemChangesTests
         // The tree holds neither now: what reached them is the record's alone to say.
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
         var view = new CodebaseGraphQueries((await kit.Harness.CodebaseGraph.CheckAsync(BaseSync(kit), [], Token)).Read);
-        List<GraphAffecting> changes = [.. folded.Declarations.Where(node => node.Fold == "f1").Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Distinct()];
+        List<GraphAffecting> changes = [.. kept.Before.Changes.Select(was => was.Change)];
         var (rank, size) = (Taken("Planner.Rank"), Taken("Square.Size"));
         var affected = CodebaseAffected.Of(view, changes, [kept.Before]);
 
         Assert.Null(view.KindOfNode(rank.Id!));
         Assert.Null(view.KindOfNode(size.Id!));
         Assert.Contains("Shop.Open", affected.ReachedBy(rank).Select(step => step.Name));
-        Assert.Contains("Shape.Size", affected.ReachedBy(size).Select(step => step.Name));
+        Assert.Equal(["ShapeTests.MeasuresASquare"], affected.Tests.Where(test => affected.ChangesOf(test).Contains(size)).Select(test => test.Qualified));
         Assert.DoesNotContain(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Unheld);
 
         // With none, what reached what changed is not known: each change is in doubt, and reaches its file's text alone.
@@ -366,7 +392,7 @@ public sealed class ItemChangesTests
         items.Stand(FlowRunStatus.Paused);
         var resumed = new HarnessFactory();
         var context = await resumed.ContextLoader.LoadAsync(kit.Main, Token);
-        var after = await resumed.ItemChanges.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: false, Token);
+        var after = await resumed.ItemChanges.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides: false, Token);
 
         Assert.Equal(before, JsonSerializer.Serialize(after));
 
@@ -621,7 +647,7 @@ public sealed class ItemChangesTests
 
             case "told otherwise":
                 var told = store.ReadOwnChanges(kit.Layout, first)!;
-                store.WriteOwnChanges(kit.Layout, first, told with { Paths = [.. told.Paths.Select(path => path with { Before = new FlowOwnHeld(new string('1', 40)) })] });
+                store.WriteOwnChanges(kit.Layout, first, told with { Paths = [.. told.Paths.Select(path => path with { Before = new FlowOwnHeld(new string('1', 40)) })] }, OrchestrationKit.Spelt);
                 break;
 
             case "the main tree moved":
@@ -881,10 +907,15 @@ public sealed class ItemChangesTests
         Assert.Equal(["changed Shop.Open | src/Shop.cs"], await items.SaidAsync("rounds#1.items[2]"));
     }
 
-    /// <summary>What a fold recorded and is gone, or does not read, is a doubt of no one file: any may have changed. It is one of that item alone.</summary>
+    /// <summary>
+    /// What a fold recorded and is gone, or does not read - its owner a step of an item rather than the item's own instance
+    /// among them, as the run's instances read it - is a doubt of no one file: any may have changed. It is one of that item
+    /// alone.
+    /// </summary>
     [Theory]
     [InlineData(null, "doubt : what 'f1' took of agent 'a1' is not known: its record is gone")]
     [InlineData("{", "doubt : what 'f1' took of agent 'a1' is not known: its record does not read: ")]
+    [InlineData("owned by a step", "doubt : what 'f1' took of agent 'a1' is not known: its record does not read: ")]
     public async Task ARecordThatIsGoneOrDoesNotRead_IsADoubtOfNoOneFile(string? written, string doubt)
     {
         using var temp = new TempDirectory();
@@ -897,6 +928,12 @@ public sealed class ItemChangesTests
         if (written is null)
         {
             File.Delete(kit.Layout.OwnChangesFile("f1"));
+        }
+        else if (written == "owned by a step")
+        {
+            // Written by hand: the run's store writes no change whose owner is no work item's own instance.
+            var store = kit.Harness.OrchestrationStore;
+            File.WriteAllText(kit.Layout.OwnChangesFile("f1"), JsonSerializer.Serialize(store.ReadOwnChanges(kit.Layout, "f1")! with { Owner = $"{ItemSteps.One}.fold" }, JsonStateFile.Options) + "\n");
         }
         else
         {
@@ -920,32 +957,94 @@ public sealed class ItemChangesTests
         Edit(mine, Planner, Answer);
         await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
         Edit(mine, Planner, FirstOfPlan);
-        var (folds, flow) = (File.ReadAllText(kit.Layout.FoldsFile), File.ReadAllText(kit.Layout.FlowFile));
+        var folds = File.ReadAllText(kit.Layout.FoldsFile);
 
         File.WriteAllText(kit.Layout.FoldsFile, "{");
         var noLedger = await items.SaidAsync(ItemSteps.One);
         File.WriteAllText(kit.Layout.FoldsFile, folds);
 
-        File.WriteAllText(kit.Layout.FlowFile, "{");
-        var noSteps = await items.SaidAsync(ItemSteps.One);
-        File.Delete(kit.Layout.FlowFile);
-        var noFlow = await items.SaidAsync(ItemSteps.One);
-        File.WriteAllText(kit.Layout.FlowFile, flow);
-
         kit.Harness.FileSystem.DeleteDirectory(mine);
         var noWorktree = await items.SaidAsync(ItemSteps.One);
 
-        Assert.Equal((2, 2, 2), (noLedger.Count, noSteps.Count, noWorktree.Count));
+        Assert.Equal((2, 2), (noLedger.Count, noWorktree.Count));
         Assert.Equal(Planned, noLedger[0]);
         Assert.StartsWith("doubt : the run's ledger of its folds does not read, so what the item folded is not known: ", noLedger[1], StringComparison.Ordinal);
 
-        Assert.Equal(Ranked, noSteps[0]);
-        Assert.StartsWith("doubt : the run's record of its steps does not read, so which agents the item's steps worked in is not known: ", noSteps[1], StringComparison.Ordinal);
-
-        Assert.Equal([Ranked, "doubt : the run holds no record of its steps, so which agents the item's steps worked in is not known"], noFlow);
-
         Assert.Equal(Ranked, noWorktree[0]);
         Assert.StartsWith("doubt : what agent 'a1' changed could not be weighed: ", noWorktree[1], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A record an item's changes are told from that this process cannot read at all - the disk would not give it - is a
+    /// doubt that says it could not be read, in the refusal's own words, never one that says it does not read: the run's
+    /// ledger of its folds, a fold's record of what it took, and an agent's record where what it changed is weighed and where
+    /// its worktree is placed. Red where any is said not to read.
+    /// </summary>
+    [Fact]
+    public async Task ARecordThisProcessCannotRead_IsADoubtThatSaysSo_NeverOneThatDoesNotRead()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, Planner, Answer);
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        Edit(mine, Planner, FirstOfPlan);
+        var agent = kit.Layout.AgentRecordFile("a1");
+
+        static string Refused(string path, string kind) => $"'{path}', {kind}, could not be read: the disk is unreadable";
+
+        async Task<IReadOnlyList<string>> SaidRefusingAsync(OrchestrationStore store)
+        {
+            items.Reading = store;
+            return await items.SaidAsync(ItemSteps.One);
+        }
+
+        Assert.Contains(
+            $"doubt : the run's ledger of its folds could not be read, so what the item folded is not known: {Refused(kit.Layout.FoldsFile, OrchestrationStore.FoldsKind)}",
+            await SaidRefusingAsync(ReasonStepRunnerTests.Refusing(kit, kit.Layout.FoldsFile)));
+        Assert.Contains(
+            $"doubt : what 'f1' took of agent 'a1' is not known: its record could not be read: {Refused(kit.Layout.OwnChangesFile("f1"), OrchestrationStore.OwnChangesKind)}",
+            await SaidRefusingAsync(ReasonStepRunnerTests.Refusing(kit, kit.Layout.OwnChangesFile("f1"))));
+        Assert.Contains(
+            $"doubt : what agent 'a1' changed is not known: its record could not be read: {Refused(agent, OrchestrationStore.AgentRecordKind)}",
+            await SaidRefusingAsync(ReasonStepRunnerTests.Refusing(kit, agent)));
+
+        // Its record read where what it changed is weighed, and refused where its worktree is placed after.
+        Assert.Contains(
+            await SaidRefusingAsync(ReasonStepRunnerTests.Refusing(kit, 1, agent)),
+            said => said.EndsWith($": where agent 'a1' holds it is not known, for its record could not be read: {Refused(agent, OrchestrationStore.AgentRecordKind)}", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Which agents the item's steps worked in is what the engine hands the step that asks, so the run's record of its steps
+    /// read by no one: gone, or damaged, it leaves the item's changes as they are, with no doubt. Red where a step asks that
+    /// record: what its engine holds would then be in doubt for a file the engine writes and never needs back.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{")]
+    public async Task AnItemsChanges_AreToldFromWhatItsEngineHolds_WhateverTheRunsRecordOfItsStepsReads(string? record)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        Edit(await items.AgentAsync(ItemSteps.One, "a1"), Planner, Answer);
+        var (context, held) = (await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), items.Items);
+
+        if (record is null)
+        {
+            File.Delete(kit.Layout.FlowFile);
+        }
+        else
+        {
+            File.WriteAllText(kit.Layout.FlowFile, record);
+        }
+
+        var own = await kit.Harness.ItemChanges.OfAsync(items.Place(), context, $"{ItemSteps.One}.verify", held, reach: false, sides: false, Token);
+
+        Assert.Equal((ItemSteps.One, ItemSteps.One), (own!.Item, own.Spelling));
+        Assert.Equal([("Planner.Rank", "src/Planner.cs")], own.Declarations.Select(node => (node.Name, node.Path)));
+        Assert.Empty(own.Files);
+        Assert.Empty(own.Doubts);
     }
 
     /// <summary>
@@ -1545,6 +1644,43 @@ public sealed class ItemChangesTests
         await EachOwnsAsync(items, [TakenByHand("src/Planner.cs")], []);
     }
 
+    /// <summary>
+    /// A link put at the agent's place once its fold wrote the main tree, before its seed is written, stops the fold part way
+    /// (21): the answer says what is in the main tree, why the seed could not record it and to run it again, names the records
+    /// and the ledger, and is the last line of the agent's log. Red where a line of the answer asks the agent's place again
+    /// (AgentService.Records), whose refusal says that nothing was written and stands for all of it.
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutAtTheAgentsPlace_OnceItsFoldWrote_StopsItPartWay_WhatItWroteSaidAndLogged()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, Planner, Answer);
+        var link = kit.Layout.AgentDirectory("a1");
+        var files = new LinkOnceArmed(kit.Harness.FileSystem, link, () => OrchestrationKit.Read(kit.Main, Planner).Contains(Answer.To, StringComparison.Ordinal));
+        var agents = kit.Harness.Agents(files, kit.Harness.AnchorRegistryService);
+
+        var stopped = await agents.FoldAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken);
+
+        var said = "Folding agent 'a1' of 'o1' wrote into the main tree after writing 1 of 1 path(s) and removing 0 of 0, and its seed could not record what it wrote: "
+            + $"No agent of 'o1' is reached through a link: '{link}' is a link to '{link}{LinkOnceArmed.EndSuffix}'. Nothing was read, written or run through it; remove the link, or put the agent's directory back in its place. "
+            + "Its rows were not applied; run it again once that is dealt with - a fold run again finds what it wrote already in, records it, and measures the rest afresh.";
+
+        Assert.Equal((HarnessExit.Incomplete, said), (stopped.ExitCode, stopped.Message));
+        Assert.Contains($"record {kit.Layout.AgentRecordFile("a1")}", stopped.Details ?? []);
+        Assert.Contains($"ledger {kit.Layout.FoldsFile}", stopped.Details ?? []);
+        Assert.Equal(
+            (AgentService.FoldCommand, HarnessExit.Incomplete, said),
+            kit.Harness.OrchestrationLog.Read(kit.Layout.LogFile("a1")) is [.., var last] ? (last.Command, last.ExitCode, last.Message) : default);
+        Assert.Contains(
+            Prose.Words(
+                "A command on an agent that is there asks its place once before it writes anything, and names the agent's records in every line of its answer by that "
+                + "(`AgentService.Records`), so a link put there meanwhile never turns the answer of what was written into the refusal of a line of it"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
     /// <summary>A fold run by hand that applies rows alone changes their registry, which is a doubt as each path it folds is.</summary>
     [Fact]
     public async Task AFoldRunByHand_IsADoubtAtTheRegistryItsRowsChange()
@@ -1654,6 +1790,69 @@ public sealed class ItemChangesTests
         Assert.Contains($"ledger {kit.Layout.FoldsFile}", seeded.Details!);
         Assert.Equal(["src/Planner.cs"], Assert.Single(items.Ledger.Moves).Paths);
         await EachOwnsAsync(items, [Priced, TakenByHand("src/Planner.cs")], []);
+    }
+
+    /// <summary>
+    /// A seed run by hand whose weighing of what it hands over meets a place the walk cannot see past never hands it all the
+    /// same as one that could not be weighed, nor fails as one that could not read: it is refused (13) in seed-agent's own
+    /// words, naming the place, carried on, and nothing is handed or taken.
+    /// </summary>
+    [Fact]
+    public async Task ASeedRunByHand_WhoseWeighingMeetsAnUntoldPlace_IsRefusedNamingIt_NeverHandedAsUnweighed()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, Planner, Answer);
+        Edit(kit.Main, Shop, ("Pricer.Price()", "Pricer.Price() + 1"));
+        var shop = OrchestrationKit.Read(mine, Shop);
+        var main = (await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)).Layout.MainCheckoutRoot;
+        var untold = new UntoldPast(kit.Harness.FileSystem, Path.Combine(main, "src"));
+        var agents = kit.Harness.Agents(untold, kit.Harness.AnchorRegistryService);
+
+        var refused = await agents.SeedAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", empty: false, force: true, Token);
+        var raised = Assert.Single(untold.Raised);
+
+        Assert.Equal(untold.Message(Path.Combine(main, "src/Planner.cs")), raised.Message);
+        Assert.Equal(
+            (HarnessExit.Refused, $"Agent 'a1' of '{OrchestrationKit.Orchestrator}' was not seeded: {ReportText.Sentence(KnownCauses.Refusal(raised).Message)} Nothing was written."),
+            (refused.ExitCode, refused.Message));
+        Assert.Same(raised, refused.StoppedPartWay?.Untold);
+        Assert.Equal(shop, OrchestrationKit.Read(mine, Shop));
+        Assert.Null(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout));
+    }
+
+    /// <summary>
+    /// A run's ledger of its folds that does not read ends seed-agent and refresh-agent run by hand before they hand anything:
+    /// each is the verb's own refusal (13), recorded in the agent's log, and the agent's worktree is as it was. Red where the
+    /// command is taken to have written before the ledger took its line (AgentService.SeedLiveAsync, AgentService.TakingInAsync).
+    /// </summary>
+    /// <param name="verb">The verb.</param>
+    [Theory]
+    [InlineData("seed")]
+    [InlineData("refresh")]
+    public async Task ALedgerOfFoldsThatDoesNotRead_EndsASeedOrARefreshByHand_AsItsOwnRefusal_Recorded(string verb)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, Planner, Answer);
+        Edit(kit.Main, Planner, Answer);
+        Edit(kit.Main, Shop, ("Pricer.Price()", "Pricer.Price() + 1"));
+        File.WriteAllText(kit.Layout.FoldsFile, "no ledger\n");
+        var shop = OrchestrationKit.Read(mine, Shop);
+        var why = Assert.Throws<HarnessException>(() => kit.Harness.OrchestrationStore.UpdateFolds(kit.Layout, _ => null));
+
+        var refused = verb == "seed"
+            ? await kit.Harness.AgentService.SeedAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", empty: false, force: true, Token)
+            : await kit.Harness.AgentService.RefreshAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", RefreshRequest.Under("src"), apply: true, Token);
+        var said = $"Agent 'a1' of '{OrchestrationKit.Orchestrator}' was not {(verb == "seed" ? "seeded" : "refreshed")}: {ReportText.Sentence(why.Message)} Nothing was {(verb == "seed" ? "written" : "copied")}.";
+
+        Assert.Equal((why.ExitCode, said), (refused.ExitCode, refused.Message));
+        Assert.Equal(
+            (verb == "seed" ? AgentService.SeedCommand : AgentService.RefreshCommand, why.ExitCode, said),
+            kit.Harness.OrchestrationLog.Read(kit.Layout.LogFile("a1")) is [.., var last] ? (last.Command, last.ExitCode, last.Message) : default);
+        Assert.Equal(shop, OrchestrationKit.Read(mine, Shop));
     }
 
     /// <summary>
@@ -1831,13 +2030,16 @@ public sealed class ItemChangesTests
         var (kit, items) = await ReadyAsync(temp);
         Edit(await items.AgentAsync(ItemSteps.One, "a1"), Planner, Answer);
 
+        // The engine tells of the step as it starts it; what the one that asks was handed is a reading from before.
+        var told = items.Items;
+
         Task BeginAsync()
         {
-            items.Record(ItemSteps.Working($"{ItemSteps.Two}.review", "a1"));
+            told.Names($"{ItemSteps.Two}.review", "a1", made: null, makes: false);
             return Task.CompletedTask;
         }
 
-        var changes = await items.ChangesAsync(ItemSteps.One, sides: true, agents: AsItWeighs(kit, weighed: false, BeginAsync));
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true, agents: AsItWeighs(kit, weighed: false, BeginAsync), told: told.Now());
 
         Assert.False(Assert.Single(changes.Declarations).OwnerKnown);
         Assert.False(Assert.Single(changes.Sides).OwnerKnown);
@@ -1978,11 +2180,11 @@ public sealed class ItemChangesTests
 
     /// <summary>
     /// What is read to tell an item's changes grows with that item's changes alone: no record of another item's fold is
-    /// opened. Where the run's record of its steps is gone, each is, for nothing else says whose it is. What a fold's write
-    /// wrote down is not where none was cut off.
+    /// opened - one of an agent the item's steps worked in too is, whoever folded it. What a fold's write wrote down is not
+    /// where none was cut off.
     /// </summary>
     [Fact]
-    public async Task AnotherItemsRecords_AreNotRead_UnlessNothingElseSaysWhoseTheyAre()
+    public async Task AnotherItemsRecords_AreNotRead_ButThoseOfAnAgentTheItemWorkedIn()
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
@@ -2006,22 +2208,28 @@ public sealed class ItemChangesTests
                 kit.Harness.FilePermissions,
                 kit.Harness.Output);
 
-            Assert.Equal("Planner.Rank", Assert.Single((await changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: false, Token))!.Declarations).Name);
-            Assert.DoesNotContain(files.Opened, file => file == kit.Layout.FoldWritesFile("f1") || file == kit.Layout.FoldWritesFile("f2"));
-            return records.Where(files.Opened.Contains);
+            Assert.Equal("Planner.Rank", Assert.Single((await changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides: false, Token))!.Declarations).Name);
+            Assert.DoesNotContain(files.OpenedFiles, file => file == kit.Layout.FoldWritesFile("f1") || file == kit.Layout.FoldWritesFile("f2"));
+            return records.Where(files.OpenedFiles.Contains);
         }
 
         Assert.Equal([records[0]], await ReadAsync());
 
-        File.Delete(kit.Layout.FlowFile);
+        items.Record(ItemSteps.Working($"{ItemSteps.One}.look", "a2"));
         Assert.Equal(records, await ReadAsync());
     }
 
-    /// <summary>A step of no item has no changes of its own: what it works over is every item's, and it is told nothing rather than an empty answer.</summary>
+    /// <summary>
+    /// A step of no item has no changes of its own: what it works over is every item's, and it is told nothing rather than
+    /// an empty answer; an item, and a step of one, has. Whether a step has any is one rule: what is told of it, what says
+    /// beforehand whether any is, and whether a test step under <c>changes</c> asks for them say one thing.
+    /// </summary>
     [Theory]
-    [InlineData("final-review")]
-    [InlineData("rounds#1.audit")]
-    public async Task AStepOfNoItem_HasNoChangesOfItsOwn(string instance)
+    [InlineData("final-review", false)]
+    [InlineData("rounds#1.audit", false)]
+    [InlineData(ItemSteps.One, true)]
+    [InlineData(ItemSteps.One + ".verify", true)]
+    public async Task AStepOfNoItem_HasNoChangesOfItsOwn(string instance, bool has)
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
@@ -2029,7 +2237,12 @@ public sealed class ItemChangesTests
         Edit(mine, Planner, Answer);
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
 
-        Assert.Null(await kit.Harness.ItemChanges.OfAsync(items.Place(), context, instance, reach: true, sides: true, Token));
+        var step = new WorkflowStep { Name = "verify", Type = "test", FilterFrom = WorkflowStep.FilterFromChanges };
+        var run = new FlowStepRun(step, instance, 1, FlowValue.Missing, null, null, [], Substitute.For<IFlowRunEvents>()) { Held = SpeltRun.HeldOf(items.Place()) };
+
+        Assert.Equal(
+            (has, has, has),
+            (await kit.Harness.ItemChanges.OfAsync(items.Place(), context, instance, run.Items, reach: true, sides: true, Token) is not null, ItemChanges.HasOwn(run.Ids, instance), run.AsksItsChanges));
     }
 
     /// <summary>
@@ -2153,7 +2366,7 @@ public sealed class ItemChangesTests
         var folded = await items.ChangesAsync(ItemSteps.One);
         var section = Assert.Single(folded.Declarations);
         var kept = Assert.Single(folded.Before);
-        List<GraphAffecting> changes = [new GraphAffecting(Registry), new GraphAffecting(Registry) { Id = section.Id }];
+        List<GraphAffecting> changes = [new GraphAffecting(Registry) { Id = section.Id, Part = GraphAffecting.Own }];
 
         Assert.Equal((Registry, CodeNodeKinds.Section, CodeChanges.Changed, "f1"), (section.Path, section.Kind, section.Change, section.Fold));
         Assert.Equal(("f1", (string?)null), (kept.Fold, kept.Unheld));
@@ -2271,7 +2484,7 @@ public sealed class ItemChangesTests
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
 
         async Task<FlowOwnChanges> ToldAsync(IReadOnlyList<AgentOwnPath>? own)
-            => await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", "a1", new AgentPlanned([], [], [], [], null) { Own = own }, Token);
+            => await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", items.Items, "a1", new AgentPlanned([], [], [], [], null) { Own = own }, Token);
 
         var unkept = await ToldAsync([AgentOwnPath.NotRead("a.txt", "it is elsewhere"), AgentOwnPath.NotRead("/b.txt", "it is elsewhere")]);
 
@@ -2366,7 +2579,7 @@ public sealed class ItemChangesTests
         var named = new AffectedNamed("CartTests", AffectedNamers.Plan);
         var own = await items.ChangesAsync(ItemSteps.One);
 
-        var ask = await affected.AskAsync(items.Place(), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), ItemSteps.One, null, "cart", [named], Token);
+        var ask = await affected.AskAsync(items.Place(), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), ItemSteps.One, items.Items, null, "cart", [named], Token);
 
         Assert.NotNull(ask);
         var doubt = Assert.Single(ask.Answer.Doubts);
@@ -2375,6 +2588,21 @@ public sealed class ItemChangesTests
             (ask.Item, ask.Name, Assert.Single(ask.Named), doubt.Kind, doubt.Why, doubt.Unbounded));
         Assert.Equal([false], graph.Reach.Distinct());
         Assert.Empty(graph.Viewed);
+    }
+
+    /// <summary>Memory that runs out as an item's sides are compared ends its ask with it: never a doubt of each file, which chooses no test.</summary>
+    [Fact]
+    public async Task AnItemsAsk_WhereMemoryRunsOut_EndsWithIt_AndSaysNoDoubt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        Edit(await items.AgentAsync(ItemSteps.One, "a1"), Pricer, Answer);
+        var (graph, affected) = Asking(kit, viewless: false);
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        graph.Short = true;
+
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, null, "cart", [], Token));
     }
 
     /// <summary>
@@ -2391,8 +2619,8 @@ public sealed class ItemChangesTests
         var (graph, affected) = Asking(kit, viewless: true);
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
 
-        var main = await affected.AskAsync(items.Place(), context, ItemSteps.One, null, "cart", [], Token);
-        var agents = await affected.AskAsync(items.Place(), context, ItemSteps.One, "a1", "cart", [], Token);
+        var main = await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, null, "cart", [], Token);
+        var agents = await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, "a1", "cart", [], Token);
 
         Assert.Equal(
             [
@@ -2407,7 +2635,8 @@ public sealed class ItemChangesTests
     /// <summary>
     /// An item's ask in a run with a graph is what its changes reach over the view of its tree, each of its changes asked
     /// of, what each was before them asked too; a part whose record says what it changed was before it could not be told
-    /// is said with its fold, and each of that part's changes is held in doubt.
+    /// is said with its fold, and each of that part's changes is held in doubt. The read the answer is made from is let go as
+    /// it is given: no hold of the process stays named among the graph's. Red where the ask keeps its read past its answer.
     /// </summary>
     [Fact]
     public async Task AnItemsAsk_InARunWithAGraph_IsWhatItsChangesReach_WithEachPartThatCouldNotSayWhatWasBefore()
@@ -2422,23 +2651,81 @@ public sealed class ItemChangesTests
         var (graph, affected) = Asking(kit, viewless: false);
         var own = await items.ChangesAsync(ItemSteps.One);
 
-        var ask = await affected.AskAsync(items.Place(), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), ItemSteps.One, null, "cart", [], Token);
+        var ask = await affected.AskAsync(items.Place(), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), ItemSteps.One, items.Items, null, "cart", [], Token);
 
         Assert.NotNull(ask);
         Assert.Equal([new AffectedUnheld("the run has no codebase graph") { Fold = "f1" }], ask.Unheld);
-        Assert.Equal(own.Declarations.Select(node => node.Id).Distinct(), ask.Answer.Changes.Select(change => change.Id));
+        Assert.Equal(own.Declarations.Select(node => node.Id).Distinct().Order(StringComparer.Ordinal), ask.Answer.Changes.Select(change => change.Id).Order(StringComparer.Ordinal));
         Assert.Equal(
             own.Declarations.Where(node => node.Fold == "f1").Select(node => node.Id).Distinct(),
             ask.Answer.Doubts.Where(doubt => doubt.Kind == GraphAffectedDoubts.Unheld).Select(doubt => doubt.Id));
         Assert.DoesNotContain(ask.Answer.Doubts, doubt => doubt.Kind == AffectedDoubtKinds.NoGraph);
         Assert.Equal([true], graph.Reach.Distinct());
         Assert.Equal([null], graph.Viewed);
+        Assert.Empty(Directory.EnumerateFiles(kit.Layout.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// An item's ask over a view that owes a sync - an agent's write the sync after it could not take, as the run's sync log
+    /// says - holds each place the view owes in doubt beside the item's own changes, naming why - a file it owes a change of
+    /// the file, as every doubt of a file is, whose before no part told, so held unheld too - and the whole tree after a
+    /// runner that writes it as a doubt no project bounds; another view's debts are not its own. Once a whole sync of the
+    /// view goes through it owes nothing, and the ask is what it was before.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsAsk_OverAViewThatOwesASync_HoldsWhatItOwesInDoubt_UntilAWholeSyncOfItGoesThrough()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        Edit(await items.AgentAsync(ItemSteps.One, "a1"), Pricer, Answer);
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        var (_, affected) = Asking(kit, viewless: false);
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        const string Wrote = "create_file wrote 'src/Shop.cs', and the view was not synced after it: the disk is full";
+        const string Ran = "run_runner may have written anywhere in the tree, and the view was not synced after it: git could not list the tree";
+        static string Said(AffectedDoubt doubt) => $"{doubt.Kind}|{doubt.Path}|{doubt.Why}";
+
+        var before = (await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, null, "cart", [], Token))!.Answer.Doubts.Select(Said).ToList();
+        kit.Harness.OrchestrationStore.AppendGraphSync(kit.Layout, new CodeGraphSyncLine(DateTimeOffset.UnixEpoch, CodebaseGraphService.BaseView, "s1:create_file", 0, 0, 0, 0, 0, 0) { Failed = Wrote, Owed = ["src/Shop.cs"] });
+        kit.Harness.OrchestrationStore.AppendGraphSync(kit.Layout, new CodeGraphSyncLine(DateTimeOffset.UnixEpoch, "a2", "s2:create_file", 0, 0, 0, 0, 0, 0) { Failed = "create_file wrote 'src/Planner.cs', and the view was not synced after it: the disk is full", Owed = ["src/Planner.cs"] });
+        kit.Harness.OrchestrationStore.AppendGraphSync(kit.Layout, new CodeGraphSyncLine(DateTimeOffset.UnixEpoch, CodebaseGraphService.BaseView, "s1:run_runner", 0, 0, 0, 0, 0, 0) { Failed = Ran, Owed = [] });
+
+        var doubts = (await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, null, "cart", [], Token))!.Answer.Doubts;
+        var owing = doubts.Select(Said).ToList();
+
+        Assert.Equal(
+            [
+                $"{GraphAffectedDoubts.Unheld}|src/Shop.cs|what reached it before is not known",
+                $"{GraphAffectedDoubts.Untold}|src/Shop.cs|the view its tests are chosen over may not hold it as the tree does: {Wrote}",
+                $"{GraphAffectedDoubts.Untold}||the view its tests are chosen over may hold none of the tree as it is: {Ran}",
+            ],
+            owing.Except(before, StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        Assert.Empty(before.Except(owing, StringComparer.Ordinal));
+
+        // The whole tree owed holds every test of every leg in doubt: no project bounds it.
+        Assert.True(Assert.Single(doubts, doubt => doubt.Why.EndsWith(Ran, StringComparison.Ordinal)).Unbounded);
+
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        var synced = (await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, null, "cart", [], Token))!.Answer.Doubts.Select(Said).ToList();
+
+        Assert.Equal(before.Order(StringComparer.Ordinal), synced.Order(StringComparer.Ordinal));
+
+        // A sync log that does not read says nothing of what the view holds: every test is in doubt, saying why.
+        var lines = File.ReadAllLines(kit.Layout.GraphSyncFile);
+        Assert.Contains("\"whole\":true", lines[^1], StringComparison.Ordinal);
+        File.AppendAllText(kit.Layout.GraphSyncFile, lines[^1].Replace("\"whole\":true", "\"whole\":false", StringComparison.Ordinal) + "\n");
+        var unread = (await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, null, "cart", [], Token))!.Answer.Doubts;
+
+        Assert.Equal(
+            [$"{GraphAffectedDoubts.Untold}||what the view its tests are chosen over owes a sync cannot be told: '{kit.Layout.GraphSyncFile}' is the lines of the codebase graph's syncs, and does not read as one: line {lines.Length + 1}: it says its sync was not whole, which it says by leaving it out"],
+            unread.Select(Said).Except(before, StringComparer.Ordinal));
+        Assert.True(Assert.Single(unread, doubt => doubt.Why.StartsWith("what the view", StringComparison.Ordinal)).Unbounded);
     }
 
     /// <summary>The kit with sources of four files committed, and the steps of its two items.</summary>
-    private static async Task<(OrchestrationKit Kit, ItemSteps Items)> ReadyAsync(TempDirectory temp)
+    private static async Task<(OrchestrationKit Kit, ItemSteps Items)> ReadyAsync(TempDirectory temp, Func<IProcessRunner, IProcessRunner>? processes = null)
     {
-        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: processes);
 
         OrchestrationKit.Write(kit.Main, Planner, $$"""
             public static class Planner
@@ -2487,7 +2774,7 @@ public sealed class ItemChangesTests
         var graph = new Told(kit.Harness.CodebaseGraph) { Viewless = viewless };
         var changes = new ItemChanges(kit.Harness.OrchestrationStore, kit.Harness.AgentService, graph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Output);
 
-        return (graph, new ItemAffected(changes, graph, kit.Harness.FileSystem));
+        return (graph, new ItemAffected(changes, graph, kit.Harness.FileSystem, kit.Harness.OrchestrationStore));
     }
 
     /// <summary>The sync of the kit's base view as the run's steps ask it.</summary>
@@ -2634,9 +2921,9 @@ public sealed class ItemChangesTests
     {
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
         var planned = (await kit.Harness.AgentService.FoldAsync(Request(kit, agent, apply: false), Token)).Facts!.Planned!;
-        var told = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, instance, agent, planned, Token);
+        var told = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, instance, items.Items, agent, planned, Token);
 
-        return (await kit.Harness.FoldLedger.IntendAsync(kit.Layout, kit.Main, instance, 1, "fold", agent, planned, told, Token), planned);
+        return (await kit.Harness.FoldLedger.IntendAsync(kit.Layout, kit.Main, instance, 1, "fold", agent, planned, told, OrchestrationKit.Spelt, Token), planned);
     }
 
     /// <summary>
@@ -2672,16 +2959,16 @@ public sealed class ItemChangesTests
     /// </summary>
     private static void AsAnEarlierReleaseWroteIt(OrchestrationKit kit)
     {
-        var ledger = JsonNode.Parse(File.ReadAllText(kit.Layout.FoldsFile))!.AsObject();
-        _ = ledger.Remove("moves");
-
-        foreach (var fold in ledger["folds"]!.AsArray())
+        EarlierRelease.KeepWhole(kit.Layout.FoldsFile, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!, ledger =>
         {
-            _ = fold!.AsObject().Remove("told");
-            _ = fold.AsObject().Remove("began");
-        }
+            _ = ledger.Remove("moves");
 
-        File.WriteAllText(kit.Layout.FoldsFile, ledger.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            foreach (var fold in ledger["folds"]!.AsArray())
+            {
+                _ = fold!.AsObject().Remove("told");
+                _ = fold.AsObject().Remove("began");
+            }
+        });
         Directory.Delete(Path.Combine(kit.Layout.Directory, OrchestratorLayout.OwnChangesDirectoryName), recursive: true);
 
         foreach (var agent in kit.Harness.OrchestrationStore.Agents(kit.Layout))
@@ -2703,9 +2990,9 @@ public sealed class ItemChangesTests
     private sealed class OpenedFileSystem(IFileSystem inner) : OpeningFileSystem(inner)
     {
         /// <summary>Every file opened.</summary>
-        public HashSet<string> Opened { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> OpenedFiles { get; } = new(StringComparer.Ordinal);
 
-        protected override void Opening(string path) => _ = Opened.Add(path);
+        protected override void Opening(string path) => _ = OpenedFiles.Add(path);
     }
 
     /// <summary>
@@ -2716,6 +3003,9 @@ public sealed class ItemChangesTests
     {
         /// <summary>Whether it answers that it holds no view.</summary>
         public bool Viewless { get; init; }
+
+        /// <summary>Whether memory runs out in each comparison.</summary>
+        public bool Short { get; set; }
 
         /// <summary>Whether each comparison asked what was before the sides, in order.</summary>
         public List<bool> Reach { get; } = [];
@@ -2752,7 +3042,7 @@ public sealed class ItemChangesTests
         {
             Reach.Add(reach);
 
-            return graph.CompareAsync(request, files, reach, cancellationToken);
+            return Short ? throw new OutOfMemoryException() : graph.CompareAsync(request, files, reach, cancellationToken);
         }
     }
 }

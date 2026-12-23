@@ -42,7 +42,7 @@ public static class ToolVersion
         {
             // With no pattern, the last word of the first line is the version a tool usually prints:
             // "ninja version 1.12.1", "git version 2.47.0".
-            return (text.Split('\n').FirstOrDefault()?.Trim().Split(' ').LastOrDefault(), null);
+            return ((LineSplitter.LinesOf(text).FirstOrDefault() ?? string.Empty).Trim().Split(' ').LastOrDefault(), null);
         }
 
         // Matched in time linear in what the probe printed, however the pattern nests: no clock cuts a match off.

@@ -122,6 +122,20 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         // A runner's configuration the reader stops in, so a change of what it says of such a stop is a change of its stored
         // extract.
         new("api/.mocharc.yml", "require:\n  - ./test/setup.js\nfile: [./test/first.js\n"),
+
+        // The configurations of no extension their tools read as YAML, which the reader claims by their names.
+        new("app/.eslintrc", "{\n  // shared\n  \"root\": true\n}\n")
+        {
+            Nodes = [new("yaml:app/.eslintrc#root", CodeNodeKinds.Member, (3, 3))],
+        },
+        new(".stylelintrc", "rules:\n  indentation: 2\n")
+        {
+            Nodes = [new("yaml:.stylelintrc#rules.indentation", CodeNodeKinds.Member, (2, 2))],
+        },
+        new("web/.config/stylelintrc", "rules:\n  indentation: 2\n")
+        {
+            Nodes = [new("yaml:web/.config/stylelintrc#rules.indentation", CodeNodeKinds.Member, (2, 2))],
+        },
     ];
 
     /// <summary>A deployment file whose keys are written by whatever scalar names them - a dotted annotation, a hidden job, an environment variable, a float.</summary>
@@ -394,13 +408,9 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
 
         const int Depth = 3000;
         var deep = string.Concat(Enumerable.Repeat("{a: ", Depth)) + "1" + new string('}', Depth);
-        FileExtract? nested = null;
-        var thread = new Thread(() => nested = Read("deep.yml", deep), 256 * 1024);
+        var nested = TestThread.Run(() => Read("deep.yml", deep), 256 * 1024);
 
-        thread.Start();
-        thread.Join();
-
-        Assert.Equal((Depth, Depth - 1), (nested!.Nodes.Count, nested.Nodes.Count(node => node.Kind == CodeNodeKinds.Section)));
+        Assert.Equal((Depth, Depth - 1), (nested.Nodes.Count, nested.Nodes.Count(node => node.Kind == CodeNodeKinds.Section)));
         Assert.Equal((string.Join('.', Enumerable.Repeat("a", Depth)), "1"), (nested.Nodes[^1].Qualified, nested.Nodes[^1].Summary));
         Assert.Empty(nested.Dynamic);
     }
@@ -468,8 +478,9 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     /// <summary>
     /// A list of mappings that others merge by an alias is read once, where it is written: each that merges it is one
     /// reference to the list, and the list one to each mapping in it - one written in a merge key's place, of aliases
-    /// alone, a section there for it - so a key's path runs on through the list to what it merges. A thousand mappings that
-    /// merge a thousand are so many references, and a list that no mapping merges refers to none.
+    /// alone, a section there for it - so a type a reader binds the document to reaches, through the list, each key it
+    /// merges, at the member the merging place comes to. A thousand mappings that merge a thousand are so many references,
+    /// and a list that no mapping merges refers to none.
     /// </summary>
     [Fact]
     public void AListMergedByAnAlias_IsOneReference_AndItselfOneToEachMappingInIt()
@@ -484,12 +495,27 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             References(merged).Where(reference => !reference.From.EndsWith(']'))
                 .Select(reference => (reference.From["yaml:merge.yml#".Length..], reference.Name, reference.Line, reference.To?["yaml:merge.yml#".Length..])));
 
-        var code = new CSharpExtractor().Extract(new CodeFileInput("Reader.cs", "class Reader { string[] Keys() => [\"c.timeout\", \"c.own\", \"f.timeout\", \"plain.timeout\"]; }"));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("merge.yml", "yaml", merged), new CodeGraphFile("Reader.cs", "csharp", code)]);
+        const string Reader = """
+            using YamlDotNet.Serialization;
 
+            class Section { public int Timeout { get; set; } public int Own { get; set; } }
+
+            class Root { public Section C { get; set; } public Section F { get; set; } }
+
+            class Reader
+            {
+                Root Read() => new Deserializer().Deserialize<Root>(Text("merge.yml"));
+
+                static string Text(string name) => name;
+            }
+            """;
+        var code = new CSharpExtractor().Extract(new CodeFileInput("Reader.cs", Reader));
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("merge.yml", "yaml", merged), new CodeGraphFile("Reader.cs", "csharp", code)], TreeRoots.Any);
+
+        // c merges both, which holds a and an own mapping, and f merges kept, which holds a: each key merged is read where it is.
         Assert.Equal(
-            ["yaml:merge.yml#a.timeout", "yaml:merge.yml#both[3].own"],
-            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => edge.To).Distinct().Order(StringComparer.Ordinal));
+            [("csharp:Section.Own", "yaml:merge.yml#both[3].own"), ("csharp:Section.Timeout", "yaml:merge.yml#a.timeout")],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.From.StartsWith("csharp:Section.", StringComparison.Ordinal)).Select(edge => (edge.From, edge.To)).Distinct().Order());
 
         const int Wide = 1_000;
         var wide = Read(
@@ -660,6 +686,146 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         {
             Assert.Empty(YamlReading.Written(new StringReader(read)).Stops);
         }
+    }
+
+    /// <summary>
+    /// An <c>extends</c> of a YAML file ESLint's legacy configuration or stylelint reads is found as that tool finds it, as
+    /// JSON's reader finds one - ESLint's a package its prefix makes and a path tried as Node tries one, its own configuration
+    /// none; stylelint's a package's name given no prefix, with Node's endings after it - and one of any other file is the
+    /// file named as written alone, never as a tool would find it.
+    /// </summary>
+    [Fact]
+    public void AnExtendsOfAYamlFileAToolReads_IsFoundAsThatToolFindsIt_AndOfAnyOtherAsWritten()
+    {
+        static IEnumerable<(string, string, int, bool)> Imports(string path, string text)
+            => Read(path, text).Imports.Select(import => (import.Form, ProjectExtracts.Target(import.Target, import.Through), import.Line, import.Fallback));
+
+        Assert.Equal(
+            [
+                (CodeImportForms.Address, "eslint-config-airbnb", 2, false),
+                (CodeImportForms.Relative, "base", 3, false),
+                (CodeImportForms.Relative, "base.js", 3, true),
+                (CodeImportForms.Relative, "base.json", 3, true),
+                (CodeImportForms.Relative, "base/package.json by main", 3, true),
+                (CodeImportForms.Relative, "base/index.js", 3, true),
+                (CodeImportForms.Relative, "base/index.json", 3, true),
+            ],
+            Imports("app/.eslintrc.yml", "extends:\n  - airbnb\n  - ./base\n  - eslint:recommended\n"));
+        Assert.Equal(
+            [
+                (CodeImportForms.Address, "stylelint-config-standard", 1, false),
+                (CodeImportForms.Address, "stylelint-config-standard.js", 1, true),
+                (CodeImportForms.Address, "stylelint-config-standard.json", 1, true),
+                (CodeImportForms.Address, "stylelint-config-standard/index.js", 1, true),
+                (CodeImportForms.Address, "exports:stylelint-config-standard/index.js", 1, true),
+                (CodeImportForms.Address, "stylelint-config-standard/index.json", 1, true),
+                (CodeImportForms.Address, "exports:stylelint-config-standard/index.json", 1, true),
+            ],
+            Imports(".stylelintrc.yaml", "extends: stylelint-config-standard\n"));
+        Assert.Equal([(CodeImportForms.Relative, "base", 1, false)], Imports("ci/other.yml", "extends: base\n"));
+    }
+
+    /// <summary>
+    /// What a tool's configuration written as YAML extends is read through its aliases and its merges, as js-yaml gives them to the
+    /// tool: a list or a text an alias names, an override that is one, and an <c>extends</c> a mapping merges - each on the line its
+    /// text is written on, once however many places reach it, so the work is linear in the aliases of a wide list and of wide
+    /// overrides alike (<see cref="LinearWork.Holds"/>). Red where an alias or a merge is not followed - each reaches a file no
+    /// other does - or is read again at each.
+    /// </summary>
+    [Fact]
+    public void WhatAToolsYamlExtends_IsReadThroughItsAliasesAndMerges_EachOnce()
+    {
+        static string[] Named(string text) => [.. ProjectExtracts.Imports(Read("app/.eslintrc.yml", text).Imports).Select(run => run.Split(" | ")[0])];
+
+        Assert.Equal(
+            ["1: a.js", "1: b.js", "2: m.js", "4: w.js", "3: t.js"],
+            Named("""
+                x: &list [./a.js, ./b.js]
+                y: &base { extends: ./m.js }
+                z: &text ./t.js
+                w: &whole { extends: ./w.js }
+                extends: *list
+                overrides:
+                  - <<: *base
+                  - extends: *list
+                  - *whole
+                  - extends: [*text]
+                  - settings: { extends: ./no.js }
+                """));
+
+        static string Lists(int wide) => $"x: &x [{string.Join(", ", Enumerable.Repeat("./a.js", wide))}]\noverrides:\n" + string.Concat(Enumerable.Repeat("  - extends: *x\n", wide));
+        static string Overrides(int wide) => "x: &x\n" + string.Concat(Enumerable.Repeat("  - extends: ./a.js\n", wide)) + "overrides:\n" + string.Concat(Enumerable.Repeat("  - overrides: *x\n", wide));
+
+        LinearWork.Holds(wide => () => Read("app/.eslintrc.yml", Lists(wide)), 500, "a wide list many overrides extend");
+        LinearWork.Holds(wide => () => Read("app/.eslintrc.yml", Overrides(wide)), 500, "wide overrides many overrides hold");
+    }
+
+    /// <summary>
+    /// A configuration of no extension its tool reads as YAML is the YAML reader's - ESLint's .eslintrc, stylelint's .stylelintrc
+    /// and .config/stylelintrc - its extends found as that tool finds it: ESLint's read once its comments are blanked, so one
+    /// written as JSON with comments reads as ESLint reads it.
+    /// </summary>
+    [Fact]
+    public void AConfigurationOfNoExtensionItsToolReadsAsYaml_IsReadAsThatToolReadsIt()
+    {
+        Assert.Equal(
+            ["yaml", "yaml", "yaml"],
+            new[] { "app/.eslintrc", ".stylelintrc", "web/.config/stylelintrc" }.Select(path => CodeGraphExtractors.OfThisBuild.ClaimantsOf(path)[0].Extractor.Language));
+
+        static IEnumerable<(string, string, int, bool)> Imports(string path, string text)
+            => Read(path, text).Imports.Select(import => (import.Form, ProjectExtracts.Target(import.Target, import.Through), import.Line, import.Fallback));
+
+        Assert.Equal(
+            [
+                (CodeImportForms.Relative, "base.json", 4, false),
+                (CodeImportForms.Relative, "base.json.js", 4, true),
+                (CodeImportForms.Relative, "base.json.json", 4, true),
+                (CodeImportForms.Relative, "base.json/package.json by main", 4, true),
+                (CodeImportForms.Relative, "base.json/index.js", 4, true),
+                (CodeImportForms.Relative, "base.json/index.json", 4, true),
+                (CodeImportForms.Address, "eslint-config-airbnb", 4, false),
+            ],
+            Imports("app/.eslintrc", "{\n  // a \"quote\n  \"extends\": [/* a\n  block */ \"./base.json\", \"airbnb\"],\n  \"settings\": { \"url\": \"http://x//y\" }\n}\n"));
+        Assert.Equal(
+            [
+                (CodeImportForms.Address, "stylelint-config-standard", 1, false),
+                (CodeImportForms.Address, "stylelint-config-standard.js", 1, true),
+                (CodeImportForms.Address, "stylelint-config-standard.json", 1, true),
+                (CodeImportForms.Address, "stylelint-config-standard/index.js", 1, true),
+                (CodeImportForms.Address, "exports:stylelint-config-standard/index.js", 1, true),
+                (CodeImportForms.Address, "stylelint-config-standard/index.json", 1, true),
+                (CodeImportForms.Address, "exports:stylelint-config-standard/index.json", 1, true),
+            ],
+            Imports("web/.config/stylelintrc", "extends: stylelint-config-standard\n"));
+    }
+
+    /// <summary>
+    /// ESLint's .eslintrc is read with its comments blanked as strip-json-comments 3.1.1 blanks them: a // to its line's end and
+    /// a /* to its */ or the text's end, outside a "..." string no odd run of backslashes escapes the quote of - a quote in a
+    /// comment opening none, a single quote none - each character but white space, as JavaScript's \s says it, a space, so
+    /// every character keeps its place.
+    /// </summary>
+    [Fact]
+    public void TheCommentsOfAnEslintrc_AreBlanked_AsStripJsonCommentsBlanksThem()
+    {
+        static string Blanked(string text) => new JsonCommentsBlanked(new StringReader(text)).ReadToEnd();
+
+        (string Text, string Blanked)[] cases =
+        [
+            ("a // b\nc", "a     \nc"),
+            ("x//y\r\nz", "x   \r\nz"),
+            ("a/* \tb\u00a0\nc */d", "a   \t \u00a0\n    d"),
+            ("\"http://x\" // c", "\"http://x\"     "),
+            ("\"a\\\"//b\" //c", "\"a\\\"//b\"    "),
+            ("\"a\\\\\"//b", "\"a\\\\\"   "),
+            ("'http://x'", "'http:    "),
+            ("a/*b", "a   "),
+            ("// \"x\ny//z", "     \ny   "),
+            ("/*\ufeff*/", "  \ufeff  "),
+            ("/*\u0085*/", "     "),
+        ];
+
+        Assert.Equal(cases.Select(one => one.Blanked), cases.Select(one => Blanked(one.Text)));
     }
 
     private static FileExtract Read(string path, string text) => new YamlExtractor().Extract(new CodeFileInput(path, text));

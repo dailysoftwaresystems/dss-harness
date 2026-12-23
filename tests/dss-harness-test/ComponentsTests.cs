@@ -127,16 +127,13 @@ public sealed class ComponentsTests
         List<int> firsts = [];
         List<int> ring = [];
 
-        var thread = new Thread(
+        TestThread.Start(
             () =>
             {
                 firsts = [.. Components.Of([0], node => node + 1 < Length ? [node + 1] : Array.Empty<int>()).Select(set => set.Count == 1 ? set[0] : -1)];
                 ring = [.. Components.Of([0], node => [(node + 1) % Length]).Select(set => set.Count)];
             },
-            256 * 1024);
-
-        thread.Start();
-        thread.Join();
+            256 * 1024).Join();
 
         Assert.Equal(Enumerable.Range(0, Length).Reverse(), firsts);
         Assert.Equal([Length], ring);

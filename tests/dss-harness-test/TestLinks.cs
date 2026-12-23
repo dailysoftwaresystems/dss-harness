@@ -2,14 +2,38 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DssHarness.Core.FileSystem;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
 /// <summary>The links tests make, each made one way.</summary>
 internal static class TestLinks
 {
+    /// <summary>READ_CONTROL: the right to read what an entry's security is.</summary>
+    private const uint ReadControl = 0x00020000;
+
+    /// <summary>WRITE_DAC: the right to change who may do what to an entry.</summary>
+    private const uint WriteDac = 0x00040000;
+
+    /// <summary>FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE: nothing else refused while it is open.</summary>
+    private const uint ShareAll = 7;
+
+    /// <summary>OPEN_EXISTING.</summary>
+    private const uint OpenExisting = 3;
+
+    /// <summary>FILE_FLAG_BACKUP_SEMANTICS: a directory opened as any entry is.</summary>
+    private const uint BackupSemantics = 0x02000000;
+
+    /// <summary>FILE_FLAG_OPEN_REPARSE_POINT: a link opened as itself, never followed.</summary>
+    private const uint OpenReparsePoint = 0x00200000;
+
+    /// <summary>DACL_SECURITY_INFORMATION: the discretionary list alone.</summary>
+    private const uint DiscretionaryAclInformation = 4;
+
     /// <summary>Makes <paramref name="link"/> a directory junction leading to <paramref name="target"/>: Windows only, where it needs no privilege.</summary>
     /// <param name="link">Where the junction goes.</param>
     /// <param name="target">The directory it leads to.</param>
@@ -150,6 +174,158 @@ internal static class TestLinks
     }
 
     /// <summary>
+    /// Closes <paramref name="directory"/> to this user's listing while the scope lasts, as the system still passes through
+    /// it: on Linux and macOS by its mode, searched alone (0100); on Windows by a denial of its listing, and of reading the
+    /// attributes of each of its <paramref name="entries"/> or passing through one - the entry itself, a link never
+    /// followed, so what one leads to keeps them. Null, nothing left closed, where this user lists it all the same, as root
+    /// reads past a mode.
+    /// </summary>
+    /// <param name="directory">The directory, by a whole path.</param>
+    /// <param name="entries">The names of the entries in it denied on Windows.</param>
+    public static IDisposable? Unlisted(string directory, params string[] entries)
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(entries);
+
+        IDisposable closed;
+
+        if (OperatingSystem.IsWindows())
+        {
+            closed = WindowsDenied(directory, entries, FileSystemRights.ListDirectory, FileSystemRights.ReadAttributes | FileSystemRights.Traverse);
+        }
+        else
+        {
+            closed = UnixUnlisted(directory);
+        }
+
+        try
+        {
+            Directory.GetFileSystemEntries(directory);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return closed;
+        }
+
+        closed.Dispose();
+        return null;
+    }
+
+    /// <summary>
+    /// Denies this user, on Windows, removing each of <paramref name="entries"/> in <paramref name="directory"/> while the
+    /// scope lasts: the entry's own deletion - the entry itself, a link never followed - and the directory's of what it
+    /// holds, which grants it otherwise; the entries are still looked at, and the directory listed.
+    /// </summary>
+    /// <param name="directory">The directory, by a whole path.</param>
+    /// <param name="entries">The names of the entries in it denied.</param>
+    [SupportedOSPlatform("windows")]
+    public static IDisposable Undeletable(string directory, params string[] entries)
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(entries);
+
+        return WindowsDenied(directory, entries, FileSystemRights.DeleteSubdirectoriesAndFiles, FileSystemRights.Delete);
+    }
+
+    /// <summary><see cref="Unlisted"/> on Linux and macOS: the directory's mode search alone, its own mode back after.</summary>
+    [UnsupportedOSPlatform("windows")]
+    private static IDisposable UnixUnlisted(string directory)
+    {
+        var mode = File.GetUnixFileMode(directory);
+
+        File.SetUnixFileMode(directory, UnixFileMode.UserExecute);
+
+        return new Ending(() => File.SetUnixFileMode(directory, mode));
+    }
+
+    /// <summary>
+    /// The denials of <see cref="Unlisted"/> and <see cref="Undeletable"/> on Windows: <paramref name="ofDirectory"/> of the
+    /// directory, and <paramref name="ofEntries"/> of each entry, whose own security is read and written by a handle to it
+    /// opened as itself (<c>FILE_FLAG_OPEN_REPARSE_POINT</c>) - the runtime's own way of setting it follows a link - and kept
+    /// open, so its security is put back by the right it was opened with, whatever was denied since.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static IDisposable WindowsDenied(string directory, string[] entries, FileSystemRights ofDirectory, FileSystemRights ofEntries)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
+        var kept = new List<(SafeFileHandle Handle, byte[] Security)>();
+        var denial = new FileSystemAccessRule(user, ofDirectory, AccessControlType.Deny);
+        var info = new DirectoryInfo(directory);
+        var own = info.GetAccessControl();
+        var closed = new Ending(() =>
+        {
+            own.RemoveAccessRule(denial);
+            info.SetAccessControl(own);
+
+            foreach (var (handle, security) in kept)
+            {
+                SetDiscretionaryAcl(handle, new RawSecurityDescriptor(security, 0));
+                handle.Dispose();
+            }
+        });
+
+        try
+        {
+            foreach (var entry in entries)
+            {
+                var handle = CreateFileW(Path.Combine(directory, entry), ReadControl | WriteDac, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+
+                if (handle.IsInvalid)
+                {
+                    var error = Marshal.GetLastPInvokeError();
+                    handle.Dispose();
+
+                    throw new IOException($"'{entry}' in '{directory}' could not be opened: {Marshal.GetPInvokeErrorMessage(error)}");
+                }
+
+                var security = DiscretionaryAclOf(handle);
+                var denied = new RawSecurityDescriptor(security, 0);
+
+                kept.Add((handle, security));
+                denied.DiscretionaryAcl!.InsertAce(0, new CommonAce(AceFlags.None, AceQualifier.AccessDenied, (int)ofEntries, user, isCallback: false, opaque: null));
+                SetDiscretionaryAcl(handle, denied);
+            }
+
+            own.AddAccessRule(denial);
+            info.SetAccessControl(own);
+        }
+        catch
+        {
+            closed.Dispose();
+            throw;
+        }
+
+        return closed;
+    }
+
+    /// <summary>The security descriptor of what <paramref name="handle"/> holds, its discretionary list alone, self-relative.</summary>
+    [SupportedOSPlatform("windows")]
+    private static byte[] DiscretionaryAclOf(SafeFileHandle handle)
+    {
+        _ = GetKernelObjectSecurity(handle, DiscretionaryAclInformation, null, 0, out var needed);
+        var descriptor = new byte[needed];
+
+        return GetKernelObjectSecurity(handle, DiscretionaryAclInformation, descriptor, needed, out _)
+            ? descriptor
+            : throw new IOException($"The security of what was opened could not be read: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+    }
+
+    /// <summary>Sets the discretionary list of what <paramref name="handle"/> holds to <paramref name="descriptor"/>'s, as it is given.</summary>
+    [SupportedOSPlatform("windows")]
+    private static void SetDiscretionaryAcl(SafeFileHandle handle, RawSecurityDescriptor descriptor)
+    {
+        var bytes = new byte[descriptor.BinaryLength];
+
+        descriptor.GetBinaryForm(bytes, 0);
+
+        if (!SetKernelObjectSecurity(handle, DiscretionaryAclInformation, bytes))
+        {
+            throw new IOException($"The security of what was opened could not be set: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+        }
+    }
+
+    /// <summary>
     /// Makes a symbolic link at <paramref name="link"/> that says <paramref name="target"/>, each by the bytes of a path,
     /// which need not be UTF-8: Linux and macOS only, where a name is bytes. Whether it was made: a file system can refuse a
     /// name that is no UTF-8, as macOS's does.
@@ -204,6 +380,12 @@ internal static class TestLinks
         if (opened < 0)
         {
             return false;
+        }
+
+        // Apple's arm64 reads open's mode, a variadic argument, from where this call does not pass it: given again.
+        using (var file = new Microsoft.Win32.SafeHandles.SafeFileHandle(opened, ownsHandle: false))
+        {
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
         }
 
         if (contents is { } bytes)
@@ -306,7 +488,7 @@ internal static class TestLinks
     public sealed class Witness
     {
         private readonly byte[] _path;
-        private readonly Thread _thread;
+        private readonly TestThread _thread;
         private int _opened;
         private int _releasing;
         private string? _failed;
@@ -323,8 +505,7 @@ internal static class TestLinks
         internal Witness(byte[] spoken)
         {
             _path = spoken;
-            _thread = new Thread(Hold) { IsBackground = true, Name = "pipe witness" };
-            _thread.Start();
+            _thread = TestThread.Start(Hold, name: "pipe witness", background: true);
         }
 
         /// <summary>
@@ -387,6 +568,13 @@ internal static class TestLinks
         }
     }
 
+    /// <summary>What ends a scope: <paramref name="end"/>, run once it is disposed.</summary>
+    /// <param name="end">What it runs.</param>
+    private sealed class Ending(Action end) : IDisposable
+    {
+        public void Dispose() => end();
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -396,6 +584,20 @@ internal static class TestLinks
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool MoveFileW(string existing, string newName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetKernelObjectSecurity(SafeFileHandle handle, uint requested, byte[]? descriptor, uint length, out uint needed);
+
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetKernelObjectSecurity(SafeFileHandle handle, uint information, byte[] descriptor);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

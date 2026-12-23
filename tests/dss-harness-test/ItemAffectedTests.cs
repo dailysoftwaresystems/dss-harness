@@ -38,7 +38,7 @@ public sealed class ItemAffectedTests
     /// <summary>
     /// Each file the item changed that no declaration tells is a change of the file, whatever of it changed - lines outside
     /// every declaration, a file that declares nothing, a binary one, one no graph lists, its layout alone, its mode, an
-    /// anchor registry's rows: what reads or runs it by its path is reached by that, and nothing of it is left out.
+    /// anchor registry's rows: what imports or takes it in is reached by that, and nothing of it is left out.
     /// </summary>
     [Fact]
     public void EachFile_IsAChangeOfTheFile_WhateverOfItChanged()
@@ -53,11 +53,35 @@ public sealed class ItemAffectedTests
     }
 
     /// <summary>
-    /// A doubt of a file never means nothing changed there: it is a change of the file and of all the view says it declares -
-    /// but a namespace, which holds what other files declare too - and a doubt of its projects, whose tests it adds.
+    /// Of a part whose code the graph compared, what changed is what that says alone: a declaration only a comment of whose
+    /// changed is none, and a file no graph lists is still a change of the file.
     /// </summary>
     [Fact]
-    public void ADoubtOfAFile_IsAChangeOfAllItDeclares_AndADoubtOfItsProjects()
+    public void WhatTheGraphComparedOfAPart_IsWhatChanged_AndNotItsLines()
+    {
+        var add = new GraphAffecting(Cart) { Id = "csharp:Cart.Add()", Part = GraphAffecting.Own };
+        var own = Own(
+            declarations:
+            [
+                new ItemDeclaration("csharp:Cart", CodeNodeKinds.Type, "Cart", CodeChanges.Changed, Cart, null, "builder", "1", Partly: false, OwnerKnown: true) { Compared = true },
+                new ItemDeclaration("csharp:Boxes.Box", CodeNodeKinds.Type, "Boxes.Box", CodeChanges.Changed, Cart, null, "builder", "2", Partly: false, OwnerKnown: true),
+            ],
+            files:
+            [
+                new ItemFile(Cart, CodeChanges.Changed, CodeFileChanges.Outside, "it is so", "1", Partly: false, OwnerKnown: true) { Compared = true },
+                new ItemFile("notes.txt", CodeChanges.Changed, CodeFileChanges.Unlisted, "it is so", "1", Partly: false, OwnerKnown: true) { Compared = true },
+            ],
+            before: [new ItemBefore(Tree.Before(Tree, add), null, "1")]);
+
+        Assert.Equal([add, new GraphAffecting(Cart) { Id = "csharp:Boxes.Box" }, new GraphAffecting("notes.txt")], ItemAffected.Affecting(own, Tree.Queries).Changes);
+    }
+
+    /// <summary>
+    /// A doubt of a file never means nothing changed there: it is a change of the file and of all the view says it declares -
+    /// but a namespace, which holds what other files declare too - and is said, adding no test of its own.
+    /// </summary>
+    [Fact]
+    public void ADoubtOfAFile_IsAChangeOfAllItDeclares_AndIsSaid()
     {
         var own = Own(doubts: [new ItemDoubt(Cart, "its side could not be kept", "2", "a1")]);
 
@@ -67,12 +91,13 @@ public sealed class ItemAffectedTests
         Assert.All(changes, change => Assert.Equal(Cart, change.Path));
         Assert.Equal(["csharp:Boxes.Box", "csharp:Cart", "csharp:Cart.Add()"], changes.Skip(1).Select(change => change.Id!).Order(StringComparer.Ordinal));
         Assert.Empty(before);
-        Assert.Equal([(GraphAffectedDoubts.Untold, Cart, "its side could not be kept", Shop)], untold.Select(doubt => (doubt.Kind, doubt.Path, doubt.Why, string.Join(' ', doubt.Projects))));
+        Assert.Equal([(GraphAffectedDoubts.Untold, Cart, "its side could not be kept")], untold.Select(doubt => (doubt.Kind, doubt.Path, doubt.Why)));
 
         var affected = CodebaseAffected.Of(Tree.Queries, changes, [Tree.Before(Tree, [.. changes])], untold);
 
-        // The shop's tests run though no change of it reaches them; the other project's do not, and nothing is unbounded.
-        Assert.Equal(["csharp:ShopTests.Shops()"], AffectedTree.Named(affected.DoubtTests));
+        // No test is chosen by the doubt, and nothing is unbounded.
+        Assert.Empty(affected.Tests);
+        Assert.Contains(affected.Doubts, doubt => doubt.Path == Cart && doubt.Kind == GraphAffectedDoubts.Untold);
         Assert.Empty(affected.Unbounded);
     }
 
@@ -86,7 +111,7 @@ public sealed class ItemAffectedTests
 
         Assert.Empty(changes);
         Assert.Empty(before);
-        Assert.Equal([(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed", string.Empty)], untold.Select(doubt => (doubt.Kind, doubt.Path, doubt.Why, string.Join(' ', doubt.Projects))));
+        Assert.Equal([(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed")], untold.Select(doubt => (doubt.Kind, doubt.Path, doubt.Why)));
         Assert.Equal([(GraphAffectedDoubts.Untold, string.Empty)], CodebaseAffected.Of(Tree.Queries, changes, before, untold).Unbounded.Select(doubt => (doubt.Kind, doubt.Path)));
     }
 

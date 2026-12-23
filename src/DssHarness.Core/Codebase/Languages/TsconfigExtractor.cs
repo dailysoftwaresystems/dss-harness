@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Codebase.NodeLookup;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Codebase.Languages;
@@ -7,24 +8,22 @@ namespace DssHarness.Core.Codebase.Languages;
 /// A TypeScript project's <c>tsconfig.json</c>, or a JavaScript one's <c>jsconfig.json</c> - comments and trailing commas
 /// allowed, as TypeScript reads them: one <c>project</c> node over the whole file, named by its path, with a
 /// <c>projectReference</c> to each project its <c>references</c> name - a directory's <c>tsconfig.json</c>, or the file
-/// named - and local address roots for its <c>compilerOptions.paths</c>, from its <c>baseUrl</c>, which the files in its
-/// directory and below resolve by before any other root: <c>@app/*</c> mapped to <c>src/*</c> a directory and every
-/// address under it, a pattern with no <c>*</c> one file - tried as TypeScript and Node try a path, with their
-/// extensions and as a directory's <c>index</c> - each place a pattern lists tried in turn. Each configuration it
+/// named, an absolute path the machine's, read where the tree stands - and its <c>compilerOptions.paths</c> with its
+/// <c>baseUrl</c>, as it writes them (<see cref="FileExtract.PathMappings"/>), which the files in its directory and below
+/// resolve a name that is no path from the file by before any other way - JavaScript's after the import map of a page over them
+/// (<see cref="ExtractAddressRoot.Local"/>) - as TypeScript reads them (<see cref="PathMappings"/>) - each place tried as the importing file's language tries a path (<see cref="NodePaths.Endings"/>), with its
+/// extensions and as a directory's <c>index</c>. Each configuration it
 /// <c>extends</c>, and each it references that is named otherwise and so is no project's, is an import of what the
 /// project is built with (<see cref="ProjectFiles"/>); what its <c>files</c> and <c>include</c> name outside its
 /// directory is what it takes in. Where the file is no JSON object, the line it stops at is marked dynamic.
 /// </summary>
 public sealed class TsconfigExtractor : ICodeGraphExtractor
 {
-    /// <summary>A configuration's own directory, as a path in one may begin.</summary>
-    private const string OwnDirectory = "${configDir}";
-
     /// <inheritdoc/>
     public string Language => "tsconfig";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 7;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([new("tsconfig.json"), new("jsconfig.json")], []);
@@ -34,14 +33,20 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "TypeScript and JavaScript projects (tsconfig.json, jsconfig.json, comments and trailing commas allowed): a project node for each, named by its path, a projectReference to each project its references name, and address roots for its compilerOptions.paths from its baseUrl, which the files in its directory and below resolve a bare import by before any other root, each place a pattern lists tried in turn. It imports each configuration it extends - one or several, by its path with or without .json or by its package's name - and each it references that is named otherwise, and takes in what its files and its include less its exclude name outside its directory",
+        "TypeScript and JavaScript projects (tsconfig.json, jsconfig.json, comments and trailing commas allowed): a project node for each, named by its path, a projectReference to each project its references name - the file named where it ends .json, else its directory's tsconfig.json, an absolute path the machine's, the tree's file there - and its compilerOptions.paths from its baseUrl, by which the files in its directory and below resolve every import that is no path from the file before any other way, as TypeScript does, but in JavaScript after the import map of a page in their folder or above, which a browser loads a name by first and TypeScript does not know: the pattern with no * that is the name, else of those with one * - wherever it stands, the catch-all * among them - the one with the most before it, and no other; each place it lists tried in turn as the importing file's language tries a path - TypeScript's source first, JavaScript's the file as written - a directory there by its index alone and never by its package.json, its * what the pattern's stands for, from the configuration's own directory where it begins ${configDir}, and the machine's path where it or the baseUrl is absolute. It imports each configuration it extends - one or several - as TypeScript finds it: a path beginning ./ or ../, or absolute - the machine's, the tree's file there - as written, then with .json where it does not end so; . or .. that directory's, the file the tsconfig field of its package.json names, then its tsconfig.json; a package's name alone as what the package gives TypeScript's lookup (its exports' . alone where it has exports, else the file its tsconfig field names, then its tsconfig.json, each first as its typesVersions map it); a name under a package as what its exports give it where they are truthy - the one key the name picks, its * wherever it stands, each target and condition as TypeScript takes one, and no other key where the repository holds no file of that one - else what its typesVersions map it to under the first range that holds TypeScript 5.9.3, each place they give tried as a directory by what they map tsconfig to from there before its tsconfig.json - the package's own directory by its tsconfig field, as . is, and none by a package.json of its own -, unless the directory it names holds a package.json of its own and the package writes no exports, where that answers in their stead, then the file of its directory with .json in place of a .json, .d.ts, .ts or .js ending, then with .json after it, then the directory it names - by its own package.json where the package writes no exports, as ..'s is, else by what the package's typesVersions map tsconfig to from there, the package's own directory by its tsconfig field - then its tsconfig.json; and a name that begins with a # and holds more as what the imports of the nearest package.json over it give that name, each of their targets and conditions a candidate - a file of that package where it ends .json, or with .json in place of a .d.ts, .ts or .js ending, and none else; another package's name as a configuration that extends it by that name finds it, no project's paths asked - and nothing where they give none - and each it references that is named otherwise, and takes in what its files and its include less its exclude name outside its directory",
         [
-            ("extends", "what a configuration takes from the one it extends - its baseUrl, its paths - which are taken from the file's own alone; and a configuration named otherwise (tsconfig.app.json, tsconfig.base.json): its paths are no roots, and what it extends in turn is no import"),
+            ("extends", "what a configuration takes from the one it extends - its baseUrl, its paths - which are taken from the file's own alone; a configuration named otherwise (tsconfig.app.json, tsconfig.base.json), which JSON's reader reads: its paths map nothing, what it extends imported as here; and a package's name alone tried as the file beside its directory in node_modules, which no package of the tree is"),
             ("include-files", "the configuration that holds a file by its include, files or exclude, or by that of one it extends: a file resolves by the mappings of every configuration in whose directory it is, the nearest first"),
             ("bare-base-url", "a baseUrl with no paths: a bare import is not looked for under it"),
-            ("path-patterns", $"a path mapping that is {ProjectRoots.Unread}, and the catch-all *: not read"),
             JsonOutline.Unread,
         ]);
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Json(input.Text);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
@@ -67,9 +72,10 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
             }
         }
 
-        foreach (var extended in PackageManifest.Strings(root?["extends"]))
+        // Each configuration it extends, by its path or its package's name, as TypeScript looks for one.
+        foreach (var (run, line) in ConfigExtends.Named(ExtendsReader.TypeScript, root))
         {
-            Extends(extended, files);
+            files.ImportRun(run, line);
         }
 
         // What exclude leaves out, include alone names: a file listed by itself is held whatever it says, and is a file.
@@ -84,20 +90,9 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
         }
 
         var options = root?["compilerOptions"];
-        var baseUrl = options?["baseUrl"]?.NonEmpty ?? ".";
-        var roots = new ProjectRoots();
-
-        foreach (var pattern in options?["paths"] is { Kind: JsonValueKind.Object } paths ? paths.Properties! : [])
-        {
-            foreach (var place in pattern.Value is { Kind: JsonValueKind.Array } places ? places.Items!.Select(item => item.NonEmpty).OfType<string>() : [])
-            {
-                // One place longer than any path is no file's, which is told before it is put together.
-                if (ProjectFiles.Join(baseUrl, place) is not null)
-                {
-                    roots.AddMapping(pattern.Name, place, baseUrl, local: true);
-                }
-            }
-        }
+        ExtractPathMapping[] patterns = options?["paths"] is { } paths
+            ? ConfigExtends.Patterns(paths)
+            : [];
 
         var node = new ExtractNode(id, CodeNodeKinds.Project, input.Path, input.Path, 1, Math.Max(lines.Count, 1), CodeGraphIds.FileName(input.Path));
 
@@ -105,30 +100,10 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
         {
             References = references,
             Imports = files.Imports,
-            AddressRoots = roots.All,
+            PathMappings = patterns.Length > 0 ? new ExtractPathMappings(options?["baseUrl"]?.NonEmpty ?? ".", patterns) : null,
             Dynamic = stop is null ? [] : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true }],
             Items = files.Items,
         };
-    }
-
-    /// <summary>
-    /// Imports the configuration <paramref name="extended"/> names as TypeScript looks for one: by its path, with the
-    /// extension it may leave out, or - where it is written as no path - by its package's name, as the file it names
-    /// there or the package's own configuration.
-    /// </summary>
-    private static void Extends(JsonOutlineValue extended, ProjectFiles files)
-    {
-        var written = extended.Text!;
-        var whole = written.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
-
-        if (written.StartsWith("./", StringComparison.Ordinal) || written.StartsWith("../", StringComparison.Ordinal))
-        {
-            files.Import(whole ? [written] : [written, $"{written}.json"], extended.Line);
-        }
-        else
-        {
-            files.Import(whole ? [written] : [written, $"{written}.json", $"{written}/tsconfig.json"], extended.Line, CodeImportForms.Address);
-        }
     }
 
     /// <summary>
@@ -138,15 +113,26 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
     /// <c>files</c>.
     /// </summary>
     private static IEnumerable<string> Globs(JsonOutlineValue? list, bool directories)
-        => PackageManifest.Strings(list).Select(said => said.Text!.Replace('\\', '/'))
-            .Select(written => PathText.Glob(written.StartsWith(OwnDirectory, StringComparison.Ordinal) ? $".{written[OwnDirectory.Length..]}" : written))
+        => PackageManifest.Strings(list).Select(said => CodeGraphIds.Slashed(said.Text!))
+            .Select(written => PathText.Glob(PathMappings.FromOwnDirectory(written) ?? written))
             .SelectMany(glob => !directories || GlobPattern.IsPattern(CodeGraphIds.FileName(glob)) ? [glob] : ProjectFiles.WithContents(glob));
 
     /// <summary>
     /// The path of the project a reference of the file at <paramref name="path"/> names by <paramref name="written"/>, as
-    /// its node is named: the file named, or the <c>tsconfig.json</c> of the directory named; <see langword="null"/> where it
-    /// climbs out of the tree.
+    /// its node is named and as TypeScript 5.9.3 makes it (<c>tsbuild.ts</c>, <c>resolveConfigFileProjectName</c>): the file
+    /// named where it ends <c>.json</c> after more than that, its case as written (<c>path.ts</c>, <c>fileExtensionIs</c>, by
+    /// <c>core.ts</c>'s <c>endsWith</c>), else the <c>tsconfig.json</c> of the directory named. An absolute one - which
+    /// TypeScript keeps whatever the configuration's directory (<c>getNormalizedAbsolutePath</c>) - is the machine's, its
+    /// separators forward ones, which the link reads where the tree stands (<see cref="CodeGraphTreeRoot.PathOf"/>);
+    /// <see langword="null"/> where it climbs out of the tree, or begins at a disk alone, from that disk's own directory, which
+    /// no tree says (<see cref="CodeGraphTreeRoot.IsRooted"/>).
     /// </summary>
     private static string? Referenced(string path, string written)
-        => CodeGraphIds.Beside(path, written.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? written : $"{written.TrimEnd('/')}/tsconfig.json");
+    {
+        var named = written.Length > ".json".Length && written.EndsWith(".json", StringComparison.Ordinal) ? written : $"{written.TrimEnd('/', '\\')}/tsconfig.json";
+
+        return CodeGraphTreeRoot.IsAbsolute(written) ? CodeGraphIds.Slashed(named)
+            : CodeGraphTreeRoot.IsRooted(written) ? null
+            : CodeGraphIds.Beside(path, named);
+    }
 }

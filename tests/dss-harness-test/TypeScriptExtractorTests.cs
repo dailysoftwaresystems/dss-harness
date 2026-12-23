@@ -513,7 +513,7 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
 
         var linked = Link(("src/q.ts", "export class Service { read() {} }\nexport class Q {\n  constructor(private service: Service) {}\n  go() { this.service.read(); }\n}"));
 
-        Assert.Contains(new CodeEdge("typescript:src/q.ts.Q.go", "typescript:src/q.ts.Service.read", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("typescript:src/q.ts.Q.go", "typescript:src/q.ts.Service.read", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -622,16 +622,16 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
             [
                 (CodeImportForms.Relative, "./shape.ts", null, "Shape", false), (CodeImportForms.Relative, "./shape.tsx", null, "Shape", false),
                 (CodeImportForms.Relative, "./shape.d.ts", null, "Shape", false), (CodeImportForms.Relative, "./shape.js", null, "Shape", false),
-                (CodeImportForms.Address, "fs", "fs", null, false), (CodeImportForms.Scope, "Outer.Inner", "Inner", null, false),
+                (CodeImportForms.Mapped, "fs", "fs", null, false), (CodeImportForms.Address, "fs", "fs", null, false), (CodeImportForms.Scope, "Outer.Inner", "Inner", null, false),
             ],
             extract.Imports.Where(import => !import.Reexports && import.Form != CodeImportForms.Address || import.Target == "fs")
                 .Select(import => (import.Form, import.Target, import.Prefix, import.Show is null ? null : string.Join(',', import.Show), import.Export)));
         Assert.Equal(
-            Enumerable.Repeat(("Kept", "Shape", false), 11),
+            Enumerable.Repeat(("Kept", "Shape", false), 12),
             extract.Imports.Where(import => import.Reexports).Select(import => (import.Prefix!, string.Join(',', import.Show!), import.Export)));
         Assert.Equal(
-            ["./q", "./q.ts", "./q.tsx", "./q.d.ts", "./q.js", "./q.jsx", "./q/index.ts", "./q/index.tsx", "./q/index.d.ts", "./q/index.js", "./q/index.jsx"],
-            Read("src/j.ts", "import { q } from './q';").Imports.Select(import => import.Target));
+            ["./q", "./q.ts", "./q.tsx", "./q.d.ts", "./q.js", "./q.jsx", "./q/package.json by code", "./q/index.ts", "./q/index.tsx", "./q/index.d.ts", "./q/index.js", "./q/index.jsx"],
+            Read("src/j.ts", "import { q } from './q';").Imports.Select(import => ProjectExtracts.Target(import.Target, import.Through)));
     }
 
     /// <summary>In a .tsx file a generic arrow's type parameters open no element, and in a .ts file a type assertion opens none: the reading goes on.</summary>
@@ -746,7 +746,7 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
 
         var linked = Link(("src/c.ts", "export function take(a: number, b: number) {}\nexport function go(pair: [number, number]) { take(...pair); }"));
 
-        Assert.Contains(new CodeEdge("typescript:src/c.ts.go", "typescript:src/c.ts.take", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("typescript:src/c.ts.go", "typescript:src/c.ts.take", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -978,8 +978,8 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
     /// <summary>
     /// A decorator named as one of Angular's that no import of <c>@angular/core</c> binds - vue-property-decorator's
     /// <c>@Component</c> - is a call of what it names and no metadata; a member's decorator a call too, and one the repository's
-    /// import binds asks nothing of it - nor one a rooted path's import binds, which is no package's though it names nothing of the
-    /// tree, as a specifier's one reading of its form says (<see cref="JsReading.SpecifierForm"/>).
+    /// import binds asks nothing of it - nor one a rooted path's import binds, which is no package's: an import of what a
+    /// project maps the path to, then of the machine's file there (<see cref="JsReading.SpecifierForm"/>).
     /// </summary>
     [Fact]
     public void ADecoratorOfAnotherPackage_IsACallOfWhatItNames_AndNoMetadata()
@@ -1003,7 +1003,12 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
         Assert.Equal(
             [("Component", (int?)1, true), ("track", 1, false), ("Log", 0, false)],
             extract.References.Where(reference => reference.From == panel && reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Arity, reference.Probe)));
-        Assert.DoesNotContain(extract.Imports, import => import.Target.StartsWith("/src/log", StringComparison.Ordinal));
+        Assert.Equal(
+            [
+                (CodeImportForms.Mapped, "/src/log.js", false), (CodeImportForms.Machine, "/src/log.ts", true), (CodeImportForms.Machine, "/src/log.tsx", true),
+                (CodeImportForms.Machine, "/src/log.d.ts", true), (CodeImportForms.Machine, "/src/log.js", true),
+            ],
+            extract.Imports.Where(import => import.Target.StartsWith("/src/log", StringComparison.Ordinal)).Select(import => (import.Form, import.Target, import.Fallback)));
         Assert.Equal(
             [("Input", (int?)0, true)],
             extract.References.Where(reference => reference.From == $"{panel}.items" && reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Arity, reference.Probe)));
@@ -1017,5 +1022,5 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
 
     /// <summary>The files linked together, each read by TypeScript's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "typescript", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "typescript", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

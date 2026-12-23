@@ -2,9 +2,13 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
+using DssHarness.Core;
 using DssHarness.Core.Application;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -58,8 +62,8 @@ public sealed class ChildSessionsTests
                 SessionRecord = harness.ChildSessions.For(step),
                 OnStarted = () =>
                 {
-                    atStart = Directory.GetFiles(children);
-                    text = File.ReadAllText(Assert.Single(atStart));
+                    atStart = [.. Directory.GetFiles(children).Order(StringComparer.Ordinal)];
+                    text = File.ReadAllText(Assert.Single(atStart, file => file.EndsWith(OrchestratorLayout.ChildExtension, StringComparison.Ordinal)));
                 },
                 OnOutputLine = line =>
                 {
@@ -89,7 +93,9 @@ public sealed class ChildSessionsTests
             Assert.Equal(0, (await run).ExitCode);
         }
 
-        Assert.Equal([OrchestratorLayout.ChildFile(step, leader)], atStart);
+        // Its owner's system is in the file beside it, never in it: an earlier build reads the record strictly.
+        var placed = OrchestratorLayout.ChildFile(step, leader);
+        Assert.Equal([placed, DssHarness.Core.Execution.RecordedSystems.FileOf(placed)], atStart);
         Assert.NotNull(started);
         Assert.EndsWith("}\n", text, StringComparison.Ordinal);
         Assert.True(
@@ -307,7 +313,7 @@ public sealed class ChildSessionsTests
 
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var step = kit.Layout.StepDirectory("s1");
+        var step = Started(kit, "s1");
         var said = new TaskCompletionSource<(LearnedProcess Owner, LearnedProcess Orphan)>(TaskCreationOptions.RunContinuationsAsynchronously);
         (LearnedProcess Owner, LearnedProcess Orphan) ids = default;
 
@@ -330,7 +336,7 @@ public sealed class ChildSessionsTests
             Assert.Equal(0, owner.ExitCode);
             Assert.True(ids.Orphan.Running, $"what the scoped child left, {ids.Orphan}, ended with it");
 
-            var record = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step)));
+            var record = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step), $"*{OrchestratorLayout.ChildExtension}"));
             var leader = JsonNode.Parse(File.ReadAllText(record))!["session"]!.GetValue<int>();
 
             var listed = await ListAsync(kit);
@@ -411,7 +417,7 @@ public sealed class ChildSessionsTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var step = kit.Layout.StepDirectory("s1");
+        var step = Started(kit, "s1");
         var ids = new TaskCompletionSource<(LearnedProcess Owner, LearnedProcess Holder)>(TaskCreationOptions.RunContinuationsAsynchronously);
         (LearnedProcess Owner, LearnedProcess Holder) said = default;
         LearnedProcess child = default;
@@ -442,7 +448,7 @@ public sealed class ChildSessionsTests
 
             if (!OperatingSystem.IsWindows())
             {
-                child = LearnedProcess.Of(JsonNode.Parse(File.ReadAllText(Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step)))))!["session"]!.GetValue<int>());
+                child = LearnedProcess.Of(JsonNode.Parse(File.ReadAllText(Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step), $"*{OrchestratorLayout.ChildExtension}"))))!["session"]!.GetValue<int>());
             }
 
             // Killed alone, as a crash or a kill -9 ends it.
@@ -565,6 +571,54 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>
+    /// A child whose record cannot be written, nor its owner's system beside it taken back, is ended as one whose record
+    /// cannot be written is: a start that failed, saying why it was not recorded, which file was left, and what the child's
+    /// stop could not end. Red where the two failures are raised as several, which came out raw as no start that failed, what
+    /// the stop could not end dropped.
+    /// </summary>
+    [Fact]
+    public async Task AChildWhoseRecordCannotBeWritten_NorItsSystemTakenBack_IsAStartThatFailed_SayingBoth()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing is recorded there, which AContainedChild_IsRecordedOnlyWhereItsSessionWouldOutliveItsStarter holds.");
+
+        using var temp = new TempDirectory();
+        var record = temp.Combine("session.json");
+        var beside = RecordedSystems.FileOf(record);
+        var files = new ReleasedRecordsTests.BesideKept(new HarnessFactory().FileSystem, beside, new IOException("Another program holds the file."));
+        var refusing = new Refusing(() => Assert.ThrowsAny<Exception>(() => RecordedSystems.Write(
+            files,
+            record,
+            [new ChildSessionOwner("pc", 1, "stamp") { System = "system" }],
+            () => throw new IOException("There is not enough space on the disk."),
+            CancellationToken.None)));
+
+        Task<ProcessResult> run;
+
+        using (ProcessScope.Enter(new ProcessScope(() => refusing)))
+        {
+            run = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram) { Ends = new RefusedHold(refusing) }.RunAsync(
+                Sleeper("300000") with { Bound = true },
+                Token);
+        }
+
+        var raised = await Assert.ThrowsAsync<ProgramStartException>(() => run.WaitAsync(LongBound, Token));
+
+        try
+        {
+            Assert.Equal(
+                $"'{TestHost.AssemblyProgram}' could not be started: its process group could not be recorded: There is not enough space on the disk. "
+                    + $"Then, met beside it: '{beside}', written to stand beside '{record}', could not be removed: Another program holds the file; "
+                    + $"not every process of the tree of pid {refusing.Leader} could be ended: pid {refusing.Leader} could not be ended: {new Win32Exception(RefusedHold.NotPermitted).Message.TrimEnd('.')}",
+                raised.Message);
+            Assert.True(refusing.Leader.AwaitGone(), $"the child {refusing.Leader}, whose session was never recorded, was left running");
+        }
+        finally
+        {
+            refusing.Leader.TryEnding();
+        }
+    }
+
+    /// <summary>
     /// A child whose record a defect keeps from being written is not left running either: it is ended, and the defect is
     /// raised as it is, never taken for a start that failed.
     /// </summary>
@@ -587,6 +641,84 @@ public sealed class ChildSessionsTests
             Assert.Equal("a defect of the record's", raised.Message);
             Assert.False(started, "a child whose session was not recorded was said to have started");
             Assert.True(refusing.Leader.AwaitGone(), $"the child {refusing.Leader}, whose session a defect left unrecorded, was left running");
+        }
+        finally
+        {
+            refusing.Leader.TryEnding();
+        }
+    }
+
+    /// <summary>
+    /// A child whose record meets a place the harness cannot look into is not left running either: it is ended, and the
+    /// place is raised as it came - the command ending 13 naming it - never taken for a start that failed.
+    /// </summary>
+    [Fact]
+    public async Task AChildWhoseRecordMeetsAnUntoldPlace_IsEnded_AndThePlaceRaised()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing is recorded there, which AContainedChild_IsRecordedOnlyWhereItsSessionWouldOutliveItsStarter holds.");
+
+        var untold = new UntoldPathException("/state/locked/sessions/1.json", "/state/locked", "is a directory this process may not look in");
+        var refusing = new Refusing(() => untold);
+        var started = false;
+
+        var run = ContainingRunner().RunAsync(
+            Sleeper("300000") with { Contained = true, SessionRecord = refusing, OnStarted = () => started = true },
+            Token);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => run.WaitAsync(LongBound, Token));
+
+        try
+        {
+            Assert.Same(untold, raised);
+            Assert.Equal((HarnessExit.Refused, false), (KnownCauses.Meaning(raised).ExitCode, KnownCauses.Meaning(raised).Defect));
+            Assert.False(started, "a child whose session was not recorded was said to have started");
+            Assert.True(refusing.Leader.AwaitGone(), $"the child {refusing.Leader}, whose session an untold place left unrecorded, was left running");
+        }
+        finally
+        {
+            refusing.Leader.TryEnding();
+        }
+    }
+
+    /// <summary>
+    /// A child whose record meets a place the harness cannot look into, or a defect, and whose stop could not end all it was
+    /// to, is raised with both: the place or the defect first, what the stop left after it, the place still refusing the
+    /// run and the defect still a defect. Red where what the stop could not end is dropped: a process left running was
+    /// said nowhere.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AChildWhoseRecordMeetsAnUntoldPlaceOrADefect_SaysWhatItsStopCouldNotEnd(bool place)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing is recorded there, which AContainedChild_IsRecordedOnlyWhereItsSessionWouldOutliveItsStarter holds.");
+
+        Exception fault = place
+            ? new UntoldPathException("/state/locked/sessions/1.json", "/state/locked", "is a directory this process may not look in")
+            : new InvalidOperationException("a defect of the record's");
+        var refusing = new Refusing(() => fault);
+        Task<ProcessResult> run;
+
+        using (ProcessScope.Enter(new ProcessScope(() => refusing)))
+        {
+            run = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram) { Ends = new RefusedHold(refusing) }.RunAsync(
+                Sleeper("300000") with { Bound = true },
+                Token);
+        }
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => run.WaitAsync(LongBound, Token));
+
+        try
+        {
+            var meaning = KnownCauses.MeaningAmong(raised);
+
+            Assert.Equal(
+                $"{KnownCauses.Meaning(fault).Message} Then, met beside it: not every process of the tree of pid {refusing.Leader} could be ended: "
+                    + $"pid {refusing.Leader} could not be ended: {new Win32Exception(RefusedHold.NotPermitted).Message.TrimEnd('.')}.",
+                meaning.Message);
+            Assert.Equal((place ? HarnessExit.Refused : HarnessExit.InternalError, !place), (meaning.ExitCode, meaning.Defect));
+            Assert.Same(place ? fault : null, meaning.Untold);
+            Assert.True(refusing.Leader.AwaitGone(), $"the child {refusing.Leader}, whose group was never recorded, was left running");
         }
         finally
         {
@@ -689,7 +821,7 @@ public sealed class ChildSessionsTests
 
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var step = kit.Layout.StepDirectory("s1");
+        var step = Started(kit, "s1");
         var ids = new TaskCompletionSource<(LearnedProcess Owner, LearnedProcess Contained)>(TaskCreationOptions.RunContinuationsAsynchronously);
         (LearnedProcess Owner, LearnedProcess Contained) said = default;
 
@@ -741,9 +873,13 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>
-    /// An agent verb's document says each session finding the agent ended, as <c>ended</c>, and is otherwise the document
-    /// it answers with when there is nothing to end - a dry run's made from its facts, and the stopped form of an agent
-    /// that is not there alike - and a session left by an agent's step is named with its agent.
+    /// An agent verb's document says each session its sweep ended, as <c>ended</c> - a fold that writes, once every refusal
+    /// it gives has passed, ending a session its agent's step left and naming the step with its agent, by its whole spelling
+    /// made from the links its record and its group's keep - and is otherwise the document it answers with when there is
+    /// nothing to end: a dry fold and a refresh refused over an agent the orchestrator does not have write nothing, so they
+    /// sweep nothing - each says what it said with no session left, no <c>ended</c> and no line, the session left running.
+    /// Red where a step of a group is named by its key or its own name alone (ChildSessions.StepOf), or where a dry or a
+    /// refused agent verb sweeps (AgentService.Swept before its refusals or its dry run).
     /// </summary>
     [Fact]
     public async Task AnAgentVerbsDocument_SaysWhatFindingItsAgentEnded_AndOtherwiseWhatItAlwaysSaid()
@@ -752,42 +888,84 @@ public sealed class ChildSessionsTests
 
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        await kit.CreateAgentAsync("a1");
+        var worktree = await kit.CreateAgentAsync("a1");
+        OrchestrationKit.Write(worktree, "new.txt", "new\n");
 
         var foldBefore = (await FoldAsync(kit, "a1")).Document;
         var stoppedBefore = (await RefreshAsync(kit, "nobody")).Document;
 
-        var (folded, foldLeader) = await LeftAsync(kit, kit.Layout.AgentStepDirectory("a1", "s2"));
-        var foldAnswer = await FoldAsync(kit, "a1");
-        var fold = foldAnswer.Document;
+        var (folded, foldLeader) = await LeftAsync(kit, Started(kit, "s2", "a1", keyed: true, group: "g"));
 
-        var (refreshed, refreshLeader) = await LeftAsync(kit, kit.Layout.StepDirectory("s3"));
-        var stopped = (await RefreshAsync(kit, "nobody")).Document;
+        var dry = await FoldAsync(kit, "a1");
+        var refused = await RefreshAsync(kit, "nobody");
 
-        Assert.True(JsonNode.DeepEquals(new JsonArray(Ended("a1", "s2", foldLeader.Id, Environment.ProcessId)), fold["ended"]), fold.ToJsonString());
-        Assert.True(JsonNode.DeepEquals(new JsonArray(Ended(null, "s3", refreshLeader.Id, Environment.ProcessId)), stopped["ended"]), stopped.ToJsonString());
+        // Neither wrote anything, so neither swept: each says what it said with nothing left, and the session still runs.
+        Assert.True(JsonNode.DeepEquals(foldBefore, dry.Document), $"{foldBefore.ToJsonString()}\n{dry.Document.ToJsonString()}");
+        Assert.True(JsonNode.DeepEquals(stoppedBefore, refused.Document), $"{stoppedBefore.ToJsonString()}\n{refused.Document.ToJsonString()}");
+        Assert.False(foldBefore.ContainsKey(EndedChildSessions.Member));
+        Assert.False(stoppedBefore.ContainsKey(EndedChildSessions.Member));
+        Assert.DoesNotContain([.. Lines(dry.Error), .. Lines(refused.Error)], line => line.Contains(foldLeader.ToString(), StringComparison.Ordinal));
+        Assert.False(folded.IsCompleted);
 
-        fold.Remove("ended");
-        stopped.Remove("ended");
+        var foldAnswer = await FoldAsync(kit, "a1", apply: true);
 
-        Assert.True(JsonNode.DeepEquals(foldBefore, fold), $"{foldBefore.ToJsonString()}\n{fold.ToJsonString()}");
-        Assert.True(JsonNode.DeepEquals(stoppedBefore, stopped), $"{stoppedBefore.ToJsonString()}\n{stopped.ToJsonString()}");
-        Assert.False(foldBefore.ContainsKey("ended"));
-        Assert.False(stoppedBefore.ContainsKey("ended"));
-
+        Assert.True(JsonNode.DeepEquals(new JsonArray(Ended("a1", "g.s2", foldLeader.Id, Environment.ProcessId)), foldAnswer.Document[EndedChildSessions.Member]), foldAnswer.Document.ToJsonString());
         Assert.Contains(
-            $"fold-agent: step 's2' of agent 'a1' of 'o1' left session {foldLeader} ('{TestHost.AssemblyProgram}') running, and the process that started it (pid {Environment.ProcessId}) has gone; it was ended",
+            $"fold-agent: step 'g.s2' of agent 'a1' of 'o1' left session {foldLeader} ('{TestHost.AssemblyProgram}') running, and the process that started it (pid {Environment.ProcessId}) has gone; it was ended",
             Lines(foldAnswer.Error));
 
-        // Each ended by the sweep, its run hears its end.
+        // Ended by the fold's sweep, its run hears its end.
         await folded.WaitAsync(LongBound, Token);
-        await refreshed.WaitAsync(LongBound, Token);
     }
 
     /// <summary>
-    /// A command that stops after its sweep ended a session - here list-orchestrator, whose list of worktrees, read after
-    /// the sweep, throws - answers with the stopped form of its document holding <c>ended</c> whole: what it ended is said
-    /// on every exit, not only where the command went through.
+    /// A step of a group whose own record stands in itself, and one of a group whose record stands in a record that stands
+    /// in it - as damaged records could leave them - are named by the sweep by their keys: the climb up their links ends at
+    /// the link that does not make its key, and never goes round, its work held well below the bound a climb round the
+    /// cycle passes at once; a step of a group whose record reads is spelt as before.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAGroupWhoseRecordStandsInItself_OrInOneThatStandsInIt_IsNamedByItsKey_ByAClimbThatEnds()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = new FlowInstanceTree(keyed: true);
+        var (self, cycled, other, whole) = (tree.Member(null, "g", 1), tree.Member(null, "h", 1), tree.Member(null, "j", 1), tree.Member(null, "k", 1));
+        var (underSelf, underCycle, underWhole) = (tree.Member(self, "s", 1), tree.Member(cycled, "t", 1), tree.Member(whole, "u", 1));
+
+        _ = Linked(kit, self, self, "g", group: true);
+        _ = Linked(kit, cycled, other, "h", group: true);
+        _ = Linked(kit, other, cycled, "j", group: true);
+        _ = Linked(kit, whole, null, "k", group: true);
+        string[] steps = [Linked(kit, underSelf, self, "s", group: false), Linked(kit, underCycle, cycled, "t", group: false), Linked(kit, underWhole, whole, "u", group: false)];
+
+        string[] named = [];
+        _ = Work.Counted(() => named = [.. steps.Select(step => kit.Harness.ChildSessions.StepOf(kit.Layout, step))], most: 1_000_000);
+
+        Assert.Equal([underSelf, underCycle, "k.u"], named);
+    }
+
+    /// <summary>
+    /// The step <paramref name="instance"/> in the run's own steps, its record keeping the link <paramref name="parent"/>
+    /// and <paramref name="mark"/> as given, whether they make its key or not, a group's where <paramref name="group"/>: its directory.
+    /// </summary>
+    private static string Linked(OrchestrationKit kit, string instance, string? parent, string mark, bool group)
+    {
+        var step = kit.Layout.StepDirectory(instance);
+
+        Directory.CreateDirectory(step);
+        kit.Harness.OrchestrationStore.WriteStepRecord(
+            Path.Combine(step, OrchestratorLayout.StepRecordFileName),
+            new FlowStepRecord(instance, mark, group, nameof(FlowInstanceState.Running), 1, 1, [], []) { Parent = parent, Mark = mark });
+        return step;
+    }
+
+    /// <summary>
+    /// A command that stops after its sweep ended a session - here delete-agent of an agent that only reads, whose tree's
+    /// removal, after its sweep, throws - answers in its own document, as a deletion its removal stopped: its --apply said,
+    /// nobody holding a copy, its lines, each once (red where the record they begin with is said again after them,
+    /// AgentService.DeleteReadingAsync's NotDeleted), and <c>ended</c> whole: what it ended is said on every exit, not only
+    /// where the command went through.
     /// </summary>
     [Fact]
     public async Task ACommandThatStopsAfterItsSweepEndedASession_SaysWhatItEndedInItsStoppedDocument()
@@ -796,22 +974,42 @@ public sealed class ChildSessionsTests
 
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var (left, leader) = await LeftAsync(kit, kit.Layout.AgentStepDirectory("a9", "s1"));
-        var refusing = Substitute.For<IWorktreeService>();
+        await kit.CreateReadingAgentAsync("rd");
+        var (left, leader) = await LeftAsync(kit, Started(kit, "s1", "a9"));
+        var real = kit.Harness.WorktreeService;
+        var failing = Substitute.For<IWorktreeService>();
 
-        refusing.ListAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new HarnessException(HarnessExit.CommandFailed, "git would not list the worktrees."));
+        failing.ListAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ListAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1)));
+        failing.CopiesHeldAsync(Arg.Any<string>(), Arg.Any<DssHarness.Core.Repository.HarnessLayout>(), Arg.Any<string>(), Arg.Any<RunId?>(), Arg.Any<CancellationToken>())
+            .Returns(call => real.CopiesHeldAsync(call.ArgAt<string>(0), call.ArgAt<DssHarness.Core.Repository.HarnessLayout>(1), call.ArgAt<string>(2), call.ArgAt<RunId?>(3), call.ArgAt<CancellationToken>(4)));
+        failing.DeleteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<Action?>(), Arg.Any<RemovalRecords?>(), Arg.Any<RunId?>(), Arg.Any<CancellationToken>())
+            .Returns<Task<WorktreeOutcome>>(call =>
+            {
+                // Every check of the removal passed: the sweep is taken, and then the removal fails.
+                call.ArgAt<Action?>(6)?.Invoke();
+                throw new HarnessException(HarnessExit.CommandFailed, "git would not remove the worktree.");
+            });
 
-        var listed = await ListAsync(kit, services => services.AddSingleton(refusing));
+        var deleted = await DeleteAsync(kit, "rd", services => services.AddSingleton(failing));
 
-        var expected = JsonNode.Parse(OrchestrationReports.ListStopped(HarnessExit.CommandFailed, "git would not list the worktrees."))!.AsObject();
+        var expected = JsonNode.Parse(OrchestrationReports.Stopped(
+            HarnessExit.CommandFailed,
+            "Agent 'rd' of 'o1' is not deleted yet: git would not remove the worktree. Deal with what is named, then run "
+                + $"{OrchestrationReports.DeleteAgentLine("o1", "rd")} again."))!.AsObject();
+        expected["applied"] = true;
+        expected["heldNow"] = new JsonArray();
+        expected["lines"] = new JsonArray(
+            $"record {kit.Layout.AgentRecordFile("rd")}",
+            "no Claude session is recorded for it - an agent that only reads records none - so no transcript is looked for",
+            "--discard-uncommitted keeps an agent's changes out of its fold, and nothing of an agent that only reads is ever folded",
+            $"log {kit.Layout.LogFile("rd")}");
         expected[EndedChildSessions.Member] = new JsonArray(Ended("a9", "s1", leader.Id, Environment.ProcessId));
 
-        Assert.Equal(HarnessExit.CommandFailed, listed.Completion.ExitCode);
-        Assert.True(JsonNode.DeepEquals(expected, listed.Document), listed.Output);
+        Assert.Equal(HarnessExit.CommandFailed, deleted.Completion.ExitCode);
+        Assert.True(JsonNode.DeepEquals(expected, deleted.Document), deleted.Output);
         Assert.Equal(
             [.. expected.Select(member => member.Key)],
-            listed.Document.Select(member => member.Key));
+            deleted.Document.Select(member => member.Key));
         Assert.True(leader.AwaitGone(), $"the session {leader} the sweep found left outlived it");
 
         await left.WaitAsync(LongBound, Token);
@@ -995,21 +1193,74 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>
+    /// A sweep that kept a record holding this very process refuses its command saying what it changed first: nothing,
+    /// where no sweep of its operation ended anything or removed a record; else each session or group ended and each record
+    /// removed - a session a gone owner left, ended, its record removed, and a record of one holding nothing any more,
+    /// removed - an earlier sweep's of the same command as its own, for the refusal changes nothing past that: the last of
+    /// these ended and removed nothing itself. Red where a refusal says nothing was changed after a sweep ended a session and
+    /// removed records (ChildSweep.Refusal), or reads its own sweep alone.
+    /// </summary>
+    [Fact]
+    public void ASweepsRefusal_SaysWhatItsSweepChangedFirst_ElseThatNothingWas()
+    {
+        var held = new HeldChildSession("held.json", 42, Group: false, Process: 42);
+        var ended = new EndedChildSession("o1", Agent: null, "s1", 41, "p", 7, Unreached: null);
+        var group = ended with { Session = 43, Group = true };
+        const string Refused = "Orchestrator 'o1' was not deleted: 'held.json' records session 42, which holds this very process (pid 42), and it would go. Run delete-orchestrator from outside it.";
+
+        string? Said(ChildSweep sweep) => sweep.Refusal("Orchestrator 'o1' was not deleted", "it would go", "delete-orchestrator");
+
+        // A sweep keeping the record held, the last of an operation whose sweeps ended and removed these.
+        ChildSweep Last(EndedChildSession[] own, EndedChildSession[] all, params string[] removed)
+        {
+            var operation = new EndedChildSessions();
+
+            Array.ForEach(all, operation.Add);
+            Array.ForEach(removed, operation.Removing);
+
+            return new ChildSweep(own, [held], operation);
+        }
+
+        Assert.Null(Said(ChildSweep.None));
+        Assert.Equal(
+            [
+                $"{Refused} Nothing was changed.",
+                $"{Refused} Nothing was changed but what its sweep did first: it removed the record 'a.json'.",
+                $"{Refused} Nothing was changed but what its sweep did first: it ended session 41, process group 43 and removed the records 'a.json', 'b.json'.",
+                $"{Refused} Nothing was changed but what its sweep did first: it ended session 41.",
+                $"{Refused} Nothing was changed but what its sweep did first: it ended session 41 and removed the record 'a.json'.",
+            ],
+            new[]
+            {
+                Said(Last([], [])),
+                Said(Last([], [], "a.json")),
+                Said(Last([ended, group], [ended, group], "a.json", "b.json")),
+                Said(Last([ended], [ended])),
+                Said(Last([], [ended], "a.json")),
+            });
+    }
+
+    /// <summary>
     /// A deletion of the orchestrator run from inside a session its sweep kept - a step's own script in the session a
     /// contained child of a killed engine leads - is refused (13), naming the record and saying to run it from outside:
     /// nothing is deleted, so the record is there for a command run from outside the session to end what it names - and its
-    /// two sweeps, as it begins and right before the removal, warn of the record once. Run where it would act on itself: the
-    /// deletion runs in a child the session's leader starts (<see cref="DeleteFromInside"/>), every process the test's own,
-    /// bounded, and ended on every path.
+    /// one sweep, right before the removal, warns of the record once - a first deletion, and the finish of one whose mark
+    /// is down (<paramref name="marked"/>), which sweeps right before its removal as a first deletion does. Run where it
+    /// would act on itself: the deletion runs in a child the session's leader starts (<see cref="DeleteFromInside"/>), every
+    /// process the test's own, bounded, and ended on every path. Red where the finish by its mark removes the run unswept
+    /// (OrchestratorService.DeleteAsync).
     /// </summary>
-    [Fact]
-    public async Task ADeletionFromInsideASessionItsSweepKept_IsRefused_TheRecordAndTheOrchestratorKept()
+    /// <param name="marked">Whether the deletion finishes one whose mark is down.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADeletionFromInsideASessionItsSweepKept_IsRefused_TheRecordAndTheOrchestratorKept(bool marked)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing there ends a recorded session: a record found is said and left, which ARecordFoundOnWindows_IsSaidAndLeft holds.");
 
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var (lines, leader, caller) = await ContainExecTests.FromInsideAsync(TestHost.ChildRequest("lead-then", "session", "spawn-holder", "outlive", "300000", "delete-own-orchestrator", kit.Main));
+        var (lines, leader, caller) = await ContainExecTests.FromInsideAsync(TestHost.ChildRequest("lead-then", "session", "spawn-holder", "outlive", "300000", "delete-own-orchestrator", kit.Main, marked ? "marked" : "first"));
         var record = OrchestratorLayout.ChildFile(kit.Layout.StepDirectory("s1"), leader);
 
         Assert.Equal(
@@ -1032,7 +1283,8 @@ public sealed class ChildSessionsTests
     /// <summary>
     /// The child's side of <see cref="ADeletionFromInsideASessionItsSweepKept_IsRefused_TheRecordAndTheOrchestratorKept"/>:
     /// records the session the process that started it leads in step <c>s1</c> of the orchestrator of the main tree at
-    /// <c>arguments[0]</c>, as a process that has gone since left it, deletes that orchestrator with its evidence from
+    /// <c>arguments[0]</c>, as a process that has gone since left it - its deletion's mark put down first where
+    /// <c>arguments[1]</c> is <c>marked</c> - deletes that orchestrator with its evidence from
     /// inside the session as the command line would, and writes its own id as <c>caller</c>, how the deletion ended as
     /// <c>exit</c> and <c>said</c>, whether the record and the orchestrator are still there as <c>kept</c> and
     /// <c>orchestrator</c>, and each line the command said of the record as <c>warned</c>.
@@ -1050,6 +1302,12 @@ public sealed class ChildSessionsTests
         var orchestrator = OrchestratorLayout.Of(new Core.Repository.HarnessLayout(main, main), OrchestrationKit.Orchestrator);
         var record = RecordParentsSession(orchestrator);
         var harness = new HarnessFactory();
+
+        if (string.Equals(arguments[1], "marked", StringComparison.Ordinal))
+        {
+            harness.OrchestrationStore.MarkDeleting(orchestrator, harness.OrchestrationStore.ReadOrchestrator(orchestrator)!, deleteEvidence: true);
+        }
+
         var deleted = harness.OrchestratorService.DeleteAsync(main, OrchestrationKit.Orchestrator, deleteEvidence: true).GetAwaiter().GetResult();
 
         output.Write($"exit={deleted.ExitCode}\n");
@@ -1119,6 +1377,8 @@ public sealed class ChildSessionsTests
 
         public string CurrentMachine => real.CurrentMachine;
 
+        public string CurrentSystem => real.CurrentSystem;
+
         public string? Current => stamp;
 
         public bool IsAlive(int processId, string? stamp) => real.IsAlive(processId, stamp);
@@ -1140,28 +1400,32 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>
-    /// Every command that works an orchestrator sweeps its records first, its own name on what the sweep says: here a record
-    /// that does not read as one, which is said and left as it is, since no process is ended on a record not understood -
-    /// and said once, however many times the command sweeps: a deletion with its evidence sweeps again right before the
-    /// removal.
+    /// Every command that works an orchestrator sweeps its records once every refusal it gives has passed, its own name on
+    /// what the sweep says: here a record that does not read as one, which is said and left as it is, since no process is
+    /// ended on a record not understood - and said once: each command sweeps once, right before its first write - an agent
+    /// command's too, seeding an agent and deleting one among them - or, listing, once every run it lists is read. A
+    /// deletion of the orchestrator without --delete-evidence is refused over such a record before it sweeps
+    /// (ADeletionOverARecordItsSweepLeaves_IsRefusedNamingIt_UnlessItsEvidenceGoesWithIt).
     /// </summary>
     [Theory]
     [InlineData(OrchestratorService.CreateCommand)]
     [InlineData(OrchestratorService.ListCommand)]
-    [InlineData(OrchestratorService.DeleteCommand)]
     [InlineData(DeleteWithEvidence)]
     [InlineData(AgentService.CreateCommand)]
     [InlineData(AgentService.SeedCommand)]
-    [InlineData(AgentService.RefreshCommand)]
-    [InlineData(AgentService.RebaseCommand)]
-    [InlineData(AgentService.FoldCommand)]
     [InlineData(AgentService.DeleteCommand)]
-    public async Task EveryCommandOverAnOrchestrator_SweepsItsRecordsFirst(string command)
+    public async Task EveryCommandOverAnOrchestrator_SweepsItsRecords_OnceItsRefusalsHavePassed(string command)
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var step = kit.Layout.StepDirectory("s1");
         var record = OrchestratorLayout.ChildFile(step, 7);
+
+        // The agent a seed or a deletion works on is made before the record is written: its own making sweeps.
+        if (command is AgentService.SeedCommand or AgentService.DeleteCommand)
+        {
+            _ = await kit.CreateAgentAsync("a1");
+        }
 
         Directory.CreateDirectory(OrchestratorLayout.ChildrenDirectory(step));
         File.WriteAllText(record, """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""");
@@ -1170,14 +1434,10 @@ public sealed class ChildSessionsTests
         {
             OrchestratorService.CreateCommand => await kit.Harness.OrchestratorService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "model-a", null, null, Token),
             OrchestratorService.ListCommand => await kit.Harness.OrchestratorService.ListAsync(kit.Main, OrchestrationKit.Orchestrator, false, false, json: false, Token),
-            OrchestratorService.DeleteCommand => await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token),
             DeleteWithEvidence => await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: true, Token),
             AgentService.CreateCommand => await kit.Harness.AgentService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", "model-b", empty: false, session: null, Token),
-            AgentService.SeedCommand => await kit.Harness.AgentService.SeedAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", empty: false, force: false, Token),
-            AgentService.RefreshCommand => await kit.Harness.AgentService.RefreshAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new RefreshRequest(), apply: false, Token),
-            AgentService.RebaseCommand => await kit.Harness.AgentService.RebaseAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new RebaseRequest(), apply: false, Token),
-            AgentService.FoldCommand => await kit.Harness.AgentService.FoldAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new FoldAllowances(), apply: false, Token),
-            AgentService.DeleteCommand => await kit.Harness.AgentService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new FoldAllowances(), apply: false, discardUncommitted: false, Token),
+            AgentService.SeedCommand => await kit.Harness.AgentService.SeedAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", empty: true, force: false, Token),
+            AgentService.DeleteCommand => await kit.Harness.AgentService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), apply: true, discardUncommitted: true, Token),
             _ => throw new ArgumentOutOfRangeException(nameof(command), command, "Not a command over an orchestrator."),
         };
 
@@ -1186,14 +1446,730 @@ public sealed class ChildSessionsTests
             + "its session is 0, and a session is a process's id. It was left as it is, and nothing it names was ended.";
 
         Assert.Equal([warning], Lines(kit.Harness.StandardError).Where(line => line.Contains($"'{record}'", StringComparison.Ordinal)));
-        Assert.True(named == OrchestratorService.DeleteCommand ? !outcome.Succeeded || !File.Exists(record) : File.Exists(record), OrchestrationKit.Describe(outcome));
+        Assert.True(named == OrchestratorService.DeleteCommand ? outcome.Succeeded && !File.Exists(record) : File.Exists(record), OrchestrationKit.Describe(outcome));
+    }
+
+    /// <summary>
+    /// Every agent verb that passes every refusal it gives and writes sweeps once, right before its first write, its own
+    /// name on what the sweep says: here a record that does not read as one, said once and left as it is - create-agent of
+    /// an agent that only reads and run again with another session; refresh-agent and rebase-agent with --apply, and a
+    /// refresh a step of a run told; fold-agent with --apply; the bringing of a reading agent's tree, which its log names
+    /// as a reason step's; and delete-agent of an agent that only reads, with its tree and with none, of a closed agent and
+    /// of a live one whose worktree is gone. Red where any of them leaves its sweep out (AgentService.Swept).
+    /// </summary>
+    /// <param name="verb">The verb and the way it writes.</param>
+    [Theory]
+    [InlineData("create, reading")]
+    [InlineData("create, another session")]
+    [InlineData("refresh")]
+    [InlineData("refresh, told by a step")]
+    [InlineData("rebase")]
+    [InlineData("fold")]
+    [InlineData("ready")]
+    [InlineData("delete, reading")]
+    [InlineData("delete, reading, its tree gone")]
+    [InlineData("delete, closed")]
+    [InlineData("delete, its worktree gone")]
+    public async Task EveryAgentVerbThatWrites_SweepsOnce_RightBeforeItsFirstWrite(string verb)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var agents = kit.Harness.AgentService;
+        var step = kit.Layout.StepDirectory("s1");
+        var record = OrchestratorLayout.ChildFile(step, 7);
+
+        // What the verb works on is made before the record is written: making an agent sweeps.
+        switch (verb)
+        {
+            case "create, another session" or "refresh" or "refresh, told by a step" or "rebase" or "fold":
+                var worktree = await kit.CreateAgentAsync("a1");
+
+                if (verb == "fold")
+                {
+                    OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+                }
+                else if (verb != "create, another session")
+                {
+                    OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmoved\n");
+                }
+
+                if (verb == "rebase")
+                {
+                    await kit.Harness.CommitAllAsync(kit.Main, "moved", Token);
+                }
+
+                break;
+
+            case "ready" or "delete, reading":
+                await kit.CreateReadingAgentAsync("a1");
+                break;
+
+            case "delete, reading, its tree gone":
+                await kit.CreateReadingAgentAsync("a1");
+                await GoneAsync();
+                break;
+
+            case "delete, closed":
+                _ = await kit.CreateAgentAsync("a1");
+                kit.Harness.OrchestrationStore.WriteAgent(kit.Layout, kit.Record("a1") with
+                {
+                    State = AgentStates.Closed,
+                    Abandoned = false,
+                    Closing = new AgentClosing { At = DateTimeOffset.UtcNow, Evidence = string.Empty, Stamp = "1:1", Held = [] },
+                });
+                var removed = await kit.Harness.WorktreeService.DeleteAsync(kit.Main, "o1/a1", force: false, deleteEvidence: true, discardUncommitted: true, cancellationToken: Token);
+                Assert.True(removed.Succeeded, removed.Outcome.Message);
+                break;
+
+            case "delete, its worktree gone":
+                _ = await kit.CreateAgentAsync("a1");
+                await GoneAsync();
+                break;
+        }
+
+        Directory.CreateDirectory(OrchestratorLayout.ChildrenDirectory(step));
+        File.WriteAllText(record, """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""");
+
+        var outcome = verb switch
+        {
+            "create, reading" => (await agents.CreateAsync(new AgentCreateRequest(kit.Main, OrchestrationKit.Orchestrator, "a1", "model-b", Empty: false, Session: null, ReadsOnly: true), Token)).Outcome,
+            "create, another session" => await agents.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", "model-b", empty: false, session: "another", Token),
+            "refresh" => await agents.RefreshAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", RefreshRequest.Under("docs"), apply: true, Token),
+            "refresh, told by a step" => (await agents.RefreshAsync(
+                new RefreshAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "a1", RefreshRequest.Under("docs"), Apply: true) { Told = new AgentOwnTold("s1", [], OrchestrationKit.Spelt) },
+                Token)).Outcome,
+            "rebase" => await agents.RebaseAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new RebaseRequest(), apply: true, Token),
+            "fold" => await agents.FoldAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), apply: true, Token),
+            "ready" => (await agents.ReadyAsync(new AgentReadyRequest(kit.Main, OrchestrationKit.Orchestrator, "a1"), Token)).Outcome,
+            "delete, its worktree gone" => await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), apply: true, discardUncommitted: true, Token),
+            _ => await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), apply: true, discardUncommitted: false, Token),
+        };
+
+        var named = verb switch
+        {
+            "create, reading" or "create, another session" => AgentService.CreateCommand,
+            "refresh" or "refresh, told by a step" => AgentService.RefreshCommand,
+            "rebase" => AgentService.RebaseCommand,
+            "fold" => AgentService.FoldCommand,
+            "ready" => AgentService.ReadyLine,
+            _ => AgentService.DeleteCommand,
+        };
+        var warning = $"{named}: WARN - '{record}' is the record of a step's child's session or process group, and does not read as one: "
+            + "its session is 0, and a session is a process's id. It was left as it is, and nothing it names was ended.";
+
+        Assert.True(outcome.Succeeded, OrchestrationKit.Describe(outcome));
+        Assert.Equal([warning], Lines(kit.Harness.StandardError).Where(line => line.Contains($"'{record}'", StringComparison.Ordinal)));
+        Assert.True(File.Exists(record));
+
+        // The tree goes by hand, as one deleted outside the tool: forced, for it is a live agent's.
+        async Task GoneAsync()
+        {
+            var gone = await kit.Harness.WorktreeService.DeleteAsync(kit.Main, "o1/a1", force: true, deleteEvidence: true, cancellationToken: Token);
+            Assert.True(gone.Succeeded, gone.Outcome.Message);
+        }
+    }
+
+    /// <summary>
+    /// Every agent command sweeps by the one entry order - once every refusal it gives has passed, right before its first
+    /// write - so a refused one ends nothing and removes no record, as its "Nothing was changed." says: create-agent at its
+    /// limit, run again for another model, and over a name too long for a worktree's; each agent command over an agent the
+    /// orchestrator does not have; and delete-agent of an agent that only reads whose tree delete-worktree keeps - here for
+    /// a commit made in it that nothing else holds - which ends in delete-worktree's own refusal (13), its words first and
+    /// the tree still there after them, the agent live (AgentService.StoppedBy). The step's
+    /// record a sweep would have said and left is neither said nor touched. Red where an agent command sweeps as it begins
+    /// (AgentService.OrchestratorAsync), or before a refusal of its own - the tree's removal before delete-worktree's checks
+    /// (WorktreeService.DeleteAsync's taking).
+    /// </summary>
+    /// <param name="refusing">The command and what refuses it.</param>
+    [Theory]
+    [InlineData("create, at its limit")]
+    [InlineData("create, another model")]
+    [InlineData("create, a name too long")]
+    [InlineData(AgentService.SeedCommand)]
+    [InlineData(AgentService.RefreshCommand)]
+    [InlineData(AgentService.RebaseCommand)]
+    [InlineData(AgentService.FoldCommand)]
+    [InlineData(AgentService.DeleteCommand)]
+    [InlineData("delete, a reading agent's tree kept")]
+    public async Task AnAgentCommandRefused_SweepsNothing_AsItsNothingWasChangedSays(string refusing)
+    {
+        using var temp = new TempDirectory();
+        var settings = new WorktreeSettings
+        {
+            Root = OrchestrationKit.Settings.Root,
+            PathBudgetReserve = OrchestrationKit.Settings.PathBudgetReserve,
+            PathBudgetMargin = OrchestrationKit.Settings.PathBudgetMargin,
+            EvidenceRoots = OrchestrationKit.Settings.EvidenceRoots,
+            MaxNameLength = 8,
+        };
+        var kit = await OrchestrationKit.PrepareAsync(temp, parallel: 1, settings: settings);
+        var step = kit.Layout.StepDirectory("s1");
+        var record = OrchestratorLayout.ChildFile(step, 7);
+        var agents = kit.Harness.AgentService;
+        const string TooLong = "toolongname";
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        // The agent the refusal is over is made before the record is written: its own making sweeps.
+        if (refusing is "create, at its limit" or "create, another model")
+        {
+            _ = await kit.CreateAgentAsync("a1");
+        }
+        else if (refusing == "delete, a reading agent's tree kept")
+        {
+            await kit.CreateReadingAgentAsync("a1");
+            await kit.GitAsync(kit.Worktree("a1"), "commit", "--quiet", "--allow-empty", "-m", "nothing else holds it");
+        }
+
+        // What delete-worktree itself answers of the reading agent's tree, in its own words, asked before the deletion.
+        var own = refusing == "delete, a reading agent's tree kept"
+            ? (await kit.Harness.WorktreeService.MeasureDeletionAsync(kit.Main, "o1/a1", deleteEvidence: true, discardUncommitted: true, asItsAgent: true, Token))
+            : null;
+
+        Directory.CreateDirectory(OrchestratorLayout.ChildrenDirectory(step));
+        File.WriteAllText(record, kept);
+
+        var outcome = refusing switch
+        {
+            "create, at its limit" => await agents.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "a2", "model-b", empty: false, session: null, Token),
+            "create, another model" => await agents.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", "model-z", empty: false, session: null, Token),
+            "create, a name too long" => await agents.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, TooLong, "model-b", empty: false, session: null, Token),
+            AgentService.SeedCommand => await agents.SeedAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", empty: false, force: false, Token),
+            AgentService.RefreshCommand => await agents.RefreshAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new RefreshRequest(), apply: true, Token),
+            AgentService.RebaseCommand => await agents.RebaseAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new RebaseRequest(), apply: true, Token),
+            AgentService.FoldCommand => await agents.FoldAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new FoldAllowances(), apply: true, Token),
+            AgentService.DeleteCommand => await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, "nobody", new FoldAllowances(), apply: true, discardUncommitted: true, Token),
+            "delete, a reading agent's tree kept" => await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), apply: true, discardUncommitted: false, Token),
+            _ => throw new ArgumentOutOfRangeException(nameof(refusing), refusing, "Not a refusal of an agent command."),
+        };
+
+        Assert.Equal(
+            refusing switch
+            {
+                "create, at its limit" => (HarnessExit.Refused,
+                    $"Orchestrator 'o1' already has {ReportText.Counted(1, "open agent")}, its limit: a1. Delete one with {OrchestrationReports.DeleteAgentLine("o1", "<agent>")}, "
+                    + $"or raise the limit with {OrchestrationReports.Line(OrchestratorService.CreateCommand, "o1", "--model", "model-a", "--parallel", "<n>")}. Nothing was created."),
+                "create, another model" => (HarnessExit.Refused,
+                    $"Agent 'a1' of 'o1' exists, created for model 'model-b'. Run again, create-agent records only a session (--session); "
+                    + $"{OrchestrationReports.Line(AgentService.SeedCommand, "o1", "a1")} seeds it again. Nothing was changed."),
+                "create, a name too long" => (HarnessExit.UsageError,
+                    $"'{TooLong}' is {TooLong.Length} characters; the limit is 8, which worktrees.maxNameLength in config.json sets. Without it, a name is held to the path "
+                    + $"budget alone, which keeps every build path under the Windows {HostPlatform.WindowsMaxPath} character limit."),
+                "delete, a reading agent's tree kept" => (HarnessExit.Refused,
+                    $"Agent 'a1' of 'o1' is not deleted yet: {WorktreeService.DeleteCommand} did not finish: {own?.Message.TrimEnd('.')}; its tree '{kit.Worktree("a1")}' is still there. "
+                    + $"Deal with what is named, then run {OrchestrationReports.DeleteAgentLine("o1", "a1")} again."),
+                _ => (HarnessExit.Refused, "Orchestrator 'o1' has no agent named 'nobody'."),
+            },
+            (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+
+        // Refused, the reading agent is left as it was: live, its tree there.
+        if (refusing == "delete, a reading agent's tree kept")
+        {
+            Assert.StartsWith("Worktree 'o1/a1' was not deleted, because 1 commit", own!.Message, StringComparison.Ordinal);
+            Assert.Equal((AgentStates.Live, true), (kit.Record("a1").State, Directory.Exists(kit.Worktree("a1"))));
+        }
     }
 
     /// <summary>A deletion of an orchestrator with its evidence, as a theory names it beside the other commands.</summary>
     private const string DeleteWithEvidence = OrchestratorService.DeleteCommand + " --delete-evidence";
 
     /// <summary>
-    /// A command sweeps more than once - as it begins, and again at the act that decides on what a sweep keeps - and says
+    /// delete-orchestrator, create-orchestrator and list-orchestrator of every run sweep only once the reads that can fail or
+    /// refuse them have passed - the record's, the mark's of a deletion begun - so a refusal there changes nothing, as its
+    /// "Nothing was changed." says: over a record that does not read beside a mark, each fails in the record's own code
+    /// (13), and the sweep never ran - the step's record it would have said and left is neither said nor touched. Red where
+    /// the sweep runs before those reads (OrchestratorService.DeleteAsync, CreateAsync, ListAsync), which acts on the run
+    /// before the command refuses it.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    [Theory]
+    [InlineData(OrchestratorService.DeleteCommand)]
+    [InlineData(OrchestratorService.CreateCommand)]
+    [InlineData(OrchestratorService.ListCommand)]
+    public async Task ACommandRefusedAtItsRecordBesideAMark_SweepsNothing_AsItsNothingWasChangedSays(string command)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var step = kit.Layout.StepDirectory("s1");
+        var record = OrchestratorLayout.ChildFile(step, 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        Directory.CreateDirectory(OrchestratorLayout.ChildrenDirectory(step));
+        File.WriteAllText(record, kept);
+        kit.Harness.OrchestrationStore.MarkDeleting(kit.Layout, kit.Harness.OrchestrationStore.ReadOrchestrator(kit.Layout)!, deleteEvidence: false);
+        File.WriteAllText(kit.Layout.RecordFile, File.ReadAllText(kit.Layout.RecordFile).Replace("\"kind\": \"orchestrator\"", "\"kind\": \"other\"", StringComparison.Ordinal));
+        var orchestratorRecord = File.ReadAllText(kit.Layout.RecordFile);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => command switch
+        {
+            OrchestratorService.DeleteCommand => kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token),
+            OrchestratorService.CreateCommand => kit.Harness.OrchestratorService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "model-a", null, null, Token),
+            _ => kit.Harness.OrchestratorService.ListAsync(kit.Main, name: null, false, false, json: false, Token),
+        });
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.EndsWith(" Nothing was changed.", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+        Assert.Equal(orchestratorRecord, File.ReadAllText(kit.Layout.RecordFile));
+        Assert.True(File.Exists(kit.Layout.DeletionMarkFile));
+    }
+
+    /// <summary>
+    /// A run whose steps hold only the records of the sessions and groups their children led keeps no step file
+    /// --delete-evidence guards: the sweep reads those records, never evidence. delete-orchestrator deletes it without the
+    /// flag, and its line counts no step file - here over a record whose owner, this process, runs, which its sweep leaves
+    /// to it and which is not kept. Red where a step's children/ is counted among the files the run keeps
+    /// (OrchestratorService.StepFiles).
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseStepsHoldOnlyChildRecords_IsDeletedWithoutDeleteEvidence_CountingNoStepFile()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateReadingAgentAsync("a1");
+        var step = Path.Combine(kit.Layout.AgentStepsDirectory("a1"), "_s1");
+
+        kit.Harness.ChildSessions.For(step).Placed(NoProcess, "its start", TestHost.AssemblyProgram, group: true);
+
+        var outcome = await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token);
+
+        Assert.True(outcome.Succeeded, OrchestrationKit.Describe(outcome));
+        Assert.DoesNotContain(outcome.Details ?? [], line => line.Contains("step file", StringComparison.Ordinal));
+        Assert.False(Directory.Exists(kit.Layout.Directory));
+    }
+
+    /// <summary>
+    /// A record of a step's child its sweep would leave as it is - one that does not read as one, one whose owner is another
+    /// machine's, and on Windows, which ends no session or group, one whose owner here has gone - is read without acting
+    /// before any session is ended: without --delete-evidence the deletion is refused (13) naming it with what leaves it,
+    /// nothing said, ended or removed - the run, its record and the record kept; with the flag it goes with the run, and the
+    /// line names it. Elsewhere a record whose owner here has gone is ended by the sweep, and the run goes without the flag.
+    /// Red where delete-orchestrator deletes such a record without the flag (OrchestratorService.DeleteAsync,
+    /// ChildSessions.Leaving), or sweeps before it refuses.
+    /// </summary>
+    /// <param name="kind">What leaves the record.</param>
+    [Theory]
+    [InlineData("unreadable")]
+    [InlineData("another machine")]
+    [InlineData("its owner here gone")]
+    public async Task ADeletionOverARecordItsSweepLeaves_IsRefusedNamingIt_UnlessItsEvidenceGoesWithIt(string kind)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var step = kit.Layout.StepDirectory("s1");
+        var service = kit.Harness.OrchestratorService;
+        var record = OrchestratorLayout.ChildFile(step, kind == "its owner here gone" ? NoProcess : 7);
+
+        if (kind == "its owner here gone")
+        {
+            Writer(kit, laterStart: false).For(step).Placed(NoProcess, "its start", TestHost.AssemblyProgram, group: false);
+        }
+        else
+        {
+            Directory.CreateDirectory(OrchestratorLayout.ChildrenDirectory(step));
+            File.WriteAllText(record, kind == "unreadable"
+                ? """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }"""
+                : """{ "session": 7, "started": "1", "program": "p", "owner": { "machine": "another", "processId": 1 } }""");
+        }
+
+        var written = File.ReadAllText(record);
+        var orchestratorRecord = File.ReadAllText(kit.Layout.RecordFile);
+        var refused = await service.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token);
+
+        // Elsewhere than Windows a session whose owner here has gone is the sweep's to end: nothing is kept.
+        if (kind == "its owner here gone" && !OperatingSystem.IsWindows())
+        {
+            Assert.True(refused.Succeeded, OrchestrationKit.Describe(refused));
+            Assert.False(Directory.Exists(kit.Layout.Directory));
+            return;
+        }
+
+        var why = kind switch
+        {
+            "unreadable" => "does not read as one: its session is 0, and a session is a process's id",
+            "another machine" => "names its owner as pid 1 on another machine, which cannot be asked from here whether it still runs",
+            _ => $"names what its owner, gone since, left running, and session {NoProcess.ToString(CultureInfo.InvariantCulture)} cannot be ended on Windows, whose bound and contained "
+                + "children are held in a job that ends them with the process that held it, so none is ever left running for a sweep to end",
+        };
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"Orchestrator 'o1' was not deleted, because its steps keep {ReportText.Counted(1, "record")} of a step's child's session or process group that its sweep leaves untouched: "
+                + $"'{record}' {why}. Pass --delete-evidence to delete each with the orchestrator. Nothing was changed."),
+            (refused.ExitCode, refused.Message));
+        Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal((written, orchestratorRecord, false), (File.ReadAllText(record), File.ReadAllText(kit.Layout.RecordFile), File.Exists(kit.Layout.DeletionMarkFile)));
+
+        var deleted = await service.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: true, Token);
+
+        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
+        Assert.Contains($"and {ReportText.Counted(1, "record")} of a step's child's session or process group its sweep left untouched: '{record}'", deleted.Details ?? []);
+        Assert.False(Directory.Exists(kit.Layout.Directory));
+    }
+
+    /// <summary>
+    /// The one entry order of a command that sweeps: every refusal it gives is returned before its sweep, so a refused one
+    /// ends nothing and removes no record, as its "Nothing was changed." says - create-orchestrator over a name being
+    /// deleted, one that must be new, another model and a directory under the worktrees root holding files; list-orchestrator
+    /// of a run being deleted by name; delete-orchestrator over an open agent, kept evidence and its graph in use. The step's
+    /// record a sweep would have said and left is neither said nor touched. Red where any of them sweeps before it refuses
+    /// (OrchestratorService.CreateAsync, ListAsync, DeleteAsync).
+    /// </summary>
+    /// <param name="refusing">The command and what refuses it.</param>
+    [Theory]
+    [InlineData("create, being deleted")]
+    [InlineData("create, must be new")]
+    [InlineData("create, another model")]
+    [InlineData("create, worktrees directory")]
+    [InlineData("list, being deleted")]
+    [InlineData("delete, open agent")]
+    [InlineData("delete, kept evidence")]
+    [InlineData("delete, graph in use")]
+    public async Task ACommandRefusedAfterItsRecord_SweepsNothing_AsItsNothingWasChangedSays(string refusing)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var store = kit.Harness.OrchestrationStore;
+        var other = OrchestratorLayout.Of(new Core.Repository.HarnessLayout(kit.Main, kit.Main), "o2");
+        var step = (refusing == "create, worktrees directory" ? other : kit.Layout).StepDirectory("s1");
+        var record = OrchestratorLayout.ChildFile(step, 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        // What a deletion is refused over is made before the step's record is written: making an agent sweeps, as every
+        // agent command does right before its first write, and would say the record before the deletion is asked.
+        if (refusing == "delete, open agent")
+        {
+            _ = await kit.CreateAgentAsync("a1");
+        }
+        else if (refusing == "delete, kept evidence")
+        {
+            await kit.CreateReadingAgentAsync("a1");
+            var evidence = Path.Combine(kit.Layout.EvidenceDirectory("a1"), "k");
+
+            Directory.CreateDirectory(evidence);
+            File.WriteAllText(Path.Combine(evidence, "e.txt"), "kept");
+        }
+
+        Directory.CreateDirectory(OrchestratorLayout.ChildrenDirectory(step));
+        File.WriteAllText(record, kept);
+
+        var (outcome, expected) = refusing switch
+        {
+            "create, being deleted" => await BeingDeletedAsync(() => kit.Harness.OrchestratorService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "model-a", null, null, Token), " Nothing was changed."),
+            "create, must be new" => (
+                (await ((IOrchestratorService)kit.Harness.OrchestratorService).CreateAsync(new OrchestratorCreateRequest(kit.Main, OrchestrationKit.Orchestrator, "model-a", Parallel: null, Session: null, MustBeNew: true), Token)).Outcome,
+                $"run 'o1' exists - '{kit.Layout.RecordFile}' is its record; --run names a new run, and resume-orchestrator o1 goes on with that one. Nothing was changed."),
+            "create, another model" => (
+                await kit.Harness.OrchestratorService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "model-z", null, null, Token),
+                "Orchestrator 'o1' was created for model 'model-a', not 'model-z'. Run again with --model model-a, which changes only its limit and its session. Nothing was changed."),
+            "create, worktrees directory" => await GroupHeldAsync(),
+            "list, being deleted" => await BeingDeletedAsync(() => kit.Harness.OrchestratorService.ListAsync(kit.Main, OrchestrationKit.Orchestrator, false, false, json: false, Token), string.Empty),
+            "delete, open agent" => await OpenAgentAsync(),
+            "delete, kept evidence" => await KeptEvidenceAsync(),
+            "delete, graph in use" => await GraphReadAsync(),
+            _ => throw new ArgumentOutOfRangeException(nameof(refusing), refusing, "Not a refusal of a command that sweeps."),
+        };
+
+        Assert.Equal((HarnessExit.Refused, expected), (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+
+        async Task<(CommandOutcome, string)> BeingDeletedAsync(Func<Task<CommandOutcome>> command, string then)
+        {
+            store.MarkDeleting(kit.Layout, store.ReadOrchestrator(kit.Layout)!, deleteEvidence: false);
+            return (await command(), OrchestrationReports.BeingDeleted("o1") + then);
+        }
+
+        async Task<(CommandOutcome, string)> GroupHeldAsync()
+        {
+            var group = WorktreeAddress.Plain("o2").PathUnder(Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+
+            Directory.CreateDirectory(group);
+            File.WriteAllText(Path.Combine(group, "notes.txt"), "kept");
+
+            return (
+                await kit.Harness.OrchestratorService.CreateAsync(kit.Main, "o2", "model-a", null, null, Token),
+                $"'{group}' is a directory holding files no orchestrator made, and an orchestrator's agents' worktrees are made there: "
+                    + "delete it, or name the orchestrator otherwise. Nothing was created.");
+        }
+
+        async Task<(CommandOutcome, string)> OpenAgentAsync()
+        {
+            return (
+                await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token),
+                $"Orchestrator 'o1' was not deleted: its agent(s) 'a1' are not deleted yet. Delete each with {OrchestrationReports.DeleteAgentLine("o1", "<agent>")}. Nothing was changed.");
+        }
+
+        async Task<(CommandOutcome, string)> KeptEvidenceAsync()
+        {
+            return (
+                await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token),
+                $"Orchestrator 'o1' was not deleted, because it keeps {ReportText.Listed([ReportText.Counted(1, "evidence file"), ReportText.Counted(0, "transcript file")], "and")} "
+                    + "of its agents 'a1'. Copy out what you need, or pass --delete-evidence to delete them with it. Nothing was changed.");
+        }
+
+        async Task<(CommandOutcome, string)> GraphReadAsync()
+        {
+            using var reading = store.BeginGraphSyncs(kit.Layout);
+
+            return (
+                await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token),
+                $"Orchestrator 'o1' was not deleted: another command reads its codebase graph in '{kit.Layout.GraphDirectory}'. Run this again once that has ended. Nothing was changed.");
+        }
+    }
+
+    /// <summary>
+    /// list-orchestrator sweeps only once every run it lists is read whole - its record, its state, its owner, its agents,
+    /// their worktrees, its questions and its updates - so a listing one of those reads refuses ends nothing and removes no
+    /// record, as its "Nothing was changed." says: by name and over every run, a run whose state does not read refuses the
+    /// listing (13) and the step's record a sweep would have said and left is neither said nor touched. Red where the
+    /// listing sweeps before it reads each run's state (OrchestratorService.ListAsync).
+    /// </summary>
+    /// <param name="byName">Whether the run is listed by its name, rather than with every run.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AListingOverAStateThatDoesNotRead_SweepsNothing_AsItsNothingWasChangedSays(bool byName)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var record = OrchestratorLayout.ChildFile(kit.Layout.StepDirectory("s1"), 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, kept);
+        File.WriteAllText(kit.Layout.FlowFile, "{ not a state");
+
+        var why = Assert.Throws<HarnessException>(() => kit.Harness.OrchestrationStore.ReadFlow(kit.Layout)).Message;
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.Harness.OrchestratorService.ListAsync(kit.Main, byName ? OrchestrationKit.Orchestrator : null, false, false, json: false, Token));
+
+        Assert.Equal((HarnessExit.Refused, why), (refused.ExitCode, refused.Message));
+        Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+    }
+
+    /// <summary>
+    /// list-orchestrator over every run sweeps only the runs it lists, once each is read and looked at: one being deleted is
+    /// passed over and never swept - its step's record neither said nor touched - while a run that stands has its record
+    /// said, in the listing's name. Red where the listing sweeps every run before it reads them (OrchestratorService.ListAsync).
+    /// </summary>
+    [Fact]
+    public async Task AListingOfEveryRun_SweepsOnlyTheRunsItLists()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var store = kit.Harness.OrchestrationStore;
+        var other = OrchestratorLayout.Of(new Core.Repository.HarnessLayout(kit.Main, kit.Main), "o2");
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        var created = await kit.Harness.OrchestratorService.CreateAsync(kit.Main, "o2", "model-a", null, null, Token);
+        Assert.True(created.Succeeded, OrchestrationKit.Describe(created));
+
+        var going = OrchestratorLayout.ChildFile(kit.Layout.StepDirectory("s1"), 7);
+        var standing = OrchestratorLayout.ChildFile(other.StepDirectory("s1"), 7);
+
+        foreach (var record in new[] { going, standing })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+            File.WriteAllText(record, kept);
+        }
+
+        store.MarkDeleting(kit.Layout, store.ReadOrchestrator(kit.Layout)!, deleteEvidence: false);
+
+        var listed = await kit.Harness.OrchestratorService.ListAsync(kit.Main, name: null, false, false, json: false, Token);
+        var warning = $"{OrchestratorService.ListCommand}: WARN - '{standing}' is the record of a step's child's session or process group, and does not read as one: "
+            + "its session is 0, and a session is a process's id. It was left as it is, and nothing it names was ended.";
+
+        Assert.True(listed.Succeeded, OrchestrationKit.Describe(listed));
+        Assert.Equal([warning], Lines(kit.Harness.StandardError).Where(line => line.Contains("WARN - ", StringComparison.Ordinal)));
+        Assert.Equal((kept, kept), (File.ReadAllText(going), File.ReadAllText(standing)));
+    }
+
+    /// <summary>
+    /// A record delete-orchestrator's sweep cannot remove is said to go with the orchestrator's directory when the deletion
+    /// removes it - never left for "the next command over" a run the deletion takes away - and it does go with it; a
+    /// sweep by any other command over the same record still says the next command over the run removes it. The record is
+    /// one whose leader's id another process has been given since its starter went, so nothing is ended or signalled on
+    /// any system. Red where the deletion sweeps by the plain sweep (OrchestratorService.DeleteAsync's Swept,
+    /// ChildSessions.SweepDeletingAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARecordTheDeletionsSweepCannotRemove_IsSaidToGoWithTheDirectory_NeverLeftForANextCommand()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var step = kit.Layout.StepDirectory("s1");
+        var identity = new ProcessIdentity(new HostPlatform());
+
+        // Its leader's id is this process's, under a start this process never had: given to another since it ended.
+        Records(new Gone(identity, laterStart: false), TextWriter.Null).For(step).Placed(Environment.ProcessId, started: "a start", TestHost.AssemblyProgram, group: false);
+        var record = OrchestratorLayout.ChildFile(step, Environment.ProcessId);
+        var harness = kit.Harness;
+        ChildSessions Unremoving(TextWriter said) => new(
+            new Unremovable(harness.FileSystem),
+            harness.Identity,
+            new LeftSessions(harness.Platform, new WithheldTable()),
+            new ConsoleHarnessOutput(said, said, verbose: false),
+            new EndedChildSessions());
+        var listed = new StringWriter();
+
+        _ = await Unremoving(listed).SweepAsync(kit.Layout, SweepCommand).WaitAsync(LongBound, Token);
+
+        var deleting = new StringWriter();
+        var deleted = await new OrchestratorService(harness.ContextLoader, harness.GitClient, harness.FileSystem, harness.Platform, harness.Output, harness.WorktreeService, harness.HostCopies, harness.OrchestrationStore, harness.OrchestrationLog, Unremoving(deleting), harness.Identity, TimeProvider.System)
+            .DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token);
+
+        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
+        Assert.Equal(
+            [$"{SweepCommand}: WARN - '{record}', {ChildSessions.RecordKind}, could not be removed: {Unremovable.Why}. The next command over '{OrchestrationKit.Orchestrator}' removes it."],
+            Lines(listed).Where(line => line.Length > 0));
+        Assert.Equal(
+            [
+                $"{OrchestratorService.DeleteCommand}: WARN - '{record}', {ChildSessions.RecordKind}, could not be removed: {Unremovable.Why}. It goes with the directory of "
+                    + $"'{OrchestrationKit.Orchestrator}' when {OrchestratorService.DeleteCommand} removes it.",
+            ],
+            Lines(deleting).Where(line => line.Length > 0));
+        Assert.False(Directory.Exists(kit.Layout.Directory), $"the orchestrator's directory is still at '{kit.Layout.Directory}'");
+    }
+
+    /// <summary>
+    /// A record delete-orchestrator's sweep cannot remove is said as what holds however the deletion then ends: where its
+    /// mark cannot be written, or its removal stops part way, the deletion ends incomplete (21) and the line still holds -
+    /// the record goes with the directory when the deletion, run again, removes it; where the same sweep keeps a record
+    /// because its session holds this very process, the deletion is refused (13), the run stands, and the record is said to
+    /// wait for the next command over the run, the directory kept - but over a deletion begun before, its mark down, which
+    /// every other command refuses as being deleted before it sweeps, the record is said to go with the directory when the
+    /// deletion, run again from outside, removes it - and the refusal says what the sweep did first: the session of the
+    /// record it could not remove, ended. The record that cannot be removed is one whose leader's
+    /// id another process has been given since its starter went - or, beside the held one, a leader that is no process - so
+    /// nothing is signalled; the held one is Linux's and macOS's, where a sweep ends sessions. Red where the deletion's
+    /// sweep says the record goes with a directory the deletion is refused over (ChildSessions.SweepAsync, Unremoved.Of), or
+    /// says the directory is removed next whatever the removal then meets, or waits for a next command over a run whose mark
+    /// is down (ChildSessions.SweepDeletingAsync).
+    /// </summary>
+    /// <param name="end">How the deletion ends: its mark unwritten, its removal stopped, or refused over a record held here - first, or over its mark down.</param>
+    [Theory]
+    [InlineData("unmarked")]
+    [InlineData("stopped")]
+    [InlineData("held")]
+    [InlineData("held over its mark")]
+    public async Task ARecordTheDeletionsSweepCannotRemove_IsSaidAsWhatHolds_HoweverTheDeletionThenEnds(string end)
+    {
+        Assert.SkipWhen(end.StartsWith("held", StringComparison.Ordinal) && OperatingSystem.IsWindows(), "nothing there ends a recorded session, so no sweep keeps one that holds this process: ADeletionFromInsideASessionItsSweepKept_IsRefused_TheRecordAndTheOrchestratorKept is the others'.");
+
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var step = kit.Layout.StepDirectory("s1");
+        var harness = kit.Harness;
+        var here = Environment.ProcessId;
+        var heldHere = end.StartsWith("held", StringComparison.Ordinal);
+        var leader = heldHere ? NoProcess : here;
+
+        // Its leader's id this process's under a start it never had - given to another since - or, beside the record held
+        // here, which takes this process's id, a leader that is no process at all.
+        Records(new Gone(new ProcessIdentity(new HostPlatform()), laterStart: false), TextWriter.Null).For(step).Placed(leader, started: "a start", TestHost.AssemblyProgram, group: false);
+        var record = OrchestratorLayout.ChildFile(step, leader);
+        var held = OrchestratorLayout.ChildFile(step, here);
+
+        if (heldHere)
+        {
+            // The session this very process is in, its leader this process as it started, left by a process of a step that has
+            // gone: the sweep would end it, and keeps it.
+            File.WriteAllText(held, new JsonObject
+            {
+                ["session"] = here,
+                ["started"] = harness.Identity.StampOf(here),
+                ["program"] = "p",
+                ["owner"] = new JsonObject { ["machine"] = harness.Identity.CurrentMachine, ["processId"] = NoProcess - 1 },
+            }.ToJsonString());
+        }
+
+        if (end == "held over its mark")
+        {
+            harness.OrchestrationStore.MarkDeleting(kit.Layout, harness.OrchestrationStore.ReadOrchestrator(kit.Layout)!, deleteEvidence: false);
+        }
+
+        Core.FileSystem.IFileSystem files = end switch
+        {
+            "unmarked" => new OrchestratorServiceTests.UnwritableMark(harness.FileSystem, kit.Layout.DeletionMarkFile),
+            "stopped" => new UndeletableFile(harness.FileSystem, kit.Layout.RecordFile),
+            _ => harness.FileSystem,
+        };
+        var deleting = new StringWriter();
+        var sessions = new ChildSessions(new Unremovable(harness.FileSystem), harness.Identity, new LeftSessions(harness.Platform, new WithheldTable()), new ConsoleHarnessOutput(deleting, deleting, verbose: false), new EndedChildSessions());
+
+        var outcome = await new OrchestratorService(harness.ContextLoader, harness.GitClient, files, harness.Platform, harness.Output, harness.WorktreeService, harness.HostCopies, new OrchestrationStore(files, harness.Output), harness.OrchestrationLog, sessions, harness.Identity, TimeProvider.System)
+            .DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token);
+
+        var finishing = $"Its record is kept, so 'dssharness {OrchestratorService.DeleteCommand} {OrchestrationKit.Orchestrator}' run again finishes it.";
+        Assert.Equal(
+            end switch
+            {
+                "unmarked" => (HarnessExit.Incomplete, $"Orchestrator '{OrchestrationKit.Orchestrator}' is not deleted yet: {OrchestratorServiceTests.UnwritableMark.Why} {finishing}"),
+                "stopped" => (HarnessExit.Incomplete, $"Orchestrator '{OrchestrationKit.Orchestrator}' is not deleted yet: Access to the path is denied. {finishing}"),
+                _ => (HarnessExit.Refused, $"Orchestrator '{OrchestrationKit.Orchestrator}' was not deleted: '{held}' records session {here}, which holds this very process (pid {here}), "
+                    + $"and its record would go with the orchestrator, leaving what it holds running with nothing left to end it. Run {OrchestratorService.DeleteCommand} "
+                    + $"from outside it. Nothing was changed but what its sweep did first: it ended session {NoProcess}."),
+            },
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"{OrchestratorService.DeleteCommand}: WARN - '{record}', {ChildSessions.RecordKind}, could not be removed: {Unremovable.Why}. "
+                    + (end == "held"
+                        ? $"The next command over '{OrchestrationKit.Orchestrator}' removes it."
+                        : $"It goes with the directory of '{OrchestrationKit.Orchestrator}' when {OrchestratorService.DeleteCommand} removes it."),
+            ],
+            Lines(deleting).Where(line => line.Contains($"'{record}'", StringComparison.Ordinal)));
+
+        // The run stands, its record kept: the record the sweep could not remove is there for the next command over it -
+        // the deletion run again among them - but where the removal took the step's directory before it stopped.
+        Assert.True(File.Exists(kit.Layout.RecordFile), $"the run's record went: '{kit.Layout.RecordFile}'");
+        Assert.Equal(end != "stopped", File.Exists(record));
+    }
+
+    /// <summary>
+    /// A sweep answers each record it removed - here a session's a gone owner left, ended - so a refusal after it says what
+    /// it changed (ChildSweep.Refusal); a second sweep of the operation, the record gone, removes nothing more and answers
+    /// the first's still, so a refusal after it says what the command changed. Linux's and macOS's, where a sweep
+    /// ends sessions; nothing is signalled, the session the record names being no process's. Red where a sweep answers no
+    /// record it removed (ChildSessions.SweepAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARecordASweepRemoves_IsAnsweredAsRemoved()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing there ends a recorded session: a record found is said and left, which ARecordFoundOnWindows_IsSaidAndLeft holds.");
+
+        using var temp = new TempDirectory();
+        var orchestrator = new OrchestratorLayout("o1", temp.Combine("o1"));
+        var step = orchestrator.StepDirectory("s1");
+        var platform = new HostPlatform();
+        var identity = new ProcessIdentity(platform);
+
+        Records(new Gone(identity, laterStart: false), TextWriter.Null).For(step).Placed(NoProcess, started: "a start", TestHost.AssemblyProgram, group: false);
+
+        var left = OrchestratorLayout.ChildFile(step, NoProcess);
+        var sessions = new ChildSessions(
+            new Core.FileSystem.PhysicalFileSystem(FilePermissionsFactory.Create()),
+            identity,
+            new LeftSessions(platform, new WithheldTable()),
+            new ConsoleHarnessOutput(TextWriter.Null, TextWriter.Null, verbose: false),
+            new EndedChildSessions());
+
+        var first = await sessions.SweepAsync(orchestrator, SweepCommand).WaitAsync(LongBound, Token);
+        var second = await sessions.SweepAsync(orchestrator, SweepCommand).WaitAsync(LongBound, Token);
+
+        Assert.Equal([left], first.Operation.Removed);
+        Assert.Equal(NoProcess, Assert.Single(first.Ended).Session);
+        Assert.Empty(second.Ended);
+        Assert.Equal([left], second.Operation.Removed);
+        Assert.Equal(NoProcess, Assert.Single(second.Operation.All).Session);
+        Assert.False(File.Exists(left), $"the record the sweep removed is there: '{left}'");
+    }
+
+    /// <summary>
+    /// A command may sweep more than once - an answer handed to a live engine, and again at the claim of the session it
+    /// becomes where that engine left the answer untaken - and says
     /// each thing its sweeps say of a record once: two sweeps of one operation over records each finds as before - one whose
     /// session's end could not read the process table, so its group was taken as ended and what it started outside the
     /// group was not reached, and whose record could not be removed; and one that does not read as one - say each line once
@@ -1246,21 +2222,24 @@ public sealed class ChildSessionsTests
         }
         else
         {
+            // The step keeps no record of its own here, so it is named by where it is kept (ChildSessions.StepOf).
             var session = new EndedChildSession(
                 "o1",
                 null,
-                "s1",
+                step,
                 NoProcess,
                 TestHost.AssemblyProgram,
                 Environment.ProcessId,
                 "the process table could not be read to end the contained child's session (the table is withheld): its group had already ended, and what it started outside the group was not reached",
                 Group: false);
 
+            // A record that could not be removed is said once the sweep has swept every record: what becomes of it hangs on
+            // whether the sweep keeps one that holds this very process (ChildSessions.Unremoved).
             Assert.Equal(
                 [
-                    $"{SweepCommand}: WARN - '{left}', {ChildSessions.RecordKind}, could not be removed: {Unremovable.Why}. The next command over 'o1' removes it.",
                     $"{SweepCommand}: {ChildSessions.Line(session)}",
                     unreadLine,
+                    $"{SweepCommand}: WARN - '{left}', {ChildSessions.RecordKind}, could not be removed: {Unremovable.Why}. The next command over 'o1' removes it.",
                 ],
                 Lines(said).Where(line => line.Length > 0));
             Assert.Equal([session], ended.All);
@@ -1273,7 +2252,7 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>The disk, but for a step's child's record, which it refuses to remove - as one held open, or under a directory this user may not write, is.</summary>
-    private sealed class Unremovable(Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
+    internal sealed class Unremovable(Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
     {
         /// <summary>Why a record is not removed.</summary>
         public const string Why = "the record is held open";
@@ -1343,6 +2322,48 @@ public sealed class ChildSessionsTests
     private static ProcessRunner ContainingRunner()
         => new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram);
 
+    /// <summary>
+    /// What the children an operation starts take is counted while they run, on every system, and kept once they have gone;
+    /// what another operation counts holds none of it.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnOperationsChildrenTake_IsCounted_AndNeverAnothers()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var mine = new ChildrenMemory();
+        using var others = new ChildrenMemory();
+        Task<ProcessResult> run;
+
+        Assert.Null(mine.Peak());
+
+        using (ChildrenMemory.Enter(others))
+        using (ChildrenMemory.Enter(mine))
+        {
+            run = ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token);
+        }
+
+        // A runtime of its own is megabytes, whichever way the system counts it.
+        const long Least = 1 << 20;
+
+        try
+        {
+            for (var since = Stopwatch.StartNew(); mine.Peak() is not >= Least;)
+            {
+                Assert.True(since.Elapsed < LongBound, $"counted {mine.Peak()} bytes");
+                Assert.False(run.IsCompleted);
+                await Task.Delay(20, Token);
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            _ = await Record.ExceptionAsync(() => run);
+        }
+
+        Assert.True(mine.Peak() >= Least);
+        Assert.Null(others.Peak());
+    }
+
     /// <summary>A child that says its id and sleeps for <paramref name="milliseconds"/>, named by the whole path of its program.</summary>
     private static ProcessRequest Sleeper(string milliseconds)
         => TestHost.ChildRequest("say-pid-and-sleep", milliseconds) with { FileName = TestHost.AssemblyProgram, Arguments = [milliseconds] };
@@ -1356,6 +2377,40 @@ public sealed class ChildSessionsTests
             stop);
 
         return (run, await said.Task.WaitAsync(LongBound, Token));
+    }
+
+    /// <summary>
+    /// The directory step <paramref name="name"/> of o1 - a step of the top, or of the group <paramref name="group"/> of
+    /// it, the run's or <paramref name="agent"/>'s - is kept in, with its own record there as the run writes it as the step
+    /// starts, and the group's in the run's own steps: under its key and linked in its record - the key it stands in and
+    /// its own mark - where it is <paramref name="keyed"/>, as a run this build begins keeps it, and under its dotted id
+    /// otherwise, as an earlier release's run does. A sweep names the step it ends a child of by those records, never by
+    /// its directory's name.
+    /// </summary>
+    private static string Started(OrchestrationKit kit, string name, string? agent = null, bool keyed = false, string? group = null)
+    {
+        var tree = new FlowInstanceTree(keyed: true);
+        string? parent = null;
+
+        if (group is not null)
+        {
+            parent = tree.Member(null, group, 1);
+            var held = kit.Layout.StepDirectory(parent);
+            Directory.CreateDirectory(held);
+            kit.Harness.OrchestrationStore.WriteStepRecord(
+                Path.Combine(held, OrchestratorLayout.StepRecordFileName),
+                new FlowStepRecord(parent, group, true, nameof(FlowInstanceState.Running), 1, 1, [], []) { Mark = group });
+        }
+
+        var instance = keyed ? tree.Member(parent, name, 1) : name;
+        var step = agent is null ? kit.Layout.StepDirectory(instance) : kit.Layout.AgentStepDirectory(agent, instance);
+        var record = new FlowStepRecord(instance, name, false, nameof(FlowInstanceState.Running), 1, 1, [], []) { Agent = agent };
+
+        Directory.CreateDirectory(step);
+        kit.Harness.OrchestrationStore.WriteStepRecord(
+            Path.Combine(step, OrchestratorLayout.StepRecordFileName),
+            keyed ? record with { Parent = parent, Mark = name } : record);
+        return step;
     }
 
     /// <summary>
@@ -1388,13 +2443,22 @@ public sealed class ChildSessionsTests
             services => services.GetRequiredService<IOrchestratorService>().ListAsync(kit.Main, OrchestrationKit.Orchestrator, false, false, json: true, Token),
             replace);
 
-    /// <summary>fold-agent --json's dry run of <paramref name="agent"/>, as the command line runs it.</summary>
-    private static Task<Answer> FoldAsync(OrchestrationKit kit, string agent)
+    /// <summary>fold-agent --json of <paramref name="agent"/> - its dry run unless <paramref name="apply"/> - as the command line runs it.</summary>
+    private static Task<Answer> FoldAsync(OrchestrationKit kit, string agent, bool apply = false)
         => CommandAsync(
             kit,
             AgentService.FoldCommand,
             (_, exitCode, summary) => OrchestrationReports.Stopped(exitCode, summary),
-            services => services.GetRequiredService<IAgentService>().FoldAsync(kit.Main, OrchestrationKit.Orchestrator, agent, new FoldAllowances(), apply: false, Token, json: true));
+            services => services.GetRequiredService<IAgentService>().FoldAsync(kit.Main, OrchestrationKit.Orchestrator, agent, new FoldAllowances(), apply, Token, json: true));
+
+    /// <summary>delete-agent --apply --json of <paramref name="agent"/>, as the command line runs it, over the services <paramref name="replace"/> leaves.</summary>
+    private static Task<Answer> DeleteAsync(OrchestrationKit kit, string agent, Action<IServiceCollection>? replace = null)
+        => CommandAsync(
+            kit,
+            AgentService.DeleteCommand,
+            (_, exitCode, summary) => OrchestrationReports.Stopped(exitCode, summary),
+            services => services.GetRequiredService<IAgentService>().DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, agent, new FoldAllowances(), apply: true, discardUncommitted: true, Token, json: true),
+            replace);
 
     /// <summary>refresh-agent --json's dry run of <paramref name="agent"/>, as the command line runs it.</summary>
     private static Task<Answer> RefreshAsync(OrchestrationKit kit, string agent)
@@ -1516,7 +2580,7 @@ public sealed class ChildSessionsTests
         public void Placed(int leader, string? started, string program, bool group)
         {
             Leader = LearnedProcess.Of(leader);
-            throw fault?.Invoke() ?? new IOException("the disk is full");
+            throw fault?.Invoke() ?? new IOException("the disk is full.");
         }
 
         public void Ended() => throw new InvalidOperationException("a record never written was taken back");
@@ -1531,6 +2595,8 @@ public sealed class ChildSessionsTests
         public int CurrentId => real.CurrentId;
 
         public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
 
         public string? Current => "a-start-no-process-had";
 

@@ -19,13 +19,16 @@ internal static class NpmTools
     /// <summary>The extensions of a configuration that is code, as Node and TypeScript load one.</summary>
     private static readonly string[] Code = ["js", "cjs", "mjs", "ts", "cts", "mts"];
 
-    /// <summary>The sections of <c>package.json</c> that hold a tool's configuration.</summary>
-    public static IReadOnlyList<string> Sections { get; } = ["babel", "jest", "mocha"];
+    /// <summary>
+    /// The sections of <c>package.json</c> that hold a runner's configuration, whose paths are read as what it loads
+    /// (<see cref="Loaded"/>): a tool's that names files by a reading of its own is read by that reading
+    /// (<see cref="ConfigExtends.PackageMembers"/>) - Babel's <c>babel</c> among them.
+    /// </summary>
+    public static IReadOnlyList<string> Sections { get; } = ["jest", "mocha"];
 
     /// <summary>
     /// The kind of the mark of what a runner's configuration has the runner load that its reading does not read - a value it
-    /// does not read, the rest of a file it stops reading - in code, JSON or YAML alike: each such mark a doubt of every change
-    /// below the file's projects (<see cref="ExtractDynamic.ProjectWide"/>), the sign of each of those languages' limit that
+    /// does not read, the rest of a file it stops reading - in code, JSON or YAML alike: the sign of each of those languages' limit that
     /// says it (<see cref="CodeGraphLimit.Signs"/>).
     /// </summary>
     internal const string RunnerLoad = "runner-load";
@@ -64,14 +67,25 @@ internal static class NpmTools
     /// The paths a tool tries <paramref name="text"/> as, a string of its configuration that may name a file it loads, the one
     /// rule of every configuration that says so: from <paramref name="from"/> - or from Jest's own root, where
     /// <see cref="RootDirectory"/> begins it - as Node looks for a module where it is written as one (<c>./</c>,
-    /// <c>../</c>, <c>&lt;rootDir&gt;/</c>), and as a file where only its extension says it is one; none where it names a
-    /// package's module - <c>jsdom</c>, <c>ts-jest/presets/default</c> - or is no path at all.
+    /// <c>../</c>, <c>&lt;rootDir&gt;/</c>), and as a file where only its extension says it is one; one written as a path of
+    /// the machine (<see cref="CodeGraphTreeRoot.IsAbsolute"/>) as that path alone, whatever directory the rest are from, as
+    /// Node looks for a module, its separators forward ones (jest-config 30.5.2: <c>replaceRootDirInPath</c> leaves it as it is
+    /// and <c>resolve</c> finds that module; vitest 3.0.0: <c>resolvePath</c> takes it as a module, else <c>resolve(root, path)</c>,
+    /// itself; mocha 11.7.0: <c>handleRequires</c> takes it by <c>path.resolve(mod)</c>); none where it names a package's module - <c>jsdom</c>,
+    /// <c>ts-jest/presets/default</c> - or is no path at all. Each is imported as a path is
+    /// (<see cref="CodeImportForms.OfPath"/>).
     /// </summary>
     /// <param name="text">The string, as the configuration holds it.</param>
     /// <param name="from">The directory its paths are from, from the configuration's own.</param>
     public static IReadOnlyList<string> Loaded(string text, string from)
     {
         ArgumentNullException.ThrowIfNull(text);
+
+        if (CodeGraphTreeRoot.IsAbsolute(text))
+        {
+            var machine = CodeGraphIds.Slashed(text);
+            return PackageManifest.IsPath(machine) ? [.. PackageManifest.Module(machine)] : [];
+        }
 
         var rooted = text.StartsWith(RootDirectory, StringComparison.Ordinal);
         var path = rooted ? text[RootDirectory.Length..] : text;
@@ -158,7 +172,8 @@ internal static class NpmTools
     /// workspace's project's own before none (vitest 3.0.0: <c>resolveConfig</c> resolves setupFiles and globalSetup by
     /// <c>resolvePath(file, resolved.root)</c>, its plugins take <c>test.root || root</c>, and a project's is joined to the
     /// workspace file's directory). Each is from the directory the run starts in, read as the configuration's own, as every path
-    /// of these readers is. None for the rest: Playwright names its global set-up and tear-down from the configuration's
+    /// of these readers is - so one a configuration merged into the run's gives is from the run's configuration's directory,
+    /// and only one joined to <c>__dirname</c> from its own file's (<see cref="ExtractRoot.Beside"/>). None for the rest: Playwright names its global set-up and tear-down from the configuration's
     /// directory (playwright 1.56.0: <c>resolveScript(s, configDir)</c>), Mocha what it requires from the directory the run
     /// starts in (mocha 12.0.3: <c>handleRequires</c>), and Cypress its support file from its project's, by its documentation.
     /// </summary>
@@ -185,14 +200,15 @@ internal static class NpmTools
     /// <c>&lt;rootDir&gt;</c>, the configuration's directory, what follows it from there, the directory itself where nothing does
     /// (jest-config's <c>replaceRootDirInPath</c>, by which it reads a project's <c>rootDir</c>); <see cref="RunnerRoot.NoneGiven"/>
     /// where it is blank, which each runner takes as none given; <see cref="RunnerRoot.Untold"/> where it is no string -
-    /// <see langword="null"/> - or one written from the root of a disk, which names no directory the tree's paths are from.
+    /// <see langword="null"/> - or one written from a root of the machine (<see cref="CodeGraphTreeRoot.IsRooted"/>), which names no
+    /// directory the tree's paths are from.
     /// </summary>
     /// <param name="text">The root's string; <see langword="null"/> where its value is none.</param>
     public static RunnerRoot Root(string? text)
         => text is null ? RunnerRoot.Untold
             : string.IsNullOrWhiteSpace(text) ? RunnerRoot.NoneGiven
             : text.StartsWith(RootDirectory[..^1], StringComparison.Ordinal) ? new RunnerRoot(text[(RootDirectory.Length - 1)..].TrimStart('/', '\\') is { Length: > 0 } rest ? rest : ".", false)
-            : text[0] is '/' or '\\' || (text.Length > 1 && text[1] == ':') ? RunnerRoot.Untold
+            : CodeGraphTreeRoot.IsRooted(text) ? RunnerRoot.Untold
             : new RunnerRoot(text, false);
 
     /// <summary>
@@ -373,6 +389,12 @@ internal static class NpmTools
 /// <param name="Unread">Whether it is one the reading cannot tell.</param>
 internal readonly record struct RunnerRoot(string? Directory, bool Unread)
 {
+    /// <summary>
+    /// Whether it is joined to the configuration's own directory - <c>path.resolve(__dirname, 'src')</c> - rather than written
+    /// alone, which a runner names from the directory the run starts in (<see cref="ExtractRoot.Beside"/>).
+    /// </summary>
+    public bool Beside { get; init; }
+
     /// <summary>A blank root: none given.</summary>
     public static RunnerRoot NoneGiven => default;
 

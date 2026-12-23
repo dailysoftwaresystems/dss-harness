@@ -1,0 +1,184 @@
+namespace DssHarness.Core.Codebase;
+
+/// <summary>
+/// Where the tree a link reads stands on the machine: what the machine's absolute path is read from, whatever names a file
+/// by one - an import (<see cref="CodeImportForms.Machine"/>), a project reference, a project's path mappings - the one
+/// owner of what such a path is, of what a path begun at a root of the machine rather than at a directory of the tree is,
+/// and of which file or folder of the tree an absolute path names - on a tree on a disk, a path one separator begins from
+/// that disk's root (<see cref="PathOf"/>). Every link and every read of a view is of a tree that stands somewhere, so each
+/// is given one - a root that names no absolute directory is refused as it is made. The file system there is asked how it
+/// compares paths only where such a path is read, once.
+/// </summary>
+public sealed class CodeGraphTreeRoot
+{
+    private readonly Lazy<StringComparer> _paths;
+    private readonly (string Start, List<string> Names) _tree;
+
+    /// <summary>A tree's root.</summary>
+    /// <param name="directory">The tree's root, absolute (<see cref="IsAbsolute"/>), with either separator.</param>
+    /// <param name="paths">How paths compare where the tree stands (<see cref="FileSystem.PathCase.Nearest"/>): asked once, where a path is read.</param>
+    /// <exception cref="ArgumentException"><paramref name="directory"/> is no absolute path: it stands nowhere.</exception>
+    public CodeGraphTreeRoot(string directory, Func<StringComparer> paths)
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        Directory = directory;
+        _paths = new Lazy<StringComparer>(paths);
+        _tree = Whole(directory) ?? throw new ArgumentException($"a tree's root is an absolute path, and '{directory}' is none", nameof(directory));
+    }
+
+    /// <summary>The tree's root, absolute, as it was given.</summary>
+    public string Directory { get; }
+
+    /// <summary>Whether <paramref name="one"/> and <paramref name="other"/> stand for one root: the same directory, written alike once each is made whole (<see cref="IsAbsolute"/>).</summary>
+    /// <param name="one">A root.</param>
+    /// <param name="other">Another.</param>
+    public static bool Same(CodeGraphTreeRoot one, CodeGraphTreeRoot other)
+    {
+        ArgumentNullException.ThrowIfNull(one);
+        ArgumentNullException.ThrowIfNull(other);
+
+        return string.Equals(one._tree.Start, other._tree.Start, StringComparison.Ordinal) && one._tree.Names.SequenceEqual(other._tree.Names, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="written"/> is an absolute path of the machine: one a separator begins, or a disk's letter, a
+    /// colon and a separator - either separator, either way.
+    /// </summary>
+    /// <param name="written">A path, as written.</param>
+    public static bool IsAbsolute(string written)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+
+        return Start(CodeGraphIds.Slashed(written)) is not null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="written"/> begins at a root of the machine rather than at a directory of the tree: an absolute
+    /// path (<see cref="IsAbsolute"/>), or one a disk begins (<see cref="IsOnDisk"/>) with no separator after its colon - a path
+    /// from that disk's own current directory, which no tree says. A path that is neither is read from a directory of the tree.
+    /// </summary>
+    /// <param name="written">A path, as written.</param>
+    public static bool IsRooted(string written)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+
+        return IsAbsolute(written) || IsOnDisk(written);
+    }
+
+    /// <summary>Whether a disk's letter and a colon begin <paramref name="written"/>, whatever follows them.</summary>
+    /// <param name="written">A path, as written.</param>
+    public static bool IsOnDisk(string written)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+
+        return written.Length > 1 && char.IsAsciiLetter(written[0]) && written[1] == ':';
+    }
+
+    /// <summary>
+    /// The path from the tree's root, with forward separators, of the file <paramref name="machine"/> names: an absolute path
+    /// of the machine (<see cref="IsAbsolute"/>), each <c>.</c> of it passed over and each <c>..</c> taking off the name before
+    /// it, none climbing above the machine's root, as a tool makes a path whole; its part the tree's root is compared as paths
+    /// compare where the tree stands - on a tree on a disk, a path one separator begins from that disk's root, one two begin a
+    /// network path outside it. None where it is no such path, the tree's root does not begin it, or it is the root itself.
+    /// </summary>
+    /// <param name="machine">The path, as an import holds it.</param>
+    public string? PathOf(string machine)
+    {
+        ArgumentNullException.ThrowIfNull(machine);
+
+        return Within(machine) is { Length: > 0 } path ? path : null;
+    }
+
+    /// <summary>
+    /// The path from the tree's root, with forward separators, of the folder <paramref name="machine"/> names, as
+    /// <see cref="PathOf"/> reads it: empty for the tree's root itself; none where it is no absolute path or the tree's root
+    /// does not begin it.
+    /// </summary>
+    /// <param name="machine">The path, as a file of the tree writes it.</param>
+    public string? FolderOf(string machine)
+    {
+        ArgumentNullException.ThrowIfNull(machine);
+
+        return Within(machine);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="written"/> is a network path - two separators, either, begin it (<c>//server/share</c>,
+    /// <c>\\server\share</c>) - which stands on no disk: outside a tree on one (<see cref="PathOf"/>), and to a browser or a
+    /// bundler an address on another host, never a file of the tree (the reading of a JavaScript specifier's form).
+    /// </summary>
+    /// <param name="written">The path, either separator.</param>
+    public static bool IsNetwork(string written) => written.Length > 1 && written[0] is '/' or '\\' && written[1] is '/' or '\\';
+
+    /// <summary>
+    /// The part after the tree's root of <paramref name="machine"/>, made whole, its names joined by forward separators -
+    /// empty where it is the root; none where it is no absolute path, or the root, compared as paths compare where the tree
+    /// stands, does not begin it. On a tree on a disk (<c>D:/</c>), a path one separator begins is from that disk's root, as
+    /// the programs that run there read it (Node's <c>path.win32.resolve</c>, Python's <c>ntpath.abspath</c>: <c>/x</c> from
+    /// a directory of <c>D:</c> is <c>D:\x</c>); one two separators begin is a network path (<c>//server/share</c>), never on
+    /// a disk, so outside such a tree as any other path outside it is. On a tree a separator begins, each is read as it is.
+    /// </summary>
+    private string? Within(string machine)
+    {
+        if (Whole(machine) is not { } named || named.Names.Count < _tree.Names.Count)
+        {
+            return null;
+        }
+
+        var paths = _paths.Value;
+        var start = named.Start == "/" && _tree.Start.Length > 1 && !IsNetwork(machine) ? _tree.Start : named.Start;
+
+        if (!paths.Equals(start, _tree.Start))
+        {
+            return null;
+        }
+
+        for (var at = 0; at < _tree.Names.Count; at++)
+        {
+            if (!paths.Equals(named.Names[at], _tree.Names[at]))
+            {
+                return null;
+            }
+        }
+
+        return string.Join('/', named.Names.Skip(_tree.Names.Count));
+    }
+
+    /// <summary>What begins <paramref name="forward"/>, a path with forward separators - a separator, or a disk's letter, a colon and a separator; null where it is no absolute path.</summary>
+    private static string? Start(string forward)
+        => forward.StartsWith('/') ? "/"
+            : forward.Length > 2 && char.IsAsciiLetter(forward[0]) && forward[1] == ':' && forward[2] == '/' ? forward[..3]
+            : null;
+
+    /// <summary>What begins <paramref name="path"/> (<see cref="Start"/>) and its names after it, made whole; null where it is no absolute path.</summary>
+    private static (string Start, List<string> Names)? Whole(string path)
+    {
+        var forward = CodeGraphIds.Slashed(path);
+
+        if (Start(forward) is not { } start)
+        {
+            return null;
+        }
+
+        var names = new List<string>();
+
+        foreach (var name in forward[start.Length..].Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name == "..")
+            {
+                if (names.Count > 0)
+                {
+                    names.RemoveAt(names.Count - 1);
+                }
+            }
+            else if (name != ".")
+            {
+                names.Add(name);
+            }
+        }
+
+        return (start, names);
+    }
+}

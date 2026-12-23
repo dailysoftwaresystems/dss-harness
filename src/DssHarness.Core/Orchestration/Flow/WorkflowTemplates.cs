@@ -1,4 +1,5 @@
 using System.Reflection;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
@@ -66,6 +67,12 @@ public static class WorkflowTemplates
     /// <summary>The name of the schema the report analyst's answer is held to.</summary>
     public const string AnalystSchema = "analysis";
 
+    /// <summary>The name of the agent this tool's own reader of a project's build outputs runs as (<see cref="BuildOutputsReader"/>).</summary>
+    public const string OutputsAgent = "outputs-reader";
+
+    /// <summary>The name of the prompt that reader is asked with.</summary>
+    public const string OutputsPrompt = "outputs";
+
     /// <summary>
     /// The prefix every embedded file of a shipped workflow carries, exactly as the build embeds it: each workflow's own
     /// directory tree under one root, kept with the separators of the machine that built it.
@@ -76,7 +83,7 @@ public static class WorkflowTemplates
     /// The embedded set, read once: each file's text, by the name of its workflow and its path in that workflow's
     /// directory, spelt with '/' whatever separator the machine that built this assembly used.
     /// </summary>
-    private static readonly Lazy<IReadOnlyDictionary<string, string>> Embedded = new(ReadEmbedded);
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> Embedded = Work.Once(ReadEmbedded);
 
     /// <summary>
     /// Each file of the implementation workflow that is another of its files under a second path, by that path: a schema
@@ -101,7 +108,7 @@ public static class WorkflowTemplates
         "priority", "triage", "plan", "replan", "plan-update", "plan-audit", "item-audit",
         "anchors", "deferrals", "handoff",
         "self-audit", "pr-body",
-        "diagnose", "rediagnose", "redirect", "pre-existing",
+        "diagnose", "rediagnose", "redirect", "pre-existing", "fix-plan",
         "recommend", "status", "ask",
     ];
 
@@ -109,13 +116,13 @@ public static class WorkflowTemplates
     private static IReadOnlyList<string> Schemas =>
     [
         "priority", "triage", "plan", "plan-audit",
-        "self-audit", "summary", "diagnosis", "pre-existing",
+        "self-audit", "summary", "diagnosis", "pre-existing", "fix-plan",
     ];
 
     /// <summary>
     /// The files this build embeds as its own, apart from the workflow's: the report analyst's agent, prompt and
-    /// schema, read from the build alone (<see cref="TextOf"/>) wherever the analyst runs, never a repository's - so
-    /// an analysis of one repository's run is the same analyst every repository's gets, and a copy in a repository is
+    /// schema, and the agent and prompt of the reader of a project's build outputs, read from the build alone
+    /// (<see cref="TextOf"/>) wherever either runs, never a repository's - so each is the same for every repository, and a copy in a repository is
     /// never read. Embedded beside the workflow's files, but not one of them: <see cref="Files"/> is what a workflow's
     /// definition names, and no export writes them, no init gives them back.
     /// </summary>
@@ -124,6 +131,8 @@ public static class WorkflowTemplates
         $"agents/{AnalystAgent}.md",
         $"prompts/{AnalystPrompt}.md",
         $"schemas/{AnalystSchema}.schema.json",
+        $"agents/{OutputsAgent}.md",
+        $"prompts/{OutputsPrompt}.md",
     ];
 
     /// <summary>
@@ -254,7 +263,7 @@ public static class WorkflowTemplates
         => string.Equals(workflow, ShippedWorkflowName, StringComparison.Ordinal) ? Files : FilesOfShardTests.Value;
 
     /// <summary>The files of the workflow that builds a way to run a leg's tests in shards: those its definition names, read once.</summary>
-    private static readonly Lazy<IReadOnlyList<string>> FilesOfShardTests = new(() =>
+    private static readonly Lazy<IReadOnlyList<string>> FilesOfShardTests = Work.Once<IReadOnlyList<string>>(() =>
     [
         .. WorkflowFiles.AllUnder(ShippedDefinition(UnshardedLegs.Workflow), file => TextOf(file, UnshardedLegs.Workflow)).Files,
         $"{UnshardedLegs.Workflow}{HarnessLayout.WorkflowFileExtension}",
@@ -271,7 +280,7 @@ public static class WorkflowTemplates
     public static IReadOnlyList<(string Name, string File)> ShippedTexts => ShippedTextsRead.Value;
 
     /// <summary>The texts the implementation workflow declares, read once (<see cref="ShippedTexts"/>).</summary>
-    private static readonly Lazy<IReadOnlyList<(string Name, string File)>> ShippedTextsRead = new(() =>
+    private static readonly Lazy<IReadOnlyList<(string Name, string File)>> ShippedTextsRead = Work.Once<IReadOnlyList<(string Name, string File)>>(() =>
     {
         var file = $"{ShippedWorkflowName}{HarnessLayout.WorkflowFileExtension}";
 
@@ -284,9 +293,9 @@ public static class WorkflowTemplates
         {
             return [.. WorkflowFileParser.TextsOf(file, definition).OrderBy(text => text.Key, StringComparer.Ordinal).Select(text => (text.Key, text.Value))];
         }
-        catch (HarnessException exception)
+        catch (HarnessException exception) when (KnownCauses.Answerable(exception))
         {
-            throw new HarnessException(HarnessExit.InternalError, $"this build's own implementation workflow does not read:{Environment.NewLine}{exception.Message}", exception);
+            throw new HarnessException(HarnessExit.InternalError, $"this build's own implementation workflow does not read:{Environment.NewLine}{ReportText.Sentence(exception.Message)}", exception);
         }
     });
 
@@ -300,7 +309,7 @@ public static class WorkflowTemplates
     public static string ShippedAdvisor => ShippedAdvisorRead.Value;
 
     /// <summary>The advisor the implementation workflow names, said once (<see cref="ShippedAdvisor"/>).</summary>
-    private static readonly Lazy<string> ShippedAdvisorRead = new(() =>
+    private static readonly Lazy<string> ShippedAdvisorRead = Work.Once(() =>
     {
         var file = $"{ShippedWorkflowName}{HarnessLayout.WorkflowFileExtension}";
 
@@ -315,9 +324,9 @@ public static class WorkflowTemplates
         {
             advisor = WorkflowFileParser.Parse(file, definition).Advisor;
         }
-        catch (HarnessException exception)
+        catch (HarnessException exception) when (KnownCauses.Answerable(exception))
         {
-            throw new HarnessException(HarnessExit.InternalError, $"this build's own implementation workflow does not read:{Environment.NewLine}{exception.Message}", exception);
+            throw new HarnessException(HarnessExit.InternalError, $"this build's own implementation workflow does not read:{Environment.NewLine}{ReportText.Sentence(exception.Message)}", exception);
         }
 
         if (advisor is null)
@@ -369,11 +378,11 @@ public static class WorkflowTemplates
         {
             parsed = WorkflowFileParser.Parse(file, definition);
         }
-        catch (HarnessException exception)
+        catch (HarnessException exception) when (KnownCauses.Answerable(exception))
         {
             throw new HarnessException(
                 HarnessExit.InternalError,
-                $"this build's own {workflow} workflow does not read:{Environment.NewLine}{exception.Message}",
+                $"this build's own {workflow} workflow does not read:{Environment.NewLine}{ReportText.Sentence(exception.Message)}",
                 exception);
         }
 
@@ -396,7 +405,7 @@ public static class WorkflowTemplates
         [
             .. resolution,
             .. WorkflowFiles.Steps(resolved)
-                .SelectMany(entry => WorkflowFiles.OfStep(entry.Step, $"step '{entry.Path}'")
+                .SelectMany(entry => WorkflowFiles.OfStep(entry.Step, new Said(() => $"step '{entry.Path}'"))
                     .Select(named => (entry.Step.WorkflowOf, Named: named)))
                 .Where(schema => schema.Named.IsSchema && OwnedText(workflow, schema.WorkflowOf, schema.Named.File) is not null)
                 .SelectMany(schema => WorkflowFiles.SchemaProblems(
@@ -428,7 +437,7 @@ public static class WorkflowTemplates
         =>
         [
             .. WorkflowFiles.Steps(resolved)
-                .SelectMany(entry => WorkflowFiles.OfUse(entry.Step, entry.Path).Select(named => (entry.Path, entry.Step.Use!.Name, Named: named)))
+                .SelectMany(entry => WorkflowFiles.OfUse(entry.Step, new Said(() => $"step '{entry.Path}'")).Select(named => (entry.Step.Use!.Name, Named: named)))
                 .Where(file => OwnedText(resolved.Name, file.Name, file.Named.File) is null)
                 .Select(file => $"'{file.Named.File}', {file.Named.What}, is not in this build's embedded set at that path under '{file.Name}'"),
         ];
@@ -470,10 +479,11 @@ public static class WorkflowTemplates
     /// <returns>The files written, in the order they were, and how many were kept.</returns>
     /// <exception cref="HarnessException">
     /// The repository's own definition does not read, or uses a workflow that does not resolve
-    /// (<see cref="HarnessExit.ConfigInvalid"/>, naming every problem), or cannot be read
-    /// (<see cref="HarnessExit.Refused"/>), so which shipped files it names cannot be told, and nothing is written. A
-    /// file could not be written (<see cref="HarnessExit.Refused"/>): the refusal names it and each file written before
-    /// it, which stay, and init run again writes what is still missing. Or this build embeds a file of the set no more
+    /// (<see cref="HarnessExit.ConfigInvalid"/>, naming every problem), or cannot be read, a file failure the harness met
+    /// (<see cref="HarnessExit.FileFailed"/>, through <see cref="KnownCauses.UnplacedInOtherWords"/>), so which shipped files
+    /// it names cannot be told, and nothing is written. A file could not be written, a file failure the harness met alike
+    /// (<see cref="HarnessExit.FileFailed"/>): the failure names it and each file written before it, which stay, and init
+    /// run again writes what is still missing. Or this build embeds a file of the set no more
     /// (<see cref="HarnessExit.InternalError"/>), and nothing is written.
     /// </exception>
     public static ShippedWorkflowFiles EnsureShipped(string workflowsDirectory, IFileSystem fileSystem, StringComparison pathComparison, string workflow = ShippedWorkflowName)
@@ -485,12 +495,12 @@ public static class WorkflowTemplates
         // names lives beside it.
         var directory = Path.Combine(workflowsDirectory, workflow);
         var files = FilesOf(workflow);
-        var kept = files.Count(file => fileSystem.FileExists(PathOf(directory, file)));
+        var kept = files.Count(file => fileSystem.IsFileOrRaise(PathOf(directory, file)));
 
         // Only the implementation workflow was ever shipped in another layout. A file of it still there is asked of the
         // definition, as is every shipped file's absence: one it names no more is read by nothing, and said.
         var before = string.Equals(workflow, ShippedWorkflowName, StringComparison.Ordinal) ? Moved : new Dictionary<string, string>();
-        var stale = before.Keys.Where(file => fileSystem.FileExists(PathOf(directory, file))).Order(StringComparer.Ordinal).ToList();
+        var stale = before.Keys.Where(file => fileSystem.IsFileOrRaise(PathOf(directory, file))).Order(StringComparer.Ordinal).ToList();
 
         // Every shipped file there and none of the old layout leaves nothing to write or say, whatever the definition
         // names; only then is the definition not asked.
@@ -501,15 +511,20 @@ public static class WorkflowTemplates
 
         var named = Wanted(workflow, directory, fileSystem, pathComparison);
         var left = stale.Where(file => !named.Contains(file, StringComparer.Ordinal)).ToList();
-        var missing = files.Where(file => named.Contains(file, StringComparer.Ordinal) && !fileSystem.FileExists(PathOf(directory, file))).ToList();
+        var missing = files.Where(file => named.Contains(file, StringComparer.Ordinal) && !fileSystem.IsFileOrRaise(PathOf(directory, file))).ToList();
 
         // A file the definition names that this tool shipped at that path before and ships elsewhere now is said, never
         // written: this build's copy is written for the new layout.
-        var moved = named.Where(file => before.ContainsKey(file) && !fileSystem.FileExists(PathOf(directory, file))).ToList();
+        var moved = named.Where(file => before.ContainsKey(file) && !fileSystem.IsFileOrRaise(PathOf(directory, file))).ToList();
 
         if (missing.Count == 0)
         {
             return new ShippedWorkflowFiles([], kept, moved, left);
+        }
+
+        if (ShippedCopies.LeadsOut(fileSystem, workflowsDirectory, workflow, missing, pathComparison) is { } outside)
+        {
+            throw new HarnessException(HarnessExit.Refused, $"{outside}; none of the {workflow} workflow's {ReportText.Counted(missing.Count, "missing file")} was written.");
         }
 
         // Read whole before anything is written, so a build with a broken set writes nothing rather
@@ -534,13 +549,13 @@ public static class WorkflowTemplates
             try
             {
                 fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
-                fileSystem.WriteAllTextAtomic(path, text!);
+                fileSystem.WriteAllTextAtomic(path, text!, CancellationToken.None);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                // A refusal, never the tool's own failure: the disk said no, and what was written before it
-                // stays, a workflow the next init finishes.
-                throw new HarnessException(HarnessExit.Refused, NotWritten(workflow, file, ex.Message, created, missing.Count), ex);
+                // A file failure the harness met writing a place of its own, in that failure's code (16), never a refusal
+                // of what was asked: what was written before it stays, a workflow the next init finishes.
+                throw KnownCauses.UnplacedInOtherWords(ex, why => NotWritten(workflow, file, why, created, missing.Count));
             }
 
             created.Add(Shown(file, workflow));
@@ -558,15 +573,16 @@ public static class WorkflowTemplates
     /// <exception cref="HarnessException">
     /// The definition there does not read, or a workflow it uses does not resolve - one the repository has, and no
     /// shipped one stands in for, that is not there, does not read, could not be read or closes a circle
-    /// (<see cref="HarnessExit.ConfigInvalid"/>, naming every problem); or the definition could not be read
-    /// (<see cref="HarnessExit.Refused"/>): which files it names cannot be told, and none is written in its place.
+    /// (<see cref="HarnessExit.ConfigInvalid"/>, naming every problem); or the definition could not be read, a file
+    /// failure the harness met (<see cref="HarnessExit.FileFailed"/>, through <see cref="KnownCauses.UnplacedInOtherWords"/>):
+    /// which files it names cannot be told, and none is written in its place.
     /// </exception>
     private static IReadOnlyList<string> Wanted(string workflow, string directory, IFileSystem fileSystem, StringComparison pathComparison)
     {
         var definition = PathOf(directory, $"{workflow}{HarnessLayout.WorkflowFileExtension}");
         var files = FilesOf(workflow);
 
-        if (!fileSystem.FileExists(definition))
+        if (!fileSystem.IsFileOrUnlooked(definition))
         {
             return files;
         }
@@ -580,9 +596,9 @@ public static class WorkflowTemplates
         {
             text = fileSystem.ReadAllText(definition);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(HarnessExit.Refused, $"{unread} could not be read ({ex.Message.TrimEnd('.')}), {after}.", ex);
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"{unread} could not be read ({why.TrimEnd('.')}), {after}.");
         }
 
         WorkflowDefinition parsed;
@@ -591,11 +607,12 @@ public static class WorkflowTemplates
         {
             parsed = WorkflowFileParser.Parse(definition, text);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
+            // Read from the text in hand, it does not read for what it says alone, in the code the reader gave that.
             throw new HarnessException(
-                HarnessExit.ConfigInvalid,
-                $"{unread} does not read, {after} ('{ToolPackage.Command} {WorkflowValidationService.CommandName} {workflow}' says the same):{Environment.NewLine}{ex.Message}",
+                ex.ExitCode,
+                $"{unread} does not read, {after} ('{ToolPackage.Command} {WorkflowValidationService.CommandName} {workflow}' says the same):{Environment.NewLine}{ReportText.Sentence(ex.Message)}",
                 ex);
         }
 
@@ -612,10 +629,10 @@ public static class WorkflowTemplates
             var path = Path.Combine([workflows, .. relative.Split('/')]);
             var shown = $"{HarnessLayout.WorkflowsDirectoryRelative}/{relative}";
 
-            if (!named.IsFile(path, out var unlooked))
+            if (!fileSystem.IsFile(path, out var unlooked))
             {
                 return unlooked is not null
-                    ? throw new HarnessException(HarnessExit.ConfigInvalid, $"{shown} could not be looked at: {unlooked}")
+                    ? throw KnownCauses.Unwalked(unlooked, HarnessExit.ConfigInvalid, why => $"{shown} could not be looked at: {why.TrimEnd('.')}")
                     : Below(workflow, relative) is { } shipped && files.Contains(shipped, StringComparer.Ordinal) ? TextOf(shipped, workflow) : null;
             }
 
@@ -623,9 +640,9 @@ public static class WorkflowTemplates
             {
                 return fileSystem.ReadAllText(path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                throw new HarnessException(HarnessExit.ConfigInvalid, $"{shown} could not be read: {ex.Message}", ex);
+                throw KnownCauses.UnplacedInOtherWords(ex, why => $"{shown} could not be read: {why}");
             }
         }
 
@@ -641,7 +658,7 @@ public static class WorkflowTemplates
                 HarnessExit.ConfigInvalid,
                 $"{unread} uses what does not resolve, so which shipped files it names cannot be told, and none was written; run '{ToolPackage.Command} init' again once it does "
                     + $"('{ToolPackage.Command} {WorkflowValidationService.CommandName} {workflow}' says the same):{Environment.NewLine}"
-                    + string.Join(Environment.NewLine, problems.Select(problem => "  - " + problem)));
+                    + ReportText.Sentence(string.Join(Environment.NewLine, problems.Select(problem => "  - " + problem))));
         }
 
         return WorkflowFiles.AllUnder(resolved, file => ReadUnder($"{workflow}/{file}")).Files;
@@ -666,7 +683,7 @@ public static class WorkflowTemplates
             : $"{created.Count} of the {workflow} workflow's {ReportText.Counted(missing, "missing file")} were written "
                 + $"before it, and stay: {Names.Line(created, $"'{HarnessLayout.WorkflowsDirectoryRelative}/{workflow}'")}";
 
-        return $"'{Shown(file, workflow)}' could not be written: {why.TrimEnd('.')}. {before}; run '{ToolPackage.Command} init' again "
+        return $"'{Shown(file, workflow)}' could not be written: {ReportText.Sentence(why)} {before}; run '{ToolPackage.Command} init' again "
             + "once it can be, which writes what is still missing and keeps every file there.";
     }
 
@@ -702,8 +719,8 @@ public static class WorkflowTemplates
                 ?? throw new InvalidOperationException($"The resource '{name}' this assembly lists is not in it.");
             using var reader = new StreamReader(stream);
 
-            // Embedded under its workflow's own name, with the machine's separator.
-            files[name[ResourcePrefix.Length..].Replace('\\', '/')] = reader.ReadToEnd();
+            // Embedded under its workflow's own name, with the separator of the machine that built it: Windows' on Windows.
+            files[SpeltPath.WindowsForward(name[ResourcePrefix.Length..])] = reader.ReadToEnd();
         }
 
         return files;

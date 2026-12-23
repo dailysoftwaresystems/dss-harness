@@ -484,7 +484,9 @@ internal static class Ninja
 
     /// <summary>
     /// A status line's text, or a build line's description or command, as the two are compared: without the quotes ninja
-    /// puts around a path holding a space, which it writes one way on Windows and another elsewhere.
+    /// puts around a path (<see cref="NinjaManifest.Quoted"/>) - double ones on Windows, around a path holding a space or a
+    /// double quote, and single ones elsewhere, around a path holding any character but a letter, a digit or one of
+    /// <c>_+-./</c>.
     /// </summary>
     private static string Printed(string text) => text.Replace("\"", string.Empty, StringComparison.Ordinal).Replace("'", string.Empty, StringComparison.Ordinal).Trim();
 
@@ -510,7 +512,7 @@ internal static class Ninja
 
         try
         {
-            var manifest = NinjaManifest.Read(failed.FileSystem, failed.BuildDirectory);
+            var manifest = NinjaManifest.Read(failed.FileSystem, failed.BuildDirectory, failed.System);
             var own = Own(failed.Phase.Output.Lines(), program, manifest);
             var comparison = PathCase.ComparisonOf(PathCase.In(failed.FileSystem, failed.Request.TreeRoot));
             var units = own.Failed
@@ -609,7 +611,7 @@ internal static class Ninja
             // build ninja said nothing of, which is one stopped from outside and no failure at all.
             return ReachedVerdict.Of(
                 LegVerdict.Unmeasured,
-                $"{phase.Phase} exited {phase.ExitCode}, and whether {tool} failed it or something stopped it from outside could not be read: {ex.Message}");
+                $"{phase.Phase} exited {phase.ExitCode}, and whether {tool} failed it or something stopped it from outside could not be read: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
 
         return ReachedVerdict.Of(
@@ -672,7 +674,7 @@ internal static class Ninja
         {
             return ReachedVerdict.Of(
                 LegVerdict.Unmeasured,
-                $"{phase.Phase} exited {phase.ExitCode}, and whether {tool} failed it or something stopped it from outside could not be read: {ex.Message}");
+                $"{phase.Phase} exited {phase.ExitCode}, and whether {tool} failed it or something stopped it from outside could not be read: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
 
         if (last is not null && !Interruptions.Any(interruption => last.StartsWith(interruption, StringComparison.Ordinal)))

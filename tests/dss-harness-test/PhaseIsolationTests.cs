@@ -18,36 +18,35 @@ public sealed class PhaseIsolationTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows links a drive letter to a device; see SpeltPathTests.ADriveLetter_IsAnotherMachines_UnlessItsDeviceIsADisks.");
 
-        string? Device(string letter)
-            => letter.Equals("W:", StringComparison.OrdinalIgnoreCase) ? @"\Device\VendorDisk\Volume0"
-                : letter.Equals("Z:", StringComparison.OrdinalIgnoreCase) ? @"\Device\LanmanRedirector\;Z:0\machine.invalid\share"
-                : @"\Device\HarddiskVolume3";
+        var windows = WindowsDouble.Disks();
+        windows.Devices["W:"] = @"\Device\VendorDisk\Volume0";
+        windows.Devices["Z:"] = @"\Device\LanmanRedirector\;Z:0\machine.invalid\share";
 
-        var refused = Assert.Throws<IsolationNotHeldException>(() => PhaseIsolation.Enter(Isolation([new(@"W:\tree", Directory: true, Writable: true)], [], null), Device));
+        var refused = Assert.Throws<IsolationNotHeldException>(() => PhaseIsolation.Enter(Isolation([new(@"W:\tree", Directory: true, Writable: true)], [], null), windows));
 
         Assert.Equal((@"W:\tree", "W:", @"\Device\VendorDisk\Volume0"), (refused.Place, refused.Letter, refused.Device));
         Assert.Contains(@"'W:\tree' is on drive W:, whose device is '\Device\VendorDisk\Volume0'", refused.Message, StringComparison.Ordinal);
         Assert.Null(PhaseIsolation.Current);
 
         // A disk's is held, a mapped share's is held, and a place by the share's own name is not asked about a letter at all.
-        using (PhaseIsolation.Enter(Isolation([new(@"C:\tree", Directory: true, Writable: true)], [], null), Device))
+        using (PhaseIsolation.Enter(Isolation([new(@"C:\tree", Directory: true, Writable: true)], [], null), windows))
         {
             Assert.NotNull(PhaseIsolation.Current);
         }
 
-        using (PhaseIsolation.Enter(Isolation([new(@"Z:\tree", Directory: true, Writable: true)], [], null), Device))
+        using (PhaseIsolation.Enter(Isolation([new(@"Z:\tree", Directory: true, Writable: true)], [], null), windows))
         {
             Assert.NotNull(PhaseIsolation.Current);
         }
 
-        using (PhaseIsolation.Enter(Isolation([], [@"\\machine.invalid\share\tree"], null), Device))
+        using (PhaseIsolation.Enter(Isolation([], [@"\\machine.invalid\share\tree"], null), windows))
         {
             Assert.NotNull(PhaseIsolation.Current);
         }
 
         // A temporary directory and a place the child reads are the isolation's own as well.
-        Assert.Throws<IsolationNotHeldException>(() => PhaseIsolation.Enter(Isolation([], [], @"W:\temp"), Device));
-        Assert.Throws<IsolationNotHeldException>(() => PhaseIsolation.Enter(Isolation([], [@"W:\tree\src"], null), Device));
+        Assert.Throws<IsolationNotHeldException>(() => PhaseIsolation.Enter(Isolation([], [], @"W:\temp"), windows));
+        Assert.Throws<IsolationNotHeldException>(() => PhaseIsolation.Enter(Isolation([], [@"W:\tree\src"], null), windows));
         Assert.Null(PhaseIsolation.Current);
     }
 

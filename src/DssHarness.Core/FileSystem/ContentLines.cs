@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -19,14 +18,14 @@ internal sealed record ContentLines(string Content, IReadOnlyList<UInt128>? Line
         ArgumentNullException.ThrowIfNull(stream);
 
         using var whole = FileContentHash.Running();
-        using var line = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var line = FileContentHash.Running();
         var lines = new List<UInt128>();
         var block = new byte[64 * 1024];
         var (text, begun) = (true, false);
 
         void End()
         {
-            lines.Add(BinaryPrimitives.ReadUInt128BigEndian(line.GetHashAndReset()));
+            lines.Add(BinaryPrimitives.ReadUInt128BigEndian(line.Bytes()));
             begun = false;
         }
 
@@ -43,7 +42,7 @@ internal sealed record ContentLines(string Content, IReadOnlyList<UInt128>? Line
             {
                 var end = left.IndexOf((byte)'\n');
 
-                line.AppendData(end < 0 ? left : left[..(end + 1)]);
+                line.Append(end < 0 ? left : left[..(end + 1)]);
                 begun = true;
 
                 if (end < 0)

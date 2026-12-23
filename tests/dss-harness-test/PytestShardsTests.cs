@@ -777,7 +777,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         var tests = Tests("pytest|@args.txt");
         var run = Assert.Single(_strategy.Give(tests, listing, [Unit("tests/test_cart.py::test_adds")], Shards.Next(tests)));
 
-        Assert.Equal($"pytest -k adds -c other.ini --junitxml={run.Report} --basetemp={run.Results}.basetemp tests/test_cart.py::test_adds", Line(run.Command));
+        Assert.Equal($"pytest -k adds -c other.ini --junitxml={run.Report} --basetemp={run.Results}.basetemp -- tests/test_cart.py::test_adds", Line(run.Command));
 
         // Before 8.2, the word itself, which pytest reads as a path: the listing's failure is what is said.
         asked.Clear();
@@ -875,22 +875,42 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     }
 
     /// <summary>
-    /// pytest is known by its own program, or by Python given <c>-m pytest</c> after Python's own options alone; by nothing
-    /// else - not after a script, whose arguments they are, nor after an option of Python's that prints and ends.
+    /// pytest is known by its own program, by its name as a program's is read (its Windows end and trailing dots gone), or by
+    /// Python given <c>-m pytest</c> after Python's own options alone; by nothing
+    /// else - not after a script, whose arguments they are, nor after <c>-c</c>'s code, whose arguments they are too, nor
+    /// after an option of Python's that prints and ends; and by Windows' launcher given <c>-m pytest</c>, past the version it
+    /// takes as its first word, which a shard's command keeps first.
     /// </summary>
     [Theory]
     [InlineData("python|tools/run.py|-m|pytest", false)]
+    [InlineData("python|-c|import pytest|-m|pytest", false)]
     [InlineData("python|-V|-m|pytest", false)]
     [InlineData("pytest", true)]
     [InlineData("pytest|-q|tests", true)]
+    [InlineData("pytest.exe.|-q|tests", true)]
     [InlineData("python|-m|pytest|tests", true)]
     [InlineData("python|-B|-m|pytest", true)]
     [InlineData("python|-X|utf8=1|-m|pytest", true)]
+    [InlineData("py|-3.7-64|-X|utf8=1|-m|pytest", true)]
+    [InlineData("py|-X|utf8=1|-3.7|-m|pytest", false)]
     [InlineData("python|-m|unittest", false)]
     [InlineData("python|script.py", false)]
     [InlineData("python", false)]
     public void It_is_known_by_pytest_or_by_python_given_its_module(string command, bool matches)
         => Assert.Equal(matches, _strategy.Matches(Tests(command)));
+
+    /// <summary>
+    /// What Windows' launcher of Python starts a module with keeps the version it takes first ahead of Python's own options,
+    /// where a shard's command starts it again: the launcher reads it as its first word alone. Red where the version is
+    /// read as Python's, or left out of what starts the module.
+    /// </summary>
+    [Fact]
+    public void The_launchers_version_stays_first_in_what_starts_the_module()
+    {
+        var start = PythonStart.Of(new TestCommand("py", ["-3.12", "-B", "-m", "pytest", "-q"], new EnvironmentVariables()), "pytest")!;
+
+        Assert.Equal(["-3.12", "-B", "-m", "pytest", "|", "-q", "|", "-3.12", "-B"], [.. start.Before, "|", .. start.Own, "|", .. PythonStart.OptionsOf(start)]);
+    }
 
     /// <summary>
     /// A listing is a collection that runs nothing, asked of the command's own options and directories at one verbosity
@@ -966,21 +986,38 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         Assert.Equal("pytest did not list the tests it collected: it exited 4: ERROR: file or directory not found: tests/test_gone.py. No test was run.", refused.Message);
     }
 
-    /// <summary>A node id no argument chooses alone - one that begins with '-', or holds '::' inside its brackets - is refused, and no test is read as none.</summary>
-    [Theory]
-    [InlineData("tests/test_cart.py::test_value[a::b]")]
-    [InlineData("-tests/test_cart.py::test_x")]
-    public async Task A_node_id_no_argument_chooses_alone_is_refused(string id)
+    /// <summary>A node id no argument chooses alone - one that holds '::' inside its brackets - is refused, and no test is read as none.</summary>
+    [Fact]
+    public async Task A_node_id_no_argument_chooses_alone_is_refused()
     {
+        const string id = "tests/test_cart.py::test_value[a::b]";
+
         var refused = await Assert.ThrowsAsync<HarnessException>(
             () => _strategy.ListAsync(Tests("pytest", Saying([], 0, $"tests/test_cart.py::test_value[a-b]\n{id}\n\n2 tests collected in 0.01s\n")), TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
-        Assert.Equal($"pytest lists '{id}', and no argument can choose that node id alone: one that begins with '-' or holds '::' inside its brackets cannot be given. No test was run.", refused.Message);
+        Assert.Equal($"pytest lists '{id}', and no argument can choose that node id alone: one that holds '::' inside its brackets cannot be given. No test was run.", refused.Message);
     }
 
     /// <summary>
-    /// A shard is given its units by their node ids in place of the command's own directories, with its JUnit report below the
+    /// A node id that begins with '-' or '@' is listed as any other: a shard is given it after a lone <c>--</c> and from
+    /// <c>./</c>, which pytest reads as that file, never as an option or a file of arguments.
+    /// </summary>
+    [Fact]
+    public async Task A_node_id_that_begins_as_an_option_or_a_file_of_arguments_is_listed()
+    {
+        _temp.WriteFile("-tests/test_cart.py");
+        _temp.WriteFile("@tests/test_cart.py");
+
+        var listing = await _strategy.ListAsync(
+            Tests("pytest", Saying([], 0, "-tests/test_cart.py::test_adds\n@tests/test_cart.py::test_adds\n\n2 tests collected in 0.01s\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["-tests/test_cart.py::test_adds", "@tests/test_cart.py::test_adds"], listing.Units.Select(unit => unit.Name));
+    }
+
+    /// <summary>
+    /// A shard is given its units by their node ids after a lone <c>--</c>, in place of the command's own directories, with its JUnit report below the
     /// shard's results, in whatever family the project's configuration says, and a <c>--basetemp</c> of its own beside them,
     /// last of its options - in place of the command's own, and read by pytest over one its configuration's <c>addopts</c> or
     /// <c>PYTEST_ADDOPTS</c> gives - for each pytest empties it as it starts.
@@ -996,7 +1033,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
         Assert.Equal(Path.Combine(run.Results, PytestShards.ReportName), run.Report);
         Assert.Equal(
-            $"{kept} --junitxml={run.Report} --basetemp={run.Results}.basetemp tests/test_cart.py::test_adds tests/test_cart.py::test_stacked[a-1]",
+            $"{kept} --junitxml={run.Report} --basetemp={run.Results}.basetemp -- tests/test_cart.py::test_adds tests/test_cart.py::test_stacked[a-1]",
             Line(run.Command));
     }
 

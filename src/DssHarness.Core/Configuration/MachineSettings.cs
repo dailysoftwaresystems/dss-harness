@@ -2,6 +2,7 @@ using System.Text.Json;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Configuration;
 
@@ -129,14 +130,14 @@ public sealed class MachineSettingsFile(IFileSystem fileSystem, Func<string> pat
 
         try
         {
-            if (!_fileSystem.FileExists(file))
+            if (!_fileSystem.IsFileOrUnlooked(file))
             {
                 return new MachineSettings();
             }
 
             text = _fileSystem.ReadAllText(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             throw Refused(file, ex.Message.TrimEnd('.'), PutItRight, ex);
         }
@@ -149,7 +150,7 @@ public sealed class MachineSettingsFile(IFileSystem fileSystem, Func<string> pat
         }
         catch (JsonException ex)
         {
-            throw Refused(file, ex.Message.TrimEnd('.'), PutItRight, ex);
+            throw Refused(file, Json.JsonRefusal.Said(ex, JsonConfigOptions.Default, text).TrimEnd('.'), PutItRight, ex);
         }
 
         if (settings is null)

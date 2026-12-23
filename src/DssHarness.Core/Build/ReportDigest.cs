@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Build;
 
@@ -59,14 +58,15 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
     /// </summary>
     public const string Calibration = "Calibration/dssharness é ω 中 \U0001F600";
 
-    /// <summary>How long each digest is: SHA-256 in hexadecimal.</summary>
-    private const int Length = 64;
+    /// <summary>How long each digest is: SHA-256 in hexadecimal, as the one owner of a digest's shape spells one.</summary>
+    private const int Length = FileContentHash.Length;
 
     /// <summary>
-    /// A value said as a digest, as a pattern that matches it within what a record says: what <see cref="Of"/> reads as one.
-    /// No character of its mark, kinds or separator is one a pattern reads as its own but the dot, which is escaped.
+    /// A value said as a digest, as a pattern that matches it within what a record says: what <see cref="Of"/> reads as one,
+    /// each half the pattern of a digest's one owner (<see cref="FileContentHash.Pattern"/>). No character of its mark,
+    /// kinds or separator is one a pattern reads as its own but the dot, which is escaped.
     /// </summary>
-    public static string Pattern => $"{Mark}[{WholeKind}{PartKind}{LegacyKind}][0-9a-f]{{{Length}}}[{Apart}][0-9a-f]{{{Length}}}";
+    public static string Pattern => $"{Mark}[{WholeKind}{PartKind}{LegacyKind}]{FileContentHash.Pattern}[{Apart}]{FileContentHash.Pattern}";
 
     /// <summary>The digest <paramref name="value"/>, a value the targets file said, is; <see langword="null"/> where it is none.</summary>
     /// <param name="value">A value, as the record holds it.</param>
@@ -85,7 +85,7 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
         var exact = value.Substring(Mark.Length + 1, Length);
         var upper = value[^Length..];
 
-        return exact.Concat(upper).All(char.IsAsciiHexDigitLower)
+        return FileContentHash.Spells(exact) && FileContentHash.Spells(upper)
             ? new ReportDigest(value[Mark.Length].ToString(), exact, upper)
             : null;
     }
@@ -98,7 +98,7 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(form);
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key + form)));
+        return FileContentHash.OfText(key + form);
     }
 
     /// <summary>

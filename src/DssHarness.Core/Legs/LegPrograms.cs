@@ -90,7 +90,7 @@ public static class LegPrograms
 
     /// <summary>
     /// Every program any declared leg starts to build and test, what <paramref name="workload"/>
-    /// starts besides, and every declared tool: what a host is asked to find.
+    /// starts besides - the set-ups it brings up among it - and every declared tool: what a host is asked to find.
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="workload">What the command has each leg do.</param>
@@ -111,11 +111,14 @@ public static class LegPrograms
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(workload);
 
+        // The work's own set-ups with it, whose programs a leg's placement requires (For) as its build's and its tests'.
         var everything = LegWorkload.BuildAndTest with
         {
             Programs = workload.Programs,
             UnderOwnPath = workload.UnderOwnPath,
             OnlyOn = workload.OnlyOn,
+            SetUp = workload.SetUp,
+            SetUps = workload.SetUps,
         };
 
         return [.. config.Legs.Values
@@ -197,7 +200,7 @@ public static class LegPrograms
 
         starts.AddRange(workload.Programs.Select(program => (program, false)));
         starts.AddRange(workload.UnderOwnPath.Select(program => (program, true)));
-        starts.AddRange(SetUpPrograms(config, leg, workload).Select(program => (program, false)));
+        starts.AddRange(SetUpPrograms(config, leg, workload));
 
         return starts.Where(start => Surveyable(start.Program, leg.Os));
     }
@@ -213,17 +216,19 @@ public static class LegPrograms
             && ProcessRunner.SetsPath(variant.Overlay(config, project).Env.Keys);
 
     /// <summary>
-    /// The programs the set-ups <paramref name="leg"/> brings up start, both ways, on its own system, as written: a
-    /// tool a line names is one its host must have before the leg is placed there, never one its first line finds
-    /// missing once the leg's tree is synced and its work about to start.
+    /// The programs the set-ups <paramref name="leg"/> brings up start, both ways, on its own system, as written, and
+    /// whether each starts under variables of its own that set PATH: a tool a command names is one its host must have
+    /// before the leg is placed there, never one its first command finds missing once the leg's tree is synced and its
+    /// work about to start.
     /// </summary>
-    private static IEnumerable<string> SetUpPrograms(HarnessConfig config, LegConfig leg, LegWorkload workload)
+    private static IEnumerable<(string Program, bool UnderOwnPath)> SetUpPrograms(HarnessConfig config, LegConfig leg, LegWorkload workload)
         => workload.SetUpsOf(config, leg)
             .Where(use => config.SetUp.ContainsKey(use.Name))
             .SelectMany(use => Enum.GetValues<SetUpDirection>().Select(direction => config.SetUp[use.Name].Line(direction).For(leg.Os)))
-            .OfType<string>()
-            .Select(line => CommandLineText.Split(line, out var arguments) is null ? arguments[0] : null)
-            .OfType<string>();
+            .OfType<SetUpSequence>()
+            .SelectMany(sequence => sequence.Commands)
+            .Where(command => command.Command is [{ } program, ..] && !string.IsNullOrWhiteSpace(program))
+            .Select(command => (command.Command[0], ProcessRunner.SetsPath(command.Env.Keys)));
 
     /// <summary>
     /// What building <paramref name="leg"/> starts, when it builds anything, and whether under an

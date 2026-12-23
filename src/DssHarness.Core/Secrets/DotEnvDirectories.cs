@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Secrets;
 
@@ -51,7 +52,7 @@ public sealed class DotEnvDirectories(
     private readonly Func<string, string, string, string>? _twiceDeclared = twiceDeclared;
     private readonly string? _skipFile = skipFile;
     private readonly (Func<string, bool> Holds, string Shape)? _name = name;
-    private readonly Dictionary<string, string> _origins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _origins = new(EnvironmentVariables.ConfiguredNames);
     private readonly List<string> _files = [];
     private readonly List<string> _problems = [];
 
@@ -73,18 +74,18 @@ public sealed class DotEnvDirectories(
     /// </summary>
     /// <param name="directory">The directory. Absent, it defines nothing; a file in its place is a problem.</param>
     /// <param name="cancellationToken">Stops the reading between two files.</param>
-    /// <returns>What this directory defines, by name, its case ignored.</returns>
-    public IReadOnlyDictionary<string, string> Read(string directory, CancellationToken cancellationToken = default)
+    /// <returns>What this directory defines, by name, as an environment: its names compared as a configured one's are.</returns>
+    public EnvironmentVariables Read(string directory, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
-        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var values = new EnvironmentVariables();
 
-        if (!_fileSystem.DirectoryExists(directory))
+        if (!_fileSystem.IsDirectoryOrUnlooked(directory))
         {
             // A file where the directory should be is no directory that is not there: read as none, its values would be
-            // lost without a word and the reader would run on nothing.
-            if (_fileSystem.FileExists(directory))
+            // lost without a word and the reader would run on nothing. A look that fails here raises, as the reading would.
+            if (_fileSystem.IsFileOrRaise(directory))
             {
                 _problems.Add($"'{directory}' is a file, where a directory of dotenv files is read: nothing of it was read. "
                     + "Make it a directory and move the file into it, where every file is read and merged.");

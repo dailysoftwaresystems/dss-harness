@@ -113,7 +113,7 @@ public sealed class TreeMirrorTests
         Write(temp, "top.txt", "top");
         Write(temp, ".git/config", "[core]\n\tfsmonitor = run-me\n");
 
-        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, gitDirectory, place, commonDirectory: common))
+        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, gitDirectory, place, commonDirectory: common))
         {
             mirror.Sync(Token);
 
@@ -183,7 +183,7 @@ public sealed class TreeMirrorTests
         }
 
         // Alternates that name a pinned repository's objects alone: a copy the tool made, each named whole.
-        using (var pinned = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, objects: () => [new GitObjectStore(elsewhere, temp.Combine("elsewhere"), Written: false)]))
+        using (var pinned = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, objects: () => [new GitObjectStore(elsewhere, temp.Combine("elsewhere"), Written: false)]))
         {
             pinned.Sync(Token);
 
@@ -221,7 +221,7 @@ public sealed class TreeMirrorTests
         var place = Path.Combine(outer, "dssharness-mirror");
         var files = new HarnessFactory().FileSystem;
 
-        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(files, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true))
+        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(files, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true))
         {
             mirror.SyncGit(Token);
             mirror.Sync(Token);
@@ -255,7 +255,7 @@ public sealed class TreeMirrorTests
         File.WriteAllText(Path.Combine(secret, "inc"), "[user]\n\tname = S\n");
         File.WriteAllText(Path.Combine(tree, ".git", "config"), $"[core]\n\tbare = false\n[include]\n\tpath = {Path.Combine(secret, "inc")}\n");
 
-        using (var hiding = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(files, [new IsolatedPath(secret, Directory: true)]), tree, Path.Combine(tree, ".git"), place, gitMirrored: true))
+        using (var hiding = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(files, WindowsDouble.Disks(), [new IsolatedPath(secret, Directory: true)]), tree, Path.Combine(tree, ".git"), place, gitMirrored: true))
         {
             hiding.SyncGit(Token);
             hiding.Sync(Token);
@@ -321,7 +321,7 @@ public sealed class TreeMirrorTests
         Assert.Equal(Identity(Path.Combine(real, "objects", "ab"), "cdef"), Identity(Path.Combine(git, "objects", "ab"), "cdef"));
         Assert.Equal(Identity(real, "config"), Identity(git, "config"));
         Assert.False(mirror.ConfigurationMade);
-        Assert.False(mirror.RecordsLeftOut);
+        Assert.False(mirror.LeavesARecordOut());
         Assert.Equal(PathKind.None, Kind(git, "hooks"));
         Assert.Equal(PathKind.None, Kind(git, "modules"));
         Assert.Equal(PathKind.None, Kind(git, GitMirrors.PlaceName));
@@ -343,7 +343,7 @@ public sealed class TreeMirrorTests
         Assert.Equal(["HEAD", "config", "objects/ab/cdef", "refs/heads/x"], GitMirror(place));
         Assert.Equal("[core]\n\tbare = \"false\"\n", File.ReadAllText(Path.Combine(git, "config")));
         Assert.True(mirror.ConfigurationMade);
-        Assert.True(mirror.RecordsLeftOut);
+        Assert.True(mirror.LeavesARecordOut());
         Assert.Equal(
             [
                 (".git/ORIG_HEAD", NotRegular),
@@ -413,7 +413,7 @@ public sealed class TreeMirrorTests
             named = held.FinalPath();
         }
 
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, real, place, workWrites: _ => false);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, real, place, workWrites: _ => WrittenAnswer.Unwritten);
         mirror.SyncGit(Token);
 
         // Each copy made once what it includes is: the chain's from its deepest, the k-th file's the (13 - k)-th.
@@ -501,7 +501,7 @@ public sealed class TreeMirrorTests
             named = held.FinalPath();
         }
 
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, real, place, workWrites: _ => false);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, real, place, workWrites: _ => WrittenAnswer.Unwritten);
         mirror.SyncGit(Token);
 
         Assert.Equal(plain, File.ReadAllBytes(Path.Combine(place, "git", "config")));
@@ -543,7 +543,7 @@ public sealed class TreeMirrorTests
             Write(temp, $".git/{at}.inc", $"[user]\n\tname = N{at}\n[include]\n\tpath = {at + 1}.inc\n");
         }
 
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true);
         mirror.SyncGit(Token);
 
         Assert.Equal(
@@ -576,30 +576,38 @@ public sealed class TreeMirrorTests
         var (tree, place) = Scene(temp);
         var written = temp.Combine("written");
         var elsewhere = temp.Combine("elsewhere");
+        var untold = temp.Combine("untold");
         Directory.CreateDirectory(written);
         Directory.CreateDirectory(elsewhere);
+        Directory.CreateDirectory(untold);
         File.WriteAllText(Path.Combine(written, "w.inc"), "[core]\n\tfsmonitor = run-me\n");
         File.WriteAllText(Path.Combine(elsewhere, "e.inc"), "[user]\n\tname = E\n");
+        File.WriteAllText(Path.Combine(untold, "u.inc"), "[core]\n\thooksPath = run-me\n");
         Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
         Write(temp, ".git/inner.inc", "[user]\n\temail = i@test.invalid\n");
-        Write(temp, ".git/config", $"[core]\n\tbare = false\n[include]\n\tpath = {Path.Combine(written, "w.inc")}\n\tpath = {Path.Combine(elsewhere, "e.inc")}\n\tpath = inner.inc\n");
+        Write(temp, ".git/config", $"[core]\n\tbare = false\n[include]\n\tpath = {Path.Combine(written, "w.inc")}\n\tpath = {Path.Combine(elsewhere, "e.inc")}\n\tpath = {Path.Combine(untold, "u.inc")}\n\tpath = inner.inc\n");
         string whole;
         string treeWhole;
+        string untoldWhole;
 
         using (var held = HeldDirectory.Hold(HeldDirectory.SystemNative, written, written, make: false))
         using (var heldTree = HeldDirectory.Hold(HeldDirectory.SystemNative, tree, tree, make: false))
+        using (var heldUntold = HeldDirectory.Hold(HeldDirectory.SystemNative, untold, untold, make: false))
         {
             whole = held.FinalPath();
             treeWhole = heldTree.FinalPath();
+            untoldWhole = heldUntold.FinalPath();
         }
 
         using var mirror = TreeMirror.Hold(
             HeldDirectory.SystemNative,
-            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
-            workWrites: directory => string.Equals(directory, whole, StringComparison.Ordinal) || directory.StartsWith(treeWhole + "/", StringComparison.Ordinal),
+            workWrites: directory => string.Equals(directory, untoldWhole, StringComparison.Ordinal)
+                ? WrittenAnswer.CannotBeTold(directory, "it leads nowhere the tool can tell.")
+                : WrittenAnswer.Of(string.Equals(directory, whole, StringComparison.Ordinal) || directory.StartsWith(treeWhole + "/", StringComparison.Ordinal)),
             configurations: () => [Path.Combine(treeWhole, ".git", "config")]);
         mirror.SyncGit(Token);
 
@@ -609,6 +617,8 @@ public sealed class TreeMirrorTests
         Assert.Equal("0", Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(copies))));
         Assert.Equal(
             [(".git/config", $"include '{Path.Combine(written, "w.inc")}' (a file in a place the work writes: what it says is the work's, which git over the mirror reads none of); "
+                + $"include '{Path.Combine(untold, "u.inc")}' (whether an isolated agent's work writes '{untoldWhole}' cannot be told (it leads nowhere the tool can tell): "
+                + "what it says may be the work's, which git over the mirror reads none of); "
                 + $"include '{Path.Combine(tree, ".git", "inner.inc")}' (a file in a place the work writes: what it says is the work's, which git over the mirror reads none of)")],
             Sorted(mirror.Narrowed));
     }
@@ -648,7 +658,7 @@ public sealed class TreeMirrorTests
 
         Write(temp, ".git/w5.inc", $"[include]\n\tpath = {sealedConfiguration}\n");
 
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true, workWrites: _ => false, configurations: () => [sealedConfiguration]);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true, workWrites: _ => WrittenAnswer.Unwritten, configurations: () => [sealedConfiguration]);
         mirror.SyncGit(Token);
 
         Assert.False(File.Exists(Path.Combine(place, "git", "config")));
@@ -677,7 +687,7 @@ public sealed class TreeMirrorTests
         Write(temp, ".git/config", "[includeIf \"gitdir:~/\"]\n\tpath = home.inc\n");
         var copies = Path.Combine(place, "included");
 
-        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, workWrites: _ => false, environment: name => name == "HOME" ? home : null))
+        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, workWrites: _ => WrittenAnswer.Unwritten, environment: name => name == "HOME" ? home : null))
         {
             mirror.SyncGit(Token);
 
@@ -686,7 +696,7 @@ public sealed class TreeMirrorTests
             Assert.Empty(mirror.Narrowed);
         }
 
-        using var gone = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, workWrites: _ => false, environment: name => name == "HOME" ? temp.Combine("gone") : null);
+        using var gone = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, workWrites: _ => WrittenAnswer.Unwritten, environment: name => name == "HOME" ? temp.Combine("gone") : null);
         gone.SyncGit(Token);
 
         Assert.Equal($"[includeif \"gitdir:~/\"]\n\tpath = \"{copies}/0\"\n", File.ReadAllText(Path.Combine(place, "git", "config")));
@@ -718,7 +728,7 @@ public sealed class TreeMirrorTests
         Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
         Write(temp, ".git/config", $"[include]\n\tpath = {sealedConfiguration}\n[remote \"x\"]\n\turl = file:///srv/r\n");
 
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true, workWrites: _ => false, configurations: () => [sealedConfiguration]);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true, workWrites: _ => WrittenAnswer.Unwritten, configurations: () => [sealedConfiguration]);
         mirror.SyncGit(Token);
 
         var copies = Path.Combine(place, "included");
@@ -736,6 +746,107 @@ public sealed class TreeMirrorTests
                 $"a git directory's configuration the tool could not read as git does: 'remote.y.url' is set in '{Path.Combine(sealedOne, "local.inc")}', "
                     + "which includeIf.hasconfig:remote.*.url includes, directly or through other includes, which git refuses: no remote's address is set in a file included so"),
             Assert.Single(mirror.LeftOut, left => left.Path == ".git/config"));
+    }
+
+    /// <summary>
+    /// Each entry of a git directory's alternates is read as git reads it, never trimmed, and made whole by the one reading
+    /// of a directory, as git joining <c>pack</c> to it reads it: a whole one, one read from the object directory the file
+    /// is in, and <c>c.</c> - <c>c</c> on Windows, as every program joining a name to it reads it, and a name of its own
+    /// elsewhere. On Windows one whose last name ends in a space, which Windows reads as another place, is refused naming it
+    /// and why, never trimmed into another place; and so is one rooted on no drive - <c>/x/objects</c>,
+    /// <c>\x\objects</c> - which git reads on the reading process's current drive, and one on a drive from no root of it -
+    /// <c>C:x\objects</c> - which git reads from that drive's current directory of the reading process: no whole path, never
+    /// read from the object directory nor on its drive.
+    /// </summary>
+    [Fact]
+    public void AnAlternatesEntry_IsMadeWholeByTheOneReading_AndOneNoReaderCanTellIsRefused()
+    {
+        using var temp = new TempDirectory();
+        var forward = temp.Path.Replace('\\', '/');
+
+        Assert.Equal(
+            [Path.Combine(temp.Path, "a"), Path.Combine(temp.Path, "b"), OperatingSystem.IsWindows() ? Path.Combine(temp.Path, "c") : $"{temp.Path}/c."],
+            GitAlternates.Named(Encoding.UTF8.GetBytes($"{forward}/a\nb\n{forward}/c.\n"), temp.Path));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                $"the alternates entry '{forward}/d ', which Windows reads as another place wherever it is read whole, so no place of it can be told",
+                Assert.Throws<ArgumentException>(() => GitAlternates.Named(Encoding.UTF8.GetBytes($"{forward}/d \n"), temp.Path)).Message);
+
+            foreach (var rooted in new[] { "/x/objects", @"\x\objects", @"C:x\objects" })
+            {
+                Assert.Equal(
+                    $"the alternates entry '{rooted}', which is no whole path, read from wherever each program reading it starts, so no place of it can be told",
+                    Assert.Throws<ArgumentException>(() => GitAlternates.Named(Encoding.UTF8.GetBytes(rooted + "\n"), temp.Path)).Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// On Windows a tree whose alternates hold an entry no reader can tell - <c>/x/objects</c>, rooted on no drive - is
+    /// mirrored with those alternates left out and said why, in the one reading's words: the mirror holds no alternates
+    /// file, so no git over it reads one the tool could not make, and the sync goes on.
+    /// </summary>
+    [Fact]
+    public void AnAlternatesEntryNoReaderCanTell_LeavesTheMirrorsAlternatesOut_SayingWhy_OnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads an alternates entry rooted on no drive as no whole path.");
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, ".git/objects/info/alternates", "/x/objects\n");
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => [],
+            workWrites: _ => WrittenAnswer.Unwritten);
+
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "objects", "info", "alternates")));
+        Assert.Equal(
+            [
+                (".git/objects/info/alternates",
+                    "a git directory's alternates the tool keeps no copy of: the alternates entry '/x/objects', which is no whole path, read from wherever each program reading it starts, so no place of it can be told"),
+            ],
+            Sorted(mirror.LeftOut));
+    }
+
+    /// <summary>
+    /// On every system a tree whose alternates hold an entry that is no UTF-8 - which names no place any reader can tell - is
+    /// mirrored with those alternates left out and said why, in the decoder's words: the mirror holds no alternates file, so
+    /// no git over it reads one the tool could not make, and the sync goes on.
+    /// </summary>
+    [Fact]
+    public void AnAlternatesEntryThatIsNoUtf8_LeavesTheMirrorsAlternatesOut_SayingWhy_OnEverySystem()
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        byte[] entry = [(byte)'x', 0xFF];
+        Write(temp, ".git/objects/info/alternates", string.Empty);
+        File.WriteAllBytes(Path.Combine(tree, ".git", "objects", "info", "alternates"), [.. entry, (byte)'\n']);
+        var why = Assert.Throws<DecoderFallbackException>(() => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(entry)).Message.TrimEnd('.');
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => [],
+            workWrites: _ => WrittenAnswer.Unwritten);
+
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "objects", "info", "alternates")));
+        Assert.Equal(
+            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: {why}")],
+            Sorted(mirror.LeftOut));
     }
 
     /// <summary>
@@ -759,11 +870,11 @@ public sealed class TreeMirrorTests
 
         TreeMirror Sealed() => TreeMirror.Hold(
             HeldDirectory.SystemNative,
-            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
-            workWrites: directory => directory.StartsWith(temp.Combine("written"), StringComparison.Ordinal));
+            workWrites: directory => WrittenAnswer.Of(directory.StartsWith(temp.Combine("written"), StringComparison.Ordinal)));
 
         using (var kept = Sealed())
         {
@@ -821,12 +932,12 @@ public sealed class TreeMirrorTests
 
         using var mirror = TreeMirror.Hold(
             native,
-            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
             objects: () => [new GitObjectStore(objects, main, written)],
-            workWrites: _ => false);
+            workWrites: _ => WrittenAnswer.Unwritten);
 
         var witness = TestLinks.Witnessed(Path.Combine(objects, "pack", "pack-x.idx"));
         int opened;
@@ -884,12 +995,12 @@ public sealed class TreeMirrorTests
 
         using var mirror = TreeMirror.Hold(
             HeldDirectory.SystemNative,
-            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
             objects: () => [new GitObjectStore(spelt, main, Written: true)],
-            workWrites: _ => false);
+            workWrites: _ => WrittenAnswer.Unwritten);
 
         var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
         var named = new List<string>();
@@ -936,12 +1047,12 @@ public sealed class TreeMirrorTests
 
         using var mirror = TreeMirror.Hold(
             HeldDirectory.SystemNative,
-            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
             objects: () => stores,
-            workWrites: _ => false);
+            workWrites: _ => WrittenAnswer.Unwritten);
 
         mirror.SyncGit(Token);
 
@@ -959,7 +1070,7 @@ public sealed class TreeMirrorTests
 
         Assert.False(File.Exists(alternates));
         Assert.Equal(
-            [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
+            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
             Sorted(mirror.LeftOut));
         Assert.Empty(mirror.Borrowed);
     }
@@ -997,7 +1108,7 @@ public sealed class TreeMirrorTests
 
         using var mirror = TreeMirror.Hold(
             reading,
-            new HiddenPlaces(new HeldBy(new HarnessFactory().FileSystem, reading), []),
+            new HiddenPlaces(new HeldBy(new HarnessFactory().FileSystem, reading), WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
@@ -1006,7 +1117,7 @@ public sealed class TreeMirrorTests
                 asked++;
                 return stores;
             },
-            workWrites: _ => false);
+            workWrites: _ => WrittenAnswer.Unwritten);
 
         mirror.SyncGit(Token);
 
@@ -1075,18 +1186,18 @@ public sealed class TreeMirrorTests
 
         using var mirror = TreeMirror.Hold(
             HeldDirectory.SystemNative,
-            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []),
             tree,
             Path.Combine(tree, ".git"),
             place,
             objects: () => pins.ObjectStores,
-            workWrites: pins.WorkWrites);
+            workWrites: pins.Writing);
 
         mirror.SyncGit(Token);
 
         Assert.False(File.Exists(Path.Combine(place, "git", "objects", "info", "alternates")));
         Assert.Equal(
-            [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: '{objects}' is reached through the link '{objects}', which the tool never follows in a place an isolated process writes")],
+            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: '{objects}' is reached through the link '{objects}', which the tool never follows in a place an isolated process writes")],
             Sorted(mirror.LeftOut));
         Assert.Empty(Directory.Exists(Path.Combine(place, "borrowed")) ? Files(Path.Combine(place, "borrowed")) : []);
     }
@@ -1119,7 +1230,7 @@ public sealed class TreeMirrorTests
         // The tree's own .git, a file leading to its record: never the mirror's, whose own link stands for it.
         File.WriteAllText(Path.Combine(tree, GitFile.Name), $"gitdir: {record}\n");
 
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, record, place, commonDirectory: common);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, record, place, commonDirectory: common);
         mirror.SyncGit(Token);
         mirror.Sync(Token);
 
@@ -1198,6 +1309,189 @@ public sealed class TreeMirrorTests
         Assert.Equal(Identity(Path.Combine(git, "objects", "ab"), "cdef01"), Identity(Path.Combine(real, "objects", "ab"), "cdef01"));
         Assert.Equal(["held", "held.lock", "main", "moved"], Files(heads));
         Assert.False(File.Exists(Path.Combine(place, "sync-back")));
+    }
+
+    /// <summary>
+    /// A ref git removed in the mirror whose removal from the git directory fails once the tool holds its lock lets that
+    /// lock go, as a ref whose write fails does: the ref left as it was and said, nothing of the tool's left beside it for
+    /// every later git there to fail on; and where the ref was removed and its lock alone could not be, the step said
+    /// removed, naming the lock it left. Red where a removal's failure under its lock leaves the lock unnamed
+    /// (TreeMirror.Unlinked).
+    /// </summary>
+    /// <param name="unremovable">What the git directory refuses to remove: the ref, or the tool's lock on it.</param>
+    [Theory]
+    [UnsupportedOSPlatform("windows")]
+    [InlineData("gone")]
+    [InlineData("gone.lock")]
+    public void ARefGitRemovedWhoseRemovalFailsUnderItsLock_LetsTheLockGoOrSaysItLeftIt(string unremovable)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var heads = Path.Combine(tree, ".git", "refs", "heads");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/refs/heads/main", "1111\n");
+        Write(temp, ".git/refs/heads/gone", "4444\n");
+
+        using var mirror = Hold(tree, place, native: new RefusingRemoval(unremovable));
+        mirror.SyncGit(Token);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+
+        // As git removes a ref.
+        File.Delete(Path.Combine(place, "git", "refs", "heads", "gone"));
+
+        var lockLeft = string.Equals(unremovable, "gone.lock", StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                new LeftOutOf(
+                    ".git/refs/heads/gone",
+                    lockLeft
+                        ? "it was removed; and its lock 'gone.lock', the tool's, could not be taken away (the lock is held): git there waits on it until it is removed"
+                        : "it could not be removed: the lock is held"),
+            ],
+            mirror.SyncBack(baseline));
+        string[] standing = lockLeft ? ["gone.lock", "main"] : ["gone", "main"];
+        Assert.Equal(standing, Files(heads));
+        Assert.Equal("4444\n", File.ReadAllText(Path.Combine(heads, lockLeft ? "gone.lock" : "gone")));
+    }
+
+    /// <summary>
+    /// A ref git removed in the mirror that the work moved in the git directory meanwhile is left as the work has it, and
+    /// said; the lock the tool took on it - a link of the ref as it stands, never the file the baseline weighed - is let go,
+    /// so nothing of the tool's is left beside it for every later git there to fail on, nor read as a git of the work's lock
+    /// by the next sync back - on every system, the git directory alone mirrored, as on Windows it is. Red where the tool's
+    /// own lock is let go only where it weighs as the baseline's file (TreeMirror.Unlinked).
+    /// </summary>
+    /// <param name="renamed">Whether the work renames a new ref over it, as git does, or writes it in place.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARefGitRemovedThatTheWorkMovedMeanwhile_IsLeftAsTheWorkHasIt_TheToolsLockLetGo(bool renamed)
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var heads = Path.Combine(tree, ".git", "refs", "heads");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/refs/heads/main", "1111\n");
+        Write(temp, ".git/refs/heads/gone", "4444\n");
+
+        using var mirror = Hold(tree, place);
+        mirror.SyncGit(Token);
+        var baseline = mirror.Listed(Token, tree: false);
+
+        // As git removes a ref in the mirror while a git of the work's moves it in the git directory.
+        File.Delete(Path.Combine(place, "git", "refs", "heads", "gone"));
+
+        if (renamed)
+        {
+            Replaced(Path.Combine(heads, "gone"), "9999\n");
+        }
+        else
+        {
+            File.AppendAllText(Path.Combine(heads, "gone"), "9999\n");
+        }
+
+        Assert.Equal([new LeftOutOf(".git/refs/heads/gone", ChangedMeanwhile)], mirror.SyncBack(baseline));
+        Assert.Equal(["gone", "main"], Files(heads));
+        Assert.Equal(renamed ? "9999\n" : "4444\n9999\n", File.ReadAllText(Path.Combine(heads, "gone")));
+    }
+
+    /// <summary>
+    /// The way back says a path of the git directory one way: from the tree, its names parted by <c>/</c> on every system -
+    /// as it says a path of the tree, and as git does - where the common directory is the tree's own <c>.git</c>; below the
+    /// common directory, whole and as the system spells a path, where it is another's, a linked worktree's. Red on Windows
+    /// where the two parts are joined by the system's separator and the names below kept as they are
+    /// (BackRoots.SaidInGit).
+    /// </summary>
+    [Fact]
+    public void APathOfTheGitDirectory_IsSaidFromTheTreeAsGitNamesIt_OrWholeAsTheSystemDoes()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var elsewhere = temp.Combine("main", ".git");
+
+        Assert.Equal(
+            (".git/refs/heads/gone", ".git/refs/heads/gone", Path.Combine(elsewhere, "refs", "heads", "gone")),
+            (Said(Path.Combine(tree, ".git")), Said(null), Said(elsewhere)));
+
+        string Said(string? common) => new BackRoots(tree, temp.Combine("work"), common, temp.Combine("git")).SaidInGit("refs/heads/gone");
+    }
+
+    /// <summary>
+    /// A ref git removed in the mirror that the git directory still holds as the baseline did is removed from it through its
+    /// lock - the ref linked as <c>&lt;name&gt;.lock</c>, weighed, removed, the lock let go - nothing said and nothing of the
+    /// tool's left, on every system, Windows among them, where the mirror holds the git directory alone.
+    /// </summary>
+    [Fact]
+    public void ARefGitRemovedInTheMirror_IsRemovedFromTheGitDirectoryThroughItsLock_OnEverySystem()
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var heads = Path.Combine(tree, ".git", "refs", "heads");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/refs/heads/main", "1111\n");
+        Write(temp, ".git/refs/heads/gone", "4444\n");
+
+        using var mirror = Hold(tree, place);
+        mirror.SyncGit(Token);
+        var baseline = mirror.Listed(Token, tree: false);
+
+        // As git removes a ref in the mirror.
+        File.Delete(Path.Combine(place, "git", "refs", "heads", "gone"));
+
+        Assert.Empty(mirror.SyncBack(baseline));
+        Assert.Equal(["main"], Files(heads));
+    }
+
+    /// <summary>
+    /// The same ref, the work's move of it meanwhile, and a crash right after the tool linked it as its lock: the next hold
+    /// finishes the step, the lock told the tool's by the inode it is a link of - the ref's very own, changed since or not,
+    /// as no git makes its lock a link of the file it locks - and let go, the ref left as the work has it, said; never the
+    /// lock taken for a git of the work's and left for every later git there to fail on; on every system. Red where a
+    /// crash's lock of a ref still there is told the tool's only where it weighs as the baseline's file (TreeMirror.Unlinked).
+    /// </summary>
+    /// <param name="renamed">Whether the work renames a new ref over it, as git does, or writes it in place.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARefGitRemovedThatTheWorkMovedMeanwhile_ACrashRightAfterItsLock_IsFinished_TheLockLetGo(bool renamed)
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var heads = Path.Combine(tree, ".git", "refs", "heads");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/refs/heads/main", "1111\n");
+        Write(temp, ".git/refs/heads/gone", "4444\n");
+        var crashing = new LinkedThenCrashing("gone.lock");
+
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.SyncGit(Token);
+        var baseline = mirror.Listed(Token, tree: false);
+
+        // As git removes a ref in the mirror while a git of the work's moves it in the git directory.
+        File.Delete(Path.Combine(place, "git", "refs", "heads", "gone"));
+
+        if (renamed)
+        {
+            Replaced(Path.Combine(heads, "gone"), "9999\n");
+        }
+        else
+        {
+            File.AppendAllText(Path.Combine(heads, "gone"), "9999\n");
+        }
+
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        Assert.Equal(["gone", "gone.lock", "main"], Files(heads));
+
+        using var again = Hold(tree, place);
+
+        Assert.Equal([new LeftOutOf(".git/refs/heads/gone", ChangedMeanwhile)], again.Finished);
+        Assert.Equal(["gone", "main"], Files(heads));
+        Assert.Equal(renamed ? "9999\n" : "4444\n9999\n", File.ReadAllText(Path.Combine(heads, "gone")));
     }
 
     /// <summary>
@@ -1701,7 +1995,7 @@ public sealed class TreeMirrorTests
         File.CreateSymbolicLink(Path.Combine(tree, "to-git"), ".git");
         File.CreateSymbolicLink(Path.Combine(tree, "through"), "dir/up/../outside/file.txt");
 
-        using var mirror = Hold(tree, place, new HiddenPlaces(new HarnessFactory().FileSystem, [new IsolatedPath(Path.Combine(tree, "hidden"), Directory: true)]));
+        using var mirror = Hold(tree, place, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), [new IsolatedPath(Path.Combine(tree, "hidden"), Directory: true)]));
         mirror.Sync(Token);
 
         Assert.Equal(["dir/deeper/x.txt", "dir/inside.txt", "plain.txt"], Mirror(place));
@@ -1911,7 +2205,7 @@ public sealed class TreeMirrorTests
         var git = Path.Combine(tree, ".git");
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
-        var pinned = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins);
+        var pinned = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins);
 
         // A git directory of the tree with a pipe for its HEAD - witnessed, so a git that opens it is let through and counted,
         // never held, and no wait of the test is on a time; a .git file naming it by the tree's own absolute path; a .git
@@ -1973,7 +2267,7 @@ public sealed class TreeMirrorTests
 
         var git = Path.Combine(tree, ".git");
 
-        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, git, Path.Combine(git, GitMirrors.PlaceName)))
+        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, git, Path.Combine(git, GitMirrors.PlaceName)))
         {
             // The mirror judges the link while what it leads to holds a regular .gitattributes.
             mirror.Sync(Token);
@@ -1982,7 +2276,7 @@ public sealed class TreeMirrorTests
             // never held: a mirror that held the link as spelt would have git read it.
             File.Delete(Path.Combine(tree, "other", ".gitattributes"));
             var witness = TestLinks.Witnessed(Path.Combine(tree, "other", ".gitattributes"));
-            var over = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables);
+            var over = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables);
             GitCommandResult attributes, asked;
             int opened;
 
@@ -2377,7 +2671,7 @@ public sealed class TreeMirrorTests
         File.Delete(Path.Combine(tree, "up"));
         File.Delete(Path.Combine(tree, "root"));
 
-        using (var mirror = TreeMirror.Hold(new Bounded(64), new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, gitDirectory, inside))
+        using (var mirror = TreeMirror.Hold(new Bounded(64), new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, gitDirectory, inside))
         {
             mirror.Sync(Token);
 
@@ -2584,6 +2878,65 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A sync back whose journal's writing meets a full disk raises what the writing met, as it came: the journal's writer's
+    /// close after it, flushing to the same full disk, is no end of its own (TemporaryBeside.Written). The journal is more
+    /// than twice the 4096 bytes its file's stream holds before it writes (HeldDirectory.Write), so the writing itself meets
+    /// the disk before any close. Red where the journal's writer is closed around its writing, its flush's failure raised in
+    /// the writing's place (TreeMirror.Journaled).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ASyncBackWhoseJournalsWritingMeetsAFullDisk_RaisesWhatTheWritingMet_NeverItsWritersClose()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        var native = new JournalUnwritable();
+        using var mirror = Hold(tree, place, native: native);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        var name = new string('n', 200);
+
+        // Files made over the mirror, each a line of the journal holding its name in base 64, longer than the name: more
+        // lines than 2 * 4096 bytes of names fill.
+        foreach (var at in Enumerable.Range(0, (2 * 4096 / name.Length) + 1))
+        {
+            File.WriteAllText(Path.Combine(mirror.Path, $"{name}{at:D3}"), "n");
+        }
+
+        native.Unwritable = true;
+        var thread = Environment.CurrentManagedThreadId;
+        var thrown = new List<Exception>();
+        Exception? raised;
+
+        // Each file failure thrown on this thread once the journal's file was made, in the order thrown: the writing's first.
+        void Seen(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs thrownOne)
+        {
+            if (native.Made && Environment.CurrentManagedThreadId == thread && DssHarness.Core.Results.KnownCauses.FileFailure(thrownOne.Exception) && !thrown.Contains(thrownOne.Exception))
+            {
+                thrown.Add(thrownOne.Exception);
+            }
+        }
+
+        AppDomain.CurrentDomain.FirstChanceException += Seen;
+
+        try
+        {
+            raised = Record.Exception(() => mirror.SyncBack(baseline));
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= Seen;
+        }
+
+        Assert.NotEmpty(thrown);
+        Assert.Same(thrown[0], raised);
+        Assert.False(File.Exists(Path.Combine(tree, $"{name}000")));
+    }
+
+    /// <summary>
     /// A link is judged again at each sync, the directory it is in listed whatever its times say: what it leads to can change
     /// with nothing of that directory - the file replaced under another inode, here, which the mirror takes at its own name -
     /// and a link the work re-aims out of the tree, with that directory's times put back, is left out at the next sync.
@@ -2670,6 +3023,236 @@ public sealed class TreeMirrorTests
 
         Assert.Equal(["a.txt", "e/c.txt", "new.txt"], Mirror(place));
         Assert.Empty(mirror.LeftOut);
+    }
+
+    /// <summary>
+    /// A file git wrote whose rename over the tree's entry is refused, and whose file made beside the entry then cannot be
+    /// removed either, is left out of the tree as it was and said in the rename's own words, the file left beside it named
+    /// after them by the one rule every whole write keeps (TemporaryBeside.TakeBack) - never the removal's failure said in
+    /// the rename's place, nor the file left unsaid. Red where what the step made is removed as before, its removal's
+    /// failure raised in place of the rename's (TreeMirror.Placed).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AFileWhoseRenameIntoTheTreeIsRefused_AndWhoseFileMadeCannotBeRemoved_IsSaidInTheRenamesWords()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        using var mirror = Hold(tree, place, native: new RenameAndRemovalRefused(name => name.StartsWith("a.txt.tmp-", StringComparison.Ordinal)));
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+
+        // As git writes a file: a new inode under the name.
+        File.Delete(Path.Combine(mirror.Path, "a.txt"));
+        File.WriteAllText(Path.Combine(mirror.Path, "a.txt"), "A");
+
+        var said = mirror.SyncBack(baseline);
+        var made = Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(tree, "a.txt.tmp-*")));
+
+        Assert.Equal(
+            [new LeftOutOf("a.txt", $"it could not be written: the system refused the rename. Then, met beside it: '{made}', the temporary copy made for 'a.txt', could not be removed: the file made is held")],
+            said);
+        Assert.Equal("a", File.ReadAllText(Path.Combine(tree, "a.txt")));
+    }
+
+    /// <summary>
+    /// A file git wrote whose rename over the tree's entry ends by what is no file failure - a defect - has what the step
+    /// made beside the entry taken back all the same, by the one rule every whole write keeps (TemporaryBeside.TakeBack):
+    /// the defect raised as it came, nothing left beside the entry, the entry as it was. Red where only a file failure of
+    /// the rename takes it back, a fault of another kind leaving it (TreeMirror.Placed).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AFileWhoseRenameIntoTheTreeEndsByADefect_HasWhatTheStepMadeTakenBack_TheDefectRaised()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        var defect = new InvalidOperationException("a defect of the rename");
+        using var mirror = Hold(tree, place, native: new RenameFaulting(name => name.StartsWith("a.txt.tmp-", StringComparison.Ordinal), defect));
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+
+        // As git writes a file: a new inode under the name.
+        File.Delete(Path.Combine(mirror.Path, "a.txt"));
+        File.WriteAllText(Path.Combine(mirror.Path, "a.txt"), "A");
+
+        Assert.Same(defect, Record.Exception(() => mirror.SyncBack(baseline)));
+        Assert.Empty(Directory.GetFileSystemEntries(tree, "a.txt.tmp-*"));
+        Assert.Equal("a", File.ReadAllText(Path.Combine(tree, "a.txt")));
+    }
+
+    /// <summary>
+    /// The finish of a sync back a crash stopped between a step's link and its rename, where the step no longer applies -
+    /// the work changed the entry since - and what the step made under its own name cannot be removed, says it, its path
+    /// from the tree, in the one sentence of a temporary left (TemporaryBeside.Unremoved), after the step not applied:
+    /// never passed over as a directory gone. Red where the sweep's failed removal is dropped (TreeMirror.TemporariesSwept).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AFinishWhoseLeftoverOfACrashCannotBeRemoved_SaysIt_AfterTheStepNotApplied()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        var crashing = new RenameCrashing { Crashes = name => name.StartsWith("a.txt.tmp-", StringComparison.Ordinal) };
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.Delete(Path.Combine(mirror.Path, "a.txt"));
+        File.WriteAllText(Path.Combine(mirror.Path, "a.txt"), "A");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        var made = Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(tree, "a.txt.tmp-*")));
+
+        // The work changes the entry before the mirror is next held.
+        File.Delete(Path.Combine(tree, "a.txt"));
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "work");
+
+        using var again = Hold(tree, place, native: new RefusingRemoval(name => string.Equals(name, made, StringComparison.Ordinal), "the file made is held"));
+
+        Assert.Equal(
+            [
+                new LeftOutOf("a.txt", "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out"),
+                new LeftOutOf(made, $"'{made}', the temporary copy made for 'a.txt', could not be removed: the file made is held"),
+            ],
+            again.Finished);
+        Assert.Equal("work", File.ReadAllText(Path.Combine(tree, "a.txt")));
+    }
+
+    /// <summary>
+    /// The finish of a sync back a crash stopped between a step's link and its rename, where the directory the step made
+    /// its file in cannot be entered - no file failure that says it is gone - says what it could not look for there, its
+    /// path from the tree, after the step it could not write: never passed over as a directory gone. Red where a directory
+    /// not entered is taken for one gone (TreeMirror.TemporariesSwept).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AFinishThatCannotEnterTheDirectoryOfALeftoverOfACrash_SaysIt_AfterTheStepNotApplied()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "e/c.txt", "c");
+        var crashing = new RenameCrashing { Crashes = name => name.StartsWith("c.txt.tmp-", StringComparison.Ordinal) };
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.Delete(Path.Combine(mirror.Path, "e", "c.txt"));
+        File.WriteAllText(Path.Combine(mirror.Path, "e", "c.txt"), "C");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        var made = Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(Path.Combine(tree, "e"), "c.txt.tmp-*")));
+
+        using var again = Hold(tree, place, native: new Unentered(Path.Combine(tree, "e"), new UnauthorizedAccessException("the directory is not to be entered")));
+
+        Assert.Equal(
+            [
+                new LeftOutOf("e/c.txt", "it could not be written: the directory is not to be entered"),
+                new LeftOutOf($"e/{made}", $"'{made}', the temporary copy made for 'c.txt', could not be removed: the directory is not to be entered"),
+            ],
+            again.Finished);
+        Assert.Equal("c", File.ReadAllText(Path.Combine(tree, "e", "c.txt")));
+    }
+
+    /// <summary>
+    /// A crash as a step whose hard link the system refused copies the file's bytes - its file made, before a byte of it is
+    /// written - leaves nothing in the tree once the mirror is next held: the copy is made under the step's own name, which
+    /// the finish finds, makes again and renames over the entry. The crash is met in the tree alone: a copy the mirror holds
+    /// for a link refused that git wrote over is made a file of its own in the mirror first, before the journal is written.
+    /// Red where the copy is written through a whole write of its
+    /// own, whose file beside the step's name a crash leaves where the finish never looks (HeldDirectory.CopyAs).
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ACrashAsAStepCopiesAFileTheSystemWouldNotLink_LeavesNothingInTheTree_OnceTheMirrorIsNextHeld()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        var crashing = new CopyCrashing(tree, "a.txt");
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.Delete(Path.Combine(mirror.Path, "a.txt"));
+        File.WriteAllText(Path.Combine(mirror.Path, "a.txt"), "A");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        Assert.Equal("a", File.ReadAllText(Path.Combine(tree, "a.txt")));
+
+        using var again = Hold(tree, place);
+
+        Assert.Empty(again.Finished);
+        Assert.Equal("A", File.ReadAllText(Path.Combine(tree, "a.txt")));
+        Assert.Equal([".git", "a.txt"], Directory.GetFileSystemEntries(tree).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    /// <summary>
+    /// The finish of a sync back a crash stopped between a step's link and its rename, where the work has since taken away
+    /// the directory the step made its file in - removed it, or moved it and put a link in its place - says the step it
+    /// could not write, and nothing of a leftover: none is left where the step made it, and a link on the way is never
+    /// followed, so what the moved directory holds stays as it is. Red where a directory gone, or a link on the way, is taken
+    /// for a leftover that could not be removed (TreeMirror.TemporariesSwept).
+    /// </summary>
+    /// <param name="moved">Whether the work moved the directory and put a link in its place, rather than removing it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [UnsupportedOSPlatform("windows")]
+    public void AFinishWhoseLeftoverOfACrashsDirectoryTheWorkTookAway_SaysTheStepAlone(bool moved)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "e/c.txt", "c");
+        var crashing = new RenameCrashing { Crashes = name => name.StartsWith("c.txt.tmp-", StringComparison.Ordinal) };
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.Delete(Path.Combine(mirror.Path, "e", "c.txt"));
+        File.WriteAllText(Path.Combine(mirror.Path, "e", "c.txt"), "C");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        var made = Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(Path.Combine(tree, "e"), "c.txt.tmp-*")));
+        var directory = Path.Combine(tree, "e");
+        var elsewhere = Path.Combine(temp.Path, "elsewhere");
+
+        // The work takes the directory away before the mirror is next held.
+        if (moved)
+        {
+            Directory.Move(directory, elsewhere);
+            Directory.CreateSymbolicLink(directory, elsewhere);
+        }
+        else
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+
+        using var again = Hold(tree, place);
+
+        Assert.Equal(
+            [
+                new LeftOutOf("e/c.txt", moved
+                    ? $"it could not be written: '{directory}' is reached through the link '{directory}', which the tool never follows in a place an isolated process writes"
+                    : $"it could not be written: Could not find a part of the path '{directory}': '{directory}' is not there"),
+            ],
+            again.Finished);
+        Assert.Equal(moved, File.Exists(Path.Combine(elsewhere, made)));
     }
 
     /// <summary>
@@ -2859,7 +3442,7 @@ public sealed class TreeMirrorTests
         var crashing = new Crashing();
 
         // Never let go: the crash ends the process that held it, and its place is the launch's to finish and remove.
-        var mirror = TreeMirror.Hold(crashing, new HiddenPlaces(new HarnessFactory().FileSystem, []), own, Path.Combine(own, ".git"), nested);
+        var mirror = TreeMirror.Hold(crashing, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), own, Path.Combine(own, ".git"), nested);
         mirror.Sync(Token);
         var baseline = mirror.Listed(Token);
         File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
@@ -2901,7 +3484,7 @@ public sealed class TreeMirrorTests
         Directory.CreateDirectory(sealedPlace);
         File.WriteAllText(Path.Combine(own, "a.txt"), "a");
         Directory.CreateDirectory(place);
-        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), own, Path.Combine(own, ".git"), Path.Combine(place, "n"), anchor: tree);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), own, Path.Combine(own, ".git"), Path.Combine(place, "n"), anchor: tree);
         mirror.Sync(Token);
         var baseline = mirror.Listed(Token);
         File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
@@ -2963,7 +3546,7 @@ public sealed class TreeMirrorTests
         var (tree, place) = Scene(temp);
         Write(temp, "a.txt", "a");
         Write(temp, "b.txt", "b");
-        var crashing = new RenameCrashing { Crashes = name => name.StartsWith("a.txt.dssharness-", StringComparison.Ordinal) };
+        var crashing = new RenameCrashing { Crashes = name => name.StartsWith("a.txt.tmp-", StringComparison.Ordinal) };
         using var mirror = Hold(tree, place, native: crashing);
         mirror.Sync(Token);
         var baseline = mirror.Listed(Token);
@@ -2980,7 +3563,7 @@ public sealed class TreeMirrorTests
 
         Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
         Assert.Equal("a", File.ReadAllText(Path.Combine(tree, "a.txt")));
-        Assert.Equal("A", File.ReadAllText(Assert.Single(Directory.GetFileSystemEntries(tree, "a.txt.dssharness-*"))));
+        Assert.Equal("A", File.ReadAllText(Assert.Single(Directory.GetFileSystemEntries(tree, "a.txt.tmp-*"))));
 
         // Made again - the very inode git wrote, never a copy of it - and renamed over the entry where the step applies.
         using (var again = Hold(tree, place))
@@ -3298,6 +3881,68 @@ public sealed class TreeMirrorTests
         Assert.Equal(["HEAD", "logs/HEAD", "more.inc", "refs/heads/main", "refs/heads/other"], Files(git).Where(name => !name.StartsWith("dssharness-mirror/", StringComparison.Ordinal)).ToArray());
     }
 
+    /// <summary>
+    /// The way an init is asked on is made in the mirror a directory at a time, each weighed against the hidden places below
+    /// the name the system gives the tree's root, asked once, a name a step from the one above: what the system is asked grows
+    /// as the way does, however deep - no directory named anew from the root. A hidden place on the way ends it there, by the
+    /// name the way asks it by, and by the name the directory above keeps for it - here a double's, as a short name stands for
+    /// a long one.
+    /// </summary>
+    [Fact]
+    public void AnInitsWay_IsMadeAskingTheSystemLinearlyInItsDepth_EndingAtAHiddenPlace()
+    {
+        LinearWork.Grows(
+            depth =>
+            {
+                using var each = new TempDirectory();
+                var (tree, place) = Scene(each);
+                var way = Path.Combine([.. Enumerable.Range(0, depth).Select(at => "d" + at)]);
+                var asking = new Asking();
+
+                Directory.CreateDirectory(Path.Combine(tree, way));
+
+                using var mirror = Hold(tree, place, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), [new IsolatedPath(each.Combine("secrets"), Directory: true)]), asking);
+                var before = Asked(asking);
+
+                Assert.Equal([depth], mirror.Way([way]));
+                Assert.True(Directory.Exists(Path.Combine(mirror.Path, way)));
+
+                return Asked(asking) - before;
+            },
+            8,
+            "what the system is asked of an init's way");
+
+        foreach (var (asked, keeping) in new[] { ("secret", (IHeldNative?)null), ("alias", new KeepingAs("alias", "secret")) })
+        {
+            using var temp = new TempDirectory();
+            var (tree, place) = Scene(temp);
+            var secret = Directory.CreateDirectory(Path.Combine(tree, "d0", "secret")).FullName;
+
+            Directory.CreateDirectory(Path.Combine(tree, "d0", asked, "x"));
+
+            using var mirror = Hold(tree, place, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), [new IsolatedPath(secret, Directory: true)]), keeping);
+
+            Assert.Equal([1], mirror.Way([Path.Combine("d0", asked, "x")]));
+            Assert.True(Directory.Exists(Path.Combine(mirror.Path, "d0")));
+            Assert.False(Directory.Exists(Path.Combine(mirror.Path, "d0", asked)));
+        }
+
+        static long Asked(Asking asking) => asking.ByName.Count + asking.ByBytes.Count + asking.Anchors.Count + asking.Listed.Count;
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that each directory keeps the name <paramref name="kept"/> for
+    /// its entry <paramref name="asked"/> (<see cref="IHeldNative.KeptNameAt"/>): a name that stands for another, as a short
+    /// name does for a long one.
+    /// </summary>
+    /// <param name="asked">The name asked.</param>
+    /// <param name="kept">The name kept for it.</param>
+    private sealed class KeepingAs(string asked, string kept) : PassThroughNative
+    {
+        public override string KeptNameAt(SafeFileHandle parent, string name, WalkedPath path)
+            => string.Equals(name, asked, StringComparison.Ordinal) ? kept : base.KeptNameAt(parent, name, path);
+    }
+
     private const string Why = "An open of a pipe waits for ever on Linux and macOS alone; on Windows see OnWindows_TheGitDirectoryAloneIsMirrored_*.";
 
     private const string WhyCases = "Only a system that takes one letter case for another holds one place spelt in two cases.";
@@ -3331,7 +3976,7 @@ public sealed class TreeMirrorTests
         mirror.SyncGit(Token);
 
         Assert.Equal(["HEAD", "config"], GitMirror(place));
-        Assert.Equal([(Path.Join(".git", "description"), "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of")], Sorted(mirror.LeftOut));
+        Assert.Equal([(".git/description", "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of")], Sorted(mirror.LeftOut));
     }
 
     /// <summary>A tree of its own with an empty git directory, and the place its mirror is made at.</summary>
@@ -3344,7 +3989,7 @@ public sealed class TreeMirrorTests
     }
 
     private static TreeMirror Hold(string tree, string place, HiddenPlaces? hidden = null, IHeldNative? native = null)
-        => TreeMirror.Hold(native ?? HeldDirectory.SystemNative, hidden ?? new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place);
+        => TreeMirror.Hold(native ?? HeldDirectory.SystemNative, hidden ?? new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place);
 
     private static void Write(TempDirectory temp, string relative, string text)
     {
@@ -3399,10 +4044,10 @@ public sealed class TreeMirrorTests
 
         public bool RefusesJournal { get; set; }
 
-        public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path)
+        public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone)
             => RefusesJournal && name.StartsWith("sync-back", StringComparison.Ordinal)
                 ? throw new IOException("No space left on device")
-                : base.CreateFile(parent, name, path);
+                : base.CreateFile(parent, name, path, ownersAlone);
 
         public override HeldStanding StandingOf(SafeFileHandle handle, string path) => Told(base.StandingOf(handle, path), path);
 
@@ -3411,6 +4056,31 @@ public sealed class TreeMirrorTests
 
         private HeldStanding Told(HeldStanding standing, string path)
             => Times.TryGetValue(path, out var times) ? standing with { Written = times.Written, Changed = times.Changed } : standing;
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that the file a sync back's journal is written through takes no
+    /// byte once <see cref="Unwritable"/> is set - made, then handed open for reading only, so every write of it and every
+    /// flush fails, as on a full disk - saying once it was made (<see cref="Made"/>).
+    /// </summary>
+    private sealed class JournalUnwritable : PassThroughNative
+    {
+        public bool Unwritable { get; set; }
+
+        public bool Made { get; private set; }
+
+        public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone)
+        {
+            if (!Unwritable || !name.StartsWith("sync-back", StringComparison.Ordinal))
+            {
+                return base.CreateFile(parent, name, path, ownersAlone);
+            }
+
+            base.CreateFile(parent, name, path, ownersAlone).Dispose();
+            Made = true;
+
+            return File.OpenHandle(path, FileMode.Open, FileAccess.Read);
+        }
     }
 
     /// <summary>
@@ -3435,7 +4105,7 @@ public sealed class TreeMirrorTests
     /// <summary>This system's way of acting, but the identity of the file named <paramref name="untold"/> never told, as a volume that gives none.</summary>
     private sealed class Untelling(string untold) : PassThroughNative
     {
-        public override byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path)
+        public override byte[]? EntryIdentityOf(SafeFileHandle parent, string name, WalkedPath path)
             => string.Equals(name, untold, StringComparison.Ordinal) ? null : base.EntryIdentityOf(parent, name, path);
     }
 
@@ -3581,11 +4251,81 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// This system's way of acting on held directories, but that the next hard link made as <paramref name="at"/> once armed
+    /// is made, then ends the process's work as a crash would: by an exception no step catches, right after the link.
+    /// </summary>
+    private sealed class LinkedThenCrashing(string at) : PassThroughNative
+    {
+        /// <summary>Whether the next link made as the name crashes after it.</summary>
+        public bool Armed { get; set; }
+
+        public override void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
+        {
+            base.Link(parent, name, into, newName, path);
+
+            if (Armed && string.Equals(newName, at, StringComparison.Ordinal))
+            {
+                Armed = false;
+                throw new CrashedException();
+            }
+        }
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that it refuses a hard link of <paramref name="refused"/>, and
+    /// that once armed the next file made in <paramref name="directory"/> under a temporary name of it (<c>name.tmp-</c>) is made, then ends the process's
+    /// work as a crash would; a removal of what the crash made removes nothing, as a process that crashed runs nothing after:
+    /// what takes back what a write made runs here all the same, and reaches no disk - never a second crash beside the first.
+    /// </summary>
+    private sealed class CopyCrashing(string directory, string refused) : PassThroughNative
+    {
+        private string? _crashed;
+
+        /// <summary>Whether the next file made under a temporary name of the file refused crashes.</summary>
+        public bool Armed { get; set; }
+
+        public override void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
+        {
+            if (string.Equals(name, refused, StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("linkat refused");
+            }
+
+            base.Link(parent, name, into, newName, path);
+        }
+
+        public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone)
+        {
+            var made = base.CreateFile(parent, name, path, ownersAlone);
+
+            if (Armed && string.Equals(Path.GetDirectoryName(path), directory, StringComparison.Ordinal) && name.StartsWith(refused + ".tmp-", StringComparison.Ordinal))
+            {
+                Armed = false;
+                _crashed = name;
+                made.Dispose();
+                throw new CrashedException();
+            }
+
+            return made;
+        }
+
+        public override void Remove(SafeFileHandle parent, string name, bool directory, string path)
+        {
+            if (!string.Equals(name, _crashed, StringComparison.Ordinal))
+            {
+                base.Remove(parent, name, directory, path);
+            }
+        }
+    }
+
+    /// <summary>
     /// This system's way of acting on held directories, but that the next rename of a lock crashes once armed: as a crash
     /// between a lock the sync back took and its rename over what it locks.
     /// </summary>
     private sealed class RenameCrashing : PassThroughNative
     {
+        private bool _crashed;
+
         /// <summary>Whether the next rename of a lock crashes.</summary>
         public bool Armed { get; set; }
 
@@ -3597,7 +4337,64 @@ public sealed class TreeMirrorTests
             if (Armed && Crashes(fromName))
             {
                 Armed = false;
+                _crashed = true;
                 throw new CrashedException();
+            }
+
+            base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+        }
+
+        /// <summary>
+        /// A removal of what a crash left - a name <see cref="Crashes"/> answers for, once one crashed - removes nothing: a
+        /// process that crashed runs nothing after, so what takes back what it made, which runs here all the same, reaches no
+        /// disk - never a second crash beside the first.
+        /// </summary>
+        public override void Remove(SafeFileHandle parent, string name, bool directory, string path)
+        {
+            if (!_crashed || !Crashes(name))
+            {
+                base.Remove(parent, name, directory, path);
+            }
+        }
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, the rename of each entry <paramref name="faults"/> answers for
+    /// meeting <paramref name="fault"/>: no file failure, as a defect is none.
+    /// </summary>
+    private sealed class RenameFaulting(Func<string, bool> faults, Exception fault) : PassThroughNative
+    {
+        public override void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+        {
+            if (faults(fromName))
+            {
+                throw fault;
+            }
+
+            base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+        }
+    }
+
+    /// <summary>This system's way of acting on held directories, the directory at <paramref name="unentered"/> refused to be entered with <paramref name="refusal"/>.</summary>
+    private sealed class Unentered(string unentered, Exception refusal) : PassThroughNative
+    {
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path)
+            => string.Equals(path, unentered, StringComparison.Ordinal) ? throw refusal : base.OpenDirectory(parent, name, path);
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, the rename and the removal of each entry <paramref name="refused"/>
+    /// answers for refused, as a file another program holds is on a system that will not let it go.
+    /// </summary>
+    private sealed class RenameAndRemovalRefused(Func<string, bool> refused) : RefusingRemoval(refused, "the file made is held")
+    {
+        private readonly Func<string, bool> _refused = refused;
+
+        public override void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+        {
+            if (_refused(fromName))
+            {
+                throw new IOException("the system refused the rename");
             }
 
             base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
@@ -3713,7 +4510,7 @@ public sealed class TreeMirrorTests
             return base.OpenDirectory(parent, name, path);
         }
 
-        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path)
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path)
         {
             Count();
             return base.OpenToPass(parent, name, path);

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Nodes;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Results;
@@ -35,7 +36,7 @@ public sealed class AgentTreesTests
         Assert.True(Directory.Exists(Path.Combine(worktree, ".git")));
         Assert.Equal(record.Base, await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "refs/harness/worktree-base/o1/ag", Token));
         Assert.Equal(record.Base, await kit.Harness.GitClient.ResolveCommitAsync(worktree, "HEAD", Token));
-        Assert.Equal([true], (await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Select(listed => listed.IsMain));
+        Assert.Equal([true], (await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Placed.Select(listed => listed.IsMain));
         Assert.Equal(
             [("o1/ag", WorktreeListing.RepositoryKind)],
             (await kit.Harness.WorktreeService.ListAsync(kit.Main, Token)).Select(listed => (listed.Name, listed.Kind)));
@@ -265,6 +266,79 @@ public sealed class AgentTreesTests
         Assert.Equal("two\na week of the agent's work\n", OrchestrationKit.Read(worktree, "b.txt"));
     }
 
+    /// <summary>
+    /// One agent whose worktree's place cannot be told is that agent's problem in list-orchestrator, said in the words its
+    /// verbs are refused in, and never the end of the listing: every other agent is listed as it stands. Red where the place
+    /// is let through.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentWhosePlaceCannotBeTold_IsSaidAsItsProblem_AndTheRestListed()
+    {
+        using var outer = new TempDirectory();
+        using var temp = new TempDirectory(outer.Path, "before-");
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var before = await kit.CreateLegacyAgentAsync("ag");
+
+        var main = Path.Combine(outer.Path, "after");
+        Directory.Move(temp.Path, main);
+        var worktree = Path.Combine(main, Path.GetRelativePath(temp.Path, before));
+        var made = await kit.Harness.AgentService.CreateAsync(main, OrchestrationKit.Orchestrator, "ok", "model-b", empty: true, session: null, Token);
+        Assert.True(made.Succeeded, OrchestrationKit.Describe(made));
+
+        var past = new LinkToUntold(kit.Harness.FileSystem, before, outer.Combine("closed"));
+        var listed = await ListingOver(kit, past).ListAsync(main, name: null, false, false, json: false, Token);
+
+        Assert.True(listed.Succeeded, OrchestrationKit.Describe(listed));
+        Assert.Contains(
+            listed.Details ?? [],
+            line => line.Trim().StartsWith($"ag  live, and its worktree at '{worktree}' cannot be worked on: {past.Raised(before).Message.TrimEnd('.')}", StringComparison.Ordinal));
+        Assert.Contains(listed.Details ?? [], line => line.Trim().StartsWith("ok  live at '", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A directory beside an orchestrator's agents that cannot be looked in, and one beside the orchestrator's own, stop
+    /// neither list-orchestrator nor create-agent: each is said with its name and why, and the command goes on with the
+    /// rest. Red where the failed look ends the listing both read.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryThatCannotBeLookedIn_StopsNeitherTheListingNorTheMakingOfAnAgent()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var below = Directory.CreateDirectory(kit.Worktree("x")).FullName;
+        var odd = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(kit.Worktrees)!, "odd")).FullName;
+        var closed = new UnlookedAt(
+            new UnlookedAt(new UnlistableFileSystem(kit.Harness.FileSystem, odd), Path.Combine(odd, ".git")),
+            Path.Combine(below, ".git"));
+        string[] said =
+        [
+            $"list-worktree: WARN - 'o1/x' is not listed: '{below}' could not be looked in: {UnlookedAt.Why}.",
+            $"list-worktree: WARN - 'odd' is not listed, nor any worktree below it: '{odd}' could not be looked in: {UnlookedAt.Why}.",
+        ];
+
+        var listed = await ListingOver(kit, closed).ListAsync(kit.Main, name: null, false, false, json: false, Token);
+
+        Assert.True(listed.Succeeded, OrchestrationKit.Describe(listed));
+        Assert.Contains(listed.Details ?? [], line => line.Trim().StartsWith($"ag  live at '{kit.Worktree("ag")}'", StringComparison.Ordinal));
+        var first = kit.Harness.StandardError.ToString();
+        Assert.All(said, line => Assert.Contains(line, first, StringComparison.Ordinal));
+
+        var made = await kit.Harness.Agents(closed, kit.Harness.AnchorRegistryService)
+            .CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "new", "model-b", empty: true, session: null, Token);
+
+        Assert.True(made.Succeeded, OrchestrationKit.Describe(made));
+        Assert.True(Directory.Exists(Path.Combine(kit.Worktree("new"), ".git")));
+        var second = kit.Harness.StandardError.ToString()[first.Length..];
+        Assert.All(said, line => Assert.Contains(line, second, StringComparison.Ordinal));
+    }
+
+    /// <summary>The orchestrators' listing over <paramref name="fileSystem"/>, and the worktrees' that it reads.</summary>
+    private static OrchestratorService ListingOver(OrchestrationKit kit, IFileSystem fileSystem)
+        => new(
+            kit.Harness.ContextLoader, kit.Harness.GitClient, fileSystem, kit.Harness.Platform, kit.Harness.Output, kit.Harness.Worktrees(fileSystem),
+            kit.Harness.HostCopies, kit.Harness.OrchestrationStore, kit.Harness.OrchestrationLog, kit.Harness.ChildSessions, kit.Harness.Identity, TimeProvider.System);
+
     /// <summary>An agent an earlier version made, its worktree one of git's linked worktrees, is folded as it always was.</summary>
     [Fact]
     public async Task ALegacyLinkedAgent_IsFolded()
@@ -317,7 +391,7 @@ public sealed class AgentTreesTests
         Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
         Assert.Equal(AgentStates.Deleted, kit.Record("ag").State);
         Assert.False(Directory.Exists(worktree));
-        Assert.Equal([true], (await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Select(listed => listed.IsMain));
+        Assert.Equal([true], (await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Placed.Select(listed => listed.IsMain));
         Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(kit.Main, ["for-each-ref", "refs/harness/"], Token)).StandardOutput);
     }
 

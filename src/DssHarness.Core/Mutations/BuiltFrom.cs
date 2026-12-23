@@ -1,5 +1,6 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
 
 namespace DssHarness.Core.Mutations;
@@ -350,14 +351,21 @@ internal sealed class BuiltFromReader
 
         try
         {
-            if (_fileSystem.DirectoryExists(path))
+            if (_fileSystem.IsDirectory(path, out var unlooked))
             {
                 // A command that depends on a directory reads what it finds there, which no build line names.
                 _hashed[path] = (null, "is a directory, and no build line names the files it reads in it");
                 return null;
             }
 
-            if (!_fileSystem.FileExists(path))
+            if (LookedFiles.MayBeThere(unlooked))
+            {
+                // Neither a directory nor a file, nor gone: which it is could not be told.
+                _hashed[path] = (null, $"could not be looked at: {unlooked.Message.TrimEnd('.')}");
+                return null;
+            }
+
+            if (!_fileSystem.IsFileOrUnlooked(path))
             {
                 _hashed[path] = (null, "is gone");
                 return null;
@@ -371,7 +379,7 @@ internal sealed class BuiltFromReader
 
             return hash;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             _hashed[path] = (null, $"could not be read: {ex.Message.TrimEnd('.')}");
             return null;

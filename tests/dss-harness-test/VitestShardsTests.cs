@@ -204,7 +204,10 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
         static IEnumerable<string?> Files(ShardRun run) => run.Command.Arguments.Where(argument => argument.StartsWith("/app/", StringComparison.Ordinal));
     }
 
-    /// <summary>What has vitest split again, not end, run something else or a part of a file is refused before anything is built, and so is a report each shard would write over.</summary>
+    /// <summary>
+    /// What has vitest split again, not end, run something else or a part of a file is refused before anything is built, and so
+    /// is a report each shard would write over, and a lone <c>--</c>, after which vitest takes no word for a file to test.
+    /// </summary>
     [Theory]
     [InlineData("vitest|--shard|1/2", "its args give '--shard', which splits its tests again in each shard")]
     [InlineData("vitest|-w", "its args give '-w', with which it does not end")]
@@ -213,6 +216,7 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
     [InlineData("vitest|bench", "its args have vitest run 'bench', and not its tests alone: give 'run'")]
     [InlineData("vitest|related|a.ts", "its args have vitest run 'related', and not its tests alone: give 'run'")]
     [InlineData("vitest|run|a.test.ts:12", "its args name a line of a file, 'a.test.ts:12', and a shard is given whole files")]
+    [InlineData("vitest|run|--|src", "its args give '--', after which vitest takes no word for a file to test, and what it does with them is not read here")]
     [InlineData("vitest|--reporter=json|--outputFile=r.json", "its args write a report to 'r.json', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("vitest|--coverage|false", "its args give '--coverage false', and nothing says whether that is an option and its value or a test beside it: join the two with '=', or give the test first")]
     [InlineData("vitest|--reporter=junit|--outputFile=r.xml", "its args write a report to 'r.xml', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]

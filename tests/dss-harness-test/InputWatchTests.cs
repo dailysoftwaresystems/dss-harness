@@ -1,5 +1,8 @@
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -204,6 +207,88 @@ public sealed class InputWatchTests
             (InputChange.Unmeasured, "the inputs could not be watched while the phase ran: the queue of events overflowed"),
             (comparison.Change, comparison.Detail));
         Assert.Equal(LegVerdict.Unmeasured, comparison.Verdict()!.Verdict);
+    }
+
+    /// <summary>
+    /// An input whether the isolation keeps from the work cannot be told - the walk to it raised, as where a link on the way
+    /// cannot be followed or a directory this process may not pass (<see cref="IFileSystem.IsHidden"/>) - is read as
+    /// hidden, nothing of it counted, and leaves the span unanswered for, naming it and why: never up to date, and nothing
+    /// raised out of the watch, which a platform's watcher tells on a thread of its own. An input beside it is counted still.
+    /// </summary>
+    /// <param name="denied">Whether the walk was denied, rather than unable to go on.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInputWhetherHiddenCannotBeTold_LeavesTheSpanUnansweredFor_AndNothingLeavesTheWatch(bool denied)
+    {
+        using var temp = Tree();
+        var kind = new ScriptedWatchKind();
+        using var watch = new InputWatch(
+            new UntoldHidden("x.cpp", denied ? new UnauthorizedAccessException("Where it leads cannot be told.") : new IOException("Where it leads cannot be told.")),
+            temp.Path,
+            Inputs,
+            StringComparer.Ordinal,
+            kind);
+        var snapshot = new InputSnapshot([new FileFingerprint("README.md", 6, "abcdef")], []);
+        var why = "whether the input 'src/a/x.cpp' is kept from the work cannot be told (Where it leads cannot be told), so nothing of it was read";
+
+        kind.Sink!.Written(temp.Combine("src", "a", "x.cpp"));
+        kind.Sink!.Written(temp.Combine("src", "b", "z.cpp"));
+
+        Assert.Equal(why, watch.Failure);
+        Assert.Equal(["src/b/z.cpp"], watch.Changed);
+
+        var comparison = InputFingerprint.Compare(snapshot, snapshot, watch);
+
+        Assert.Equal(
+            (InputChange.Unmeasured, $"the inputs could not be watched while the phase ran: {why}"),
+            (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// An input whether the isolation keeps from the work cannot be told past a place the walk could not see past is never
+    /// read as one whether hidden cannot be told: nothing of it counted, no failure said, and the place kept, raised where
+    /// what the watch saw is compared, naming it. An input beside it is counted still. Red where it leaves the span
+    /// unanswered for.
+    /// </summary>
+    [Fact]
+    public void AnInputWhetherHiddenUntoldPastAPlace_IsRaisedWhereWhatTheWatchSawIsCompared()
+    {
+        using var temp = Tree();
+        var kind = new ScriptedWatchKind();
+        var untold = new UntoldPathException(temp.Combine("src", "a", "x.cpp"), temp.Combine("src", "a"), UntoldPast.Why);
+        using var watch = new InputWatch(new UntoldHidden("x.cpp", untold), temp.Path, Inputs, StringComparer.Ordinal, kind);
+        var snapshot = new InputSnapshot([new FileFingerprint("README.md", 6, "abcdef")], []);
+
+        kind.Sink!.Written(temp.Combine("src", "a", "x.cpp"));
+        kind.Sink!.Written(temp.Combine("src", "b", "z.cpp"));
+
+        Assert.Null(watch.Failure);
+        Assert.Equal(["src/b/z.cpp"], watch.Changed);
+        Assert.Same(untold, watch.Untold);
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(snapshot, snapshot, watch)));
+    }
+
+    /// <summary>
+    /// An input whose path the walk refuses by its text - a name on the way no entry can have - is one whether hidden
+    /// cannot be told, as any the walk cannot tell: nothing of it counted, the span left unanswered for, naming it and why,
+    /// and nothing raised out of the watch. An input beside it is counted still.
+    /// </summary>
+    [Fact]
+    public void AnInputWhosePathTheWalkRefusesByItsText_LeavesTheSpanUnansweredFor_AndNothingLeavesTheWatch()
+    {
+        using var temp = Tree();
+        var kind = new ScriptedWatchKind();
+        using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+        using var watch = new InputWatch(new IsolatedFiles(new HeldThrough(new HarnessFactory().FileSystem, new Unnameable("x.cpp"))), temp.Path, Inputs, StringComparer.Ordinal, kind);
+        var full = temp.Combine("src", "a", "x.cpp");
+        var why = $"whether the input 'src/a/x.cpp' is kept from the work cannot be told (Where '{full}' leads cannot be told: its text is no path the system takes (x.cpp)), so nothing of it was read";
+
+        kind.Sink!.Written(full);
+        kind.Sink!.Written(temp.Combine("src", "b", "z.cpp"));
+
+        Assert.Equal(why, watch.Failure);
+        Assert.Equal(["src/b/z.cpp"], watch.Changed);
     }
 
     /// <summary>
@@ -600,6 +685,25 @@ public sealed class InputWatchTests
         kind.Sink.Overflowed("Too many changes at once in directory.");
         Assert.Equal(["edited.txt"], watch.Changed);
         Assert.Null(watch.Failure);
+    }
+
+    /// <summary>This system's way of acting on held directories, but that it refuses the name <paramref name="name"/> as no name an entry can have.</summary>
+    private sealed class Unnameable(string name) : PassThroughNative
+    {
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string entry, WalkedPath path)
+            => string.Equals(entry, name, StringComparison.Ordinal) ? throw new ArgumentException(name) : base.OpenToPass(parent, entry, path);
+    }
+
+    /// <summary>
+    /// This machine's file system, but that whether a file named <paramref name="name"/> is hidden cannot be told: asking
+    /// raises <paramref name="raised"/>, as the walk raises what stops it.
+    /// </summary>
+    /// <param name="name">The file's name, in whichever directory it is.</param>
+    /// <param name="raised">What asking raises.</param>
+    private sealed class UntoldHidden(string name, Exception raised) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public override bool IsHidden(string path)
+            => !string.Equals(Path.GetFileName(path), name, StringComparison.Ordinal) ? base.IsHidden(path) : throw raised;
     }
 
     /// <summary>A tree holding every one of <see cref="Inputs"/>.</summary>

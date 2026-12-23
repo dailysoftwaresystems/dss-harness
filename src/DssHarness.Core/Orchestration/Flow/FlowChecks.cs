@@ -23,6 +23,10 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// diagnostician's work goes on in - for visits for different issues hold steps of one id but for the visit, so a later
 /// visit's green stands for this check only where it checks the same; null outside every visit.
 /// </param>
+/// <param name="RedFirsts">
+/// The first problem of each red entry <paramref name="Output"/> names that has one, as its attempt keeps them
+/// (<see cref="FlowStepMeasure.RedFirsts"/>); null where none was kept - no entry red, or a run an earlier release kept.
+/// </param>
 public sealed record FlowCheck(
     string Instance,
     string Kind,
@@ -34,12 +38,13 @@ public sealed record FlowCheck(
     bool PassedOver,
     string? HandledBy,
     DateTimeOffset? EndedAt,
-    string? Work = null);
+    string? Work = null,
+    IReadOnlyList<FlowStepRedFirst>? RedFirsts = null);
 
 /// <summary>
 /// What a run checked, did not check and knows to be red, in words: <c>{run.ran}</c>, <c>{run.notRun}</c> and
 /// <c>{run.red}</c> of the whole run so far, and <c>{carried.ran}</c>, <c>{carried.notRun}</c> and <c>{carried.red}</c>
-/// of what one commit carries - the same three texts, of the checks the engine hands them (part 04, "What ran, in words").
+/// of what one commit carries - the same three texts, of the checks the engine hands them.
 /// A check is a step of a type the plan's <c>Checks</c> column marks (<see cref="WorkflowStepTypes.StepType.Checks"/>) or
 /// a reason step marked <c>independent</c>, whatever it is named. Each text is a line a check, <c>none</c> where there is
 /// none; pure, over the records it is handed, so every reader of the same records says the same.
@@ -74,12 +79,14 @@ public static class FlowChecks
     /// Every check of <paramref name="checks"/> that ended, a line each in the order they ended: the instance, what check it
     /// is, where it ran - the main tree, an agent's worktree, or CI - and its verdict, each leg's for a step that runs legs.
     /// </summary>
+    /// <param name="ids">The run's instances, which say each check's instance (<see cref="FlowInstanceTree.Spelt"/>).</param>
     /// <param name="checks">The checks the text is of.</param>
-    public static string Ran(IEnumerable<FlowCheck> checks)
+    public static string Ran(FlowInstanceTree ids, IEnumerable<FlowCheck> checks)
     {
+        ArgumentNullException.ThrowIfNull(ids);
         ArgumentNullException.ThrowIfNull(checks);
 
-        return Lines(checks.Where(Ended).OrderBy(check => check.EndedAt).Select(check => $"{Named(check)}: {Verdict(check)}"));
+        return Lines(checks.Where(Ended).OrderBy(check => check.EndedAt).Select(check => $"{Named(ids, check)}: {Verdict(check)}"));
     }
 
     /// <summary>
@@ -87,11 +94,13 @@ public static class FlowChecks
     /// where <paramref name="passedOver"/> says so, each whose failure was passed over - then each of
     /// <paramref name="pending"/>, a check of the definition that has not run yet, by its step's name.
     /// </summary>
+    /// <param name="ids">The run's instances, which say each check's instance (<see cref="FlowInstanceTree.Spelt"/>).</param>
     /// <param name="checks">The checks the text is of.</param>
     /// <param name="pending">Each check that has not run yet, as <c>step (kind)</c>.</param>
     /// <param name="passedOver">Whether a check whose failure was passed over is one that did not check.</param>
-    public static string NotRun(IEnumerable<FlowCheck> checks, IEnumerable<string> pending, bool passedOver)
+    public static string NotRun(FlowInstanceTree ids, IEnumerable<FlowCheck> checks, IEnumerable<string> pending, bool passedOver)
     {
+        ArgumentNullException.ThrowIfNull(ids);
         ArgumentNullException.ThrowIfNull(checks);
         ArgumentNullException.ThrowIfNull(pending);
 
@@ -99,9 +108,9 @@ public static class FlowChecks
             .OrderBy(check => check.EndedAt)
             .Select(check => check switch
             {
-                { State: FlowInstanceState.Skipped } => $"{Named(check)}: skipped{Because(check.Why)}",
-                { State: FlowInstanceState.NotRun } => $"{Named(check)}: not run{Because(check.Why)}",
-                { PassedOver: true } when passedOver => $"{Named(check)}: failed and passed over{Because(check.Why)}",
+                { State: FlowInstanceState.Skipped } => $"{Named(ids, check)}: skipped{Because(check.Why)}",
+                { State: FlowInstanceState.NotRun } => $"{Named(ids, check)}: not run{Because(check.Why)}",
+                { PassedOver: true } when passedOver => $"{Named(ids, check)}: failed and passed over{Because(check.Why)}",
                 _ => null,
             })
             .OfType<string>();
@@ -116,19 +125,41 @@ public static class FlowChecks
     /// test step's proof judged and what it made of it (<see cref="FlowProofTest.Said"/>), each red check of a wait for CI,
     /// the findings of an anchor check, the problems of a plan, and a failure that says no more.
     /// </summary>
+    /// <param name="ids">The run's instances, which say which step each check is a visit of (<see cref="FlowInstanceTree.StepVisitedBy"/>) and each check's instance.</param>
     /// <param name="checks">The checks the text is of.</param>
-    public static string Red(IEnumerable<FlowCheck> checks)
+    /// <param name="reads">
+    /// Whether the text is a conversation's to read, whose line of a red entry that hands a root says the id its
+    /// <c>read_result</c> reads each item of it by; a commit's message and every other text say none, for nothing reads by it
+    /// there.
+    /// </param>
+    public static string Red(FlowInstanceTree ids, IEnumerable<FlowCheck> checks, bool reads = false)
     {
+        ArgumentNullException.ThrowIfNull(ids);
         ArgumentNullException.ThrowIfNull(checks);
 
         var ended = checks.Where(Ended).OrderBy(check => check.EndedAt).ToList();
+        var green = new HashSet<(object Step, string? Work)>();
+        var red = new Stack<FlowCheck>();
 
-        return Lines(ended
-            .Where((check, at) => Passed(check) == false
-                && !ended.Skip(at + 1).Any(later => FlowInstanceId.SameStep(later.Instance, check.Instance)
-                    && string.Equals(later.Work, check.Work, StringComparison.Ordinal)
-                    && Passed(later) != false))
-            .SelectMany(RedLines));
+        // From the last that ended back, each read once: what was seen green since is known as a check is met.
+        for (var at = ended.Count - 1; at >= 0; at--)
+        {
+            Work.Step();
+
+            var check = ended[at];
+            var checking = (ids.StepVisitedBy(check.Instance), check.Work);
+
+            if (Passed(check) != false)
+            {
+                green.Add(checking);
+            }
+            else if (!green.Contains(checking))
+            {
+                red.Push(check);
+            }
+        }
+
+        return Lines(red.SelectMany(check => RedLines(ids, check, reads)));
     }
 
     /// <summary>Whether <paramref name="check"/> ended: done, or failed.</summary>
@@ -146,8 +177,8 @@ public static class FlowChecks
     /// The instance, what check it is and where it ran: an agent's worktree, the main tree, or - a type that holds no tree,
     /// which reads the forge - CI.
     /// </summary>
-    private static string Named(FlowCheck check)
-        => $"{check.Instance} ({check.Kind}) {(check.WorksIn is { } agent ? $"in {agent}'s worktree" : WorkflowStepTypes.Find(check.Kind) is { ClaimsOf.Count: 0 } ? "on CI" : "in the main tree")}";
+    private static string Named(FlowInstanceTree ids, FlowCheck check)
+        => $"{ids.Spelt(check.Instance)} ({check.Kind}) {(check.WorksIn is { } agent ? $"in {agent}'s worktree" : WorkflowStepTypes.Find(check.Kind) is { ClaimsOf.Count: 0 } ? "on CI" : "in the main tree")}";
 
     /// <summary>A check's verdict in words, each leg's after it for a step that runs legs, and what became of a failure.</summary>
     private static string Verdict(FlowCheck check)
@@ -163,33 +194,37 @@ public static class FlowChecks
     }
 
     /// <summary>The lines a red check says: each red entry its output names, else its findings or problems counted, else its verdict.</summary>
-    private static IEnumerable<string> RedLines(FlowCheck check)
+    private static IEnumerable<string> RedLines(FlowInstanceTree ids, FlowCheck check, bool reads)
     {
         var red = Each(check.Output, "red").ToList();
 
         if (red.Count > 0)
         {
+            var firsts = (check.RedFirsts ?? []).ToDictionary(first => first.Entry, first => first.Said);
+
             // A red leg whose build its own tool failed says what its line said of the units, which its entry names each of,
             // and whose digest holds an error says it - the first, where the tool met it, so a reader starts there and not
-            // at the tail. Where its run may have failed beyond the red tests it named, its line says why, for its step's proof
+            // at the tail, read beside the output, for the entry may hand its reader the whole log and no digest; an entry an
+            // earlier release kept says it in its digest. Where its run may have failed beyond the red tests it named, its line says why, for its step's proof
             // held it red whatever they were proved. Each red test its step proved follows its leg, a line each, as the proof
-            // says it: whose it is.
-            return red.SelectMany(entry => Enumerable.Repeat(
-                    $"{Named(check)}: {Text(entry, "leg") ?? Text(entry, "name")} {Text(entry, "verdict") ?? Text(entry, "conclusion") ?? "red"}"
+            // says it: whose it is. To a conversation, the id its entry's items are read by ends the line.
+            return red.SelectMany((entry, at) => Enumerable.Repeat(
+                    $"{Named(ids, check)}: {Text(entry, "leg") ?? Text(entry, "name")} {Text(entry, "verdict") ?? Text(entry, "conclusion") ?? "red"}"
                     + (Text(entry, "phase") is { } phase ? $" at {phase}" : string.Empty)
                     + (Text((entry as JsonObject)?["failedUnits"], "said") is { } units ? $" - {units}" : string.Empty)
-                    + (Text((entry as JsonObject)?["digest"]?["first"], "said") is { } first ? $" - {first}" : string.Empty)
-                    + (Text(entry, "beyond") is { } beyond ? $" - {beyond}" : string.Empty),
+                    + ((firsts.GetValueOrDefault(at) ?? Text((entry as JsonObject)?["digest"]?["first"], "said")) is { } first ? $" - {first}" : string.Empty)
+                    + (Text(entry, "beyond") is { } beyond ? $" - {beyond}" : string.Empty)
+                    + (reads && Text(entry, "read") is { } read ? $" - its items, whole: {Agents.Runtime.AgentTools.ReadResult} with id '{read}'" : string.Empty),
                     1)
-                .Concat(Each(entry, "tests").Select(test => $"{Named(check)}: {Text(entry, "leg")} - {Text(test, "test")}: {Text(test, "said")}")));
+                .Concat(Each(entry, "tests").Select(test => $"{Named(ids, check)}: {Text(entry, "leg")} - {Text(test, "test")}: {Text(test, "said")}")));
         }
 
         var findings = Each(check.Output, "findings").Count();
         var problems = Each(check.Output, "problems").Count();
 
-        return [findings > 0 ? $"{Named(check)}: {ReportText.Counted(findings, "finding")}"
-            : problems > 0 ? $"{Named(check)}: {ReportText.Counted(problems, "problem")}"
-            : $"{Named(check)}: {Verdict(check)}"];
+        return [findings > 0 ? $"{Named(ids, check)}: {ReportText.Counted(findings, "finding")}"
+            : problems > 0 ? $"{Named(ids, check)}: {ReportText.Counted(problems, "problem")}"
+            : $"{Named(ids, check)}: {Verdict(check)}"];
     }
 
     /// <summary>Lines joined, or <see cref="None"/> where there is none.</summary>

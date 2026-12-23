@@ -15,6 +15,9 @@ public sealed class CExtractor : ICodeGraphExtractor
     public int Version => 5;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> SharesNamesWith { get; } = ["cpp"];
+
+    /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([], [new(".c"), new(".h", probe => !CFamilyReading.HasCppMark(probe))]);
 
     /// <inheritdoc/>
@@ -22,6 +25,15 @@ public sealed class CExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = [];
+
+    /// <inheritdoc/>
+    public bool DefinesByProgram => true;
+
+    /// <inheritdoc/>
+    public bool DefinesForItsProgram(ExtractNode node) => CFamilyReading.IsDefinition(node);
+
+    /// <inheritdoc/>
+    public bool GivesWay(ExtractNode node) => CFamilyReading.GivesWay(node);
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
@@ -41,6 +53,13 @@ public sealed class CExtractor : ICodeGraphExtractor
             ("asm-files", "a file inline assembly takes in (.incbin)"),
             ("c-tests", "the tests of C's frameworks - Unity, CMocka, Check, minunit: none is marked as one, and each is part of a program, which its main tells"),
         ]);
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.CFamily(input.Text, cpp: false);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)

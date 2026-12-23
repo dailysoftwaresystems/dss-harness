@@ -81,18 +81,17 @@ public sealed class IdleBuildsTests
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
-        var runLock = new RunLock(new HarnessFactory().FileSystem, new HarnessFactory().Output, new HarnessFactory().Identity);
+        var runLock = new RunLock(new HarnessFactory().FileSystem, new HarnessFactory().Output, new HarnessFactory().Identity, new HarnessFactory().HostCopyRecord);
         var held = Built(temp, "held", Older);
         var free = Built(temp, "free", Newer);
         Directory.CreateDirectory(Path.Combine(held.Root, HarnessLayout.DirectoryName));
 
         var layout = hostCopies ? new HarnessLayout(held.Root, held.Root) : MainLayout(temp);
 
-        await using var building = (await runLock.TryAcquireAsync(
+        await using var building = HeldLock.Of(await runLock.TryAcquireAsync(
                 layout,
                 PlacedLeg.BuildLock(HostId.Local, held.Root, Variant, RunId.New(), "build"),
-                TestContext.Current.CancellationToken))
-            .Handle!;
+                TestContext.Current.CancellationToken));
 
         var made = idle.MakeRoom(Scope(temp, held, free) with { Layout = hostCopies ? null : MainLayout(temp) }, Read, 1, 1)!;
 
@@ -102,6 +101,57 @@ public sealed class IdleBuildsTests
         Assert.False(File.Exists(ReclaimedBuildNote.PathOf(held.Build)));
     }
 
+    /// <summary>
+    /// A build a run took since it was asked about - as what an earlier removal of it had left aside was going - is left whole,
+    /// and its line says that what was aside went, how much, as no other line says that room. Red where the line names the
+    /// run alone.
+    /// </summary>
+    [Fact]
+    public async Task ABuildARunTakesAsItsAsideGoes_IsLeftWhole_ItsLineSayingTheRoomTheAsideMade()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var taken = Built(temp, "taken", Older);
+        var aside = Aside(temp, "taken", string.Empty, 200);
+        var own = RemovalAside.Of(taken.Build, harness.Identity.CurrentId, harness.Identity.Current, harness.Identity.CurrentSystem);
+        var building = PlacedLeg.BuildLock(HostId.Local, taken.Root, Variant, RunId.New(), "build");
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
+        Task<LoneLockAttempt>? run = null;
+        var disk = new AsItIsHeld(
+            new FilesystemsOf(harness.FileSystem, _ => "/data"),
+            own,
+            () => (run ??= runLock.TryAcquireAsync(MainLayout(temp), building, CancellationToken.None)).Wait(CancellationToken.None));
+        var idle = new IdleBuilds(runLock, disk, AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock());
+
+        var made = idle.MakeRoom(Scope(temp, taken), Read, 1, 1)!;
+
+        Assert.NotNull(run);
+
+        await using var held = HeldLock.Of(await run!);
+        var holder = runLock.HeldBy(MainLayout(temp), PlacedLeg.BuildLock(HostId.Local, taken.Root, Variant, RunId.New(), IdleBuilds.CommandName))!;
+
+        Assert.Empty(made.Removed);
+        Assert.Equal(
+            [$"worktree o1/taken's build at '{taken.Build}' was left, as a run holds it: {holder.TrimEnd('.')}; what earlier removals of '{taken.Build}' "
+                + $"had left aside was removed: {DiskSpace.Size(200)}"],
+            made.Left);
+        Assert.Equal((true, false, false), (Directory.Exists(taken.Build), Directory.Exists(aside), File.Exists(ReclaimedBuildNote.PathOf(taken.Build))));
+    }
+
+    /// <summary>The real file system, which does <paramref name="holding"/> as <paramref name="aside"/> is first held to be removed.</summary>
+    private sealed class AsItIsHeld(IFileSystem inner, string aside, Action holding) : PassThroughFileSystem(inner)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            if (!make && asked is not null && Path.GetFullPath(asked) == Path.GetFullPath(aside))
+            {
+                holding();
+            }
+
+            return base.Hold(anchor, directory, make, asked);
+        }
+    }
+
     /// <summary>A build whose variant a sweep in that tree holds is never touched, though no build of it runs.</summary>
     [Fact]
     public async Task ABuildASweepHolds_IsNeverTouched_AndIsSaid()
@@ -109,14 +159,13 @@ public sealed class IdleBuildsTests
         using var temp = new TempDirectory();
         var idle = Idle(temp);
         var harness = new HarnessFactory();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
         var swept = Built(temp, "swept", Older);
 
-        await using var sweeping = (await runLock.TryAcquireAsync(
+        await using var sweeping = HeldLock.Of(await runLock.TryAcquireAsync(
                 MainLayout(temp),
                 MutationWorkers.SweepLock(HostId.Local, WorkerFamily.Of(swept.Root, VariantKey.CopyKeyOf(Variant)), RunId.New(), "check-mutations"),
-                TestContext.Current.CancellationToken))
-            .Handle!;
+                TestContext.Current.CancellationToken));
 
         var made = idle.MakeRoom(Scope(temp, swept), Read, 1, 1)!;
 
@@ -221,6 +270,71 @@ public sealed class IdleBuildsTests
     }
 
     /// <summary>
+    /// A build directory that cannot be looked at is left, named with why, for itself alone: the tree's other build beside it
+    /// is still weighed, and makes the room - never passed over with it, as the builds of a tree whose build root cannot be
+    /// listed are, which is said of the root.
+    /// </summary>
+    [Fact]
+    public void ABuildThatCannotBeLookedAt_IsLeftAlone_TheTreesOtherStillRemoved()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var tree = Built(temp, "tree", Older);
+        var beside = Path.Combine(tree.Root, VariantKey.BuildRootName, "a-closed-variant");
+        var idle = Idle(temp, looked: new UnlookedAt(harness.FileSystem, Path.Combine(beside, BuildRecord.FileName)));
+
+        Directory.CreateDirectory(beside);
+
+        var made = idle.MakeRoom(Scope(temp, tree), Read, 1, 1)!;
+
+        Assert.Equal([tree.Build], made.Removed.Select(build => build.Directory));
+        Assert.Equal([$"worktree o1/tree's build at '{beside}' could not be looked at: {UnlookedAt.Why}"], made.Left);
+        Assert.True(Directory.Exists(beside));
+
+        var other = Built(temp, "other", Older);
+        var root = Path.Combine(other.Root, VariantKey.BuildRootName);
+        var unlisted = Idle(temp, looked: new UnlookedAt(harness.FileSystem, root));
+
+        Assert.Equal([$"worktree o1/other's builds at '{root}' could not be looked at: {UnlookedAt.Why}"], unlisted.MakeRoom(Scope(temp, other), Read, 1, 1)!.Left);
+        Assert.True(Directory.Exists(other.Build));
+    }
+
+    /// <summary>
+    /// A build whose room cannot be measured is left, named with why, the tree's others still making the room. Red where it is
+    /// passed over in silence, as one on another filesystem is.
+    /// </summary>
+    [Fact]
+    public void ABuildWhoseRoomCannotBeMeasured_IsLeftAndNamed_TheOthersStillRemoved()
+    {
+        using var temp = new TempDirectory();
+        var unmeasured = Built(temp, "unmeasured", Older);
+        var free = Built(temp, "free", Newer);
+        var idle = Idle(temp, path => path.StartsWith(unmeasured.Root, StringComparison.Ordinal) ? throw new IOException("the disk would not say.") : "/data");
+
+        var made = idle.MakeRoom(Scope(temp, unmeasured, free), Read, 1, 1)!;
+
+        Assert.Equal([free.Build], made.Removed.Select(build => build.Directory));
+        Assert.Equal([$"worktree o1/unmeasured's build at '{unmeasured.Build}' was left, as the room at it could not be measured: the disk would not say"], made.Left);
+        Assert.True(Directory.Exists(unmeasured.Build));
+    }
+
+    /// <summary>
+    /// A build whose room leads past a place the walk could not see past is raised, naming the place - never a tree whose
+    /// builds could not be looked at, passed over while room is made from the rest: nothing is removed.
+    /// </summary>
+    [Fact]
+    public void ABuildWhoseRoomIsUntoldPastAPlace_IsRaised_NeverATreeThatCouldNotBeLookedAt()
+    {
+        using var temp = new TempDirectory();
+        var older = Built(temp, "older", Older);
+        var untold = new UntoldPathException(older.Build, older.Root, "is a directory this process may not look in");
+        var idle = Idle(temp, path => path.StartsWith(older.Root, StringComparison.Ordinal) ? throw untold : "/data");
+
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => idle.MakeRoom(Scope(temp, older), Read, 1, 1)));
+        Assert.True(Directory.Exists(older.Build));
+    }
+
+    /// <summary>
     /// One leg makes room on a filesystem at a time: a leg that finds another making room there removes nothing beside it,
     /// and is told who is; once that one has given its making back, the next makes room.
     /// </summary>
@@ -281,7 +395,7 @@ public sealed class IdleBuildsTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var identity = new Processes(harness.Identity, alive: 4242);
-        var removal = new BuildDirectoryRemoval(new RunLock(harness.FileSystem, harness.Output, identity), harness.FileSystem);
+        var removal = new BuildDirectoryRemoval(new RunLock(harness.FileSystem, harness.Output, identity, harness.HostCopyRecord), harness.FileSystem);
         var tree = Built(temp, "tree", Older);
         var running = Aside(temp, "tree", "-4242", 100);
         var ended = Aside(temp, "tree", "-4343", 200);
@@ -310,6 +424,139 @@ public sealed class IdleBuildsTests
     }
 
     /// <summary>
+    /// A removal that could not finish is counted and said by what it did: what an earlier removal of the build had left
+    /// aside went, and is room made, so no other build is removed for the room it gave; the build was moved aside and its
+    /// disk would not let it go, so the line says where what is left of it lies, and its tree's next build, which starts
+    /// from nothing, is left the note that says why. Red where a removal that raises loses what it had done.
+    /// </summary>
+    [Fact]
+    public void ARemovalThatCouldNotFinish_IsCountedAndSaidByWhatItDid()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var older = Built(temp, "older", Older);
+        var newer = Built(temp, "newer", Older.AddDays(1));
+        var own = RemovalAside.Of(older.Build, harness.Identity.CurrentId, harness.Identity.Current, harness.Identity.CurrentSystem);
+        var before = Aside(temp, "older", string.Empty, 200);
+        var disk = new LetsGoOnce(new FilesystemsOf(harness.FileSystem, _ => "/data"), own);
+        var idle = new IdleBuilds(
+            new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
+            disk,
+            AdmissionKit.Slots(harness, temp.Combine("admission.json")),
+            new ManualClock());
+
+        var room = idle.MakeRoom(Scope(temp, older, newer), Read, 100, 100);
+
+        Assert.NotNull(room);
+        Assert.Empty(room.Removed);
+        Assert.Equal(
+            [$"worktree o1/older's build at '{older.Build}' could not be removed: {LetsGoOnce.Why}; what is left of it is at '{own}', which the next removal of "
+                + $"that build tries again to remove; what earlier removals of '{older.Build}' had left aside was removed: {DiskSpace.Size(200)}"],
+            room.Left);
+        Assert.Equal((false, false, true, true), (Directory.Exists(older.Build), Directory.Exists(before), Directory.Exists(own), Directory.Exists(newer.Build)));
+        Assert.True(File.Exists(ReclaimedBuildNote.PathOf(older.Build)));
+    }
+
+    /// <summary>
+    /// A place that cannot be told, met once making room has removed something, is answered beside what went, and ends the
+    /// making there: the first build, whole; the second, moved aside, with where what is left of it lies and the note its
+    /// tree's next build says; the third not touched. Red where the place is raised from there: what went is said by nothing,
+    /// and the second tree's next build starts from nothing without saying why.
+    /// </summary>
+    [Fact]
+    public void APlaceThatCouldNotBeTold_OnceABuildHadGone_IsAnsweredBesideWhatWent()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var first = Built(temp, "first", Older);
+        var second = Built(temp, "second", Older.AddDays(1));
+        var third = Built(temp, "third", Older.AddDays(2));
+        var bytes = Size(first.Build);
+        var own = RemovalAside.Of(second.Build, harness.Identity.CurrentId, harness.Identity.Current, harness.Identity.CurrentSystem);
+        var untold = new UntoldPathException(own, second.Root, "is a directory this process may not look in");
+        var idle = new IdleBuilds(
+            new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
+            new Untells(new FilesystemsOf(harness.FileSystem, _ => "/data"), own, untold),
+            AdmissionKit.Slots(harness, temp.Combine("admission.json")),
+            new ManualClock());
+
+        var room = idle.MakeRoom(Scope(temp, first, second, third), Read, bytes * 3, bytes * 3)!;
+
+        Assert.Same(untold, room.Untold);
+        Assert.Equal([new ReclaimedBuild("worktree o1/first", first.Build, bytes, Older)], room.Removed);
+        Assert.Equal(
+            [$"worktree o1/second's build at '{second.Build}' could not be removed whole, as a place there could not be told; what is left of it is at "
+                + $"'{own}', which the next removal of that build tries again to remove"],
+            room.Left);
+        Assert.Equal((false, false, true, true), (Directory.Exists(first.Build), Directory.Exists(second.Build), Directory.Exists(own), Directory.Exists(third.Build)));
+        Assert.Equal([true, true, false], new[] { first, second, third }.Select(tree => File.Exists(ReclaimedBuildNote.PathOf(tree.Build))));
+    }
+
+    /// <summary>
+    /// A place that cannot be told, met once a build had gone whole - as the note its tree's next build says is left, or as the
+    /// room is read after - is answered beside what went, that build among it, and ends the making there: met leaving a note,
+    /// the builds after it stand, and the line says no note was left; met reading the room, the line says the room after could
+    /// not be read. Red where either is raised from there: every build already gone is said by nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APlaceMetOnceABuildHadGoneWhole_LeavingItsNoteOrReadingTheRoomAfter_IsAnsweredBesideWhatWent(bool note)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var first = Built(temp, "first", Older);
+        var second = Built(temp, "second", Older.AddDays(1));
+        var third = Built(temp, "third", Older.AddDays(2));
+        var bytes = Size(first.Build);
+        var disk = new UntoldOn(
+            new FilesystemsOf(harness.FileSystem, _ => "/data"),
+            note ? nameof(IFileSystem.WriteAtomic) : nameof(IFileSystem.SpaceAt),
+            note ? ReclaimedBuildNote.PathOf(second.Build) : "/data")
+        {
+            // The room is read there once more before any build goes: the reading after is the second.
+            Passed = note ? 0 : 1,
+        };
+        var idle = new IdleBuilds(
+            new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
+            disk,
+            AdmissionKit.Slots(harness, temp.Combine("admission.json")),
+            new ManualClock());
+
+        var room = idle.MakeRoom(Scope(temp, first, second, third), Read, bytes * 3, bytes * 3)!;
+
+        Assert.Same(Assert.Single(disk.Raised), room.Untold);
+        Assert.Equal(note ? ["worktree o1/first", "worktree o1/second"] : ["worktree o1/first", "worktree o1/second", "worktree o1/third"], room.Removed.Select(build => build.Tree));
+        Assert.Equal(
+            note
+                ? [$"no note was left where worktree o1/second's build at '{second.Build}' was, so its next build will not say why it starts from nothing, as a place there could not be told"]
+                : [],
+            room.Left);
+        Assert.Equal((false, false, note), (Directory.Exists(first.Build), Directory.Exists(second.Build), Directory.Exists(third.Build)));
+        Assert.Equal(!note, room.Describe().EndsWith(" free before, and the room after could not be read", StringComparison.Ordinal));
+    }
+
+    /// <summary>A disk on which what lies at <paramref name="aside"/> is past a place the walk cannot see past.</summary>
+    private sealed class Untells(IFileSystem inner, string aside, UntoldPathException untold) : PassThroughFileSystem(inner)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => !make && asked is not null && Path.GetFullPath(asked) == Path.GetFullPath(aside) ? throw untold : base.Hold(anchor, directory, make, asked);
+    }
+
+    /// <summary>A disk that lets what is moved to <paramref name="aside"/> be removed there once, and never again.</summary>
+    private sealed class LetsGoOnce(IFileSystem inner, string aside) : PassThroughFileSystem(inner)
+    {
+        public const string Why = "the disk would not let go";
+
+        private int _removed;
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => !make && asked is not null && Path.GetFullPath(asked) == Path.GetFullPath(aside) && _removed++ > 0
+                ? throw new IOException($"{Why}.")
+                : base.Hold(anchor, directory, make, asked);
+    }
+
+    /// <summary>
     /// A removal's aside is named by its process's id and stamp, and read back by both: one an ended removal left under an id
     /// a running process carries now - under another stamp - is taken over, as is one naming this process's own id under
     /// another stamp, while one the running holder of the id named stays its own, and one named by that id alone, which
@@ -323,10 +570,9 @@ public sealed class IdleBuildsTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var identity = new StampedProcesses(harness.Identity, 4242, "1001");
-        var removal = new BuildDirectoryRemoval(new RunLock(harness.FileSystem, harness.Output, identity), harness.FileSystem);
+        var removal = new BuildDirectoryRemoval(new RunLock(harness.FileSystem, harness.Output, identity, harness.HostCopyRecord), harness.FileSystem);
         var tree = Built(temp, "tree", Older);
-        var own = Path.GetFileName(removal.AsideOf(tree.Build))[("." + Variant + RemovalAside.Suffix).Length..];
-        var mine = Aside(temp, "tree", own, 50);
+        var mine = AsideNamed(temp, "tree", Path.GetFileName(removal.AsideOf(tree.Build)), 50);
         var reused = Aside(temp, "tree", "-4242-1000", 200);
         var myIdBefore = Aside(temp, "tree", $"-{harness.Identity.CurrentId}-999", 300);
         var running = Aside(temp, "tree", "-4242-1001", 400);
@@ -465,14 +711,14 @@ public sealed class IdleBuildsTests
     /// <summary>
     /// The making of room over a file system on which every path's room is on one filesystem - <paramref name="filesystemOf"/>
     /// names another for some - holding 40 GiB, its clock's time the one the notes say, and the heavy-leg records the test's
-    /// own, or <paramref name="slots"/>.
+    /// own, or <paramref name="slots"/>; the disk itself looked at through <paramref name="looked"/> where one is given.
     /// </summary>
-    private static IdleBuilds Idle(TempDirectory temp, Func<string, string>? filesystemOf = null, MachineDispatchQueue? slots = null)
+    private static IdleBuilds Idle(TempDirectory temp, Func<string, string>? filesystemOf = null, MachineDispatchQueue? slots = null, IFileSystem? looked = null)
     {
         var harness = new HarnessFactory();
-        var room = new FilesystemsOf(harness.FileSystem, filesystemOf ?? (_ => "/data"));
+        var room = new FilesystemsOf(looked ?? harness.FileSystem, filesystemOf ?? (_ => "/data"));
 
-        return new IdleBuilds(new RunLock(room, harness.Output, harness.Identity), room, slots ?? AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock());
+        return new IdleBuilds(new RunLock(room, harness.Output, harness.Identity, harness.HostCopyRecord), room, slots ?? AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock());
     }
 
     /// <summary>The trees given, each a worktree named by its directory, held by the main checkout's lock, room made for leg native.</summary>
@@ -481,10 +727,14 @@ public sealed class IdleBuildsTests
 
     /// <summary>An aside of tree <paramref name="name"/>'s build, named as <paramref name="by"/> says after the suffix, holding <paramref name="bytes"/>.</summary>
     private static string Aside(TempDirectory temp, string name, string by, int bytes)
-    {
-        temp.WriteFile(Path.Combine(name, VariantKey.BuildRootName, "." + Variant + RemovalAside.Suffix + by, "left.o"), new string('l', bytes));
+        => AsideNamed(temp, name, "." + Variant + RemovalAside.Suffix + by, bytes);
 
-        return temp.Combine(name, VariantKey.BuildRootName, "." + Variant + RemovalAside.Suffix + by);
+    /// <summary>An aside of tree <paramref name="name"/>'s build named <paramref name="aside"/>, holding <paramref name="bytes"/>.</summary>
+    private static string AsideNamed(TempDirectory temp, string name, string aside, int bytes)
+    {
+        temp.WriteFile(Path.Combine(name, VariantKey.BuildRootName, aside, "left.o"), new string('l', bytes));
+
+        return temp.Combine(name, VariantKey.BuildRootName, aside);
     }
 
     /// <summary>This machine's processes as <paramref name="real"/> tells them, but for the ids <paramref name="alive"/> names, alive, and every other ended.</summary>
@@ -493,6 +743,8 @@ public sealed class IdleBuildsTests
         public int CurrentId => real.CurrentId;
 
         public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
 
         public string? Current => real.Current;
 
@@ -513,6 +765,8 @@ public sealed class IdleBuildsTests
         public int CurrentId => real.CurrentId;
 
         public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
 
         public string? Current => real.Current;
 

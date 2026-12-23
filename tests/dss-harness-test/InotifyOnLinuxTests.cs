@@ -90,9 +90,9 @@ public sealed class InotifyOnLinuxTests
         string Refused(params string[] names)
             => Assert.Throws<InputsUnwatchedException>(() => RealHub().Watch([WatchTarget.Entries(temp.Combine(["tree", .. names]), temp.Combine("tree"))], new RecordingWatchSink())).Why;
 
-        Assert.Equal($"'{temp.Combine("tree", "way")}': {InotifyErrors.Said(InotifyErrors.Links)}", Refused("way"));
-        Assert.Equal($"'{temp.Combine("tree", "way", "deep")}': {InotifyErrors.Said(InotifyErrors.Links)}", Refused("way", "deep"));
-        Assert.Equal($"'{temp.Combine("tree", "gone")}': {InotifyErrors.Said(InotifyErrors.NothingThere)}", Refused("gone"));
+        Assert.Equal($"'{temp.Combine("tree", "way")}': {UnixErrors.Said(UnixErrors.Loop)}", Refused("way"));
+        Assert.Equal($"'{temp.Combine("tree", "way", "deep")}': {UnixErrors.Said(UnixErrors.Loop)}", Refused("way", "deep"));
+        Assert.Equal($"'{temp.Combine("tree", "gone")}': {UnixErrors.Said(UnixErrors.NoSuchEntry)}", Refused("gone"));
 
         var sink = new RecordingWatchSink();
         using var span = RealHub().Watch([WatchTarget.Entries(temp.Combine("alias", "src"), temp.Combine("alias"))], sink);

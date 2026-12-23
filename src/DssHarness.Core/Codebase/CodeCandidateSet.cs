@@ -1,3 +1,5 @@
+using DssHarness.Core.FileSystem;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
@@ -58,7 +60,7 @@ public sealed class CodeCandidateSet
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(members);
 
-        return $"{Prefix}{kind}:{CodeGraphIds.Sha256(string.Join('\n', members))}";
+        return $"{Prefix}{kind}:{FileContentHash.OfText(string.Join('\n', members))}";
     }
 
     /// <summary>

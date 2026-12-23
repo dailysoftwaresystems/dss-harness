@@ -4,6 +4,7 @@ using DssHarness.Core.Agents;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -21,7 +22,7 @@ public sealed class FlowQuestionsTests
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
     /// <summary>A runner that answers each step as its test scripted it.</summary>
-    private sealed class FakeRunner : IFlowStepRunner
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
 
@@ -54,9 +55,14 @@ public sealed class FlowQuestionsTests
         }
 
         /// <inheritdoc/>
+        public StepStarts Starts { get; } = new();
+
+        /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Started.Add(run.Instance);
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            Started.Add(run.Spelling);
             Runs.Add(run);
 
             return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
@@ -104,16 +110,27 @@ public sealed class FlowQuestionsTests
             "visitBound",
             at,
             [new AgentQuestion("which way?", "two ways stand", "the map", "the route", ["left", "right"], "left", "it is shorter")],
-            [new FlowQuestionOption("more", "one more of what was bounded"), new FlowQuestionOption("direct", "the fix given", Text: true), new FlowQuestionOption("abort", "the run ends")],
+            [
+                new FlowQuestionOption("more", "one more of what was bounded"),
+                new FlowQuestionOption("fix", "the fix given", Text: true, TextOptional: true, Days: 1.5m),
+                new FlowQuestionOption("workaround", "the check is loosened", Days: 0.5m, Leaves: "the cause"),
+                new FlowQuestionOption("abort", "the run ends"),
+                FlowQuestions.HeldOptionsOf("visitBound", null, [])[0],
+            ],
             [
                 new FlowAnswerRecord("more", at.AddMinutes(1), "go on", new FlowAnswerBy("person", "front-end"), "one more visit", at.AddMinutes(5)),
                 new FlowAnswerRecord("more", at.AddMinutes(2), By: new FlowAnswerBy("configuration", Where: "step 'fix'")),
                 new FlowAnswerRecord("accept", at.AddMinutes(3), By: new FlowAnswerBy("input", Input: "preapproved")),
+                new FlowAnswerRecord("fix", at.AddMinutes(4), "mend the reader", new FlowAnswerBy("person"), Chosen: "idea", Idea: "the reader is wrong", Because: "the log shows it"),
+                new FlowAnswerRecord("fix", at.AddMinutes(4), "the check is loosened", new FlowAnswerBy("person"), Chosen: "workaround", Leaves: "the cause"),
             ],
             new FlowQuestionRaisedBy("step", "rounds#2.items[1].build", "a3"),
             new FlowQuestionProblem("it failed again", "two visits of the fix", "'ship' waits on this"),
-            new FlowRecommendation("given", "more", "go on", "the last visit narrowed it", "advisor", "advisor", "the advisor's model", "steps/build/advice/1"),
-            "fix");
+            new FlowRecommendation("given", "more", "go on", "the last visit narrowed it", "advisor", "advisor", "the advisor's model", "steps/build/advice/1", 1.5m, new FlowWorkaround("fix", "the check is loosened", 0.5m, "the cause")),
+            "fix",
+            FlowQuestions.How,
+            [new FlowIdea("turn it off", at, FlowIdea.DoesNotHold, "front-end", "i1", "the check found a real fault", ["src/a.cs:12"], Advice: "steps/build/advice/2", Model: "the advisor's model")],
+            [new FlowAsking("steps/build/advice/2", 1, 0.02, 1500), new FlowAsking("steps/build/advice/3", Uncounted: "its records do not read")]);
 
         var again = FlowQuestion.FromEntry(entry).ToEntry();
 
@@ -121,21 +138,22 @@ public sealed class FlowQuestionsTests
     }
 
     /// <summary>
-    /// The questions an agent or a step's output wrote are held, in a run's questions, to their record's own rule, as the
-    /// answer that held them was: every text written, options no two alike, the recommendation among them.
+    /// The questions an agent asked are held, in a run's questions, to their record's own rule, as the answer that held them
+    /// was: every text written, options no two alike, the recommendation among them; those a step's output wrote to less.
     /// </summary>
     [Fact]
     public void TheQuestionsAnAgentWrote_AreHeldToTheirRecordsOwnRule()
     {
-        FlowQuestionEntry Entry(params AgentQuestion?[] asked)
+        FlowQuestionEntry Of(string kind, params AgentQuestion?[] asked)
             => new(
                 "q1",
                 "open",
-                "pause",
+                kind,
                 new DateTimeOffset(2026, 10, 21, 8, 30, 0, TimeSpan.Zero),
                 asked!,
                 [new FlowQuestionOption("approve", "the plan goes on"), new FlowQuestionOption("revise", "the plan is written again")],
                 []);
+        FlowQuestionEntry Entry(params AgentQuestion?[] asked) => Of("ask", asked);
         var asked = new AgentQuestion("which way?", "two ways stand", "the map", "the route", ["left", "right"], "left", "it is shorter");
 
         Assert.Null(Entry(asked).Problem());
@@ -145,6 +163,12 @@ public sealed class FlowQuestionsTests
         Assert.Equal(
             "its question 'q1': its questions[0].recommended: \"up\" is none of the 2 options; recommend one of them, word for word",
             new FlowQuestionsFile(1, "r1", new DateTimeOffset(2026, 10, 21, 8, 30, 0, TimeSpan.Zero), [Entry(asked with { Recommended = "up" })]).Problem());
+
+        // One a step's output wrote is shown as it stands, and held to what shows it alone.
+        Assert.Null(Of("pause", asked with { Tried = "", Recommended = "up", Why = "" }).Problem());
+        Assert.Equal("its questions[0].options: holds 1 option, and a question offers at least 2", Of("pause", asked with { Options = ["left"] }).Problem());
+        Assert.Equal("its questions[1].problem: is empty; say it, as the schema describes it", Of("pause", asked, asked with { Problem = " " }).Problem());
+        Assert.Equal("its questions[0]: is null", Of("pause", [null]).Problem());
     }
 
     /// <summary>Each kind's answers, as the coordinator offers them: the kind's own, and skip only where the step is skippable.</summary>
@@ -157,12 +181,12 @@ public sealed class FlowQuestionsTests
         Assert.Equal(["retry", "more", "skip", "fail", "abort"], FlowQuestions.OptionsOf("turnLimit", skippable));
         Assert.Equal(["retry", "more", "fail", "abort"], FlowQuestions.OptionsOf("turnLimit", plain));
         Assert.Equal(["retry", "compact", "fail", "abort"], FlowQuestions.OptionsOf("contextLimit", plain));
-        Assert.Equal(["merge", "retry", "fail", "abort"], FlowQuestions.OptionsOf("foldTwoChanges", plain));
-        Assert.Equal(["retry", "fail", "abort"], FlowQuestions.OptionsOf("foldConflicts", plain));
+        Assert.Equal(["fix", "merge", "retry", "fail", "abort"], FlowQuestions.OptionsOf("foldTwoChanges", plain));
+        Assert.Equal(["fix", "retry", "fail", "abort"], FlowQuestions.OptionsOf("foldConflicts", plain));
         Assert.Equal(["more", "accept", "fail", "abort"], FlowQuestions.OptionsOf("checksPending", plain));
         Assert.Equal(["retry", "accept", "fail", "abort"], FlowQuestions.OptionsOf("noChecks", plain));
-        Assert.Equal(["retry", "abort", "skip"], FlowQuestions.OptionsOf("failure", skippable));
-        Assert.Equal(["retry", "abort"], FlowQuestions.OptionsOf("failure", plain));
+        Assert.Equal(["fix", "retry", "abort", "skip"], FlowQuestions.OptionsOf("failure", skippable));
+        Assert.Equal(["fix", "retry", "abort"], FlowQuestions.OptionsOf("failure", plain));
 
         // A pause's options are its step's own, with abort - a first answer's - among them, so even a pause of one
         // option takes two.
@@ -194,7 +218,7 @@ public sealed class FlowQuestionsTests
                 "2 new rows, 1 lost cell"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = coordinator.OpenQuestions.Single();
@@ -222,7 +246,7 @@ public sealed class FlowQuestionsTests
             Dry(RequestStanding.Refused, [], ["src/A.cs", "src/B.cs"], [RefusalKind.Conflict, RefusalKind.Conflict], "2 paths conflict"));
         var conflict = TestAdvice.Coordinator(conflicts, conflictRunner, new RunnerFacts(), new JumpingClock());
 
-        var end = await conflict.RunAsync(TestContext.Current.CancellationToken);
+        var end = await conflict.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = conflict.OpenQuestions.Single();
@@ -246,7 +270,7 @@ public sealed class FlowQuestionsTests
             Dry(RequestStanding.Refused, [], [], [RefusalKind.Conflict, RefusalKind.Other], "a path is refused"));
         var failed = TestAdvice.Coordinator(refused, refusedRunner, new RunnerFacts(), new JumpingClock());
 
-        var other = await failed.RunAsync(TestContext.Current.CancellationToken);
+        var other = await failed.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, other.Status);
         Assert.Empty(failed.OpenQuestions);
@@ -276,7 +300,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("done", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"ok": false}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The workflow's answers gave one more; with no more to give and no then, the question is a person's.
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -308,7 +332,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("done", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"ok": false}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The group's accept ended the loop as it stood; no person was asked and no more iteration ran.
         Assert.Equal(FlowRunStatus.Done, end.Status);
@@ -343,7 +367,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("done", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"ok": false}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // Two mores were given (three iterations in all) and the third bound was answered accept: nobody was asked.
         Assert.Equal(FlowRunStatus.Done, end.Status);
@@ -386,7 +410,7 @@ public sealed class FlowQuestionsTests
             FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"rows": ["12"]}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var fold = coordinator.Instances["fold"];
@@ -424,7 +448,7 @@ public sealed class FlowQuestionsTests
             Dry(RequestStanding.NeedsConsent, [ConsentKind.FoldLostRows], ["cell x"], [], "1 lost cell"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = coordinator.OpenQuestions.Single();
@@ -458,7 +482,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("think", FlowStepResult.AtLimit("turns", "12 turns"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The counted retry was given once; the then is no answer of this question, so it is open for a person.
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -490,7 +514,7 @@ public sealed class FlowQuestionsTests
     /// <summary>
     /// The engine numbers every answer it records in the order it records them, and its record keeps the number: two
     /// questions open at once, answered in one instant, leave as the last set the one answered last - in the engine, and
-    /// read back from <c>questions.json</c> as the command reads it.
+    /// read back from <c>questions.jsonl</c> as the command reads it.
     /// </summary>
     [Fact]
     public async Task AnswersRecordedInOneInstant_AreNumberedInTheOrderTaken_AndTheLastSetIsTheOneAnsweredLast()
@@ -509,10 +533,10 @@ public sealed class FlowQuestionsTests
             """);
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new ManualClock());
 
-        await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
-        var first = coordinator.OpenQuestions.Single(question => question.Instance == "first");
-        var second = coordinator.OpenQuestions.Single(question => question.Instance == "second");
+        var first = coordinator.OpenQuestions.Single(question => question.AskedBy(coordinator) == "first");
+        var second = coordinator.OpenQuestions.Single(question => question.AskedBy(coordinator) == "second");
 
         // The first raised is answered first, the second last: file order and answer order agree, and only the order
         // the answers were recorded in can say which is last, for both carry the one instant.
@@ -529,6 +553,126 @@ public sealed class FlowQuestionsTests
         Assert.Equal(second.Id, FlowAnswerRules.LastSetAnswered(read.Questions)!.Id);
     }
 
+    /// <summary>Each change a question makes of what its record says, by the member or the method that makes it.</summary>
+    private static readonly Dictionary<string, Action<FlowQuestion>> QuestionChanges = new(StringComparer.Ordinal)
+    {
+        [nameof(FlowQuestion.State)] = question => question.State = "withdrawn",
+        [nameof(FlowQuestion.RaisedAt)] = question => question.RaisedAt = DateTimeOffset.UnixEpoch.AddDays(1),
+        [nameof(FlowQuestion.Tried)] = question => question.Tried = "it was asked again",
+        [nameof(FlowQuestion.Means)] = question => question.Means = "the run goes on",
+        [nameof(FlowQuestion.Held)] = question => question.Held = [new FlowQuestionOption("go", "go on"), new FlowQuestionOption("end", "end here")],
+        [nameof(FlowQuestion.Handler)] = question => question.Handler = "repair",
+        [nameof(FlowQuestion.RaisedBy)] = question => question.RaisedBy = new FlowQuestionRaisedBy("agent", "one", "a1"),
+        [nameof(FlowQuestion.AgentQuestions)] = question => question.AgentQuestions = [new DssHarness.Core.Agents.AgentQuestion("Which?", "two fit", "nothing", "the plan", ["one", "two"], "one", "it is smaller")],
+        [nameof(FlowQuestion.Recommendation)] = question => question.Recommendation = new FlowRecommendation("given", "go", Why: "the work is done"),
+        [nameof(FlowQuestion.Type)] = question => question.Type = FlowQuestions.YesNo,
+        [nameof(FlowQuestion.Ideas)] = question => question.Ideas = [new FlowIdea("wait a day", DateTimeOffset.UnixEpoch)],
+        [nameof(FlowQuestion.Askings)] = question => question.Askings = [new FlowAsking("steps/one/advice/1")],
+        [nameof(FlowQuestion.Plan)] = question => question.Plan = OrchestratorLayout.FixPlanNameOf(question.Id),
+        [nameof(FlowQuestion.Blocks)] = question => question.SayItIsFixedNow(new FlowBlocker("one", "it stops", "a hole")),
+        [nameof(FlowQuestion.Withdrawn)] = question => question.WithdrawnFor("it was fixed"),
+        [nameof(FlowQuestion.Problem)] = question => question.SayItIsFixedNow(new FlowBlocker("two", "it stops", "a hole")),
+        [nameof(FlowQuestion.Give)] = question => question.Give(new FlowAnswerEntry("go", null, "person", null)),
+        [nameof(FlowQuestion.Change)] = question => question.Change(question.Given[^1], "stay", null, "front-end", DateTimeOffset.UnixEpoch.AddDays(2), "u1", null, 2),
+    };
+
+    /// <summary>The name of each change a question makes of what its record says.</summary>
+    public static TheoryData<string> QuestionChangeNames() => [.. QuestionChanges.Keys];
+
+    private static FlowQuestion Raised(string id)
+        => new(id, "pause", "one", "may it go ahead?", ["go", "stay"]) { RaisedAt = DateTimeOffset.UnixEpoch };
+
+    private static string Text(object? written) => JsonSerializer.Serialize(written, JsonStateFile.Options);
+
+    /// <summary>
+    /// A question the run holds tells of each change of what its record says, whatever makes it: the next time the questions
+    /// are said, it stands there as it is, every other as it was said before, the very entry.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(QuestionChangeNames))]
+    public void AQuestionThatChanges_IsSaidAgainAsItStands_AndNoOther(string change)
+    {
+        var said = new FlowQuestionsSaid();
+        var asked = Raised("q1");
+        asked.Give(new FlowAnswerEntry("go", null, "person", null, Order: 1));
+        said.Hold(asked);
+        said.Hold(Raised("q2"));
+        var before = said.Say();
+
+        QuestionChanges[change](asked);
+        var after = said.Say();
+
+        Assert.Equal(["q1", "q2"], after.Questions.Select(question => question.Id));
+        Assert.NotEqual(Text(before.Of("q1")), Text(after.Of("q1")));
+        Assert.Equal(Text(asked.ToEntry()), Text(after.Of("q1")));
+        Assert.Same(before.Of("q2"), after.Of("q2"));
+        Assert.Same(after, said.Say());
+    }
+
+    /// <summary>Every member of a question that is set anew is one the row above changes, so none is ever set untold.</summary>
+    [Fact]
+    public void EveryMemberOfAQuestionSetAnew_IsHeldToTellOfIt()
+        => Assert.Equal(
+            QuestionChanges.Keys.Except([nameof(FlowQuestion.Give), nameof(FlowQuestion.Change)]).Order(StringComparer.Ordinal),
+            typeof(FlowQuestion).GetProperties().Where(member => member.CanWrite).Select(member => member.Name).Order(StringComparer.Ordinal));
+
+    /// <summary>
+    /// The questions a session takes up from its record are said as the record holds them until one changes - the same value,
+    /// so a write of them writes nothing - and one raised after stands after them; an answer refused is said after those the
+    /// record refused.
+    /// </summary>
+    [Fact]
+    public void QuestionsTakenUpFromTheirRecord_AreSaidAgainOnlyOnceTheyChange()
+    {
+        FlowRefusedAnswer Refusal(string inbox) => new(inbox, "q1", "go", DateTimeOffset.UnixEpoch, "it is not open");
+        FlowQuestionEntry[] held = [Raised("q1").ToEntry(), Raised("q2").ToEntry()];
+        var said = new FlowQuestionsSaid();
+        said.GoOnWith(held, [Refusal("e1")]);
+        var taken = held.Select(FlowQuestion.FromEntry).ToList();
+        taken.ForEach(said.Hold);
+
+        var first = said.Say();
+
+        Assert.Same(held[0], first.Questions[0]);
+        Assert.Same(held[1], first.Questions[1]);
+        Assert.Same(first, said.Say());
+
+        taken[1].State = "answered";
+        said.Hold(Raised("q3"));
+        said.Refuse(Refusal("e2"));
+        var then = said.Say();
+
+        Assert.Equal([("q1", "open"), ("q2", "answered"), ("q3", "open")], then.Questions.Select(question => (question.Id, question.State)));
+        Assert.Same(held[0], then.Questions[0]);
+        Assert.Equal(["e1", "e2"], then.Refused!.Select(refused => refused.Inbox));
+        Assert.Equal(["e1", "e2"], new[] { "e1", "e2" }.Select(inbox => said.Weighed(inbox).Refused?.Inbox));
+
+        said.Refuse(Refusal("e3"));
+
+        Assert.Equal(["e1", "e2", "e3"], said.Say().Refused!.Select(refused => refused.Inbox));
+    }
+
+    /// <summary>What saying one question that changed costs, the steps it takes, is the same among ten questions and among ten thousand.</summary>
+    [Fact]
+    public void SayingAQuestionThatChanged_CostsTheSame_HoweverManyTheRunRaised()
+    {
+        var costs = new List<long>();
+
+        foreach (var held in new[] { 10, 10_000 })
+        {
+            var said = new FlowQuestionsSaid();
+            var raised = Enumerable.Range(1, held).Select(n => Raised(FlowQuestionIds.Of(n))).ToList();
+            raised.ForEach(said.Hold);
+            _ = said.Say();
+
+            raised[6].State = "answered";
+            costs.Add(DssHarness.Core.Work.Counted(() => Assert.Equal("answered", said.Say().Of("q7")!.State)));
+        }
+
+        Assert.Single(costs.Distinct());
+        Assert.True(costs[0] > 0);
+    }
+
     /// <summary>A pause step answered with no text holds an empty text, as the plan says: a prompt that reads it reads nothing, never "null".</summary>
     [Fact]
     public async Task APauseAnsweredWithNoText_HoldsAnEmptyText()
@@ -543,10 +687,10 @@ public sealed class FlowQuestionsTests
             """);
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock());
 
-        await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await coordinator.EndsAsync(TestContext.Current.CancellationToken);
         Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "approve", out _));
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(string.Empty, coordinator.Instances["approval"].Output!["text"]!.GetValue<string>());
@@ -574,7 +718,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("think", FlowStepResult.AtLimit("turns", "12 turns"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         var think = coordinator.Instances["think"];
         Assert.Equal(FlowInstanceState.Failed, think.State);
@@ -608,7 +752,7 @@ public sealed class FlowQuestionsTests
             FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var first = coordinator.OpenQuestions.Single();
@@ -619,7 +763,7 @@ public sealed class FlowQuestionsTests
         Assert.True(coordinator.TryAnswer(first.Id, "more", out var more));
         Assert.Null(more);
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         var second = coordinator.OpenQuestions.Single();
         Assert.Equal("contextLimit", second.Kind);
@@ -627,7 +771,7 @@ public sealed class FlowQuestionsTests
 
         Assert.True(coordinator.TryAnswer(second.Id, "compact", out _));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // more and compact went on in the same attempt: the step finished on its first, and the whole run is done.
         Assert.Equal(FlowRunStatus.Done, end.Status);
@@ -662,7 +806,7 @@ public sealed class FlowQuestionsTests
             FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var first = coordinator.OpenQuestions.Single();
@@ -670,7 +814,7 @@ public sealed class FlowQuestionsTests
         Assert.Equal(["retry", "more", "fail", "abort"], first.Options);
 
         Assert.True(coordinator.TryAnswer(first.Id, "more", out _));
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }
 
@@ -692,7 +836,7 @@ public sealed class FlowQuestionsTests
             new RunnerFacts(),
             new JumpingClock());
 
-        await noneCoordinator.RunAsync(TestContext.Current.CancellationToken);
+        await noneCoordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         var wait = noneCoordinator.Instances["wait"];
         Assert.Equal(FlowInstanceState.Failed, wait.State);
@@ -713,7 +857,7 @@ public sealed class FlowQuestionsTests
             new RunnerFacts(),
             new JumpingClock());
 
-        await pendingCoordinator.RunAsync(TestContext.Current.CancellationToken);
+        await pendingCoordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(21, pendingCoordinator.Instances["wait"].Exit);
         Assert.Equal("checksPending", pendingCoordinator.Instances["wait"].EndedByQuestion);
@@ -742,7 +886,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), new Dictionary<string, string> { ["request"] = "the parser item" });
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var asked = coordinator.OpenQuestions.Single();
@@ -755,7 +899,7 @@ public sealed class FlowQuestionsTests
         Assert.Equal("'approve' is an answer 'q1' takes with no text; give none", with);
         Assert.True(coordinator.TryAnswer(asked.Id, "revise", "split the parser item in two", out _));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var approval = coordinator.Instances["approval"];
@@ -785,7 +929,7 @@ public sealed class FlowQuestionsTests
             """);
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The step says a person answers it: neither the workflow's answer nor its own is given.
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -793,7 +937,7 @@ public sealed class FlowQuestionsTests
         Assert.Empty(asked.Given);
         Assert.True(coordinator.TryAnswer(asked.Id, "approve", out _));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("person", coordinator.Questions[0].Given[0].By);
@@ -815,7 +959,7 @@ public sealed class FlowQuestionsTests
             """);
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("approve", coordinator.Instances["approval"].Output!["answer"]!.GetValue<string>());
@@ -830,13 +974,13 @@ public sealed class FlowQuestionsTests
             """);
         var aborting = TestAdvice.Coordinator(abortable, new FakeRunner(), new RunnerFacts(), new JumpingClock());
 
-        await aborting.RunAsync(TestContext.Current.CancellationToken);
+        await aborting.EndsAsync(TestContext.Current.CancellationToken);
 
         // abort stands among no options, and is taken all the same: it ends the run as a hard stop does - stopped - and
         // settles nothing: the question is open again, with the abort kept among its answers, and its step waits on it.
         Assert.True(aborting.TryAnswer(aborting.OpenQuestions.Single().Id, "abort", out _));
 
-        end = await aborting.RunAsync(TestContext.Current.CancellationToken);
+        end = await aborting.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         Assert.Equal("stopped", end.Summary);
@@ -848,13 +992,13 @@ public sealed class FlowQuestionsTests
         Assert.Equal(["abort"], reopened.Given.Select(given => given.Answer));
 
         // The resume waits on it, and goes on once it is answered.
-        end = await aborting.RunAsync(TestContext.Current.CancellationToken);
+        end = await aborting.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("paused; waiting on q1", end.Summary);
         Assert.True(aborting.TryAnswer("q1", "approve", out _));
 
-        end = await aborting.RunAsync(TestContext.Current.CancellationToken);
+        end = await aborting.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["abort", "approve"], reopened.Given.Select(given => given.Answer));
@@ -888,7 +1032,7 @@ public sealed class FlowQuestionsTests
 
         // Two conflicts were retried by the configuration, across the attempts its answers created; the third, with
         // the count spent and no then, is a person's.
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var questions = coordinator.Questions;
@@ -914,7 +1058,7 @@ public sealed class FlowQuestionsTests
             """);
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var approval = coordinator.Instances["approval"];
@@ -943,7 +1087,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["after"], runner.Started);
@@ -971,7 +1115,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["after"], runner.Started);
@@ -998,21 +1142,63 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("done", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"ok": false}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Failed, end.Status);
         var rounds = coordinator.Instances["rounds"];
         Assert.Equal(FlowInstanceState.Failed, rounds.State);
         Assert.Equal(HarnessExit.ConfigInvalid, rounds.Exit);
-        Assert.Equal("expression 'until' of 'rounds#1': 'done.absent' reads nothing", rounds.Error);
+        Assert.Equal("expression 'repeat.until' of 'rounds#1': 'done.absent' reads nothing", rounds.Error);
     }
 
-    /// <summary>An agent's questions are answered with a text: <c>answer</c> takes one, <c>decide</c> and <c>abort</c> take none.</summary>
+    /// <summary>An agent's questions are left to it or answered in the person's own words: <c>idea</c> takes a text, <c>decide</c> and <c>abort</c> take none.</summary>
     [Fact]
-    public void AnAgentsAnswer_TakesAText_AndDecideTakesNone()
+    public void AnAgentsAnswer_IsThePersonsOwnWords_AndDecideTakesNone()
         => Assert.Equal(
-            [true, false, false],
-            FlowQuestions.HeldOptionsOf("ask", step: null, ["answer", "decide", "abort"]).Select(option => option.Text));
+            [("decide", false), ("abort", false), ("idea", true)],
+            FlowQuestions.HeldOptionsOf("ask", step: null, ["decide", "abort"]).Select(option => (option.Answer, option.Text)));
+
+    /// <summary>
+    /// Each answer of every kind of question the engine asks says what it does, in words of its own kind's: none is left to
+    /// what is said of an option a workflow declares, and no two answers of one question say the same. A pause step's own
+    /// options, whatever they are called, are said by what the run does with them, and with a text where they take one.
+    /// </summary>
+    [Fact]
+    public void EveryAnswerOfEveryKind_SaysWhatItDoes()
+    {
+        var steps = Parse("""
+            name: flow
+            steps:
+              - name: work
+                type: ci-read
+                skippable: true
+              - name: approval
+                type: pause
+                question: 'Answer approve to have it built, or revise with what to change.'
+                options: [approve, revise, skip]
+                text: [revise]
+            """).Steps;
+
+        foreach (var kind in WorkflowValidator.QuestionKinds.Where(kind => kind != "pause"))
+        {
+            var held = FlowQuestions.HeldOptionsOf(kind, steps[0], FlowQuestions.OptionsOf(kind, steps[0]));
+
+            Assert.All(held, option => Assert.False(
+                string.IsNullOrWhiteSpace(option.Does) || option.Does == FlowAnswerDoes.OfAPause(option.Answer, option.Text),
+                $"{kind}: '{option.Answer}' says nothing of its own: {option.Does}"));
+            Assert.Equal(held.Count, held.Select(option => option.Does).Distinct(StringComparer.Ordinal).Count());
+        }
+
+        Assert.Equal(
+            [
+                ("approve", "the run goes on, and the steps after this one go by the answer 'approve'", false),
+                ("revise", "the run goes on, and the steps after this one go by the answer 'revise' and by the text you give with it", true),
+                ("skip", "the run goes on, and the steps after this one go by the answer 'skip'", false),
+                ("abort", "the run stops here: what is running is ended, and nothing more is started", false),
+                ("idea", FlowAnswerDoes.Of("pause", "idea"), true),
+            ],
+            FlowQuestions.HeldOptionsOf("pause", steps[1], FlowQuestions.OptionsOf("pause", steps[1])).Select(option => (option.Answer, option.Does, option.Text)));
+    }
 
     /// <summary>
     /// The questions a pause step shows under its own are read from the upstream output its <c>questions</c> names,
@@ -1043,12 +1229,23 @@ public sealed class FlowQuestionsTests
               {"question": "which database?", "problem": "two are configured", "tried": "the config", "means": "the item waits",
                "options": ["postgres", "sqlite"], "recommended": "postgres", "why": "it is already running"},
               {"question": "whose sign-off?", "problem": "none named", "tried": "the plan", "means": "the merge waits",
-               "options": ["yours", "mine"], "recommended": "theirs", "why": "a person said so"}
+               "options": ["yours", "mine"], "recommended": "theirs", "why": "a person said so"},
+              {"question": "which region?", "problem": "two are named", "options": ["east", "west"], "recommended": 2, "why": "it is nearer"},
+              {"question": "which size?", "problem": "two are named", "options": ["small", "large"], "recommended": 3, "why": ""},
+              {"question": "drop it?", "problem": "it is old", "options": ["yes: it goes", "no: it stays"], "recommended": 2, "why": "it is read", "type": "yesNo", "days": 2, "workaround": null},
+              {"question": "which way?", "problem": "two stand", "options": ["yes: left", "no: right"], "recommended": 1, "why": "it is shorter", "type": "yesNo", "days": 1,
+               "workaround": {"does": "go round", "days": 0.5, "leaves": "it stays shut"}},
+              {"question": "which door?", "problem": "two stand", "options": ["left", "right"], "recommended": 1, "why": "it is open", "type": "maybe", "days": "two",
+               "workaround": {"does": "go round", "days": 0, "leaves": "it stays shut"}}
             ]}
             """)));
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        using var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var open = coordinator.OpenQuestions.Single();
@@ -1061,9 +1258,20 @@ public sealed class FlowQuestionsTests
         // A recommendation outside its own choices is shown as it stands, with a line under it saying so.
         Assert.Contains("'theirs', which is not among its own choices", open.AgentQuestions[1].Why, StringComparison.Ordinal);
 
+        // One named by its place among the choices is shown by its words.
+        Assert.Equal("west", open.AgentQuestions[2].Recommended);
+        Assert.Contains("'choice 3', which is not among its own choices", open.AgentQuestions[3].Why, StringComparison.Ordinal);
+
+        // Its type, its days and its quick win are shown where they are one: a yes and a no beside a quick win is asked how, and
+        // what is none of them is left out, as a schema that asks for none leaves it.
+        Assert.Equal(
+            [(null, null, null), (null, null, null), (null, null, null), (null, null, null), ("yesNo", 2m, null), ("how", 1m, new AgentWorkaround("go round", 0.5m, "it stays shut")), (null, null, (AgentWorkaround?)null)],
+            open.AgentQuestions.Select(question => (question.Type, question.Days, question.Workaround)));
+        Assert.Equal(open.AgentQuestions.Select(question => question.Recommended), harness.OrchestrationStore.ReadFlowQuestions(layout)!.Questions.Single().Questions.Select(question => question.Recommended));
+
         Assert.True(coordinator.TryAnswer(open.Id, "continue", null, out _));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }
@@ -1089,7 +1297,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("intake", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"stops": ["just a string"]}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Failed, end.Status);
         Assert.Equal(HarnessExit.ConfigInvalid, coordinator.Instances["blocked"].Exit);
@@ -1137,7 +1345,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("intake", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: approved));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["preapproved"] = "yes", ["request"] = "do it" });
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["approval"].State);
@@ -1153,7 +1361,7 @@ public sealed class FlowQuestionsTests
         // goes on with the answer as it did with the first entry's.
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["preapproved"] = "maybe", ["request"] = "Please   Build it without waiting\n for me to approve the plan. Thanks." });
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
 
@@ -1167,7 +1375,7 @@ public sealed class FlowQuestionsTests
         // Reported words the input does not hold answer nothing: the person is asked.
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["preapproved"] = "maybe", ["request"] = "something else entirely" });
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Empty(coordinator.OpenQuestions.Single().Given);
@@ -1217,7 +1425,7 @@ public sealed class FlowQuestionsTests
         var runner = new FakeRunner().On("intake", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"sentence": "in fact, build the parser and nothing else"}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, updates: () => taken);
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Empty(coordinator.OpenQuestions.Single().Given);
@@ -1230,7 +1438,7 @@ public sealed class FlowQuestionsTests
         runner = new FakeRunner().On("intake", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"sentence": "Build the parser   and nothing else, please"}""")));
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "Build the parser   and nothing else, please" }, updates: () => none);
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("approve", coordinator.Questions.Single().Given.Single().Answer);
@@ -1257,7 +1465,7 @@ public sealed class FlowQuestionsTests
         // A run held in memory reads no files: no bar is there, and the placeholder says so, naming the orchestrator.
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(

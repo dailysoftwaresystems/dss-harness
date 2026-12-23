@@ -497,6 +497,7 @@ public sealed class JsonApiKindTests
     [InlineData("""{ "discover": { "9s": { "url": "https://a.test/", "path": "$.a" } } }""", "'discover.9s' is no name a template fills")]
     [InlineData("""{ "discover": { "s": { "url": "ftp://a.test/", "path": "$.a" } } }""", "'discover.s.url' is the http or https address of the document it reads")]
     [InlineData("""{ "headers": { "X-Api": "1", "x-api": "2" } }""", "'headers.X-Api' is given twice, as 'headers.X-Api' and 'headers.x-api'")]
+    [InlineData("""{ "headers": { "X-Api": "1", "x-api": "2", "X-API": "3" } }""", "'headers.X-Api' is given 3 times, as 'headers.X-Api', 'headers.x-api' and 'headers.X-API': a key is one whatever its case")]
     [InlineData("""{ "url": "https://a.test/?q={query}&s={s}", "discover": { "s": { "url": "https://a.test/", "URL": "https://b.test/", "path": "$.a" } } }""", "'discover.s.url' is given twice")]
     [InlineData("""{ "headers": ["x"] }""", "'headers' is an object of texts, each a header's value by its name")]
     [InlineData("""{ "items": "$.items[" }""", "'items' is no JSONPath query of the answer: ")]

@@ -142,7 +142,7 @@ public sealed class InotifyHubTests
     [Fact]
     public void WatchesRunningOutOnTheThirdDirectory_RemoveTheSpansFirstTwo_ButNoneAnotherSpanWatches()
     {
-        using var calls = new ScriptedInotifyCalls { AddError = path => path == C ? InotifyErrors.WatchesRanOut : 0 };
+        using var calls = new ScriptedInotifyCalls { AddError = path => path == C ? UnixErrors.NoRoom : 0 };
         var hub = Hub(calls);
         using var other = hub.Watch(In(A), new RecordingWatchSink());
         var sink = new RecordingWatchSink();
@@ -167,7 +167,7 @@ public sealed class InotifyHubTests
     [Fact]
     public void InstancesAllTaken_LeaveNoInstanceAndNothingRead_AndTheNextWatchMakesOne()
     {
-        using var calls = new ScriptedInotifyCalls { InitError = InotifyErrors.InstancesTaken };
+        using var calls = new ScriptedInotifyCalls { InitError = UnixErrors.TooManyOpen };
         var hub = Hub(calls);
 
         var refused = Assert.Throws<InputsUnwatchedException>(() => hub.Watch(In(A), new RecordingWatchSink()));
@@ -193,12 +193,11 @@ public sealed class InotifyHubTests
     [Fact]
     public void AnyOtherRefusal_IsSaidInTheSystemsWords_NamingTheDirectory()
     {
-        const int noSuchDirectory = 2;
-        using var calls = new ScriptedInotifyCalls { AddError = path => path == B ? noSuchDirectory : 0 };
+        using var calls = new ScriptedInotifyCalls { AddError = path => path == B ? UnixErrors.NoSuchEntry : 0 };
 
         var refused = Assert.Throws<InputsUnwatchedException>(() => Hub(calls).Watch(In(A, B), new RecordingWatchSink()));
 
-        Assert.Equal($"'{B}': {InotifyErrors.Said(noSuchDirectory)}", refused.Why);
+        Assert.Equal($"'{B}': {UnixErrors.Said(UnixErrors.NoSuchEntry)}", refused.Why);
         Assert.Equal([1], calls.Removed);
     }
 
@@ -415,7 +414,7 @@ public sealed class InotifyHubTests
         var sink = new RecordingWatchSink();
         using var span = Hub(calls).Watch(In(A), sink);
 
-        calls.FailRead(InotifyErrors.Interrupted);
+        calls.FailRead(UnixErrors.Interrupted);
         calls.Give(new InotifyEvent(calls.DescriptorOf(A), InotifyBits.Create, "after.txt"));
         await sink.WaitForAsync(RecordingWatchSink.WasNamed, Path.Combine(A, "after.txt"), TestContext.Current.CancellationToken);
 

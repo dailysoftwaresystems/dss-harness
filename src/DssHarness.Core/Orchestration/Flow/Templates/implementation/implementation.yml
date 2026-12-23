@@ -15,8 +15,10 @@
 # diagnosis says only a person can lift what stands in the way, with the advisor's
 # recommendation and the choices; where a step still fails after five recoveries; and
 # at the end, for what the run left. An issue a step meets that was there before the run is
-# fixed at its root the same way where it is in the way, related to the work or critical,
-# and otherwise listed, proven, for the person ('onPreExisting', at the end of the flow).
+# fixed at its root the same way where it is in the way or critical; about any other a person is
+# asked - build the best solution, a workaround where one is sensible, a plan of the fix, or ignore it - and only the
+# run's end waits for the answer
+# ('onPreExisting', at the end of the flow).
 #
 # The item pipeline - an item built in an agent of its own, tested, reviewed, folded and
 # checkpointed - is not written in this file: it is a workflow of its own,
@@ -47,7 +49,7 @@ pushCheckpoints: false
 # judged; issues-before.md is what a step does with an issue that was there before
 # the run, read by the prompt of every step that reports one; fixes.md is the one
 # saying of what an issue being fixed is to the work items, which the planner's
-# prompts and the self-audit read beside the issues the run has taken: the
+# prompts, the plan audit's and the self-audit read beside where they look up the issues the run has taken: the
 # recovery's, and an item that needs its fix names it (needs) and waits for it; baseline.md
 # is what the baseline can say of a red test and what it cannot, read by each who judges one;
 # affected.md is how the engine chooses the tests a work item runs, read by every prompt that
@@ -70,7 +72,7 @@ advisor:
 reporter:
   agent: reporter
   tier: fast
-  effort: low
+  effort: medium
   statusPrompt: prompts/status.md
   askPrompt: prompts/ask.md
   retries: 3
@@ -80,6 +82,11 @@ amend:
   changedAnswerMinutes: 1
   before: notes
   step: planning.plan-update
+  # Where a person disagrees with how one work item is done (amend-orchestrator-request --item),
+  # that step says first, here, whether their way holds. One that does not, or is not clear,
+  # changes nothing: the item goes on as it is, the person is asked, told why, and 'before'
+  # waits for their answer.
+  judged: disagreement
   then: check
   scope: 'plan.latest.scope'
   whenAddScope: rounds.items.implement
@@ -210,7 +217,7 @@ steps:
   - name: planning
     dependsOn: [blocked]
     repeat:
-      until: "check.ok && plan-audit.go && approval.answer == 'approve'"
+      until: "check.ok && empty(plan-audit.findings) && approval.answer == 'approve'"
       maxIterations: 3
     onFailure: recover
     steps:
@@ -218,7 +225,7 @@ steps:
         type: reason
         agent: planner
         tier: best
-        effort: xhigh
+        effort: high
         ask: true
         resume: plan
         retries: 3
@@ -245,7 +252,7 @@ steps:
         graph: tools
         agent: plan-auditor
         tier: high
-        effort: xhigh
+        effort: high
         independent: true
         dependsOn: [check]
         retries: 3
@@ -258,7 +265,7 @@ steps:
         type: pause
         person: true
         dependsOn: [check, plan-audit]
-        when: 'check.ok && plan-audit.go'
+        when: 'check.ok && empty(plan-audit.findings)'
         preAnswer:
           - when: "input.preapproved == 'yes'"
             answer: approve
@@ -308,7 +315,7 @@ steps:
   - name: rounds
     dependsOn: [planning, baseline]
     repeat:
-      until: 'self-audit.clean && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings) && empty(run.nextRound)'
+      until: 'empty(self-audit.items) && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings)'
       maxIterations: 2
       leftover: 'self-audit.findings'
     answers:
@@ -344,7 +351,7 @@ steps:
         graph: tools
         agent: plan-auditor
         tier: high
-        effort: xhigh
+        effort: high
         independent: true
         dependsOn: [item-problems]
         when: 'iteration != 1'
@@ -384,6 +391,7 @@ steps:
         steps:
           - name: balance
             type: anchor-balance
+            letWaiting: true
             base: '{orient.startCommit}'
             failOn: never
           - name: citations
@@ -415,7 +423,7 @@ steps:
         type: reason
         agent: auditor
         tier: high
-        effort: xhigh
+        effort: high
         independent: true
         dependsOn: [gate, mutations]
         retries: 3
@@ -425,8 +433,15 @@ steps:
         graphFrom: changes
         prompt: prompts/self-audit.md
         outputs: schemas/self-audit.schema.json
+  # The run's end begins here: it waits until every older issue a step met is decided - by its
+  # triage, or by the person it was asked of - and its fix has ended, or its plan is made, so the
+  # handoff and the pull request say what became of each. The scribe's work holds, from its start,
+  # what each workaround the run built leaves open, and the fold below puts it where the repository
+  # keeps its issues. To have the question answered beforehand, say 'answers: { olderIssue: fix }' -
+  # or workaround, plan or ignore - on the triage step at the end of the flow.
   - name: notes
     type: create-agent
+    takesIssues: true
     agent: scribe
     dependsOn: [rounds]
     onFailure: recover
@@ -442,6 +457,7 @@ steps:
     retries: 3
     backoffSeconds: 30
     onFailure: pause
+    filesIssues: true
     onPreExisting: triage-pre-existing-issue
     graph: off
     prompt: prompts/deferrals.md
@@ -464,8 +480,6 @@ steps:
   - name: notes-fold
     type: fold
     of: notes
-    allow:
-      new: 'deferrals.latest.newRows'
     answers:
       foldNewRows: allow
       foldTwoChanges: merge
@@ -479,6 +493,7 @@ steps:
     steps:
       - name: balance
         type: anchor-balance
+        letWaiting: true
         base: '{orient.startCommit}'
         rows: 'notes-fold.rows'
       - name: citations
@@ -543,14 +558,18 @@ steps:
   # Raised once for each issue a reasoning step reports as there before the run - never
   # scheduled, as the recovery is not. It checks the issue on the base commit - its tree is
   # that commit (commit), read and searched as any tree is, its graph that tree's - then gives it
-  # to the recovery to fix at its root now (onAddress: recover) where it is in a step's way,
-  # related to the work or critical - at once, beside any other fix at work, and a work item
+  # to the recovery to fix at its root now (onAddress: recover) where it is in a step's way or
+  # critical - at once, beside any other fix at work, and a work item
   # that owns a file the fix holds, or names the issue under needs, starts once the fix is
-  # done (fixes.md says so to the planner and the self-audit); joins it, by its id, to the fix
+  # done (fixes.md says so to the planner, the plan audit and the self-audit); joins it, by its id, to the fix
   # of an issue taken before it, being triaged, being fixed or fixed, whose root cause it shares
   # - one fix settles both, or one fixed already gives it a fix of its own, told what that one
-  # did; otherwise it is added, proven, to the run's pre-existing-issues.json,
-  # shown in the pull request and the handoff.
+  # did; and has a person asked about any other, related to the work or not, in the triage's own
+  # words: what is wrong, the best solution, its size and its days, and a workaround where one is
+  # sensible. Answered fix or workaround, it is the recovery's as the rest are; answered plan, the
+  # 'fix-plan' step below makes the plan; answered ignore, nothing is done. Nothing waits for the
+  # answer but the run's end. One too small to ask about is added, proven, to
+  # the run's pre-existing-issues.jsonl, shown in the pull request and the handoff.
   - name: triage-pre-existing-issue
     type: reason
     agent: pre-existing-triage
@@ -564,6 +583,24 @@ steps:
     onFailure: pause
     prompt: prompts/pre-existing.md
     outputs: schemas/pre-existing.schema.json
+  # Raised once for each question a person answers with plan - never scheduled. The planner plans
+  # the fix by the solution the answer names, changing no code; the plan is a file of the run, which
+  # the run's status, its report and its --json name by its path. Its tree is the last commit of the
+  # run, so it holds up no fold.
+  - name: fix-plan
+    type: reason
+    agent: planner
+    tier: best
+    effort: high
+    commit: HEAD
+    raised: plan
+    retries: 3
+    backoffSeconds: 30
+    onFailure: pause
+    onPreExisting: triage-pre-existing-issue
+    graph: off
+    prompt: prompts/fix-plan.md
+    outputs: schemas/fix-plan.schema.json
 recover:
   # Reached by a failure of a step that says onFailure: recover - a test, a fold, a commit,
   # a push, the wait for the checks - and by an issue triage-pre-existing-issue sends to be

@@ -1,0 +1,239 @@
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// What a checkout's own changes affect, with no run: what is compared with what, and that the answer is the checkout's own
+/// graph's, by the references its compiler binds.
+/// </summary>
+public sealed class CheckoutAffectedTests
+{
+    private const string Price = "public static class Price\n{\n    public static int Of(int cents) => cents;\n}\n";
+    private const string Rate = "public static class Rate\n{\n    public static int Of(int cents) => cents;\n}\n";
+    private const string Tests = """
+        using Xunit;
+
+        public class ShopTests
+        {
+            [Fact] public void APrice() => Assert.Equal(5, Price.Of(5));
+
+            [Fact] public void ARate() => Assert.Equal(5, Rate.Of(5));
+        }
+        """;
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// A change is measured from where the branch left the one named: what the branch committed, what is not committed and a
+    /// file git does not follow yet are its changes, and what the other branch committed since is none of them - so each test
+    /// one of those reaches is chosen, and the test only the other branch's change would reach is not.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheBranchCommitted_AndWhatIsNotCommitted_AreTheChanges_NeverWhatTheOtherBranchDidSince()
+    {
+        using var tree = await ShopAsync();
+        await tree.RunGitAsync("branch", "base");
+
+        // The other branch moves on: compared with its tip, its change of the rate would be this checkout's, reversed.
+        await tree.RunGitAsync("switch", "--quiet", "base");
+        tree.Write("src/Rate.cs", Changed(Rate));
+        await tree.CommitAsync();
+        await tree.RunGitAsync("switch", "--quiet", "-");
+
+        Assert.Equal((0, 0), Counts(await AskAsync(tree, tree.Tree, "base")));
+
+        tree.Write("src/Price.cs", Changed(Price));
+        var uncommitted = await AskAsync(tree, tree.Tree, "base");
+        await tree.CommitAsync();
+        var committed = await AskAsync(tree, tree.Tree, "base");
+        tree.Write("tests/NewTests.cs", "using Xunit;\n\npublic class NewTests\n{\n    [Fact] public void ANew() => Assert.True(true);\n}\n");
+        var untracked = await AskAsync(tree, tree.Tree, "base");
+
+        Assert.Equal((1, "ShopTests.APrice"), (uncommitted.Files, Reached(uncommitted)));
+        Assert.Equal((1, "ShopTests.APrice"), (committed.Files, Reached(committed)));
+        Assert.Equal((2, "NewTests.ANew, ShopTests.APrice"), (untracked.Files, Reached(untracked)));
+        Assert.Equal(("base", CheckoutAffected.Item, "what changed since 'base'"), (untracked.Reference, untracked.Ask.Item, untracked.Ask.Name));
+        Assert.Null(untracked.Ask.Problem());
+    }
+
+    /// <summary>With nothing changed the ask selects nothing, and no graph is made to say so.</summary>
+    [Fact]
+    public async Task WithNothingChanged_TheAskSelectsNothing_AndMakesNoGraph()
+    {
+        using var tree = await ShopAsync();
+
+        var asked = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.True(asked.Ask.SelectsNothing);
+        Assert.Equal((0, await tree.HeadAsync()), (asked.Files, asked.Commit));
+        Assert.False(Directory.Exists(CheckoutGraph.LayoutOf(tree.Tree).GraphDirectory));
+    }
+
+    /// <summary>
+    /// A linked worktree's changes are asked of its own graph, by its own files: a change in it reaches the test it holds, and
+    /// the main checkout, asked beside it, changed nothing.
+    /// </summary>
+    [Fact]
+    public async Task ALinkedWorktree_IsAskedOfItsOwnFiles()
+    {
+        using var tree = await ShopAsync();
+        var worktree = await tree.WorktreeAsync("ann");
+        CodebaseGraphTree.WriteIn(worktree, "src/Rate.cs", Changed(Rate));
+
+        var there = await AskAsync(tree, worktree, "HEAD");
+        var here = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal("ShopTests.ARate", Reached(there));
+        Assert.Equal((0, 0), Counts(here));
+        Assert.Equal("'test --affected'", Assert.Single(tree.Store.ReadGraphSyncs(CheckoutGraph.LayoutOf(worktree)).Select(sync => sync.Why).Distinct()));
+    }
+
+    /// <summary>
+    /// A file that can be run and could not is changed, though its content is not: as git holds whether it can, which a system
+    /// that keeps no such bit answers alike.
+    /// </summary>
+    [Fact]
+    public async Task AFileMadeOneThatCanBeRun_IsAChangeOfIt()
+    {
+        using var tree = await ShopAsync();
+        var before = await tree.HeadAsync();
+        await tree.RunGitAsync("update-index", "--chmod=+x", "src/Price.cs");
+        await tree.RunGitAsync("commit", "--quiet", "-m", "it runs");
+
+        if (tree.Harness.FilePermissions.KeepsExecutable)
+        {
+            tree.Harness.FilePermissions.SetExecutable(Path.Combine(tree.Tree, "src", "Price.cs"), true);
+        }
+
+        var asked = await AskAsync(tree, tree.Tree, before);
+
+        Assert.Equal((1, "src/Price.cs"), (asked.Files, string.Join(", ", asked.Ask.Answer.Changes.Select(change => change.Path).Distinct())));
+    }
+
+    /// <summary>
+    /// A file that is gone is a change of what it held: each test that reached it as it was is chosen by it, and it is no file
+    /// that could not be read.
+    /// </summary>
+    [Fact]
+    public async Task AFileTakenOut_ChoosesTheTestThatReachedIt()
+    {
+        using var tree = await ShopAsync();
+        File.Delete(Path.Combine(tree.Tree, "src", "Rate.cs"));
+
+        var asked = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal((1, "ShopTests.ARate"), (asked.Files, Reached(asked)));
+        Assert.DoesNotContain(asked.Ask.Answer.Doubts, doubt => doubt.Path == "src/Rate.cs");
+    }
+
+    /// <summary>
+    /// A file renamed is one gone and one that came, and the same code: what names its declarations binds to them as it did, so
+    /// nothing of the code changed and no test is chosen. Its code changed as well, the test that reaches it is, and no other.
+    /// </summary>
+    [Fact]
+    public async Task AFileRenamed_IsOneGoneAndOneThatCame_AndTheSameCode()
+    {
+        using var tree = await ShopAsync();
+        await tree.RunGitAsync("mv", "src/Rate.cs", "src/Tariff.cs");
+
+        var renamed = await AskAsync(tree, tree.Tree, "HEAD");
+        tree.Write("src/Tariff.cs", Changed(Rate));
+        var changed = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal((2, string.Empty), (renamed.Files, Reached(renamed)));
+        Assert.Empty(renamed.Ask.Answer.Changes);
+        Assert.Equal((2, "ShopTests.ARate"), (changed.Files, Reached(changed)));
+        Assert.Equal(["src/Tariff.cs"], changed.Ask.Answer.Changes.Select(change => change.Path).Distinct());
+    }
+
+    /// <summary>
+    /// A link is read by the target it names, as git holds one, and never through it: one led elsewhere is a change of the
+    /// link alone, one left as it was is none, though what it leads to changed. Skipped where this machine may make no link.
+    /// </summary>
+    [Fact]
+    public async Task ALink_IsReadByTheTargetItNames()
+    {
+        using var tree = await ShopAsync();
+        await tree.RunGitAsync("config", "core.symlinks", "true");
+        var link = Path.Combine(tree.Tree, "docs.md");
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(link, "one.md"));
+        tree.Write("one.md", "# One\n");
+        tree.Write("two.md", "# Two\n");
+        await tree.CommitAsync();
+
+        tree.Write("one.md", "# Another\n");
+        var through = await AskAsync(tree, tree.Tree, "HEAD");
+        File.Delete(link);
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(link, "two.md"));
+        var led = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal((1, "one.md"), (through.Files, string.Join(", ", through.Ask.Answer.Changes.Select(change => change.Path).Distinct())));
+        Assert.Equal((2, "docs.md, one.md"), (led.Files, string.Join(", ", led.Ask.Answer.Changes.Select(change => change.Path).Distinct().Order(StringComparer.Ordinal))));
+    }
+
+    /// <summary>
+    /// A repository of its own inside the checkout is no file of the checkout's: it is said, never read as one, and the changes
+    /// beside it choose as they would without it.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryInsideTheCheckout_IsSaid_AndTheRestChooses()
+    {
+        using var tree = await ShopAsync();
+        var inside = Path.Combine(tree.Tree, "vendor");
+        Directory.CreateDirectory(inside);
+        await tree.Harness.InitializeGitRepositoryAsync(inside, Token);
+        tree.Write("src/Price.cs", Changed(Price));
+
+        var asked = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal((2, "ShopTests.APrice"), (asked.Files, Reached(asked)));
+        Assert.Contains(asked.Ask.Answer.Doubts, doubt => doubt.Path == "vendor" && doubt.Why.Contains("it is a repository of its own, whose files are none of this one's", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// With no commit named the default branch is the base; where none is here the ask is refused, naming the option that says
+    /// one, and a name of no commit is refused as every command that measures a change refuses it.
+    /// </summary>
+    [Fact]
+    public async Task WithNoCommitNamed_TheDefaultBranchIsTheBase_AndOneThatIsNotHereIsRefused()
+    {
+        using var tree = await ShopAsync();
+        await tree.RunGitAsync("branch", "-M", "main");
+        await tree.RunGitAsync("switch", "--quiet", "-c", "work");
+
+        var found = await AskAsync(tree, tree.Tree, null);
+        await tree.RunGitAsync("branch", "-D", "main");
+        var none = await Assert.ThrowsAsync<HarnessException>(() => AskAsync(tree, tree.Tree, null));
+        var unknown = await Assert.ThrowsAsync<HarnessException>(() => AskAsync(tree, tree.Tree, "nowhere"));
+
+        Assert.Equal("main", found.Reference);
+        Assert.Equal(
+            (HarnessExit.Refused, "No default branch was found to compare with (tried the remote's own HEAD, then origin/main, origin/master, main, master). Fetch the remote, or name the commit to compare with: --affected <ref>."),
+            (none.ExitCode, none.Message));
+        Assert.Equal((HarnessExit.CommandFailed, "'nowhere' does not name a commit, so there is nothing to compare against."), (unknown.ExitCode, unknown.Message));
+    }
+
+    /// <summary>A shop <c>init</c> set up: a price, a rate, and a test of each, committed.</summary>
+    private static async Task<CodebaseGraphTree> ShopAsync()
+    {
+        var tree = await CodebaseGraphTree.RepositoryAsync(("src/Price.cs", Price), ("src/Rate.cs", Rate), ("tests/ShopTests.cs", Tests));
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        await tree.CommitAsync();
+        return tree;
+    }
+
+    private static string Changed(string source) => source.Replace("=> cents;", "=> cents + 1;", StringComparison.Ordinal);
+
+    private static Task<CheckoutAsk> AskAsync(CodebaseGraphTree tree, string at, string? reference)
+        => new CheckoutAffected(tree.Harness.ContextLoader, tree.Service, tree.Harness.GitClient, tree.Harness.FileSystem, tree.Harness.FilePermissions, tree.Harness.Platform, tree.Harness.Output)
+            .AskAsync(at, new AffectedSince(reference), programs: false, Token);
+
+    /// <summary>The tests reached, in order, as one text: a tuple compares a list by reference.</summary>
+    private static string Reached(CheckoutAsk asked) => string.Join(", ", asked.Ask.Answer.Tests.Select(reach => reach.Test.Qualified).Order(StringComparer.Ordinal));
+
+    private static (int Files, int Tests) Counts(CheckoutAsk asked) => (asked.Files, asked.Ask.Answer.Tests.Count);
+}

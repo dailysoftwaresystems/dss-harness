@@ -63,7 +63,7 @@ public static class ActionPath
                 + $"directory, as '{Expected("<name>")}'";
         }
 
-        var segments = action.Split('/', '\\');
+        var segments = PathPatterns.Slashed(action).Split('/');
 
         if (segments.Any(segment => segment is ".." or "." or ""))
         {
@@ -171,15 +171,18 @@ public static class ActionPath
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
 
-        var segments = action.Split('/', '\\');
+        // Read as the configuration reads the action's path, as its check reads it: either slash parts its names.
+        var segments = PathPatterns.Slashed(action).Split('/');
 
         return string.Join('/', segments[..^1]);
     }
 
     /// <summary>
-    /// The full path of the action file <paramref name="action"/> names, once its spelling is
-    /// accepted, every link along it is followed, and it is confirmed to be inside
-    /// <paramref name="actionsDirectory"/>.
+    /// The full path of the action file <paramref name="action"/> names, once every link along it is followed and it is
+    /// confirmed to be inside the actions directory <paramref name="actions"/> names, the file is there, and no directory above it is an action.
+    /// The action arrives spelled: its spelling is checked once, where the configuration that declares it is read
+    /// (<see cref="Problem"/>, by <c>HarnessConfigValidator</c> through <c>JsonConfigStore.Parse</c>), the door every action
+    /// read passes - the tree's file, and a commit's written out - and never again here.
     /// </summary>
     /// <remarks>
     /// Containment is checked after the links are followed, not before. Resolving a name against the
@@ -189,27 +192,49 @@ public static class ActionPath
     /// of the actions directory is as reviewable as the directory itself, which is why the shape
     /// this layout requires is allowed through while everything leaving the directory is not.
     /// </remarks>
-    /// <param name="actionsDirectory">The directory action directories live in.</param>
-    /// <param name="action">The value of a runner's <c>action</c> key.</param>
+    /// <param name="actions">
+    /// Where the actions are read from: the tree's actions directory, or a commit's written out, where a leg tool's call
+    /// reads it - the path to the action followed there by the commit's links, none of which are on the disk
+    /// (<see cref="CommittedHarness.ActionAt"/>) - by the one rule of a link, as the file system follows the tree's - and
+    /// each place a refusal names said as the commit's file (<see cref="CommittedHarness.Named"/>).
+    /// </param>
+    /// <param name="action">The value of a runner's <c>action</c> key, as the configuration's reader accepted it.</param>
     /// <param name="fileSystem">Follows the links along the path.</param>
     /// <param name="comparison">How this platform compares paths.</param>
     /// <exception cref="HarnessException">
-    /// The spelling is wrong, the path leaves the actions directory, or the file is absent.
+    /// The path leaves the actions directory, the file is absent, a directory above it is an action, or a name of the
+    /// commit on its way, or one its directory holds - a link, or a name not in UTF-8 - is refused.
+    /// </exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the action or the actions directory leads met a place the walk could not see past: raised, naming the place,
+    /// never a configuration that is invalid.
     /// </exception>
     public static string Resolve(
-        string actionsDirectory,
+        ActionsAt actions,
+        string action,
+        IFileSystem fileSystem,
+        StringComparison comparison)
+        => Read(actions, action, fileSystem, comparison).Path;
+
+    /// <summary>
+    /// The action file <paramref name="action"/> names, as <see cref="Resolve"/> finds it, with how a refusal names it: as the
+    /// commit's file where it is read from a commit's (<see cref="ActionsAt.Committed"/>), else as it is.
+    /// </summary>
+    /// <param name="actions">Where the actions are read from.</param>
+    /// <param name="action">The value of a runner's <c>action</c> key.</param>
+    /// <param name="fileSystem">Follows the links along the path.</param>
+    /// <param name="comparison">How this platform compares paths.</param>
+    internal static (string Path, string Said) Read(
+        ActionsAt actions,
         string action,
         IFileSystem fileSystem,
         StringComparison comparison)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(actionsDirectory);
+        ArgumentNullException.ThrowIfNull(actions);
+        ArgumentException.ThrowIfNullOrWhiteSpace(action);
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        if (Problem(action) is { } problem)
-        {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"A runner's action {problem}.");
-        }
-
+        var (actionsDirectory, committed) = (actions.Directory, actions.Committed);
         string root;
         string path;
 
@@ -219,20 +244,21 @@ public static class ActionPath
             // through a link of its own — a checkout under a symlinked home directory, a macOS
             // /tmp — compares against the same real path rather than failing every action it has.
             root = Path.TrimEndingDirectorySeparator(fileSystem.ResolveLinks(Path.GetFullPath(actionsDirectory)));
-            path = fileSystem.ResolveLinks(Path.GetFullPath(Path.Combine(actionsDirectory, action)));
+            // A commit's links are followed before the disk's: the directory written out holds none of its own.
+            path = Path.GetFullPath(Path.Combine(actionsDirectory, action));
+            path = fileSystem.ResolveLinks(Path.GetFullPath(committed?.ActionAt(path) ?? path));
         }
         catch (Exception exception)
-            when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+            when (KnownCauses.FileFailure(exception) || exception is ArgumentException)
         {
-            // A path this platform cannot express, links that cannot be read or form a cycle, or a
-            // directory along the way this user may not look inside. Either way nothing can say what
-            // file the runner meant, and none of them is a defect in the tool: left to escape, the
-            // last would be reported as one, and would abandon the problems already collected for
-            // every runner checked before it.
-            throw new HarnessException(
-                HarnessExit.ConfigInvalid,
-                $"A runner's action '{action}' could not be resolved inside '{actionsDirectory}': "
-                + $"{exception.Message}");
+            // A path this platform cannot express, or links that lead round to themselves: nothing can say what file the
+            // runner meant, the configuration's own fault (12), listed beside every other runner's problem. Any other
+            // failure of the walk is a file failure the harness met (16), no fault of the configuration's, and ends the
+            // check as it came. An untold place - a link that could not be read or followed among them - never comes here:
+            // FileFailure lets it through, raised naming the place, so this refusal of the configuration is never said of one.
+            string Words(string why) => $"A runner's action '{action}' could not be resolved inside '{committed?.Named(actionsDirectory) ?? actionsDirectory}': {why}";
+
+            throw KnownCauses.Unwalked(exception, HarnessExit.ConfigInvalid, Words);
         }
 
         if (!PathContainment.IsStrictlyInside(root, path, comparison))
@@ -240,19 +266,76 @@ public static class ActionPath
             throw new HarnessException(
                 HarnessExit.ConfigInvalid,
                 $"A runner's action '{action}' leads to '{path}', which is outside "
-                + $"'{root}'. Only a file inside the actions directory may declare what a runner "
+                + $"'{committed?.Named(actionsDirectory) ?? root}'. Only a file inside the actions directory may declare what a runner "
                 + "does, so that what a reviewer reads there is what runs.");
         }
 
-        if (!fileSystem.FileExists(path))
+        // A place inside the actions directory, as a refusal names it: the commit's file where it is read from the commit.
+        string Said(string inside) => committed is null
+            ? inside
+            : committed.Named(System.IO.Path.Combine(committed.ActionsDirectory, System.IO.Path.GetRelativePath(root, inside)));
+
+        if (!fileSystem.IsFile(path, out var unlooked))
         {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"'{path}' does not exist.");
+            // A file the disk would not let be looked at may be there: no fault of the configuration's, never said missing.
+            throw !LookedFiles.MayBeThere(unlooked)
+                ? new HarnessException(HarnessExit.ConfigInvalid, $"'{Said(path)}' does not exist.")
+                : KnownCauses.UnplacedInOtherWords(unlooked, why => $"'{Said(path)}' could not be looked at: {why.TrimEnd('.')}");
         }
 
-        RefuseNesting(root, path, action, fileSystem, comparison);
+        RefuseNesting(root, path, action, fileSystem, Said);
 
-        return path;
+        return (path, Said(path));
     }
+
+    /// <summary>
+    /// The way a link of the actions directory leads, from the actions directory: the names of the link's own directory,
+    /// then those its text is walked by from there as the tree's reader follows a link on the disk
+    /// (<see cref="LinkPaths.Way"/>) - a <c>..</c> among them taken where the walk then stands, each link before it followed,
+    /// by the one walk of a commit's links (<see cref="CommittedHarness.MaterializeAsync"/>), which refuses a way that
+    /// leaves the actions directory or ends at it - <see langword="null"/> where its text is empty or a whole path of its
+    /// own, which no action is read through. The one rule of a link's text, so a link the tree follows a commit follows too.
+    /// </summary>
+    /// <param name="link">The link, relative to the actions directory, with forward separators.</param>
+    /// <param name="target">What the link holds: the path it points at.</param>
+    public static IReadOnlyList<string>? Leads(string link, string target)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(link);
+        ArgumentNullException.ThrowIfNull(target);
+
+        return target.Length == 0 || target[0] is '/' or '\\' || Path.IsPathRooted(target) || (target.Length > 1 && target[1] == ':')
+            ? null
+            : [.. link.Split('/')[..^1], .. LinkPaths.Way(target)];
+    }
+
+    /// <summary>
+    /// The refusal of the link <paramref name="link"/> a commit holds, by the one rule of a link (<see cref="Leads"/>): the
+    /// one wording of it, whatever about the link refuses it.
+    /// </summary>
+    /// <param name="link">The link, as the commit names it from the tree's top.</param>
+    /// <param name="target">What the link holds.</param>
+    /// <param name="commit">The commit.</param>
+    /// <param name="why">What about the link refuses it.</param>
+    internal static HarnessException LinkRefused(string link, string target, string commit, string why) => new(
+        HarnessExit.ConfigInvalid,
+        $"'{link}' is a link to '{target}' in the commit {commit}, and it {why}. A link is followed only inside the actions "
+        + "directory, to a file or a directory the commit holds there, so that what a reviewer reads there is what runs: "
+        + "commit the file itself.");
+
+    /// <summary>
+    /// The refusal of <paramref name="action"/>, inside <paramref name="name"/>, a directory that is itself an action by
+    /// <paramref name="file"/>: the one wording of it, whichever reader found the file.
+    /// </summary>
+    /// <param name="action">The value of a runner's <c>action</c> key.</param>
+    /// <param name="name">The directory above the action's own that is an action.</param>
+    /// <param name="file">That directory's own file, as the reader names it.</param>
+    internal static HarnessException Nested(string action, string name, string file) => new(
+        HarnessExit.ConfigInvalid,
+        $"A runner's action '{action}' is inside '{name}', which is itself an action: "
+        + $"'{file}' is there. An action owns its "
+        + "directory and everything beside its file belongs to it, so one cannot "
+        + "contain another. Directories that only group actions carry no file of "
+        + "their own name.");
 
     /// <summary>
     /// Refuses unless every action a runner names resolves to a file inside the actions directory.
@@ -266,13 +349,17 @@ public static class ActionPath
     /// actions were moved has usually moved all of them.
     /// </remarks>
     /// <param name="runners">The runners to check, by name.</param>
-    /// <param name="actionsDirectory">The directory action directories live in.</param>
+    /// <param name="actions">Where the actions are read from (<see cref="Resolve"/>).</param>
     /// <param name="fileSystem">Follows the links along each path.</param>
     /// <param name="comparison">How this platform compares paths.</param>
-    /// <exception cref="HarnessException">An action does not resolve. Nothing has run.</exception>
+    /// <exception cref="HarnessException">
+    /// An action does not resolve (<see cref="HarnessExit.ConfigInvalid"/>), every runner's problem listed; or one could not
+    /// be walked or looked at, a file failure the harness met (<see cref="HarnessExit.FileFailed"/>), raised as it came - no
+    /// fault of the configuration's, never re-coded as one. Nothing has run.
+    /// </exception>
     public static void RequireResolvable(
         IEnumerable<KeyValuePair<string, string>> runners,
-        string actionsDirectory,
+        ActionsAt actions,
         IFileSystem fileSystem,
         StringComparison comparison)
     {
@@ -284,10 +371,11 @@ public static class ActionPath
         {
             try
             {
-                Resolve(actionsDirectory, action, fileSystem, comparison);
+                Resolve(actions, action, fileSystem, comparison);
             }
-            catch (HarnessException exception)
+            catch (HarnessException exception) when (exception.ExitCode == HarnessExit.ConfigInvalid)
             {
+                // Only the configuration's own problems are listed and said as its own; any other code goes on as it came.
                 problems.Add($"predefined runner '{name}': {exception.Message}");
             }
         }
@@ -305,13 +393,17 @@ public static class ActionPath
     }
 
     /// <summary>
-    /// Refuses an action whose own directory is inside another action's directory.
+    /// Refuses an action whose own directory is inside another action's directory, by the one rule of which files above an
+    /// action make a directory an action: each directory above the action's own, from its parent upward to the one below
+    /// the actions directory, is one where it holds a file of its own name, by any extension - looked for, of the path the
+    /// action's links lead to below the actions directory, in the directory it is read from: the tree's, or a commit's
+    /// written out. The first found, from the parent upward, is named (<see cref="Nested"/>).
     /// </summary>
     /// <param name="root">The resolved actions directory.</param>
-    /// <param name="path">The resolved action file.</param>
+    /// <param name="path">The resolved action file, strictly inside <paramref name="root"/>.</param>
     /// <param name="action">The value of a runner's <c>action</c> key, for the refusal.</param>
     /// <param name="fileSystem">Looks for the ancestor's own file.</param>
-    /// <param name="comparison">How this platform compares paths.</param>
+    /// <param name="said">How the refusal names the file it found.</param>
     /// <exception cref="HarnessException">An ancestor directory is itself an action.</exception>
     /// <remarks>
     /// Directories above an action group actions and are the author's to arrange. What they may not
@@ -324,33 +416,22 @@ public static class ActionPath
         string path,
         string action,
         IFileSystem fileSystem,
-        StringComparison comparison)
+        Func<string, string> said)
     {
-        var directory = Path.GetDirectoryName(path);
+        var segments = Path.GetRelativePath(root, path).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        // From the action's own parent upward, stopping at the actions directory itself.
-        for (var ancestor = Path.GetDirectoryName(directory);
-            ancestor is { Length: > 0 } && PathContainment.IsStrictlyInside(root, ancestor, comparison);
-            ancestor = Path.GetDirectoryName(ancestor))
+        // segments[..^1] is the action's own directory; each shorter prefix but the empty one is a directory above it.
+        for (var depth = segments.Length - 2; depth >= 1; depth--)
         {
-            var name = Path.GetFileName(ancestor);
-
-            if (name is not { Length: > 0 })
-            {
-                break;
-            }
+            var name = segments[depth - 1];
 
             foreach (var extension in Extensions)
             {
-                if (fileSystem.FileExists(Path.Combine(ancestor, name + extension)))
+                var found = Path.Combine([root, .. segments[..depth], name + extension]);
+
+                if (fileSystem.IsFileOrRaise(found))
                 {
-                    throw new HarnessException(
-                        HarnessExit.ConfigInvalid,
-                        $"A runner's action '{action}' is inside '{name}', which is itself an action: "
-                        + $"'{Path.Combine(ancestor, name + extension)}' is there. An action owns its "
-                        + "directory and everything beside its file belongs to it, so one cannot "
-                        + "contain another. Directories that only group actions carry no file of "
-                        + "their own name.");
+                    throw Nested(action, name, said(found));
                 }
             }
         }

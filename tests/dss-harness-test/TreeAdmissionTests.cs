@@ -57,11 +57,12 @@ public sealed class TreeAdmissionTests : IDisposable
         var slots = CommandSlots.Of(
             AdmissionKit.Admission(queue, new ScriptedGauge(10), new ManualClock()),
             Trees(new AdmissionSettings { Processes = 1 }),
-            _harness.FileSystem);
+            _harness.FileSystem,
+            _harness.Platform);
 
         queue.Look(other);
 
-        using var refused = await slots.TakeAsync("run", "down", "set-up a down", _worktree, _worktree, waits: false, _ => { }, Token);
+        using var refused = await slots.TakeAsync("run", "down", "set-up a down", _worktree, _worktree, waits: false, why: null, _ => { }, Token);
 
         Assert.StartsWith("not admitted without a wait for one of this machine's 1 process slot(s), held by ", refused!.Refusal, StringComparison.Ordinal);
     }

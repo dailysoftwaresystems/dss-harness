@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
@@ -48,6 +49,15 @@ public sealed class AdvisorRunnerTests
         /// <summary>Where set, the run holds after saying its events until its token ends it, as a client cancelled part way does.</summary>
         public TaskCompletionSource? HoldsAfterSaying { get; set; }
 
+        /// <summary>
+        /// Where set, what the held run's stop left of its making, raised as a stop that says it does
+        /// (<see cref="StoppedLeavingException"/>); a plain stop otherwise.
+        /// </summary>
+        public string? LeftOnItsStop { get; set; }
+
+        /// <summary>Where set, what the held run met on its way out as its stop came, raised together with the stop (<see cref="KnownCauses.BesideFailure"/>).</summary>
+        public Exception? MetBesideItsStop { get; set; }
+
         public async Task<AgentRunResult> RunAsync(AgentStepRequest step, IAgentEventSink? events, CancellationToken cancellationToken)
         {
             lock (_asked)
@@ -63,7 +73,19 @@ public sealed class AdvisorRunnerTests
             if (HoldsAfterSaying is { } held)
             {
                 held.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+                catch (OperationCanceledException stopped) when (LeftOnItsStop is { } left)
+                {
+                    throw new StoppedLeavingException(left, cancellationToken, stopped);
+                }
+                catch (OperationCanceledException stopped) when (MetBesideItsStop is { } met)
+                {
+                    throw KnownCauses.BesideFailure(stopped, met);
+                }
             }
 
             return Answer(step);
@@ -116,7 +138,7 @@ public sealed class AdvisorRunnerTests
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), "ANTHROPIC_KEY=sk-test-one\n");
         kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "advisor.md"), "---\nname: advisor\ndescription: recommends\n---\nYou recommend.\n");
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "prompts", "recommend.md"), "Question of\n{question.step}\nkind\n{question.kind}\nproblem\n{question.problem}\nThe answers:\n{question.answers}\nThe bar:\n{recommendations}\nThe input:\n{input.request}\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "prompts", "recommend.md"), Recommend);
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "recommendations.md"), "Prefer the cheaper answer.\n");
 
         var runner = new Agents();
@@ -133,24 +155,36 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>The advisor runner over the kit's repository and the fake agent runner, isolated as the tests' agents are unless a test says otherwise.</summary>
-    internal static AdvisorRunner Runner(OrchestrationKit kit, Agents agents, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null)
+    internal static AdvisorRunner Runner(OrchestrationKit kit, IAgentRunner agents, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, IFileSystem? fileSystem = null)
         => new(
             kit.Harness.ContextLoader,
             kit.Harness.Platform,
             kit.Harness.OrchestrationStore,
             agents,
-            kit.Harness.FileSystem,
+            fileSystem ?? kit.Harness.FileSystem,
             new AgentKeyStore(kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform),
             kit.Harness.Output,
             isolation ?? new TestIsolation(),
             new FlowRunOwner(kit.Harness.OrchestrationStore, kit.Harness.Identity),
             updates);
 
+    /// <summary>What the engine asks of every recommendation of a question whose answers make no work, after the prompt.</summary>
+    private const string Asks = "\n\n## What the run asks of every recommendation\n\n- Recommend the best solution for the long term, never a workaround.";
+
     /// <summary>The two answers a turn limit's question takes, neither with a text.</summary>
     private static readonly IReadOnlyList<FlowQuestionOption> LimitAnswers =
         [new FlowQuestionOption("more", "one more of what was bounded"), new FlowQuestionOption("retry", "the step runs again as a new attempt")];
 
-    private static FlowAdvisorCall Call(OrchestrationKit kit, string? agent = "reader", string instance = "think", IReadOnlyList<FlowQuestionOption>? answers = null)
+    /// <summary>The advisor's prompt the kit declares (<c>prompts/recommend.md</c>), as the asking reads it where the question is raised.</summary>
+    internal const string Recommend = "Question of\n{question.step}\nkind\n{question.kind}\nproblem\n{question.problem}\nThe answers:\n{question.answers}\nThe bar:\n{recommendations}\nThe input:\n{input.request}\n";
+
+    /// <summary>
+    /// A question the engine raised, as it hands it to the advisor runner: the advisor's prompt read where the question was
+    /// raised, with the run's values it reads made there (<see cref="FlowAdvisorCall.Prompt"/>, by <see cref="FlowRunValues.KeptFor"/>) -
+    /// the kit's own, or <paramref name="prompt"/> - for the runner reads
+    /// none of the workflow's files itself.
+    /// </summary>
+    private static FlowAdvisorCall Call(OrchestrationKit kit, string? agent = "reader", string instance = "think", IReadOnlyList<FlowQuestionOption>? answers = null, string prompt = Recommend)
         => new(
             new FlowAdvisor("advisor", "prompts/recommend.md", Tier: "best", Model: null, Effort: "high", Client: null),
             "o1",
@@ -167,7 +201,24 @@ public sealed class AdvisorRunnerTests
             Record: null,
             Bar: "Prefer the cheaper answer.\n",
             Texts: null,
-            new FlowRunPlace(kit.Main, "o1", StartCommit: null, WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: orient\n    type: orient\n")));
+            new FlowRunPlace(kit.Main, "o1", StartCommit: null, WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: orient\n    type: orient\n")))
+        {
+            Ids = OrchestrationKit.Spelt,
+            Prompt = new FlowRunValues(_ => null).KeptFor(prompt),
+        };
+
+    /// <summary>A run held in memory alone has no repository for its advisor to work in: the asking is refused as the engine's fault, naming the question it was asked.</summary>
+    [Fact]
+    public async Task AnAskingOfARunHeldInMemoryAlone_IsRefused_NamingItsQuestion()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, new Agents()).AdviseAsync(Call(kit) with { Place = null }, Token));
+
+        Assert.Equal(HarnessExit.InternalError, refused.ExitCode);
+        Assert.Equal("the advisor asked question 'q1' is of a run held in memory alone, which has no repository for it to work in", refused.Message);
+    }
 
     /// <summary>
     /// The advice is one reason step that only reads: its prompt the question - the step, the kind, the problem with
@@ -191,14 +242,16 @@ public sealed class AdvisorRunnerTests
             return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"it was nearly done"}""") { Model = "claude-opus-5-5" };
         };
 
-        var advice = await runner.AdviseAsync(Call(kit), Token);
-        var directory = Path.Combine(kit.Layout.InstanceDirectory("think", "reader"), "advice", "1");
+        // The run holds the step that asks by its key: its directory is named by it, and nothing the advisor reads is.
+        var call = Call(kit).ByKey();
+        var advice = await runner.AdviseAsync(call, Token);
+        var directory = Path.Combine(kit.Layout.InstanceDirectory(call.Instance, "reader"), "advice", "1");
 
         Assert.Equal(("more", "it was nearly done", "claude-opus-5-5", directory), (advice.Answer, advice.Why, advice.Model, advice.Directory));
 
         var asked = agents.Asked.Single();
 
-        Assert.Equal(("claude-opus-5-5", "reader", "think/advice/1"), (asked.Model, asked.Agent, asked.StepInstance));
+        Assert.Equal(("claude-opus-5-5", "reader", $"{call.Instance}/advice/1"), (asked.Model, asked.Agent, asked.StepInstance));
         Assert.Equal((directory, Path.Combine(directory, "sessions")), (asked.RecordDirectory, asked.SessionsDirectory));
         Assert.Equal(kit.Worktree("reader"), asked.Workspace.Worktree);
         Assert.Equal(Path.Combine(directory, "work"), asked.Workspace.WorkDirectory);
@@ -210,7 +263,7 @@ public sealed class AdvisorRunnerTests
         Assert.Equal([asked.Workspace.WorkDirectory], asked.Ground!.WritableRoots);
         Assert.Contains(kit.Main, asked.Ground.ReadRoots);
         Assert.Equal(
-            "Question of\nthink\nkind\nturnLimit\nproblem\n'think' reached its turns (12 turns)\nTried: attempt 1 of the step\nThe answers:\n- more: one more of what was bounded\n- retry: the step runs again as a new attempt\nThe bar:\nPrefer the cheaper answer.\n\nThe input:\nbuild the login\n",
+            "Question of\nthink\nkind\nturnLimit\nproblem\n'think' reached its turns (12 turns)\nTried: attempt 1 of the step\nThe answers:\n- more: one more of what was bounded\n- retry: the step runs again as a new attempt\nThe bar:\nPrefer the cheaper answer.\n\nThe input:\nbuild the login" + Asks,
             asked.Prompt);
         Assert.Equal(
             """{"type":"object","properties":{"answer":{"type":"string","enum":["more","retry"]},"why":{"type":"string"}},"required":["answer","why"],"additionalProperties":false}""",
@@ -221,9 +274,183 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
+    /// The run's own question is weighed by the run's facts, and none are told of a run whose record names no step of its
+    /// definition: no advice is obtained, the refusal of the record said as why, and no model is asked anything - an asking
+    /// that met a refusal once its records were begun is answered so, for the run goes on past it (FlowAdvice.OfFailure).
+    /// </summary>
+    [Fact]
+    public async Task TheRunsOwnQuestion_OverARecordThatNamesNoStepOfItsDefinition_IsRefused_AndNothingIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var call = Call(kit, agent: null, instance: FlowQuestions.RunsOwn);
+        var store = kit.Harness.OrchestrationStore;
+
+        store.WriteDefinition(kit.Layout, call.Place!.Definition);
+        store.WriteFlow(
+            kit.Layout,
+            new FlowFile(1, "o1", "flow", FlowRunContext.DigestOf(call.Place.Definition), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [new FlowStepRecord("orient", "nowhere.orient", false, "Done", 1, 1, [], [], "orient")], [], DateTimeOffset.UnixEpoch));
+
+        var advice = await Runner(kit, agents).AdviseAsync(call, Token);
+
+        Assert.Equal(
+            ((string?)null, $"'{kit.Layout.StepsFile}', the record of 'orient', names step 'nowhere.orient', and the run's definition holds none there. The run's records and its definition do not agree, and a record is never guessed at; nothing was changed."),
+            (advice.Answer, advice.NotObtained));
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
+    /// An advisor's prompt that reads the run's own with no name after them - a prompt file changed after the check, which
+    /// refuses it - is refused where it is filled, no advice obtained for the run to go on past (FlowAdvice.OfFailure), saying
+    /// what the run's own are as the check says it, and no agent is asked: the run's values are never read whole; so is one that holds such a read, or a text with no name, on the side of a
+    /// ?? its fill would pass over - the question it reads is there - refused from what it reads, never told as null; and so is
+    /// a text of a name the workflow declares none of, there too. Red where a read that names none of them is read as the
+    /// values whole (FlowRunValues.ReadBy), or passed over (FlowRefusedReads.Checked), or an undeclared text is left to be
+    /// read where the run comes to it.
+    /// </summary>
+    [Theory]
+    [InlineData("the run: {run}", "{run}")]
+    [InlineData("the run: {question.problem ?? run}", "{question.problem ?? run}")]
+    [InlineData("the text: {question.problem ?? text}", "{question.problem ?? text}")]
+    [InlineData("the text: {question.problem ?? text.nope}", "{question.problem ?? text.nope}")]
+    public async Task AnAdvisorsPromptThatNamesNoneOfTheRunsOwn_IsRefusedWhereItIsFilled_SayingWhatTheyAre(string prompt, string placeholder)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+
+        var advice = await Runner(kit, agents).AdviseAsync(Call(kit, prompt: prompt), Token);
+        var why = placeholder.EndsWith("text.nope}", StringComparison.Ordinal)
+            ? "the workflow 'flow' declares no text 'nope', and the run declares none either"
+            : placeholder.EndsWith("text}", StringComparison.Ordinal)
+            ? "a text is read by its name alone: {text.<name>} with nothing under it"
+            : $"the run's own are read by name alone, and this names none: {FlowRunValues.Own}";
+
+        Assert.Equal(((string?)null, $"'{placeholder}': {why}"), (advice.Answer, advice.NotObtained));
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
+    /// An advisor whose own definition keeps it from a red entry's log is told the question, the inputs and what the loops left
+    /// with no line of the log but its last and no name of it, and reads the entry's digest by its id, its log no page of it; one
+    /// it keeps from nothing, which reads files where the log stands, is told each as the run holds it, the log by its path. Red where the advisor's prompt goes out as
+    /// the run holds what it reads (AdvisorRunner.PromptOf), or the entries it hands are kept nowhere (RedHands.Keep).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheAdvisorsPolicy_HoldsWhatItsPromptSaysOfARedEntry(bool denied)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"nearly done"}""");
+
+        if (denied)
+        {
+            OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "advisor.md"), "---\nname: advisor\ndescription: recommends\nrestrictions: [\"Read(**/*.build.log)\"]\n---\nYou recommend.\n");
+        }
+
+        // A build's entry that hands its root beside its log's lines, with the ledger its step keeps of it, the last line alone.
+        var directory = kit.Layout.InstanceDirectory("verify", null);
+        var log = Path.Combine(directory, DssHarness.Core.Orchestration.OrchestratorLayout.StepLogsDirectoryName, "unit.build.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        File.WriteAllText(log, "begins\na.c:3: error: no x\nends\n");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        OrchestrationKit.Write(
+            kit.Main,
+            Path.Combine(directory, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName),
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Detail = "the build failed", TailPhase = "build", Digest = digest, LogTail = ["ends"] }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        var id = DssHarness.Core.Agents.Runtime.KeptResults.EntryId("verify", "unit");
+        var red = new RedRead(id, "verify", null, "unit", log);
+        JsonObject Entry() => new() { ["leg"] = "unit", ["tail"] = new JsonArray("begins", "ends"), ["digest"] = new JsonObject { ["errors"] = 1 }, ["log"] = log, ["read"] = id };
+
+        var number = 0L;
+        FlowOrigin From(FlowOriginKind kind, string written)
+        {
+            var reads = new FlowReads(_ => new(FlowValue.Of(Entry()), 0));
+            return new FlowOrigin(kind, written, ++number) { Reads = reads.Close(kind == FlowOriginKind.Text ? FlowTemplate.Named(written) : [written]) };
+        }
+
+        IReadOnlyDictionary<string, FlowOrigin> Named(string name, FlowOrigin origin) => new Dictionary<string, FlowOrigin>(StringComparer.Ordinal) { [name] = origin };
+
+        var advice = await Runner(kit, agents).AdviseAsync(
+            Call(kit) with
+            {
+                Problem = "It printed [\"begins\",\"ends\"]. Go on?",
+                ProblemFrom = From(FlowOriginKind.Text, "It printed {red.tail}. Go on?"),
+                Inputs = new JsonObject { ["lines"] = new JsonArray("begins", "ends") },
+                InputsFrom = Named("lines", From(FlowOriginKind.Value, "red.tail")),
+                Prompt = new FlowRunValues(name => name == "leftover" ? FlowRunValues.LeftSaid(new JsonObject { ["loop"] = Entry() }) : null, () => (new JsonObject { ["loop"] = Entry() }, null)).KeptFor("{question.problem}\n{input.lines}\n{run.leftover}"),
+                Reds = [red],
+            },
+            Token);
+
+        Assert.Equal("more", advice.Answer);
+
+        var prompt = agents.Asked.Single().Prompt;
+        var kept = DssHarness.Core.Agents.Runtime.KeptResults.Of(kit.Harness.FileSystem, advice.Directory!).DigestOf(id);
+        var lines = denied ? "[\"ends\"]" : "[\"begins\",\"ends\"]";
+
+        Assert.StartsWith($"It printed {lines}. Go on?\nTried: attempt 1 of the step\n{lines}\n'loop' left {{\"leg\":\"unit\",\"tail\":{lines},\"digest\":", prompt, StringComparison.Ordinal);
+        Assert.Contains(denied ? $"\"log\":null,\"read\":\"{id}\"" : $"\"log\":{JsonValue.Create(log).ToJsonString(DssHarness.Core.Agents.AgentEnvelope.Written)},\"read\":\"{id}\"", prompt, StringComparison.Ordinal);
+        Assert.Equal(!denied, prompt.Contains("build.log", StringComparison.Ordinal));
+        Assert.Equal(digest.Item("d1")!.ToJsonString(), kept!.Value.Digest.Item("d1")!.ToJsonString());
+        Assert.Equal(denied ? null : log, kept.Value.Log);
+    }
+
+    /// <summary>
+    /// A question whose making nothing says any more - its session ended between the asking step's record and the line that says
+    /// where the question came from - is told its advisor as null, whatever else its prompt reads or does not, and why is said
+    /// after the prompt's words and as the advisor's warning. Red where the advisor's prompt is filled again only where it names a
+    /// log (FlowPromptFill.Retold), or where why is not said after its words or not warned (RedHands.Said).
+    /// </summary>
+    [Fact]
+    public async Task AQuestionNothingSaysTheMakingOf_IsToldItsAdvisorAsNull_AndWhy()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"nearly done"}""");
+        const string Lost = "A value the run carried on is told as null, for the session that made it ended before the run's records said what it was read of.";
+        var call = Call(kit, prompt: "{question.problem}") with
+        {
+            Problem = "It printed [\"begins\",\"ends\"]. Go on?",
+            ProblemFrom = new FlowOrigin(FlowOriginKind.Lost, string.Empty, 7),
+        };
+
+        Assert.Equal("more", (await Runner(kit, agents).AdviseAsync(call, Token)).Answer);
+
+        Assert.Equal($"null\nTried: attempt 1 of the step{Asks}\n\n{Lost}", agents.Asked.Single().Prompt);
+        Assert.Equal(
+            [$"advisor: WARN - question 'q1' of '{call.Spelling}': {Lost}"],
+            kit.Harness.StandardError.ToString().Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.StartsWith("advisor: WARN", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// What <c>{question.record}</c> reads is what the run stored of the step that asks, which it says by its spelling, at the
+    /// head of the record and in the list of its steps, in a run that names the step by its key.
+    /// </summary>
+    [Fact]
+    public async Task TheQuestionsRecord_SaysTheStepThatAsksByItsSpelling()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"nearly done"}""");
+
+        Assert.Equal("more", (await Runner(kit, agents).AdviseAsync(Call(kit, instance: "rounds#2.items[1].think", prompt: "{question.record}").ByKey(), Token)).Answer);
+
+        var prompt = agents.Asked.Single().Prompt;
+
+        Assert.StartsWith("You are going on with work begun by step 'rounds#2.items[1].think'.", prompt, StringComparison.Ordinal);
+        Assert.Contains("- step 'rounds#2.items[1].think' ended done.", prompt, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The advisor's prompt reads each text by its name as the call names it - the workflow that declares it and its file
     /// there, the used workflow's own and the run's alike, each read in its own workflow's directory - and a name the call
-    /// names no text for is refused saying which workflow declares none, never read as nothing.
+    /// names no text for obtains no advice, saying which workflow declares none, never read as nothing.
     /// </summary>
     [Fact]
     public async Task TheAdvisorsPromptReadsEachTextInTheDirectoryOfTheWorkflowThatDeclaresIt()
@@ -231,11 +458,10 @@ public sealed class AdvisorRunnerTests
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         await kit.CreateReadingAgentAsync("reader");
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "prompts", "texts.md"), "{text.closure}|{text.shared}");
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "pipeline", "texts", "closure.md"), "the pipeline's closure");
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "texts", "shared.md"), "the run's shared");
         agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"nearly done"}""");
-        var call = Call(kit) with
+        var call = Call(kit, prompt: "{text.closure}|{text.shared}") with
         {
             Advisor = Call(kit).Advisor with { Prompt = "prompts/texts.md" },
             Texts = new Dictionary<string, FlowAdvisorText>(StringComparer.Ordinal)
@@ -247,11 +473,11 @@ public sealed class AdvisorRunnerTests
 
         _ = await Runner(kit, agents).AdviseAsync(call, Token);
 
-        Assert.Equal("the pipeline's closure|the run's shared", agents.Asked.Single().Prompt);
+        Assert.Equal($"the pipeline's closure|the run's shared{Asks}", agents.Asked.Single().Prompt);
 
-        var undeclared = await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, agents).AdviseAsync(call with { Texts = null }, Token));
+        var undeclared = await Runner(kit, agents).AdviseAsync(call with { Texts = null }, Token);
 
-        Assert.Equal("'{text.closure}': the workflow 'flow' declares no text 'closure', and the run declares none either", undeclared.Message);
+        Assert.Equal(((string?)null, "'{text.closure}': the workflow 'flow' declares no text 'closure', and the run declares none either", 1), (undeclared.Answer, undeclared.NotObtained, agents.Asked.Count));
     }
 
     /// <summary>
@@ -275,8 +501,8 @@ public sealed class AdvisorRunnerTests
         var work = Path.Combine(advice.Directory!, "work");
         Assert.Equal((kit.Worktree("ag"), kit.Worktree("ag"), work), (asked.Workspace.Worktree, asked.Workspace.WorkingDirectory, asked.Workspace.WorkDirectory));
         Assert.Equal([work], asked.Ground!.WritableRoots);
-        Assert.Contains(new ClaudeTranscripts(kit.Harness.FileSystem, kit.Harness.Platform).ConfigDirectory, asked.Ground.ClaudeCodeDirectories);
-        Assert.Contains(Path.Combine(kit.Harness.Platform.HomeDirectory, ".ssh"), asked.Ground.CredentialPlaces.Select(place => place.Path));
+        Assert.Contains(new ClaudeTranscripts(kit.Harness.FileSystem, kit.Harness.Platform).ConfigDirectory, asked.Ground.Hidden.ClaudeCodeDirectories);
+        Assert.Contains(Path.Combine(kit.Harness.Platform.HomeDirectory, ".ssh"), asked.Ground.Hidden.CredentialPlaces.Select(place => place.Path));
         Assert.Equal($"the key {DssHarness.Core.Runners.ActionValues.Mask}", asked.Mask!.Redact("the key sk-test-one"));
     }
 
@@ -391,8 +617,9 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
-    /// The asking step's directory is spelt by the one owner of where a step instance is kept - a work item's brackets as
-    /// the run's store writes them - and the advice's instance keeps the step's own id, with no separator of this machine.
+    /// The asking step's directory is spelt by the one owner of where a step instance is kept - the step's key, '_' and the
+    /// first 32 hexadecimal digits of the SHA-256 of its instance id, as the run's store names it - and the advice's
+    /// instance keeps the step's own id, with no separator of this machine.
     /// </summary>
     [Fact]
     public async Task AnAskingStepOfAWorkItem_KeepsItsAdviceWhereTheRunKeepsTheStep()
@@ -404,7 +631,7 @@ public sealed class AdvisorRunnerTests
         var advice = await Runner(kit, agents).AdviseAsync(Call(kit, instance: "rounds#1.items[2].mend"), Token);
         var asked = agents.Asked.Single();
 
-        Assert.Equal(Path.Combine(kit.Layout.AgentStepsDirectory("reader"), "rounds#1.items@2.mend", "advice", "1"), advice.Directory);
+        Assert.Equal(Path.Combine(kit.Layout.AgentStepsDirectory("reader"), "_7873266ec515d505bcfb3a849c14c8a7", "advice", "1"), advice.Directory);
         Assert.Equal((advice.Directory, "rounds#1.items[2].mend/advice/1"), (asked.RecordDirectory, asked.StepInstance));
     }
 
@@ -551,7 +778,7 @@ public sealed class AdvisorRunnerTests
         await kit.CreateReadingAgentAsync("reader");
         agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"retry","why":"it went wrong"}""");
         var platform = new FixedIsolationPlatform(DssHarness.Core.Platform.IsolationAvailability.None("bubblewrap is not here", "install it"));
-        var isolation = new DssHarness.Core.Agents.Isolation.AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         var advice = await Runner(kit, agents, isolation: isolation).AdviseAsync(Call(kit), Token);
 
@@ -565,16 +792,21 @@ public sealed class AdvisorRunnerTests
 
     /// <summary>
     /// An asking its token ends part way - a person answered, or the run stopped - answers with what it had spent by
-    /// then, for that was spent, and says the asking was ended.
+    /// then, for that was spent, and says the asking was ended - then what the stop left of the asking's making, where it
+    /// left something, never dropped with the stop. Red where the advisor's stop answers its own words alone
+    /// (AdvisorRunner.AdviseAsync, FlowAdvice.StoppedNotObtained).
     /// </summary>
-    [Fact]
-    public async Task AnAskingEndedPartWay_AnswersWithWhatItHadSpent()
+    [Theory]
+    [InlineData(null, "the asking was ended before the advisor answered")]
+    [InlineData("'1.part-1', the temporary copy made for '1', could not be removed: it is held", "the asking was ended before the advisor answered. Then, met beside it: '1.part-1', the temporary copy made for '1', could not be removed: it is held.")]
+    public async Task AnAskingEndedPartWay_AnswersWithWhatItHadSpent(string? left, string said)
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         await kit.CreateReadingAgentAsync("reader");
         agents.Says.Add(new UsageReported(new AgentUsage(1000, 200, 0, 0, 0, 0), new AgentUsage(1000, 200, 0, 0, 0, 0)));
         agents.HoldsAfterSaying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agents.LeftOnItsStop = left;
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
         var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
@@ -583,8 +815,205 @@ public sealed class AdvisorRunnerTests
         var advice = await asking.WaitAsync(TimeSpan.FromSeconds(30), Token);
 
         Assert.Equal(
-            (null, "the asking was ended before the advisor answered", 1200L, (1000 * 10 + 200 * 50) / 1_000_000.0, Path.Combine(kit.Layout.InstanceDirectory("think", "reader"), "advice", "1")),
+            (null, said, 1200L, (1000 * 10 + 200 * 50) / 1_000_000.0, Path.Combine(kit.Layout.InstanceDirectory("think", "reader"), "advice", "1")),
             (advice.Answer, advice.NotObtained, advice.Tokens, advice.Usd, advice.Directory));
+    }
+
+    /// <summary>
+    /// An asking its token ends whose stop was raised together with a failure met on the way out - a record that could not
+    /// be written - is ended as a stop ends it, read by what it began as: what it had spent, the asking said ended and the
+    /// failure after it - never answered as a failure of its own in the words the two were raised together in. Red where the
+    /// advisor reads its stop by its type (AdvisorRunner.AdviseAsync), or says it without what was met beside it
+    /// (FlowAdvice.StoppedNotObtained).
+    /// </summary>
+    [Fact]
+    public async Task AnAskingStoppedBesideAFailure_IsEndedAsAStopEndsIt_TheFailureSaidAfter()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Says.Add(new UsageReported(new AgentUsage(1000, 200, 0, 0, 0, 0), new AgentUsage(1000, 200, 0, 0, 0, 0)));
+        agents.HoldsAfterSaying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agents.MetBesideItsStop = new IOException("There is not enough space on the disk.");
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await ending.CancelAsync();
+        var advice = await asking.WaitAsync(TimeSpan.FromSeconds(30), Token);
+
+        Assert.Equal(
+            (null, "the asking was ended before the advisor answered. Then, met beside it: There is not enough space on the disk.", 1200L, (Exception?)null),
+            (advice.Answer, advice.NotObtained, advice.Tokens, (Exception?)advice.Untold));
+    }
+
+    /// <summary>
+    /// An asking its token ends whose stop was raised together with a defect of this tool's met on the way out raises the
+    /// defect as it is - the stop beside it - for the session to end 70: never an asking ended as a stop ends it, nor one
+    /// whose advice was not obtained, the defect folded into its words. Red where the advisor's stop catch reads a stop beside
+    /// a defect as a stop (KnownCauses.StoppedWithoutDefect), or its last catch takes a defect for an advice not obtained
+    /// (AdvisorRunner.AdviseAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAskingStoppedBesideADefect_RaisesTheDefect()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.HoldsAfterSaying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agents.MetBesideItsStop = new InvalidOperationException("the table is broken.");
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await ending.CancelAsync();
+        var raised = await Assert.ThrowsAsync<AggregateException>(() => asking.WaitAsync(TimeSpan.FromSeconds(30), Token));
+
+        Assert.Equal((HarnessExit.InternalError, true), (KnownCauses.MeaningAmong(raised).ExitCode, KnownCauses.MeaningAmong(raised).Defect));
+    }
+
+    /// <summary>
+    /// An asking its token ends whose stop was raised together with a place it could not see past on the way out is ended
+    /// as a stop ends it - what it had spent, the asking said ended and the place after it - and carries the place beside
+    /// that, as every asking carries one, for the engine to raise once the asking is recorded: never a place lost with the
+    /// stop. Red where the advisor's stop catch carries no place (AdvisorRunner.AdviseAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAskingStoppedBesideAPlace_IsEndedAsAStopEndsIt_AndCarriesThePlace()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var untold = new UntoldPathException(Path.Combine(temp.Path, "locked", "x"), Path.Combine(temp.Path, "locked"), "is a directory this process may not look in");
+        agents.Says.Add(new UsageReported(new AgentUsage(1000, 200, 0, 0, 0, 0), new AgentUsage(1000, 200, 0, 0, 0, 0)));
+        agents.HoldsAfterSaying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agents.MetBesideItsStop = untold;
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await ending.CancelAsync();
+        var advice = await asking.WaitAsync(TimeSpan.FromSeconds(30), Token);
+
+        Assert.Same(untold, advice.Untold);
+        Assert.Equal(
+            (null, $"the asking was ended before the advisor answered. Then, met beside it: {KnownCauses.Refusal(untold).Message}", 1200L),
+            (advice.Answer, advice.NotObtained, advice.Tokens));
+    }
+
+    /// <summary>
+    /// An asking ended before it looked at the run's owner looks at none: it is ended as a stop ends it, whatever the owner
+    /// would have met - a session lets its run go as it ends, and what cannot be read of the owner then is the letting go's to
+    /// say. Red where the advisor reads the owner of a run whose session ended its asking (AdvisorRunner.AdviseAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAskingEndedBeforeItReadTheRunsOwner_ReadsNone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var ended = 0;
+        var files = new AsRead(kit.Harness.FileSystem, "advisor.md", () =>
+        {
+            ended++;
+            File.WriteAllText(kit.Layout.OwnerFile, "not an owner");
+            ending.Cancel();
+        });
+
+        var advice = await Runner(kit, agents, fileSystem: files).AdviseAsync(Call(kit), ending.Token);
+
+        Assert.Equal(1, ended);
+        Assert.Empty(agents.Asked);
+        Assert.Equal(new FlowAdvice(Answer: null, Why: null, Text: null, NotObtained: "the asking was ended before the advisor answered"), advice);
+    }
+
+    /// <summary>Does what a test says as a file of one name is read: as another thread acting at that moment.</summary>
+    private sealed class AsRead(IFileSystem inner, string name, Action what) : PassThroughFileSystem(inner)
+    {
+        /// <inheritdoc/>
+        public override Stream OpenRead(string path)
+        {
+            if (Path.GetFileName(path) == name)
+            {
+                what();
+            }
+
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>
+    /// An asking stopped by a place it could not see past once it spent answers with what it had spent and the place
+    /// beside it, for the engine to charge and record the call before it raises the place - never a failure that loses
+    /// the spend.
+    /// </summary>
+    [Fact]
+    public async Task AnAskingStoppedByAnUntoldPlace_AnswersWithWhatItHadSpent_AndThePlace()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var untold = new UntoldPathException(Path.Combine(temp.Path, "locked", "x"), Path.Combine(temp.Path, "locked"), "is a directory this process may not look in");
+        agents.Says.Add(new UsageReported(new AgentUsage(1000, 200, 0, 0, 0, 0), new AgentUsage(1000, 200, 0, 0, 0, 0)));
+        agents.Answer = _ => throw untold;
+
+        var advice = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+
+        Assert.Same(untold, advice.Untold);
+        Assert.Equal(
+            (null, untold.Message, 1200L, (1000 * 10 + 200 * 50) / 1_000_000.0),
+            (advice.Answer, advice.NotObtained, advice.Tokens, advice.Usd));
+    }
+
+    /// <summary>
+    /// An asking stopped by a refusal that carries a place it could not see past answers as one the place stopped: what it
+    /// had spent, what failed as why no advice was obtained, and the place beside it - never only the refusal's words, which
+    /// would lose the place the engine raises once the call is charged.
+    /// </summary>
+    [Fact]
+    public async Task AnAskingStoppedByARefusalCarryingAPlace_AnswersWithWhatItHadSpent_AndThePlace()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var untold = new UntoldPathException(Path.Combine(temp.Path, "locked", "x"), Path.Combine(temp.Path, "locked"), "is a directory this process may not look in");
+        var refused = KnownCauses.Refusal(untold);
+        agents.Says.Add(new UsageReported(new AgentUsage(1000, 200, 0, 0, 0, 0), new AgentUsage(1000, 200, 0, 0, 0, 0)));
+        agents.Answer = _ => throw refused;
+
+        var advice = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+
+        Assert.Same(untold, advice.Untold);
+        Assert.Equal(
+            (null, HarnessException.CauseOf(refused), 1200L, (1000 * 10 + 200 * 50) / 1_000_000.0),
+            (advice.Answer, advice.NotObtained, advice.Tokens, advice.Usd));
+    }
+
+    /// <summary>
+    /// Whatever the asking meets once its directory is made, before the advisor's run too, is why no advice was obtained,
+    /// said with where the asking's records are: here the run's own question, whose record is the run's facts, of a run
+    /// whose state does not read. It says what failed alone (<see cref="HarnessException.CauseOf"/>), for the run goes on past
+    /// it, never that nothing was changed, which the store's refusal says of the command it ends. Red where what is laid for
+    /// the advisor's prompt is made outside what answers for it, and where the refusal's whole message is said.
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseStateDoesNotRead_IsWhyNoAdviceWasObtained_WithTheAskingsDirectory()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        File.WriteAllText(kit.Layout.FlowFile, "{ not json");
+        var unread = Assert.Throws<HarnessException>(() => kit.Harness.OrchestrationStore.ReadFlow(kit.Layout));
+
+        // The refusal says more than what failed: what became of the command it ends, which is no word of a run going on.
+        Assert.NotEqual(unread.Message, unread.Cause);
+
+        var advice = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null, instance: FlowQuestions.RunsOwn), Token);
+
+        Assert.Equal(
+            (null, unread.Cause, Path.Combine(kit.Layout.InstanceDirectory(FlowQuestions.RunsOwn, agent: null), "advice", "1")),
+            (advice.Answer, advice.NotObtained, advice.Directory));
+        Assert.Empty(agents.Asked);
     }
 
     /// <summary>
@@ -604,4 +1033,219 @@ public sealed class AdvisorRunnerTests
 
         Assert.Equal((null, "10 turns"), (bounded.Answer, bounded.NotObtained));
     }
+
+    /// <summary>
+    /// What a session a crash cut off left of an asking for the very same thing is taken up: an advisor that had answered is
+    /// not asked again, its advice the one it gave with what it spent; one cut off before it answered is asked again, and what
+    /// the first spent is found for whoever takes the run up, counted from its stored stream, unless a question says it. One
+    /// the question says already is taken up where it answered; one that weighed something else is not.
+    /// </summary>
+    [Fact]
+    public async Task AnAskingACrashCutOff_IsTakenUp_ItsAdviceKept_OrItsSpendCounted()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var used = new UsageReported(new AgentUsage(1000, 200, 0, 0, 0, 0), new AgentUsage(1000, 200, 0, 0, 0, 0));
+        var answer = new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"nearly done"}""") { Model = "claude-opus-5-5" };
+        agents.Answer = _ => answer;
+        var first = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+
+        // What the real runner keeps of a run as it goes, and once it ended.
+        using (var stream = StoredStream.Open(kit.Harness.FileSystem, first.Directory!, new Masking()))
+        {
+            await stream.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, "anthropic"));
+            await stream.EmitAsync(used);
+        }
+
+        var asking = new FlowAsking(first.Directory!, Idea: null, (1000 * 10 + 200 * 50) / 1_000_000.0, 1200, Agent: "reader");
+        var cut = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+
+        Assert.Equal(2, agents.Asked.Count);
+        Assert.NotEqual(first.Directory, cut.Directory);
+        Assert.Equal([new FlowAskingLeft("think", "q1", asking)], await LeftAsync(kit, agents, said: [cut.Directory!]));
+        Assert.Empty(await LeftAsync(kit, agents, said: [first.Directory!, cut.Directory!]));
+
+        JsonStateFile.Write(kit.Harness.FileSystem, Path.Combine(first.Directory!, AgentRunner.ResultFileName), answer, Token);
+        var charged = Call(kit) with { Charged = [cut.Directory!] };
+        var taken = await Runner(kit, agents).AdviseAsync(charged, Token);
+
+        Assert.Equal(2, agents.Asked.Count);
+        Assert.Equal(("more", "nearly done", first.Directory, asking.Usd, asking.Tokens), (taken.Answer, taken.Why, taken.Directory, taken.Usd, taken.Tokens));
+
+        // Said on the question already, the one that answered is taken up all the same.
+        var again = await Runner(kit, agents).AdviseAsync(Call(kit) with { Charged = [first.Directory!, cut.Directory!] }, Token);
+        Assert.Equal((2, "more", first.Directory), (agents.Asked.Count, again.Answer, again.Directory));
+
+        // An idea is another thing to weigh than the recommendation, and one idea than another.
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"outcome":"unclear","why":"it could be either"}""");
+        var idea = await Runner(kit, agents).AdviseAsync(Weighing(kit, 1), Token);
+        Assert.Equal((3, FlowIdea.Unclear), (agents.Asked.Count, idea.Idea!.State));
+        _ = await Runner(kit, agents).AdviseAsync(Weighing(kit, 2), Token);
+        Assert.Equal(4, agents.Asked.Count);
+    }
+
+    /// <summary>
+    /// An advice whose <c>asked.json</c> does not read was paid for all the same: it is found, its cost not known and no
+    /// question's; one whose result does not read is its question's, its cost not known either, and the question is asked again.
+    /// </summary>
+    [Fact]
+    public async Task AnAdviceWhoseRecordsDoNotRead_IsFound_ItsCostNotKnown()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var first = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+        var second = await Runner(kit, agents).AdviseAsync(Call(kit) with { QuestionId = "q2" }, Token);
+        File.WriteAllText(Path.Combine(first.Directory!, AdvisorRunner.AskedFileName), "{");
+        File.WriteAllText(Path.Combine(second.Directory!, AgentRunner.ResultFileName), "{");
+
+        var left = await LeftAsync(kit, agents);
+
+        Assert.Equal<(string?, string, string?)>([(null, first.Directory!, "reader"), ("q2", second.Directory!, "reader")], left.Select(one => (one.Question, one.Asking.Advice, one.Asking.Agent)));
+        Assert.All(left, one => Assert.StartsWith("its records do not read: ", one.Asking.Uncounted, StringComparison.Ordinal));
+
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit) with { QuestionId = "q2" }, Token);
+        Assert.Equal(3, agents.Asked.Count);
+    }
+
+    /// <summary>What the runner finds left of the asking step's advices that no question says, read anew as an engine that takes the run up does.</summary>
+    private static Task<IReadOnlyList<FlowAskingLeft>> LeftAsync(OrchestrationKit kit, Agents agents, params string[] said)
+        => ((IFlowAdvisorRunner)Runner(kit, agents)).LeftAsync(Call(kit).Place, [("think", "reader")], said.ToHashSet(StringComparer.Ordinal), new FlowAdvicesLeft(), Token);
+
+    /// <summary>
+    /// What a step's advices were asked for is read once an engine, however many questions of the step it advises: one read for
+    /// each advice an earlier session left, and none for each made since.
+    /// </summary>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(100)]
+    public void WhatAStepsAdvicesWereAskedFor_IsReadOnceAnEngine(int count)
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var reads = new CountedReads(files, AdvisorRunner.AskedFileName);
+        List<int?> numbers = [];
+
+        void Ask(FlowAdvicesLeft left, IFileSystem fileSystem, int from)
+        {
+            foreach (var question in Enumerable.Range(from, count).Select(number => $"q{number}"))
+            {
+                Assert.Empty(left.Of(fileSystem, temp.Path, question, idea: null));
+                numbers.Add(FlowAdvicesLeft.NumberOf(left.Make(fileSystem, temp.Path, new FlowAdviceAsked(1, question), _ => { }, Token)));
+            }
+        }
+
+        Ask(new FlowAdvicesLeft(), files, 1);
+        var engine = new FlowAdvicesLeft();
+        Ask(engine, reads, count + 1);
+
+        Assert.Equal(count, reads.Reads);
+        Assert.Equal(Enumerable.Range(1, 2 * count).Select(number => (int?)number), numbers);
+
+        // One an earlier session left is there to take up; one of this engine's own once its asking ended.
+        Assert.Equal([temp.Combine("1")], engine.Of(reads, temp.Path, "q1", idea: null));
+        Assert.Empty(engine.Of(reads, temp.Path, $"q{2 * count}", idea: null));
+        engine.Ended(temp.Combine($"{2 * count}"));
+        Assert.Equal([temp.Combine($"{2 * count}")], engine.Of(reads, temp.Path, $"q{2 * count}", idea: null));
+        Assert.Equal(count, reads.Reads);
+    }
+
+    /// <summary>Two questions advised by one engine read an advice left before them once, through the advisor's runner itself.</summary>
+    [Fact]
+    public async Task TwoQuestionsOfOneEngine_ReadTheAdviceLeftBeforeThemOnce()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+        var reads = new CountedReads(kit.Harness.FileSystem, AdvisorRunner.AskedFileName);
+        var left = new FlowAdvicesLeft();
+
+        _ = await Runner(kit, agents, fileSystem: reads).AdviseAsync(Call(kit) with { QuestionId = "q2", Left = left }, Token);
+        _ = await Runner(kit, agents, fileSystem: reads).AdviseAsync(Call(kit) with { QuestionId = "q3", Left = left }, Token);
+
+        Assert.Equal((1, 3), (reads.Reads, agents.Asked.Count));
+    }
+
+    /// <summary>
+    /// An advisor asked to weigh a person's idea is told their words, the recommendation the question stands with and the ideas
+    /// before it, and answers that it holds with the answer that carries it out, that it does not with where that is shown, or
+    /// that it is not clear: the engine's own shapes, in the subset, and nothing of a new recommendation.
+    /// </summary>
+    [Fact]
+    public async Task AnIdea_IsWeighed_ByWhatHoldsOrNotOrIsNotClear()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"outcome":"doesNotHold","why":"there is no cache","shown":["src/a.cs:12"]}""");
+
+        var weighed = await Runner(kit, agents).AdviseAsync(Weighing(kit, 2), Token);
+
+        Assert.Equal((null, "there is no cache", FlowIdea.DoesNotHold), (weighed.Answer, weighed.Why, weighed.Idea!.State));
+        Assert.Equal(["src/a.cs:12"], weighed.Idea.Shown);
+
+        var asked = agents.Asked.Single();
+        Assert.Contains("\n\nTheir idea:\n\nclear the cache\n\nAs the question stands: recommended: 'more', nearly done\n", asked.Prompt, StringComparison.Ordinal);
+        Assert.Contains("\n- your idea \"wait\" is not clear: for what?\n", asked.Prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("- idea:", asked.Prompt, StringComparison.Ordinal);
+
+        var schema = JsonNode.Parse(asked.Output!.Schema)!;
+        Assert.Empty(JsonSchemaSubset.SubsetProblems(schema));
+        Assert.Empty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"outcome":"holds","answer":"retry","why":"w"}""")));
+        Assert.Empty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"outcome":"unclear","why":"w"}""")));
+        Assert.NotEmpty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"outcome":"holds","why":"w"}""")));
+        Assert.NotEmpty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"outcome":"doesNotHold","why":"w","shown":[]}""")));
+        Assert.NotEmpty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"outcome":"holds","answer":"idea","why":"w"}""")));
+    }
+
+    /// <summary>
+    /// A recommendation whose answer makes work gives its days, and may give one quick win beside it, which is kept only where
+    /// it says its days and what it leaves; one that does not is none, and the recommendation stands.
+    /// </summary>
+    [Fact]
+    public async Task ARecommendation_GivesItsDays_AndAQuickWinThatHoldsTogether()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        FlowQuestionOption[] answers = [new("fix", "mends it", TextOptional: true), new("skip", "leaves it"), new("idea", "yours", Text: true)];
+        var call = Call(kit, answers: answers) with { Kind = "recoveryBound", Workarounds = ["fix"] };
+        var quick = """{"answer":"fix","does":"raise the limit","days":0.5,"leaves":"why it is slow"}""";
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: $$"""{"answer":"fix","why":"it mends the cause","text":null,"days":2,"workaround":{{quick}}}""");
+
+        var advice = await Runner(kit, agents).AdviseAsync(call, Token);
+
+        Assert.Equal((2m, new FlowWorkaround("fix", "raise the limit", 0.5m, "why it is slow")), (advice.Days, advice.Workaround));
+
+        var schema = JsonNode.Parse(agents.Asked.Single().Output!.Schema)!;
+        Assert.Empty(JsonSchemaSubset.SubsetProblems(schema));
+        Assert.Empty(JsonSchemaSubset.Problems(schema, JsonNode.Parse($$"""{"answer":"fix","why":"w","text":null,"days":2,"workaround":{{quick}}}""")));
+        Assert.NotEmpty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"answer":"idea","why":"w","text":"t","workaround":null}""")));
+        Assert.Contains("- `workaround`: one quick win beside it, only where a sensible one exists", agents.Asked.Single().Prompt, StringComparison.Ordinal);
+
+        // An estimate that must be given is sent back where it says none; an answer that makes no work gives none.
+        var holds = agents.Asked.Single().Output!.Holds!;
+        Assert.Equal(
+            ["days: its estimate is 0 days, and work takes more than none; 'fix' makes work, so say how many of a person's working days it takes"],
+            holds(JsonNode.Parse("""{"answer":"fix","why":"w","text":null,"days":0,"workaround":null}""")!));
+        Assert.Empty(holds(JsonNode.Parse("""{"answer":"fix","why":"w","text":null,"days":0.5,"workaround":null}""")!));
+        Assert.Empty(holds(JsonNode.Parse("""{"answer":"skip","why":"w","workaround":null}""")!));
+
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"fix","why":"it mends the cause","text":null,"days":2,"workaround":{"answer":"fix","does":"raise the limit","days":0,"leaves":""}}""");
+        var without = await Runner(kit, agents).AdviseAsync(call with { Charged = [advice.Directory!] }, Token);
+        Assert.Equal(("fix", 2m, (FlowWorkaround?)null), (without.Answer, without.Days, without.Workaround));
+    }
+
+    /// <summary>The kit's question asked to weigh the person's idea at <paramref name="place"/>, one that was not clear before it.</summary>
+    private static FlowAdvisorCall Weighing(OrchestrationKit kit, int place)
+        => Call(kit, answers: [.. LimitAnswers, new FlowQuestionOption("idea", "yours", Text: true)]) with
+        {
+            Idea = new FlowIdeaAsked(
+                place,
+                "clear the cache",
+                [new FlowIdea("wait", DateTimeOffset.UnixEpoch, FlowIdea.Unclear, Why: "for what?")],
+                new FlowRecommendation("given", "more", Why: "nearly done")),
+        };
 }

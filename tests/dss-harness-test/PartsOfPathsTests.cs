@@ -61,6 +61,65 @@ public sealed class PartsOfPathsTests
         Assert.Equal(paths.Zip(paths.Skip(1)), PartsOfPaths.Of(paths));
     }
 
+    /// <summary>
+    /// A file thousands of directories deep is read in steps that grow with its path's length: lowered once, and each name on
+    /// its way read once, as a directory's - never its path below each directory copied and lowered again, which grows with
+    /// its depth times its length.
+    /// </summary>
+    [Fact]
+    public void A_deep_file_is_read_in_steps_linear_in_its_path()
+        => LinearWork.Holds(
+            size =>
+            {
+                var path = string.Concat(Enumerable.Repeat("d/", size)) + "a.test.js";
+
+                return () => Assert.Empty(PartsOfPaths.Of([path]));
+            },
+            1000);
+
+    /// <summary>
+    /// Files that part only at the end of one deep chain of directories - two of them, or many - are read in steps that grow
+    /// with their paths' length: no directory above, whose files all go on into the next, is searched. Red where every
+    /// directory that holds two files is: the steps grow with the depth times the length.
+    /// </summary>
+    /// <param name="files">How many files stand at the chain's end.</param>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(50)]
+    public void Files_below_one_deep_chain_are_read_in_steps_linear_in_their_paths(int files)
+        => LinearWork.Holds(
+            size =>
+            {
+                var chain = string.Concat(Enumerable.Repeat("d/", size));
+                List<string> paths = [.. Enumerable.Range(0, files).Select(file => $"{chain}f{file:D3}.test.js")];
+
+                return () => Assert.Empty(PartsOfPaths.Of(paths));
+            },
+            1000);
+
+    /// <summary>
+    /// A chain of directories with a file at every level, the worst a tree of paths makes: each level is searched, and the files
+    /// from it down read from there, so its steps are as the cube of the levels where the paths' length together is as their
+    /// square - that length times its square root, the bound the owner named (2026-12-21) - and grow no faster. Every file is
+    /// tied to the others.
+    /// </summary>
+    [Fact]
+    public void A_chain_with_a_file_at_every_level_costs_its_paths_length_times_its_root_and_no_more()
+    {
+        static List<string> Chain(int levels) => [.. Enumerable.Range(0, levels).Select(level => string.Concat(Enumerable.Repeat("d/", level)) + "a.js")];
+
+        LinearWork.HoldsCube(
+            levels =>
+            {
+                var paths = Chain(levels);
+
+                return () => Assert.NotEmpty(PartsOfPaths.Of(paths).ToList());
+            },
+            20);
+
+        Assert.Single(Tied(Chain(20), PartsOfPaths.Of(Chain(20))));
+    }
+
     /// <summary>A path of one to three names, each of one to three letters of few, so that many hold one another.</summary>
     private static string Path(Random random)
         => string.Join('/', Enumerable.Range(0, random.Next(1, 4)).Select(_ => new string([.. Enumerable.Range(0, random.Next(1, 4)).Select(_ => "abA"[random.Next(3)])])));

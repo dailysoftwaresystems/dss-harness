@@ -145,7 +145,7 @@ public sealed class KeepAwake
         }
         catch (ProgramStartException ex)
         {
-            _output.Warn(commandName, $"{leg}: keepAwake could not start, so nothing holds this machine awake: {ex.Message}");
+            _output.Warn(commandName, $"{leg}: keepAwake could not start, so nothing holds this machine awake: {ReportText.Sentence(ex.Message)}");
         }
     }
 

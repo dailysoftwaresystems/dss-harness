@@ -46,7 +46,7 @@ public sealed partial class GitClient
 
         var what = $"read {ReportText.Counted(paths.Count, "file")} at {commit}";
 
-        return InScratchAsync(what, async scratch =>
+        return HandingAsync(what, async scratch =>
         {
             // Each named to git one to a line, as ReadFilesAtCommitAsync names them; a path holding a line break, which no
             // line can carry, by the object the commit's listing gives it.
@@ -86,7 +86,7 @@ public sealed partial class GitClient
                     throw Unread(path, commit);
                 }
 
-                await answers.StreamAsync(blob.Size, content => each(path, content, cancellationToken), cancellationToken).ConfigureAwait(false);
+                await answers.StreamAsync(blob.Size, content => TheirsAsync(() => each(path, content, cancellationToken)), cancellationToken).ConfigureAwait(false);
             }
 
             return true;
@@ -112,7 +112,7 @@ public sealed partial class GitClient
         var range = from is null ? to : $"{from}..{to}";
         var what = $"read the log of {range}";
 
-        return InScratchAsync(what, async scratch =>
+        return HandingAsync(what, async scratch =>
         {
             // No rename followed, whatever log.follow says: the commits that change the paths named, as asked.
             var log = Path.Combine(scratch, "log");
@@ -127,7 +127,9 @@ public sealed partial class GitClient
 
             await foreach (var record in RecordsAsync(reader, '\0', cancellationToken).ConfigureAwait(false))
             {
-                await each(CommitOf(record, what), cancellationToken).ConfigureAwait(false);
+                var commit = CommitOf(record, what);
+
+                await TheirsAsync(() => each(commit, cancellationToken)).ConfigureAwait(false);
             }
 
             return true;
@@ -144,6 +146,106 @@ public sealed partial class GitClient
         Ensure(result, what);
 
         return CommitOf(result.StandardOutput.TrimEnd('\0'), what);
+    }
+
+    public async Task<IReadOnlyList<GitRef>> ListRefsAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        // A ref's name holds no space and no line break (git check-ref-format), so it ends each line whole; a tag's own
+        // object is peeled once to what it names, which is empty for any other.
+        var what = "list the repository's refs";
+        var result = await RunAsync(
+            directory,
+            ["--no-optional-locks", "for-each-ref", "--format=%(objectname) %(*objectname) %(refname)"],
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        Ensure(result, what);
+
+        var refs = new List<GitRef>();
+
+        foreach (var line in result.StandardOutput.Split('\n'))
+        {
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var parts = line.Split(' ', 3);
+
+            if (parts.Length != 3 || parts[0].Length == 0 || parts[2].Length == 0)
+            {
+                throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git listed '{line}', which is no object's id and a ref's name");
+            }
+
+            refs.Add(new GitRef(parts[2], parts[1].Length > 0 ? parts[1] : parts[0]));
+        }
+
+        return refs;
+    }
+
+    public async Task<IReadOnlyList<string>> ListCommitsStartingAsync(string directory, string prefix, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+
+        if (!prefix.All(char.IsAsciiHexDigitLower))
+        {
+            throw new ArgumentException($"'{prefix}' is no run of the hex digits 0-9 and a-f.", nameof(prefix));
+        }
+
+        // --disambiguate lists every object whose id begins with the digits, of any kind, and reads no ref's name, so a
+        // branch spelled in hex never stands in for an object; fewer digits than git resolves, or more than an id holds,
+        // list none.
+        var what = $"list the objects whose id begins with {prefix}";
+        var listed = await RunAsync(directory, ["rev-parse", "--disambiguate=" + prefix], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        Ensure(listed, what);
+
+        var objects = listed.OutputLines;
+
+        // Each listed line is an object's whole id as git names one (GitObjectId.IsWhole), beginning with the digits.
+        if (objects.FirstOrDefault(line => !line.StartsWith(prefix, StringComparison.Ordinal) || !GitObjectId.IsWhole(line)) is { } stray)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git listed '{ReportText.Printable(stray)}', which is no object's id that begins with it");
+        }
+
+        if (objects.Count == 0)
+        {
+            return [];
+        }
+
+        // Each listed id is the object's own whole id, which git reads as that object alone; the kind each answers is kept
+        // in the order asked, a commit taken and any other kind - a tree, a blob, a tag's own object - left out.
+        var kinds = await RunCoreAsync(
+                directory,
+                ["cat-file", "--batch-check=%(objecttype)"],
+                echoOutput: false,
+                indexFile: null,
+                string.Concat(objects.Select(id => id + "\n")),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        Ensure(kinds, $"tell the kind of {ReportText.Counted(objects.Count, "object")} whose id begins with {prefix}");
+
+        var answered = kinds.OutputLines;
+
+        if (answered.Count != objects.Count)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"Could not {what}: git answered {ReportText.Counted(answered.Count, "line")} for the {objects.Count} object(s) it was asked the kind of.");
+        }
+
+        var commits = new List<string>();
+
+        for (var at = 0; at < objects.Count; at++)
+        {
+            if (answered[at] == "commit")
+            {
+                commits.Add(objects[at]);
+            }
+        }
+
+        commits.Sort(StringComparer.Ordinal);
+        return commits;
     }
 
     /// <summary>
@@ -208,7 +310,7 @@ public sealed partial class GitClient
 
         var what = $"compare {from} with {to ?? "the work tree"}";
 
-        return InScratchAsync(what, async scratch =>
+        return HandingAsync(what, async scratch =>
         {
             // Each part headed 'diff --git a/<name> b/<name>' whatever the configuration says - a submodule's among them - and
             // no rename paired.
@@ -238,7 +340,7 @@ public sealed partial class GitClient
                 if (shown)
                 {
                     var text = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(read));
-                    await line(text.EndsWith('\r') ? text[..^1] : text, cancellationToken).ConfigureAwait(false);
+                    await TheirsAsync(async () => await line(text.EndsWith('\r') ? text[..^1] : text, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
                 }
             }
 
@@ -294,7 +396,7 @@ public sealed partial class GitClient
             : ["-L", $"{start?.ToString(CultureInfo.InvariantCulture)},{end?.ToString(CultureInfo.InvariantCulture)}"];
         var what = $"blame '{path}' at {commit}";
 
-        return InScratchAsync(what, async scratch =>
+        return HandingAsync(what, async scratch =>
         {
             // Every commit told as it is, whatever the configuration says: none passed over for a file of revisions to
             // ignore. Written to a file of the question's own as git tells it, as blame has no --output of its own.
@@ -333,15 +435,15 @@ public sealed partial class GitClient
                 }
                 else if (line.StartsWith('\t'))
                 {
-                    await each(
-                        new GitBlameLine(
-                            number,
-                            hash,
-                            fields.GetValueOrDefault("author", string.Empty),
-                            DateOf(fields.GetValueOrDefault("author-time"), fields.GetValueOrDefault("author-tz")),
-                            fields.GetValueOrDefault("summary", string.Empty),
-                            line[1..]),
-                        cancellationToken).ConfigureAwait(false);
+                    var blamed = new GitBlameLine(
+                        number,
+                        hash,
+                        fields.GetValueOrDefault("author", string.Empty),
+                        DateOf(fields.GetValueOrDefault("author-time"), fields.GetValueOrDefault("author-tz")),
+                        fields.GetValueOrDefault("summary", string.Empty),
+                        line[1..]);
+
+                    await TheirsAsync(() => each(blamed, cancellationToken)).ConfigureAwait(false);
                     hash = null;
                 }
                 else if (line.IndexOf(' ', StringComparison.Ordinal) is > 0 and var space)

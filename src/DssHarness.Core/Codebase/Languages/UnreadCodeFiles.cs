@@ -1,9 +1,12 @@
+using DssHarness.Core.Processes;
+
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
 /// What code no implementation reads is written in, told by its file's name: its whole name, else its name's beginning
-/// and end, else its extension, each without regard to case - and, for a file with no extension whose name says nothing,
-/// the program its first line runs it by.
+/// and end, else its extension, each without regard to case - and, for a file whose name says nothing, with no extension or
+/// one that says no language, the program its first line runs it by - never a snapshot's (<see cref="ListedExtractor.IsSnapshot"/>), whose
+/// first line is data.
 /// </summary>
 /// <remarks>
 /// A file is one of these where a change of it may change what a test does with nothing the graph reads to say so: code,
@@ -24,20 +27,20 @@ internal static class UnreadCodeFiles
     internal static IReadOnlyList<UnreadCodeLanguage> Languages { get; } =
     [
         // Languages of programs.
-        new("ABAP") { Extensions = [".abap"] },
+        new("ABAP") { Extensions = [".abap"], NameCase = NameCase.Caseless },
         new("ActionScript") { Extensions = [".as", ".mxml"] },
-        new("Ada") { Extensions = [".ada", ".adb", ".ads", ".gpr"] },
+        new("Ada") { Extensions = [".ada", ".adb", ".ads", ".gpr"], NameCase = NameCase.Caseless },
         new("Agda, Idris or Lean") { Extensions = [".agda", ".idr", ".lean"] },
-        new("Apex or Visual Basic") { Extensions = [".cls", ".trigger"] },
+        new("Apex or Visual Basic") { Extensions = [".cls", ".trigger"], NameCase = NameCase.Caseless },
         new("assembly") { Extensions = [".asm", ".masm", ".nasm", ".s"] },
-        new("AutoHotkey or AutoIt") { Extensions = [".ahk", ".au3"] },
+        new("AutoHotkey or AutoIt") { Extensions = [".ahk", ".au3"], NameCase = NameCase.Caseless },
         new("Ballerina") { Extensions = [".bal"] },
         new("C or C++") { Extensions = [".c++", ".c++m", ".ccm", ".cppm", ".cxxm", ".def", ".h++", ".i", ".ii", ".ino", ".ixx", ".mxx", ".tcc", ".tpp", ".txx"], Patterns = ["*.c.in", "*.cpp.in", "*.h.in", "*.hpp.in"] },
         new("C#") { Extensions = [".cake", ".csx", ".dib", ".il"], Programs = ["csi", "dotnet", "dotnet-script"] },
         new("Clojure") { Names = ["bb.edn", "deps.edn", "shadow-cljs.edn"], Extensions = [".clj", ".cljc", ".cljr", ".cljs"], Programs = ["bb", "clj", "clojure"] },
-        new("COBOL") { Extensions = [".cbl", ".cob", ".cobol", ".cpy"] },
+        new("COBOL") { Extensions = [".cbl", ".cob", ".cobol", ".cpy"], NameCase = NameCase.Caseless },
         new("CoffeeScript") { Extensions = [".coffee", ".iced", ".litcoffee", ".ls"], Programs = ["coffee"] },
-        new("Coq, V or Verilog") { Extensions = [".sv", ".svh", ".v", ".vh", ".vhd", ".vhdl", ".vsh"] },
+        new("Coq, V or Verilog") { Extensions = [".sv", ".svh", ".v", ".vh", ".vhd", ".vhdl", ".vsh"], NameCase = NameCase.Caseless },
         new("Crystal") { Extensions = [".cr", ".ecr"], Programs = ["crystal"] },
         new("CUDA") { Extensions = [".cu", ".cuh"] },
         new("Cython") { Extensions = [".pxd", ".pxi", ".pyx"] },
@@ -47,7 +50,7 @@ internal static class UnreadCodeFiles
         new("Elm") { Extensions = [".elm"] },
         new("Erlang") { Extensions = [".erl", ".escript", ".hrl", ".xrl", ".yrl"], Patterns = ["*.app.src"], Programs = ["escript"] },
         new("F#") { Extensions = [".fs", ".fsi", ".fsproj", ".fsx"] },
-        new("Fortran") { Extensions = [".f", ".f03", ".f08", ".f18", ".f77", ".f90", ".f95", ".for", ".fpp", ".ftn", ".fypp"] },
+        new("Fortran") { Extensions = [".f", ".f03", ".f08", ".f18", ".f77", ".f90", ".f95", ".for", ".fpp", ".ftn", ".fypp"], NameCase = NameCase.Caseless },
         new("GDScript") { Extensions = [".gd"] },
         new("Gleam") { Names = ["gleam.toml"], Extensions = [".gleam"] },
         new("Go") { Names = ["go.mod", "go.sum", "go.work", "go.work.sum"], Extensions = [".go"] },
@@ -58,17 +61,17 @@ internal static class UnreadCodeFiles
         new("JavaScript") { Extensions = [".es", ".es6", ".gjs", ".gts", ".jsm"], Programs = ["bun", "deno", "node", "nodejs", "ts-node", "tsx", "zx"] },
         new("Julia") { Names = ["JuliaProject.toml", "Project.toml"], Extensions = [".jl"], Programs = ["julia"] },
         new("Kotlin") { Extensions = [".kt", ".kts"], Programs = ["kotlin", "kscript"] },
-        new("Lisp or Scheme") { Extensions = [".asd", ".el", ".fnl", ".lisp", ".lsp", ".rkt", ".scm", ".sld", ".ss"], Programs = ["guile", "racket", "sbcl"] },
+        new("Lisp or Scheme") { Extensions = [".asd", ".el", ".fnl", ".lisp", ".lsp", ".rkt", ".scm", ".sld", ".ss"], Programs = ["guile", "racket", "sbcl"], NameCase = NameCase.Caseless },
         new("Lua") { Extensions = [".lua", ".luau", ".moon", ".rockspec", ".teal"], Programs = ["lua", "luajit", "texlua"] },
         new("Mojo") { Extensions = [".mojo"], Programs = ["mojo"] },
-        new("Nim") { Extensions = [".nim", ".nimble", ".nims"], Programs = ["nim"] },
+        new("Nim") { Extensions = [".nim", ".nimble", ".nims"], Programs = ["nim"], NameCase = NameCase.Styled },
         new("Objective-C or MATLAB") { Extensions = [".m", ".mlx", ".mm"], Programs = ["octave"] },
         new("OCaml, Reason or ReScript") { Names = ["dune", "dune-project", "dune-workspace"], Extensions = [".ml", ".mli", ".mll", ".mly", ".opam", ".re", ".rei", ".res", ".resi"], Programs = ["ocaml"] },
         new("Odin") { Extensions = [".odin"] },
-        new("Pascal or Puppet") { Names = ["Puppetfile"], Extensions = [".dfm", ".dpk", ".dpr", ".dproj", ".fmx", ".lfm", ".lpi", ".lpr", ".pas", ".pp"] },
+        new("Pascal or Puppet") { Names = ["Puppetfile"], Extensions = [".dfm", ".dpk", ".dpr", ".dproj", ".fmx", ".lfm", ".lpi", ".lpr", ".pas", ".pp"], NameCase = NameCase.Caseless },
         new("Perl or Prolog") { Names = ["cpanfile"], Extensions = [".pl", ".pm", ".psgi", ".t", ".xs"], Programs = ["perl", "swipl"] },
-        new("PHP") { Extensions = [".php3", ".php4", ".php5", ".php7", ".php8", ".phps", ".phpt"], Programs = ["php"] },
-        new("PL/SQL or SQL") { Extensions = [".cql", ".ddl", ".dml", ".hql", ".mysql", ".pck", ".pgsql", ".pkb", ".pks", ".pls", ".plsql", ".psql", ".sql", ".sqlproj", ".tsql"] },
+        new("PHP") { Extensions = [".php3", ".php4", ".php5", ".php7", ".php8", ".phps", ".phpt"], Programs = ["php"], NameCase = PhpReading.NameCase },
+        new("PL/SQL or SQL") { Extensions = [".cql", ".ddl", ".dml", ".hql", ".mysql", ".pck", ".pgsql", ".pkb", ".pks", ".pls", ".plsql", ".psql", ".sql", ".sqlproj", ".tsql"], NameCase = NameCase.Caseless },
         new("PureScript") { Extensions = [".purs"] },
         new("Python") { Extensions = [".pth", ".rpy", ".sage"], Programs = ["pypy", "python", "uv"] },
         new("R") { Names = [".Rprofile"], Extensions = [".qmd", ".r", ".rmd", ".rnw"], Programs = ["littler", "r", "rscript"] },
@@ -81,7 +84,7 @@ internal static class UnreadCodeFiles
             Programs = ["jruby", "rake", "ruby"],
         },
         new("Rust") { Names = ["Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml"], Extensions = [".rs"], Programs = ["cargo", "rust-script"] },
-        new("SAS or Stata") { Extensions = [".ado", ".do", ".sas"] },
+        new("SAS or Stata") { Extensions = [".ado", ".do", ".sas"], NameCase = NameCase.Caseless },
         new("Scala") { Extensions = [".sbt", ".sc", ".scala"], Programs = ["amm", "scala", "scala-cli"] },
         new("Smalltalk or StringTemplate") { Extensions = [".st", ".stg"] },
         new("Solidity") { Extensions = [".sol"] },
@@ -92,7 +95,7 @@ internal static class UnreadCodeFiles
         new("Tcl") { Extensions = [".exp", ".tcl", ".tk"], Programs = ["expect", "tclsh", "wish"] },
         new("Vala") { Extensions = [".vala", ".vapi"] },
         new("Vim script") { Names = [".vimrc"], Extensions = [".vim"] },
-        new("Visual Basic") { Extensions = [".bas", ".frm", ".vb", ".vba", ".vbhtml", ".vbproj", ".vbs"] },
+        new("Visual Basic") { Extensions = [".bas", ".frm", ".vb", ".vba", ".vbhtml", ".vbproj", ".vbs"], NameCase = NameCase.Caseless },
         new("WebAssembly text") { Extensions = [".wast", ".wat", ".wit"] },
         new("Xtend") { Extensions = [".xtend"] },
         new("Zig") { Extensions = [".zig", ".zon"], Programs = ["zig"] },
@@ -108,9 +111,9 @@ internal static class UnreadCodeFiles
 
         // Scripts.
         new("AWK or sed") { Extensions = [".awk", ".sed"], Programs = ["awk", "gawk", "mawk", "nawk", "sed"] },
-        new("AppleScript") { Extensions = [".applescript", ".scpt"], Programs = ["osascript"] },
-        new("batch") { Extensions = [".bat", ".btm", ".cmd"] },
-        new("PowerShell") { Extensions = [".ps1", ".psd1", ".psm1", ".pssc"], Programs = ["powershell", "pwsh"] },
+        new("AppleScript") { Extensions = [".applescript", ".scpt"], Programs = ["osascript"], NameCase = NameCase.Caseless },
+        new("batch") { Extensions = [".bat", ".btm", ".cmd"], NameCase = NameCase.Caseless },
+        new("PowerShell") { Extensions = [".ps1", ".psd1", ".psm1", ".pssc"], Programs = ["powershell", "pwsh"], NameCase = NameCase.Caseless },
         new("shell")
         {
             Names = [".bash_profile", ".bashrc", ".envrc", ".profile", ".zshenv", ".zshrc"],
@@ -122,7 +125,7 @@ internal static class UnreadCodeFiles
         // Builds.
         new("autoconf") { Names = ["configure.in"], Extensions = [".ac", ".am", ".m4"], Programs = ["m4"] },
         new("Bazel or Starlark") { Names = [".bazelrc", ".bazelversion", ".buckconfig", "BUCK", "BUILD", "Tiltfile", "WORKSPACE"], Extensions = [".bazel", ".bzl", ".bzlmod", ".star"] },
-        new("CMake") { Names = ["CMakeLists.txt"], Extensions = [".cmake"], Patterns = ["*.cmake.in"], Programs = ["cmake"] },
+        new("CMake") { Names = ["CMakeLists.txt"], Extensions = [".cmake"], Patterns = ["*.cmake.in"], Programs = ["cmake"], NameCase = NameCase.Caseless },
         new("Dockerfile") { Names = [".dockerignore", "Containerfile", "Dockerfile"], Extensions = [".containerfile", ".dockerfile"], Patterns = ["Containerfile.*", "Dockerfile.*"] },
         new("Earthly") { Names = ["Earthfile"], Extensions = [".earth"] },
         new("GN or GYP") { Names = [".gn", "DEPS"], Extensions = [".gni", ".gyp", ".gypi"] },
@@ -138,7 +141,9 @@ internal static class UnreadCodeFiles
             ],
         },
         new("Ninja") { Extensions = [".ninja"] },
-        new("Nix") { Extensions = [".nix"], Programs = ["nix", "nix-shell"] },
+        // nix by every name its package installs it under, as ProgramTable's nix row names them - the one list of them -
+        // and nix-shell, a row of its own there.
+        new("Nix") { Extensions = [".nix"], Programs = [.. ProgramTable.RowOf("nix")!.Names, .. ProgramTable.RowOf("nix-shell")!.Names] },
         new("a package's description") { Names = ["PKGBUILD"], Extensions = [".ebuild", ".iss", ".nsh", ".nsi", ".spec"] },
         new("qmake or Qt") { Extensions = [".prf", ".pri", ".pro", ".qbs", ".qml", ".qrc", ".ui"] },
         new("resources a build compiles") { Extensions = [".rc", ".rc2", ".rgs"] },
@@ -166,7 +171,7 @@ internal static class UnreadCodeFiles
         // Pages, components and templates.
         new("Astro") { Extensions = [".astro"] },
         new("ASP.NET Web Forms") { Extensions = [".asax", ".ascx", ".ashx", ".asmx", ".asp", ".aspx", ".master", ".svc"] },
-        new("ColdFusion") { Extensions = [".cfc", ".cfm"] },
+        new("ColdFusion") { Extensions = [".cfc", ".cfm"], NameCase = NameCase.Caseless },
         new("Jupyter notebook") { Extensions = [".ipynb"] },
         new("Marko, Riot or Imba") { Extensions = [".imba", ".marko", ".riot"] },
         new("MDX") { Extensions = [".mdx"] },
@@ -190,6 +195,9 @@ internal static class UnreadCodeFiles
 
     private static readonly Dictionary<string, string> Names = By(language => language.Names);
 
+    /// <summary>Each language by its name.</summary>
+    private static readonly Dictionary<string, UnreadCodeLanguage> Named = Languages.ToDictionary(language => language.Name, StringComparer.Ordinal);
+
     private static readonly Dictionary<string, string> Extensions = By(language => language.Extensions);
 
     private static readonly Dictionary<string, string> Programs = By(language => language.Programs);
@@ -197,7 +205,12 @@ internal static class UnreadCodeFiles
     private static readonly List<(string Begins, string Ends, string Language)> Patterns =
         [.. Languages.SelectMany(language => language.Patterns.Select(pattern => (pattern[..pattern.IndexOf(Any, StringComparison.Ordinal)], pattern[(pattern.IndexOf(Any, StringComparison.Ordinal) + 1)..], language.Name)))];
 
-    /// <summary>What the file <paramref name="input"/>, which no implementation claims, is code of; <see langword="null"/> where its name and its first line say none.</summary>
+    /// <summary>
+    /// What the file <paramref name="input"/>, which no implementation claims, is code of: what its name says, and, where its name
+    /// says none - it has no extension, or one that says no language (<c>rates.local</c>) - what its first line says runs it,
+    /// unless it is a snapshot (<see cref="ListedExtractor.IsSnapshot"/>); <see langword="null"/> where its name and its first
+    /// line say none.
+    /// </summary>
     /// <param name="input">The file.</param>
     public static string? LanguageOf(CodeFileInput input)
     {
@@ -218,8 +231,32 @@ internal static class UnreadCodeFiles
             }
         }
 
-        // A name that only begins with a dot has no extension, as the registry reads one.
-        return name.LastIndexOf('.') is var dot and > 0 ? Extensions.GetValueOrDefault(name[dot..]) : Run(input);
+        // A name that only begins with a dot has no extension, as the registry reads one; one whose extension says no language
+        // says none, and its first line is read as that of a name with none - but a snapshot's (ListedExtractor.Snapshots),
+        // which is data whatever its first line says.
+        return name.LastIndexOf('.') is var dot and > 0 && Extensions.TryGetValue(name[dot..], out var extended) ? extended
+            : ListedExtractor.IsSnapshot(name) ? null
+            : Run(input);
+    }
+
+    /// <summary>
+    /// How the language the file <paramref name="path"/> is code of compares its names (<see cref="UnreadCodeLanguage.NameCase"/>),
+    /// as its name says it, and, where that says none, as what its first line says runs it (<see cref="LanguageOf"/>) - where
+    /// <paramref name="text"/> is given; each as it is written where neither says.
+    /// </summary>
+    /// <param name="path">The file, relative to the tree's root.</param>
+    /// <param name="text">The file's text, its first line read for what runs it; null where it is not read.</param>
+    public static NameCase NameCaseOf(string path, CodeText? text = null)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        if (text is not null)
+        {
+            return LanguageOf(new CodeFileInput(path, text)) is { } run && Named.TryGetValue(run, out var ran) ? ran.NameCase : NameCase.Exact;
+        }
+
+        using var none = CodeText.Of(string.Empty);
+        return LanguageOf(new CodeFileInput(path, none)) is { } language && Named.TryGetValue(language, out var named) ? named.NameCase : NameCase.Exact;
     }
 
     /// <summary>
@@ -234,7 +271,8 @@ internal static class UnreadCodeFiles
             return null;
         }
 
-        var words = input.Lines[0][2..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).AsEnumerable();
+        // Each character of the line read, however long it is, a step: once a file, never once a question of it.
+        var words = Work.Text(input.Lines[0])[2..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).AsEnumerable();
 
         if (words.FirstOrDefault() is { } first && CodeGraphIds.FileName(first) == "env")
         {
@@ -279,4 +317,11 @@ internal sealed record UnreadCodeLanguage(string Name)
 
     /// <summary>The programs that run its files, without their version's digits.</summary>
     public IReadOnlyList<string> Programs { get; init; } = [];
+
+    /// <summary>
+    /// How it compares the names its files declare: by its fold where it, or one of the languages that share its files' names,
+    /// compares any so - a text of its file holds no kind to tell which - without regard to case, or as Nim does
+    /// (<see cref="NameCase.Styled"/>); else each as it is written.
+    /// </summary>
+    public NameCase NameCase { get; init; } = NameCase.Exact;
 }

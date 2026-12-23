@@ -23,7 +23,7 @@ public sealed class AffectedTestsTests
 
     /// <summary>
     /// The graph's answer is told whole in the selection's words: each test a change reaches with its changes and its path,
-    /// each a doubt adds, each doubt with the tests it adds, and every change asked of.
+    /// each doubt, which adds none, each change that reaches no test, and every change asked of.
     /// </summary>
     [Fact]
     public void TheGraphsAnswer_IsToldInTheSelectionsWords()
@@ -33,12 +33,13 @@ public sealed class AffectedTestsTests
             .. CodebaseAffectedDoubtTests.Projects,
             (Cart, "public class Cart { public void Add() { var box = new Box(); box.Fill(); } }\n"),
             ("src/Shop/Box.cs", "public class Box { public void Fill() { } }\n"),
-            ("src/Shop/Hosted.cs", "public class Hosted : BackgroundService { public Hosted() { Cart.Begin(); } public void Run() { var box = new Box(); box.Fill(); } }\n"),
+            ("src/Shop/Hosted.cs", "public class Hosted { public void Run() { } }\n"),
             ("tests/Shop/BoxTests.cs", "public class BoxTests { [Fact] public void Fills() { var box = new Box(); box.Fill(); } }\n"),
         ]);
         var fill = new GraphAffecting("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" };
         var run = new GraphAffecting("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" };
-        var graph = tree.Affected(fill, run);
+        var untold = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read");
+        var graph = CodebaseAffected.Of(tree.Queries, [fill, run], [tree.Before(tree, fill, run)], [untold]);
         var answer = AffectedTests.Of(graph);
 
         var fills = Assert.Single(answer.Tests);
@@ -46,19 +47,11 @@ public sealed class AffectedTestsTests
         Assert.Equal([new ChangeAsked("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" }], fills.Changes);
         Assert.Equal(["Box.Fill changed", "BoxTests.Fills tests Box.Fill"], Said(fills.Path));
 
-        var shops = Assert.Single(answer.DoubtTests);
-        Assert.Equal("csharp:ShopTests.Shops()", shops.Test.Id);
-        Assert.Empty(shops.Changes);
-        Assert.Equal(AffectedTree.Said(graph.PathOf(graph.DoubtTests[0])), Said(shops.Path));
-
         var doubt = Assert.Single(answer.Doubts);
-        Assert.Equal(("unlinked", "src/Shop/Hosted.cs", "csharp:Hosted", graph.Doubts[0].Why, false), (doubt.Kind, doubt.Path, doubt.Id, doubt.Why, doubt.Unbounded));
-        Assert.Equal(graph.Doubts[0].Projects, doubt.Projects);
-        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], doubt.Tests);
+        Assert.Equal((GraphAffectedDoubts.Untold, Cart, "a side of it could not be read", false), (doubt.Kind, doubt.Path, doubt.Why, doubt.Unbounded));
 
         Assert.Equal([new ChangeAsked("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" }, new ChangeAsked("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" }], answer.Changes);
-        Assert.Empty(answer.Untested);
-        Assert.Empty(answer.Programs);
+        Assert.Equal(new ChangeAsked("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" }, Assert.Single(answer.Untested).Change);
         Assert.False(answer.ReachesNothing);
         Assert.Null(new AffectedAsk("item-1", "cart", [], answer).Problem());
     }
@@ -91,11 +84,11 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
-    /// A doubt given of what could not be told adds the tests of the projects it names, and takes none away; one of no file
-    /// leaves every test of a leg in doubt, and the leg runs whole, saying why.
+    /// A doubt given of what could not be told of a file adds no test and takes none away; one of no file leaves what changed
+    /// untold, and every leg runs whole, saying why.
     /// </summary>
     [Fact]
-    public void ADoubtGivenOfWhatCouldNotBeTold_AddsItsProjectsTests_AndOfNoFile_LeavesEveryLegWhole()
+    public void ADoubtGivenOfAFile_AddsNoTest_AndOneOfNoFile_LeavesEveryLegWhole()
     {
         var tree = AffectedTree.Of(
         [
@@ -106,24 +99,20 @@ public sealed class AffectedTestsTests
         ]);
         var add = new GraphAffecting(Cart) { Id = "csharp:Cart.Add()" };
         var fill = new GraphAffecting("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" };
-        var cart = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read") { Projects = [CodebaseAffectedDoubtTests.Shop] };
+        var cart = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read");
         var anywhere = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed");
 
         var bounded = AffectedTests.Of(CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [cart]));
         var told = Assert.Single(bounded.Doubts);
 
         Assert.Equal((GraphAffectedDoubts.Untold, Cart, false), (told.Kind, told.Path, told.Unbounded));
-        Assert.Equal([CodebaseAffectedDoubtTests.Shop], told.Projects);
         Assert.Equal(["csharp:BoxTests.Fills()"], bounded.Tests.Select(reach => reach.Test.Id));
-        Assert.Equal(["csharp:ShopTests.Shops()"], bounded.DoubtTests.Select(reach => reach.Test.Id));
-        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], told.Tests);
         Assert.Empty(bounded.Unbounded);
 
         var whole = AffectedTests.Of(CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere]));
         var every = Assert.Single(whole.Doubts);
 
         Assert.True(every.Unbounded);
-        Assert.Empty(every.Projects);
         Assert.Null(every.Problem());
         Assert.Equal([every], whole.Unbounded);
 
@@ -133,39 +122,12 @@ public sealed class AffectedTestsTests
         Assert.Empty(leg.Names);
     }
 
-    /// <summary>
-    /// A program the changes reach is told with its path, and each change read in full that reaches no test with all it
-    /// reached: what the flow's checks judge.
-    /// </summary>
-    [Fact]
-    public void AProgramReached_AndAChangeThatReachesNoTest_AreTold()
-    {
-        var tree = AffectedTree.Of(
-            ("src/size.hpp", "int size();\n"),
-            ("src/size.cpp", "#include \"size.hpp\"\nint size() { return 1; }\n"),
-            ("tests/size_main.cpp", "#include \"../src/size.hpp\"\nint check() { return size(); }\nint main() { return check(); }\n"),
-            ("tests/other_main.cpp", "int main() { return 0; }\n"));
-        var graph = tree.Affected("src/size.cpp", "cpp:size()");
-        var answer = AffectedTests.Of(graph);
-
-        var program = Assert.Single(answer.Programs);
-        Assert.Equal("cpp:tests/size_main.cpp:main()", program.Id);
-        Assert.Equal(["size changed", "check calls size", "main calls check"], Said(program.Path));
-        Assert.Empty(answer.Tests);
-
-        // A program reached is something the changes select, though no test is: a leg whose units run programs runs whole for it.
-        Assert.False(answer.ReachesNothing);
-        Assert.Equal(graph.Untested.Select(ChangeAsked.Of), answer.Untested.Select(untested => untested.Change));
-        Assert.Equal(graph.Untested.SelectMany(graph.ReachedBy).Select(step => step.Id), answer.Untested.SelectMany(untested => untested.Reached).Select(step => step.Id));
-    }
-
     // ---- A leg's units ----
 
     /// <summary>
     /// Each unit that holds a test is chosen once, in the listing's order, with the tests it holds, the changes that
-    /// selected it and the path to the first: those the changes reach first, then those a doubt adds; a unit that holds only
-    /// a test the graph knows and nothing reached is not chosen. The strategy is asked once for each test, each it knows
-    /// besides among them.
+    /// selected it and the path to the first; a unit that holds only a test the graph knows and nothing reached, or none, is
+    /// not chosen. The strategy is asked once for each test reached.
     /// </summary>
     [Fact]
     public void EachUnitHoldingATest_IsChosenOnce_InTheListingsOrder_WithWhatSelectedIt()
@@ -178,18 +140,18 @@ public sealed class AffectedTestsTests
 
         var leg = AffectedTests.Units(
             "unit",
-            Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs", "src/One.cs")], doubtTests: [Reached(three)], known: ["B"]),
+            Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs", "src/One.cs"), Reached(three, "src/Three.cs")], known: ["B"]),
             strategy,
             new TestListing([a, b, c, d]));
 
-        Assert.Equal(["A changes One,Two src/One.cs,src/Two.cs", "C changes One src/One.cs", "D doubt Three "], leg.Units.Select(Said));
+        Assert.Equal(["A changes One,Two src/One.cs,src/Two.cs", "C changes One src/One.cs", "D changes Three src/Three.cs"], leg.Units.Select(Said));
         Assert.Equal(["One changed"], Said(leg.Units[0].Path));
         Assert.Equal(["A", "C", "D"], leg.Names);
         Assert.Equal(("unit", 4, false, null), (leg.Leg, leg.Listed, leg.Whole, leg.WholeBecause));
         Assert.Empty(leg.Doubts);
         Assert.Empty(leg.Elsewhere);
         Assert.Null(leg.Problem());
-        Assert.Equal(4, strategy.Asked);
+        Assert.Equal(3, strategy.Asked);
     }
 
     /// <summary>
@@ -212,72 +174,33 @@ public sealed class AffectedTestsTests
 
     /// <summary>
     /// A leg whose command has its runner collect its tests by what the graph does not read - as the strategy reports it
-    /// read them - is in doubt before anything of it is listed: it runs whole, naming each option, though the graph holds a
-    /// unit of it for the test the changes reach; a leg whose command gives none chooses as ever.
+    /// read them - says each option, and names each unit told to hold no test the graph
+    /// knows, choosing none for it, never whole; a leg whose command gives none chooses as ever.
     /// </summary>
     [Fact]
-    public void ALegWhoseRunnerCollectsByWhatTheGraphDoesNotRead_RunsWhole_NamingEachOption()
+    public void ALegWhoseRunnerCollectsByWhatTheGraphDoesNotRead_NamesEachOption_AndTheUnitsNoKnownTestIsIn_ChoosingNone()
     {
         var unit = new TestUnit("Cart", []);
         var one = Test("One");
-        var ask = Ask(tests: [Reached(one, "src/One.cs")]);
+        var ask = Ask(tests: [Reached(one, "src/One.cs")], known: ["Order"]);
+        var listing = new TestListing([unit, new TestUnit("Order", []), new TestUnit("check_more", [])]);
         IReadOnlyList<string> collects = ["-c other.ini", "-p custom"];
-        const string Why = "runner: a runner of the test's own is given '-c other.ini', '-p custom', which change what it collects as a test in a way the codebase graph does not read, so which of its units hold the tests the changes reach is not known";
+        const string Why = "runner: a runner of the test's own is given '-c other.ini', '-p custom', which change what it collects as a test in a way the codebase graph does not read, so a test it collects by them alone is chosen for no change";
 
-        var whole = AffectedTests.WholeBy(ask, Holds((one, [unit])), collects);
-        var leg = AffectedTests.Units("unit", ask, Holds((one, [unit])), new TestListing([unit]), collectsBy: collects);
+        var leg = AffectedTests.Units("unit", ask, Holds((one, [unit])), listing, collectsBy: collects);
 
-        Assert.Equal(Why, whole!.Said);
-        Assert.True(leg.Whole);
-        Assert.Equal(Why, leg.WholeBecause);
-        Assert.Empty(leg.Units);
-        Assert.Null(AffectedTests.WholeBy(ask, Holds((one, [unit])), []));
-        Assert.Equal(["Cart"], AffectedTests.Units("unit", ask, Holds((one, [unit])), new TestListing([unit]), collectsBy: []).Names);
-    }
-
-    /// <summary>
-    /// A unit of the listing that no test the graph knows is held by - reached, added or any other it knows - may hold a test
-    /// the changes reach: it runs, with the units it must run in one process with, under one match doubt of the leg that
-    /// names each such unit by its name, and the leg's line counts them; a unit that runs already is none of them, a name
-    /// any unit of which is held is known, and a known test of another framework is never asked of.
-    /// </summary>
-    [Fact]
-    public void AListedUnitNoTestTheGraphKnowsIsHeldBy_Runs_ForAMatchDoubtNamingIt_AndItsLineCountsIt()
-    {
-        var reached = new TestUnit("Reached", []);
-        var known = new TestUnit("Known", []);
-        var alsoKnown = new TestUnit("Known", []);
-        var named = new TestUnit("Named", []);
-        var made = new TestUnit("Made", []) { Together = "made" };
-        var madeToo = new TestUnit("MadeToo", []) { Together = "made" };
-        var one = Test("One");
-        var two = Test("Two");
-        var elsewhere = Test("Elsewhere", CodeTestFrameworks.Jest);
-        var strategy = Holds((one, [reached]), (two, [known]), (elsewhere, [made]));
-        var ask = Ask(AffectedAnswer.None with { Tests = [Reached(one, "src/One.cs")], Known = [two, elsewhere] }) with { Named = [new("Named", AffectedNamers.Plan)] };
-        var listing = new TestListing([reached, known, alsoKnown, named, made, madeToo]);
-
-        var leg = AffectedTests.Units("unit", ask, strategy, listing, new TestListing([named]), _ => NamedChoice.Of([named]));
-
-        Assert.Equal(["Reached changes One src/One.cs", "Named named  ", "Made doubt  ", "MadeToo doubt  "], leg.Units.Select(Said));
-        var doubt = Assert.Single(leg.Doubts);
-        Assert.Equal(("match", string.Empty, false), (doubt.Kind, doubt.Path, doubt.Unbounded));
-        Assert.Equal(["Made", "MadeToo"], doubt.Units);
-        Assert.Equal($"{Runner} listed 2 unit(s) that no test the codebase graph knows is held by, so whether the changes reach them is not known: 'Made', 'MadeToo'", doubt.Why);
+        Assert.Null(AffectedTests.WholeBy(ask));
+        Assert.Equal((false, null), (leg.Whole, leg.WholeBecause));
+        Assert.Equal(["Cart changes One src/One.cs"], leg.Units.Select(Said));
+        Assert.Equal([Why, Untold("'check_more'")], leg.Doubts.Select(doubt => doubt.Said));
+        Assert.DoesNotContain(leg.Doubts, doubt => doubt.Unbounded);
         Assert.Null(leg.Problem());
-        Assert.Equal(2, strategy.Asked);
-        Assert.Equal("its changes chose 4 of its 6 unit(s), 1 of them named for it, 2 of them holding no test the codebase graph knows", leg.Describe());
-
-        var everyKnown = AffectedTests.Units("unit", Ask(AffectedAnswer.None with { Tests = [Reached(one, "src/One.cs")], Known = [two] }), Holds((one, [reached]), (two, [known, alsoKnown])), new TestListing([reached, known]));
-
-        Assert.Equal(["Reached"], everyKnown.Names);
-        Assert.Empty(everyKnown.Doubts);
+        Assert.Equal(["Cart"], AffectedTests.Units("unit", ask, Holds((one, [unit])), listing, collectsBy: []).Names);
     }
 
     /// <summary>
     /// Every other test the graph knows travels with its answer - once for each type that runs it, never one a change
-    /// reaches or a doubt adds - for a leg's listing is read against it: a unit none of them is held by is one the graph
-    /// does not know.
+    /// reaches - so a test a run reports is found in the file that declares it.
     /// </summary>
     [Fact]
     public void EveryOtherTestTheGraphKnows_TravelsWithItsAnswer_OnceForEachTypeThatRunsIt()
@@ -346,7 +269,7 @@ public sealed class AffectedTestsTests
         Assert.Null(leg.Problem());
     }
 
-    /// <summary>Only a unit of the listing is ever chosen, by itself: a unit a strategy answers that it did not list is passed over, and a test only such units hold is a doubt.</summary>
+    /// <summary>Only a unit of the listing is ever chosen, by itself: a unit a strategy answers that it did not list is passed over, and a test only such units hold is said.</summary>
     [Fact]
     public void OnlyAUnitOfTheListing_IsEverChosen()
     {
@@ -357,29 +280,82 @@ public sealed class AffectedTestsTests
 
         var leg = AffectedTests.Units(
             "unit",
-            Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs")]),
+            Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs")], known: ["A"]),
             Holds((one, [new TestUnit("A", []), b]), (two, [new TestUnit("B", [])])),
             new TestListing([a, b]));
 
         Assert.Equal(["B changes One src/One.cs"], leg.Units.Select(Said));
-        Assert.Equal((true, $"match at 'tests/Two.cs': no unit {Runner} listed holds the test 'Two'"), (leg.Whole, leg.WholeBecause));
+        Assert.False(leg.Whole);
+        Assert.Equal([$"match at 'tests/Two.cs': no unit {Runner} listed holds the test 'Two'"], leg.Doubts.Select(doubt => doubt.Said));
     }
 
-    /// <summary>A strategy that does not say which units hold a test holds none: each test the changes reach leaves its leg in doubt, and none is passed.</summary>
+    /// <summary>
+    /// A test the changes reach that no unit is told to hold is in none but the units told to hold no test the graph knows:
+    /// each is named with why, and none runs for it, as a doubt adds no test - and none is named where
+    /// every reached test is held, or is another leg's.
+    /// </summary>
     [Fact]
-    public void AStrategyThatDoesNotSay_LeavesItsLegInDoubt()
+    public void ATestNoUnitIsToldToHold_NamesTheUnitsNoKnownTestIsIn_AndRunsNone()
+    {
+        var a = new TestUnit("A", []);
+        var b = new TestUnit("B", []);
+        var made = new TestUnit("rows 1", []) { Together = "rows" };
+        var other = new TestUnit("rows 2", []) { Together = "rows" };
+        var one = Test("One");
+        var two = Test("Two");
+        var listing = new TestListing([made, a, b, other]);
+
+        AffectedLeg Chosen(params AffectedTest[] reached)
+            => AffectedTests.Units("unit", Ask(tests: [.. reached.Select(test => Reached(test, $"src/{test.Id}.cs"))], known: ["B", "rows 2"]), Holds((one, [a])), listing);
+
+        var leg = Chosen(one, two);
+
+        Assert.False(leg.Whole);
+        Assert.Equal(["A changes One src/One.cs"], leg.Units.Select(Said));
+        Assert.Equal([$"match at 'tests/Two.cs': no unit {Runner} listed holds the test 'Two'", Untold("'rows 1'")], leg.Doubts.Select(doubt => doubt.Said));
+        Assert.Null(leg.Problem());
+
+        Assert.Equal(["A"], Chosen(one).Names);
+        Assert.Empty(Chosen(one).Doubts);
+        Assert.Equal(["A"], Chosen(one, two with { Frameworks = [CodeTestFrameworks.Jest] }).Names);
+        Assert.Equal(["A"], Chosen(one, two with { BuiltUntold = true }).Names);
+    }
+
+    /// <summary>
+    /// A unit chosen for itself is said by the way that chose it, though one it runs in one process with was chosen first and
+    /// brought it: only one no change comes to is said by its group's.
+    /// </summary>
+    [Fact]
+    public void AUnitChosenForItself_IsSaidByItsOwnWay_NeverByItsGroups()
+    {
+        var a = new TestUnit("A", []) { Together = "A" };
+        var b = new TestUnit("B", []) { Together = "A" };
+        var c = new TestUnit("C", []) { Together = "A" };
+        var one = Test("One");
+        var two = Test("Two");
+
+        var leg = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs")]), Holds((one, [a]), (two, [b])), new TestListing([a, b, c]));
+
+        Assert.Equal([("A", "One"), ("B", "Two"), ("C", "One")], leg.Units.Select(unit => (unit.Name, Assert.Single(unit.Path).Id)));
+        Assert.Equal(["src/Two.cs"], leg.Units[1].Changes.Select(change => change.Path));
+    }
+
+    /// <summary>A strategy that does not say which units hold a test tells none: each test the changes reach is said on its leg, and each unit is named, none run.</summary>
+    [Fact]
+    public void AStrategyThatDoesNotSay_HasEachTestReachedSaid()
     {
         var one = Test("One", CodeTestFrameworks.XUnit);
 
         var leg = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs")]), new Silent(), new TestListing([new TestUnit("One", [])]));
 
-        Assert.Equal((true, $"match at 'tests/One.cs': no unit {Runner} listed holds the test 'One'"), (leg.Whole, leg.WholeBecause));
-        Assert.Empty(leg.Units);
+        Assert.False(leg.Whole);
+        Assert.Equal([$"match at 'tests/One.cs': no unit {Runner} listed holds the test 'One'", Untold("'One'")], leg.Doubts.Select(doubt => doubt.Said));
+        Assert.Empty(leg.Names);
     }
 
     /// <summary>
     /// A test no unit holds is another leg's only where the graph names its frameworks, the runner names its own, and they
-    /// share none: otherwise it may be this leg's, and the leg runs whole, saying which test. One a unit holds is chosen
+    /// share none: otherwise it may be this leg's, which its line says, naming the test. One a unit holds is chosen
     /// whatever its frameworks.
     /// </summary>
     /// <param name="test">The frameworks the graph says the test may be of.</param>
@@ -410,9 +386,8 @@ public sealed class AffectedTestsTests
 
         var doubt = Assert.Single(leg.Doubts);
 
-        Assert.Equal((AffectedDoubtKinds.Match, "tests/One.cs", "One", true), (doubt.Kind, doubt.Path, doubt.Id, doubt.Unbounded));
-        Assert.Equal(["One"], doubt.Tests);
-        Assert.Equal((true, $"match at 'tests/One.cs': no unit {Runner} listed holds the test 'One'"), (leg.Whole, leg.WholeBecause));
+        Assert.Equal((AffectedDoubtKinds.Match, "tests/One.cs", "One", false), (doubt.Kind, doubt.Path, doubt.Id, doubt.Unbounded));
+        Assert.Equal((false, null), (leg.Whole, leg.WholeBecause));
         Assert.Empty(leg.Elsewhere);
         Assert.Empty(leg.Names);
 
@@ -422,16 +397,49 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
-    /// A doubt of the ask that no project bounds leaves every test of a leg in doubt: it runs whole, saying why, and is given
-    /// no choice; one a project bounds adds its tests and leaves the leg's choice as it is.
+    /// A test no unit holds whose files only projects kept whole hold, their own items leaving them out
+    /// (<see cref="AffectedTest.BuiltUntold"/>), is built by none - the listing is what was built - so it leaves the leg as it
+    /// is, which its line says; held, it is chosen as any test is; and one of a file a project's own
+    /// items hold that no unit holds is said.
     /// </summary>
     [Fact]
-    public void ADoubtNoProjectBounds_LeavesTheLegWhole_AndOneAProjectBoundsDoesNot()
+    public void ATestNoUnitHolds_ThatOnlyProjectsKeptWholeHold_IsBuiltByNone()
+    {
+        var a = new TestUnit("A", []);
+        var one = Test("One") with { BuiltUntold = true };
+        var two = Test("Two") with { BuiltUntold = true };
+        var three = Test("Three");
+
+        var leg = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs")], known: ["A"]), Holds(), new TestListing([a]));
+
+        Assert.Equal((false, null), (leg.Whole, leg.WholeBecause));
+        Assert.Equal(["One", "Two"], leg.Unbuilt);
+        Assert.Empty(leg.Doubts);
+        Assert.Empty(leg.Names);
+        Assert.Equal("its changes chose none of its 1 unit(s); no unit it lists holds the 2 test(s) only what is not seen builds: none is built", leg.Describe());
+        Assert.Null(leg.Problem());
+
+        var held = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs")]), Holds((one, [a])), new TestListing([a]));
+        Assert.Equal(["A"], held.Names);
+        Assert.Empty(held.Unbuilt);
+
+        var whole = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs"), Reached(three, "src/Three.cs")], known: ["A"]), Holds(), new TestListing([a]));
+        Assert.False(whole.Whole);
+        Assert.Equal([$"match at 'tests/Three.cs': no unit {Runner} listed holds the test 'Three'"], whole.Doubts.Select(doubt => doubt.Said));
+        Assert.Equal(["One"], whole.Unbuilt);
+    }
+
+    /// <summary>
+    /// A doubt of the ask that leaves what changed untold runs a leg whole, saying why, given no choice; one of a file is said,
+    /// and leaves the leg's choice as it is.
+    /// </summary>
+    [Fact]
+    public void AnUnboundedDoubt_LeavesTheLegWhole_AndOneOfAFileDoesNot()
     {
         var a = new TestUnit("A", []);
         var one = Test("One");
         var anywhere = new AffectedDoubt(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed") { Unbounded = true };
-        var cart = new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read") { Projects = [CodebaseAffectedDoubtTests.Shop], Tests = ["One"] };
+        var cart = new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read");
 
         var whole = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs")], doubts: [cart, anywhere]), Holds((one, [a])), new TestListing([a, new TestUnit("B", [])]));
 
@@ -440,7 +448,7 @@ public sealed class AffectedTestsTests
         Assert.Empty(whole.Units);
         Assert.Empty(whole.Names);
         Assert.Null(whole.Problem());
-        Assert.Same(anywhere, AffectedTests.WholeBy(Ask(doubts: [cart, anywhere]), Holds()));
+        Assert.Same(anywhere, AffectedTests.WholeBy(Ask(doubts: [cart, anywhere])));
         Assert.Equal(whole.WholeBecause, AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs")], doubts: [cart, anywhere]), Holds((one, [a])), null).WholeBecause);
 
         var bounded = AffectedTests.Units("unit", Ask(tests: [Reached(one, "src/One.cs")], doubts: [cart], known: ["B"]), Holds((one, [a])), new TestListing([a, new TestUnit("B", [])]));
@@ -450,34 +458,9 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
-    /// A program the changes reach leaves a leg whose units run programs whole, for nothing says which unit runs it; a leg
-    /// whose units are tests the graph sees records it and chooses as it does.
-    /// </summary>
-    [Fact]
-    public void AProgramReached_LeavesALegWhoseUnitsRunProgramsWhole()
-    {
-        var program = new AffectedProgram("cpp:tests/size_main.cpp:main()", [new AffectedStep("cpp:size()", "size", "changed")]);
-        var listing = new TestListing([new TestUnit("size", [])]);
-
-        var runs = AffectedTests.Units("unit", Ask(programs: [program]), Holds() with { RunsPrograms = true }, listing);
-
-        Assert.Equal(
-            (true, $"program: the changes reach the program 'cpp:tests/size_main.cpp:main()', and nothing says which unit {Runner} listed runs it"),
-            (runs.Whole, runs.WholeBecause));
-        Assert.Equal(["cpp:tests/size_main.cpp:main()"], runs.Programs);
-        Assert.Equal(("cpp:tests/size_main.cpp:main()", true), (runs.Doubts[0].Id, runs.Doubts[0].Unbounded));
-
-        var tests = AffectedTests.Units("unit", Ask(programs: [program], known: ["size"]), Holds(), listing);
-
-        Assert.Equal((false, null), (tests.Whole, tests.WholeBecause));
-        Assert.Equal(["cpp:tests/size_main.cpp:main()"], tests.Programs);
-        Assert.Empty(tests.Units);
-        Assert.Empty(tests.Doubts);
-    }
-
-    /// <summary>
     /// A leg no one strategy serves, and every leg of a run with no codebase graph, runs whole, saying why; an ask whose
-    /// answer reaches nothing selects nothing, unless a unit is named for its item, which always runs.
+    /// answer reaches nothing selects nothing, unless a unit is named for its item or a filter is written for it as a person
+    /// wrote it, which always run.
     /// </summary>
     [Fact]
     public void ALegNoStrategyServes_AndARunWithNoGraph_RunWhole_AndNothingSelectsNothing()
@@ -503,8 +486,8 @@ public sealed class AffectedTestsTests
         var nothing = AffectedTests.Units("unit", Ask(known: ["A"]), Holds(), listing);
 
         Assert.Equal(
-            (true, true, false),
-            (AffectedAnswer.None.ReachesNothing, Ask().SelectsNothing, new AffectedAsk("item-1", "cart", [named], AffectedAnswer.None).SelectsNothing));
+            (true, true, false, false),
+            (AffectedAnswer.None.ReachesNothing, Ask().SelectsNothing, new AffectedAsk("item-1", "cart", [named], AffectedAnswer.None).SelectsNothing, (Ask() with { Filters = ["Smoke*"] }).SelectsNothing));
         Assert.Equal((false, null), (nothing.Whole, nothing.WholeBecause));
         Assert.Empty(nothing.Units);
         Assert.Empty(nothing.Names);
@@ -548,9 +531,8 @@ public sealed class AffectedTestsTests
             AffectedAnswer.None with
             {
                 Tests = [Reached(test, "src/Cart.cpp")],
-                Doubts = [new AffectedDoubt(GraphAffectedDoubts.Untold, "src/Cart.cpp", "a side of it could not be read") { Projects = ["cmake:src"], Tests = ["One"] }],
+                Doubts = [new AffectedDoubt(GraphAffectedDoubts.Untold, "src/Cart.cpp", "a side of it could not be read")],
                 Untested = [new AffectedUntested(new ChangeAsked("src/Print.cpp") { Id = "cpp:print()" }, [new AffectedStep("cpp:report()", "report", "calls print")])],
-                Programs = [new AffectedProgram("cpp:main()", [])],
                 Changes = [new ChangeAsked("src/Cart.cpp"), new ChangeAsked("src/Print.cpp") { Id = "cpp:print()" }],
             })
         {
@@ -558,7 +540,7 @@ public sealed class AffectedTestsTests
         };
         var path = temp.Combine("ask.json");
 
-        JsonStateFile.Write(fileSystem, path, ask);
+        JsonStateFile.Write(fileSystem, path, ask, TestContext.Current.CancellationToken);
         var read = JsonStateFile.Read<AffectedAsk>(fileSystem, path)!;
 
         Assert.Equivalent(ask, read, strict: true);
@@ -576,37 +558,35 @@ public sealed class AffectedTestsTests
     {
         var a = new AffectedUnit("A", AffectedSources.Changes, [], [], []);
 
-        Assert.Equal(
-            "the doubt untold at 'src/Shop/Cart.cs' names no project and no unit, and says some project's tests answer it",
-            new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "why").Problem());
-        Assert.Null(new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, "why") { Units = ["A"] }.Problem());
-        Assert.Equal("the doubt match at '' adds a unit that is empty", new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, "why") { Units = ["A", " "] }.Problem());
+        Assert.Null(new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "why").Problem());
         Assert.Equal(
             $"a doubt is of the kind 'form', which is none of {string.Join(", ", AffectedDoubtKinds.All)}",
             new AffectedDoubt("form", Cart, "why") { Unbounded = true }.Problem());
-        Assert.Equal("leg 'unit' says it runs whole and not why, or why and not that it does", new AffectedLeg("unit", 1, [], [], true, []).Problem());
-        Assert.Equal("leg 'unit' chooses the unit 'A' twice", new AffectedLeg("unit", 1, [a, a], [], false, []).Problem());
-        Assert.Equal("leg 'unit' says its selection and not every list it is made of", new AffectedLeg("unit", 1, [a], [], false, null!).Problem());
-        Assert.Equal("leg 'unit' chooses a unit it says nothing of", new AffectedLeg("unit", 1, [null!], [], false, []).Problem());
-        Assert.Equal("the unit 'A' says it was chosen and not every list of what chose it", new AffectedLeg("unit", 1, [a with { Changes = null! }], [], false, []).Problem());
+        Assert.Equal("leg 'unit' says it runs whole and not why, or why and not that it does", new AffectedLeg("unit", 1, [], [], true).Problem());
+        Assert.Equal("leg 'unit' chooses the unit 'A' twice", new AffectedLeg("unit", 1, [a, a], [], false).Problem());
+        Assert.Equal("leg 'unit' chooses a unit it says nothing of", new AffectedLeg("unit", 1, [null!], [], false).Problem());
+        Assert.Equal("the unit 'A' says it was chosen and not every list of what chose it", new AffectedLeg("unit", 1, [a with { Changes = null! }], [], false).Problem());
         Assert.Equal(
-            "the doubt untold says not where it is, the projects it names, the tests or the units it adds",
-            new AffectedLeg("unit", 1, [], [new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "why") { Projects = null! }], false, []).Problem());
-        Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, doubt, named, kept, again", (a with { Source = "plan" }).Problem());
-        Assert.Equal("leg 'unit' says of a name named for its item that is empty", new AffectedLeg("unit", 1, [], [], false, []) { Untold = [new(" ", "why")] }.Problem());
+            "the doubt untold says not where it is",
+            new AffectedLeg("unit", 1, [], [new AffectedDoubt(GraphAffectedDoubts.Untold, null!, "why")], false).Problem());
+        Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, named, kept, again, asked, filter", (a with { Source = "plan" }).Problem());
+        Assert.Equal("leg 'unit' says of a name named for its item that is empty", new AffectedLeg("unit", 1, [], [], false) { Untold = [new(" ", "why")] }.Problem());
         Assert.Equal(
             "leg 'unit' says of a name named for its item that it is not known whether its runner lists it, and not why",
-            new AffectedLeg("unit", 1, [], [], false, []) { Untold = [new("A", " ")] }.Problem());
+            new AffectedLeg("unit", 1, [], [], false) { Untold = [new("A", " ")] }.Problem());
         Assert.Equal(
             "leg 'unit' says both that its runner lists nothing for 'A' and that it is not known",
-            new AffectedLeg("unit", 1, [], [], false, []) { Unlisted = ["A"], Untold = [new("A", "why")] }.Problem());
+            new AffectedLeg("unit", 1, [], [], false) { Unlisted = ["A"], Untold = [new("A", "why")] }.Problem());
         Assert.Equal("it names the unit 'A' twice", (Ask() with { Named = [new("A", AffectedNamers.Plan), new("A", AffectedNamers.Check)] }).Problem());
+        Assert.Equal("it gives a filter as written that is empty, or spaces alone, or not its list of them", (Ask() with { Filters = [" "] }).Problem());
+        Assert.Equal("it gives a filter as written that is empty, or spaces alone, or not its list of them", (Ask() with { Filters = null! }).Problem());
+        Assert.Null((Ask() with { Filters = ["Smoke*"] }).Problem());
         Assert.Equal("its schema is 2, and this build reads 1", (Ask() with { Schema = 2 }).Problem());
         Assert.Equal("it says not which other tests the graph knows", Ask(AffectedAnswer.None with { Known = null! }).Problem());
         Assert.Equal("the test 'Two' names no file", Ask(AffectedAnswer.None with { Known = [Test("Two") with { Path = " " }] }).Problem());
         Assert.Equal(
             "it holds the test 'One' twice",
-            Ask(tests: [Reached(Test("One"), "src/One.cs")], doubtTests: [Reached(Test("One"))]).Problem());
+            Ask(tests: [Reached(Test("One"), "src/One.cs"), Reached(Test("One"), "src/Two.cs")]).Problem());
     }
 
     /// <summary>
@@ -627,85 +607,53 @@ public sealed class AffectedTestsTests
         var wrong = Assert.Throws<HarnessException>(() => AffectedAsk.OfCarried(Convert.ToBase64String((ask with { Schema = 2 }).Carried())));
 
         Assert.Equal((HarnessExit.UsageError, HarnessExit.UsageError), (unread.ExitCode, wrong.ExitCode));
-        Assert.StartsWith("--affected carries no work item's ask this build reads, so no test was run: ", unread.Message, StringComparison.Ordinal);
-        Assert.Equal("--affected carries no work item's ask this build reads, so no test was run: its schema is 2, and this build reads 1.", wrong.Message);
+        Assert.StartsWith("--affected-ask carries no work item's ask this build reads, so no test was run: ", unread.Message, StringComparison.Ordinal);
+        Assert.Equal("--affected-ask carries no work item's ask this build reads, so no test was run: its schema is 2, and this build reads 1.", wrong.Message);
     }
 
     /// <summary>
-    /// The units its runner lists for the units named for the item, given them together, join the choice, each with the
-    /// units it must run in one process with; and a unit it lists that the leg's own listing does not hold leaves the leg in
-    /// doubt. What it listed nothing for is known of every name where it listed nothing, and of the one name given; of
-    /// several, which listed nothing is not known, and is said so.
+    /// Each unit named for the item is found as it is written in the leg's own listing - a unit's name, or a name a unit's
+    /// tests are listed by - and the unit it is found in joins the choice with the units it must run in one process with; a
+    /// name the listing holds neither way is said, and runs nowhere: never given to the runner as its filter or read as a
+    /// pattern, so one that would match as a pattern or as a part of a name chooses nothing. On a leg run whole each name is
+    /// found in what its whole run runs; where nothing was listed, each is not known, and why.
     /// </summary>
     [Fact]
-    public void TheUnitsListedForTheNamedUnits_JoinTheChoice_AndWhatListedNothingIsSaidAsFarAsItIsKnown()
+    public void EachUnitNamedForTheItem_IsFoundAsItIsWrittenInTheListing_NeverReadAsAPattern()
     {
         var a = new TestUnit("A", []);
         var b = new TestUnit("B", []) { Together = "fixture" };
         var c = new TestUnit("C", []) { Together = "fixture" };
-        var listing = new TestListing([a, b, c]);
+        var d = new TestUnit("D", [new ListedTest("D.adds", "D.adds"), new ListedTest("D.drops", "D.drops")]);
+        var listing = new TestListing([a, b, c, d]);
         var strategy = Holds((Test("A"), [a]));
-        AffectedAsk Naming(params string[] names) => Ask(tests: [Reached(Test("A"), "src/A.cs")], known: ["B", "C"]) with { Named = [.. names.Select(name => new AffectedNamed(name, AffectedNamers.Plan))] };
+        AffectedAsk Naming(params string[] names) => Ask(tests: [Reached(Test("A"), "src/A.cs")], known: ["B", "C", "D"]) with { Named = [.. names.Select(name => new AffectedNamed(name, AffectedNamers.Plan))] };
 
-        var named = new TestListing([b]);
-        var asked = new List<string>();
-        NamedChoice Reads(string name)
-        {
-            asked.Add(name);
-            return NamedChoice.Of(named.Units.Where(unit => unit.Name == name));
-        }
+        var several = AffectedTests.Units("unit", Naming("B", "D.drops", "Gone", "B*", "D.add"), strategy, listing);
 
-        var several = AffectedTests.Units("unit", Naming("B", "Gone"), strategy, listing, named, Reads);
-
-        Assert.Equal([("A", AffectedSources.Changes), ("B", AffectedSources.Named), ("C", AffectedSources.Named)], several.Units.Select(unit => (unit.Name, unit.Source)));
-        Assert.Equal(["Gone"], several.Unlisted);
+        Assert.Equal(
+            [("A", AffectedSources.Changes), ("B", AffectedSources.Named), ("C", AffectedSources.Named), ("D", AffectedSources.Named)],
+            several.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["Gone", "B*", "D.add"], several.Unlisted);
         Assert.Empty(several.Untold);
-        Assert.Equal(["B", "Gone"], asked);
+        Assert.Equal([("B", "B"), ("D.drops", "D")], several.NamedUnits.Select(named => (named.Unit, string.Join(", ", named.Chose))));
         Assert.Equal((false, null), (several.Whole, several.WholeBecause));
-
-        var unread = AffectedTests.Units("unit", Naming("B", "Gone"), strategy, listing, named, _ => NamedChoice.Unread("its runner's filter is not read here"));
-
-        Assert.Empty(unread.Unlisted);
-        Assert.Equal([new AffectedUntold("B", "its runner's filter is not read here"), new AffectedUntold("Gone", "its runner's filter is not read here")], unread.Untold);
-
-        // What one name chose, and what names that listed nothing chose, needs no reading.
-        asked.Clear();
-        var none = AffectedTests.Units("unit", Naming("Gone", "Lost"), strategy, listing, new TestListing([]), Reads);
-        var lone = AffectedTests.Units("unit", Naming("Gone"), strategy, listing, new TestListing([]), Reads);
-        var found = AffectedTests.Units("unit", Naming("B"), strategy, listing, named, Reads);
-        var unasked = AffectedTests.Units("unit", Naming("B"), strategy, listing);
-
-        Assert.Empty(asked);
-        Assert.Equal(["Gone", "Lost"], none.Unlisted);
-        Assert.Empty(none.Untold);
-        Assert.Equal(["Gone"], lone.Unlisted);
-        Assert.Empty(lone.Untold);
-        Assert.Equal((0, 0), (found.Unlisted.Count, found.Untold.Count));
-        Assert.Empty(unasked.Unlisted);
-        Assert.Equal([new AffectedUntold("B", "its runner was not given it to list")], unasked.Untold);
+        Assert.Equal(["A", "B", "C", "D"], AffectedTests.Dealt(several, listing).Select(unit => unit.Name));
         Assert.Equal(
-            "Leg 'unit' is given what its runner listed of the units named for the item, and not what each chose of it. (Parameter 'namedBy')",
-            Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", Naming("B"), strategy, listing, named)).Message);
+            "its changes chose 4 of its 4 unit(s), 3 of them named for it; it lists no unit and no test named 'Gone', 'B*', 'D.add', named for it, and a name is taken only as its listing names it",
+            several.Describe());
 
-        // A unit its runner lists for the names and not among the leg's own runs only where it is named: chosen as the names
-        // listed it, and dealt from there after the leg's own, so it runs - never a whole leg, whose command does not run it.
-        var strayListing = new TestListing([new TestUnit("Z", []) { Source = "tests/Z.cs" }]);
-        var stray = AffectedTests.Units("unit", Naming("Stray"), strategy, listing, strayListing, Reads);
+        // Whole before it is listed, by its ask alone: each name is found in what its whole run runs, or in nothing listed.
+        var whole = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("B", AffectedNamers.Plan), new AffectedNamed("Gone", AffectedNamers.Check)], "the run graphs no codebase");
+        var listed = AffectedTests.Units("unit", whole, strategy, listing);
+        var unlisted = AffectedTests.Units("unit", whole, strategy, listing: null);
 
-        Assert.Equal((false, null), (stray.Whole, stray.WholeBecause));
-        Assert.Equal([("A", AffectedSources.Changes), ("Z", AffectedSources.Named)], stray.Units.Select(unit => (unit.Name, unit.Source)));
-        Assert.Equal(["A", "Z"], AffectedTests.Dealt(stray, listing, strayListing).Select(unit => unit.Name));
-        Assert.Same(strayListing.Units[0], AffectedTests.Dealt(stray, listing, strayListing)[^1]);
-
-        // A leg a test no unit holds leaves whole runs its command as written, which runs no such unit: said to have run
-        // nowhere there, and dealt nothing.
-        var strayWhole = AffectedTests.Units("unit", Ask(tests: [Reached(Test("Nope"), "src/Nope.cs")]) with { Named = [new AffectedNamed("Stray", AffectedNamers.Plan)] }, strategy, listing, strayListing, Reads);
-
-        Assert.True(strayWhole.Whole);
-        Assert.Equal(
-            [new AffectedUntold("Z", "a runner of the test's own runs it only where it is named, and the leg ran whole, which does not run it: it ran nowhere here")],
-            strayWhole.Untold);
-        Assert.Empty(AffectedTests.Dealt(strayWhole, listing, strayListing));
+        Assert.True(listed.Whole);
+        Assert.Equal(["Gone"], listed.Unlisted);
+        Assert.Empty(listed.Untold);
+        Assert.Equal([("B", "B")], listed.NamedUnits.Select(named => (named.Unit, string.Join(", ", named.Chose))));
+        Assert.Empty(unlisted.Unlisted);
+        Assert.Equal([new AffectedUntold("B", "nothing its runner listed was there to find it in"), new AffectedUntold("Gone", "nothing its runner listed was there to find it in")], unlisted.Untold);
         Assert.Equal(
             "Leg 'unit' is given no listing, and its ask alone does not leave it whole. (Parameter 'listing')",
             Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", Naming("B"), strategy, null)).Message);
@@ -732,7 +680,7 @@ public sealed class AffectedTestsTests
     private static AffectedTest Test(string id, params IReadOnlyList<string> frameworks)
         => new(id, id, $"tests/{id}.cs", 1, 1, frameworks) { Name = id };
 
-    /// <summary><paramref name="test"/> as the changes at <paramref name="changes"/> reach it; as a doubt adds it, where none do.</summary>
+    /// <summary><paramref name="test"/> as the changes at <paramref name="changes"/> reach it.</summary>
     private static AffectedReach Reached(AffectedTest test, params string[] changes)
         => new(test, [.. changes.Select(path => new ChangeAsked(path))], [new AffectedStep(test.Id, test.Id, "changed")]);
 
@@ -740,16 +688,14 @@ public sealed class AffectedTestsTests
     private static AffectedAsk Ask(AffectedAnswer answer) => new("item-1", "cart", [], answer);
 
     /// <summary>
-    /// An item's ask of the tests, doubts and programs given, its graph knowing besides a test of each unit
-    /// <paramref name="known"/> names (<see cref="Known"/>): every other unit a leg lists holds no test the graph knows.
+    /// An item's ask of the tests and doubts given, its graph knowing besides a test of each unit
+    /// <paramref name="known"/> names (<see cref="Known"/>).
     /// </summary>
     private static AffectedAsk Ask(
         IReadOnlyList<AffectedReach>? tests = null,
-        IReadOnlyList<AffectedReach>? doubtTests = null,
         IReadOnlyList<AffectedDoubt>? doubts = null,
-        IReadOnlyList<AffectedProgram>? programs = null,
         IReadOnlyList<string>? known = null)
-        => Ask(AffectedAnswer.None with { Tests = tests ?? [], DoubtTests = doubtTests ?? [], Doubts = doubts ?? [], Programs = programs ?? [], Known = [.. (known ?? []).Select(Known)] });
+        => Ask(AffectedAnswer.None with { Tests = tests ?? [], Doubts = doubts ?? [], Known = [.. (known ?? []).Select(Known)] });
 
     /// <summary>A test the graph knows besides those reached, which every strategy of the kit says the units of <paramref name="unit"/>'s name hold.</summary>
     private static AffectedTest Known(string unit) => Test($"{KnownPrefix}{unit}") with { Name = unit };
@@ -768,6 +714,10 @@ public sealed class AffectedTestsTests
         return new Told((_, test) => units.GetValueOrDefault(test.Id, [])) { Frameworks = frameworks };
     }
 
+    /// <summary>What a leg says of the units <paramref name="units"/>, told to hold no test the graph knows, which it names and chooses none of.</summary>
+    private static string Untold(string units)
+        => $"match: which tests these hold cannot be told, so none is chosen for it: {units} - {UntoldAsk.NoneKnown}; one named for the item runs";
+
     private static IReadOnlyList<string> Words(string text) => text.Length == 0 ? [] : text.Split(',');
 
     private static string Said(AffectedUnit unit) => $"{unit.Name} {unit.Source} {string.Join(',', unit.Tests)} {string.Join(',', unit.Changes.Select(change => change.Path))}";
@@ -783,10 +733,6 @@ public sealed class AffectedTestsTests
         public string Runner => AffectedTestsTests.Runner;
 
         public IReadOnlyList<string> Frameworks { get; init; } = [];
-
-        public bool RunsPrograms { get; init; }
-
-        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it is told nothing of names");
 
         public bool Matches(SplitTests tests) => false;
 
@@ -811,10 +757,6 @@ public sealed class AffectedTestsTests
     private sealed class Silent : ITestShardStrategy
     {
         public string Runner => AffectedTestsTests.Runner;
-
-        public bool RunsPrograms => false;
-
-        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it says nothing of names");
 
         public bool Matches(SplitTests tests) => false;
 

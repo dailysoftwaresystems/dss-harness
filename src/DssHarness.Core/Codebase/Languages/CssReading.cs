@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using DssHarness.Core.Codebase.Languages.Scanning;
 using DssHarness.Core.Codebase.Lexing;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -1967,7 +1968,7 @@ internal sealed class CssReading
             // The import is reached by its line and a digest of what it may be, never by its path, which each class it
             // composes would hold again. No namespace a sheet writes spells that, and of a component's blocks, each read by
             // itself and all one file's, two say the same only where they make the same import.
-            prefix = string.Create(CultureInfo.InvariantCulture, $"from {line} {CodeGraphIds.Sha256(string.Join('\n', files))}");
+            prefix = string.Create(CultureInfo.InvariantCulture, $"from {line} {FileContentHash.OfText(string.Join('\n', files))}");
 
             if (_composed.Add(prefix))
             {

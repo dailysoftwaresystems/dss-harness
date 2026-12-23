@@ -57,6 +57,7 @@ internal static class MisplacedKeys
             keys.AddRange(RetiredClientKeys(document.RootElement));
             keys.AddRange(RetiredAgentBounds(document.RootElement));
             keys.AddRange(StepKeysOnPhases(document.RootElement));
+            keys.AddRange(SetUpStrings(document.RootElement));
             return keys;
         }
     }
@@ -157,8 +158,8 @@ internal static class MisplacedKeys
                 ? []
                 : new[]
                 {
-                    $"{Exec} is no longer read, and no command ever ran what it named. Declare each named command line "
-                    + "under setUp - \"setUp\": { \"<name>\": { \"up\": \"<command line>\", \"down\": \"<command line>\" } } - "
+                    $"{Exec} is no longer read, and no command ever ran what it named. Declare each named command "
+                    + "under setUp - \"setUp\": { \"<name>\": { \"up\": [\"<program>\", \"<argument>\"], \"down\": [\"<program>\", \"<argument>\"] } } - "
                     + $"and run it with '{ToolPackage.Command} up <name>' and '{ToolPackage.Command} down <name>'.",
                 })
             .Concat(HostSections(root)
@@ -172,6 +173,40 @@ internal static class MisplacedKeys
                 .Select(section => $"{section.Name} test {TestConfigs} is not read, and never was: nothing built or "
                     + "tested the configs it named. Each leg builds and tests the one build config its 'config' names; "
                     + "declare a leg for each config to test, and delete the key.")));
+
+    /// <summary>
+    /// Every set-up command written as one string, the form read up to 0.7.2 - for every platform, or a platform's entry
+    /// of a map - each refused naming the list of words it was read as (<see cref="Processes.CommandLineText.Retired"/>):
+    /// looked for here, before the serializer, so the refusal names the set-up and the way it runs, which the serializer's
+    /// reader of the value cannot see.
+    /// </summary>
+    private static IEnumerable<string> SetUpStrings(JsonElement root)
+    {
+        if (Property(root, "setUp") is not { ValueKind: JsonValueKind.Object } setUps)
+        {
+            yield break;
+        }
+
+        foreach (var setUp in setUps.EnumerateObject().Where(entry => entry.Value.ValueKind == JsonValueKind.Object))
+        {
+            foreach (var key in new[] { SetUpConfig.UpKey, SetUpConfig.DownKey })
+            {
+                var subject = $"setUp '{setUp.Name}' {key}";
+
+                if (Property(setUp.Value, key) is { ValueKind: JsonValueKind.String } written)
+                {
+                    yield return Processes.CommandLineText.Retired(subject, written.GetString()!, lines: false);
+                }
+                else if (Property(setUp.Value, key) is { ValueKind: JsonValueKind.Object } map)
+                {
+                    foreach (var platform in map.EnumerateObject().Where(entry => entry.Value.ValueKind == JsonValueKind.String))
+                    {
+                        yield return Processes.CommandLineText.Retired($"{subject} for '{platform.Name}'", platform.Value.GetString()!, lines: false);
+                    }
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// A section of named commands that no command ever ran: refused even given empty, since a file that still says it

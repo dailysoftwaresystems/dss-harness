@@ -30,9 +30,9 @@ internal sealed class GitBatchAnswers(TextReader output)
         // A header never holds a line break: its name is an id, or a name git was handed on one line.
         var header = (await output.ReadLineAsync(cancellationToken).ConfigureAwait(false) ?? throw Short()).Split(' ');
 
-        // '<object id> <type> <size>'; anything else - '<name> missing', '<name> ambiguous' - names nothing, and has no
-        // content after it.
-        if (header is not [var id, var type, var bytes] || !id.All(char.IsAsciiHexDigit) || bytes.Length == 0 || !bytes.All(char.IsAsciiDigit))
+        // '<object id> <type> <size>', the id whole as git names an object (GitObjectId.IsWhole); anything else - '<name>
+        // missing', '<name> ambiguous' - names nothing, and has no content after it.
+        if (header is not [var id, var type, var bytes] || !GitObjectId.IsWhole(id) || bytes.Length == 0 || !bytes.All(char.IsAsciiDigit))
         {
             return null;
         }

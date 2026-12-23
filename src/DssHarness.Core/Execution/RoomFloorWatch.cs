@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 
@@ -16,6 +18,12 @@ namespace DssHarness.Core.Execution;
 /// the floor first has room made on it from other trees' idle builds (<see cref="RoomFloor.MakeRoom"/>), said, and is read
 /// again: the build is stopped only where it is still under, and not while another leg makes room there, after which it
 /// is read again.
+/// </para>
+/// <para>
+/// A room whose path leads past a place the walk could not see past is never read as one that could not be: a reading in
+/// the background, where nothing raised reaches the build, keeps the first such place and goes on to the next filesystem,
+/// and the build's next foreground question - <see cref="Mark"/>, <see cref="Now"/>, <see cref="Explains"/> - raises it,
+/// naming the place, as the first reading and every foreground one raise what they meet.
 /// </para>
 /// <para>
 /// Only those two readings make room. Judging a failure (<see cref="Now"/>) never does: it asks whether the build stood
@@ -40,6 +48,9 @@ public sealed class RoomFloorWatch : IAsyncDisposable
     private string? _why;
     private string? _madeSaid;
     private bool _disposed;
+
+    // The first place a reading in the background could not see past, kept for the build's next foreground question.
+    private UntoldPathException? _untold;
 
     // How many times a reading has found a filesystem under the floor, what the latest such reading would say of a failure
     // beside it, and whether room is being made for it now - outside the reading's lock, which a judgement of a failure
@@ -81,12 +92,15 @@ public sealed class RoomFloorWatch : IAsyncDisposable
     /// <see cref="Now"/> once that work fails, so a reading that found a filesystem under the floor while it ran says why it
     /// failed, though room was made there since. Room being made now is for a shortage the work began beside, and counts.
     /// </summary>
+    /// <exception cref="UntoldPathException">A reading in the background met a place the walk could not see past, which is named.</exception>
     public long Mark
     {
         get
         {
             lock (_reading)
             {
+                RaiseKept();
+
                 return _making ? _shortages - 1 : _shortages;
             }
         }
@@ -102,6 +116,7 @@ public sealed class RoomFloorWatch : IAsyncDisposable
     /// <param name="wait">Waits between readings.</param>
     /// <param name="say">Says what the build is not stopped for, and why.</param>
     /// <param name="cancellationToken">Ends the watch, with the build.</param>
+    /// <exception cref="UntoldPathException">The first reading met a place the walk could not see past, which is named: no build is watched.</exception>
     public static RoomFloorWatch Start(
         IFileSystem fileSystem,
         RoomFloor floor,
@@ -124,10 +139,18 @@ public sealed class RoomFloorWatch : IAsyncDisposable
         }
 
         // Read once before anything is built, here and not in the loop's first turn, so a build that starts under its
-        // floor is known to be stopped before its first phase is.
-        if (watch.Under(makeRoom: true))
+        // floor is known to be stopped before its first phase is - and one whose room cannot be told raised before then.
+        try
         {
-            return watch;
+            if (watch.Under(makeRoom: true, background: false))
+            {
+                return watch;
+            }
+        }
+        catch
+        {
+            watch.Abandon();
+            throw;
         }
 
         watch._watching = watch.WatchAsync(wait);
@@ -144,10 +167,15 @@ public sealed class RoomFloorWatch : IAsyncDisposable
     /// any, once the watch has ended: its build has gone past what fills a disk.
     /// </summary>
     /// <param name="since">The watch's <see cref="Mark"/> as the work that failed began.</param>
+    /// <exception cref="UntoldPathException">
+    /// A reading - in the background since, or this one - met a place the walk could not see past, which is named.
+    /// </exception>
     public string? Now(long since)
     {
         lock (_reading)
         {
+            RaiseKept();
+
             if (_why is not null)
             {
                 return _why;
@@ -164,7 +192,33 @@ public sealed class RoomFloorWatch : IAsyncDisposable
             }
         }
 
-        return Under(makeRoom: false) ? Why : null;
+        return Under(makeRoom: false, background: false) ? Why : null;
+    }
+
+    /// <summary>
+    /// The one way a build directory's file failure asks the room: why <paramref name="failure"/>, raised by the work of the
+    /// build that began at <paramref name="since"/>, stopped it for want of room, as <see cref="Now"/> tells it - and where
+    /// the room does not explain it, <paramref name="failure"/> raised as it came. Asked in the catch of the failure, never
+    /// in its filter: a place the room's walk cannot see past, which it raises, would be swallowed there, and the failure
+    /// taken for one the room does not explain.
+    /// </summary>
+    /// <param name="failure">What the work raised: a write that failed, or several raised together, each one.</param>
+    /// <param name="since">The watch's <see cref="Mark"/> as the work that failed began.</param>
+    /// <exception cref="Exception"><paramref name="failure"/>, as it came, where the room does not explain it.</exception>
+    /// <exception cref="UntoldPathException">
+    /// A reading - in the background since, or this one - met a place the walk could not see past, which is named.
+    /// </exception>
+    public string Explains(Exception failure, long since)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+
+        if (Now(since) is { } full)
+        {
+            return full;
+        }
+
+        ExceptionDispatchInfo.Throw(failure);
+        throw new UnreachableException();
     }
 
     /// <summary>
@@ -198,7 +252,7 @@ public sealed class RoomFloorWatch : IAsyncDisposable
             {
                 await wait(Every, _done.Token).ConfigureAwait(false);
             }
-            while (!Under(makeRoom: true));
+            while (!Under(makeRoom: true, background: true));
         }
         catch (OperationCanceledException) when (_done.IsCancellationRequested)
         {
@@ -210,9 +264,12 @@ public sealed class RoomFloorWatch : IAsyncDisposable
     /// Reads each filesystem the build fills, and stops the build where one has less room than its floor - first making
     /// room there, where <paramref name="makeRoom"/> and its machine say so - and whether it is stopped. The watch's own
     /// readings make room, one at a time, the one taken as it starts among them; a judgement of a failure never does.
-    /// Neither reads once the watch has ended.
+    /// Neither reads once the watch has ended. A place the walk of a filesystem's path could not see past - reading it, or
+    /// making room on it - is kept where the reading is <paramref name="background"/>, and that filesystem passed over; it
+    /// is raised by any other.
     /// </summary>
-    private bool Under(bool makeRoom)
+    /// <exception cref="UntoldPathException">A reading not in the background met a place the walk could not see past.</exception>
+    private bool Under(bool makeRoom, bool background)
     {
         foreach (var (path, where) in _filled)
         {
@@ -230,24 +287,35 @@ public sealed class RoomFloorWatch : IAsyncDisposable
                     return false;
                 }
 
-                var (read, unmeasured) = DiskSpace.Measure(_fileSystem, path);
+                RoomReading.Told read;
 
-                if (read is null)
+                try
+                {
+                    read = DiskSpace.Measure(_fileSystem, path);
+                }
+                catch (UntoldPathException untold) when (background)
+                {
+                    // Nothing raised here reaches the build: kept for its next foreground question.
+                    _untold ??= untold;
+                    continue;
+                }
+
+                if (!read.IsMeasured(out var measured, out var why))
                 {
                     if (_unread.Add(path))
                     {
-                        _say($"the room on '{path}'{where} could not be read, so the build is not stopped for want of it: {unmeasured}");
+                        _say($"the room on '{path}'{where} could not be read, so the build is not stopped for want of it: {why}");
                     }
 
                     continue;
                 }
 
-                if (read.FreeBytes >= _floor.Bytes)
+                if (measured.FreeBytes >= _floor.Bytes)
                 {
                     continue;
                 }
 
-                space = read;
+                space = measured;
                 _shortages++;
                 _short = $"stopped: it failed while '{space.Filesystem}'{where} stood under the {DiskSpace.Size(_floor.Bytes)} admission.minFreeGiB "
                     + $"keeps free for every leg there, at {DiskSpace.Size(space.FreeBytes)} free as it was read, so the failure says nothing of its code; "
@@ -263,13 +331,19 @@ public sealed class RoomFloorWatch : IAsyncDisposable
 
             // Made outside the lock: a removal of gigabytes takes as long as it takes, and a failure judged meanwhile is
             // judged by the shortage counted above.
-            MadeRoom? made;
-            DiskSpace? after;
+            MadeRoom? made = null;
+            DiskSpace? after = null;
+            UntoldPathException? untoldAfter = null;
 
             try
             {
                 made = _floor.MakeRoom(space, _floor.Bytes - space.FreeBytes, _floor.Bytes - space.FreeBytes + _floor.Need);
                 after = DiskSpace.Measure(_fileSystem, path).Space;
+            }
+            catch (UntoldPathException untold)
+            {
+                // Raised, or kept, below: once what went by then is said.
+                untoldAfter = untold;
             }
             catch
             {
@@ -293,6 +367,19 @@ public sealed class RoomFloorWatch : IAsyncDisposable
                     _madeSaid = made.Said;
                 }
 
+                // Making room, or reading it again, met a place the walk could not see past: what went is said by now, and the
+                // place is kept in the background, as a reading's is, and raised by any other.
+                if ((made?.Untold ?? untoldAfter) is { } met)
+                {
+                    if (!background)
+                    {
+                        ExceptionDispatchInfo.Throw(met);
+                    }
+
+                    _untold ??= met;
+                    continue;
+                }
+
                 if (_why is not null)
                 {
                     return true;
@@ -314,6 +401,31 @@ public sealed class RoomFloorWatch : IAsyncDisposable
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Raises the first place a reading in the background could not see past, where one was kept: every foreground question
+    /// raises it, naming the place, for no room the watch read since says what that filesystem holds. Called holding the
+    /// reading's lock.
+    /// </summary>
+    private void RaiseKept()
+    {
+        if (_untold is { } untold)
+        {
+            ExceptionDispatchInfo.Throw(untold);
+        }
+    }
+
+    /// <summary>Lets go of what a watch whose first reading raised holds: it watches no build.</summary>
+    private void Abandon()
+    {
+        lock (_reading)
+        {
+            _disposed = true;
+        }
+
+        _done.Dispose();
+        _stopping.Dispose();
     }
 
     /// <summary>

@@ -141,32 +141,24 @@ public static class FlowInputs
 
     /// <summary>
     /// The values a run's steps read for its inputs - <c>{input.&lt;name&gt;}</c> in every prompt and every expression - from
-    /// the values the run takes (<see cref="Resolve"/>): each as it is, but, in a run that keeps its file inputs' copies -
-    /// every run this build makes, its records say so (<see cref="FlowRunContext.InputCopies"/>) - an input of the kind
+    /// the values the run takes (<see cref="Resolve"/>): each as it is, but an input of the kind
     /// <c>file</c> that is not empty, which reads the full path of the copy the run made of the file as it started
     /// (<see cref="OrchestratorLayout.InputCopy"/>, <see cref="OpenFiles"/>). The one owner of what a step reads for an
     /// input: every step of every session of the run - a resume's included - reads the file the run was started with,
-    /// whatever became of the person's file since, and every agent reads it, wherever its own tree was cut from. A run an
-    /// older build made kept no copy, and its steps read each file input as it was given, in every session as in the ones
-    /// that build ran, never a copy that was never made. The run's records keep the values as the person gave them.
+    /// whatever became of the person's file since, and every agent reads it, wherever its own tree was cut from. The
+    /// run's records keep the values as the person gave them.
     /// </summary>
     /// <param name="definition">The workflow the run runs.</param>
     /// <param name="given">The inputs given, by name, as the run's records keep them; null where none was.</param>
     /// <param name="run">The run, whose directory keeps the copies.</param>
-    /// <param name="copies">Whether the run keeps its file inputs' copies, as its records say (<see cref="FlowRunContext.InputCopies"/>).</param>
     /// <returns>What the run's steps read, by input name.</returns>
-    public static IReadOnlyDictionary<string, string> AsRead(WorkflowDefinition definition, IReadOnlyDictionary<string, string>? given, OrchestratorLayout run, bool copies)
+    public static IReadOnlyDictionary<string, string> AsRead(WorkflowDefinition definition, IReadOnlyDictionary<string, string>? given, OrchestratorLayout run)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(run);
 
         var values = Resolve(definition, given);
         var read = new Dictionary<string, string>(values, StringComparer.Ordinal);
-
-        if (!copies)
-        {
-            return read;
-        }
 
         foreach (var input in Files(definition, values))
         {
@@ -175,6 +167,18 @@ public static class FlowInputs
 
         return read;
     }
+
+    /// <summary>
+    /// What of <paramref name="file"/>, a run's state, only a release older than 0.7.2 wrote: that it was given a file and
+    /// keeps no copy of it (<see cref="FlowState.InputCopies"/>), which every release from 0.7.2 on makes as the run starts, so
+    /// what its steps read for that input is not there (<see cref="AsRead"/>). Null for every other.
+    /// </summary>
+    /// <param name="definition">The workflow the run runs, as it was frozen.</param>
+    /// <param name="file">The run's state.</param>
+    internal static string? OnlyOlderReleasesWrote(WorkflowDefinition definition, FlowFile file)
+        => file.InputCopies != true && Files(definition, file.Inputs).FirstOrDefault() is { } given
+            ? $"its state, which says no copy was kept of the file its input '{given.Name}' names,"
+            : null;
 
     /// <summary>
     /// Opens the files a run of <paramref name="definition"/> keeps of its own inputs of the kind <c>file</c>, before
@@ -189,7 +193,8 @@ public static class FlowInputs
     /// file as it was opened, where it stands decided again before a byte passes (<see cref="AgentFiles.OpenDecided(IFileSystem, string, Func{string, AgentPolicyAnswer.Denied?})"/>),
     /// so the bytes the run keeps (<see cref="FlowInputFiles.Keep"/>) are those of the very file decided, whatever link
     /// was put on its way since. Anything else is refused (13), naming the input and the path and saying that no run was
-    /// started, and what was opened before it is closed. A used workflow's file input is no part of this: it names a file
+    /// started, and what was opened before it is closed; a ground holding a place no reader can tell refuses before any
+    /// input is decided, in that place's words and its remedy (<see cref="Agents.Isolation.HiddenGround.Refusing"/>). A used workflow's file input is no part of this: it names a file
     /// of that workflow's own directory, which the definition's check reads.
     /// </summary>
     /// <param name="fileSystem">Reads each file, and follows the links on its way.</param>
@@ -198,7 +203,10 @@ public static class FlowInputs
     /// <param name="values">The values the run takes, by input name (<see cref="Resolve"/>).</param>
     /// <param name="ground">The ground each is decided on (<see cref="AgentStepGround.OfFileInputs"/>), whose working directory is the main checkout's root each path is read from.</param>
     /// <returns>Each file opened, by input, in the order the workflow declares them; the caller keeps and closes them.</returns>
-    /// <exception cref="HarnessException">An input names no file inside the repository that an agent may read (<see cref="HarnessExit.Refused"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// An input names no file inside the repository that an agent may read, or the ground holds a place no reader can tell
+    /// (<see cref="AgentPolicy.UnplacedRule"/>), so no read could be kept from it (<see cref="HarnessExit.Refused"/>).
+    /// </exception>
     public static FlowInputFiles OpenFiles(IFileSystem fileSystem, IHostPlatform platform, WorkflowDefinition definition, IReadOnlyDictionary<string, string> values, AgentPolicyGround ground)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -215,17 +223,25 @@ public static class FlowInputs
             return opened;
         }
 
+        // A place no reader can tell keeps every read of an agent's from nothing, so no input is decided over it: the start is
+        // refused in that place's words and its remedy, as each launch of the run would be, never in an input's.
+        if (ground.Hidden.Refusing is { } unplaced)
+        {
+            throw new HarnessException(
+                HarnessExit.Refused,
+                $"No file input of the run is read: {unplaced.Said("and no read of an agent's could be kept from that place")}. No run was started.");
+        }
+
         // One ground for both deciders, read once: the paths held to its one root, and the policy asked inside it.
         var mainCheckout = ground.WorkingDirectory;
-        var paths = new ConfinedPaths(fileSystem, platform, ground);
-        var policy = new AgentPolicy(fileSystem, platform, ground);
+        var places = DecidedPlaces.On(fileSystem, platform, ground);
 
         try
         {
             foreach (var input in files)
             {
                 var given = values[input.Name];
-                var (content, why) = Opened(fileSystem, paths, policy, given);
+                var (content, why) = Opened(fileSystem, places, given);
 
                 if (why is not null)
                 {
@@ -254,9 +270,9 @@ public static class FlowInputs
     /// The file <paramref name="given"/> names inside the main checkout, decided as an agent's read of it is and opened;
     /// or why it names none an agent may read, as the refusal's clause after the path says it.
     /// </summary>
-    private static (Stream? Content, string? Why) Opened(IFileSystem fileSystem, ConfinedPaths paths, AgentPolicy policy, string given)
+    private static (Stream? Content, string? Why) Opened(IFileSystem fileSystem, DecidedPlaces places, string given)
     {
-        var decided = paths.Read(given).Allowed(policy.Read);
+        var decided = places.Read(given);
 
         if (decided.Full is not { } full)
         {
@@ -269,7 +285,7 @@ public static class FlowInputs
         {
             kind = fileSystem.KindOf(full);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return (null, $"and what is at '{full}' cannot be told: {ex.Message.TrimEnd('.')}");
         }
@@ -288,11 +304,11 @@ public static class FlowInputs
         {
             // Read through the file as it was opened, where it stands decided again: a link put on its way since the
             // decision - the file's own, or a directory's above it - reaches nothing the decision refuses.
-            var (content, denied) = AgentFiles.OpenDecided(fileSystem, full, opened => paths.Opened(opened, write: false).Allowed(policy.Read).Denied);
+            var (content, denied) = AgentFiles.OpenDecided(fileSystem, full, opened => places.Opened(opened, write: false).Denied);
 
             return denied is null ? (content, null) : (null, RefusedAsAnAgentsRead(denied));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return (null, $"and '{full}' could not be read: {ex.Message.TrimEnd('.')}");
         }
@@ -303,14 +319,23 @@ public static class FlowInputs
         => $"which is refused as an agent's read of it would be: {denied.Reason}";
 
     /// <summary>
-    /// The text of the file <paramref name="path"/> names, relative to <paramref name="directory"/>; a file that is not
-    /// there is a usage error naming <paramref name="option"/>.
+    /// The text of the file <paramref name="path"/> names, relative to <paramref name="directory"/>, looked at and read as every
+    /// file a person names is (<see cref="LookedFiles.ReadNamedFile"/>): a file that is not there - nothing, a directory, a
+    /// link that leads to no file, one gone by the read - is a usage error naming <paramref name="option"/>, a link to a file
+    /// is read, and a look that failed is raised through the one owner of it, in the option's words: a name the system takes
+    /// no file by, or a link that leads round, the command line's (10); a place on its way the walk could not see past,
+    /// refused naming it (13); any other, and a file that could not be read, a file failure the harness met (16).
     /// </summary>
     /// <param name="fileSystem">Reads the file.</param>
     /// <param name="directory">The directory the command acts on.</param>
     /// <param name="path">The file, as the command line named it.</param>
     /// <param name="option">The option that named it, as the problem says it.</param>
     /// <returns>The file's text; or the problem, as a usage error says it.</returns>
+    /// <exception cref="HarnessException">
+    /// The file could not be looked at (<see cref="HarnessExit.UsageError"/> where the path is the command line's to put
+    /// right, otherwise <see cref="HarnessExit.FileFailed"/>), or read (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
+    /// <exception cref="UntoldPathException">A place on the file's way the walk could not see past, refused naming it (13).</exception>
     public static (string? Text, string? Problem) TextOf(IFileSystem fileSystem, string directory, string path, string option)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -319,8 +344,12 @@ public static class FlowInputs
 
         var full = Path.GetFullPath(Path.Combine(directory, path));
 
-        return fileSystem.KindOf(full) == PathKind.File
-            ? (fileSystem.ReadAllText(full), null)
+        return fileSystem.ReadNamedFile(
+            full,
+            static (files, at) => files.ReadAllText(at),
+            why => $"'{full}' could not be looked at: {why.TrimEnd('.')}; {option} names the file whose text is given",
+            why => $"'{full}' could not be read: {why.TrimEnd('.')}; {option} names the file whose text is given") is { } text
+            ? (text, null)
             : (null, $"'{full}' is not a file: {option} names the file whose text is given");
     }
 }
@@ -340,12 +369,16 @@ public sealed class FlowInputFiles : IDisposable
     /// Copies each file, a little at a time and never held whole, to the copy the run keeps of it
     /// (<see cref="OrchestratorLayout.InputCopy"/>), written whole or not at all, its directory made where it is not there.
     /// The bytes are read here for the first time: a file that cannot be read through - a share gone, a range locked - or a
-    /// copy that cannot be written - a full disk - stops the copying, refused (13) naming the input and why.
+    /// copy that cannot be written - a full disk - stops the copying in the code of a file failure the harness met (16),
+    /// naming the input and why; and the start's
+    /// stop ends a copy's put in place where it waits on another program that holds its place.
     /// </summary>
     /// <param name="fileSystem">Writes each copy.</param>
     /// <param name="run">The run, made: its directory keeps the copies.</param>
-    /// <exception cref="HarnessException">A copy could not be made (<see cref="HarnessExit.Refused"/>); the copies made before it stand.</exception>
-    public void Keep(IFileSystem fileSystem, OrchestratorLayout run)
+    /// <param name="cancellationToken">The start's stop, which ends a copy's wait on a holder (<see cref="IFileSystem.WriteAtomic"/>).</param>
+    /// <exception cref="HarnessException">A copy could not be made (<see cref="HarnessExit.FileFailed"/>); the copies made before it stand.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> stopped a copy; the copies made before it stand.</exception>
+    public void Keep(IFileSystem fileSystem, OrchestratorLayout run, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(run);
@@ -354,11 +387,11 @@ public sealed class FlowInputFiles : IDisposable
         {
             try
             {
-                fileSystem.WriteAtomic(run.InputCopy(name, given), copy => content.CopyTo(copy));
+                fileSystem.WriteAtomic(run.InputCopy(name, given), copy => content.CopyTo(copy), cancellationToken);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                throw new HarnessException(HarnessExit.Refused, $"input '{name}' is '{given}', and the copy the run keeps of it could not be made: {ex.Message.TrimEnd('.')}", ex);
+                throw KnownCauses.UnplacedInOtherWords(ex, why => $"input '{name}' is '{given}', and the copy the run keeps of it could not be made: {why.TrimEnd('.')}");
             }
         }
     }

@@ -37,7 +37,7 @@ public sealed class NinjaDependencyCheckTests
 
         var (said, _) = await UnreachedSaid.HandedAsync(
             stopped,
-            (stop, token, say) => new NinjaDependencyCheck(UnreachingRunner.For(stop, _ => HostResults.Ok("app.o: #deps 1, deps mtime 1 (VALID)\n    app.h\n")), FileSystem())
+            (stop, token, say) => new NinjaDependencyCheck(UnreachingRunner.For(stop, _ => HostResults.Ok("app.o: #deps 1, deps mtime 1 (VALID)\n    app.h\n")), FileSystem(), new HostPlatform())
                 .CheckAsync(temp.Path, ProgramDirectories.None, say, cancellationToken: token));
 
         Assert.Equal([UnreachedSaid.Handed("'ninja -t deps'")], said);
@@ -408,8 +408,8 @@ public sealed class NinjaDependencyCheckTests
         var token = TestContext.Current.CancellationToken;
         var build = CMakeBuild(temp, deps: "gcc", ("a.cpp", "int a;\n"), ("b.cpp", "int b;\n"));
 
-        Task<IReadOnlyList<CompileRead>> CompilesAsync(string build, IProcessRunner ninja)
-            => new NinjaDependencyCheck(ninja, FileSystem()).CompilesAsync(
+        Task<IReadOnlyList<CompileRead>> CompilesAsync(string build, IProcessRunner ninja, PlatformId? system = null)
+            => new NinjaDependencyCheck(ninja, FileSystem(), new SaidPlatform(system ?? new HostPlatform().Current)).CompilesAsync(
                 build, ProgramDirectories.None, UnreachedSaid.Nowhere, program: null, new Dictionary<string, string?>(), cancellationToken: token);
 
         // Nothing is asked of a build that compiled nothing.
@@ -431,6 +431,16 @@ public sealed class NinjaDependencyCheckTests
         Assert.Null(compiles[1].Read);
         Assert.Equal([Path.Combine(build, "gone.h")], compiles[2].Read);
         Assert.StartsWith($"cl /nologo /TP  {DefaultFlags} /showIncludes ", compiles[0].Command, StringComparison.Ordinal);
+
+        // The source, under a directory with a space, is put in the command as ninja on the system the check's platform says
+        // puts it: red where the check reads its manifest for any other.
+        foreach (var system in new[] { PlatformId.Windows, PlatformId.Linux })
+        {
+            Assert.Contains(
+                NinjaManifest.Quoted(temp.Combine("my src", "a.cpp"), windows: system == PlatformId.Windows),
+                (await CompilesAsync(build, new DepsAnswer(answer), system))[0].Command,
+                StringComparison.Ordinal);
+        }
         Assert.Null(compiles[2].Command);
         Assert.Equal([false, false, true], compiles.Select(one => one.AsCl));
         Assert.All(compiles, one => Assert.Equal(build, one.Directory));
@@ -451,7 +461,9 @@ public sealed class NinjaDependencyCheckTests
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
             => throw new InvalidOperationException("ninja was asked");
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>An object whose path holds a space is still counted, and still judged.</summary>
@@ -527,7 +539,7 @@ public sealed class NinjaDependencyCheckTests
             + "subninja sub.ninja\n");
         File.WriteAllText(Path.Combine(build, "sub.ninja"), "tool = clang-cl\nbuild b.obj: cc b.cpp\n");
 
-        var manifest = NinjaManifest.Read(FileSystem(), build);
+        var manifest = NinjaManifest.Read(FileSystem(), build, PlatformId.Windows);
 
         Assert.Equal("cl /nologo /TP /Od  -c \"my file.cpp\" /Foa.obj /FIforced.h", manifest.EdgeFor("a.obj")?.Command);
         Assert.Equal("msvc", manifest.EdgeFor("a.pdb")?.Deps);
@@ -551,7 +563,7 @@ public sealed class NinjaDependencyCheckTests
         File.WriteAllText(Path.Combine(build, "my rules.ninja"), "rule cc\n  deps = msvc\ninclude my$ rules.ninja\n");
         File.WriteAllText(Path.Combine(build, "sub.ninja"), "build inherited.obj: cc a.c\nrule cc\n  deps = gcc\nbuild own.obj: cc b.c\n");
 
-        var manifest = NinjaManifest.Read(FileSystem(), build);
+        var manifest = NinjaManifest.Read(FileSystem(), build, new HostPlatform().Current);
 
         Assert.Equal("msvc", manifest.EdgeFor("inherited.obj")?.Deps);
         Assert.Equal("gcc", manifest.EdgeFor("own.obj")?.Deps);
@@ -572,7 +584,7 @@ public sealed class NinjaDependencyCheckTests
         var build = Directory.CreateDirectory(temp.Combine("build")).FullName;
         var rules = Path.Combine(build, "CMakeFiles", "rules.ninja");
 
-        Assert.Equal([(NinjaDependencyCheck.ManifestFileName, "is not there")], NinjaManifest.Read(FileSystem(), build).PassedOver);
+        Assert.Equal([(NinjaDependencyCheck.ManifestFileName, "is not there")], NinjaManifest.Read(FileSystem(), build, new HostPlatform().Current).PassedOver);
 
         File.WriteAllText(
             Path.Combine(build, NinjaDependencyCheck.ManifestFileName),
@@ -580,21 +592,21 @@ public sealed class NinjaDependencyCheckTests
         Directory.CreateDirectory(Path.GetDirectoryName(rules)!);
         File.WriteAllText(rules, "rule cc\n  deps = gcc\n");
 
-        var gone = NinjaManifest.Read(FileSystem(), build);
+        var gone = NinjaManifest.Read(FileSystem(), build, new HostPlatform().Current);
 
         Assert.Equal([("gone.ninja", "is not there")], gone.PassedOver);
         Assert.Equal("gcc", gone.EdgeFor("a.o")?.Deps);
 
         File.WriteAllText(Path.Combine(build, "gone.ninja"), "build b.o: cc b.c\n");
 
-        Assert.Empty(NinjaManifest.Read(FileSystem(), build).PassedOver);
+        Assert.Empty(NinjaManifest.Read(FileSystem(), build, new HostPlatform().Current).PassedOver);
 
-        var held = NinjaManifest.Read(new Held(FileSystem(), rules), build);
+        var held = NinjaManifest.Read(new Held(FileSystem(), rules), build, new HostPlatform().Current);
 
         Assert.Equal([("CMakeFiles/rules.ninja", "could not be read: it is held by another process")], held.PassedOver);
         Assert.Null(held.EdgeFor("a.o")?.Deps);
 
-        var denied = NinjaManifest.Read(new Held(FileSystem(), rules, denied: true), build);
+        var denied = NinjaManifest.Read(new Held(FileSystem(), rules, denied: true), build, new HostPlatform().Current);
 
         Assert.Equal([("CMakeFiles/rules.ninja", "could not be read: it is held by another process")], denied.PassedOver);
         Assert.Null(denied.EdgeFor("a.o")?.Deps);
@@ -639,7 +651,7 @@ public sealed class NinjaDependencyCheckTests
         Assert.Equal([Path.Combine(build, "build.ninja"), Path.Combine(build, "cmake_install.cmake")], configures.Makes);
         Assert.Equal([Path.Combine(build, "CMakeLists.txt")], configures.From);
 
-        IReadOnlyList<BuildStep> Steps() => NinjaManifest.Read(FileSystem(), build).StepsIn(build);
+        IReadOnlyList<BuildStep> Steps() => NinjaManifest.Read(FileSystem(), build, new HostPlatform().Current).StepsIn(build);
     }
 
     /// <summary>
@@ -790,7 +802,7 @@ public sealed class NinjaDependencyCheckTests
 
     /// <summary>Checks <paramref name="build"/>, whose ninja answers <c>-t deps</c> with <paramref name="answer"/>.</summary>
     private static Task<NinjaDependencyReport> CheckAnswered(string build, string answer)
-        => new NinjaDependencyCheck(new DepsAnswer(answer), FileSystem())
+        => new NinjaDependencyCheck(new DepsAnswer(answer), FileSystem(), new HostPlatform())
             .CheckAsync(build, ProgramDirectories.None, UnreachedSaid.Nowhere, cancellationToken: TestContext.Current.CancellationToken);
 
     private static PhysicalFileSystem FileSystem() => new(FilePermissionsFactory.Create());
@@ -801,6 +813,8 @@ public sealed class NinjaDependencyCheckTests
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new ProcessResult(0, output, string.Empty, TimeSpan.Zero, TimedOut: false));
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

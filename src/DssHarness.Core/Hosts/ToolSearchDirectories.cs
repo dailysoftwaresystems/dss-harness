@@ -53,7 +53,7 @@ public static class ToolSearchDirectories
     /// without a login shell already carries, and none of these directories exist there.
     /// </remarks>
     public static IReadOnlyList<string> BuiltIn(string? platformKey)
-        => string.Equals(platformKey, PlatformNames.Windows, StringComparison.OrdinalIgnoreCase) ? [] : Posix;
+        => PlatformNames.Same(platformKey, PlatformNames.Windows) ? [] : Posix;
 
     /// <summary>
     /// The directories to search on <paramref name="platformKey"/>: those the configuration declares

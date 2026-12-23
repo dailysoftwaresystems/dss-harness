@@ -5,8 +5,9 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The table of what selects a test, held to the code: every implementation of the graph's contract has a fixture
 /// (<see cref="AffectedFixture"/>), a new one's missing fixture a failing test; and in each, a file changed, added and
-/// taken out selects the one test it leads to and no other - by its path, through a helper, by its folder, by a pattern,
-/// embedded, copied, named by what is read, and as a project is built.
+/// taken out selects the one test its language or its build binds it to and no other - an import, an <c>#embed</c>, a project
+/// as it is built - and none that names it by a text - its path, through a helper, its folder, a pattern, the name it is
+/// embedded or copied by - which the graph shows all the same.
 /// </summary>
 public sealed class CodebaseAffectedFixtureTests
 {
@@ -27,7 +28,8 @@ public sealed class CodebaseAffectedFixtureTests
 
     /// <summary>
     /// Each fixture holds every way its kind of file leads to a test: code, each way it reads a file; a project, by its
-    /// own file and by what it is built with; every other kind, by what it names - but the fallback's, which says nothing.
+    /// own file and by what it is built with; every other kind, by what it names - but the fallback's, which says nothing, and
+    /// a document's, whose links carry no change to what reads it (<see cref="ICodeGraphExtractor.LinksAlone"/>).
     /// What is built of some kinds can hold a file besides, and an MSBuild project can copy one.
     /// </summary>
     [Fact]
@@ -37,7 +39,7 @@ public sealed class CodebaseAffectedFixtureTests
         {
             var extractor = CodeGraphExtractors.OfThisBuild.Find(fixture.Language)!;
             var project = extractor.Extract(new CodeFileInput(fixture.Sample.Name, fixture.Sample.Text)).Nodes.Any(node => node.Kind == CodeNodeKinds.Project);
-            string[] ways = extractor.BuiltBy is not null ? OfCode : project ? [AffectedBy.Project, AffectedBy.Link] : extractor.Claims.Fallback ? [] : [AffectedBy.Link];
+            string[] ways = extractor.BuiltBy is not null ? OfCode : project ? [AffectedBy.Project, AffectedBy.Link] : extractor.Claims.Fallback || extractor.LinksAlone ? [] : [AffectedBy.Link];
             var held = Ways(fixture);
 
             Assert.Equal((fixture.Language, string.Join(' ', ways)), (fixture.Language, string.Join(' ', ways.Where(held.Contains))));
@@ -52,13 +54,13 @@ public sealed class CodebaseAffectedFixtureTests
     }
 
     /// <summary>
-    /// A file of every kind the graph reads selects the one test that reads it, however that does, and where no test does,
-    /// none: what kind of file one is says nothing of how it is read.
+    /// A file of every kind the graph reads selects no test that names it by a text, however that does, and what names it is
+    /// shown: what kind of file one is says nothing of how it is read.
     /// </summary>
     /// <param name="language">The implementation that reads the kind.</param>
     [Theory]
     [MemberData(nameof(Languages))]
-    public void AFileOfEachKind_SelectsTheTestThatReadsIt_AndNoOther(string language)
+    public void AFileOfEachKind_SelectsNoTestThatNamesItByAText_AndTheGraphShowsWhatDoes(string language)
     {
         const string Tests = "reading/ReadTests.cs";
         var (name, text) = Fixture(language).Sample;
@@ -123,7 +125,11 @@ public sealed class CodebaseAffectedFixtureTests
 
     private static AffectedFixture Fixture(string language) => Assert.Single(AffectedFixture.All, fixture => fixture.Language == language);
 
-    /// <summary>Holds each of <paramref name="changes"/> to the test it selects and to no doubt, where its file's text is changed, where the file is added, and where it is taken out.</summary>
+    /// <summary>
+    /// Holds each of <paramref name="changes"/> to the test it selects - the one bound to it (<see cref="AffectedChange.Bound"/>) -
+    /// and to no doubt, where its file's text is changed, where the file is added, and where it is taken out; and what
+    /// names a file by a text to being shown as its reader.
+    /// </summary>
     private static void Selects(IReadOnlyList<(string Path, string Text)> files, IReadOnlyList<AffectedChange> changes)
     {
         var tree = AffectedTree.Of([.. files]);
@@ -136,6 +142,12 @@ public sealed class CodebaseAffectedFixtureTests
             var without = tree.Without(change.Path);
             var file = new GraphAffecting(change.Path);
 
+            if (change is { Bound: false, By: not AffectedBy.Link })
+            {
+                expected.Add($"{change.By}: {change.Path} read: {change.Test is not null}");
+                told.Add($"{change.By}: {change.Path} read: {tree.Queries.Steps(CodeGraphIds.FileId(change.Path), GraphRelations.Edges(GraphRelations.Readers)).Any()}");
+            }
+
             foreach (var (made, affected) in new[]
             {
                 ("changed", tree.With((change.Path, text + "\n")).AffectedSince(tree, file)),
@@ -143,7 +155,7 @@ public sealed class CodebaseAffectedFixtureTests
                 ("taken out", without.AffectedSince(tree, file)),
             })
             {
-                expected.Add($"{change.By}: {change.Path} {made}: {change.Test ?? "reaches no test"}");
+                expected.Add($"{change.By}: {change.Path} {made}: {(change.Bound ? change.Test : null) ?? "reaches no test"}");
                 told.Add($"{change.By}: {change.Path} {made}: {Told(affected)}");
             }
         }

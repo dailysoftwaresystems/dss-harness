@@ -161,21 +161,18 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="Ok">Whether it succeeded: false for a refusal and for a failure alike.</param>
     /// <param name="Content">What it returned, as text.</param>
     /// <param name="Ran">
-    /// Whether the tool ran, failed or not. Every version taken stamps a result whose tool did not run with its
-    /// <c>non_execution_kind</c> (a refusal; a call the interrupt cut while it was asked, <c>user-rejected</c>, as 2.1.296
-    /// was seen to on 2026-10-22) - but a file tool's call its own deny rules refuse as it reads the input
-    /// (<paramref name="RefusedByRule"/>); 2.1.303 also stamps a permission decision on every call it decides, asked of the
-    /// host or refused by those rules, run or not - and one it rejected did not run. A call that failed before that - its
-    /// input did not read, or a deny rule refused it on 2.1.287 - carries Claude Code's <see cref="InputErrorMark"/>, and did
-    /// not run; any other ran. Before 2.1.303 a call that ran and failed with that mark reads as one refused on its input:
-    /// nothing beside the result tells them apart.
+    /// Whether the tool ran, failed or not. Every version taken stamps a permission decision on every call it decides, asked
+    /// of the host or not - and one it rejected did not run - and stamps a result whose tool did not run with its
+    /// <c>non_execution_kind</c> (a refusal; a call the interrupt cut while it was asked, <c>user-rejected</c>), but a file
+    /// tool's call its own deny rules refuse as it reads the input (<paramref name="RefusedByRule"/>). A call that failed
+    /// before it was decided - its input did not read, or names a change the file does not take - carries no stamp and Claude
+    /// Code's <see cref="InputErrorMark"/>, and did not run; any other ran.
     /// </param>
     /// <param name="RefusedByRule">
     /// Whether Claude Code's own deny rules refused it as it read the call's input, the host never asked: a file tool's call
-    /// whose path a rule denies, told by its result alone - <see cref="DeniedByRuleResult"/>, the same words on every version
-    /// taken, a permission decision <c>reject</c> by a <c>rule</c> beside it from 2.1.308 and nothing on 2.1.287 - where a
-    /// search's or a command's is told by a <c>system/permission_denied</c> line (the probe's <c>deny-rules</c> launch,
-    /// 2026-10-26).
+    /// whose path a rule denies, told by its result alone - <see cref="DeniedByRuleResult"/>, a permission decision
+    /// <c>reject</c> beside it - where a search's or a command's is told by a <c>system/permission_denied</c> line (the
+    /// probe's <c>deny-rules</c> launch).
     /// </param>
     public sealed record CallResult(string CallId, bool Ok, string Content, bool Ran = true, bool RefusedByRule = false);
 
@@ -183,8 +180,8 @@ public abstract record ClaudeLine(JsonObject Node)
     public const string InputErrorMark = "<tool_use_error>";
 
     /// <summary>
-    /// The result Claude Code writes for a file tool's call its own deny rules refuse - the only sign of that refusal on a
-    /// version that stamps no permission decision (2.1.287), and the same on every later version taken.
+    /// The result Claude Code writes for a file tool's call its own deny rules refuse, the same on every version taken: with
+    /// the rejected decision beside it, the only sign of that refusal.
     /// </summary>
     public const string DeniedByRuleResult = InputErrorMark + "File is in a directory that is denied by your permission settings.</tool_use_error>";
 
@@ -344,8 +341,8 @@ public abstract record ClaudeLine(JsonObject Node)
                         var said = ResultText(block["content"]);
                         var ran = meta?["non_execution_kind"] is null && !rejected && (ok || decided is not null || !said.StartsWith(InputErrorMark, StringComparison.Ordinal));
 
-                        // A call that ran says what it says: its output in the refusal's words is no refusal.
-                        results.Add(new CallResult(id, ok, said, ran, !ran && said == DeniedByRuleResult));
+                        // A call that was not rejected says what it says: its output in the refusal's words is no refusal.
+                        results.Add(new CallResult(id, ok, said, ran, rejected && said == DeniedByRuleResult));
                         break;
                 }
             }

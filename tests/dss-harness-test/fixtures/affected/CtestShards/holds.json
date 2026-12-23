@@ -1,5 +1,4 @@
 {
-  "runsPrograms": true,
   "units": [
     { "unit": "doc", "file": "units.cpp", "line": 27 },
     { "unit": "doc", "file": "units.cpp", "line": 32 },

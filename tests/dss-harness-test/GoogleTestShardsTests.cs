@@ -463,33 +463,6 @@ public sealed class GoogleTestShardsTests : IDisposable
         return printed.ToString();
     }
 
-    /// <summary>
-    /// Of the units named for a work item, listed together, each name given after GoogleTest's own filter option chose what
-    /// its filter of that name alone chooses, as an entry's own filter is read: the test of its whole name, its case as
-    /// written - none where the listing holds none - and each test its wildcards match. A name that holds ':' or '-', which
-    /// part the names given together otherwise than it alone, and one given after another option, are not read, and say why.
-    /// </summary>
-    [Fact]
-    public void A_name_given_after_its_filter_option_chose_what_its_filter_of_it_alone_chooses()
-    {
-        TestUnit adds = new("Math.Adds", []), lower = new("Math.adds", []);
-        var listing = new TestListing([adds, lower]);
-        var tests = Tests("units|--gtest_output=xml:{results}/r.xml", filter: $"{GoogleTestShards.Filter}=");
-        var other = Tests("units|--gtest_output=xml:{results}/r.xml", filter: "--only");
-
-        Assert.Same(adds, Assert.Single(_strategy.Named(tests, listing, "Math.Adds").Units!));
-        Assert.Empty(_strategy.Named(tests, listing, "Math.Gone").Units!);
-        Assert.Equal([adds, lower], _strategy.Named(tests, listing, "Math.*").Units!);
-        Assert.Same(lower, Assert.Single(_strategy.Named(tests, listing, "Math.a?ds").Units!));
-        Assert.Equal(
-            "'Math.Adds:Math.Subs' holds a ':' or a '-', which part the names given together otherwise than it alone, so what it chooses is not read here",
-            _strategy.Named(tests, listing, "Math.Adds:Math.Subs").Untold);
-        Assert.Null(_strategy.Named(tests, listing, "Math.*-Math.Adds").Units);
-        Assert.Equal(
-            "its names are given after '--only', which is not the filter GoogleTest is read here by",
-            _strategy.Named(other, listing, "Math.Adds").Untold);
-    }
-
     private SplitTests Tests(string command, Answers? answers = null, string? filter = null)
     {
         var words = command.Split('|');

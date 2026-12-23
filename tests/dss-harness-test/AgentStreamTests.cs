@@ -108,16 +108,17 @@ public sealed class AgentStreamTests
 
     /// <summary>
     /// The masking goes all the way down whatever holds what, a list directly inside a list included - a shape no event
-    /// holds today and the next one may: every string is masked, and every other value is left as it was.
+    /// holds today and the next one may: every string is masked, a member's name included, in its place, and every other value
+    /// is left as it was.
     /// </summary>
     [Fact]
     public void TheMasking_GoesAllTheWayDown_AListInsideAListIncluded()
     {
-        var node = JsonNode.Parse("""{"a":[["s3cret one",["deeper s3cret",7]],{"b":{"c":"s3cret"}}],"d":true,"e":null}""");
+        var node = JsonNode.Parse("""{"a":[["s3cret one",["deeper s3cret",7]],{"b":{"c":"s3cret"}}],"d":true,"the s3cret":{"s3cret":1},"e":null}""");
 
         var masked = StoredStream.Masked(node, new Masking("s3cret", "***"));
 
-        Assert.Equal("""{"a":[["*** one",["deeper ***",7]],{"b":{"c":"***"}}],"d":true,"e":null}""", masked!.ToJsonString());
+        Assert.Equal("""{"a":[["*** one",["deeper ***",7]],{"b":{"c":"***"}}],"d":true,"the ***":{"***":1},"e":null}""", masked!.ToJsonString());
     }
 
     /// <summary>
@@ -192,16 +193,16 @@ public sealed class AgentStreamTests
         new OpenedLog(counting, path).Dispose();
 
         Assert.Equal(1_000_000L, new FileInfo(path).Length);
-        Assert.Equal(AppendLog.ScanChunk, counting.BytesRead);
+        Assert.Equal(LogLines.ScanChunk, counting.BytesRead);
 
         // A torn tail three chunks long: read back past it chunk by chunk, to the end of the line before it.
-        File.WriteAllText(path, line + new string('y', AppendLog.ScanChunk * 3));
+        File.WriteAllText(path, line + new string('y', LogLines.ScanChunk * 3));
         var again = new CountingReads(Disk());
 
         new OpenedLog(again, path).Dispose();
 
         Assert.Equal(line, File.ReadAllText(path));
-        Assert.Equal(line.Length + (AppendLog.ScanChunk * 3), again.BytesRead);
+        Assert.Equal(line.Length + (LogLines.ScanChunk * 3), again.BytesRead);
     }
 
     /// <summary>
@@ -272,7 +273,7 @@ public sealed class AgentStreamTests
         Assert.Equal(
             ["sessionStarted", "messageSent", "messagesDropped", "turnStarted", "turnFinished", "textDelta", "thinkingDelta", "assistantMessage",
                 "toolCallStarted", "toolCallInputDelta", "toolCallFinished", "permissionDenied", "webRequested", "usageReported",
-                "waitingToRetry", "turnRestarted", "fallbackStarted", "fallbackPassedOver", "outputRepair", "outputCorrection", "compacted",
+                "waitingToRetry", "turnRestarted", "fallbackStarted", "fallbackPassedOver", "launchLeft", "outputRepair", "outputCorrection", "compacted",
                 "handoffAsked", "handoffAnswered", "personAsked", "personAnswered", "notice", "runStarted", "runFinished"],
             kinds.Select(kind => (string)kind.TypeDiscriminator!));
 
@@ -305,7 +306,7 @@ public sealed class AgentStreamTests
         var lines = File.ReadAllLines(StreamFile(temp));
 
         Assert.Equal(stored.Count, lines.Length);
-        Assert.Equal(28 * 3, stored.Count + shown.Count);
+        Assert.Equal(29 * 3, stored.Count + shown.Count);
 
         foreach (var (@event, fill, line) in stored.Zip(lines, (one, line) => (one.Event, one.Fill, line)).Concat(shown))
         {
@@ -378,7 +379,7 @@ public sealed class AgentStreamTests
                 "sessionStarted.tools", "sessionStarted.skills", "assistantMessage.calls", "outputRepair.problems", "outputCorrection.problems",
                 "personAsked.questions", "personAsked.questions[0].options", "result.json.usage.perModel", "result.json.assumptions",
                 "result.json.questions", "result.json.questions[0].options", "result.json.served", "result.json.files",
-                "result.json.keysRefused", "result.json.sessionFilesRemoved", "result.json.uncontained",
+                "result.json.written", "result.json.keysRefused", "result.json.sessionFilesRemoved", "result.json.uncontained",
             ],
             refused);
     }
@@ -597,6 +598,11 @@ public sealed class AgentStreamTests
             return new DateTimeOffset(2026, 10, 18, 14, 40, 45, TimeSpan.Zero);
         }
 
+        if (type == typeof(JsonObject))
+        {
+            return new JsonObject { ["member"] = "text" };
+        }
+
         if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IReadOnlyList<>))
         {
             var item = type.GetGenericArguments()[0];
@@ -681,6 +687,313 @@ public sealed class AgentStreamTests
             _ => state == NullabilityState.Nullable && (type == typeof(string) || type.IsValueType),
         };
 
+    /// <summary>
+    /// A step's stream the harness makes again between a reading's look at its id and its reading of the lines is never
+    /// taken under the old id: read on from a kept place, the reading is refused as another log (the caller reads it from
+    /// its start); read from its start, it is read again and its mark names the new id. Red where the id is asked after the
+    /// lines alone, or before them alone (OrchestrationStore.ReadStepStreamFrom through LogId.Steady).
+    /// </summary>
+    [Fact]
+    public async Task AStreamMadeAgainBetweenTheLookAtItsIdAndItsLines_IsNeverTakenUnderTheOldId()
+    {
+        using var temp = new TempDirectory();
+        var files = new MadeAgainAtTheOpen(Disk(), StreamFile(temp));
+        var store = new OrchestrationStore(files, new HarnessFactory().Output);
+
+        await WrittenAsync(temp, "one", "two");
+        var first = store.ReadStepStreamFrom(Step(temp), default);
+        Assert.Equal(new LogId(File.ReadAllText(IdFile(temp))), first.Last!.Value.Log);
+        await WrittenAsync(temp, "three");
+
+        // Read on from the kept place: the id asked, the line at the place checked (the first open), and the stream made
+        // again as its lines are opened (the second) - a line ending where the old one was read to, and more after it.
+        files.Arm(2, () => MadeAgain(temp, "uno", "two", "four"));
+        var on = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), first.Whole, first.Last));
+        Assert.Equal($"'{StreamFile(temp)}' is another log than the one read to byte {first.Whole.Bytes}: it was made again since.", on.Message);
+
+        // Read from its start: the stream made again as its lines are opened, after the id was asked.
+        files.Arm(1, () => MadeAgain(temp, "five"));
+        var kept = new LogBytesKept();
+        var anew = store.ReadStepStreamFrom(Step(temp), default, kept: kept);
+
+        Assert.Equal(["five"], anew.Events.OfType<Notice>().Select(notice => notice.Text));
+        Assert.Equal(new LogId(File.ReadAllText(IdFile(temp))), anew.Last!.Value.Log);
+        Assert.Equal(File.ReadAllBytes(StreamFile(temp)), Held(kept));
+    }
+
+    /// <summary>
+    /// A mark names the id its stream said as it was read - none counted as a value of its own - and is compared with the
+    /// stream's exactly: a mark naming an id is refused against a stream that names none now (its id file gone, as an
+    /// earlier release's rewrite leaves it), and a mark read where the stream named none against one that names an id now
+    /// (made again by this build). Red where a mark that names none, or a stream that names none, is let through
+    /// (LogLineMark.Same).
+    /// </summary>
+    [Fact]
+    public async Task AMarkIsHeldToItsStreamsIdExactly_NoneAgainstAnIdRefusedEitherWay()
+    {
+        using var temp = new TempDirectory();
+        var store = new OrchestrationStore(Disk(), new HarnessFactory().Output);
+
+        await WrittenAsync(temp, "one");
+        var named = store.ReadStepStreamFrom(Step(temp), default);
+        File.Delete(IdFile(temp));
+
+        var gone = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), named.Whole, named.Last));
+        Assert.Equal($"'{StreamFile(temp)}' is another log than the one read to byte {named.Whole.Bytes}: it was made again since.", gone.Message);
+
+        var none = store.ReadStepStreamFrom(Step(temp), default);
+        Assert.Equal(LogId.None, none.Last!.Value.Log);
+        File.WriteAllText(IdFile(temp), EntryLogHead.NewLog());
+
+        var shown = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), none.Whole, none.Last));
+        Assert.Equal($"'{StreamFile(temp)}' is another log than the one read to byte {none.Whole.Bytes}: it was made again since.", shown.Message);
+    }
+
+    /// <summary>
+    /// What tells a stream that holds less than the place read to, and a reading past the start that names no mark, is the
+    /// store's one reading of a stream from a place, which its readers lean on alone: the first is refused as cut by the
+    /// mark's own check (LogLineMark.Check), the second as another log, for nothing tells it is the one read - each a
+    /// LogCutException, on which a reader reads the stream from its start. Red where the check reads past the stream's end,
+    /// or a reading with no mark is refused as a bad argument.
+    /// </summary>
+    [Fact]
+    public async Task AStreamShorterThanThePlace_OrAPlaceWithNoMark_IsRefusedAsAnotherLogByTheOneReading()
+    {
+        using var temp = new TempDirectory();
+        var store = new OrchestrationStore(Disk(), new HarnessFactory().Output);
+
+        await WrittenAsync(temp, "one", "two");
+        var read = store.ReadStepStreamFrom(Step(temp), default);
+
+        var unmarked = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), read.Whole));
+        Assert.Equal($"The line of '{StreamFile(temp)}' that ends at byte {read.Whole.Bytes} is not the one read there: something other than its writer made it again.", unmarked.Message);
+
+        var lines = File.ReadAllText(StreamFile(temp));
+        File.WriteAllText(StreamFile(temp), lines[..(lines.IndexOf('\n', StringComparison.Ordinal) + 1)]);
+        var holds = new FileInfo(StreamFile(temp)).Length;
+
+        var cut = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), read.Whole, read.Last));
+        Assert.Equal($"'{StreamFile(temp)}' holds {holds} bytes, and its lines are said to go to byte {read.Whole.Bytes}: something cut it.", cut.Message);
+    }
+
+    /// <summary>
+    /// A stream cut after it said how much it holds and before the line of the place read to is read is refused as cut, as
+    /// one cut before it was opened is - a LogCutException, on which a reader reads the stream from its start - naming what
+    /// the read was given. Red where the short read is raised as the raw end of the file, a failure to read the stream at
+    /// all (LogLineMark.Check).
+    /// </summary>
+    [Fact]
+    public async Task AStreamCutBetweenItsLengthAndItsLine_IsRefusedAsCut()
+    {
+        using var temp = new TempDirectory();
+
+        await WrittenAsync(temp, "one", "two");
+        var read = new OrchestrationStore(Disk(), new HarnessFactory().Output).ReadStepStreamFrom(Step(temp), default);
+        var bytes = File.ReadAllBytes(StreamFile(temp));
+        var left = read.Last!.Value.Start + 2;
+        var store = new OrchestrationStore(new CutOnceLookedAt(Disk(), StreamFile(temp), bytes[..(int)left], bytes.Length), new HarnessFactory().Output);
+
+        var cut = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), read.Whole, read.Last));
+        Assert.Equal($"'{StreamFile(temp)}' holds {left} bytes, and its lines are said to go to byte {read.Whole.Bytes}: something cut it.", cut.Message);
+    }
+
+    /// <summary>
+    /// A stream that is not there, read from a place past its start, is cut - it holds no line that ends there - and its
+    /// reader reads it from its start; read from its start it is none. It is said gone whether or not its id went with it, as
+    /// its step's whole directory does. Red where a stream not there is answered as one with nothing new past the place
+    /// (LogLineMark.Check), its reader keeping what it read of a stream gone, or where the id is held first, so one gone with
+    /// its id is said made again (OrchestrationStore.ReadStepStreamFrom).
+    /// </summary>
+    /// <param name="withItsId">Whether the stream's id was removed with it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStreamNotThere_ReadFromAPlacePastItsStart_IsCut(bool withItsId)
+    {
+        using var temp = new TempDirectory();
+        var store = new OrchestrationStore(Disk(), new HarnessFactory().Output);
+
+        await WrittenAsync(temp, "one", "two");
+        var read = store.ReadStepStreamFrom(Step(temp), default);
+        File.Delete(StreamFile(temp));
+
+        if (withItsId)
+        {
+            File.Delete(IdFile(temp));
+        }
+
+        var cut = Assert.Throws<LogCutException>(() => store.ReadStepStreamFrom(Step(temp), read.Whole, read.Last));
+        Assert.Equal($"'{StreamFile(temp)}' holds 0 bytes, and its lines are said to go to byte {read.Whole.Bytes}: something cut it.", cut.Message);
+        Assert.True(cut.Missing);
+
+        var none = store.ReadStepStreamFrom(Step(temp), default);
+        Assert.Equal((0, default(LogPlace), (LogLineMark?)null), (none.Events.Count, none.Whole, none.Last));
+    }
+
+    /// <summary>
+    /// A stream the harness makes has its id written beside it before the stream is made - one ordered list of what the
+    /// opening does - so no line of it is ever read under the id of a stream that stood there before. Red where the stream
+    /// is opened first (StoredStream.Open).
+    /// </summary>
+    [Fact]
+    public void AStreamTheHarnessMakes_HasItsIdWrittenBeforeTheStreamIsOpened()
+    {
+        using var temp = new TempDirectory();
+        var files = new ActsOrdered(Disk());
+
+        StoredStream.Open(files, Step(temp), new Masking("s3cret", "***")).Dispose();
+
+        Assert.Equal([("written", StoredStream.LogIdFileName), ("opened to append", StoredStream.FileName)], files.Acts);
+    }
+
+    /// <summary>
+    /// A stream made again as its id is asked the second time - after its lines were read under the first - is read again
+    /// under the id it says now, its lines the new stream's: the look after the lines is what tells it. Red where the
+    /// stream's reading asks its id once (OrchestrationStore.ReadStepStreamFrom through LogId.Steady).
+    /// </summary>
+    [Fact]
+    public async Task AStreamMadeAgainAsItsIdIsAskedAfterItsLines_IsReadAgainUnderTheNewId()
+    {
+        using var temp = new TempDirectory();
+        await WrittenAsync(temp, "one", "two");
+        var files = new MadeAgainAtTheOpen(Disk(), IdFile(temp));
+        var store = new OrchestrationStore(files, new HarnessFactory().Output);
+
+        // The id's first open is the look before the lines, its second the look after them.
+        files.Arm(2, () => MadeAgain(temp, "five"));
+        var read = store.ReadStepStreamFrom(Step(temp), default);
+
+        Assert.Equal(["five"], read.Events.OfType<Notice>().Select(notice => notice.Text));
+        Assert.Equal(new LogId(File.ReadAllText(IdFile(temp))), read.Last!.Value.Log);
+    }
+
+    /// <summary>
+    /// A reading of a step's stream holds no more of it than its last line and what it read past it, however long the
+    /// stream, of one megabyte and of two - the mark's digest taken of that line alone - and only a reader that copies the stream keeps the bytes the
+    /// lines were read from, every one of them and no byte of a torn line after them, in pieces. The stream ends with a line
+    /// longer than two pieces of the reading (64 KiB each), so a whole piece is read after its start, and what is held is
+    /// moved while that line is read, its start among it.
+    /// Red where a reading holds its bytes whole (OrchestrationStore.ReadStepStreamFrom through LogLastLine), or marks its
+    /// last line by bytes other than that line's where the line was read across pieces (LogLastLine.Give).
+    /// </summary>
+    [Fact]
+    public async Task AReadingOfAStepsStream_HoldsItsLastLineAlone_HoweverLongTheStream()
+    {
+        // A line of a thousand characters, for each is on the disk before the next is written: what tells is how long the
+        // stream is, never how many writes made it.
+        foreach (var lines in new[] { 1000, 2000 })
+        {
+            using var temp = new TempDirectory();
+            await WrittenAsync(temp, [.. Enumerable.Range(0, lines - 1).Select(line => $"line {line:D6} of the step's work".PadRight(1000, '.')), new string('w', (2 * (1 << 16)) + 4096)]);
+            var store = new OrchestrationStore(Disk(), new HarnessFactory().Output);
+
+            var read = store.ReadStepStreamFrom(Step(temp), default);
+            var whole = File.ReadAllBytes(StreamFile(temp));
+
+            // A torn line a killed writer left after them: read past, never kept.
+            File.AppendAllText(StreamFile(temp), "{\"$type\":\"notice\",\"te");
+            var kept = new LogBytesKept();
+            var copied = store.ReadStepStreamFrom(Step(temp), default, kept: kept);
+
+            Assert.Equal((lines, lines), (read.Events.Count, copied.Events.Count));
+            Assert.Equal(read.Last, copied.Last);
+            Assert.Equal(whole, Held(kept));
+
+            // The mark is the last line's own, its bytes taken across the pieces the reading read - longer than one of them,
+            // its start moved with what was held: never another reading's of the same code alone.
+            var lastStart = whole.AsSpan(0, whole.Length - 1).LastIndexOf((byte)'\n') + 1;
+            Assert.True(whole.Length - lastStart > 2 * (1 << 16), "the last line is no longer than two pieces");
+            Assert.Equal(LogLineMark.Of(whole.AsSpan(lastStart), lastStart, new LogId(File.ReadAllText(IdFile(temp)))), read.Last);
+
+            // What the reading holds as a piece of the log's reading (64 KiB) is given: the last line it read, the part of a
+            // line the piece before cut, and that piece - two lines and a piece at the most, never the stream.
+            var longest = File.ReadLines(StreamFile(temp)).Max(line => Encoding.UTF8.GetByteCount(line) + 1);
+            Assert.InRange(read.HeldAtMost, longest, (1 << 16) + 2 * longest);
+            Assert.True(new FileInfo(StreamFile(temp)).Length > 2 * ((1 << 16) + 2 * longest), "the stream is not long enough to tell");
+        }
+    }
+
+    /// <summary>Every byte <paramref name="kept"/> holds, in order.</summary>
+    private static byte[] Held(LogBytesKept kept)
+    {
+        var bytes = new List<byte>();
+        kept.WriteTo(piece => bytes.AddRange(piece.ToArray()));
+        return [.. bytes];
+    }
+
+    /// <summary>Writes a stream of the step's, one <see cref="Notice"/> for each of <paramref name="texts"/>, through the harness's own opening.</summary>
+    private static async Task WrittenAsync(TempDirectory temp, params string[] texts)
+    {
+        using var stream = StoredStream.Open(Disk(), Step(temp), new Masking("s3cret", "***"));
+        var seq = 0;
+
+        foreach (var text in texts)
+        {
+            await stream.EmitAsync(new Notice(text) { Seq = ++seq, At = new DateTimeOffset(2026, 12, 19, 8, 0, 0, TimeSpan.Zero) });
+        }
+    }
+
+    /// <summary>The step's stream made again by the harness's own opening - removed, made anew under a new id - holding <paramref name="texts"/>.</summary>
+    private static void MadeAgain(TempDirectory temp, params string[] texts)
+    {
+        File.Delete(StreamFile(temp));
+        WrittenAsync(temp, texts).GetAwaiter().GetResult();
+    }
+
+    /// <summary>The file beside the step's stream that names it.</summary>
+    private static string IdFile(TempDirectory temp) => Path.Combine(Step(temp), StoredStream.LogIdFileName);
+
+    /// <summary>A file system on which <paramref name="path"/> is made again once, as it is opened to read for the given time after it is armed.</summary>
+    private sealed class MadeAgainAtTheOpen(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        private int _opens;
+        private Action? _act;
+
+        /// <summary>Makes the file again by <paramref name="act"/> as it is opened for the <paramref name="open"/>-th time from now.</summary>
+        public void Arm(int open, Action act) => (_opens, _act) = (open, act);
+
+        public override Stream OpenRead(string other)
+        {
+            if (other == path && _act is { } act && --_opens == 0)
+            {
+                _act = null;
+                act();
+            }
+
+            return base.OpenRead(other);
+        }
+    }
+
+    /// <summary>A file system on which <paramref name="path"/>, opened to read, says the length it had and gives only <paramref name="left"/>, as a file cut once its length was looked at does.</summary>
+    private sealed class CutOnceLookedAt(IFileSystem inner, string path, byte[] left, long length) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string other) => other == path ? new Cut(left, length) : base.OpenRead(other);
+
+        private sealed class Cut(byte[] left, long length) : MemoryStream(left)
+        {
+            public override long Length => length;
+        }
+    }
+
+    /// <summary>A file system that keeps, in one list, each whole write and each open to append, in the order they came, by the file's name.</summary>
+    private sealed class ActsOrdered(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What was done, by the file's name.</summary>
+        public List<(string Act, string File)> Acts { get; } = [];
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            Acts.Add(("written", Path.GetFileName(path)));
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+
+        public override IAppendFile OpenForAppend(string path)
+        {
+            Acts.Add(("opened to append", Path.GetFileName(path)));
+            return base.OpenForAppend(path);
+        }
+    }
+
     /// <summary>The real file system.</summary>
     private static PhysicalFileSystem Disk() => new(FilePermissionsFactory.Create());
 
@@ -740,10 +1053,10 @@ public sealed class AgentStreamTests
     {
         public List<string> Written { get; } = [];
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             Written.Add(path);
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 }

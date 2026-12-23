@@ -118,7 +118,7 @@ public sealed class LineEndingService(
         var root = context.Layout.RepositoryRoot;
 
         var excludes = context.Config.LineEndings.Exclude
-            .Select(Normalize)
+            .Select(PathPatterns.Normalize)
             .Where(value => value.Length > 0)
             .ToList();
 
@@ -159,7 +159,7 @@ public sealed class LineEndingService(
 
             var full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
 
-            if (!_fileSystem.FileExists(full))
+            if (!_fileSystem.IsFileOrUnlooked(full))
             {
                 continue;
             }
@@ -249,8 +249,6 @@ public sealed class LineEndingService(
         return found;
     }
 
-    private static string Normalize(string path)
-        => string.Join('/', path.Split('/', '\\').Where(segment => segment.Length > 0 && segment != "."));
 
     /// <summary>
     /// Whether <paramref name="path"/> is covered by <paramref name="excludes"/>, by the one rule

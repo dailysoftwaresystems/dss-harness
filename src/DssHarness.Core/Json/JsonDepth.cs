@@ -203,6 +203,23 @@ public static class JsonDepth
     }
 
     /// <summary>
+    /// The node <paramref name="text"/> is (<see cref="ParseNode"/>), or, where it is no JSON, that text: how a line of a record
+    /// is answered as it was written, one a power loss left damaged among them.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    public static JsonNode? NodeOrText(string text)
+    {
+        try
+        {
+            return ParseNode(text);
+        }
+        catch (JsonException)
+        {
+            return JsonValue.Create(text);
+        }
+    }
+
+    /// <summary>
     /// The node the UTF-8 JSON <paramref name="utf8Json"/> is, read at any depth - one value a stream read a token at a time
     /// took whole (<see cref="JsonTokens.TakeNode"/>) - or <see langword="null"/> where it is JSON's null. Every node it holds
     /// is given its options as it is made.

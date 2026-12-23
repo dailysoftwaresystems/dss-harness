@@ -176,7 +176,7 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
-                catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+                catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
                 {
                     return Untaken($"{item}'s change of '{path}' cannot be taken out: {NoMerge.NotCheckedOut(ex.Message).Said}");
                 }
@@ -185,7 +185,7 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
                 (now, taken) = (new ViewFile(file, digest, bit && permissions.KeepsExecutable), true);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || ex is HarnessException { ExitCode: HarnessExit.CommandFailed })
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is HarnessException failed && HarnessExit.Failed(failed.ExitCode))
         {
             return Untaken($"{item}'s change of '{path}' could not be taken out: {ex.Message.TrimEnd('.')}");
         }

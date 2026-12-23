@@ -42,4 +42,18 @@ internal sealed class StreamTail(int length)
     /// first half was cut away reads as nothing, so the tail starts after it.
     /// </summary>
     public override string ToString() => Output.TextCut.Tail(_kept.ToString(), Length);
+
+    /// <summary>
+    /// Whether <paramref name="kept"/>, what a tail of <paramref name="length"/> characters kept, may be the end of a longer
+    /// stream, its first line then cut wherever the length fell: as long as a tail is, or the one character shorter it is where
+    /// half a pair was cut away. A stream of that very length reads so too, for nothing in what is kept tells the two apart.
+    /// </summary>
+    /// <param name="kept">What was kept.</param>
+    /// <param name="length">How many characters are kept.</param>
+    public static bool MayBeCut(string kept, int length)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+
+        return kept.Length >= length - 1;
+    }
 }

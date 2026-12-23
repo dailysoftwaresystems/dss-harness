@@ -818,6 +818,39 @@ public sealed class ResultFileTests
     }
 
     /// <summary>
+    /// A file a pattern of a test invocation's results meets whose name no pattern reads - one of white space alone - is
+    /// said with why, never read nor passed by unsaid: whether the pattern names it cannot be asked.
+    /// </summary>
+    [Fact]
+    public void AResultsFileWhoseNameNoPatternReads_IsSaidWithWhy()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows takes the spaces off the end of a name.");
+
+        const string Report = """<testsuites><testsuite name="demo"><testcase classname="demo" name="one"><failure message="m"/></testcase></testsuite></testsuites>""";
+        using var temp = new TempDirectory();
+        var results = temp.Combine("results");
+        temp.WriteFile(Path.Combine("results", "a.xml"), Report);
+        temp.WriteFile(Path.Combine("results", "   "), Report);
+        var paths = new Core.Execution.LegPaths(temp.Path, temp.Combine("build")) { ResultsDirectory = results };
+        var gathering = new ResultDigest.Gathering();
+
+        var read = Core.Testing.TestResults.Read(
+            new HarnessFactory().FileSystem,
+            ["{resultsDir}/**"],
+            paths,
+            results,
+            [],
+            gathering,
+            null,
+            cancellationToken: TestContext.Current.CancellationToken);
+        var digest = gathering.Digest();
+
+        Assert.True(read);
+        Assert.Equal(1, digest.Failed);
+        Assert.Equal(["results: '   ' is no path a pattern reads (it holds a name of white space alone), so whether an entry names it cannot be asked"], digest.Unparsed);
+    }
+
+    /// <summary>
     /// What a test invocation's results name in its run's results directory is read as one digest - every file's findings
     /// gathered before the bounds, so the counts are over all of them - through the mask the phase's log is written
     /// through, and what a path could not give said beside it, masked too.

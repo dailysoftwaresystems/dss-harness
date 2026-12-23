@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Testing;
 
@@ -299,13 +301,11 @@ public static class CtestEntries
 
         if (counted.Count > 0)
         {
-            var items = string.Join(
-                " and ",
-                counted.Select((count, at) => at == 0
+            var items = ReportText.Listed(counted.Select((count, at) => at == 0
                     ? $"{count.Count.ToString(CultureInfo.InvariantCulture)} declare {count.Name}"
-                    : $"{count.Count.ToString(CultureInfo.InvariantCulture)} {count.Name}"));
+                    : $"{count.Count.ToString(CultureInfo.InvariantCulture)} {count.Name}"), "and");
 
-            said += $"; among them {items}, {(counted.Count == 1 ? "which a sweep does not apply" : counted.Count == 2 ? "neither of which a sweep applies" : "none of which a sweep applies")}";
+            said += $"; among them {items}, {(counted.Count == 1 ? "which a sweep does not apply" : $"{ReportText.NoneOf(counted.Count)} of which a sweep applies")}";
         }
 
         return CtestMatch.Of(
@@ -367,10 +367,8 @@ public static class CtestEntries
 
     /// <summary>How a line lists what a sweep does not apply: each as its name and, in brackets, what it holds.</summary>
     private static string Listed(IReadOnlyList<NotApplied> notApplied)
-        => string.Join(
-            " and ",
-            notApplied.Select(left =>
-                $"{left.Name} ({string.Join(", ", [.. left.Value, .. left.SetUpBy?.Select(setUp => $"set up by test '{setUp}'") ?? []])})"));
+        => ReportText.Listed(notApplied.Select(left =>
+                $"{left.Name} ({string.Join(", ", [.. left.Value, .. left.SetUpBy?.Select(setUp => $"set up by test '{setUp}'") ?? []])})"), "and");
 
     /// <summary>How a line quotes one or many names, each in its own quotation marks.</summary>
     private static string Quoted(IReadOnlyList<string> names)
@@ -465,7 +463,8 @@ public sealed record CtestRead
 /// <param name="Name">What is not applied: a property of the test's entry, or the command's own arguments.</param>
 /// <param name="Value">How a line shows it: names for an environment, never values; the value for the rest.</param>
 /// <param name="SetUpBy">The tests that set up each fixture <see cref="Value"/> names, where <see cref="Name"/> is a required fixture.</param>
-public sealed record NotApplied(string Name, IReadOnlyList<string> Value, IReadOnlyList<string>? SetUpBy = null);
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="LedgerDocument"/>) - <paramref name="Name"/> and <paramref name="Value"/> must be there, as every release that wrote one wrote both; <paramref name="SetUpBy"/> is left out where it is null, and read so.</remarks>
+public sealed record NotApplied([property: JsonRequired] string Name, [property: JsonRequired] IReadOnlyList<string> Value, IReadOnlyList<string>? SetUpBy = null);
 
 /// <summary>How a red control's red cases were matched to the tests ctest registers for its binary.</summary>
 public enum CtestMatched
@@ -487,7 +486,8 @@ public enum CtestMatched
 /// <param name="Test">The test's name, as ctest registers it.</param>
 /// <param name="Cases">The red cases matched to it; none where the match told none apart.</param>
 /// <param name="NotApplied">What of its entry a sweep does not apply.</param>
-public sealed record CtestTestLine(string Test, IReadOnlyList<string> Cases, IReadOnlyList<NotApplied> NotApplied);
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="LedgerDocument"/>) - each member must be there, as every release that wrote one wrote each.</remarks>
+public sealed record CtestTestLine([property: JsonRequired] string Test, [property: JsonRequired] IReadOnlyList<string> Cases, [property: JsonRequired] IReadOnlyList<NotApplied> NotApplied);
 
 /// <summary>
 /// What ctest said of a red control's binary: which of the tests it registers start it, which runs each red case, and what

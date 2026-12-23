@@ -160,14 +160,24 @@ public sealed class AnchorRegistryDocumentTests
         }
     }
 
+    /// <summary>
+    /// A document takes any changes one after another, each on the row as the changes before it left it - one added among
+    /// them - and holds what parsing its text anew after each would come to. Red where a change lands on a line another moved.
+    /// </summary>
     [Fact]
-    public void ADocument_TakesOneChange()
+    public void ADocument_TakesEveryChange_OnTheRowsAsTheOnesBeforeLeftThem()
     {
-        // Row positions are read at parse time; a second change would land on moved lines.
         var document = Parse(Registry(OpenRow, ClosedRow));
-        document.AppendRow(NewRow);
 
-        Assert.Throws<InvalidOperationException>(() => document.RemoveRow(document.Rows[0]));
+        document.RemoveRow(document.Rows[0]);
+        var added = document.AppendRow(NewRow);
+        var replaced = document.ReplaceRow(document.Rows[1], OpenRow);
+        document.RemoveRow(document.AppendRow(ClosedRow));
+        var last = document.ReplaceRow(added, ClosedRow);
+
+        Assert.Equal(Registry(OpenRow, ClosedRow), document.ToText());
+        Assert.Equal([replaced.Id, last.Id], Parse(document.ToText()).Rows.Select(row => row.Id));
+        Assert.Equal(Registry(OpenRow, OpenRow, ClosedRow), document.ToText(withTakenOut: true));
     }
 
     [Theory]

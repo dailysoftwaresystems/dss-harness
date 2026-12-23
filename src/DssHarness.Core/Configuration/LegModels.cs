@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.Configuration;
 
 /// <summary>One unit of work that receives exactly one verdict.</summary>
@@ -111,7 +113,10 @@ public sealed class TestConfig
 /// <summary>One concrete test invocation.</summary>
 public sealed class TestInvocation
 {
-    /// <summary>Test runner to invoke, such as <c>ctest</c>.</summary>
+    /// <summary>
+    /// Test runner to invoke, such as <c>ctest</c>: one word, its program's name or path, which no shell splits - its
+    /// arguments are <see cref="Args"/>.
+    /// </summary>
     public string? Runner { get; init; }
 
     /// <summary>Arguments passed to the runner.</summary>
@@ -268,7 +273,7 @@ public sealed class TestInvocation
     public List<string>? CoresEnv { get; init; }
 
     /// <summary>Environment variables for this invocation.</summary>
-    public Dictionary<string, string>? Env { get; init; }
+    public EnvironmentVariables? Env { get; init; }
 
     /// <summary>
     /// Pattern proving the runner actually ran, matched against each line of the runner's own

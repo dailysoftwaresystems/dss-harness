@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Json;
 using DssHarness.Core.Pages;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Agents.Policy;
 
@@ -24,7 +27,9 @@ namespace DssHarness.Core.Agents.Policy;
 /// <para>
 /// Every path in a deny rule is written as an absolute path, once for each root the launch has, so
 /// no rule is read against a working directory it was not meant for, and in the form Claude Code
-/// matches - a Windows path as its POSIX spelling, <c>//c/x</c> for <c>C:\x</c> - and a rule that
+/// matches - a Windows path as its POSIX spelling, <c>//c/x</c> for <c>C:\x</c> - each name the name it is in Claude
+/// Code's rule syntax (<see cref="Literal"/>) and a rule's pattern meaning there what it means to the engine
+/// (<see cref="GlobPattern.Beneath"/>); and a rule that
 /// refuses a write is an <c>Edit</c> rule, for Claude Code holds every file tool's path to its
 /// <c>Read</c> and <c>Edit</c> rules alone. Claude Code's deny rules know
 /// no exception, so a rule is not written for a root where its pattern there would cover a root the
@@ -126,9 +131,9 @@ public static class ClaudeSettings
     /// <param name="tools">Every tool the launch has, by Claude Code's own names: the engine's tool server's, and a side-task's own web tools.</param>
     /// <param name="ground">The launch's ground: its restrictions and the roots it reads and writes.</param>
     /// <param name="names">
-    /// How names compare beneath each root, as the ground gives it, where a match leaves a deny rule out: as that root's own
-    /// volume compares them (<see cref="FileSystem.PathCase.Permitting"/>). Every place denied is kept by each spelling it
-    /// is given.
+    /// How names compare beneath each root, as the ground gives it, where a match leaves a deny rule out: as each directory
+    /// that looks up a name of that root, and the root itself, finds it (<see cref="FileSystem.PathCase.Permitting"/>). Every
+    /// place denied is kept by each spelling it is given.
     /// </param>
     /// <param name="isolated">
     /// Whether the launch runs whole inside the operating system's isolation of this tool's: Claude Code's own sandbox is
@@ -209,26 +214,26 @@ public static class ClaudeSettings
         // Each place by each spelling it is given: two spellings of one place deny it twice, and two places are never taken
         // for one, whose deny would then be left out. Each root with how names compare beneath it, as its own volume says.
         var roots = ground.Roots(StringComparison.Ordinal)
-            .Select(root => (Text: root.Replace('\\', '/'), Names: names(root)))
+            .Select(root => (Text: SlashedByItsKind(root), Names: names(root)))
             .DistinctBy(root => root.Text, StringComparer.Ordinal)
             .ToList();
 
         var writable = ground.WritableRoots
-            .Select(root => root.Replace('\\', '/'))
+            .Select(SlashedByItsKind)
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
         // The places no file tool of an agent reads, whole: a search over a directory above one is
         // left without what it holds.
-        foreach (var place in ground.SlotDirectories.Concat(ground.ClaudeCodeDirectories).Select(place => place.Replace('\\', '/')).Distinct(StringComparer.Ordinal))
+        foreach (var place in ground.SlotDirectories.Concat(ground.TreeSlots).Concat(ground.Hidden.ClaudeCodeDirectories).Select(SlashedByItsKind).Distinct(StringComparer.Ordinal))
         {
             yield return $"Read({Absolute(place)}/**)";
         }
 
-        // One no reader can tell is no rule's: a launch whose ground holds one is never begun (HiddenPlace.Unplaced).
-        foreach (var place in ground.CredentialPlaces.Where(place => place.Unplaced is null).DistinctBy(place => place.Path, StringComparer.Ordinal))
+        // Placed ones alone: one no reader can tell is no rule's, and a launch whose ground holds one is never begun (HiddenGround.Refusing).
+        foreach (var place in ground.Hidden.CredentialPlaces.Concat(ground.Hidden.WindowsUser.Places).DistinctBy(place => place.Path, StringComparer.Ordinal))
         {
-            yield return place.Directory ? $"Read({Absolute(place.Path.Replace('\\', '/'))}/**)" : $"Read({Absolute(place.Path.Replace('\\', '/'))})";
+            yield return place.Directory ? $"Read({Absolute(place.Path)}/**)" : $"Read({Absolute(place.Path)})";
         }
 
         foreach (var declared in ground.Restrictions)
@@ -261,10 +266,20 @@ public static class ClaudeSettings
 
     /// <summary>
     /// One path rule as Claude Code's own, absolute once for each root, but where its pattern there would cover a root the
-    /// launch writes, as names compare beneath that root.
+    /// launch writes, as names compare beneath that root: its pattern meaning beneath each root what it means to the engine
+    /// (<see cref="GlobPattern.Beneath"/>), its literal text the characters it is (<see cref="Literal"/>).
     /// </summary>
     private static IEnumerable<string> PathDenyRules(AgentRule rule, IReadOnlyList<(string Text, StringComparison Names)> roots, IReadOnlyList<string> writable)
     {
+        // A choice and a class are written as the wildcard that takes no less: gitignore reads no choice, and a class it reads
+        // stands for no name that holds brackets. The deny is broader then, the safe side, and is weighed as it is written.
+        if (rule.PathPattern?.Broader() is not { } pattern)
+        {
+            yield break;
+        }
+
+        var beneath = pattern.Beneath(text => Literal(text, wildcards: true));
+
         foreach (var (root, comparison) in roots)
         {
             // A rule whose path would cover a root the launch writes is not written for that root:
@@ -280,13 +295,17 @@ public static class ClaudeSettings
                 {
                     // A root it writes is the root itself: only a pattern that stands for
                     // everything beneath - '**' and '**/**' - covers it whole.
-                    if (root.Equals(writeRoot, comparison) && rule.Pattern.Replace('\\', '/').Trim('/').Split('/').All(segment => segment == "**"))
+                    if (root.Equals(writeRoot, comparison) && pattern.ToString().Trim('/').Split('/').All(segment => segment == "**"))
                     {
                         coversWritable = true;
                     }
                 }
-                else if (rule.Matches(relative, comparison))
+                else if (GlobPattern.Reads(relative) && pattern.Matches(relative, comparison))
                 {
+                    // Covered as Claude Code's own rule would cover the root - names compared as beneath it - not as the
+                    // engine refuses by the rule (AgentRule.Refuses), which it does either way. A root beneath this one by a
+                    // path no pattern reads is not known covered, and the rule is written: the engine, which cannot decide
+                    // a write there, denies it too.
                     coversWritable = true;
                 }
 
@@ -303,7 +322,7 @@ public static class ClaudeSettings
 
             // Claude Code checks every file tool's path against its Read and Edit rules alone: a write is
             // refused by an Edit rule, which it holds its Write and NotebookEdit tools to as well.
-            yield return $"{(rule.Verb is AgentRuleVerb.Write ? "Edit" : "Read")}({Absolute(root)}/{rule.Pattern})";
+            yield return $"{(rule.Verb is AgentRuleVerb.Write ? "Edit" : "Read")}({Absolute(root)}/{beneath})";
         }
     }
 
@@ -311,14 +330,80 @@ public static class ClaudeSettings
     /// A directory as Claude Code's own absolute rules begin: two slashes before the path in the POSIX
     /// form Claude Code matches every path in - '//home/x/y' on Linux, the root's own leading slash one of
     /// the two, and on Windows the drive a lowercase segment of its own, its colon gone, as Claude Code
-    /// spells a Windows path before it matches one: 'C:\x\y' is '//c/x/y'.
+    /// spells a Windows path before it matches one: 'C:\x\y' is '//c/x/y' - each name written as the name it is
+    /// (<see cref="Literal"/>).
     /// </summary>
     private static string Absolute(string directory)
     {
-        var path = directory.Replace('\\', '/').TrimEnd('/');
+        var path = string.Join('/', SlashedByItsKind(directory).Split('/').Select(name => Literal(name, wildcards: false))).TrimEnd('/');
 
         return path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path.Length == 2 || path[2] == '/')
             ? $"//{char.ToLowerInvariant(path[0])}{path[2..]}"
             : path.StartsWith('/') ? "/" + path : "//" + path;
+    }
+
+    /// <summary>
+    /// <paramref name="place"/> - a root, or a place the ground names, spelled as text for the system it is a place of -
+    /// with its names parted by <c>/</c> alone: a POSIX path, which begins with <c>/</c>, as it is, a <c>\</c> in it a
+    /// character of a name; any other a Windows path, either slash in it a separator. Read from the text alone, so both are
+    /// rendered on every system.
+    /// </summary>
+    private static string SlashedByItsKind(string place) => place.StartsWith('/') ? place : SpeltPath.WindowsForward(place);
+
+    /// <summary>
+    /// The characters Claude Code's path rules give a meaning, which a name holding one escapes to be the name it is: a
+    /// wildcard, a bracket of a range, the escape itself, and the marks of a negation and of a comment, wherever the
+    /// pattern is taken to begin.
+    /// </summary>
+    private const string Meant = "\\*?[]!#";
+
+    /// <summary>
+    /// <paramref name="text"/> - a name, or a segment of a rule's pattern - as Claude Code's path rules read it, each of
+    /// its characters the character it is. Claude Code reads the path of a <c>Read</c> or <c>Edit</c> rule as a gitignore
+    /// pattern (its permissions documentation, https://code.claude.com/docs/en/permissions: "Read and Edit rules both use
+    /// gitignore pattern syntax"), and gitignore's own (https://git-scm.com/docs/gitignore) has a backslash escape any
+    /// character, one with no meaning as well; so each character of <see cref="Meant"/> is written after a backslash, and
+    /// so is each white space the text ends with, which gitignore drops from a pattern's end unless it is escaped. A line
+    /// break no gitignore pattern holds - one is read a line at a time - so it is written <c>?</c>, any one character but
+    /// a separator: the deny covers the name and every other that differs from it there alone, broader, the safe side.
+    /// Where <paramref name="wildcards"/> says so a <c>*</c> and a <c>?</c> stay the wildcards a rule's pattern spells,
+    /// which mean in gitignore what they mean to the engine (<see cref="GlobPattern"/>).
+    /// </summary>
+    /// <param name="text">The text, holding no separator.</param>
+    /// <param name="wildcards">Whether the text is a pattern's, whose <c>*</c> and <c>?</c> are wildcards.</param>
+    private static string Literal(string text, bool wildcards)
+    {
+        var ending = text.Length;
+
+        while (ending > 0 && char.IsWhiteSpace(text[ending - 1]) && text[ending - 1] is not ('\r' or '\n'))
+        {
+            ending--;
+        }
+
+        var written = new StringBuilder(text.Length);
+
+        for (var at = 0; at < text.Length; at++)
+        {
+            var character = text[at];
+
+            if (character is '\r' or '\n')
+            {
+                written.Append('?');
+            }
+            else if (wildcards && character is '*' or '?')
+            {
+                written.Append(character);
+            }
+            else if (Meant.Contains(character, StringComparison.Ordinal) || at >= ending)
+            {
+                written.Append('\\').Append(character);
+            }
+            else
+            {
+                written.Append(character);
+            }
+        }
+
+        return written.ToString();
     }
 }

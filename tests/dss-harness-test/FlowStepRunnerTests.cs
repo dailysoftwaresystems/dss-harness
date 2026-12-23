@@ -1,7 +1,9 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
@@ -19,7 +21,7 @@ using DssHarness.Core.Git;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The machine step runners of slice 20a, each over a real repository: orient's facts, the plan check and the machine's
+/// The machine step runners, each over a real repository: orient's facts, the plan check and the machine's
 /// check of a plan's work items, and create-agent's making of the agent the engine named - none, whole, part made with
 /// and without its worktree's commit, deleted, and one that only reads - and the dispatcher that serves each type it has a
 /// runner for and refuses the rest.
@@ -72,7 +74,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         => new(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.AgentService);
 
     private static FlowStepRun Run(WorkflowStep step, string repository, IReadOnlyDictionary<string, FlowValue>? read = null, FlowMadeAgent? made = null, string run = "r1", WorkflowDefinition? definition = null, string? startCommit = null)
-        => new(step, step.Name, 1, FlowValue.Missing, null, null, [], new NoEvents(), Place: new FlowRunPlace(repository, run, startCommit, definition ?? Flow), Read: read ?? new Dictionary<string, FlowValue>(), Made: made);
+        => new(step, step.Name, 1, FlowValue.Missing, null, null, [], new NoEvents(), Place: new FlowRunPlace(repository, run, startCommit, definition ?? Flow), Read: read ?? new Dictionary<string, FlowValue>(), Made: made) { Held = SpeltRun.HeldOf(new FlowRunPlace(repository, run, startCommit, definition ?? Flow)) };
 
     private sealed class NoEvents : IFlowRunEvents
     {
@@ -89,6 +91,8 @@ public sealed class FlowStepRunnerTests : IDisposable
         public void Held(IReadOnlyList<string> on, IReadOnlyList<QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 
     private static readonly WorkflowStep OrientStep = new() { Name = "orient", Type = "orient" };
@@ -247,7 +251,7 @@ public sealed class FlowStepRunnerTests : IDisposable
             context.Layout,
             new LockRequest { Host = HostId.Local.ToString(), Tree = harness.RunLock.Key(HostId.Local.ToString(), repository.Path), Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "build" },
             Token);
-        await using var handle = held.Handle!;
+        await using var handle = HeldLock.Of(held);
 
         var head = (await harness.RunGitAsync(repository.Path, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
         var fromRemote = await Orient(harness).RunAsync(Run(OrientStep, repository.Path), Token);
@@ -270,6 +274,87 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal("""[{"run":"r9","agent":"a4"}]""", output["openAgents"]!.ToJsonString());
         Assert.Contains("running 'build'", (string?)output["inFlight"]![0], StringComparison.Ordinal);
         Assert.Equal("release", (string?)fromPullRequest.Output!["baseBranch"]);
+    }
+
+    /// <summary>
+    /// Orient reads the listed worktrees once, by the run whose agent each is, and each run takes its own by its name: the
+    /// open agents it says of every run cost the runs and the worktrees, never their product - each listed worktree handed
+    /// to it once, however many runs there are. Red where each run reads every listed worktree again
+    /// (OrientRunner's open agents through OrchestrationRules.OpenAgents over the whole listing).
+    /// </summary>
+    [Fact]
+    public async Task Orient_ReadsTheListedWorktreesOnce_HoweverManyRuns()
+    {
+        var (harness, repository) = await RepositoryAsync();
+        using var disposed = repository;
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var runs = new[] { "r1", "r2", "r3" };
+
+        foreach (var name in runs)
+        {
+            var layout = OrchestratorLayout.Of(context.Layout, name);
+            harness.FileSystem.CreateDirectory(layout.Directory);
+            harness.OrchestrationStore.WriteOrchestrator(layout, new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = name, Model = "flow-engine", Parallel = 2, CreatedAt = DateTimeOffset.UnixEpoch });
+        }
+
+        var listed = new CountedList<WorktreeListing>([
+            new WorktreeListing("plain", null),
+            .. runs.SelectMany(name => new[] { new WorktreeListing(WorktreeAddress.Nested(name, "b").Name, null), new WorktreeListing(WorktreeAddress.Nested(name, "a").Name, null) }),
+        ]);
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.ListAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyList<WorktreeListing>>(listed));
+        var orient = new OrientRunner(harness.ContextLoader, harness.Platform, harness.GitClient, harness.FileSystem, harness.OrchestrationStore, worktrees, harness.RunLock, new TreeHolders(harness.RunLock, harness.Slots, harness.Identity));
+
+        var result = await orient.RunAsync(Run(OrientStep, repository.Path), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal(
+            """[{"run":"r1","agent":"a"},{"run":"r1","agent":"b"},{"run":"r2","agent":"a"},{"run":"r2","agent":"b"},{"run":"r3","agent":"a"},{"run":"r3","agent":"b"}]""",
+            result.Output!["openAgents"]!.ToJsonString());
+        Assert.Equal(listed.Count, listed.Handed);
+    }
+
+    /// <summary>
+    /// Orient over another run that delete-orchestrator removes - in its own order, the run's record and then the mark beside
+    /// it last - between the look
+    /// at that run's agents' directory and the listing of it passes the run over and passes: the other run reads as gone
+    /// from the moment its deletion begins, its agents read held to it, so its open agents are left out and every other
+    /// run's are said - never another run's removal failing this run's step. Red where orient reads each run's agents bare
+    /// (OrientRunner's open agents through OrchestrationStore.Agents, not held by OrchestrationStore.RecordsOfTheRun), or
+    /// where the deletion puts down no mark before it removes the run (OrchestrationStore.MarkDeleting): the file system's
+    /// failure is raised past the step.
+    /// </summary>
+    [Fact]
+    public async Task Orient_OverAnotherRunBeingDeleted_PassesItOver_AndPasses()
+    {
+        var (harness, repository) = await RepositoryAsync();
+        using var disposed = repository;
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var runs = new[] { "r1", "r2", "r3" };
+
+        foreach (var name in runs)
+        {
+            var layout = OrchestratorLayout.Of(context.Layout, name);
+            harness.FileSystem.CreateDirectory(layout.AgentsDirectory);
+            harness.OrchestrationStore.WriteOrchestrator(layout, new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = name, Model = "flow-engine", Parallel = 2, CreatedAt = DateTimeOffset.UnixEpoch });
+        }
+
+        // delete-orchestrator r2, run as orient has looked at r2's agents, stopped at r2's record, removed last but the mark beside it.
+        var r2 = OrchestratorLayout.Of(context.Layout, "r2");
+        var held = new UndeletableFile(harness.FileSystem, r2.RecordFile);
+        var deleting = new OrchestratorService(harness.ContextLoader, harness.GitClient, held, harness.Platform, harness.Output, harness.WorktreeService, harness.HostCopies, new OrchestrationStore(held, harness.Output), harness.OrchestrationLog, harness.ChildSessions, harness.Identity, TimeProvider.System);
+        var files = new AfterTheLookAt(harness.FileSystem, r2.AgentsDirectory, () =>
+            Assert.Equal(HarnessExit.Incomplete, deleting.DeleteAsync(repository.Path, "r2", deleteEvidence: false, Token).GetAwaiter().GetResult().ExitCode));
+        IReadOnlyList<WorktreeListing> listed = [.. runs.Select(name => new WorktreeListing(WorktreeAddress.Nested(name, "a").Name, null))];
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.ListAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(listed));
+        var orient = new OrientRunner(harness.ContextLoader, harness.Platform, harness.GitClient, files, new OrchestrationStore(files, harness.Output), worktrees, harness.RunLock, new TreeHolders(harness.RunLock, harness.Slots, harness.Identity));
+
+        var result = await orient.RunAsync(Run(OrientStep, repository.Path), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal("""[{"run":"r1","agent":"a"},{"run":"r3","agent":"a"}]""", result.Output!["openAgents"]!.ToJsonString());
+        Assert.Equal([r2.RecordFile, r2.DeletionMarkFile], Directory.EnumerateFileSystemEntries(r2.Directory).Order(StringComparer.Ordinal));
     }
 
     /// <summary>Orient on a detached HEAD fails, refused, saying a run commits on a branch.</summary>
@@ -312,7 +397,10 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal("""[{"run":"r9","agent":"a6"}]""", output["openAgents"]!.ToJsonString());
     }
 
-    /// <summary>Orient fails where the branch names no commit yet, refused, and where who holds the main tree cannot be read.</summary>
+    /// <summary>
+    /// Orient fails where the branch names no commit yet, refused, and where who holds the main tree cannot be read, in the
+    /// code the lock's own refusal carries (13), never as the step's work failing (20).
+    /// </summary>
     [Fact]
     public async Task Orient_OnABranchWithNoCommit_OrALockItCannotRead_Fails()
     {
@@ -324,7 +412,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         var unread = await Orient(harness).RunAsync(Run(OrientStep, repository.Path), Token);
 
         Assert.False(unread.Passed);
-        Assert.Equal(HarnessExit.CommandFailed, unread.Exit);
+        Assert.Equal(HarnessExit.Refused, unread.Exit);
         Assert.StartsWith("who holds the main tree could not be read: ", unread.Error, StringComparison.Ordinal);
 
         File.Delete(lockFile);
@@ -337,17 +425,114 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal("the main checkout's branch 'fresh' names no commit yet, and a run starts from one: commit first", unborn.Error);
     }
 
+    /// <summary>
+    /// Orient over a lock that reads, one of whose entries names a tree on this machine whose way the disk would not give, ends as
+    /// a result of the step - in the code that failure carries, its own words in the one wording of what the reading of who
+    /// holds met: a file failure 16, a place past which the walk cannot see refused 13 in its refusal's words and remedy, the
+    /// place carried on the result - never raised out of the step, nor gone on past as if nobody held the main tree. Red where
+    /// the reading of who holds raises it (TreeHolders.Read), orient leaves it unread (OrientRunner, TreeHeld.Failed), or drops
+    /// the place, ending in a code read off the stop rather than through the one factory that carries it (KnownCauses.PartWayOf.Outcome).
+    /// </summary>
+    /// <param name="place">Whether the walk cannot see past a place on the way, rather than the disk would not give it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Orient_OverAnEntryWhoseTreeCannotBeKeyed_EndsInThatFailuresCode_AsItsResult(bool place)
+    {
+        var (harness, repository) = await RepositoryAsync();
+        var other = new TempDirectory();
+        _made.Add(other);
+        var elsewhere = other.Path;
+        await using var held = HeldLock.Of(await harness.RunLock.TryAcquireAsync(
+            new HarnessLayout(repository.Path, repository.Path),
+            new LockRequest { Host = "local", Tree = elsewhere, Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "test" },
+            Token));
+        IFileSystem walk = place ? new RunLockTests.WalkUnplaced(harness.FileSystem, elsewhere) : new RunLockTests.WalkFails(harness.FileSystem, elsewhere);
+        var runLock = new RunLock(walk, harness.Output, harness.Identity, harness.HostCopyRecord);
+        var orient = new OrientRunner(
+            harness.ContextLoader, harness.Platform, harness.GitClient, harness.FileSystem, harness.OrchestrationStore, harness.WorktreeService, runLock, new TreeHolders(runLock, harness.Slots, harness.Identity));
+        var words = place
+            ? KnownCauses.Refusal(Assert.Throws<UntoldPathException>(() => walk.ResolveLinks(elsewhere))).Message.TrimEnd('.')
+            : $"The run lock keys '{elsewhere}' by where it leads, and that cannot be told: {RunLockTests.WalkFails.Why} Until it can be, a run holding it by "
+                + "another spelling cannot be told from none";
+
+        var ended = await orient.RunAsync(Run(OrientStep, repository.Path), Token);
+
+        Assert.False(ended.Passed);
+        Assert.Equal(place ? HarnessExit.Refused : HarnessExit.FileFailed, ended.Exit);
+        Assert.Equal($"who holds the main tree could not be told: {words}", ended.Error);
+        Assert.Equal(place ? elsewhere : null, ended.Untold?.Path);
+    }
+
     /// <summary>A step of a run held in memory alone has no repository to work in: the runner refuses it as the engine's fault.</summary>
     [Fact]
     public async Task AStepOfARunHeldInMemory_IsRefused()
     {
         var harness = new HarnessFactory();
-        var run = new FlowStepRun(OrientStep, "orient", 1, FlowValue.Missing, null, null, [], new NoEvents());
+        var run = new FlowStepRun(OrientStep, "orient", 1, FlowValue.Missing, null, null, [], new NoEvents()) { Held = SpeltRun.HeldAmong(OrchestrationKit.Spelt) };
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => Orient(harness).RunAsync(run, Token));
 
         Assert.Equal(HarnessExit.InternalError, refused.ExitCode);
         Assert.Equal("'orient' is a orient step of a run held in memory alone, which has no repository for it to work in", refused.Message);
+    }
+
+    /// <summary>
+    /// A check whose read the answer does not decide is never run at the answer: its runner is not asked, on no part of what
+    /// it would read, and it finds nothing wrong there, while one the answer decides beside it is asked and what it finds is
+    /// handed back. Red where an undecided check is judged on what the run alone read for it.
+    /// </summary>
+    [Fact]
+    public async Task ACheckTheAnswerDoesNotDecide_IsNeverRunAtTheAnswer()
+    {
+        var harness = new HarnessFactory();
+        var judge = new Judge();
+        Func<JsonNode, Task<IReadOnlyList<string>>>? corrections = null;
+        var runners = new FlowStepRunners([new Reasoner(run => corrections = run.AnswerCorrections), judge], harness.GraphSyncs);
+
+        FlowAnswerCheck Check(string name, Func<JsonNode, FlowValue?> items)
+            => new(Run(new WorkflowStep { Name = name, Type = "validate-plan" }, "/repo") with { Place = null }, [new FlowAnswerRead("items", items)]);
+
+        var asked = Run(new WorkflowStep { Name = "plan", Type = "reason" }, "/repo") with
+        {
+            Place = null,
+            AnswerChecks = [Check("undecided", _ => null), Check("decided", output => FlowValue.Of(output["items"]))],
+        };
+
+        Assert.True((await runners.RunAsync(asked, Token)).Passed);
+        Assert.NotNull(corrections);
+        Assert.Equal(["decided is wrong"], await corrections(JsonNode.Parse("""{"items":[]}""")!));
+        Assert.Equal(["decided"], judge.Asked);
+    }
+
+    /// <summary>Runs a reason step by handing its run to the test.</summary>
+    private sealed class Reasoner(Action<FlowStepRun> asked) : IFlowStepTypeRunner
+    {
+        public string Type => "reason";
+
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+        {
+            asked(run);
+            return Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        }
+    }
+
+    /// <summary>A check of an answer that finds one thing wrong with each, keeping which it was asked.</summary>
+    private sealed class Judge : IFlowStepTypeRunner, IFlowAnswerCheckRunner
+    {
+        public string Type => "validate-plan";
+
+        /// <summary>The checks asked at an answer, in order.</summary>
+        public List<string> Asked { get; } = [];
+
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+            => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+        public Task<IReadOnlyList<string>> AnswerProblemsAsync(FlowStepRun check, CancellationToken cancellationToken)
+        {
+            Asked.Add(check.Step.Name);
+            return Task.FromResult<IReadOnlyList<string>>([$"{check.Step.Name} is wrong"]);
+        }
     }
 
     /// <summary>The dispatcher serves each type by its runner and refuses one no runner serves; the tool registers a runner for each type it serves, and none other.</summary>
@@ -487,7 +672,7 @@ public sealed class FlowStepRunnerTests : IDisposable
 
     /// <summary>
     /// A sync the engine makes of its own that fails never fails its step: it is a line of the sync log saying why, and a
-    /// warning - and where the run has no graph, none is tried.
+    /// warning, each saying what failed alone, never that nothing was changed - and where the run has no graph, none is tried.
     /// </summary>
     [Fact]
     public async Task AnEngineSyncThatFails_IsSaid_AndItsStepGoesOn()
@@ -498,7 +683,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         var graph = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
         var output = Substitute.For<IHarnessOutput>();
         graph.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(new HarnessException(HarnessExit.ToolMissing, "git did not answer.")));
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(new HarnessException(HarnessExit.ToolMissing, "git did not answer. Nothing was changed.") { Cause = "git did not answer." }));
         var syncs = new FlowGraphSyncs(graph, kit.Harness.OrchestrationStore, new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
 
         await syncs.AtStartAsync(Reason(kit, null), Token);
@@ -506,18 +691,58 @@ public sealed class FlowStepRunnerTests : IDisposable
         _ = await graph.DidNotReceive().SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>());
 
         await kit.Harness.CodebaseGraph.SyncAsync(GraphRequest(kit), Token);
-        await syncs.AtStartAsync(Reason(kit, null), Token);
+        await syncs.AtStartAsync(Reason(kit, null).ByKey(), Token);
 
         var line = JsonNode.Parse(File.ReadLines(kit.Layout.GraphSyncFile).Last())!;
 
+        // The log and the warning name the step the sync was made for by its spelling, though the run holds it by its key.
         Assert.Equal(("base", "think:start", "git did not answer."), ((string?)line["view"], (string?)line["why"], (string?)line["failed"]));
-        output.Received(1).Warn("reason", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): git did not answer. The step goes on; the next sync of that view brings it up to date.");
+        Assert.Empty(line["owed"]!.AsArray());
+        output.Received(1).Warn("reason", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): git did not answer. The step goes on; the next sync of that view brings it up to date.{EveryTestInDoubt}");
+    }
+
+    /// <summary>
+    /// A sync of an agent's view whose worktree is reached through a link - one put at the tree's own name during the run -
+    /// reads nothing of the tree: it is a line of the sync log saying why, naming the link, and a warning that the view was
+    /// not synced, its step going on; no view of the agent is made, and what the link leads to is as it was. Red where the
+    /// sync reads the tree past the link, or ends its step.
+    /// </summary>
+    [Fact]
+    public async Task ASyncOfAViewWhoseTreeIsReachedThroughALink_SaysItWasNotRead_AndItsStepGoesOn()
+    {
+        var temp = new TempDirectory();
+        _made.Add(temp);
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        await kit.Harness.CodebaseGraph.SyncAsync(GraphRequest(kit), Token);
+        var output = Substitute.For<IHarnessOutput>();
+        var syncs = new FlowGraphSyncs(kit.Harness.CodebaseGraph, kit.Harness.OrchestrationStore, new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
+        var target = elsewhere.Combine("tree");
+        Directory.Move(worktree, target);
+        var work = Path.Combine(target, "work.txt");
+        File.WriteAllText(work, "a week of work\n");
+        TestLinks.DirectoryLink(worktree, target);
+        var link = $"No step works in or reads the worktree of agent 'ag' of '{OrchestrationKit.Orchestrator}', '{worktree}': it is a link to "
+            + $"'{kit.Harness.FileSystem.ResolveLinks(worktree)}', and a worktree is never reached through one.";
+
+        await syncs.AtStartAsync(Reason(kit, "ag"), Token);
+
+        var line = JsonNode.Parse(File.ReadLines(kit.Layout.GraphSyncFile).Last())!;
+
+        Assert.Equal(("ag", "think:start", link), ((string?)line["view"], (string?)line["why"], (string?)line["failed"]));
+        Assert.Empty(line["owed"]!.AsArray());
+        output.Received(1).Warn("reason", $"the codebase graph's view 'ag' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): {link} The step goes on; the next sync of that view brings it up to date.{EveryTestInDoubt}");
+        Assert.False(File.Exists(kit.Layout.GraphViewFile("ag")));
+        Assert.Equal("a week of work\n", File.ReadAllText(work));
+        TestLinks.RemoveDirectoryLink(worktree);
     }
 
     /// <summary>
     /// Whatever fails in a sync the engine makes of its own but a stop - a defect of the graph's as much as git - is said
-    /// and never fails its step, and a stop stops it; a reason step whose repository does not read where it starts is said
-    /// with no line, its step left to find that out as its runner does.
+    /// and never fails its step, a stop stops it, and memory that ran out ends it, for no step goes on after that; a reason step whose repository does not read where it starts, or where
+    /// its reader's tree is readied, is said with no line - so no answer holds in doubt what the view owes, as it says - its
+    /// step left to find that out as its runner does.
     /// </summary>
     [Fact]
     public async Task AnEngineSyncThatFailsAnyWayButAStop_IsSaid_AndAStopStopsIt()
@@ -534,23 +759,88 @@ public sealed class FlowStepRunnerTests : IDisposable
 
         await syncs.AtStartAsync(Reason(kit, null), Token);
 
-        output.Received(1).Warn("reason", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): a defect of the graph's. The step goes on; the next sync of that view brings it up to date.");
+        output.Received(1).Warn("reason", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): a defect of the graph's. The step goes on; the next sync of that view brings it up to date.{EveryTestInDoubt}");
 
         graph.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(new OperationCanceledException()));
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(new OperationCanceledException(new CancellationToken(canceled: true))));
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => syncs.AtStartAsync(Reason(kit, null), Token));
+
+        graph.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(new OutOfMemoryException()));
+
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => syncs.AtStartAsync(Reason(kit, null), Token));
 
         var lines = File.ReadAllLines(kit.Layout.GraphSyncFile).Length;
         var nowhere = Reason(kit, null) with { Place = new FlowRunPlace(Path.Combine(temp.Path, "gone"), OrchestrationKit.Orchestrator, null, Flow) };
 
         await syncs.AtStartAsync(nowhere, Token);
+        await syncs.ReadiedAsync(nowhere, "reader", Token);
 
-        output.Received(1).Warn("reason", Arg.Is<string>(text => text.StartsWith($"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): ", StringComparison.Ordinal)
-            && text.EndsWith("The step goes on; the next sync of that view brings it up to date.", StringComparison.Ordinal)
-            && !text.Contains("a defect", StringComparison.Ordinal)));
+        foreach (var view in new[] { "base", "reader" })
+        {
+            output.Received(1).Warn("reason", Arg.Is<string>(text => text.StartsWith($"the codebase graph's view '{view}' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): ", StringComparison.Ordinal)
+                && text.EndsWith("The step goes on; the next sync of that view brings it up to date. No line of the graph's sync log says what it owes, so no answer of the tests changes affect takes that as changed.", StringComparison.Ordinal)
+                && !text.Contains("a defect", StringComparison.Ordinal)));
+        }
+
         Assert.Equal(lines, File.ReadAllLines(kit.Layout.GraphSyncFile).Length);
     }
+
+    /// <summary>
+    /// A sync of a view the engine makes of its own that fails leaves the view owing what it was to take, as a sync after an
+    /// agent's write that fails does: its whole tree for a whole sync - at a step's start, of a reader's readied tree, of a
+    /// worktree a refresh or a rebase moved - and the files a check was given; so every answer of the tests changes affect
+    /// over that view holds them in doubt until a sync of it takes them, the whole tree only a whole one. Red with a failed
+    /// step-start sync owing nothing.
+    /// </summary>
+    [Fact]
+    public async Task AnEngineSyncOfAViewThatFails_LeavesItOwingWhatItWasToTake_UntilAWholeSyncGoesThrough()
+    {
+        var temp = new TempDirectory();
+        _made.Add(temp);
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await kit.CreateAgentAsync("ag");
+        await kit.CreateReadingAgentAsync("reader");
+        await kit.Harness.CodebaseGraph.SyncAsync(GraphRequest(kit), Token);
+        await kit.Harness.GraphSyncs.AtStartAsync(Reason(kit, "ag"), Token);
+        var failure = new HarnessException(HarnessExit.ToolMissing, "git did not answer.");
+        var graph = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
+        graph.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(failure));
+        graph.CheckAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphChecked>(failure));
+        var output = Substitute.For<IHarnessOutput>();
+        var syncs = new FlowGraphSyncs(graph, kit.Harness.OrchestrationStore, new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        var place = new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Flow);
+        DssHarness.Core.Codebase.CodeGraphOwed[] whole = [new(null, "git did not answer.")];
+
+        IReadOnlyList<DssHarness.Core.Codebase.CodeGraphOwed> Owed(string view)
+            => DssHarness.Core.Codebase.CodeGraphSyncLine.OwedOf(kit.Harness.OrchestrationStore.ReadGraphSyncs(kit.Layout), view);
+
+        await syncs.AtStartAsync(Reason(kit, null), Token);
+
+        Assert.Equal(whole, Owed("base"));
+        output.Received(1).Warn("reason", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:start): git did not answer. The step goes on; the next sync of that view brings it up to date.{EveryTestInDoubt}");
+
+        // A whole sync of the view that goes through takes every place it owed.
+        await kit.Harness.CodebaseGraph.SyncAsync(GraphRequest(kit), Token);
+
+        Assert.Empty(Owed("base"));
+
+        _ = await syncs.DeclarationsAsync(Reason(kit, null), place, context, ["a.txt"], Token);
+        await syncs.ReadiedAsync(Reason(kit, "reader"), "reader", Token);
+        await syncs.AfterMoveAsync(Reason(kit, "ag"), place, context, "ag", Token);
+
+        Assert.Equal([new DssHarness.Core.Codebase.CodeGraphOwed("a.txt", "git did not answer.")], Owed("base"));
+        Assert.Equal(whole, Owed("reader"));
+        Assert.Equal(whole, Owed("ag"));
+        output.Received(1).Warn("reason", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (think:reason): git did not answer. The step goes on; its red legs' places are said with no declaration, and the next check of that view asks again. Every answer of the tests changes affect over it takes each place it was to take as changed until a sync of it takes that place - by its path, or whole - or a check of it looks at the file there.");
+    }
+
+    /// <summary>What the warning of a failed whole sync of a view says is held in doubt meanwhile.</summary>
+    private const string EveryTestInDoubt = " Until a whole sync of it goes through, every answer of the tests changes affect over it runs every test.";
 
     /// <summary>A reason step <c>think</c> of the kit's run, working in <paramref name="worksIn"/>.</summary>
     private static FlowStepRun Reason(OrchestrationKit kit, string? worksIn)
@@ -565,7 +855,10 @@ public sealed class FlowStepRunnerTests : IDisposable
             new NoEvents(),
             Place: new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Flow),
             Read: new Dictionary<string, FlowValue>(),
-            WorksIn: worksIn);
+            WorksIn: worksIn)
+        {
+            Held = SpeltRun.HeldOf(new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Flow)),
+        };
 
     /// <summary>A whole sync of the base of the kit's run.</summary>
     private static DssHarness.Core.Codebase.CodebaseGraphSync GraphRequest(OrchestrationKit kit)
@@ -763,11 +1056,11 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.True(anUpdate.Passed, anUpdate.Error);
         Assert.True((bool)anUpdate.Output!["ok"]!, string.Join("; ", anUpdate.Output["problems"]!.AsArray().Select(problem => problem!.GetValue<string>())));
 
-        var notPieces = await runner.RunAsync(Run(step, repository.Path, new Dictionary<string, FlowValue> { ["items"] = items, ["scope"] = FlowValue.Of("added") }), Token);
+        var notPieces = await runner.RunAsync(Run(step, repository.Path, new Dictionary<string, FlowValue> { ["items"] = items, ["scope"] = FlowValue.Of("added") }).ByKey(), Token);
         Assert.Equal(HarnessExit.ConfigInvalid, notPieces.Exit);
         Assert.Equal("'check' is given the pieces of a plan update its scope yields, and it yields no list", notPieces.Error);
 
-        var notAList = await runner.RunAsync(Run(step, repository.Path, new Dictionary<string, FlowValue> { ["items"] = FlowValue.Of("one") }), Token);
+        var notAList = await runner.RunAsync(Run(step, repository.Path, new Dictionary<string, FlowValue> { ["items"] = FlowValue.Of("one") }).ByKey(), Token);
         Assert.Equal(HarnessExit.ConfigInvalid, notAList.Exit);
         Assert.Equal("'check' checks the work items its items yields, and it yields no list", notAList.Error);
     }
@@ -1604,6 +1897,53 @@ public sealed class FlowStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// The pieces of an update are checked in work linear in how many items they place: each item's owned paths weighed
+    /// against every other's at once, by the tree of their names (<see cref="GlobMeetings"/>), each piece's item found among
+    /// the plan's in one look, and each item of the round it joins found among the names the pieces change in one look - 20,
+    /// 40 and 60 items, each owning its own directory, every one placed by a piece, added and then changed in a round of them
+    /// all. Red where every two items' paths are matched against each other, a look through every pair; where a piece's item
+    /// is looked for through the plan's list, each read of which is counted (PlanValidator.CheckPieces, Work.Looked); and
+    /// where a round item's name is looked for through the names the pieces change (FlowNames.All), not asked of them. The
+    /// definition's places, read once a definition (FlowScope.Of), are read before the count.
+    /// </summary>
+    [Fact]
+    public async Task ThePiecesOfAnUpdate_AreCheckedInWorkLinearInTheItemsTheyPlace()
+    {
+        var (harness, repository) = await RepositoryAsync();
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var startTree = await harness.StartTreeAsync(repository.Path, Token);
+        var validator = Validator(harness);
+
+        // The definition's places are read once a definition and kept (FlowScope.Of), whatever the items: read before the
+        // count, so the first size counted is not alone in paying for them.
+        _ = FlowScope.Of(Flow);
+
+        LinearWork.Holds(
+            size =>
+            {
+                JsonNode?[] items = [.. Enumerable.Range(0, size).Select(at => (JsonNode?)Item($"item{at}", $"src/item{at}/**"))];
+                JsonNode?[] pieces = [.. items.Select(item => (JsonNode?)Piece("added", (JsonObject)item!.DeepClone()))];
+
+                return () => Assert.Empty(validator.CheckPieces(pieces, items, null, FlowNames.None, context, "r1", Flow, startTree, out _));
+            },
+            20,
+            "the items an update places");
+
+        LinearWork.Holds(
+            size =>
+            {
+                JsonNode?[] round = [.. Enumerable.Range(0, size).Select(at => (JsonNode?)Item($"item{at}", $"src/item{at}/**"))];
+                JsonNode?[] items = [.. round.Select(item => item!.DeepClone())];
+                JsonNode?[] pieces = [.. items.Select(item => (JsonNode?)Piece("changed", (JsonObject)item!.DeepClone()))];
+                var known = FlowNames.Of([.. Enumerable.Range(0, size).Select(at => $"item{at}")]);
+
+                return () => Assert.Empty(validator.CheckPieces(pieces, items, round, known, context, "r1", Flow, startTree, out _));
+            },
+            20,
+            "the items an update changes in the round it joins");
+    }
+
+    /// <summary>
     /// The items an update places are checked with those of the round it joins, as one list: an item that owns a file
     /// an item of the round owns, built or not, is a problem of the updated plan - and where the run has no round yet,
     /// the pieces are checked among themselves.
@@ -1844,7 +2184,7 @@ public sealed class FlowStepRunnerTests : IDisposable
             Token);
         FlowStepResult refused;
 
-        await using (attempt.Handle ?? throw new InvalidOperationException($"the test could not hold the main tree: {attempt.HeldBy}"))
+        await using (HeldLock.Of(attempt))
         {
             refused = await Create(harness).RunAsync(run, Token);
         }
@@ -1873,6 +2213,65 @@ public sealed class FlowStepRunnerTests : IDisposable
 
         Assert.True(finished.Passed, finished.Error);
         Assert.NotNull(harness.OrchestrationStore.ReadSeed(layout, "a1"));
+    }
+
+    /// <summary>
+    /// A step handed what the workarounds a run built leave open files each as the made agent's own, its fold putting it in the
+    /// registry with the solution as what remains, and says the id each is filed under; run again, it files none twice. One of
+    /// a title a registry holds already is that one, with what the run knows added. Red where an issue is lost, filed twice, or
+    /// refused for being there; one closed is opened again, under its own id.
+    /// </summary>
+    [Fact]
+    public async Task CreateAgent_FilesTheIssuesItIsHanded_AsTheMadeAgentsOwn()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        kit.Harness.WriteConfig(kit.Main, new HarnessConfig { Worktrees = OrchestrationKit.Settings, Anchors = new AnchorSettings { CitationRoots = ["src"] } });
+        var issues = new FlowIssues(kit.Harness.OrchestrationStore, kit.Harness.AnchorRegistryService, kit.Harness.FileSystem);
+        var runner = new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.FileSystem, issues);
+        var issue = new FlowIssueToFile("triage", "Parser drops last line", "A file with no line break at its end loses its last line", "Read the rest of the buffer as a line", "P2", ["src/Parser.cs"]);
+
+        async Task<string> FiledByAsync(string agent, FlowIssueToFile filed)
+        {
+            var run = Run(CreateStep, kit.Main, made: new FlowMadeAgent(agent, "model-b"), run: "o1") with { ToFile = [filed] };
+            var ended = await runner.RunAsync(run, Token);
+            Assert.True(ended.Passed, ended.Error);
+            var again = await runner.RunAsync(run, Token);
+            Assert.True(again.Passed, again.Error);
+            Assert.Equal(ended.Output!.ToJsonString(), again.Output!.ToJsonString());
+            Assert.True((await kit.FoldAsync(agent, apply: true)).Succeeded);
+
+            return ended.Output!.ToJsonString();
+        }
+
+        Assert.Equal("""{"agent":"ag","filed":[{"issue":"triage","id":"D-PARSER-DROPS-LAST-LINE"}]}""", await FiledByAsync("ag", issue));
+        Assert.Equal("""{"agent":"ah","filed":[{"issue":"triage","id":"D-PARSER-DROPS-LAST-LINE"}]}""", await FiledByAsync("ah", issue with { Solution = "Keep the count of bytes read" }));
+
+        var row = await RowAsync();
+        Assert.Equal("P2", row.Priority);
+        Assert.Contains("Read the rest of the buffer as a line.", row.ClosingWork, StringComparison.Ordinal);
+        Assert.Contains("Keep the count of bytes read.", row.ClosingWork, StringComparison.Ordinal);
+
+        // One the door refuses - an issue its words name gone since it was judged - ends the step refused.
+        var refused = await runner.RunAsync(
+            Run(CreateStep, kit.Main, made: new FlowMadeAgent("ag", "model-b"), run: "o1") with { ToFile = [issue with { Title = "Another thing entirely", Solution = "Close D-NOT-THERE first" }] },
+            Token);
+        Assert.Equal((false, HarnessExit.Refused), (refused.Passed, refused.Exit));
+        Assert.Contains("D-NOT-THERE", refused.Error, StringComparison.Ordinal);
+
+        // Closed since, it is opened again rather than filed under another name.
+        var worktree = await kit.CreateAgentAsync("ai");
+        var closer = issues.Of(await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), kit.Layout, "ai", worktree)!;
+        var closed = await closer.CloseAsync("D-PARSER-DROPS-LAST-LINE", "The last line is read", "ParserTests.TheLastLine_IsRead, red before", Token);
+        Assert.True(closed.Ok, closed.Text);
+        Assert.True((await kit.FoldAsync("ai", apply: true)).Succeeded);
+        Assert.True(AnchorStatus.IsClosed((await RowAsync()).Status));
+
+        Assert.Equal("""{"agent":"aj","filed":[{"issue":"triage","id":"D-PARSER-DROPS-LAST-LINE"}]}""", await FiledByAsync("aj", issue));
+        Assert.False(AnchorStatus.IsClosed((await RowAsync()).Status));
+
+        async Task<AnchorRow> RowAsync()
+            => Assert.Single(Assert.Single((await kit.Harness.AnchorRegistryService.ReadAsync(kit.Main, ["D-PARSER-DROPS-LAST-LINE"], AnchorScope.All, Token)).Results).Matches).Row;
     }
 
     /// <summary>

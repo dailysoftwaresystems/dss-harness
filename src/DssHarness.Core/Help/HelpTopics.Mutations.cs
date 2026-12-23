@@ -141,7 +141,8 @@ public static partial class HelpTopics
             + "sync withholds from every copy of the tree - one sync.neverTransfer, sync.exclude or worktrees.root "
             + "covers, or git ignores - as the registry itself is refused where git ignores it; and a "
             + "before-text, a control's before-text or a diagnostic holding nothing, which would match everywhere, or be said "
-            + "by every run. Rows R, X, I, F and T are refused, each naming what "
+            + "by every run. A cited text the disk would not give, or a text directory it would not list, ends it in the code of a "
+            + $"file failure the harness met ({HarnessExit.FileFailed}), never among the registry's problems. Rows R, X, I, F and T are refused, each naming what "
             + "took its place: the leg's own tree, project and variant (R); sync's exclusions (X); the variant's configure "
             + "(I); the dependency sources the leg's own build fetched, read from its CMake cache (F); and ninja's records of "
             + "every object that depends on a site (T).");
@@ -213,8 +214,9 @@ public static partial class HelpTopics
             + "one that runs fewer says how many of those it wanted, and what keeps each of the rest out. A worker is claimed while a sweep uses it, in <worker>.claim.json beside it in "
             + $"{HarnessLayout.MutationsDirectoryName}, and "
             + "a claim whose sweep died is released and said. Workers an earlier sweep left beyond the count workers allows "
-            + "are removed before the sweep plans, so lowering it frees their room, and a directory under a worker's name "
-            + "that no sync made is said and left.");
+            + "are removed before the sweep plans, with what a removal that stopped part way left aside of any, so lowering it "
+            + "frees their room; one a sweep or a run still running holds, or whose claim or lock does not say, and a "
+            + "directory under a worker's name that no sync made are said and left.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -222,7 +224,7 @@ public static partial class HelpTopics
             + "those of a variant no leg of that host and tree builds any more. delete-worktree and delete-agent "
             + "remove the workers kept in the worktree first, here and in each host's copy of it; a worker a "
             + "sweep still running holds keeps its worktree, or its host's copy, until the sweep has ended, and one that "
-            + "cannot be removed keeps it as a failure until that is put right - or --force "
+            + "cannot be removed keeps it, in the code of what left it so, until that is put right - or --force "
             + "deletes the worktree with that worker in it. A directory there under a worker's name that no sync made goes "
             + "with the worktree, or the host's copy, as everything else in it does, and is said. No copy of a tree carries "
             + "its workers, and a sync into a host's "
@@ -265,7 +267,11 @@ public static partial class HelpTopics
             builder,
             "Whatever fails is kept to what it failed in. A worker that cannot be made is retired alone, saying why, and "
             + "the other workers drive every arm. An arm whose driving ends in a failure is given the verdict that "
-            + "failure comes to - poisoned where nobody named it - and a binary whose control cannot be built and run stops "
+            + "failure comes to - file-failed for a full disk, a denied path or another failure of a file the harness met, in "
+            + "its own words, and for the harness's own memory running out; failed for a link the worker's own builds put on the way to a site or a text it reads, its "
+            + "worker driving the next arm either way, but poisoned for one met writing a site, which putting the site back "
+            + "meets again, its worker retired; "
+            + "poisoned where nobody named it - and a binary whose control cannot be built and run stops "
             + "its own arms and no other. Once its machine does not admit one arm, the sweep asks it for no other: every "
             + "arm left is not-admitted at once, naming the arm refused, rather than each waiting as long again.");
         builder.AppendLine();
@@ -284,7 +290,7 @@ public static partial class HelpTopics
             builder,
             "A sweep of a leg takes a lock of its own, keyed by its workers: it refuses another sweep of the leg's variant, "
             + "refused-locked, and never holds off a build, test or sync of the leg. --force-lock takes it, and a worker "
-            + "another live sweep claims.");
+            + "another live sweep claims, where each stood as the command began.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -415,7 +421,7 @@ public static partial class HelpTopics
             + "be swept is said once, above the rows, and never refused; a record that "
             + $"cannot be read is said as a warning. A listing exits {HarnessExit.Success} whatever is pending - it is no gate - "
             + $"and otherwise as a sweep would: {HarnessExit.CommandFailed} where git could not say what a tree ignores, and "
-            + $"{LegExit.InputsMoved} where a tree changed while it was read. --json prints the listing as one JSON document. "
+            + $"{LegExit.InputsMoved} where a tree changed while it was read, or a file of it could not be read. --json prints the listing as one JSON document. "
             + StoppedDocument);
         builder.AppendLine();
         AppendWrapped(
@@ -557,7 +563,7 @@ public static partial class HelpTopics
             + "change is given to the selection a work item's test step makes of its item's changes: the codebase graph's view "
             + "of the copy, walked from each declaration and file the change touched, and the leg's runner choosing among what "
             + "it lists after its build, through the one owner of the choice a flow's step takes too - a change that reaches "
-            + "no test, leaves none in doubt and names no unit selects nothing, and nothing runs. The leg is then run twice: "
+            + "no test and names no unit selects nothing, and nothing runs. The leg is then run twice: "
             + "the units selected, built first, and every test. A test is held to what ran by the names its runner lists it by "
             + "- its file, its project and its name, as the strategy that chose reads them - never by its name alone, which two "
             + $"files or two projects may share. The arm is {ProofVerdicts.Caught} where every test it reddened in the whole "
@@ -576,7 +582,9 @@ public static partial class HelpTopics
             + $"and is {ProofVerdicts.LeftOut}. Which tests reddened, and which ran, is read from every report each run wrote, "
             + "never from a digest's first failures. Each arm's files are put back and held to what they were before the next "
             + "arm, however it ended. The leg's line carries each arm's proof - what it came to, the units selected of those "
-            + $"listed, the tests it reddened, each it missed, and the seconds of both runs - and its verdict is the worst: "
+            + "listed, the tests it reddened, each it missed, each note on the walk's paths to what its change reached that "
+            + "widened its selection (where a delegate went that the graph cannot follow, so it runs wherever what makes it "
+            + "runs; said on the arm's line as widened), and the seconds of both runs - and its verdict is the worst: "
             + $"failed ({HarnessExit.CommandFailed}) where an arm was missed, unwitnessed ({LegExit.Unwitnessed}) where one "
             + "could not be judged. The run's records hold the proof's own under proof: its graph, kept as a side-task's is, "
             + $"and for each leg and arm both sides of each file, the ask, both runs' records and its {AffectedProof.ArmDocumentName}; "

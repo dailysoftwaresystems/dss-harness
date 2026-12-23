@@ -1,5 +1,6 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Build;
 
@@ -19,6 +20,31 @@ internal sealed class CMakeBuilds
     /// <summary>What CMake calls the directory it keeps what is its own in: each target's, its objects among them.</summary>
     internal const string OwnDirectoryName = "CMakeFiles";
 
+    /// <summary>
+    /// The files CMake, CTest, CPack and the tool it generates for write for themselves, by name, wherever in a build
+    /// directory: CMake writes its install and test files into the directory of each subdirectory too. No build makes one.
+    /// </summary>
+    private static readonly HashSet<string> OwnFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        BuildDirectoryGuard.CMakeCacheFileName, "cmake_install.cmake", "install_manifest.txt", "compile_commands.json",
+        "CTestTestfile.cmake", "DartConfiguration.tcl", "CPackConfig.cmake", "CPackSourceConfig.cmake",
+        NinjaDependencyCheck.ManifestFileName, "Makefile",
+    };
+
+    /// <summary>
+    /// Whether the file at <paramref name="path"/>, from the build directory with forward separators, is one CMake or its
+    /// generator's tool keeps for itself: in a directory of its own, as every object is (<see cref="IsCMakesOwn"/>), or by its name.
+    /// </summary>
+    /// <param name="path">The path.</param>
+    internal static bool IsTheToolsOwn(string path)
+    {
+        var parts = path.Split('/');
+
+        return parts.Any(IsOwnPart) || OwnFiles.Contains(parts[^1]) || parts[^1].StartsWith(".ninja_", StringComparison.Ordinal);
+    }
+
+    private static bool IsOwnPart(string part) => part is OwnDirectoryName or ".cmake" or ".o";
+
     /// <summary>What CMake writes in that each time it configures, whatever came of it.</summary>
     internal const string ConfiguredFileName = "cmake.check_cache";
 
@@ -31,6 +57,9 @@ internal sealed class CMakeBuilds
     private readonly IFileSystem _fileSystem;
 
     private readonly IReadOnlyCollection<string> _files;
+
+    /// <summary>The system ninja runs each build on, which its manifest's commands are read for (<see cref="NinjaManifest.Read"/>).</summary>
+    private readonly PlatformId _system;
 
     private readonly StringComparer _paths;
 
@@ -57,8 +86,9 @@ internal sealed class CMakeBuilds
     /// <param name="buildDirectory">The leg's build directory.</param>
     /// <param name="files">Every file in it, whole.</param>
     /// <param name="paths">How paths compare there.</param>
+    /// <param name="system">The system ninja runs each build on, as the platform seam says it.</param>
     /// <exception cref="IOException">Nothing says which of two tools one of them is built by.</exception>
-    public CMakeBuilds(IFileSystem fileSystem, BuildDirectoryGuard guard, string buildDirectory, IReadOnlyCollection<string> files, StringComparer paths)
+    public CMakeBuilds(IFileSystem fileSystem, BuildDirectoryGuard guard, string buildDirectory, IReadOnlyCollection<string> files, StringComparer paths, PlatformId system)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(guard);
@@ -68,6 +98,7 @@ internal sealed class CMakeBuilds
         _fileSystem = fileSystem;
         _files = files;
         _paths = paths;
+        _system = system;
         _manifests = new(paths);
         _steps = new(paths);
         _stamps = new(paths);
@@ -95,8 +126,8 @@ internal sealed class CMakeBuilds
             }
 
             // Of the two, what its rules are in says which they are for.
-            var ninjas = fileSystem.FileExists(Path.Combine(directory, NinjaDependencyCheck.ManifestFileName));
-            var makes = fileSystem.FileExists(Path.Combine(directory, OwnDirectoryName, MakeCompiles.ConfiguredFileName));
+            var ninjas = fileSystem.IsFileOrRaise(Path.Combine(directory, NinjaDependencyCheck.ManifestFileName));
+            var makes = fileSystem.IsFileOrRaise(Path.Combine(directory, OwnDirectoryName, MakeCompiles.ConfiguredFileName));
 
             return ninjas && makes
                 ? throw new IOException($"'{directory}' has rules for ninja and for make, and no cache that says which builds it")
@@ -135,7 +166,7 @@ internal sealed class CMakeBuilds
     public static bool IsCMakesOwn(string buildDirectory, string file)
         => SpeltPath.Relative(buildDirectory, file, StringComparison.Ordinal)
             .Split(Path.DirectorySeparatorChar)
-            .Any(part => part is OwnDirectoryName or ".cmake" or ".o");
+            .Any(IsOwnPart);
 
     /// <summary>
     /// Every file that the rules of <paramref name="build"/> make, whole, there or not, but for what its configure does:
@@ -292,14 +323,14 @@ internal sealed class CMakeBuilds
     /// <summary>The manifest of <paramref name="build"/>, where ninja builds it and it has been generated.</summary>
     private NinjaManifest? ManifestOf(CMakeBuild build)
     {
-        if (!Ninja.Generates(build.Generator) || !_fileSystem.FileExists(Path.Combine(build.Directory, NinjaDependencyCheck.ManifestFileName)))
+        if (!Ninja.Generates(build.Generator) || !_fileSystem.IsFileOrUnlooked(Path.Combine(build.Directory, NinjaDependencyCheck.ManifestFileName)))
         {
             return null;
         }
 
         if (!_manifests.TryGetValue(build.Directory, out var manifest))
         {
-            _manifests[build.Directory] = manifest = NinjaManifest.Read(_fileSystem, build.Directory);
+            _manifests[build.Directory] = manifest = NinjaManifest.Read(_fileSystem, build.Directory, _system);
         }
 
         return manifest;
@@ -318,7 +349,7 @@ internal sealed class CMakeBuilds
         return above is null || Find(above) is not { } build ? null
             : ManifestOf(build) is { } manifest
                 ? manifest.EdgeFor(
-                    SpeltPath.Relative(build.Directory, file, PathCase.ComparisonOf(_paths)).Replace(Path.DirectorySeparatorChar, '/'))?.Command
+                    PathContainment.Forward(SpeltPath.Relative(build.Directory, file, PathCase.ComparisonOf(_paths))))?.Command
             : MakeCompiles.Generates(build.Generator) ? MakeCompiles.RecipeOf(_fileSystem, build.Directory, file)
             : null;
     }

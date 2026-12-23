@@ -4,7 +4,7 @@ using DssHarness.Core.Codebase;
 namespace DssHarness.Core.Testing.Affected;
 
 /// <summary>
-/// One test the codebase graph says a change reaches or a doubt adds, in the selection's own storable shape: the graph's
+/// One test the codebase graph says a change reaches, in the selection's own storable shape: the graph's
 /// <see cref="GraphAffectedTest"/> with what a runner lists it by (<see cref="ExtractTest"/>) flattened, so it travels in a
 /// record and to a machine that has no graph. Which unit of a runner's listing holds it is that runner's strategy's to
 /// say (<see cref="Shards.ITestShardStrategy.Holding"/>); this record knows no runner.
@@ -56,10 +56,19 @@ public sealed record AffectedTest(string Id, string Qualified, string Path, int 
     public IReadOnlyList<string> Files { get; init; } = [];
 
     /// <summary>
+    /// Whether each file that runs it is built only where what is not seen takes it in - only projects kept whole hold it, as
+    /// what they import may say more of their code than their items do, which leave it out, or every project above it that
+    /// builds its language leaves it out by its own items (<see cref="GraphAffectedTest.BuiltUntold"/>): a runner's listing
+    /// says whether it is built, so one no unit holds is built by none, never a reason to run a leg whole.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BuiltUntold { get; init; }
+
+    /// <summary>
     /// <paramref name="test"/> in the selection's words: the one place a graph's test is flattened, so a strategy is asked of
     /// one shape whoever made it - the selection, a record read back, a machine that runs a leg for another.
     /// </summary>
-    /// <param name="test">A test the graph says a change reaches or a doubt adds.</param>
+    /// <param name="test">A test the graph says a change reaches.</param>
     public static AffectedTest Of(GraphAffectedTest test)
     {
         ArgumentNullException.ThrowIfNull(test);
@@ -76,6 +85,7 @@ public sealed record AffectedTest(string Id, string Qualified, string Path, int 
             Types = [.. test.Types],
             Scope = test.Scope,
             Files = [.. test.Files],
+            BuiltUntold = test.BuiltUntold,
         };
     }
 

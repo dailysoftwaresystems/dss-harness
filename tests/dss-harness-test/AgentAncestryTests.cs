@@ -52,7 +52,7 @@ public sealed class AgentAncestryTests
     [Fact]
     public void ACommandAPersonsShellStarted_HasNoAncestorOfTheTools()
     {
-        Assert.Equal(new AgentAncestryAnswer(null, null), AgentAncestry.Of(UnderAShell(Current), Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, Files));
+        Assert.Equal(new AgentAncestryAnswer(null, null), AgentAncestry.Of(UnderAShell(Current), Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, windows: false, Files));
     }
 
     /// <summary>
@@ -73,7 +73,7 @@ public sealed class AgentAncestryTests
             ],
             null);
 
-        Assert.Equal(new AgentAncestryAnswer(engine, null), AgentAncestry.Of(table, Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, Files));
+        Assert.Equal(new AgentAncestryAnswer(engine, null), AgentAncestry.Of(table, Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, windows: false, Files));
     }
 
     /// <summary>
@@ -90,8 +90,8 @@ public sealed class AgentAncestryTests
 
         Assert.Equal(
             (new AgentAncestryAnswer(engine, null), new AgentAncestryAnswer(null, null)),
-            (AgentAncestry.Of(new ProcessTableReading([engine, command], null), Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, Files),
-                AgentAncestry.Of(new ProcessTableReading([engine, command with { ParentId = null }], null), Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, Files)));
+            (AgentAncestry.Of(new ProcessTableReading([engine, command], null), Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, windows: false, Files),
+                AgentAncestry.Of(new ProcessTableReading([engine, command with { ParentId = null }], null), Current, "/home/me/.dotnet/tools/dssharness", StringComparison.Ordinal, windows: false, Files)));
     }
 
     /// <summary>
@@ -123,9 +123,9 @@ public sealed class AgentAncestryTests
         var shimmed = new SampledProcess(10, 2, ToolPackage.Command, Early.AddMinutes(1), shim + " run-side-task x", shim);
         var engine = new SampledProcess(10, 2, ToolPackage.Command, Early.AddMinutes(1), installed + " run-orchestrator implementation", installed);
 
-        Assert.Equal(new AgentAncestryAnswer(null, null), AgentAncestry.Of(Launched(wrapper), Current, Runtime, StringComparison.Ordinal, Files));
-        Assert.Equal(new AgentAncestryAnswer(null, null), AgentAncestry.Of(Launched(shimmed), Current, Runtime, StringComparison.Ordinal, Files));
-        Assert.Equal(new AgentAncestryAnswer(engine, null), AgentAncestry.Of(Launched(engine), Current, Runtime, StringComparison.Ordinal, Files));
+        Assert.Equal(new AgentAncestryAnswer(null, null), AgentAncestry.Of(Launched(wrapper), Current, Runtime, StringComparison.Ordinal, OperatingSystem.IsWindows(), Files));
+        Assert.Equal(new AgentAncestryAnswer(null, null), AgentAncestry.Of(Launched(shimmed), Current, Runtime, StringComparison.Ordinal, OperatingSystem.IsWindows(), Files));
+        Assert.Equal(new AgentAncestryAnswer(engine, null), AgentAncestry.Of(Launched(engine), Current, Runtime, StringComparison.Ordinal, OperatingSystem.IsWindows(), Files));
     }
 
     /// <summary>
@@ -145,37 +145,42 @@ public sealed class AgentAncestryTests
         Directory.CreateDirectory(temp.Combine("shims"));
 
         const string Own = @"C:\tools\renamed.exe";
-        var cases = new (SampledProcess Process, bool Tool)[]
+        var here = OperatingSystem.IsWindows();
+        var cases = new (SampledProcess Process, bool Windows, bool Tool)[]
         {
-            (new(1, null, "dssharness", null, null, temp.Combine("tools", command)), true),
-            (new(1, null, "dssharness", null, null, temp.Combine("build", command)), true),
-            (new(1, null, "dssharness", null, null, temp.Combine("shims", command)), false),
-            (new(1, null, "dssharness", null, "/bin/sh /home/me/bin/dssharness run-orchestrator x", "/bin/sh"), false),
-            (new(1, null, "DSSHARNESS", null, null, null), true),
-            (new(1, null, "dotnet", null, "dotnet /home/me/build/dssharness.dll run-orchestrator x", null), true),
-            (new(1, null, "dotnet", null, "dotnet build", null), false),
-            (new(1, null, "renamed", null, null, Own), true),
-            (new(1, null, "dotnet", null, @"dotnet exec C:\src\dss-harness\build\bin\DssHarness.Cli\debug\dssharness.dll run-orchestrator x", @"C:\Program Files\dotnet\dotnet.exe"), true),
-            (new(1, null, "dotnet", null, "\"C:\\Program Files\\dotnet\\dotnet.exe\" \"C:\\my tools\\dssharness.dll\" run-orchestrator x", null), true),
-            (new(1, null, "dotnet", null, "dotnet exec --runtimeconfig /b/dssharness.runtimeconfig.json --depsfile /b/dssharness.deps.json /b/dssharness.dll run-orchestrator x", "/usr/share/dotnet/dotnet"), true),
-            (new(1, null, "dotnet", null, "/usr/share/dotnet/dotnet /home/me/my build/dssharness.dll run-orchestrator x", "/usr/share/dotnet/dotnet"), true),
-            (new(1, null, "dotnet", null, @"dotnet C:\src\other\notdssharness.dll run", @"C:\Program Files\dotnet\dotnet.exe"), false),
-            (new(1, null, "dotnet", null, "dotnet /b/other.dll fix /x/dssharness.dll", "/usr/share/dotnet/dotnet"), false),
-            (new(1, null, "dotnet", null, "dotnet /home/me/other tool/other.dll fix /x/dssharness.dll", "/usr/share/dotnet/dotnet"), false),
-            (new(1, null, "dotnet", null, "dotnet dssharness run-side-task fix why /x/dssharness.dll does not load", "/usr/share/dotnet/dotnet"), false),
-            (new(1, null, "dotnet", null, "dotnet --depsfile /b/dssharness.dll /b/other.dll", "/usr/share/dotnet/dotnet"), false),
-            (new(1, null, "dotnet", null, "dotnet build", @"C:\Program Files\dotnet\dotnet.exe"), false),
-            (new(1, null, "dotnet", null, null, @"C:\Program Files\dotnet\dotnet.exe"), false),
-            (new(1, null, "node", null, "node claude.js", @"C:\Program Files\nodejs\node.exe"), false),
+            (new(1, null, "dssharness", null, null, temp.Combine("tools", command)), here, true),
+            (new(1, null, "dssharness", null, null, temp.Combine("build", command)), here, true),
+            (new(1, null, "dssharness", null, null, temp.Combine("shims", command)), here, false),
+            (new(1, null, "dssharness", null, "/bin/sh /home/me/bin/dssharness run-orchestrator x", "/bin/sh"), false, false),
+            (new(1, null, "DSSHARNESS", null, null, null), false, true),
+            (new(1, null, "dotnet", null, "dotnet /home/me/build/dssharness.dll run-orchestrator x", null), false, true),
+            (new(1, null, "dotnet", null, "dotnet build", null), false, false),
+            (new(1, null, "renamed", null, null, Own), true, true),
+            (new(1, null, "dotnet", null, @"dotnet exec C:\src\dss-harness\build\bin\DssHarness.Cli\debug\dssharness.dll run-orchestrator x", @"C:\Program Files\dotnet\dotnet.exe"), true, true),
+            (new(1, null, "dotnet", null, "\"C:\\Program Files\\dotnet\\dotnet.exe\" \"C:\\my tools\\dssharness.dll\" run-orchestrator x", null), true, true),
+            (new(1, null, "dotnet", null, "dotnet exec --runtimeconfig /b/dssharness.runtimeconfig.json --depsfile /b/dssharness.deps.json /b/dssharness.dll run-orchestrator x", "/usr/share/dotnet/dotnet"), false, true),
+            (new(1, null, "dotnet", null, "/usr/share/dotnet/dotnet /home/me/my build/dssharness.dll run-orchestrator x", "/usr/share/dotnet/dotnet"), false, true),
+            (new(1, null, "dotnet", null, @"dotnet C:\src\other\notdssharness.dll run", @"C:\Program Files\dotnet\dotnet.exe"), true, false),
+            (new(1, null, "dotnet", null, "dotnet /b/other.dll fix /x/dssharness.dll", "/usr/share/dotnet/dotnet"), false, false),
+            (new(1, null, "dotnet", null, "dotnet /home/me/other tool/other.dll fix /x/dssharness.dll", "/usr/share/dotnet/dotnet"), false, false),
+            (new(1, null, "dotnet", null, "dotnet dssharness run-side-task fix why /x/dssharness.dll does not load", "/usr/share/dotnet/dotnet"), false, false),
+            (new(1, null, "dotnet", null, "dotnet --depsfile /b/dssharness.dll /b/other.dll", "/usr/share/dotnet/dotnet"), false, false),
+            (new(1, null, "dotnet", null, "dotnet build", @"C:\Program Files\dotnet\dotnet.exe"), true, false),
+            (new(1, null, "dotnet", null, null, @"C:\Program Files\dotnet\dotnet.exe"), true, false),
+            (new(1, null, "node", null, "node claude.js", @"C:\Program Files\nodejs\node.exe"), true, false),
+
+            // A path Linux or macOS gave is parted by '/' alone, a backslash a character of a name there.
+            (new(1, null, "dotnet", null, "dotnet /b/dssharness.dll run-orchestrator x", @"/opt/x\dotnet"), false, false),
+            (new(1, null, "dotnet", null, @"dotnet /home/u/x\dssharness.dll run-orchestrator x", "/usr/share/dotnet/dotnet"), false, false),
         };
 
         Assert.Equal(
             cases.Select(one => one.Tool),
-            cases.Select(one => AgentAncestry.IsTheTool(one.Process, Own, StringComparison.OrdinalIgnoreCase, Files)));
+            cases.Select(one => AgentAncestry.IsTheTool(one.Process, Own, StringComparison.OrdinalIgnoreCase, one.Windows, Files)));
 
         // A runtime is the program of many things: the file this process runs as names no process of the tool's where it
         // is the runtime itself, as a build from source runs.
-        Assert.False(AgentAncestry.IsTheTool(new SampledProcess(1, null, "dotnet", null, "dotnet build", @"C:\Program Files\dotnet\dotnet.exe"), @"C:\Program Files\dotnet\dotnet.exe", StringComparison.OrdinalIgnoreCase, Files));
+        Assert.False(AgentAncestry.IsTheTool(new SampledProcess(1, null, "dotnet", null, "dotnet build", @"C:\Program Files\dotnet\dotnet.exe"), @"C:\Program Files\dotnet\dotnet.exe", StringComparison.OrdinalIgnoreCase, windows: true, Files));
     }
 
     /// <summary>
@@ -212,10 +217,10 @@ public sealed class AgentAncestryTests
 
         Assert.Equal(
             new AgentAncestryAnswer(null, "which processes started this one could not be read - the process table could not be read from WMI through PowerShell (it exited 1) -"),
-            AgentAncestry.Of(byNames, Current, null, StringComparison.Ordinal, Files));
+            AgentAncestry.Of(byNames, Current, null, StringComparison.Ordinal, windows: false, Files));
         Assert.Equal(
             new AgentAncestryAnswer(null, "which processes started this one could not be read - the process table does not hold this process -"),
-            AgentAncestry.Of(UnderAShell(Current + 1), Current, null, StringComparison.Ordinal, Files));
+            AgentAncestry.Of(UnderAShell(Current + 1), Current, null, StringComparison.Ordinal, windows: false, Files));
     }
 
     /// <summary>
@@ -258,6 +263,30 @@ public sealed class AgentAncestryTests
         var table = new ProcessTableReading([engine, new SampledProcess(current, engine.Id, "dssharness", null, null)], null);
 
         var answer = await new AgentAncestry(new FixedTable(table), harness.Identity, new OwnProgramAt(null), harness.Platform, harness.FileSystem).ReadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(new AgentAncestryAnswer(engine, null), answer);
+    }
+
+    /// <summary>
+    /// The service reads the table's paths as this machine spells them: an engine whose file is the installed tool's shim,
+    /// beside the store its install keeps the package in, is the tool's under another program of this process's own, on
+    /// every system. Red, on Windows, where the service read the table as Linux and macOS spell a path - by <c>/</c> alone,
+    /// so the shim's whole path was one name, no command of the tool's - and an agent's command was taken for a person's.
+    /// </summary>
+    [Fact]
+    public async Task TheAncestry_ReadsTheTablesPaths_AsThisMachineSpellsThem()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var command = OperatingSystem.IsWindows() ? ToolPackage.Command + ".exe" : ToolPackage.Command;
+        Directory.CreateDirectory(temp.Combine("tools", ".store", ToolPackage.Id.ToLowerInvariant()));
+
+        var current = harness.Identity.CurrentId;
+        var engine = new SampledProcess(current + 1, null, "dssharness", null, "dssharness run-orchestrator x", temp.Combine("tools", command));
+        var table = new ProcessTableReading([engine, new SampledProcess(current, engine.Id, "dssharness", null, null)], null);
+
+        var answer = await new AgentAncestry(new FixedTable(table), harness.Identity, new OwnProgramAt(temp.Combine("own", command)), harness.Platform, harness.FileSystem)
+            .ReadAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(new AgentAncestryAnswer(engine, null), answer);
     }

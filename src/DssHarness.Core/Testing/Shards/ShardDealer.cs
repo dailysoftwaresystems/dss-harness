@@ -19,7 +19,11 @@ public static class ShardDealer
     /// <summary>The fewest shards a leg's tests are asked to run in: one, which is every test in one process.</summary>
     public const int Fewest = 1;
 
-    /// <summary>The most shards a leg's tests are asked to run in.</summary>
+    /// <summary>
+    /// The most shards a leg's tests are asked to run in: a planned range of how they are dealt, which drops nothing -
+    /// every unit runs however many shards are asked, in one each where there are fewer units, and a count past it is
+    /// refused, never cut.
+    /// </summary>
     public const int Most = 64;
 
     /// <summary>Whether <paramref name="shards"/> is a count a leg's tests may be asked to run in.</summary>
@@ -92,7 +96,7 @@ public static class ShardDealer
             }
         }
 
-        return FileContentHash.Of(Encoding.UTF8.GetBytes(text.ToString()))[..16];
+        return FileContentHash.OfText(text.ToString())[..16];
     }
 
     /// <summary>The units of <paramref name="units"/> that are dealt as one, each in the order of its units' names.</summary>

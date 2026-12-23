@@ -29,12 +29,111 @@ public static class PlatformPaths
     /// <param name="path">The path as a configuration spells it.</param>
     /// <param name="platformKey">The platform that reads it.</param>
     public static bool IsAbsoluteOn(string path, string? platformKey)
+        => IsAbsolute(path, PlatformNames.Same(platformKey, PlatformNames.Windows));
+
+    /// <summary>
+    /// Whether <paramref name="path"/> is absolute as the system that reads it reads one, whichever system this process runs
+    /// on: on Windows (<paramref name="windows"/>) a drive's, a share's or a device's (<see cref="IsWindowsAbsolute"/>), and
+    /// on Linux and macOS one that begins with <c>/</c> - each as .NET reads a fully qualified path on that system
+    /// (src/libraries/Common/src/System/IO/PathInternal.Windows.cs and PathInternal.Unix.cs, <c>IsPartiallyQualified</c>),
+    /// which <see cref="Path.IsPathFullyQualified(string)"/> answers for this process's system alone.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it.</param>
+    public static bool IsAbsolute(string path, bool windows)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return string.Equals(platformKey, PlatformNames.Windows, StringComparison.OrdinalIgnoreCase)
-            ? IsWindowsAbsolute(path)
-            : path.StartsWith('/');
+        return windows ? IsWindowsAbsolute(path) : path.StartsWith('/');
+    }
+
+    /// <summary>
+    /// What a variable listing places separates them by on the system that reads it, whichever system this process runs on:
+    /// <c>;</c> on Windows (<paramref name="windows"/>), <c>:</c> on Linux and macOS - as .NET's
+    /// <see cref="Path.PathSeparator"/> is on each, and as a tool reading such a list splits it there (Go's
+    /// <c>filepath.SplitList</c>, by <c>os.PathListSeparator</c>, which kubectl reads KUBECONFIG by).
+    /// </summary>
+    /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it.</param>
+    public static char ListSeparator(bool windows) => windows ? ';' : ':';
+
+    /// <summary>
+    /// <paramref name="at"/> with <paramref name="names"/> below it, each after the separator of the system that reads it -
+    /// a backslash on Windows (<paramref name="windows"/>), a <c>/</c> on Linux and macOS - none added after one that system
+    /// reads as a separator, and an empty name passed over, as <see cref="Path.Combine(string[])"/> does for this process's
+    /// system alone. The one joining of a place's names for a reader of a given system, whichever system this process runs
+    /// on; each name kept as it is spelt, a separator inside it read as that system reads it. On Windows none is added after
+    /// a drive's letter and colon alone either, as the programs reading the places a variable names join them: Go's
+    /// <c>filepath.Join</c> (path/filepath/path_windows.go, <c>join</c>: <c>Join(`C:`, `f`) = `C:f`</c>, "keep the path
+    /// relative to the current directory on a drive") and Python's <c>ntpath.join</c> (Lib/ntpath.py: a separator only
+    /// <c>if result_path and result_path[-1] not in seps</c>, and a drive whose last character is a colon joined with none),
+    /// where .NET's <see cref="Path.Combine(string[])"/> adds one - so <c>APPDATA=C:</c> names <c>C:gcloud</c> to gcloud,
+    /// the folder <c>gcloud</c> in whatever directory is current on that drive for the process reading it, which is no whole
+    /// path (<see cref="TryMadeWhole"/>).
+    /// </summary>
+    /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it.</param>
+    /// <param name="at">Where the names begin.</param>
+    /// <param name="names">The names below it, in order.</param>
+    public static string Joined(bool windows, string at, IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(at);
+        ArgumentNullException.ThrowIfNull(names);
+
+        var joined = new System.Text.StringBuilder(at);
+
+        foreach (var name in names)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+
+            if (name.Length == 0)
+            {
+                continue;
+            }
+
+            if (joined.Length > 0 && !(joined[^1] == '/' || (windows && (joined[^1] == '\\' || (joined.Length == 2 && joined[1] == ':')))))
+            {
+                joined.Append(windows ? '\\' : '/');
+            }
+
+            joined.Append(name);
+        }
+
+        return joined.ToString();
+    }
+
+    /// <summary>
+    /// <paramref name="place"/> - a place Windows names by itself, whichever system this process runs on: what a mount table
+    /// says a mount mounts, what a drive letter's link stands for, the folder a share serves - with each name of
+    /// <paramref name="below"/> after it, either separator splitting them, an empty name passed over, a backslash before
+    /// each and none at its end; a drive with no name after it is its root, <c>C:\</c>. None of those names a directory
+    /// current on a drive - the object manager reads <c>\??\C:</c> followed by <c>\x</c> as <c>C:\x</c>, and <c>drvfs</c>
+    /// mounts <c>C:</c> as the drive - so a drive's letter and colon alone there is its root, and what this yields is
+    /// whole (<see cref="IsWindowsAbsolute"/>), never the letter and colon alone that Windows reads as whatever directory
+    /// is current on that drive (<c>GetFullPathNameW</c>; "Naming Files, Paths, and Namespaces"). The one joining of such
+    /// a place, where <see cref="Joined"/> joins one as a program reading a variable does.
+    /// </summary>
+    /// <param name="place">The place: a drive's, by its letter and colon and what follows, or a share's; either separator.</param>
+    /// <param name="below">The names below it, each of which may hold more, split at either separator.</param>
+    public static string WindowsPlaceBelow(string place, IEnumerable<string> below)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ArgumentNullException.ThrowIfNull(below);
+
+        var joined = new System.Text.StringBuilder(place.Replace('/', '\\').TrimEnd('\\'));
+
+        foreach (var names in below)
+        {
+            ArgumentNullException.ThrowIfNull(names);
+
+            foreach (var name in names.Split('\\', '/'))
+            {
+                if (name.Length > 0)
+                {
+                    joined.Append('\\').Append(name);
+                }
+            }
+        }
+
+        return joined.Length == 2 && NamesADrive(joined.ToString()) ? joined.Append('\\').ToString() : joined.ToString();
     }
 
     /// <summary>
@@ -67,7 +166,19 @@ public static class PlatformPaths
     public static bool ClimbsOut(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        return path.Split('/', '\\').Any(part => part == "..");
+        return NamesClimbOut(path.Split('/', '\\'));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="names"/> - the names of a path relative to a directory, as the system the path is of separates
+    /// them - climb out of it: a <c>..</c> among them, the one test <see cref="ClimbsOut"/> asks of a path's text, asked of a
+    /// path of this system, whose names a <c>\</c> does not part on Linux and macOS.
+    /// </summary>
+    /// <param name="names">The names.</param>
+    public static bool NamesClimbOut(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        return names.Any(part => part == "..");
     }
 
     /// <summary>
@@ -269,6 +380,133 @@ public static class PlatformPaths
     }
 
     /// <summary>
+    /// <paramref name="path"/> with its parts as a system takes them - <c>.</c>, <c>..</c> and doubled separators gone,
+    /// one separator between them - so two spellings of one path are one text: whole, as <see cref="MadeWhole"/> makes it;
+    /// from no root, or on Windows from the root of whichever drive it is read on, from there as it is spelt, no directory
+    /// or drive of this process put before it. One on Windows whose place no reader can be handed - on a device, from a
+    /// drive's current directory, a form read as another place - is left as it is spelt, by one separator.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    /// <param name="windows">Whether it is read as Windows reads it, at either separator; else as Linux and macOS read it, at <c>/</c>.</param>
+    public static string Tidied(string path, bool windows)
+    {
+        if (MadeWhole(path, windows, directory: false) is { } whole)
+        {
+            return whole;
+        }
+
+        if ((windows ? WindowsRoot(path) : string.Empty) is not { Length: <= 1 } root)
+        {
+            return path.Replace('/', '\\');
+        }
+
+        var separator = windows ? '\\' : '/';
+        var (parts, climbs) = Folded(windows ? path.Split('/', '\\') : path.Split('/'), kept: 0);
+        var names = string.Join(separator, root.Length == 0 ? Enumerable.Repeat("..", climbs).Concat(parts) : parts);
+
+        return root.Length == 0 ? names : separator + names;
+    }
+
+    /// <summary>
+    /// Why <paramref name="path"/> is made whole by no reader where <see cref="MadeWhole"/> makes none of it, in the words
+    /// every refusal of such a place says: it is no whole path, read from wherever each program reading it starts; it is in
+    /// a form Windows reads as another place (<see cref="ReadAsAnother"/>); or it is on a device that is no drive and no
+    /// share, whose place its text cannot tell. The one reading of why, for a place the user keeps credentials in and a
+    /// place git names alike.
+    /// </summary>
+    /// <param name="path">The path as it is spelt, one <see cref="MadeWhole"/> makes none of.</param>
+    /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it.</param>
+    /// <param name="directory">Whether it names a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    public static string WhyNotWhole(string path, bool windows, bool directory)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return !IsAbsolute(path, windows) ? "which is no whole path, read from wherever each program reading it starts"
+            : ReadAsAnother(path, windows, directory) ? "which Windows reads as another place wherever it is read whole"
+            : "on a device that is no drive and no share, whose place its text cannot tell";
+    }
+
+    /// <summary>
+    /// Where a remedy says to put a place no reader can tell, in the words of the system it is read on - the one owner of
+    /// them, for every such remedy: on Windows one on a drive or a share whose names Windows keeps as they are spelt - the
+    /// two reasons there are a place Windows reads as another and one on a device (<see cref="WhyNotWhole"/>) - and on Linux
+    /// and macOS, where the one reason is no whole path, one a whole path names.
+    /// </summary>
+    /// <param name="windows">Whether the place is read as Windows reads it; else as Linux and macOS read it.</param>
+    /// <param name="directory">
+    /// Whether the remedy speaks of a directory to move the place to, as one for a place git printed does; else of the whole
+    /// path a variable or a value is set to.
+    /// </param>
+    public static string WholePlace(bool windows, bool directory)
+        => (windows, directory) switch
+        {
+            (true, _) => $"{(directory ? "a directory" : "a whole path")} on a drive or a share whose names Windows keeps as they are spelt",
+            (false, true) => "a directory a whole path names",
+            (false, false) => "a whole path",
+        };
+
+    /// <summary>
+    /// Every place <paramref name="path"/> may be read as, made whole: the one <see cref="MadeWhole"/> makes where it makes
+    /// one; where it is a form Windows reads as another place (<see cref="ReadAsAnother"/>), both - its names as they are
+    /// spelt, as a program joining a name to it reaches them (<c>C:\w\feat </c>), and that text as Windows reads it whole
+    /// (<c>C:\w\feat</c>); null where no reading of it can be told - no whole path, read from wherever each program reading
+    /// it starts, or one on a device that is no drive and no share. What a check of whether a place no reader can tell lies
+    /// inside another asks: outside under every reading is outside.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it.</param>
+    /// <param name="directory">Whether it names a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    public static IReadOnlyList<string>? Readings(string path, bool windows, bool directory)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        if (MadeWhole(path, windows, directory) is { } whole)
+        {
+            return [whole];
+        }
+
+        return windows && WholeOnWindows(path, directory) is (var spelt, Another: true) && MadeWhole(spelt, windows: true, directory: false) is { } read
+            ? [.. new[] { spelt, read }.Distinct(StringComparer.Ordinal)]
+            : null;
+    }
+
+    /// <summary>What a refusal of a place no reader can tell says follows where its caller says nothing more (<see cref="Untold"/>).</summary>
+    public const string NoPlaceTold = "no place of it can be told";
+
+    /// <summary>
+    /// <paramref name="path"/> made whole as <see cref="MadeWhole"/> makes it, or - where that reading makes none of it - why
+    /// in <see cref="WhyNotWhole"/>'s words: the one reading of a place that is refused where it is none, every caller
+    /// handing its refusal one shape (<see cref="Untold"/>) and saying only what names the place and what follows.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    /// <param name="windows">Whether it is made whole as Windows makes one; else as Linux and macOS do.</param>
+    /// <param name="directory">Whether it names a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    /// <param name="whole">The place made whole; null where none is.</param>
+    /// <param name="why">Why no reader can tell it; null where it is whole.</param>
+    public static bool TryMadeWhole(
+        string path,
+        bool windows,
+        bool directory,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? whole,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? why)
+    {
+        whole = MadeWhole(path, windows, directory);
+        why = whole is null ? WhyNotWhole(path, windows, directory) : null;
+
+        return whole is not null;
+    }
+
+    /// <summary>
+    /// What every refusal of a place no reader can tell says, in one shape: <paramref name="named"/> - what names the place,
+    /// and the place as it is spelt - then <paramref name="why"/> (<see cref="TryMadeWhole"/>), then what no one can do
+    /// therefore (<paramref name="so"/>).
+    /// </summary>
+    /// <param name="named">What names the place, and how: <c>git answered 'x' for the top of the work tree of 'y'</c>.</param>
+    /// <param name="why">Why no reader can tell it, in <see cref="WhyNotWhole"/>'s words.</param>
+    /// <param name="so">What no one can do therefore; <see cref="NoPlaceTold"/> where the caller says nothing more.</param>
+    public static string Untold(string named, string why, string so = NoPlaceTold) => $"{named}, {why}, so {so}";
+
+    /// <summary>
     /// Whether the system <paramref name="windows"/> says reads <paramref name="path"/>, made whole, as another place than
     /// the one it names wherever a reader is handed it (<see cref="MadeWhole"/>): never Linux or macOS, which keep every name
     /// as it is spelt; Windows where it reads its names from a root - a drive or a share, a device's prefix naming either,
@@ -313,7 +551,10 @@ public static class PlatformPaths
 
     /// <summary>
     /// <paramref name="path"/> made whole as Windows makes it (<see cref="MadeWhole"/>), and whether Windows reads that as
-    /// another place than the one it names (<see cref="ReadAsAnother"/>); null where it is not whole there.
+    /// another place than the one it names (<see cref="ReadAsAnother"/>); null where it is not whole there. Spelt by
+    /// <c>\\?\</c> or <c>\??\</c>, its names are as they are spelt, as Windows reads each by that prefix and a program
+    /// joining a name to it reaches them (<c>\\?\C:\w\x.</c> is <c>C:\w\x.</c>); by no prefix or another, as Windows
+    /// takes them (<see cref="NamesOnWindows"/>).
     /// </summary>
     private static (string Whole, bool Another)? WholeOnWindows(string path, bool directory)
     {
@@ -337,10 +578,11 @@ public static class PlatformPaths
         // By \\?\ or \??\ Windows reads every name as it is spelt - as .NET does - and a '/' as part of a name; by any other
         // prefix it tidies the path as one with none.
         var verbatim = path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\??\", StringComparison.Ordinal);
-        var another = Changes(parts)
-            || (verbatim && (path.AsSpan(4).Contains('/') || !parts.SequenceEqual(below.Split('\\', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal)));
+        var spelt = verbatim ? below.Split('\\', StringSplitOptions.RemoveEmptyEntries) : null;
+        var another = Changes(parts) || (spelt is not null && (path.AsSpan(4).Contains('/') || !parts.SequenceEqual(spelt, StringComparer.Ordinal)));
+        IReadOnlyList<string> names = spelt is null ? parts : spelt;
 
-        return (parts.Count == 0 ? whole : whole.TrimEnd('\\') + '\\' + string.Join('\\', parts), another);
+        return (names.Count == 0 ? whole : whole.TrimEnd('\\') + '\\' + string.Join('\\', names), another);
     }
 
     /// <summary>
@@ -353,26 +595,45 @@ public static class PlatformPaths
 
     /// <summary>
     /// The directory <paramref name="path"/> is in, read from its root as this machine reads it (<see cref="Root"/>): the
-    /// path up to its last separator, never shorter than its root - a drive's keeping its separator, <c>C:\</c>; null at a
-    /// root itself - a share's by a device's prefix and <c>unc</c> in any case among them - and where its text cannot place
-    /// one. The one reading of the place above a path that every walk of its names steps up to, never above where it began.
+    /// path before its last name and the separators before that, never shorter than its root - a drive's keeping its
+    /// separator, <c>C:\</c>; null at a root itself - a share's by a device's prefix and <c>unc</c> in any case among them,
+    /// and a root with separators alone after it - and where its text cannot place one. Read by the one reading of the place
+    /// above a path (<see cref="AboveEnd"/>), which every walk of its names steps up by, never above where it began.
     /// </summary>
     /// <param name="path">The path as it is spelt.</param>
     public static string? DirectoryAbove(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        ReadOnlySpan<char> separators = OperatingSystem.IsWindows() ? ['\\', '/'] : ['/'];
+        return Root(path) is { } root && AboveEnd(path, root.Length) is var end and >= 0 ? path[..end] : null;
+    }
 
-        // A root and separators alone is that root.
-        if (Root(path) is not { } root || path.AsSpan(root.Length).TrimStart(separators).IsEmpty)
+    /// <summary>
+    /// Where the directory above <paramref name="path"/> ends in its text, its root <paramref name="root"/> characters long
+    /// (<see cref="Root"/>): before its last name and the separators before that, as <see cref="Path.GetDirectoryName(string)"/>
+    /// takes them off, read back from its end and never past its root; -1 at a root itself, and at a root with separators
+    /// alone after it. The one reading of the place above a path - <see cref="DirectoryAbove"/>'s, and a walk's, a name at a
+    /// time (<see cref="FileSystem.WalkedPath.Parent"/>) - which reads the last name and the separators before it alone, so
+    /// a step up costs that name, however deep the path.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    /// <param name="root">How long its root is, as <see cref="Root"/> reads it.</param>
+    internal static int AboveEnd(ReadOnlySpan<char> path, int root)
+    {
+        var at = path.Length;
+
+        for (; at > root && !FileSystem.PathContainment.IsSeparator(path[at - 1]); at--)
         {
-            return null;
         }
 
-        var last = path.AsSpan().LastIndexOfAny(separators);
+        var named = at < path.Length;
 
-        return last < root.Length ? root : path[..last];
+        for (; at > root && FileSystem.PathContainment.IsSeparator(path[at - 1]); at--)
+        {
+        }
+
+        // A root and separators alone is that root.
+        return named || at > root ? at : -1;
     }
 
     /// <summary>
@@ -387,6 +648,20 @@ public static class PlatformPaths
 
         return path.Length >= 4 && IsSeparator(path[0]) && IsSeparator(path[3])
             && ((IsSeparator(path[1]) && path[2] is '?' or '.') || (path[1] == '?' && path[2] == '?'));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> begins with the prefix that turns Windows' reading of a path off - <c>\\?\</c> or
+    /// <c>\??\</c>, by backslashes alone - so it reaches the file its text spells, a name ending in a dot or a space among
+    /// it: Windows trims, joins and resolves nothing after it. A device's prefix by another separator, and <c>\\.\</c>, are
+    /// read by Windows as any path is (<see cref="HasWindowsDevicePrefix"/>, the one test of a device's prefix).
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    public static bool IsWindowsVerbatim(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return path.Length >= 4 && path[0] == '\\' && path[1] is '\\' or '?' && path[2] == '?' && path[3] == '\\';
     }
 
     /// <summary>Whether the prefix <paramref name="path"/> begins with (<see cref="HasWindowsDevicePrefix"/>) names a share: <c>UNC</c>, in any case, and a separator.</summary>
@@ -641,11 +916,24 @@ public static class PlatformPaths
     /// <paramref name="names"/>, a path's parts in order, <c>.</c> and empty ones dropped and each <c>..</c> taking the part
     /// before it away, never one of the first <paramref name="kept"/> - its root's - or <see langword="null"/> where a
     /// <c>..</c> finds nothing to take and the path is <paramref name="relative"/>, so climbs out of where it starts; one that
-    /// is not stays at its root. The one reading of a path's <c>.</c> and <c>..</c> parts.
+    /// is not stays at its root (<see cref="Folded"/>).
     /// </summary>
     private static List<string>? Walked(string[] names, int kept, bool relative)
     {
+        var (parts, climbs) = Folded(names, kept);
+
+        return relative && climbs > 0 ? null : parts;
+    }
+
+    /// <summary>
+    /// <paramref name="names"/>, a path's parts in order, <c>.</c> and empty ones dropped and each <c>..</c> taking the part
+    /// before it away, never one of the first <paramref name="kept"/> - its root's; and how many <c>..</c> found nothing to
+    /// take, so climb out of where the parts start. The one reading of a path's <c>.</c> and <c>..</c> parts.
+    /// </summary>
+    private static (List<string> Parts, int Climbs) Folded(string[] names, int kept)
+    {
         var parts = new List<string>();
+        var climbs = 0;
 
         foreach (var part in names)
         {
@@ -662,13 +950,32 @@ public static class PlatformPaths
             {
                 parts.RemoveAt(parts.Count - 1);
             }
-            else if (relative)
+            else
             {
-                return null;
+                climbs++;
             }
         }
 
-        return parts;
+        return (parts, climbs);
+    }
+
+    /// <summary>
+    /// What a symbolic link Windows keeps says from where it is (<c>SYMLINK_FLAG_RELATIVE</c>), read as Windows follows it
+    /// from the directory the link is in: whether it starts at the root that directory is on - a separator first, a path
+    /// from the root of no drive - and, read at either separator by the one reading of a path's <c>.</c> and <c>..</c>
+    /// parts (<see cref="Folded"/>), its names below where it starts, and how many of its <c>..</c> climb above it, each
+    /// taking a name off the link's directory, never past its root. Windows takes a <c>..</c> off with the name before it,
+    /// whatever that name leads to, so nothing is asked of where the names lead to read this.
+    /// </summary>
+    /// <param name="said">What the link says, names alone: neither whole nor a drive's place by its own directory, as
+    /// <see cref="IsWindowsAbsolute"/> and a colon tell.</param>
+    public static (bool FromRoot, IReadOnlyList<string> Names, int Climbs) WindowsLinkSays(string said)
+    {
+        ArgumentNullException.ThrowIfNull(said);
+
+        var (names, climbs) = Folded(said.Split('/', '\\'), kept: 0);
+
+        return (said.Length > 0 && said[0] is '/' or '\\', names, climbs);
     }
 
     /// <summary>

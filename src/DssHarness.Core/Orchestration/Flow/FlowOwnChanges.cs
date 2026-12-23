@@ -68,10 +68,26 @@ public sealed record FlowOwnChanges(
         Sides = [.. Sides.Select(sides => sides with { OwnerUnknown = true })],
     };
 
-    /// <summary>What is wrong with this file; null when nothing is.</summary>
+    /// <summary>
+    /// What is wrong with this file as one of its run's (<see cref="Problem()"/>), then with its owner, which only a reader
+    /// that holds the run's instances can tell (<paramref name="ids"/>): one no work item's own instance. Null when nothing is.
+    /// </summary>
+    /// <param name="ids">The run's instances, as its records hold them (<see cref="FlowItems.Ids"/>).</param>
+    public string? Problem(FlowInstanceTree ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+
+        return Problem()
+            ?? (Owner is not null && (!ids.Reads(Owner) || ids.ItemOrNone(Owner) != Owner) ? $"its owner '{Owner}' is not a work item's instance" : null);
+    }
+
+    /// <summary>
+    /// What is wrong with this file by its shape; null when nothing is. Its owner is held to the form of an instance's id
+    /// here; which work item it names is held by a reader of the run's instances (<see cref="Problem(FlowInstanceTree)"/>).
+    /// </summary>
     public string? Problem()
-        => Schema != CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
-            : Owner is not null && (!FlowInstanceId.IsWellFormed(Owner) || FlowInstanceId.ItemOrNone(Owner) != Owner) ? $"its owner '{Owner}' is not a work item's instance"
+        => new SchemaAlone(Schema).Problem(CurrentSchema)
+            ?? (Owner is not null && !FlowInstanceId.IsId(Owner) ? $"its owner '{Owner}' is not a work item's instance"
             : Declarations.Select(node => node.Problem()).FirstOrDefault(problem => problem is not null) is { } declaration ? declaration
             : Declarations.GroupBy(node => (node.Id, node.Path)).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"it names '{twice.Key.Id}' of '{twice.Key.Path}' twice"
             : Files.Select(file => file.Problem()).FirstOrDefault(problem => problem is not null) is { } file ? file
@@ -82,7 +98,7 @@ public sealed record FlowOwnChanges(
             : Doubts.Select(doubt => doubt.Problem()).FirstOrDefault(problem => problem is not null) is { } unsound ? unsound
             : Paths.Select(path => path.Problem()).FirstOrDefault(problem => problem is not null) is { } path ? path
             : Paths.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } repeated ? $"it says what was weighed at '{repeated.Key}' twice"
-            : null;
+            : null);
 
     /// <summary>
     /// What is wrong with what it says its changes changed was before them; null when nothing is. Only its shape is held
@@ -95,7 +111,7 @@ public sealed record FlowOwnChanges(
             : Before is not { } before ? null
             : before.Changes.Select(was => OrchestrationRules.RelativePathProblem(was.Change.Path, "a path of what its changes changed was before")).FirstOrDefault(problem => problem is not null) is { } path ? path
             : before.Changes.GroupBy(was => was.Change).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"it says what '{twice.Key.Id ?? twice.Key.Path}' changed was before it twice"
-            : before.Steps.Keys.Concat(before.Doubts.Keys).Any(string.IsNullOrWhiteSpace) ? "what its changes changed was before them names a place by nothing"
+            : before.Steps.Keys.Any(string.IsNullOrWhiteSpace) ? "what its changes changed was before them names a place by nothing"
             : null;
 }
 
@@ -315,20 +331,23 @@ public sealed record FlowOwnMove(
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset At,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? After,
     IReadOnlyList<string> Paths,
-    bool? Told = null)
+    bool? Told = null) : IRecordEntry
 {
+    /// <summary>What a move's id begins with, before its place.</summary>
+    internal const string IdPrefix = "m";
+
     /// <summary>The id the <paramref name="n"/>-th move of a run takes.</summary>
     /// <param name="n">Its place, from 1.</param>
-    public static string IdOf(int n) => OrchestrationRules.Numbered('m', n);
+    public static string IdOf(int n) => OrchestrationRules.Numbered(IdPrefix, n);
 
     /// <summary>Whether <paramref name="id"/> is a move's id, <c>m&lt;n&gt;</c> from 1.</summary>
     /// <param name="id">The id, as a ledger writes it.</param>
-    public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, 'm');
+    public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, IdPrefix);
 
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => !IsId(Id) ? $"'{Id}' is not a move's id"
-            : Instance is not null && !FlowInstanceId.IsWellFormed(Instance) ? $"'{Instance}' is not an instance id"
+            : Instance is not null && !FlowInstanceId.IsId(Instance) ? $"'{Instance}' is not an instance id"
             : OrchestrationRules.NameProblem(Agent) is { } name ? $"its agent: {name}"
             : Paths.Count == 0 ? "it names no path"
             : Paths.Select(path => OrchestrationRules.RelativePathProblem(path, "a path it names")).FirstOrDefault(problem => problem is not null) is { } wrong ? wrong

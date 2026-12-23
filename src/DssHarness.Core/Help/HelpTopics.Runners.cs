@@ -54,7 +54,7 @@ public static partial class HelpTopics
         builder.AppendLine("'probe-nest', grouped under 'real-examples/c'. What they may not be is actions");
         builder.AppendLine("themselves - a directory holding a file of its own name is an action, and an action");
         builder.AppendLine("cannot contain another, because everything beside an action's file belongs to it.");
-        builder.AppendLine("A run line is a program and its arguments");
+        builder.AppendLine("A command is a program and its arguments");
         builder.AppendLine("with no shell, so anything that is not a one-liner lives in a file; the directory is");
         builder.AppendLine("where that file goes, owned by the action it belongs to and read by the same review.");
         builder.AppendLine("A flat '<name>.yml', a path leaving the directory, and a file whose name differs from");
@@ -89,22 +89,47 @@ public static partial class HelpTopics
         builder.AppendLine("will not trust, a worktree whose link is broken - that leg is unavailable, in git's");
         builder.AppendLine("own words, and the other legs still run.");
         builder.AppendLine();
-        builder.AppendLine("A step either uses a predefined action or carries a run block. A run block is");
-        builder.AppendLine("split on newlines and each line trimmed, so indentation and blank lines cannot");
-        builder.AppendLine("change what runs. Each line is a program and its arguments, never a shell string.");
-        builder.AppendLine("Quoting is double quotes only, no escapes, and a line with an unbalanced quote is");
-        builder.AppendLine("refused when the file is read: the splitter silently drops everything after one,");
-        builder.AppendLine("so the alternative is a command missing arguments nobody can see are missing.");
-        builder.AppendLine("The first token must be a program declared under tools, a path in the");
-        builder.AppendLine("repository, or the name of one of the leg's compilers alone ({compiler_C},");
-        builder.AppendLine("below); anything else is refused before a single step runs. It is judged as");
-        builder.AppendLine("it will start, its names filled in and read from the directory its step runs in:");
-        builder.AppendLine("'{dir}/tool' is inside the repository only where {dir} keeps it there. A line, or");
-        builder.AppendLine("a step's directory, that fills in to nothing is refused the same way, naming it.");
+        AppendWrapped(
+            builder,
+            "A step either uses a predefined action or carries run: a list of commands, run in turn, each a list of "
+            + "words - its program, then its arguments - in YAML's flow form or as a list of its own. Each command is a run "
+            + "line:");
+        builder.AppendLine();
+        builder.AppendLine("  run:");
+        builder.AppendLine("    - [cmake, --build, build]");
+        builder.AppendLine("    - [ctest, --output-on-failure]");
         builder.AppendLine();
         AppendWrapped(
             builder,
-            $"A step that uses {string.Join(" or ", PredefinedActions.All)} runs no program, so it takes none of the "
+            "Deprecated, and going in a coming release: a run written as one plain line - one command, no quote and none of "
+            + "| & ; $ < > ` ( ) \\ * ? - is read as its words split by white space, with no shell, and every read of the "
+            + "file warns naming the file and the step; any other text is refused, naming the list form.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Each word reaches its program as the file writes it, never through a shell: nothing splits, joins or trims "
+            + "a word, or reads a quote, a variable or a wildcard in it. A run written as text - the form a step's lines "
+            + "took until they became lists - is refused when the file is read, showing the list to write in its place: "
+            + "the words that text was read as, so the list runs exactly what it ran. A list of strings where the list "
+            + "of commands stands is refused too, showing both lists it may mean: one command of those words, and each "
+            + "string a command written as text.");
+        builder.AppendLine();
+        builder.AppendLine("The first word must be a program declared under tools, a path in the");
+        builder.AppendLine("repository, or the name of one of the leg's compilers alone ({compiler_C},");
+        builder.AppendLine("below); anything else is refused before a single step runs. It is judged as");
+        builder.AppendLine("it will start, its names filled in and read from the directory its step runs in:");
+        builder.AppendLine("'{dir}/tool' is inside the repository only where {dir} keeps it there. A program,");
+        builder.AppendLine("or a step's directory, that fills in to nothing is refused the same way, naming it.");
+        builder.AppendLine("A declared tool is told by the name its step starts on the system it runs on: on");
+        builder.AppendLine("Windows in any case, an end that starts it (.exe, .com, .cmd, .bat - so cmake.ps1");
+        builder.AppendLine("is no cmake) and trailing dots and spaces left off, as the step's start reaches the");
+        builder.AppendLine("file; on Linux and macOS as the file is named, so cmake. or cmake.exe is no cmake");
+        builder.AppendLine("there; and an @ before it, which nothing that starts a step takes off, is another");
+        builder.AppendLine("name everywhere.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"A step that uses {ReportText.Listed(PredefinedActions.All, "or")} runs no program, so it takes none of the "
             + $"keys only a run block reads, and is refused with any of them: '{string.Join("', '", KeyDescription.Names(ActionFileKeys.RunBlock))}'.");
         builder.AppendLine();
         builder.AppendLine("A step runs at the leg's tree root unless it says otherwise, which is what a step");
@@ -116,6 +141,10 @@ public static partial class HelpTopics
         builder.AppendLine($"  {WorkingDirectoryRoots.Tree,-8} the leg's worktree, or the repository. The default.");
         builder.AppendLine($"  {WorkingDirectoryRoots.Harness,-8} the tree's .harness-config directory.");
         builder.AppendLine($"  {WorkingDirectoryRoots.Action,-8} the action's own directory, beside the files it ships.");
+        builder.AppendLine();
+        builder.AppendLine("The path stays under its root: one that is absolute or climbs out with '..' is");
+        builder.AppendLine("refused, as the file writes it and again, before anything runs, as the values its");
+        builder.AppendLine("names are given fill it in - a person's or an agent's.");
         builder.AppendLine();
         builder.AppendLine($"So a step running a program it ships says 'workingDirectoryRoot: {WorkingDirectoryRoots.Action}' and");
         builder.AppendLine("then names it as './probe.py': a program named by a relative path is read from the");
@@ -261,54 +290,98 @@ public static partial class HelpTopics
             + "with none of them is refused, and so is a step naming one that is not required and has none, naming "
             + "the input and how it can have one - both before any leg is admitted (below). Where the action has a "
             + $"{PredefinedActions.ReadInputs} step, the same values reach every step as INPUT_<NAME> in the "
-            + "environment. The environment is how a secret is handed over, under its own name: a value spliced "
+            + "environment - a path's, and each of a list of paths, as the whole absolute path in the leg's tree its "
+            + "words name, whatever directory the step runs in, and a list's items one to a line. The environment is how a secret is handed over, under its own name: a value spliced "
             + "into a command line reaches the process table, where anything on the machine can read it. A step's "
             + "own inputs are resolved the same way and reach only its own run lines, by name; the environment "
             + "holds the action's alone.");
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "An agent's run_runner call gives an action's inputs as --input does, and is held to more, by the same "
-            + $"rule: a value for an input {HarnessLayout.RunnerEnvDirectoryName} supplies, or one named as one of the "
-            + "runner's secrets, is refused - an agent never stands in for the runner's own values, which may say where "
-            + "its work is sent; so is a value a step's line splices into the script it hands a shell - sh -c's and the "
-            + "words after it, which the script may run, cmd /c's, pwsh -Command's, the command line ssh hands the remote "
-            + "shell: each script the reader of heavy commands reads - or into the code it hands an interpreter on its "
-            + "command line, or one standing where the line names what runs: the program a command runs, the script file "
-            + "it hands a shell - fish's and csh's script and script file too, whose grammar it does not read, and those of "
-            + "a shell a runner starts, setsid bash x.sh - a variable's name, and the value of each variable that chooses "
-            + "what runs, by the shell's own table and the cited table of them, in any case - "
-            + $"{Agents.Policy.CommandAnalysis.VariablesSaid}, whose meaning to the program that reads it the table does not "
-            + "tell, so one there is refused as unread - and the code, script, module, package, command, program or loaded "
-            + "file an interpreter or a package runner is given, each package an install takes, each file a test runner "
-            + "runs, and where it takes the code it runs from - php -c and -d, node --env-file, deno --config and "
-            + "--import-map, the categories python -W imports - by the one table of them - "
-            + $"{Agents.Policy.CommandAnalysis.InterpretersSaid}, each name also with its version after it, python3.12 - "
-            + "and what a program a package runner runs by its name runs in turn, each wrapper and shell among it read as "
-            + "the command's own, npx env FOO=1 node x.js - or one after a program another input's value names, which "
-            + "reads it by a grammar of its own, or names anywhere in a line that reader cannot read whole, an option of a "
-            + "wrapper's, a runner's or an interpreter's that it does not read, or a command it does not name of one whose "
-            + "commands it reads whole, among what leaves a line unread, unless the "
-            + "input declares a pattern, the person's own word on what its value may be; and so is a value that begins "
-            + "with -, which the program it reaches would read as an option, unless the input's own pattern takes it. "
-            + "Each is refused naming the input, and "
-            + "a line that splices it with its step. A host running one of the call's legs is told the values are an "
-            + "agent's and holds them so by its own values. A person's own "
-            + $"{CommandLineInputs.Option} is held to none of these. A refusal of a required input with no value, of one a "
-            + "step names that has none, or of a name no step reads, speaks to an agent's call of its own inputs, never "
-            + $"{CommandLineInputs.Option}. What a runner reaches is the same whoever starts it: its "
-            + $"{HarnessLayout.RunnerEnvDirectoryName} values, its secrets and the network, as the isolation leaves it.");
+            "An agent's run_runner call gives an action's inputs as --input does - as typed values by the input's "
+            + "name, its schema typing each name by the kinds the runners declaring it give it, a number, true or false "
+            + "and a list's items as JSON writes them, a name's, a path's and a commit's form as a pattern the call is "
+            + "held to, an integer's bounds as its minimum and maximum - the most a long holds where it declares none, a "
+            + "file whose integer takes at least more than that and declares no maximum refused when it is read - "
+            + "held so too, each reaching the run as the text --input gives, a whole number as its plain digits (7.0 and "
+            + "1e2 as 7 and 100), a list's items joined by one space and an empty "
+            + "list as no text, which a host running one of its legs reads as given, though a person's own --input never "
+            + "gives one - and is held to more: it gives a value only to an input that declares a kind, and a "
+            + "path it gives - each item of a list of paths - is asked of the agent's own policy as the input's 'access' "
+            + $"says, read unless it says write; a value for an input {HarnessLayout.RunnerEnvDirectoryName} supplies, or "
+            + "one named as one of the runner's secrets, is refused - an agent never stands in for the runner's own "
+            + "values, which may say where its work is sent. Where its value may stand is the action file's to say as it "
+            + "is read (below), and its kind holds what it is, so no line is read again for it. Each is refused naming "
+            + "the input. A host running one of the call's legs is told the values are an agent's and holds them so by "
+            + $"its own values. A person's own {CommandLineInputs.Option} is held to none of these. A refusal of a "
+            + "required input with no value, of one a step names that has none, or of a name no step reads, speaks to an "
+            + $"agent's call of its own inputs, never {CommandLineInputs.Option}. What a runner reaches is the same "
+            + $"whoever starts it: its {HarnessLayout.RunnerEnvDirectoryName} values, its secrets and the network, as "
+            + "the isolation leaves it.");
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "An input may declare what its value must be: 'pattern', a .NET regular expression the whole value must "
-            + "match, case and all - [0-9]+ takes 12 and not 12a; and for a list, 'separator', the text between its "
-            + "items, matched as written, with 'minItems', 'maxItems' or both, each at least 1. An item is the text "
+            "A workflow's run step gives an action's inputs as its own inputs' templates read them, and who gives each "
+            + "is what its template reads, as the workflow's check reads every reference: one that reads what an agent "
+            + "may have produced - a step's output, a forEach's work item over one or the work-item group's, a used "
+            + "workflow's input filled from one, the run's record of affected tests or its texts - is held as an agent's "
+            + "call's value is: only to an input that declares a kind, never over a value "
+            + $"{HarnessLayout.RunnerEnvDirectoryName} supplies or one named as a secret, and each path it names held to the "
+            + "places an agent's own call's are, in the tree the step's legs run in, as the input's 'access' says - inside "
+            + "the tree is not enough: a place no agent reaches, a credential slot among them, is refused, and so is a write "
+            + "of git's own files, of the tool's own state or policy or of a protected path, and whatever "
+            + "agentPolicy.restrictions refuses. One that "
+            + "reads only text the template writes, the run's inputs, params, name, standing and counts, its later "
+            + $"filterFrom (run.laterFilterFrom) and the run facts is held as a person's {CommandLineInputs.Option} is. "
+            + "A host running one of the step's legs is told "
+            + "which values an agent produced, and holds them so by its own values. Every refusal speaks of the run "
+            + $"step's inputs, never {CommandLineInputs.Option}.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "An input may declare what its value must be. 'kind' says what it is, and what a run line's word that names it "
+            + "alone is filled with: choice, one of its 'values', matched exactly; integer, decimal digits with no sign and no "
+            + "leading zero, within its 'minimum' and 'maximum', compared exactly however long; boolean, true or false, "
+            + "filling the word with its 'whenTrue' or 'whenFalse' - true and false unless declared - and filling none where "
+            + "that word is empty; name, ASCII letters, digits, '.', '_' and '-', begun by a letter, a digit or '_', with no "
+            + "'..', no trailing '.' and no Windows device's name; path, names parted by one '/' each, relative to the root "
+            + "of the tree its step runs in, filling the word with the whole absolute path it names there, in the spelling "
+            + "of the machine that runs it, so the directory the step runs in never changes what it names - where it "
+            + "declares 'exists', the tree holds it; commit, a commit's id or the start of one, 4 to 64 lowercase "
+            + "hexadecimal digits, read by the object's id alone - never as a branch's or a tag's name, so one spelled in hex "
+            + "never answers - as the one commit whose id begins with it, none or more than one refused: one the run is "
+            + "given, once, in the tree the run is started in, before any leg is placed, every leg handed that commit's full "
+            + "id where every declaration of its name takes a commit (one another declaration takes as something else is "
+            + "handed as given, each leg resolving it), and each again in the leg's tree, which must hold it; filling the "
+            + "word, the environment and the run's record with that commit's full id; list, items of its "
+            + "'items' kind parted by white space, each "
+            + "filling a word of its own, with 'minItems', 'maxItems' or both - a list of choices whose value is empty or "
+            + "holds white space, which no item can be, refused naming it. No kind but choice holds a character a shell "
+            + "or a program reads specially, white space, or a leading -. A value of any kind but choice stands only as a word "
+            + "of its own, whole, after the name of a plain program - one the table of programs that run an argument as code "
+            + "or as a command does not hold: never as the program a line runs, inside a longer word, among the words of a "
+            + "shell, an interpreter, a wrapper or a runner of a project's commands (bash -c, python, env, sudo, dotnet, "
+            + "cmake, npm, mvn, pytest, dart), of a program that runs code or a command only by its options where a word of the line hands it one "
+            + "or a value stands where it reads its own syntax, which chooses what it does (git -c, make SHELL=, tar's first word, git's subcommand, "
+            + "the action of its submodule, bisect or hook, any word of its config, the value of its merge, pull or rebase -s, "
+            + "its cherry-pick or revert --strategy, its difftool or mergetool --tool, or its web--browse --browser, --tool "
+            + "or --config) "
+            + "but a choice's or a boolean's none of whose words, the person's own, runs code there, "
+            + "of a batch file, whatever its name, which cmd runs reading its words again as code, or of a program an input's value names, never where a boolean one of whose words is empty, or a list, may move it - standing where such a program reads its own syntax or before it (git {b} {x}, b false, makes x git's subcommand) - and each line judged on its words as they will run, a program word the runner's .env fills judged as the program its value names ({PY} naming python is python) - by this machine's .env as it stands when an agent's leg tools are offered, which offer no inputs of a runner so refused, and before a run places a leg this machine runs, and again as each leg's run starts by the .env of the machine that runs it - or in a workingDirectory; and where the action has a "
+            + $"{PredefinedActions.ReadInputs} step, which hands its inputs to every step's environment, no line of it runs "
+            + "such a program, which may read them there as code or as a command. A file that places one otherwise is "
+            + "refused when it is read, naming the line; a choice stands anywhere a person's own word does. Each giver's "
+            + "value is held to its kind - "
+            + "--input's, the runner's .env's, the default - and whether the tree holds a commit or a path is asked on the "
+            + "machine the leg runs on. 'pattern' is a .NET regular expression the whole value must match, case and all - "
+            + "[0-9]+ takes 12 and not 12a - which narrows a kind; and for a list of no kind, 'separator', the text between "
+            + "its items, matched as written, with 'minItems', 'maxItems' or both, each at least 1. An item is the text "
             + "between separators with white space trimmed from either end, and one left empty is not counted, so a "
             + "separator of one space parts a run of spaces as one does and a trailing separator adds no item. Each "
-            + "declaration is held to sense when the file is read: an empty or unreadable pattern, a bound with no "
-            + "separator, a separator with no bound and a minItems over maxItems are refused, and so is a default its "
-            + "own input refuses.");
+            + "declaration is held to sense when the file is read: a kind no file names, a key its kind does not read, a "
+            + "list with no kind of item, a choice with no values, bounds no whole number meets, an empty or unreadable "
+            + "pattern, a bound with no separator, a separator with no bound and a minItems over maxItems are refused, and "
+            + "so is a default its own input refuses.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -358,13 +431,13 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  {stepBuild}         this step's own directory, created before it runs");
         builder.AppendLine("  {actionBuild}       this leg's directory for this run, holding one per step");
-        builder.AppendLine("  {actionArtifacts}   where this leg's kept outputs go");
+        builder.AppendLine("  {actionArtifacts}   where this leg's kept outputs go; a run check's, its own");
         builder.AppendLine("  {runArtifacts}      this run's kept outputs across every leg, one");
         builder.AppendLine("                      directory per leg. How a step reads what another");
         builder.AppendLine("                      leg produced");
         builder.AppendLine();
-        builder.AppendLine("  <action>/build/<run id>/<step>/       while the run lasts");
-        builder.AppendLine("  <action>/artifacts/<run id>/<step>/   what it asked to keep");
+        builder.AppendLine("  <action>/build/<run id>/<leg>/<step>/       while the run lasts");
+        builder.AppendLine("  <action>/artifacts/<run id>/<leg>/<step>/   what it asked to keep");
         builder.AppendLine();
         builder.AppendLine("Both are gitignored, and neither is written into directly: keyed by the run, two");
         builder.AppendLine("legs or a retry cannot write over each other. A declared output that is not there");
@@ -385,16 +458,72 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "A path given to --pull that ends with '/' names a directory: every file below it is brought back, each checked as "
+            "A path given to --pull is spelt plainly below the copy's root, name by name: one holding a '.', a '..' or an empty "
+            + $"name, or naming the whole copy, is refused ({HarnessExit.UsageError}), naming it, before any host is asked. "
+            + "A path given to --pull that ends with '/' (on Windows a '\\' too) names a directory: every file below it is brought back, each checked as "
             + "a file named is and each named in the report, as the path a later command takes. The host that holds it lists "
-            + "it first, and a directory that is not there or holds no file fails the pull before any file crosses. Every file "
+            + $"it first, and a directory that is not there or holds no file is refused ({HarnessExit.Refused}) before any file "
+            + "crosses, as is a file named that is not there, a directory where a file is named, or a link on the way where none "
+            + "is followed: what stands in the pull's way, never a command's failure. A file that changes while it is read is refused so "
+            + "too, where the pull reached it, nothing put in its place: pull it again once it has settled. Each file it "
+            + "lists is named as that host names it, and lands read so - its names parted at '/' alone - so one whose name this "
+            + "machine would take for another (on Windows a name holding a '\\', a ':' or a character Windows holds in no name, "
+            + "as a Linux host's may) is refused "
+            + $"({HarnessExit.Refused}), naming it, before any file crosses, where a path given to --pull is read as it is written, "
+            + "a name in it Windows holds in no name refused alike, before any file crosses, and the host that holds the copy "
+            + "reads what it is asked for as this machine parted it, at '/' alone, so a Windows host refuses a name holding a '\\' "
+            + $"a Linux or macOS machine gave it ({HarnessExit.Refused}), never parting it again; and "
+            + "so are two files of the pull that would land as one, one over the other - a host's two spellings of a name, listed or "
+            + "named, that the file system they land on finds as one: in case alone (out/A.bin and out/a.bin) where it finds names in "
+            + "any case, as Windows' and macOS' do, or in more than case where it takes the two names for one, as macOS does the two "
+            + "Unicode forms of a name; two hosts' files alike (out/x.bin from each); two hosts' two such spellings of one name; or a file where another is below a directory of that name (out/a and "
+            + "out/a/b.bin), in one spelling or two such, which can never both land - one host's and another's, one host's own two, or a path "
+            + "--pull names where a host lists files below it, or names below a file a host lists "
+            + $"({HarnessExit.Refused}), naming the place and the hosts - a host's own two first, each by whoever spelt it, --pull or "
+            + "that host, as the host spells it - a dry run's too. Different files below two spellings of a directory "
+            + "(Out/a.bin and out/b.bin) all land, in the one directory there. "
+            + "--pull-by-host lifts two hosts' clashes alone: it lands each host's files under the host's kind and name in the tree "
+            + "(ssh/pi/out/x.bin or wsl/pi/out/x.bin, the name the configuration gives the host, so a wsl and an ssh host of one "
+            + "name land apart), each named in the report where it landed, a host's name this machine "
+            + $"cannot hold as one name refused ({HarnessExit.Refused}) before any file crosses; a host's own two such "
+            + "spellings of a name, or a path named in another such spelling than its host lists it, stay refused with it. Every file "
             + "below it is brought back, however many and however much they hold together, each in a request of its own; "
-            + "what the files listed hold is weighed against the room free where they land, and a pull with no room for them "
-            + "fails before any crosses, naming both. A link along the path named, file or directory, is followed as it is "
+            + "what the files listed hold - every host's together, each host's pull listed before any host's file crosses - is "
+            + "weighed against the room free where they land, and a pull with no room for them "
+            + $"is refused ({HarnessExit.Refused}) before any crosses, naming both, nothing brought back from any host. A link along the path named, file or directory, is followed as it is "
             + "spelt - a build directory pointed at another volume is ordinary - but never into a place the isolation hides "
-            + "from every command: one that leads there fails the pull, nothing read. A link below a directory named is never "
-            + "followed: it is named, and nothing is brought back for it. With --dry-run the host is asked what the directory holds, and nothing is brought. A pull that "
-            + "stops part way - a file gone, a host that stopped answering - fails naming each file it had brought back, which "
+            + $"from every command: one that leads there is refused ({HarnessExit.Refused}), nothing read. A link below a directory named is never "
+            + "followed: it is named, and nothing is brought back for it. The host hides its own isolation's places, asked once "
+            + "for the pull; a host that reaches this machine's files - a WSL distribution, through its mounts of the drives - "
+            + "hides this machine's too, where it reaches them: it answers what /proc/self/mountinfo lists, and this machine "
+            + "judges which of its places each mount really opens, and each place it hides alike, as the system opens it - a "
+            + "drive letter as what subst or a mapping puts it over, with every folder below the share the mapping names, a "
+            + "share this machine serves as the folder its share table gives it, a device's prefix as the drive or share it "
+            + "names, a drive mounted whole as its root (C:\\), never its letter alone, which Windows reads as the directory "
+            + "current on it, then every link, junction, mount point and short name on its way as the system names the place opened, only "
+            + "what the system says is not there passed over - "
+            + "and holds each place by its long names from each place its volume is mounted at and, for each of its names "
+            + "with a short 8.3 form of its own, by the long names before it then that short one, hidden whole (all a short "
+            + "name holds, never more through the long one; a place on another machine's share has its short names asked of that "
+            + "machine, over the network), and by both names of a distribution's own files, \\\\wsl$ and "
+            + "\\\\wsl.localhost; it hands the host each place below each mount that holds it, each mount that lies inside "
+            + "one whole (C:\\Users\\<u>\\.ssh as /mnt/c/Users/<u>/.ssh, and as /home/<u>/win/.ssh below a bind mount of "
+            + "C:\\Users\\<u> there), and a place in that distribution's own files as its own path; a table that cannot be "
+            + "read, a mount of this machine's files whose place it does not say - a virtiofs mount - one whose place cannot be "
+            + "told here - a server whose name cannot be resolved to an address, a share whose folder this account may not read, a drive letter "
+            + "standing for nothing, a place or an entry on its way that is no whole path, which is never opened, or that cannot "
+            + "be opened or named - a hidden place whose place "
+            + "or short names cannot be told, or a place WSL 1 mounts twice from its root refuses the pull. A share's folder is "
+            + "read from this machine's share table, which Windows tells an account logged on to this machine, and any other only "
+            + "as a member of its Administrators, Power Users, Print Operators or Server Operators group; WSL's own mounts are of "
+            + "drive letters, which need no share table. A host over ssh, which reaches none of "
+            + "them, is handed none, this machine's not read for it. Where a place it would hide is one no reader can tell - a "
+            + "variable naming no whole path - the whole pull is refused, every host's, before any copy is written or read; a "
+            + "hidden place whose opening or short names cannot be told is held by every spelling told and as given, and the "
+            + "isolation refuses it, naming it and why, at its start - so every launch and execution - and for every pull; "
+            + "this machine's are read for a pull naming any host that reaches them, so one of them refuses a pull from hosts "
+            + "over ssh along with it, naming the hosts that reach them. With --dry-run the host is asked what the directory holds, and nothing is brought. A pull that "
+            + "stops part way - a file gone or changed as it was read, a host that stopped answering - fails naming each file it had brought back, which "
             + "stays where it was written, and each it had not.");
         builder.AppendLine();
         builder.AppendLine("Outputs are kept as soon as the step that made them passes, not at the end of the");
@@ -405,7 +534,9 @@ public static partial class HelpTopics
         builder.AppendLine("This is also what survives a resumed run. A step already done is skipped, and the");
         builder.AppendLine("build directory of the attempt that ran it is gone - so a later step reaching an");
         builder.AppendLine("earlier one's work across a resume has to read it from the artifacts, not from");
-        builder.AppendLine("'{actionBuild}'.");
+        builder.AppendLine("'{actionBuild}'. What a leg's steps completed is a line to a step in its run's directory,");
+        builder.AppendLine($"{RunSegments.RecordPrefix}<leg>{RunSegments.RecordSuffix}, put there as each step ends; the {RunSegments.RecordPrefix}<leg>.json a release up to");
+        builder.AppendLine("0.7.2 kept is read where there is none, and turned into it by the next attempt.");
         builder.AppendLine();
         builder.AppendLine("Carrying an artifact to another machine");
         builder.AppendLine();
@@ -426,12 +557,36 @@ public static partial class HelpTopics
         builder.AppendLine("no copy, or one the harness did not create, is refused before a single file leaves");
         builder.AppendLine($"this machine. Run '{ToolPackage.Command} sync' first - with '--adopt \"<host>\"' where a");
         builder.AppendLine("directory is already at that repositoryPath. Otherwise a mistyped repositoryPath");
-        builder.AppendLine("would be filled in rather than noticed.");
+        builder.AppendLine("would be filled in rather than noticed. A run that kept two files whose names differ");
+        builder.AppendLine("in case alone is refused so too where a host's copy finds names in any case, which");
+        builder.AppendLine("would hold the two as one, or in more than case where its file system takes the two");
+        builder.AppendLine("names for one, as macOS does the two Unicode forms of a name; so is one that kept a file");
+        builder.AppendLine("and a directory whose names are one so - but not one that kept different files below two");
+        builder.AppendLine("spellings of a directory, all of which are carried; and so is a run that kept a file whose name a host's");
+        builder.AppendLine("machine takes for another, as Windows does a Linux name holding a '\\'. Each host is");
+        builder.AppendLine("asked before anything is written on any, and by '--dry-run' too.");
         builder.AppendLine();
         builder.AppendLine("A carry lands whole or not at all. Interrupted, it takes back what it had already");
-        builder.AppendLine("written and says so - a directory holding two thirds of what the producer kept is");
-        builder.AppendLine("the same path holding fewer files, and a step reading it would measure less than was");
-        builder.AppendLine("built and pass. With '--dry-run' it carries nothing and lists what it would carry,");
+        builder.AppendLine("written - and the file it was writing, where the host's answer never came to say");
+        builder.AppendLine("whether that one landed - and says so, naming each the host would not remove, and");
+        builder.AppendLine("each whose removal it never answered as one that may have been removed: a");
+        builder.AppendLine("directory holding two thirds of what the producer kept is the same path holding");
+        builder.AppendLine("fewer files, and a step reading it would measure less than was built and pass. A");
+        builder.AppendLine("file of the run already there holding the same is left, not sent again nor taken");
+        builder.AppendLine("back, so carrying a run again never loses what an earlier carry landed; stopped");
+        builder.AppendLine("part way, it names the files that stood there before it and were not written over,");
+        builder.AppendLine("and which of them hold something else than the run kept, or were not compared with it");
+        builder.AppendLine("before the carry ended. One that ends once it has asked the host anything, before the");
+        builder.AppendLine("host has said what it holds of the run - at that host's question or another's, or");
+        builder.AppendLine("between them - names every file of it as untold there, once, as the command ends,");
+        builder.AppendLine("unless the carry was refused; a dry run names none. Past that, it says nothing only where it had put nothing");
+        builder.AppendLine("there and was told that either none of the run stands there or every file of it stands");
+        builder.AppendLine("there as it was kept. A second interrupt ends it where it stands, the removals");
+        builder.AppendLine("too, and first names every file the host may then hold of what it carried and, beside");
+        builder.AppendLine("any such, those that stood there before it, as told.");
+        builder.AppendLine("That is each host's own carry: one that ends at a later host still says");
+        builder.AppendLine("what the hosts before it were carried, which they keep, and leaves the hosts after it");
+        builder.AppendLine("as they are. With '--dry-run' it carries nothing and lists what it would carry,");
         builder.AppendLine("as '--pull' does.");
         builder.AppendLine();
         AppendWrapped(
@@ -467,7 +622,14 @@ public static partial class HelpTopics
         builder.AppendLine("verdict line, never a once-per-run sample: a sample was measured charging");
         builder.AppendLine("genuine-looking failures to the tool on a loaded machine and excusing them on a");
         builder.AppendLine("quiet one, the same day. A check whose own runner's watch cannot start was not");
-        builder.AppendLine("run, and confirms nothing: the failure stays genuine, and the run fails.");
+        builder.AppendLine("run, and confirms nothing: the failure stays genuine, and the run fails. A check runs");
+        builder.AppendLine("every step of its runner, whatever steps of the same names the leg's own run did, and");
+        builder.AppendLine("writes over nothing it judges: its logs are apart, in");
+        builder.AppendLine($"<leg>/{LegRecords.ChecksDirectory}/<runner> of the run's directory, and so are the outputs its steps keep, in");
+        builder.AppendLine($"'{{runArtifacts}}/<leg>/{LegRecords.ChecksDirectory}/<runner>/<step>' - up to 0.7.2 they were kept among the leg's");
+        builder.AppendLine("own, in '{runArtifacts}/<leg>/<step>', where the leg's are read still. Two checks of one");
+        builder.AppendLine("entry that name one runner have a place each, '<runner> (1-2)' and '<runner> (2-2)': the");
+        builder.AppendLine("check's place among the entry's, and how many the entry has.");
         builder.AppendLine();
         builder.AppendLine("A runner whose steps change files of the tree says writesTree: its legs work in");
         builder.AppendLine("their trees themselves, whatever the leg's own localCopy or defaults.localCopy");

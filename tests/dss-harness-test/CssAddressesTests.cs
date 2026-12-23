@@ -1,5 +1,6 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
 
@@ -69,10 +70,10 @@ public sealed class CssAddressesTests
             [
                 new ExtractPath("img/a.png", 2) { Node = scss.Nodes.Single(node => node.Name == ".a").Id },
                 new ExtractPath("../b.png", 2) { Node = scss.Nodes.Single(node => node.Name == ".a").Id },
-                new ExtractPath("c.png", 2) { Node = scss.Nodes.Single(node => node.Name == ".a").Id },
+                new ExtractPath("c.png", 2) { Node = scss.Nodes.Single(node => node.Name == ".a").Id, Open = true },
                 new ExtractPath("icons", 3) { Node = scss.Nodes.Single(node => node.Name == ".b").Id, Within = "**" },
                 new ExtractPath("icons", 3) { Node = scss.Nodes.Single(node => node.Name == ".b").Id, Within = "**/*.svg" },
-                new ExtractPath("d.png", 3) { Node = scss.Nodes.Single(node => node.Name == ".b").Id },
+                new ExtractPath("d.png", 3) { Node = scss.Nodes.Single(node => node.Name == ".b").Id, Open = true },
             ],
             scss.Paths!.Take(6));
         Assert.Equal([("shared/base.css", 4)], scss.Paths!.Skip(6).Select(path => (path.Names, path.Line)));
@@ -230,7 +231,7 @@ public sealed class CssAddressesTests
     [Fact]
     public void AComposesFile_HasAPrefixOfItsOwn_AndAModuleIsOneFile()
     {
-        var digest = CodeGraphIds.Sha256("./c.module.css");
+        var digest = FileContentHash.OfText("./c.module.css");
         var composed = Read(
             "css/a.module.css",
             ".a { composes: x y from \"./c.module.css\"; } .b { composes: z from \"./c.module.css\"; }\n.c { composes: w from \"./c.module.css\"; }\n");

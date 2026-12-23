@@ -72,7 +72,7 @@ public sealed class MutationLegsTests
             List = true,
             Pending = option == "--pending",
             SelfTest = option == "--self-test",
-            ForceLock = option == "--force-lock",
+            ForceLock = option == "--force-lock" ? LockForce.Given : LockForce.Unoffered,
             UseStaged = option == "--use-staged",
             Held = option == "--held" ? Convert.ToBase64String(new RecordedArms().Carried()) : null,
             Here = option == RemoteLegRunner.HereOption ? HostId.Local : null,
@@ -96,7 +96,7 @@ public sealed class MutationLegsTests
     {
         using var temp = new TempDirectory();
 
-        var refused = await SweptAsync(new MutationLegsRequest { Directory = temp.Path, Pending = true, ForceLock = true, UseStaged = true });
+        var refused = await SweptAsync(new MutationLegsRequest { Directory = temp.Path, Pending = true, ForceLock = LockForce.Given, UseStaged = true });
 
         LegUseCases.IsTheConfigurationsRead(refused, temp);
     }
@@ -154,7 +154,7 @@ public sealed class MutationLegsTests
     public void ASweepsRequest_CarriesNothingItsUseCaseWouldIgnore()
     {
         Assert.Equal(
-            ["ArmNames", "Directory", "ForceLock", "Held", "Here", "Isolation", "Json", "LegNames", "List", "Pending", "Priority", "SelfTest", "UseStaged", "Watch"],
+            ["ArmNames", "Directory", "ForceLock", "Held", "Here", "Isolation", "Json", "LegNames", "List", "Pending", "Priority", "SelfTest", "UseStaged", "WaitsForLocks", "Watch"],
             typeof(MutationLegsRequest).GetProperties().Select(property => property.Name).Order(StringComparer.Ordinal));
     }
 

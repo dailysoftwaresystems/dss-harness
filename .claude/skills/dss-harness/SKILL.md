@@ -44,6 +44,14 @@ this skill, and the tests that hold them outrank all four. When they disagree, t
 3. **One owner per rule, and the words move with it.** Extend the type that already decides a question; never copy a
    rule. Help, README and architecture say what the code does, and when behaviour changes every sentence that states
    it changes in the same commit.
+4. **No shell for agents: everything an agent gives is a typed parameter.** An agent never submits a command line
+   and never chooses syntax a program reads - no shell, no test runner's filter grammar, no git revision or pathspec
+   magic, no glob or regex handed to an outside program. Each tool takes structured fields: a choice from what the
+   run's configuration or a listing gives, a number, a boolean, a plain name, a path inside the agent's own tree -
+   values that hold no character a shell or a program reads specially and never begin with `-`. The harness writes
+   each program's syntax itself, one owner per program, and builds a shell line only where it must (a remote host's
+   command line, a batch file), with nothing in it an agent chose. Agent text is never made safe by reading a
+   grammar: when an agent needs to say more, the tool gains a typed field, never free text.
 
 Everything else — strict `config.json`, exit codes that never mix "it failed" with "the harness could not run",
 `--json` in the command's own shape on every exit, records named on every exit, refusals that say what was left
@@ -57,6 +65,7 @@ equally mandatory.
   `--filter-class` with `--filter-method` → [references/repo-map.md](references/repo-map.md) §5.
 - **The whole suite on Windows and on Linux before each push** → [references/testing-and-conventions.md](references/testing-and-conventions.md) §1.
 - **Help, README and architecture are held to the code by tests** → same file, §5.
+- **An agent tool or a parameter of one: typed, inert, no shell** → [references/recipes.md](references/recipes.md) §11.
 - **One pull request at a time; never push to `main`, force-push, dispatch Deploy or Package Pipeline, or bump
   `<Version>`** → [references/release-and-ci.md](references/release-and-ci.md) §1.
 - **Deploy and the package pipeline run no test suite** — the required check on each pull request is what tests
@@ -77,12 +86,14 @@ equally mandatory.
 
 ## What a change must satisfy
 
-- Core holds the rule, once; Cli only wires it; nothing above the platform seam asks the OS.
+- Core holds the rule, once; Cli only wires it; no new code above the platform seam asks the OS (a few older places,
+  named in the architecture document, still do).
 - New behaviour has a test that goes **red when the change is reverted**, and the whole suite passes on Windows and
   on Linux.
 - Exit codes, `--json` documents and named records hold on every exit, early and refused ones included.
 - Help, README, `docs/architecture.md` and `docs/releasing.md` say the new behaviour in the same commit.
 - Every review finding is fixed at its cause.
+- No agent value reaches a shell or chooses a program's syntax; every agent tool parameter is typed.
 
 The step-by-step version, recipe by recipe, is [references/recipes.md](references/recipes.md).
 
@@ -106,4 +117,6 @@ The step-by-step version, recipe by recipe, is [references/recipes.md](reference
 - **A second owner for a rule** — a copied check, a hand list beside a generated one — that drifts from the first.
 - **Help or docs that promise what the code no longer does**, because a sibling sentence was not searched for.
 - **Branching on the OS above the seam**, which no test on one platform catches.
+- **Free text from an agent made "safe" by reading a shell's grammar**: every grammar has one more corner, and an
+  implicit shell (a batch file run through cmd, a remote host's command line) reads what no reader expected.
 - **Trusting this skill over the docs, the help or the tests** when they disagree.

@@ -35,7 +35,7 @@ missed is yours to add and to close with the rest, and nothing of the class is d
 ## What to return
 
 The same report as before, brought up to date, every list in full: what you did about the arm, and what you ran and
-what it showed. Your arms list holds the same arms as before, unless the repair changed which the record arms.
+what it showed.
 
 When you report, the engine tests your work, checks the record, folds it, commits it, and the sweep runs again on the
 bytes your fix landed as. Where the tests are red, their result comes back to you; where the check finds the record

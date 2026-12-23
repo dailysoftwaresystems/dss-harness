@@ -1,3 +1,4 @@
+using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 
@@ -53,16 +54,15 @@ public sealed class CommandLineInputsTests
             "corpus",
             null,
             [new ActionInput("root", "corpus", Required: false, null), new ActionInput("filter", null, Required: false, null)],
-            [new ActionStep { Name = "measure", Commands = [new ActionCommand("dotnet --version", 4, ["dotnet", "--version"])] }]);
+            [new ActionStep { Name = "measure", Commands = [new ActionCommand(4, ["dotnet", "--version"])] }]);
 
-        CommandLineInputs.RequireDeclared("corpus", file, new Dictionary<string, string> { ["root"] = "x", ["filter"] = "y" }, InputsGivenBy.Person);
-        CommandLineInputs.RequireDeclared("corpus", null, new Dictionary<string, string>(), InputsGivenBy.Person);
+        CommandLineInputs.RequireDeclared("corpus", file, InputsGiven.Person(new Dictionary<string, string> { ["root"] = "x", ["filter"] = "y" }));
+        CommandLineInputs.RequireDeclared("corpus", null, InputsGiven.Person(new Dictionary<string, string>()));
 
         var unknown = Assert.Throws<HarnessException>(() => CommandLineInputs.RequireDeclared(
             "corpus",
             file,
-            new Dictionary<string, string> { ["Root"] = "x", ["root"] = "y", ["depth"] = "3" },
-            InputsGivenBy.Person));
+            InputsGiven.Person(new Dictionary<string, string> { ["Root"] = "x", ["root"] = "y", ["depth"] = "3" })));
 
         Assert.Equal(HarnessExit.UsageError, unknown.ExitCode);
         Assert.Equal(
@@ -72,16 +72,14 @@ public sealed class CommandLineInputsTests
         var none = Assert.Throws<HarnessException>(() => CommandLineInputs.RequireDeclared(
             "corpus",
             file with { Inputs = [] },
-            new Dictionary<string, string> { ["root"] = "x" },
-            InputsGivenBy.Person));
+            InputsGiven.Person(new Dictionary<string, string> { ["root"] = "x" })));
 
         Assert.EndsWith("it declares none.", none.Message, StringComparison.Ordinal);
 
         var agents = Assert.Throws<HarnessException>(() => CommandLineInputs.RequireDeclared(
             "corpus",
             file,
-            new Dictionary<string, string> { ["depth"] = "3" },
-            InputsGivenBy.Agent));
+            ActionKit.ByAnAgent(new Dictionary<string, string> { ["depth"] = "3" })));
 
         Assert.Equal(
             "the run_runner call's inputs name 'depth', which 'actions/corpus/corpus.yml' does not declare under inputs; it declares root, filter.",
@@ -102,28 +100,27 @@ public sealed class CommandLineInputsTests
             null,
             [new ActionInput("root", "corpus", Required: false, null)],
             [
-                new ActionStep { Name = "build", Commands = [new ActionCommand("dotnet --version", 4, ["dotnet", "--version"])] },
+                new ActionStep { Name = "build", Commands = [new ActionCommand(4, ["dotnet", "--version"])] },
                 new ActionStep
                 {
                     Name = "bench",
                     Manual = true,
                     SuccessPattern = "^done",
                     Inputs = [new ActionInput("size", "25", Required: false, null)],
-                    Commands = [new ActionCommand("dotnet --info", 8, ["dotnet", "--info"])],
+                    Commands = [new ActionCommand(8, ["dotnet", "--info"])],
                 },
             ]);
 
         var plain = StepSelection.Default.Apply("corpus", file);
         var benchmarking = new StepSelection { ManualSteps = ["bench"] }.Apply("corpus", file);
 
-        CommandLineInputs.RequireRead("corpus", plain, new Dictionary<string, string> { ["root"] = "x" }, InputsGivenBy.Person);
-        CommandLineInputs.RequireRead("corpus", benchmarking, new Dictionary<string, string> { ["root"] = "x", ["size"] = "5" }, InputsGivenBy.Person);
+        CommandLineInputs.RequireRead("corpus", plain, InputsGiven.Person(new Dictionary<string, string> { ["root"] = "x" }));
+        CommandLineInputs.RequireRead("corpus", benchmarking, InputsGiven.Person(new Dictionary<string, string> { ["root"] = "x", ["size"] = "5" }));
 
         var refusal = Assert.Throws<HarnessException>(() => CommandLineInputs.RequireRead(
             "corpus",
             plain,
-            new Dictionary<string, string> { ["size"] = "5", ["depth"] = "3" },
-            InputsGivenBy.Person));
+            InputsGiven.Person(new Dictionary<string, string> { ["size"] = "5", ["depth"] = "3" })));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
         Assert.Equal(
@@ -135,8 +132,7 @@ public sealed class CommandLineInputsTests
         var agents = Assert.Throws<HarnessException>(() => CommandLineInputs.RequireRead(
             "corpus",
             plain,
-            new Dictionary<string, string> { ["size"] = "5" },
-            InputsGivenBy.Agent));
+            ActionKit.ByAnAgent(new Dictionary<string, string> { ["size"] = "5" })));
 
         Assert.Equal(
             "the run_runner call's inputs name 'size', which only step(s) 'bench' reads, and this run of runner 'corpus' does not run it; "
@@ -156,8 +152,7 @@ public sealed class CommandLineInputsTests
         var refusal = Assert.Throws<HarnessException>(() => CommandLineInputs.RequireDeclared(
             "bench",
             null,
-            new Dictionary<string, string> { ["root"] = "x" },
-            givenBy));
+            ActionKit.GivenBy(givenBy, new Dictionary<string, string> { ["root"] = "x" })));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
         Assert.Equal($"Runner 'bench' runs phases of its own, which declare no inputs, so {nothing}.", refusal.Message);
@@ -176,16 +171,15 @@ public sealed class CommandLineInputsTests
     {
         var given = CommandLineInputs.Parse(["root=corpus", "filter=a=b c"]);
 
-        var forwarded = RunnerRunService.RemoteArguments("probe", time, given, manualSteps: null);
+        var forwarded = RunnerRunService.RemoteArguments("probe", time, InputsGiven.Person(given), manualSteps: null);
 
         Assert.Equal(
-            ["probe", .. time ? new[] { "--time" } : [], "--input", "root=corpus", "--input", "filter=a=b c"],
+            ["probe", .. time ? new[] { "--time" } : [], "--input=root=corpus", "--input=filter=a=b c"],
             forwarded);
 
         var pairs = forwarded
-            .Select((argument, index) => (argument, index))
-            .Where(item => item.index > 0 && forwarded[item.index - 1] == CommandLineInputs.Option)
-            .Select(item => item.argument)
+            .Where(argument => argument.StartsWith(CommandLineInputs.Option + "=", StringComparison.Ordinal))
+            .Select(argument => argument[(CommandLineInputs.Option.Length + 1)..])
             .ToList();
 
         Assert.Equal(given, CommandLineInputs.Parse(pairs));
@@ -201,14 +195,111 @@ public sealed class CommandLineInputsTests
         var given = CommandLineInputs.Parse(["size=5"]);
 
         Assert.Equal(
-            ["probe", "--input", "size=5", "--inputs-of-an-agent"],
-            RunnerRunService.RemoteArguments("probe", time: false, given, manualSteps: null, InputsGivenBy.Agent));
-        Assert.Equal(["probe", "--input", "size=5"], RunnerRunService.RemoteArguments("probe", time: false, given, manualSteps: null));
+            ["probe", "--input=size=5", "--inputs-of-an-agent"],
+            RunnerRunService.RemoteArguments("probe", time: false, ActionKit.ByAnAgent(given), manualSteps: null));
+        Assert.Equal(["probe", "--input=size=5"], RunnerRunService.RemoteArguments("probe", time: false, InputsGiven.Person(given), manualSteps: null));
     }
 
     /// <summary>
-    /// A host running one of the run's legs is handed the manual steps too, one option each - which it
-    /// reads back to the same steps. A leg there running the runner's own steps where the command line
+    /// A run step's inputs are handed to a host saying they are a step's, with each whose value an agent produced named on
+    /// its own, so the machine its leg runs on holds those to what an agent may give, by its own values - and what the host
+    /// reads back is the same givers. One that says none an agent produced is a step's all the same.
+    /// </summary>
+    [Fact]
+    public void ARunStepsInputs_AreHandedToAHostSayingWhichAnAgentProduced_AndReadBackSo()
+    {
+        var given = CommandLineInputs.Parse(["size=5", "root=src"]);
+        var forwarded = RunnerRunService.RemoteArguments("probe", time: false, ActionKit.GivenBy(InputsGivenBy.Step, given, "size"), manualSteps: null);
+
+        Assert.Equal(["probe", "--input=size=5", "--input=root=src", "--inputs-of-a-step", "--agent-made-input=size"], forwarded);
+        Assert.Equal("Step: size", Said(CommandLineInputs.Read(["size=5", "root=src"], agent: false, step: true, ["size", "size"])));
+        Assert.Equal(
+            ["probe", "--input=size=5", "--input=root=src", "--inputs-of-a-step"],
+            RunnerRunService.RemoteArguments("probe", time: false, ActionKit.GivenBy(InputsGivenBy.Step, given), manualSteps: null));
+        Assert.Equal("Step: ", Said(CommandLineInputs.Read(["size=5", "root=src"], agent: false, step: true, [])));
+        Assert.Equal("Agent: size, root", Said(CommandLineInputs.Read(["size=5", "root=src"], agent: true, step: false, [])));
+        Assert.Equal("Person: ", Said(CommandLineInputs.Read(["size=5", "root=src"], agent: false, step: false, [])));
+
+        static string Said(InputsGiven read)
+            => $"{read.By}: {string.Join(", ", read.AgentMade)}";
+    }
+
+    /// <summary>
+    /// A run of a runner hands a host running one of its legs its inputs with who gave them, as its own request holds them:
+    /// a run step's with the names an agent produced the values of, an agent's call's saying so, a person's saying nothing.
+    /// </summary>
+    [Fact]
+    public void ARunnersRun_HandsAHostItsInputsWithWhoGaveThem()
+    {
+        var given = CommandLineInputs.Parse(["size=5"]);
+        var request = new RunnerLegsRequest { Directory = "tree", Runner = "probe", Inputs = InputsGiven.Person(given), ManualSteps = ["deep"] };
+
+        Assert.Equal(
+            ["probe", "--input=size=5", "--inputs-of-a-step", "--agent-made-input=size", "--manual-step=deep"],
+            (request with { Inputs = ActionKit.GivenBy(InputsGivenBy.Step, given, "size") }).RemoteArguments());
+        Assert.Equal(["probe", "--input=size=5", "--inputs-of-an-agent", "--manual-step=deep"], (request with { Inputs = ActionKit.ByAnAgent(given) }).RemoteArguments());
+        Assert.Equal(["probe", "--input=size=5", "--manual-step=deep"], request.RemoteArguments());
+    }
+
+    /// <summary>
+    /// What no line the harness writes says is refused as it is read: an agent's call and a step at once, a name an agent
+    /// produced the value of without a step's, and one to which --input gives no value - each naming what it says.
+    /// </summary>
+    [Fact]
+    public void GiversNoLineTheHarnessWritesSays_AreRefused()
+    {
+        string Refused(bool agent, bool step, string[] made)
+        {
+            var refusal = Assert.Throws<HarnessException>(() => CommandLineInputs.Read(["size=5"], agent, step, made));
+            Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
+            return refusal.Message;
+        }
+
+        Assert.Equal(
+            "--inputs-of-an-agent and --inputs-of-a-step say two givers of one run's values, and a run's values have one.",
+            Refused(agent: true, step: true, []));
+        Assert.Equal(
+            "--agent-made-input names an input whose value a run step read from what an agent produced, and only --inputs-of-a-step says the values are a run step's.",
+            Refused(agent: false, step: false, ["size"]));
+        Assert.Equal(
+            "--agent-made-input names 'depth', 'root', to which --input gives no value.",
+            Refused(agent: false, step: true, ["size", "depth", "root", "depth"]));
+    }
+
+    /// <summary>
+    /// An empty value on a line the harness writes for an agent's call or a run step - an agent's empty list, which
+    /// ActionInput.ListValue writes as no text - reaches a host as given and is read back as that there, so the leg there runs
+    /// with no items as a leg here does; the same pair on a person's line is refused, as Parse refuses it.
+    /// </summary>
+    [Theory]
+    [InlineData(InputsGivenBy.Agent, new[] { "--inputs-of-an-agent" })]
+    [InlineData(InputsGivenBy.Step, new[] { "--inputs-of-a-step", "--agent-made-input=sources" })]
+    public void AnEmptyValueTheHarnessWrites_IsReadBackAsGivenOnAHost_APersonsIsRefused(InputsGivenBy givenBy, string[] givers)
+    {
+        IReadOnlyDictionary<string, string> given = new Dictionary<string, string>(StringComparer.Ordinal) { ["sources"] = ActionInput.ListValue([], out _)!, ["size"] = "5" };
+        string[] made = givenBy == InputsGivenBy.Step ? ["sources"] : [];
+        var forwarded = RunnerRunService.RemoteArguments("probe", time: false, ActionKit.GivenBy(givenBy, given, made), manualSteps: null);
+        List<string> pairs =
+        [
+            .. forwarded
+                .Where(argument => argument.StartsWith(CommandLineInputs.Option + "=", StringComparison.Ordinal))
+                .Select(argument => argument[(CommandLineInputs.Option.Length + 1)..]),
+        ];
+
+        var read = CommandLineInputs.Read(pairs, givenBy == InputsGivenBy.Agent, givenBy == InputsGivenBy.Step, made);
+        var refusal = Assert.Throws<HarnessException>(() => CommandLineInputs.Read(pairs, agent: false, step: false, []));
+
+        Assert.Equal(["probe", "--input=sources=", "--input=size=5", .. givers], forwarded);
+        Assert.Equal(given, read.Values);
+        Assert.Equal(givenBy, read.By);
+        Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
+        Assert.Equal("--input 'sources=' gives 'sources' no value; leave it out to use the value the input has without it.", refusal.Message);
+    }
+
+    /// <summary>
+    /// A host running one of the run's legs is handed the manual steps too, one option each, the option and its
+    /// value one word as the tool writes every option it hands another of its processes (ToolCommandLine.Valued) -
+    /// which it reads back to the same steps. A leg there running the runner's own steps where the command line
     /// named others would report on work nobody asked it to do.
     /// </summary>
     [Fact]
@@ -216,14 +307,13 @@ public sealed class CommandLineInputsTests
     {
         var named = StepSelection.Names(["bench,profile"]);
 
-        var forwarded = RunnerRunService.RemoteArguments("probe", time: false, CommandLineInputs.Parse(["size=5"]), named);
+        var forwarded = RunnerRunService.RemoteArguments("probe", time: false, InputsGiven.Person(CommandLineInputs.Parse(["size=5"])), named);
 
-        Assert.Equal(["probe", "--input", "size=5", "--manual-step", "bench", "--manual-step", "profile"], forwarded);
+        Assert.Equal(["probe", "--input=size=5", "--manual-step=bench", "--manual-step=profile"], forwarded);
 
         var steps = forwarded
-            .Select((argument, index) => (argument, index))
-            .Where(item => item.index > 0 && forwarded[item.index - 1] == StepSelection.Option)
-            .Select(item => item.argument)
+            .Where(argument => argument.StartsWith($"{StepSelection.Option}=", StringComparison.Ordinal))
+            .Select(argument => argument[(StepSelection.Option.Length + 1)..])
             .ToList();
 
         Assert.Equal(named, StepSelection.Names(steps));

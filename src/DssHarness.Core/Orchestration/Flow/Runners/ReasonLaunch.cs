@@ -16,12 +16,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// program a client that starts one starts, and the operating system's isolation the launch runs under. The one builder of each for every launch of an agent, so a rule of where an
 /// agent works or what it may not reach is written once.
 /// </summary>
-/// <param name="fileSystem">Makes a run's work directory and finds the tool's own Claude Code directory.</param>
-/// <param name="platform">This machine, whose home holds that directory.</param>
+/// <param name="fileSystem">Makes a run's work directory.</param>
 /// <param name="keys">The slot every key and secret is read from.</param>
 /// <param name="updates">Makes ready, or only finds, the Claude Code a run starts; null where nothing starts one.</param>
-/// <param name="isolation">Decides the operating system's isolation each launch runs under.</param>
-public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform, AgentKeyStore keys, ClaudeCodeUpdateService? updates, IAgentIsolation isolation)
+/// <param name="isolation">
+/// Decides the operating system's isolation each launch runs under, and reads where the places a launch keeps each action
+/// from are - the tool's own Claude Code directory among them - with the one environment it reads
+/// (<see cref="IAgentIsolation.GroundReader"/>), so the launch and its isolation read them alike.
+/// </param>
+public sealed class ReasonLaunch(IFileSystem fileSystem, AgentKeyStore keys, ClaudeCodeUpdateService? updates, IAgentIsolation isolation)
 {
     /// <summary>
     /// Where an agent's run works: its agent's worktree - at the path its record resolves under the worktrees root it was
@@ -45,7 +48,7 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
         ArgumentException.ThrowIfNullOrWhiteSpace(workDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(runDirectory);
 
-        var worktree = record?.WorktreePath(repository);
+        var worktree = record is null ? null : AgentWorktrees.WorkedIn(fileSystem, record, repository);
         fileSystem.CreateDirectory(workDirectory);
 
         return new AgentWorkspace(worktree, workDirectory, repository.MainCheckoutRoot, [], worktree ?? workDirectory, runDirectory)
@@ -54,49 +57,48 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
         };
     }
 
-    private readonly ClaudeCodeDirectories _claudeCode = new(fileSystem, platform, keys);
+    /// <summary>The isolation's one reader of the places a launch keeps each action from.</summary>
+    private readonly HiddenGroundReader _hidden = (isolation ?? throw new ArgumentNullException(nameof(isolation))).GroundReader;
 
     /// <summary>The tool's own Claude Code directory on this machine: <c>CLAUDE_CONFIG_DIR</c> of its process where set, else <c>~/.claude</c>.</summary>
-    public string ToolClaudeDirectory => _claudeCode.Own;
+    public string ToolClaudeDirectory => _hidden.Own;
 
     /// <summary>The running order of <paramref name="resolution"/>'s entries, each with its credential read from the slot (<see cref="AgentStepOrder.Of"/>).</summary>
     /// <param name="providers">The configuration's providers and tiers, resolved.</param>
     /// <param name="resolution">The run's resolution.</param>
     /// <param name="layout">The repository, whose slot holds the keys.</param>
     /// <param name="spent">What each key spent this week, where the configuration balances them; null where it does not.</param>
+    /// <param name="refusedKeys">The keys, by name, refused earlier in the run (<see cref="FlowRefusedKeys.Of"/>); null outside a run.</param>
     public IReadOnlyList<AgentRunEntry> Order(
         AgentProviders providers,
         AgentResolution resolution,
         HarnessLayout layout,
-        IReadOnlyDictionary<(string Provider, string Key), decimal>? spent = null)
-        => AgentStepOrder.Of(providers, resolution, layout, keys, ToolClaudeDirectory, spent);
+        IReadOnlyDictionary<(string Provider, string Key), decimal>? spent = null,
+        IReadOnlySet<string>? refusedKeys = null)
+        => AgentStepOrder.Of(providers, resolution, layout, keys, ToolClaudeDirectory, spent, refusedKeys);
 
     /// <summary>
-    /// Every Claude Code directory the agent's ground keeps each of its actions from (<see cref="Agents.Policy.AgentStepGround"/>):
-    /// every one on this machine the tool knows of, whatever client the run is on (<see cref="ClaudeCodeDirectories"/>) -
-    /// each one a client of the run's order reads among them - the same the tool's own executions of its work are kept
-    /// from: their credentials and their settings are this machine's, and no agent reads them.
+    /// Every place the agent's ground keeps each of its actions from beside the slots (<see cref="Agents.Policy.AgentStepGround"/>),
+    /// read once for the launch by their one owner (<see cref="HiddenGroundReader.OfAsync"/>) - the same the tool's own executions
+    /// of its work, a pull of a host reaching this machine's files and a host serving its copy are kept from: every Claude
+    /// Code directory on this machine the tool knows
+    /// of, whatever client the run is on - each one a client of the run's order reads among them - whose credentials and
+    /// settings are this machine's and no agent reads, and every place the user keeps credentials in on this machine; one
+    /// of either no reader can tell refuses the launch (<see cref="HiddenGround.Refusing"/>).
     /// </summary>
-    /// <param name="config">The configuration, whose providers name the claude-code client's setting.</param>
-    /// <param name="layout">The repository, whose slot holds it.</param>
-    public IReadOnlyList<string> ClaudeDirectories(Configuration.HarnessConfig config, HarnessLayout layout)
+    /// <param name="config">The configuration, whose providers name the claude-code client's setting and whose <c>agentPolicy.hiddenPlaces</c> adds places.</param>
+    /// <param name="layout">The repository, whose slot holds the claude-code client's directory.</param>
+    /// <param name="cancellationToken">Stops the ask of the Windows machine a WSL distribution runs on.</param>
+    public Task<HiddenGround> HiddenAsync(Configuration.HarnessConfig config, HarnessLayout layout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        return _claudeCode.Of(config, layout.MainCheckoutRoot);
+        return _hidden.OfAsync(config, layout.MainCheckoutRoot, cancellationToken);
     }
 
     /// <summary>
-    /// Every place the user keeps credentials in on this machine (<see cref="UserCredentials.Of"/>), which the agent's
-    /// ground keeps each of its actions from - the same the tool's own executions of its work are kept from.
-    /// </summary>
-    /// <param name="config">The configuration, whose <c>agentPolicy.hiddenPlaces</c> adds places.</param>
-    public IReadOnlyList<HiddenPlace> CredentialPlaces(Configuration.HarnessConfig config)
-        => UserCredentials.Of(config, platform.HomeDirectory, platform.Current, Environment.GetEnvironmentVariable);
-
-    /// <summary>
     /// The mask the run's records and its answer are held to: the value of every secret the configuration appoints that
-    /// the slot answers - each provider's keys, each client's token, each web-search source's key - whatever of them the
+    /// the slot holds, one whose file other users may read among them (<see cref="AgentKeyStore.Secrets"/>) - each provider's keys, each client's token, each web-search source's key - whatever of them the
     /// run itself is given, and <paramref name="with"/>'s beside them. Null where nothing is masked. Built inside an engine
     /// session, it is held by the session's masks (<see cref="Execution.SessionMasks"/>), which the command's output logs
     /// are masked by: no record the session kept through it is left in them unmasked.
@@ -109,18 +111,8 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(providers);
 
-        var appointed = providers.Appointed();
-        var secrets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var name in appointed.Where(key => key.Secret).Select(key => key.Name).Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (keys.Value(layout, appointed, name) is { Value: { Length: > 0 } value })
-            {
-                secrets[name] = value;
-            }
-        }
-
-        var slot = secrets.Count > 0 ? new ActionValues(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), secrets) : null;
+        var secrets = keys.Secrets(layout, providers.Appointed());
+        var slot = secrets.Count > 0 ? new ActionValues(new EnvironmentVariables(), secrets) : null;
 
         var mask = (slot, with) switch
         {

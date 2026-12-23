@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Anchors;
@@ -52,18 +53,21 @@ public sealed record AnchorRegistry(AnchorRegistryKind Kind, string RelativePath
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         // Taken for no registry, a directory sent its reader to init, which then failed to write over it.
-        if (fileSystem.DirectoryExists(FullPath))
+        if (fileSystem.IsDirectoryOrRaise(FullPath))
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
                 $"'{RelativePath}', where {Setting} puts the {Name} registry, is a directory. Move it aside, or set {Setting} to a file.");
         }
 
-        return fileSystem.FileExists(FullPath);
+        return fileSystem.IsFileOrUnlooked(FullPath);
     }
 
     /// <summary>The file's text as it stands, or <see langword="null"/> where nothing is there.</summary>
-    /// <exception cref="HarnessException">A directory is there instead (<see cref="Exists"/>), or the file could not be read.</exception>
+    /// <exception cref="HarnessException">
+    /// A directory is there instead (<see cref="Exists"/>, <see cref="HarnessExit.CommandFailed"/>), or the file could not be
+    /// read - a file failure of the harness's own (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
     public string? ReadText(IFileSystem fileSystem)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -77,11 +81,9 @@ public sealed record AnchorRegistry(AnchorRegistryKind Kind, string RelativePath
             // Removed between the look and the read.
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The {Name} registry, '{RelativePath}', could not be read: {ex.Message.TrimEnd('.')}.");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"The {Name} registry, '{RelativePath}', could not be read: {why}");
         }
     }
 
@@ -444,6 +446,65 @@ public sealed record AnchorBatchRequest(IReadOnlyList<AnchorRowDeclaration> Rows
     /// those a fold is about to make, so its rows are judged the same before its files are written and after.
     /// </summary>
     public IReadOnlyCollection<string> Roots { get; init; } = [];
+
+    /// <summary>
+    /// The rows composed onto the registries as they stand when each is weighed, under the lock its write takes, after every
+    /// row of <see cref="Rows"/>: an agent's issues, whose record keeps what each call added and no row.
+    /// </summary>
+    public IReadOnlyList<AnchorComposedRow> Composed { get; init; } = [];
+}
+
+/// <summary>
+/// A row that is made onto the registries' as it stands, in place of one declared whole: only ever added to, so no change
+/// the registries took is written over and no consent is asked for a cell. One no registry holds is new by itself.
+/// </summary>
+/// <param name="Id">The anchor.</param>
+/// <param name="Over">
+/// The row to hold, of the registries' own, null where they hold none; null where that one is left as it is, or where there
+/// is none to add to.
+/// </param>
+public sealed record AnchorComposedRow(string Id, Func<AnchorRow?, AnchorRowDeclaration?> Over);
+
+/// <summary>What the registries' door finds wrong with a row (<see cref="AnchorDoorProblem"/>).</summary>
+public enum AnchorDoorProblemKind
+{
+    /// <summary>The registries hold no row, or no one sound row, to take the change.</summary>
+    Registries,
+
+    /// <summary>A value of the row is not one: its id, its priority, its status, an empty cell.</summary>
+    Value,
+
+    /// <summary>A cell would store an id or a path cut in two (<see cref="AnchorDoorProblem.Cut"/>).</summary>
+    Cut,
+
+    /// <summary>Its cells cite ids no row has (<see cref="AnchorDoorProblem.Unknown"/>).</summary>
+    Unknown,
+
+    /// <summary>Its Trigger states another verdict than its Status.</summary>
+    Verdict,
+
+    /// <summary>It would lose stored text nobody accepted losing.</summary>
+    Loss,
+}
+
+/// <summary>The ids a cell cites that no row has.</summary>
+/// <param name="Heading">The cell, by its heading.</param>
+/// <param name="Ids">The ids, in order.</param>
+public sealed record AnchorUnknownIds(string Heading, IReadOnlyList<string> Ids);
+
+/// <summary>
+/// One thing the registries' door finds wrong with a row: what it is, for a caller to say in its own words, and as the
+/// commands that write rows say it.
+/// </summary>
+/// <param name="Kind">What it is.</param>
+/// <param name="Message">As the commands that write rows say it.</param>
+public sealed record AnchorDoorProblem(AnchorDoorProblemKind Kind, string Message)
+{
+    /// <summary>The cut, for a <see cref="AnchorDoorProblemKind.Cut"/>.</summary>
+    public AnchorCellCut? Cut { get; init; }
+
+    /// <summary>The ids, cell by cell, for an <see cref="AnchorDoorProblemKind.Unknown"/>.</summary>
+    public IReadOnlyList<AnchorUnknownIds> Unknown { get; init; } = [];
 }
 
 /// <summary>A cell of an existing row whose stored text would not survive the text replacing it.</summary>
@@ -679,7 +740,11 @@ public sealed record AnchorFinding(string File, int LineNumber, AnchorFindingSev
 /// <param name="Id">The anchor.</param>
 /// <param name="Excerpt">The start of its Trigger.</param>
 /// <param name="Disclosed">Whether it is disclosed, and so not counted against the balance.</param>
-public sealed record AnchorOpening(string Id, string Excerpt, bool Disclosed);
+public sealed record AnchorOpening(string Id, string Excerpt, bool Disclosed)
+{
+    /// <summary>Whether its Trigger says what is in the way of doing it now and what would lift it (<see cref="IssueRows.SaysWhatIsInTheWay"/>).</summary>
+    public bool SaysWhatIsInTheWay { get; init; }
+}
 
 /// <summary>
 /// An anchor open where the change began (<see cref="AnchorBalanceReport.Commit"/>) and closed now: its id still has a
@@ -772,6 +837,13 @@ public sealed record AnchorBalanceReport(
     /// finding is fatal.
     /// </summary>
     public bool Passed => NetNew <= 0 && !Findings.Any(finding => finding.Severity == AnchorFindingSeverity.Fatal);
+
+    /// <summary>
+    /// The balance with each opened anchor that says what is in its way and what would lift it let through
+    /// (<see cref="AnchorOpening.SaysWhatIsInTheWay"/>): what a flow's step asks where it says <c>letWaiting</c>, and
+    /// check-anchor-balance never does.
+    /// </summary>
+    public AnchorBalanceReport LettingWaiting() => this with { Opened = [.. Opened.Where(opening => !opening.SaysWhatIsInTheWay)] };
 
     /// <summary>
     /// The balance held to <paramref name="rows"/>: the anchors among them the change opened, closed and lost, counted as

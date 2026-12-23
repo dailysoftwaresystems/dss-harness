@@ -46,7 +46,7 @@ internal static class Shards
             Cores: null,
             CoresArgs: [],
             CoresEnv: [],
-            Env: new Dictionary<string, string>(),
+            Env: new EnvironmentVariables(),
             SuccessPattern: "passed",
             CountPattern: null);
 
@@ -65,7 +65,7 @@ internal static class Shards
         return new SplitTests
         {
             Invocation = Invocation(runner, arguments(results), filterArg),
-            Command = new TestCommand(runner, arguments(results), new Dictionary<string, string>()),
+            Command = new TestCommand(runner, arguments(results), new EnvironmentVariables()),
             Results = results,
             Start = directory,
             ApplicationsStart = directory,
@@ -101,6 +101,12 @@ internal static class Shards
     /// <summary>What a pytest run prints as <see cref="PytestRan"/> does, saying it collected three tests.</summary>
     public const string PytestRanOfThree = PytestHeader + "collected 3 items\n\n" + PytestTests;
 
+    /// <summary>What a pytest run prints that passed both of the two tests it collected, as <see cref="PytestRan"/> is printed.</summary>
+    public const string PytestPassed = PytestHeader + "collected 2 items\n\n" + PytestPassing;
+
+    /// <summary>What a pytest run prints as <see cref="PytestPassed"/> does, saying it collected three tests.</summary>
+    public const string PytestPassedOfThree = PytestHeader + "collected 3 items\n\n" + PytestPassing;
+
     /// <summary>The header of a pytest run's output, its root directory as <c>{root}</c>.</summary>
     private const string PytestHeader =
         "============================= test session starts ==============================\n"
@@ -110,6 +116,11 @@ internal static class Shards
     private const string PytestTests =
         "tests/test_cart.py .F                                                    [100%]\n\n"
         + "========================= 1 failed, 1 passed in 0.05s ==========================\n";
+
+    /// <summary>How a pytest run's tests came out, as it prints them: both passed, and its summary last.</summary>
+    private const string PytestPassing =
+        "tests/test_cart.py ..                                                    [100%]\n\n"
+        + "============================== 2 passed in 0.05s ===============================\n";
 
     /// <summary>What <paramref name="output"/> prints with its root directory, <c>{root}</c> in it, as <paramref name="root"/>.</summary>
     /// <param name="output">What a pytest run prints (<see cref="PytestRan"/>).</param>
@@ -131,7 +142,7 @@ internal static class Shards
         tests ??= new SplitTests
         {
             Invocation = Invocation("runner"),
-            Command = new TestCommand("runner", [], new Dictionary<string, string>()),
+            Command = new TestCommand("runner", [], new EnvironmentVariables()),
             Results = "results",
             Start = "start",
             ApplicationsStart = "start",

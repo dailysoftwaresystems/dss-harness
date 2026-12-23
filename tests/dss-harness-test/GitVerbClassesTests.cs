@@ -117,8 +117,11 @@ public sealed class GitVerbClassesTests
     /// reach every remote and those that take each operand for a configured remote or group alone, what git reaches where
     /// none names one, whether it pushes, the options whose value one git takes from the next word and another only glued,
     /// and its subcommands that reach one - whether every form opens the tree, and the options that let its input name what
-    /// it opens - each verb one that reads the git directory alone or may write it, but pull, the one writer of the work
-    /// tree that reaches repositories by its own fetch.
+    /// it opens; where git reads a name of it that is not whole from, as git's own source reads it - where it is asked, the
+    /// work tree's top, or either - the option that moves some names to a directory of the git directory, the options whose
+    /// value is a word, a colon and a name, those git reads as a file's name, and those git reads whole as themselves
+    /// though a listed one starts with them - each verb one that reads the git directory alone or may write it, but pull,
+    /// the one writer of the work tree that reaches repositories by its own fetch.
     /// </summary>
     [Fact]
     public void TheNamingForms_AreTheseForms()
@@ -128,26 +131,30 @@ public sealed class GitVerbClassesTests
         Assert.Equal(
             [
                 "config: --file -f",
-                "fast-import: --import-marks --import-marks-if-exists --export-marks --export-pack-edges unweighed --allow-unsafe-features",
+                "fast-import: --import-marks --import-marks-if-exists --export-marks --export-pack-edges --rewrite-submodules-from --rewrite-submodules-to "
+                    + "unweighed --allow-unsafe-features relative --relative-marks (--import-marks --import-marks-if-exists --export-marks) info/fast-import "
+                    + "paired --rewrite-submodules-from --rewrite-submodules-to whole-names",
                 "fetch: repository operand 0 remote-or-group valued --upload-pack -j --jobs --depth --shallow-since --shallow-exclude --deepen "
                     + "--submodule-prefix --recurse-submodules-default --refmap -o --server-option --negotiation-tip --negotiation-restrict "
                     + "--negotiation-include --filter all --all "
                     + "configured-by --multiple -m unnamed fetch",
-                "index-pack: -o operands",
+                "gc: --expire-to from Top",
+                "index-pack: -o operands whole-names",
                 "init: always",
                 "ls-remote: repository operand 0 remote valued --upload-pack --exec --sort -o --server-option unnamed fetch",
-                "maintenance: --config-file",
+                "maintenance: --config-file from Top",
                 "merge-file: operands",
-                "notes: --file -F",
-                "pack-objects: operands",
+                "notes: --file -F from Top",
+                "pack-objects: operands from Top",
                 "pull: repository operand 0 remote-or-group valued --upload-pack --depth --shallow-since --shallow-exclude --deepen --refmap -o "
                     + "--server-option --negotiation-tip --negotiation-restrict --negotiation-include --filter -s --strategy -X --strategy-option "
                     + "--cleanup all --all unnamed fetch unsure -j --jobs",
                 "push: --repo repository operand 0 remote-or-group valued --receive-pack --exec -o --push-option --recurse-submodules unnamed push push",
                 "remote: repository add (operand 1 address valued -t --track -m --master) prune (operands 0.. remote) set-head (operand 0 remote) "
                     + "show (operands 0.. remote) update (operands 0.. configured unnamed update)",
-                "rev-parse: --resolve-git-dir",
-                "tag: --file -F",
+                "repack: --expire-to --filter-to from Top exact --filter",
+                "rev-parse: --resolve-git-dir from Asked, Top whole-names",
+                "tag: --file -F file-named --file -F",
                 "unpack-file: always",
                 "worktree: always",
             ],
@@ -155,7 +162,7 @@ public sealed class GitVerbClassesTests
 
         static string Said(string verb, GitNamedForm form)
         {
-            List<string> parts = [.. form.Options];
+            List<string> parts = [.. form.Options.Select(option => option.Name)];
 
             if (form.Operands)
             {
@@ -176,6 +183,36 @@ public sealed class GitVerbClassesTests
             {
                 parts.Add("unweighed");
                 parts.AddRange(unweighed);
+            }
+
+            if (form.From is not GitNameBase.Asked)
+            {
+                parts.Add($"from {form.From}");
+            }
+
+            if (form.Relative is { } relative)
+            {
+                parts.Add($"relative {relative.Option} ({string.Join(' ', form.Options.Where(option => option.Moved).Select(option => option.Name))}) {relative.Directory}");
+            }
+
+            foreach (var (value, said) in new[] { (GitOptionValue.Paired, "paired"), (GitOptionValue.FileNamed, "file-named") })
+            {
+                if (form.Options.Where(option => option.Value == value).Select(option => option.Name).ToList() is { Count: > 0 } named)
+                {
+                    parts.Add(said);
+                    parts.AddRange(named);
+                }
+            }
+
+            if (form.Exact is { } exact)
+            {
+                parts.Add("exact");
+                parts.AddRange(exact);
+            }
+
+            if (!form.Abbreviated)
+            {
+                parts.Add("whole-names");
             }
 
             return $"{verb}: {string.Join(' ', parts)}";
@@ -303,5 +340,317 @@ public sealed class GitVerbClassesTests
         Assert.False(GitMirrors.WritesNothing(["fetch"]));
         Assert.False(GitMirrors.WritesNothing(["add", "."]));
         Assert.False(GitMirrors.WritesNothing(["whatchanged"]));
+    }
+
+    /// <summary>
+    /// A name form reads a name from where git is asked, the top, or both, and is refused where it is made reading it from
+    /// none - which would weigh no name git opens - or from the git directory, which only its Relative option reads a name
+    /// from: made whole, and made again by a copy.
+    /// </summary>
+    [Fact]
+    public void ANameFormReadingANameFromNowhereOrTheGitDirectory_IsRefusedWhereItIsMade()
+    {
+        var form = new GitNamedForm(["--file"]);
+
+        Assert.Equal(
+            ["From", "From", "From", "From"],
+            new Action[]
+            {
+                () => _ = new GitNamedForm(["--file"], From: default),
+                () => _ = new GitNamedForm(["--file"], From: GitNameBase.GitDirectory),
+                () => _ = new GitNamedForm(["--file"], From: GitNameBase.Asked | GitNameBase.GitDirectory),
+                () => _ = form with { From = default },
+            }.Select(made => Assert.Throws<ArgumentOutOfRangeException>(made).ParamName));
+        Assert.Equal(
+            [GitNameBase.Asked, GitNameBase.Top, GitNameBase.Asked | GitNameBase.Top],
+            new[] { form.From, (form with { From = GitNameBase.Top }).From, new GitNamedForm(["--file"], From: GitNameBase.Asked | GitNameBase.Top).From });
+    }
+
+    /// <summary>
+    /// An option a name form marks moved - its name read from a directory of the git directory where an option of its form
+    /// says - is refused where the form is made with no such option, whose name would be weighed from elsewhere alone: the
+    /// form made whole, which only its making sets the options and that option of, so no copy is judged halfway.
+    /// </summary>
+    [Fact]
+    public void AnOptionMovedByNoOptionOfItsForm_IsRefusedWhereTheFormIsMade()
+    {
+        var moving = new GitRelativeNames("--relative-marks", "info/fast-import");
+        var moved = new GitNamedForm([new GitNamedOption("--marks", Moved: true)], Relative: moving);
+
+        Assert.Equal(
+            "the option '--marks' is moved, and no option of its form moves it (Parameter 'Options')",
+            Assert.Throws<ArgumentException>(() => new GitNamedForm([new GitNamedOption("--marks", Moved: true)])).Message);
+        Assert.True(moved.Options[0].Moved);
+        Assert.Same(moving, moved.Relative);
+    }
+
+    /// <summary>
+    /// An option a name form gives twice is refused where the form is made, whichever traits the two entries give it: a
+    /// command line's option is read by the first entry of its name alone, so an unmoved entry ahead of a moved one would
+    /// have its name weighed from where git is asked while git reads it from the git directory, and a plain one ahead of a
+    /// file's name would keep a <c>:(optional)</c> git passes over.
+    /// </summary>
+    [Fact]
+    public void AnOptionGivenTwiceInANameForm_IsRefusedWhereTheFormIsMade()
+    {
+        var moving = new GitRelativeNames("--relative-marks", "info/fast-import");
+
+        Assert.Equal(
+            [
+                "the option '--import-marks' is given twice, and one entry of a form says all its value names (Parameter 'Options')",
+                "the option '-F' is given twice, and one entry of a form says all its value names (Parameter 'Options')",
+            ],
+            new Action[]
+            {
+                () => _ = new GitNamedForm(["--import-marks", new GitNamedOption("--import-marks", Moved: true)], Relative: moving),
+                () => _ = new GitNamedForm(["-F", new GitNamedOption("-F", GitOptionValue.FileNamed)]),
+            }.Select(made => Assert.Throws<ArgumentException>(made).Message));
+    }
+
+    /// <summary>
+    /// A name of a name form not spelled as git spells an option whole - a <c>-</c> first and no <c>=</c> - is refused
+    /// where the form is made, in each of its three lists and whether its verb's parser takes a start of a name or not: a
+    /// command line's option is read up to its <c>=</c>, and a word with no <c>-</c> first is no option, so no word would be
+    /// read as it and the value it names would go unweighed. The same names spelled whole are taken.
+    /// </summary>
+    [Fact]
+    public void ANameNotSpelledAsAnOptionWholeInANameForm_IsRefusedWhereTheFormIsMade()
+    {
+        const string Reason = "is not spelled as git spells an option whole, a '-' first and no '=', and no word would be read as it: a command line's option is read up to its '=', and a word with no '-' first is no option";
+
+        Assert.Equal(
+            [
+                $"the option '--import-marks=' {Reason} (Parameter 'Options')",
+                $"the option '--import-marks=' {Reason} (Parameter 'Options')",
+                $"the option '--a=b' {Reason} (Parameter 'Options')",
+                $"the option 'import-marks' {Reason} (Parameter 'Options')",
+                $"the option '--allow-unsafe-features=' {Reason} (Parameter 'Unweighed')",
+                $"the option '--file=' {Reason} (Parameter 'Exact')",
+                $"the option 'file' {Reason} (Parameter 'Exact')",
+            ],
+            new Action[]
+            {
+                () => _ = new GitNamedForm([new GitNamedOption("--import-marks=")], Abbreviated: false),
+                () => _ = new GitNamedForm([new GitNamedOption("--import-marks=")]),
+                () => _ = new GitNamedForm(["--a=b"]),
+                () => _ = new GitNamedForm(["import-marks"]),
+                () => _ = new GitNamedForm([], Unweighed: ["--allow-unsafe-features="]),
+                () => _ = new GitNamedForm(["--file"], Exact: ["--file="]),
+                () => _ = new GitNamedForm(["--file"], Exact: ["file"]),
+            }.Select(made => Assert.Throws<ArgumentException>(made).Message));
+
+        var whole = new GitNamedForm([new GitNamedOption("--import-marks"), "-F"], Unweighed: ["--allow-unsafe-features"], Exact: ["--import"], Abbreviated: false);
+
+        Assert.Equal(["--import-marks", "-F"], whole.Options.Select(option => option.Name));
+        Assert.Equal((false, (string?)null, whole.Options[0], (bool?)null), whole.EntryOf("--import-marks"));
+    }
+
+    /// <summary>
+    /// A repository's grammar is held to the one check every name form's option is (<see cref="GitOptionSpelling"/>): an
+    /// option of any of its lists not spelled as git spells one whole - a <c>-</c> first and no <c>=</c> - is refused where
+    /// the grammar is made, a subcommand's own lists as its grammar is made, and so is a subcommand spelled as no word git
+    /// reads as one; a list changed after it is made changes nothing of it; the same spelled whole are taken, and every
+    /// grammar the verbs are read by is.
+    /// </summary>
+    [Fact]
+    public void ANameNotSpelledAsAnOptionWholeInARepositorysGrammar_IsRefusedWhereItIsMade()
+    {
+        const string Reason = "is not spelled as git spells an option whole, a '-' first and no '=', and no word would be read as it: a command line's option is read up to its '=', and a word with no '-' first is no option";
+        const string NoSubcommand = "is not a word git reads as one: a word with a '-' first is an option, and a blank one names nothing (Parameter 'Subcommands')";
+
+        Assert.Equal(
+            [
+                $"the option '--upload-pack=' {Reason} (Parameter 'Valued')",
+                $"the option 'all' {Reason} (Parameter 'All')",
+                $"the option '--multiple=' {Reason} (Parameter 'Configured')",
+                $"the option 'j' {Reason} (Parameter 'Unsure')",
+                $"the option 'track' {Reason} (Parameter 'Valued')",
+                $"the subcommand '--add' {NoSubcommand}",
+                $"the subcommand ' ' {NoSubcommand}",
+            ],
+            new Action[]
+            {
+                () => _ = new GitRepositoryWords(["--upload-pack="]),
+                () => _ = new GitRepositoryWords([], All: ["all"]),
+                () => _ = new GitRepositoryWords([], Configured: ["--multiple="]),
+                () => _ = new GitRepositoryWords([], Unsure: ["j"]),
+                () => _ = new GitRepositoryWords([], Subcommands: new Dictionary<string, GitRepositoryWords>(StringComparer.Ordinal) { ["add"] = new(["track"]) }),
+                () => _ = new GitRepositoryWords([], Subcommands: new Dictionary<string, GitRepositoryWords>(StringComparer.Ordinal) { ["--add"] = new([]) }),
+                () => _ = new GitRepositoryWords([], Subcommands: new Dictionary<string, GitRepositoryWords>(StringComparer.Ordinal) { [" "] = new([]) }),
+            }.Select(made => Assert.Throws<ArgumentException>(made).Message));
+
+        List<string> valued = ["--upload-pack", "-o"];
+        var whole = new GitRepositoryWords(
+            valued,
+            All: ["--all"],
+            Configured: ["--multiple", "-m"],
+            Unsure: ["-j"],
+            Subcommands: new Dictionary<string, GitRepositoryWords>(StringComparer.Ordinal) { ["add"] = new(["--track"]) });
+
+        valued.Add("upload-pack=");
+
+        Assert.Equal(["--upload-pack", "-o"], whole.Valued);
+        Assert.Equal(["--all"], whole.All!);
+        Assert.Equal(["--multiple", "-m"], whole.Configured!);
+        Assert.Equal(["-j"], whole.Unsure!);
+        Assert.Equal(["--track"], Assert.Single(whole.Subcommands!, subcommand => subcommand.Key == "add").Value.Valued);
+        Assert.Contains(GitVerbClasses.NamingForms.Values, form => form.Repository is not null);
+    }
+
+    /// <summary>
+    /// An entry of a name form's <see cref="GitNamedForm.Exact"/> or <see cref="GitNamedForm.Unweighed"/> that is also an
+    /// option whose value names is refused where the form is made: a word is one entry alone, so the other's - its value
+    /// weighed at all - would be dropped.
+    /// </summary>
+    [Fact]
+    public void AnOptionThatIsAlsoExactOrUnweighedInANameForm_IsRefusedWhereTheFormIsMade()
+    {
+        Assert.Equal(
+            [
+                "the option '--file' is both one whose value names and one git reads as itself, naming nothing, and a word is one entry alone (Parameter 'Exact')",
+                "the option '--marks' is both one whose value names and one that lets the input name, and a word is one entry alone (Parameter 'Unweighed')",
+            ],
+            new Action[]
+            {
+                () => _ = new GitNamedForm(["--file"], Exact: ["--file"]),
+                () => _ = new GitNamedForm(["--marks"], Unweighed: ["--marks"]),
+            }.Select(made => Assert.Throws<ArgumentException>(made).Message));
+    }
+
+    /// <summary>
+    /// An entry of a name form's <see cref="GitNamedForm.Unweighed"/> that is also one of its <see cref="GitNamedForm.Exact"/>
+    /// is refused where the form is made: a word is one entry alone, and read as one git reads as itself, naming nothing
+    /// (<see cref="GitNamedForm.EntryOf"/>), it would never be refused for letting the input name what it opens. Each list
+    /// alone, and each beside the other with no name in both, is taken.
+    /// </summary>
+    [Fact]
+    public void AnOptionThatIsBothExactAndUnweighedInANameForm_IsRefusedWhereTheFormIsMade()
+    {
+        Assert.Equal(
+            "the option '--allow-unsafe-features' is both one that lets the input name and one git reads as itself, naming nothing, and a word is one entry alone (Parameter 'Exact')",
+            Assert.Throws<ArgumentException>(() => new GitNamedForm([], Unweighed: ["--allow-unsafe-features"], Exact: ["--allow-unsafe-features"])).Message);
+
+        var apart = new GitNamedForm([], Unweighed: ["--allow-unsafe-features"], Exact: ["--allow"]);
+
+        Assert.Equal(["--allow-unsafe-features"], apart.Unweighed!);
+        Assert.Equal(["--allow"], apart.Exact!);
+        Assert.Equal((false, "--allow-unsafe-features", (GitNamedOption?)null, (bool?)null), apart.EntryOf("--allow-unsafe-features"));
+    }
+
+    /// <summary>
+    /// A long option's name is the entry its verb's parser reads it as (<see cref="GitNamedForm.EntryOf"/>): a whole name
+    /// first, though it starts a longer one listed ahead of it, as git's parse-options takes one whole at once; a start of
+    /// one only where the parser takes one - never in <c>fast-import</c>, <c>rev-parse</c> or <c>index-pack</c>, which read
+    /// their options by whole names alone (<see cref="TheNamingForms_AreTheseForms"/>); and one git reads as itself names nothing.
+    /// </summary>
+    [Fact]
+    public void ALongOptionsName_IsTheEntryItNamesWhole_BeforeAnyItStarts_AndAStartOnlyWhereTheParserTakesOne()
+    {
+        var moving = new GitRelativeNames("--relative-marks", "info/fast-import");
+        var marks = new GitNamedOption("--import-marks", Moved: true);
+        var abbreviating = new GitNamedForm(["--import-marks-if-exists", marks], Relative: moving, Exact: ["--import"]);
+        var whole = abbreviating with { Abbreviated = false };
+
+        Assert.Equal(
+            [
+                (false, null, marks, null),
+                (false, null, new GitNamedOption("--import-marks-if-exists"), null),
+                (true, null, null, null),
+                (false, null, marks, null),
+                (false, null, null, null),
+            ],
+            new[] { abbreviating.EntryOf("--import-marks"), abbreviating.EntryOf("--import-marks-if"), abbreviating.EntryOf("--import"), whole.EntryOf("--import-marks"), whole.EntryOf("--import-marks-if") });
+    }
+
+    /// <summary>
+    /// The option that has git read the moved options' names from its git directory (<see cref="GitRelativeNames"/>) is
+    /// held to the one check of how a grammar spells an option (<see cref="GitOptionSpelling"/>), as a long one - its
+    /// negation, <c>--no-</c> and its name, read too - and refused where it is made otherwise, nothing setting it after; and
+    /// it is one entry of its form alone, refused where the form is made as an entry of any other list too, a word being
+    /// read as one entry alone (<see cref="GitNamedForm.EntryOf"/>).
+    /// </summary>
+    [Fact]
+    public void TheOptionThatMovesWhereGitReadsNames_IsSpelledAsALongOptionWhole_AndIsOneEntryAlone_RefusedWhereMadeOtherwise()
+    {
+        const string Reason = "is not spelled as git spells an option whole, a '-' first and no '=', and no word would be read as it: a command line's option is read up to its '=', and a word with no '-' first is no option";
+        const string Short = "is not a long option, '--' and its name, and no word would be read as its negation, '--no-' and its name";
+        const string Moves = "the one that has git read the moved options' names from its git directory, and a word is one entry alone (Parameter 'Relative')";
+        var marks = new GitNamedOption("--import-marks", Moved: true);
+
+        Assert.Equal(
+            [
+                $"the option 'relative-marks' {Reason} (Parameter 'Option')",
+                $"the option '--relative-marks=' {Reason} (Parameter 'Option')",
+                $"the option '-r' {Short} (Parameter 'Option')",
+                $"the option '--' {Short} (Parameter 'Option')",
+                $"the option '--import-marks' is both one whose value names and {Moves}",
+                $"the option '--relative-marks' is both one that lets the input name and {Moves}",
+                $"the option '--relative-marks' is both one git reads as itself, naming nothing and {Moves}",
+            ],
+            new Action[]
+            {
+                () => _ = new GitRelativeNames("relative-marks", "info/fast-import"),
+                () => _ = new GitRelativeNames("--relative-marks=", "info/fast-import"),
+                () => _ = new GitRelativeNames("-r", "info/fast-import"),
+                () => _ = new GitRelativeNames("--", "info/fast-import"),
+                () => _ = new GitNamedForm([marks], Relative: new("--import-marks", "info/fast-import")),
+                () => _ = new GitNamedForm([marks], Unweighed: ["--relative-marks"], Relative: new("--relative-marks", "info/fast-import")),
+                () => _ = new GitNamedForm([marks], Exact: ["--relative-marks"], Relative: new("--relative-marks", "info/fast-import")),
+            }.Select(made => Assert.Throws<ArgumentException>(made).Message));
+
+        Assert.Equal("--relative-marks", new GitNamedForm([marks], Relative: new("--relative-marks", "info/fast-import")).Relative!.Option);
+    }
+
+    /// <summary>
+    /// The option that has git read the moved options' names from its git directory, and its negation, are each an entry of
+    /// its form, read as the verb's parser reads a name (<see cref="GitNamedForm.EntryOf"/>): by its whole name, or a start
+    /// of it only where the parser takes one - never in <c>fast-import</c>, which reads both whole (<c>!strcmp</c>) and dies
+    /// on a start of either, which so moves nothing.
+    /// </summary>
+    [Fact]
+    public void TheOptionThatMovesWhereGitReadsNames_AndItsNegation_AreReadAsTheParserReadsAName_AStartOnlyWhereItTakesOne()
+    {
+        var abbreviating = new GitNamedForm([new GitNamedOption("--import-marks", Moved: true)], Relative: new("--relative-marks", "info/fast-import"));
+        var whole = abbreviating with { Abbreviated = false };
+        var fastImport = GitVerbClasses.NamingForms["fast-import"];
+
+        Assert.Equal(
+            [
+                (false, null, null, true),
+                (false, null, null, false),
+                (false, null, null, true),
+                (false, null, null, false),
+                (false, null, null, true),
+                (false, null, null, false),
+                (false, null, null, null),
+                (false, null, null, null),
+                (false, null, null, true),
+                (false, null, null, false),
+                (false, null, null, null),
+                (false, null, null, null),
+            ],
+            new[]
+            {
+                abbreviating.EntryOf("--relative-marks"), abbreviating.EntryOf("--no-relative-marks"), abbreviating.EntryOf("--rel"), abbreviating.EntryOf("--no-rel"),
+                whole.EntryOf("--relative-marks"), whole.EntryOf("--no-relative-marks"), whole.EntryOf("--rel"), whole.EntryOf("--no-rel"),
+                fastImport.EntryOf("--relative-marks"), fastImport.EntryOf("--no-relative-marks"), fastImport.EntryOf("--relative"), fastImport.EntryOf("--no-relative"),
+            });
+    }
+
+    /// <summary>A name form copies the lists it is given where it is made, so nothing changes them after they are checked.</summary>
+    [Fact]
+    public void ANameForm_CopiesWhatItIsGiven_SoNothingChangesItAfterTheCheck()
+    {
+        List<GitNamedOption> options = ["--file"];
+        List<string> exact = ["--fil"];
+        List<string> unweighed = ["--input"];
+        var form = new GitNamedForm(options, Unweighed: unweighed, Exact: exact);
+        options.Add("--file");
+        exact.Add("--file");
+        unweighed.Add("--file");
+
+        Assert.Equal(["--file"], form.Options.Select(option => option.Name));
+        Assert.Equal(["--fil"], form.Exact!);
+        Assert.Equal(["--input"], form.Unweighed!);
     }
 }

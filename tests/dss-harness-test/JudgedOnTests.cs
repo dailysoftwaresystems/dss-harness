@@ -216,8 +216,8 @@ public sealed class JudgedOnTests
     [Fact]
     public void TheJudgesRevision_IsRaisedWithItsRules()
     {
-        const int PinnedRevision = 4;
-        const string PinnedDigest = "6cd08ad2cd0ba933c8a63b6d79253c163bba5f2a6caa83c5109a649862f6c401";
+        const int PinnedRevision = 5;
+        const string PinnedDigest = "422c0b4ed840747ea29fe1e7aba01254108d2b427b565a6553b3f5bee724cb89";
 
         var digest = FileContentHash.Of(Encoding.UTF8.GetBytes(string.Join("\n", Verdicts())));
 
@@ -269,6 +269,7 @@ public sealed class JudgedOnTests
         ArmRun[] runs =
         [
             ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run")),
+            ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run"), "its process slot could not be given back"),
             ArmRun.Hung(45),
             ArmRun.Exited(3, RunReport.None),
             ArmRun.Exited(1, RunReport.NotRead("held")),

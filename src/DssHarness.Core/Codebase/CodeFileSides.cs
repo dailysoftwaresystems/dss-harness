@@ -44,6 +44,9 @@ public sealed record CodeFileSides(string Path, CodeFileSide Before, CodeFileSid
     /// </summary>
     public CodeFileSide? Other { get; init; }
 
+    /// <summary>Whether what no side's bytes tell changed too: whether it can be run. The file itself is changed then, whatever its code says.</summary>
+    public bool Runs { get; init; }
+
     /// <summary>What is said of a file whose <see cref="Before"/> could not be had, to follow the file.</summary>
     /// <param name="why">Why not, to follow the side.</param>
     public static string BeforeUnread(string why) => $"as it was before the change, {why}";
@@ -71,6 +74,12 @@ public sealed record CodebaseGraphCompared(IReadOnlyList<CodeComparedFile> Files
     /// (<see cref="GraphAffectedDoubts.Unheld"/>); null where it was, where nothing was compared, and where it was not asked.
     /// </summary>
     public string? Unheld { get; init; }
+
+    /// <summary>
+    /// Each file given that is test code in the view before the changes or after them (<see cref="CodebaseGraphQueries.TestFile"/>):
+    /// none where <see cref="Before"/> could not be told, or was not asked.
+    /// </summary>
+    public IReadOnlySet<string> TestFiles { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 }
 
 /// <summary>One file's change, told by its sides.</summary>
@@ -101,6 +110,24 @@ public sealed record CodeComparedFile(string Path)
     /// so it is of a file both added, and of one both took out.
     /// </summary>
     public bool OwnMayBeOthers { get; init; }
+
+    /// <summary>Whether what it says beside its code changed: a comment, or the documentation a declaration begins with (<see cref="FileExtract.BesideCode"/>).</summary>
+    public bool Beside { get; init; }
+
+    /// <summary>
+    /// Whether what it writes changed, but for what it says beside its code and how it is laid out: its code, a statement that
+    /// only binds names, or code no build compiles (<see cref="FileExtract.CodeWritten"/>).
+    /// </summary>
+    public bool Writes { get; init; }
+
+    /// <summary>Whether it is documentation, by the reader of its language (<see cref="ICodeGraphExtractor.Documents"/>).</summary>
+    public bool Documents { get; init; }
+
+    /// <summary>
+    /// Whether it changed what a declaration is to those that use it: a type or a member of one added or taken out, or a header
+    /// that says otherwise. What a type's own head says beside its header is told with its code (<see cref="GraphBefore.Changes"/>).
+    /// </summary>
+    public bool Shapes { get; init; }
 }
 
 /// <summary>What of a file's change no declaration tells: why the file itself is named as changed.</summary>

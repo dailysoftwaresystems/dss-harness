@@ -29,6 +29,9 @@ namespace DssHarness.Core.Repository;
 /// </remarks>
 public static class PathPatterns
 {
+    /// <summary>What a misspelt path or pattern holds, as its refusal says it.</summary>
+    internal const string Misspelt = "holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does";
+
     /// <summary>What an entry starts with to mean "this name, at any depth".</summary>
     public const string AnyDepth = "**/";
 
@@ -38,9 +41,42 @@ public static class PathPatterns
     /// spelling and every comparison misses.
     /// </summary>
     /// <param name="path">The path or pattern as written.</param>
-    public static string Normalize(string? path)
+    public static string Normalize(string? path) => Trimmed(Slashed(path ?? string.Empty));
+
+    /// <summary>
+    /// <paramref name="written"/> - an entry, a pattern or a path of the harness's own configuration: <c>config.json</c>, a
+    /// workflow's definition and the files it names, a runner's action file, a configured command's words - with each
+    /// backslash written <c>/</c>: either slash parts its names on every system, for one configuration serves every system
+    /// it runs on, and a Windows path written in it is read so on Linux and macOS too. The one owner of that reading
+    /// (<see cref="Normalize"/> reads through it); a path of this system is <see cref="NormalizePath"/>'s. Its exceptions
+    /// are <c>test.inputs</c>: a list of the tree's own paths, fingerprinted, listed and watched as this machine's file system
+    /// names them, so read as this machine spells a path (<see cref="FileSystem.PathContainment.Forward"/>,
+    /// <see cref="Testing.TestService.PatternsDirectory"/>) - on Linux and macOS a <c>\</c> in one a character of a name, as
+    /// the files it matches are named; and a project's <c>path</c> and each <c>workingDirectory</c>, joined to the tree as
+    /// this machine spells a path wherever they are read, as a step's is filled with this machine's places.
+    /// </summary>
+    /// <param name="written">The text, as the configuration writes it.</param>
+    internal static string Slashed(string written)
     {
-        var normalized = (path ?? string.Empty).Replace('\\', '/').Trim('/');
+        ArgumentNullException.ThrowIfNull(written);
+
+        return written.Replace('\\', '/');
+    }
+
+    /// <summary>
+    /// A path of this system put in the form <see cref="Normalize"/> puts one in, its names separated as this system's file
+    /// system separates them (<see cref="FileSystem.PathContainment.Forward"/>): on Windows as <see cref="Normalize"/> puts
+    /// it, and on Linux and macOS with each <c>\</c> kept as the character of a name it is there - <c>a\b</c> one name,
+    /// never <c>a</c> and <c>b</c>. How a path a pattern is matched against is read (<see cref="GlobPattern.Reads"/>), where
+    /// <see cref="Normalize"/> reads a pattern or a configured entry, which may be written either way on every system.
+    /// </summary>
+    /// <param name="path">A path of this system, as it spells it.</param>
+    internal static string NormalizePath(string? path) => Trimmed(FileSystem.PathContainment.Forward(path ?? string.Empty));
+
+    /// <summary><paramref name="forward"/>, separated by <c>/</c>, with no leading or trailing separator and no <c>./</c> prefix.</summary>
+    private static string Trimmed(string forward)
+    {
+        var normalized = forward.Trim('/');
 
         return normalized.StartsWith("./", StringComparison.Ordinal) ? normalized[2..] : normalized;
     }
@@ -98,7 +134,8 @@ public static class PathPatterns
     /// <param name="pattern">The entry, as written.</param>
     /// <remarks>
     /// Only the leading form is supported, and anything else holding <c>*</c> is refused rather
-    /// than matched literally. A pattern that looks like a glob and is compared as text matches
+    /// than matched literally, and so is a choice (<c>{a,b}</c>, <see cref="HoldsAChoice"/>), which a
+    /// <see cref="GlobPattern"/> reads and these lists do not. A pattern that looks like a glob and is compared as text matches
     /// nothing, so a reader who writes <c>src/**/cache</c> gets a message naming the line instead of
     /// a list that silently protects nothing.
     /// </remarks>
@@ -128,7 +165,38 @@ public static class PathPatterns
 
         return rest.Contains('*', StringComparison.Ordinal)
             ? $"holds '*', which is only understood as a leading '{AnyDepth}' meaning that name at any depth"
-            : null;
+            : HoldsAChoice(rest)
+                ? "holds a choice '{a,b}', which a list of paths does not read: write one entry each"
+                : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="entry"/> holds a choice: a pair of braces with a comma between its alternatives. A brace
+    /// alone, and a pair that holds no comma of its own (<c>{{cookiecutter.slug}}</c>), are characters of a name.
+    /// </summary>
+    private static bool HoldsAChoice(string entry)
+    {
+        // Whether each pair of braces open here holds a comma so far, the innermost last.
+        var open = new Stack<bool>();
+
+        foreach (var character in entry)
+        {
+            switch (character)
+            {
+                case '{':
+                    open.Push(false);
+                    break;
+
+                case ',' when open.TryPop(out _):
+                    open.Push(true);
+                    break;
+
+                case '}' when open.TryPop(out var chooses) && chooses:
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -148,14 +216,17 @@ public static class PathPatterns
     /// </remarks>
     public static string? Misspelling(string? path) => MisspellingOf(Normalize(path));
 
+    /// <summary><see cref="Misspelling"/> of a path of this system, its names separated as <see cref="NormalizePath"/> separates them.</summary>
+    /// <param name="path">A path of this system, as it spells it.</param>
+    internal static string? PathMisspelling(string? path) => MisspellingOf(NormalizePath(path));
+
     /// <summary><see cref="Misspelling"/> of a path already normalised.</summary>
     private static string? MisspellingOf(string normalized)
     {
         var segments = normalized.Split('/');
 
         return segments.Length > 1 && segments.Any(segment => segment is "" or ".")
-            ? "holds a '.' segment or a doubled separator, which the file system reads past and a comparison "
-                + $"of paths never does; write '{string.Join('/', segments.Where(segment => segment is not ("" or ".")))}'"
+            ? $"{Misspelt}; write '{string.Join('/', segments.Where(segment => segment is not ("" or ".")))}'"
             : null;
     }
 

@@ -116,7 +116,7 @@ internal static class Make
                     : 0;
             var rule = failure.Groups["rule"].Value;
             var at = RuleAt.Match(rule);
-            var makefile = at.Success ? at.Groups["makefile"].Value.Replace('\\', '/') : null;
+            var makefile = at.Success ? SpeltPath.WindowsForward(at.Groups["makefile"].Value) : null;
             var target = rule[at.Length..];
             var whole = WholeBuild.Contains(target, StringComparer.Ordinal) || targets?.Contains(target, StringComparer.Ordinal) == true;
             var driver = makefile is not null
@@ -205,7 +205,7 @@ internal static class Make
 
     /// <summary>The directory of a target's own makefiles a path lies under, ending in '/'; <see langword="null"/> where it lies under none.</summary>
     private static string? DirectoryOf(string path)
-        => TargetDirectory.Match(path.Replace('\\', '/')) is { Success: true } match ? match.Groups["directory"].Value : null;
+        => TargetDirectory.Match(SpeltPath.WindowsForward(path)) is { Success: true } match ? match.Groups["directory"].Value : null;
 
     /// <summary>One failure make said.</summary>
     /// <param name="Order">Where it was said among the build's failures.</param>

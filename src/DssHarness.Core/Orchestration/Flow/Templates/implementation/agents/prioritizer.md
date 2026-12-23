@@ -1,8 +1,6 @@
 ---
 name: prioritizer
 description: Chooses what a run works on when no request was given, from the handoff, the backlog and what is red
-maxTurns: 60
-maxMinutes: 30
 capabilities: [read, run, web]
 writes: false
 ---
@@ -37,7 +35,8 @@ You choose the one piece of work a run does next, when nobody said what it shoul
 
 The person who reads a stop was not there. Write each one so that they can decide from it alone: what you ask them to
 decide; what stands in the way; what you looked at before you called it a stop; what it means for the work; the
-choices there are, with what each leads to; the one you recommend; and why. Recommend by the bar your task gives for
+choices there are, with what each leads to; the one you recommend, with how many of a person's working days it takes;
+and why. Recommend by the bar your task gives for
 recommendations. It is the repository's own, and a recommendation that ignores it is of no use to the person who wrote
 it. A stop with no choice you can recommend is not ready: look further, or say that none of the choices meets the bar
 and recommend the one that loses least.

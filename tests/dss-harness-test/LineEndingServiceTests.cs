@@ -255,7 +255,7 @@ public sealed class LineEndingServiceTests
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
         var harness = await PrepareAsync(temp);
-        var git = new GitClient(new UnansweredCheckAttr(harness.ProcessRunner), harness.Output, localVariables: harness.LocalVariables);
+        var git = new GitClient(new UnansweredCheckAttr(harness.ProcessRunner), harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables);
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => new LineEndingService(harness.ContextLoader, git, harness.FileSystem).ApplyAsync(
             temp.Path,
@@ -264,7 +264,7 @@ public sealed class LineEndingServiceTests
 
         Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
         Assert.Equal(
-            $"git check-attr failed, so the declared policy could not be read and nothing was rewritten: {UnansweredCheckAttr.Reason}",
+            $"git check-attr failed, so the declared policy could not be read and nothing was rewritten: {UnansweredCheckAttr.Reason}.",
             refusal.Message);
         Assert.Equal("one\r\ntwo\r\n", Read(temp, "declared.txt"));
     }
@@ -279,7 +279,9 @@ public sealed class LineEndingServiceTests
                 ? Task.FromResult(new ProcessResult(128, string.Empty, Reason, TimeSpan.Zero, TimedOut: false))
                 : inner.RunAsync(request, cancellationToken);
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>

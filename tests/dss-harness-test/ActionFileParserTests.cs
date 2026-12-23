@@ -27,7 +27,7 @@ public sealed class ActionFileParserTests
                 uses: harness/checkout
                 ref: main
               - name: build
-                run: cmake --build build
+                run: [[cmake, --build, build]]
                 workingDirectory: sub
                 env:
                   CC: clang
@@ -59,85 +59,89 @@ public sealed class ActionFileParserTests
         Assert.True(build.ContinueOnError);
     }
 
+    /// <summary>
+    /// A step's run is a list of commands, run in turn, each a list of words, in YAML's flow form or as a list of its
+    /// own; blank and comment lines between them are YAML's, never a command; and each command keeps the line it starts on.
+    /// </summary>
     [Fact]
-    public void Parse_TrimsEveryLineAndSkipsBlanksAndComments_SoIndentationCannotChangeWhatRuns()
+    public void Parse_ReadsARunList_InEitherForm_EachCommandOnTheLineItStarts()
     {
         var action = Parse("""
             steps:
               - name: build
-                run: |
-                  cmake --build build
+                run:
+                  - [cmake, --build, build]
 
-                      # the comment is not a program
+                  # the comment is not a command
 
-                        cmake --install build
-            """);
-
-        var commands = Assert.Single(action.Steps).Commands;
-
-        Assert.Equal(2, commands.Count);
-        Assert.Equal(["cmake", "--build", "build"], commands[0].Arguments);
-        Assert.Equal(["cmake", "--install", "build"], commands[1].Arguments);
-    }
-
-    [Fact]
-    public void Parse_KeepsAQuotedArgumentWhole_AndStripsTheQuotes()
-    {
-        var action = Parse("""
-            steps:
-              - name: build
-                run: cmake --build "my build dir" --target all
+                  - - cmake
+                    - --install
+                    - build
+              - name: test
+                run: [[ctest], [ctest, --rerun-failed]]
             """);
 
         Assert.Equal(
-            ["cmake", "--build", "my build dir", "--target", "all"],
+            [
+                ("build", 4, new[] { "cmake", "--build", "build" }),
+                ("build", 8, new[] { "cmake", "--install", "build" }),
+                ("test", 12, new[] { "ctest" }),
+                ("test", 12, new[] { "ctest", "--rerun-failed" }),
+            ],
+            action.Steps.SelectMany(step => step.Commands.Select(command => (step.Name, command.LineNumber, command.Arguments.ToArray()))));
+    }
+
+    /// <summary>
+    /// Each word reaches its program as the file writes it: nothing splits, joins or trims a word, or reads a quote, a
+    /// variable, a wildcard or an operator in it.
+    /// </summary>
+    [Fact]
+    public void Parse_TakesEveryWordAsWritten_NothingSplitJoinedOrTrimmed()
+    {
+        var action = Parse("""
+            steps:
+              - name: build
+                run: [[cmake, --build, 'my build dir', '''my', 'dir''', '"quoted"', '', '  padded  ', "it's", '$HOME', '*.txt', '&&']]
+            """);
+
+        Assert.Equal(
+            ["cmake", "--build", "my build dir", "'my", "dir'", "\"quoted\"", "", "  padded  ", "it's", "$HOME", "*.txt", "&&"],
             Assert.Single(Assert.Single(action.Steps).Commands).Arguments);
     }
 
-    [Fact]
-    public void Parse_LeavesSingleQuotesLiteral_BecauseTheSplitterHonoursDoubleQuotesOnly()
+    /// <summary>
+    /// A run that is no list of commands, each a list of words naming its program, is refused when the file is read, its
+    /// place named: text - the form a step's lines took until they became lists - showing the list its lines were read
+    /// as, so the list runs what the text ran, or the general form where a line reads as no command; a list of strings,
+    /// showing the list it writes as one command's words and as commands each written as text; a command written as text
+    /// among lists, showing its words; and a run holding no command, a command that is no list or holds no word, a word
+    /// that is no single value, and a command whose first word names no program.
+    /// </summary>
+    /// <param name="run">The step's run, as the file writes it after the key.</param>
+    /// <param name="expected">The one problem the file is refused with.</param>
+    [Theory]
+    [InlineData("cmake --build \"my dir\" --target all", "line 3, column 10: a step's 'run' is text, which is no longer read: a command is a list of words, its program and then its arguments, handed to it with no shell between, and a step's 'run' is a list of such lists, run in turn - write it as [[\"cmake\", \"--build\", \"my dir\", \"--target\", \"all\"]], the commands its lines were read as.")]
+    [InlineData("|\n      # build first\n      cmake --build build\n\n      ctest --output-on-failure", "line 3, column 10: a step's 'run' is text, which is no longer read: a command is a list of words, its program and then its arguments, handed to it with no shell between, and a step's 'run' is a list of such lists, run in turn - write it as [[\"cmake\", \"--build\", \"build\"], [\"ctest\", \"--output-on-failure\"]], the commands its lines were read as.")]
+    [InlineData("|\n      cmake --build build\n      dotnet build \"unterminated -c Release", "line 3, column 10: a step's 'run' is text, which is no longer read: a command is a list of words, its program and then its arguments, handed to it with no shell between, and a step's 'run' is a list of such lists, run in turn - write it as [[\"<program>\", \"<argument>\", ...], ...], one list of words for each command.")]
+    [InlineData("|\n      # only a comment", "line 3, column 10: a step's 'run' holds no command; it is a list of commands, each a list of words - its program, then its arguments - such as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]].")]
+    [InlineData("[]", "line 3, column 10: a step's 'run' holds no command; it is a list of commands, each a list of words - its program, then its arguments - such as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]].")]
+    [InlineData("{cmake: build}", "line 3, column 10: a step's 'run' is not a list; it is a list of commands, each a list of words - its program, then its arguments - such as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]].")]
+    [InlineData("[cmake, --build, build]", "line 3, column 10: a step's 'run' is a list of strings, [\"cmake\", \"--build\", \"build\"], where it is a list of commands, each a list of words - its program, then its arguments - such as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]]: write it as [[\"cmake\", \"--build\", \"build\"]] where they are one command's words, or as [[\"cmake\"], [\"--build\"], [\"build\"]] where each is a command written as text, the words it was read as.")]
+    [InlineData("['cmake --build build', ctest]", "line 3, column 10: a step's 'run' is a list of strings, [\"cmake --build build\", \"ctest\"], where it is a list of commands, each a list of words - its program, then its arguments - such as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]]: write it as [[\"cmake --build build\", \"ctest\"]] where they are one command's words, or as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]] where each is a command written as text, the words it was read as.")]
+    [InlineData("['say \"hi', ctest]", "line 3, column 10: a step's 'run' is a list of strings, [\"say \\\"hi\", \"ctest\"], where it is a list of commands, each a list of words - its program, then its arguments - such as [[\"cmake\", \"--build\", \"build\"], [\"ctest\"]]: write it as [[\"say \\\"hi\", \"ctest\"]] where they are one command's words, or as [[\"<program>\", \"<argument>\", ...], ...] where each is a command of its own.")]
+    [InlineData("[[cmake, --build, build], ctest]", "line 3, column 36: a command of a step's 'run' is one string, 'ctest', which is no longer read: a command is a list of words, its program and then its arguments, handed to it with no shell between - write it as [\"ctest\"], the words it was read as; a list of such lists runs each in turn.")]
+    [InlineData("[[cmake], {ctest: x}]", "line 3, column 20: a command of a step's 'run' is no list: a command is a list of words, its program and then its arguments.")]
+    [InlineData("[[cmake], []]", "line 3, column 20: a command of a step's 'run' holds no word, so it names no program to run.")]
+    [InlineData("[[cmake, {build: x}]]", "line 3, column 19: a word of a command of a step's 'run' is not a single value: a command is a list of words, each one string.")]
+    [InlineData("[['', x]]", "line 3, column 11: the command [\"\", \"x\"] of a step's 'run' names no program: its first word is the program it runs.")]
+    [InlineData("[[' ', x]]", "line 3, column 11: the command [\" \", \"x\"] of a step's 'run' names no program: its first word is the program it runs.")]
+    public void Parse_Refuses_ARunThatIsNoListOfCommands_ShowingTheListToWrite(string run, string expected)
     {
-        // Measured on System.CommandLine 2.0.12: 'my dir' splits to ['my and dir'. The quotes are
-        // ordinary characters, so a single-quoted path is two arguments, neither of them a path.
-        var action = Parse("""
-            steps:
-              - name: build
-                run: cmake --build 'my dir'
-            """);
+        var path = Path.Combine("actions", "compile", "compile.yml");
+        var refusal = Refused($"steps:\n  - name: build\n    run: {run}\n");
 
-        Assert.Equal(
-            ["cmake", "--build", "'my", "dir'"],
-            Assert.Single(Assert.Single(action.Steps).Commands).Arguments);
-    }
-
-    [Fact]
-    public void Parse_Refuses_AnUnbalancedDoubleQuote_RatherThanLettingTheLineBeTruncated()
-    {
-        // The measurement this refusal exists for: SplitCommandLine returns [dotnet, build] for
-        // this line and drops '-c Release' with no error, so the build would run, exit zero, and
-        // have built the wrong configuration.
-        Assert.Equal(
-            ["dotnet", "build"],
-            System.CommandLine.Parsing.CommandLineParser
-                .SplitCommandLine("""dotnet build "unterminated -c Release""")
-                .ToArray());
-
-        var exception = Refused("""
-            steps:
-              - name: build
-                run: |
-                  dotnet build "unterminated -c Release
-            """);
-
-        Assert.Equal(HarnessExit.ConfigInvalid, exception.ExitCode);
-        Assert.Contains(
-            """line 4: 'dotnet build "unterminated -c Release' has an unbalanced double quote.""",
-            exception.Message,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "drops everything after an unterminated quote without a word",
-            exception.Message,
-            StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal($"'{path}' has 1 problem(s):{Environment.NewLine}  - {expected}", refusal.Message);
     }
 
     [Fact]
@@ -147,7 +151,7 @@ public sealed class ActionFileParserTests
             runs-on: ubuntu-latest
             steps:
               - name: build
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """);
 
         Assert.Contains("'runs-on' is not a top-level key", exception.Message, StringComparison.Ordinal);
@@ -160,7 +164,7 @@ public sealed class ActionFileParserTests
         var exception = Refused("""
             steps:
               - name: build
-                run: cmake --build build
+                run: [[cmake, --build, build]]
                 working-directory: sub
             """);
 
@@ -175,7 +179,7 @@ public sealed class ActionFileParserTests
             steps:
               - name: build
                 uses: harness/checkout
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """);
 
         Assert.Contains("declares both 'uses' and 'run'", exception.Message, StringComparison.Ordinal);
@@ -227,20 +231,6 @@ public sealed class ActionFileParserTests
     }
 
     [Fact]
-    public void Parse_Refuses_ARunBlockWithNoCommandInIt()
-    {
-        var exception = Refused("""
-            steps:
-              - name: build
-                run: |
-                  # only a comment
-
-            """);
-
-        Assert.Contains("holds no command", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Parse_Refuses_ASuccessPatternThatIsEmptyOrDoesNotCompile()
     {
         Assert.Contains(
@@ -248,7 +238,7 @@ public sealed class ActionFileParserTests
             Refused("""
                 steps:
                   - name: build
-                    run: cmake --build build
+                    run: [[cmake, --build, build]]
                     successPattern: ""
                 """).Message,
             StringComparison.Ordinal);
@@ -258,7 +248,7 @@ public sealed class ActionFileParserTests
             Refused("""
                 steps:
                   - name: build
-                    run: cmake --build build
+                    run: [[cmake, --build, build]]
                     successPattern: "Built ([0-9]+"
                 """).Message,
             StringComparison.Ordinal);
@@ -272,7 +262,7 @@ public sealed class ActionFileParserTests
             Refused("""
                 steps:
                   - name: build
-                    run: cmake --build build
+                    run: [[cmake, --build, build]]
                     stallSeconds: -1
                 """).Message,
             StringComparison.Ordinal);
@@ -282,7 +272,7 @@ public sealed class ActionFileParserTests
             Refused("""
                 steps:
                   - name: build
-                    run: cmake --build build
+                    run: [[cmake, --build, build]]
                     stallSeconds: soon
                 """).Message,
             StringComparison.Ordinal);
@@ -298,19 +288,19 @@ public sealed class ActionFileParserTests
                 run: cmake --build "build
               - name: two
                 stallSeconds: -5
-                run: cmake --install build
+                run: [[cmake, --install, build]]
             """);
 
         Assert.Contains("has 3 problem(s)", exception.Message, StringComparison.Ordinal);
         Assert.Contains("'runs-on'", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("unbalanced double quote", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("a step's 'run' is text, which is no longer read", exception.Message, StringComparison.Ordinal);
         Assert.Contains("never negative", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Parse_Refuses_YamlThatDoesNotParse()
     {
-        var exception = Refused("steps:\n  - name: build\n   run: x\n");
+        var exception = Refused("steps:\n  - name: build\n   run: [[x]]\n");
 
         Assert.Equal(HarnessExit.ConfigInvalid, exception.ExitCode);
         Assert.Contains("not valid YAML", exception.Message, StringComparison.Ordinal);
@@ -324,9 +314,9 @@ public sealed class ActionFileParserTests
         var action = Parse("""
             steps:
               - name: build
-                run: |
-                  cmake --build build
-                  cmake --install build
+                run:
+                  - [cmake, --build, build]
+                  - [cmake, --install, build]
                 workingDirectory: sub
                 env:
                   CC: clang
@@ -359,7 +349,7 @@ public sealed class ActionFileParserTests
         Assert.Equal("build", Assert.Single(Parse("""
             steps:
               - name: build
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """).ToPhases()).Name);
     }
 
@@ -374,7 +364,7 @@ public sealed class ActionFileParserTests
         var phase = Assert.Single(Parse("""
             steps:
               - name: build
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """).ToPhases());
 
         Assert.Null(phase.WorkingDirectory);
@@ -387,7 +377,7 @@ public sealed class ActionFileParserTests
             steps:
               - name: build
                 workingDirectory: sub
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """).ToPhases());
 
         Assert.Equal("sub", phase.WorkingDirectory);
@@ -408,7 +398,7 @@ public sealed class ActionFileParserTests
             steps:
               - name: build
                 workingDirectoryRoot: {root}{declared}
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """).ToPhases());
 
         // Compared with separators normalised: the value is built with the platform's own, and what
@@ -433,7 +423,7 @@ public sealed class ActionFileParserTests
               - name: build
                 workingDirectoryRoot: action
                 workingDirectory: {path}
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """);
 
         Assert.Equal(HarnessExit.ConfigInvalid, exception.ExitCode);
@@ -450,7 +440,7 @@ public sealed class ActionFileParserTests
             steps:
               - name: build
                 workingDirectory: ../../elsewhere
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """);
 
         Assert.Contains("climbs out", exception.Message, StringComparison.Ordinal);
@@ -486,7 +476,7 @@ public sealed class ActionFileParserTests
             steps:
               - name: build
                 workingDirectoryRoot: repository
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """);
 
         Assert.Equal(HarnessExit.ConfigInvalid, exception.ExitCode);
@@ -500,13 +490,52 @@ public sealed class ActionFileParserTests
         using var temp = new TempDirectory();
         temp.WriteFile(
             Path.Combine("compile", "compile.yml"),
-            "steps:\n  - name: build\n    run: cmake --build build\n");
+            "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
 
         var action = await CreateParser()
-            .LoadAsync(temp.Path, "compile/compile.yml", TestContext.Current.CancellationToken);
+            .LoadAsync(ActionsAt.Tree(temp.Path), "compile/compile.yml", TestContext.Current.CancellationToken);
 
         Assert.Equal("build", Assert.Single(action.Steps).Name);
         Assert.Equal("compile", action.DirectoryName);
+    }
+
+    /// <summary>
+    /// An action file that is there and cannot be read - this user may not, another process holds it, the disk fails - is
+    /// that runner's refusal, naming the file and why (the run that names it, and the offer of an agent's leg tools, which
+    /// leaves that runner out), never a defect of this tool; a place the walk to it cannot see past is raised as itself,
+    /// naming that place. Red where the read's failure escapes as it came, or the untold place is made a refusal.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_RefusesAFileItCannotRead_ButRaisesAPlaceItCannotSeePast(bool untold)
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile(Path.Combine("compile", "compile.yml"), "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
+        var parser = new ActionFileParser(
+            new FailingRead(new PhysicalFileSystem(FilePermissionsFactory.Create()), untold),
+            new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false),
+            new HostPlatform());
+
+        if (untold)
+        {
+            Assert.Equal("/held", Assert.Throws<UntoldPathException>(() => parser.Load(ActionsAt.Tree(temp.Path), "compile/compile.yml")).Place);
+            return;
+        }
+
+        var refused = Assert.Throws<HarnessException>(() => parser.Load(ActionsAt.Tree(temp.Path), "compile/compile.yml"));
+
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
+        Assert.Equal(
+            $"A runner's action '{new PhysicalFileSystem(FilePermissionsFactory.Create()).ResolveLinks(Path.GetFullPath(path))}' could not be read: Access to the file is denied.",
+            refused.Message);
+    }
+
+    /// <summary>A file system that opens no file for reading: refused as this user may not read it, or past a place untold.</summary>
+    internal sealed class FailingRead(IFileSystem inner, bool untold) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path)
+            => throw (untold ? new UntoldPathException(path, "/held", "this user may not look inside it") : new UnauthorizedAccessException("Access to the file is denied."));
     }
 
     [Fact]
@@ -515,68 +544,64 @@ public sealed class ActionFileParserTests
         using var temp = new TempDirectory();
         temp.WriteFile(
             Path.Combine("compile", "compile.yaml"),
-            "steps:\n  - name: build\n    run: cmake --build build\n");
+            "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
 
         var action = await CreateParser()
-            .LoadAsync(temp.Path, "compile/compile.yaml", TestContext.Current.CancellationToken);
+            .LoadAsync(ActionsAt.Tree(temp.Path), "compile/compile.yaml", TestContext.Current.CancellationToken);
 
         Assert.Equal("build", Assert.Single(action.Steps).Name);
     }
 
     /// <summary>
-    /// The layout this replaced. Refused rather than accepted alongside the new one: two spellings
-    /// would mean two places to look for one action, and the supporting files a flat directory
-    /// cannot own are the reason the directory exists.
+    /// A path that leads out of the actions directory is refused by the reader of an action, whatever wrote it: an action's
+    /// spelling - one directory per action, its file carrying the directory's name, no '.' or '..' - is checked once, where
+    /// the configuration that declares it is read (ConfigStoreTests.Load_RejectsARunnerActionThatIsNotOneDirectoryPerAction),
+    /// and the reader takes it as spelled; where its path still leaves the directory, nothing outside it is read.
     /// </summary>
-    [Fact]
-    public async Task LoadAsync_Refuses_TheFlatSpelling_NamingThePathItExpected()
-    {
-        using var temp = new TempDirectory();
-        temp.WriteFile("compile.yml", "steps:\n  - name: build\n    run: cmake --build build\n");
-
-        var exception = await Refused(temp, "compile.yml");
-
-        Assert.Contains("compile/compile.yml", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task LoadAsync_Refuses_AFileThatDoesNotCarryItsDirectorysName_NamingBoth()
-    {
-        using var temp = new TempDirectory();
-        temp.WriteFile(
-            Path.Combine("probe", "steps.yml"),
-            "steps:\n  - name: build\n    run: cmake --build build\n");
-
-        var exception = await Refused(temp, "probe/steps.yml");
-
-        Assert.Contains("'probe'", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("'steps.yml'", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("probe/probe.yml", exception.Message, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData("../outside.yml")]
     [InlineData("a/../../outside.yml")]
     [InlineData("../actions-evil/x.yml")]
-    [InlineData("compile/nested/compile.yml")]
-    [InlineData("compile/compile.txt")]
-    [InlineData("./compile/compile.yml")]
-    public async Task LoadAsync_Refuses_APathThatDoesNotNameAnActionInsideTheDirectory(string action)
+    public async Task LoadAsync_Refuses_APathThatLeavesTheActionsDirectory(string action)
     {
         using var temp = new TempDirectory();
+        var actions = temp.Combine("actions");
 
-        _ = await Refused(temp, action);
+        Directory.CreateDirectory(actions);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => CreateParser().LoadAsync(ActionsAt.Tree(actions), action, TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.ConfigInvalid, Outside(actions, action)), (refused.ExitCode, refused.Message));
     }
 
+    /// <summary>
+    /// A whole path, which a path joined to the actions directory keeps as itself, names a file outside it: refused by the
+    /// reader of an action as every path leading out is, though the file is there to read.
+    /// </summary>
     [Fact]
-    public async Task LoadAsync_Refuses_AnAbsolutePath()
+    public async Task LoadAsync_Refuses_AnAbsolutePathOutsideTheActionsDirectory()
     {
         using var temp = new TempDirectory();
+        var actions = temp.Combine("actions");
         var elsewhere = temp.WriteFile(
             Path.Combine("elsewhere", "steal.yml"),
-            "steps:\n  - name: build\n    run: cmake --build build\n");
+            "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
 
-        _ = await Refused(temp, elsewhere);
+        Directory.CreateDirectory(actions);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => CreateParser().LoadAsync(ActionsAt.Tree(actions), elsewhere, TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.ConfigInvalid, Outside(actions, elsewhere)), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>The reader's refusal of <paramref name="action"/>, whose path leads out of <paramref name="actions"/>.</summary>
+    private static string Outside(string actions, string action)
+    {
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+
+        return $"A runner's action '{action}' leads to '{files.ResolveLinks(Path.GetFullPath(Path.Combine(actions, action)))}', which is outside "
+            + $"'{Path.TrimEndingDirectorySeparator(files.ResolveLinks(Path.GetFullPath(actions)))}'. Only a file inside the actions "
+            + "directory may declare what a runner does, so that what a reviewer reads there is what runs.";
     }
 
     /// <summary>
@@ -584,8 +609,8 @@ public sealed class ActionFileParserTests
     /// way a legal spelling can reach anything outside: through a link.
     /// </summary>
     /// <remarks>
-    /// Spelled with '..' this never reaches the containment check at all — the spelling rule refuses
-    /// it first, and the test would then pass with that check deleted. A link is what makes the
+    /// Spelled with '..' it never reaches a reader at all — the configuration that declares it is
+    /// refused where it is read — so only a link reaches this file by a legal spelling. A link is what makes the
     /// boundary do the work: 'actions-evil' shares every character of 'actions' and differs only
     /// after it, so a prefix test that did not stop at a directory separator would call this file
     /// contained, and it is one nobody reviewing the actions directory ever sees.
@@ -597,7 +622,7 @@ public sealed class ActionFileParserTests
         var actions = temp.Combine("actions");
         var outside = temp.WriteFile(
             Path.Combine("actions-evil", "probe.yml"),
-            "steps:\n  - name: build\n    run: cmake --build build\n");
+            "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
 
         Directory.CreateDirectory(Path.Combine(actions, "probe"));
 
@@ -605,7 +630,7 @@ public sealed class ActionFileParserTests
 
         var exception = await Assert.ThrowsAsync<HarnessException>(
             () => CreateParser().LoadAsync(
-                actions,
+                ActionsAt.Tree(actions),
                 "probe/probe.yml",
                 TestContext.Current.CancellationToken));
 
@@ -624,7 +649,7 @@ public sealed class ActionFileParserTests
         using var temp = new TempDirectory();
         var outside = temp.WriteFile(
             Path.Combine("outside", "probe.yml"),
-            "steps:\n  - name: build\n    run: cmake --build build\n");
+            "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
 
         Directory.CreateDirectory(temp.Combine("actions", "probe"));
 
@@ -632,7 +657,7 @@ public sealed class ActionFileParserTests
 
         var exception = await Assert.ThrowsAsync<HarnessException>(
             () => CreateParser().LoadAsync(
-                temp.Combine("actions"),
+                ActionsAt.Tree(temp.Combine("actions")),
                 "probe/probe.yml",
                 TestContext.Current.CancellationToken));
 
@@ -650,8 +675,8 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: compile
-                run: |
-                  cmake --build .
+                run:
+                  - [cmake, --build, .]
                 watchContention: true
                 requireInputsUnmoved: true
             """).Steps[0];
@@ -663,8 +688,8 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: compile
-                run: |
-                  cmake --build .
+                run:
+                  - [cmake, --build, .]
             """).Steps[0];
 
         Assert.False(silent.WatchContention);
@@ -685,8 +710,8 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: compile
-                run: |
-                  cmake --build .
+                run:
+                  - [cmake, --build, .]
                 {key}: yes
             """);
 
@@ -705,12 +730,12 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: msvc
-                run: |
-                  cl /nologo
+                run:
+                  - [cl, /nologo]
                 runOn: [windows, linux, windows]
               - name: everywhere
-                run: |
-                  cmake --build .
+                run:
+                  - [cmake, --build, .]
             """).Steps;
 
         Assert.Equal(["windows", "linux"], steps[0].RunOn);
@@ -719,12 +744,12 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: msvc
-                run: |
-                  cl /nologo
+                run:
+                  - [cl, /nologo]
                 runOn: [windows]
               - name: everywhere
-                run: |
-                  cmake --build .
+                run:
+                  - [cmake, --build, .]
             """).StepsOn("windows").Select(step => step.Name));
     }
 
@@ -739,8 +764,8 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: msvc
-                run: |
-                  cl /nologo
+                run:
+                  - [cl, /nologo]
                 runOn: [windows]
             """);
 
@@ -762,8 +787,8 @@ public sealed class ActionFileParserTests
                 uses: harness/checkout
                 ref: main
               - name: msvc
-                run: |
-                  cl /nologo
+                run:
+                  - [cl, /nologo]
                 runOn: [windows]
             """);
 
@@ -797,8 +822,8 @@ public sealed class ActionFileParserTests
             name: build
             steps:
               - name: msvc
-                run: |
-                  cl /nologo
+                run:
+                  - [cl, /nologo]
                 {line}
             """);
 
@@ -820,8 +845,8 @@ public sealed class ActionFileParserTests
                 default: corpus
             steps:
               - name: build
-                run: |
-                  cmake --build build
+                run:
+                  - [cmake, --build, build]
               - name: bench
                 manual: true
                 needs: [build]
@@ -832,8 +857,8 @@ public sealed class ActionFileParserTests
                   repeats:
                     required: true
                 successPattern: '^markdown : '
-                run: |
-                  python3 bench.py --size {size}
+                run:
+                  - [python3, bench.py, --size, '{size}']
             """);
 
         var build = action.Steps[0];
@@ -872,8 +897,8 @@ public sealed class ActionFileParserTests
                 inputs:
                   mode:
                     pattern: 'fast|full'
-                run: |
-                  cmake --build build
+                run:
+                  - [cmake, --build, build]
             """);
 
         Assert.Equal(
@@ -912,7 +937,7 @@ public sealed class ActionFileParserTests
     public void WhatAnInputsValueMustBe_IsHeldToSense_WhenTheFileIsRead(string declaration, string expected)
     {
         var path = Path.Combine("actions", "compile", "compile.yml");
-        var refusal = Refused($"inputs:\n  sources:\n    {declaration}\nsteps:\n  - name: build\n    run: cmake --build build\n");
+        var refusal = Refused($"inputs:\n  sources:\n    {declaration}\nsteps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
         Assert.Equal($"'{path}' has 1 problem(s):{Environment.NewLine}  - {expected}", refusal.Message);
@@ -937,7 +962,7 @@ public sealed class ActionFileParserTests
                 inputs:
                   sources:
                     maxItems: 2
-                run: cmake --build build
+                run: [[cmake, --build, build]]
             """);
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
@@ -975,8 +1000,8 @@ public sealed class ActionFileParserTests
             "manual-without-witness" => """
                   - name: bench
                     manual: true
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "manual-predefined" => """
                   - name: fetch
@@ -994,109 +1019,109 @@ public sealed class ActionFileParserTests
                 """,
             "needs-unknown" => """
                   - name: build
-                    run: |
-                      cmake --build build
+                    run:
+                      - [cmake, --build, build]
                   - name: bench
                     manual: true
                     needs: [biuld]
                     successPattern: '^done'
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "needs-later" => """
                   - name: build
                     needs: [bench]
-                    run: |
-                      cmake --build build
+                    run:
+                      - [cmake, --build, build]
                   - name: bench
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "needs-itself" => """
                   - name: bench
                     needs: [bench]
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "needs-empty" => """
                   - name: bench
                     needs: []
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "needs-scalar" => """
                   - name: build
-                    run: |
-                      cmake --build build
+                    run:
+                      - [cmake, --build, build]
                   - name: bench
                     needs: build
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "needs-twice" => """
                   - name: build
-                    run: |
-                      cmake --build build
+                    run:
+                      - [cmake, --build, build]
                   - name: bench
                     needs: [build, build]
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "automatic-needs-manual" => """
                   - name: bench
                     manual: true
                     successPattern: '^done'
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                   - name: report
                     needs: [bench]
-                    run: |
-                      python3 report.py
+                    run:
+                      - [python3, report.py]
                 """,
             "input-shadows-action" => """
                   - name: bench
                     inputs:
                       root:
                         default: other
-                    run: |
-                      python3 bench.py
+                    run:
+                      - [python3, bench.py]
                 """,
             "needs-where-it-does-not-run" => """
                   - name: setup
                     runOn: [linux]
-                    run: |
-                      ./setup.sh
+                    run:
+                      - [./setup.sh]
                   - name: bench
                     manual: true
                     runOn: [linux, macos]
                     needs: [setup]
                     successPattern: '^done'
-                    run: |
-                      ./bench.sh
+                    run:
+                      - [./bench.sh]
                 """,
             "needs-from-everywhere" => """
                   - name: setup
                     runOn: [linux]
-                    run: |
-                      ./setup.sh
+                    run:
+                      - [./setup.sh]
                   - name: bench
                     manual: true
                     needs: [setup]
                     successPattern: '^done'
-                    run: |
-                      ./bench.sh
+                    run:
+                      - [./bench.sh]
                 """,
             "manual-shares-a-name" => """
                   - name: bench
                     runOn: [windows]
-                    run: |
-                      bench.exe
+                    run:
+                      - [bench.exe]
                   - name: bench
                     manual: true
                     runOn: [linux]
                     successPattern: '^done'
-                    run: |
-                      ./bench.sh
+                    run:
+                      - [./bench.sh]
                 """,
             _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, null),
         };
@@ -1131,8 +1156,8 @@ public sealed class ActionFileParserTests
                   size:     { description: 'how large a run', default: '25' }
                   repeats:  { description: 'timed runs per arm', default: '5' }
                   arms:     { description: 'worker counts, space-separated', default: '1 4' }
-                run: |
-                  python3 ./bench.py --size {size} --repeats {repeats} --arms "{arms}" --out "{stepBuild}"
+                run:
+                  - [python3, ./bench.py, --size, '{size}', --repeats, '{repeats}', --arms, '{arms}', --out, '{stepBuild}']
                 outputs: [bench.md, bench.json]
                 persist: true
                 successPattern: '^markdown : '
@@ -1161,26 +1186,26 @@ public sealed class ActionFileParserTests
             steps:
               - name: setup
                 runOn: [linux]
-                run: |
-                  ./setup.sh
+                run:
+                  - [./setup.sh]
               - name: setup
                 runOn: [macos]
-                run: |
-                  ./setup-mac.sh
+                run:
+                  - [./setup-mac.sh]
               - name: bench
                 manual: true
                 runOn: [linux]
                 needs: [setup]
                 successPattern: '^done'
-                run: |
-                  ./bench.sh
+                run:
+                  - [./bench.sh]
               - name: bench
                 manual: true
                 runOn: [macos]
                 needs: [setup]
                 successPattern: '^done'
-                run: |
-                  ./bench-mac.sh
+                run:
+                  - [./bench-mac.sh]
             """);
 
         Assert.Equal(["setup", "setup", "bench", "bench"], action.Steps.Select(step => step.Name));
@@ -1198,11 +1223,445 @@ public sealed class ActionFileParserTests
                   size:
                     default: '1'
                     shape: wide
-                run: |
-                  python3 bench.py
+                run:
+                  - [python3, bench.py]
             """);
 
         Assert.Contains("key of step 'bench' inputs.size", refusal.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An input's kind is read with the keys its kind reads: a choice's values in the order written - one holding white
+    /// space too, which a choice's word is filled with whole, unlike a list's items - an integer's bounds, a boolean's words
+    /// - an empty one kept - a path's access and whether it exists, and a list's kind of item with its count; a key left out
+    /// reads as its default.
+    /// </summary>
+    [Fact]
+    public void AnInputsKind_IsReadWithTheKeysItsKindReads()
+    {
+        var action = Parse("""
+            inputs:
+              mode:
+                kind: choice
+                values: [full, fast, all at once]
+                default: fast
+              size:
+                kind: integer
+                minimum: '1'
+                maximum: '64'
+              verbose:
+                kind: boolean
+                whenTrue: --verbose
+                whenFalse: ''
+              report:
+                kind: path
+                access: write
+              sources:
+                kind: list
+                items: path
+                exists: true
+                maxItems: 3
+              base:
+                kind: commit
+            steps:
+              - name: build
+                run: [[cmake, --build, build]]
+            """);
+        var inputs = action.Inputs.ToDictionary(input => input.Name, StringComparer.Ordinal);
+
+        Assert.Equal((InputKind.Choice, "full,fast,all at once", "fast"), (inputs["mode"].Kind!.Value, string.Join(",", inputs["mode"].Values), inputs["mode"].Default));
+        Assert.Equal((InputKind.Integer, "1", "64"), (inputs["size"].Kind!.Value, inputs["size"].Minimum, inputs["size"].Maximum));
+        Assert.Equal((InputKind.Boolean, "--verbose", string.Empty), (inputs["verbose"].Kind!.Value, inputs["verbose"].WhenTrue, inputs["verbose"].WhenFalse));
+        Assert.Equal((InputKind.Path, PathAccess.Write, false), (inputs["report"].Kind!.Value, inputs["report"].Access, inputs["report"].Exists));
+        Assert.Equal((InputKind.List, InputKind.Path, PathAccess.Read, true, 3), (inputs["sources"].Kind!.Value, inputs["sources"].ItemKind!.Value, inputs["sources"].Access, inputs["sources"].Exists, inputs["sources"].MaxItems!.Value));
+        Assert.Equal((InputKind.Commit, "true", "false"), (inputs["base"].Kind!.Value, inputs["base"].WhenTrue, inputs["base"].WhenFalse));
+    }
+
+    /// <summary>
+    /// An input's kind is held to sense when the file is read, with the key and its line named: a kind no file can name; a
+    /// list with no kind of item, or one of a boolean's; a choice with no values, none, or one twice; bounds no whole number
+    /// meets, or that are none, or a least past the most a long holds with no maximum declared, which an agent's call would
+    /// be held to; an access that is neither; a key the input's kind does not read - a choice's values beside
+    /// a name, a list's count beside a name, a boolean's word with no kind, a separator beside a list, whose items white
+    /// space parts; a list of choices whose value is empty or holds white space, which its items, parted by white space,
+    /// never are (red where KindMakesSense lets such a value through); and a default its own kind refuses.
+    /// </summary>
+    [Theory]
+    [InlineData("kind: blob", "line 3, column 11: 'inputs.sources.kind' is 'blob', which is none of choice, integer, boolean, name, path, commit, list.")]
+    [InlineData("kind: list", "line 3, column 5: input 'sources' is a list and declares no 'items': name the kind of each of its items, of choice, integer, name, path, commit.")]
+    [InlineData("kind: list\n    items: boolean", "line 4, column 12: 'inputs.sources.items' is 'boolean', which is none of choice, integer, name, path, commit.")]
+    [InlineData("kind: choice", "line 3, column 5: input 'sources' is a choice and declares no 'values': list the values it takes.")]
+    [InlineData("kind: choice\n    values: []", "line 4, column 13: 'inputs.sources.values' is a list of at least one value the choice takes.")]
+    [InlineData("kind: choice\n    values: [a, b, a]", "line 4, column 20: 'inputs.sources.values' lists 'a' twice.")]
+    [InlineData("kind: list\n    items: choice\n    values: [fast mode, slow]", "line 5, column 13: input 'sources' is a list of choices, whose items are parted by white space, so its value 'fast mode' is one no giver can give: name each value as one word.")]
+    [InlineData("kind: list\n    items: choice\n    values: ['', slow]", "line 5, column 13: input 'sources' is a list of choices, whose items are parted by white space, so its value '' is one no giver can give: name each value as one word.")]
+    [InlineData("kind: list\n    items: choice\n    values: [' fast', slow]", "line 5, column 13: input 'sources' is a list of choices, whose items are parted by white space, so its value ' fast' is one no giver can give: name each value as one word.")]
+    [InlineData("kind: name\n    values: [a]", "line 4, column 13: input 'sources' declares 'values', which lists the values a choice takes, and its kind is name, so nothing reads it.")]
+    [InlineData("kind: integer\n    minimum: '5'\n    maximum: '3'", "line 3, column 5: input 'sources' takes at least 5 and at most 3, which no whole number is.")]
+    [InlineData("kind: integer\n    minimum: '9223372036854775808'", "line 3, column 5: input 'sources' takes at least 9223372036854775808 and declares no 'maximum', so an agent's call would be held to the most a long holds, 9223372036854775807, which is less: declare its maximum.")]
+    [InlineData("kind: list\n    items: integer\n    minimum: '10000000000000000000000'", "line 3, column 5: input 'sources' takes at least 10000000000000000000000 and declares no 'maximum', so an agent's call would be held to the most a long holds, 9223372036854775807, which is less: declare its maximum.")]
+    [InlineData("kind: integer\n    minimum: '-1'", "line 4, column 14: 'inputs.sources.minimum' is '-1', which is no whole number written in decimal digits alone, with no sign.")]
+    [InlineData("kind: path\n    access: execute", "line 4, column 13: 'inputs.sources.access' is 'execute', which is no access: read or write.")]
+    [InlineData("kind: path\n    exists: maybe", "line 4, column 13: 'inputs.sources.exists' is 'maybe', which is not true or false.")]
+    [InlineData("kind: list\n    items: name\n    separator: ' '", "line 5, column 16: input 'sources' declares 'separator', which parts the items of a value of no kind - a list's are parted by white space, and it is a list of name, so nothing reads it.")]
+    [InlineData("maxItems: 3\n    kind: name", "line 3, column 15: input 'sources' declares 'maxItems', which counts a list's items, and its kind is name, so nothing reads it.")]
+    [InlineData("whenTrue: yes", "line 3, column 15: input 'sources' declares 'whenTrue', which is the word a boolean fills, and it declares no kind, so nothing reads it.")]
+    [InlineData("kind: integer\n    default: '012'", "line 3, column 5: the default of input 'sources' is '012', which begins with 0, which a whole number is written without, so every run left to it would be refused.")]
+    public void AnInputsKind_IsHeldToSense_WhenTheFileIsRead(string declaration, string expected)
+    {
+        var path = Path.Combine("actions", "compile", "compile.yml");
+        var refusal = Refused($"inputs:\n  sources:\n    {declaration}\nsteps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal($"'{path}' has 1 problem(s):{Environment.NewLine}  - {expected}", refusal.Message);
+    }
+
+    /// <summary>
+    /// An integer input whose least an agent's call can reach is read clean, its bounds as written: one that declares its
+    /// own maximum, whatever its least - which the refusal of a least past a long's most with none declared tells a file to
+    /// do - and one whose least is the most a long holds itself, which a call held to that most still gives (red where the
+    /// refusal asks no maximum, or takes a least equal to that most for one past it).
+    /// </summary>
+    [Theory]
+    [InlineData("kind: integer\n    minimum: '9223372036854775808'\n    maximum: '9223372036854775809'", "9223372036854775808", "9223372036854775809")]
+    [InlineData("kind: list\n    items: integer\n    minimum: '10000000000000000000000'\n    maximum: '10000000000000000000001'", "10000000000000000000000", "10000000000000000000001")]
+    [InlineData("kind: integer\n    minimum: '9223372036854775807'", "9223372036854775807", null)]
+    [InlineData("kind: list\n    items: integer\n    minimum: '9223372036854775807'", "9223372036854775807", null)]
+    public void AnIntegersLeastACallCanReach_IsReadClean_ItsBoundsAsWritten(string declaration, string least, string? most)
+    {
+        var action = Parse($"inputs:\n  sources:\n    {declaration}\nsteps:\n  - name: build\n    run: [[cmake, --build, build]]\n");
+
+        var input = Assert.Single(action.Inputs);
+
+        Assert.Equal(("sources", least, most), (input.Name, input.Minimum, input.Maximum));
+    }
+
+    /// <summary>
+    /// An input of a kind but choice stands, by no grammar, only as a word of its own, whole, after the name of a plain
+    /// program, and a file that places it anywhere else is refused when it is read, the line named: as the program a line
+    /// runs; inside a longer word; among the words of a program the table of programs that run an argument as code or as a
+    /// command holds - a shell, as Windows reaches one by its file, a wrapper, a runner of a project's commands, a program
+    /// that runs code or a command only by its options where one of the line's words hands it one (make's SHELL=), a value
+    /// stands where it reads its own syntax (tar's first word) or an input of no kind stands among its words - of one an
+    /// input's value names, or of one a choice may make such a program; in a step's workingDirectory; and, where a
+    /// read-inputs step hands the action's inputs to every step's environment, beside any line whose program may read them
+    /// there as code or as a command.
+    /// </summary>
+    /// <param name="step">The step's keys after its name, and any steps after it.</param>
+    /// <param name="expected">The one problem the file is refused with.</param>
+    [Theory]
+    [InlineData("    run: [['{report}', --version]]", "line 13: [\"{report}\", \"--version\"] places {report} as the program it runs; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tools/measure, '--out={report}']]", "line 13: [\"tools/measure\", \"--out={report}\"] places {report} inside the word '--out={report}'; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tools/measure, '-j{size}']]", "line 13: [\"tools/measure\", \"-j{size}\"] places {size} inside the word '-j{size}'; input 'size' is an integer, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tools/bash.exe, -c, ./x.sh, '{report}']]", "line 13: [\"tools/bash.exe\", \"-c\", \"./x.sh\", \"{report}\"] places {report} among the words of bash, which runs code its words hand it (-c; its script, its first word that is no option); input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[env, MODE=1, tools/measure, '{report}']]", "line 13: [\"env\", \"MODE=1\", \"tools/measure\", \"{report}\"] places {report} among the words of env, which runs a command, a package or a program its words name, and code or a command its options hand it (-S --split-string), or a variable its words give that command which chooses what it runs; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tools/gen.CMD, '{report}']]", "line 13: [\"tools/gen.CMD\", \"{report}\"] places {report} among the words of the batch file 'gen.CMD', which runs code its words hand it (each of its words, which cmd reads again as code where the file names it: %1, %~1 or %*); input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[dotnet, test, '{report}']]", "line 13: [\"dotnet\", \"test\", \"{report}\"] places {report} among the words of dotnet, which runs a command, a package or a program its words name; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[make, 'SHELL=/bin/bash', '{report}']]", "line 13: [\"make\", \"SHELL=/bin/bash\", \"{report}\"] places {report} among the words of make, which runs code or a command its options hand it (-E --eval SHELL= MAKESHELL= .SHELLFLAGS= !=), or a variable its words assign, which it expands and gives every command it runs; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tar, '{size}', a.tar]]", "line 13: [\"tar\", \"{size}\", \"a.tar\"] places {size} among the words of tar, which runs code or a command its options hand it (-I --use-compress-program --to-command -F --info-script --new-volume-script --rmt-command --rsh-command --checkpoint-action=exec); input 'size' is an integer, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[make, '{tool}', '{report}']]", "line 13: [\"make\", \"{tool}\", \"{report}\"] places {report} among the words of make, which runs code or a command its options hand it (-E --eval SHELL= MAKESHELL= .SHELLFLAGS= !=), or a variable its words assign, which it expands and gives every command it runs; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [['{tool}', '{report}']]", "line 13: [\"{tool}\", \"{report}\"] places {report} among the words of '{tool}', a program the value of input 'tool' names, so what it does with its words cannot be told; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [['{shell}', '{report}']]", "line 13: [\"{shell}\", \"{report}\"] places {report} among the words of '{shell}', which may be bash, which runs code its words hand it (-c; its script, its first word that is no option); input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    workingDirectory: out/{report}\n    run: [[tools/measure]]", "step 'build' places {report} in its workingDirectory 'out/{report}'; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tools/measure, '{report}']]\n  - name: inputs\n    uses: harness/read-inputs\n  - name: script\n    run: [[tools/bash.exe, -c, ./x.sh]]", "step 'inputs' (harness/read-inputs) hands input 'report' as INPUT_REPORT, input 'size' as INPUT_SIZE to every step's environment, and line 17: [\"tools/bash.exe\", \"-c\", \"./x.sh\"] runs bash, which runs code its words hand it (-c; its script, its first word that is no option): it may read them there as code or as a command, and a value of a kind but choice reaches a program only as a word of its own. Make each a choice, or leave 'harness/read-inputs' out and give each value as a word to the lines that read it.")]
+    public void AKindedValue_StandsOnlyAsAWholeWordOfAPlainProgram_WhenTheFileIsRead(string step, string expected)
+    {
+        var path = Path.Combine("actions", "compile", "compile.yml");
+        var refusal = Refused(
+            "inputs:\n  report:\n    kind: path\n  size:\n    kind: integer\n  shell:\n    kind: choice\n    values: [make, bash]\n"
+            + $"  tool:\n    description: a program\nsteps:\n  - name: build\n{step}\n");
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal($"'{path}' has 1 problem(s):{Environment.NewLine}  - {expected}", refusal.Message);
+    }
+
+    /// <summary>
+    /// Among the words of a program that runs code or a command only by its options, a kinded value is refused where a
+    /// choice's word may make the line hand it one: one of its values an option or an assignment, one that runs code where
+    /// the program reads its own syntax (tar's first word, xIf), or the choice standing as the value of an option that hands
+    /// code with some values alone (scp's -o). Red where a choice's words, or the place it stands, are passed over.
+    /// </summary>
+    /// <param name="step">The step's keys after its name.</param>
+    /// <param name="expected">The one problem the file is refused with.</param>
+    [Theory]
+    [InlineData("    run: [[tar, '{verb}', '{report}']]", "line 15: [\"tar\", \"{verb}\", \"{report}\"] places {report} among the words of tar, which runs code or a command its options hand it (-I --use-compress-program --to-command -F --info-script --new-volume-script --rmt-command --rsh-command --checkpoint-action=exec); input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[tar, '{flag}', '{report}']]", "line 15: [\"tar\", \"{flag}\", \"{report}\"] places {report} among the words of tar, which runs code or a command its options hand it (-I --use-compress-program --to-command -F --info-script --new-volume-script --rmt-command --rsh-command --checkpoint-action=exec); input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[make, '{defs}', '{report}']]", "line 15: [\"make\", \"{defs}\", \"{report}\"] places {report} among the words of make, which runs code or a command its options hand it (-E --eval SHELL= MAKESHELL= .SHELLFLAGS= !=), or a variable its words assign, which it expands and gives every command it runs; input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    [InlineData("    run: [[scp, -o, '{verb}', '{report}', 'host:b']]", "line 15: [\"scp\", \"-o\", \"{verb}\", \"{report}\", \"host:b\"] places {report} among the words of scp, which runs code or a command its options hand it (-S -D -o ProxyCommand|LocalCommand|KnownHostsCommand|Match|PKCS11Provider|SecurityKeyProvider|XAuthLocation|Include); input 'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.")]
+    public void AKindedValue_AmongTheWordsOfAProgramThatRunsCodeByItsOptions_IsRefusedWhereAChoiceMayHandItOne(string step, string expected)
+    {
+        var path = Path.Combine("actions", "compile", "compile.yml");
+        var refusal = Refused(
+            "inputs:\n  report:\n    kind: path\n  verb:\n    kind: choice\n    values: [xf, xIf]\n  flag:\n    kind: choice\n"
+            + "    values: [--verbose, --totals]\n  defs:\n    kind: choice\n    values: [CC=gcc, CC=clang]\nsteps:\n  - name: build\n"
+            + $"{step}\n");
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal($"'{path}' has 1 problem(s):{Environment.NewLine}  - {expected}", refusal.Message);
+    }
+
+    /// <summary>
+    /// A step whose env assigns a variable that chooses what runs and hands code (ProgramVariables: GIT_SSH_COMMAND naming
+    /// ssh, NODE_OPTIONS importing a data: URL) hands it to every program the step runs, so a value of a kind but choice
+    /// among the words of any of its lines is refused when the file is read, as among a program's that runs its words as
+    /// code, the variable named; and so is the runner's own env, beneath the step's, as the run starts. A variable that
+    /// hands none (NODE_OPTIONS' --max-old-space-size, PYTHONPATH) leaves the line plain, and a step's own value over the
+    /// runner's is what its lines are given. Red where a step's or a runner's env is passed over.
+    /// </summary>
+    [Fact]
+    public void AKindedValue_OnALineWhoseEnvHandsCode_IsRefused()
+    {
+        const string Head = "inputs:\n  report:\n    kind: path\nsteps:\n  - name: build\n";
+        const string Said = "git runs as a program or a command line of its own - its ssh, editor, pager, askpass, diff or proxy, a command line ssh reads; input "
+            + "'report' is a path, whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.";
+        var path = Path.Combine("actions", "compile", "compile.yml");
+        var refusal = Refused(Head + "    env:\n      GIT_SSH_COMMAND: ssh -i key\n    run: [[git, fetch, '{report}']]\n");
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal(
+            $"'{path}' has 1 problem(s):{Environment.NewLine}  - line 8: [\"git\", \"fetch\", \"{{report}}\"] places {{report}} among the words of git, given "
+                + $"GIT_SSH_COMMAND by its step's env, which {Said}",
+            refusal.Message);
+
+        var plain = Parse(Head + "    env:\n      NODE_OPTIONS: --max-old-space-size=4096\n      PYTHONPATH: src\n    run: [[tools/measure, '{report}']]\n");
+        var runner = Assert.Throws<HarnessException>(() => Handed(plain, new Dictionary<string, string> { ["GIT_SSH_COMMAND"] = "ssh -i key" }));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, runner.ExitCode);
+        Assert.Equal(
+            $"'{path}' has 1 problem(s):{Environment.NewLine}  - line 9: [\"tools/measure\", \"{{report}}\"] places {{report}} among the words of measure, given "
+                + $"GIT_SSH_COMMAND by its runner's env, which {Said}",
+            runner.Message);
+        Handed(plain, new Dictionary<string, string> { ["PAGER"] = "less" });
+        Handed(
+            Parse(Head + "    env:\n      GIT_SSH_COMMAND: plink\n    run: [[tools/measure, '{report}']]\n"),
+            new Dictionary<string, string> { ["GIT_SSH_COMMAND"] = "ssh -i key" });
+    }
+
+    /// <summary>
+    /// The values of a machine's .env fill the lines of the steps its system runs alone, wherever the judgment is asked: a
+    /// step that runs on Windows alone is judged on its words as written where a Linux machine's .env is handed, though that
+    /// .env would make its program python, and as python where a Windows machine's is. Red where the handed judgment fills
+    /// every step it is handed, whatever system runs it, or fills none.
+    /// </summary>
+    [Fact]
+    public void AMachinesValues_FillTheStepsItsSystemRunsAlone()
+    {
+        var file = Parse("inputs:\n  script:\n    kind: path\nsteps:\n  - name: build\n    runOn: [windows]\n    run: [['{PY}', '{script}']]\n");
+        IReadOnlyDictionary<string, string> python = new Dictionary<string, string> { ["PY"] = "python" };
+
+        Handed(file, new Dictionary<string, string>(), python, "linux");
+
+        var refusal = Assert.Throws<HarnessException>(() => Handed(file, new Dictionary<string, string>(), python, "windows"));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal(
+            $"'{Path.Combine("actions", "compile", "compile.yml")}' has 1 problem(s):{Environment.NewLine}  - line 7: [\"{{PY}}\", \"{{script}}\"] places "
+                + "{script} among the words of '{PY}', which is python, which runs code its words hand it (-c; its script, its first word that is no "
+                + "option, or the module its -m runs); input 'script' is a path, whose value stands only as a word of its own, whole, after the name of "
+                + "a program that runs none of its words as code or as a command.",
+            refusal.Message);
+    }
+
+    /// <summary>
+    /// The handed judgment (<see cref="ActionFileParser.RefuseHandedKinds"/>) asked with the runner's env, the values given,
+    /// and the system of the machine they are that machine's .env on - Linux here, which runs every step that names no runOn.
+    /// </summary>
+    private static void Handed(ActionFile file, IReadOnlyDictionary<string, string> env, IReadOnlyDictionary<string, string>? given = null, string system = "linux")
+        => ActionFileParser.RefuseHandedKinds(file, new ActionLineValues(env, given ?? new Dictionary<string, string>(StringComparer.Ordinal)), system);
+
+    /// <summary>
+    /// A line is judged on its words as they will run. A boolean one of whose words is empty, or a list, standing where git
+    /// reads its subcommand or tar its option letters, or before that place, moves the words after it there - git {b} {x},
+    /// b false, makes the agent's x git's subcommand, tar's its letters; so does one before that place (git -C {b} log {x})
+    /// and a list of choices there - each refused as the file is read (red where PlainLine asks no Moves, asks it only at
+    /// that place, or leaves a list out); a boolean whose words are both there, or one standing after that place, is read.
+    /// A name of the runner's .env is left as written where the file is read alone, and judged as the run starts with its
+    /// value filled in (RefuseHandedKinds): a program word ({PY}, {SH}) making python or sh refuses the kinded values among
+    /// its words, a plain program's is read, and a word making an option that hands code (rg's --pre) refuses the value it
+    /// hands (red where the run judges the program or the line on its words as written); a name an input of the step takes
+    /// is the input's, over a .env value of the same name (red where the .env value fills it).
+    /// </summary>
+    [Fact]
+    public void ALine_IsJudgedOnItsWordsAsTheyWillRun()
+    {
+        const string Head = "inputs:\n  x:\n    kind: name\n  b:\n    kind: boolean\n    whenTrue: log\n    whenFalse: ''\n"
+            + "  both:\n    kind: boolean\n    whenTrue: log\n    whenFalse: status\n  script:\n    kind: path\n  sub:\n    kind: choice\n"
+            + "    values: [foo]\n  modes:\n    kind: list\n    items: choice\n    values: [log]\nsteps:\n  - name: build\n";
+        const string Stands = "whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.";
+
+        var git = Refused(Head + "    run: [[git, '{b}', '{x}']]\n");
+        var tar = Refused(Head + "    run: [[tar, '{b}', '{x}']]\n");
+
+        Assert.Contains("[\"git\", \"{b}\", \"{x}\"] places {x} among the words of git, which runs code or a command its options hand it", git.Message, StringComparison.Ordinal);
+        Assert.EndsWith($"input 'x' is a name, {Stands}", git.Message, StringComparison.Ordinal);
+        Assert.Contains("[\"tar\", \"{b}\", \"{x}\"] places {x} among the words of tar, which runs code or a command its options hand it", tar.Message, StringComparison.Ordinal);
+        Assert.Contains("[\"git\", \"-C\", \"{b}\", \"log\", \"{x}\"] places {x} among the words of git", Refused(Head + "    run: [[git, -C, '{b}', log, '{x}']]\n").Message, StringComparison.Ordinal);
+        Assert.Contains("[\"git\", \"{modes}\", \"{x}\"] places {x} among the words of git", Refused(Head + "    run: [[git, '{modes}', '{x}']]\n").Message, StringComparison.Ordinal);
+
+        var read = Parse(Head + "    run:\n      - [git, '{both}', '{x}']\n      - [git, log, '{b}', '{x}']\n      - ['{PY}', '{script}']\n      - ['{SH}', -c, '{x}']\n      - [rg, '{sub}', '{x}']\n");
+        var python = Assert.Throws<HarnessException>(() => Handed(read, new Dictionary<string, string>(), new Dictionary<string, string> { ["PY"] = "python", ["SH"] = "tools/measure" }));
+        var shell = Assert.Throws<HarnessException>(() => Handed(read, new Dictionary<string, string>(), new Dictionary<string, string> { ["PY"] = "tools/measure", ["SH"] = "/bin/sh" }));
+
+        Assert.Equal((HarnessExit.ConfigInvalid, HarnessExit.ConfigInvalid), (python.ExitCode, shell.ExitCode));
+        Assert.Contains("[\"{PY}\", \"{script}\"] places {script} among the words of '{PY}', which is python, which runs code its words hand it", python.Message, StringComparison.Ordinal);
+        Assert.EndsWith($"input 'script' is a path, {Stands}", python.Message, StringComparison.Ordinal);
+        Assert.Contains("[\"{SH}\", \"-c\", \"{x}\"] places {x} among the words of '{SH}', which is sh, which runs code its words hand it", shell.Message, StringComparison.Ordinal);
+        Assert.Equal((true, true), (python.Message.Contains("has 1 problem(s):", StringComparison.Ordinal), shell.Message.Contains("has 1 problem(s):", StringComparison.Ordinal)));
+
+        Handed(read, new Dictionary<string, string>(), new Dictionary<string, string> { ["PY"] = "tools/measure", ["SH"] = "tools/measure", ["sub"] = "--pre" });
+
+        var option = Parse(Head + "    run: [[rg, '{OPT}', '{x}']]\n");
+        var handed = Assert.Throws<HarnessException>(() => Handed(option, new Dictionary<string, string>(), new Dictionary<string, string> { ["OPT"] = "--pre" }));
+
+        Assert.Contains("[\"rg\", \"{OPT}\", \"{x}\"] places {x} among the words of rg, which runs code or a command its options hand it", handed.Message, StringComparison.Ordinal);
+        Handed(option, new Dictionary<string, string>(), new Dictionary<string, string> { ["OPT"] = "--hidden" });
+    }
+
+    /// <summary>
+    /// A kinded value never stands where git reads a word that chooses what it does: the action of its submodule, bisect or
+    /// hook - foreach and run run a command - any word of its config, whose key names a setting some of which are commands
+    /// git runs later, and the value of its merge, pull or rebase -s or --strategy (a start of its name too) or its difftool's
+    /// -t or --tool or its web--browse's -b, which names the program it runs - each refused as the file is read (red where SyntaxAt reads git's
+    /// subcommand alone); so is a choice at an action one of whose values runs a command (foreach), and a list of choices
+    /// there, which may move a later word into it. A kinded value after an action that runs none, a choice there none of
+    /// whose values runs one, and one after a strategy the person names are read.
+    /// </summary>
+    [Fact]
+    public void AKindedValue_NeverStandsWhereGitReadsAWordThatChoosesWhatRuns()
+    {
+        const string Head = "inputs:\n  x:\n    kind: name\n  y:\n    kind: path\n  verb:\n    kind: choice\n    values: [foreach, status]\n"
+            + "  quiet:\n    kind: choice\n    values: [status, summary]\n  modes:\n    kind: list\n    items: choice\n    values: [status]\n"
+            + "steps:\n  - name: build\n";
+        const string Git = "among the words of git, which runs code or a command its options hand it";
+
+        foreach (var (line, said, input) in new[]
+        {
+            ("[git, submodule, '{x}', '{y}']", "[\"git\", \"submodule\", \"{x}\", \"{y}\"]", "x"),
+            ("[git, bisect, '{x}', '{y}']", "[\"git\", \"bisect\", \"{x}\", \"{y}\"]", "x"),
+            ("[git, hook, '{x}']", "[\"git\", \"hook\", \"{x}\"]", "x"),
+            ("[git, config, '{x}', '{y}']", "[\"git\", \"config\", \"{x}\", \"{y}\"]", "x"),
+            ("[git, config, user.name, '{x}']", "[\"git\", \"config\", \"user.name\", \"{x}\"]", "x"),
+            ("[git, merge, -s, '{x}', main]", "[\"git\", \"merge\", \"-s\", \"{x}\", \"main\"]", "x"),
+            ("[git, rebase, --strat, '{x}', main]", "[\"git\", \"rebase\", \"--strat\", \"{x}\", \"main\"]", "x"),
+            ("[git, difftool, --tool, '{x}']", "[\"git\", \"difftool\", \"--tool\", \"{x}\"]", "x"),
+            ("[git, web--browse, -b, '{x}', '{y}']", "[\"git\", \"web--browse\", \"-b\", \"{x}\", \"{y}\"]", "x"),
+            ("[git, submodule, '{verb}', '{y}']", "[\"git\", \"submodule\", \"{verb}\", \"{y}\"]", "y"),
+            ("[git, submodule, '{modes}', '{y}']", "[\"git\", \"submodule\", \"{modes}\", \"{y}\"]", "y"),
+        })
+        {
+            var refusal = Refused($"{Head}    run: [{line}]\n");
+
+            Assert.Contains($"{said} places {{{input}}} {Git}", refusal.Message, StringComparison.Ordinal);
+        }
+
+        var read = Parse(Head + "    run:\n      - [git, submodule, update, '{y}']\n      - [git, bisect, good, '{x}']\n      - [git, submodule, '{quiet}', '{y}']\n"
+            + "      - [git, merge, -s, ours, '{x}']\n");
+
+        Assert.Equal(4, read.Steps[0].Commands.Count);
+    }
+
+    /// <summary>
+    /// A kinded value a plain program's line takes as a word of its own, whole, and a choice anywhere a person's own word
+    /// stands - inside a word, in a workingDirectory, as the program where none of its values is one that runs its words -
+    /// are read; so is a kinded value among the words of a program that runs code or a command only by its options where
+    /// none of the line's words hands it one (git log, make -C, tar -xf), and a choice where such a program reads its own
+    /// syntax where none of its values runs code there (git's subcommand); and the environment a read-inputs step fills
+    /// holds the action's inputs alone, so a step's own kinded input beside a shell's line, or an action's where no step
+    /// reads them into its environment, is read too, and so is a line of a program whose options hand it none. Red where
+    /// such a program is read as one that runs code whatever its words.
+    /// </summary>
+    [Fact]
+    public void AKindedValueAsAWholeWordOfAPlainProgram_AndAChoiceAnywhere_AreRead()
+    {
+        var plain = Parse("""
+            inputs:
+              report:
+                kind: path
+              mode:
+                kind: choice
+                values: [fast, full]
+              flavor:
+                kind: choice
+                values: [make, ninja]
+            steps:
+              - name: inputs
+                uses: harness/read-inputs
+              - name: build
+                workingDirectory: out/{mode}
+                run:
+                  - [tools/measure, '{report}', '--mode={mode}']
+                  - ['{flavor}', '{report}']
+                  - [git, log, '{report}']
+                  - [make, -C, '{report}', all]
+                  - [tar, -xf, '{report}']
+                  - [git, '{mode}', '{report}']
+            """);
+        var own = Parse("""
+            inputs:
+              mode:
+                kind: choice
+                values: [fast, full]
+            steps:
+              - name: inputs
+                uses: harness/read-inputs
+              - name: build
+                inputs:
+                  target:
+                    kind: name
+                run:
+                  - [bash, -c, ./x.sh]
+                  - [tools/measure, '{target}']
+            """);
+        var unread = Parse("""
+            inputs:
+              report:
+                kind: path
+            steps:
+              - name: build
+                run:
+                  - [bash, -c, ./x.sh]
+                  - [tools/measure, '{report}']
+            """);
+
+        Assert.Equal(
+            ("tools/measure {report} --mode={mode}", "{flavor} {report}", "target", "{report}"),
+            (string.Join(' ', plain.Steps[1].Commands[0].Arguments), string.Join(' ', plain.Steps[1].Commands[1].Arguments), own.Steps[1].Inputs[0].Name, unread.Steps[0].Commands[1].Arguments[1]));
+        Assert.Equal(
+            ["git log {report}", "make -C {report} all", "tar -xf {report}", "git {mode} {report}"],
+            plain.Steps[1].Commands.Skip(2).Select(command => string.Join(' ', command.Arguments)));
+    }
+
+    /// <summary>
+    /// Where each kinded value stands is held in work linear in the file: as many inputs as lines, each line placing one
+    /// inside a longer word, beside a shell's line a read-inputs step hands them all to - each refused once, and the inputs
+    /// handed named once - costs steps that grow evenly with them.
+    /// </summary>
+    [Fact]
+    public void WhereKindedValuesStand_IsHeldInWorkLinearInTheFile()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var text = new System.Text.StringBuilder("inputs:\n");
+
+                for (var index = 0; index < size; index++)
+                {
+                    text.Append($"  i{index:D4}:\n    kind: name\n");
+                }
+
+                text.Append("steps:\n  - name: inputs\n    uses: harness/read-inputs\n  - name: build\n    run:\n      - [tools/bash, -c, ./x.sh]\n");
+
+                for (var index = 0; index < size; index++)
+                {
+                    text.Append($"      - [tools/measure, '--out={{i{index:D4}}}']\n");
+                }
+
+                var file = text.ToString();
+                var path = Path.Combine("actions", "compile", "compile.yml");
+
+                return () => Assert.StartsWith($"'{path}' has {size + 1} problem(s):", Refused(file).Message, StringComparison.Ordinal);
+            },
+            50);
     }
 
     /// <summary>
@@ -1238,16 +1697,16 @@ public sealed class ActionFileParserTests
     /// </summary>
     private static string WithKey(string where, string key)
     {
-        const string Steps = "steps:\n  - name: build\n    run: cmake --build build\n";
+        const string Steps = "steps:\n  - name: build\n    run: [[cmake, --build, build]]\n";
 
         return (where, key) switch
         {
             ("file", "steps") => Steps,
             ("file", _) => $"{key}: x\n{Steps}",
             ("input", _) => $"inputs:\n  size:\n    {key}: x\n{Steps}",
-            ("step", "name") => "steps:\n  - name: x\n    run: cmake --build build\n",
-            ("step", "run") => "steps:\n  - name: build\n    run: x\n",
-            _ => $"steps:\n  - name: build\n    run: cmake --build build\n    {key}: x\n",
+            ("step", "name") => "steps:\n  - name: x\n    run: [[cmake, --build, build]]\n",
+            ("step", "run") => "steps:\n  - name: build\n    run: [[x]]\n",
+            _ => $"steps:\n  - name: build\n    run: [[cmake, --build, build]]\n    {key}: x\n",
         };
     }
 
@@ -1271,7 +1730,7 @@ public sealed class ActionFileParserTests
         var file = Parse("""
             steps:
               - name: build
-                run: cmake --build build
+                run: [[cmake, --build, build]]
               - name: fetch
                 uses: harness/checkout
                 ref: main
@@ -1321,9 +1780,82 @@ public sealed class ActionFileParserTests
     [Fact]
     public void AValueSpellingHalfACharacter_IsRefusedAsTheFile()
     {
-        var exception = Refused("steps:\n  - name: \"b\\ud800\"\n    run: cmake --build build\n");
+        var exception = Refused("steps:\n  - name: \"b\\ud800\"\n    run: [[cmake, --build, build]]\n");
 
         Assert.Contains("line 2, column 11: the file is not valid YAML", exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An actions directory whose walk meets a place it cannot see past is raised as the runners' actions are checked,
+    /// naming the place: the harness cannot look there, which says nothing of the configuration - never a runner action
+    /// that could not be read.
+    /// </summary>
+    [Fact]
+    public void AnActionsDirectoryUntoldPastAPlace_IsRaisedAsTheActionsAreChecked_NeverAnActionThatCouldNotBeRead()
+    {
+        using var temp = new TempDirectory();
+        var actions = Directory.CreateDirectory(temp.Combine("actions")).FullName;
+        var untold = new UntoldPast(new HarnessFactory().FileSystem, actions);
+
+        var raised = Assert.Throws<UntoldPathException>(
+            () => ActionPath.RequireResolvable([new KeyValuePair<string, string>("make", "make/make.yml")], ActionsAt.Tree(actions), untold, StringComparison.Ordinal));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(actions), raised.Message);
+    }
+
+    /// <summary>
+    /// Deprecated, read until it goes: a step's run written as one plain line - one command, no quote, no shell character -
+    /// runs as its words split by white space, the phase handed exactly those, and every read of the file warns naming the
+    /// file and the step.
+    /// </summary>
+    [Fact]
+    public void APlainRunLine_RunsAsItsWords_AndEveryReadWarns()
+    {
+        var errors = new StringWriter();
+        var parser = new ActionFileParser(
+            new PhysicalFileSystem(FilePermissionsFactory.Create()),
+            new ConsoleHarnessOutput(new StringWriter(), errors, verbose: false),
+            new HostPlatform());
+        var path = Path.Combine("actions", "anchors", "anchors.yml");
+        const string Text = "steps:\n  - name: self-test\n    run: |\n      python3  ./anchors.py\t--self-test\n";
+
+        var step = Assert.Single(parser.Parse(path, Text).Steps);
+        parser.Parse(path, Text);
+
+        Assert.Equal(["python3", "./anchors.py", "--self-test"], Assert.Single(step.Commands).Arguments);
+        Assert.Equal(["python3", "./anchors.py", "--self-test"], Assert.Single(step.ToPhases("anchors")).Command);
+        var warning = $"run: WARN - '{path}': step 'self-test' writes its 'run' as one plain line, read as "
+            + "[[\"python3\", \"./anchors.py\", \"--self-test\"]] with no shell between; plain lines are deprecated and go in a "
+            + "coming release - write it as that list, the official form.";
+        Assert.Equal([warning, warning], errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
+    /// A run line holding a quote or any character a shell gives a meaning is no plain line: refused, naming the list form,
+    /// never split.
+    /// </summary>
+    /// <param name="run">The line.</param>
+    [Theory]
+    [InlineData("tool 'a b'")]
+    [InlineData("tool \\\"a b\\\"")]
+    [InlineData("a | b")]
+    [InlineData("a & b")]
+    [InlineData("a ; b")]
+    [InlineData("echo $HOME")]
+    [InlineData("a < in")]
+    [InlineData("a > out")]
+    [InlineData("echo `id`")]
+    [InlineData("echo (x)")]
+    [InlineData("a\\\\b")]
+    [InlineData("ls *.txt")]
+    [InlineData("ls a?")]
+    public void ARunLineWithAQuoteOrAShellCharacter_IsRefused_NamingTheListForm(string run)
+    {
+        var refusal = Refused($"steps:\n  - name: build\n    run: \"{run}\"\n");
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Contains("a step's 'run' is text, which is no longer read: a command is a list of words", refusal.Message, StringComparison.Ordinal);
     }
 
     private static ActionFileParser CreateParser() => ActionKit.Parser();
@@ -1333,18 +1865,4 @@ public sealed class ActionFileParserTests
 
     private static HarnessException Refused(string text)
         => Assert.Throws<HarnessException>(() => Parse(text));
-
-    /// <summary>
-    /// Asserts <paramref name="action"/> is refused when read from <paramref name="temp"/>, and
-    /// returns the refusal so a caller can assert on what it said.
-    /// </summary>
-    private static async Task<HarnessException> Refused(TempDirectory temp, string action)
-    {
-        var exception = await Assert.ThrowsAsync<HarnessException>(
-            () => CreateParser().LoadAsync(temp.Path, action, TestContext.Current.CancellationToken));
-
-        Assert.Equal(HarnessExit.ConfigInvalid, exception.ExitCode);
-
-        return exception;
-    }
 }

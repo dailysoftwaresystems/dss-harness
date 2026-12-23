@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Build;
 
@@ -85,7 +86,7 @@ internal sealed record BuildRecord(
 
     /// <summary>
     /// The content hash, by path, of each file that said what there was to build (<see cref="IBuildAdapter.DefinitionKinds"/>),
-    /// as the build began. Empty where they could not be told, and where an earlier version recorded the build.
+    /// what one of them brought in (<see cref="MadeImports"/>) among them, as the build began. Empty where they could not be told, and where an earlier version recorded the build.
     /// </summary>
     public IReadOnlyDictionary<string, string> Defined { get; init; } = new Dictionary<string, string>();
 
@@ -313,7 +314,7 @@ internal sealed record BuildRecord(
             // No path that one holds has a NUL in it.
             return reader.ReadToEnd() is var text && !text.Contains('\0', StringComparison.Ordinal) ? Parse(text) : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }

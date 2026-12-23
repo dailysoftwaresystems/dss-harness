@@ -118,6 +118,7 @@ public sealed class MutationLegs(MutationService sweeps) : IMutationLegs
             Held(request))
         {
             Watch = request.Watch,
+            WaitsForLocks = request.WaitsForLocks,
             Isolation = request.Isolation,
             Priority = request.Priority,
         };
@@ -146,7 +147,7 @@ public sealed class MutationLegs(MutationService sweeps) : IMutationLegs
         [
             ("--pending", request.Pending, "has no arm to sweep"),
             ("--self-test", request.SelfTest, "has no fixture to sweep"),
-            ("--force-lock", request.ForceLock, "has no lock to take"),
+            ("--force-lock", request.ForceLock == LockForce.Given, "has no lock to take"),
             ("--use-staged", request.UseStaged, "has nothing staged to sweep"),
             ("--held", request.Held is not null, "is given to a host sweeping one leg of a run"),
             (RemoteLegRunner.HereOption, request.Here is not null, "has no leg to sweep for another machine"),

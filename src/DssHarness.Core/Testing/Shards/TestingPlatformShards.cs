@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -32,14 +34,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("a .NET runner reads a name as a filter expression - a test's name that holds it, its case folded - which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A class listed by a name its source gives it (<see cref="DotnetClasses.MayHold"/>).</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => DotnetClasses.MayHold(listing, ask);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -122,7 +122,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             asked = [.. arguments.Where(argument => DotnetTest.OptionName(argument.Text) is not null).Select(argument => (DotnetTest.OptionName(argument.Text)!, argument.Said))];
             variables = [.. set.Where(variable => variable.Value is { Length: > 0 }).Select(variable => (variable.Name, variable.Said))];
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             why.Add("a configuration file of its test applications could not be read, so what it asks is not read");
         }
@@ -175,7 +175,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         why.AddRange(asked.Where(one => IsCoverage(one.Option)).Select(one => $"coverage is asked by {one.Said}").Take(1));
         why.AddRange(
             asked.Where(one => one.Option.Equals(Deadline, StringComparison.OrdinalIgnoreCase)).Select(one => $"a deadline is given by {one.Said}")
-                .Concat(variables.Where(variable => variable.Name.Equals(DeadlineVariable, StringComparison.OrdinalIgnoreCase)).Select(variable => $"a deadline is given by {variable.Said}"))
+                .Concat(variables.Where(variable => EnvironmentVariables.ConfiguredNames.Equals(variable.Name, DeadlineVariable)).Select(variable => $"a deadline is given by {variable.Said}"))
                 .Take(1));
 
         if (ended.Reported is not true)
@@ -187,7 +187,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         return why.Count == 0
             ? null
-            : $"Microsoft.Testing.Platform ends {TestFailed} where a test failed, whatever else its session came to, and {string.Join("; ", why)}";
+            : $"Microsoft.Testing.Platform ends {TestFailed} where a test failed, whatever else its session came to, and {ReportText.Apart(why)}";
     }
 
     /// <summary>What Microsoft.Testing.Platform ends with where a test failed, and <c>dotnet test</c> where each of its applications that failed ended so.</summary>
@@ -253,10 +253,6 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         return DotnetTest.IsOnTheTestingPlatform(tests.Invocation, tests.Files, tests.Start);
     }
-
-    /// <inheritdoc/>
-    /// <remarks>dotnet, whose test command runs the testing platform.</remarks>
-    public bool Reads(string program) => Build.BuildAdapters.Is(program, Build.DotnetAdapter.ProgramName);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

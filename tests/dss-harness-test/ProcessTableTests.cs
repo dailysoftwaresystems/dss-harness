@@ -309,14 +309,17 @@ public sealed class ProcessTableTests
 
     /// <summary>
     /// Either listing failing leaves the table unread, said as that with what ps said: a table named from half of what
-    /// it takes would pass for a whole one.
+    /// it takes would pass for a whole one. What ps said is its first line, cut as every child's output is, whichever
+    /// ending its lines have and whichever system reads them.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OnMacOs_EitherListingFailing_LeavesTheTableUnread_AndSaysWhy(bool programsFail)
+    [InlineData(true, "\n")]
+    [InlineData(false, "\n")]
+    [InlineData(true, "\r\n")]
+    [InlineData(false, "\r\n")]
+    public async Task OnMacOs_EitherListingFailing_LeavesTheTableUnread_AndSaysWhy(bool programsFail, string ending)
     {
-        var failed = new ProcessResult(1, string.Empty, "ps: illegal option\n", TimeSpan.Zero, TimedOut: false);
+        var failed = new ProcessResult(1, string.Empty, $"ps: illegal option{ending}usage: ps [-AaCcEefhjlMmrSTvwXx]{ending}", TimeSpan.Zero, TimedOut: false);
         var ps = new ScriptedPs { Programs = "  501 /bin/zsh", Lines = "  501     1 Mon Oct  5 10:00:00 2026 /bin/zsh" };
 
         if (programsFail)
@@ -382,7 +385,9 @@ public sealed class ProcessTableTests
 
         public string Script { get; private set; } = string.Empty;
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -405,7 +410,9 @@ public sealed class ProcessTableTests
 
         public List<string> Ran { get; } = [];
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {

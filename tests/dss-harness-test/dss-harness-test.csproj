@@ -18,12 +18,13 @@
   <ItemGroup>
     <!-- 4.0.1 or later. Under 4.0.0 the test host exits during startup when `dotnet test`
          launches it, and `dotnet test` then reports zero tests instead of a failure. -->
-    <PackageReference Include="xunit.v3" Version="4.0.2" />
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
     <PackageReference Include="NSubstitute" Version="6.2.0" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/DssHarness.Core/DssHarness.Core.csproj" />
+    <ProjectReference Include="../../src/DssHarness.CSharp/DssHarness.CSharp.csproj" />
 
     <!-- Builds the CLI so end-to-end tests can run the real binary, without referencing
          its assembly: DssHarness.Cli is an Exe, and referencing it would put a second

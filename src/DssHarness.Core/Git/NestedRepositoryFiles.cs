@@ -1,5 +1,7 @@
 using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -15,7 +17,12 @@ namespace DssHarness.Core.Git;
 /// Where the tool has no index to hand over, or git cannot read the one it is handed, the files are listed as of no index:
 /// where none is there, or a link or a hidden place is in its place, so nobody learns from what is listed whether that leads
 /// to something; where it names objects otherwise than the tree's, which git would not tell; and where it is damaged, or
-/// split in two, as git is handed no more of it.
+/// split in two, as git is handed no more of it. While the work is isolated (<see cref="PhaseIsolation"/>), the index
+/// opened is held to what is hidden by the name the system gives it as opened; where the system will not say whether it
+/// is hidden, it is none as well, and that is said through <c>warn</c>, naming why. With no isolation held nothing is
+/// hidden, and that name is not asked. Where the index, or a file that says what is ignored, leads past a place the walk
+/// could not see past (<see cref="UntoldPathException"/>), that is raised, naming the place - never taken for none, nor
+/// for a file left out.
 /// </para>
 /// <para>
 /// What is ignored is what git ignores there, in its order: what the <c>.gitignore</c> files of its work tree say, then its
@@ -26,7 +33,10 @@ namespace DssHarness.Core.Git;
 /// <param name="gitClient">Git.</param>
 /// <param name="fileSystem">Reads each repository's files, and keeps the copies.</param>
 /// <param name="root">The tree's root.</param>
-/// <param name="warn">Says that the copies could not be removed, and why.</param>
+/// <param name="warn">
+/// Says that the copies could not be removed, or that an index is taken for none as the system will not say whether it is
+/// hidden, and why.
+/// </param>
 /// <param name="environment">Reads this process's environment; itself where null.</param>
 internal sealed class NestedRepositoryFiles(
     IGitClient gitClient,
@@ -51,9 +61,12 @@ internal sealed class NestedRepositoryFiles(
     /// </summary>
     /// <param name="nested">A repository in the tree.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
-    /// <exception cref="HarnessException">git could not list them.</exception>
+    /// <exception cref="HarnessException">
+    /// git could not list them, or names the person's excludes file by a place no reader can tell (<see cref="GitClient.Placed"/>).
+    /// </exception>
     /// <exception cref="IOException">The tree's own configuration could not be read, or a copy not written.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read the one, or write the other.</exception>
+    /// <exception cref="UntoldPathException">The index, or a file that says what is ignored, leads past a place the walk could not see past, which is named.</exception>
     public async Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListAsync(NestedRepository nested, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(nested);
@@ -65,9 +78,16 @@ internal sealed class NestedRepositoryFiles(
 
         fileSystem.CreateDirectory(scratch.Path);
 
-        // git asks the last one first.
+        // git asks the last one first. The person's file is read as git printed it, never trimmed, from the repository's work
+        // tree where it is named relatively, and made whole by the one reading of a place git prints: one no reader can tell
+        // is refused, never read as another file.
         var excludes = new List<string>();
-        await KeepAsync("persons", persons is { Length: > 0 } ? Path.Combine(nested.WorkTree, persons) : null).ConfigureAwait(false);
+        await KeepAsync(
+                "persons",
+                persons is { Length: > 0 }
+                    ? GitClient.Placed(persons, $"for the excludes file read in '{nested.WorkTree}'", GitPlaceRemedy.Setting(GitClient.ExcludesFileSetting), directory: false, from: nested.WorkTree)
+                    : null)
+            .ConfigureAwait(false);
         await KeepAsync("own", Path.Combine(NestedRepository.SharedBy(nested.GitDirectory), "info", "exclude")).ConfigureAwait(false);
 
         var asked = nested with { Index = Path.Combine(scratch.Path, "index"), Excludes = excludes };
@@ -80,7 +100,7 @@ internal sealed class NestedRepositoryFiles(
             {
                 return await ListedAsync().ConfigureAwait(false);
             }
-            catch (HarnessException)
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught))
             {
                 // One that git cannot read, so there is none.
                 fileSystem.DeleteFile(asked.Index);
@@ -95,16 +115,17 @@ internal sealed class NestedRepositoryFiles(
 
             try
             {
-                if (from is null || !fileSystem.FileExists(from))
+                if (from is null || !fileSystem.IsFileOrUnlooked(from))
                 {
                     return;
                 }
 
                 content = await fileSystem.ReadAllBytesAsync(from, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                // Left out as git leaves out one it cannot read: what it would ignore is then listed, and not missed.
+                // Left out as git leaves out one it cannot read: what it would ignore is then listed, and not missed. One past
+                // a place the walk could not see past is raised, naming it: nothing says it is not there to be read.
                 return;
             }
 
@@ -129,6 +150,7 @@ internal sealed class NestedRepositoryFiles(
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <exception cref="IOException">The tree's own configuration could not be read, or the copy not written.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read the one, or write the other.</exception>
+    /// <exception cref="UntoldPathException">The index leads past a place the walk could not see past, which is named.</exception>
     public async Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(NestedRepository nested, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(nested);
@@ -152,20 +174,25 @@ internal sealed class NestedRepositoryFiles(
         {
             return await gitClient.ListIndexAsync(root, cancellationToken, asked).ConfigureAwait(false);
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             // One that git cannot read, so there is none.
             return [];
         }
     }
 
-    /// <summary>What the index of <paramref name="nested"/> holds, where the tree's git can read it and no link is at its place; <see langword="null"/> where not.</summary>
+    /// <summary>
+    /// What the index of <paramref name="nested"/> holds, where the tree's git can read it and no link is at its place;
+    /// <see langword="null"/> where not, and while the work is isolated where it is hidden or the system will not say whether
+    /// it is (<see cref="Hidden"/>).
+    /// </summary>
+    /// <exception cref="UntoldPathException">The index leads past a place the walk could not see past, which is named: never taken for none.</exception>
     private async Task<byte[]?> IndexOfAsync(NestedRepository nested, CancellationToken cancellationToken)
     {
         try
         {
             // Where a file names its git directory, that can be anywhere.
-            if (!fileSystem.DirectoryExists(nested.GitDirectory) || nested.NamesObjectsBy(fileSystem) != _treeNamesObjectsBy)
+            if (!fileSystem.IsDirectoryOrUnlooked(nested.GitDirectory) || nested.NamesObjectsBy(fileSystem) != _treeNamesObjectsBy)
             {
                 return null;
             }
@@ -174,8 +201,8 @@ internal sealed class NestedRepositoryFiles(
 
             await using (opened.ConfigureAwait(false))
             {
-                // What was opened is what is held to what is hidden, whatever its way led to as it was asked about.
-                if (fileSystem.IsHidden(fileSystem.FinalPathOf(opened)))
+                // Nothing is hidden but while the work is isolated, so only then is the name of what was opened asked.
+                if (PhaseIsolation.Held is not null && Hidden(nested, opened))
                 {
                     return null;
                 }
@@ -187,16 +214,38 @@ internal sealed class NestedRepositoryFiles(
                 return content.ToArray();
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
     }
 
     /// <summary>
+    /// Whether the index of <paramref name="nested"/>, as <paramref name="opened"/>, lies in a hidden place: what was opened
+    /// is what is held to what is hidden, by the name the system gives it as opened (<see cref="IFileSystem.FinalPathOf"/>),
+    /// whatever its way led to as it was asked about. One the system will not say is hidden or not is taken for hidden -
+    /// never read - and said through <c>warn</c>, naming why, so no index is taken for none in silence.
+    /// </summary>
+    /// <exception cref="UntoldPathException">Whether it is hidden cannot be told past a place the walk could not see past, which is named: never taken for hidden.</exception>
+    private bool Hidden(NestedRepository nested, Stream opened)
+    {
+        try
+        {
+            return fileSystem.IsHidden(fileSystem.FinalPathOf(opened));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            warn(ReportText.Sentence($"'{nested.Index}' is taken for no index, as whether it is kept from the work could not be read: {ex.Message}"));
+
+            return true;
+        }
+    }
+
+    /// <summary>
     /// The file that says what the person wants ignored in each repository: the one their own configuration names or the
-    /// machine's, and not the tree's, and otherwise the one git reads where none is named, which need not be there. Empty
-    /// where they name none to be read, and <see langword="null"/> where git cannot say, as where it has no home.
+    /// machine's, and not the tree's, and otherwise the one git reads where none is named, which need not be there - as git
+    /// printed it, never trimmed, relative to the repository's work tree where it is named so. Empty where they name none
+    /// to be read, and <see langword="null"/> where git cannot say, as where it has no home.
     /// </summary>
     private async Task<string?> PersonsAsync(CancellationToken cancellationToken)
     {

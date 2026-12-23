@@ -27,7 +27,8 @@ public sealed record AgentChildSettings(IReadOnlyList<string> KeepEnvironment)
 /// the slot for - a provider's keys, a client's settings, whether or not the tool's own environment holds them - and every
 /// secret-shaped name (<see cref="SecretSuffixes"/>), less those <c>agentPolicy.keepEnvironment</c> gives back; an
 /// appointed name is never given back. So another company's key or a deployment token is not handed to what an agent
-/// runs. The one rule of it.
+/// runs. The one rule of it; and the one rule of the secret-shaped names alone (<see cref="WithoutSecrets"/>), which the
+/// children a language's resolver starts lose too (<see cref="Codebase.ResolverChildren"/>).
 /// </summary>
 public static class AgentChildEnvironment
 {
@@ -44,12 +45,13 @@ public static class AgentChildEnvironment
     public const string AgentMarker = "DSSHARNESS_UNDER_AGENT";
 
     /// <summary>
-    /// The tool's own environment, every name it holds with its value: what a child of an agent would inherit, before
-    /// <see cref="Of"/> says what it loses. The one read of it for an agent's children, its names found as the system finds
-    /// them: in any case on Windows, exactly elsewhere.
+    /// The tool's own environment, every name it holds with its value: what a child of an agent or of a language's resolver
+    /// would inherit, before <see cref="Of"/> or <see cref="WithoutSecrets"/> says what it loses. The one read of it for those
+    /// children, its names found as the system finds them (<see cref="Platform.EnvironmentVariables.NamesOn"/>): in any case
+    /// on Windows, exactly elsewhere.
     /// </summary>
     public static IReadOnlyDictionary<string, string> Own()
-        => Read(System.Environment.GetEnvironmentVariables(), OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        => Read(System.Environment.GetEnvironmentVariables(), StringComparer.FromComparison(Platform.EnvironmentVariables.NamesOn(new Platform.HostPlatform().Current)));
 
     /// <summary>
     /// <paramref name="variables"/>, each name with its value, its names compared by <paramref name="names"/>: a name the
@@ -76,7 +78,28 @@ public static class AgentChildEnvironment
     public static bool SecretShaped(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        return SecretSuffixes.Any(suffix => name.Length > suffix.Length && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+        return SecretSuffixes.Any(suffix => name.Length > suffix.Length && name.EndsWith(suffix, Platform.EnvironmentVariables.ConfiguredComparison));
+    }
+
+    /// <summary>
+    /// The overrides that take every secret-shaped name of <paramref name="own"/> from a child, each given as null - a name
+    /// told in any case, as the runner takes a name away in every spelling: what two kinds of child are started with - an
+    /// agent's (<see cref="Of"/>, which takes more), and each toolchain command a language's resolver runs
+    /// (<see cref="Codebase.ResolverChildren"/>).
+    /// </summary>
+    /// <param name="own">The names the tool's own environment holds, which the child would otherwise inherit.</param>
+    public static Dictionary<string, string?> WithoutSecrets(IEnumerable<string> own)
+    {
+        ArgumentNullException.ThrowIfNull(own);
+
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        foreach (var name in own.Where(SecretShaped))
+        {
+            environment[name] = null;
+        }
+
+        return environment;
     }
 
     /// <summary>
@@ -94,12 +117,7 @@ public static class AgentChildEnvironment
         ArgumentNullException.ThrowIfNull(withheld);
         ArgumentNullException.ThrowIfNull(kept);
 
-        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
-
-        foreach (var name in own.Where(name => SecretShaped(name) && !kept.Contains(name, StringComparer.OrdinalIgnoreCase)))
-        {
-            environment[name] = null;
-        }
+        var environment = WithoutSecrets(own.Where(name => !kept.Contains(name, Platform.EnvironmentVariables.ConfiguredNames)));
 
         foreach (var name in withheld)
         {
@@ -140,7 +158,7 @@ public static class AgentChildEnvironment
             {
                 problems.Add($"agentPolicy.keepEnvironment[{at}] '{name}' is no variable's name ({NameShape})");
             }
-            else if (appointed.Contains(name, StringComparer.OrdinalIgnoreCase))
+            else if (appointed.Contains(name, Platform.EnvironmentVariables.ConfiguredNames))
             {
                 problems.Add($"agentPolicy.keepEnvironment[{at}] '{name}' is a name the configuration appoints a value of the slot for, which no child of an agent is ever given");
             }

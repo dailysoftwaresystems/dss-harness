@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
@@ -39,22 +38,26 @@ internal static class WindowsJunctions
     /// <summary>FILE_ATTRIBUTE_REPARSE_POINT.</summary>
     private const uint ReparsePointAttribute = 0x00000400;
 
-    /// <summary>FileAttributeTagInfo, the information class holding an entry's attributes and tag.</summary>
-    private const int AttributeTagInformation = 9;
-
     /// <summary>What the entry at <paramref name="path"/> is, asked of the entry itself and never of what it leads to.</summary>
     /// <param name="path">A fully qualified path.</param>
-    /// <exception cref="IOException">The entry could not be opened, its tag read, or what a junction keeps.</exception>
+    /// <exception cref="IOException">
+    /// The entry could not be opened, as the one reading of a failed Windows file call raises it
+    /// (<see cref="Win32Files.Failed"/>) - a <see cref="FileNotFoundException"/> where nothing is there - or, opened, its tag
+    /// could not be read (<see cref="Win32Files.FailedHeld"/>), or what a junction keeps.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open the entry.</exception>
     public static JunctionKind KindOf(string path)
     {
         using var handle = Win32Files.Open(path, ReadAttributes, Win32Files.BackupSemantics);
 
-        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, AttributeTagInformation, out var tag, (uint)Marshal.SizeOf<AttributeTag>()))
+        if (handle.IsInvalid)
         {
-            throw Refused(path, Marshal.GetLastPInvokeError());
+            throw Win32Files.Failed(Marshal.GetLastPInvokeError(), path, CancellationToken.None);
         }
 
-        return (tag.FileAttributes & ReparsePointAttribute) == 0 || tag.ReparseTag != WindowsLinks.MountPointTag ? JunctionKind.None
+        var (attributes, tag) = WindowsHeld.Tag(handle, path);
+
+        return (attributes & ReparsePointAttribute) == 0 || tag != WindowsLinks.MountPointTag ? JunctionKind.None
             : IsMountedVolume(handle, path) ? JunctionKind.MountedVolume
             : JunctionKind.Junction;
     }
@@ -71,29 +74,19 @@ internal static class WindowsJunctions
 
     /// <summary>Removes the junction at <paramref name="path"/>: the link, never what it leads to.</summary>
     /// <param name="path">A fully qualified path to a junction.</param>
-    /// <exception cref="IOException">Windows refused, saying why.</exception>
+    /// <exception cref="IOException">
+    /// Windows refused, saying why, as the one reading of a failed Windows file call raises it (<see cref="Win32Files.Failed"/>):
+    /// a hold another program keeps on it told as one (<see cref="FileHolds.HeldElsewhere"/>), a
+    /// <see cref="FileNotFoundException"/> where nothing is there.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not remove it.</exception>
     public static void Remove(string path)
     {
         if (!RemoveDirectoryW(Win32Files.Extended(path)))
         {
-            throw Refused(path, Marshal.GetLastPInvokeError());
+            throw Win32Files.Failed(Marshal.GetLastPInvokeError(), path, CancellationToken.None);
         }
     }
-
-    private static IOException Refused(string path, int error) => new($"'{path}': {new Win32Exception(error).Message}");
-
-    /// <summary>FILE_ATTRIBUTE_TAG_INFO.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AttributeTag
-    {
-        public uint FileAttributes;
-        public uint ReparseTag;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, out AttributeTag information, uint size);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

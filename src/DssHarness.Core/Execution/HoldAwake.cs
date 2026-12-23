@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Execution;
@@ -17,7 +18,7 @@ public sealed record HoldAwakeState(
     string Generation,
     DateTimeOffset Until,
     List<string> KeepAwake,
-    Dictionary<string, string> Environment,
+    EnvironmentVariables Environment,
     List<string> ProgramDirectories);
 
 /// <summary>
@@ -66,7 +67,7 @@ public sealed class HoldAwakeStore(IFileSystem fileSystem, Func<string> path)
     {
         ArgumentNullException.ThrowIfNull(state);
 
-        JsonStateFile.Write(_fileSystem, Location, state, JsonOptions);
+        JsonStateFile.Write(_fileSystem, Location, state, CancellationToken.None, JsonOptions);
     }
 
     /// <summary>The hold that stands, or <see langword="null"/> where none does, or its state cannot be read.</summary>
@@ -74,11 +75,11 @@ public sealed class HoldAwakeStore(IFileSystem fileSystem, Func<string> path)
     {
         try
         {
-            return _fileSystem.FileExists(Location)
+            return _fileSystem.IsFileOrUnlooked(Location)
                 ? JsonStateFile.Read<HoldAwakeState>(_fileSystem, Location, JsonOptions)
                 : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException)
         {
             return null;
         }
@@ -95,7 +96,7 @@ public sealed class HoldAwakeStore(IFileSystem fileSystem, Func<string> path)
         {
             _fileSystem.DeleteFile(Location);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Said nowhere: a hold left standing ends when its time does, and whatever is starting now holds the
             // machine awake itself.
@@ -145,7 +146,7 @@ public sealed class HoldAwakeService(HoldAwakeStore store, KeepAwake keepAwake, 
         var host = new LocalHostConfig
         {
             KeepAwake = [.. state.KeepAwake],
-            Env = new Dictionary<string, string>(state.Environment, StringComparer.OrdinalIgnoreCase),
+            Env = new EnvironmentVariables(state.Environment),
         };
 
         // Filled in with this process, which ends with the hold: a command such as caffeinate -w stops with it,
@@ -160,7 +161,7 @@ public sealed class HoldAwakeService(HoldAwakeStore store, KeepAwake keepAwake, 
                 {
                     await Task.Delay(Waits.Shorter(_pollInterval, left), cancellationToken).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     return;
                 }

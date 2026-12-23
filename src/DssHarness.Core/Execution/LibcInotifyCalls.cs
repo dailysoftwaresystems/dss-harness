@@ -1,5 +1,8 @@
 using System.Runtime.InteropServices;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Execution;
 
@@ -68,7 +71,7 @@ internal sealed class LibcInotifyCalls : IInotifyCalls
             return null;
         }
 
-        why = $"no C library loads as {string.Join(", ", Libraries.SkipLast(1))} or {Libraries[^1]}";
+        why = $"no C library loads as {ReportText.Listed(Libraries, "or")}";
         return null;
     }
 
@@ -89,13 +92,13 @@ internal sealed class LibcInotifyCalls : IInotifyCalls
 
             return Answered(_addWatch(instance, held.DescriptorPath + "/.", mask), out error);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             error = ex switch
             {
-                LinkOnTheWayException => InotifyErrors.Links,
-                UnauthorizedAccessException => InotifyErrors.NotAllowed,
-                FileNotFoundException or DirectoryNotFoundException => InotifyErrors.NothingThere,
+                LinkOnTheWayException => UnixErrors.Loop,
+                UnauthorizedAccessException => UnixErrors.NoAccess,
+                FileNotFoundException or DirectoryNotFoundException => UnixErrors.NoSuchEntry,
 
                 // The system's own number, as it was raised with.
                 _ => ex.HResult,

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
 
@@ -144,7 +145,9 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
     /// <summary>
     /// Whether <paramref name="place"/> is a pinned tree's root or below one, or a pinned git directory - the tree's own or
-    /// its common one - or below one, by what the paths say alone: a place a git of the tool's never names itself
+    /// its common one - or below one, by what the paths say alone, weighed as a check that refuses weighs a path
+    /// (<see cref="RefusingPlaces"/>), in any letter case or Unicode form and by both names macOS gives what is on its data
+    /// volume: a place a git of the tool's never names itself
     /// (<c>--git-dir</c>, <c>--work-tree</c>, <c>-C</c>), as git would open it as it stands - the work's to write -
     /// rather than over the mirror the tool gives it (<see cref="GitMirrors.MeetAsync"/>).
     /// </summary>
@@ -156,10 +159,9 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
             return false;
         }
 
-        var key = Key(place);
+        var pinned = Pinned().Values.SelectMany(pin => new[] { pin.Tree, pin.GitDirectory, pin.CommonDirectory });
 
-        return Covers(key)
-            || Pinned().Values.Any(pin => AtOrBelow(pin.GitDirectory, key) || AtOrBelow(pin.CommonDirectory, key));
+        return RefusingPlaces.Of(pinned.Select(one => Key(one))).Holding(Key(place)) is not null;
     }
 
     /// <summary>
@@ -194,53 +196,42 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     }
 
     /// <summary>
-    /// The place a launch's work writes that <paramref name="place"/> is or is below, by what the paths say alone - any live
-    /// launch's of any process's (<see cref="WrittenPlaces"/>); null where it is in none, a launch that names none of what its
-    /// work writes adding none. A repository a git finds or is named there that no pinned tree covers (<see cref="Covers"/>) is
-    /// the work's own - one it may make at any time, its configuration and hooks its to write - which no git of the tool's
-    /// runs in (<see cref="GitMirrors.InTheWorks"/>).
+    /// What the work of every live launch writes as it stands now (<see cref="WrittenPlaces"/>), weighed as a check that
+    /// refuses weighs a path (<see cref="WorkWritten"/>): a place asked of it both as spelt and whole as the system names it,
+    /// every link on the way followed (<see cref="GitWorkRecords.Whole"/>) - as each launch names the places its work writes -
+    /// so a place reached through a link, a home reached through one, is the place it is
+    /// (<see cref="Writing"/>, <see cref="WorkWrites"/>); a directory a walk looks a name up in as the walk reached
+    /// it, which no link on the way leads to.
     /// </summary>
-    /// <param name="place">A directory a git of the tool's starts in, or one its own options name, whole as the written places are named.</param>
-    public string? WrittenHolding(string place)
-    {
-        if (string.IsNullOrWhiteSpace(place))
-        {
-            return null;
-        }
-
-        var (key, whole) = Spelt(place);
-
-        return WrittenPlaces().SelectMany(written => written ?? Array.Empty<string>()).FirstOrDefault(root => AtOrBelow(root, key) || AtOrBelow(root, whole));
-    }
-
-    /// <summary>
-    /// <paramref name="place"/> as the pins are kept by (<see cref="Key"/>), and whole as the system names it, every link on
-    /// the way followed (<see cref="GitWorkRecords.Whole"/>) - as each launch names the places its work writes: the one
-    /// resolution a place is weighed against those by, so a place reached through a link - a home reached through one - is
-    /// the place it is (<see cref="WrittenHolding"/>, <see cref="WorkWrites"/>).
-    /// </summary>
-    private (string Key, string Whole) Spelt(string place)
-    {
-        var key = Key(place);
-
-        return (key, Records is { } kept ? Key(kept.Whole(key)) : key);
-    }
+    internal WorkWritten Written() => new(WrittenPlaces(), Records is { } kept ? place => kept.Whole(Key(place)) : null);
 
     /// <summary>
     /// Whether any live launch's work - of this process's or of any other's - may write <paramref name="directory"/>, whole:
-    /// where a place it writes holds it (<see cref="WrittenHolding"/>), or where a launch's work writes every place, as one
-    /// without the isolation does. The one answer to "does the work write here" that every reader asks - an alternate of a
+    /// where a place it writes holds it, in any letter case or Unicode form (<see cref="Writing"/>), or where a launch's work writes every place, as one
+    /// without the isolation does, or where where a place it writes leads cannot be told: written, the answer that refuses
+    /// (<see cref="WorkWritten.Holds(string)"/>). The one answer to "does the work write here" that every reader asks - an alternate of a
     /// mirror, an include of a configuration (<see cref="FileSystem.TreeMirror"/>), the guard on the work's repositories - so
     /// none answers it from one launch's pin alone.
     /// </summary>
     /// <param name="directory">A directory, whole.</param>
-    public bool WorkWrites(string directory)
+    public bool WorkWrites(string directory) => Writing(directory).Writes;
+
+    /// <summary>
+    /// <see cref="WorkWrites"/> with its cause (<see cref="WorkWritten.Told"/>): written, with the place a launch's work writes
+    /// that holds it, the innermost - weighed as <see cref="Written"/> weighs a path, as spelt and whole as the system names
+    /// it, in any letter case or Unicode form, by both names macOS gives what is on its data volume - or with none, where a
+    /// launch names none of what its work writes and so every place is taken for one it writes; not written; or - where where
+    /// <paramref name="directory"/> leads cannot be told - written, the answer that refuses, with why, so what a refusal built
+    /// on it says is the cause that held. A repository a git finds or is named where it is written that no pinned tree covers
+    /// (<see cref="Covers"/>) is the work's own - one it may make at any time, its configuration and hooks its to write - which
+    /// no git of the tool's runs in, where a place named holds it or that cannot be told (<see cref="GitMirrors.InTheWorks"/>).
+    /// </summary>
+    /// <param name="directory">A directory, whole: one a git of the tool's starts in, or one its own options name.</param>
+    public WrittenAnswer Writing(string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
-        var (key, whole) = Spelt(directory);
-
-        return WrittenPlaces().Any(written => written is null || written.Any(root => AtOrBelow(root, key) || AtOrBelow(root, whole)));
+        return Written().Told(directory);
     }
 
     /// <summary>
@@ -281,7 +272,11 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         }
     }
 
-    /// <summary>Whether the path <paramref name="key"/> is <paramref name="directory"/> or below it, both as <see cref="Key"/> spells them, as the system compares names.</summary>
+    /// <summary>
+    /// Whether the path <paramref name="key"/> is <paramref name="directory"/> or below it, both as <see cref="Key"/> spells
+    /// them, compared as the system compares names where it chooses among places (<see cref="PathCase.Compared"/>);
+    /// a check that refuses weighs both as the one owner of that weighs a path instead (<see cref="RefusingPlaces"/>).
+    /// </summary>
     private static bool AtOrBelow(string directory, string key)
         => Key(directory) is var root && (string.Equals(root, key, PathCase.Compared) || key.StartsWith(root + Path.DirectorySeparatorChar, PathCase.Compared));
 
@@ -352,7 +347,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return Refusing(at, $"what stands on the way to '{key}' could not be told: {ex.Message.TrimEnd('.')}");
         }
@@ -459,10 +454,10 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         get
         {
             var pins = Pinned().Values.Select(Recorded).ToList();
-            var mirrored = pins.Where(pin => pin.GitMirrored).SelectMany(pin => new[] { Key(pin.GitDirectory), Key(pin.CommonDirectory) }).Distinct(PathCase.Comparer).ToList();
+            var mirrored = RefusingPlaces.Of(pins.Where(pin => pin.GitMirrored).SelectMany(pin => new[] { Key(pin.GitDirectory), Key(pin.CommonDirectory) }));
 
             // Whether the work may write in a directory: a place it writes holding it, or a git directory of its own.
-            bool Writes(string directory) => WorkWrites(directory) || (Key(directory) is var key && mirrored.Any(git => AtOrBelow(git, key)));
+            bool Writes(string directory) => WorkWrites(directory) || mirrored.Holding(Key(directory)) is not null;
 
             return [.. pins
                 .GroupBy(pin => Path.Join(pin.CommonDirectory, "objects"), PathCase.Comparer)
@@ -519,7 +514,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         {
             bytes = GitDirectoryFiles.Read(() => GitDirectoryFiles.Held(fileSystem, pin.Tree, alternates, WorkWrites), GitAlternates.FileName, out information);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return true;
         }
@@ -583,6 +578,165 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
     /// <summary>A directory as the pins are kept by: whole, with no separator at its end - compared as the system compares names (<see cref="PathCase.Compared"/>), the one rule the mirrors and their locks keep too.</summary>
     private static string Key(string directory) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+}
+
+/// <summary>
+/// What the work of the live launches writes, as it stood when asked (<see cref="GitDirectoryPins.Written"/>), weighed as a
+/// check that refuses weighs a path (<see cref="RefusingPlaces"/>) - in any letter case or Unicode form on every system, and
+/// by both names macOS gives what is on its data volume, at every depth, a place at or above the volume's name included:
+/// the one answer to whether the work writes a place. A place given whole is weighed both as spelt and as the system names it, every link on
+/// the way followed; a directory a walk looks a name up in (<see cref="OpenedPath.LookedIn"/>) as the walk reached it, with
+/// no link on the way to it, a name at a time from where the one above it stands - so whether any directory on a path's way
+/// is one the work writes is told in steps linear in the path, however many times the walk looks in one and however many
+/// places are written. Every place is, where a launch names none of what its work writes.
+/// </summary>
+internal sealed class WorkWritten
+{
+    /// <summary>Whether a launch's work writes every place, naming none of them.</summary>
+    private readonly bool _every;
+
+    /// <summary>Each place a launch's work writes, told by itself.</summary>
+    private readonly RefusingPlaces _places;
+
+    /// <summary>A place whole as the system names it, every link on the way followed; null where nothing resolves one.</summary>
+    private readonly Func<string, string>? _whole;
+
+    /// <summary>Where each directory a walk reached stands among the places; made where first asked.</summary>
+    private RefusingPlaces.Walk? _walked;
+
+    /// <summary>Weighs what <paramref name="written"/> says.</summary>
+    /// <param name="written">What the work of each live launch writes: a list of whole places, or null where it writes every place.</param>
+    /// <param name="whole">A place whole as the system names it, every link on the way followed; null where a place is weighed as spelt alone.</param>
+    public WorkWritten(IEnumerable<IReadOnlyList<string>?> written, Func<string, string>? whole = null)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+
+        var places = new List<string>();
+
+        foreach (var each in written)
+        {
+            if (each is null)
+            {
+                _every = true;
+            }
+            else
+            {
+                places.AddRange(each);
+            }
+        }
+
+        _places = RefusingPlaces.Of(places);
+        _whole = whole;
+    }
+
+    /// <summary>Nothing written: what a reader given no launch's pins weighs by.</summary>
+    public static WorkWritten None => new([]);
+
+    /// <summary>
+    /// The place a launch's work writes that <paramref name="place"/> is or is below, the innermost - as spelt, else whole as
+    /// the system names it; null where it is in none, a launch that names none of what its work writes adding none.
+    /// </summary>
+    /// <param name="place">A place, whole.</param>
+    /// <exception cref="IOException">It is in none as spelt, and where it leads cannot be told (<see cref="GitWorkRecords.Whole"/>).</exception>
+    /// <exception cref="UnauthorizedAccessException">It is in none as spelt, and a step on its way this process may not pass.</exception>
+    public string? Holding(string place)
+        => _places.IsEmpty ? null : _places.Holding(place) ?? (_whole is { } whole ? _places.Holding(whole(place)) : null);
+
+    /// <summary>
+    /// Whether any live launch's work may write <paramref name="place"/>, with its cause: written, held by it, where a place it
+    /// writes holds it (<see cref="Holding"/>); where where it leads cannot be told, written, the answer that refuses, with why
+    /// (<see cref="WrittenAnswer.CannotBeTold"/>) - where a launch's work writes every place too, as whether a place another
+    /// names holds it is not known; else written where a launch's work writes every place, naming none; and not written.
+    /// </summary>
+    /// <param name="place">A place, whole.</param>
+    public WrittenAnswer Told(string place)
+    {
+        string? holding;
+
+        try
+        {
+            holding = Holding(place);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return WrittenAnswer.CannotBeTold(place, ex.Message);
+        }
+
+        return holding is not null ? WrittenAnswer.HeldBy(holding) : _every ? WrittenAnswer.Written : WrittenAnswer.Unwritten;
+    }
+
+    /// <summary>Whether any live launch's work may write <paramref name="place"/> (<see cref="Told"/>): written where that cannot be told.</summary>
+    /// <param name="place">A place, whole.</param>
+    public bool Holds(string place) => Told(place).Writes;
+
+    /// <summary>
+    /// Whether any live launch's work may write <paramref name="directory"/>, a directory a walk looked a name up in: where
+    /// it stands found from where the one above it stood, a name at a time (<see cref="RefusingPlaces.Walk"/>).
+    /// </summary>
+    /// <param name="directory">A directory a walk reached, with no link on the way to it.</param>
+    public bool Holds(WalkedPath directory) => _every || (_walked ??= _places.Walked()).Holding(directory) is not null;
+}
+
+/// <summary>
+/// Whether any live launch's work may write a place (<see cref="GitDirectoryPins.Writing"/>): written, not written, or -
+/// where where it leads cannot be told - written, the answer that refuses, carrying why, so a refusal built on it says the
+/// cause that held, in the one wording of it (<see cref="CannotBeTold"/>).
+/// </summary>
+public readonly record struct WrittenAnswer
+{
+    /// <summary>Makes an answer.</summary>
+    private WrittenAnswer(bool writes, string? untold, string? holding)
+    {
+        Writes = writes;
+        Untold = untold;
+        Holding = holding;
+    }
+
+    /// <summary>Whether the work may write the place: true where it does, and where that cannot be told.</summary>
+    public bool Writes { get; }
+
+    /// <summary>Where whether the work writes the place cannot be told, that said whole (<see cref="CannotBeTold"/>); null where it can.</summary>
+    public string? Untold { get; }
+
+    /// <summary>
+    /// The place a launch's work writes that holds the place asked, the innermost; null where none does - where the work
+    /// writes none of it, where a launch naming none of what its work writes writes every place, or where that cannot be told.
+    /// </summary>
+    public string? Holding { get; }
+
+    /// <summary>The work writes the place, no place named holding it: a launch names none of what its work writes, so every place is taken for one it writes.</summary>
+    public static WrittenAnswer Written => new(true, null, null);
+
+    /// <summary>The work writes none of the place.</summary>
+    public static WrittenAnswer Unwritten => new(false, null, null);
+
+    /// <summary>The work writes the place, <paramref name="holding"/> a place it writes that holds it.</summary>
+    /// <param name="holding">The innermost place a launch's work writes that holds it, whole.</param>
+    public static WrittenAnswer HeldBy(string holding)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(holding);
+
+        return new(true, null, holding);
+    }
+
+    /// <summary>The work writes the place, or writes none of it, as <paramref name="writes"/> says.</summary>
+    /// <param name="writes">Whether it writes the place.</param>
+    public static WrittenAnswer Of(bool writes) => writes ? Written : Unwritten;
+
+    /// <summary>
+    /// Whether the work writes <paramref name="place"/> cannot be told, for <paramref name="why"/>: written, the answer that
+    /// refuses, said as <c>whether an isolated agent's work writes '&lt;place&gt;' cannot be told (&lt;why&gt;)</c> - the one
+    /// wording of it, which every refusal and note that meets it says.
+    /// </summary>
+    /// <param name="place">The place asked, whole.</param>
+    /// <param name="why">Why where it leads cannot be told, as the system or the walk said it; a full stop at its end left out.</param>
+    public static WrittenAnswer CannotBeTold(string place, string why)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ArgumentNullException.ThrowIfNull(why);
+
+        return new(true, $"whether an isolated agent's work writes '{place}' cannot be told ({why.TrimEnd('.')})", null);
+    }
 }
 
 /// <summary>A pinned repository's object directory, with the place it is held from (<see cref="GitDirectoryPins.ObjectStores"/>).</summary>

@@ -32,22 +32,28 @@ namespace DssHarness.Core.Help;
 public static partial class HelpTopics
 {
     /// <summary>
-    /// What the claude-code client does with a launch, its tools from the one table that gives them, the names it sets
-    /// from the one list of them, and its bounds from the types that hold them.
+    /// What the claude-code client does with a launch, its tools from the one registry that gives them - by a capability,
+    /// the run's by their capability where the run gives them, the run's on any ground, and read_result to every step, each
+    /// by its row (<see cref="Agents.Runtime.AgentToolDefinition.ByCapability"/>, <see cref="Agents.Runtime.AgentToolDefinition.OfTheRun"/>)
+    /// - the names it sets from the one list of them, and its bounds from the types that hold them.
     /// </summary>
     private static string ClaudeCodeClientProse()
     {
-        var tools = string.Join(
-            "; ",
-            Agents.ClaudeCode.ClaudeCodeTools.Table
-                .Select(row => (row.Capability, Served: Agents.ClaudeCode.ClaudeCodeTools.ServedOf(row.Capability)))
-                .Where(row => row.Served.Count > 0)
-                .Select(row => $"{row.Capability.ToString().ToLowerInvariant()}: {string.Join(", ", row.Served)}"))
-             + $"; and a step that has a codebase graph (graph: tools) takes {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentGraphSupport.ToolName)}, only where its step is given one"
-             + $", and a step or a side-task whose agent runs, of a repository that declares legs, takes {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentMeasureSupport.ToolName)}, which measures one cell of the universe a class of the item names on one of the run's legs, "
-             + $"{Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentLegCalls.BuildToolName)}, which builds legs, and where the repository declares runners {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentLegCalls.RunRunnerToolName)}, which runs one of them";
+        var registry = Agents.Runtime.AgentTools.Registry;
+        static string Served(string tool) => Agents.ClaudeCode.ClaudeCodeTools.ServedName(tool);
+        static string ByCapability(IEnumerable<(Agents.AgentCapability Capability, IReadOnlyList<string> Served)> rows)
+            => string.Join("; ", rows.Where(row => row.Served.Count > 0).Select(row => $"{row.Capability.ToString().ToLowerInvariant()}: {string.Join(", ", row.Served)}"));
+        var anyGround = registry.Where(tool => !tool.ByCapability && tool.OfTheRun).Select(tool => Served(tool.Name)).ToList();
+        var tools = "by its capabilities, "
+            + ByCapability(Agents.ClaudeCode.ClaudeCodeTools.Table.Select(row => (row.Capability, Agents.ClaudeCode.ClaudeCodeTools.ServedOf(row.Capability))))
+            + "; where the run gives them, by their capability, "
+            + ByCapability(registry.Where(tool => tool.ByCapability && tool.OfTheRun).GroupBy(tool => tool.Needs)
+                .Select(given => (given.Key, (IReadOnlyList<string>)[.. given.Select(tool => Served(tool.Name))])))
+            + $"; the run's {ReportText.Listed(anyGround, "and")} wherever the run gives them, whatever the step's capabilities; and "
+            + $"{Served(Agents.Runtime.AgentTools.ReadResult)} to every step, whatever its capabilities and whether it takes any other tool, "
+            + "which reads the step's own conversation's records alone, each by its id";
         var own = string.Join(", ", Agents.ClaudeCode.ClaudeCodeTools.Table.SelectMany(row => row.Tools).Select(tool => tool.Name));
-        var ownWeb = string.Join(" and ", Agents.ClaudeCode.ClaudeCodeTools.OwnWeb.Select(tool => tool.Name));
+        var ownWeb = ReportText.Listed(Agents.ClaudeCode.ClaudeCodeTools.OwnWeb.Select(tool => tool.Name), "and");
         // Every name a launch sets, each with its value but the cache lifetimes, which carry the client's entry's.
         var lifetimes = Agents.Policy.ClaudeSettings.CacheTtlVariables;
         var launched = string.Join(
@@ -55,7 +61,7 @@ public static partial class HelpTopics
                 Agents.Policy.ClaudeSettings.LaunchedWith(Agents.ClaudeApi.ClaudeApiRequest.FiveMinutes)
                     .Where(name => !lifetimes.Contains(name.Key, StringComparer.Ordinal))
                     .Select(name => $"{name.Key}={name.Value}"))
-            + $", and {string.Join(" and ", lifetimes)} at agentClients.claude-code.cacheTtl "
+            + $", and {ReportText.Listed(lifetimes, "and")} at agentClients.claude-code.cacheTtl "
             + $"({Agents.ClaudeApi.ClaudeApiRequest.FiveMinutes} where nothing is said), so cacheTtl alone says how a launch caches "
             + "whatever the person's environment or settings hold";
 
@@ -64,13 +70,15 @@ public static partial class HelpTopics
             + "however it ended, and said), streamed "
             + "both ways - the step's prompt is the first message on its input, never an argument - in the agent's working "
             + "directory, with every other root it reaches added. It is given its model and no fallback, the step's effort, "
-            + "turns and budget, and the tools of the agent's capabilities and no other, each served by the engine's tool server - "
+            + "turns and budget, and the tools the runtime offers its step and no other, each served by the engine's tool server - "
             + tools
             + $" - and never {string.Join(", ", Agents.ClaudeCode.ClaudeCodeTools.NeverOffered)}. Its turns are the model's answers, as on "
             + "the API clients and as Claude Code counts the turns its --max-turns holds the step's maxTurns to: each response a launch "
             + "writes - the lines of one response sharing its message id, a line that names none an answer of its own, a message Claude "
             + "Code writes itself none - counted as it arrives, over every launch of the run, so a launch cut before its turn's result "
-            + "still counts what it answered; the run's result, a side-task's record and a step's measure say them, never the engine's "
+            + "still counts what it answered; the harness holds a launch to the step's maxTurns over every message it takes, for Claude "
+            + "Code counts its --max-turns afresh for each message, and an answer begun past them is cut where it stands, the step ended "
+            + "MaxTurns; the run's result, a side-task's record and a step's measure say them, never the engine's "
             + "messages to the launch. None of Claude Code's own tools "
             + $"is given: --tools names none (--tools \"\"), so its shell and its file tools ({own}) reach no launch, and a side-task "
             + $"alone keeps Claude Code's own {ownWeb} beside the engine's; each call is asked of the engine and run by the tool "
@@ -88,7 +96,7 @@ public static partial class HelpTopics
             + "rule, and run by the tool runtime below as on the API clients, each address decided and recorded, the graph's calls "
             + "answered by the same owner that answers them on the API clients - its edit operation among them - and each recorded "
             + "as a line of the step's graph - a step or a side-task whose agent runs, of a repository that declares legs, takes the "
-            + "leg tools - measure, build_leg and run_runner - from the same server, by the one rule the tool runtime offers them by, "
+            + $"leg tools - {Agents.AgentLegCalls.Named} - from the same server, by the one rule the tool runtime offers them by, "
             + "their calls answered and recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's repository map first, then its context pack, "
             + "a step at graph: map both and one with the tool neither, unless its graphPromptTokens pushes its pack - then "
             + "its task - every launch a conversation of its own, it is given them as every launch is, and the order puts "
@@ -108,8 +116,8 @@ public static partial class HelpTopics
             + "taken or dropped, no tool running in that turn, a "
             + "launch that does not take the interrupt ended whole. Every message is held to the model asked for, a date "
             + "after its id the same model: one another model wrote ends the step. Its environment holds nothing of a "
-            + $"Claude Code session this tool was started in ({string.Join(", ", Agents.ClaudeCode.ClaudeLaunch.SessionNames.SkipLast(1))} and {Agents.ClaudeCode.ClaudeLaunch.SessionNames[^1]}, and every name beginning "
-            + $"{string.Join(", ", Agents.ClaudeCode.ClaudeLaunch.SessionPrefixes.SkipLast(1))} or {Agents.ClaudeCode.ClaudeLaunch.SessionPrefixes[^1]} but "
+            + $"Claude Code session this tool was started in ({ReportText.Listed(Agents.ClaudeCode.ClaudeLaunch.SessionNames, "and")}, and every name beginning "
+            + $"{ReportText.Listed(Agents.ClaudeCode.ClaudeLaunch.SessionPrefixes, "or")} but "
             + $"{string.Join(", ", Agents.ClaudeCode.ClaudeLaunch.KeptNames)}, which says only where a program is, and a name agentPolicy.keepEnvironment "
             + "gives back), none of what every child "
             + "of an agent loses (the tool runtime below), no credential but the "
@@ -134,8 +142,7 @@ public static partial class HelpTopics
             + "started without --permission-prompt-tool stdio does - never started; a call it refuses by itself that the engine "
             + "refuses too - by its own deny rules, told by its permission_denied line or by its result alone - is a denial of Claude Code's, counted "
             + "and recorded once; a call it ran that the engine was never asked "
-            + "about, or refused, fails the step by the tool's name (before Claude Code 2.1.303 a call that ran unasked and failed "
-            + "as Claude Code fails a call whose input did not read cannot be told from one, and is not caught); and each is "
+            + "about, or refused, fails the step by the tool's name; and each is "
             + "ended at once. A message the engine writes that no turn takes within the step's stall bound - counted from "
             + "when the launch answered its initialize request, and from the turn's end for one written while a turn ran - ends "
             + $"it {nameof(Agents.AgentRunStatus.Stalled)}. A request the model declines and an account at its limit - a rate limit event "

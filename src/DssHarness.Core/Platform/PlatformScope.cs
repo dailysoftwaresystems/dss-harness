@@ -46,7 +46,7 @@ public static class PlatformScope
 
         return platforms.Any(platform
             => string.Equals(platform, Every, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(platform, platformKey, StringComparison.OrdinalIgnoreCase));
+            || PlatformNames.Same(platform, platformKey));
     }
 
     /// <summary>
@@ -119,7 +119,7 @@ public static class PlatformScope
 
         foreach (var (declared, declaredValue) in byPlatform)
         {
-            if (string.Equals(declared, key, StringComparison.OrdinalIgnoreCase))
+            if (PlatformNames.Same(declared, key))
             {
                 value = declaredValue;
                 return true;

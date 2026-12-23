@@ -189,7 +189,7 @@ public sealed class CiLegsService(
         // The run's own workflow file, where it is among the repository's, gives a leg a budget its job's name lost;
         // one that is not - a workflow ci.workflows leaves out - gives none, and the other sources answer alone.
         var workflow = WorkflowFiles(root, settings)
-            .Where(path => _fileSystem.FileExists(path))
+            .Where(path => _fileSystem.IsFileOrUnlooked(path))
             .Select(path => ReadWorkflow(root, path))
             .FirstOrDefault(declared => string.Equals(declared.Path, run.WorkflowPath, StringComparison.Ordinal))
             ?? new CiWorkflow(name, string.Empty, run.WorkflowPath ?? string.Empty);
@@ -322,7 +322,7 @@ public sealed class CiLegsService(
 
         foreach (var path in WorkflowFiles(root, settings))
         {
-            if (!_fileSystem.FileExists(path))
+            if (!_fileSystem.IsFileOrUnlooked(path))
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -343,10 +343,13 @@ public sealed class CiLegsService(
         return workflows;
     }
 
-    /// <summary>The workflow files the repository's CI is: the ones configuration names, or every file the conventional directory holds.</summary>
+    /// <summary>
+    /// The workflow files the repository's CI is: the ones configuration names, each read with either slash parting its names
+    /// (<see cref="PathPatterns.Slashed"/>) as its check at load reads it, or every file the conventional directory holds.
+    /// </summary>
     private IReadOnlyList<string> WorkflowFiles(string root, CiSettings settings)
         => settings.Workflows is { Count: > 0 } named
-            ? [.. named.Select(path => Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)))]
+            ? [.. named.Select(path => Path.Combine(root, PathPatterns.Slashed(path).Replace('/', Path.DirectorySeparatorChar)))]
             : Enumerate(Path.Combine(root, WorkflowsDirectory.Replace('/', Path.DirectorySeparatorChar)));
 
     /// <summary>One workflow file, read: its declared name, else its file name, its text and its path in the repository.</summary>
@@ -360,11 +363,11 @@ public sealed class CiLegsService(
         return new CiWorkflow(
             declared.Success ? declared.Groups["name"].Value.Trim('\'', '"') : Path.GetFileName(path),
             text,
-            Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/'));
+            PathContainment.Forward(Path.GetRelativePath(root, path)));
     }
 
     private IReadOnlyList<string> Enumerate(string directory)
-        => _fileSystem.DirectoryExists(directory)
+        => _fileSystem.IsDirectoryOrUnlooked(directory)
             ? [.. _fileSystem.EnumerateFiles(directory, recursive: false)
                 .Where(path => path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase)
                     || path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase))

@@ -61,6 +61,7 @@ internal static class MSBuildWords
     /// it, as MSBuild says them - a <c>|</c> between two; <see langword="null"/> for a record that has
     /// no such lines.
     /// </param>
+    /// <param name="main">The assembly its build put in place; <see langword="null"/> for a record that has no such line. Read only where every line before it is there.</param>
     public static void Say(
         string directory,
         string project,
@@ -89,7 +90,8 @@ internal static class MSBuildWords
         string? calibration = null,
         string? shown = null,
         string? hooks = null,
-        string? built = null)
+        string? built = null,
+        string? main = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
@@ -103,7 +105,8 @@ internal static class MSBuildWords
             + (shown is null ? string.Empty : $"shown {shown}\r\n")
             + (hooks is null ? string.Empty : $"hooks {hooks}\r\n")
             + (built?.Split('|') is not [var builtHooks, var builtVariables, var builtOptions] ? string.Empty
-                : $"built-hooks {builtHooks}\r\nbuilt-variables {builtVariables}\r\nbuilt-options {builtOptions}\r\n"));
+                : $"built-hooks {builtHooks}\r\nbuilt-variables {builtVariables}\r\nbuilt-options {builtOptions}\r\n")
+            + (main is null ? string.Empty : $"built-main {main}\r\n"));
     }
 
     /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>

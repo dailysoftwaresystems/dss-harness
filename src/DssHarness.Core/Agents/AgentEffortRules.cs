@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Agents;
 
@@ -28,7 +29,7 @@ public static class AgentEffortRules
     /// <param name="effort">The one level given, or null.</param>
     /// <param name="effortByModel">The levels given by model, or null.</param>
     /// <param name="definition">The agent definition whose effort stands below, or null.</param>
-    /// <param name="where">What the problem is of, as each begins: <c>step 'plan'</c>, <c>the side-task</c>.</param>
+    /// <param name="where">What the problem is of, as each begins: <c>step 'plan'</c>, <c>the side-task</c> - made only where a problem says it.</param>
     /// <param name="giveOwn">
     /// How a level of a model's own is given, from the model's code, the level it takes nearest and whether the blanket
     /// came from the definition - the remedy a problem ends with; null for a workflow's <c>effort</c> key.
@@ -40,7 +41,7 @@ public static class AgentEffortRules
         string? effort,
         IReadOnlyDictionary<string, string>? effortByModel,
         AgentDefinition? definition,
-        string where,
+        Said where,
         Func<string, string, bool, string>? giveOwn = null)
     {
         ArgumentNullException.ThrowIfNull(models);

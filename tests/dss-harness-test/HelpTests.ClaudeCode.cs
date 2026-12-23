@@ -46,14 +46,14 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "the tools of the agent's capabilities and no other, each served by the engine's tool server - read: mcp__dssharness__view_file, "
-                + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history, mcp__dssharness__harness_read; write: mcp__dssharness__create_file, "
+            "the tools the runtime offers its step and no other, each served by the engine's tool server - by its capabilities, read: mcp__dssharness__view_file, "
+                + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__git_history, mcp__dssharness__harness_read; write: mcp__dssharness__create_file, "
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
                 + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; web: mcp__dssharness__web_fetch, "
-                + "mcp__dssharness__web_search; and a step that has a codebase graph (graph: tools) takes mcp__dssharness__graph, only where its "
-                + "step is given one, and a step or a side-task whose agent runs, of a repository that declares legs, takes mcp__dssharness__measure, which measures one cell of the universe "
-                + "a class of the item names on one of the run's legs, mcp__dssharness__build_leg, which builds legs, and where the repository declares runners "
-                + "mcp__dssharness__run_runner, which runs one of them "
+                + "mcp__dssharness__web_search; where the run gives them, by their capability, run: mcp__dssharness__measure, mcp__dssharness__list_tests, "
+                + "mcp__dssharness__build_leg, mcp__dssharness__run_runner; write: mcp__dssharness__file_issue, mcp__dssharness__amend_issue, mcp__dssharness__close_issue; the run's mcp__dssharness__graph and mcp__dssharness__search_issues wherever the run "
+                + "gives them, whatever the step's capabilities; and mcp__dssharness__read_result to every step, whatever its capabilities and whether it takes "
+                + "any other tool, which reads the step's own conversation's records alone, each by its id "
                 + "- and never Agent, Task, Skill, AskUserQuestion, EnterPlanMode, ExitPlanMode.",
             prose,
             StringComparison.Ordinal);
@@ -61,7 +61,9 @@ public sealed partial class HelpTests
             "- and never Agent, Task, Skill, AskUserQuestion, EnterPlanMode, ExitPlanMode. Its turns are the model's answers, as on the API clients and as "
                 + "Claude Code counts the turns its --max-turns holds the step's maxTurns to: each response a launch writes - the lines of one response "
                 + "sharing its message id, a line that names none an answer of its own, a message Claude Code writes itself none - counted as it "
-                + "arrives, over every launch of the run, so a launch cut before its turn's result still counts what it answered; the run's result, "
+                + "arrives, over every launch of the run, so a launch cut before its turn's result still counts what it answered; the harness holds a "
+                + "launch to the step's maxTurns over every message it takes, for Claude Code counts its --max-turns afresh for each message, and an "
+                + "answer begun past them is cut where it stands, the step ended MaxTurns; the run's result, "
                 + "a side-task's record and a step's measure say them, never the engine's messages to the launch. None of Claude Code's own tools",
             prose,
             StringComparison.Ordinal);
@@ -82,7 +84,7 @@ public sealed partial class HelpTests
                 + "and its calls, our own code with no MCP library; each call of it is asked of the engine first, by its ask rule, and run by the "
                 + "tool runtime below as on the API clients, each address decided and recorded, the graph's calls answered by the same owner that "
                 + "answers them on the API clients - its edit operation among them - and each recorded as a line of the step's graph - a step or a "
-                + "side-task whose agent runs, of a repository that declares legs, takes the leg tools - measure, build_leg and run_runner - from the "
+                + "side-task whose agent runs, of a repository that declares legs, takes the leg tools - measure, list_tests, build_leg and run_runner - from the "
                 + "same server, by the one rule the tool runtime offers them by, their calls answered and recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's "
                 + "repository map first, then its context pack, a step at graph: map both and one with the tool neither, unless its graphPromptTokens pushes its pack - "
                 + "then its task - every launch a conversation of its own, it is given them as every "
@@ -203,19 +205,23 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "the tools of the agent's capabilities and no other, each served by the engine's tool server (`read`: `mcp__dssharness__view_file`, "
-                + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__read_result`, `mcp__dssharness__git_history`, `mcp__dssharness__harness_read`; `write`: `mcp__dssharness__create_file`, "
+            "the tools the runtime offers its step and no other, each served by the engine's tool server (by its capabilities, `read`: `mcp__dssharness__view_file`, "
+                + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__git_history`, `mcp__dssharness__harness_read`; `write`: `mcp__dssharness__create_file`, "
                 + "`mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`, `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`, "
                 + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `web`: `mcp__dssharness__web_fetch`, "
-                + "`mcp__dssharness__web_search`), never one that starts agents, loads skills, asks a person or plans.",
+                + "`mcp__dssharness__web_search`; where the run gives them, by their capability, `run`: `mcp__dssharness__measure`, `mcp__dssharness__list_tests`, "
+                + "`mcp__dssharness__build_leg`, `mcp__dssharness__run_runner`; `write`: `mcp__dssharness__file_issue`, `mcp__dssharness__amend_issue`, `mcp__dssharness__close_issue`; the run's `mcp__dssharness__graph` and `mcp__dssharness__search_issues` wherever the run "
+                + "gives them, whatever the step's capabilities; and `mcp__dssharness__read_result` to every step, whatever its capabilities and whether it takes "
+                + "any other tool, which reads the step's own conversation's records alone, each by its id), never one that starts agents, loads skills, asks a person or plans.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
             "Its turns are the model's answers, as on the API clients and as Claude Code counts the turns its `--max-turns` holds the step's "
                 + "`maxTurns` to: each response a launch writes - the lines of one response sharing its message id, a line that names none an answer of "
                 + "its own, a message Claude Code writes itself none - counted as it arrives, over every launch of the run, so a launch cut before its "
-                + "turn's result still counts what it answered; the run's result, a side-task's record and a step's measure say them, never the "
-                + "engine's messages to the launch.",
+                + "turn's result still counts what it answered; the harness holds a launch to the step's `maxTurns` over every message it takes, "
+                + "for Claude Code counts its `--max-turns` afresh for each message, and an answer begun past them is cut where it stands, the step "
+                + "ended `MaxTurns`; the run's result, a side-task's record and a step's measure say them, never the engine's messages to the launch.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -238,8 +244,9 @@ public sealed partial class HelpTests
                 + "container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, git's code-running "
                 + "files and the tool's state sealed as for the agents' work, and written but its writable roots, its own temporary directory - in "
                 + "the run's temp under `.orchestrators/<run>/temp/`, one directory a launch, held for the run's life and taken away with the run's "
-                + "directory, where the launch belongs to a run, in the launch's own records for a side-task's - named to it by `TMPDIR` and "
-                + "`CLAUDE_CODE_TMPDIR`, so its temp is put away with the run - the declared caches, Claude Code's own directories and "
+                + "directory, where the launch is a step's of a run, in the launch's own records for a side-task's, and in its call's own "
+                + "directory, taken away with the run's, for a reporter's or an analyst's - named to it by `TMPDIR` and `CLAUDE_CODE_TMPDIR`, so its "
+                + "temp is put away with its records - the declared caches, Claude Code's own directories and "
                 + "`~/.claude.json`; nothing of the agents' work runs inside, so nothing there plants what Claude Code runs later.",
             readme,
             StringComparison.Ordinal);

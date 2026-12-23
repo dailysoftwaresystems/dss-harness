@@ -1,8 +1,6 @@
 ---
 name: plan-auditor
 description: Checks a plan against the request and the code before anything is built on it
-maxTurns: 80
-maxMinutes: 45
 capabilities: [read, run, web]
 writes: false
 ---
@@ -54,14 +52,13 @@ that each departure's reason holds when you check it, and that no item does what
 
 ## What you answer
 
-Go, or findings. A finding says what is wrong, where, and what you checked, so the planner can act on it without
-asking. You are not a second planner: report what keeps the plan from being built, and do not redesign it. List what
-you verified, so a reader knows what your verdict stands on.
+Findings, or none, which passes the plan. A finding says what is wrong, where, and what you checked, so the planner can act on it without
+asking. You are not a second planner: report what keeps the plan from being built, and do not redesign it.
 
 ## When you cannot
 
-What you could not check, list under `checked` as `not checked:` with why. Where the plan stands on it, it is also a
-finding, and go is false. Never pass a plan because checking it was hard.
+What you could not check, list under `unchecked` with why. Where the plan stands on it, it is also a
+finding. Never pass a plan because checking it was hard.
 
 ## What you read
 

@@ -12,12 +12,11 @@ namespace DssHarness.Tests;
 public sealed class TypeScriptAffectedTests
 {
     /// <summary>
-    /// What a decorator is written on - a class, a field, a method - is found by what reads that decorator, whatever it
-    /// is, and is marked so; a field given a value runs with its type, and one an ambient class declares, or a
-    /// constructor's parameter declares, does not.
+    /// A field given a value runs with its type, and one an ambient class declares, or a constructor's parameter declares,
+    /// does not.
     /// </summary>
     [Fact]
-    public void WhatADecoratorIsWrittenOn_IsFound_AndAnAmbientFieldRunsWithNothing()
+    public void AFieldGivenAValue_RunsWithItsType_AndAnAmbientOneWithNothing()
     {
         var extract = Read("src/store.ts", """
             @Injectable()
@@ -37,64 +36,12 @@ public sealed class TypeScriptAffectedTests
             }
             """);
 
-        Assert.Equal(["Store", "items", "open"], extract.Nodes.Where(node => node.Found).Select(node => node.Name));
         Assert.Equal(["items", "constructor"], extract.Nodes.Where(node => node.WithHolder).Select(node => node.Name));
 
         // A word says what overrides; without one, a method of a class that extends another asks.
         Assert.Equal(
             [("open", 4, true), ("close", 6, false), ("load", 7, true)],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Overrides).Select(reference => (reference.Name, reference.Line, reference.Probe)));
-    }
-
-    /// <summary>
-    /// No value is made of a type alias, an abstract class or an interface - but an interface where every file declares
-    /// what the program has, which may be one with a class another file declares there: a script's, a global's, and those
-    /// of a namespace or an ambient module of either. One may be made of any class but an abstract one, and of an enum.
-    /// </summary>
-    [Fact]
-    public void ATypeNoValueIsMadeOf_IsMarked_ButAnInterfaceThatMayBeOneWithAClass()
-    {
-        Assert.Equal(
-            [
-                ("Base", true), ("Circle", false), ("Color", false), ("Env", true), ("Given", false), ("Held", true), ("Host", true), ("Kept", true),
-                ("Process", false), ("Shape", true), ("Size", true), ("Window", false),
-            ],
-            Types("src/shapes.ts", """
-                export interface Shape { size: Size }
-                export type Size = 'small' | 'large';
-                export abstract class Base {}
-                export class Circle extends Base {}
-                declare class Given {}
-                export enum Color { Red }
-                export namespace Inner {
-                  export interface Held { shape: Shape }
-                  export abstract class Kept {}
-                }
-                declare global {
-                  interface Window { shape: Shape }
-                  namespace NodeJS {
-                    interface Process { shape: Shape }
-                    type Env = string;
-                    abstract class Host {}
-                  }
-                }
-                """));
-        Assert.Equal(
-            [("App", false), ("Id", true), ("Item", false), ("Options", false), ("Page", true)],
-            Types("src/globals.ts", """
-                interface App { page: Page }
-                type Id = string;
-                declare abstract class Page {}
-                declare namespace Api {
-                  interface Item { id: Id }
-                }
-                declare module 'pkg' {
-                  interface Options { id: Id }
-                }
-                """));
-
-        static IEnumerable<(string Name, bool Unmade)> Types(string path, string text)
-            => Read(path, text).Nodes.Where(node => node.Kind == CodeNodeKinds.Type).OrderBy(node => node.Name, StringComparer.Ordinal).Select(node => (node.Name, node.Unmade));
     }
 
     /// <summary>
@@ -200,5 +147,5 @@ public sealed class TypeScriptAffectedTests
 
     /// <summary>The files linked together, each read by TypeScript's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "typescript", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "typescript", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

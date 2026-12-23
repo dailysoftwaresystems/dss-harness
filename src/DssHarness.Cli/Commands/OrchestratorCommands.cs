@@ -1,6 +1,7 @@
 using System.CommandLine;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 
 namespace DssHarness.Cli.Commands;
 
@@ -143,7 +144,7 @@ internal static class DeleteOrchestratorCommand
 
     private static readonly Option<bool> DeleteEvidenceOption = new("--delete-evidence")
     {
-        Description = "Delete the evidence, transcripts, steps and sessions its agents kept with it, which it refuses to delete otherwise.",
+        Description = "Delete the evidence, transcripts, steps and sessions its agents kept with it, the run's own steps and report, and each record of a step's child its sweep would leave as it is, which it refuses to delete otherwise.",
     };
 
     internal static Command Create()
@@ -182,12 +183,12 @@ internal static class ListOrchestratorCommand
 
     private static readonly Option<bool> StepsOption = new("--steps")
     {
-        Description = "For a run, each step instance with its state, its visit, its attempt, its agent and its own directory, from flow.json.",
+        Description = "For a run, each step instance with its state, its visit, its attempt, its agent and its own directory, from steps.jsonl.",
     };
 
     private static readonly Option<bool> QuestionsOption = new("--questions")
     {
-        Description = "For a run, every question it raised and what became of it, the open ones first, from questions.json.",
+        Description = "For a run, every question it raised and what became of it, the open ones first, from questions.jsonl.",
     };
 
     /// <summary>Its --json, which a listing that stops before it lists anything answers with its listing for, listing nothing.</summary>
@@ -195,7 +196,7 @@ internal static class ListOrchestratorCommand
 
     internal static Command Create()
     {
-        var command = new Command(Name, "List orchestrators, their agents and where each stands, a run's own lines from flow.json with what its engine is doing, and worktrees below an orchestrator's directory that no agent records.");
+        var command = new Command(Name, $"List orchestrators, their agents and where each stands, a run's own lines from flow.json and steps.jsonl with what its engine is doing, and worktrees below an orchestrator's directory that no agent records. What a run is doing now is read with '{OrchestratorStateService.CommandName}'.");
         command.Arguments.Add(NameArgument);
         command.Options.Add(StepsOption);
         command.Options.Add(QuestionsOption);

@@ -115,6 +115,8 @@ public sealed class IsolationPlatformTests
             return new ProcessResult(0, string.Empty, string.Empty, lasts, TimedOut: false);
         }
 
-        public string? FindExecutable(string command) => null;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.Nowhere);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

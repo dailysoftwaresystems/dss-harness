@@ -11,7 +11,7 @@ namespace DssHarness.Tests;
 public sealed class ArmQueueTests
 {
     /// <summary>How long a test waits for a worker the queue should have answered, before it fails rather than hangs.</summary>
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Patience = TestBound.Hang;
 
     /// <summary>Arms are dealt in their order, each once, to whichever worker asks; once all are finished, none is left for anyone.</summary>
     [Fact]

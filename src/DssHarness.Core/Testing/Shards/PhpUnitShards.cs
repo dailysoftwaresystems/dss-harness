@@ -50,6 +50,8 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = Takes,
         Flags = TakesNone,
         TakesOptions = true,
@@ -119,12 +121,6 @@ public sealed class PhpUnitShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.PhpUnit];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("PHPUnit reads a name as a regular expression of PHP's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>
     /// The class that runs it: a unit of its name, after the namespace it is in, whose file - where the listing names one,
     /// as PHPUnit 11.5 and later do - is one that declares that class. Where the listing names no file, every class of the
@@ -149,16 +145,21 @@ public sealed class PhpUnitShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>None but for a test no type is named for: a class is listed by its own name, so one no unit is of that name is not listed.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+
+        return ask.Unheld.Any(test => test.Types is not [.., { Length: > 0 }]) ? ask.UnknownTo(this, listing) : [];
+    }
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return RunnerStart.OfPhpUnit(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>PHPUnit's own program, PHP and Composer (<see cref="RunnerStart.ReadsPhpUnit"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsPhpUnit(program);
 
     /// <summary>
     /// How <paramref name="command"/> starts PHPUnit, read in <paramref name="tree"/>; null where it does not, or not so
@@ -177,12 +178,6 @@ public sealed class PhpUnitShards : ITestShardStrategy
         var start = RunnerStart.OfPhpUnit(tests, tests.Command)!;
         var scripted = Options.Read(start.Scripted);
         var words = Options.Read([.. start.Scripted, .. start.Own]);
-
-        if (BatchFiles.Is(start.Program))
-        {
-            return $"'{start.Program}' is a batch file, whose arguments cmd.exe reads again, and each shard's '{Filter}' holds what cmd reads as its own: "
-                + "start PHP, and give it the path of PHPUnit or of Composer";
-        }
 
         if (start.Scripted is [.., var last] && Options.Valued.Contains(Options.Named(last)))
         {
@@ -226,10 +221,10 @@ public sealed class PhpUnitShards : ITestShardStrategy
             throw Unlisted($"lists its tests whatever '{over.Groups["option"].Value}' chooses, as 11.5 and later do not");
         }
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             // The line it begins with says nothing of what went wrong.
-            var said = answer with { Output = string.Join('\n', answer.Output.Split('\n').Where(line => !Banner.IsMatch(line))) };
+            var said = answer with { Output = string.Join('\n', LineSplitter.LinesOf(answer.Output).Where(line => !Banner.IsMatch(line))) };
 
             throw Unlisted($"could not list its tests as XML: {said.Said}");
         }
@@ -334,7 +329,7 @@ public sealed class PhpUnitShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(run);
 
-        var log = Path.GetRelativePath(run.Results, run.About[0]).Replace('\\', '/');
+        var log = PathContainment.Forward(Path.GetRelativePath(run.Results, run.About[0]));
         // The classes it was given are kept as its filter quotes them; the log names them as PHPUnit does.
         var (wanted, unread) = DependenceSkips.Read(tests.Files, run, log, run.About.Skip(1).Select(Unquoted).ToHashSet(StringComparer.Ordinal));
 

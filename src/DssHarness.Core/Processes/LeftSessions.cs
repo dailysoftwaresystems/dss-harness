@@ -38,14 +38,25 @@ public sealed class LeftSessions(IHostPlatform platform, IProcessTable table)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(leader, 1);
 
-        if (_platform.Current == PlatformId.Windows)
+        if (Unended(leader, group) is { } unended)
         {
-            throw new PlatformNotSupportedException(
-                $"{Noun(group)} {leader} cannot be ended on Windows, whose bound and contained children are held in a job that ends them with the process that held it, so none is ever left running for a sweep to end");
+            throw new PlatformNotSupportedException(unended);
         }
 
         return Containment.EndSessionAsync(leader, _table.ReadAsync, TimeSpan.Zero, Waits.Told, TimeProvider.System, ProcessEnds.Machine, group);
     }
+
+    /// <summary>
+    /// Why this system ends no session or group <paramref name="leader"/> led - Windows, whose jobs end their children with
+    /// their owner - or null where it ends one: the one rule <see cref="EndAsync"/> refuses by, which a reader asks without
+    /// ending anything, as delete-orchestrator does of what its sweep would leave.
+    /// </summary>
+    /// <param name="leader">The id of its leader, which is the session's or the group's.</param>
+    /// <param name="group">Whether it led a process group rather than a session of its own.</param>
+    public string? Unended(int leader, bool group)
+        => _platform.Current == PlatformId.Windows
+            ? $"{Noun(group)} {leader.ToString(System.Globalization.CultureInfo.InvariantCulture)} cannot be ended on Windows, whose bound and contained children are held in a job that ends them with the process that held it, so none is ever left running for a sweep to end"
+            : null;
 
     /// <summary>What a child leads, as every line that names one calls it: a session of its own, or a process group within its starter's.</summary>
     /// <param name="group">Whether it is a process group.</param>

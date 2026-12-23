@@ -1,4 +1,3 @@
-using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -38,7 +37,7 @@ public sealed record UnitRan(DateTimeOffset EndedUtc, double Seconds);
 /// <param name="directory">The directory the records are kept in.</param>
 public sealed class UnitDurations(IFileSystem fileSystem, IHarnessOutput output, string directory)
 {
-    /// <summary>How many of a unit name's newest runs its cost is the median of: ten, as plan 2.0 part 06 sets it ("the median of the last ten durations").</summary>
+    /// <summary>How many of a unit name's newest runs its cost is the median of: ten, so one run out of the ordinary moves it little and a lasting change soon does.</summary>
     public const int Kept = 10;
 
     /// <summary>What a unit costs, in minutes, where its name has no run kept: one quantum, which a round credits a tenant of weight and priority 1.</summary>
@@ -63,7 +62,7 @@ public sealed class UnitDurations(IFileSystem fileSystem, IHarnessOutput output,
 
         if (!MachineWideFile.TryRead<UnitHistory>(_fileSystem, path, out var history, out var unread))
         {
-            _output.Warn(MachineDispatchQueue.CommandName, $"The record of how long '{unit}' held its slot, '{path}', could not be read: {unread.Message.TrimEnd('.')}. It is charged one quantum.");
+            _output.Warn(MachineDispatchQueue.CommandName, $"The record of how long '{unit}' held its slot, '{path}', could not be read: {ReportText.Sentence(unread.Message)} It is charged one quantum.");
             return Quantum;
         }
 
@@ -90,7 +89,7 @@ public sealed class UnitDurations(IFileSystem fileSystem, IHarnessOutput output,
 
         try
         {
-            MachineWideFile.Update(path, MachineWideFile.Window, () =>
+            MachineWideFile.Update(_fileSystem, path, MachineWideFile.Window, () =>
             {
                 var kept = MachineWideFile.TryRead<UnitHistory>(_fileSystem, path, out var history, out _) && history is not null && Names(history, key)
                     ? history.Ran
@@ -104,13 +103,13 @@ public sealed class UnitDurations(IFileSystem fileSystem, IHarnessOutput output,
                 MachineWideFile.Written($"The record of how long '{unit}' held its slot '{path}'", "Its next unit is charged by the runs kept before.", () =>
                 {
                     _fileSystem.CreateDirectory(_directory);
-                    JsonStateFile.Write(_fileSystem, path, written);
+                    JsonStateFile.Write(_fileSystem, path, written, CancellationToken.None);
                 });
 
                 return 0;
             });
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             _output.Warn(MachineDispatchQueue.CommandName, ex.Message);
         }
@@ -118,7 +117,7 @@ public sealed class UnitDurations(IFileSystem fileSystem, IHarnessOutput output,
 
     /// <summary>The record of <paramref name="key"/>'s name, named by what its repository, command and unit hash to.</summary>
     private string PathOf(UnitHistory key)
-        => Path.Combine(_directory, FileContentHash.Of(Encoding.UTF8.GetBytes($"{key.Repository}\n{key.Command}\n{key.Unit}")) + ".json");
+        => Path.Combine(_directory, FileContentHash.OfText($"{key.Repository}\n{key.Command}\n{key.Unit}") + ".json");
 
     /// <summary>Whether <paramref name="history"/> is <paramref name="key"/>'s: a record another name's hash shared would never be read as its.</summary>
     private static bool Names(UnitHistory history, UnitHistory key)

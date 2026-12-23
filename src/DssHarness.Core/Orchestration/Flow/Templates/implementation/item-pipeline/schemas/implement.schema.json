@@ -4,12 +4,9 @@
   "required": [
     "summary",
     "done",
-    "claims",
     "closure",
-    "arms",
     "tests",
     "reuse",
-    "newRows",
     "blocked",
     "declined",
     "preExisting"
@@ -21,55 +18,24 @@
     },
     "done": {
       "type": "array",
-      "description": "Your item's definition of done, statement by statement: each statement as the item gives it, whether it holds now, and what shows it - the test that pins it, or the call that showed it. Every statement of the item's is here.",
+      "description": "Each statement of your item's definition of done that does not hold now, with why. Empty says that every one holds, each shown by a test that pins it or a call you made in this work.",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "statement",
-          "holds",
-          "shows"
+          "why"
         ],
         "properties": {
           "statement": {
             "type": "string",
-            "description": "One statement of the item's definition of done, as the item gives it."
+            "description": "The statement, by as few of its words as tell it from the others."
           },
-          "holds": {
-            "type": "boolean",
-            "description": "True only where what `shows` names was run or read in this step and showed it."
-          },
-          "shows": {
+          "why": {
             "type": "string",
-            "description": "What shows it: the test that pins it and what it showed, or the call that showed it; where it does not hold, why."
+            "description": "Why it does not hold."
           }
         }
-      }
-    },
-    "claims": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "built",
-        "tested"
-      ],
-      "properties": {
-        "built": {
-          "type": "string",
-          "description": "What you built or changed, by file."
-        },
-        "tested": {
-          "type": "string",
-          "description": "Each build_leg, measure and run_runner call you made in this step - its tool, its input and its id - with what it answered; and what you could not run, and why."
-        }
-      },
-      "description": "What you claim of your own work. The engine builds and tests it itself, so say what you saw, not what you expect."
-    },
-    "arms": {
-      "type": "array",
-      "description": "The arms this item's classes armed, by id, as each entry of the record names it in its own arm - the sweep of the item's own arms runs these alone, on the bytes its fold landed as, and none where it is empty. Exactly the arms the record names, each once: the check before the fold refuses another list. Empty where the repository keeps no arms registry or the record arms nothing.",
-      "items": {
-        "type": "string"
       }
     },
     "closure": {
@@ -80,9 +46,6 @@
         "additionalProperties": false,
         "required": [
           "class",
-          "invariant",
-          "home",
-          "sites",
           "searches",
           "universe",
           "pin",
@@ -97,7 +60,7 @@
           },
           "invariant": {
             "type": "string",
-            "description": "The invariant the class holds, as the item planned it or as the work now holds it."
+            "description": "The invariant the class holds, where it is not the one the item's class names, or the plan lacked the class."
           },
           "home": {
             "type": "object",
@@ -109,14 +72,14 @@
             "properties": {
               "path": {
                 "type": "string",
-                "description": "The one home's path, from the repository's root."
+                "description": "The one home's path, from the repository's root - never absolute, climbing out of the tree with '..', or a file your own file tools may not read."
               },
               "symbol": {
                 "type": "string",
                 "description": "The declaration that is the home."
               }
             },
-            "description": "The one home that decides, as the item planned it or as the work moved it."
+            "description": "The one home that decides, where the work moved it or the plan lacked the class."
           },
           "homeMoved": {
             "type": "object",
@@ -134,7 +97,7 @@
           },
           "sites": {
             "type": "array",
-            "description": "Every site of the class, before and after the work: a site the plan missed that the search found is added here. One entry per site, the home among them.",
+            "description": "Each site of the class that is not as the item's class says it: one the plan missed, and one the work left otherwise than its then. Every other site of the plan's is as planned, and the check holds it to that. For a class the plan lacked, every site, the home among them.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -147,11 +110,12 @@
               "properties": {
                 "path": {
                   "type": "string",
-                  "description": "The site's path, from the repository's root."
+                  "pattern": "\\S",
+                  "description": "The site's path, from the repository's root - never empty, absolute, climbing out of the tree with '..', or a file your own file tools may not read."
                 },
                 "symbol": {
                   "type": "string",
-                  "description": "The declaration at the site; empty where the site is a whole file, a configuration entry or a literal."
+                  "description": "The declaration at the site, as the source writes it - a name with its scopes, a configuration entry by its key path, a literal by its text in its quotes, never a name a build makes of it (op_Addition, .ctor, get_Rate); empty, the site's own path or its file node's id only where the site is the whole file."
                 },
                 "before": {
                   "type": "string",
@@ -167,35 +131,8 @@
           },
           "searches": {
             "type": "array",
-            "description": "Each search that looked for sites of the class, by the data that decides - the kind, the key, the diagnostic, the literal.",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "data",
-                "via",
-                "query",
-                "call"
-              ],
-              "properties": {
-                "data": {
-                  "type": "string",
-                  "description": "The data the search searched: the kind, the key, the diagnostic or the literal."
-                },
-                "via": {
-                  "type": "string",
-                  "description": "What made the search: the graph, search_files, find_files, git_history's grep, or a reading of files."
-                },
-                "query": {
-                  "type": "string",
-                  "description": "What the search asked, word for word."
-                },
-                "call": {
-                  "type": "string",
-                  "description": "The id of the tool call in this item's stored streams that made the search. Every search cites the call that made it - a reading of files is made by a call too - and a search that cites none is refused, for a search that was not made does not count. A call whose tool ran made its search however it ended - one that found nothing among them - and one refused, or whose input did not read, made none."
-                }
-              }
-            }
+            "description": "The number of each search that looked for the class's sites - by the kind, the key, the diagnostic or the literal that decides them - as its answer says it: 7 for the answer that begins 'call 7'. The number alone: the engine keeps what each asked and found.",
+            "items": { "type": "integer", "cites": "search" }
           },
           "universe": {
             "type": "object",
@@ -233,10 +170,14 @@
               },
               "cellsPinned": {
                 "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
                 "description": "How many cells of the universe the pin covers."
               },
               "cellsArmed": {
                 "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
                 "description": "How many cells of the universe the arm covers, where the repository keeps mutation arms; else 0."
               }
             }
@@ -252,7 +193,7 @@
             "properties": {
               "tests": {
                 "type": "array",
-                "description": "The tests that pin the invariant, by name.",
+                "description": "The tests that pin the invariant, each by its whole name as the leg gives it: Ns.RateTests.Holds, never Holds alone.",
                 "items": {
                   "type": "string"
                 }
@@ -268,23 +209,16 @@
             }
           },
           "arm": {
-            "description": "The mutation arm of the class, where the repository keeps mutation arms: the arm's id, as the registry your worktree holds names it - an arm your work adds among them - and its site, the home. Where it keeps none, or the class has nothing to mutate, an object holding why. Where it keeps them, an arm that names no id of its registry and gives no why is refused before the fold.",
+            "description": "The mutation arm of the class, where the repository keeps mutation arms: the arm's id, as the registry your worktree holds names it - an arm your work adds among them - whose site there is the home. The item's own sweep runs it. Where it keeps none, or the class has nothing to mutate, an object holding why. Where it keeps them, an arm that names no id of its registry and gives no why is refused before the fold.",
             "anyOf": [
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "id",
-                  "site"
-                ],
+                "required": ["id"],
                 "properties": {
                   "id": {
                     "type": "string",
                     "description": "The arm's id, as the registry names it."
-                  },
-                  "site": {
-                    "type": "string",
-                    "description": "The site the arm mutates - the home."
                   }
                 }
               },
@@ -307,48 +241,65 @@
             "type": "array",
             "description": "Each neighbour swept before reporting: the same invariant at the other cells, the opposite direction, and the optimised form of the same source - measured with measure on each leg this run's configuration declares, separately, or named unmeasured with the reason, as a reference that is no declared leg always is.",
             "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "cell",
-                "direction",
-                "form",
-                "reference",
-                "measuredBy",
-                "result",
-                "reason"
-              ],
-              "properties": {
-                "cell": {
-                  "type": "string",
-                  "description": "The cell of the universe measured."
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["cell", "leg", "direction", "form"],
+                  "properties": {
+                    "cell": {
+                      "type": "string",
+                      "description": "The cell of the universe that is shown."
+                    },
+                    "leg": {
+                      "type": "string",
+                      "description": "The leg it is shown on. Cite no call: the harness finds the newest run of the tests there itself, a measure of yours or the engine's own tests after you answer, and it must have passed on the tree as it is. One run shows every cell whose tests its reports name as run; a skipped test shows none."
+                    },
+                    "tests": {
+                      "type": "array",
+                      "description": "The tests that show it, as measure ran them, where they are not the pin's own; left out where they are.",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "direction": {
+                      "type": "string",
+                      "description": "The direction measured: the same, or the opposite."
+                    },
+                    "form": {
+                      "type": "string",
+                      "description": "The form measured: the same source, or its optimised form as closure.md names it."
+                    }
+                  }
                 },
-                "direction": {
-                  "type": "string",
-                  "description": "The direction measured: the same, or the opposite."
-                },
-                "form": {
-                  "type": "string",
-                  "description": "The form measured: the same source, or its optimised form as closure.md names it."
-                },
-                "reference": {
-                  "type": "string",
-                  "description": "What it was measured on: the leg, or the reference."
-                },
-                "measuredBy": {
-                  "type": "string",
-                  "description": "The id of the measure call that measured it - one that measured this cell and answered this result, failed for failed-fixed; the newest call of that measurement, the same leg, variant, filter and cell, must answer passed, this one or a later one for passed, a later one for failed-fixed; empty where it is unmeasured."
-                },
-                "result": {
-                  "type": "string",
-                  "enum": ["passed", "failed-fixed", "unmeasured"],
-                  "description": "What the measurement showed: passed, failed and fixed in this item - the cell measured again after the fix, the same leg, variant and filter, and passing - or unmeasured."
-                },
-                "reason": {
-                  "type": "string",
-                  "description": "Where it is unmeasured, why; empty where it measured."
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["cell", "direction", "form", "reference", "reason"],
+                  "properties": {
+                    "cell": {
+                      "type": "string",
+                      "description": "The cell of the universe that was not measured."
+                    },
+                    "direction": {
+                      "type": "string",
+                      "description": "The direction left unmeasured: the same, or the opposite."
+                    },
+                    "form": {
+                      "type": "string",
+                      "description": "The form left unmeasured: the same source, or its optimised form as closure.md names it."
+                    },
+                    "reference": {
+                      "type": "string",
+                      "description": "What it would be measured on: the leg, or the reference."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "Why it was not measured."
+                    }
+                  }
                 }
-              }
+              ]
             }
           },
           "claim": {
@@ -392,13 +343,6 @@
       "type": "string",
       "description": "Existing code you built on that the item did not name, and anything you created that the item did not list as new, with why. Empty where you held to the item's lists."
     },
-    "newRows": {
-      "type": "array",
-      "description": "The id of every registry row filed in this work that the registry did not have before it, said again in full in each report; empty where none was filed or the repository keeps no registry.",
-      "items": {
-        "type": "string"
-      }
-    },
     "blocked": {
       "type": "array",
       "description": "What the item asks for that only a person can give - a decision, an access, a change outside your paths that only someone else may make - each with what stands in the way and what would let it be done. Empty where you can do all of it, and always empty while you work through a review's findings, where what you cannot do is a declined finding. Where it is not empty, a person is asked, with a recommendation, before anything of the item is tested or folded.",
@@ -439,7 +383,7 @@
         "properties": {
           "finding": {
             "type": "string",
-            "description": "The finding as the review gave it: its aspect, its place and what it said."
+            "description": "The finding, by its aspect, its place and a few of its words."
           },
           "why": {
             "type": "string",
@@ -478,8 +422,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

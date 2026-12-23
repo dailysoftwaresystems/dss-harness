@@ -388,18 +388,46 @@ public sealed class HostProgramResolverTests
 
     /// <summary>
     /// A name no command line sent there can carry is never looked for, and says that: "the host did
-    /// not answer" would send somebody to a host that was never asked.
+    /// not answer" would send somebody to a host that was never asked. One that starts with '=' is such a name - zsh reads
+    /// it as the path of the program named after it - and one that starts with '-' is not looked for either, on any host:
+    /// every lookup there would read it as an option of its own.
     /// </summary>
-    [Fact]
-    public async Task AProgramNoCommandLineCanCarry_IsUnknown_SayingWhy()
+    [Theory]
+    [InlineData("my tool", false, "'my tool' is no word a command line sent there carries as it is written, so it could not be looked for")]
+    [InlineData("=ls", false, "'=ls' is no word a command line sent there carries as it is written, so it could not be looked for")]
+    [InlineData("-v", false, "'-v' starts with '-', which every lookup there would read as an option of its own, so it could not be looked for")]
+    [InlineData("-v", true, "'-v' starts with '-', which every lookup there would read as an option of its own, so it could not be looked for")]
+    public async Task AProgramNoCommandLineCanCarry_IsUnknown_SayingWhy(string program, bool wsl, string why)
     {
         var commands = new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command));
+        var host = wsl ? new HostConnection { Host = HostId.Wsl("wsl-a"), Distribution = "Example-Linux" } : SshHost;
 
-        var located = (await Resolve(commands, SshHost, ["my tool"])).Located("my tool");
+        var located = (await Resolve(commands, host, [program])).Located(program);
 
         Assert.Equal(ProgramFound.Unreadable, located?.Found);
-        Assert.Equal("'my tool' holds characters a command line sent there cannot carry, so it could not be looked for", located?.WhyUnestablished());
+        Assert.Equal(why, located?.WhyUnestablished());
         Assert.Empty(commands.Calls);
+    }
+
+    /// <summary>
+    /// The one sentence for a program no copy of is started, whichever reader says it: the reader's own words only where
+    /// the look established nothing is there; otherwise - the look could not be made, or the host was never asked - that
+    /// whether it is there could not be established and why, in the reader's sentence where it gives one. Red where a look
+    /// never made, or one that could not be, is said as a program missing.
+    /// </summary>
+    /// <param name="found">What the look established.</param>
+    /// <param name="own">Whether the reader gives its own sentence of an unestablished look.</param>
+    /// <param name="said">What is said.</param>
+    [Theory]
+    [InlineData(ProgramFound.Nowhere, false, "cmake is missing")]
+    [InlineData(ProgramFound.Nowhere, true, "cmake is missing")]
+    [InlineData(ProgramFound.Unreadable, false, "whether 'cmake' is there could not be established: its directory could not be read")]
+    [InlineData(ProgramFound.Unreadable, true, "cmake could not be looked for: its directory could not be read")]
+    public void AProgramNoCopyOfIsStarted_IsSaidMissingOnlyWhereTheLookFoundNone(ProgramFound found, bool own, string said)
+    {
+        var located = new ProgramLocation("cmake", found, Reason: found == ProgramFound.Nowhere ? null : "its directory could not be read");
+
+        Assert.Equal(said, located.Unstarted("cmake is missing", own ? why => $"cmake could not be looked for: {why}" : null));
     }
 
     /// <summary>
@@ -495,7 +523,7 @@ public sealed class HostProgramResolverTests
 
         var commands = new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command));
         var resolver = new HostProgramResolver(
-            new LocalProgramResolver(HostDoubles.Platform(), permissions, () => "/usr/bin"),
+            new LocalProgramResolver(HostDoubles.Platform(), permissions, () => Path.Combine(TestHost.TemporaryRoot, "dh-on-the-path")),
             commands);
 
         var connection = await resolver.ResolveAsync(
@@ -507,6 +535,48 @@ public sealed class HostProgramResolverTests
         Assert.Equal(ProgramFound.OnPath, connection.Located("dotnet")?.Found);
         Assert.Equal(ProgramFound.Nowhere, connection.Located("ninja")?.Found);
         Assert.Empty(commands.Calls);
+    }
+
+    /// <summary>
+    /// A survey's PATH entry that is no whole path - an empty one, the current directory on Linux and macOS, or a relative
+    /// one - is never where this process stands: each leg starts what the survey finds in its own copy, so nothing is found
+    /// there, its directory is added to no leg's PATH, and the directories found keep the order the PATH's whole entries
+    /// and the searched ones give them; a program found in none of the others is not established, each such entry said
+    /// once, as the PATH holds it - an empty one as '' on Linux and macOS, never as the '.' it means there; Windows' names
+    /// nothing - and what to do said with them - never said missing, which would send somebody to install what a leg finds
+    /// there. Red where such an entry is read from this process's directory - a program found there, or this directory
+    /// ranked by it (LocalProgramResolver.Find, PathDirectories) - or such a program is said nowhere
+    /// (LocalProgramResolver.Unsearched), or an empty entry named as '.' (ProcessRunner.PassedBy).
+    /// </summary>
+    [Fact]
+    public void ASurveysPathEntryThatIsNoWholePath_IsNeverWhereThisProcessStands()
+    {
+        var here = Environment.CurrentDirectory;
+        var bin = Path.Combine(TestHost.TemporaryRoot, "dh-survey-bin");
+        string[] present = [Path.Combine(here, "bin", "ninja"), Path.Combine(here, "make"), Path.Combine(bin, "cmake")];
+        var permissions = Substitute.For<IFilePermissions>();
+        permissions.IsExecutable(Arg.Any<string>()).Returns(call => present.Contains(call.Arg<string>()));
+        var resolver = new LocalProgramResolver(
+            HostDoubles.Platform(),
+            permissions,
+            () => string.Join(Path.PathSeparator, string.Empty, ".", "bin", bin));
+
+        var search = resolver.Resolve(["ninja", "cmake", "make"], [here]);
+        var passed = OperatingSystem.IsWindows() ? "'.', 'bin'" : "'' (empty), '.', 'bin'";
+
+        (string, ProgramFound, string?, string?)[] expected =
+            [
+                ("cmake", ProgramFound.OnPath, Path.Combine(bin, "cmake"), null),
+                ("make", ProgramFound.OffPath, Path.Combine(here, "make"), null),
+                ("ninja", ProgramFound.Unreadable, null, $"the PATH's entries {passed} are no whole path, which a command reads from the directory it starts in, "
+                    + "not known here: make each a whole path or remove it from the PATH"),
+            ];
+
+        Assert.Equal(
+            expected,
+            search.Found.Values.Select(location => (location.Program, location.Found, location.Path, location.Reason)).OrderBy(found => found.Item1, StringComparer.Ordinal));
+        Assert.Equal([bin, here], search.Directories.Appended);
+        Assert.Empty(search.Directories.Raised);
     }
 
     /// <summary>Records the candidate paths a listing was asked about, and answers that it has none of them.</summary>

@@ -50,7 +50,7 @@ public sealed class ShowLegs(
 
         ActionPath.RequireResolvable(
             harness.Config.ActionsByRunner(),
-            harness.Layout.RunnerActionsDirectory,
+            ActionsAt.Tree(harness.Layout.RunnerActionsDirectory),
             _fileSystem,
             _platform.PathComparison);
 

@@ -26,6 +26,13 @@ internal sealed record DeclaredFiles(
     IReadOnlyList<string> UnreadableDirectories)
 {
     /// <summary>
+    /// Each path the listing for a pattern met that no pattern reads (<see cref="GlobPattern.Unread"/>: a name of white space
+    /// alone in it) - a file, or a directory it could not read - with why: whether an entry's pattern names it cannot be
+    /// asked, so it is neither found nor passed by unsaid. Each once, in ordinal order.
+    /// </summary>
+    public IReadOnlyList<UnreadName> Unnamed { get; init; } = [];
+
+    /// <summary>
     /// Finds what <paramref name="declared"/> names under <paramref name="directory"/>: a plain entry's file, every file
     /// beneath a directory it names, and every file a pattern matches - the directory listed once however many patterns
     /// name it, a directory beneath it that cannot be read passed by and named where an entry could have named what it
@@ -59,7 +66,7 @@ internal sealed record DeclaredFiles(
         var unreadableDirectories = new List<string>();
 
         // What a walk finds is below what is walked as it is spelt: nothing is asked of where a name that a test run chose leads.
-        string Below(string found) => PathPatterns.Normalize(SpeltPath.Relative(directory, found, StringComparison.Ordinal));
+        string Below(string found) => Found(SpeltPath.Relative(directory, found, StringComparison.Ordinal));
 
         // A directory beneath what a walk lists that cannot be read is passed by, and named once where an entry could have
         // named what it holds: what it holds was asked for and not reached, and the files beside it are reached all the same.
@@ -76,6 +83,20 @@ internal sealed record DeclaredFiles(
         // The directories the listing of the whole directory passed by, which each pattern is asked about.
         var unlisted = new List<string>();
 
+        // Each path the listing met that no pattern reads, with why: no pattern can be asked of it, so it is said.
+        var unnamed = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+        bool Asked(string relative)
+        {
+            if (GlobPattern.Unread(relative) is not { } why)
+            {
+                return true;
+            }
+
+            unnamed.TryAdd(relative, GlobPattern.Cause(why));
+            return false;
+        }
+
         // Every file the entries name, each once, in the one order on every machine.
         var matched = new SortedSet<string>(StringComparer.Ordinal);
 
@@ -89,7 +110,7 @@ internal sealed record DeclaredFiles(
                 .. fileSystem
                     .EnumerateReachableFiles(directory, (passed, _) => unlisted.Add(passed))
                     .Select(file => (Relative: Below(file), File: file))
-                    .Where(entry => GlobPattern.Reads(entry.Relative)),
+                    .Where(entry => Asked(entry.Relative)),
             ];
 
         foreach (var entry in declared)
@@ -100,7 +121,7 @@ internal sealed record DeclaredFiles(
             {
                 expanded = LegPathNames.Expand(entry, paths, setting);
             }
-            catch (HarnessException)
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught))
             {
                 // A name nothing fills in, refused everywhere else, is said here: the verdict is already reached.
                 namedNothing.Add(entry);
@@ -115,16 +136,22 @@ internal sealed record DeclaredFiles(
 
             try
             {
-                if (GlobPattern.IsPattern(relative))
+                if (IsPattern(relative, out var pattern))
                 {
-                    var pattern = GlobPattern.Parse(relative);
+                    if (pattern is null)
+                    {
+                        // What a name filled in made of the entry is no pattern: it names nothing, and the verdict stands.
+                        namedNothing.Add(entry);
+                        continue;
+                    }
+
                     var found = List().Where(file => pattern.Matches(file.Relative)).Select(file => file.Relative).ToList();
 
                     // A directory the listing passed by is named where the pattern could have named what it holds, and
                     // no other.
                     var reachable = unlisted
                         .Where(passed => Below(passed) is var under
-                            && GlobPattern.Reads(under) && pattern.Overlaps(GlobPattern.Parse(under + "/**")))
+                            && Asked(under) && pattern.Overlaps(GlobPattern.Below(under)))
                         .ToList();
 
                     reachable.ForEach(PassedBy);
@@ -139,17 +166,30 @@ internal sealed record DeclaredFiles(
                 else
                 {
                     var full = SpeltPath.ByName(relative, directory);
+                    string? link;
 
-                    // Never through a link, wherever on the way from the root it stands.
-                    if (UnfollowedFiles.LinkOnTheWay(fileSystem, linkRoot, full, itself: true) is not null)
+                    // Never through a link, wherever on the way from the root it stands. A path no file can be at for any
+                    // process - a name the system takes no file by, a link that leads round - names nothing, as the look
+                    // at it tells it (KnownCauses.TheAskersPath), never a file the disk would not give.
+                    try
+                    {
+                        link = UnfollowedFiles.LinkOnTheWay(fileSystem, linkRoot, full, itself: true);
+                    }
+                    catch (Exception ex) when (KnownCauses.TheAskersPath(ex))
+                    {
+                        namedNothing.Add(entry);
+                        continue;
+                    }
+
+                    if (link is not null)
                     {
                         links.Add(relative);
                     }
-                    else if (fileSystem.FileExists(full))
+                    else if (fileSystem.IsFileOrUnlooked(full))
                     {
                         matched.Add(relative);
                     }
-                    else if (fileSystem.DirectoryExists(full))
+                    else if (fileSystem.IsDirectoryOrUnlooked(full))
                     {
                         // Walked as the patterns' listing is: one subdirectory that cannot be read is passed by and
                         // named, never the whole entry lost with it.
@@ -163,19 +203,24 @@ internal sealed record DeclaredFiles(
                     }
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 unreadable.Add(relative);
             }
         }
 
-        return new DeclaredFiles([.. matched], namedNothing, links, unreadable, unreadableDirectories);
+        return new DeclaredFiles([.. matched], namedNothing, links, unreadable, unreadableDirectories)
+        {
+            Unnamed = [.. unnamed.Select(each => new UnreadName(each.Key, each.Value))],
+        };
     }
 
     /// <summary>
     /// Whether <paramref name="declared"/> name <paramref name="file"/>, as <see cref="Find"/> would find it under
     /// <paramref name="directory"/> were it there: a plain entry that is it, or a directory that holds it, compared as the
-    /// directory's file system finds one - by which <see cref="Find"/> finds it - or a pattern it matches. Nothing is listed
+    /// directory's file system finds one - by which <see cref="Find"/> finds it - or a pattern it matches, never where no
+    /// pattern reads its path (<see cref="GlobPattern.Reads"/>), as <see cref="Find"/> finds none such - it says each it
+    /// meets (<see cref="Unnamed"/>), so the false said here unsaid is the answer that agrees with it. Nothing is listed
     /// or read: for what is to be written there, before it is.
     /// </summary>
     /// <param name="names">
@@ -197,12 +242,25 @@ internal sealed record DeclaredFiles(
 
         directory = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory));
 
-        if (!Within(directory, file, out var relative))
+        var comparison = PathCase.ComparisonOf(names);
+
+        // Named as Find names what its walk finds, never by the configuration's reading an entry is read by: the directory
+        // itself, and what is outside it, are named by no entry - one on another root, which SpeltPath.Relative gives as
+        // itself, asked so before it is put in Find's form, which drops the separators a share or a device's prefix begins
+        // with and would read the rest as a path below the directory.
+        var spelt = SpeltPath.Relative(directory, SpeltPath.ByName(file), comparison);
+
+        if (PlatformPaths.IsRootedOnAnyPlatform(spelt))
         {
             return false;
         }
 
-        var comparison = PathCase.ComparisonOf(names);
+        var relative = Found(spelt);
+
+        if (relative is "." or ".." || relative.StartsWith("../", StringComparison.Ordinal))
+        {
+            return false;
+        }
 
         foreach (var entry in declared)
         {
@@ -212,14 +270,14 @@ internal sealed record DeclaredFiles(
             {
                 expanded = LegPathNames.Expand(entry, paths, setting);
             }
-            catch (HarnessException)
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught))
             {
                 continue;
             }
 
             if (Within(directory, expanded, out var named)
-                && (GlobPattern.IsPattern(named)
-                    ? GlobPattern.Parse(named).Matches(relative)
+                && (IsPattern(named, out var pattern)
+                    ? pattern is not null && GlobPattern.Reads(relative) && pattern.Matches(relative)
                     : relative.Equals(named, comparison) || relative.StartsWith(named + "/", comparison)))
             {
                 return true;
@@ -228,6 +286,32 @@ internal sealed record DeclaredFiles(
 
         return false;
     }
+
+    /// <summary>
+    /// Whether an entry, from its directory with its names filled in, is a pattern, never a path as it is written: one that
+    /// holds no wildcard, no choice and no class is a path, and so is one a name filled in left a brace or a bracket of that
+    /// nothing closes. A <c>!</c> that begins it here began no entry as it was written, which the configuration's check
+    /// refuses, and is a character of a name.
+    /// </summary>
+    /// <param name="relative">The entry.</param>
+    /// <param name="pattern">The pattern; null where it is a path, or a pattern a name filled in left unreadable, which names nothing.</param>
+    private static bool IsPattern(string relative, out GlobPattern? pattern)
+    {
+        pattern = GlobPattern.IsGlob(relative) ? GlobPattern.Read(relative).Read : null;
+
+        return pattern is not null || GlobPattern.IsPattern(relative);
+    }
+
+    /// <summary>
+    /// A file from the directory, as <see cref="SpeltPath.Relative"/> says it, named as <see cref="Find"/> names what its walk
+    /// finds and <see cref="Names"/> the file it is asked of: as this system names a path (<see cref="PathPatterns.NormalizePath"/>,
+    /// through <see cref="PathContainment.Forward"/>), never by the configuration's reading - on Linux and macOS a <c>\</c> is
+    /// a character of a name a run wrote, so <c>a\b.trx</c> is one file. A path from outside climbs (<c>..</c>). One on
+    /// another root, which <see cref="SpeltPath.Relative"/> gives as itself, is never given here: that form drops the
+    /// separators a share or a device's prefix begins with (<c>\\?\</c>), and would read what is left as a path below.
+    /// </summary>
+    /// <param name="relative">The file from the directory, as <see cref="SpeltPath.Relative"/> says it, on the directory's root.</param>
+    private static string Found(string relative) => PathPatterns.NormalizePath(relative);
 
     /// <summary>
     /// Whether <paramref name="expanded"/> names something under <paramref name="directory"/>, and what it names there, in
@@ -247,7 +331,7 @@ internal sealed record DeclaredFiles(
             // Another drive, or a share: no path of .. segments leads there, and the whole path back - still rooted -
             // would be taken for relative and read as if it were under this one.
             if (PlatformPaths.IsRootedOnAnyPlatform(beneath)
-                || beneath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment => segment == ".."))
+                || beneath.Split(PathContainment.Separators).Any(segment => segment == ".."))
             {
                 relative = PathPatterns.Normalize(expanded);
                 return false;

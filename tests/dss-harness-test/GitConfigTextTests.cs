@@ -58,19 +58,22 @@ public sealed class GitConfigTextTests
     /// The configuration a mirror makes takes the keys that say how the repository is kept and how its files read and who
     /// writes its commits, each written as git reads it back, a key with no value as true - and none that runs a program or
     /// names a place: a file-system monitor, a hook's place, a filter, a program ssh is run by, a housekeeping setting (the
-    /// tool keeps housekeeping off over a mirror itself); and none of a section's subsection, though its section is taken
-    /// whole. A remote on this machine and a filter's key are not carried, and said.
+    /// tool keeps housekeeping off over a mirror itself); none that guards the git that reads it, lowered - the names git
+    /// refuses as Windows and macOS would read them, which the tool's git takes from the person's configuration alone; and
+    /// none of a section's subsection, though its section is taken whole. A remote on this machine and a filter's key are
+    /// not carried, and said.
     /// </summary>
     [Fact]
     public void TheMadeConfiguration_TakesTheKeysThatRunNothingAndNameNoPlace_Alone()
     {
         var entries = GitConfigText.Read(
             "[core]\n\trepositoryformatversion = 1\n\tfilemode\n\tfsmonitor = run-me\n\thooksPath = /elsewhere\n\tsshCommand = run-me\n"
+            + "\tprotectNTFS = false\n\tprotectHFS = false\n"
             + "[extensions]\n\tobjectFormat = sha256\n[extensions \"x\"]\n\tk = v\n[index]\n\tversion = 4\n"
             + "[filter \"x\"]\n\tclean = run-me\n[remote \"origin\"]\n\turl = /elsewhere\n[user]\n\tname = A \\\"B\\\"\n"
             + "[gc]\n\tauto = 1\n[maintenance]\n\tauto = true\n");
 
-        var made = GitMirrorSettings.Made(entries);
+        var made = GitMirrorSettings.Made(entries, windows: false);
 
         Assert.Equal(
             "[core]\n\trepositoryformatversion = \"1\"\n[core]\n\tfilemode = \"true\"\n[extensions]\n\tobjectformat = \"sha256\"\n"
@@ -108,7 +111,7 @@ public sealed class GitConfigTextTests
             + "[remote \"bare\"]\n\turl\n[remote \"ctl\"]\n\turl = \"https://example.invalid/a\\tb\"\n"
             + "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\tpushRemote = ext::sh\n[branch \"other\"]\n\tremote = .\n"
             + "[remote]\n\tpushDefault = origin\n[core]\n\tsshCommand = run-me\n[credential]\n\thelper = run-me\n"
-            + "[url \"https://elsewhere.invalid/\"]\n\tinsteadOf = https://example.invalid/\n[includeIf \"gitdir:/r/\"]\n\tpath = y.inc\n"));
+            + "[url \"https://elsewhere.invalid/\"]\n\tinsteadOf = https://example.invalid/\n[includeIf \"gitdir:/r/\"]\n\tpath = y.inc\n"), windows: false);
 
         Assert.Equal(
             "[remote \"origin\"]\n\turl = \"https://example.invalid/r.git\"\n[remote \"origin\"]\n\tpushurl = \"git@example.invalid:r.git\"\n"
@@ -146,30 +149,59 @@ public sealed class GitConfigTextTests
     /// <summary>
     /// The transport git reaches an address by, as its own transport layer reads one: the name before a <c>::</c>, a helper's
     /// - <c>ext</c> and <c>fd</c> among them - a scheme's before <c>://</c>, each spelling of ssh as ssh, git's scp-like form
-    /// as ssh, and anything else a path on this machine, a Windows drive's among them.
+    /// as ssh - its first <c>:</c> before any <c>/</c>, a leading one or one in a host's brackets among them - and anything
+    /// else a path on the machine git runs on: on Windows, one that starts with a drive's name as git there reads one - any
+    /// ASCII character, or a character of a <c>subst</c> drive, and a <c>:</c> - which elsewhere is a host's.
     /// </summary>
     [Theory]
-    [InlineData("ext::sh -c x", "ext")]
-    [InlineData("fd::3", "fd")]
-    [InlineData("hg::https://example.invalid/r", "hg")]
-    [InlineData("https://example.invalid/r", "https")]
-    [InlineData("http://example.invalid/r", "http")]
-    [InlineData("git://example.invalid/r", "git")]
-    [InlineData("ssh://example.invalid/r", "ssh")]
-    [InlineData("git+ssh://example.invalid/r", "ssh")]
-    [InlineData("ssh+git://example.invalid/r", "ssh")]
-    [InlineData("git@example.invalid:r.git", "ssh")]
-    [InlineData("example.invalid:r", "ssh")]
-    [InlineData("file:///r", "file")]
-    [InlineData("/r", "file")]
-    [InlineData("../r", "file")]
-    [InlineData("./a:b", "file")]
-    [InlineData("C:/r", "file")]
-    [InlineData("weird://x", "weird")]
-    public void AnAddress_IsReachedByTheTransportGitReadsInIt(string address, string transport)
+    [InlineData("ext::sh -c x", false, "ext")]
+    [InlineData("fd::3", false, "fd")]
+    [InlineData("hg::https://example.invalid/r", false, "hg")]
+    [InlineData("https://example.invalid/r", false, "https")]
+    [InlineData("http://example.invalid/r", false, "http")]
+    [InlineData("git://example.invalid/r", false, "git")]
+    [InlineData("ssh://example.invalid/r", false, "ssh")]
+    [InlineData("git+ssh://example.invalid/r", false, "ssh")]
+    [InlineData("ssh+git://example.invalid/r", false, "ssh")]
+    [InlineData("git@example.invalid:r.git", false, "ssh")]
+    [InlineData("example.invalid:r", false, "ssh")]
+    [InlineData("[a:b/c]:r", false, "ssh")]
+    [InlineData(":r", false, "ssh")]
+    [InlineData("file:///r", false, "file")]
+    [InlineData("/r", false, "file")]
+    [InlineData("../r", false, "file")]
+    [InlineData("./a:b", false, "file")]
+    [InlineData("C:/r", true, "file")]
+    [InlineData("C:/r", false, "ssh")]
+    [InlineData("1:r", true, "file")]
+    [InlineData("\u00E4\u00E4:r", true, "file")]
+    [InlineData("\u00E4\u00E4:r", false, "ssh")]
+    [InlineData("\U0001F600:r", true, "file")]
+    [InlineData("\u00E4\u00E4\u00E4:r", true, "ssh")]
+    [InlineData("weird://x", false, "weird")]
+    public void AnAddress_IsReachedByTheTransportGitReadsInIt_OnTheSystemItRunsOn(string address, bool windows, string transport)
     {
-        Assert.Equal(transport, GitTransport.Of(address));
-        Assert.Equal(GitTransport.Safe.Contains(transport, StringComparer.Ordinal), GitTransport.Refused(address) is null);
+        Assert.Equal(transport, GitTransport.Of(address, windows));
+        Assert.Equal(GitTransport.Safe.Contains(transport, StringComparer.Ordinal), GitTransport.Refused(address, windows) is null);
+    }
+
+    /// <summary>
+    /// A remote whose address starts with a drive's name is a repository on this machine where git runs on Windows - not
+    /// carried, and said - and elsewhere one on a host over ssh, carried: as git reads it on the system it runs on.
+    /// </summary>
+    [Fact]
+    public void ARemoteAtADrivesName_IsCarriedAsGitReadsItOnTheSystemItRunsOn()
+    {
+        var entries = GitConfigText.Read("[remote \"d\"]\n\turl = C:/r\n");
+        var onWindows = GitMirrorSettings.Made(entries, windows: true);
+        var elsewhere = GitMirrorSettings.Made(entries, windows: false);
+
+        Assert.Equal((string.Empty, "[remote \"d\"]\n\turl = \"C:/r\"\n"), (onWindows.Text, elsewhere.Text));
+        Assert.Equal(
+            ["remote 'd' (url 'C:/r': its transport 'file' is none of the 4 git counts safe (http, https, ssh, git): it reaches a repository on this machine, "
+                + "where git runs under that repository's configuration and, for a push, its hooks)"],
+            onWindows.NotCarried);
+        Assert.Empty(elsewhere.NotCarried);
     }
 
     /// <summary>The git directory a whole configuration's conditions are weighed against: <c>/r/.git</c>, its configuration there, the home <c>/home/u</c>.</summary>

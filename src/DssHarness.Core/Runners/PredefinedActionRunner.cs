@@ -1,5 +1,6 @@
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Runners;
@@ -11,7 +12,7 @@ namespace DssHarness.Core.Runners;
 /// </param>
 /// <param name="Performed">Each predefined action performed, in the order the file declares it.</param>
 public sealed record PredefinedActionResult(
-    IReadOnlyDictionary<string, string> Environment,
+    EnvironmentVariables Environment,
     IReadOnlyList<string> Performed);
 
 /// <summary>Performing the predefined actions an action file declares.</summary>
@@ -44,9 +45,6 @@ public interface IPredefinedActionRunner
 /// </remarks>
 public sealed class PredefinedActionRunner(IGitClient gitClient, IHarnessOutput output) : IPredefinedActionRunner
 {
-    /// <summary>What an input's variable is called, following the convention action files borrow.</summary>
-    public const string InputPrefix = "INPUT_";
-
     private readonly IGitClient _gitClient = gitClient;
     private readonly IHarnessOutput _output = output;
 
@@ -60,7 +58,7 @@ public sealed class PredefinedActionRunner(IGitClient gitClient, IHarnessOutput 
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(inputs);
 
-        var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var environment = new EnvironmentVariables();
         var performed = new List<string>();
 
         foreach (var step in file.Steps.Where(step => step.Uses != PredefinedAction.None))
@@ -73,7 +71,7 @@ public sealed class PredefinedActionRunner(IGitClient gitClient, IHarnessOutput 
             switch (step.Uses)
             {
                 case PredefinedAction.ReadInputs:
-                    ReadInputs(inputs, environment);
+                    ReadInputs(file, treeRoot, inputs, environment);
                     performed.Add($"{step.Name} ({PredefinedActions.Spell(step.Uses)})");
                     break;
 
@@ -94,18 +92,13 @@ public sealed class PredefinedActionRunner(IGitClient gitClient, IHarnessOutput 
     }
 
     /// <summary>
-    /// Puts the file's declared inputs where its steps can read them.
-    /// </summary>
-    /// <remarks>
-    /// An input with no default and no value is refused rather than passed on as an empty string: a
-    /// step reading an empty variable runs with whatever that means to it, and a corpus driver given
-    /// an empty path walks the current directory.
-    /// </remarks>
-    /// <summary>
     /// Puts every resolved input into the environment later steps run with, as
-    /// <c>INPUT_&lt;NAME&gt;</c>.
+    /// <c>INPUT_&lt;NAME&gt;</c>, each as its kind hands it (<see cref="ActionInput.Handed"/>): a path's whole
+    /// absolute path in the tree, so a step's working directory never changes what it names.
     /// </summary>
-    /// <param name="inputs">The values the caller resolved, by declared name.</param>
+    /// <param name="file">The action file, whose inputs say what each value is.</param>
+    /// <param name="treeRoot">The tree the runner acts on, which a path names a place in.</param>
+    /// <param name="inputs">The values the caller resolved, by declared name: each a name the action declares.</param>
     /// <param name="environment">Where the variables are collected.</param>
     /// <remarks>
     /// The values arrive resolved rather than being read from the file here. Reading them here as
@@ -113,12 +106,16 @@ public sealed class PredefinedActionRunner(IGitClient gitClient, IHarnessOutput 
     /// and a missing required one is refused before this runs rather than discovered by a step.
     /// </remarks>
     private static void ReadInputs(
+        ActionFile file,
+        string treeRoot,
         IReadOnlyDictionary<string, string> inputs,
-        Dictionary<string, string> environment)
+        EnvironmentVariables environment)
     {
+        var declared = file.Inputs.ToDictionary(input => input.Name, StringComparer.Ordinal);
+
         foreach (var (name, value) in inputs)
         {
-            environment[InputPrefix + name.ToUpperInvariant()] = value;
+            environment[ActionInputs.VariableOf(name)] = declared[name].Handed(value, treeRoot);
         }
     }
 

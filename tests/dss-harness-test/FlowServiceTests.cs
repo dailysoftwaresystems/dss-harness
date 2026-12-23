@@ -14,6 +14,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
+using DssHarness.Core.Worktrees;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -29,23 +30,220 @@ public sealed class FlowServiceTests
     internal const string Workflow = "flow";
 
     /// <summary>
-    /// How long a test here waits for the engine - a step started, an answer taken, a session ended. Two roles in one
-    /// bound: it must outlast the machine under the whole suite's load - the start path spawns git a dozen times and
-    /// writes some fifty records, and a process spawn under the suite's own storm has been measured taking over 30 s
-    /// (the stack shows the wait inside a native CreateProcess; the same stall meets the pre-change build), so a healthy
-    /// engine can pass 30 s - and it must still end a deadlocked one, for the suite has no hang watchdog of its own
-    /// (<c>--long-running</c> only reports). 120 s: the suite's own "long running" threshold, so a test that reaches the
-    /// bound was already flagged twice as slow before it failed.
+    /// How long a test here waits for the engine - a step started, an answer taken, a session ended: the start path spawns git
+    /// a dozen times and writes some fifty records, so it is the one bound of every such wait (<see cref="TestBound.Hang"/>).
     /// </summary>
-    internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan Bound = TestBound.Hang;
 
     /// <summary>The engine's own looks, made quick: a poll and a look every 10 ms; the stop waited for as the tool waits.</summary>
     private static readonly FlowTimings Quick = new(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary>
+    /// The engine's own deletion of an agent that only reads, whose answer carries a place its tree's removal stopped part way
+    /// at, raises that place in the answer's own code and words - unlogged, as one the deletion raises is - for the engine to
+    /// keep and say whole beside the session's end once its last record is written: never a line of the run's log while the
+    /// session ends as if nothing was met, nor the bare place with what the deletion said of it lost.
+    /// </summary>
+    [Fact]
+    public async Task TheEnginesDeletionOfAReadingAgent_WhoseRemovalAnUntoldPlaceStopped_RaisesThePlace_Unlogged()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateReadingAgentAsync("rd");
+        var untold = new UntoldPathException(kit.Worktree("rd"), kit.Worktrees, "this user may not look into");
+        var agents = Substitute.For<IAgentService>();
+        _ = agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(UseCaseResult<AgentVerbFacts>.From(KnownCauses.PartWay(untold, HarnessExit.Incomplete).Outcome("stopped part way"))));
+        var log = kit.Layout.LogFile("rd");
+        var before = File.Exists(log) ? File.ReadAllText(log) : string.Empty;
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, agents, kit.Harness.OrchestrationLog, Unwarned, kit.Main, kit.Layout, "rd", Token));
+
+        Assert.Equal((HarnessExit.Refused, "stopped part way"), (raised.ExitCode, raised.Message));
+        Assert.Same(untold, KnownCauses.Meaning(raised).Untold);
+        Assert.Equal(before, File.Exists(log) ? File.ReadAllText(log) : string.Empty);
+    }
+
+    /// <summary>
+    /// The engine's own deletion of an agent that only reads, which raises a refusal carrying a place the walk could not
+    /// see past, raises that refusal as it came - unlogged, as a place the deletion raises is, for the engine to read the
+    /// place it carries by the one reader of it (KnownCauses.Meaning) - never a refusal's line in the run's log while the
+    /// session ends as if nothing was met.
+    /// </summary>
+    [Fact]
+    public async Task TheEnginesDeletionOfAReadingAgent_ThatRaisesARefusalCarryingAnUntoldPlace_RaisesItAsItCame_Unlogged()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateReadingAgentAsync("rd");
+        var untold = new UntoldPathException(kit.Worktree("rd"), kit.Worktrees, "this user may not look into");
+        var refusal = KnownCauses.Refusal(untold);
+        var agents = Substitute.For<IAgentService>();
+        _ = agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<UseCaseResult<AgentVerbFacts>>(refusal));
+        var log = kit.Layout.LogFile("rd");
+        var before = File.Exists(log) ? File.ReadAllText(log) : string.Empty;
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, agents, kit.Harness.OrchestrationLog, Unwarned, kit.Main, kit.Layout, "rd", Token));
+
+        Assert.Same(refusal, raised);
+        Assert.Same(untold, raised.Untold);
+        Assert.Equal(before, File.Exists(log) ? File.ReadAllText(log) : string.Empty);
+    }
+
+    /// <summary>The engine's deleter's warning, where a row's deletion is to warn of nothing.</summary>
+    private static void Unwarned(string line) => Assert.Fail($"warned: {line}");
+
+    /// <summary>
+    /// The engine's own deletion of an agent that only reads, which fails, whose line the agent's log will not take, is said
+    /// all the same - warned, naming the deletion's failure and the log - never dropped with the line, for nothing else
+    /// reads the deletion's answer; and where the log's write met a place the walk could not see past, that place is raised
+    /// in the same words, carried on, for the engine to say beside the session's end.
+    /// </summary>
+    [Fact]
+    public async Task TheEnginesFailedDeletionOfAReadingAgent_WhoseLineTheLogWillNotTake_IsSaid()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateReadingAgentAsync("rd");
+        var failed = CommandOutcome.Failed(HarnessExit.CommandFailed, "git refused the worktree's removal.");
+        var agents = Substitute.For<IAgentService>();
+        _ = agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(UseCaseResult<AgentVerbFacts>.From(failed)));
+        var files = new Signalling(kit.Harness.FileSystem);
+        var log = new OrchestrationLog(files, TimeProvider.System, kit.Harness.Output, kit.Harness.OrchestrationStore);
+        string Unlogged(string why)
+            => $"the engine's deletion of agent 'rd' of '{kit.Layout.Name}' failed - git refused the worktree's removal - and the agent's log '{kit.Layout.LogFile("rd")}' could not take its line: {why}";
+
+        files.BreaksNextWrite(kit.Layout.LogFile("rd"), new IOException("the disk is full."));
+        var warned = new List<string>();
+
+        var answered = await FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, agents, log, warned.Add, kit.Main, kit.Layout, "rd", Token);
+
+        Assert.Same(failed, answered);
+        Assert.Equal([Unlogged("the disk is full")], warned);
+
+        var untold = new UntoldPathException(kit.Layout.LogFile("rd"), kit.Layout.Directory, "this user may not look into");
+        files.BreaksNextWrite(kit.Layout.LogFile("rd"), untold);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, agents, log, Unwarned, kit.Main, kit.Layout, "rd", Token));
+
+        Assert.Equal((HarnessExit.Refused, Unlogged(KnownCauses.Refusal(untold).Message.TrimEnd('.'))), (raised.ExitCode, raised.Message));
+        Assert.Same(untold, raised.Untold);
+    }
+
+    /// <summary>
+    /// The engine's own deletion of an agent that only reads, which raises an end in a defect's code (70), is answered and
+    /// written in the agent's log as every other defect there is, and the run goes on: never let through unlogged, to end
+    /// the whole session as a defect. Red where that catch passes an end of this tool's by its type.
+    /// </summary>
+    [Fact]
+    public async Task TheEnginesDeletionOfAReadingAgent_ThatRaisesADefectsCode_IsLoggedAndAnsweredAsEveryDefectThere()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateReadingAgentAsync("rd");
+        var agents = Substitute.For<IAgentService>();
+        _ = agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns<Task<UseCaseResult<AgentVerbFacts>>>(_ => throw new HarnessException(HarnessExit.InternalError, "the fold went through and recorded no write"));
+        var log = new OrchestrationLog(kit.Harness.FileSystem, TimeProvider.System, kit.Harness.Output, kit.Harness.OrchestrationStore);
+
+        var answered = await FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, agents, log, Unwarned, kit.Main, kit.Layout, "rd", Token);
+
+        Assert.Equal(
+            (HarnessExit.InternalError, "deleting agent 'rd' failed: the fold went through and recorded no write."),
+            (answered.ExitCode, answered.Message));
+        Assert.Contains("the fold went through and recorded no write", File.ReadAllText(kit.Layout.LogFile("rd")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Each engine the service makes is given a look of its own at its snapshots and at what its schedule does: a run that
+    /// pauses on a question and is answered is driven by two, and each engine's look is handed that engine's alone, every
+    /// one of them - its snapshots naming their steps by its own tree of ids, and the first engine's start of the step that
+    /// asks, the second's of the one after it - and its look makes the records it is given of the run's own, so each write
+    /// that reaches them is held too; each engine is handed to its look as it is made, and its look is told the beginning and
+    /// the end of the session it drives, so it can read the engine whole once it is done with, and each turn of what its loop
+    /// waits on, so a test's waits can read its run quiet. Red where the service's engines say nothing of their schedule, are
+    /// given the run's records past their look, or are never handed to it, or the beginning or the end of their session, or
+    /// the turns of their loop's wait.
+    /// </summary>
+    [Fact]
+    public async Task EachEngineTheServiceMakes_HandsItsSnapshotsAndWhatItsScheduleDoes_ToALookOfItsOwn()
+    {
+        var (repository, runner) = await RepositoryAsync("""
+            name: flow
+            steps:
+              - name: gate
+                type: pause
+                question: which?
+                options: [go, stay]
+              - name: after
+                type: orient
+                dependsOn: [gate]
+            """);
+        using var disposed = repository;
+        var looks = new List<List<FlowSnapshot>>();
+        var starts = new List<List<string>>();
+        var held = new List<IFlowRecords>();
+        var made = new List<FlowCoordinator>();
+        var ends = new List<FlowCoordinator>();
+        var begins = new List<FlowCoordinator>();
+        var turned = new System.Collections.Concurrent.ConcurrentQueue<FlowCoordinator>();
+        var service = Service(repository.Harness, runner, looks: () =>
+        {
+            var (looked, started) = (new List<FlowSnapshot>(), new List<string>());
+            looks.Add(looked);
+            starts.Add(started);
+            return new(
+                (taken, _) => looked.Add(taken),
+                (turn, _) =>
+                {
+                    if (turn.Kind is FlowTurnKind.Started)
+                    {
+                        started.Add(turn.Instance!.Spelling);
+                    }
+                },
+                records =>
+                {
+                    held.Add(records);
+                    return StepsLogHeld.Over(records);
+                },
+                Made: made.Add,
+                BeforeTheDriveEnds: () => ends.Add(made[^1]),
+                AsTheDriveBegins: () => begins.Add(made[^1]),
+                AsTheLoopsWaitTurns: () => turned.Enqueue(made[^1]));
+        });
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(2, looks.Count);
+
+        // Each look is handed its own engine, made before it drives, and told once of the beginning and once of the end of the
+        // session it drives.
+        Assert.Equal(2, made.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.Equal(made, begins);
+        Assert.Equal(made, ends);
+        Assert.Equal(made, turned.Distinct(ReferenceEqualityComparer.Instance));
+
+        // Every snapshot names its steps by the one tree of ids its engine holds.
+        Assert.NotSame(
+            Assert.Single(looks[0].Select(taken => taken.Ids).Distinct(ReferenceEqualityComparer.Instance)),
+            Assert.Single(looks[1].Select(taken => taken.Ids).Distinct(ReferenceEqualityComparer.Instance)));
+        Assert.Equal([["gate"], ["after"]], starts);
+
+        // Each session's engine is given the run's own records as its look makes them.
+        Assert.Equal(2, held.Count);
+        Assert.All(held, records => Assert.IsType<FlowRunRecords>(records));
+    }
+
     /// <summary>A repository with one workflow declared, of whose two steps the second waits on the first.</summary>
-    private static async Task<(Repository Repository, FlowService Service, SteppedRunner Runner)> ServiceAsync(string flow = """
+    private static async Task<(Repository Repository, HeldFlowService Service, SteppedRunner Runner)> ServiceAsync(string flow = """
         name: flow
         steps:
           - name: one
@@ -81,7 +279,7 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>The service over <paramref name="harness"/>, with what a test changes of it.</summary>
-    internal static FlowService Service(
+    internal static HeldFlowService Service(
         HarnessFactory harness,
         IFlowStepRunner runner,
         TimeProvider? clock = null,
@@ -93,13 +291,17 @@ public sealed class FlowServiceTests
         DssHarness.Core.Agents.IAgentRunner? agentRunner = null,
         DssHarness.Core.Secrets.AgentKeyStore? keyStore = null,
         IAgentService? agents = null,
-        IWorkflowValidationService? validation = null)
+        IWorkflowValidationService? validation = null,
+        OrchestrationLog? log = null,
+        FlowRunReached? reached = null,
+        IRecordSections? sections = null,
+        Func<FlowLooks>? looks = null)
     {
         var files = fileSystem ?? harness.FileSystem;
-        var store = fileSystem is null ? harness.OrchestrationStore : new OrchestrationStore(files, harness.Output);
+        var store = fileSystem is null && sections is null ? harness.OrchestrationStore : new OrchestrationStore(files, harness.Output, sections ?? new MachineWideSections(files, harness.Output));
         var engines = identity ?? harness.Identity;
 
-        return new(
+        return SaidKeys.Held(new FlowService(
             harness.ContextLoader,
             harness.Platform,
             files,
@@ -107,8 +309,8 @@ public sealed class FlowServiceTests
             engines,
             new FlowSessions(store, files, engines, harness.GitClient, harness.Platform),
             validation ?? new WorkflowValidationService(harness.ContextLoader, harness.FileSystem, harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
-            runner,
-            harness.OrchestrationLog,
+            SaidKeys.Held(runner),
+            log ?? harness.OrchestrationLog,
             children ?? harness.ChildSessions,
             harness.PathBudget,
             output ?? harness.Output,
@@ -118,7 +320,11 @@ public sealed class FlowServiceTests
             keyStore ?? new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
             new TestIsolation(),
             clock,
-            timings ?? Quick);
+            timings ?? Quick,
+            reached: reached)
+        {
+            Looks = looks ?? TestAdvice.Looks,
+        });
     }
 
     /// <summary>
@@ -225,7 +431,7 @@ public sealed class FlowServiceTests
     /// </summary>
     /// <param name="flow">The workflow; where left out, <see cref="Amended"/>.</param>
     /// <param name="schema">The planner's output schema, <c>update.json</c>; where left out, one of no properties.</param>
-    private static async Task<(Repository Repository, FlowService Service, SteppedRunner Runner)> AmendedAsync(string? flow = null, string? schema = null)
+    private static async Task<(Repository Repository, HeldFlowService Service, SteppedRunner Runner)> AmendedAsync(string? flow = null, string? schema = null)
     {
         // The agent sections the workflow's reason steps resolve their tiers against: as init writes them.
         var agents = DssHarness.Core.Agents.AgentProviderTemplates.Read();
@@ -245,6 +451,27 @@ public sealed class FlowServiceTests
                 ["update.json"] = schema ?? "{ \"type\": \"object\", \"additionalProperties\": false, \"properties\": { } }",
             });
         return (repository, Service(repository.Harness, runner), runner);
+    }
+
+    /// <summary>A run's start tells the person at its terminal how one work item is looked at as it is done, once, and says nothing of it beside a JSON answer.</summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task ARunsStart_SaysHowOneWorkItemIsLookedAt(bool json, int times)
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: one
+                type: orient
+            """);
+        using var disposed = repository;
+
+        var ended = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: [], json, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Success, ended.ExitCode);
+        const string said = "one work item as it is done: read-orchestrator-state r1 --item <name> --transcript --follow; what the run is doing: ask-orchestrator-status r1";
+        Assert.Equal(times, (repository.Harness.StandardOutput.ToString() + repository.Harness.StandardError).Split('\n').Count(line => line.Contains(said, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -287,7 +514,7 @@ public sealed class FlowServiceTests
         Assert.True(ended.ExitCode == HarnessExit.Success, $"{ended.Message} {string.Join(" | ", ended.Details ?? [])}");
         var said = File.ReadAllLines(RunOf(repository).LogFile("a1")).Select(line => JsonNode.Parse(line)!).Last();
         Assert.Equal(
-            ("delete-agent", HarnessExit.InternalError, "deleting agent 'a1' failed: the disk went away"),
+            ("delete-agent", HarnessExit.InternalError, "deleting agent 'a1' failed: the disk went away."),
             ((string?)said["command"], (int?)said["exitCode"], (string?)said["message"]));
         await agents.Received(1).DeleteAsync(Arg.Is<DeleteAgentRequest>(request => request.Agent == "a1" && request.ByRun), Arg.Any<CancellationToken>());
         await agents.DidNotReceive().DeleteAsync(Arg.Is<DeleteAgentRequest>(request => request.Agent == "a2"), Arg.Any<CancellationToken>());
@@ -303,11 +530,11 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>Drives the paused run of <paramref name="service"/> on by answering every pause it reaches, one answer a session, until it is done.</summary>
-    private static async Task DoneAsync(Repository repository, FlowService service)
+    private static async Task DoneAsync(Repository repository, HeldFlowService service)
     {
         for (var answers = 0; answers < 10; answers++)
         {
-            var open = repository.Harness.OrchestrationStore.ReadFlowQuestions(RunOf(repository))?.Open ?? [];
+            var open = repository.Harness.OrchestrationStore.ReadSpeltQuestions(RunOf(repository))?.Open ?? [];
 
             if (open.Count == 0)
             {
@@ -319,7 +546,7 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>
-    /// An amendment given while no engine runs is recorded in <c>updates.json</c> as an update <c>queued</c>, nothing
+    /// An amendment given while no engine runs is recorded in <c>updates.jsonl</c> as an update <c>queued</c>, nothing
     /// else changed and nothing started; the next session of the run takes it before anything else - and, where no
     /// plan holds it, records it <c>done</c> at once, so every step that starts reads the request with its
     /// amendments: the value as given, then the amendment under a line that says when it was made.
@@ -339,7 +566,7 @@ public sealed class FlowServiceTests
         var amended = await service.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Success, amended.ExitCode);
-        var queued = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var queued = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
         Assert.Equal(("u1", "amendment", "queued", "in fact, only the parser", "amend-orchestrator-request"), (queued.Id, queued.Cause, queued.State, queued.Amendment, queued.Through));
 
         // The next session - here an answer - takes it first: no plan holds it yet, so it is done at once, and what
@@ -347,13 +574,13 @@ public sealed class FlowServiceTests
         var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(FlowExit.Paused, answered.ExitCode);
-        var taken = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var taken = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
         Assert.Equal(("u1", "done"), (taken.Id, taken.State));
         Assert.Contains("update u1, an amendment queued until the run could take it, was taken", answered.Details ?? []);
 
         await DoneAsync(repository, service);
 
-        var asked = store.ReadFlowQuestions(run)!.Questions[^1];
+        var asked = store.ReadSpeltQuestions(run)!.Questions[^1];
         Assert.True(
             asked.ProblemShown!.Happened!.StartsWith("build the thing", StringComparison.Ordinal),
             asked.ProblemShown!.Happened!);
@@ -366,9 +593,45 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>
+    /// A disagreement names one work item of the run: its whole name, or its instance's spelling, kept with the amendment
+    /// while no engine runs. A name that is none is a usage error naming what the run holds, a part of one among them, and
+    /// nothing is recorded for it.
+    /// </summary>
+    [Fact]
+    public async Task ADisagreement_NamesOneWorkItem_OrIsRefusedWithTheNames()
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        while (FlowNamedItems.Of(store.ReadFlow(run)!, FlowItems.Of(store.ReadFlow(run)!)).All.Count == 0)
+        {
+            _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        var item = FlowNamedItems.Of(store.ReadFlow(run)!, FlowItems.Of(store.ReadFlow(run)!)).All[0];
+
+        var none = await service.AmendAsync(repository.Path, "r1", "do it so", textFile: null, json: false, item: "nothing-of-it", cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.UsageError, none.ExitCode);
+        Assert.StartsWith("--item names 'nothing-of-it', a work item run 'r1' does not hold: it holds '", none.Message, StringComparison.Ordinal);
+        Assert.Empty(store.ReadSpeltUpdates(run)?.Updates ?? []);
+
+        var taken = await service.AmendAsync(repository.Path, "r1", "do it so", textFile: null, json: false, item: item.Name, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Success, taken.ExitCode);
+        var queued = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
+        Assert.Equal(("queued", "do it so", item.Name, item.Item is null ? null : item.Spelling), (queued.State, queued.Amendment, queued.Disagreement!.Item, queued.Disagreement.Instance));
+    }
+
+    /// <summary>
     /// An amendment given while an engine runs the run is handed to it through <c>inbox.json</c> and taken at its
     /// poll, while the step it is running still runs - not when the drive ends, when the run may be done and have
-    /// nothing left to go back to: weighed against the same gates, recorded in <c>updates.json</c> under the inbox
+    /// nothing left to go back to: weighed against the same gates, recorded in <c>updates.jsonl</c> under the inbox
     /// entry's id, emptied from the inbox, and read with the request by every step that starts from then on.
     /// </summary>
     [Fact]
@@ -393,7 +656,7 @@ public sealed class FlowServiceTests
         Assert.Contains($"inbox: {run.InboxFile}", amended.Details ?? []);
 
         // Taken at the engine's poll, with the step it was handed over beside still running.
-        var recorded = await UntilAsync(() => store.ReadFlowUpdates(run)?.Updates.SingleOrDefault());
+        var recorded = await UntilAsync(() => store.ReadSpeltUpdates(run)?.Updates.SingleOrDefault());
         Assert.Equal(("u1", "amendment"), (recorded.Id, recorded.Cause));
         Assert.NotNull(recorded.Inbox);
         Assert.False(answering.IsCompleted);
@@ -405,13 +668,116 @@ public sealed class FlowServiceTests
 
         await DoneAsync(repository, service);
 
-        var taken = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var taken = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
         Assert.Equal(("u1", "amendment", "done"), (taken.Id, taken.Cause, taken.State));
         Assert.NotNull(taken.Inbox);
         Assert.False(File.Exists(run.InboxFile));
 
-        var asked = store.ReadFlowQuestions(run)!.Questions[^1];
+        var asked = store.ReadSpeltQuestions(run)!.Questions[^1];
         Assert.EndsWith(":\nin fact, only the parser", asked.ProblemShown!.Happened, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A person's words - an amendment, an idea, words given to change an answer - are in no file of the run with a secret the
+    /// configuration appoints: masked by the command that records or hands them, and by the engine for what an earlier release
+    /// left in the inbox, whether an engine runs the run or none does.
+    /// </summary>
+    /// <param name="reached">Whether other users may read the slot's file, whose key no run is given.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APersonsWords_AreMaskedInEveryRecord_WhicheverRoadTheyCome(bool reached)
+    {
+        const string Key = "a-test-value-in-a-persons-words-5152";
+        var (repository, _, runner) = await AmendedAsync();
+        using var disposed = repository;
+        var service = Service(repository.Harness, runner, keyStore: new DssHarness.Core.Secrets.AgentKeyStore(repository.Harness.FileSystem, new AgentKeyStoreTests.FixedPermissions(isPrivate: !reached, writableByOthers: false), repository.Harness.Platform));
+        Appoint(repository, Key);
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        void Masked()
+            => Assert.DoesNotContain(Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories).Where(file => !file.EndsWith(".lock", StringComparison.Ordinal)), file => ReadShared(file).Contains(Key, StringComparison.Ordinal));
+
+        // With no engine: the amendment recorded by the command, the idea by the session the answer begins.
+        Assert.Equal(HarnessExit.Success, (await service.AmendAsync(repository.Path, "r1", $"first use {Key}", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+        Assert.Equal("first use ***", Assert.Single(store.ReadFlowUpdates(run)!.Updates).Amendment);
+        _ = await service.AnswerAsync(repository.Path, "r1", null, question: null, text: $"then use {Key}", textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal("then use ***", Assert.Single(store.ReadFlowQuestions(run)!.Questions[0].Ideas!).Words);
+        Masked();
+
+        // With one: each handed through the inbox, and one an earlier release put there as it was typed.
+        var held = new TaskCompletionSource();
+        runner.Holds("warmup", held.Task);
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+        await runner.WaitStartedAsync("warmup");
+        Assert.Equal(HarnessExit.Success, (await service.AmendAsync(repository.Path, "r1", $"handed {Key}", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+        Masked();
+        Assert.Equal(HarnessExit.Success, (await service.AnswerAsync(repository.Path, "r1", null, question: null, text: $"change to {Key}", textFile: null, again: true, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+        Masked();
+        store.AddAmendmentToInbox(run, new FlowInboxAmendment(FlowInboxAmendment.NewId(), $"left there {Key}", DateTimeOffset.UtcNow, "amend-orchestrator-request"));
+        _ = await UntilAsync(() => store.ReadFlowUpdates(run)?.Updates.SingleOrDefault(update => update.Amendment == "left there ***"));
+
+        held.SetResult();
+        _ = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal(["first use ***", "handed ***", "left there ***"], store.ReadFlowUpdates(run)!.Updates.Select(update => update.Amendment));
+        Assert.Equal(["then use ***", "change to ***"], store.ReadFlowQuestions(run)!.Questions[0].Ideas!.Select(idea => idea.Words));
+        Masked();
+        Assert.DoesNotContain("as you typed them", repository.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A person's words no mask could be built for are recorded, and the command says they stand as they were typed, and why.</summary>
+    [Fact]
+    public async Task APersonsWordsNoMaskCouldBeBuiltFor_AreSaidToStandAsTyped()
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+        var slot = Appoint(repository, "a-test-value");
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = files.Untold(slot);
+        var blind = Service(
+            repository.Harness,
+            runner,
+            fileSystem: files,
+            keyStore: new DssHarness.Core.Secrets.AgentKeyStore(files, repository.Harness.FilePermissions, repository.Harness.Platform));
+
+        Assert.Equal(HarnessExit.Success, (await blind.AmendAsync(repository.Path, "r1", "only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+        Assert.Contains(
+            $"your words are kept in the run's records as you typed them, a secret among them unmasked: the key slot could not be read: {untold.Message.TrimEnd('.')}",
+            repository.Harness.StandardError.ToString() + repository.Harness.StandardOutput,
+            StringComparison.Ordinal);
+        Assert.Equal("only the parser", Assert.Single(repository.Harness.OrchestrationStore.ReadFlowUpdates(RunOf(repository))!.Updates).Amendment);
+    }
+
+    /// <summary>Puts <paramref name="key"/> in the repository's key slot, as the secret its configuration's provider appoints, and gives the slot's file.</summary>
+    internal static string Appoint(Repository repository, string key)
+    {
+        var slot = Path.Combine(repository.Path, DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative);
+        Directory.CreateDirectory(slot);
+        var file = Path.Combine(slot, "keys.env");
+        File.WriteAllText(file, $"ANTHROPIC_API_KEY={key}\n");
+        return file;
+    }
+
+    /// <summary>The text of a file another handle may hold open for writing.</summary>
+    private static string ReadShared(string file)
+    {
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (Exception gone) when (gone is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return string.Empty;
+        }
     }
 
     /// <summary>
@@ -439,7 +805,7 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.Success, changed.ExitCode);
 
-        var recorded = await UntilAsync(() => store.ReadFlowUpdates(run)?.Updates.SingleOrDefault());
+        var recorded = await UntilAsync(() => store.ReadSpeltUpdates(run)?.Updates.SingleOrDefault());
         Assert.Equal(("u1", "changedAnswer", "q1", "go", "stay"), (recorded.Id, recorded.Cause, recorded.Question, recorded.FromAnswer, recorded.ToAnswer));
         Assert.NotNull(recorded.Inbox);
         Assert.False(answering.IsCompleted);
@@ -447,7 +813,7 @@ public sealed class FlowServiceTests
         held.SetResult();
         _ = await answering.WaitAsync(Bound, Token);
 
-        Assert.Equal(["go", "stay"], store.ReadFlowQuestions(run)!.Questions[0].Answers.Select(answer => answer.Answer));
+        Assert.Equal(["go", "stay"], store.ReadSpeltQuestions(run)!.Questions[0].Answers.Select(answer => answer.Answer));
     }
 
     /// <summary>
@@ -481,20 +847,20 @@ public sealed class FlowServiceTests
 
         // The session that took it drove the update whole: the planner raised and ended, the update done, and the run
         // ended done with the request read with its amendment.
-        var update = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var update = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
         Assert.Equal(("u1", "done"), (update.Id, update.State));
         Assert.NotNull(update.Step);
         Assert.Equal("check", update.Then);
         Assert.Null(update.Why);
 
-        var steps = store.ReadFlow(run)!.Steps;
+        var steps = store.ReadSpeltFlow(run)!.Steps;
         Assert.Single(steps, step => step.Step == "planning.planupdate" && step.RaisedByUpdate == "u1");
         Assert.Equal(2, steps.Count(step => step.Step == "planning.check"));
         Assert.Contains(steps, step => step.Step == "planning.check" && step.LeftBy == "planning.planupdate");
 
         // The pause after had asked before the update was taken, and its question stands as it was filled: a step
         // that started reads the request with its amendments, and one that had asked already asks nothing again.
-        var asked = store.ReadFlowQuestions(run)!.Questions[^1];
+        var asked = store.ReadSpeltQuestions(run)!.Questions[^1];
         Assert.Equal("build the thing", asked.ProblemShown!.Happened);
     }
 
@@ -523,7 +889,7 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.Refused, before.ExitCode);
         Assert.Equal("run 'r1' has started 'after': what it built is being written down, and its plan is no longer changed. Start a run for the request once this one has ended", before.Message);
-        Assert.Empty(store.ReadFlowUpdates(run)!.Updates);
+        Assert.Empty(store.ReadSpeltUpdates(run)!.Updates);
 
         // Done: nothing left to go back to.
         _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
@@ -532,7 +898,7 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.Refused, done.ExitCode);
         Assert.Equal("run 'r1' is done; there is nothing left to go back to", done.Message);
-        Assert.Empty(store.ReadFlowUpdates(run)!.Updates);
+        Assert.Empty(store.ReadSpeltUpdates(run)!.Updates);
 
         // A definition whose amend names no input takes no amended request at all.
         var (plain, plainService, plainRunner) = await AmendedAsync(Amended.Replace("  input: request", string.Empty, StringComparison.Ordinal));
@@ -549,6 +915,58 @@ public sealed class FlowServiceTests
         // An empty amendment, and one given two ways, are usage errors.
         Assert.Equal(HarnessExit.UsageError, (await service.AmendAsync(repository.Path, "r1", "  ", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
         Assert.Equal(HarnessExit.UsageError, (await service.AmendAsync(repository.Path, "r1", "one", textFile: "two.txt", json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+    }
+
+    /// <summary>
+    /// The commands that read a run's state beside its definition refuse a record that names a step the definition does not
+    /// hold - by its place, or by the path a release up to 0.7.2 wrote - before they record anything: an amendment is weighed
+    /// against no such state, its refusal said through its one refusal end as every other of it is - its document, and its
+    /// line in the run's log - and a status is told of none. The run's report is read all the same: its notes say which
+    /// record it is, and it names no critical path. Red where the amendment's refusal is raised past the command, its line
+    /// never logged.
+    /// </summary>
+    /// <param name="earlier">Whether the record names its step by its path.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunWhoseRecordNamesNoStepOfItsDefinition_TakesNoAmendment_TellsNoStatus_AndIsReportedWithNoCriticalPath(bool earlier)
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var flow = store.ReadFlow(run)!;
+        var held = FlowScope.Of(store.ReadDefinition(run)!).All.Count.ToString(CultureInfo.InvariantCulture);
+        var ask = Assert.Single(flow.Steps);
+
+        store.WriteFlow(run, flow with { Steps = [earlier ? ask with { Step = "nowhere.ask", Place = null } : ask with { Place = int.Parse(held, CultureInfo.InvariantCulture) }] });
+
+        var why = earlier ? "names step 'nowhere.ask', and the run's definition holds none there" : $"names step {held} of the run's definition, and the definition holds {held}";
+        var said = $"'{run.StepsFile}', the record of 'ask', {why}. The run's records and its definition do not agree, and a record is never guessed at; nothing was changed.";
+        var amended = await service.AmendAsync(repository.Path, "r1", "narrow it", textFile: null, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(amended.Data))!;
+        var asked = await Assert.ThrowsAsync<HarnessException>(() => service.AskStatusAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token));
+
+        Assert.Equal((HarnessExit.Refused, said), (amended.ExitCode, amended.Message));
+        Assert.Equal((HarnessExit.Refused, said), (document["exitCode"]!.GetValue<int>(), document["summary"]!.GetValue<string>()));
+        Assert.Equal(run.LogFile("r1"), document["records"]!["log"]!.GetValue<string>());
+        Assert.Equal(HarnessExit.Refused, repository.Harness.OrchestrationLog.Read(run.LogFile("r1"))[^1].ExitCode);
+        Assert.Equal((HarnessExit.Refused, said), (asked.ExitCode, asked.Message));
+        Assert.Empty(store.ReadSpeltUpdates(run)?.Updates ?? []);
+        Assert.Null(store.ReadInbox(run));
+
+        var read = await service.ReadReportAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var report = JsonNode.Parse(read.Data[0])!["report"]!;
+
+        Assert.Equal(HarnessExit.Success, read.ExitCode);
+        Assert.Equal(
+            [$"'{run.StepsFile}', the record of 'ask', {why} - so the report names no critical path: the steps' dependencies are the definition's"],
+            report["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+        Assert.Empty(report["criticalPath"]!.AsArray());
     }
 
     /// <summary>
@@ -585,7 +1003,7 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Success, amended.ExitCode);
         Assert.Equal("handed the amendment to the engine running 'r1'", amended.Message);
         Assert.Equal("in fact, only the parser", Assert.Single(store.ReadInbox(run)!.Amendments ?? []).Text);
-        Assert.Empty(store.ReadFlowUpdates(run)?.Updates ?? []);
+        Assert.Empty(store.ReadSpeltUpdates(run)?.Updates ?? []);
     }
 
     /// <summary>
@@ -613,18 +1031,18 @@ public sealed class FlowServiceTests
         var changed = await service.AnswerAsync(repository.Path, "r1", "stay", question: null, text: null, textFile: null, again: true, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(FlowExit.Paused, changed.ExitCode);
-        var first = store.ReadFlowQuestions(run)!.Questions[0];
+        var first = store.ReadSpeltQuestions(run)!.Questions[0];
         Assert.Equal("answered", first.State);
         Assert.Equal(2, first.Answers.Count);
         Assert.Equal(("go", false), (first.Answers[0].Answer, first.Answers[0].ReplacedAt is null));
         Assert.NotNull(first.Answers[0].ReplacedAt);
         Assert.Equal(("stay", "person", "u1"), (first.Answers[^1].Answer, first.Answers[^1].By!.Who, first.Answers[^1].Update));
 
-        var update = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var update = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
         Assert.Equal(("u1", "changedAnswer", "done", "q1", "go", "stay"), (update.Id, update.Cause, update.State, update.Question, update.FromAnswer, update.ToAnswer));
 
         // The pause step that asked is visited again, done at once with the new answer.
-        var asked = store.ReadFlow(run)!.Steps.Where(step => step.Step == "ask").ToList();
+        var asked = store.ReadSpeltFlow(run)!.Steps.Where(step => step.Step == "ask").ToList();
         Assert.Equal(2, asked.Count);
         Assert.Equal(("Done", "stay"), (asked[^1].State, (string?)asked[^1].Output!["answer"]));
 
@@ -662,7 +1080,7 @@ public sealed class FlowServiceTests
         Assert.Contains(
             "the amendment handed over was taken from the inbox: it is update u1, done at once, for no plan held it yet: every step that starts reads the request with its amendments",
             resumed.Details ?? []);
-        Assert.Equal(FlowUpdateStates.Done, Assert.Single(repository.Harness.OrchestrationStore.ReadFlowUpdates(run)!.Updates).State);
+        Assert.Equal(FlowUpdateStates.Done, Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltUpdates(run)!.Updates).State);
     }
 
     /// <summary>
@@ -687,14 +1105,14 @@ public sealed class FlowServiceTests
 
         // The process ended once the update was recorded done and before the set's record held the change.
         store.WriteFlowQuestions(run, unchanged);
-        var first = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var first = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
 
         var second = await service.AnswerAsync(repository.Path, "r1", "stay", question: null, text: null, textFile: null, again: true, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(
             (HarnessExit.Refused, $"question 'q1' of run 'r1' has its answer changed already - update u1 holds the change, taken at {FlowTimeConverter.Written(first.TakenAt)}; a set is changed one time"),
             (second.ExitCode, second.Message));
-        Assert.Equal(["u1"], store.ReadFlowUpdates(run)!.Updates.Select(update => update.Id));
+        Assert.Equal(["u1"], store.ReadSpeltUpdates(run)!.Updates.Select(update => update.Id));
     }
 
     /// <summary>
@@ -734,8 +1152,8 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Refused, late.ExitCode);
         Assert.StartsWith("question q1 of run 'r1' was answered 'go' at ", late.Message, StringComparison.Ordinal);
         Assert.Contains("The answer stands. To change what the run builds, amend its request: amend-orchestrator-request r1 \"<what to change>\"", late.Message, StringComparison.Ordinal);
-        Assert.Single(store.ReadFlowQuestions(run)!.Questions[0].Answers);
-        Assert.Empty(store.ReadFlowUpdates(run)!.Updates);
+        Assert.Single(store.ReadSpeltQuestions(run)!.Questions[0].Answers);
+        Assert.Empty(store.ReadSpeltUpdates(run)!.Updates);
 
         // Where the run's plan has begun, the change is taken within its window: the update is planned by the step
         // the amend block names, and both answers are kept.
@@ -747,16 +1165,16 @@ public sealed class FlowServiceTests
         // the pause after asks, which no step answers.
         Assert.True(FlowExit.Paused == begun.ExitCode, $"{begun.ExitCode}: {begun.Message}");
 
-        var update = Assert.Single(store.ReadFlowUpdates(run)!.Updates);
+        var update = Assert.Single(store.ReadSpeltUpdates(run)!.Updates);
         Assert.Equal(("u1", "changedAnswer", "done", "q2", "go", "stay"), (update.Id, update.Cause, update.State, update.Question, update.FromAnswer, update.ToAnswer));
         Assert.NotNull(update.Step);
         Assert.Equal("check", update.Then);
 
-        var answers = store.ReadFlowQuestions(run)!.Questions[1].Answers;
+        var answers = store.ReadSpeltQuestions(run)!.Questions[1].Answers;
         Assert.Equal(2, answers.Count);
         Assert.Equal(("go", "stay", "u1"), (answers[0].Answer, answers[1].Answer, answers[1].Update));
 
-        var steps = store.ReadFlow(run)!.Steps;
+        var steps = store.ReadSpeltFlow(run)!.Steps;
         Assert.Single(steps, step => step.Step == "planning.planupdate" && step.RaisedByUpdate == "u1");
         Assert.Equal(2, steps.Count(step => step.Step == "planning.check"));
     }
@@ -813,11 +1231,11 @@ public sealed class FlowServiceTests
         var run = RunOf(repository);
         var store = repository.Harness.OrchestrationStore;
 
-        Assert.NotNull(store.ReadFlow(run));
+        Assert.NotNull(store.ReadSpeltFlow(run));
         Assert.NotNull(store.ReadWorkflowStatus(run));
         Assert.NotNull(store.ReadDefinition(run));
-        Assert.NotNull(store.ReadFlowQuestions(run));
-        Assert.NotNull(store.ReadAffectedTests(run));
+        Assert.NotNull(store.ReadSpeltQuestions(run));
+        Assert.NotNull(store.ReadAffectedTests(run, SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)));
         Assert.Null(store.ReadOwner(run));
         Assert.True(File.Exists(run.ReportFile));
         Assert.True(File.Exists(run.ReportJsonFile));
@@ -826,7 +1244,9 @@ public sealed class FlowServiceTests
             [
                 $"run: {run.Directory}",
                 $"state: {run.FlowFile}",
+                $"steps: {run.StepsFile}",
                 $"status: {run.WorkflowStatusFile}",
+                $"plan: {run.WorkflowPlanFile}",
                 $"questions: {run.QuestionsFile}",
                 $"updates: {run.UpdatesFile}",
                 $"issues: {run.PreExistingIssuesFile}",
@@ -839,6 +1259,74 @@ public sealed class FlowServiceTests
                 $"log {run.LogFile("r1")}",
             ],
             outcome.Details);
+    }
+
+    /// <summary>
+    /// A run named as the run itself names an agent runs to its end, paused and resumed on the way: its agents pass over its
+    /// name, in the session that goes on as in the one that began. The run is then deleted, the folders its steps left with no
+    /// agent's record among it, and another run starts after it. Red where a made name is the run's own
+    /// (OrchestrationRules.AgentNames), and where a folder with no record keeps the run from its deletion or another from its
+    /// start (AgentEntry.Unrecorded) - a run left paused over one among them.
+    /// </summary>
+    [Fact]
+    public async Task ARunNamedAsAnAgent_RunsToItsEnd_IsResumed_AndDeleted_AndAnotherStarts()
+    {
+        var (repository, runner) = await RepositoryAsync(
+            """
+            name: flow
+            steps:
+              - name: make
+                type: create-agent
+                agent: worker
+              - name: ask
+                type: pause
+                question: go on?
+                options: [go]
+                dependsOn: [make]
+              - name: again
+                type: create-agent
+                agent: worker
+                dependsOn: [ask]
+            """,
+            TestAdvice.Config(Workflow));
+        using var disposed = repository;
+        repository.Tree.WriteFile($".harness-config/workflows/{Workflow}/agents/worker.md", "You tidy.\n");
+        var service = Service(repository.Harness, runner);
+        var run = "a1";
+
+        // Each making leaves the agent's folder with no record in it, as one ended between the folder and its record does.
+        runner.OnStart("make", LeaveTheFolder);
+        runner.OnStart("again", LeaveTheFolder);
+
+        var paused = await service.RunAsync(repository.Path, Workflow, run, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(paused.ExitCode == FlowExit.Paused, paused.Message);
+        var resumed = await service.AnswerAsync(repository.Path, "a1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(resumed.ExitCode == HarnessExit.Success, resumed.Message);
+        Assert.Equal(["a2", "a3"], runner.Asked.Select(run => run.Made?.Name));
+
+        var agents = repository.Harness.OrchestrationStore.Agents(RunOf(repository, "a1"));
+        Assert.Equal([("a2", true), ("a3", true)], agents.Select(agent => (agent.Name, agent.Unrecorded)));
+
+        var deleted = await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "a1", deleteEvidence: true, Token);
+        Assert.True(deleted.Succeeded, deleted.Message);
+        Assert.Contains("and 2 agent folder(s) with no record of an agent: 'a2', 'a3'", deleted.Details!);
+
+        run = "a2";
+        var other = await service.RunAsync(repository.Path, Workflow, run, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(other.ExitCode == FlowExit.Paused, other.Message);
+        Assert.Equal("a1", runner.Asked[^1].Made?.Name);
+
+        // Paused over a folder with no agent's record: another run starts beside it all the same, and it is deleted as it stands.
+        Assert.True(Assert.Single(repository.Harness.OrchestrationStore.Agents(RunOf(repository, "a2"))).Unrecorded);
+        run = "r3";
+        var beside = await service.RunAsync(repository.Path, Workflow, run, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(beside.ExitCode == FlowExit.Paused, beside.Message);
+        var ended = await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "a2", deleteEvidence: true, Token);
+        Assert.True(ended.Succeeded, ended.Message);
+        Assert.Contains("and 1 agent folder(s) with no record of an agent: 'a1'", ended.Details!);
+
+        void LeaveTheFolder()
+            => OrchestrationKit.Write(RunOf(repository, run).AgentDirectory(runner.Asked[^1].Made!.Name), "work/notes.txt", "left\n");
     }
 
     /// <summary>
@@ -903,7 +1391,7 @@ public sealed class FlowServiceTests
         var outcome = await session.WaitAsync(Bound, Token);
 
         Assert.True(outcome.ExitCode == HarnessExit.Success, outcome.Message);
-        Assert.Equal(new FlowMadeAgent("a1", "glm-5.3"), runner.Asked.Single(run => run.Instance == "make").Made);
+        Assert.Equal(new FlowMadeAgent("a1", "glm-5.3"), runner.Asked.Single(run => run.Spelling == "make").Made);
         Assert.Equal(["make", "tidy", "map"], runner.Started);
         Assert.False(mappedWhileHeld, "the step that reads the agent's tree started while the writing run held it");
     }
@@ -946,7 +1434,7 @@ public sealed class FlowServiceTests
         var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(RunOf(repository))!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(RunOf(repository))!;
         Assert.Equal(head, flow.StartCommit);
         Assert.Equal("feature", flow.Branch);
     }
@@ -1244,31 +1732,30 @@ public sealed class FlowServiceTests
         var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
 
         Assert.True(outcome.Quiet);
-        Assert.Equal(["exitCode", "summary", "session", "run", "status", "questions", "answered", "passedOver", "handoffs", "leftForAPerson", "spent", "records", "named"], document.Select(member => member.Key));
+        Assert.Equal(["exitCode", "summary", "session", "run", "status", "blocking", "critical", "questions", "answered", "passedOver", "handoffs", "leftForAPerson", "spent", "records", "named"], document.Select(member => member.Key));
         Assert.Equal(0, document["exitCode"]!.GetValue<int>());
         Assert.Equal("done", document["summary"]!.GetValue<string>());
         Assert.Equal("r1", document["run"]!.GetValue<string>());
         Assert.Equal("Done", document["status"]!.GetValue<string>());
+        Assert.Empty(document["blocking"]!.AsArray());
+        Assert.Empty(document["critical"]!.AsArray());
         Assert.Equal(0d, document["spent"]!["usd"]!.GetValue<double>());
         Assert.Equal(
-            ["run", "state", "status", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds", "log"],
+            ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds", "log"],
             document["records"]!.AsObject().Select(member => member.Key));
         Assert.Equal(run.FlowFile, document["records"]!["state"]!.GetValue<string>());
         Assert.Equal(run.LogFile("r1"), document["records"]!["log"]!.GetValue<string>());
     }
 
     /// <summary>
-    /// Every verb over a run made sweeps what a killed engine's steps left running before it reads anything else of the
-    /// run, its own name on what the sweep says: here a record that does not read as one, said and left as it is - and said
-    /// once, however many times the verb sweeps: a resume and an answer sweep again at their claim of the run.
+    /// A verb over a run made sweeps what a killed engine's steps left running once every refusal it gives has passed, its
+    /// own name on what the sweep says: here a record that does not read as one, said and left as it is - a resume at its
+    /// claim of the run, list-orchestrator once the run it lists is read.
     /// </summary>
     [Theory]
     [InlineData(FlowService.ResumeCommand)]
-    [InlineData(FlowService.AnswerCommand)]
-    [InlineData(FlowService.PauseCommand)]
-    [InlineData(FlowService.StopCommand)]
     [InlineData("list-orchestrator")]
-    public async Task EveryVerbOverARun_SweepsWhatAKilledEnginesStepsLeft_First(string command)
+    public async Task AVerbOverARun_SweepsWhatAKilledEnginesStepsLeft_OnceItsRefusalsHavePassed(string command)
     {
         var (repository, service, runner) = await ServiceAsync();
         using var disposed = repository;
@@ -1285,10 +1772,7 @@ public sealed class FlowServiceTests
         _ = command switch
         {
             FlowService.ResumeCommand => await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token),
-            FlowService.AnswerCommand => await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token),
-            FlowService.PauseCommand => await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token),
-            FlowService.StopCommand => await service.StopAsync(repository.Path, "r1", now: false, json: false, Token).WaitAsync(Bound, Token),
-            _ => await service.QuestionsAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token),
+            _ => await repository.Harness.OrchestratorService.ListAsync(repository.Path, "r1", steps: false, questions: true, json: false, Token).WaitAsync(Bound, Token),
         };
 
         var warning = $"{command}: WARN - '{record}' is the record of a step's child's session or process group, and does not read as one: "
@@ -1298,6 +1782,386 @@ public sealed class FlowServiceTests
             [warning],
             repository.Harness.StandardError.ToString().Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Contains($"'{record}'", StringComparison.Ordinal)));
         Assert.True(File.Exists(record));
+    }
+
+    /// <summary>
+    /// A run verb sweeps by the one entry order - once every refusal it gives has passed, right before what it hands or asks
+    /// is written, a resume at its claim once what stop.json asks and the run's state have read - so a refused one ends
+    /// nothing and removes no record, as its "Nothing was changed." says: a resume over a live engine, a changed definition
+    /// or a stop.json that does not read; an answer with no question open or no set to change; an amendment the definition
+    /// takes none of; a pause and a stop with no engine to ask. The step's record a sweep would have said and left is
+    /// neither said nor touched. Red where a run verb sweeps as it begins (FlowService.LoadAsync), or a claim before its
+    /// reads (FlowRunOwner.Claim).
+    /// </summary>
+    /// <param name="refusing">The command and what refuses it.</param>
+    [Theory]
+    [InlineData("resume, a live engine")]
+    [InlineData("resume, a changed definition")]
+    [InlineData("resume, a stop.json that does not read")]
+    [InlineData("answer, no open question")]
+    [InlineData("answer, no set to change")]
+    [InlineData("amend, no input")]
+    [InlineData("pause, no engine")]
+    [InlineData("stop, no engine")]
+    public async Task ARunVerbRefused_SweepsNothing_AsItsNothingWasChangedSays(string refusing)
+    {
+        var (repository, service, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var identity = repository.Harness.Identity;
+        var record = OrchestratorLayout.ChildFile(run.StepDirectory("one"), 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, kept);
+
+        switch (refusing)
+        {
+            case "resume, a live engine":
+                repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+                break;
+
+            case "resume, a changed definition":
+                repository.Tree.WriteFile($".harness-config/workflows/{Workflow}/{Workflow}.yml", TestAdvice.Named("""
+                    name: flow
+                    steps:
+                      - name: one
+                        type: orient
+                      - name: two
+                        type: orient
+                        dependsOn: [one]
+                      - name: added
+                        type: orient
+                    """));
+                break;
+
+            case "resume, a stop.json that does not read":
+                File.WriteAllText(run.StopFile, "{ not a request");
+                break;
+        }
+
+        var outcome = refusing switch
+        {
+            "answer, no open question" => await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token),
+            "answer, no set to change" => await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: true, json: false, cancellationToken: Token),
+            "amend, no input" => await service.AmendAsync(repository.Path, "r1", "narrow it", textFile: null, json: false, cancellationToken: Token),
+            "pause, no engine" => await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token),
+            "stop, no engine" => await service.StopAsync(repository.Path, "r1", now: false, json: false, Token),
+            _ => await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token),
+        };
+
+        Assert.Equal(
+            (HarnessExit.Refused, refusing switch
+            {
+                "resume, a live engine" => $"run 'r1' is owned by a live engine ({new FlowRunOwner(repository.Harness.OrchestrationStore, identity).Named(repository.Harness.OrchestrationStore.ReadOwner(run)!)}); "
+                    + "stop-orchestrator r1 ends it, or wait for the engine to leave it. Nothing was changed.",
+                "resume, a changed definition" => "workflow 'flow', as the repository's config declares it now, has changed since run 'r1' began, and a run goes on only under the definition it began with; "
+                    + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed.",
+                "resume, a stop.json that does not read" => FlowStopAsked.NotTaken("r1", run.StopFile, Assert.Throws<HarnessException>(() => repository.Harness.OrchestrationStore.ReadStopFile(run)).Message),
+                "answer, no open question" => "run 'r1' holds no open question",
+                "answer, no set to change" => FlowAnswerRules.NoSetToChange("r1"),
+                "amend, no input" => "orchestrator 'flow' takes no amended request: its amend names no input",
+                "pause, no engine" => "run 'r1' is not being run by an engine: there is nothing to pause",
+                _ => "run 'r1' is not being run by an engine: there is nothing to stop",
+            }),
+            (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(repository.Harness.StandardError.ToString().Split('\n'), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+    }
+
+    /// <summary>
+    /// A run verb whose first write reads what it writes over sweeps inside that write's section once the read has passed
+    /// (OrchestrationStore.AskStopFile, AddToInbox, AddAmendmentToInbox, AddUpdate), as a session's claim does - so one that
+    /// read refuses ends nothing and removes no record, as its "nothing was asked" or "nothing was handed over" says: with a
+    /// live engine, a pause and a stop over a stop.json that does not read, and over a state that does not read - read after
+    /// stop.json, still before the sweep - an answer and an amendment over an inbox that does not read. The step's record a
+    /// sweep would have said and left is neither said nor touched. Red where a run verb sweeps before its write's read
+    /// (FlowService.Swept called ahead of the store's door), or the ask sweeps between its two reads; each door's own order is held by
+    /// OrchestrationStoreTests.ADoorRefusedByItsOwnRead_TakesNothing_AndATakingDoorTakesOnce, an amendment recorded where no
+    /// engine runs among them, whose updates the command reads before its door.
+    /// </summary>
+    /// <param name="refusing">The command and what refuses it.</param>
+    [Theory]
+    [InlineData("pause, a stop.json that does not read")]
+    [InlineData("stop, a stop.json that does not read")]
+    [InlineData("pause, a state that does not read")]
+    [InlineData("stop, a state that does not read")]
+    [InlineData("answer, an inbox that does not read")]
+    [InlineData("amend, an inbox that does not read")]
+    public async Task ARunVerbRefusedByItsWritesOwnRead_SweepsNothing_AsItsNothingWasChangedSays(string refusing)
+    {
+        var amends = refusing.StartsWith("amend", StringComparison.Ordinal);
+        Repository repository;
+        SteppedRunner runner;
+
+        if (amends)
+        {
+            (repository, var service, runner) = await AmendedAsync();
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+        else
+        {
+            (repository, runner) = await RepositoryAsync(HoldingFlow);
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var asking = Service(repository.Harness, runner, identity: engines);
+        var record = OrchestratorLayout.ChildFile(run.StepDirectory("holding"), 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, kept);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        Func<HarnessException> unread;
+
+        switch (refusing)
+        {
+            case "pause, a stop.json that does not read" or "stop, a stop.json that does not read":
+                File.WriteAllText(run.StopFile, "{ not a request");
+                unread = () => Assert.Throws<HarnessException>(() => store.ReadStopFile(run));
+                break;
+
+            case "pause, a state that does not read" or "stop, a state that does not read":
+                File.WriteAllText(run.FlowFile, "{ not a state");
+                unread = () => Assert.Throws<HarnessException>(() => store.ReadFlow(run));
+                break;
+
+            default:
+                File.WriteAllText(run.InboxFile, "{ not an inbox");
+                unread = () => Assert.Throws<HarnessException>(() => store.ReadInbox(run));
+                break;
+        }
+
+        var verb = refusing[..refusing.IndexOf(',', StringComparison.Ordinal)];
+        var outcome = await (verb switch
+        {
+            "pause" => asking.PauseAsync(repository.Path, "r1", all: false, json: false, Token),
+            "stop" => asking.StopAsync(repository.Path, "r1", now: false, json: false, Token),
+            "answer" => asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token),
+            _ => asking.AmendAsync(repository.Path, "r1", "narrow it", textFile: null, json: false, cancellationToken: Token),
+        }).WaitAsync(Bound, Token);
+
+        var nothing = verb switch
+        {
+            "pause" => "nothing was asked to pause",
+            "stop" => "nothing was asked to stop",
+            _ => "nothing was handed over",
+        };
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.InOtherWords(unread(), why => $"run 'r1': {nothing}: {why}").Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(repository.Harness.StandardError.ToString().Split('\n'), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+    }
+
+    /// <summary>
+    /// A sweep that fails inside a run verb's write - a step's children/ that cannot be listed, met before anything is ended
+    /// - is answered in the verb's own shape and code, as a failure of that write's own read is: a pause and an answer to a
+    /// live engine say nothing was asked or handed over, in the failure's words and its code (16), and nothing is written -
+    /// no request asked in stop.json, no answer in the inbox. Red where the sweep's failure is raised past the verb, or
+    /// answered in another code (FlowService.Ask, HandOver).
+    /// </summary>
+    /// <param name="verb">The verb.</param>
+    [Theory]
+    [InlineData("pause")]
+    [InlineData("answer")]
+    public async Task ASweepFailingInsideARunVerbsWrite_IsAnsweredInTheVerbsShapeAndCode(string verb)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        const string Why = "the step's children cannot be listed";
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var children = OrchestratorLayout.ChildrenDirectory(run.StepDirectory("holding"));
+
+        Directory.CreateDirectory(children);
+        var sweeping = new ChildSessions(
+            new UnlistableDirectory(repository.Harness.FileSystem, children, () => new IOException(Why)),
+            repository.Harness.Identity,
+            new LeftSessions(repository.Harness.Platform, new ChildSessionsTests.WithheldTable()),
+            repository.Harness.Output,
+            new EndedChildSessions());
+        var asking = Service(repository.Harness, runner, identity: engines, children: sweeping);
+        var (stopBefore, inboxBefore) = (File.Exists(run.StopFile), File.Exists(run.InboxFile));
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var outcome = await (verb == "pause"
+            ? asking.PauseAsync(repository.Path, "r1", all: false, json: false, Token)
+            : asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token)).WaitAsync(Bound, Token);
+        var said = KnownCauses.InOtherWords(new IOException(Why), why => $"run 'r1': {(verb == "pause" ? "nothing was asked to pause" : "nothing was handed over")}: {why}");
+
+        Assert.Equal((HarnessExit.FileFailed, HarnessExit.FileFailed, said.Message), (said.ExitCode, outcome.ExitCode, outcome.Message));
+        Assert.Equal((stopBefore, inboxBefore), (File.Exists(run.StopFile), File.Exists(run.InboxFile)));
+    }
+
+    /// <summary>
+    /// A run verb that passes every refusal it gives and writes sweeps once, inside the section of the store's door that
+    /// writes what it hands or asks, its own name on what the sweep says: here a record that does not read as one, said
+    /// once and left as it is - a pause and a stop asked of a live engine, an answer and a changed answer handed to one, an
+    /// amendment handed to one, and an amendment recorded where no engine runs. Red where any of them leaves its sweep out
+    /// (FlowService.Swept handed to OrchestrationStore.AskStopFile, AddToInbox, AddAmendmentToInbox or AddUpdate).
+    /// </summary>
+    /// <param name="verb">The verb and what it writes.</param>
+    [Theory]
+    [InlineData("pause")]
+    [InlineData("stop")]
+    [InlineData("answer")]
+    [InlineData("answer --again")]
+    [InlineData("amend, a live engine")]
+    [InlineData("amend, no engine")]
+    public async Task ARunVerbThatWrites_SweepsOnce_InsideItsWritesSection(string verb)
+    {
+        var (command, recordOf, outcome, said, kept) = verb switch
+        {
+            "pause" or "stop" => await AskedAsync(),
+            "answer" => await AnsweredAsync(),
+            "amend, no engine" => await RecordedAsync(),
+            _ => await HandedToAnEngineAsync(),
+        };
+
+        var warning = $"{command}: WARN - '{recordOf}' is the record of a step's child's session or process group, and does not read as one: "
+            + "its session is 0, and a session is a process's id. It was left as it is, and nothing it names was ended.";
+
+        // A pause or a stop answers by what became of its request once the engine went; every other verb's write is its answer.
+        Assert.True(outcome is null || outcome.ExitCode == HarnessExit.Success, outcome?.Message);
+        Assert.Equal([warning], said);
+        Assert.True(kept, $"the record at '{recordOf}' went");
+
+        static string Record(OrchestratorLayout run, string step)
+        {
+            var record = OrchestratorLayout.ChildFile(run.StepDirectory(step), 7);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+            File.WriteAllText(record, """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""");
+            return record;
+        }
+
+        // What was said of the record, and whether it is still there: read before the repository goes.
+        static (string[] Said, bool Kept) Seen(Repository repository, string record)
+            => (repository.Harness.StandardError.ToString().Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Contains($"'{record}'", StringComparison.Ordinal)).ToArray(), File.Exists(record));
+
+        // A pause or a stop of a live engine, which goes once the request is asked: its wait ends there.
+        async Task<(string, string, CommandOutcome?, string[], bool)> AskedAsync()
+        {
+            var (repository, finished, runner) = await ServiceAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var engines = new Engines(repository.Harness.Identity);
+            var files = new Signalling(repository.Harness.FileSystem);
+            var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+            repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+            var record = Record(run, "one");
+
+            var asking = verb == "pause"
+                ? service.PauseAsync(repository.Path, "r1", all: false, json: false, Token)
+                : service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+            await files.Written(run.StopFile).WaitAsync(Bound, Token);
+            engines.Alive = false;
+            _ = await asking.WaitAsync(Bound, Token);
+
+            var (said, kept) = Seen(repository, record);
+
+            return (verb == "pause" ? FlowService.PauseCommand : FlowService.StopCommand, record, null, said, kept);
+        }
+
+        // An answer handed to a live engine, which takes it.
+        async Task<(string, string, CommandOutcome?, string[], bool)> AnsweredAsync()
+        {
+            var (repository, runner) = await RepositoryAsync(HoldingFlow);
+            using var disposed = repository;
+            var files = new Signalling(repository.Harness.FileSystem);
+            var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var store = repository.Harness.OrchestrationStore;
+            var identity = repository.Harness.Identity;
+
+            store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+            var record = Record(run, "holding");
+
+            var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+            await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+            var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+
+            Engine(store, run, answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)));
+
+            var answered = await answering.WaitAsync(Bound, Token);
+            var (said, kept) = Seen(repository, record);
+
+            return (FlowService.AnswerCommand, record, answered, said, kept);
+        }
+
+        // An amendment recorded where no engine runs the run: a plan update, queued.
+        async Task<(string, string, CommandOutcome?, string[], bool)> RecordedAsync()
+        {
+            var (repository, service, runner) = await AmendedAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var record = Record(RunOf(repository), "ask");
+            var amended = await service.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var (said, kept) = Seen(repository, record);
+
+            return (FlowService.AmendCommand, record, amended, said, kept);
+        }
+
+        // A changed answer or an amendment handed to the engine this test's own answer drives, while its step runs.
+        async Task<(string, string, CommandOutcome?, string[], bool)> HandedToAnEngineAsync()
+        {
+            var (repository, service, runner) = await AmendedAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var held = new TaskCompletionSource();
+            runner.Holds("warmup", held.Task);
+            var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+            await runner.WaitStartedAsync("warmup");
+
+            // Written once the engine runs: its own claim swept before.
+            var record = Record(RunOf(repository), "ask");
+            var handed = verb == "answer --again"
+                ? await service.AnswerAsync(repository.Path, "r1", "stay", question: null, text: null, textFile: null, again: true, json: false, cancellationToken: Token).WaitAsync(Bound, Token)
+                : await service.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+            var (said, kept) = Seen(repository, record);
+
+            held.SetResult();
+            _ = await answering.WaitAsync(Bound, Token);
+
+            return (verb == "answer --again" ? FlowService.AnswerCommand : FlowService.AmendCommand, record, handed, said, kept);
+        }
     }
 
     /// <summary>A definition that does not hold is refused (13) before anything of a run is made.</summary>
@@ -1493,7 +2357,7 @@ public sealed class FlowServiceTests
         Assert.False(Directory.Exists(RunOf(repository).Directory));
     }
 
-    /// <summary>A session that leaves a question open exits 1, names the way to answer it, and holds the question in questions.json.</summary>
+    /// <summary>A session that leaves a question open exits 1, names the way to answer it, and holds the question in questions.jsonl.</summary>
     [Fact]
     public async Task ASessionThatLeavesAQuestionOpen_ExitsOne_AndNamesTheWayToAnswerIt()
     {
@@ -1512,7 +2376,7 @@ public sealed class FlowServiceTests
         Assert.Equal(FlowExit.Paused, outcome.ExitCode);
         Assert.Contains(outcome.Details ?? [], line => line.EndsWith("answer with answer-orchestrator r1 <answer> --question q1", StringComparison.Ordinal));
 
-        var questions = repository.Harness.OrchestrationStore.ReadFlowQuestions(RunOf(repository));
+        var questions = repository.Harness.OrchestrationStore.ReadSpeltQuestions(RunOf(repository));
 
         Assert.NotNull(questions);
         var asked = Assert.Single(questions.Questions);
@@ -1520,7 +2384,7 @@ public sealed class FlowServiceTests
         Assert.Equal("open", asked.State);
         Assert.Equal("pause", asked.Kind);
         Assert.Equal("what now?", asked.ProblemShown!.Happened);
-        Assert.Equal(["stay", "go", "abort"], asked.Options.Select(option => option.Answer));
+        Assert.Equal(["stay", "go", "abort", "idea"], asked.Options.Select(option => option.Answer));
     }
 
     /// <summary>
@@ -1560,9 +2424,9 @@ public sealed class FlowServiceTests
 
         var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
         var run = RunOf(repository);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
         var status = repository.Harness.OrchestrationStore.ReadWorkflowStatus(run)!;
-        var (events, torn) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, torn) = SpeltRun.ReadEvents(run);
 
         Assert.Equal((FlowExit.Paused, "paused; waiting on q1"), (outcome.ExitCode, outcome.Message));
 
@@ -1582,7 +2446,9 @@ public sealed class FlowServiceTests
 
     /// <summary>
     /// What a session's end exits with: 0 done; 21 failed where every failure that ended it is one the retry table runs
-    /// again, else 20; 1 where a question waits - the budget's own pause among them; 130 a safe pause or a stop.
+    /// again, else 20; 1 where a question waits - the budget's own pause among them; 130 a safe pause or a stop. The same of
+    /// a run an earlier release began, whose records name a step by its spelling, and of one this build began, whose records
+    /// name it by its key: the session's end says each failure by its spelling in both.
     /// </summary>
     [Theory]
     [InlineData(FlowRunStatus.Done, null, null, HarnessExit.Success)]
@@ -1598,11 +2464,20 @@ public sealed class FlowServiceTests
     [InlineData(FlowRunStatus.Stopped, null, null, HarnessExit.Cancelled)]
     public void ASessionsEndExitsWithItsCode(FlowRunStatus status, int? exit, string? pause, int expected, string? cause = null)
     {
-        var failed = exit is null ? Array.Empty<string>() : ["one"];
+        var failed = exit is null ? Array.Empty<string>() : ["items[0].one"];
         var end = new FlowSessionEnd(status, [], failed, [], "ended", pause is null ? null : new FlowPauseState(pause, false, DateTimeOffset.UnixEpoch));
-        var flow = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), status.ToString(), new FlowBudgetRecord(0, 0, 0), 0, [new FlowStepRecord("one", "one", false, "Failed", 1, 1, [], [], "build", Exit: exit, Cause: cause)], [], DateTimeOffset.UnixEpoch);
+        var flow = new FlowFile(
+            1, "r1", "flow", "digest", new Dictionary<string, string>(), status.ToString(), new FlowBudgetRecord(0, 0, 0), 0,
+            [
+                new FlowStepRecord("items", "items", true, "Failed", 1, 1, [], []),
+                new FlowStepRecord("items[0]", "items", true, "Failed", 1, 1, [], []),
+                new FlowStepRecord("items[0].one", "items.one", false, "Failed", 1, 1, [], [], "build", Exit: exit, Cause: cause),
+            ],
+            [],
+            DateTimeOffset.UnixEpoch);
 
         Assert.Equal(expected, FlowService.ExitOf(end, flow));
+        Assert.Equal(expected, FlowService.ExitOf(end, SpeltRun.Keyed(flow, flow)));
     }
 
     /// <summary>A failure that ended a run is incomplete only where every one is: one failure the retry table does not run again beside an incomplete one is a failure (20).</summary>
@@ -1638,12 +2513,154 @@ public sealed class FlowServiceTests
         var wrong = await service.AnswerAsync(repository.Path, "r1", "nope", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
 
         Assert.Equal(HarnessExit.UsageError, wrong.ExitCode);
-        Assert.Equal("'nope' is not one of the answers 'q1' takes: stay, go, abort", wrong.Message);
+        Assert.Equal("'nope' is not one of the answers 'q1' takes: stay, go, abort, idea", wrong.Message);
 
         var text = await service.AnswerAsync(repository.Path, "r1", "stay", question: null, text: "a text nobody takes", textFile: null, again: false, json: false, cancellationToken: Token);
 
         Assert.Equal(HarnessExit.UsageError, text.ExitCode);
         Assert.Equal("'stay' is an answer 'q1' takes with no text; give none", text.Message);
+    }
+
+    /// <summary>
+    /// A person who gives no answer is told both ways to give one, with nothing of the run touched; and a text given with no
+    /// answer word is their own idea, held with the question in their words and weighed by the session that takes it - here
+    /// by an advisor that says nothing, so the question stays open, saying so.
+    /// </summary>
+    [Fact]
+    public async Task ATextWithNoAnswer_IsThePersonsOwnIdea_AndNeitherIsAUsageError()
+    {
+        var (repository, service, _) = await ServiceAsync("""
+            name: flow
+            steps:
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+            """);
+        using var disposed = repository;
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var store = repository.Harness.OrchestrationStore;
+        var before = Assert.Single(store.ReadSpeltQuestions(RunOf(repository))!.Questions);
+
+        var nothing = await service.AnswerAsync(repository.Path, "r1", given: null, question: null, text: " ", textFile: null, again: false, json: false, cancellationToken: Token);
+
+        Assert.Equal(HarnessExit.UsageError, nothing.ExitCode);
+        Assert.Equal("nothing was answered: give one of the question's answers, or your own idea with --text or --text-file", nothing.Message);
+        Assert.Null(Assert.Single(store.ReadSpeltQuestions(RunOf(repository))!.Questions).Ideas);
+
+        var idea = await service.AnswerAsync(repository.Path, "r1", given: null, question: null, text: "go, but only by the north door", textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(FlowExit.Paused, idea.ExitCode);
+        var asked = Assert.Single(store.ReadSpeltQuestions(RunOf(repository))!.Questions);
+        Assert.Equal(("q1", "open"), (asked.Id, asked.State));
+        Assert.Empty(asked.Answers);
+        Assert.Equal(before.Recommendation, asked.Recommendation);
+        var held = Assert.Single(asked.Ideas!);
+        Assert.Equal(("go, but only by the north door", FlowIdea.NotWeighed, "answer-orchestrator"), (held.Words, held.State, held.Through));
+    }
+
+    /// <summary>
+    /// A question a run of 0.7.2 was left open on is answered as one of this release is: by this release's words, which the
+    /// command, the engine and every document read alike, and in the person's own; the word that release took is refused, the
+    /// answers there are named, and nothing is answered.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="old">The word 0.7.2 took; null where it is taken still.</param>
+    /// <param name="offered">The answers there are now, as a refusal names them.</param>
+    /// <param name="given">The answer given; null for the person's own words.</param>
+    [Theory]
+    [InlineData("runBudget", "more", "yes, no, idea", "yes")]
+    [InlineData("runBudget", "more", "yes, no, idea", null)]
+    [InlineData("openAgents", "stay", "yes, no, abort, idea", "no")]
+    [InlineData("openAgents", "retry", "yes, no, abort, idea", null)]
+    [InlineData("ask", "answer", "decide, abort, idea", null)]
+    [InlineData("turnLimit", null, "", "retry")]
+    [InlineData("turnLimit", null, "", null)]
+    public async Task AQuestionARunOf072WasLeftOn_IsAnsweredInTheWordsOfThisRelease(string kind, string? old, string offered, string? given)
+    {
+        const string Words = "start it over";
+        var (repository, service, runner) = await AmendedAsync("""
+            name: flow
+            budget:
+              usd: 50
+              reservePercent: 10
+            steps:
+              - name: plan
+                type: orient
+              - name: round
+                dependsOn: [plan]
+                steps:
+                  - name: make
+                    type: create-agent
+                    agent: planner
+                  - name: think
+                    type: reason
+                    agent: planner
+                    ask: true
+                    prompt: update.md
+                    outputs: update.json
+                    dependsOn: [make]
+                  - name: fix
+                    type: orient
+                    on: {step: think, outcome: failure, codes: [20]}
+                    then: plan
+            """);
+        using var disposed = repository;
+
+        switch (kind)
+        {
+            case "runBudget":
+                runner.OnStart("think", () => runner.Asked[^1].Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10)));
+                break;
+            case "openAgents":
+                runner.On("make", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["agent"] = "a1" }));
+                runner.On("think", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it failed"));
+                break;
+            case "ask":
+                runner.On("think", FlowStepResult.Asking(new FlowQuestion(FlowQuestions.RunsOwn, "ask", "think", "the agent asked", FlowQuestions.OptionsOf("ask", step: null))
+                {
+                    AgentQuestions = [new DssHarness.Core.Agents.AgentQuestion("which way?", "two ways stand", "the map", "the route", ["the left one", "the right one"], "the left one", "it is shorter")],
+                }));
+                break;
+            default:
+                runner.On("think", FlowStepResult.AtLimit("turns", "12 turns"));
+                break;
+        }
+
+        var paused = await service.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(paused.ExitCode == FlowExit.Paused, string.Join('\n', [paused.Message, .. paused.Details ?? []]));
+        var (run, store) = (RunOf(repository), repository.Harness.OrchestrationStore);
+        var asked = Assert.Single(store.ReadFlowQuestions(run)!.Questions);
+        Assert.Equal((kind, "open"), (asked.Kind, asked.State));
+        var document = EarlierRelease.QuestionsOf072(run.QuestionsFile, store.ReadFlowQuestions(run)!);
+        var was = await File.ReadAllTextAsync(document, Token);
+        runner.OnStart("think", () => { });
+        runner.On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+        if (old is not null)
+        {
+            var refused = await service.AnswerAsync(repository.Path, "r1", old, question: null, text: old == "answer" ? Words : null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+            Assert.Equal((HarnessExit.UsageError, $"'{old}' is not one of the answers 'q1' takes: {offered}"), (refused.ExitCode, refused.Message));
+            Assert.Equal(was, await File.ReadAllTextAsync(document, Token));
+        }
+
+        var answered = await service.AnswerAsync(repository.Path, "r1", given, question: null, text: given is null ? Words : null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var after = store.ReadFlowQuestions(run)!.Questions[0];
+
+        // The advisor here says nothing: words no advisor weighs leave the question open, save an agent's, which is handed them.
+        Assert.Equal(given is null && kind != "ask" ? FlowExit.Paused : HarnessExit.Success, answered.ExitCode);
+        Assert.Equal(given is null && kind != "ask" ? "open" : "answered", after.State);
+
+        if (given is null)
+        {
+            Assert.Equal(Words, Assert.Single(after.Ideas!).Words);
+        }
+        else
+        {
+            Assert.Equal(given, Assert.Single(after.Answers).Shown);
+        }
     }
 
     /// <summary>
@@ -1669,9 +2686,8 @@ public sealed class FlowServiceTests
 
         // The questions as a crash while the advisor ran leaves them: the recommendation marked sought.
         var run = RunOf(repository);
-        var file = JsonNode.Parse(File.ReadAllText(run.QuestionsFile))!;
-        file["questions"]![0]!["recommendation"] = new JsonObject { ["state"] = "sought", ["why"] = "a recommendation is being sought from the advisor" };
-        File.WriteAllText(run.QuestionsFile, file.ToJsonString());
+        var crashed = repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!;
+        repository.Harness.OrchestrationStore.WriteFlowQuestions(run, crashed with { Questions = [crashed.Questions[0] with { Recommendation = new FlowRecommendation("sought", Why: "a recommendation is being sought from the advisor") }] });
         var questionsBefore = File.ReadAllText(run.QuestionsFile);
         var flowBefore = File.ReadAllText(run.FlowFile);
 
@@ -1692,10 +2708,10 @@ public sealed class FlowServiceTests
         Assert.Equal([("log", run.LogFile("r1"))], document["records"]!.AsObject().Select(record => (record.Key, record.Value!.GetValue<string>())));
 
         var aborted = await service.AnswerAsync(repository.Path, "r1", "abort", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var question = Assert.Single(repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!.Questions);
+        var question = Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Questions);
 
         Assert.Equal(("abort", "person", "answer-orchestrator"), (question.Answers.Single().Answer, question.Answers.Single().By!.Who, question.Answers.Single().By!.Through));
-        Assert.Equal("Stopped", repository.Harness.OrchestrationStore.ReadFlow(run)!.Status);
+        Assert.Equal("Stopped", repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Status);
         Assert.Equal(HarnessExit.Cancelled, aborted.ExitCode);
     }
 
@@ -1737,7 +2753,7 @@ public sealed class FlowServiceTests
 
         // The session's line names the same, and its own records say the stop it ended with.
         Assert.Contains(left, aborted.Details ?? []);
-        Assert.NotNull(store.ReadFlow(run)!.StoppingSince);
+        Assert.NotNull(store.ReadSpeltFlow(run)!.StoppingSince);
     }
 
     /// <summary>
@@ -1838,7 +2854,7 @@ public sealed class FlowServiceTests
         """;
 
     /// <summary>What the step said for an open question <c>q1</c> is next - in the report, then in the status - and the status's own first line, read as they read the run's records now.</summary>
-    private static async Task<(string Report, string Status, string Header)> NextStepOfQ1Async(FlowService service, Repository repository)
+    private static async Task<(string Report, string Status, string Header)> NextStepOfQ1Async(HeldFlowService service, Repository repository)
     {
         var read = await service.ReadReportAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
         var left = JsonNode.Parse(Assert.Single(read.Data))!["report"]!["leftForAPerson"]!.AsArray().Select(line => line!.GetValue<string>()).Single(line => line.StartsWith("question q1 ", StringComparison.Ordinal));
@@ -1894,7 +2910,7 @@ public sealed class FlowServiceTests
         });
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var answered = store.ReadFlowQuestions(run)!;
+        var answered = store.ReadSpeltQuestions(run)!;
         var q1 = answered.Of("q1")!;
 
         Assert.Equal(identity.CurrentId, owner);
@@ -1951,7 +2967,7 @@ public sealed class FlowServiceTests
         });
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var answered = store.ReadFlowQuestions(run)!;
+        var answered = store.ReadSpeltQuestions(run)!;
         var q1 = answered.Of("q1")!;
         var starting = $"; its engine (process {identity.CurrentId.ToString(CultureInfo.InvariantCulture)}) is starting";
 
@@ -1970,7 +2986,7 @@ public sealed class FlowServiceTests
         Assert.Equal(["after"], runner.Started);
 
         // The session's own writes say what its engine did, the past session's stop and pause gone with them.
-        var flow = store.ReadFlow(run)!;
+        var flow = store.ReadSpeltFlow(run)!;
         Assert.Equal(((DateTimeOffset?)null, (FlowPauseRecord?)null), (flow.StoppingSince, flow.Pause));
     }
 
@@ -2022,8 +3038,8 @@ public sealed class FlowServiceTests
 
         files.AfterLookingAt(run.InboxFile, () =>
         {
-            store.WriteStopFile(run, stop ? new FlowStopFile(1, Stop: new FlowStopStop(at)) : new FlowStopFile(1, Pause: new FlowStopPause(All: false, at)));
-            files.AfterLookingAt(run.InboxFile, () => seen = (store.ReadFlow(run)!.Starting, NextStepOfQ1Async(service, repository).GetAwaiter().GetResult()));
+            _ = store.AskStopFile(run, stop ? new FlowStopFile(1, Stop: new FlowStopStop(at)) : new FlowStopFile(1, Pause: new FlowStopPause(All: false, at)));
+            files.AfterLookingAt(run.InboxFile, () => seen = (store.ReadSpeltFlow(run)!.Starting, NextStepOfQ1Async(service, repository).GetAwaiter().GetResult()));
         });
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
@@ -2064,7 +3080,7 @@ public sealed class FlowServiceTests
         var questions = store.ReadFlowQuestions(run)!;
         store.WriteFlowQuestions(run, questions with { Questions = [questions.Questions[0] with { Recommendation = new FlowRecommendation("sought", Why: "a recommendation is being sought from the advisor") }] });
         store.WriteOwner(run, new RunOwner(identity.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
-        Assert.Equal(((DateTimeOffset?)null, (FlowPauseRecord?)null), (store.ReadFlow(run)!.StoppingSince, store.ReadFlow(run)!.Pause));
+        Assert.Equal(((DateTimeOffset?)null, (FlowPauseRecord?)null), (store.ReadSpeltFlow(run)!.StoppingSince, store.ReadSpeltFlow(run)!.Pause));
 
         // As the resume looks at its inbox - holding the run, its state taken up - the stop or the pause is asked, and the run
         // is read as the first poll, the request taken, reads the inbox.
@@ -2072,8 +3088,8 @@ public sealed class FlowServiceTests
 
         files.AfterLookingAt(run.InboxFile, () =>
         {
-            store.WriteStopFile(run, stop ? new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)) : new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
-            files.AfterLookingAt(run.InboxFile, () => seen = (store.ReadFlow(run)!, NextStepOfQ1Async(service, repository).GetAwaiter().GetResult()));
+            _ = store.AskStopFile(run, stop ? new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)) : new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+            files.AfterLookingAt(run.InboxFile, () => seen = (store.ReadSpeltFlow(run)!, NextStepOfQ1Async(service, repository).GetAwaiter().GetResult()));
         });
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
@@ -2113,7 +3129,7 @@ public sealed class FlowServiceTests
         var run = RunOf(repository);
         var at = DateTimeOffset.UtcNow;
         store.WriteFlow(run, store.ReadFlow(run)! with { Pause = new FlowPauseRecord("interrupt", true, at, [], at), StoppingSince = at });
-        var left = store.ReadFlow(run)!;
+        var left = store.ReadSpeltFlow(run)!;
 
         var files = new Signalling(repository.Harness.FileSystem);
         var service = Service(repository.Harness, runner, fileSystem: files);
@@ -2123,12 +3139,12 @@ public sealed class FlowServiceTests
         // taken, reads the inbox.
         files.AfterLookingAt(run.InboxFile, () =>
         {
-            store.WriteStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
-            files.AfterLookingAt(run.InboxFile, () => stood = store.ReadFlow(run));
+            _ = store.AskStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+            files.AfterLookingAt(run.InboxFile, () => stood = store.ReadSpeltFlow(run));
         });
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var flow = store.ReadFlow(run)!;
+        var flow = store.ReadSpeltFlow(run)!;
 
         Assert.Equal((HarnessExit.Refused, "nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it"), (resumed.ExitCode, resumed.Message));
 
@@ -2166,7 +3182,7 @@ public sealed class FlowServiceTests
         store.AddToInbox(run, entry);
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var answered = store.ReadFlowQuestions(run)!;
+        var answered = store.ReadSpeltQuestions(run)!;
         var q1 = answered.Of("q1")!;
 
         Assert.Equal(HarnessExit.Success, resumed.ExitCode);
@@ -2255,7 +3271,7 @@ public sealed class FlowServiceTests
 
         var outcome = await answering.WaitAsync(Bound, Token);
         var document = JsonNode.Parse(Assert.Single(outcome.Data))!;
-        var refused = Assert.Single(store.ReadFlowQuestions(run)!.Refused!);
+        var refused = Assert.Single(store.ReadSpeltQuestions(run)!.Refused!);
         var line = $"the engine running 'r1' did not take 'go' for question 'q2': {RefusedOverTheStop}";
 
         Assert.Equal((HarnessExit.Refused, line), (outcome.ExitCode, outcome.Message));
@@ -2268,7 +3284,7 @@ public sealed class FlowServiceTests
         Assert.Equal(
             ["the answer 'abort' handed over for question 'q1' was taken from the inbox", "the session it began went on without it: stopped (exit 130)"],
             (outcome.Details ?? []).Where(said => said.StartsWith("the answer ", StringComparison.Ordinal) || said.StartsWith("the session ", StringComparison.Ordinal)));
-        Assert.Equal("Stopped", store.ReadFlow(run)!.Status);
+        Assert.Equal("Stopped", store.ReadSpeltFlow(run)!.Status);
         Assert.Equal(HarnessExit.Refused, repository.Harness.OrchestrationLog.Read(run.LogFile("r1"))[^1].ExitCode);
     }
 
@@ -2295,7 +3311,7 @@ public sealed class FlowServiceTests
 
         // A pause is asked of the command's own session once it holds the run - as it looks at its inbox, its own answer
         // weighed and waiting - which its first poll reads.
-        files.AfterLookingAt(run.InboxFile, () => store.WriteStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow))));
+        files.AfterLookingAt(run.InboxFile, () => _ = store.AskStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow))));
         engines.Alive = false;
 
         var outcome = await answering.WaitAsync(Bound, Token);
@@ -2305,9 +3321,49 @@ public sealed class FlowServiceTests
         Assert.Equal((HarnessExit.Refused, line), (outcome.ExitCode, outcome.Message));
         Assert.Equal((HarnessExit.Refused, line, "Paused"), (document["exitCode"]!.GetValue<int>(), document["summary"]!.GetValue<string>(), document["status"]!.GetValue<string>()));
         Assert.Equal(("paused, waiting on q1, q2", HarnessExit.Cancelled), SessionOf(document));
-        Assert.Equal(RefusedOverThePause, Assert.Single(store.ReadFlowQuestions(run)!.Refused!).Why);
+        Assert.Equal(RefusedOverThePause, Assert.Single(store.ReadSpeltQuestions(run)!.Refused!).Why);
         Assert.Contains("the session it began went on without it: paused, waiting on q1, q2 (exit 130)", outcome.Details ?? []);
-        Assert.NotNull(store.ReadFlow(run)!.Pause);
+        Assert.NotNull(store.ReadSpeltFlow(run)!.Pause);
+    }
+
+    /// <summary>
+    /// The command's own answer, refused by its session, which went on and ended in order - its report's write then meeting
+    /// a place the walk could not see past - is the command's refusal, 13 with the run's why, the place said after it in
+    /// its line, never only in a line beneath; and the session's own end keeps its code and words, the place said after
+    /// them - the report's write is the end's last step on its way out, never an end of its own.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnAnswerRefused_WhoseSessionsEndCarriesAPlace_IsRefused_ThePlaceAfterInItsLine()
+    {
+        var (repository, runner) = await RepositoryAsync(TwoWaitedAt);
+        using var disposed = repository;
+
+        var engines = new Engines(repository.Harness.Identity);
+        var run = await CrashedWhileSeekingQ2Async(repository, runner, engines);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: "q2", text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // A pause is asked of the command's own session once it holds the run, which refuses its answer; the session's
+        // report then meets a place as it is written.
+        var untold = new UntoldPathException(run.ReportJsonFile, run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.ReportJsonFile, untold);
+        files.AfterLookingAt(run.InboxFile, () => _ = store.AskStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow))));
+        engines.Alive = false;
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+        var line = $"the engine running 'r1' did not take 'go' for question 'q2': {RefusedOverThePause}";
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Refused(line), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Contains(
+            $"the session it began went on without it: {KnownCauses.AfterTheEnd(new CommandOutcome(HarnessExit.Cancelled, "paused, waiting on q1, q2"), untold, byThePlace: false).Message} (exit 130)",
+            outcome.Details ?? []);
     }
 
     /// <summary>Why <c>answer-orchestrator r1 go --question q2</c> is refused where a pause asked as its own session's start began defers the recommendation q2 owes.</summary>
@@ -2322,7 +3378,7 @@ public sealed class FlowServiceTests
     /// The command's own answer, refused as its session's start began - a pause asked then, which defers the recommendation
     /// it waited for - is the command's refusal on every exit of that session: here the session goes on and is then refused
     /// a record of its own, the run's issues owed its next round unreadable as it writes its report. The command answers
-    /// 13 with the run's why, its answer's refusal said - never the session's 20 with its answer said to stay in an inbox it
+    /// 13 with the run's why, its answer's refusal said - never the session's 16 with its answer said to stay in an inbox it
     /// was emptied from as settled - and the session's own end, its line and its code, said after it and kept beside it in
     /// the --json's session.
     /// </summary>
@@ -2344,11 +3400,12 @@ public sealed class FlowServiceTests
         var entry = store.ReadInbox(run)!.Answers.Single();
 
         // As the command's own session looks at its inbox, its records opened and its answer waiting: a pause is asked,
-        // which its first poll reads, and the run's issues owed its next round can no longer be read.
+        // which its first poll reads - and as the answer, refused and settled, leaves the inbox, the run's issues owed its
+        // next round can no longer be read: the session's start, which reads them to write them, is over by then.
         files.AfterLookingAt(run.InboxFile, () =>
         {
-            store.WriteStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
-            files.Unreadable(run.NextRoundFile);
+            _ = store.AskStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+            files.AfterChanging([run.InboxFile], () => files.Unreadable(run.NextRoundFile));
         });
         engines.Alive = false;
 
@@ -2359,10 +3416,10 @@ public sealed class FlowServiceTests
 
         Assert.Equal((HarnessExit.Refused, line), (outcome.ExitCode, outcome.Message));
         Assert.Equal((HarnessExit.Refused, line, "Paused"), (document["exitCode"]!.GetValue<int>(), document["summary"]!.GetValue<string>(), document["status"]!.GetValue<string>()));
-        Assert.Equal((unread, HarnessExit.CommandFailed), SessionOf(document));
-        Assert.Contains($"the session it began went on without it: {unread} (exit 20)", outcome.Details ?? []);
+        Assert.Equal((unread, HarnessExit.FileFailed), SessionOf(document));
+        Assert.Contains($"the session it began went on without it: {unread} (exit 16)", outcome.Details ?? []);
 
-        var refused = Assert.Single(store.ReadFlowQuestions(run)!.Refused!);
+        var refused = Assert.Single(store.ReadSpeltQuestions(run)!.Refused!);
         Assert.Equal((entry.Id, RefusedOverThePause), (refused.Inbox, refused.Why));
 
         // Weighed and settled, the answer left the inbox, and nothing says it stays there.
@@ -2373,7 +3430,7 @@ public sealed class FlowServiceTests
 
     /// <summary>
     /// The command's own answer, taken as its session began, is said taken on every exit of that session - here the session
-    /// is refused a record of its own as it writes its report: the session's refusal (20) is the command's, and its answer
+    /// is refused a record of its own as it writes its report: the session's refusal (16) is the command's, and its answer
     /// is said taken, never said to stay in an inbox it was emptied from as settled.
     /// </summary>
     [Fact]
@@ -2409,13 +3466,56 @@ public sealed class FlowServiceTests
         var outcome = await answering.WaitAsync(Bound, Token);
         var unread = $"'{run.NextRoundFile}', {OrchestrationStore.NextRoundKind}, could not be read: {Signalling.Unread}. Nothing was changed.";
 
-        Assert.Equal((HarnessExit.CommandFailed, unread), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((HarnessExit.FileFailed, unread), (outcome.ExitCode, outcome.Message));
         Assert.Equal(
             ["the answer 'go' handed over for question 'q1' was taken as the session began"],
             (outcome.Details ?? []).Where(said => said.StartsWith("the answer ", StringComparison.Ordinal)));
         Assert.Null(JsonNode.Parse(Assert.Single(outcome.Data))!["session"]);
-        Assert.Equal(entry.Id, Assert.Single(Assert.Single(store.ReadFlowQuestions(run)!.Questions).Answers).By!.Inbox);
+        Assert.Equal(entry.Id, Assert.Single(Assert.Single(store.ReadSpeltQuestions(run)!.Questions).Answers).By!.Inbox);
         Assert.False(File.Exists(run.InboxFile));
+    }
+
+    /// <summary>
+    /// The command's own answer, taken as its session began, is said taken where the run's questions then become a place
+    /// the walk cannot see past and stay one - every read of them meets it, the session's own read of what became of the
+    /// answer among them: the session ends 13 naming the place, what the session holds of the answer says it, and the
+    /// questions are named among the records - never raised past the answer by the read made for it.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnAnswerTakenAsItsSessionBegan_WhoseQuestionsThenStayAPlace_IsSaidTaken_TheSessionEnding13()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        runner.Holds("after", release.Task);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        engines.Alive = false;
+
+        // The answer taken, the step it lets run is running: the run's questions can no longer be read, from now on.
+        await runner.WaitStartedAsync("after").WaitAsync(Bound, Token);
+        var untold = files.Untold(run.QuestionsFile);
+        release.SetResult();
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Contains(untold.Leads, outcome.Message, StringComparison.Ordinal);
+        Assert.Contains("the answer 'go' handed over for question 'q1' was taken as the session began", outcome.Details ?? []);
+        Assert.Contains($"questions: {run.QuestionsFile}", outcome.Details ?? []);
     }
 
     /// <summary>
@@ -2447,7 +3547,7 @@ public sealed class FlowServiceTests
                 $"the answer 'go' handed over for question 'q2', which waited for the recommendation its question owes, was not taken: {RefusedOverTheStop}",
             ],
             (resumed.Details ?? []).Where(line => line.StartsWith("the answer ", StringComparison.Ordinal)));
-        Assert.Equal(RefusedOverTheStop, Assert.Single(store.ReadFlowQuestions(run)!.Refused!).Why);
+        Assert.Equal(RefusedOverTheStop, Assert.Single(store.ReadSpeltQuestions(run)!.Refused!).Why);
     }
 
     /// <summary>The run as a session that stopped once its pause was complete leaves it: the stop and the pause kept in its state, and q1's recommendation deferred.</summary>
@@ -2529,7 +3629,7 @@ public sealed class FlowServiceTests
         Assert.EndsWith("; no engine", read, StringComparison.Ordinal);
 
         // The owner is gone and the mark taken back: the past session's stop is the run's record of where it stood.
-        var left = store.ReadFlow(run)!;
+        var left = store.ReadSpeltFlow(run)!;
         Assert.Null(store.ReadOwner(run));
         Assert.Equal(((bool?)null, true), (left.Starting, left.StoppingSince is not null));
     }
@@ -2548,6 +3648,138 @@ public sealed class FlowServiceTests
         Assert.Equal($"'{Path.Combine(repository.Path, "nope.txt")}' is not a file: --text-file names the file whose text is given", missing.Message);
         Assert.Equal(HarnessExit.UsageError, both.ExitCode);
         Assert.Equal("--text and --text-file are one answer's text given two ways; give one", both.Message);
+    }
+
+    /// <summary>
+    /// A file whose text an option gives - an answer's --text-file, an amendment's --file, an input's @file - is looked at as
+    /// every file a person names is (<see cref="LookedFiles.ReadNamedFile"/>): a link to a file is read, told by where it leads,
+    /// never refused as not a file for the link's own kind. Red where the reader asks what is at the path itself alone.
+    /// </summary>
+    /// <param name="option">The option, as its problems say it.</param>
+    [Theory]
+    [InlineData("--text-file")]
+    [InlineData("--file")]
+    [InlineData("--input brief=@<file>")]
+    public void AFileAnOptionGivesTheTextOf_IsReadThroughALinkToIt(string option)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("target.md", "the text");
+        var files = new LinkToAFile(new HarnessFactory().FileSystem, temp.Combine("linked.md"), temp.Combine("target.md"));
+
+        Assert.Equal(("the text", (string?)null), FlowInputs.TextOf(files, temp.Path, "linked.md", option));
+    }
+
+    /// <summary>
+    /// A file whose text an option gives that is gone by the read - removed between the look and the read - is no file, the
+    /// command line's to put right as one the look found none at, alike for every option; and one the disk would not give is
+    /// a file failure the harness met (16), naming the file and the option: the one look and read of a file a person names
+    /// (<see cref="LookedFiles.ReadNamedFile"/>). Red where a reader of its own takes the file gone for one that could not be read.
+    /// </summary>
+    /// <param name="option">The option, as its problems say it.</param>
+    [Theory]
+    [InlineData("--text-file")]
+    [InlineData("--file")]
+    [InlineData("--input brief=@<file>")]
+    public void AFileAnOptionGivesTheTextOf_GoneByTheRead_IsNoFile_AndOneNotGiven_AFileFailure(string option)
+    {
+        using var temp = new TempDirectory();
+        var full = temp.WriteFile("answer.md", "the text");
+        var held = new IOException("another program holds it.");
+
+        var gone = FlowInputs.TextOf(new GoneByTheRead(new HarnessFactory().FileSystem, full), temp.Path, "answer.md", option);
+        temp.WriteFile("answer.md", "the text");
+        var raised = Assert.Throws<HarnessException>(() => FlowInputs.TextOf(new GoneByTheRead(new HarnessFactory().FileSystem, full, held), temp.Path, "answer.md", option));
+
+        Assert.Equal(((string?)null, $"'{full}' is not a file: {option} names the file whose text is given"), gone);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{full}' could not be read: another program holds it; {option} names the file whose text is given"),
+            (raised.ExitCode, raised.Message));
+        Assert.Contains(
+            Prose.Words("looked at and read by the one look and read of a file a person names, `LookedFiles.ReadNamedFile`, a link to a file read, one gone by the read no file there, alike for every option"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A file whose text an option gives, named by a name the system takes no file by - a '*' on Windows, a name longer than
+    /// the system holds on the others, and one the look raises as longer than the system holds on every system - is the
+    /// command line's to put right, a usage error (10) in the system's words naming the option, as every option naming a file
+    /// is (<see cref="KnownCauses.Unwalked(Exception, int, Func{string, string})"/>): never a file failure the harness met
+    /// (16), which the look's failure alone once made it.
+    /// </summary>
+    /// <param name="option">The option, as its problems say it.</param>
+    [Theory]
+    [InlineData("--text-file")]
+    [InlineData("--file")]
+    [InlineData("--input brief=@<file>")]
+    public void AFileAnOptionGivesTheTextOf_NamedByWhatTheSystemTakesNoFileBy_IsAUsageError(string option)
+    {
+        using var temp = new TempDirectory();
+        var physical = new HarnessFactory().FileSystem;
+        var name = OperatingSystem.IsWindows() ? "a*b.md" : new string('n', 300);
+        var full = temp.Combine(name);
+        var refused = Assert.ThrowsAny<IOException>(() => File.GetAttributes(full));
+        var tooLong = temp.Combine("long.md");
+
+        var raised = Assert.Throws<HarnessException>(() => FlowInputs.TextOf(physical, temp.Path, name, option));
+        var raisedTooLong = Assert.Throws<HarnessException>(() => FlowInputs.TextOf(new TooLongAt(physical, tooLong), temp.Path, "long.md", option));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, $"'{full}' could not be looked at: {ReportText.Sentence(refused.Message).TrimEnd('.')}; {option} names the file whose text is given"),
+            (raised.ExitCode, raised.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, $"'{tooLong}' could not be looked at: {TooLongAt.Why}; {option} names the file whose text is given"),
+            (raisedTooLong.ExitCode, raisedTooLong.Message));
+    }
+
+    /// <summary>
+    /// A file whose text an option gives that the disk would not let be looked at - under a directory this user may not
+    /// search - is a file failure the harness met (16), naming the file and the option, never said not to be a file.
+    /// </summary>
+    /// <param name="option">The option, as its problems say it.</param>
+    [Theory]
+    [InlineData("--text-file")]
+    [InlineData("--file")]
+    [InlineData("--input brief=@<file>")]
+    public void AFileAnOptionGivesTheTextOf_ThatCouldNotBeLookedAt_EndsInTheCodeOfAFileFailure(string option)
+    {
+        using var temp = new TempDirectory();
+        var full = temp.Combine("unsearchable", "answer.md");
+
+        var raised = Assert.Throws<HarnessException>(() => FlowInputs.TextOf(new UnlookedAt(new HarnessFactory().FileSystem, full), temp.Path, Path.Combine("unsearchable", "answer.md"), option));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{full}' could not be looked at: {UnlookedAt.Why}; {option} names the file whose text is given"),
+            (raised.ExitCode, raised.Message));
+    }
+
+    /// <summary>The real file system, save that a look at <paramref name="path"/> raises that its name is longer than the system holds.</summary>
+    private sealed class TooLongAt(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Why the look was refused.</summary>
+        public const string Why = "the name is longer than this system holds";
+
+        public override PathKind KindOf(string asked)
+            => string.Equals(asked, path, StringComparison.Ordinal) ? throw new PathTooLongException(Why + ".") : base.KindOf(asked);
+    }
+
+    /// <summary>
+    /// The real file system, save that <paramref name="link"/> is a link to the file <paramref name="target"/>: a file said
+    /// there, as the system's look follows a link, its own kind a link, and its text the target's.
+    /// </summary>
+    private sealed class LinkToAFile(IFileSystem inner, string link, string target) : PassThroughFileSystem(inner)
+    {
+        public override bool FileExists(string path) => At(path) || base.FileExists(path);
+
+        public override PathKind KindOf(string path) => At(path) ? PathKind.Link : base.KindOf(path);
+
+        public override string ResolveLinks(string path) => At(path) ? target : base.ResolveLinks(path);
+
+        public override Stream OpenRead(string path) => base.OpenRead(At(path) ? target : path);
+
+        public override bool OpensNothing(string path) => base.OpensNothing(At(path) ? target : path);
+
+        private bool At(string path) => string.Equals(path, link, StringComparison.Ordinal);
     }
 
     /// <summary>An answer names the question it answers: with several open, leaving --question out is a usage error that lists them.</summary>
@@ -2602,7 +3834,7 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
 
         var run = RunOf(repository);
-        var questions = repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!;
+        var questions = repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!;
         var answered = Assert.Single(questions.Questions);
 
         Assert.Equal("answered", answered.State);
@@ -2612,7 +3844,7 @@ public sealed class FlowServiceTests
         Assert.Equal("person", by.Who);
         Assert.Equal("answer-orchestrator", by.Through);
 
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal("Done", flow.Status);
         Assert.Contains(flow.Steps, step => step.Instance == "after" && step.State == "Done");
@@ -2673,8 +3905,9 @@ public sealed class FlowServiceTests
 
     /// <summary>
     /// An answer given where no engine runs the run is applied though the inbox beside it cannot be read: the answer,
-    /// once recorded, stands - the run is driven on, and what could not be read is said and left for the next session -
-    /// never a refusal over an answer already on disk.
+    /// once recorded, stands - the run is driven on, and what could not be read is said and left for the next session,
+    /// the inbox named among the records, for the read stopped part way still names it - never a refusal over an answer
+    /// already on disk.
     /// </summary>
     [Fact]
     public async Task AnAnswerWithNoEngine_OverAnInboxThatCannotBeRead_IsAppliedAndTheRunDrivenOn()
@@ -2696,16 +3929,98 @@ public sealed class FlowServiceTests
         _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         var run = RunOf(repository);
-        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "not an inbox");
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "not an inbox", TestContext.Current.CancellationToken);
 
         var outcome = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal("done", outcome.Message);
         Assert.Equal(["after"], runner.Started);
-        Assert.Equal("answered", Assert.Single(repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!.Questions).State);
+        Assert.Equal("answered", Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Questions).State);
         Assert.StartsWith("what was handed to the engine as its session began could not be read: ", outcome.Details![0], StringComparison.Ordinal);
         Assert.EndsWith("; it stays for the next session of the run", outcome.Details![0], StringComparison.Ordinal);
+        Assert.Contains($"inbox: {run.InboxFile}", outcome.Details);
+    }
+
+    /// <summary>
+    /// An answer given where no engine runs the run, whose session's start then meets a place the walk cannot see past as it
+    /// takes the inbox, ends the session where it stood - 13 naming the place, never raised past the answer - and says the
+    /// command's own answer taken as the session began: the run's questions hold it, and the run was never driven on, so no
+    /// end of the session says what became of it. What the take did not take is said left for the next session, and the
+    /// inbox it stopped in named among the records, as a take stopped by a failure says and names them.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerWithNoEngine_WhoseSessionsStartMeetsAPlaceTakingTheInbox_Ends13_ItsOwnAnswerSaidTaken()
+    {
+        var (repository, service, runner) = await ServiceAsync("""
+            name: flow
+            steps:
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+              - name: after
+                type: orient
+                dependsOn: [holding]
+            """);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        // No engine runs the run, so nothing reads the inbox before the session's start takes it.
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+        var untold = files.Untold(run.InboxFile);
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files)
+            .AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token)
+            .WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Meaning(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.NotNull(outcome.Details);
+        Assert.Equal(
+            [
+                "what was handed to the engine as its session began could not all be taken - a place the walk could not see past stopped it; what was not taken stays for the next session of the run",
+                "the answer 'go' for question 'q1' was taken as the session began",
+            ],
+            outcome.Details.Take(2));
+        Assert.Contains($"questions: {run.QuestionsFile}", outcome.Details);
+        Assert.Contains($"inbox: {run.InboxFile}", outcome.Details);
+        Assert.Equal("answered", Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Questions).State);
+        Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// An answer given where no engine runs the run, whose session's start meets a refusal carrying a place as it takes the
+    /// inbox - a reader that words the place in its own refusal - ends the session where it stood, 13 in the refusal's words,
+    /// as the place itself does: never taken for an inbox that could not be read, the run driven on past it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerWithNoEngine_WhoseSessionsStartMeetsARefusalCarryingAPlaceTakingTheInbox_Ends13_AsThePlaceDoes()
+    {
+        var (repository, service, runner) = await ServiceAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+        var carried = files.RaisesOnRead(run.InboxFile, KnownCauses.Refusal(new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why)));
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files)
+            .AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token)
+            .WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, carried.Message), (outcome.ExitCode, outcome.Message));
+        Assert.NotNull(outcome.Details);
+        Assert.Equal(
+            "what was handed to the engine as its session began could not all be taken - a place the walk could not see past stopped it; what was not taken stays for the next session of the run",
+            outcome.Details[0]);
+        Assert.Empty(runner.Started);
     }
 
     /// <summary>An answer to a question no longer open is refused (13), naming what became of the question.</summary>
@@ -2763,7 +4078,7 @@ public sealed class FlowServiceTests
         Assert.Equal(32, entry.Id.Length);
 
         // The command applied nothing: the question stands open, and the command waits on the engine that takes it.
-        Assert.Equal("open", store.ReadFlowQuestions(run)!.Questions[0].State);
+        Assert.Equal("open", store.ReadSpeltQuestions(run)!.Questions[0].State);
         Assert.False(answering.IsCompleted, "the command waits while the engine it handed the answer to lives");
 
         Engine(store, run, answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)));
@@ -2811,6 +4126,313 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal("handed 'go' for question 'q1' to the engine running 'r1'", outcome.Message);
         Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine whose fate a place keeps unread - the run's questions a place the walk could not see
+    /// past as the command waits on what the engine made of its entry - ends the wait, and is answered by what it is: handed
+    /// over, staying in the inbox for the next session of the run, the questions and the inbox named, the place said after
+    /// it, 13 - never the bare place, which says nothing of the answer.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseFateAPlaceKeepsUnread_IsSaidToStayInTheInbox_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var untold = files.Untold(run.QuestionsFile);
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine whose questions one read could not see past - a place met once, as the command waits on
+    /// what the engine made of its entry - is answered by the latest read, which gets past it: the engine still running, it
+    /// takes the answer at its poll - never the place an earlier read met, said as if it kept the answer's fate unread.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseQuestionsOneReadCouldNotSeePast_IsAnsweredByTheLatestRead()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        _ = files.UntoldOnce(run.QuestionsFile);
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "handed 'go' for question 'q1' to the engine running 'r1'"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "the engine reads it within 30 s and takes it while the question is open; where its session ends first, the next session of the run takes it",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine whose owner record a place keeps unread as the command waits on it - whether the
+    /// engine lives cannot be told past it - is answered as one whose fate a place keeps unread: handed over, staying in the
+    /// inbox for the next session of the run, the place said after it, 13 - never the bare place, which says nothing of the
+    /// answer.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseEnginesOwnerAPlaceKeepsUnread_AsTheCommandWaits_IsSaidToStayInTheInbox_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var untold = files.Untold(run.OwnerFile);
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine that went without weighing it, whose owner record a place then keeps unread as the
+    /// command looks whether the engine went - after the wait - is answered as one whose fate a place keeps unread: staying
+    /// in the inbox for the next session of the run, the place said after it, 13 - never the bare place.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseEngineWent_WhereItsOwnerIsThenAPlace_IsSaidToStayInTheInbox_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, and its owner record is a place by the time the command looks at it again.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.QuestionsFile, () => untold = files.Untold(run.OwnerFile)));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine that refused it, where the wait's look at the run's owner meets a place the walk could
+    /// not see past as the refusal is written, is answered by the run's refusal (13) with the run's why, the place said
+    /// after it: the run's questions are the one record of what became of the entry, and a place at its owner never makes
+    /// a refused answer read as unread, staying in the inbox.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverThatTheEngineRefused_WhoseOwnerIsThenAPlace_IsRefusedWithTheEnginesWhy_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+
+        // As the wait next looks at the run's owner, the engine refuses the entry, and the owner is a place from then on.
+        UntoldPathException? untold = null;
+        files.AfterLookingAt(run.OwnerFile, () =>
+        {
+            Engine(
+                store,
+                run,
+                answered: new FlowAnswerRecord("stay", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", "front-end")),
+                refused: new FlowRefusedAnswer(entry.Id, "q1", "go", DateTimeOffset.UtcNow, "'q1' is not a question this run leaves open"));
+            untold = files.Untold(run.OwnerFile);
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Refused("the engine running 'r1' did not take 'go' for question 'q1': 'q1' is not a question this run leaves open"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine whose owner the wait then cannot read for a failure no place made - a file another
+    /// process holds open - is answered all the same: handed over, staying in the inbox for the next session of the run,
+    /// the failure in its own words and code, the questions and the inbox named - never raised past the answer, which says
+    /// nothing then of the answer handed over.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseOwnerTheWaitCannotRead_IsSaidToStayInTheInbox_InTheFailuresWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        files.AfterLookingAt(run.OwnerFile, () => files.Unreadable(run.OwnerFile));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.FileFailed, "handed 'go' for question 'q1' to the engine running 'r1'"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                OwnerUnread(run),
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine that went without weighing it, whose owner the command's look whether it went then
+    /// cannot read for a failure no place made - a file another process holds open - is answered all the same: handed over,
+    /// staying in the inbox for the next session of the run, the failure in its own words and code - never raised past the
+    /// answer, nor read as the engine gone.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseEngineWent_WhereItsOwnerThenDoesNotRead_IsSaidToStayInTheInbox_InTheFailuresWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, and its owner record does not read by the time the command looks at it again.
+        engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.QuestionsFile, () => files.Unreadable(run.OwnerFile)));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.FileFailed, "handed 'go' for question 'q1' to the engine running 'r1'"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                OwnerUnread(run),
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
     }
 
     /// <summary>
@@ -2887,8 +4509,8 @@ public sealed class FlowServiceTests
         engines.Alive = false;
 
         var outcome = await answering.WaitAsync(Bound, Token);
-        var questions = store.ReadFlowQuestions(run)!;
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var questions = store.ReadSpeltQuestions(run)!;
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal("done", outcome.Message);
@@ -2941,7 +4563,7 @@ public sealed class FlowServiceTests
             outcome.Details!.TakeLast(3));
         Assert.Equal(run.InboxFile, JsonNode.Parse(Assert.Single(outcome.Data))!["records"]!["inbox"]!.GetValue<string>());
         Assert.Equal(("q1", "go"), (left.Question, left.Answer));
-        Assert.Equal("open", Assert.Single(store.ReadFlowQuestions(run)!.Questions).State);
+        Assert.Equal("open", Assert.Single(store.ReadSpeltQuestions(run)!.Questions).State);
     }
 
     /// <summary>
@@ -3056,7 +4678,7 @@ public sealed class FlowServiceTests
 
         // The engine goes having weighed nothing; the refusal is recorded as the command comes to claim the run - after
         // its last weighing of the entry, before the claim - as a session between the two would record it.
-        engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.RecordFile, () => Engine(
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
             store,
             run,
             answered: new FlowAnswerRecord("stay", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", "front-end")),
@@ -3070,7 +4692,7 @@ public sealed class FlowServiceTests
         Assert.StartsWith("the owner recorded for run 'r1' (", outcome.Details[0], StringComparison.Ordinal);
         Assert.EndsWith(") has gone; it was reclaimed", outcome.Details[0], StringComparison.Ordinal);
         Assert.Equal([$"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details.Skip(1));
-        Assert.Equal(entry.Id, Assert.Single(store.ReadFlowQuestions(run)!.Refused!).Inbox);
+        Assert.Equal(entry.Id, Assert.Single(store.ReadSpeltQuestions(run)!.Refused!).Inbox);
         Assert.Empty(runner.Started);
         Assert.False(File.Exists(run.InboxFile));
         Assert.Null(store.ReadOwner(run));
@@ -3103,7 +4725,7 @@ public sealed class FlowServiceTests
         await files.Written(run.InboxFile).WaitAsync(Bound, Token);
         var entry = Assert.Single(store.ReadInbox(run)!.Answers);
 
-        engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.RecordFile, () => Engine(
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
             store,
             run,
             answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)))));
@@ -3117,7 +4739,100 @@ public sealed class FlowServiceTests
         Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details.Skip(1));
         Assert.Empty(runner.Started);
         Assert.False(File.Exists(run.InboxFile));
-        Assert.Equal(entry.Id, Assert.Single(Assert.Single(store.ReadFlowQuestions(run)!.Questions).Answers).By!.Inbox);
+        Assert.Equal(entry.Id, Assert.Single(Assert.Single(store.ReadSpeltQuestions(run)!.Questions).Answers).By!.Inbox);
+    }
+
+    /// <summary>
+    /// An answer handed over that a session of the run took before the command's claim, whose emptying from the inbox then
+    /// meets a place the walk could not see past, is said taken all the same - what the run made of it stands - with the
+    /// place said after it through the one owner of a place beside an end, ending 13; the run's log keeps both, and no
+    /// session is driven over it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerASessionTookBeforeTheCommandsClaim_WhoseEmptyingMeetsAPlace_IsSaidTaken_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+        var untold = new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why);
+
+        // The command's next change to the inbox is its emptying of the entry, once it holds the run.
+        files.BreaksNextWrite(run.InboxFile, untold);
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
+            store,
+            run,
+            answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)))));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Equal(KnownCauses.AfterWhole(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold).Message, outcome.Message);
+        Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details!.TakeLast(4));
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)logged["exitCode"], (string?)logged["message"]));
+        Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// The command's own answer, refused at once as its own session starts - another answer took the question while the
+    /// engine it was handed to went, and recorded none under its entry - is the command's refusal, 13 with the run's why,
+    /// and a place the walk could not see past, met emptying the inbox of the entry, is said after it in its line: never
+    /// only in a line beneath while the command's summary says nothing of it.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnAnswerRefusedAtOnceAsItsSessionStarts_WhoseEmptyingMeetsAPlace_IsRefused_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var untold = new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why);
+
+        // The command's next change to the inbox is its emptying of the entry its own session refused.
+        files.BreaksNextWrite(run.InboxFile, untold);
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
+            store,
+            run,
+            answered: new FlowAnswerRecord("stay", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", "front-end")))));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+        var refused = Assert.Single(store.ReadSpeltQuestions(run)!.Refused!);
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Equal(
+            KnownCauses.AfterTheEnd(CommandOutcome.Refused($"the engine running 'r1' did not take 'go' for question 'q1': {refused.Why}"), untold, byThePlace: false).Message,
+            outcome.Message);
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)logged["exitCode"], (string?)logged["message"]));
+        Assert.Empty(runner.Started);
     }
 
     /// <summary>
@@ -3154,15 +4869,255 @@ public sealed class FlowServiceTests
         engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.DefinitionFile, () => between = Task.Run(() => Service(repository.Harness, runner).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token)).GetAwaiter().GetResult()));
 
         var outcome = await answering.WaitAsync(Bound, Token);
-        var questions = store.ReadFlowQuestions(run)!;
+        var questions = store.ReadSpeltQuestions(run)!;
 
         Assert.Equal(HarnessExit.Cancelled, between!.ExitCode);
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal("handed 'abort' for question 'q1' to the engine running 'r1'", outcome.Message);
         Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
-        Assert.Equal(nameof(FlowRunStatus.Stopped), store.ReadFlow(run)!.Status);
+        Assert.Equal(nameof(FlowRunStatus.Stopped), store.ReadSpeltFlow(run)!.Status);
         Assert.Equal(entry.Id, questions.Questions.SelectMany(question => question.Answers).Single(given => given.Answer == "abort").By!.Inbox);
         Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// An answer handed over that a session of the run took before the command's claim, where the command's letting go of the
+    /// run then meets a place the walk could not see past - its own owner, which it could not look at - is said taken all the
+    /// same, the place said after it through the one owner of a place beside an end, ending 13: the owner left standing, no
+    /// session driven over it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerASessionTookBeforeTheCommandsClaim_WhoseLettingGoMeetsAPlace_IsSaidTaken_ThePlaceAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        UntoldPathException? untold = null;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+
+        // The command's next change to the inbox is its emptying of the entry, once it holds the run: the run's owner is a
+        // place from then on.
+        files.AfterChanging([run.InboxFile], () => untold = files.Untold(run.OwnerFile));
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
+            store,
+            run,
+            answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)))));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterWhole(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(5, outcome.Details!.Count);
+        Assert.EndsWith(") has gone; it was reclaimed", outcome.Details[0], StringComparison.Ordinal);
+        Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details.Skip(1));
+        Assert.Empty(runner.Started);
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An answer a session took before the command's claim, where the command meets a place emptying the inbox of it and its
+    /// letting go of the run then meets both an owner it cannot read and a place of its own, is said taken, ending 13 on the
+    /// place met first, the letting go's place said after it as met beside it - and the owner left standing is said in a line
+    /// of its own, in text and <c>--json</c> alike, never dropped for either place.
+    /// </summary>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerASessionTookBeforeTheCommandsClaim_WithPlacesMetBeforeAndAtTheLettingGo_SaysTheOwnerLeftStanding(bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines, sections: sections);
+        var store = repository.Harness.OrchestrationStore;
+        var first = new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why);
+        var shut = new UntoldPathException(runs, run.Directory, UntoldPast.Why);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+
+        // The command's next write of the inbox is its emptying of the entry, once it holds the run.
+        files.BreaksNextWrite(run.InboxFile, first, () =>
+        {
+            files.Unreadable(run.OwnerFile);
+            sections.Shut = shut;
+        });
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
+            store,
+            run,
+            answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)))));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.True(sections.Refused, "the letting go asked for the repository's one section, which was shut");
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(KnownCauses.AfterWhole(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), first), shut, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Single(outcome.Details ?? [], LeftUnread(run, OwnerUnread(run)));
+        Assert.Empty(runner.Started);
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went having weighed nothing, where the run's questions are a place once the command
+    /// holds the run, is said to stay in the inbox - the claim's reclaim said first, the place after the answer, 13 - the run
+    /// let go and no session driven over an answer whose fate no one can read.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseQuestionsAreAPlaceOnceTheCommandHoldsTheRun_IsSaidToStayInTheInbox_TheReclaimSaid()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        UntoldPathException? untold = null;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing; from the command's claim of the run on, its questions are a place.
+        files.AfterChanging([run.OwnerFile], () => untold = files.Untold(run.QuestionsFile));
+        engines.Alive = false;
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(5, outcome.Details!.Count);
+        Assert.EndsWith(") has gone; it was reclaimed", outcome.Details[0], StringComparison.Ordinal);
+        Assert.Equal(
+            [$"what the run made of it could not be read: {StaysHandedOverLine(run)}", $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details.Skip(1));
+        Assert.Empty(runner.Started);
+        Assert.Null(store.ReadOwner(run));
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed over that a session of the run took before the command's claim, whose emptying from the inbox then
+    /// meets a defect, lets the run go as the defect leaves the command - raised as it came, no owner left on the run.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerASessionTookBeforeTheCommandsClaim_WhoseEmptyingMeetsADefect_LetsTheRunGo_TheDefectRaised()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+        var broke = new InvalidOperationException("the inbox broke");
+
+        // The command's next change to the inbox is its emptying of the entry, once it holds the run.
+        files.BreaksNextWrite(run.InboxFile, broke);
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
+            store,
+            run,
+            answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)))));
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => answering.WaitAsync(Bound, Token));
+
+        Assert.Same(broke, raised);
+        Assert.Empty(runner.Started);
+        Assert.Null(store.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A wait on an answer handed to a live engine, cancelled where what the run made of the entry is then a place, answers
+    /// 130 - the answer staying handed over, the inbox named - and says the place after it: never dropped, nor said over
+    /// the 130 of the wait the person cancelled.
+    /// </summary>
+    [Fact]
+    public async Task AWaitOnAnAnswerHandedOver_CancelledWhereItsFateIsThenAPlace_Is130_ThePlaceSaidAfter()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        UntoldPathException? untold = null;
+
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: waiting.Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // Within one look of the wait - the run's questions read, then its owner - the wait is cancelled, and the questions
+        // are a place from then on.
+        files.AfterLookingAt(run.QuestionsFile, () => files.AfterLookingAt(run.OwnerFile, () =>
+        {
+            untold = files.Untold(run.QuestionsFile);
+            waiting.Cancel();
+        }));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Cancelled, KnownCauses.AfterTheEnd(CommandOutcome.Failed(HarnessExit.Cancelled, "waiting for the engine running 'r1' to take 'go' for question 'q1' was cancelled; the answer stays handed over, and the engine takes it at its poll"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
     }
 
     /// <summary>
@@ -3200,14 +5155,15 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal("handed 'go' for question 'q1' to the engine running 'r1'", outcome.Message);
         Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
-        Assert.Equal("second", Assert.Single(store.ReadFlowQuestions(run)!.Open).RaisedBy!.Step);
+        Assert.Equal("second", Assert.Single(store.ReadSpeltQuestions(run)!.Open).RaisedBy!.Step);
         Assert.Empty(runner.Started);
     }
 
     /// <summary>
     /// An answer handed to an engine whose session then ends, where the command's own session is refused after it
     /// begins and before it weighs the answer - the run's state cannot be taken up - stays in the inbox for the next
-    /// session, and the session's refusal says so in the same words a refusal before the session does.
+    /// session, and the session's refusal says so in the same words a refusal before the session does - the state's failure
+    /// said once, in the claim's refusal: the answer reads the state no second time, and never says it again after it.
     /// </summary>
     [Fact]
     public async Task AnAnswerHandedOverWhoseOwnSessionCannotTakeUpTheRun_StaysInTheInbox_AndTheSessionsRefusalSaysSo()
@@ -3236,7 +5192,7 @@ public sealed class FlowServiceTests
         var outcome = await answering.WaitAsync(Bound, Token);
         var left = Assert.Single(store.ReadInbox(run)!.Answers);
 
-        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Equal((HarnessExit.Refused, Assert.Throws<HarnessException>(() => store.ReadFlow(run)).Message), (outcome.ExitCode, outcome.Message));
         Assert.Equal(
             ["the answer 'go' handed over for question 'q1' stays in '" + run.InboxFile + "', and the next session of the run takes it", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"],
             outcome.Details!.TakeLast(3));
@@ -3283,10 +5239,10 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>
-    /// An answer handed over whose engine went before weighing it, where a resume claimed the run and stays live - having
-    /// taken the inbox as it began - between the command's last weighing and its own claim: the claim refused, the entry
-    /// is weighed, and the command answers what that session made of it - taken - never that nothing was changed and the
-    /// answer stays, nor that the session carrying it out is to be stopped.
+    /// An answer handed over whose engine went before weighing it, where a resume of another process claimed the run and
+    /// stays live - having taken the inbox as it began - between the command's last weighing and its own claim: the claim
+    /// refused, the entry is weighed, and the command answers what that session made of it - taken - never that nothing was
+    /// changed and the answer stays, nor that the session carrying it out is to be stopped, nor that no session could begin.
     /// </summary>
     [Fact]
     public async Task AnAnswerHandedOverThatALiveSessionTookBeforeTheCommandsClaim_IsSaidTaken_NeverRefusedForThatSession()
@@ -3313,11 +5269,12 @@ public sealed class FlowServiceTests
         var entry = Assert.Single(store.ReadInbox(run)!.Answers);
         Task<CommandOutcome>? resuming = null;
 
-        // The engine goes having weighed nothing, and a resume begun then claims the run, takes the inbox and runs on -
-        // live, its next step held - all as the command checks the definition it is to go on under, before its claim.
+        // The engine goes having weighed nothing, and a resume begun then in another process claims the run, takes the inbox
+        // and runs on - live, its next step held - all as the command checks the definition it is to go on under, before its
+        // claim. The resume's process is another's: an owner that names the command's own process is never another session.
         engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.DefinitionFile, () =>
         {
-            resuming = Task.Run(() => Service(repository.Harness, runner).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token));
+            resuming = Task.Run(() => Service(repository.Harness, runner, identity: new Engines(repository.Harness.Identity) { Being = Engines.Another, Alive = false }).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token));
             Task.Run(() => runner.WaitStartedAsync("after")).GetAwaiter().GetResult();
         }));
 
@@ -3330,7 +5287,7 @@ public sealed class FlowServiceTests
         Assert.Equal([TakenUnderItsEntry, $"questions: {run.QuestionsFile}", $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
         Assert.Equal((HarnessExit.Success, "done"), (resumed.ExitCode, resumed.Message));
         Assert.Equal(["after"], runner.Started);
-        Assert.Equal(entry.Id, Assert.Single(Assert.Single(store.ReadFlowQuestions(run)!.Questions).Answers).By!.Inbox);
+        Assert.Equal(entry.Id, Assert.Single(Assert.Single(store.ReadSpeltQuestions(run)!.Questions).Answers).By!.Inbox);
     }
 
     /// <summary>
@@ -3385,12 +5342,12 @@ public sealed class FlowServiceTests
 
     /// <summary>
     /// An answer handed over whose engine went before weighing it, where the command's claim of the run meets a stop file
-    /// the store refuses: the claim this process wrote is let go - no owner is left on the run - and the command answers
-    /// the stop file's problem (13), saying the answer stays in the inbox for the next session; never a wait on itself
-    /// taken for another session's.
+    /// the store refuses: the claim is refused before this process writes an owner - the owner the engine left stays as it
+    /// was, for the next claim to reclaim - and the command answers the claim's refusal over the stop file (13), saying the
+    /// answer stays in the inbox for the next session; never a wait on itself taken for another session's.
     /// </summary>
     [Fact]
-    public async Task AnAnswerHandedOverWhoseClaimMeetsAStopFileTheStoreRefuses_IsRefusedWithItsProblem_TheAnswerStays_AndNoOwnerIsLeft()
+    public async Task AnAnswerHandedOverWhoseClaimMeetsAStopFileTheStoreRefuses_IsRefusedWithItsProblem_TheAnswerStays_AndTheOwnerIsLeftAsItWas()
     {
         var (repository, runner) = await RepositoryAsync(HoldingFlow);
         using var disposed = repository;
@@ -3416,10 +5373,471 @@ public sealed class FlowServiceTests
         var outcome = await answering.WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-        Assert.Equal(UnreadableStopFile(run), outcome.Message);
+        Assert.Equal(NotTakenOver(run), outcome.Message);
         Assert.Equal([StaysHandedOverLine(run), $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
-        Assert.Null(store.ReadOwner(run));
+        Assert.Equal(Engines.Engine, store.ReadOwner(run)!.ProcessId);
         Assert.Equal(("q1", "go"), (Assert.Single(store.ReadInbox(run)!.Answers).Question, Assert.Single(store.ReadInbox(run)!.Answers).Answer));
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim of the run meets a place the
+    /// walk could not see past - the stop file, before the claim writes an owner, so nothing is let go - and the owner the
+    /// engine left is then a place too: the claim's refusal is said in a line of its own, its place the first met, said once
+    /// in its words - the answer staying in the inbox, its fate unread where the owner cannot be looked at, 13 - and the
+    /// owner's place, another, said after the answer, never dropped with the refusal's. Red where a place met beside one
+    /// said already is dropped with it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimMeetsAPlace_AndWhoseLeftOwnerIsThenAPlace_SaysTheRefusalsPlaceOnce()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        UntoldPathException? untold = null;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, leaving a stop file whose place the walk cannot see past; once the claim
+        // looks for it - before it writes an owner, which it never does - the owner the engine left is a place too.
+        UntoldPathException? stopUntold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            stopUntold = files.Untold(run.StopFile);
+            files.AfterLookingAt(run.StopFile, () => untold = files.Untold(run.OwnerFile));
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Refused("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"no session of the run could begin: {ReportText.Sentence(KnownCauses.Refusal(stopUntold!).Message)}",
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.True(File.Exists(run.OwnerFile));
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim of the run is refused - a stop
+    /// file the store refuses - and what the run made of the answer is then kept unread by a place: both are said, neither
+    /// hiding the other - the claim's refusal in a line of its own, the answer staying in the inbox, the place after it, 13.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimIsRefused_AndWhoseFateAPlaceKeepsUnread_SaysTheRefusalAndThePlace()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, leaving a stop file no one can read; the run's questions are a place by the
+        // time the command, refused its claim, weighs its entry.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            files.AfterLookingAt(run.DefinitionFile, () => untold = files.Untold(run.QuestionsFile));
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"no session of the run could begin: {NotTakenOver(run)}",
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Equal(Engines.Engine, store.ReadOwner(run)!.ProcessId);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim of the run is refused - a stop
+    /// file the store refuses, or one that is a place the walk cannot see past - and a session took the answer between the
+    /// command's last weighing and its claim: what the run made of it stands, said taken, with the claim's refusal in a
+    /// line of its own beside it, neither hiding the other - its place, where it carries one, said once, in the refusal's
+    /// words, never again after the answer, which ends 13 for it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerHandedOverWhoseClaimIsRefused_AndThatASessionTookMeanwhile_SaysItTaken_BesideTheRefusal(bool place)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+
+        // The engine goes having weighed nothing, leaving a stop file the claim is refused over; a session takes the answer
+        // as the command comes to claim the run - after its last weighing of the entry, before the claim.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            untold = place ? files.Untold(run.StopFile) : null;
+            AtTheClaim(files, run, () => Engine(store, run, answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id))));
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+        var refusal = untold is null ? NotTakenOver(run) : ReportText.Sentence(KnownCauses.Refusal(untold).Message);
+
+        Assert.Equal((place ? HarnessExit.Refused : HarnessExit.Success, "handed 'go' for question 'q1' to the engine running 'r1'"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"no session of the run could begin: {refusal}",
+                TakenUnderItsEntry,
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Equal(Engines.Engine, store.ReadOwner(run)!.ProcessId);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim of the run is refused - a stop
+    /// file the store refuses - and the run's owner is then a place the command's look at it cannot see past: whether
+    /// another session holds the run cannot be told, so what became of the answer is unread - both said, the claim's refusal
+    /// in a line of its own, the answer staying in the inbox, the place after it, 13 - never the bare place.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimIsRefused_AndWhoseOwnerIsThenAPlace_SaysTheRefusalAndThePlace()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, leaving a stop file no one can read; as the command's claim looks at it -
+        // refused before it writes an owner - another owner stands on the run where the command's look cannot see past.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            files.AfterLookingAt(run.StopFile, () =>
+            {
+                store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "another session's start"));
+                untold = files.Untold(run.OwnerFile);
+            });
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"no session of the run could begin: {NotTakenOver(run)}",
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim of the run is refused - a stop
+    /// file the store refuses - and the command's look at whether the run went then meets a place it cannot see past: what
+    /// became of the answer cannot be told, as where a read of the owner meets one - the claim's refusal in a line of its
+    /// own, the answer staying in the inbox, named, the place after it, 13 - never the bare place raised past the answer.
+    /// Red where the look raises what it meets (FlowService.Look).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimIsRefused_AndWhoseLookAtTheRunMeetsAPlace_SaysTheRefusalAndThePlace()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, leaving a stop file no one can read; as the command's claim looks at it -
+        // refused before it writes an owner - the run's record becomes a place no look can see past.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            files.AfterLookingAt(run.StopFile, () => untold = files.UntoldLook(run.RecordFile));
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"no session of the run could begin: {NotTakenOver(run)}",
+                $"what the run made of it could not be read: {StaysHandedOverLine(run)}",
+                $"questions: {run.QuestionsFile}",
+                $"inbox: {run.InboxFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// A pause or a stop whose wait's look at whether the run went meets a place it cannot see past - the run's directory
+    /// lost to this process as the request is written - answers at once as a wait that cannot read how the run stands:
+    /// whether the request stays asked cannot be told, for nothing of a run that may be gone or made again is read, the
+    /// request's file named and the place said after the answer, 13 - never the place raised past what became of the request.
+    /// Red where the look raises what it meets (FlowService.Look, StopAskedHolds, Ended).
+    /// </summary>
+    /// <param name="stop">Whether a stop is asked; else a pause.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWaitThatCannotReadHowTheRunStands_ForALookAtWhetherItWentMeetingAPlace_SaysThePlaceAfter(bool stop)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        repository.Harness.OrchestrationStore.WriteFlow(run, repository.Harness.OrchestrationStore.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var asked = stop ? "stop" : "pause";
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        UntoldPathException? untold = null;
+        files.AfterChanging([run.StopFile], () => untold = files.UntoldLook(run.RecordFile));
+
+        var outcome = await (stop
+            ? service.StopAsync(repository.Path, "r1", now: false, json: false, Token)
+            : service.PauseAsync(repository.Path, "r1", all: false, json: false, Token)).WaitAsync(Bound, Token);
+        var said = $"waiting for the {asked} of 'r1' could not read how the run stands; whether the {asked} stays asked could not be told";
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Failed(HarnessExit.Refused, said), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"stop: {run.StopFile}"], (outcome.Details ?? []).Take(1));
+        Assert.True(File.Exists(run.StopFile), $"{run.StopFile} holds the {asked}, which nothing took");
+    }
+
+    /// <summary>
+    /// <c>stop-orchestrator --now</c> whose look at whether the run went meets a place as it has ended the engine - inside the
+    /// section it would take back in - cannot tell whether the run there is the one it read: nothing of it is removed or
+    /// taken back, said so, and the answer that the engine was ended stands, the place said after it, 13 - never raised past
+    /// the engine's end. Red where the look raises what it meets (FlowService.Look in EndNowAsync).
+    /// </summary>
+    [Fact]
+    public async Task StopNow_WhoseLookAtTheRunMeetsAPlaceAsItEndsTheEngine_SaysTheEnd_AndRemovesNothing()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        UntoldPathException? untold = null;
+        var engines = new Engines(repository.Harness.Identity)
+        {
+            GoesWhenEnded = true,
+            WhenEnded = () => untold = files.UntoldLook(run.RecordFile),
+        };
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok($"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was not removed"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            ["whether run 'r1' still stands could not be told, so its owner was not removed and what was asked of it was not taken back"],
+            (outcome.Details ?? []).Take(1));
+        Assert.Equal(Engines.Engine, store.ReadOwner(run)!.ProcessId);
+        Assert.NotNull(store.ReadStopFile(run)?.Stop);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim of the run meets a place the
+    /// walk could not see past - a stop file the engine left there - is refused in the place's own words (13), before this
+    /// process writes an owner - the owner the engine left stays as it was - and the answer said to stay in the inbox, named
+    /// with the run's log: never the bare place, which says nothing of the answer, and never the place said twice.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimMeetsAPlace_IsRefusedInThePlacesWords_TheAnswerStays_AndTheOwnerIsLeftAsItWas()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, leaving a stop file whose place the walk cannot see past.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            untold = files.Untold(run.StopFile);
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([StaysHandedOverLine(run), $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
+        Assert.Equal(Engines.Engine, store.ReadOwner(run)!.ProcessId);
+        Assert.Single(store.ReadInbox(run)!.Answers);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went before weighing it, where the command's claim meets a place the walk could
+    /// not see past - a stop file the engine left there - and another session holds the run by the time the command looks
+    /// at its owner, is answered at once by the claim's refusal in the place's words (13), its answer said to stay in the
+    /// inbox for that session to take: the place is never dropped by a wait on that session.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimMeetsAPlace_WhileAnotherSessionThenHoldsTheRun_IsRefusedInThePlacesWords_NeverWaitedOn()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing, leaving a stop file whose place the walk cannot see past; as the command's
+        // claim looks at it, another session claims the run, live from then on.
+        UntoldPathException? untold = null;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            File.WriteAllText(run.StopFile, AsksForNothing);
+            untold = files.Untold(run.StopFile);
+            files.AfterLookingAt(run.StopFile, () => store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "another session's start")));
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([StaysHandedOverLine(run), $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
+        Assert.Equal(Engines.Another, store.ReadOwner(run)!.ProcessId);
+        Assert.Single(store.ReadInbox(run)!.Answers);
     }
 
     /// <summary>
@@ -3429,8 +5847,8 @@ public sealed class FlowServiceTests
     /// it, nothing of the run is answered, and this process never becomes the run's engine inside what the next command
     /// from outside ends - whether the record is the run's own or another orchestrator's of the repository, which the claim
     /// sweeps as list-orchestrator does: a resume, a new answer to the run's open question, and a changed answer
-    /// (<c>--again</c>) alike - the record warned of once, though the command sweeps the run's own records as it begins and
-    /// every run's again at its claim. Run where it would act on itself: the command runs in a child the session's leader
+    /// (<c>--again</c>) alike - the record warned of once, though an answer handed to a live engine sweeps the run's own
+    /// records as it hands it over and every run's again at its claim. Run where it would act on itself: the command runs in a child the session's leader
     /// starts (<see cref="EngineFromInside"/>), every process the test's own, bounded, and ended on every path.
     /// </summary>
     [Theory]
@@ -3593,7 +6011,7 @@ public sealed class FlowServiceTests
     /// <summary>
     /// A new run started from inside a session a sweep kept - a step's own script in the session a contained child of a
     /// killed engine of another run leads - is refused (13) before anything of it is made, naming the record and saying to
-    /// run it from outside: the start sweeps every run of the repository first, as list-orchestrator does, so this process
+    /// run it from outside: the start sweeps every run of the repository once every refusal of it has passed, so this process
     /// never becomes a new run's engine inside what the next command from outside ends. Run where it would act on itself:
     /// the start runs in a child the session's leader starts (<see cref="EngineFromInside"/>), every process the test's
     /// own, bounded, and ended on every path.
@@ -3702,6 +6120,36 @@ public sealed class FlowServiceTests
         return 0;
     }
 
+    /// <summary>
+    /// A resume whose claim is refused in the words of the run's own records - its state that does not read, or a stop file
+    /// the store refuses - over a run whose record goes once the claim looked at that file, is refused as a run that is not
+    /// there, never in the gone run's words, nothing of it named. Red where a claim's refusal in the records' words is not
+    /// marked so where it is made (FlowService.RunEnd.Claimed, FlowStopNotTakenException), which keeps the gone run's words.
+    /// </summary>
+    /// <param name="state">Whether the state does not read; else the stop file the store refuses.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResumeWhoseClaimIsRefusedByARecordOverARunGoneAsItIsRead_IsRefusedAsNotThere(bool state)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var refusing = state ? run.FlowFile : run.StopFile;
+        File.WriteAllText(refusing, state ? "{ not a state" : AsksForNothing);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(refusing, () => File.Delete(run.RecordFile));
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0), (outcome.ExitCode, outcome.Message, (outcome.Details ?? []).Count));
+        Assert.False(File.Exists(run.RecordFile));
+    }
+
     /// <summary>A resume whose claim of the run meets a stop file the store refuses is refused with its problem (13), and leaves no owner on the run.</summary>
     [Fact]
     public async Task AResumeWhoseClaimMeetsAStopFileTheStoreRefuses_IsRefusedWithItsProblem_AndLeavesNoOwner()
@@ -3719,7 +6167,36 @@ public sealed class FlowServiceTests
         var outcome = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-        Assert.Equal(UnreadableStopFile(run), outcome.Message);
+        Assert.Equal(NotTakenOver(run), outcome.Message);
+        Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A resume whose claim of the run meets a place the walk could not see past - its stop file - is refused in the place's
+    /// own words (13), said once, with its line in the run's log, and leaves no owner on the run: never the bare place,
+    /// answered with no line.
+    /// </summary>
+    [Fact]
+    public async Task AResumeWhoseClaimMeetsAPlace_IsRefusedInThePlacesWords_ItsLineLogged_AndLeavesNoOwner()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        File.WriteAllText(run.StopFile, AsksForNothing);
+        var untold = files.Untold(run.StopFile);
+
+        var outcome = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], outcome.Details);
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
         Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
     }
 
@@ -3767,6 +6244,55 @@ public sealed class FlowServiceTests
         Assert.Equal([StaysHandedOverLine(run), $"inbox: {run.InboxFile}", $"log {run.LogFile("r1")}"], outcome.Details);
     }
 
+    /// <summary>
+    /// An answer handed over whose claim is refused, over a run whose record goes once the refusal was caught, says where the
+    /// answer is as the end's one look at the run finds it: gone with the run where it says the run is not there, staying in
+    /// the inbox where it says the run stands - never both. Red where the line is chosen by a look of its own before the
+    /// end's (FlowService.AnswerAsync's Stays, Ended's after).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimIsRefusedAsItsRunGoes_SaysWhereTheAnswerIsAsTheEndsLookFindsIt()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var clock = new TimerClock();
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, clock, HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await clock.WaitingAsync().WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing; the run's owner record names this very process as the command comes to
+        // claim it, which refuses; and the run's record goes at the look after the claim's own, as the refusal is caught.
+        engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.DefinitionFile, () =>
+        {
+            store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, clock.GetUtcNow(), identity.Current));
+            files.AfterLookingAt(run.RecordFile, () => files.AfterLookingAt(run.RecordFile, () => File.Delete(run.RecordFile)));
+        }));
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var waitingAgain = clock.WaitingAsync();
+        Assert.Same(answering, await Task.WhenAny(waitingAgain, answering).WaitAsync(Bound, Token));
+
+        var outcome = await answering;
+        var gone = outcome.Message == OrchestrationReports.NoOrchestrator("r1");
+        var went = "run 'r1' was deleted, and the answer 'go' handed over for question 'q1' went with it";
+
+        Assert.False(File.Exists(run.RecordFile));
+        Assert.Equal((gone, !gone), (outcome.Details!.Contains(went), outcome.Details!.Contains(StaysHandedOverLine(run))));
+    }
+
     /// <summary>The line a command says of the answer 'go' to q1 it handed over that stays in the inbox for the next session.</summary>
     private static string StaysHandedOverLine(OrchestratorLayout run)
         => $"the answer 'go' handed over for question 'q1' stays in '{run.InboxFile}', and the next session of the run takes it";
@@ -3777,6 +6303,11 @@ public sealed class FlowServiceTests
     /// <summary>The store's refusal of the stop file <see cref="AsksForNothing"/>.</summary>
     private static string UnreadableStopFile(OrchestratorLayout run)
         => $"'{run.StopFile}' is {OrchestrationStore.StopFileKind}, and does not read as one: it asks for nothing. Nothing was changed: a record is never guessed at.";
+
+    /// <summary>A claim's refusal over the stop file <see cref="AsksForNothing"/>, which it cannot take (<see cref="FlowStopAsked.NotTaken"/>).</summary>
+    private static string NotTakenOver(OrchestratorLayout run)
+        => $"run '{run.Name}' was not taken: what was asked of its engine before could not be taken from '{run.StopFile}', and every claim of the run is refused while "
+            + $"'{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: {UnreadableStopFile(run)}";
 
     /// <summary>Two pause steps, one after the other, holding the run open, and a step after them.</summary>
     private const string TwoQuestionsFlow = """
@@ -3808,6 +6339,13 @@ public sealed class FlowServiceTests
             type: orient
             dependsOn: [holding]
         """;
+
+    /// <summary>
+    /// Does <paramref name="what"/> once, as the command comes to claim the run: at the first look at the run's record after
+    /// the claim's read of its definition - past every look the wait before it makes to tell a run deleted.
+    /// </summary>
+    private static void AtTheClaim(Signalling files, OrchestratorLayout run, Action what)
+        => files.AfterLookingAt(run.DefinitionFile, () => files.AfterLookingAt(run.RecordFile, what));
 
     /// <summary>
     /// What an engine records of the run's one question as it weighs answers handed over: <paramref name="answered"/>
@@ -3857,6 +6395,170 @@ public sealed class FlowServiceTests
         Assert.Equal("run 'r1' is not being run by an engine: there is nothing to stop", outcome.Message);
     }
 
+    /// <summary>
+    /// A pause, a stop or an answer given over a run that ended done, whose end closed a request asked after its last step,
+    /// is refused as it is over any done run - no engine to ask, no question open - and says what became of that request
+    /// after its own words, in the one wording of it: an asker whose wait ended before the end could tell it learns it at
+    /// the next of these commands. Nothing is asked of the run for it.
+    /// </summary>
+    /// <param name="command">
+    /// The command given over the done run: an answer to the question open, to one named (<c>q9</c>), or changing the set
+    /// answered last (<c>again</c>).
+    /// </param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand)]
+    [InlineData(FlowService.StopCommand)]
+    [InlineData(FlowService.AnswerCommand)]
+    [InlineData("q9")]
+    [InlineData("again")]
+    public async Task ACommandRefusedOverADoneRun_SaysTheRequestItsEndClosed(string command)
+    {
+        var (repository, service, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Closed = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch)) });
+
+        var outcome = command switch
+        {
+            FlowService.PauseCommand => await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token),
+            FlowService.StopCommand => await service.StopAsync(repository.Path, "r1", now: false, json: false, Token),
+            _ => await service.AnswerAsync(repository.Path, "r1", "go", question: command == "q9" ? command : null, text: null, textFile: null, again: command == "again", json: false, cancellationToken: Token),
+        };
+
+        Assert.Equal(
+            (HarnessExit.Refused, command switch
+            {
+                FlowService.PauseCommand => "run 'r1' is not being run by an engine: there is nothing to pause",
+                FlowService.StopCommand => "run 'r1' is not being run by an engine: there is nothing to stop",
+                "q9" => "run 'r1' holds no question 'q9'",
+                "again" => FlowAnswerRules.NoSetToChange("r1"),
+                _ => "run 'r1' holds no open question",
+            }),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["the stop was asked after the run's last step; the run ended done, so there was nothing left to stop", $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause or a stop refused over a run a later session drove on from its done end and left paused or stopped - its
+    /// state carrying the request that done end closed, the run's history of it - never says that closure again as of the
+    /// run as it now stands, which is not done: the refusal's own words alone.
+    /// </summary>
+    /// <param name="status">How the later session left the run.</param>
+    /// <param name="command">The command refused.</param>
+    [Theory]
+    [InlineData(nameof(FlowRunStatus.Paused), FlowService.PauseCommand)]
+    [InlineData(nameof(FlowRunStatus.Stopped), FlowService.StopCommand)]
+    public async Task ACommandRefusedOverARunLeftPausedOrStoppedSinceItsDoneEnd_NeverSaysThatClosureAgain(string status, string command)
+    {
+        var (repository, service, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = status, Closed = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch)) });
+
+        var outcome = command == FlowService.PauseCommand
+            ? await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token)
+            : await service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' is not being run by an engine: there is nothing to {(command == FlowService.PauseCommand ? "pause" : "stop")}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A resume of a run that ended done keeps the request its end closed: the session it begins carries the closed record
+    /// and writes it with every write of the state, so a stop refused over the done run after it still says what became
+    /// of that request - never a resume that forgets it.
+    /// </summary>
+    [Fact]
+    public async Task AResumeOfADoneRun_KeepsTheRequestItsEndClosed_AndAStopRefusedAfterItSaysIt()
+    {
+        var (repository, service, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch));
+        store.WriteFlow(run, store.ReadFlow(run)! with { Closed = stop });
+
+        var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, nameof(FlowRunStatus.Done), stop), (resumed.ExitCode, store.ReadSpeltFlow(run)!.Status, store.ReadSpeltFlow(run)!.Closed));
+
+        var refused = await service.StopAsync(repository.Path, "r1", now: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, "run 'r1' is not being run by an engine: there is nothing to stop"), (refused.ExitCode, refused.Message));
+        Assert.Equal(["the stop was asked after the run's last step; the run ended done, so there was nothing left to stop", $"log {run.LogFile("r1")}"], refused.Details ?? []);
+    }
+
+    /// <summary>
+    /// A pause or a stop whose look at the run's engine cannot read its owner is refused before anything is asked, never
+    /// raised past its answer: a failure no place made in its own code and words that say nothing was asked, a place the
+    /// walk could not see past in the refusal of it (13), said once - and <c>stop.json</c> is never written. A request the
+    /// run's done end closed is said after the refusal as it is after any.
+    /// </summary>
+    /// <param name="stop">Whether the command is a stop, rather than a pause.</param>
+    /// <param name="place">Whether a place keeps the owner unread, rather than a file another process holds.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task APauseOrAStopWhoseEnginesOwnerCannotBeRead_IsRefused_NothingAsked(bool stop, bool place)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var closed = new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch));
+
+        store.WriteOwner(run, new RunOwner(repository.Harness.Identity.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        store.WriteFlow(run, store.ReadFlow(run)! with { Closed = closed });
+        UntoldPathException? untold = null;
+
+        if (place)
+        {
+            untold = files.Untold(run.OwnerFile);
+        }
+        else
+        {
+            files.Unreadable(run.OwnerFile);
+        }
+
+        var outcome = stop
+            ? await service.StopAsync(repository.Path, "r1", now: false, json: false, Token).WaitAsync(Bound, Token)
+            : await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+        var refusal = $"run 'r1': whether an engine runs it could not be read, so nothing was asked to {(stop ? "stop" : "pause")}: ";
+
+        Assert.Equal(
+            untold is null
+                ? (HarnessExit.FileFailed, refusal + OwnerUnread(run))
+                : (HarnessExit.Refused, refusal + KnownCauses.Refusal(untold).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["the pause was asked after the run's last step; the run ended done, so there was nothing left to pause", $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
     /// <summary>A pause asked of a running engine is written to stop.json, read by it at its poll, and waited for until complete - naming what it left running.</summary>
     [Fact]
     public async Task APauseAskedOfARunningEngine_IsWritten_ReadAndWaitedFor()
@@ -3883,6 +6585,7 @@ public sealed class FlowServiceTests
                 $"stop: {run.StopFile}",
                 $"state: {run.FlowFile}",
                 $"status: {run.WorkflowStatusFile}",
+                $"plan: {run.WorkflowPlanFile}",
                 $"log {run.LogFile("r1")}",
             ],
             paused.Details);
@@ -3892,7 +6595,7 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
 
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal("Paused", flow.Status);
         Assert.NotNull(flow.Pause);
@@ -3904,7 +6607,8 @@ public sealed class FlowServiceTests
 
     /// <summary>
     /// A pause asked of an engine that ends before it takes it is answered from the run's own state - never "paused"
-    /// for a run that ended done - and the request is taken back, so it pauses no later session.
+    /// for a run that ended done, which closes it: asked after the run's last step, nothing was left to pause - and the
+    /// request is taken back, so it pauses no later session - written closed into the run's state as it leaves the file.
     /// </summary>
     [Fact]
     public async Task APauseTheEngineLeftBeforeTakingIt_IsAnsweredFromTheRunsState_AndTakenBack()
@@ -3925,18 +6629,7633 @@ public sealed class FlowServiceTests
         var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
 
         await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var asked = repository.Harness.OrchestrationStore.ReadStopFile(run);
         engines.Alive = false;
 
         var outcome = await pausing.WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-        Assert.Equal("run 'r1' is done; its engine ended before it took the pause, which was taken back, so nothing was paused", outcome.Message);
+        Assert.Equal("run 'r1' is done; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause", outcome.Message);
+        Assert.False(File.Exists(run.StopFile));
+
+        // The take-back closed it in the run's state before the file lost it: the record says what became of it.
+        Assert.Equal(asked, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Closed);
+    }
+
+    /// <summary>
+    /// What a pause answers of the run's steps is read once, as it answers - its wait reads the run's facts alone, which
+    /// name none - and said only of the pause it waited for: the machine step it left running named; none where another
+    /// session took the run up between the wait's last look and that read, whose steps are its own; and where the steps
+    /// cannot be read the run is paused all the same, why they could not be said after the answer's words.
+    /// </summary>
+    /// <param name="meanwhile">What comes between the wait's last look and the read of the steps: nothing, another session's write, or a failure of that read.</param>
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("taken up")]
+    [InlineData("unread")]
+    public async Task APauseAnswered_NamesTheStepsItLeftRunning_ReadAsItAnswers(string meanwhile)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var done = store.ReadFlow(run)!;
+        var running = done with { Status = nameof(FlowRunStatus.Running), Steps = [.. done.Steps.Select(step => step.Step == "two" ? step with { State = nameof(FlowInstanceState.Running) } : step)] };
+        var at = DateTimeOffset.UnixEpoch;
+
+        store.WriteFlow(run, running);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+
+        // The engine takes the pause and completes it as the wait looks; the look after that one finds it complete, and what
+        // comes next comes before the steps are read.
+        files.AfterLookingAt(run.StopFile, () =>
+        {
+            store.WriteFlow(run, running with { Pause = new FlowPauseRecord("command", false, at, [], at) });
+            File.Delete(run.StopFile);
+            files.AfterLookingAt(run.StopFile, () =>
+            {
+                if (meanwhile == "taken up")
+                {
+                    store.WriteFlow(run, running);
+                }
+                else if (meanwhile == "unread")
+                {
+                    files.UnreadableOnce(run.FlowFile);
+                }
+            });
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, meanwhile == "unread" ? $"run 'r1' is paused. Then, met beside it: '{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed." : "run 'r1' is paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                .. meanwhile == "nothing" ? ["1 machine step(s) still in progress: two; the engine's process ends when it has"] : Array.Empty<string>(),
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"status: {run.WorkflowStatusFile}",
+                $"plan: {run.WorkflowPlanFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+    }
+
+    /// <summary>
+    /// A pause asked of an engine that leaves before it takes it, where another session claims the run as it leaves - its
+    /// claim handing the pause on to it in the run's state - is said held by that session, whose engine takes it up as its
+    /// start begins, or stands on it already and acts on it once that start ends: read from the record, never said taken by
+    /// the engine that left, nor acted on by the one whose start may never go on, nor taken back.
+    /// </summary>
+    /// <param name="stoodOn">Whether the session's start stands on the pause already.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APauseTheEngineLeftBeforeTakingIt_ThatASessionClaimedSinceHolds_IsSaidHeldByIt(bool stoodOn)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var another = new RunOwner(engines.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "another session's start");
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The engine goes, and another session claims the run as it goes, handing the pause on to itself - over a run that
+        // stopped since, for a claim of a run that ended done closes what it finds instead (FlowRequestsHeld.EndedDone).
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() =>
+        {
+            var asked = store.ReadStopFile(run)!;
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Starting = stoodOn ? null : true, Handed = new FlowHanded(asked, another, StoodOn: stoodOn ? asked : null) });
+            File.Delete(run.StopFile);
+            store.WriteOwner(run, another);
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                stoodOn
+                    ? $"run 'r1' is stopped; its engine left; the pause was handed to the session of process {Engines.Another} as it claimed the run, and its engine stands on it, acting on it once its start ends, so nothing was paused"
+                    : $"run 'r1' is stopped; its engine left; the pause was handed to the session of process {Engines.Another} as it claimed the run, and its engine takes it up as its start begins, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal((false, Engines.Another), (store.ReadSpeltFlow(run)!.Handed!.Asked.Pause!.All, store.ReadSpeltFlow(run)!.Handed!.To.ProcessId));
         Assert.False(File.Exists(run.StopFile));
     }
 
-    /// <summary>Waiting for a pause, cancelled, answers 130 and says the pause stays asked: it is never reported as a pause that did not come.</summary>
+    /// <summary>
+    /// A pause asked of an engine that leaves before it takes it, where another session claims the run as it leaves, is said
+    /// as the one look the answer makes finds it: in neither stop.json nor the run's state - the session's engine acted on
+    /// it, its start gone on - taken by the run's engine, never by the engine that left, which a session that owns the run now may not be; or
+    /// handed on to a session whose process is not the live owner now - a later start of it holds the run - left by that
+    /// session for the next, never held by it: who holds it read from the records, never guessed.
+    /// </summary>
+    /// <param name="handedOn">Whether the run's state holds the pause handed on to the session; else its engine acted on it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APauseTheEngineLeftBeforeTakingIt_ThatASessionClaimedSince_IsSaidAsTheOneLookFoundIt(bool handedOn)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var another = new RunOwner(engines.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "another session's start");
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The engine goes, and another session claims the run as it goes: its claim handed the pause on to a start of that
+        // process a later one holds the run as now, or its engine acted on it, which took it out of the state.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() =>
+        {
+            var asked = store.ReadStopFile(run)!;
+
+            // A claim that hands it on is of a run that stopped since: one that ended done closes what it finds instead.
+            if (handedOn)
+            {
+                store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Starting = true, Handed = new FlowHanded(asked, another) });
+            }
+
+            File.Delete(run.StopFile);
+            store.WriteOwner(run, handedOn ? another with { Stamp = "a later start" } : another);
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                handedOn
+                    ? $"run 'r1' is stopped; its engine left; the pause was handed to the session of process {Engines.Another}, which ended before its engine acted on it: it stays asked, and the run's next session takes it up as it begins, so nothing was paused"
+                    : "run 'r1' is done; the pause was taken by the run's engine, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A stop asked of an engine that leaves before it takes it, over a run a session before left stopped, is taken back and
+    /// said so - its fate by the one owner - and refused: the run is stopped, but not by this stop, so nothing was stopped,
+    /// never answered as the stop applied.
+    /// </summary>
     [Fact]
-    public async Task WaitingForAPause_Cancelled_Is130_AndThePauseStaysAsked()
+    public async Task AStopTheEngineLeftBeforeTakingIt_OverAStoppedRun_IsTakenBack_NothingStopped()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, identity: engines);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+
+        // The engine goes without taking the stop.
+        engines.Alive = false;
+        clock.Advance(Waits.LooksAgainEvery);
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is stopped; its engine ended before it took the stop, which was taken back, so nothing was stopped"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.Equal((false, (FlowStopFile?)null), (File.Exists(run.StopFile), store.ReadSpeltFlow(run)!.Closed));
+    }
+
+    /// <summary>
+    /// A pause asked of an engine that leaves before it takes it, where another session claims the run as it leaves - a run
+    /// that ended done, whose claim closes the pause into the run's state instead of handing it on - is said closed, from the
+    /// record by its identity, through the one owner (FlowStopAsked.Fate): never taken by an engine, nor handed on.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_ThatASessionClaimingTheDoneRunClosed_IsSaidClosed()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var another = new RunOwner(engines.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "another session's start");
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The engine goes, and another session claims the done run as it goes, closing the pause as its claim does.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var asked = store.ReadStopFile(run)!;
+        engines.LeavesWhenNextAsked(() =>
+        {
+            store.WriteFlowState(run, store.ReadFlowState(run)!.Closing(asked) with { Starting = true });
+            File.Delete(run.StopFile);
+            store.WriteOwner(run, another);
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is done; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal((asked, (FlowHanded?)null, false), (store.ReadSpeltFlow(run)!.Closed, store.ReadSpeltFlow(run)!.Handed, File.Exists(run.StopFile)));
+    }
+
+    /// <summary>
+    /// A pause whose engine left before taking it, over which a stop was asked since, of a run that ended done: both were
+    /// asked after the run's last step, so the done end closes both - the take-back takes the stop in the pause's place out of
+    /// <c>stop.json</c> with it, and the answer says each was closed - never a stop left standing for a session to stop a
+    /// done run by.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_OverWhichAStopWasAskedSince_OfADoneRun_ClosesBoth()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // A stop is asked over the pause as the engine goes, which took neither.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() => _ = store.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow))));
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' is done; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause; the stop was asked after the run's last step; the run ended done, so there was nothing left to stop: it is removed from '{run.StopFile}'"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause whose engine left a running run before taking it, over which a stop was asked since: the stop keeps the pause
+    /// in <c>stop.json</c>, joined with it, so the take-back leaves it there - another asker's too - and the answer says the
+    /// pause stays asked in the stop for the run's next session, never that it was taken back or taken.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_OverWhichAStopWasAskedSince_IsSaidKeptInTheStop()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // A stop is asked over the pause as the engine goes, which took neither.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() => _ = store.AskStopFile(run, FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UtcNow))));
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' was left running: its engine has gone without ending it - a crash, or stop-orchestrator --now - and resume-orchestrator goes on from the records; its engine ended before it took the pause; the stop joined with the pause, which ends with it, stays asked, and the run's next session takes it as it begins, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(2, store.ReadStopFile(run)!.Identities.Count);
+    }
+
+    /// <summary>
+    /// A stop its engine took and acted on - the run stopped, its state saying so - while <c>stop.json</c> could not lose its
+    /// copy, the engine then leaving, is answered stopped: the copy taken back as the stop it is, said so once - never a stop
+    /// the engine ended before taking, nor one taken back for the run's next session to act on a second time.
+    /// </summary>
+    [Fact]
+    public async Task AStopTheEngineActedOnAndLeft_WhoseCopyStopJsonKept_IsAnsweredStopped_TheCopyRemoved()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start");
+
+        store.WriteOwner(run, engine);
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+        // The engine takes the stop and acts on it, stop.json keeping its copy, and leaves.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var mine = store.ReadStopFile(run)!;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Acted = new FlowActed(mine) });
+        engines.Alive = false;
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "run 'r1' is stopped"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"its engine took the stop and left; the stop, which the run's engine acted on already, was still in '{run.StopFile}': it is removed there, never taken a second time",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A stop its engine acted on and left says who goes on with the run by what its one look found, through the one owner of
+    /// it: a resume said refused, the file named, while <c>stop.json</c> cannot lose its copy or the run's owner does not read
+    /// - as every claim of the run then is, never said to go on beside a line that says so - and the session that claimed the
+    /// run since, where the look finds one.
+    /// </summary>
+    /// <param name="kept">What the look finds beside the stop acted on: <c>copy</c>, <c>stop.json</c> holding a copy that cannot be removed; <c>owner</c>, an owner that does not read; or <c>claimed</c>, another session's.</param>
+    [Theory]
+    [InlineData("copy")]
+    [InlineData("owner")]
+    [InlineData("claimed")]
+    public async Task AStopTheEngineActedOnAndLeft_SaysWhoGoesOnWithTheRun_AsItsLookFindsIt(string kept)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var mine = store.ReadStopFile(run)!;
+
+        // The engine takes the stop, acts on it and goes, leaving beside it what the case says.
+        engines.LeavesWhenNextAsked(() =>
+        {
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Acted = new FlowActed(mine) });
+
+            if (kept == "copy")
+            {
+                files.FailsDeleteOnce(run.StopFile);
+                return;
+            }
+
+            File.Delete(run.StopFile);
+
+            if (kept == "owner")
+            {
+                files.Unreadable(run.OwnerFile);
+            }
+            else
+            {
+                store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "another session's start"));
+            }
+        });
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+        string[] says = kept switch
+        {
+            "copy" =>
+            [
+                "its engine took the stop and left",
+                $"'{run.StopFile}' still holds its copy, which the next poll, claim or take-back removes, never taking it a second time; every claim of the run is refused while '{run.StopFile}' cannot be taken - "
+                    + $"mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but could not be removed: "
+                    + $"The process cannot access the file '{run.StopFile}' because it is being used by another process.",
+                $"{FlowService.ResumeCommand} is refused while '{run.StopFile}' cannot be taken: mending it lets a session go on from the records",
+            ],
+            "owner" =>
+            [
+                "the stop was taken by the run's engine",
+                $"{FlowService.ResumeCommand} is refused while '{run.OwnerFile}' does not read: mending it lets a session go on from the records",
+            ],
+            _ => ["the stop was taken by the run's engine", "the session that claimed it goes on with the run"],
+        };
+
+        Assert.Equal((HarnessExit.Success, "run 'r1' is stopped"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [.. says, $"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A pause is asked and taken back inside the sections every other reader of <c>stop.json</c> works in: the ask's
+    /// read-join-write inside the run's own, where the engine's poll takes what is asked; the take-back of the pause the
+    /// engine left behind inside the run's own and the repository's one, where every claim of the run is made - so no poll
+    /// or claim reads it half-changed, nor changes it between a look and what the look decides.
+    /// </summary>
+    [Fact]
+    public async Task APauseAskedAndTakenBack_IsChangedInsideTheSectionsItsReadersWorkIn()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        bool? asked = null;
+        (bool Run, bool Runs)? takenBack = null;
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        // Each change of stop.json looks, as it lands, at the sections from another thread: the ask's write, then the take-back's removal.
+        files.AfterChanging([run.StopFile], () =>
+        {
+            asked = HeldElsewhere(run.RecordFile);
+            files.AfterChanging([run.StopFile], () => takenBack = (HeldElsewhere(run.RecordFile), HeldElsewhere(runs)));
+        });
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.Alive = false;
+        _ = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(((bool?)true, ((bool Run, bool Runs)?)(true, true)), (asked, takenBack));
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause whose engine left, whose one look cannot enter the repository's one section - every claim's, where the look
+    /// takes the request back - is answered as a wait that could not read how the run stands: what holds of the pause looked
+    /// at once outside the section and said - there and read, staying asked for the run's next session, never taken back
+    /// past a claim it could not keep out - with what kept the section closed, a failure no place made in its own words and
+    /// code, a place 13 and after the answer, which stands.
+    /// </summary>
+    /// <param name="place">Whether what kept the section closed carries a place; else it is a failure no place made.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APauseTheEngineLeft_WhoseLookCannotEnterTheSectionOfEveryClaim_IsAnsweredAsAWaitThatCouldNotRead_ThePauseStayingAsked(bool place)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        repository.Harness.OrchestrationStore.WriteFlow(run, repository.Harness.OrchestrationStore.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines, sections: sections);
+        var carried = KnownCauses.Refusal(new UntoldPathException(runs, run.Directory, UntoldPast.Why));
+        var refusal = new HarnessException(HarnessExit.Refused, $"the section of '{runs}' could not be entered");
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause asked, the engine leaves, and the repository's one section cannot be entered from then on.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        sections.Shut = place ? carried : refusal;
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+        var said = "waiting for the pause of 'r1' could not read how the run stands; the pause stays asked, and the run's next session takes it as it begins";
+
+        Assert.Equal(
+            place
+                ? (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Failed(HarnessExit.Refused, said), carried, byThePlace: false).Message)
+                : (HarnessExit.Refused, said),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [.. place ? Array.Empty<string>() : [ReportText.Sentence(refusal.Message)], $"stop: {run.StopFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.True(sections.Refused, "the look asked for the repository's one section, which was shut");
+
+        // Nothing was taken back: the pause stays in stop.json as asked, for the next session's claim.
+        var left = repository.Harness.OrchestrationStore.ReadStopFile(run);
+        Assert.Equal(((bool?)false, (FlowStopStop?)null, 1), (left?.Pause?.All, left?.Stop, left?.Identities.Count ?? 0));
+    }
+
+    /// <summary>
+    /// A pause asked where the run's state - read on every ask, to tell a copy from a request asked anew - does not read is
+    /// refused before anything is asked, in the state's own words, once, whatever stop.json holds: a request no reader could
+    /// weigh is never asked, and the state is never read a second time for the answer, nor said again after it; stop.json
+    /// is left as it was - holding the request asked before, or nothing.
+    /// </summary>
+    /// <param name="before">Whether stop.json holds a request asked before; else it holds nothing.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APauseAskedWhereTheStateDoesNotRead_IsRefused_ItsFailureSaidOnce(bool before)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var service = Service(repository.Harness, runner, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        if (before)
+        {
+            _ = store.AskStopFile(run, stop);
+        }
+
+        File.WriteAllText(run.FlowFile, "{ not a state");
+
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+        var why = Assert.Throws<HarnessException>(() => store.ReadFlow(run)).Message;
+
+        Assert.Equal((HarnessExit.Refused, $"run 'r1': nothing was asked to pause: {why}"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.Equal(before ? stop : null, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// A stop asked where what is asked of the engine does not read is refused before anything is asked - in the code the
+    /// read means and words that say nothing was asked - and never written over it.
+    /// </summary>
+    [Fact]
+    public async Task AStopAskedOverARequestThatDoesNotRead_IsRefused_NothingWrittenOverIt()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var service = Service(repository.Harness, runner, identity: engines);
+
+        var store = repository.Harness.OrchestrationStore;
+
+        // The done run closed a pause asked after its last step, which the refusal says after its own words.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Closed = new FlowStopFile(1, Pause: new FlowStopPause(false, DateTimeOffset.UnixEpoch)) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        File.WriteAllText(run.StopFile, "{ not a request");
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: false, json: false, Token).WaitAsync(Bound, Token);
+        var why = Assert.Throws<HarnessException>(() => store.ReadStopFile(run)).Message;
+
+        Assert.Equal((HarnessExit.Refused, $"run 'r1': nothing was asked to stop: {why}"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            ["the pause was asked after the run's last step; the run ended done, so there was nothing left to pause", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.Equal("{ not a request", File.ReadAllText(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause whose write to <c>stop.json</c> fails is refused as the ask's own refusal - the failure said as the file's, in
+    /// its own words, and that nothing was asked said once - never raised past its answer: nothing is asked.
+    /// </summary>
+    [Fact]
+    public async Task APauseWhoseStopJsonCannotBeWritten_IsRefused_NothingAskedSaidOnce()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        files.BreaksNextWrite(run.StopFile, new IOException("There is not enough space on the disk."));
+
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"run 'r1': nothing was asked to pause: '{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be written: There is not enough space on the disk"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause whose write to <c>stop.json</c> fails over a run whose record goes as it writes keeps the write's own code and
+    /// words (16): a write's failure is no refusal in the words of the run's records, said as the run gone - nothing of the
+    /// run named, no line in its log. Red where the ask's refusal is taken for one of the run's records whatever failed
+    /// (FlowService.RunEnd.Met), which answers 13 "no orchestrator" for a full disk.
+    /// </summary>
+    [Fact]
+    public async Task APauseWhoseStopJsonCannotBeWrittenAsItsRunGoes_KeepsTheWritesCodeAndWords()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        files.BreaksNextWrite(run.StopFile, new IOException("There is not enough space on the disk."), () => File.Delete(run.RecordFile));
+
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"run 'r1': nothing was asked to pause: '{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be written: There is not enough space on the disk", 0),
+            (outcome.ExitCode, outcome.Message, (outcome.Details ?? []).Count));
+        Assert.DoesNotContain("nothing was asked to pause", File.ReadAllText(run.LogFile("r1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A resume whose claim cannot write the run's state over a run whose record goes as it writes keeps the write's own
+    /// code and words (16): a claim's refusal is read by what failed in it as every refusal met in the store's work is, and
+    /// a write's failure is no refusal in the words of the run's records, said as the run gone - nothing of the run named,
+    /// no line in its log. Red where a claim's refusal that is not of the run's records - a write the claim could not make -
+    /// is taken for one of them (FlowService.RunEnd.Claimed's plain arm), which answers 13 "no orchestrator" for a full disk.
+    /// </summary>
+    [Fact]
+    public async Task AResumeWhoseClaimCannotWriteTheStateAsItsRunGoes_KeepsTheWritesCodeAndWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        _ = repository.Harness.OrchestrationStore.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch)));
+        files.BreaksNextWrite(run.FlowFile, new IOException("the disk is full."), () => File.Delete(run.RecordFile));
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"run 'r1' was not claimed: its state '{run.FlowFile}' could not be written, and every claim of run 'r1' is refused while it cannot be - once it can be, run 'r1' can be claimed again: the disk is full.", 0),
+            (outcome.ExitCode, outcome.Message, (outcome.Details ?? []).Count));
+        Assert.DoesNotContain("was not claimed", File.ReadAllText(run.LogFile("r1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A resume whose claim cannot take what stop.json asks - its removal failed by the file system as the run's record goes -
+    /// keeps the claim's refusal in its own words (13): a refusal of the run's records that a file's failure made is read as
+    /// the store's work on them is, its words kept, never said as the run gone. Red where a claim's refusal over stop.json is
+    /// taken for one of the run's records whatever failed it (FlowService.RunEnd.Claimed past RunEnd.Met), which answers 13
+    /// "no orchestrator".
+    /// </summary>
+    [Fact]
+    public async Task AResumeWhoseClaimCannotTakeStopJsonAsItsRunGoes_KeepsTheClaimsWords()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        _ = repository.Harness.OrchestrationStore.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch)));
+        files.BreaksNextWrite(
+            run.StopFile,
+            new IOException($"The process cannot access the file '{run.StopFile}' because it is being used by another process."),
+            () => File.Delete(run.RecordFile));
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                $"run 'r1' was not taken: what was asked of its engine before could not be taken from '{run.StopFile}', and every claim of the run is refused while "
+                + $"'{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but "
+                + $"could not be removed: The process cannot access the file '{run.StopFile}' because it is being used by another process."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.False(File.Exists(run.RecordFile));
+        Assert.True(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause over a run no engine runs, whose record goes once the owner was read, keeps the owner's refusal - nothing to
+    /// pause - in its words: an owner's refusal is no refusal in the words of the run's records, which alone are said as the
+    /// run gone. Red where the owner's refusal is made as one of the run's records (FlowService.EngineOf).
+    /// </summary>
+    [Fact]
+    public async Task APauseOverARunNoEngineRuns_WhoseRecordGoesAfterItsOwnerIsRead_KeepsTheOwnersWords()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        files.AfterLookingAt(run.OwnerFile, () => File.Delete(run.RecordFile));
+
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is not being run by an engine: there is nothing to pause", 0),
+            (outcome.ExitCode, outcome.Message, (outcome.Details ?? []).Count));
+        Assert.False(File.Exists(run.RecordFile));
+    }
+
+    /// <summary>
+    /// An amendment over a run no engine runs whose owner does not read, and whose record goes once that owner was looked at,
+    /// keeps the owner's refusal - nothing handed over - in its words, never "no orchestrator": an owner's refusal is no
+    /// refusal of the run's records, which alone are said as the run gone. Red where the owner is looked at inside the
+    /// hand-over (FlowService.AmendAsync, HandOver through RunEnd.Met), which takes its refusal for one of the records.
+    /// </summary>
+    [Fact]
+    public async Task AnAmendmentOverARunWhoseOwnerDoesNotRead_WhoseRecordGoesAfterTheLook_KeepsTheOwnersWords()
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        var started = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal(FlowExit.Paused, started.ExitCode);
+        var run = RunOf(repository);
+        File.WriteAllText(run.OwnerFile, "{ not an owner");
+        var why = Assert.Throws<HarnessException>(() => repository.Harness.OrchestrationStore.ReadOwner(run)).Message;
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.OwnerFile, () => File.Delete(run.RecordFile));
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1': whether an engine runs it could not be read, so nothing was handed over: {why}", 0),
+            (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.False(File.Exists(run.RecordFile));
+    }
+
+    /// <summary>
+    /// An amendment over a run whose owner does not read is refused in the owner's words, nothing handed over, through the
+    /// one end of every command whose look at the owner met it: its line in the run's log, as a pause's, a stop's and an
+    /// answer's. Red where the amendment ends its owner's refusal by a way of its own (FlowService.AmendAsync through
+    /// OwnerRefused), which writes no line.
+    /// </summary>
+    [Fact]
+    public async Task AnAmendmentOverARunWhoseOwnerDoesNotRead_IsRefusedThroughTheOneEndOfIt()
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        var started = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal(FlowExit.Paused, started.ExitCode);
+        var run = RunOf(repository);
+        File.WriteAllText(run.OwnerFile, "{ not an owner");
+        var why = Assert.Throws<HarnessException>(() => repository.Harness.OrchestrationStore.ReadOwner(run)).Message;
+
+        var refused = await service.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1': whether an engine runs it could not be read, so nothing was handed over: {why}"),
+            (refused.ExitCode, refused.Message));
+        Assert.Contains("run 'r1': whether an engine runs it could not be read, so nothing was handed over", File.ReadAllText(run.LogFile("r1")), StringComparison.Ordinal);
+        Assert.Null(repository.Harness.OrchestrationStore.ReadInbox(run));
+    }
+
+    /// <summary>
+    /// A changed answer, or an amendment, over a run that stands with no definition is refused (13) in the one wording of it,
+    /// through the one refusal end: its line in the run's log, and the command's own document - never raised past the
+    /// command. Red where the missing definition is thrown (FlowService.AnswerAsync, AmendAsync), which writes no line and
+    /// answers no document.
+    /// </summary>
+    /// <param name="amend">Whether the command is an amendment; else a changed answer.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeOverARunWithNoDefinition_IsRefusedThroughTheOneRefusalEnd(bool amend)
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        if (!amend)
+        {
+            _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        var run = RunOf(repository);
+        File.Delete(run.DefinitionFile);
+        var said = $"'{run.DefinitionFile}' is not there, so run 'r1' holds no definition to go on with";
+
+        var refused = amend
+            ? await service.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: true, cancellationToken: Token).WaitAsync(Bound, Token)
+            : await service.AnswerAsync(repository.Path, "r1", "stay", question: null, text: null, textFile: null, again: true, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(refused.Data))!;
+
+        Assert.Equal((HarnessExit.Refused, said), (refused.ExitCode, refused.Message));
+        Assert.Equal((HarnessExit.Refused, said), ((int)document["exitCode"]!, (string?)document["summary"]));
+        Assert.Contains("so run 'r1' holds no definition to go on with", File.ReadAllText(run.LogFile("r1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A pause whose engine left a running run before taking it, refused in the words of the state its take-back read, over
+    /// a run whose record went as that state was read, is refused as gone - never in the state's words, nothing of the run
+    /// named. Red where the engine's leaving refuses in the state's words as a plain end (FlowService.EngineLeft).
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_OverARunWhoseRecordGoesAsItsStateIsRead_IsRefusedAsGone()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() => files.AfterLookingAt(run.FlowFile, () => File.Delete(run.RecordFile)));
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0),
+            (outcome.ExitCode, outcome.Message, (outcome.Details ?? []).Count));
+    }
+
+    /// <summary>
+    /// A pause asked of an engine that ends before it takes it, whose run's state is then a place the walk cannot see past
+    /// and stays one, is answered all the same - the pause, asked of a run its take-back read done, closed and said so, the
+    /// state said there and unread, never none - the place said after the answer, 13: never raised past it by the reads
+    /// made for it.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_WhoseStateIsThenAPlace_IsAnswered_ThePlaceSaidAfter()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        UntoldPathException? untold = null;
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause taken back, the run's state is a place from then on.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.AfterChanging([run.StopFile], () => untold = files.Untold(run.FlowFile));
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Refused("run 'r1' has a state this process could not read; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the engine left before taking it, whose request a place keeps from being taken back, is looked at and said
+    /// not to be told - never taken back, nor taken, nor said to stay asked past what the place keeps unread - the place
+    /// said after the answer, which stands, and the request left where it is.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeft_WhoseRequestAPlaceKeepsFromBeingTakenBack_IsSaidToStayAsked_ThePlaceSaidAfter()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var untold = files.Untold(run.StopFile);
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Refused("run 'r1' is done; its engine left with the pause asked, which could not be taken back, so nothing was paused"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            ["whether the pause stays asked could not be told", $"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.True(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the engine left before taking it, whose request reads but cannot be removed as it is taken back - a file
+    /// another process holds open - is said to stay asked once, for the run's next session, with what that means for every
+    /// claim of the run and the failure in the take's own words, 13 - a resume said refused while it stays so, never said to
+    /// go on beside that: never ended 16 by the removal's failure, raised past
+    /// the answer of what became of the request.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeft_WhoseRequestCannotBeRemovedAsItIsTakenBack_IsSaidToStayAsked_InTheFailuresWords()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        repository.Harness.OrchestrationStore.WriteFlow(run, repository.Harness.OrchestrationStore.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.FailsDeleteOnce(run.StopFile);
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                $"run 'r1' was left running: its engine has gone without ending it - a crash, or stop-orchestrator --now - and resume-orchestrator is refused while '{run.StopFile}' cannot be taken: "
+                + "mending it lets a session go on from the records; its engine left with the pause asked, which could not be taken back, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"the pause stays asked, and the run's next session takes it as it begins; every claim of the run is refused while '{run.StopFile}' cannot be taken - "
+                    + $"mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but could not be removed: "
+                    + $"The process cannot access the file '{run.StopFile}' because it is being used by another process.",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.True(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the engine left before taking it, whose <c>stop.json</c> does not read the once its wait takes it back - another
+    /// program holding it for a moment - and reads whole at the look after, is said to stay asked for the run's next session,
+    /// the read's failure said once in a line of its own: never that every claim of the run is refused over a file there is
+    /// nothing to mend of.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeft_WhoseStopJsonDidNotReadOnceAsItIsTakenBack_IsSaidToStayAsked_NoClaimSaidRefused()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.UnreadableOnce(run.StopFile);
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                "run 'r1' was left running: its engine has gone without ending it - a crash, or stop-orchestrator --now - and resume-orchestrator goes on from the records; "
+                + "its engine left with the pause asked, which could not be taken back, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "the pause stays asked, and the run's next session takes it as it begins",
+                $"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed.",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.NotNull(store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// A pause the engine's poll handed on, whose engine left, is said handed on by the first words of its wait's answer, and
+    /// the failure that kept the wait from taking <c>stop.json</c> is said once, whether those words say it or not: beneath
+    /// them, where the file did not read that once and holds the pause's own copy, of which they say nothing; in them alone,
+    /// where it holds another asker's copy that cannot be removed, which they say with why.
+    /// </summary>
+    /// <param name="anothers">Whether <c>stop.json</c> holds another asker's copy, which cannot be removed; else the pause's own, which did not read once.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APauseHandedOnWhoseEngineLeft_WhoseWaitCannotTakeStopJson_SaysTheFilesFailureOnce(bool anothers)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start");
+        var others = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+
+        store.WriteOwner(run, engine);
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: true, json: false, Token);
+
+        // The session ends paused on a question, the machine steps going on: its poll hands on the pause that stops them too,
+        // and - where another's plain pause came after it, which that end serves - acts on that one; stop.json keeps the copy.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() =>
+        {
+            var mine = store.ReadStopFile(run)!;
+            store.WriteFlow(run, store.ReadFlow(run)! with
+            {
+                Status = nameof(FlowRunStatus.Paused),
+                Handed = new FlowHanded(mine, engine, Polled: true, Unremoved: anothers ? null : mine),
+                Acted = anothers ? new FlowActed(others) : null,
+            });
+
+            if (anothers)
+            {
+                store.RemoveStopFile(run);
+                _ = store.AskStopFile(run, others);
+                files.FailsDeleteOnce(run.StopFile);
+            }
+            else
+            {
+                files.UnreadableOnce(run.StopFile);
+            }
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        var handed = $"the pause was taken by the engine of process {Engines.Engine} at its poll, which ended before it acted on it: it stays asked, and the run's next session takes it up as it begins";
+        var copy = $"the pause was taken by the run's engine, which acted on it already; '{run.StopFile}' still holds its copy, which the next poll, claim or take-back removes, never taking it a second time; "
+            + $"every claim of the run is refused while '{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but could not be removed: "
+            + $"The process cannot access the file '{run.StopFile}' because it is being used by another process";
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' is paused; its engine left; {handed}{(anothers ? $"; {copy}" : string.Empty)}, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        string[] beneath = anothers ? [] : [$"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed."];
+        Assert.Equal(
+            [.. beneath, $"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.Equal((true, true), (store.ReadFlow(run)!.Handed?.Asked.Pause?.All, File.Exists(run.StopFile)));
+    }
+
+    /// <summary>
+    /// A stop <c>stop.json</c> holds no more as its wait finds the engine gone - its poll handed it on to its session and the
+    /// engine ended before it acted on it, or another command's <c>--now</c> took it back - over a state that does not read at
+    /// that look, is answered as what the look could tell: that whether it stays asked could not be told, once - never that
+    /// the engine took it, nor that nothing was stopped - refused, with what kept the state unread said after it.
+    /// </summary>
+    /// <param name="takenBack">Whether another command's <c>--now</c> took the stop back; else the engine's poll handed it on.</param>
+    /// <param name="place">Whether the state is past a place the walk cannot see; else it is a file this process cannot read.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AStopStopJsonHoldsNoMore_WhoseEngineLeft_OverAStateThatDoesNotRead_IsSaidUntold_NeverTaken(bool takenBack, bool place)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start");
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, engine);
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+
+        // The stop is the state's alone from here on, which the look cannot read.
+        var untold = store.Exclusively(run, () =>
+        {
+            var mine = store.ReadStopFile(run)!;
+
+            store.WriteFlow(run, store.ReadFlow(run)! with { Handed = takenBack ? null : new FlowHanded(mine, engine, Polled: true), TakenBack = takenBack ? mine : null });
+            store.RemoveStopFile(run);
+
+            if (place)
+            {
+                return files.Untold(run.FlowFile);
+            }
+
+            files.Unreadable(run.FlowFile);
+            return null;
+        }, Token);
+        engines.Alive = false;
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+        const string Said = "run 'r1' has a state this process could not read; its engine left; whether the stop stays asked could not be told";
+
+        Assert.Equal(
+            (HarnessExit.Refused, untold is not null
+                ? KnownCauses.AfterTheEnd(CommandOutcome.Refused(Said), untold, byThePlace: false).Message
+                : $"{Said}. Then, met beside it: '{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A stop its engine never took - it left the run paused, or stopped, before a poll read the stop - which cannot be
+    /// taken back either, is refused as the same stop taken back, kept joined or handed on is: nothing was stopped by it, and
+    /// it stands for the run's next session - never answered stopped, 0, by the status another end gave the run.
+    /// </summary>
+    /// <param name="status">How the engine that left ended the run.</param>
+    [Theory]
+    [InlineData(nameof(FlowRunStatus.Paused))]
+    [InlineData(nameof(FlowRunStatus.Stopped))]
+    public async Task AStopNoEngineTook_OverARunLeftPausedOrStopped_WhoseRequestCannotBeRemoved_IsRefused_NothingStopped(string status)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = status });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.FailsDeleteOnce(run.StopFile);
+        engines.Alive = false;
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' is {status.ToLowerInvariant()}; its engine left with the stop asked, which could not be taken back, so nothing was stopped"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"the stop stays asked, and the run's next session takes it as it begins; every claim of the run is refused while '{run.StopFile}' cannot be taken - "
+                    + $"mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but could not be removed: "
+                    + $"The process cannot access the file '{run.StopFile}' because it is being used by another process.",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.NotNull(store.ReadStopFile(run)?.Stop);
+    }
+
+    /// <summary>
+    /// A pause asked of an engine that left before taking it, which stays asked, is applied by the run's next session as it
+    /// begins - taken by the session's claim and handed to its engine as its drive begins, the run paused by the command's
+    /// pause, 130 - never taken away unapplied: a resume refused beside the run's open question, its start never going on,
+    /// leaves it handed on in the run's state, still asked, and the session the question's answer begins applies it.
+    /// </summary>
+    [Fact]
+    public async Task APauseLeftAskedOfAnEngineThatEnded_IsAppliedByTheRunsNextSessionAsItBegins()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        var service = Service(repository.Harness, runner);
+        var store = repository.Harness.OrchestrationStore;
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        // The pause asked of the engine that left, which its command said stays asked.
+        var run = RunOf(repository);
+        var asked = new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UnixEpoch));
+        _ = store.AskStopFile(run, asked);
+
+        // A resume beside the question, where nothing can run until it is answered, is refused - its start stood on the
+        // pause and never went on, so the pause stays handed on, where its claim wrote it, and stop.json holds nothing.
+        var refused = await Service(repository.Harness, runner, new TimerClock()).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, "nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it"), (refused.ExitCode, refused.Message));
+        Assert.Equal(
+            ((FlowStopFile?)null, asked, (FlowStopFile?)null, Environment.ProcessId),
+            (store.ReadStopFile(run), store.ReadSpeltFlow(run)!.Handed?.Asked, store.ReadSpeltFlow(run)!.Handed?.StoodOn, store.ReadSpeltFlow(run)!.Handed?.To.ProcessId));
+
+        // The session the answer begins applies it as it begins: nothing after the question starts.
+        var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Cancelled, "paused"), (answered.ExitCode, answered.Message));
+        Assert.Equal("command", store.ReadSpeltFlow(run)!.Pause!.Cause);
+        Assert.Empty(runner.Started);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause left asked of a run whose question is its last step's is closed by the answer that ends it: the run ends done,
+    /// and the session says the pause closed, once - handed to no engine, which would pause the done run, and never left
+    /// standing.
+    /// </summary>
+    [Fact]
+    public async Task APauseLeftAskedOfARun_WhoseAnswerEndsItsLastStep_IsClosedAndSaidClosed_NeverCarriedOut()
+    {
+        var (repository, runner) = await RepositoryAsync("""
+            name: flow
+            steps:
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+            """);
+        using var disposed = repository;
+
+        var service = Service(repository.Harness, runner);
+        var store = repository.Harness.OrchestrationStore;
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var asked = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        _ = store.AskStopFile(run, asked);
+
+        var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var flow = store.ReadSpeltFlow(run)!;
+
+        Assert.Equal((HarnessExit.Success, "done"), (answered.ExitCode, answered.Message));
+        Assert.Equal(
+            ["the pause was asked after the run's last step; the run ended done, so there was nothing left to pause"],
+            (answered.Details ?? []).Where(line => line.Contains("the pause ", StringComparison.Ordinal)));
+        Assert.Equal(
+            (nameof(FlowRunStatus.Done), (FlowPauseRecord?)null, asked, (FlowHanded?)null, (FlowActed?)null, (FlowStopFile?)null),
+            (flow.Status, flow.Pause, flow.Closed, flow.Handed, flow.Acted, store.ReadStopFile(run)));
+        Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// A stop a claim handed on that the session's records closed before the engine was driven - an update queued was refused,
+    /// and the write that says so says the run done, every step of it ended - is said closed by the command's answer though
+    /// that answer is the refusal of its own change, met after that write and before any drive: never left said by nobody, the
+    /// state alone holding it closed.
+    /// </summary>
+    [Fact]
+    public async Task AStopTheRecordsClosedBeforeTheDrive_IsSaidClosed_WhereTheCommandsOwnChangeIsThenRefused()
+    {
+        const string LastAsks = "    type: pause\n    question: '{input.request}'\n    options: [stay, go]\n    dependsOn: [items]\n";
+        Assert.EndsWith(LastAsks + "amend:", Amended[..(Amended.IndexOf("\namend:", StringComparison.Ordinal) + "\namend:".Length)], StringComparison.Ordinal);
+
+        // The last step runs, held, where the workflow's own asks.
+        var (repository, _, runner) = await AmendedAsync(Amended.Replace(LastAsks + "amend:", "    type: orient\n    dependsOn: [items]\namend:", StringComparison.Ordinal));
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var store = repository.Harness.OrchestrationStore;
+        var run = RunOf(repository);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        // Paused as its last step ran, which ended once the pause was under way: every step of the run has ended.
+        runner.Holds("after", release.Task);
+        files.AfterFlushing(run.EventsFile, $"\"{FlowEvent.KindOf(FlowChangeKind.PauseBegan)}\"", () => release.TrySetResult());
+        var driving = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+        await runner.WaitStartedAsync("after");
+        _ = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+        Assert.Equal(HarnessExit.Cancelled, (await driving.WaitAsync(Bound, Token)).ExitCode);
+
+        // An amendment recorded while no engine ran, and a stop asked of the run.
+        store.WriteFlowUpdates(run, store.ReadFlowUpdates(run)! with
+        {
+            Updates = [new FlowUpdateEntry("u1", FlowUpdateCauses.Amendment, FlowUpdateStates.Queued, DateTimeOffset.UtcNow, Amendment: "narrow it", Through: FlowService.AmendCommand)],
+        });
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        _ = store.AskStopFile(run, stop);
+
+        var refused = await service.AnswerAsync(repository.Path, "r1", "stay", question: null, text: null, textFile: null, again: true, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var flow = store.ReadFlowState(run)!;
+
+        Assert.Equal((HarnessExit.Refused, "run 'r1' is done; there is nothing left to go back to"), (refused.ExitCode, refused.Message));
+        Assert.Equal(
+            ["the stop was asked after the run's last step; the run ended done, so there was nothing left to stop"],
+            (refused.Details ?? []).Where(line => line.Contains("the stop ", StringComparison.Ordinal)));
+        Assert.Equal(FlowUpdateStates.Refused, Assert.Single(store.ReadFlowUpdates(run)!.Updates).State);
+        Assert.Equal((nameof(FlowRunStatus.Done), stop, (FlowHanded?)null, (FlowStopFile?)null), (flow.Status, flow.Closed, flow.Handed, store.ReadStopFile(run)));
+    }
+
+    /// <summary>
+    /// A resume of a run its last session left paused with every step of it ended - the pause taken up while its last step
+    /// ran - carries out the pause or the stop its engine stands on as its start begins, left asked for its claim or asked
+    /// once that has the run alike: though nothing of the run is left to run, no write of the start says it done, so none
+    /// closes the request the engine then acts on - the run's state says nothing closed, the session that it paused or
+    /// stopped, and the command that asked the stop that the run is stopped, never that the run had ended done.
+    /// </summary>
+    /// <param name="stop">Whether a stop is asked; else a pause.</param>
+    /// <param name="polled">Whether it is asked once the resume's claim has the run, for its first poll to take; else before it.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AResumeOfARunPausedOnceItsEveryStepEnded_CarriesOutWhatItStandsOn_AndClosesNoneOfIt(bool stop, bool polled)
+    {
+        var (repository, runner) = await RepositoryAsync(HeldAsItsLast);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var store = repository.Harness.OrchestrationStore;
+        var run = RunOf(repository);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The first session: its one step runs on past the pause asked of it, and ends once the pause is under way.
+        runner.Holds("first", release.Task);
+        files.AfterFlushing(run.EventsFile, $"\"{FlowEvent.KindOf(FlowChangeKind.PauseBegan)}\"", () => release.TrySetResult());
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        await runner.WaitStartedAsync("first");
+        _ = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Cancelled, (await driving.WaitAsync(Bound, Token)).ExitCode);
+        Assert.Equal(
+            (nameof(FlowRunStatus.Paused), nameof(FlowInstanceState.Done)),
+            (store.ReadSpeltFlow(run)!.Status, Assert.Single(store.ReadSpeltFlow(run)!.Steps).State));
+
+        var asks = new Signalling(repository.Harness.FileSystem);
+        Task<CommandOutcome>? asking = null;
+
+        if (polled)
+        {
+            // Asked as the resume, holding the run, looks at its inbox: before its first poll, which takes it.
+            files.AfterLookingAt(run.InboxFile, () =>
+            {
+                var asker = Service(repository.Harness, runner, fileSystem: asks);
+                asking = Task.Run(() => stop ? asker.StopAsync(repository.Path, "r1", now: false, json: false, Token) : asker.PauseAsync(repository.Path, "r1", all: false, json: false, Token));
+                asks.Written(run.StopFile).WaitAsync(Bound, Token).GetAwaiter().GetResult();
+            });
+        }
+        else
+        {
+            _ = store.AskStopFile(run, stop
+                ? FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch))
+                : FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null));
+        }
+
+        var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var asked = asking is null ? null : await asking.WaitAsync(Bound, Token);
+        var flow = store.ReadSpeltFlow(run)!;
+
+        Assert.Equal((HarnessExit.Cancelled, stop ? "stopped" : "paused"), (resumed.ExitCode, resumed.Message));
+        Assert.Equal(
+            (stop ? nameof(FlowRunStatus.Stopped) : nameof(FlowRunStatus.Paused), (FlowStopFile?)null, (FlowHanded?)null, (FlowStopFile?)null),
+            (flow.Status, flow.Closed, flow.Handed, store.ReadStopFile(run)));
+        Assert.DoesNotContain(resumed.Details ?? [], line => line.Contains("ended done", StringComparison.Ordinal));
+        Assert.Equal(polled, asked is not null);
+
+        if (asked is not null)
+        {
+            Assert.Equal((HarnessExit.Success, stop ? "run 'r1' is stopped" : "run 'r1' is paused"), (asked.ExitCode, asked.Message));
+            Assert.DoesNotContain(asked.Details ?? [], line => line.Contains("ended done", StringComparison.Ordinal));
+        }
+
+        Assert.Equal(["first"], runner.Started);
+    }
+
+    /// <summary>
+    /// <c>--now</c> over an engine a stop was asked of before - its wait cancelled, the stop staying asked - takes that
+    /// stop back with the engine whose end serves it, and says so: the run's next session, which applies what it finds
+    /// asked, never begins by stopping. Over a run that ended done, the one owner of the rule decides the stop closed by
+    /// that end - written closed into the run's state, never recorded taken back - and the answer says what it decided.
+    /// </summary>
+    /// <param name="done">Whether the run ended done; else its engine drove it until it ended.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopNow_TakesBackTheStopAskedOfTheEngineBefore_AndSaysSo(bool done)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var service = Service(repository.Harness, runner, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch));
+
+        if (!done)
+        {
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        }
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, stop);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                done
+                    ? $"the stop was asked after the run's last step; the run ended done, so there was nothing left to stop: it is removed from '{run.StopFile}'"
+                    : "the stop asked of it before was taken back with it",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal(
+            (false, done ? stop : null, done ? null : stop),
+            (File.Exists(run.StopFile), store.ReadSpeltFlow(run)!.Closed, store.ReadSpeltFlow(run)!.TakenBack));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over the copy of a stop its engine acted on - the run's state saying so, <c>stop.json</c> still holding
+    /// it - removes the copy as the stop it is and says so once, the state's record of it gone with it: never a stop taken
+    /// back with the engine, nor one left for the run's next session to act on a second time.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_OverTheCopyOfAStopItsEngineActedOn_RemovesIt_AsTheStopItIs()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var service = Service(repository.Harness, runner, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start");
+        var stop = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch));
+
+        store.WriteOwner(run, engine);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Acted = new FlowActed(stop) });
+        _ = store.AskStopFile(run, stop);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"the stop, which the run's engine acted on already, was still in '{run.StopFile}': it is removed there, never taken a second time",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((false, (FlowHanded?)null), (File.Exists(run.StopFile), store.ReadSpeltFlow(run)!.Handed));
+    }
+
+    /// <summary>
+    /// A pause whose engine left the run paused, a pause complete, where a place keeps the request from being taken back,
+    /// is answered paused - the request said to stay asked - and the place said after the answer, which stands, 13: never
+    /// swallowed by the answer of a run that is paused, nor ended 0 over it.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftPaused_WhoseRequestAPlaceKeepsFromBeingTakenBack_IsAnsweredPaused_ThePlaceSaidAfter()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var at = DateTimeOffset.UtcNow.AddHours(-1);
+
+        // The run was left paused by a pause complete before this one was asked.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Paused), Pause = new FlowPauseRecord("command", false, at, [], at) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var untold = files.Untold(run.StopFile);
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("run 'r1' is paused"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "its engine left with the pause asked, which could not be taken back; the run is paused",
+                "whether the pause stays asked could not be told",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"status: {run.WorkflowStatusFile}",
+                $"plan: {run.WorkflowPlanFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.True(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the engine left before taking it, closed by the take-back over the done run it read, over a state there that
+    /// then does not read for a failure of its own - no place - says the state could not be read, in the failure's words -
+    /// never that the run holds none.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_WhoseStateThenDoesNotRead_SaysSoInTheFailuresWords_NeverThatThereIsNone()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause taken back, the run's state does not read from then on.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.AfterChanging([run.StopFile], () => files.Unreadable(run.FlowFile));
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        // The failure's words said once, after the answer's - in its line, which the --json summary is - never again among
+        // the lines beneath it.
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' has a state this process could not read; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause. Then, met beside it: '{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the engine left before taking it, over a run that ended done, whose take-back cannot write the run's state to
+    /// close it takes nothing back: the pause said closed by the done end and still held in <c>stop.json</c>, and the
+    /// failure said once, as the state's - never as <c>stop.json</c>'s.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_WhoseDoneRunsStateCannotCloseIt_SaysTheStatesFailureOnce()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause asked, the run's state takes no write from then on, and the engine goes.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.BreaksNextWrite(run.FlowFile, new IOException("There is not enough space on the disk."));
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is done; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"'{run.StopFile}' still holds it, which the next poll, claim or take-back removes, never taking it a second time",
+                ReportText.Sentence($"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be written: There is not enough space on the disk"),
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.True(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the run's done end closed whose removal of <c>stop.json</c> failed - the state records it closed, the file
+    /// still holds its copy - is said closed by its wait once its engine is gone, and its copy, which the wait's take-back
+    /// removes, said removed: the take-back did not close it itself, so its words never stand for the removal.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheDoneEndClosedBefore_WhoseCopyStayedInStopJson_IsSaidRemovedByItsWait()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause asked, the run's done end closes it - written closed - and its removal of stop.json fails; the engine goes.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var pause = store.ReadStopFile(run)!;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Closed = pause });
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' is done; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause; its copy was still in '{run.StopFile}': it is removed there, never taken a second time"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.Equal(((FlowStopFile?)null, pause), (store.ReadStopFile(run), store.ReadSpeltFlow(run)!.Closed));
+    }
+
+    /// <summary>
+    /// A pause the run's done end closed - out of <c>stop.json</c> - while a stop another asked after it waits there, whose
+    /// wait's take-back cannot write the run's state to close that stop, says what became of the pause once, in the answer's
+    /// own words: the look beside them says only what they do not - the other's stop, closed by the same end and still held
+    /// in the file - then the state's failure, once; never the pause's fate a second time.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheDoneEndClosed_WhileAnotherStopWaits_WhoseTakeBackTheStateFailed_SaysThePausesFateOnce()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause asked, the run's done end closes it - written closed, out of stop.json - and another asks a stop after
+        // it; then the run's state takes no write, and the engine goes.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var pause = store.ReadStopFile(run)!;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Closed = pause });
+        store.RemoveStopFile(run);
+        _ = store.AskStopFile(run, stop);
+        files.BreaksNextWrite(run.FlowFile, new IOException("There is not enough space on the disk."));
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is done; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"the stop was asked after the run's last step; the run ended done, so there was nothing left to stop; '{run.StopFile}' still holds it, which the next poll, claim or take-back removes, never taking it a second time",
+                ReportText.Sentence($"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be written: There is not enough space on the disk"),
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((stop, pause), (store.ReadStopFile(run), store.ReadSpeltFlow(run)!.Closed));
+    }
+
+    /// <summary>
+    /// A command over a run that reaches none of its sessions, whose state is there and does not read for a failure no place
+    /// made, says so after its own words - in its line and its --json summary, its code kept - never answering a document
+    /// with no status as if the run held none.
+    /// </summary>
+    [Fact]
+    public async Task ACommandOverARunWhoseStateDoesNotRead_SaysItAfterItsOwnWords_InItsLineAndItsJson_ItsCodeKept()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.Unreadable(run.FlowFile);
+        var unread = $"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed.";
+        var said = $"run 'r1' is not being run by an engine: there is nothing to pause. Then, met beside it: {unread}";
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).PauseAsync(repository.Path, "r1", all: false, json: true, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, said), (outcome.ExitCode, outcome.Message));
+        var document = JsonNode.Parse(Assert.Single(outcome.Data!))!;
+        Assert.Equal(said, document["summary"]!.GetValue<string>());
+        Assert.Null(document["status"]);
+    }
+
+    /// <summary>
+    /// A pause or a stop whose wait cannot read how the run stands - a pause's state, a stop's engine's owner, each for a
+    /// failure no place made or a refusal carrying a place - answers at once: what holds of the request looked at once and
+    /// said as that look shows it - there and read, so it stays asked: for the engine's poll where the engine's owner reads
+    /// live, as a pause's does; for the poll or the next session where whether the engine lives could not be told, as a
+    /// stop's owner, the record that does not read, leaves it - and what kept the wait from reading said, a failure in its
+    /// own words and code, a place 13 and after the answer: never raised past what became of the request. Over a run that
+    /// holds no state, it is said to ask nothing of any session where the engine has left, and why, once: the run holds none.
+    /// </summary>
+    /// <param name="stop">Whether a stop is asked; else a pause.</param>
+    /// <param name="place">Whether what kept the wait from reading carries a place; else it is a failure no place made.</param>
+    /// <param name="stateless">Whether the run holds no state yet.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task AWaitThatCannotReadHowTheRunStands_Answers_TheRequestStayingAsked(bool stop, bool place, bool stateless)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        repository.Harness.OrchestrationStore.WriteFlow(run, repository.Harness.OrchestrationStore.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var asked = stop ? "stop" : "pause";
+        var unreadFile = stop ? run.OwnerFile : run.FlowFile;
+        var carried = KnownCauses.Refusal(new UntoldPathException(unreadFile, run.Directory, UntoldPast.Why));
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        if (stateless)
+        {
+            File.Delete(run.FlowFile);
+        }
+
+        // The request written, what its wait reads from then on does not read: the state for a pause, the owner for a stop.
+        files.AfterChanging([run.StopFile], () =>
+        {
+            if (place)
+            {
+                _ = files.RaisesOnRead(unreadFile, carried);
+            }
+            else
+            {
+                files.Unreadable(unreadFile);
+            }
+        });
+
+        var outcome = await (stop
+            ? service.StopAsync(repository.Path, "r1", now: false, json: false, Token)
+            : service.PauseAsync(repository.Path, "r1", all: false, json: false, Token)).WaitAsync(Bound, Token);
+        // The engine's owner read once: a pause's reads, and names the live engine; a stop's is what does not read.
+        var said = stateless
+            ? $"waiting for the stop of 'r1' could not read how the run stands; the stop stays asked, and the engine takes it at its poll; where it has left, it asks nothing of any session; {FlowStopAsked.NoSessionGoesOn}"
+            : stop
+            ? "waiting for the stop of 'r1' could not read how the run stands; the stop stays asked, and the engine takes it at its poll, or the run's next session as it begins"
+            : "waiting for the pause of 'r1' could not read how the run stands; the pause stays asked, and the engine takes it at its poll";
+
+        // What a read of the record meets, as the wait met it.
+        var unread = stop
+            ? Assert.ThrowsAny<Exception>(() => new OrchestrationStore(files, repository.Harness.Output).ReadOwner(run))
+            : Assert.ThrowsAny<Exception>(() => new OrchestrationStore(files, repository.Harness.Output).ReadFlow(run));
+
+        Assert.Equal(
+            place
+                ? (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Failed(HarnessExit.Refused, said), carried, byThePlace: false).Message)
+                : (KnownCauses.UnplacedCode(unread), said),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            place ? [$"stop: {run.StopFile}"] : [ReportText.Sentence(unread.Message), $"stop: {run.StopFile}"],
+            (outcome.Details ?? []).Take(place ? 1 : 2));
+        Assert.True(File.Exists(run.StopFile), $"{run.StopFile} holds the {asked}, which stays asked");
+    }
+
+    /// <summary>
+    /// A pause whose wait cannot read how the run stands once the pause has left stop.json says that whether it stays asked
+    /// could not be told: where it went - acted on by the engine, or handed on in the run's state to a session that holds it
+    /// or left it - is the run's state's to say, read and never guessed, and the state does not read. Never that the engine
+    /// took it, nor that it stays asked.
+    /// </summary>
+    [Fact]
+    public async Task AWaitThatCannotReadHowTheRunStands_OnceTheRequestLeftStopJson_SaysWhereItWentCouldNotBeTold()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        // The request written, the engine takes it at once, and the run's state does not read from then on.
+        files.AfterChanging([run.StopFile], () =>
+        {
+            File.Delete(run.StopFile);
+            files.Unreadable(run.FlowFile);
+        });
+
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, "waiting for the pause of 'r1' could not read how the run stands; whether the pause stays asked could not be told"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed.", $"stop: {run.StopFile}"],
+            (outcome.Details ?? []).Take(2));
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the engine left before taking it, closed by the take-back over the done run it read, over a state whose one
+    /// read for the answer fails for a failure no place made - a file being replaced that reads again at once - says that
+    /// failure once, after the answer's words: the state's read handed on to the answer, never read a second time that
+    /// drops what the first met.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftBeforeTakingIt_WhoseStateFailsItsOneRead_SaysTheFailureOnce()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The pause taken back, the run's state fails the next read alone.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.AfterChanging([run.StopFile], () => files.UnreadableOnce(run.FlowFile));
+        engines.Alive = false;
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' has a state this process could not read; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause. Then, met beside it: '{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A session's claim over a pause or a stop an engine that ended left asked, whose file reads but cannot be removed, is
+    /// refused 13 - in words that say what holds and what lets the run be claimed again - no owner written and the request
+    /// left where it is: no session begins over a request it could never take. The claim marked the run's state and handed
+    /// the request on in it before it met the removal, and takes both back in the same section, so the next claim reads the
+    /// state as the session before left it - never a half-claim; where the state cannot be given back, the refusal says what
+    /// it holds beside its own words: the request as handed to the claim, the one stop.json still asks, taken up once.
+    /// </summary>
+    /// <param name="givenBackFails">Whether the write that gives the state back fails.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AClaimOverARequestItCannotTake_IsRefused_NoSessionBegunOverIt(bool givenBackFails)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        _ = store.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch)));
+        files.FailsEveryDelete(run.StopFile);
+
+        if (givenBackFails)
+        {
+            // Once the claim's mark is written, the state's next write fails.
+            files.AfterChanging([run.FlowFile], () => files.BreaksNextWrite(run.FlowFile, new IOException("the disk is full.")));
+        }
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var refused = $"run 'r1' was not taken: what was asked of its engine before could not be taken from '{run.StopFile}', and every claim of the run is refused while "
+            + $"'{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but "
+            + $"could not be removed: The process cannot access the file '{run.StopFile}' because it is being used by another process.";
+        var flow = store.ReadSpeltFlow(run)!;
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                givenBackFails
+                    ? $"{refused} Then, met beside it: the run's state says it starting and holds the stop as handed to the claim, which never began - the one '{run.StopFile}' "
+                        + "still asks, which the next claim takes up once - for it could not be given back what it said before: the disk is full."
+                    : refused),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.Null(store.ReadOwner(run));
+        Assert.NotNull(store.ReadStopFile(run)?.Stop);
+
+        if (givenBackFails)
+        {
+            Assert.Equal((true, store.ReadStopFile(run), Environment.ProcessId), (flow.Starting, flow.Handed?.Asked, flow.Handed?.To.ProcessId));
+        }
+        else
+        {
+            Assert.Equal(((bool?)null, (FlowHanded?)null), (flow.Starting, flow.Handed));
+        }
+
+        Assert.Equal(nameof(FlowRunStatus.Paused), flow.Status);
+    }
+
+    /// <summary>
+    /// A claim whose own write fails - of the run's state as it marks it, or of its owner after it - at a resume and at an
+    /// answer handed to an engine that has gone, is refused in its words: the file, why, and what lets the run be claimed
+    /// again; by the failure's code, in text and <c>--json</c> alike, in the run's log - never as this tool's defect, which
+    /// names no record. An answer handed over is said to stay in the inbox. A pause asked before stays where it is asked
+    /// where the state could not be written; where the owner could not be, it is in the state by then, handed on, and the
+    /// refusal says so: the next claim takes it up.
+    /// </summary>
+    /// <param name="answer">Whether the claim is an answer's, handed over before; else a resume's.</param>
+    /// <param name="owner">Whether the owner's write is the one that fails; else the state's.</param>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task AClaimWhoseOwnWriteFails_IsRefusedInItsWords_WhatWasHandedOverAndOnSaid(bool answer, bool owner, bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch));
+        var failing = owner ? run.OwnerFile : run.FlowFile;
+        CommandOutcome outcome;
+
+        if (answer)
+        {
+            store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+            var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json, cancellationToken: Token);
+            await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+            // The engine goes having weighed nothing, the pause asked of it untaken.
+            engines.LeavesWhenNextAsked(() =>
+            {
+                _ = store.AskStopFile(run, pause);
+                files.BreaksNextWrite(failing, new IOException("the disk is full."));
+            });
+            outcome = await answering.WaitAsync(Bound, Token);
+        }
+        else
+        {
+            _ = store.AskStopFile(run, pause);
+            files.BreaksNextWrite(failing, new IOException("the disk is full."));
+            outcome = await service.ResumeAsync(repository.Path, "r1", json, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        var said = $"run 'r1' was not claimed: {(owner ? "its owner" : "its state")} '{failing}' could not be written, and every claim of run 'r1' is refused while it cannot be - "
+            + "once it can be, run 'r1' can be claimed again: the disk is full."
+            + (owner ? $" Then, met beside it: the pause asked of the run is in '{run.FlowFile}', handed on to the claim, which began no session: it stays asked, and the run's next claim takes it up." : string.Empty);
+
+        Assert.Equal((HarnessExit.FileFailed, said), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([.. answer ? new[] { StaysHandedOverLine(run), $"inbox: {run.InboxFile}" } : [], $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        var logged = repository.Harness.OrchestrationLog.Read(run.LogFile("r1"))[^1];
+        Assert.Equal((HarnessExit.FileFailed, said), (logged.ExitCode, logged.Message));
+
+        if (json)
+        {
+            var document = JsonNode.Parse(Assert.Single(outcome.Data))!;
+
+            Assert.Equal(
+                (said, HarnessExit.FileFailed, answer ? run.InboxFile : null, run.LogFile("r1")),
+                (document["summary"]!.GetValue<string>(), document["exitCode"]!.GetValue<int>(), document["records"]!["inbox"]?.GetValue<string>(), document["records"]!["log"]!.GetValue<string>()));
+        }
+
+        var flow = store.ReadFlowState(run)!;
+
+        Assert.Equal(answer ? 1 : 0, store.ReadInbox(run)?.Answers.Count ?? 0);
+        Assert.Equal(answer ? Engines.Engine : null, store.ReadOwner(run)?.ProcessId);
+        Assert.Equal(
+            owner ? (pause, (FlowStopFile?)null, (bool?)true) : (null, pause, null),
+            (flow.Handed?.Asked, store.ReadStopFile(run), flow.Starting));
+    }
+
+    /// <summary>
+    /// A claim whose owner cannot be written over a run that ended done says the request it closed beside the refusal - no
+    /// later claim reads it in any file to say it - and one that made nothing of a request says only the refusal.
+    /// </summary>
+    /// <param name="asked">Whether a pause was asked of the done run.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AClaimOfADoneRunWhoseOwnerCannotBeWritten_SaysWhatItClosed(bool asked)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var claims = new FlowRunOwner(new OrchestrationStore(files, repository.Harness.Output), repository.Harness.Identity);
+        var pause = new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch));
+
+        if (asked)
+        {
+            _ = store.AskStopFile(run, pause);
+        }
+
+        files.BreaksNextWrite(run.OwnerFile, new UnauthorizedAccessException("the place is read-only."));
+        var refused = Assert.Throws<HarnessException>(() => claims.Claim(run));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed,
+                $"run 'r1' was not claimed: its owner '{run.OwnerFile}' could not be written, and every claim of run 'r1' is refused while it cannot be - once it can be, run 'r1' can be claimed again: the place is read-only."
+                    + (asked ? $" Then, met beside it: {ReportText.Sentence(FlowStopAsked.Over(pause, FlowAskedFate.Closed, run.StopFile))}" : string.Empty)),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal(((RunOwner?)null, (FlowStopFile?)null), (store.ReadOwner(run), store.ReadStopFile(run)));
+        Assert.Equal(asked ? pause : null, store.ReadFlowState(run)!.Closed);
+    }
+
+    /// <summary>
+    /// A place the walk could not see past as a claim writes its owner refuses it by the place, carried on, and says beside it
+    /// the request the claim had handed on in the run's state by then.
+    /// </summary>
+    [Fact]
+    public async Task AClaimWhoseOwnerMeetsAPlace_CarriesThePlace_AndSaysTheRequestItHandedOn()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = new UntoldPathException(run.OwnerFile, run.Directory, UntoldPast.Why);
+
+        _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch)));
+        files.BreaksNextWrite(run.OwnerFile, untold);
+
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"{ReportText.Sentence(KnownCauses.Refusal(untold).Message)} Then, met beside it: {ReportText.Sentence(FlowStopAsked.LeftByTheClaim("the pause", run.FlowFile))}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.Null(store.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A pause a session's claim handed on to a session that never began - its start refused by a place - stays handed on in
+    /// the run's state, as it was asked, and the answer says so: the run's next session takes it up, never dropped by a
+    /// claim that applied nothing; and where a stop was asked of the run since, that stop stands in stop.json beside it.
+    /// </summary>
+    /// <param name="askedSince">Whether a stop is asked of the run after the claim took the pause.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APauseTheClaimHandedOn_ToASessionThatNeverBegan_StaysHandedOnInTheRunsState_AndIsSaid(bool askedSince)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var asked = new FlowStopFile(1, new FlowStopPause(All: true, DateTimeOffset.UnixEpoch));
+        var since = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch.AddHours(1)));
+
+        // The stop asked since, as its file holds it alone, written once the claim has handed the pause on; then the pause
+        // alone in stop.json, for a request asked over another joins it.
+        _ = store.AskStopFile(run, since);
+        var sinceText = File.ReadAllText(run.StopFile);
+        store.RemoveStopFile(run);
+        _ = store.AskStopFile(run, asked);
+
+        // The session's start meets a place: its key slot's read.
+        var slot = Path.Combine(repository.Path, DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative);
+        var slotFile = Path.Combine(slot, "keys.env");
+        Directory.CreateDirectory(slot);
+        File.WriteAllText(slotFile, "ANTHROPIC_API_KEY=a-test-value\n");
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = files.Untold(slotFile);
+        var service = Service(
+            repository.Harness,
+            runner,
+            fileSystem: files,
+            keyStore: new DssHarness.Core.Secrets.AgentKeyStore(files, repository.Harness.FilePermissions, repository.Harness.Platform));
+
+        if (askedSince)
+        {
+            files.AfterChanging([run.StopFile], () => File.WriteAllText(run.StopFile, sinceText));
+        }
+
+        var outcome = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                .. RecordLinesOf(run),
+                $"the pause was handed to the session of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}, which ended before its engine acted on it: it stays asked, and the run's next session takes it up as it begins",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((asked, Environment.ProcessId),(store.ReadSpeltFlow(run)!.Handed?.Asked, store.ReadSpeltFlow(run)!.Handed?.To.ProcessId));
+        Assert.Equal(askedSince ? since : null, store.ReadStopFile(run));
+        Assert.Null(store.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A pause a session's claim handed on, whose start stood on it and then never went on - refused, for nothing of the run
+    /// can run until its question is answered - stays handed on in the run's state, which the engine's start marked as stood
+    /// on and never as acted on, and the answer says so once, in text and <c>--json</c> alike: whatever becomes of the last
+    /// writes of the state. Where they are made the state says nothing of the start; where the disk is full from the standing
+    /// on, what the state still says of the engine is said, the pause stays where it is, and the run's next claim takes it up.
+    /// </summary>
+    /// <param name="full">Whether the run's state takes no write once the start stands on the pause, as on a full disk.</param>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task APauseTheClaimHandedOn_WhoseStartNeverWentOn_StaysHandedOnInTheState_AndIsSaidToStayOnce(bool full, bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var asked = new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch));
+        _ = store.AskStopFile(run, asked);
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var warned = new Warned(repository.Harness.Output);
+
+        if (full)
+        {
+            AfterTheStanding();
+        }
+
+        // The poller reads once, at the session's start, before the start takes the pause.
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)));
+        var resumed = await service.ResumeAsync(repository.Path, "r1", json, cancellationToken: Token).WaitAsync(Bound, Token);
+        var flow = store.ReadFlow(run)!;
+        var refusal = "nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it";
+
+        Assert.Equal((HarnessExit.Refused, refusal), (resumed.ExitCode, resumed.Message));
+        Assert.Equal(
+            [
+                .. RecordLinesOf(run),
+                $"the pause was handed to the session of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}, which ended before its engine acted on it: it stays asked, and the run's next session takes it up as it begins",
+                $"log {run.LogFile("r1")}",
+            ],
+            resumed.Details ?? []);
+        string[] said = full
+            ? [$"'{run.FlowFile}' could not be given back what it said of the engine before its start, which never went on, took a stop or a pause: the disk is full; it says the stop or the pause asked"]
+            : [];
+        Assert.Equal(said, warned.Warnings.Where(warning => warning.StartsWith($"'{run.FlowFile}'", StringComparison.Ordinal) || warning.Contains("the pause handed", StringComparison.Ordinal)));
+        Assert.Equal(
+            (full ? "command" : null, asked, full ? asked : null, (FlowActed?)null, Environment.ProcessId, (FlowStopFile?)null),
+            (flow.Pause is { CompletedAt: null } pausing ? pausing.Cause : null, flow.Handed?.Asked, flow.Handed?.StoodOn, flow.Acted, flow.Handed?.To.ProcessId, store.ReadStopFile(run)));
+        Assert.Null(flow.Starting);
+        Assert.Null(store.ReadOwner(run));
+
+        if (json)
+        {
+            Assert.Equal(refusal, JsonNode.Parse(Assert.Single(resumed.Data))!["summary"]!.GetValue<string>());
+        }
+
+        Assert.Equal(asked, new FlowRunOwner(store, repository.Harness.Identity).Claim(run).Handed?.Asked);
+
+        // Watches each write of the state until the one that says the start stands on the pause, after which none is made.
+        void AfterTheStanding()
+            => files.AfterChanging([run.FlowFile], () =>
+            {
+                if (store.ReadFlow(run)?.Handed?.StoodOn is null)
+                {
+                    AfterTheStanding();
+                }
+                else
+                {
+                    Full();
+                }
+            });
+
+        void Full() => files.BreaksNextWrite(run.FlowFile, new IOException($"the disk is full."), Full);
+    }
+
+    /// <summary>
+    /// A poll whose take of what was asked of the engine cannot remove its stop.json still offers what was handed to the
+    /// engine, and hands the engine the pause it took into the run's state all the same: an amendment in the inbox is taken
+    /// while the removal fails, the pause is under way before the file can lose it, the failure is said once - in the words
+    /// of a request the engine holds - and the state, once the pause has begun, holds it handed no more.
+    /// </summary>
+    [Fact]
+    public async Task APollWhoseTakeOfWhatWasAskedFails_StillOffersWhatWasHandedOver_TheFailureSaidOnce()
+    {
+        var (repository, _, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var warned = new Warned(repository.Harness.Output);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        var held = new TaskCompletionSource();
+        runner.Holds("warmup", held.Task);
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+        await runner.WaitStartedAsync("warmup");
+
+        // A pause asked of the running engine whose file no take can remove.
+        files.FailsEveryDelete(run.StopFile);
+        _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+
+        var amended = await service.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Success, amended.ExitCode);
+
+        // Taken at the engine's poll all the same, the removal of the pause failing beside it - which the engine holds, and
+        // begins, while its file is still there.
+        var recorded = await UntilAsync(() => store.ReadSpeltUpdates(run)?.Updates.SingleOrDefault());
+        Assert.Equal(("u1", "amendment"), (recorded.Id, recorded.Cause));
+        _ = await UntilAsync(() => store.ReadSpeltFlow(run)?.Pause);
+        Assert.True(File.Exists(run.StopFile));
+
+        // Once its file can be removed, a later poll removes it.
+        files.Deletes(run.StopFile);
+        _ = await UntilAsync(() => File.Exists(run.StopFile) ? null : "taken");
+        held.SetResult();
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.Equal(("command", (FlowHanded?)null), (store.ReadSpeltFlow(run)!.Pause!.Cause, store.ReadSpeltFlow(run)!.Handed));
+        Assert.Equal(
+            $"what was asked of the engine of run 'r1' through '{run.StopFile}' was taken into the run's state, but the file could not lose it: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but could not be removed: "
+                + $"The process cannot access the file '{run.StopFile}' because it is being used by another process; the state names the copy the file holds, so the next poll - or, where no session follows, "
+                + "the run's next claim, or stop-orchestrator --now - removes it, never taking it a second time",
+            Assert.Single(warned.Warnings, warning => warning.StartsWith("what was asked of the engine", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run deleted as its engine was ended - which a deletion no longer refuses - says the engine's end and
+    /// that what was asked of it went with the run, and nothing else: no take-back, no session said to go on, no record named,
+    /// no folder of the run brought back, and its <c>--json</c> no document read of the run. Over a run deleted and made again
+    /// by its name as the engine ended, nothing of the new run is touched: the pause a person asked of it in its
+    /// <c>stop.json</c>, its state and its owner - an engine gone - stand as they were. Red where the run's section takes back
+    /// or sweeps before it asks whether the run it ended is gone (FlowService.EndNowAsync).
+    /// </summary>
+    /// <param name="json">Whether the command answers with its document.</param>
+    /// <param name="remade">Whether another run is made by the name as the engine ends.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StopNow_OverARunDeletedAsItsEngineEnded_SaysWhatWentWithItAndNothingElse(bool json, bool remade)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var state = File.ReadAllText(run.FlowFile);
+        (string Stop, string State, string Owner)? made = null;
+        var engines = new Engines(repository.Harness.Identity)
+        {
+            GoesWhenEnded = true,
+            AnotherAlive = false,
+
+            // As the engine is ended, the run is deleted - and, where it is, another made by its name: a pause asked of it,
+            // its state, and its owner an engine that has gone.
+            WhenEnded = () =>
+            {
+                Directory.Delete(run.Directory, recursive: true);
+
+                if (remade)
+                {
+                    repository.Harness.RunStands(run);
+                    File.WriteAllText(run.FlowFile, state);
+                    _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+                    store.WriteOwner(run, new RunOwner(repository.Harness.Identity.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "its start"));
+                    made = (File.ReadAllText(run.StopFile), File.ReadAllText(run.FlowFile), File.ReadAllText(run.OwnerFile));
+                }
+            },
+        };
+        var service = Service(repository.Harness, runner, identity: engines);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json, Token).WaitAsync(Bound, Token);
+
+        // A tuple holds its list by reference: the lines are compared apart, item by item.
+        Assert.Equal((HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["run 'r1' was deleted, and what was asked of it went with it"], outcome.Details ?? []);
+        Assert.Empty(outcome.Data);
+
+        if (!remade)
+        {
+            Assert.False(Directory.Exists(run.Directory));
+            return;
+        }
+
+        Assert.NotNull(made);
+        Assert.Equal(made.Value, (File.ReadAllText(run.StopFile), File.ReadAllText(run.FlowFile), File.ReadAllText(run.OwnerFile)));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run deleted once its section took back what was asked of the engine - as the take-back removed
+    /// <c>stop.json</c> - says the engine's end and that what was asked of it went with the run, and nothing else: never what
+    /// was taken back, nor that no session goes on with a run that holds no state, read of a run that is gone - no record
+    /// named, no folder of the run brought back, and its <c>--json</c> no document read of the run.
+    /// </summary>
+    /// <param name="json">Whether the command answers with its document.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopNow_OverARunDeletedOnceItsSectionTookBack_SaysWhatWentWithItAndNothingElse(bool json)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+
+        // As the take-back removes stop.json, inside the run's section, the run is deleted.
+        files.AfterChanging([run.StopFile], () => Gone(run));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json, Token).WaitAsync(Bound, Token);
+
+        // A tuple holds its list by reference: the lines are compared apart, item by item.
+        Assert.Equal((HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["run 'r1' was deleted, and what was asked of it went with it"], outcome.Details ?? []);
+        Assert.Empty(outcome.Data);
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run another session claimed as its engine ended leaves what is asked of the run to that session -
+    /// a pause asked of its engine never taken back - and says so.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_OverARunAnotherSessionClaimedAsItsEngineEnded_LeavesWhatIsAskedToThatSession()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity)
+        {
+            GoesWhenEnded = true,
+
+            // As the engine is ended, another session claims the run, and a pause is asked of its engine.
+            WhenEnded = () =>
+            {
+                store.WriteOwner(run, new RunOwner(repository.Harness.Identity.CurrentMachine, Engines.Another, DateTimeOffset.UtcNow, "its start"));
+                _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+            },
+        };
+        var service = Service(repository.Harness, runner, identity: engines);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; another session has claimed the run since"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            ["another session claimed the run as its engine ended: what was asked of the engine before is that session's", "the session that claimed it goes on with the run"],
+            outcome.Details!.Take(2));
+        Assert.NotNull(store.ReadStopFile(run)?.Pause);
+        Assert.Equal(Engines.Another, store.ReadOwner(run)!.ProcessId);
+    }
+
+    /// <summary>
+    /// <c>--now</c> takes back what was asked of the engine it ended at once, inside the section its owner is removed in -
+    /// before the sweep of what the engine's steps left, so no session claimed meanwhile takes up the request it takes back.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_TakesBackWhatWasAskedBeforeTheSweep_InTheSectionItsOwnerIsRemovedIn()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var sweeping = new SweepLooks(repository.Harness.FileSystem, run.StepsDirectory, run.StopFile);
+        var children = new ChildSessions(sweeping, engines, new LeftSessions(repository.Harness.Platform, repository.Harness.ProcessTable), repository.Harness.Output, new EndedChildSessions());
+        var service = Service(repository.Harness, runner, identity: engines, children: children);
+        var store = repository.Harness.OrchestrationStore;
+
+        // A run its engine drove until it ended - never one that ended done, which closes what is asked of it.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Contains("the stop asked of it before was taken back with it", outcome.Details ?? []);
+        Assert.NotEmpty(sweeping.AskedAtTheSweep);
+        Assert.False(sweeping.AskedAtTheSweep[^1], $"{run.StopFile} was taken back before the sweep");
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a request it cannot take back - its <c>stop.json</c> there but not reading as one - says it stays asked,
+    /// no engine taking it and every claim refused while it does not read, as one look at it shows, beside the answer that the
+    /// engine was ended, which stands: nothing taken back, nothing written. A resume is said refused while it stays so, as
+    /// the one given then is - never to go on from the records.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_OverARequestItCannotTakeBack_SaysItStaysAsked()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        repository.Harness.OrchestrationStore.WriteFlow(run, repository.Harness.OrchestrationStore.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        File.WriteAllText(run.StopFile, "{ not a request");
+        var flow = File.ReadAllText(run.FlowFile);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        var why = Assert.Throws<HarnessException>(() => store.ReadStopFile(run)).Message;
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what was asked of it before could not be taken back: it stays asked, but no engine takes it while '{run.StopFile}' does not read; every claim of the run is refused while '{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: {ReportText.Sentence(why)}",
+                $"{FlowService.ResumeCommand} is refused while '{run.StopFile}' cannot be taken: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal(("{ not a request", flow), (File.ReadAllText(run.StopFile), File.ReadAllText(run.FlowFile)));
+
+        var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, FlowStopAsked.NotTaken("r1", run.StopFile, why)), (resumed.ExitCode, resumed.Message));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run whose owner does not read once its engine has ended - which keeps what was asked of it from being
+    /// taken back, said so - says a resume is refused until that owner is mended, for every claim of the run reads it first; and
+    /// a <c>stop.json</c> that does not read either is said, and named beside it: never a resume that goes on from the records.
+    /// </summary>
+    /// <param name="stopUnread">Whether <c>stop.json</c> does not read as a request either.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopNow_OverAnOwnerThatDoesNotRead_SaysAResumeIsRefused_NamingEachFileItsClaimCannotRead(bool stopUnread)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true, WhenEnded = () => File.WriteAllText(run.OwnerFile, "{ not an owner") };
+        var service = Service(repository.Harness, runner, identity: engines);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start"));
+        _ = store.AskStopFile(run, FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null));
+
+        if (stopUnread)
+        {
+            File.WriteAllText(run.StopFile, "{ not a request");
+        }
+
+        var asked = File.ReadAllText(run.StopFile);
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        var unowned = Assert.Throws<HarnessException>(() => store.ReadOwner(run)).Message;
+        string[] unread = stopUnread ? [FlowStopAsked.Unread("what was asked of it before", run.StopFile, Assert.Throws<HarnessException>(() => store.ReadStopFile(run)).Message)] : [];
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner could not be read or removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                .. unread,
+                ReportText.Sentence($"its owner '{run.OwnerFile}' could not be read or removed, so what was asked of it was not taken back: {unowned.TrimEnd('.')}"),
+                stopUnread
+                    ? $"{FlowService.ResumeCommand} is refused while '{run.OwnerFile}' does not read and '{run.StopFile}' cannot be taken: mending them lets a session go on from the records"
+                    : $"{FlowService.ResumeCommand} is refused while '{run.OwnerFile}' does not read: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal(asked, File.ReadAllText(run.StopFile));
+    }
+
+    /// <summary>
+    /// <c>--now</c> whose write of the run's state - recording what it takes back, before <c>stop.json</c> loses it - fails
+    /// takes nothing back: the failure said once, as the state's, and the pause the file asks staying asked there for the
+    /// run's next session, beside the answer that the engine was ended, which stands. Its <c>--json</c> document says the
+    /// run's state as the take-back read it - its status and what it spent - for only its write failed: never a run that
+    /// holds no state, nor its failure said a second time. A resume is said refused while the state cannot be written, for every
+    /// claim of the run writes it: never to go on from the records.
+    /// </summary>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopNow_WhoseStateCannotRecordWhatItTakesBack_TakesNothing_TheStatesFailureSaidOnce(bool json)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+
+        // A run its engine drove until it ended - never one that ended done, which closes what is asked of it.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start"));
+        _ = store.AskStopFile(run, pause);
+        var read = store.ReadSpeltFlow(run)!;
+        files.BreaksNextWrite(run.FlowFile, new IOException("There is not enough space on the disk."));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: json, Token).WaitAsync(Bound, Token);
+        var unwritten = $"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be written: There is not enough space on the disk";
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what was asked of it before could not be taken back: {ReportText.Sentence(unwritten).TrimEnd('.')}",
+                "the pause stays asked, and the run's next session takes it as it begins",
+                $"{FlowService.ResumeCommand} is refused while '{run.FlowFile}' cannot be written: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((pause, (FlowStopFile?)null), (store.ReadStopFile(run), store.ReadSpeltFlow(run)!.TakenBack));
+
+        if (json)
+        {
+            // The state as read stands, for nothing was written over it: its status and what it spent, the summary the line's.
+            var document = JsonNode.Parse(Assert.Single(outcome.Data!))!;
+            Assert.Equal(
+                (outcome.Message, nameof(FlowRunStatus.Running), read.Spent.Usd, read.Spent.Tokens, read.Spent.Minutes),
+                (document["summary"]!.GetValue<string>(), document["status"]!.GetValue<string>(), document["spent"]!["usd"]!.GetValue<double>(), document["spent"]!["tokens"]!.GetValue<long>(), document["spent"]!["minutes"]!.GetValue<double>()));
+        }
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run that ended done, whose write of the run's state closing what <c>stop.json</c> asks anew fails,
+    /// takes nothing out: the failure said once, as the state's, and the pause said as the one owner of the rule decided it -
+    /// closed by the done end, the file still holding it, which whoever takes it next closes - never said to stay asked for a
+    /// session that would take it up, for no session of a done run is ever paused by it - and a resume said refused while the
+    /// state, which its claim writes, cannot be written.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_OverADoneRunWhoseStateCannotCloseWhatIsAsked_SaysItClosed_StillInStopJson()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+
+        // The run ended done, and its engine was still letting it go as the pause was asked.
+        Assert.Equal(nameof(FlowRunStatus.Done), store.ReadSpeltFlow(run)!.Status);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start"));
+        _ = store.AskStopFile(run, pause);
+        files.BreaksNextWrite(run.FlowFile, new IOException("There is not enough space on the disk."));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        var unwritten = $"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be written: There is not enough space on the disk";
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what was asked of it before could not be taken back: {ReportText.Sentence(unwritten).TrimEnd('.')}",
+                $"the pause was asked after the run's last step; the run ended done, so there was nothing left to pause; '{run.StopFile}' still holds it, which the next poll, claim or take-back removes, never taking it a second time",
+                $"{FlowService.ResumeCommand} is refused while '{run.FlowFile}' cannot be written: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((pause, (FlowStopFile?)null, (FlowStopFile?)null), (store.ReadStopFile(run), store.ReadSpeltFlow(run)!.Closed, store.ReadSpeltFlow(run)!.TakenBack));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a pause asked of the engine, whose <c>stop.json</c> then cannot be told - a place the walk to it
+    /// cannot see past - takes nothing back: whether it stays asked is said to be untold, the place said once after the
+    /// answer that the engine was ended, which stands, and nothing in the run's state is written.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_OverARequestWhoseStopJsonCannotBeToldOnceAsked_SaysItUntold_ThePlaceOnceAfter()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        // A run its engine drove until it ended - never one that ended done, which closes what is asked of it.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start"));
+        _ = store.AskStopFile(run, FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null));
+        var flow = File.ReadAllText(run.FlowFile);
+        var untold = files.Untold(run.StopFile);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        var ended = KnownCauses.AfterTheEnd(CommandOutcome.Ok($"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"), untold, byThePlace: false);
+
+        Assert.Equal((ended.ExitCode, ended.Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "what was asked of it before could not be taken back: whether it stays asked could not be told",
+                $"{FlowService.ResumeCommand} is refused while '{run.StopFile}' cannot be taken: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal(flow, File.ReadAllText(run.FlowFile));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a request the run's state holds - handed to the ended engine by its poll, or acted on by it - whose
+    /// <c>stop.json</c> copy it cannot remove says once what holds of it: the request handed to the ended session taken back
+    /// all the same - recorded taken back in the run's state before the file was to lose it, so the copy the file keeps asks
+    /// nothing - and the copy of one acted on said for what it is, the record of it still naming the copy; so no later claim
+    /// takes either a second time, and every claim is refused while the file cannot be taken.
+    /// </summary>
+    /// <param name="acted">Whether the engine acted on the request; else its poll took it and it stays handed.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopNow_OverARequestTheStateHolds_WhoseCopyItCannotRemove_SaysItOnceAsItIs_TheStateKeepingIt(bool acted)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start");
+
+        _ = store.AskStopFile(run, stop);
+
+        // A run its engine drives - never one that ended done, which closes what is asked of it.
+        store.WriteFlow(run, acted
+            ? store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running), Acted = new FlowActed(stop) }
+            : store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running), Handed = new FlowHanded(stop, engine, Polled: true, Unremoved: stop) });
+        store.WriteOwner(run, engine);
+        files.FailsEveryDelete(run.StopFile);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        var refused = $"every claim of the run is refused while '{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: '{run.StopFile}', {OrchestrationStore.StopFileKind}, was read but could not be removed: The process cannot access the file '{run.StopFile}' because it is being used by another process.";
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        var still = $"'{run.StopFile}' still holds its copy, which the next poll, claim or take-back removes, never taking it a second time; {refused}";
+
+        Assert.Equal(
+            [
+                .. acted
+                    ? [$"the stop was taken by the run's engine, which acted on it already; {still}"]
+                    : new[] { "the stop its poll took, which it never acted on, was taken back with it", still },
+                $"{FlowService.ResumeCommand} is refused while '{run.StopFile}' cannot be taken: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+
+        var flow = store.ReadSpeltFlow(run)!;
+
+        Assert.Equal(
+            ((FlowHanded?)null, acted ? new FlowActed(stop) : null, acted ? null : stop),
+            (flow.Handed, flow.Acted, flow.TakenBack));
+        Assert.Equal(stop, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a request handed to the ended engine's session that it never acted on takes it back with it - out
+    /// of the run's state, and the copy <c>stop.json</c> holds of it out of the file - and says it once, as it was handed:
+    /// taken by its poll, or handed as its session claimed the run; never the copy a second time as one asked of it anew. One
+    /// the session's start stood on as the engine ended was acted on no more than the rest, and is taken back alike.
+    /// </summary>
+    /// <param name="polled">Whether the engine's poll took it, its copy still in <c>stop.json</c>; else the claim handed it on.</param>
+    /// <param name="stoodOn">Whether the session's start stood on it as the engine ended.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task StopNow_OverARequestHandedToItsSession_TakesItBack_SaidOnceAsItWasHanded(bool polled, bool stoodOn)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var service = Service(repository.Harness, runner, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start");
+
+        if (polled)
+        {
+            _ = store.AskStopFile(run, pause);
+        }
+
+        store.WriteFlow(run, store.ReadFlow(run)! with
+        {
+            Status = nameof(FlowRunStatus.Running),
+            Handed = (polled ? new FlowHanded(pause, engine, Polled: true, Unremoved: pause) : new FlowHanded(pause, engine)) with { StoodOn = stoodOn ? pause : null },
+        });
+        store.WriteOwner(run, engine);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                polled
+                    ? "the pause its poll took, which it never acted on, was taken back with it"
+                    : "the pause handed to its session as it claimed the run, which it never acted on, was taken back with it",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+
+        // What --now took back is recorded so in the run's state, out of what it hands on.
+        Assert.Equal(((FlowHanded?)null, pause), (store.ReadSpeltFlow(run)!.Handed, store.ReadSpeltFlow(run)!.TakenBack));
+        Assert.Equal(((FlowHanded?)null, false), (store.ReadSpeltFlow(run)!.Handed, File.Exists(run.StopFile)));
+    }
+
+    /// <summary>
+    /// <c>--now</c> whose take-back could not read <c>stop.json</c> - a moment's failure, the file reading as it is again -
+    /// takes nothing back, and says what holds once: the look at the file finds the copy of the request handed to the ended
+    /// engine's session, which stays handed on in the run's state for the next session, and names it - never the same request
+    /// named a second time as the one the state hands on - and the failure that kept the take-back from being made said once,
+    /// in its own words, as the look's line does not say it - and a resume goes on, for the file reads again. So it is over the
+    /// copy of one the engine acted on, and over a request only asked: no claim is said refused over a read that failed before
+    /// the look read the file whole. Where the file is gone by that look - its asker took it back - and the state holds none,
+    /// nothing is said of a request, the failure alone.
+    /// </summary>
+    /// <param name="stands">How the request the file holds stands in the state: handed on, acted on - its copy left in <c>stop.json</c> - or only asked, which no state holds; or <c>gone</c>, only asked and taken back before the look.</param>
+    [Theory]
+    [InlineData("handed")]
+    [InlineData("acted")]
+    [InlineData("asked")]
+    [InlineData("gone")]
+    public async Task StopNow_WhoseTakeBackCouldNotReadStopJson_SaysWhatItHoldsAndItsFailureOnce_AResumeGoingOn(string stands)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start");
+        var handed = new FlowHanded(pause, engine, Polled: true, Unremoved: pause);
+
+        _ = store.AskStopFile(run, pause);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running), Handed = stands == "handed" ? handed : null, Acted = stands == "acted" ? handed.Over() : null });
+        store.WriteOwner(run, engine);
+        files.UnreadableOnce(run.StopFile);
+
+        if (stands == "gone")
+        {
+            // Gone right after the take-back saw it there: its read fails, and the look after finds nothing.
+            files.AfterLookingAt(run.StopFile, () => File.Delete(run.StopFile));
+        }
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        var unread = $"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed.";
+        var holds = stands switch
+        {
+            "handed" => $"the pause was taken by the engine of process {Engines.Engine} at its poll, which ended before it acted on it: it stays asked, and the run's next session takes it up as it begins",
+            "acted" => $"the pause was taken by the run's engine, which acted on it already; '{run.StopFile}' still holds its copy, which the next poll, claim or take-back removes, never taking it a second time",
+            _ => "it stays asked, and the run's next session takes it as it begins",
+        };
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                .. stands == "gone" ? Array.Empty<string>() : [$"what was asked of it before could not be taken back: {holds}"],
+                unread,
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal(
+            (stands == "handed" ? handed : null, stands == "acted" ? new FlowActed(pause) : null, stands == "gone" ? null : pause),
+            (store.ReadSpeltFlow(run)!.Handed, store.ReadSpeltFlow(run)!.Acted, store.ReadStopFile(run)));
+    }
+
+    /// <summary>
+    /// <c>--now</c> whose section met a place at the run's owner, which kept what was asked from being taken back, over a run
+    /// nothing is asked of - <c>stop.json</c> not there, and the state, read whole, handing none on - says nothing of a
+    /// request: never that its engine took one no file tells of.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_WhoseTakeBackWasNotMade_OverARunNothingIsAskedOf_SaysNothingOfARequest()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        UntoldPathException? untold = null;
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true, WhenEnded = () => untold = files.Untold(run.OwnerFile) };
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start"));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok($"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner could not be read or removed"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"{FlowService.ResumeCommand} is refused while '{run.OwnerFile}' does not read: mending it lets a session go on from the records", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// Over a run that holds no state yet - its engine ended before it wrote one, ended by <c>--now</c> or dead of itself - no
+    /// session ever takes up what is asked of it, so each wait on it, seeing the engine gone, takes its own part back: a pause
+    /// alone, or a pause joined under a stop, whichever wait looks first - the other's part left in <c>stop.json</c> as its
+    /// asker asked it, a stop or a pause, never the join's kind - each told its own was taken back, never that the engine took
+    /// it nor that a session takes it up, and <c>stop.json</c> gone once the last has looked. <c>--now</c> itself takes back
+    /// nothing, for nothing could record it taken back: it says so, the request staying for each asker's wait, and says once
+    /// that the run holds no state, so no session goes on with it - text and <c>--json</c> alike. Each wait is moved on by its
+    /// own clock only once <c>--now</c> has answered, so no order of the three is left to the machine.
+    /// </summary>
+    /// <param name="now">Whether <c>--now</c> ends the engine; else it dies of itself.</param>
+    /// <param name="joined">Whether a stop is asked beside the pause, joined with it in <c>stop.json</c>.</param>
+    /// <param name="stopFirst">Whether the stop's wait looks before the pause's.</param>
+    /// <param name="json">Whether <c>--now</c> answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, false)]
+    public async Task OverARunThatHoldsNoStateYet_EachWaitTakesItsOwnPartBack_AndStopNowTakesNothing(bool now, bool joined, bool stopFirst, bool json)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var pauseClock = new TimerClock();
+        var stopClock = new TimerClock();
+
+        // A run whose engine ended before it wrote its state.
+        File.Delete(run.FlowFile);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = Service(repository.Harness, runner, pauseClock, FlowTimings.Default, fileSystem: files, identity: engines).PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await pauseClock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var pause = store.ReadStopFile(run)!;
+        Task<CommandOutcome>? stopping = null;
+
+        if (joined)
+        {
+            stopping = Service(repository.Harness, runner, stopClock, FlowTimings.Default, identity: engines).StopAsync(repository.Path, "r1", now: false, json: false, Token);
+            await stopClock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        }
+
+        // What stop.json holds once both asked: the stop joined over the pause, each part as its asker asked it.
+        var asked = store.ReadStopFile(run)!;
+        CommandOutcome? ended = null;
+
+        if (now)
+        {
+            ended = await Service(repository.Harness, runner, identity: engines).StopAsync(repository.Path, "r1", now: true, json: json, Token).WaitAsync(Bound, Token);
+        }
+        else
+        {
+            engines.Alive = false;
+        }
+
+        var afterNow = store.ReadStopFile(run);
+        CommandOutcome? stopped = null;
+        FlowStopFile? left = null;
+
+        if (stopFirst)
+        {
+            await stopClock.AdvanceAsync(Waits.LooksAgainEvery);
+            stopped = await stopping!.WaitAsync(Bound, Token);
+            left = store.ReadStopFile(run);
+        }
+
+        await pauseClock.AdvanceAsync(FlowTimings.Default.WatchEvery);
+        var paused = await pausing.WaitAsync(Bound, Token);
+
+        if (joined && !stopFirst)
+        {
+            left = store.ReadStopFile(run);
+            await stopClock.AdvanceAsync(Waits.LooksAgainEvery);
+            stopped = await stopping!.WaitAsync(Bound, Token);
+        }
+
+        // --now took nothing back: stop.json as both asked it until a wait looked.
+        Assert.Equal(asked, afterNow);
+        Assert.Equal(joined ? (2, asked.Stop, pause.Asks[0]) : (1, (FlowStopStop?)null, pause.Asks[0]), (asked.Asks.Count, asked.Stop, asked.Asks[0]));
+
+        if (ended is not null)
+        {
+            Assert.Equal(
+                (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+                (ended.ExitCode, ended.Message));
+            Assert.Equal(
+                [
+                    $"what was asked of it before could not be taken back: nothing could record it taken back; {(joined ? "the stop" : "the pause")} stays in '{run.StopFile}', each asker's wait on it taking its own part back once it sees the engine gone",
+                    FlowStopAsked.NoSessionGoesOn,
+                    $"log {run.LogFile("r1")}",
+                ],
+                ended.Details ?? []);
+
+            if (json)
+            {
+                // The state read whole and not there: no status said, the summary the line's.
+                var document = JsonNode.Parse(Assert.Single(ended.Data!))!;
+                Assert.Equal((ended.Message, (JsonNode?)null), (document["summary"]!.GetValue<string>(), document["status"]));
+            }
+        }
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' holds no state; its engine ended before it took the pause, which was taken back, so nothing was paused"),
+            (paused.ExitCode, paused.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            paused.Details ?? []);
+
+        if (joined)
+        {
+            Assert.Equal(
+                (HarnessExit.Refused, "run 'r1' holds no state; its engine ended before it took the stop, which was taken back, so nothing was stopped"),
+                (stopped!.ExitCode, stopped.Message));
+            Assert.Equal(
+                [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+                stopped.Details ?? []);
+
+            // What the first wait left is the other's part alone, of its own kind: the pause as asked once the stop is out, the
+            // stop once the pause is.
+            Assert.Equal(stopFirst ? pause : new FlowStopFile(1, Stop: asked.Stop, Parts: [asked.Asks[1]]), left);
+        }
+
+        Assert.Equal((false, false), (File.Exists(run.StopFile), File.Exists(run.FlowFile)));
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run that holds no state yet whose take-back could not be made - <c>stop.json</c> could not be read
+    /// once, holds no request that reads, or the owner could not be removed - says no session goes on with the run, read from
+    /// the state the answer read, never from which way the take-back went: never that a resume goes on from records the run
+    /// does not hold. What the look finds still asked is said to stay in the file and to ask nothing of any session, with the
+    /// file's failure: never a wait that will take it back, nor a claim that mending the file allows.
+    /// </summary>
+    /// <param name="kept">What kept the take-back from being made: the file's read once, its shape, or the owner's removal.</param>
+    [Theory]
+    [InlineData("read")]
+    [InlineData("shape")]
+    [InlineData("owner")]
+    public async Task StopNow_OverARunThatHoldsNoState_WhoseTakeBackWasNotMade_SaysNoSessionGoesOn(string kept)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+
+        // A run whose engine ended before it wrote its state, a pause asked of it.
+        File.Delete(run.FlowFile);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, pause);
+
+        if (kept == "owner")
+        {
+            files.FailsEveryDelete(run.OwnerFile);
+        }
+        else if (kept == "read")
+        {
+            files.UnreadableOnce(run.StopFile);
+        }
+        else
+        {
+            File.WriteAllText(run.StopFile, "{ not a request");
+        }
+
+        var asked = File.ReadAllText(run.StopFile);
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; {(kept == "owner" ? "its owner could not be read or removed" : "its owner was removed")}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                kept switch
+                {
+                    "owner" => $"its owner '{run.OwnerFile}' could not be read or removed, so what was asked of it was not taken back: The process cannot access the file '{run.OwnerFile}' because it is being used by another process.",
+                    "read" => $"what was asked of it before could not be taken back: it stays in '{run.StopFile}', and asks nothing of any session",
+                    _ => $"what was asked of it before could not be taken back: it stays in '{run.StopFile}', which does not read, and asks nothing of any session: {ReportText.Sentence(Assert.Throws<HarnessException>(() => store.ReadStopFile(run)).Message)}",
+                },
+                .. kept == "read" ? [$"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed."] : Array.Empty<string>(),
+                FlowStopAsked.NoSessionGoesOn,
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((asked, false), (File.ReadAllText(run.StopFile), File.Exists(run.FlowFile)));
+    }
+
+    /// <summary>
+    /// Waiting for a pause or a stop of a run that holds no state yet, cancelled, says what one look at the request and the
+    /// run's engine shows: the engine takes it at its poll while it lives; where it has left, the request stays in the file
+    /// and asks nothing of any session, for the run holds no state - said once; and where whether it lives could not be told,
+    /// both - never that the run's next session takes it, nor that a wait on it will. So it is of a stop another asked
+    /// joined with it, or one asked since the engine took it: either asks nothing of any session, why said once.
+    /// </summary>
+    /// <param name="command">The command that waits: <c>stop-orchestrator</c> or <c>pause-orchestrator</c>.</param>
+    /// <param name="engine">What the look finds of the engine: it lives, it left, or it could not be told.</param>
+    /// <param name="another">What another asked: nothing, a stop joined with the request, or a stop asked since the file lost it.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand, "lives", "nothing")]
+    [InlineData(FlowService.PauseCommand, "left", "nothing")]
+    [InlineData(FlowService.PauseCommand, "left", "joined")]
+    [InlineData(FlowService.PauseCommand, "left", "since")]
+    [InlineData(FlowService.PauseCommand, "untold", "nothing")]
+    [InlineData(FlowService.StopCommand, "left", "nothing")]
+    [InlineData(FlowService.StopCommand, "untold", "nothing")]
+    public async Task WaitingForAPauseOrAStop_CancelledOverARunThatHoldsNoState_NeverSaysASessionTakesIt(string command, string engine, string another)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        // A run whose engine has not written its state yet.
+        File.Delete(run.FlowFile);
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var asking = command == FlowService.StopCommand
+            ? service.StopAsync(repository.Path, "r1", now: false, json: false, waiting.Token)
+            : service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, the engine goes, stays, or cannot be told, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        engines.Alive = engine != "left";
+
+        if (engine == "untold")
+        {
+            files.Unreadable(run.OwnerFile);
+        }
+
+        if (another == "since")
+        {
+            File.Delete(run.StopFile);
+        }
+
+        if (another != "nothing")
+        {
+            Assert.Equal(another == "joined", repository.Harness.OrchestrationStore.AskStopFile(run, FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch))) is not null);
+        }
+
+        await waiting.CancelAsync();
+
+        var outcome = await asking.WaitAsync(Bound, Token);
+        var what = another switch
+        {
+            "joined" => "the stop joined with the pause, which ends with it,",
+            "since" => "its engine took the pause and left; the stop asked since",
+            _ => command == FlowService.StopCommand ? "the stop" : "the pause",
+        };
+
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                $"{(command == FlowService.StopCommand ? "waiting for run 'r1' to stop" : "waiting for the pause of 'r1'")} was cancelled; {what} "
+                + engine switch
+                {
+                    "lives" => "stays asked, and the engine takes it at its poll",
+                    "left" => $"stays in '{run.StopFile}', and asks nothing of any session; {FlowStopAsked.NoSessionGoesOn}",
+                    _ => $"stays asked, and the engine takes it at its poll; where it has left, it asks nothing of any session; {FlowStopAsked.NoSessionGoesOn}",
+                }),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal((true, false), (File.Exists(run.StopFile), File.Exists(run.FlowFile)));
+    }
+
+    /// <summary>
+    /// A pause whose engine left a run that holds no state, joined in <c>stop.json</c> with a stop another asked, whose wait
+    /// cannot write the file back without its own part, says the two stay in the file and ask nothing of any session, and
+    /// why the file could not be written, once: the file as both asked it, so the stop's wait then takes its own part out
+    /// and leaves the pause's.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineLeftOverARunThatHoldsNoState_WhosePartCannotBeTakenOut_SaysItStays_TheFilesFailureOnce()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var pauseClock = new TimerClock();
+        var stopClock = new TimerClock();
+
+        File.Delete(run.FlowFile);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = Service(repository.Harness, runner, pauseClock, FlowTimings.Default, fileSystem: files, identity: engines).PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await pauseClock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var pause = store.ReadStopFile(run)!;
+
+        var stopping = Service(repository.Harness, runner, stopClock, FlowTimings.Default, identity: engines).StopAsync(repository.Path, "r1", now: false, json: false, Token);
+        await stopClock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var asked = store.ReadStopFile(run)!;
+
+        // The engine goes, and the write of the file without the pause fails.
+        files.BreaksNextWrite(run.StopFile, new IOException("There is not enough space on the disk."));
+        engines.Alive = false;
+        await pauseClock.AdvanceAsync(FlowTimings.Default.WatchEvery);
+        var paused = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' holds no state; its engine ended before it took the pause; the stop joined with the pause, which ends with it, stays in '{run.StopFile}', and asks nothing of any session, so nothing was paused"),
+            (paused.ExitCode, paused.Message));
+        Assert.Equal(
+            [
+                $"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be written: There is not enough space on the disk.",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            paused.Details ?? []);
+        Assert.Equal((asked, 2), (store.ReadStopFile(run), asked.Asks.Count));
+
+        await stopClock.AdvanceAsync(Waits.LooksAgainEvery);
+        var stopped = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' holds no state; its engine ended before it took the stop, which was taken back, so nothing was stopped"),
+            (stopped.ExitCode, stopped.Message));
+        Assert.Equal((pause, false), (store.ReadStopFile(run), File.Exists(run.FlowFile)));
+    }
+
+    /// <summary>
+    /// A pause its engine took before it left a run that holds no state, while <c>stop.json</c> holds a stop another asked
+    /// since, says that stop stays in the file and asks nothing of any session - never that the run's next session takes it,
+    /// for none takes up a run that holds no state, which the answer says once.
+    /// </summary>
+    [Fact]
+    public async Task APauseTheEngineTookOverARunThatHoldsNoState_SaysTheStopAskedSinceAsksNothingOfAnySession()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        var since = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+
+        File.Delete(run.FlowFile);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The engine takes the pause and goes, another's stop asked since.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        File.Delete(run.StopFile);
+        _ = store.AskStopFile(run, since);
+        engines.Alive = false;
+        await clock.AdvanceAsync(FlowTimings.Default.WatchEvery);
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' holds no state; its engine took the pause and left; the stop asked since stays in '{run.StopFile}', and asks nothing of any session, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.Equal(since, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// <c>--now</c> reads that the run holds no state once, as its take-back does: a state written right after that read - by
+    /// whatever wrote it - changes nothing of the answer, which says what that read showed, never both that nothing could
+    /// record the pause taken back and that a resume goes on from the records; its document says no status.
+    /// </summary>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopNow_OverARunThatHoldsNoState_ReadsItOnce_WhateverIsWrittenAfterThatRead(bool json)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var state = store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) };
+
+        File.Delete(run.FlowFile);
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, pause);
+
+        // The take-back's look at the state is the first once the owner is gone: the state comes to be there right after it.
+        files.AfterChanging([run.OwnerFile], () => files.AfterLookingAt(run.FlowFile, () => store.WriteFlow(run, state)));
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: json, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"what was asked of it before could not be taken back: nothing could record it taken back; the pause stays in '{run.StopFile}', each asker's wait on it taking its own part back once it sees the engine gone",
+                FlowStopAsked.NoSessionGoesOn,
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal((pause, nameof(FlowRunStatus.Running)), (store.ReadStopFile(run), store.ReadFlow(run)?.Status));
+
+        if (json)
+        {
+            var document = JsonNode.Parse(Assert.Single(outcome.Data!))!;
+            Assert.Equal((outcome.Message, (JsonNode?)null), (document["summary"]!.GetValue<string>(), document["status"]));
+        }
+    }
+
+    /// <summary>
+    /// <c>--now</c> over a run whose state is there and does not read - for a failure of its own, alone or beside one of
+    /// <c>stop.json</c>'s, or past a place the walk cannot see - takes nothing back and says a resume is refused until the
+    /// state is mended: never that one goes on from the records, nor that the run holds none. What kept the state unread is
+    /// said once, and so is what kept <c>stop.json</c> from being read - whole at the look after, so no resume is refused over it.
+    /// </summary>
+    /// <param name="place">Whether the state is past a place the walk cannot see; else it is a file this process cannot read.</param>
+    /// <param name="stopUnread">Whether <c>stop.json</c> did not read either, the once the take-back read it.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task StopNow_OverAStateThatDoesNotRead_SaysAResumeIsRefusedUntilItIsMended_ItsFailureOnce(bool place, bool stopUnread)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start"));
+        _ = store.AskStopFile(run, pause);
+
+        UntoldPathException? untold = null;
+
+        if (place)
+        {
+            untold = files.Untold(run.FlowFile);
+        }
+        else
+        {
+            files.Unreadable(run.FlowFile);
+        }
+
+        if (stopUnread)
+        {
+            files.UnreadableOnce(run.StopFile);
+        }
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        var ended = $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed";
+        var stateUnread = $"'{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed.";
+        const string NotTakenBack = "what was asked of it before could not be taken back: ";
+        const string Stays = "stays asked, and the run's next session takes it as it begins";
+        string[] said = place ? [$"{NotTakenBack}it {Stays}"]
+            : stopUnread ? [$"{NotTakenBack}it {Stays}", $"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed."]
+            : [$"{NotTakenBack}{stateUnread.TrimEnd('.')}", $"the pause {Stays}"];
+
+        Assert.Equal(
+            untold is not null
+                ? (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok(ended), untold, byThePlace: false).Message)
+                : (HarnessExit.Success, stopUnread ? $"{ended}. Then, met beside it: {stateUnread}" : ended),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                .. said,
+                $"{FlowService.ResumeCommand} is refused while '{run.FlowFile}' does not read: mending it lets a session go on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.Equal(pause, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// <c>--now</c> whose section cannot remove the owner of the engine it ended says so after the answer that the engine was
+    /// ended, which stands - never raised past it - and leaves what was asked of the engine as it stands.
+    /// </summary>
+    [Fact]
+    public async Task StopNow_WhoseSectionCannotRemoveTheOwner_SaysItBesideTheAnswer()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)));
+        files.FailsEveryDelete(run.OwnerFile);
+
+        var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner could not be read or removed"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"its owner '{run.OwnerFile}' could not be read or removed, so what was asked of it was not taken back: The process cannot access the file '{run.OwnerFile}' because it is being used by another process.",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details ?? []);
+        Assert.NotNull(store.ReadStopFile(run)?.Stop);
+    }
+
+    /// <summary>
+    /// The run's records, telling its state the stop or the pause asked of the engine's start - or giving back what the state
+    /// said once that start never went on - over a state whose read meets a refusal carrying a place, raise it for the session
+    /// to answer: never a warning that drops the place, as a failure no place made is.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheRecordsTellingAStandingOverAStateThatMeetsACarriedPlace_RaiseIt_NeverWarnIt(bool givingBack)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var store = new OrchestrationStore(files, repository.Harness.Output);
+        var warned = new List<string>();
+        using var made = new FlowRunRecords(files, store, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add);
+        IFlowRecords records = made;
+        var standing = new FlowStartsStanding(DateTimeOffset.UtcNow, null);
+        var carried = KnownCauses.Refusal(new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why));
+
+        if (givingBack)
+        {
+            records.Stand(standing, []);
+        }
+
+        _ = files.RaisesOnRead(run.FlowFile, carried);
+
+        Assert.Same(carried, Assert.Throws<HarnessException>(() =>
+        {
+            if (givingBack)
+            {
+                records.Unstand();
+            }
+            else
+            {
+                records.Stand(standing, []);
+            }
+        }));
+        Assert.Empty(warned);
+    }
+
+    /// <summary>
+    /// What a start that never went on deferred in the run's questions is put back whatever the state met as it was given
+    /// back: over a state whose read meets a place, the recommendation the session before left sought is sought still, and
+    /// the place is raised for the session to say - beside the place the questions met, where they met one too, neither
+    /// hiding the other.
+    /// </summary>
+    /// <param name="questionsToo">Whether the questions' read meets a place too.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAStartDeferredInTheQuestions_IsPutBack_WhateverTheStateMet(bool questionsToo)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var kept = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var store = new OrchestrationStore(files, repository.Harness.Output);
+        var left = kept.ReadFlowQuestions(run)!;
+        left = left with { Questions = [.. left.Questions.Select(question => question with { Recommendation = new FlowRecommendation("sought") })] };
+        kept.WriteFlowQuestions(run, left);
+
+        using var made = new FlowRunRecords(files, store, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!));
+        IFlowRecords records = made;
+        records.Stand(new FlowStartsStanding(DateTimeOffset.UnixEpoch, Pause: null), ["q1"]);
+
+        Assert.Equal("deferred", Assert.Single(kept.ReadFlowQuestions(run)!.Questions).Recommendation?.State);
+
+        var state = files.Untold(run.FlowFile);
+        var questions = questionsToo ? files.Untold(run.QuestionsFile) : null;
+        var raised = Assert.ThrowsAny<Exception>(records.Unstand);
+
+        Assert.Equal(
+            ((Exception)state, (Exception?)questions, questionsToo ? "deferred" : "sought"),
+            (KnownCauses.KeptBeside(raised)?.End ?? raised, KnownCauses.KeptBeside(raised)?.Met, Assert.Single(kept.ReadFlowQuestions(run)!.Questions).Recommendation?.State));
+    }
+
+    /// <summary>
+    /// A resume refused at its start, whose run's state meets a place the walk cannot see past as what the start stood on is
+    /// taken back, is refused in its own words, the place said after them - in text and <c>--json</c> alike - and says the
+    /// pause its claim handed on stays: the place never takes the refusal's place.
+    /// </summary>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusedStart_WhoseStandingIsTakenBackPastAPlace_KeepsItsRefusal_ThePlaceSaidAfterIt(bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var asked = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        _ = store.AskStopFile(run, asked);
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        UntoldPathException? untold = null;
+        AfterTheStanding();
+
+        // The poller reads once, at the session's start, before the start takes the pause.
+        var service = Service(repository.Harness, runner, fileSystem: files, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)));
+        var resumed = await service.ResumeAsync(repository.Path, "r1", json, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+
+        var said = KnownCauses.BesideFailure(new HarnessException(HarnessExit.Refused, "nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it"), untold).Message;
+
+        Assert.Equal((HarnessExit.Refused, said), (resumed.ExitCode, resumed.Message));
+        Assert.Equal(
+            [$"the pause was handed to the session of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}, which ended before its engine acted on it: it stays asked, and the run's next session takes it up as it begins"],
+            (resumed.Details ?? []).Where(line => line.StartsWith("the pause ", StringComparison.Ordinal)));
+        Assert.Equal((asked, (RunOwner?)null), (store.ReadSpeltFlow(run)!.Handed?.Asked, store.ReadOwner(run)));
+
+        if (json)
+        {
+            Assert.Equal(said, JsonNode.Parse(Assert.Single(resumed.Data))!["summary"]!.GetValue<string>());
+        }
+
+        // Watches each write of the state until the one that says the start stands on the pause, past which nothing reads it.
+        void AfterTheStanding()
+            => files.AfterChanging([run.FlowFile], () =>
+            {
+                if (store.ReadFlow(run)?.Handed?.StoodOn is null)
+                {
+                    AfterTheStanding();
+                }
+                else
+                {
+                    untold = files.Untold(run.FlowFile);
+                }
+            });
+    }
+
+    /// <summary>
+    /// The run's records, deferring in its questions what the session before left sought as a stop or a pause is asked of
+    /// the engine's start - or giving back what they said once that start never went on - over questions whose read meets a
+    /// refusal carrying a place, raise it for the session to answer: never a warning that drops the place, as a failure no
+    /// place made is.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheRecordsDeferringWhatWasLeftSoughtOverQuestionsThatMeetACarriedPlace_RaiseIt_NeverWarnIt(bool givingBack)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var store = new OrchestrationStore(files, repository.Harness.Output);
+        var warned = new List<string>();
+        using var made = new FlowRunRecords(files, store, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add);
+        IFlowRecords records = made;
+        var standing = new FlowStartsStanding(DateTimeOffset.UtcNow, null);
+        var carried = KnownCauses.Refusal(new UntoldPathException(run.QuestionsFile, run.Directory, UntoldPast.Why));
+
+        if (givingBack)
+        {
+            records.Stand(standing, ["q1"]);
+        }
+
+        _ = files.RaisesOnRead(run.QuestionsFile, carried);
+
+        Assert.Same(carried, Assert.Throws<HarnessException>(() =>
+        {
+            if (givingBack)
+            {
+                records.Unstand();
+            }
+            else
+            {
+                records.Stand(standing, ["q1"]);
+            }
+        }));
+        Assert.Empty(warned);
+    }
+
+    /// <summary>
+    /// A standing the run's questions could not be told, their write failing once, is said - what was asked, and that the
+    /// session's next write of them tells it - and the start then never going on, nothing is put back into them, for nothing
+    /// of it was written there: what the session before left sought is sought still, and nothing more is said.
+    /// </summary>
+    [Fact]
+    public async Task AStandingTheQuestionsCouldNotBeTold_IsSaid_AndNothingIsPutBackIntoThem()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var kept = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var store = new OrchestrationStore(files, repository.Harness.Output);
+        var left = kept.ReadFlowQuestions(run)!;
+        left = left with { Questions = [.. left.Questions.Select(question => question with { Recommendation = new FlowRecommendation("sought") })] };
+        kept.WriteFlowQuestions(run, left);
+        var asRead = File.ReadAllText(run.QuestionsFile);
+
+        var warned = new List<string>();
+        using var made = new FlowRunRecords(files, store, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add);
+        IFlowRecords records = made;
+        files.BreaksNextWrite(run.QuestionsFile, new IOException("the disk is full."));
+        records.Stand(new FlowStartsStanding(DateTimeOffset.UnixEpoch, Pause: null), ["q1"]);
+        records.Unstand();
+
+        Assert.Equal(asRead, File.ReadAllText(run.QuestionsFile));
+        Assert.Equal(
+            [$"'{run.QuestionsFile}' could not be told the stop asked of the engine's start defers what the session before left sought: the disk is full; the session's next write of it tells it"],
+            warned);
+    }
+
+    /// <summary>
+    /// What a start stands on stays handed on in the run's state, marked as stood on and never as acted on, until the start
+    /// ends - so where it never goes on there is nothing to give back that a failure could lose, whatever keeps the records
+    /// from writing the state as that start ends: the state's write failing, its read, that write failing once a later poll
+    /// removed the copy <c>stop.json</c> had kept, or the engine dead before it could - or the state never told the standing,
+    /// which is said once, and nothing of its giving back, which fails too. Its asker's own wait says it stays asked; a request asked over the copy the file kept is one of its own, written alone; and the run's next claim takes the
+    /// two up as one, each once, carrying no mark of the start that is gone. A poll that removes the copy writes the state as
+    /// the removal leaves it, so the state never names a copy that is gone, whatever the start's giving back meets after it.
+    /// Red where that removal's write is left to a later write of the session (FlowRunRecords.Removed).
+    /// </summary>
+    /// <param name="failing">What fails as the start ends: nothing, the state's write, its read after the standing's own write, its read, its write once a later poll removed the copy, or everything, the engine dead.</param>
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("unwritten")]
+    [InlineData("unstood")]
+    [InlineData("unread")]
+    [InlineData("healed")]
+    [InlineData("died")]
+    public async Task ARequestAStartThatNeverWentOnStoodOn_OverTheCopyStopJsonKeptOfIt_StaysHandedOn_WhateverFails(string failing)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UnixEpoch, "its start");
+        store.WriteOwner(run, engine);
+
+        // The engine's own disk, whose stop.json cannot be removed.
+        var disk = new Signalling(repository.Harness.FileSystem);
+        disk.FailsEveryDelete(run.StopFile);
+        var warned = new List<string>();
+        FlowFile? stood = null;
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        var mine = store.ReadStopFile(run)!;
+
+        // The engine of a session resuming a run left stopped: its poll takes the pause, its start stands on it and never
+        // goes on, and it goes.
+        engines.LeavesWhenNextAsked(() =>
+        {
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped) });
+
+            using var made = new FlowRunRecords(disk, new OrchestrationStore(disk, repository.Harness.Output), run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add);
+            IFlowRecords records = made;
+            _ = records.Hand(engine);
+
+            if (failing == "unstood")
+            {
+                disk.BreaksNextWrite(run.FlowFile, new IOException("the disk is full."));
+            }
+
+            records.Stand(new FlowStartsStanding(DateTimeOffset.UnixEpoch, Pause: null), []);
+            stood = store.ReadFlow(run);
+
+            if (failing == "healed")
+            {
+                disk.Deletes(run.StopFile);
+                _ = records.Hand(engine);
+            }
+
+            if (failing is "unread" or "unstood")
+            {
+                disk.UnreadableOnce(run.FlowFile);
+            }
+            else if (failing is "unwritten" or "healed")
+            {
+                disk.BreaksNextWrite(run.FlowFile, new IOException($"the disk is full."));
+            }
+
+            if (failing != "died")
+            {
+                records.Unstand();
+            }
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal((new FlowHanded(mine, engine, Polled: true, Unremoved: mine, StoodOn: failing == "unstood" ? null : mine), (FlowActed?)null, failing != "unstood"), (stood?.Handed, stood?.Acted, stood?.StoppingSince is not null));
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' is stopped; its engine left; the pause was taken by the engine of process {Engines.Engine} at its poll, which ended before it acted on it: it stays asked, and the run's next session takes it up as it begins, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+
+        var flow = store.ReadFlow(run)!;
+        Assert.Equal(
+            (new FlowHanded(mine, engine, Polled: true, Unremoved: failing == "healed" ? null : mine, StoodOn: failing is "nothing" or "unstood" ? null : mine), (FlowActed?)null, (FlowStopFile?)null, failing is not ("nothing" or "unstood")),
+            (flow.Handed, flow.Acted, flow.TakenBack, flow.StoppingSince is not null));
+        string[] said = failing switch
+        {
+            "unwritten" or "healed" => [$"'{run.FlowFile}' could not be given back what it said of the engine before its start, which never went on, took a stop or a pause: the disk is full; it says the stop or the pause asked"],
+            "unstood" => [$"'{run.FlowFile}' could not be told the stop asked of the engine's start: the disk is full; the session's next write tells it"],
+            "unread" => [$"'{run.FlowFile}' could not be given back what it said of the engine before its start, which never went on, took a stop or a pause: '{run.FlowFile}', {OrchestrationStore.FlowKind}, could not be read: {Signalling.Unread}. Nothing was changed; it says the stop or the pause asked"],
+            _ => [],
+        };
+        Assert.Equal(said, warned);
+
+        // A stop asked since: alone in stop.json, over the copy the file kept or where it holds nothing.
+        var since = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch.AddSeconds(1)));
+
+        Assert.Null(store.AskStopFile(run, since));
+        Assert.Equal(since, store.ReadStopFile(run));
+
+        var claimed = new FlowRunOwner(store, repository.Harness.Identity).Claim(run);
+
+        Assert.Equal((new FlowHanded(mine.With(since), claimed.Owner), (FlowActed?)null, false), (claimed.Handed, claimed.Held?.Acted, File.Exists(run.StopFile)));
+    }
+
+    /// <summary>
+    /// Where the run's state is not there as a start that never went on ends - removed while the session owned the run - no
+    /// file holds what was handed to the session, so the run's letting go asks all of it in <c>stop.json</c> again, the one
+    /// place left that outlives the session: what the start stood on and the stop its poll took since, which no standing
+    /// served, joined with what was asked there since; and the answer says it stays. Where <c>stop.json</c> cannot take it
+    /// either, it is said lost, once, in that file's words - or, at a place the walk could not see past, said lost and the
+    /// place met by the letting go - and nothing is said to stay. Never is the state, which is not there, said to say it. So it
+    /// is where the state went before the start stood on the request, its standing then written nowhere, and where a poll
+    /// takes nothing, for no state could hold it: what is asked since stays in <c>stop.json</c>.
+    /// </summary>
+    /// <param name="met">What <c>stop.json</c> meets as it is asked again: nothing, a failure of its own, or a place.</param>
+    /// <param name="unstood">Whether the state went before the start stood on the request; else once it had, and a poll had taken a stop since.</param>
+    [Theory]
+    [InlineData("nothing", false)]
+    [InlineData("failure", false)]
+    [InlineData("place", false)]
+    [InlineData("nothing", true)]
+    [InlineData("failure", true)]
+    public async Task WhatWasHandedToASession_WhoseStartNeverWentOn_OverAStateThatIsGone_IsAskedAgain_OrSaidLost(string met, bool unstood)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch.AddSeconds(1)));
+        var since = FlowStopFile.Asked(new FlowStopPause(All: true, DateTimeOffset.UnixEpoch.AddSeconds(2)), stop: null);
+        var owner = new FlowRunOwner(new OrchestrationStore(disk, repository.Harness.Output), repository.Harness.Identity);
+        var engine = owner.Claim(run).Owner;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Handed = new FlowHanded(pause, engine) });
+
+        var warned = new List<string>();
+        var leaving = new FlowRunLeaving(owner, run, new FlowHanded(pause, engine), warned.Add);
+
+        using (var made = new FlowRunRecords(disk, new OrchestrationStore(disk, repository.Harness.Output), run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add, held: new FlowRequestsHeld(new FlowHanded(pause, engine)), closing: leaving.Closing))
+        {
+            IFlowRecords records = made;
+
+            if (unstood)
+            {
+                File.Delete(run.FlowFile);
+            }
+
+            records.Stand(new FlowStartsStanding(DateTimeOffset.UnixEpoch, new FlowPauseRequest("command", All: false)), []);
+            _ = store.AskStopFile(run, stop);
+            Assert.Equal((unstood ? null : new FlowTake(stop, FlowTaken.Handed), (Exception?)null), records.Hand(engine));
+
+            File.Delete(run.FlowFile);
+            _ = store.AskStopFile(run, since);
+            records.Unstand();
+        }
+
+        var (handed, asked) = unstood ? (pause, stop.With(since)) : (pause.With(stop), since);
+        Assert.Equal(asked, store.ReadStopFile(run));
+        UntoldPathException? untold = null;
+
+        if (met == "failure")
+        {
+            disk.Unreadable(run.StopFile);
+        }
+        else if (met == "place")
+        {
+            untold = disk.Untold(run.StopFile);
+        }
+
+        var (let, lines) = leaving.Answer((came, left) => (came, left), before: null);
+
+        Assert.Same(untold, let!.Met);
+        Assert.Equal(
+            (met == "nothing" ? asked.With(handed) : asked, (FlowFile?)null, (RunOwner?)null),
+            (store.ReadStopFile(run), store.ReadSpeltFlow(run), store.ReadOwner(run)));
+
+        var holder = $"process {engine.ProcessId.ToString(CultureInfo.InvariantCulture)}";
+        var went = unstood ? $"the pause was handed to the session of {holder}, which ended before its engine acted on it" : $"the stop was taken by the engine of {holder} at its poll, which ended before it acted on it";
+        string[] stays = met == "nothing"
+            ? [$"{went}: it stays asked, and no session takes up a run that holds no state: a wait on it whose engine left takes it back"]
+            : [];
+        Assert.Equal(stays, lines);
+
+        var lost = $"{handed.What} handed to the session, which its engine never acted on, is lost and must be asked again: '{run.FlowFile}', which held it, is not there, and '{run.StopFile}' could not take it";
+        string[] said = met switch
+        {
+            "nothing" => [],
+            "failure" => [$"{lost}: '{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed"],
+            _ => [lost],
+        };
+        Assert.Equal(said, warned);
+    }
+
+    /// <summary>
+    /// What was handed to a session whose run's state is gone is asked again in the one entry of the repository's one section
+    /// its owner goes in, where the wait of whoever asked it looks at what its engine left: a look made as the owner goes
+    /// finds the pause in <c>stop.json</c>, takes it back and says so - never that an engine took it, the pause then asked
+    /// again for nobody.
+    /// </summary>
+    [Fact]
+    public async Task APauseHandedOverAStateThatIsGone_WhoseAskerLooksAsTheOwnerGoes_IsTakenBackByIt_NeverSaidTaken()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var asks = new Signalling(repository.Harness.FileSystem);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+
+        // The session's process is another's, so the command that waits on it never reads the run as its own.
+        var owner = new FlowRunOwner(new OrchestrationStore(disk, repository.Harness.Output), new Engines(repository.Harness.Identity) { Being = Engines.Another });
+        var engine = owner.Claim(run).Owner;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+
+        var pausing = Service(repository.Harness, runner, fileSystem: asks, identity: new Engines(repository.Harness.Identity)).PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+
+        // The engine's poll takes the pause into the run's state, which then goes: no file holds it but the session.
+        await asks.Written(run.StopFile).WaitAsync(Bound, Token);
+        var asked = store.ReadStopFile(run)!;
+        File.Delete(run.StopFile);
+        File.Delete(run.FlowFile);
+
+        // Nothing keeping the look out as the owner goes, the asker would answer there, before anything is asked again.
+        disk.AfterChanging([run.OwnerFile], () =>
+        {
+            if (!HeldElsewhere(runs))
+            {
+                _ = pausing.WaitAsync(Bound, Token).GetAwaiter().GetResult();
+            }
+        });
+
+        var let = owner.Release(run, new FlowHanded(asked, engine, Polled: true));
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(new FlowRunLet(null, null, FlowHandedFate.InStopFile(new FlowHanded(asked, engine, Polled: true))), let);
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' holds no state; its engine ended before it took the pause, which was taken back, so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal((false, (RunOwner?)null), (File.Exists(run.StopFile), store.ReadOwner(run)));
+    }
+
+    /// <summary>
+    /// A run deleted as its session's owner goes - its records with it - is written nothing again: the letting go asks what
+    /// was handed to the session again in the one entry of the repository's one section the owner goes in, where the deletion
+    /// decides and removes, so the deletion removes that too and no folder of the run comes back.
+    /// </summary>
+    [Fact]
+    public async Task ARunDeletedAsItsOwnerGoes_OverAStateThatIsGone_LeavesNoFolderBehind()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var owner = new FlowRunOwner(new OrchestrationStore(disk, repository.Harness.Output), repository.Harness.Identity);
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var engine = owner.Claim(run).Owner;
+        Task<CommandOutcome>? deleting = null;
+        File.Delete(run.FlowFile);
+
+        // The deletion is asked as the owner goes: it runs whole there where nothing keeps it out.
+        disk.AfterChanging([run.OwnerFile], () =>
+        {
+            var held = HeldElsewhere(runs);
+            deleting = Task.Run(() => repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: true, Token), Token);
+
+            if (!held)
+            {
+                _ = deleting.WaitAsync(Bound, Token).GetAwaiter().GetResult();
+            }
+        });
+
+        _ = owner.Release(run, new FlowHanded(pause, engine));
+        var deleted = await deleting!.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "deleted orchestrator 'r1'"), (deleted.ExitCode, deleted.Message));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A session whose run is deleted as it lets the run go keeps its answer and its code: the answer's line goes to no log,
+    /// said so in a line of it, and no folder of the run comes back.
+    /// </summary>
+    [Fact]
+    public async Task ASessionWhoseRunIsDeletedAsItsOwnerGoes_KeepsItsAnswer_AndBringsNoFolderBack()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var run = RunOf(repository);
+
+        // Once the session's report is written, the owner's next change is its going.
+        files.AfterChanging([run.ReportJsonFile], () => files.AfterChanging([run.OwnerFile], () => Gone(run)));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "done"), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"its log '{run.LogFile("r1")}' could not take this line: {OrchestrationReports.NoOrchestrator("r1").TrimEnd('.')}", outcome.Details ?? []);
+        Assert.Equal((false, false), (Directory.Exists(run.Directory), File.Exists(run.OwnerFile)));
+    }
+
+    /// <summary>
+    /// A request handed to a session whose run is gone as it lets the run go - its directory removed, its records with it - is
+    /// lost, said so with why: it is asked of no run again, and no folder of the run comes back for it.
+    /// </summary>
+    [Fact]
+    public async Task ARequestHandedToASessionWhoseRunIsGone_IsSaidLost_AndBringsNoFolderBack()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var owner = new FlowRunOwner(repository.Harness.OrchestrationStore, repository.Harness.Identity);
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var engine = owner.Claim(run).Owner;
+        Directory.Delete(run.Directory, recursive: true);
+
+        var let = owner.Release(run, new FlowHanded(pause, engine));
+
+        Assert.Equal(
+            new FlowRunLet(null, null, FlowHandedFate.Lost(FlowStopAsked.Lost(pause.What, run.StopFile, run.FlowFile, OrchestrationReports.NoOrchestrator("r1")))),
+            let);
+        Assert.Equal((false, false), (Directory.Exists(run.Directory), File.Exists(run.OwnerFile)));
+    }
+
+    /// <summary>Removes a run's directory, its records with it, as its deletion does - or a hand.</summary>
+    private static void Gone(OrchestratorLayout run) => Directory.Delete(run.Directory, recursive: true);
+
+    /// <summary>Removes a run's directory as the command's first write of it comes to look whether the run stands: after the command read the run's record, just before it writes.</summary>
+    private static void GoneAtTheFirstWrite(Signalling files, OrchestratorLayout run)
+        => files.AfterLookingAt(run.RecordFile, () => files.AfterLookingAt(run.RecordFile, () => Gone(run)));
+
+    /// <summary>
+    /// A pause, a stop, an answer or an amendment whose run is deleted between the command's read of it and its write is
+    /// refused as one over a run that is not there: nothing asked or handed over, the refusal said as why the run no longer
+    /// stands (the store's refusal is one of the run's own records), no record of the run named, no log line, and no folder of
+    /// the run brought back.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="live">Whether an engine runs the run: an amendment over none is recorded, not handed over.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand, true)]
+    [InlineData(FlowService.StopCommand, true)]
+    [InlineData(FlowService.AnswerCommand, true)]
+    [InlineData(FlowService.AmendCommand, true)]
+    [InlineData(FlowService.AmendCommand, false)]
+    public async Task ACommandWhoseRunIsDeletedJustBeforeItWrites_IsRefused_NothingAskedOrHandedOver_AndNoFolderComesBack(string command, bool live)
+    {
+        var amends = command == FlowService.AmendCommand;
+        Repository repository;
+        SteppedRunner runner;
+
+        if (amends)
+        {
+            (repository, var service, runner) = await AmendedAsync();
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+        else
+        {
+            (repository, runner) = await RepositoryAsync(HoldingFlow);
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        if (live)
+        {
+            repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        }
+
+        GoneAtTheFirstWrite(files, run);
+
+        var outcome = await (command switch
+        {
+            FlowService.PauseCommand => asking.PauseAsync(repository.Path, "r1", all: false, json: true, Token),
+            FlowService.StopCommand => asking.StopAsync(repository.Path, "r1", now: false, json: true, Token),
+            FlowService.AnswerCommand => asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: true, cancellationToken: Token),
+            _ => asking.AmendAsync(repository.Path, "r1", "narrow it", textFile: null, json: true, cancellationToken: Token),
+        }).WaitAsync(Bound, Token);
+
+        // The store's refusal of the write is one of the run's own records: over a run gone it is said as why the run no
+        // longer stands, never in the command's words wrapped around it.
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1")), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((0, 0), ((outcome.Details ?? []).Count, outcome.Data.Count));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// An answer or an amendment handed to a live engine whose write to the inbox fails for anything but a deletion - a full
+    /// disk, or a place the walk cannot see past - is refused in the failure's own code, saying nothing was handed over, in
+    /// text and in its <c>--json</c> document, its line in the run's log: never raised past the command's answer.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="place">Whether a place, not a full disk, keeps the inbox from being written.</param>
+    /// <param name="json">Whether the command answers with its document.</param>
+    [Theory]
+    [InlineData(FlowService.AnswerCommand, false, false)]
+    [InlineData(FlowService.AnswerCommand, false, true)]
+    [InlineData(FlowService.AnswerCommand, true, false)]
+    [InlineData(FlowService.AnswerCommand, true, true)]
+    [InlineData(FlowService.AmendCommand, false, false)]
+    [InlineData(FlowService.AmendCommand, false, true)]
+    [InlineData(FlowService.AmendCommand, true, false)]
+    [InlineData(FlowService.AmendCommand, true, true)]
+    public async Task AHandOverWhoseInboxCannotBeWritten_IsRefusedNothingHandedOver_ItsLineKept(string command, bool place, bool json)
+    {
+        var amends = command == FlowService.AmendCommand;
+        Repository repository;
+        SteppedRunner runner;
+
+        if (amends)
+        {
+            (repository, var service, runner) = await AmendedAsync();
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+        else
+        {
+            (repository, runner) = await RepositoryAsync(HoldingFlow);
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        var untold = new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        files.BreaksNextWrite(run.InboxFile, place ? untold : new IOException("There is not enough space on the disk."));
+
+        var outcome = await (amends
+            ? asking.AmendAsync(repository.Path, "r1", "narrow it", textFile: null, json, cancellationToken: Token)
+            : asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json, cancellationToken: Token)).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            place
+                ? (HarnessExit.Refused, $"run 'r1': nothing was handed over: {KnownCauses.Refusal(untold).Message}")
+                : (HarnessExit.FileFailed, "run 'r1': nothing was handed over: There is not enough space on the disk."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(json ? 1 : 0, outcome.Data.Count);
+        Assert.Contains("nothing was handed over", File.ReadAllText(run.LogFile("r1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An answer handed to a live engine over a run whose record goes as its inbox is written: an inbox that does not read is
+    /// a refusal in the words of the run's records, said as the run gone (13), nothing of it named; a write the disk failed
+    /// keeps its own code and words (16). Red where the hand-over's refusal is one kind whatever failed
+    /// (FlowService.RunEnd.Met).
+    /// </summary>
+    /// <param name="unreadable">Whether the inbox does not read; else its write meets a full disk.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHandOverOverARunWhoseRecordGoesAsItsInboxIsWritten_IsGoneForTheInboxsWords_KeptForTheWrites(bool unreadable)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        if (unreadable)
+        {
+            File.WriteAllText(run.InboxFile, "{ not an inbox");
+            files.AfterLookingAt(run.InboxFile, () => File.Delete(run.RecordFile));
+        }
+        else
+        {
+            files.BreaksNextWrite(run.InboxFile, new IOException("There is not enough space on the disk."), () => File.Delete(run.RecordFile));
+        }
+
+        var outcome = await asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            unreadable
+                ? (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0)
+                : (HarnessExit.FileFailed, "run 'r1': nothing was handed over: There is not enough space on the disk.", 0),
+            (outcome.ExitCode, outcome.Message, (outcome.Details ?? []).Count));
+    }
+
+    /// <summary>
+    /// An answer handed to an engine whose fate a place keeps unread, its run's record removed as the place is met, is said to have
+    /// gone with the run - never to stay in an inbox that is not there - the place said after it, 13, and nothing of the run
+    /// named.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseFateAPlaceKeepsUnread_OverARunDeletedThen_SaysItWentWithTheRun()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var identity = repository.Harness.Identity;
+        UntoldPathException? untold = null;
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // At the wait's next look at the engine's owner, the run's questions are a place, and its record is removed.
+        files.AfterLookingAt(run.OwnerFile, () =>
+        {
+            untold = files.Untold(run.QuestionsFile);
+            File.Delete(run.RecordFile);
+        });
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Ok("handed 'go' for question 'q1' to the engine running 'r1'"), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["what the run made of it could not be read: run 'r1' was deleted, and the answer 'go' handed over for question 'q1' went with it"], outcome.Details);
+        Assert.False(File.Exists(run.RecordFile));
+    }
+
+    /// <summary>
+    /// An answer handed to an engine that goes without taking it, whose run is deleted as the command comes to claim it - after
+    /// the wait's last look, before the claim - is refused by the claim, the run named gone, and said to have gone with the
+    /// run: never to stay in an inbox that is not there, which is named nowhere; and no folder of the run comes back.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseRunIsDeletedAsItsClaimComes_IsSaidToHaveGoneWithTheRun()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing; the run is deleted as the command comes to claim it.
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Gone(run)));
+
+        var outcome = await answering.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1")), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["run 'r1' was deleted, and the answer 'go' handed over for question 'q1' went with it"], outcome.Details);
+        Assert.Empty(runner.Started);
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A pause, a stop or an answer whose engine goes and whose run is deleted as the command waits ends refused, saying the
+    /// run was deleted and what it asked or handed over went with it: never that it stays for a next session, nor that an
+    /// engine took it - no record of the run named, and no folder brought back.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand)]
+    [InlineData(FlowService.StopCommand)]
+    [InlineData(FlowService.AnswerCommand)]
+    public async Task AWaitWhoseRunIsDeleted_SaysTheRequestWentWithIt_AndNoFolderComesBack(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answers = command == FlowService.AnswerCommand;
+        var waiting = command switch
+        {
+            FlowService.PauseCommand => asking.PauseAsync(repository.Path, "r1", all: false, json: true, Token),
+            FlowService.StopCommand => asking.StopAsync(repository.Path, "r1", now: false, json: true, Token),
+            _ => asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: true, cancellationToken: Token),
+        };
+
+        // What the command asked is there; then its engine goes, and the run with it.
+        await files.Written(answers ? run.InboxFile : run.StopFile).WaitAsync(Bound, Token);
+        engines.LeavesWhenNextAsked(() => Gone(run));
+
+        var outcome = await waiting.WaitAsync(Bound, Token);
+        var went = answers ? "the answer 'go' handed over for question 'q1'" : $"the {(command == FlowService.StopCommand ? "stop" : "pause")} asked of it";
+
+        Assert.Equal((HarnessExit.Refused, $"run 'r1' was deleted, and {went} went with it"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((0, 0), ((outcome.Details ?? []).Count, outcome.Data.Count));
+        Assert.Empty(runner.Started);
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A run deleted, and another made by its name, as a pause, a stop or an answer handed over waits on it - the engine's
+    /// owner standing live all along - is said deleted, what the command asked or handed over with it: the new run's state
+    /// and its live engine are never read for the old one's, never waited on, and the new run is asked nothing.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand)]
+    [InlineData(FlowService.StopCommand)]
+    [InlineData(FlowService.AnswerCommand)]
+    public async Task AWaitWhoseRunIsMadeAgainByItsName_SaysItsOwnRunDeleted_AndAsksTheNewOneNothing(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answers = command == FlowService.AnswerCommand;
+        var waiting = command switch
+        {
+            FlowService.PauseCommand => asking.PauseAsync(repository.Path, "r1", all: false, json: false, Token),
+            FlowService.StopCommand => asking.StopAsync(repository.Path, "r1", now: false, json: false, Token),
+            _ => asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token),
+        };
+
+        await files.Written(answers ? run.InboxFile : run.StopFile).WaitAsync(Bound, Token);
+
+        // The run is deleted and made again by its name as the command looks at the owner, which stands live all along.
+        files.AfterLookingAt(run.OwnerFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+        });
+
+        var outcome = await waiting.WaitAsync(Bound, Token);
+        var went = answers ? "the answer 'go' handed over for question 'q1'" : $"the {(command == FlowService.StopCommand ? "stop" : "pause")} asked of it";
+
+        Assert.Equal((HarnessExit.Refused, $"run 'r1' was deleted, and {went} went with it"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// A pause's, a stop's or an answer's wait cancelled once its run was deleted - or made again by its name - stands as it
+    /// ended, 130, saying what it asked went with the run, and names nothing of the run: no record, no advice of --now, no
+    /// line in a log, never the status of another run by that name - its <c>--json</c> in the command's own shape of an
+    /// early end - and no folder of the run comes back, nor is anything written to the new one.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="remade">Whether another run is made by the name.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand, false)]
+    [InlineData(FlowService.StopCommand, false)]
+    [InlineData(FlowService.AnswerCommand, false)]
+    [InlineData(FlowService.PauseCommand, true)]
+    [InlineData(FlowService.StopCommand, true)]
+    [InlineData(FlowService.AnswerCommand, true)]
+    public async Task ACancelledWaitWhoseRunIsDeleted_Is130_AndNamesNothingOfTheRun(string command, bool remade)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answers = command == FlowService.AnswerCommand;
+        var asked = command switch
+        {
+            FlowService.PauseCommand => asking.PauseAsync(repository.Path, "r1", all: false, json: true, waiting.Token),
+            FlowService.StopCommand => asking.StopAsync(repository.Path, "r1", now: false, json: true, waiting.Token),
+            _ => asking.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: true, cancellationToken: waiting.Token),
+        };
+
+        await files.Written(answers ? run.InboxFile : run.StopFile).WaitAsync(Bound, Token);
+
+        // Within one look of the wait, its engine live: the run goes - another made by its name - and the wait is cancelled.
+        files.AfterLookingAt(run.OwnerFile, () =>
+        {
+            Gone(run);
+
+            if (remade)
+            {
+                repository.Harness.RunStands(run);
+            }
+
+            waiting.Cancel();
+        });
+
+        var outcome = await asked.WaitAsync(Bound, Token);
+        var said = command switch
+        {
+            FlowService.PauseCommand => "waiting for the pause of 'r1' was cancelled; run 'r1' was deleted, and the pause asked of it went with it",
+            FlowService.StopCommand => "waiting for run 'r1' to stop was cancelled; run 'r1' was deleted, and the stop asked of it went with it",
+            _ => "waiting for the engine running 'r1' to take 'go' for question 'q1' was cancelled; run 'r1' was deleted, and the answer 'go' handed over for question 'q1' went with it",
+        };
+
+        Assert.Equal((HarnessExit.Cancelled, said), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((0, 0), ((outcome.Details ?? []).Count, outcome.Data.Count));
+
+        if (remade)
+        {
+            Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+        }
+        else
+        {
+            Assert.False(Directory.Exists(run.Directory));
+        }
+    }
+
+    /// <summary>
+    /// A wait cancelled over a run that stands when its end looks, and is deleted as the end reads its document, stands as it
+    /// ended, 130: its line goes to no log, said so, and its <c>--json</c> document names none among the records.
+    /// </summary>
+    [Fact]
+    public async Task ACancelledWaitWhoseRunIsDeletedAsItsEndReads_Is130_ItsLogSaidUntaken_AndNamedInNoRecord()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = asking.PauseAsync(repository.Path, "r1", all: false, json: true, waiting.Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+
+        // Within one look of the wait, its engine live, the wait is cancelled; the run goes as its end reads its questions -
+        // after the end looked, the run standing then, and before the line of the log.
+        files.AfterLookingAt(run.OwnerFile, () =>
+        {
+            files.AfterLookingAt(run.QuestionsFile, () => Gone(run));
+            waiting.Cancel();
+        });
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!;
+
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.StartsWith("waiting for the pause of 'r1' was cancelled; ", outcome.Message, StringComparison.Ordinal);
+        Assert.Contains($"its log '{run.LogFile("r1")}' could not take this line: {OrchestrationReports.NoOrchestrator("r1").TrimEnd('.')}", outcome.Details ?? []);
+        Assert.Equal(["stop"], document["records"]!.AsObject().Select(record => record.Key));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A claim refused over a run deleted and made again by its name while the resume checked its definition is answered of
+    /// the run the command read: nothing of the other is read or named - never its status, questions or spend - no line goes
+    /// to its log, and <c>--json</c> answers in the command's own shape of an early end.
+    /// </summary>
+    [Fact]
+    public async Task AClaimRefusedOverARunMadeAgain_ReadsAndNamesNothingOfTheOtherRun()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var starting = Service(repository.Harness, runner);
+
+        Script(runner);
+        _ = await starting.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var validation = new RemoteWorkflowUseTests.AfterTheCheck(
+            new WorkflowValidationService(repository.Harness.ContextLoader, repository.Harness.FileSystem, repository.Harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(repository.Harness.FileSystem, repository.Harness.FilePermissions, repository.Harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
+            async () =>
+            {
+                Assert.Equal(HarnessExit.Success, (await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: true, Token)).ExitCode);
+                _ = await starting.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json: false, cancellationToken: Token);
+            });
+        var log = () => File.ReadAllText(run.LogFile("r1"));
+
+        var refused = await Service(repository.Harness, runner, validation: validation).ResumeAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(1, validation.Done);
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (refused.ExitCode, refused.Message));
+        Assert.Equal((0, 0), ((refused.Details ?? []).Count, refused.Data.Count));
+        Assert.DoesNotContain(FlowService.ResumeCommand, log(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An answer handed to an engine that goes without taking it, whose claim is refused over a run deleted and made again
+    /// by its name while the command checked its definition, says the answer went with the run it was handed to, after the
+    /// claim's refusal: nothing of the other run is read - its owner, which does not read, never said - and nothing of it
+    /// named. Red where the refusal's catch reads the run that stands before it asks whether the run it read is gone
+    /// (FlowService.AnswerAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseClaimIsRefusedOverARunMadeAgain_WentWithTheRun_ReadingNothingOfTheOther()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+        var starting = Service(repository.Harness, runner);
+
+        Script(runner);
+        _ = await starting.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var validation = new RemoteWorkflowUseTests.AfterTheCheck(
+            new WorkflowValidationService(repository.Harness.ContextLoader, repository.Harness.FileSystem, repository.Harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(repository.Harness.FileSystem, repository.Harness.FilePermissions, repository.Harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
+            async () =>
+            {
+                // The run is deleted and another made by its name, whose owner does not read.
+                Assert.Equal(HarnessExit.Success, (await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: true, Token)).ExitCode);
+                _ = await starting.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json: false, cancellationToken: Token);
+                await File.WriteAllTextAsync(run.OwnerFile, "{ not an owner", Token);
+            });
+        var answering = Service(repository.Harness, runner, timings: HandedOverTimings, validation: validation, fileSystem: files, identity: engines);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answered = answering.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        engines.Alive = false;
+
+        var outcome = await answered.WaitAsync(Bound, Token);
+
+        Assert.Equal(1, validation.Done);
+        // A tuple holds its list by reference: the lines are compared apart, item by item.
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["run 'r1' was deleted, and the answer 'go' handed over for question 'q1' went with it"], outcome.Details ?? []);
+        Assert.Empty(outcome.Data);
+    }
+
+    /// <summary>
+    /// A resume whose check finds the run's workflow no longer one that holds, over a run deleted and made again by its name
+    /// as that check ran, is refused as a run made again, never in the words of a refusal of the run that stands: nothing of
+    /// it named, no line in its log. Red where a refusal in the definition's words is said without asking whether the run
+    /// read still stands (FlowService.Ended, the end marked the records' by its maker, FlowService.RunEnd).
+    /// </summary>
+    [Fact]
+    public async Task AResumeRefusedByItsCheckOverARunMadeAgain_IsRefusedAsMadeAgain_NeverInTheChecksWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var validation = new RemoteWorkflowUseTests.AfterTheCheck(
+            new WorkflowValidationService(repository.Harness.ContextLoader, repository.Harness.FileSystem, repository.Harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(repository.Harness.FileSystem, repository.Harness.FilePermissions, repository.Harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
+            () =>
+            {
+                // As the check ends, the run is deleted and another made by its name.
+                Gone(run);
+                repository.Harness.RunStands(run);
+                return Task.CompletedTask;
+            });
+
+        File.WriteAllText(Path.Combine(repository.Path, ".harness-config", "workflows", Workflow, $"{Workflow}.yml"), "name: flow\nsteps:\n  - name: one\n    type: nonsense\n");
+
+        var refused = await Service(repository.Harness, runner, validation: validation).ResumeAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(1, validation.Done);
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (refused.ExitCode, refused.Message));
+        Assert.Equal((0, 0), ((refused.Details ?? []).Count, refused.Data.Count));
+        Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// An answer - plain, or a changed one taken by the command's own session - whose check finds the run's workflow no longer
+    /// one that holds, over a run deleted and made again by its name as that check ran, is refused as a run made again,
+    /// never in the words of a refusal of the run that stands: nothing of it named. Red where either path's refusal in the
+    /// definition's words is not made one of the run's own records (FlowService.AnswerAsync through RunEnd.OfItsRecords).
+    /// </summary>
+    /// <param name="changed">Whether the answer is a changed one; else the run's first.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerRefusedByItsCheckOverARunMadeAgain_IsRefusedAsMadeAgain_NeverInTheChecksWords(bool changed)
+    {
+        var (repository, service, runner) = changed ? await AmendedAsync() : await HeldAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: changed ? ["request=build the thing"] : null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        if (changed)
+        {
+            // The intake's answer given, the run paused at the pause in between: a change of it is taken by the session
+            // the command starts.
+            _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        var run = RunOf(repository);
+        var validation = new RemoteWorkflowUseTests.AfterTheCheck(
+            new WorkflowValidationService(repository.Harness.ContextLoader, repository.Harness.FileSystem, repository.Harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(repository.Harness.FileSystem, repository.Harness.FilePermissions, repository.Harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
+            () =>
+            {
+                // As the check ends, the run is deleted and another made by its name.
+                Gone(run);
+                repository.Harness.RunStands(run);
+                return Task.CompletedTask;
+            });
+
+        File.WriteAllText(Path.Combine(repository.Path, ".harness-config", "workflows", Workflow, $"{Workflow}.yml"), "name: flow\nsteps:\n  - name: one\n    type: nonsense\n");
+
+        var refused = await Service(repository.Harness, runner, validation: validation).AnswerAsync(repository.Path, "r1", changed ? "stay" : "go", question: null, text: null, textFile: null, again: changed, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(1, validation.Done);
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (refused.ExitCode, refused.Message));
+        Assert.Equal((0, 0), ((refused.Details ?? []).Count, refused.Data.Count));
+    }
+
+    /// <summary>
+    /// A resume, an answer or a changed answer whose definition check could not run - git missing (14) - over a run deleted as
+    /// that check ran keeps the check's code and words: a program's failure is no refusal of the run's records, so it is
+    /// never said as the run gone; and a resume whose check met the repository's configuration that cannot be read now
+    /// (<c>config</c>) is refused (13) in its own words alike, for the repository's configuration is no record of the run.
+    /// Red where every end of the entry's check is made one of the run's own records (FlowService.EntryAsync), which over a
+    /// run gone says "no orchestrator" and loses the 14 and the configuration's words.
+    /// </summary>
+    /// <param name="command">The command: <c>resume</c>, <c>answer</c> or <c>changed</c> (an answer taken again); <c>config</c> a resume whose check met a configuration that does not read.</param>
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("answer")]
+    [InlineData("changed")]
+    [InlineData("config")]
+    public async Task ACheckThatCouldNotRunOverARunDeletedAsItRan_KeepsItsCodeAndWords(string command)
+    {
+        const string Missing = "git was not found on this machine.";
+        const string Unreadable = "the repository's config.json does not read.";
+        var config = command == "config";
+        var changed = command == "changed";
+        var (repository, service, runner) = changed ? await AmendedAsync() : await HeldAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: changed ? ["request=build the thing"] : null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        if (changed)
+        {
+            _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        var run = RunOf(repository);
+        var validation = new RemoteWorkflowUseTests.AfterTheCheck(
+            new WorkflowValidationService(repository.Harness.ContextLoader, repository.Harness.FileSystem, repository.Harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(repository.Harness.FileSystem, repository.Harness.FilePermissions, repository.Harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
+            () =>
+            {
+                // As the check runs, the run is deleted, and the check cannot finish: its program is not there, or the
+                // repository's configuration does not read.
+                Gone(run);
+                throw config ? new HarnessException(HarnessExit.ConfigInvalid, Unreadable) : new HarnessException(HarnessExit.ToolMissing, Missing);
+            });
+        var checking = Service(repository.Harness, runner, validation: validation);
+
+        var ended = command is "resume" or "config"
+            ? await checking.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token)
+            : await checking.AnswerAsync(repository.Path, "r1", changed ? "stay" : "go", question: null, text: null, textFile: null, again: changed, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            config
+                ? (HarnessExit.Refused, $"run 'r1' began of workflow '{Workflow}', and the repository's config cannot be read for it now: {Unreadable} Nothing of the run was changed.", 0)
+                : (HarnessExit.ToolMissing, $"run 'r1' began of workflow '{Workflow}', and its definition could not be checked now: {Missing} Nothing of the run was changed.", 0),
+            (ended.ExitCode, ended.Message, (ended.Details ?? []).Count));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>A repository holding <see cref="HoldingFlow"/>, its service and its runner, as <see cref="AmendedAsync"/> gives them.</summary>
+    private static async Task<(Repository Repository, HeldFlowService Service, SteppedRunner Runner)> HeldAsync()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        return (repository, Service(repository.Harness, runner), runner);
+    }
+
+    /// <summary>
+    /// An amendment over a run deleted - or deleted and made again by its name, the other holding no state - as its state is
+    /// read, after its definition was, is refused as gone, never in the words of a state that is not there: nothing of the
+    /// other run named. Red where the state's refusal is raised past the one refusal end, or said there without asking
+    /// whether the run read still stands (FlowService.AmendAsync, FlowService.Ended, FlowService.RunEnd).
+    /// </summary>
+    /// <param name="remade">Whether another run is made by its name.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAmendmentOverARunGoneAsItsStateIsRead_IsRefusedAsGone_NeverInTheStatesWords(bool remade)
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        var started = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal(FlowExit.Paused, started.ExitCode);
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        files.AfterLookingAt(run.FlowFile, () =>
+        {
+            Gone(run);
+
+            if (remade)
+            {
+                repository.Harness.RunStands(run);
+            }
+        });
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, remade ? OrchestrationReports.AnotherMade("r1") : OrchestrationReports.NoOrchestrator("r1"), 0),
+            (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        IEnumerable<string> standing = Directory.Exists(run.Directory) ? Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories) : [];
+        Assert.Equal(remade ? new[] { run.RecordFile } : [], standing);
+    }
+
+    /// <summary>
+    /// An amendment over a run whose state does not read is refused in the state's own words, said once and the state read
+    /// once - never "Then, met beside it" the same words - its line in the run's log; and over a run whose deletion took its
+    /// record as the state was read, it is refused as gone, nothing of it named. Red where the state's failure is not marked
+    /// the state's own (FlowService.AmendAsync: FlowStateFailedException.Raised), which reads the state a second time and says
+    /// its failure twice.
+    /// </summary>
+    /// <param name="gone">Whether the run's record is deleted just after the look at its state.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAmendmentOverARunWhoseStateDoesNotRead_SaysItsFailureOnce_OrIsRefusedAsGone(bool gone)
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        var started = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal(FlowExit.Paused, started.ExitCode);
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        File.WriteAllText(run.FlowFile, "{ not a state");
+        var why = Assert.Throws<HarnessException>(() => store.ReadFlow(run)).Message;
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        if (gone)
+        {
+            files.AfterLookingAt(run.FlowFile, () => File.Delete(run.RecordFile));
+        }
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        if (gone)
+        {
+            Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+            return;
+        }
+
+        Assert.Equal((HarnessExit.Refused, why), (refused.ExitCode, refused.Message));
+        Assert.Equal([$"log {run.LogFile("r1")}"], refused.Details ?? []);
+    }
+
+    /// <summary>
+    /// An answer over a run deleted and made again by its name as its questions are read - the other holding none - is
+    /// refused as a run made again, never in the words of the other's questions ("holds no open question"): nothing of it
+    /// named. Red where a refusal worded from the questions read is said without asking whether the run read still stands
+    /// (FlowService.NothingAsked, FlowService.Ended, FlowService.RunEnd).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerOverARunMadeAgainAsItsQuestionsAreRead_IsRefusedAsMadeAgain_NeverInTheirWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        files.AfterLookingAt(run.QuestionsFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+        });
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// An answer over a run whose questions do not read and whose record goes as they are read is refused as a run that is
+    /// not there, never in the words of questions that do not read: nothing of it named. Red where the answer's read of its
+    /// questions is not held to the run read (FlowService.OfTheRun), which raises their refusal past the one refusal end.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerOverARunGoneAsItsUnreadableQuestionsAreRead_IsRefusedAsGone_NeverInTheirWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        File.WriteAllText(run.QuestionsFile, "{ not questions");
+        files.AfterLookingAt(run.QuestionsFile, () => File.Delete(run.RecordFile));
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+    }
+
+    /// <summary>
+    /// A changed answer over a run whose updates do not read and whose record goes as they are read is refused as a run that
+    /// is not there, never in the words of updates that do not read: nothing of it named, nothing handed. Red where the
+    /// changed answer's read of the run's updates is not held to the run read (FlowService.AnswerAsync through
+    /// FlowService.OfTheRun), which refuses in the gone run's words.
+    /// </summary>
+    [Fact]
+    public async Task AChangedAnswerOverARunGoneAsItsUnreadableUpdatesAreRead_IsRefusedAsGone_NeverInTheirWords()
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        File.WriteAllText(run.UpdatesFile, "{ not updates\n");
+        files.AfterLookingAt(run.UpdatesFile, () => File.Delete(run.RecordFile));
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AnswerAsync(repository.Path, "r1", "stay", question: null, text: null, textFile: null, again: true, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.False(File.Exists(run.InboxFile));
+    }
+
+    /// <summary>
+    /// A question over a run whose questions, or updates, do not read and whose record goes as they are read is refused as
+    /// a run that is not there, never in the words of a record that does not read, and no model is asked. Red where the
+    /// ask's reads of its facts are not held to the run read (FlowService.AskAsync through FlowService.OfTheRun).
+    /// </summary>
+    /// <param name="questions">Whether the questions do not read; else the updates do not.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAskOverARunGoneAsItsUnreadableFactsAreRead_IsRefusedAsNotThere_NeverInTheirWords(bool questions)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var unreadable = questions ? run.QuestionsFile : run.UpdatesFile;
+        File.WriteAllText(unreadable, "{ not a record");
+        files.AfterLookingAt(unreadable, () => File.Delete(run.RecordFile));
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AskAsync(repository.Path, "r1", "what is it doing?", json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1")), (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(Path.Combine(run.Directory, OrchestratorLayout.AsksDirectoryName)));
+    }
+
+    /// <summary>
+    /// A question, a status or an analysis over a run whose state does not read, deleted as that state is read, is refused as
+    /// a run that is not there, never in the state's words, and no model is asked. Red where the state's read is not held to
+    /// the run read (FlowService.EngineHeld through OfTheRun), which raises the gone run's refusal naming its file.
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c>, <c>status</c> or <c>analyze</c>.</param>
+    [Theory]
+    [InlineData("ask")]
+    [InlineData("status")]
+    [InlineData("analyze")]
+    public async Task AReadOverARunGoneAsItsUnreadableStateIsRead_IsRefusedAsNotThere_NeverInItsWords(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        File.WriteAllText(run.FlowFile, "{ not a state");
+        files.AfterLookingAt(run.FlowFile, () => File.Delete(run.RecordFile));
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = command switch
+        {
+            "ask" => await service.AskAsync(repository.Path, "r1", "what is it doing?", json: false, Token).WaitAsync(Bound, Token),
+            "status" => await service.AskStatusAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token),
+            _ => await service.AnalyzeReportAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token),
+        };
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1")), (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(Path.Combine(run.Directory, OrchestratorLayout.AsksDirectoryName)));
+        Assert.False(Directory.Exists(Path.Combine(run.Directory, OrchestratorLayout.AnalysisDirectoryName)));
+    }
+
+    /// <summary>
+    /// A question, a status, a read of the run's report or its analysis over a run deleted as its state is looked for - its
+    /// 'flow.json' simply gone with it - is refused as a run that is not there, never as an orchestrator made by hand nor as
+    /// a run holding no state, and nothing of the run is written. Red where a record not there is not held to the run read
+    /// (FlowService.OfTheRun's look at a read that found none), which answers the gone run as one holding no state.
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c>, <c>status</c>, <c>report</c> or <c>analyze</c>.</param>
+    [Theory]
+    [InlineData("ask")]
+    [InlineData("status")]
+    [InlineData("report")]
+    [InlineData("analyze")]
+    public async Task AReadOverARunDeletedAsItsStateIsLookedFor_IsRefusedAsNotThere_NeverAsARunHoldingNone(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.FlowFile, () => Gone(run));
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = command switch
+        {
+            "ask" => await service.AskAsync(repository.Path, "r1", "what is it doing?", json: false, Token).WaitAsync(Bound, Token),
+            "status" => await service.AskStatusAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token),
+            "report" => await service.ReadReportAsync(repository.Path, "r1", cancellationToken: Token).WaitAsync(Bound, Token),
+            _ => await service.AnalyzeReportAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token),
+        };
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A question, or a status, of an orchestrator made by hand deleted once the ask found it standing - before the call's
+    /// record is written - is refused as an orchestrator that is not there (13), answered as the command's own, never raised
+    /// past it, and nothing of the call is written. Red where the hand-made ask's write through the door is not answered
+    /// (FlowService.HandMade), which raises the door's refusal past the command.
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c> or <c>status</c>.</param>
+    [Theory]
+    [InlineData("ask")]
+    [InlineData("status")]
+    public async Task AnOrchestratorMadeByHand_DeletedAsItIsAsked_IsRefusedAsNotThere_NeverRaised(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        var made = RunOf(repository, "o1");
+        repository.Harness.RunStands(made);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // The owner is read twice as the ask finds it standing - before its state and after - and it goes after the second.
+        files.AfterLookingAt(made.OwnerFile, () => files.AfterLookingAt(made.OwnerFile, () => Gone(made)));
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = command == "ask"
+            ? await service.AskAsync(repository.Path, "o1", "what is it doing?", json: false, Token).WaitAsync(Bound, Token)
+            : await service.AskStatusAsync(repository.Path, "o1", json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("o1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.False(Directory.Exists(made.Directory));
+    }
+
+    /// <summary>
+    /// A question, or a status, of a run whose record goes once its updates were looked at - after every read of its facts,
+    /// before the call's facts are written - is refused as a run that is not there (13), answered as the command's own,
+    /// its --json answer the command's stopped document, never raised past it, and nothing of the call is written. Red
+    /// where the ask's writes before the model are not answered as every ask's are (FlowService.AskAsync through
+    /// FlowService.BeforeTheModel), which raises the door's refusal past the command.
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c> or <c>status</c>.</param>
+    /// <param name="json">Whether the answer is asked for as one JSON document.</param>
+    [Theory]
+    [InlineData("ask", false)]
+    [InlineData("ask", true)]
+    [InlineData("status", false)]
+    [InlineData("status", true)]
+    public async Task AnAskOverARunGoneOnceItsFactsAreRead_IsRefusedAsNotThere_NeverRaised(string command, bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // The updates are read whole; the run's record goes once they were looked at, so no read of the facts finds it gone.
+        Assert.True(File.Exists(run.UpdatesFile));
+        Assert.False(Directory.Exists(run.AsksDirectory));
+        files.AfterLookingAt(run.UpdatesFile, () => File.Delete(run.RecordFile));
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = command == "ask"
+            ? await service.AskAsync(repository.Path, "r1", "what is it doing?", json, Token).WaitAsync(Bound, Token)
+            : await service.AskStatusAsync(repository.Path, "r1", json, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0, 0, false),
+            (refused.ExitCode, refused.Message, (refused.Details ?? []).Count, refused.Data.Count, refused.Quiet));
+        Assert.False(Directory.Exists(run.AsksDirectory));
+        Assert.False(File.Exists(run.RecordFile));
+    }
+
+    /// <summary>
+    /// A question, or a status, of a run whose workflow names no reporter, whose record goes just before the call's one door
+    /// - the facts and the call's record written through it as one - is refused as a run that is not there (13), answered as
+    /// the command's own, its --json answer the command's stopped document, never raised past it, and nothing of the call is
+    /// written: no facts stand without their record. Red where the door's refusal is raised past the command
+    /// (FlowService.BeforeTheModel's one answer).
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c> or <c>status</c>.</param>
+    /// <param name="json">Whether the answer is asked for as one JSON document.</param>
+    [Theory]
+    [InlineData("ask", false)]
+    [InlineData("ask", true)]
+    [InlineData("status", false)]
+    [InlineData("status", true)]
+    public async Task AnAskOverARunGoneBeforeItsOneDoor_NoReporterNamed_IsRefusedAsNotThere_NothingWritten(string command, bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // The run's record goes just before the call's first entry of the run's section: its one door finds it gone.
+        var sections = new BeforeTheSection(repository.Harness.Output) { Of = run.RecordFile, Before = () => File.Delete(run.RecordFile) };
+        var service = Service(repository.Harness, runner, sections: sections);
+
+        var refused = command == "ask"
+            ? await service.AskAsync(repository.Path, "r1", "what is it doing?", json, Token).WaitAsync(Bound, Token)
+            : await service.AskStatusAsync(repository.Path, "r1", json, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0, 0, false, 1),
+            (refused.ExitCode, refused.Message, (refused.Details ?? []).Count, refused.Data.Count, refused.Quiet, sections.Entered));
+        Assert.False(Directory.Exists(run.AsksDirectory));
+        Assert.False(File.Exists(run.RecordFile));
+    }
+
+    /// <summary>
+    /// A status of a run whose workflow names no reporter, interrupted as its facts are written while the engine holds the
+    /// run's section, still keeps the call's record and its answer stands: the record is written beside the facts in their
+    /// one door, put whatever stop came, and no door is entered after the facts - so no wait of another's section stands
+    /// between facts written and their record. Red where the record goes through a door of its own after the facts (a
+    /// second FlowService.BeforeTheModel), whose wait for the section the engine holds is asked after the facts stand.
+    /// </summary>
+    [Fact]
+    public async Task AStatusInterruptedAsItsFactsAreWritten_KeepsItsRecord_AndItsAnswerStands()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var sections = new HeldTillItsStop(repository.Harness.Output);
+        using var interrupt = new CancellationTokenSource();
+
+        // The person's interrupt comes as the facts are written, and the engine holds the run's section as it comes.
+        var files = new AfterTheWriteOf(repository.Harness.FileSystem, "facts.md", () =>
+        {
+            sections.Held = run.RecordFile;
+            interrupt.Cancel();
+        });
+        var service = Service(repository.Harness, runner, fileSystem: files, sections: sections);
+        CommandOutcome status;
+
+        using (FileHolds.StoppedBy(interrupt.Token))
+        {
+            status = await service.AskStatusAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token);
+        }
+
+        var asks = Assert.Single(Directory.EnumerateDirectories(run.AsksDirectory));
+
+        Assert.Equal(HarnessExit.Success, status.ExitCode);
+        Assert.Equal(
+            [Path.Combine(asks, "ask.json"), Path.Combine(asks, "facts.md")],
+            Directory.EnumerateFiles(asks).Order(StringComparer.Ordinal));
+        Assert.Empty(sections.Given);
+    }
+
+    /// <summary>
+    /// A question, or a status, of an orchestrator made by hand, interrupted while another command holds its section, ends
+    /// at the interrupt as the wait to enter its one door is asked, and nothing of the call is written: the door is entered
+    /// with the command's stop, nothing written before it. Red where the door's wait is given no stop
+    /// (FlowService.HandMade's door given CancellationToken.None), which waits whatever stop came and writes the call.
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c> or <c>status</c>.</param>
+    [Theory]
+    [InlineData("ask")]
+    [InlineData("status")]
+    public async Task AnAskOfAnOrchestratorMadeByHand_InterruptedWaitingForItsSection_EndsWithNothingWritten(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        var made = RunOf(repository, "o1");
+        repository.Harness.RunStands(made);
+        var sections = new HeldTillItsStop(repository.Harness.Output) { Held = made.RecordFile };
+        using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        // The person's interrupt comes once the orchestrator's records are read, before the call's door is asked.
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(made.AgentsDirectory, interrupt.Cancel);
+        var service = Service(repository.Harness, runner, fileSystem: files, sections: sections);
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command == "ask"
+            ? service.AskAsync(repository.Path, "o1", "what is it doing?", json: false, interrupt.Token)
+            : service.AskStatusAsync(repository.Path, "o1", json: false, interrupt.Token));
+
+        Assert.True(Assert.Single(sections.Given).IsCancellationRequested);
+        Assert.False(Directory.Exists(made.AsksDirectory));
+    }
+
+    /// <summary>
+    /// A read of a run's report, or its analysis, over a run deleted and made again by its name as its state is looked for -
+    /// the new run's record alone standing - is refused as another made since, never as a run holding no state, and nothing
+    /// is written. Red where the run's layout is not read as its record (FlowService.ReadReportAsync and AnalyzeReportAsync
+    /// through OrchestrationStore.ReadStanding), which takes the new run for the one read and refuses it as holding no state.
+    /// </summary>
+    /// <param name="command">The command: <c>report</c> or <c>analyze</c>.</param>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("analyze")]
+    public async Task AReadOverARunMadeAgainAsItsStateIsLookedFor_IsRefusedAsAnotherMade_NeverAsARunHoldingNone(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.FlowFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+        });
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = command == "report"
+            ? await service.ReadReportAsync(repository.Path, "r1", cancellationToken: Token).WaitAsync(Bound, Token)
+            : await service.AnalyzeReportAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// A read of a run's report keeping its rows to an instance no run of the name holds, over a run deleted and made again
+    /// by its name as its state is looked for - the new run holding the same state - is refused as another made since (13),
+    /// never as a usage naming a step the run does not hold. Red where the instances asked for are checked against the
+    /// state with no look at the run after it (FlowService.ReadReportAsync through OrchestrationStore.Gone), which
+    /// answers the other run's names (10).
+    /// </summary>
+    [Fact]
+    public async Task AReportsStepsCheckedOverARunMadeAgainAsItsStateIsRead_IsRefusedAsAnotherMade_NeverAsAUsage()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // What the run holds but its record, put back under a new record as the run is made again by its name.
+        var held = Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories)
+            .Where(file => !string.Equals(file, run.RecordFile, StringComparison.Ordinal))
+            .ToDictionary(file => file, File.ReadAllBytes);
+        Assert.Contains(run.FlowFile, held.Keys);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.FlowFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+
+            foreach (var (file, bytes) in held)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllBytes(file, bytes);
+            }
+        });
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = await service.ReadReportAsync(repository.Path, "r1", steps: ["nowhere"], cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+    }
+
+    /// <summary>
+    /// The read of a run's report reads the run's definition once, and builds the report from that read: a definition that
+    /// would not read once the report's other records are being read takes nothing from the report. Red where the report
+    /// reads the definition again among its other records (FlowService.SourceOf), which says it could not be read and names
+    /// no critical path.
+    /// </summary>
+    [Fact]
+    public async Task AReportsDefinition_IsReadOnce_NeverAgainAmongItsOtherRecords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // The events are the first of the report's other records read, after its definition.
+        files.AfterLookingAt(run.EventsFile, () => files.UnreadableOnce(run.DefinitionFile));
+
+        var report = await Service(repository.Harness, runner, fileSystem: files).ReadReportAsync(repository.Path, "r1", cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Success, report.ExitCode);
+        Assert.DoesNotContain($"'{run.DefinitionFile}'", report.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A read of a run's report, or its analysis, over a run deleted as its definition is read - or whose questions do not
+    /// read, deleted as they are read; or deleted as a record of it there and readable - its questions, its events - or one it
+    /// holds none of - its issues owed a next round - is looked at - is refused as a run that is not there, never in the words
+    /// of that run's records nor as a run holding no definition, none of its questions or events, and no analyst is asked. Red
+    /// where the definition the report is built from, or the other records the report reads, are read bare
+    /// (FlowService.DefinitionOrWhyOf, and SourceOf through OrchestrationStore.RecordsOfTheRun, its one look after the whole
+    /// read), or the events are opened past the store's door (OrchestrationStore.ReadEvents), which raises the file's failure
+    /// - one the log could not be read at all as the run went among them, a door that took only a log not there for none
+    /// raising it.
+    /// </summary>
+    /// <param name="command">The command: <c>report</c> or <c>analyze</c>.</param>
+    /// <param name="record">
+    /// The record read as the run goes: <c>definition</c>, <c>unread questions</c>, <c>questions</c>, <c>events</c>,
+    /// <c>unreadable events</c> (there, and not to be read) or <c>next round</c> (not there).
+    /// </param>
+    [Theory]
+    [InlineData("report", "definition")]
+    [InlineData("report", "unread questions")]
+    [InlineData("report", "questions")]
+    [InlineData("report", "events")]
+    [InlineData("report", "unreadable events")]
+    [InlineData("report", "next round")]
+    [InlineData("analyze", "definition")]
+    [InlineData("analyze", "unread questions")]
+    [InlineData("analyze", "questions")]
+    [InlineData("analyze", "events")]
+    [InlineData("analyze", "unreadable events")]
+    [InlineData("analyze", "next round")]
+    public async Task AReportsReadOverARunGoneAsItsRecordsAreRead_IsRefusedAsNotThere_NeverInTheirWords(string command, string record)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // The events and the questions are there, and the issues owed a next round are not, before the run goes: the run
+        // makes them empty as it begins (FlowRunRecords), taken away here as a run an older version began holds none.
+        Assert.True(File.Exists(run.EventsFile));
+        Assert.True(File.Exists(run.QuestionsFile));
+        File.Delete(run.NextRoundFile);
+
+        switch (record)
+        {
+            case "definition":
+                files.AfterLookingAt(run.DefinitionFile, () => Gone(run));
+                break;
+            case "unread questions":
+                File.WriteAllText(run.QuestionsFile, "{ not a record");
+                files.AfterLookingAt(run.QuestionsFile, () => File.Delete(run.RecordFile));
+                break;
+            case "questions":
+                files.AfterLookingAt(run.QuestionsFile, () => Gone(run));
+                break;
+            case "events":
+                files.AfterLookingAt(run.EventsFile, () => Gone(run));
+                break;
+            case "unreadable events":
+                files.AfterLookingAt(run.EventsFile, () =>
+                {
+                    files.Unreadable(run.EventsFile);
+                    File.Delete(run.RecordFile);
+                });
+                break;
+            default:
+                files.AfterLookingAt(run.NextRoundFile, () => Gone(run));
+                break;
+        }
+
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var refused = command == "report"
+            ? await service.ReadReportAsync(repository.Path, "r1", cancellationToken: Token).WaitAsync(Bound, Token)
+            : await service.AnalyzeReportAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.False(Directory.Exists(Path.Combine(run.Directory, OrchestratorLayout.AnalysisDirectoryName)));
+    }
+
+    /// <summary>
+    /// A read of a run's report, or its analysis, over a run that stands whose events this process cannot read at all fails
+    /// in the store's words naming the run's events (16), raised as the store raises it, and no analyst is asked - never the
+    /// file's own failure. Red where the store's read of the events takes only a log not there for none
+    /// (OrchestrationStore.ReadEvents through its door), which raises the file's failure as it came.
+    /// </summary>
+    /// <param name="command">The command: <c>report</c> or <c>analyze</c>.</param>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("analyze")]
+    public async Task AReportsEventsThatCannotBeRead_OverARunThatStands_FailInTheStoresWords(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        Assert.True(File.Exists(run.EventsFile));
+        files.Unreadable(run.EventsFile);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(async () => _ = command == "report"
+            ? await service.ReadReportAsync(repository.Path, "r1", cancellationToken: Token).WaitAsync(Bound, Token)
+            : await service.AnalyzeReportAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{run.EventsFile}', {OrchestrationStore.EventsKind}, could not be read: {Signalling.Unread}. Nothing was changed."),
+            (failed.ExitCode, failed.Message));
+        Assert.True(File.Exists(run.RecordFile));
+        Assert.False(Directory.Exists(Path.Combine(run.Directory, OrchestratorLayout.AnalysisDirectoryName)));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run whose questions do not read, deleted as they are read, lists it by name refused as a run
+    /// that is not there, never in the questions' words, and lists every run passing over it. Red where the listing's read is
+    /// not held to the run listed (OrchestratorService.ListAsync through OrchestrationStore.OfTheRun), which raises the gone
+    /// run's refusal naming its file.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheQuestionsOfARunGoneAsTheyAreListed_AreRefusedAsNotThere_NeverInTheirWords(bool named)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        File.WriteAllText(run.QuestionsFile, "{ not a record");
+        files.AfterLookingAt(run.QuestionsFile, () => File.Delete(run.RecordFile));
+        var harness = repository.Harness;
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run whose record goes as it is looked at - its state left - passes it over in a listing of
+    /// every run, and refuses a listing of it by name as a run that is not there, never listing a run that holds no record.
+    /// Red where the listing goes on with a run whose record its read found gone (OrchestratorService.ListAsync), which lists
+    /// a null record.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunDeletedAsItIsListed_IsPassedOver_NeverListedWithoutItsRecord(bool named)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.RecordFile, () => File.Delete(run.RecordFile));
+        var harness = repository.Harness;
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+        Assert.False(File.Exists(run.RecordFile));
+        Assert.True(File.Exists(run.FlowFile));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run deleted and made again by its name as its state is looked at - the new run's record alone
+    /// standing - passes it over in a listing of every run and refuses a listing of it by name as another made since, never
+    /// listing the old run's record beside what the new one holds. Red where a listed run's layout is not read as its record
+    /// (OrchestratorService.ListAsync through OrchestrationStore.ReadStanding), which lists the old record as a run holding
+    /// no state.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunMadeAgainAsItIsListed_IsPassedOverOrRefusedAsAnother_NeverListedMixed(bool named)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.FlowFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+        });
+        var harness = repository.Harness;
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.AnotherMade("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+        Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run deleted and made again by its name as its agents are looked at - the new run started,
+    /// holding a state, questions and updates of its own - passes it over in a listing of every run and refuses a listing of
+    /// it by name as another made since, never listing the old run's record beside what the new one holds. Red where what
+    /// the listing reads of a run after its state is not held as one read the run is looked at once after
+    /// (OrchestratorService.ListAsync through OrchestrationStore.RecordsOfTheRunAsync), whose reads each find the new run's
+    /// records - every file of the started run put back but its record, so its state reads whole - and never look: the
+    /// old run's record listed beside the new run's state.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunMadeAgainAndStartedAsItsAgentsAreListed_IsPassedOverOrRefusedAsAnother_NeverListedMixed(bool named)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its start left holding a state, its step log, questions and updates, and no agent: every file of it but its
+        // record put back under the new record, so the new run's state reads whole as the run is made again.
+        Assert.False(Directory.Exists(run.AgentsDirectory));
+        var started = Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories)
+            .Where(file => !string.Equals(file, run.RecordFile, StringComparison.Ordinal))
+            .ToDictionary(file => file, File.ReadAllBytes);
+        Assert.Contains(run.FlowFile, started.Keys);
+        Assert.Contains(run.QuestionsFile, started.Keys);
+        Assert.Contains(run.UpdatesFile, started.Keys);
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.AgentsDirectory, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+
+            foreach (var (file, bytes) in started)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllBytes(file, bytes);
+            }
+        });
+        var harness = repository.Harness;
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: true, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.AnotherMade("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+        Assert.Equal(
+            [.. started.Keys.Append(run.RecordFile).Order(StringComparer.Ordinal)],
+            Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run deleted between the look at its agents' directory and the listing of it passes it over
+    /// in a listing of every run, and refuses a listing of it by name as a run that is not there - the run's held read
+    /// saying it gone - never the listing's failure raised past the command. Red where the one hold of the run's read takes
+    /// a refusal alone over a run gone (OrchestrationStore.HeldAsync), which lets the file system's failure through.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunDeletedAsItsAgentsAreListed_IsPassedOverOrRefusedAsNotThere_NeverRaised(bool named)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        Directory.CreateDirectory(run.AgentDirectory("a1"));
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(run.AgentsDirectory, () => Gone(run));
+        var harness = repository.Harness;
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A read held to the run - list-orchestrator's listing of it by name, its report - over a run where the mark of a
+    /// deletion begun is put down as the read goes, and this process could not read that mark at all, fails as the mark's
+    /// read fails (16), naming the mark - the held read's one look after it (OrchestrationStore.HeldAsync through
+    /// OrchestrationStore.Gone) passing the mark's failure on - never answered as a run that stands from what it read, nor
+    /// refused as being deleted. Nothing is written: the run's record and the mark are as they were. Red where the held read's
+    /// look swallows what the look at the mark met, which answers what a removal under way may be taking away.
+    /// </summary>
+    /// <param name="command">The command: <c>list-orchestrator</c> or <c>report</c>.</param>
+    [Theory]
+    [InlineData("list-orchestrator")]
+    [InlineData("report")]
+    public async Task AHeldReadOverAMarkThisProcessCouldNotRead_FailsInTheMarksFailure_NeverAnsweredAsStanding(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        Directory.CreateDirectory(run.AgentDirectory("a1"));
+        var record = File.ReadAllText(run.RecordFile);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // The mark goes down as the read goes - past the command's door - and this process cannot read it.
+        files.AfterLookingAt(command == "report" ? run.QuestionsFile : run.AgentsDirectory, () =>
+        {
+            File.WriteAllText(run.DeletionMarkFile, "{}\n");
+            files.Unreadable(run.DeletionMarkFile);
+        });
+        var harness = repository.Harness;
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(async () => _ = command == "report"
+            ? await Service(harness, runner, fileSystem: files).ReadReportAsync(repository.Path, "r1", cancellationToken: Token).WaitAsync(Bound, Token)
+            : await new OrchestratorService(
+                harness.ContextLoader,
+                harness.GitClient,
+                files,
+                harness.Platform,
+                harness.Output,
+                harness.WorktreeService,
+                harness.HostCopies,
+                new OrchestrationStore(files, harness.Output),
+                harness.OrchestrationLog,
+                harness.ChildSessions,
+                harness.Identity,
+                TimeProvider.System).ListAsync(repository.Path, "r1", steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{run.DeletionMarkFile}', {OrchestrationStore.DeletionMarkKind}, could not be read: {Signalling.Unread}. Nothing was changed."),
+            (failed.ExitCode, failed.Message));
+        Assert.Equal(record, File.ReadAllText(run.RecordFile));
+        Assert.Equal("{}\n", File.ReadAllText(run.DeletionMarkFile));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run deleted between the look at an agent's evidence, or its transcripts, and the listing of
+    /// them passes it over in a listing of every run, and refuses a listing of it by name as a run that is not there - the
+    /// file system's failure over a run gone taken by the run's one held read as the run gone - never raised past the
+    /// command. Red where the one hold of the run's read takes a refusal alone over a run gone (OrchestrationStore.HeldAsync),
+    /// which lets the failure of a listing of what is gone through.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    /// <param name="transcripts">Whether the run goes as the agent's transcripts are looked at; else as its evidence is.</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ARunDeletedAsItsAgentsKeepingsAreCounted_IsPassedOverOrRefusedAsNotThere_NeverRaised(bool named, bool transcripts)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // An agent holding a keeping of its evidence and a transcript, so both are listed once they are looked at.
+        Directory.CreateDirectory(Path.Combine(run.EvidenceDirectory("a1"), "k1"));
+        Directory.CreateDirectory(run.TranscriptsDirectory("a1"));
+        File.WriteAllText(Path.Combine(run.TranscriptsDirectory("a1"), "t1.jsonl"), "{}\n");
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(transcripts ? run.TranscriptsDirectory("a1") : run.EvidenceDirectory("a1"), () => Gone(run));
+        var harness = repository.Harness;
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// list-orchestrator over a run that delete-orchestrator removes - in its own order, the run's record and then the mark
+    /// beside it (agent.json.deleting) last - between the
+    /// look at its agents' directory, an agent's evidence or its transcripts and the listing of them passes it over in a
+    /// listing of every run, and refuses a listing of it by name as a run being deleted, never the listing's failure raised
+    /// past the command: the run reads as gone from the moment its deletion begins, its record still standing. The deletion
+    /// stops at the record, as one cut off before its last files, so the record stands, the mark beside it, as the listing
+    /// ends. Red where the deletion puts down no mark before it removes the run (OrchestratorService.Removed through
+    /// OrchestrationStore.MarkDeleting) or the one owner of a run gone does not read it (OrchestrationStore.Gone): the record
+    /// standing, the run reads as standing, and the file system's failure is raised.
+    /// </summary>
+    /// <param name="named">Whether the run is listed by its name; else every run is.</param>
+    /// <param name="look">What the run is removed after the look at: <c>agents</c>, <c>evidence</c> or <c>transcripts</c>.</param>
+    [Theory]
+    [InlineData(true, "agents")]
+    [InlineData(false, "agents")]
+    [InlineData(true, "evidence")]
+    [InlineData(false, "evidence")]
+    [InlineData(true, "transcripts")]
+    [InlineData(false, "transcripts")]
+    public async Task ARunBeingDeletedAsItsAgentsAreListed_IsPassedOverOrRefusedAsBeingDeleted_NeverRaised(bool named, string look)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var harness = repository.Harness;
+
+        // A deleted agent holding a keeping of its evidence and a transcript, so the deletion takes it and the listing lists
+        // both once they are looked at.
+        harness.OrchestrationStore.WriteAgent(
+            run,
+            new AgentRecord
+            {
+                Kind = AgentRecord.KindName,
+                Name = "a1",
+                Orchestrator = "r1",
+                Model = "m",
+                CreatedAt = DateTimeOffset.UnixEpoch,
+                State = AgentStates.Deleted,
+                DeletedAt = DateTimeOffset.UnixEpoch,
+                Abandoned = false,
+                Worktree = WorktreeAddress.Nested("r1", "a1").Name,
+                WorktreesRoot = ".harness-config/worktrees",
+            });
+        Directory.CreateDirectory(Path.Combine(run.EvidenceDirectory("a1"), "k1"));
+        Directory.CreateDirectory(run.TranscriptsDirectory("a1"));
+        File.WriteAllText(Path.Combine(run.TranscriptsDirectory("a1"), "t1.jsonl"), "{}\n");
+        var files = new Signalling(harness.FileSystem);
+        files.AfterLookingAt(
+            look switch
+            {
+                "agents" => run.AgentsDirectory,
+                "evidence" => run.EvidenceDirectory("a1"),
+                _ => run.TranscriptsDirectory("a1"),
+            },
+            () => DeletedButItsRecord(repository, run));
+        var listing = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            files,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(files, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        var listed = await listing.ListAsync(repository.Path, named ? "r1" : null, steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            named ? (HarnessExit.Refused, OrchestrationReports.BeingDeleted("r1"), 0) : (HarnessExit.Success, "no orchestrators", 0),
+            (listed.ExitCode, listed.Message, (listed.Details ?? []).Count));
+        Assert.Equal([run.RecordFile, run.DeletionMarkFile], Directory.EnumerateFileSystemEntries(run.Directory).Order(StringComparer.Ordinal));
+        Assert.NotNull(harness.OrchestrationStore.DeletionMark(run, harness.OrchestrationStore.ReadOrchestrator(run)!));
+    }
+
+    /// <summary>
+    /// A resume reads the run's events once before its session writes one: its take-up reads them through the store's door
+    /// and hands the read on to the session's records, which open the log on it - never a second read of a log the session
+    /// is about to append to. Red where the service opens the session's records with no read handed on
+    /// (FlowService's FlowRunRecords given no resume's EventsRead), which read the events again.
+    /// </summary>
+    [Fact]
+    public async Task AResume_ReadsTheRunsEventsOnce_BeforeItsSessionWritesOne()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new ReadsTillAppended(repository.Harness.FileSystem, run.EventsFile);
+
+        _ = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(1, files.ReadsBeforeAppended);
+    }
+
+    /// <summary>
+    /// A resume of a run whose deletion has begun - the mark down beside its record (agent.json.deleting), as delete-orchestrator puts
+    /// it - is refused
+    /// (13) as being deleted at its load, by the one owner of a run gone, before the run's definition is read and with
+    /// nothing swept or written: what a removal under way left of the run is never read as a run to go on with. Red where the
+    /// load (FlowService.LoadAsync) does not ask OrchestrationStore.Gone, which leaves the refusal to the reads and the door
+    /// after the definition was read. A mark there that does not read is a deletion begun all the same: red where it is taken
+    /// for none (OrchestrationStore.Gone through OrchestrationStore.DeletionMark), which claims the run and writes into it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResumeOfARunBeingDeleted_IsRefusedAtItsLoad_ItsDefinitionNeverRead(bool markReads)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        if (markReads)
+        {
+            repository.Harness.OrchestrationStore.MarkDeleting(run, repository.Harness.OrchestrationStore.ReadOrchestrator(run)!, deleteEvidence: false);
+        }
+        else
+        {
+            File.WriteAllText(run.DeletionMarkFile, "{\"kind\": \"other\", \"name\": \"r1\", \"recordCreatedAt\": \"2026-01-01T00:00:00+00:00\"}\n");
+        }
+
+        var before = Files(run.Directory);
+        var files = new CountedReads(repository.Harness.FileSystem, run.DefinitionFile);
+
+        var resumed = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, markReads ? OrchestrationReports.BeingDeleted("r1") : OrchestrationReports.BeingDeleted(run, "its kind is 'other', not 'orchestrator-deletion'")),
+            (resumed.ExitCode, resumed.Message));
+        Assert.Equal(0, files.Reads);
+        Assert.Equal(before, Files(run.Directory));
+
+        static string[] Files(string directory)
+            => [.. Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(file => $"{file}: {File.ReadAllText(file)}")];
+    }
+
+    /// <summary>
+    /// A take-back of what was asked of a run's engine - stop-orchestrator --now raced with a deletion, the take-back entering
+    /// once the mark is down - is refused (13) as being deleted, in the words of the one owner of a run gone, and nothing of
+    /// the run is written: never a stop.json or a state written into a run being deleted. Red where the take-back enters the
+    /// run's section through Exclusively alone (OrchestrationStore.TakeBackNow, not through OrchestrationStore.IntoTheRun).
+    /// </summary>
+    [Fact]
+    public async Task ATakeBackOverARunBeingDeleted_IsRefusedAsBeingDeleted_NothingWritten()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        repository.Harness.OrchestrationStore.MarkDeleting(run, repository.Harness.OrchestrationStore.ReadOrchestrator(run)!, deleteEvidence: false);
+        var before = Files(run.Directory);
+
+        var raised = Assert.Throws<HarnessException>(() => repository.Harness.OrchestrationStore.TakeBackNow(run));
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.BeingDeleted("r1")), (raised.ExitCode, raised.Message));
+        Assert.Equal(before, Files(run.Directory));
+
+        static string[] Files(string directory)
+            => [.. Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(file => $"{file}: {File.ReadAllText(file)}")];
+    }
+
+    /// <summary>
+    /// Runs delete-orchestrator of <paramref name="run"/>, as another command does, in its own order, stopped at the run's
+    /// record - removed last but the mark beside it (agent.json.deleting) - so everything else of the run is gone and its record
+    /// stands, the mark beside it saying it is being deleted.
+    /// </summary>
+    private static void DeletedButItsRecord(Repository repository, OrchestratorLayout run)
+    {
+        var harness = repository.Harness;
+        var held = new UndeletableFile(harness.FileSystem, run.RecordFile);
+        var deleting = new OrchestratorService(
+            harness.ContextLoader,
+            harness.GitClient,
+            held,
+            harness.Platform,
+            harness.Output,
+            harness.WorktreeService,
+            harness.HostCopies,
+            new OrchestrationStore(held, harness.Output),
+            harness.OrchestrationLog,
+            harness.ChildSessions,
+            harness.Identity,
+            TimeProvider.System);
+
+        Assert.Equal(HarnessExit.Incomplete, deleting.DeleteAsync(repository.Path, run.Name, deleteEvidence: true, Token).GetAwaiter().GetResult().ExitCode);
+    }
+
+    /// <summary>
+    /// A question, or a status, of an orchestrator made by hand deleted between the look at its agents' directory and the
+    /// listing of it is refused as an orchestrator that is not there (13) - its record and its agents read as one read held
+    /// to it - never the listing's failure raised past the command, and nothing of the call is written. Red where the
+    /// hand-made ask reads its agents bare (FlowService.HandMade), which raises the file system's failure.
+    /// </summary>
+    /// <param name="command">The command: <c>ask</c> or <c>status</c>.</param>
+    [Theory]
+    [InlineData("ask")]
+    [InlineData("status")]
+    public async Task AnOrchestratorMadeByHand_DeletedAsItsAgentsAreListed_IsRefusedAsNotThere_NeverRaised(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        var made = RunOf(repository, "o1");
+        repository.Harness.RunStands(made);
+        Directory.CreateDirectory(made.AgentDirectory("a1"));
+        var files = new Signalling(repository.Harness.FileSystem);
+        files.AfterLookingAt(made.AgentsDirectory, () => Gone(made));
+        var service = Service(repository.Harness, runner, fileSystem: files);
+
+        var refused = command == "ask"
+            ? await service.AskAsync(repository.Path, "o1", "what is it doing?", json: false, Token).WaitAsync(Bound, Token)
+            : await service.AskStatusAsync(repository.Path, "o1", json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("o1"), 0), (refused.ExitCode, refused.Message, (refused.Details ?? []).Count));
+        Assert.False(Directory.Exists(made.Directory));
+    }
+
+    /// <summary>
+    /// An answer - plain, or a changed one - over a run whose owner does not read is refused in the owner's words before
+    /// anything is answered, its line in the run's log, never raised past the command's answer. Red where the answer's look
+    /// at its owner is made bare (FlowService.AnswerAsync through LiveOf), which raises it past the one refusal end.
+    /// </summary>
+    /// <param name="changed">Whether the answer is a changed one; else the run's first.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerOverARunWhoseOwnerDoesNotRead_IsRefusedInTheOwnersWords(bool changed)
+    {
+        var (repository, service, runner) = changed ? await AmendedAsync() : await HeldAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: changed ? ["request=build the thing"] : null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        if (changed)
+        {
+            _ = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        }
+
+        var run = RunOf(repository);
+        File.WriteAllText(run.OwnerFile, "{ not an owner");
+        var why = Assert.Throws<HarnessException>(() => repository.Harness.OrchestrationStore.ReadOwner(run)).Message;
+
+        var refused = await service.AnswerAsync(repository.Path, "r1", changed ? "stay" : "go", question: null, text: null, textFile: null, again: changed, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1': whether an engine runs it could not be read, so nothing was answered: {why}"),
+            (refused.ExitCode, refused.Message));
+        Assert.Contains($"run 'r1': whether an engine runs it could not be read, so nothing was answered", File.ReadAllText(run.LogFile("r1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A question, or a status, over a run deleted as its definition is read is refused as a run that is not there, never as
+    /// a definition that is not there, and no model is asked. Red where the ask's definition read is not held to the run read
+    /// (FlowService.AskAsync through FlowService.DefinitionOf).
+    /// </summary>
+    /// <param name="question">Whether a question is asked; else the status is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAskOverARunDeletedAsItsDefinitionIsRead_IsRefusedAsNotThere_NeverAsADefinitionMissing(bool question)
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        files.AfterLookingAt(run.DefinitionFile, () => Gone(run));
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).AskAsync(repository.Path, "r1", question ? "what is it doing?" : null, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1")), (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A resume over a run deleted and made again by its name as its definition is read - the other holding none - is
+    /// refused as a run made again, never in the words of the other's definition: nothing of it named, no line in its log.
+    /// Red where the definition's refusal is said before the read is held to the run read (FlowService.DefinitionOf).
+    /// </summary>
+    [Fact]
+    public async Task AResumeOverARunMadeAgainAsItsDefinitionIsRead_IsRefusedAsMadeAgain_NeverInTheOthersWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // As the resume looks for the run's definition, the run is deleted and another made by its name, holding none.
+        files.AfterLookingAt(run.DefinitionFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+        });
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (refused.ExitCode, refused.Message));
+        Assert.Equal((0, 0), ((refused.Details ?? []).Count, refused.Data.Count));
+        Assert.Equal([run.RecordFile], Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// A resume over a run deleted and made again by its name as its definition is read - the other's definition there but
+    /// not reading - is refused as a run made again, never in the words of the other's definition: nothing of it named, no
+    /// line in its log. Red where a definition that does not read is refused in its own words before the read is held to
+    /// the run read (FlowService.DefinitionOf's catch).
+    /// </summary>
+    [Fact]
+    public async Task AResumeOverARunMadeAgainWhoseDefinitionDoesNotRead_IsRefusedAsMadeAgain_NeverInTheOthersWords()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+
+        // As the resume looks for the run's definition, the run is deleted and another made by its name, whose definition
+        // does not read.
+        files.AfterLookingAt(run.DefinitionFile, () =>
+        {
+            Gone(run);
+            repository.Harness.RunStands(run);
+            File.WriteAllText(run.DefinitionFile, "{");
+        });
+
+        var refused = await Service(repository.Harness, runner, fileSystem: files).ResumeAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (refused.ExitCode, refused.Message));
+        Assert.Equal((0, 0), ((refused.Details ?? []).Count, refused.Data.Count));
+        Assert.Equal(
+            new[] { run.DefinitionFile, run.RecordFile }.Order(StringComparer.Ordinal),
+            Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A question over a run deleted as its facts are read is refused before they are written - the command's answer, as a
+    /// read of the run's records over a run gone says it (OrchestrationStore.OfTheRun) - and no model is asked: no folder of
+    /// the run comes back for a call's record.
+    /// </summary>
+    [Fact]
+    public async Task AQuestionOverARunDeletedBeforeItsFactsAreWritten_IsRefused_AndNoFolderComesBack()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var asking = Service(repository.Harness, runner, fileSystem: files);
+
+        // Gone as the facts are read: once the question looked at the run's questions, the record its facts are read of.
+        files.AfterLookingAt(run.QuestionsFile, () => Gone(run));
+
+        var refused = await asking.AskStatusAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.NoOrchestrator("r1")), (refused.ExitCode, refused.Message));
+        Assert.False(Directory.Exists(run.Directory));
+    }
+
+    /// <summary>
+    /// A run whose letting go cannot enter the repository's one section is let go all the same, never left owned by a session
+    /// that ended over it: the mark of its start stays, saying nothing beside no live owner, and the request handed to the
+    /// session stays in the state with it and is said to; what kept the section closed is handed back where it is a place,
+    /// and a failure no place made says nothing of its own.
+    /// </summary>
+    /// <param name="place">Whether what kept the section closed carries a place; else it is a failure no place made.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunWhoseLettingGoCannotEnterTheSectionOfEveryClaim_IsLetGoAllTheSame_ThePlaceHandedBack(bool place)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var owner = new FlowRunOwner(new OrchestrationStore(repository.Harness.FileSystem, repository.Harness.Output, sections), repository.Harness.Identity);
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var handed = new FlowHanded(pause, owner.Claim(run).Owner);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Handed = handed });
+        Exception shut = place
+            ? KnownCauses.Refusal(new UntoldPathException(runs, run.Directory, UntoldPast.Why))
+            : new HarnessException(HarnessExit.Refused, $"the section of '{runs}' could not be entered");
+        sections.Shut = shut;
+
+        Assert.Equal(new FlowRunLet(null, place ? shut : null, FlowHandedFate.InState(store.ReadFlow(run)!.Handed!)), owner.Release(run, handed));
+        Assert.True(sections.Refused, "the letting go asked for the repository's one section, which was shut");
+        Assert.Equal(((RunOwner?)null, (bool?)true, pause, (FlowStopFile?)null), (store.ReadOwner(run), store.ReadFlow(run)!.Starting, store.ReadFlow(run)!.Handed?.Asked, store.ReadStopFile(run)));
+    }
+
+    /// <summary>
+    /// A letting go outside the repository's one section, which could not be entered, over a run whose state is gone: the
+    /// state is looked at there all the same, so what was handed to the session is asked in <c>stop.json</c> again - or, where
+    /// that cannot take it, said lost, in the words the store says a failed write of <c>stop.json</c> in - and never said to
+    /// stay in a state no file holds.
+    /// </summary>
+    /// <param name="lost">Whether <c>stop.json</c> cannot take the request again.</param>
+    /// <param name="place">Whether what kept the section closed carries a place; else it is a failure no place made.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ARunLetGoOutsideTheSection_OverAStateThatIsGone_AsksWhatWasHandedAgain_OrSaysItLost(bool lost, bool place)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var owner = new FlowRunOwner(new OrchestrationStore(disk, repository.Harness.Output, sections), repository.Harness.Identity);
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var handed = new FlowHanded(pause, owner.Claim(run).Owner);
+        File.Delete(run.FlowFile);
+        Exception shut = place
+            ? KnownCauses.Refusal(new UntoldPathException(runs, run.Directory, UntoldPast.Why))
+            : new HarnessException(HarnessExit.Refused, $"the section of '{runs}' could not be entered");
+        sections.Shut = shut;
+
+        if (lost)
+        {
+            disk.BreaksNextWrite(run.StopFile, new IOException("the disk is full."));
+        }
+
+        var let = owner.Release(run, handed);
+
+        Assert.Equal(
+            new FlowRunLet(
+                null,
+                place ? shut : null,
+                lost ? FlowHandedFate.Lost(FlowStopAsked.Lost("the pause", run.StopFile, run.FlowFile, $"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be written: the disk is full")) : FlowHandedFate.InStopFile(handed)),
+            let);
+        Assert.Equal(((RunOwner?)null, lost), (store.ReadOwner(run), store.ReadStopFile(run) is null));
+    }
+
+    /// <summary>
+    /// What kept a run's owner from being let go and a place met after it - at the state as it is read back, at
+    /// <c>stop.json</c> as what was handed to the session is asked again over a state that is gone, or at the repository's
+    /// one section, which the letting go could not enter - are handed back as two facts, the owner's words and the place,
+    /// neither dropped for the other nor said in the other's, and what became of the request beside them, staying in the
+    /// state or lost.
+    /// </summary>
+    /// <param name="at">Where the place is met after the owner: <c>state</c>, <c>stop</c> - the state gone - or <c>section</c>.</param>
+    [Theory]
+    [InlineData("state")]
+    [InlineData("stop")]
+    [InlineData("section")]
+    public async Task AnOwnerThatCouldNotBeLetGo_AndAPlaceMetAfterIt_AreHandedBackAsTwoFacts(string at)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var owner = new FlowRunOwner(new OrchestrationStore(disk, repository.Harness.Output, sections), repository.Harness.Identity);
+        var pause = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        var handed = new FlowHanded(pause, owner.Claim(run).Owner);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped), Handed = handed });
+        disk.FailsEveryDelete(run.OwnerFile);
+        UntoldPathException untold;
+
+        switch (at)
+        {
+            case "section":
+                untold = new UntoldPathException(runs, run.Directory, UntoldPast.Why);
+                sections.Shut = untold;
+                break;
+
+            case "stop":
+                // Nothing stands at stop.json, so the ask looks at it and writes: the place is met as it writes there.
+                File.Delete(run.FlowFile);
+                untold = new UntoldPathException(run.StopFile, run.Directory, UntoldPast.Why);
+                disk.BreaksNextWrite(run.StopFile, untold);
+                break;
+
+            default:
+                untold = disk.Untold(run.FlowFile);
+                break;
+        }
+
+        var let = owner.Release(run, handed);
+        var kept = Assert.IsType<HarnessException>(let.Kept);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, NotLetGo(run, $"The process cannot access the file '{run.OwnerFile}' because it is being used by another process."), (UntoldPathException?)null),
+            (kept.ExitCode, kept.Message, kept.Untold));
+        Assert.Same(untold, let.Met);
+        Assert.Equal(at == "stop" ? FlowHandedFate.Lost(FlowStopAsked.Lost("the pause", run.StopFile, run.FlowFile, why: null)) : FlowHandedFate.InState(at == "section" ? store.ReadFlow(run)!.Handed! : handed), let.Handed);
+        Assert.NotNull(store.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A session whose letting go meets both an owner it cannot read - a record that does not read, or one past a place the
+    /// walk cannot see past - and a place - the repository's one section - says the owner in a line of its own after its
+    /// answer, in text and <c>--json</c> alike, where a place ended the session before: that place stays the one the answer
+    /// ends on, the section's said after it - never dropped because the session met a place of its own - and the owner's
+    /// line - an owner left standing at a place named so, by the place's words - is never dropped for it, nor joined into
+    /// it. Red where the letting go's place is said only where the session met none. Where none was met before, an owner that does not read is said in its line the same; one
+    /// past a place is the first place met, which the answer ends on, the section's said beside it - never one line of it.
+    /// </summary>
+    /// <param name="before">Whether a place ended the session before the letting go; else the session ended done.</param>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    /// <param name="untold">Whether the owner's read meets a place, not a record that does not read.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task AnOwnerTheRunsLettingGoCannotRead_WithAPlaceMetThereToo_IsSaidInItsOwnLine(bool before, bool json, bool untold)
+    {
+        var (repository, runner) = await RepositoryAsync(before ? Waiting : OneStep);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, sections: sections);
+        var section = new UntoldPathException(runs, run.Directory, UntoldPast.Why);
+        var first = new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        UntoldPathException? ownerAt = null;
+
+        void Shuts()
+        {
+            if (untold)
+            {
+                ownerAt = files.Untold(run.OwnerFile);
+            }
+            else
+            {
+                files.Unreadable(run.OwnerFile);
+            }
+
+            sections.Shut = section;
+        }
+
+        // The asking of the pause's question is over and recorded, its event the last of what is written of it, before the owner
+        // is made unreadable: one under way reads the owner too, and what it met would be the session's own.
+        var advised = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        if (before)
+        {
+            files.AfterFlushing(run.EventsFile, $"\"{FlowEvent.KindOf(FlowChangeKind.Advised)}\"", () => advised.TrySetResult());
+            runner.Holds("slow", release.Task);
+        }
+        else
+        {
+            files.AfterChanging([run.ReportJsonFile], Shuts);
+        }
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json, cancellationToken: Token);
+
+        if (before)
+        {
+            await runner.WaitStartedAsync("slow");
+            await advised.Task.WaitAsync(Bound, Token);
+            files.BreaksNextWrite(run.FlowFile, first, Shuts);
+            _ = release.TrySetResult();
+        }
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+        var standing = untold
+            ? $"run 'r1' was not let go, its owner '{run.OwnerFile}' left standing: {ReportText.Sentence(KnownCauses.Words(ownerAt!))}"
+            : LeftUnread(run, OwnerUnread(run));
+        var message = before ? KnownCauses.AfterTheEnd(CommandOutcome.Refused(KnownCauses.Refusal(first).Message), section, byThePlace: false).Message
+            : untold ? KnownCauses.AfterWhole(CommandOutcome.Ok("done"), KnownCauses.BesideFailure(ownerAt!, section)).Message
+            : KnownCauses.AfterWhole(CommandOutcome.Ok("done"), section).Message;
+        IReadOnlyList<string?> logged = [.. said["details"]!.AsArray().Select(detail => (string?)detail)];
+
+        Assert.True(sections.Refused, "the letting go asked for the repository's one section, which was shut");
+        Assert.Equal(message, outcome.Message);
+        Assert.Equal(message, (string?)said["message"]);
+        Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (outcome.ExitCode, (int?)said["exitCode"]));
+
+        if (untold && !before)
+        {
+            // The owner is the first place met, said by the answer's own words: no line of its own.
+            Assert.DoesNotContain(standing, outcome.Details ?? []);
+            Assert.DoesNotContain(standing, logged);
+            return;
+        }
+
+        Assert.Single(outcome.Details ?? [], standing);
+        Assert.Single(logged, standing);
+    }
+
+    /// <summary>
+    /// A session a place ended whose letting go then meets that place again beside a failure no place made - a full disk -
+    /// says the failure after the answer in its own words, the place it ended on said once: nothing met beside a place said
+    /// already is dropped with it (<c>FlowService.PlaceMet.Beyond</c>), the answer keeping its code and its log line the
+    /// same. Red where what the letting go met is dropped because the session met a place, or a failure is dropped with the
+    /// place it was met beside.
+    /// </summary>
+    [Fact]
+    public async Task ALettingGoThatMeetsTheSessionsPlaceBesideAFailure_SaysTheFailureAfterTheAnswer_ThePlaceOnce()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, sections: sections);
+        var first = new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why);
+        var full = new IOException("There is not enough space on the disk.");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+
+        await runner.WaitStartedAsync("slow");
+        files.BreaksNextWrite(run.FlowFile, first, () => sections.Shut = KnownCauses.Together([new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why), full]));
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+        var message = KnownCauses.MetOnTheWayOut(CommandOutcome.Refused(KnownCauses.Refusal(first).Message), full).Message;
+
+        Assert.True(sections.Refused, "the letting go asked for the repository's one section, which was shut");
+        Assert.Equal((HarnessExit.Refused, message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((HarnessExit.Refused, message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.Contains(
+            "said after them (`FlowService.PlaceMet.Beyond`, read by the one owner of what an answer says beyond what it said, "
+                + "`KnownCauses.Unsaid`: one walk over what was said and then what was met, a part said already as every reading of "
+                + "several raised together tells one met again) - only one they said, a place in the words of one said, or a failure "
+                + "no place made in the code and words of one said is left out, and a failure no place made met beside such a place is said "
+                + "after them in its own words (`KnownCauses.MetOnTheWayOut`), never dropped with the place; what was met holding a "
+                + "part no such answer takes alone - a configuration's refusal beside a place - is said whole, as the place it names, "
+                + "never raised for it; a place the run's letting go met is said after the answer whether or not the session met one "
+                + "before; only a defect is raised.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A session whose report's write met a place beside a failure no place made - a full disk - says both after its answer;
+    /// where the run's letting go then meets that place and that failure again, in the same words, neither is said again,
+    /// the failure told apart by its words as the place is (<c>KnownCauses.Unsaid</c>, the one owner of what an answer says
+    /// beyond what it said); and where it meets a configuration's refusal beside that place - which no answer in order
+    /// takes alone - that is said whole after the answer as the place it names, the answer's code standing, never raised
+    /// as a defect for it. The answer and the run's log alike. Red where a failure already said is told apart by its
+    /// reference alone, said twice, or what is left of what the letting go met is the refusal alone, raised (70).
+    /// </summary>
+    /// <param name="refusal">Whether the letting go meets a configuration's refusal beside the place; else the place and the full disk again.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatTheLettingGoMeetsBeyondWhatTheAnswerSaid_IsSaidOnce_ARefusalBesideAPlaceWhole(bool refusal)
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, sections: sections);
+        const string Full = "There is not enough space on the disk.";
+        var unwritten = KnownCauses.Together([new UntoldPathException(run.ReportJsonFile, run.Directory, UntoldPast.Why), new IOException(Full)]);
+        var again = new UntoldPathException(run.ReportJsonFile, run.Directory, UntoldPast.Why);
+        var letGo = KnownCauses.Together(refusal ? new Exception[] { new ConfigException("the configuration names no such leg."), again } : new Exception[] { again, new IOException(Full) });
+        files.BreaksNextWrite(run.ReportJsonFile, unwritten, () => sections.Shut = letGo);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+        var answered = KnownCauses.AfterWhole(CommandOutcome.Ok("done"), unwritten);
+        var expected = refusal ? KnownCauses.MetOnTheWayOut(answered, letGo) : answered;
+
+        Assert.True(sections.Refused, "the letting go asked for the repository's one section, which was shut");
+        Assert.Equal((expected.ExitCode, expected.Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((expected.ExitCode, expected.Message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.Equal(answered.ExitCode, outcome.ExitCode);
+        Assert.Contains(
+            "`KnownCauses.Unsaid`: one walk over what was said and then what was met, a part said already as every reading of "
+                + "several raised together tells one met again) - only one they said, a place in the words of one said, or a failure "
+                + "no place made in the code and words of one said is left out",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "what was met holding a part no such answer takes alone - a configuration's refusal beside a place - is said whole, as "
+                + "the place it names, never raised for it;",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A session a defect ends whose letting go meets both an owner it cannot read and a place is raised with both beside the
+    /// defect, each by itself, in the order met.
+    /// </summary>
+    [Fact]
+    public async Task ADefectThatEndsASession_IsRaisedBesideTheOwnerLeftStanding_AndThePlaceMetAfterIt()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        var runs = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
+        var sections = new ShutSection(runs, repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, sections: sections);
+        var section = new UntoldPathException(runs, run.Directory, UntoldPast.Why);
+        var broke = new InvalidOperationException("the disk said something no one expected.");
+        files.BreaksNextWrite(run.ReportJsonFile, broke, () =>
+        {
+            files.Unreadable(run.OwnerFile);
+            sections.Shut = section;
+        });
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(
+            [broke.Message, LeftUnread(run, OwnerUnread(run)), section.Message],
+            KnownCauses.EachKept(raised).Select(each => each.Message));
+    }
+
+    /// <summary>
+    /// A resume - or an answer that begins a session - whose run's state goes once its claim handed a pause on, removed before
+    /// the session read it, so no records of the session's were ever opened, is refused naming the state, and leaves the pause
+    /// as any session does: asked in <c>stop.json</c> again, the answer saying it stays, in text and <c>--json</c> alike - or,
+    /// where that file cannot take it either, said lost, once. It is never left held by no file and said nowhere.
+    /// </summary>
+    /// <param name="answers">Whether the command answers the run's question, its own hold of the run the session's; else it resumes the run.</param>
+    /// <param name="lost">Whether <c>stop.json</c> cannot take the pause again.</param>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    public async Task ASessionWhoseStateGoesOnceItsClaimHandedAPauseOn_AsksItAgain_OrSaysItLost(bool answers, bool lost, bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var asked = FlowStopFile.Asked(new FlowStopPause(All: false, DateTimeOffset.UnixEpoch), stop: null);
+        _ = store.AskStopFile(run, asked);
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var warned = new Warned(repository.Harness.Output);
+
+        // The claim writes the pause into the state, then takes it out of stop.json: the state goes right after.
+        files.AfterChanging([run.StopFile], () =>
+        {
+            Assert.Equal(asked, store.ReadFlow(run)!.Handed?.Asked);
+            File.Delete(run.FlowFile);
+
+            if (lost)
+            {
+                files.BreaksNextWrite(run.StopFile, new IOException($"the disk is full."));
+            }
+        });
+
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+        var resumed = await (answers
+            ? service.AnswerAsync(repository.Path, "r1", "go", question: "q1", text: null, textFile: null, again: false, json, cancellationToken: Token)
+            : service.ResumeAsync(repository.Path, "r1", json, cancellationToken: Token)).WaitAsync(Bound, Token);
+        var refusal = $"'{run.FlowFile}' is not there, so run 'r1' holds no state to take up";
+
+        Assert.Equal((HarnessExit.Refused, refusal), (resumed.ExitCode, resumed.Message));
+        Assert.Equal((lost ? null : asked, (RunOwner?)null), (store.ReadStopFile(run), store.ReadOwner(run)));
+
+        string[] stays = lost
+            ? []
+            : [$"the pause was handed to the session of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}, which ended before its engine acted on it: it stays asked, and no session takes up a run that holds no state: a wait on it whose engine left takes it back"];
+        string[] said = lost
+            ? [$"the pause handed to the session, which its engine never acted on, is lost and must be asked again: '{run.FlowFile}', which held it, is not there, and '{run.StopFile}' could not take it: '{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be written: the disk is full"]
+            : [];
+
+        Assert.Equal(stays, (resumed.Details ?? []).Where(line => line.Contains("the pause", StringComparison.Ordinal)));
+        Assert.Equal(said, warned.Warnings.Where(warning => warning.Contains("the pause", StringComparison.Ordinal)));
+
+        if (json)
+        {
+            Assert.Equal(refusal, JsonNode.Parse(Assert.Single(resumed.Data))!["summary"]!.GetValue<string>());
+        }
+    }
+
+    /// <summary>
+    /// A request <c>stop.json</c> holds whole still - the copy the engine's poll could not remove as it took it - is asked
+    /// there already where the run's state that held it handed on is gone as the session lets the run go: nothing needs
+    /// writing, so a disk that takes no write loses nothing, and the answer says it stays, never that it is lost.
+    /// </summary>
+    [Fact]
+    public async Task ARequestStopJsonHoldsStill_OverAStateThatIsGone_StaysAsked_ThoughNothingCanBeWritten()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var over = new OrchestrationStore(disk, repository.Harness.Output);
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        var owner = new FlowRunOwner(over, repository.Harness.Identity);
+        var engine = owner.Claim(run).Owner;
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped) });
+
+        var warned = new List<string>();
+        var leaving = new FlowRunLeaving(owner, run, warn: warned.Add);
+        disk.FailsEveryDelete(run.StopFile);
+        _ = store.AskStopFile(run, stop);
+
+        using (var made = new FlowRunRecords(disk, over, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add, closing: leaving.Closing))
+        {
+            Assert.Equal(new FlowTake(stop, FlowTaken.Handed), ((IFlowRecords)made).Hand(engine).Taken);
+        }
+
+        File.Delete(run.FlowFile);
+        disk.BreaksNextWrite(run.StopFile, new IOException($"the disk is full."));
+
+        var (let, lines) = leaving.Answer((came, left) => (came, left), before: null);
+
+        Assert.Equal(
+            [$"the stop was taken by the engine of process {engine.ProcessId.ToString(CultureInfo.InvariantCulture)} at its poll, which ended before it acted on it: it stays asked, and no session takes up a run that holds no state: a wait on it whose engine left takes it back"],
+            lines);
+        Assert.Equal(((Exception?)null, (Exception?)null, stop), (let!.Kept, let.Met, store.ReadStopFile(run)));
+        Assert.Empty(warned);
+    }
+
+    /// <summary>
+    /// A request the session was handed whose applying the run's state could not be told - the write that ends the start that
+    /// stood on it, or, for one its poll took, the write that says the engine carries it out - stands in the state as it
+    /// stood, so the session that write ended says it stays, where the state does not read at the letting go either: never
+    /// held by the file and said by no answer.
+    /// </summary>
+    /// <param name="polled">Whether the engine's poll took the stop once the start was over; else the start stood on it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARequestWhoseApplyingTheStateCouldNotBeTold_IsSaidToStay_ThoughTheStateDoesNotReadAtTheLettingGo(bool polled)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var disk = new Signalling(repository.Harness.FileSystem);
+        var over = new OrchestrationStore(disk, repository.Harness.Output);
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        var owner = new FlowRunOwner(over, repository.Harness.Identity);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Paused) });
+
+        if (!polled)
+        {
+            _ = store.AskStopFile(run, stop);
+        }
+
+        var claimed = owner.Claim(run);
+        var leaving = new FlowRunLeaving(owner, run, claimed.Handed);
+        var driven = new FlowSnapshot(FlowRunStatus.Running, null, new FlowBudgetRecord(0, 0, 0), 0, null, [], []) { Ids = OrchestrationKit.Spelt };
+        var full = new IOException($"the disk is full.");
+
+        using (var made = new FlowRunRecords(disk, over, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), held: claimed.Held, closing: leaving.Closing))
+        {
+            IFlowRecords records = made;
+
+            if (polled)
+            {
+                records.Write(FlowChangeKind.StartEnded, driven);
+                _ = store.AskStopFile(run, stop);
+                Assert.Equal(new FlowTake(stop, FlowTaken.Handed), records.Hand(claimed.Owner).Taken);
+            }
+            else
+            {
+                records.Stand(new FlowStartsStanding(DateTimeOffset.UnixEpoch, Pause: null), []);
+            }
+
+            disk.BreaksNextWrite(run.FlowFile, full, alongside: () => disk.Unreadable(run.FlowFile));
+
+            Assert.Same(full, Assert.Throws<IOException>(() => records.Write(polled ? FlowChangeKind.StopApplied : FlowChangeKind.StartEnded, driven with { StoppingSince = DateTimeOffset.UnixEpoch })));
+        }
+
+        var (let, lines) = leaving.Answer((came, left) => (came, left), before: null);
+        var me = $"process {claimed.Owner.ProcessId.ToString(CultureInfo.InvariantCulture)}";
+
+        Assert.Equal(((Exception?)null, (Exception?)null), (let!.Kept, let.Met));
+        Assert.Equal(
+            [
+                (polled ? $"the stop was taken by the engine of {me} at its poll, which ended before it acted on it" : $"the stop was handed to the session of {me}, which ended before its engine acted on it")
+                    + ": it stays asked, and the run's next session takes it up as it begins",
+            ],
+            lines);
+        Assert.Equal(stop, store.ReadSpeltFlow(run)!.Handed?.Asked);
+    }
+
+    /// <summary>
+    /// A stop a claim handed on that the session's engine acted on - its records close holding none handed - is said by no
+    /// line of the letting go, warned of by none and asked in <c>stop.json</c> by none, though the run's state is gone by
+    /// then: what the records held as they closed, none included, takes the place of what the claim handed on.
+    /// </summary>
+    [Fact]
+    public async Task ARequestTheClaimHandedOn_TheEngineActedOn_IsSaidAndAskedByNothing_ThoughTheStateIsGoneAtTheLettingGo()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        var owner = new FlowRunOwner(store, repository.Harness.Identity);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Paused) });
+        _ = store.AskStopFile(run, stop);
+
+        var claimed = owner.Claim(run);
+        var warned = new List<string>();
+        var leaving = new FlowRunLeaving(owner, run, claimed.Handed, warned.Add);
+        var driven = new FlowSnapshot(FlowRunStatus.Running, null, new FlowBudgetRecord(0, 0, 0), 0, null, [], []) { Ids = OrchestrationKit.Spelt };
+
+        using (var made = new FlowRunRecords(repository.Harness.FileSystem, store, run, FlowRunContext.Of("r1", store.ReadDefinition(run)!), warn: warned.Add, held: claimed.Held, closing: leaving.Closing))
+        {
+            IFlowRecords records = made;
+            records.Stand(new FlowStartsStanding(DateTimeOffset.UnixEpoch, Pause: null), []);
+            records.Write(FlowChangeKind.StartEnded, driven with { StoppingSince = DateTimeOffset.UnixEpoch });
+        }
+
+        Assert.Equal((stop, (FlowHanded?)null), (claimed.Handed?.Asked, store.ReadSpeltFlow(run)!.Handed));
+        File.Delete(run.FlowFile);
+
+        var (let, lines) = leaving.Answer((came, left) => (came, left), before: null);
+
+        Assert.Equal(((Exception?)null, (Exception?)null), (let!.Kept, let.Met));
+        Assert.Empty(lines);
+        Assert.Empty(warned);
+        Assert.Equal(((FlowStopFile?)null, (RunOwner?)null), (store.ReadStopFile(run), store.ReadOwner(run)));
+    }
+
+    /// <summary>
+    /// A resume whose state cannot be told its start is over - a place the walk cannot see past keeps the write that ends the
+    /// start, and every read after it - is refused in the place's words and says the stop its claim handed on stays, once, in
+    /// text and <c>--json</c> alike: the engine stood on it, and no file says it acted on it.
+    /// </summary>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AResumeWhoseStateCannotBeToldItsStartIsOver_SaysTheStopItsClaimHandedOnStays(bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        _ = store.AskStopFile(run, stop);
+
+        // The session begins with the answer its question waits for, so its start goes on over the stop.
+        var files = new StartOverUntold(new Signalling(repository.Harness.FileSystem), run.FlowFile);
+        var outcome = await Service(repository.Harness, runner, fileSystem: files).AnswerAsync(repository.Path, "r1", "go", question: "q1", text: null, textFile: null, again: false, json, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, true), (outcome.ExitCode, files.Met is not null));
+        Assert.Equal(
+            [$"the stop was handed to the session of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}, which ended before its engine acted on it: it stays asked, and the run's next session takes it up as it begins"],
+            (outcome.Details ?? []).Where(line => line.StartsWith("the stop ", StringComparison.Ordinal)));
+        Assert.Equal((stop, true), (store.ReadSpeltFlow(run)!.Handed?.Asked, store.ReadSpeltFlow(run)!.Starting));
+        Assert.Null(store.ReadOwner(run));
+    }
+
+    /// <summary>A disk where the first write of a run's state that no more says its engine starting meets a place the walk cannot see past, as every read of the state after it does.</summary>
+    private sealed class StartOverUntold(Signalling files, string flowFile) : PassThroughFileSystem(files)
+    {
+        /// <summary>The place the write met; null before it.</summary>
+        public UntoldPathException? Met { get; private set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Met is null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(flowFile), StringComparison.OrdinalIgnoreCase))
+            {
+                using var made = new MemoryStream();
+                write(made);
+
+                if (JsonNode.Parse(made.ToArray())!["starting"] is null)
+                {
+                    Met = files.Untold(flowFile);
+                    throw Met;
+                }
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A session whose masks' read of the key slot meets a place the walk cannot see past says its masks unbuilt, with why,
+    /// before the place leaves it: what the command leaves at its end never reads a mask that was never built as one that
+    /// holds no secret - the output logs leave out what only it would have masked, saying why - and the session is refused
+    /// in the place's words, 13.
+    /// </summary>
+    [Fact]
+    public async Task ASessionWhoseKeySlotMeetsAPlace_SaysItsMasksUnbuilt_BeforeThePlaceLeavesIt()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        var slot = Path.Combine(repository.Path, DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative);
+        var slotFile = Path.Combine(slot, "keys.env");
+        Directory.CreateDirectory(slot);
+        File.WriteAllText(slotFile, "ANTHROPIC_API_KEY=a-test-value\n");
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = files.Untold(slotFile);
+        var reached = new FlowRunReached();
+        var service = Service(
+            repository.Harness,
+            runner,
+            fileSystem: files,
+            keyStore: new DssHarness.Core.Secrets.AgentKeyStore(files, repository.Harness.FilePermissions, repository.Harness.Platform),
+            reached: reached);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal<(DssHarness.Core.Runners.ActionValues?, string?)?>((null, $"the key slot could not be read: {untold.Message.TrimEnd('.')}"), reached.Masks());
+        Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(RunOf(repository)));
+    }
+
+    /// <summary>
+    /// A command's answer whose line the run's log meets a refusal carrying a place taking stands, the place said after it
+    /// and the log's line said untaken: never raised alone, the answer lost with it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerWhoseLogLineMeetsACarriedPlace_Stands_ThePlaceSaidAfterIt()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var carried = KnownCauses.Refusal(new UntoldPathException(run.LogFile("r1"), run.Directory, UntoldPast.Why));
+
+        files.BreaksNextWrite(run.LogFile("r1"), carried);
+
+        // The run's log written through the file system whose next write of it meets the place.
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+        var said = KnownCauses.AfterTheEnd(CommandOutcome.Refused("run 'r1' is not being run by an engine: there is nothing to pause"), carried, byThePlace: false);
+
+        Assert.Equal((said.ExitCode, said.Message), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"its log '{run.LogFile("r1")}' could not take this line", outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A command's answer whose line the run's log meets a stop raised together with a place stands, the place said after it
+    /// by the one owner of a place met after an end (KnownCauses.AfterTheEnd) and the log's line said untaken: never raised,
+    /// the command then ended by the stop's code with its answer lost, as a command that writes its line through
+    /// OrchestrationLog.Record ends. Red where the run's command lets a stop beside a place through (FlowService).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerWhoseLogLineMeetsAStopBesideAPlace_Stands_ThePlaceSaidAfterIt()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = new UntoldPathException(run.LogFile("r1"), run.Directory, UntoldPast.Why);
+        var stopped = KnownCauses.BesideFailure(new OperationCanceledException(new CancellationToken(canceled: true)), untold);
+
+        files.BreaksNextWrite(run.LogFile("r1"), stopped);
+
+        // The run's log written through the file system whose next write of it meets the stop beside the place.
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var outcome = await service.PauseAsync(repository.Path, "r1", all: false, json: false, Token).WaitAsync(Bound, Token);
+        var said = KnownCauses.AfterTheEnd(CommandOutcome.Refused("run 'r1' is not being run by an engine: there is nothing to pause"), stopped, byThePlace: false);
+
+        Assert.Equal((HarnessExit.Refused, said.Message), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"its log '{run.LogFile("r1")}' could not take this line", outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// Waiting for a pause or a stop, cancelled, answers 130 and says what one look at the request and the run's owner shows:
+    /// the request stays asked, for the engine's poll while it lives, and for the run's next session where it left as the
+    /// wait was cancelled - never a pause or a stop that did not come, nor an engine taken for live.
+    /// </summary>
+    /// <param name="command">The command that waits: <c>stop-orchestrator</c> or <c>pause-orchestrator</c>.</param>
+    /// <param name="engineLeft">Whether the engine left while the command waited.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand, false)]
+    [InlineData(FlowService.PauseCommand, true)]
+    [InlineData(FlowService.StopCommand, false)]
+    [InlineData(FlowService.StopCommand, true)]
+    public async Task WaitingForAPauseOrAStop_Cancelled_Is130_AndSaysWhatOneLookShows(string command, bool engineLeft)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        repository.Harness.OrchestrationStore.WriteFlow(run, repository.Harness.OrchestrationStore.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var asking = command == FlowService.StopCommand
+            ? service.StopAsync(repository.Path, "r1", now: false, json: false, waiting.Token)
+            : service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, the engine goes or stays, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        engines.Alive = !engineLeft;
+        await waiting.CancelAsync();
+
+        var outcome = await asking.WaitAsync(Bound, Token);
+        var what = command == FlowService.StopCommand ? "stop" : "pause";
+
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                $"{(command == FlowService.StopCommand ? "waiting for run 'r1' to stop" : "waiting for the pause of 'r1'")} was cancelled; the {what} stays asked, and "
+                + (engineLeft ? "the run's next session takes it as it begins" : "the engine takes it at its poll")),
+            (outcome.ExitCode, outcome.Message));
+        Assert.True(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// Waiting for a pause or a stop, cancelled once its <c>stop.json</c> is a place the walk cannot see past, says that
+    /// whether the request stays asked could not be told - the place said after that answer, which stands, its code kept:
+    /// never raised past it, nor dropped for words that say nothing of where the look ended.
+    /// </summary>
+    /// <param name="command">The command that waits: <c>stop-orchestrator</c> or <c>pause-orchestrator</c>.</param>
+    [Theory]
+    [InlineData(FlowService.PauseCommand)]
+    [InlineData(FlowService.StopCommand)]
+    public async Task WaitingForAPauseOrAStop_CancelledOverARequestThatIsThenAPlace_SaysItCouldNotBeTold_ThePlaceAfter(string command)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var stop = command == FlowService.StopCommand;
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var asking = stop
+            ? service.StopAsync(repository.Path, "r1", now: false, json: false, waiting.Token)
+            : service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, its request is a place, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var untold = files.Untold(run.StopFile);
+        await waiting.CancelAsync();
+
+        var outcome = await asking.WaitAsync(Bound, Token);
+        var cancelled = CommandOutcome.Failed(
+            HarnessExit.Cancelled,
+            $"{(stop ? "waiting for run 'r1' to stop" : "waiting for the pause of 'r1'")} was cancelled; whether the {(stop ? "stop" : "pause")} stays asked could not be told");
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, KnownCauses.AfterTheEnd(cancelled, untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [.. stop ? [$"{FlowService.StopCommand} r1 --now ends its process where it stands"] : Array.Empty<string>(), $"stop: {run.StopFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled once the live engine's poll took it - out of <c>stop.json</c>, into the run's state as
+    /// handed to that engine - says the engine carries it out, as the look finds it: never that it stays asked, nor that it
+    /// was taken by an engine that left.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_CancelledOnceTheEnginesPollTookIt_SaysTheEngineCarriesItOut()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start");
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteOwner(run, engine);
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, the engine's poll takes the pause as every poll takes one, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running), Handed = new FlowHanded(store.ReadStopFile(run)!, engine, Polled: true) });
+        File.Delete(run.StopFile);
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"waiting for the pause of 'r1' was cancelled; the pause was taken by the engine of process {Engines.Engine.ToString(CultureInfo.InvariantCulture)} at its poll, which carries it out"),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled once a claim of the run that ended done closed it - out of <c>stop.json</c>, into the
+    /// run's state as closed - says it was closed by the done end, as the look finds it by its identity: never taken by an
+    /// engine, nor staying asked.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_CancelledOnceAClaimOfTheDoneRunClosedIt_SaysItClosed()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, a claim of the done run closes the pause into its state, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Done), Closed = store.ReadStopFile(run) });
+        File.Delete(run.StopFile);
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, "waiting for the pause of 'r1' was cancelled; the pause was asked after the run's last step; the run ended done, so there was nothing left to pause"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"stop: {run.StopFile}", $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A pause waited on whose engine <c>stop-orchestrator --now</c> ended from another terminal - the pause taken back with
+    /// it, recorded so in the run's state (<see cref="FlowState.TakenBack"/>), <c>stop.json</c> without it - is answered as
+    /// what became of it, by its one fate (<see cref="FlowAskedFate.EndedNow"/>): taken back by <c>--now</c> with the engine
+    /// it ended, nothing paused - never said to stand asked, nor taken by an engine. Waited on to its end, the engine's
+    /// leaving says it (<see cref="FlowStopAsked.Gone"/>); cancelled once <c>--now</c> answered, the one look at the request
+    /// says it. Where <c>stop.json</c> could not lose the pause as <c>--now</c> took it back, the wait's own take-back removes
+    /// the copy and says so once, never the fate a second time (<see cref="FlowStopAsked.OwnCopyRemoved"/>); cancelled, the
+    /// look says the pause taken back by <c>--now</c> and the copy the file still holds for what it is, which it leaves for
+    /// the next poll, claim or take-back to remove (<see cref="FlowStopAsked.Copied"/>).
+    /// </summary>
+    /// <param name="cancelled">Whether the wait is cancelled once <c>--now</c> answered; else it looks again and finds the engine gone.</param>
+    /// <param name="copyKept">Whether <c>stop.json</c> kept the pause's copy as <c>--now</c> took it back.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task APauseWaitedOn_WhoseEngineStopNowEnded_IsAnsweredTakenBackByIt_NothingPaused(bool cancelled, bool copyKept)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, stop-orchestrator --now from another terminal ends the engine and takes the pause back with
+        // it; only once it answered does the wait go on - cancelled, or looking again.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var asked = store.ReadStopFile(run);
+        var nowFiles = new Signalling(repository.Harness.FileSystem);
+
+        if (copyKept)
+        {
+            nowFiles.FailsEveryDelete(run.StopFile);
+        }
+
+        var ended = await Service(repository.Harness, runner, fileSystem: nowFiles, identity: engines).StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+
+        if (cancelled)
+        {
+            await waiting.CancelAsync();
+        }
+        else
+        {
+            await clock.AdvanceAsync(FlowTimings.Default.WatchEvery);
+        }
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (ended.ExitCode, ended.Message));
+        Assert.Equal(
+            cancelled
+                ? (HarnessExit.Cancelled, "waiting for the pause of 'r1' was cancelled; the pause was taken back by stop-orchestrator --now, with the engine it ended"
+                    + (copyKept ? $"; '{run.StopFile}' still holds its copy, which the next poll, claim or take-back removes, never taking it a second time" : string.Empty))
+                : (HarnessExit.Refused, "run 'r1' was left running: its engine has gone without ending it - a crash, or stop-orchestrator --now - and "
+                    + "resume-orchestrator goes on from the records; stop-orchestrator --now ended its engine and took the pause back with it"
+                    + (copyKept ? $"; its copy was still in '{run.StopFile}': it is removed there, never taken a second time" : string.Empty)
+                    + ", so nothing was paused"),
+            (outcome.ExitCode, outcome.Message));
+        string[] details = cancelled
+            ? [$"stop: {run.StopFile}", $"log {run.LogFile("r1")}"]
+            : [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"];
+        Assert.Equal(details, outcome.Details ?? []);
+        Assert.NotNull(asked);
+        Assert.Equal(
+            (cancelled && copyKept ? asked : null, asked, (FlowHanded?)null),
+            (File.Exists(run.StopFile) ? store.ReadStopFile(run) : null, store.ReadSpeltFlow(run)!.TakenBack, store.ReadSpeltFlow(run)!.Handed));
+    }
+
+    /// <summary>
+    /// A stop waited on over a run its state says paused, whose engine <c>stop-orchestrator --now</c> ended from another
+    /// terminal - the stop taken back with it - is answered as what became of it, nothing stopped: never the run said paused
+    /// as an end the stop it waited on served, for <c>--now</c> took that stop back and no engine ever acted on it.
+    /// </summary>
+    [Fact]
+    public async Task AStopWaitedOn_WhoseEngineStopNowEnded_OverAPausedRun_IsAnsweredTakenBackByIt_NothingStopped()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity) { GoesWhenEnded = true };
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, identity: engines);
+
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Paused) });
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+
+        // Once the command waits, stop-orchestrator --now from another terminal ends the engine and takes the stop back with
+        // it; only once it answered does the wait look again.
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var asked = store.ReadStopFile(run);
+        var ended = await Service(repository.Harness, runner, identity: engines).StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
+        clock.Advance(Waits.LooksAgainEvery);
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"the engine of run 'r1' (process {Engines.Engine}) had already ended; its owner was removed"),
+            (ended.ExitCode, ended.Message));
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is paused; stop-orchestrator --now ended its engine and took the stop back with it, so nothing was stopped"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            outcome.Details ?? []);
+        Assert.NotNull(asked);
+        Assert.Equal((false, asked), (File.Exists(run.StopFile), store.ReadSpeltFlow(run)!.TakenBack));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled once the live engine's poll took it and a stop was asked since, says where the pause
+    /// went - taken by the engine, which carries it out - then the stop <c>stop.json</c> holds, asked since and staying asked
+    /// for the engine's poll: never the stop said as the pause's own request, nor left unsaid.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_CancelledOnceTheEnginesPollTookIt_SaysTheStopAskedSince()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start");
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteOwner(run, engine);
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, the engine's poll takes the pause into the run it drives, a stop is asked since, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running), Handed = new FlowHanded(store.ReadStopFile(run)!, engine, Polled: true) });
+        File.Delete(run.StopFile);
+        _ = store.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)));
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                $"waiting for the pause of 'r1' was cancelled; the pause was taken by the engine of process {Engines.Engine.ToString(CultureInfo.InvariantCulture)} at its poll, which carries it out; "
+                + "the stop asked since stays asked, and the engine takes it at its poll"),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled once the live engine took it, while <c>stop.json</c> holds the copy of a stop another
+    /// asked since, which the engine took and acted on - the run's state saying so - and the file could not lose: says where
+    /// the pause went, then the stop's copy for what it is, which the next poll, claim or take-back removes - never a stop
+    /// asked since that stays asked, for no engine takes it a second time, nor left unsaid.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_CancelledOnceTheEngineTookIt_SaysAnotherAskersActedCopyForWhatItIs()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        var others = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, the engine takes the pause, then a stop another asked, which it acts on - stop.json keeping
+        // the stop's copy - and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        File.Delete(run.StopFile);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running), Acted = new FlowActed(others) });
+        _ = store.AskStopFile(run, others);
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                "waiting for the pause of 'r1' was cancelled; the pause was taken by the engine, which carries it out; the stop was taken by the run's engine, which acted on it already; "
+                + $"'{run.StopFile}' still holds its copy, which the next poll, claim or take-back removes, never taking it a second time"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(others, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled once its engine took it and acted on it - the run paused, its state saying so - while
+    /// <c>stop.json</c> could not lose its copy, or over a run that ended done, which closes it, says what the file holds for
+    /// what it is, which the next poll, claim or take-back removes: never a pause that stays asked, for no engine takes it
+    /// a second time.
+    /// </summary>
+    /// <param name="done">Whether the run ended done; else its engine acted on the pause.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitingForAPause_CancelledOverTheCopyOfThePauseItsEngineActedOn_SaysTheCopyForWhatItIs(bool done)
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        var engine = new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start");
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteOwner(run, engine);
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, the engine takes the pause and acts on it, stop.json keeping its copy, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var mine = store.ReadStopFile(run)!;
+
+        if (!done)
+        {
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Paused), Acted = new FlowActed(mine) });
+        }
+
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                "waiting for the pause of 'r1' was cancelled; "
+                + (done
+                    ? $"the pause was asked after the run's last step; the run ended done, so there was nothing left to pause; '{run.StopFile}' still holds it, "
+                    : $"the pause was taken by the run's engine, which acted on it already; '{run.StopFile}' still holds its copy, ")
+                + "which the next poll, claim or take-back removes, never taking it a second time"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(mine, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled once another asked a stop over it, says the pause kept in the join - the stop, which
+    /// ends it, staying asked for the live engine's poll - and leaves <c>stop.json</c> holding both, never the pause taken
+    /// back from under the other asker's stop nor said to stay alone.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_CancelledOnceAStopWasAskedOverIt_SaysThePauseKeptInTheJoin()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        // A run its engine drives, as a live engine's is - never one that ended done, which closes what is asked of it.
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        // Once the command waits, another asks a stop over the pause, and the wait is cancelled.
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        var mine = store.ReadStopFile(run)!;
+        var stop = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch.AddSeconds(1)));
+        _ = store.AskStopFile(run, stop);
+
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, "waiting for the pause of 'r1' was cancelled; the stop joined with the pause, which ends with it, stays asked, and the engine takes it at its poll"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(mine.With(stop), store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled, over a request that no longer reads, says what holds: it stays asked, but no engine
+    /// takes it, and every claim of the run is refused while it cannot be taken - and what lets the run be claimed again.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_Cancelled_OverARequestThatNoLongerReads_SaysWhatHolds()
     {
         var (repository, finished, runner) = await ServiceAsync();
         using var disposed = repository;
@@ -3955,19 +14274,60 @@ public sealed class FlowServiceTests
         var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
 
         await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        File.WriteAllText(run.StopFile, "not a request");
+        await waiting.CancelAsync();
+
+        var outcome = await pausing.WaitAsync(Bound, Token);
+        var why = Assert.Throws<HarnessException>(() => repository.Harness.OrchestrationStore.ReadStopFile(run)).Message;
+
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                $"waiting for the pause of 'r1' was cancelled; the pause stays asked, but no engine takes it while '{run.StopFile}' does not read; every claim of the run is "
+                + $"refused while '{run.StopFile}' cannot be taken - mending or removing it lets the run be claimed again: {ReportText.Sentence(why)}"),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// Waiting for a pause, cancelled, over a request this process could not read - a file failure, not a file that does
+    /// not read as a request - says that whether the pause stays asked could not be told, in the failure's own words: never
+    /// that the request does not read, nor that every claim of the run is refused over it.
+    /// </summary>
+    [Fact]
+    public async Task WaitingForAPause_Cancelled_OverARequestThisProcessCouldNotRead_SaysItCouldNotBeTold()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var pausing = service.PauseAsync(repository.Path, "r1", all: false, json: false, waiting.Token);
+
+        await files.Written(run.StopFile).WaitAsync(Bound, Token);
+        files.Unreadable(run.StopFile);
         await waiting.CancelAsync();
 
         var outcome = await pausing.WaitAsync(Bound, Token);
 
-        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
-        Assert.Equal("waiting for the pause of 'r1' was cancelled; the pause stays asked, and the engine takes it at its poll", outcome.Message);
-        Assert.True(File.Exists(run.StopFile));
+        Assert.Equal(
+            (HarnessExit.Cancelled,
+                $"waiting for the pause of 'r1' was cancelled; whether the pause stays asked could not be told: '{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed."),
+            (outcome.ExitCode, outcome.Message));
     }
 
     /// <summary>
     /// A stop waits while the engine lives, for as long as it takes to stop where it stands - a quarter of an hour on its
     /// clock, thirty times what a stop once gave it before it refused - told as it finds the engine and every five minutes
-    /// after, naming it; once the engine has taken the stop, recorded the run stopped and gone, the stop says so.
+    /// after, naming it; once the engine has taken the stop, recorded the run stopped and gone, the stop says so. Asked over
+    /// a pause asked before and not yet taken, it says first what became of that pause: it ends with the stop.
     /// </summary>
     [Fact]
     public async Task StopOrchestrator_WaitsWhileTheEngineLives()
@@ -3988,6 +14348,7 @@ public sealed class FlowServiceTests
         var service = Service(repository.Harness, runner, clock, FlowTimings.Default, output, identity: engines);
 
         store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+        _ = store.AskStopFile(run, new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
 
         var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
 
@@ -4002,7 +14363,7 @@ public sealed class FlowServiceTests
         Assert.True(File.Exists(run.StopFile));
 
         // The engine takes the stop, records the run stopped, and goes.
-        _ = store.TakeStopFile(run);
+        store.RemoveStopFile(run);
         store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped) });
         engines.Alive = false;
         clock.Advance(Waits.LooksAgainEvery);
@@ -4012,16 +14373,118 @@ public sealed class FlowServiceTests
 
         Assert.Equal((HarnessExit.Success, "run 'r1' is stopped"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(
-            ["its engine took the stop and left", $"{FlowService.ResumeCommand} goes on with it where it stands", $"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
+            ["its engine took the stop and left", $"{FlowService.ResumeCommand} goes on from the records", $"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"],
             outcome.Details);
         Assert.Equal(
             [
+                "it is asked over the pause asked before, which ends with it",
                 $"waits for run 'r1' to stop, held by {engine}",
                 $"has waited 5m00s for run 'r1' to stop, held by {engine}",
                 $"has waited 10m00s for run 'r1' to stop, held by {engine}",
                 $"has waited 15m00s for run 'r1' to stop, held by {engine}",
             ],
             told);
+    }
+
+    /// <summary>
+    /// A stop whose engine took it and left, a pause asked since in stop.json, says where its own stop went - taken by the
+    /// engine that left, which stopped the run - then the pause asked since, staying asked: never that the engine ended
+    /// before it took the stop, nor the stop kept in the file.
+    /// </summary>
+    [Fact]
+    public async Task AStopItsEngineTookBeforeLeaving_APauseAskedSince_SaysTheStopTakenAndThePauseStaying()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, identity: engines);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+
+        // The engine takes the stop, records the run stopped, and goes; a pause is asked since, at a time its record's form
+        // keeps whole (to the second), so the request read back is the one asked.
+        store.RemoveStopFile(run);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped) });
+        var since = new FlowStopFile(1, new FlowStopPause(All: false, DateTimeOffset.UnixEpoch));
+        _ = store.AskStopFile(run, since);
+        engines.Alive = false;
+        clock.Advance(Waits.LooksAgainEvery);
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "run 'r1' is stopped"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "its engine took the stop and left; the pause asked since stays asked, and the run's next session takes it as it begins",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Equal(since, store.ReadStopFile(run));
+    }
+
+    /// <summary>
+    /// A stop its engine took and applied, over which two stops were asked after the engine's last poll - joined in
+    /// <c>stop.json</c>, of its kind - is answered as applied, by its identity, which the file holds no more: never read as
+    /// one of the two by its kind; the two stay asked for the run's next session, never taken back by it.
+    /// </summary>
+    [Fact]
+    public async Task AStopItsEngineApplied_TwoStopsAskedAfterItsLastPoll_IsAnsweredApplied_TheTwoStaying()
+    {
+        var (repository, finished, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var engines = new Engines(repository.Harness.Identity);
+        var clock = new TimerClock();
+        var service = Service(repository.Harness, runner, clock, FlowTimings.Default, identity: engines);
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var stopping = service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+
+        // The engine takes the stop at its last poll and applies it; two stops are asked after it, joined, and it goes.
+        store.RemoveStopFile(run);
+        store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Stopped) });
+        var first = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        var second = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
+        _ = store.AskStopFile(run, first);
+        _ = store.AskStopFile(run, second);
+        engines.Alive = false;
+        clock.Advance(Waits.LooksAgainEvery);
+
+        var outcome = await stopping.WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "run 'r1' is stopped"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "its engine took the stop and left; the stop asked since stays asked, and the run's next session takes it as it begins",
+                $"{FlowService.ResumeCommand} goes on from the records",
+                $"stop: {run.StopFile}",
+                $"state: {run.FlowFile}",
+                $"report: {run.ReportFile}",
+                $"log {run.LogFile("r1")}",
+            ],
+            outcome.Details);
+        Assert.Equal(first.With(second).Identities, store.ReadStopFile(run)!.Identities);
     }
 
     /// <summary>A stop of a running engine ends it stopped: the step in flight stopped, the owner released, the report written.</summary>
@@ -4046,7 +14509,7 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
 
         var run = RunOf(repository);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal("Stopped", flow.Status);
         Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
@@ -4113,17 +14576,20 @@ public sealed class FlowServiceTests
         Assert.Equal(["read", "again"], reasoned.Select(asked => asked.Step.Name));
         Assert.All(reasoned, asked => Assert.Equal($"Read the plan at {copy}.\n", FlowTemplate.Joined(asked.Prompts!["prompt"])));
         Assert.Equal("the plan as it was given\n", File.ReadAllText(copy));
-        Assert.Equal(("notes/plan.md", true), (repository.Harness.OrchestrationStore.ReadFlow(run)!.Inputs["plan"], repository.Harness.OrchestrationStore.ReadFlow(run)!.InputCopies));
+        Assert.Equal(("notes/plan.md", true), (repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Inputs["plan"], repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.InputCopies));
+
+        // What a step's runner asks of the run's inputs itself - what its map is made about - is told as the records keep them.
+        Assert.All(runner.Asked, asked => Assert.Equal("notes/plan.md", asked.Place!.Inputs["plan"]));
     }
 
     /// <summary>
-    /// A run an older build made kept no copy of its file inputs, and its records say nothing of copies: resumed by this
-    /// build, its steps read each file input as it was given - as that build handed it to them - never the path of a copy
-    /// that was never made, and nothing is copied for it now. A run this build makes says, in its records, that it keeps
-    /// its copies, and reads them in every session.
+    /// A run this build makes says, in its records, that it keeps a copy of each file its inputs name. One given a file whose
+    /// state says nothing of copies is one only a release older than 0.7.2 made: its take-up is refused (13), naming the
+    /// input, no step run and nothing copied for it. Red where its steps are handed the file as it was given, or the path of a
+    /// copy that was never made (FlowInputs.OnlyOlderReleasesWrote).
     /// </summary>
     [Fact]
-    public async Task ARunAnOlderBuildMadeWithAFileInput_IsResumedReadingTheInputAsGiven_NeverACopyThatWasNeverMade()
+    public async Task ARunGivenAFileWhoseStateSaysNoCopyWasKept_IsRefusedByTheTakeUp()
     {
         var (repository, service, runner) = await AmendedAsync("""
             name: flow
@@ -4157,11 +14623,11 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Success, (await service.StopAsync(repository.Path, "r1", now: false, json: false, Token).WaitAsync(Bound, Token)).ExitCode);
         Assert.Equal(HarnessExit.Cancelled, (await driving.WaitAsync(Bound, Token)).ExitCode);
 
-        // The run as an older build left it: no copies, and records that say nothing of them.
+        // The run as only a release older than 0.7.2 left it: no copies, and records that say nothing of them.
         var run = RunOf(repository);
         var store = repository.Harness.OrchestrationStore;
 
-        Assert.True(store.ReadFlow(run)!.InputCopies);
+        Assert.True(store.ReadSpeltFlow(run)!.InputCopies);
         Assert.Contains("\"inputCopies\": true", File.ReadAllText(run.FlowFile), StringComparison.Ordinal);
 
         store.WriteFlow(run, store.ReadFlow(run)! with { InputCopies = null });
@@ -4171,13 +14637,12 @@ public sealed class FlowServiceTests
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
-        Assert.True(resumed.ExitCode == HarnessExit.Success, $"{resumed.Message} {string.Join(" | ", resumed.Details ?? [])}");
-
-        var again = runner.Asked.Last(asked => asked.Step.Name == "again");
-
-        Assert.Equal("Read the plan at notes/plan.md.\n", FlowTemplate.Joined(again.Prompts!["prompt"]));
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' cannot be read: its state, which says no copy was kept of the file its input 'plan' names, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
+                + $"run-orchestrator {Workflow} starts a new run of it. Nothing of run 'r1' was changed."),
+            (resumed.ExitCode, resumed.Message));
+        Assert.DoesNotContain(runner.Asked, asked => asked.Step.Name == "again");
         Assert.False(Directory.Exists(run.InputsDirectory));
-        Assert.Null(store.ReadFlow(run)!.InputCopies);
     }
 
     /// <summary>
@@ -4276,7 +14741,7 @@ public sealed class FlowServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AStartWhoseFileInputsCopyCannotBeMade_IsRefused_OnEveryExit_NothingOfTheRunLeft(bool json)
+    public async Task AStartWhoseFileInputsCopyCannotBeMade_EndsInTheCodeOfAFileFailure_OnEveryExit_NothingOfTheRunLeft(bool json)
     {
         var (repository, runner) = await RepositoryAsync("""
             name: flow
@@ -4296,10 +14761,39 @@ public sealed class FlowServiceTests
         var refused = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["plan=notes/plan.md"], json, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(
-            (HarnessExit.Refused, $"input 'plan' is 'notes/plan.md', and the copy the run keeps of it could not be made: {FullInputs.Said}; what the start had made of run 'r1' was removed. No run was started."),
+            (HarnessExit.FileFailed, $"input 'plan' is 'notes/plan.md', and the copy the run keeps of it could not be made: {FullInputs.Said}; what the start had made of run 'r1' was removed. No run was started."),
             (refused.ExitCode, refused.Message));
         Assert.False(Directory.Exists(run.Directory), "the start left a directory of the run it did not make");
         Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// A start whose run's owner cannot be written answers the command as every refused start does, in text and <c>--json</c>
+    /// alike: by the failure's code, the file named, no run started and nothing of it left - and the same <c>--run</c> starts
+    /// one once the file can be written.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStartWhoseOwnerCannotBeWritten_StartsNoRun_AndTheNameStartsOneAgain(bool json)
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        files.BreaksNextWrite(run.OwnerFile, new IOException("the disk is full."));
+
+        var refused = await service.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"the owner of run 'r1', '{run.OwnerFile}', could not be written: the disk is full; what the start had made of run 'r1' was removed. No run was started."),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal((false, false), (Directory.Exists(run.Directory), File.Exists(run.OwnerFile)));
+        Assert.Empty(runner.Started);
+
+        var again = await service.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal(HarnessExit.Success, again.ExitCode);
     }
 
     /// <summary>A file system whose every whole write beneath <paramref name="under"/> fails as a full disk's does.</summary>
@@ -4308,14 +14802,14 @@ public sealed class FlowServiceTests
         /// <summary>What the full disk says.</summary>
         public const string Said = "There is not enough space on the disk";
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (path.StartsWith(under + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             {
                 throw new IOException($"{Said}.");
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 
@@ -4382,8 +14876,9 @@ public sealed class FlowServiceTests
     /// before killing it, and the system hangs up a group orphaned while a member of it is stopped - ended by the sweep
     /// that follows though the phase that led the group is gone, and a contained child's session the
     /// engine recorded; said in the answer by kind, their records removed. An engine found gone already - a crash, which
-    /// ends nothing it started - is nothing to stop, and the sweep every verb over the run starts with has ended what it
-    /// left all the same, its phase still leading its group, said in its lines.
+    /// ends nothing it started - is nothing to stop: the stop is refused and, as every refused command, ends nothing and
+    /// removes no record; what the engine left is ended by the next command over the run that is not refused - here its
+    /// listing - its phase still leading its group, said in that command's lines.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -4426,7 +14921,7 @@ public sealed class FlowServiceTests
             ids = await said.Task.WaitAsync(Bound, Token);
             Assert.True(SpinWait.SpinUntil(() => File.Exists(ready), Bound), $"what the phase handed on, {ids.HandedOn}, never came to refuse a hangup");
 
-            var groupRecord = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step)));
+            var groupRecord = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step), $"*{OrchestratorLayout.ChildExtension}"));
             var phase = LearnedProcess.Of(JsonNode.Parse(File.ReadAllText(groupRecord))!["session"]!.GetValue<int>());
             var session = OrchestratorLayout.ChildFile(step, contained.Id);
 
@@ -4455,20 +14950,31 @@ public sealed class FlowServiceTests
 
             var outcome = await service.StopAsync(repository.Path, "r1", now: true, json: false, Token).WaitAsync(Bound, Token);
 
-            Assert.True(ids.HandedOn.AwaitGone(), $"what the phase handed on, {ids.HandedOn}, outlived the stop of the engine that left it");
-            Assert.True(phase.AwaitGone(), $"the phase {phase} outlived the stop of the engine that left it");
-            Assert.True(contained.WaitForExit(Bound), $"the contained child {contained.Id} outlived the stop of the engine that left it");
+            if (goneAlready)
+            {
+                Assert.Equal((HarnessExit.Refused, "run 'r1' is not being run by an engine: there is nothing to stop"), (outcome.ExitCode, outcome.Message));
+                Assert.Equal(
+                    (true, true, false, true, true),
+                    (ids.HandedOn.Running, phase.Running, contained.HasExited, File.Exists(groupRecord), File.Exists(session)));
+
+                var listed = await repository.Harness.OrchestratorService.ListAsync(repository.Path, "r1", steps: false, questions: false, json: false, Token).WaitAsync(Bound, Token);
+                Assert.Equal(HarnessExit.Success, listed.ExitCode);
+            }
+
+            var command = goneAlready ? OrchestratorService.ListCommand : FlowService.StopCommand;
+
+            Assert.True(ids.HandedOn.AwaitGone(), $"what the phase handed on, {ids.HandedOn}, outlived {command}");
+            Assert.True(phase.AwaitGone(), $"the phase {phase} outlived {command}");
+            Assert.True(contained.WaitForExit(Bound), $"the contained child {contained.Id} outlived {command}");
             Assert.False(File.Exists(groupRecord), $"the record of the ended group is still at '{groupRecord}'");
             Assert.False(File.Exists(session), $"the record of the ended session is still at '{session}'");
 
-            var groupLine = $"{FlowService.StopCommand}: step 'one' of 'r1' left process group {phase.Id} ('{TestHost.AssemblyProgram}') running, "
+            var groupLine = $"{command}: step 'one' of 'r1' left process group {phase.Id} ('{TestHost.AssemblyProgram}') running, "
                 + $"and the process that started it (pid {ids.Engine.Id}) has gone; it was ended";
             Assert.Contains(groupLine, repository.Harness.StandardOutput.ToString().Split('\n').Select(line => line.TrimEnd('\r')));
 
             if (goneAlready)
             {
-                Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-                Assert.Equal("run 'r1' is not being run by an engine: there is nothing to stop", outcome.Message);
                 return;
             }
 
@@ -4614,9 +15120,54 @@ public sealed class FlowServiceTests
         var run = RunOf(repository);
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
-        Assert.Equal("Paused", store.ReadFlow(run)!.Status);
-        Assert.Equal("interrupt", store.ReadFlow(run)!.Pause!.Cause);
+        Assert.Equal("Paused", store.ReadSpeltFlow(run)!.Status);
+        Assert.Equal("interrupt", store.ReadSpeltFlow(run)!.Pause!.Cause);
         Assert.Equal(0, interrupts.Presses);
+    }
+
+    /// <summary>
+    /// A session's waits for a program that holds a file end where the terminal cuts the session off, and never at the
+    /// command's stop nor at an interrupt: a session asked to end still writes what it ends with, a holder waited for, until
+    /// the drain after its second interrupt is over.
+    /// </summary>
+    [Fact]
+    public async Task ASessionsWaitsForAHolder_EndWhereTheTerminalCutsItOff_NeverAtTheCommandsStop()
+    {
+        var clock = new TimerClock();
+        var terminal = new FlowTerminal(new HarnessFactory().Output, FlowService.RunCommand, clock, TimeSpan.FromSeconds(10));
+        using var command = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var begun = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource<CommandOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<CommandOutcome> driving;
+
+        using (FileHolds.StoppedBy(command.Token))
+        {
+            driving = terminal.RunAsync(
+                (_, _) =>
+                {
+                    begun.SetResult(FileHolds.StopOf(CancellationToken.None));
+                    return held.Task;
+                },
+                command.Token,
+                bindSignals: false);
+        }
+
+        var stop = await begun.Task.WaitAsync(Bound, Token);
+        await command.CancelAsync();
+        terminal.Interrupted();
+        terminal.Interrupted();
+
+        // Neither the command's stop nor the two interrupts end a wait: the session is still writing what it ends with.
+        Assert.NotEqual(command.Token, stop);
+        Assert.False(stop.IsCancellationRequested);
+
+        await clock.WaitingAsync(1).WaitAsync(Bound, Token);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var outcome = await driving.WaitAsync(Bound, Token);
+        _ = held.TrySetResult(outcome);
+
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.True(stop.IsCancellationRequested);
     }
 
     /// <summary>
@@ -4649,7 +15200,7 @@ public sealed class FlowServiceTests
 
         var outcome = await driving.WaitAsync(Bound, Token);
         var run = RunOf(repository);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
         Assert.Equal("Paused", flow.Status);
@@ -4685,7 +15236,7 @@ public sealed class FlowServiceTests
 
         var outcome = await driving.WaitAsync(Bound, Token);
         var run = RunOf(repository);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
         Assert.Equal("Stopped", flow.Steps.Single(step => step.Instance == "two").State);
@@ -4729,7 +15280,7 @@ public sealed class FlowServiceTests
 
         var outcome = await driving.WaitAsync(Bound, Token);
         var run = RunOf(repository);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
         var two = flow.Steps.Single(step => step.Instance == "two");
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
@@ -4739,6 +15290,21 @@ public sealed class FlowServiceTests
         Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
         Assert.True(File.Exists(run.ReportFile));
         _ = deaf.TrySetResult();
+    }
+
+    /// <summary>
+    /// Waits until the run's session has written its stop and waits for the step that does not end: its status, the last of
+    /// what the pass that applied the stop writes, says Stopped, read inside the run's section - so the session has left it.
+    /// The terminal's bound is then passed on a clock of the terminal's own, so nothing of the session - its poll of what was
+    /// asked of the run, the drain of the step - wakes with it: the answer's line, tried once under a stop that has come,
+    /// meets no section of the session's it would not wait for.
+    /// </summary>
+    private static async Task StoppedAndWaitingAsync(Repository repository)
+    {
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        _ = await UntilAsync(() => store.Exclusively(run, () => store.ReadWorkflowStatus(run)) is { Status: "Stopped" } status ? status : null);
     }
 
     /// <summary>
@@ -4753,6 +15319,7 @@ public sealed class FlowServiceTests
         var (repository, runner) = await RepositoryAsync(InterruptedFlow);
         using var disposed = repository;
         var clock = new TimerClock();
+        var terminals = new TimerClock();
         var service = Service(repository.Harness, runner, clock);
         var deaf = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<CommandOutcome>? session = null;
@@ -4760,7 +15327,7 @@ public sealed class FlowServiceTests
         runner.On("one", FlowStepResult.Ended(passed: true, 0));
         runner.HoldsDeaf("two", deaf.Task);
 
-        var terminal = new FlowTerminal(repository.Harness.Output, FlowService.RunCommand, clock, TimeSpan.FromSeconds(10));
+        var terminal = new FlowTerminal(repository.Harness.Output, FlowService.RunCommand, terminals, TimeSpan.FromSeconds(10));
         var driving = terminal.RunAsync(
             (interrupts, token) => session = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: true, interrupts, token),
             Token,
@@ -4770,11 +15337,12 @@ public sealed class FlowServiceTests
         await clock.WaitingAsync(1).WaitAsync(Bound, Token);
         terminal.Interrupted();
         terminal.Interrupted();
-        await clock.WaitingAsync(3).WaitAsync(Bound, Token);
+        await clock.WaitingAsync(2).WaitAsync(Bound, Token);
+        await terminals.WaitingAsync(1).WaitAsync(Bound, Token);
 
         // The stop is applied and written before the terminal's bound runs out: the step it stopped still drains.
-        _ = await UntilAsync(() => repository.Harness.OrchestrationStore.ReadFlow(RunOf(repository)) is { Status: "Stopped" } flow ? flow : null);
-        clock.Advance(TimeSpan.FromSeconds(10));
+        await StoppedAndWaitingAsync(repository);
+        terminals.Advance(TimeSpan.FromSeconds(10));
 
         var outcome = await driving.WaitAsync(Bound, Token);
         var run = RunOf(repository);
@@ -4787,7 +15355,9 @@ public sealed class FlowServiceTests
             [
                 $"run: {run.Directory}",
                 $"state: {run.FlowFile}",
+                $"steps: {run.StepsFile}",
                 $"status: {run.WorkflowStatusFile}",
+                $"plan: {run.WorkflowPlanFile}",
                 $"questions: {run.QuestionsFile}",
                 $"updates: {run.UpdatesFile}",
                 $"issues: {run.PreExistingIssuesFile}",
@@ -4808,7 +15378,7 @@ public sealed class FlowServiceTests
         Assert.Equal("r1", document["run"]!.GetValue<string>());
         Assert.Equal("Stopped", document["status"]!.GetValue<string>());
         Assert.Equal(
-            ["run", "state", "status", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds", "log"],
+            ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds", "log"],
             document["records"]!.AsObject().Select(member => member.Key));
 
         var logged = repository.Harness.OrchestrationLog.Read(run.LogFile("r1"))[^1];
@@ -4820,6 +15390,238 @@ public sealed class FlowServiceTests
         // repository goes.
         _ = deaf.TrySetResult();
         _ = await session!.WaitAsync(Bound, Token);
+    }
+
+    /// <summary>
+    /// The line a session the terminal cut off writes in the run's log is written under the hard stop that has come, never
+    /// under none: where another program holds the log, its opening is tried once and the stop met there is said as a line
+    /// the log could not take, naming the holder it waited on (FileHolds.OnceFree's stop says it) - the answer standing, 130
+    /// with the run and resume-orchestrator named and every other record listed - never an answer lost to a bare stop, nor
+    /// one that waits for the holder for ever. Red where the wait's stop says nothing of the holder.
+    /// </summary>
+    [Fact]
+    public async Task ASessionCutOffByTheTerminal_WhoseLogIsHeld_SaysTheLineItsLogCouldNotTake_AndItsAnswerStands()
+    {
+        var (repository, runner) = await RepositoryAsync(InterruptedFlow);
+        using var disposed = repository;
+        var clock = new TimerClock();
+        var terminals = new TimerClock();
+        var held = new EntryLogTests.HeldLog(repository.Harness.FileSystem, () => new AppendFileHeldException("another writer holds its claim.", new IOException("held")), RunOf(repository).LogFile("r1")) { Refusals = 2 };
+        var service = Service(repository.Harness, runner, clock, log: new OrchestrationLog(held, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var deaf = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<CommandOutcome>? session = null;
+
+        runner.On("one", FlowStepResult.Ended(passed: true, 0));
+        runner.HoldsDeaf("two", deaf.Task);
+
+        var terminal = new FlowTerminal(repository.Harness.Output, FlowService.RunCommand, terminals, TimeSpan.FromSeconds(10));
+        var driving = terminal.RunAsync(
+            (interrupts, token) => session = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: true, interrupts, token),
+            Token,
+            bindSignals: false);
+
+        await runner.WaitStartedAsync("two");
+        await clock.WaitingAsync(1).WaitAsync(Bound, Token);
+        terminal.Interrupted();
+        terminal.Interrupted();
+        await clock.WaitingAsync(2).WaitAsync(Bound, Token);
+        await terminals.WaitingAsync(1).WaitAsync(Bound, Token);
+        await StoppedAndWaitingAsync(repository);
+        terminals.Advance(TimeSpan.FromSeconds(10));
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var run = RunOf(repository);
+        var log = run.LogFile("r1");
+
+        // The log's opening was tried once, and the hard stop it was handed ended its wait for the holder.
+        Assert.Equal((1, 1), (held.Openings, held.Refusals));
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.Equal(
+            "run 'r1' did not stop within 10 s of the second interrupt, and the command ends where it stands: what is left is what a crash leaves, and resume-orchestrator r1 reclaims the run and goes on from its records",
+            outcome.Message);
+        Assert.Equal(
+            [
+                $"run: {run.Directory}",
+                $"state: {run.FlowFile}",
+                $"steps: {run.StepsFile}",
+                $"status: {run.WorkflowStatusFile}",
+                $"plan: {run.WorkflowPlanFile}",
+                $"questions: {run.QuestionsFile}",
+                $"updates: {run.UpdatesFile}",
+                $"issues: {run.PreExistingIssuesFile}",
+                $"affectedTests: {run.AffectedTestsFile}",
+                $"definition: {run.DefinitionFile}",
+                $"events: {run.EventsFile}",
+                $"report: {run.ReportFile}",
+                $"reportJson: {run.ReportJsonFile}",
+                $"folds: {run.FoldsFile}",
+                $"its log '{log}' could not take this line: the wait for '{log}' to be opened for writing was stopped, so it was not done: another program holds it (another writer holds its claim)",
+            ],
+            outcome.Details);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+
+        // The document names no log, which took no line.
+        Assert.Equal(130, document["exitCode"]!.GetValue<int>());
+        Assert.Equal(
+            ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds"],
+            document["records"]!.AsObject().Select(member => member.Key));
+
+        _ = deaf.TrySetResult();
+        _ = await session!.WaitAsync(Bound, Token);
+    }
+
+    /// <summary>
+    /// A wait for a program that holds a record a command reads inside one of the store's sections ends at the stop of the
+    /// command's work, wherever the command enters the section with no stop of its own (<see cref="FileHolds.StopOf"/>): the
+    /// start's scan of the repository's other runs, an answer handed over to the engine that runs the run, and an amendment
+    /// handed over - each over a record another program holds, its one read made and the stop met as it waits raised as the
+    /// stop, nothing started and nothing handed over. Never a wait past that stop for as long as the holder holds the file.
+    /// </summary>
+    /// <param name="place">Where the command enters its section: <c>start</c>, <c>answer</c> or <c>amend</c>.</param>
+    [Theory]
+    [InlineData("start")]
+    [InlineData("answer")]
+    [InlineData("amend")]
+    public async Task AWaitForAHolderInACommandsSection_EndsAtTheStopOfItsWork_WhereverTheCommandEntersIt(string place)
+    {
+        var (repository, held, act, nothingDone) = place == "start" ? await TheStartsScanAsync() : await HandedOverAsync(place);
+        using var disposed = repository;
+        using var stop = new CancellationTokenSource();
+        await stop.CancelAsync();
+        OperationCanceledException stopped;
+
+        try
+        {
+            using (FileHolds.StoppedBy(stop.Token))
+            {
+                stopped = await Assert.ThrowsAnyAsync<OperationCanceledException>(act);
+            }
+        }
+        finally
+        {
+            // An engine of this process stands for the hand-overs alone: none runs once the test has its answer.
+            if (place != "start")
+            {
+                File.Delete(RunOf(repository).OwnerFile);
+            }
+        }
+
+        // The one read the wait made was refused, and the stop of the command's work ended the wait there.
+        Assert.Equal(2, held.Refusals);
+        Assert.Equal(stop.Token, stopped.CancellationToken);
+        Assert.Equal($"The work was stopped, and the wait for '{held.HeldFile}' to be read for a change of it was stopped, so it was not done: another program holds it ({HeldReads.Why}).", stopped.Message);
+        nothingDone();
+    }
+
+    /// <summary>
+    /// A repository whose run 'r0' is done, and the start of run 'r1' beside it under the stop of a session's work - which
+    /// its terminal hands no token - whose scan of the other runs reads the state of 'r0', another program holding it.
+    /// </summary>
+    private static async Task<(Repository Repository, HeldInSections Held, Func<Task> Act, Action NothingDone)> TheStartsScanAsync()
+    {
+        var (repository, service, runner) = await ServiceAsync();
+        runner.On("one", FlowStepResult.Ended(passed: true, 0));
+        runner.On("two", FlowStepResult.Ended(passed: true, 0));
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: "r0", inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.Equal("Done", repository.Harness.OrchestrationStore.ReadSpeltFlow(RunOf(repository, "r0"))!.Status);
+
+        var held = new HeldInSections(repository.Harness.FileSystem, RunOf(repository, "r0").FlowFile, repository.Harness.Output) { Refusals = 3 };
+        var starting = Service(repository.Harness, runner, fileSystem: held, sections: held);
+
+        return (
+            repository,
+            held,
+            () => starting.RunAsync(repository.Path, Workflow, run: "r1", inputs: null, json: false, cancellationToken: CancellationToken.None).WaitAsync(Bound, Token),
+            () => Assert.False(Directory.Exists(RunOf(repository).Directory)));
+    }
+
+    /// <summary>
+    /// A run paused at its first question while an engine of this process runs it, whose inbox holds an amendment already,
+    /// and the answer or the amendment <paramref name="place"/> names handed over to that engine, another program holding
+    /// the inbox.
+    /// </summary>
+    /// <param name="place"><c>answer</c> or <c>amend</c>.</param>
+    private static async Task<(Repository Repository, HeldInSections Held, Func<Task> Act, Action NothingDone)> HandedOverAsync(string place)
+    {
+        var (repository, service, runner) = await AmendedAsync();
+        Script(runner);
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var identity = repository.Harness.Identity;
+        store.AddAmendmentToInbox(run, new FlowInboxAmendment("first", "also this", DateTimeOffset.UtcNow));
+        store.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
+
+        var held = new HeldInSections(repository.Harness.FileSystem, run.InboxFile, repository.Harness.Output) { Refusals = 3 };
+        var handing = Service(repository.Harness, runner, fileSystem: held, sections: held);
+        Func<Task> act = place == "answer"
+            ? () => handing.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token)
+            : () => handing.AmendAsync(repository.Path, "r1", "in fact, only the parser", textFile: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        return (repository, held, act, () =>
+        {
+            var inbox = store.ReadInbox(run)!;
+
+            Assert.Empty(inbox.Answers);
+            Assert.Equal(["first"], (inbox.Amendments ?? []).Select(amendment => amendment.Id));
+        });
+    }
+
+    /// <summary>
+    /// A session asked to end - its command's stop come, and an interrupt pressed - still writes what it ends with where
+    /// another program holds the run's state: each write of it waits for the holder under the stop that abandons the session,
+    /// never the one that asked it to end, and lands once the holder lets go - the run paused as the interrupt asked, its
+    /// held step done - never a session whose last records a held state took.
+    /// </summary>
+    [Fact]
+    public async Task ASessionsEndWrittenOverAStateAnotherProgramHolds_WaitsForTheHolder_AndLandsOnceItLetsGo()
+    {
+        var (repository, _, runner) = await ServiceAsync();
+        using var disposed = repository;
+        using var command = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var run = RunOf(repository);
+        var held = new HeldOnceAsked(repository.Harness.FileSystem, run.FlowFile);
+        var service = Service(repository.Harness, runner, fileSystem: held);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminal = new FlowTerminal(repository.Harness.Output, FlowService.RunCommand);
+        Task<CommandOutcome> driving;
+
+        runner.On("one", FlowStepResult.Ended(passed: true, 0));
+        runner.Holds("two", release.Task);
+
+        // The command runs the session as a command's session runs it: its own token the stop of its work around it.
+        using (FileHolds.StoppedBy(command.Token))
+        {
+            driving = terminal.RunAsync(
+                (interrupts, token) => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, interrupts, token),
+                command.Token,
+                bindSignals: false);
+        }
+
+        await runner.WaitStartedAsync("two");
+
+        // From here another program holds the run's state; the command's stop comes, and an interrupt asks the session to end.
+        held.Hold();
+        await command.CancelAsync();
+        terminal.Interrupted();
+        _ = release.TrySetResult();
+
+        await held.Waiting.Task.WaitAsync(Bound, Token);
+        held.LetGo();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
+
+        // No write of the state was stopped as it waited: each landed once the holder let go.
+        Assert.False(held.Stopped);
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.Equal(("Paused", "interrupt"), (flow.Status, flow.Pause!.Cause));
+        Assert.Equal("Done", flow.Steps.Single(step => step.Instance == "two").State);
+        Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
     }
 
     /// <summary>The drain of a hard stop is bounded: a session that has not ended within it after the second interrupt is left where it stands, and the command answers 130 saying so.</summary>
@@ -4906,15 +15708,17 @@ public sealed class FlowServiceTests
     /// <summary>
     /// A hang-up is the run's interrupt though nothing can be written to the terminal any more: the terminal says nothing
     /// once it has hung up, and a line the poller says while the session runs is dropped where the terminal cannot take
-    /// it, never an exception that ends the process part way - the run pauses safely, its report written and its owner
-    /// released.
+    /// it, however the system ends the write, never an exception that ends the process part way - the run pauses safely, its
+    /// report written and its owner released.
     /// </summary>
-    [Fact]
-    public async Task AHangUp_PausesTheRunSafely_ThoughTheTerminalCanNoLongerBeWrittenTo()
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("aborted")]
+    public async Task AHangUp_PausesTheRunSafely_ThoughTheTerminalCanNoLongerBeWrittenTo(string how)
     {
         var (repository, runner) = await RepositoryAsync(InterruptedFlow);
         using var disposed = repository;
-        var gone = new Warned(repository.Harness.Output, _ => throw new IOException("Input/output error"));
+        var gone = new Warned(repository.Harness.Output, _ => throw RaisingStream.Raised(how));
         var service = Service(repository.Harness, runner, output: gone);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = RunOf(repository);
@@ -4932,20 +15736,20 @@ public sealed class FlowServiceTests
         terminal.HungUp();
 
         // A line the poller says to the terminal gone: what it cannot read.
-        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "not an inbox");
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "not an inbox", TestContext.Current.CancellationToken);
         await gone.First.WaitAsync(Bound, Token);
         File.Delete(run.InboxFile);
         _ = release.TrySetResult();
 
         var outcome = await driving.WaitAsync(Bound, Token);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
         Assert.Equal("Paused", flow.Status);
         Assert.Equal("interrupt", flow.Pause!.Cause);
         Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
         Assert.True(File.Exists(run.ReportFile));
-        Assert.StartsWith("what was asked of the engine of run 'r1' could not be read: ", Assert.Single(gone.Warnings), StringComparison.Ordinal);
+        Assert.StartsWith("what was handed to the engine of run 'r1' could not be taken: ", Assert.Single(gone.Warnings), StringComparison.Ordinal);
     }
 
     /// <summary>Interrupts pressed before a session is bound count for it - the first asks its pause at once, before anything starts - and the session's end clears the count.</summary>
@@ -4959,7 +15763,7 @@ public sealed class FlowServiceTests
         Assert.Equal(1, interrupts.Pressed());
 
         var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, interrupts, Token).WaitAsync(Bound, Token);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(RunOf(repository))!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(RunOf(repository))!;
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
         Assert.Equal("interrupt", flow.Pause!.Cause);
@@ -4986,7 +15790,7 @@ public sealed class FlowServiceTests
         var run = RunOf(repository);
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
-        Assert.Equal("Stopped", repository.Harness.OrchestrationStore.ReadFlow(run)!.Status);
+        Assert.Equal("Stopped", repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Status);
         Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
         Assert.True(File.Exists(run.ReportFile));
     }
@@ -5013,7 +15817,7 @@ public sealed class FlowServiceTests
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Success, resumed.ExitCode);
-        Assert.Equal("Done", repository.Harness.OrchestrationStore.ReadFlow(RunOf(repository))!.Status);
+        Assert.Equal("Done", repository.Harness.OrchestrationStore.ReadSpeltFlow(RunOf(repository))!.Status);
     }
 
     /// <summary>
@@ -5034,7 +15838,7 @@ public sealed class FlowServiceTests
         var started = await Service(repository.Harness, runner, validation: unreached).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal((HarnessExit.Incomplete, "the forge could not be reached."), (started.ExitCode, started.Message));
-        Assert.Null(repository.Harness.OrchestrationStore.ReadFlow(RunOf(repository)));
+        Assert.Null(repository.Harness.OrchestrationStore.ReadSpeltFlow(RunOf(repository)));
 
         runner.On("one", FlowStepResult.Ended(passed: true, 0));
         runner.Holds("two", new TaskCompletionSource().Task);
@@ -5078,7 +15882,7 @@ public sealed class FlowServiceTests
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Success, resumed.ExitCode);
-        Assert.Equal([("one", "feature"), ("two", "feature"), ("two", "feature")], runner.Asked.Select(run => (run.Instance, run.Place!.Branch)));
+        Assert.Equal([("one", "feature"), ("two", "feature"), ("two", "feature")], runner.Asked.Select(run => (run.Spelling, run.Place!.Branch)));
     }
 
     /// <summary>
@@ -5123,7 +15927,7 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.Refused, again.ExitCode);
         Assert.Equal("orchestrator 'flow' takes no changed answer: its amend names no changedAnswerMinutes", again.Message);
-        Assert.Equal(["answered", "open"], repository.Harness.OrchestrationStore.ReadFlowQuestions(RunOf(repository))!.Questions.Select(question => question.State));
+        Assert.Equal(["answered", "open"], repository.Harness.OrchestrationStore.ReadSpeltQuestions(RunOf(repository))!.Questions.Select(question => question.State));
     }
 
     /// <summary>
@@ -5200,6 +16004,199 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>
+    /// A resume refused over a changed definition still says first what the run's frozen definition held that this build
+    /// dropped - an advisor's kinds an earlier release wrote - as a warning of the command, once: what was dropped is said
+    /// once the entry holds, whatever the check against what the run began with then says. Red where the check of a changed
+    /// definition comes before the dropped members are said (FlowService.EntryAsync).
+    /// </summary>
+    [Fact]
+    public async Task AResumeRefusedOverAChangedDefinition_StillSaysWhatTheRunsDefinitionDropped_First()
+    {
+        var (repository, service, _) = await ServiceAsync(FrozenEarlier);
+        using var disposed = repository;
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        _ = EarlierRelease.Freeze(run, EarlierRelease.WithKinds(EarlierRelease.Frozen(run), "failure"));
+        TestAdvice.WriteWorkflow(repository.Tree, Workflow, FrozenEarlier.Replace("what now?", "what next?", StringComparison.Ordinal));
+        var before = repository.Harness.StandardError.ToString().Length;
+
+        var changed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var dropped = FrozenDefinition.Dropped("an advisor of the run's definition", "the key 'kinds'", WorkflowFileParser.RetiredAdvisorKey("kinds")!);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "workflow 'flow', as the repository's config declares it now, has changed since run 'r1' began, and a run goes on only under the definition it began with; "
+                + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed."),
+            (changed.ExitCode, changed.Message));
+        Assert.Equal(
+            [$"{FlowService.ResumeCommand}: WARN - {dropped}"],
+            repository.Harness.StandardError.ToString()[before..].Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Contains("no longer reads", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A run holding a record in a shape only a release older than 0.7.0 wrote - a visit of the recovery that keeps no thread,
+    /// one that ended done and keeps no list of what it sent the run back to, a handler's visit that names no attempt of
+    /// what raised it, or a handler's group whose record says it never started; every release from 0.7.0 on writes each with
+    /// the visit's first record, or its done record, and makes a handler's group running in its first record - is refused
+    /// alike by every reader of its records beside its definition (13), naming the run and the visit in the one wording of
+    /// such a record: resume-orchestrator, its document saying the same; ask-orchestrator-status; read-orchestrator-report;
+    /// and the one form an amendment's gates and an advisor's facts take the run in. The run's records stand as they were -
+    /// its state and its steps' records byte for byte, and no owner left - none of them written. Red where a reader reads
+    /// such a record by a path of its own (FlowPlaced.RefuseWhatOnlyOlderReleasesWrote).
+    /// </summary>
+    /// <param name="member">The member the record keeps none of, or, for its state, says not started.</param>
+    [Theory]
+    [InlineData("thread")]
+    [InlineData("reruns")]
+    [InlineData("raisedByAttempt")]
+    [InlineData("state")]
+    public async Task ARunHoldingARecordInAShapeOnlyAReleaseOlderThan070Wrote_IsRefused13_ByEveryReaderOfItsRecords_NothingWritten(string member)
+    {
+        var (repository, service, runner) = await ServiceAsync("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: compile
+                type: orient
+                onFailure: recover
+              - name: other
+                type: orient
+              - name: note
+                on: {step: other, outcome: failure}
+                steps:
+                  - name: jot
+                    type: orient
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [compile, other]
+            """);
+        using var disposed = repository;
+
+        // The visit of the recovery ends done, the step it put right passing as it runs again, and the handler raised for the
+        // other step's failure, a group, ends done: the run pauses at the question after both.
+        runner.On("compile", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed));
+        runner.On("other", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed));
+        runner.OnStart("mend", () => runner.On("compile", FlowStepResult.Ended(passed: true, 0)));
+        var paused = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(paused.ExitCode == FlowExit.Paused, $"{paused.Message} | {string.Join(" | ", paused.Details ?? [])}");
+
+        // As only a release older than 0.7.0 wrote it: the member gone from the visit's records, or the handler's group
+        // never started.
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var (instance, what) = member switch
+        {
+            "thread" => ("recover", "a visit of its recovery whose record keeps no thread"),
+            "reruns" => ("recover", "a visit of its recovery that ended done whose record keeps no list of what it sent the run back to"),
+            "state" => ("note", "a handler's visit that is a group whose record says it never started"),
+            _ => ("note", "a handler's visit whose record names no attempt of what raised it"),
+        };
+        Assert.True((member == "state" ? EarlierRelease.Edited(run, instance, member, JsonValue.Create(nameof(FlowInstanceState.NotStarted))) : EarlierRelease.Unwritten(run, instance, member)) > 0);
+        List<(string Path, string Bytes)> Records()
+            => [.. Directory.EnumerateFiles(run.StepsDirectory, "*", SearchOption.AllDirectories).Append(run.FlowFile).Append(run.QuestionsFile).Append(run.EventsFile).Order(StringComparer.Ordinal).Select(path => (path, Convert.ToBase64String(File.ReadAllBytes(path))))];
+        var before = Records();
+
+        var said = $"run 'r1' cannot be read: '{instance}', {what}, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
+            + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed.";
+        var refused = await service.ResumeAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(refused.Data))!;
+        var asked = await Assert.ThrowsAsync<HarnessException>(() => service.AskStatusAsync(repository.Path, "r1", json: false, Token).WaitAsync(Bound, Token));
+        var reported = await Assert.ThrowsAsync<HarnessException>(() => service.ReadReportAsync(repository.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token));
+        var placed = Assert.Throws<HarnessException>(() => FlowPlaced.Of(store.ReadFlow(run)!, store.ReadDefinition(run)!, run));
+
+        Assert.Equal((HarnessExit.Refused, said), (refused.ExitCode, refused.Message));
+        Assert.Equal((HarnessExit.Refused, said), ((int)document["exitCode"]!, (string?)document["summary"]));
+        Assert.Equal((HarnessExit.Refused, said), (asked.ExitCode, asked.Message));
+        Assert.Equal((HarnessExit.Refused, said), (reported.ExitCode, reported.Message));
+        Assert.Equal((HarnessExit.Refused, said), (placed.ExitCode, placed.Message));
+        Assert.Equal(before, Records());
+        Assert.Null(store.ReadOwner(run));
+        Assert.Null(store.ReadInbox(run));
+    }
+
+    /// <summary>
+    /// The help of the orchestrators and the README say every shape only a release older than 0.7.0 wrote that this build
+    /// refuses (FlowStepRecord.OnlyOlderReleasesWrote), and which commands refuse a run holding one: the status, an answer
+    /// and an amendment alike, the report's two only where they read the run's definition (FlowRunReport reads the run
+    /// beside it only then), and none but the take-up a redirect owed beside the question its step asked unnamed, or naming
+    /// one withdrawn, which only the take-up holds the run's questions for. Red where either names a shape the code no longer refuses, leaves one out,
+    /// or names a reader that refuses none.
+    /// </summary>
+    [Fact]
+    public void TheHelpAndTheReadme_SayEveryShapeOnlyAReleaseOlderThan070WroteThatIsRefused_AndWhichCommandsRefuseIt()
+    {
+        const string Shapes = "a visit of the recovery whose record keeps no thread, or that ended done and keeps no list of what it sent the run back to, or a handler's visit that names no attempt of what raised it, or a handler's group whose record says it never started, or an owed redirect that names a question withdrawn, or a redirect owed by a step other than a visit of the recovery that names no question beside the question that step asked of the agents it would leave open, or a triage whose record names no attempt of the step that reported its issue, or a group that ended failed or stopped whose record keeps no place of its ending, or a run given a file its state says no copy was kept of";
+
+        Assert.Contains(
+            $"so is a record in a shape only a release older than 0.7.0 wrote - {Shapes} - the last five of which only the take-up reads: this build reads no record in a shape only such a release wrote - ask-orchestrator-status, ask-orchestrator and amend-orchestrator-request refuse such a run alike, and so do read-orchestrator-report and analyze-orchestrator-report where they read the run's definition, all but those five - and nothing of the run is changed.",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"older than 0.7.0 wrote - {Shapes} - which this build reads nowhere (`ask-orchestrator-status`, `ask-orchestrator` and `amend-orchestrator-request` refuse such a run alike, 13, naming the run and the record, and so do `read-orchestrator-report` and `analyze-orchestrator-report` where they read the run's definition - all but the last five, which only the take-up reads)",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's own record is the truth of the run's records, so one in a shape only a release older than 0.7.0 wrote - a
+    /// handler's visit that names no attempt of what raised it - refuses resume-orchestrator (13) in the one wording of such
+    /// a record though the run's state says the step as this build writes it: the take-up holds the records it read from the
+    /// steps' own files to the same rule as the state's, before anything is written. Red where the take-up asks it of the
+    /// state alone (FlowResume.Load).
+    /// </summary>
+    [Fact]
+    public async Task AResumeOfARunWhoseStepsOwnRecordAloneIsInAShapeOnlyAReleaseOlderThan070Wrote_IsRefused13_NothingWritten()
+    {
+        var (repository, service, runner) = await ServiceAsync("""
+            name: flow
+            steps:
+              - name: other
+                type: orient
+              - name: note
+                type: orient
+                on: {step: other, outcome: failure}
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [other]
+            """);
+        using var disposed = repository;
+
+        // The handler raised for the step's failure ends done, and the run pauses at the question after.
+        runner.On("other", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed));
+        var paused = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        Assert.True(paused.ExitCode == FlowExit.Paused, $"{paused.Message} | {string.Join(" | ", paused.Details ?? [])}");
+
+        // The handler's own record as only a release older than 0.7.0 wrote it; the run's state as this build wrote it.
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var own = run.StepRecordFile("note");
+        store.WriteStepRecord(own, store.ReadStepRecord(own)! with { RaisedByAttempt = null });
+        Assert.Equal(1, Assert.Single(store.ReadSpeltFlow(run)!.Steps, step => step.Instance == "note").RaisedByAttempt);
+        List<(string Path, string Bytes)> Records()
+            => [.. Directory.EnumerateFiles(run.StepsDirectory, "*", SearchOption.AllDirectories).Append(run.FlowFile).Append(run.QuestionsFile).Append(run.EventsFile).Order(StringComparer.Ordinal).Select(path => (path, Convert.ToBase64String(File.ReadAllBytes(path))))];
+        var before = Records();
+
+        var refused = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' cannot be read: 'note', a handler's visit whose record names no attempt of what raised it, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
+                + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed."),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal(before, Records());
+        Assert.Null(store.ReadOwner(run));
+    }
+
+    /// <summary>
     /// The workflow of the runs an earlier release began: a question to wait at and a step after it whose failure goes to
     /// the recovery, holding every member an earlier release wrote of a definition its own way - the advisor every run
     /// names, its model the configuration's tier and its tier, model, effort and client null, written with no kinds; a
@@ -5243,7 +16240,8 @@ public sealed class FlowServiceTests
         """;
 
     /// <summary>
-    /// A definition is changed only by what it says: a run whose definition an earlier release froze - its advisor's
+    /// A definition is changed only by what it says: a run whose definition an earlier release froze - its inputs and
+    /// params by name written beside them, as each release up to 0.7.2 wrote them; its advisor's
     /// kinds written empty, as each release that read an advisor wrote them; every null left out, as each release wrote
     /// before this build wrote such members null or not; every step's arms a list, empty where it named none, beside those
     /// kinds; or a test step's filter one text beside those arms - is resumed and answered under its repository's entry
@@ -5263,7 +16261,7 @@ public sealed class FlowServiceTests
         _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
         var run = RunOf(repository);
-        var began = repository.Harness.OrchestrationStore.ReadFlow(run)!.DefinitionDigest;
+        var began = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.DefinitionDigest;
         var frozen = EarlierRelease.Frozen(run);
         var digest = EarlierRelease.Freeze(run, written switch
         {
@@ -5303,7 +16301,7 @@ public sealed class FlowServiceTests
         Assert.Equal(["after"], runner.Started);
 
         // What the run began with is recorded as that release wrote it, never written again in this build's form.
-        Assert.Equal(digest, repository.Harness.OrchestrationStore.ReadFlow(run)!.DefinitionDigest);
+        Assert.Equal(digest, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.DefinitionDigest);
         Assert.Equal(earlier, File.ReadAllText(run.DefinitionFile));
     }
 
@@ -5351,7 +16349,7 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Success, answered.ExitCode);
         Assert.Equal("done", answered.Message);
         Assert.Equal(["after"], runner.Started);
-        Assert.Equal(digest, repository.Harness.OrchestrationStore.ReadFlow(run)!.DefinitionDigest);
+        Assert.Equal(digest, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.DefinitionDigest);
     }
 
     /// <summary>
@@ -5434,7 +16432,7 @@ public sealed class FlowServiceTests
 
         var outcome = await driving.WaitAsync(Bound, Token);
         var run = RunOf(repository);
-        var answer = Assert.Single(repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!.Questions).Answers.Single();
+        var answer = Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Questions).Answers.Single();
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal("go", answer.Answer);
@@ -5465,7 +16463,7 @@ public sealed class FlowServiceTests
         _ = release.TrySetResult();
 
         var outcome = await driving.WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(FlowExit.Paused, outcome.ExitCode);
         Assert.Contains(events, read => read.Kind == "answer" && read.Detail == "'q9' is not a question this run leaves open");
@@ -5527,7 +16525,7 @@ public sealed class FlowServiceTests
 
         var run = RunOf(repository);
         var (outcome, asked) = await AskedAsTheSessionEndsAsync(repository, runner, command, answer: "go");
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
         var what = command == FlowService.StopCommand ? "stop" : "pause";
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
@@ -5553,36 +16551,129 @@ public sealed class FlowServiceTests
 
     /// <summary>
     /// A stop or a pause asked as the session ended - after the poller's last tick - with nothing beside it that drives the
-    /// run on ends with the session, which ended paused on its question: the line says it was taken with it, the run's state
-    /// says no stop and no pause of its own, and the command that asked is told what became of it as the engine left - a
-    /// stop that the run is paused, where it stood, and a pause that nothing was paused, for no safe pause was made.
+    /// run on is handed to the engine by the session's last poll, into the run's state, and stays there once the session,
+    /// which ended paused on its question, ends without acting on it: one line says it was taken by the engine at its poll
+    /// and stays for the run's next session - said once, never again in other words - the run's state says no stop and no
+    /// pause of its own but the request handed to the session's own owner, as its claim wrote it (never this process as of
+    /// the poll, a later start), and the command that asked is told it stays, so nothing was stopped or paused - never that
+    /// the engine took it and left.
     /// </summary>
     /// <param name="command">The command that asks: <c>stop-orchestrator</c> or <c>pause-orchestrator</c>.</param>
     [Theory]
     [InlineData(FlowService.StopCommand)]
     [InlineData(FlowService.PauseCommand)]
-    public async Task AStopOrAPauseAskedAsTheSessionEnded_WithNothingDrivingTheRunOn_EndsWithTheSession(string command)
+    public async Task AStopOrAPauseAskedAsTheSessionEnded_WithNothingDrivingTheRunOn_StaysHandedForTheNextSession(string command)
     {
         var (repository, runner) = await RepositoryAsync(HeldBeforeItsQuestion);
         using var disposed = repository;
 
         var run = RunOf(repository);
-        var (outcome, asked) = await AskedAsTheSessionEndsAsync(repository, runner, command, answer: null);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        RunOwner? owner = null;
+        var (outcome, asked) = await AskedAsTheSessionEndsAsync(
+            repository,
+            runner,
+            command,
+            answer: null,
+            clock: new SteppingClock(),
+            held: () => owner = repository.Harness.OrchestrationStore.ReadOwner(run));
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
         var what = command == FlowService.StopCommand ? "stop" : "pause";
 
+        var stays = $"the {what} was taken by the engine of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)} at its poll, which ended before it acted on it: it stays asked, and the run's next session takes it up as it begins";
+
         Assert.Equal(FlowExit.Paused, outcome.ExitCode);
-        Assert.Contains($"a {what} asked as the session ended was taken with it", outcome.Details ?? []);
-        Assert.DoesNotContain($"a {what} asked as the session ended was handed to the engine, and the session the run is driven on with takes it as it begins", outcome.Details ?? []);
+        Assert.Equal([.. LeftOf(repository, run), .. RecordLinesOf(run), stays, $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.NotNull(owner);
+        Assert.Equal(owner, flow.Handed?.To);
         Assert.Equal(
-            command == FlowService.StopCommand
-                ? (HarnessExit.Success, "run 'r1' is paused", "its engine took the stop and left")
-                : (HarnessExit.Refused, "run 'r1' is paused; its engine took the pause and left, so nothing was paused", $"stop: {run.StopFile}"),
+            (HarnessExit.Refused, $"run 'r1' is paused; its engine left; {stays}, so nothing was {(command == FlowService.StopCommand ? "stopped" : "paused")}", $"stop: {run.StopFile}"),
             (asked.ExitCode, asked.Message, asked.Details![0]));
         Assert.Equal(["first"], runner.Started);
         Assert.Equal((nameof(FlowRunStatus.Paused), (DateTimeOffset?)null, (FlowPauseRecord?)null), (flow.Status, flow.StoppingSince, flow.Pause));
-        Assert.Equal("open", Assert.Single(repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!.Questions).State);
+        Assert.Equal(($"the {what}", (bool?)true, (int?)Environment.ProcessId), (flow.Handed?.Asked.What, flow.Handed?.Polled, flow.Handed?.To.ProcessId));
         Assert.False(File.Exists(run.StopFile));
+        Assert.Equal("open", Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Questions).State);
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause the session's last poll handed to the engine, which the session ended without acting on, is said once as it
+    /// is let go even where the run's state cannot be read back as its owner is released: the records hand the leaving what
+    /// they carried as they closed, so the request this process left handed is never left unsaid.
+    /// </summary>
+    [Fact]
+    public async Task APauseLeftHandedAsTheSessionEnded_WhoseStateCannotBeReadBackAtTheRelease_IsSaidOnce()
+    {
+        var (repository, runner) = await RepositoryAsync(HeldBeforeItsQuestion);
+        using var disposed = repository;
+
+        var (outcome, _) = await AskedAsTheSessionEndsAsync(
+            repository,
+            runner,
+            FlowService.PauseCommand,
+            answer: null,
+            arranged: (files, held) => files.AfterChanging([held.OwnerFile], () => files.Unreadable(held.FlowFile)));
+        var stays = $"the pause was taken by the engine of process {Environment.ProcessId.ToString(CultureInfo.InvariantCulture)} at its poll, which ended before it acted on it: it stays asked, and the run's next session takes it up as it begins";
+        var run = RunOf(repository);
+
+        // The session's own end, what it leaves for a person and its records, then the line once, then its log: nothing of the
+        // state's failed read-back said beside it, for the mark it would have taken back says nothing once the owner is gone.
+        Assert.Equal((FlowExit.Paused, "paused; waiting on q1"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([.. LeftOf(repository, run), .. RecordLinesOf(run), stays, $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// The session's last poll keeps its take of what <c>stop.json</c> asks apart from the inbox, as every poll does: where the
+    /// take fails for a failure no place made - this process could not read the file - the line says that failure in its own
+    /// words, once, then what one look shows of the request - there, staying asked - never a refusal of <c>stop.json</c> the
+    /// take did not meet nor advice to remove the file that holds the person's request; and an answer handed over after the
+    /// last regular poll is taken all the same - the drive it begins taking the pause left asked, its asker answered paused,
+    /// nothing of the pause left asked or handed on.
+    /// </summary>
+    [Fact]
+    public async Task ALastPollWhoseTakeFails_StillTakesTheAnswerHandedOver_TheFailureSaid()
+    {
+        var (repository, runner) = await RepositoryAsync(HeldBeforeItsQuestion);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        var (outcome, asked) = await AskedAsTheSessionEndsAsync(repository, runner, FlowService.PauseCommand, answer: "go", arranged: (files, held) => files.UnreadableOnce(held.StopFile));
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
+
+        Assert.Contains("the answer 'go' handed over for question 'q1' was taken from the inbox", outcome.Details ?? []);
+        Assert.Equal(
+            $"what was asked of the engine as its session ended could not be taken: '{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed; it stays asked, and the engine takes it at its poll, or the run's next session as it begins",
+            Assert.Single(outcome.Details ?? [], line => line.StartsWith("what was asked of the engine as its session ended", StringComparison.Ordinal)));
+
+        // The pause the failed take left asked is taken by the drive the answer begins, which pauses the run: its asker is
+        // answered paused, and nothing of it stays asked or handed on.
+        Assert.Equal((HarnessExit.Success, "run 'r1' is paused"), (asked.ExitCode, asked.Message));
+        Assert.Equal((nameof(FlowRunStatus.Paused), (FlowHanded?)null, false), (flow.Status, flow.Handed, File.Exists(run.StopFile)));
+    }
+
+    /// <summary>
+    /// The session's last poll whose take of what <c>stop.json</c> asks fails, and whose look at it meets the same failure -
+    /// the file held throughout - says that failure once, in the look's words; and so does the wait of the pause it asked,
+    /// whose take-back and look meet it too.
+    /// </summary>
+    [Fact]
+    public async Task ALastPollWhoseTakeFails_WhoseLookMeetsTheSameFailure_SaysItOnce()
+    {
+        var (repository, runner) = await RepositoryAsync(HeldBeforeItsQuestion);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        var (outcome, asked) = await AskedAsTheSessionEndsAsync(repository, runner, FlowService.PauseCommand, answer: null, arranged: (files, held) => files.Unreadable(held.StopFile));
+        var unread = $"'{run.StopFile}', {OrchestrationStore.StopFileKind}, could not be read: {Signalling.Unread}. Nothing was changed.";
+
+        Assert.Equal(
+            $"what was asked of the engine as its session ended could not be taken: whether it stays asked could not be told: {unread}",
+            Assert.Single(outcome.Details ?? [], line => line.Contains(Signalling.Unread, StringComparison.Ordinal)));
+        Assert.Equal(
+            (HarnessExit.Refused, "run 'r1' is paused; its engine left with the pause asked, which could not be taken back, so nothing was paused"),
+            (asked.ExitCode, asked.Message));
+        Assert.Equal($"whether the pause stays asked could not be told: {unread}", Assert.Single(asked.Details ?? [], line => line.Contains(Signalling.Unread, StringComparison.Ordinal)));
+        Assert.True(File.Exists(run.StopFile));
     }
 
     /// <summary>
@@ -5600,7 +16691,7 @@ public sealed class FlowServiceTests
 
         var run = RunOf(repository);
         var (outcome, asked) = await AskedAsTheSessionEndsAsync(repository, runner, FlowService.PauseCommand, answer: "abort");
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal((HarnessExit.Cancelled, "stopped"), (outcome.ExitCode, outcome.Message));
         Assert.Contains("the answer 'abort' handed over for question 'q1' was taken from the inbox", outcome.Details ?? []);
@@ -5663,7 +16754,7 @@ public sealed class FlowServiceTests
         var outcome = await driving.WaitAsync(Bound, Token);
         var stopped = await stopping!.WaitAsync(Bound, Token);
         var paused = await pausing!.WaitAsync(Bound, Token);
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
         Assert.Equal((HarnessExit.Cancelled, "stopped"), (outcome.ExitCode, outcome.Message));
         Assert.Contains("the answer 'go' handed over for question 'q1' was taken from the inbox", outcome.Details ?? []);
@@ -5676,12 +16767,218 @@ public sealed class FlowServiceTests
         Assert.False(File.Exists(run.InboxFile));
     }
 
+    /// <summary>
+    /// A stop or a pause asked as the session of a run ended - after the poller's last tick - where that end left the run
+    /// done: the session's last poll takes it once the run is done, so it is closed - written closed into the run's state,
+    /// out of <c>stop.json</c>, handed to no engine nor session - and the session says so once, in the one wording of a
+    /// closed request, beside its own end, which keeps its code: done, 0. The command that asked is told the same words, the
+    /// run's records named - never that the engine took it, nor that it stays for a session a done run never has.
+    /// </summary>
+    /// <param name="command">The command that asks: <c>stop-orchestrator</c> or <c>pause-orchestrator</c>.</param>
+    [Theory]
+    [InlineData(FlowService.StopCommand)]
+    [InlineData(FlowService.PauseCommand)]
+    public async Task AStopOrAPauseAskedAsTheSessionEnded_OfARunItsEndLeftDone_IsSaidClosedByTheLastPoll_TheSessionDone(string command)
+    {
+        var (repository, runner) = await RepositoryAsync(HeldAsItsLast);
+        using var disposed = repository;
+
+        var run = RunOf(repository);
+        FlowStopFile? written = null;
+        var (outcome, asked) = await AskedAsTheSessionEndsAsync(
+            repository,
+            runner,
+            command,
+            answer: null,
+            arranged: (_, held) => written = repository.Harness.OrchestrationStore.ReadStopFile(held));
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
+        var what = command == FlowService.StopCommand ? "stop" : "pause";
+        var closed = $"the {what} was asked after the run's last step; the run ended done, so there was nothing left to {what}";
+
+        Assert.Equal((HarnessExit.Success, "done"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([closed, .. LeftOf(repository, run), .. RecordLinesOf(run), $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Refused, $"run 'r1' is done; {closed}"), (asked.ExitCode, asked.Message));
+        Assert.Equal([$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"], asked.Details);
+        Assert.Equal(["first"], runner.Started);
+        Assert.NotNull(written);
+        Assert.Equal((nameof(FlowRunStatus.Done), written, (FlowHanded?)null, (FlowActed?)null), (flow.Status, flow.Closed, flow.Handed, flow.Acted));
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// A pause asked as the session ended - once its end is on the disk, its poller's wait held by the clock - where a stop
+    /// the poller handed to the engine before ended the session stopped: the session's last poll takes the pause after that
+    /// end, which acted on it already - a stop ends every pause with it - so it is handed to no engine nor session, nothing of
+    /// it left in the run's state nor in <c>stop.json</c>; the session says so once, in the one wording of a request its end
+    /// served, beside its own end, which keeps its code: stopped, 130. The stop's asker is told the run stopped; the pause's,
+    /// that its engine took the pause and left, so nothing was paused.
+    /// </summary>
+    [Fact]
+    public async Task APauseAskedAsTheSessionEnded_ThatAStopEndedStopped_IsSaidServedByTheEnd_TheSessionStopped()
+    {
+        var (repository, runner) = await RepositoryAsync(HeldBeforeItsQuestion);
+        using var disposed = repository;
+
+        // The poller's wait alone is held by the clock: it polls at once, and then only where the test moves the clock.
+        var poll = TimeSpan.FromHours(1);
+        var clock = new TimerClock([poll]);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, clock, new FlowTimings(poll, TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+        var stops = new Signalling(repository.Harness.FileSystem);
+        var pauses = new Signalling(repository.Harness.FileSystem);
+        var run = RunOf(repository);
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<CommandOutcome>? pausing = null;
+
+        // The first step is held until the stop ends it.
+        runner.Holds("first", never.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        await runner.WaitStartedAsync("first");
+        await clock.WaitingAsync().WaitAsync(Bound, Token);
+
+        // Once the session's end is on the disk a pause is asked, for the session's last poll alone to take: the clock never
+        // moves again, so the poller never reads it.
+        files.AfterFlushing(run.EventsFile, $"\"{FlowEvent.KindOf(FlowChangeKind.SessionEnded)}\"", () =>
+        {
+            pausing = Task.Run(() => Service(repository.Harness, runner, fileSystem: pauses).PauseAsync(repository.Path, "r1", all: false, json: false, Token));
+            pauses.Written(run.StopFile).WaitAsync(Bound, Token).GetAwaiter().GetResult();
+        });
+
+        // A stop asked while the first step is held, which the poller's next tick hands to the engine: the session ends stopped.
+        var stopping = Service(repository.Harness, runner, fileSystem: stops).StopAsync(repository.Path, "r1", now: false, json: false, Token);
+        await stops.Written(run.StopFile).WaitAsync(Bound, Token);
+        clock.Advance(poll);
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var stopped = await stopping.WaitAsync(Bound, Token);
+        var paused = await pausing!.WaitAsync(Bound, Token);
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
+        const string Served = "the pause asked as the session ended was taken, and the session's end had acted on it already: the run ended stopped";
+
+        Assert.Equal((HarnessExit.Cancelled, "stopped"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([Served, .. LeftOf(repository, run), .. RecordLinesOf(run), $"log {run.LogFile("r1")}"], outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Success, "run 'r1' is stopped"), (stopped.ExitCode, stopped.Message));
+        Assert.Equal((HarnessExit.Refused, "run 'r1' is stopped; its engine took the pause and left, so nothing was paused"), (paused.ExitCode, paused.Message));
+        Assert.Equal([$"stop: {run.StopFile}", $"state: {run.FlowFile}", $"report: {run.ReportFile}", $"log {run.LogFile("r1")}"], paused.Details);
+        Assert.Equal(["first"], runner.Started);
+        Assert.Equal(
+            (nameof(FlowRunStatus.Stopped), true, (FlowPauseRecord?)null, (FlowHanded?)null, (FlowActed?)null, (FlowStopFile?)null),
+            (flow.Status, flow.StoppingSince is not null, flow.Pause, flow.Handed, flow.Acted, flow.Closed));
+        Assert.False(File.Exists(run.StopFile));
+    }
+
+    /// <summary>
+    /// What names a run's records to a person names the file each stands in: in a run an earlier release began, the document
+    /// it kept - as a session that never began names them - and the log each is kept in once a change of it is written, as
+    /// the session an answer goes on with names them.
+    /// </summary>
+    [Fact]
+    public async Task ARunAnEarlierReleaseBegan_NamesEachRecordWhereItStands()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        _ = EarlierRelease.KeepWhole(run.QuestionsFile, store.ReadFlowQuestions(run)!);
+        _ = EarlierRelease.KeepWhole(run.UpdatesFile, store.ReadFlowUpdates(run)!);
+        _ = EarlierRelease.KeepWhole(run.PreExistingIssuesFile, store.ReadPreExistingIssues(run)!);
+        _ = EarlierRelease.KeepWhole(run.AffectedTestsFile, store.ReadAffectedTests(run, SpeltRun.ItemsOf(null, FlowInstanceTree.Of(null)))!);
+        _ = EarlierRelease.KeepWhole(run.FoldsFile, new FlowFoldLedgerFile(1, "r1", []));
+
+        // The session's start meets a place, its key slot's read, so no record of the run is changed.
+        var slot = Path.Combine(repository.Path, DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative);
+        var slotFile = Path.Combine(slot, "keys.env");
+        Directory.CreateDirectory(slot);
+        File.WriteAllText(slotFile, "ANTHROPIC_API_KEY=a-test-value\n");
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        _ = files.Untold(slotFile);
+        var refusing = Service(
+            repository.Harness,
+            runner,
+            fileSystem: files,
+            keyStore: new DssHarness.Core.Secrets.AgentKeyStore(files, repository.Harness.FilePermissions, repository.Harness.Platform));
+        var refused = await refusing.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(
+            [
+                $"questions: {Earlier("questions")}",
+                $"updates: {Earlier("updates")}",
+                $"issues: {Earlier("pre-existing-issues")}",
+                $"affectedTests: {Earlier("affected-tests")}",
+                $"folds: {Earlier("folds")}",
+            ],
+            Logged(refused));
+
+        // The answer is a change of the questions, so they stand in their log; every record is named where it is found.
+        var answered = await Service(repository.Harness, runner).AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var named = Logged(answered);
+
+        Assert.Equal(HarnessExit.Success, answered.ExitCode);
+        Assert.Equal($"questions: {run.QuestionsFile}", named[0]);
+        Assert.Equal(5, named.Count);
+        Assert.All(named, line => Assert.True(File.Exists(line[(line.IndexOf(": ", StringComparison.Ordinal) + 2)..]), line));
+
+        string Earlier(string record) => Path.Combine(run.Directory, $"{record}.json");
+
+        static List<string> Logged(CommandOutcome outcome)
+        {
+            string[] kept = ["questions: ", "updates: ", "issues: ", "affectedTests: ", "folds: "];
+
+            return [.. (outcome.Details ?? []).Where(line => kept.Any(what => line.StartsWith(what, StringComparison.Ordinal)))];
+        }
+    }
+
+    /// <summary>A run whose one step is held, so what is asked as it runs comes after the poller's one read, and its end is done.</summary>
+    private const string HeldAsItsLast = """
+        name: flow
+        steps:
+          - name: first
+            type: orient
+        """;
+
     /// <summary>What a session says of a pause asked as it ended where the engine holds a stop in its place.</summary>
     private const string ReplacedByTheStop = "a pause asked as the session ended was handed to the engine, and a stop asked of it replaces it: the session the run is driven on with takes the stop as it begins";
 
     /// <summary>Every line a session said of a pause or a stop asked as it ended, in order.</summary>
     private static IEnumerable<string> AsksSaid(CommandOutcome outcome)
         => (outcome.Details ?? []).Where(line => line.StartsWith("a pause asked as the session ended", StringComparison.Ordinal) || line.StartsWith("a stop asked as the session ended", StringComparison.Ordinal));
+
+    /// <summary>The lines a session's answer names a run's records in, in their order: a run with no remote workflows, its inbox unnamed.</summary>
+    private static string[] RecordLinesOf(OrchestratorLayout run)
+        =>
+        [
+            $"run: {run.Directory}",
+            $"state: {run.FlowFile}",
+            $"steps: {run.StepsFile}",
+            $"status: {run.WorkflowStatusFile}",
+            $"plan: {run.WorkflowPlanFile}",
+            $"questions: {run.QuestionsFile}",
+            $"updates: {run.UpdatesFile}",
+            $"issues: {run.PreExistingIssuesFile}",
+            $"affectedTests: {run.AffectedTestsFile}",
+            $"definition: {run.DefinitionFile}",
+            $"events: {run.EventsFile}",
+            $"report: {run.ReportFile}",
+            $"reportJson: {run.ReportJsonFile}",
+            $"folds: {run.FoldsFile}",
+        ];
+
+    /// <summary>
+    /// What a session that ended in order leaves for a person, as its report says it and its answer says it before the
+    /// records: read from the run's records by the report's own owner, as no engine running it would say it.
+    /// </summary>
+    private static IReadOnlyList<string> LeftOf(Repository repository, OrchestratorLayout run)
+    {
+        var store = repository.Harness.OrchestrationStore;
+        return FlowReports.LeftForAPerson(run, store.ReadFlow(run)!, store.ReadFlowQuestions(run), FlowEngineState.NoEngine, store.ReadFlowUpdates(run));
+    }
 
     /// <summary>A run whose first step is held, so what is asked as it runs comes after the poller's one read, then its question.</summary>
     private const string HeldBeforeItsQuestion = """
@@ -5704,17 +17001,35 @@ public sealed class FlowServiceTests
     /// that read, while its first step is held: <paramref name="answer"/> to q1 where one is given, then the stop or the pause
     /// through <paramref name="command"/>, its file written before the step is let go and the session goes on to its end.
     /// </summary>
+    /// <param name="repository">The repository the run is made in.</param>
+    /// <param name="runner">The runner whose first step is held.</param>
+    /// <param name="command">The command that asks: <c>stop-orchestrator</c> or <c>pause-orchestrator</c>.</param>
+    /// <param name="answer">The answer to q1 handed over first; none where null.</param>
+    /// <param name="arranged">What the row arranges of the engine's files once the file is written, before the step is let go; nothing where null.</param>
+    /// <param name="clock">
+    /// The engine's clock, stepped two seconds once the file is written, so a time the session's last poll stamps falls in
+    /// another second than the run's claim; the system's where null.
+    /// </param>
+    /// <param name="held">What the row reads while the session holds the run, its first step held; nothing where null.</param>
     /// <returns>What the session answered, and what the command that asked answered.</returns>
-    private static async Task<(CommandOutcome Outcome, CommandOutcome Asked)> AskedAsTheSessionEndsAsync(Repository repository, SteppedRunner runner, string command, string? answer)
+    private static async Task<(CommandOutcome Outcome, CommandOutcome Asked)> AskedAsTheSessionEndsAsync(
+        Repository repository,
+        SteppedRunner runner,
+        string command,
+        string? answer,
+        Action<Signalling, OrchestratorLayout>? arranged = null,
+        SteppingClock? clock = null,
+        Action? held = null)
     {
         var files = new Signalling(repository.Harness.FileSystem);
-        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+        var service = Service(repository.Harness, runner, clock: clock, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
         var run = RunOf(repository);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         runner.Holds("first", release.Task);
 
         var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
         await runner.WaitStartedAsync("first");
+        held?.Invoke();
 
         if (answer is not null)
         {
@@ -5726,6 +17041,8 @@ public sealed class FlowServiceTests
             ? service.StopAsync(repository.Path, "r1", now: false, json: false, Token)
             : service.PauseAsync(repository.Path, "r1", all: false, json: false, Token);
         await written.WaitAsync(Bound, Token);
+        arranged?.Invoke(files, run);
+        clock?.Step(TimeSpan.FromSeconds(2));
         _ = release.TrySetResult();
 
         var outcome = await driving.WaitAsync(Bound, Token);
@@ -5788,7 +17105,7 @@ public sealed class FlowServiceTests
         repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow));
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, resumed.ExitCode);
         Assert.Contains("the answer 'go' handed over for question 'q9' was not taken: 'q9' is not a question this run leaves open", resumed.Details ?? []);
@@ -5816,7 +17133,7 @@ public sealed class FlowServiceTests
         var run = RunOf(repository);
 
         await runner.WaitStartedAsync("slow");
-        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "not an inbox");
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "not an inbox", TestContext.Current.CancellationToken);
 
         await warned.First.WaitAsync(Bound, Token);
         File.Delete(run.InboxFile);
@@ -5826,12 +17143,17 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.Success, paused.ExitCode);
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
-        Assert.StartsWith("what was asked of the engine of run 'r1' could not be read: ", Assert.Single(warned.Warnings), StringComparison.Ordinal);
+        Assert.StartsWith("what was handed to the engine of run 'r1' could not be taken: ", Assert.Single(warned.Warnings), StringComparison.Ordinal);
     }
 
-    /// <summary>A defect the poller meets is said, and the run is asked to pause: it is never left with nobody reading what is asked of it.</summary>
+    /// <summary>
+    /// A defect the poller meets is said, and the run is asked to pause by the poller's own pause: it is never left with
+    /// nobody reading what is asked of it. The session then ends by the defect as a defect does - raised, in its own code
+    /// and words in the run's log, its trace from where the poller met it kept - never as the 130 a person's pause ends it
+    /// with.
+    /// </summary>
     [Fact]
-    public async Task ADefectThePollerMeets_IsSaid_AndTheRunIsAskedToPause()
+    public async Task ADefectThePollerMeets_IsSaid_AndTheRunIsAskedToPause_TheSessionEndingByIt()
     {
         var (repository, runner) = await RepositoryAsync(Waiting);
         using var disposed = repository;
@@ -5847,7 +17169,1514 @@ public sealed class FlowServiceTests
 
         await runner.WaitStartedAsync("slow");
         files.Breaks(run.InboxFile);
-        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}");
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        files.Mends(run.InboxFile);
+        _ = release.TrySetResult();
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => driving.WaitAsync(Bound, Token));
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal("the disk said something no one expected.", raised.Message);
+        Assert.Contains($"{nameof(FlowService)}.PollAsync(", raised.StackTrace, StringComparison.Ordinal);
+        Assert.Equal(
+            (HarnessExit.InternalError, $"the session ended by a defect: {ReportText.Sentence(raised.Message)}"),
+            ((int?)logged["exitCode"], (string?)logged["message"]));
+        Assert.Equal(FlowPauseRequest.Poller, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause!.Cause);
+        Assert.Equal(
+            "the engine of run 'r1' can no longer read what is asked of it (InvalidOperationException: the disk said something no one expected); the run is asked to pause",
+            Assert.Single(warned.Warnings));
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past that the poller meets is said, and pauses the run, resumable; the session ends 13
+    /// naming the place - never 130, which says a pause or a stop was asked of the run.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceThePollerMeets_PausesTheRun_AndTheSessionEnds13NamingIt()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = files.Untold(run.InboxFile);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        files.Mends(run.InboxFile);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, HarnessExit.Cancelled, untold, byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(FlowPauseRequest.Poller, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause!.Cause);
+        Assert.Equal(
+            $"the engine of run 'r1' can no longer read what is asked of it: {untold.Message.TrimEnd('.')}; the run is asked to pause",
+            Assert.Single(warned.Warnings));
+    }
+
+    /// <summary>
+    /// A refusal carrying a place that the poller meets - a reader that words the place in its own refusal - pauses the run
+    /// by the poller's own pause and ends the session 13 in its words, as the place itself does: never taken for what could
+    /// not be read and read again at the next poll, the run left with nobody able to read what is asked of it.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalCarryingAPlaceThePollerMeets_PausesTheRun_AndTheSessionEnds13InItsWords()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var carried = files.RaisesOnRead(run.InboxFile, KnownCauses.Refusal(new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why)));
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        files.Mends(run.InboxFile);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, HarnessExit.Cancelled, carried, byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(FlowPauseRequest.Poller, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause!.Cause);
+        Assert.Equal(
+            $"the engine of run 'r1' can no longer read what is asked of it: {carried.Message.TrimEnd('.')}; the run is asked to pause",
+            Assert.Single(warned.Warnings));
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past that the poller met, where the session itself then fails, is raised beside that
+    /// failure - a defect as it is, saying both - never dropped with the poller.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceThePollerMeets_WhereTheSessionItselfFails_IsRaisedBesideTheFailure_NeitherHidden()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = files.Untold(run.InboxFile);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        var broke = files.BreaksWrites(run.FlowFile);
+        files.Mends(run.InboxFile);
+        _ = release.TrySetResult();
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => driving.WaitAsync(Bound, Token));
+
+        Assert.Equal<Exception>([broke, untold], both.InnerExceptions);
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past met again as the session ends - its last poll reading what is asked of the engine -
+    /// is said beside the session's end, which stands: its report written with the place after its summary, ending 13 -
+    /// never thrown past the session's answer.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceTheLastPollMeets_IsSaidBesideTheSessionsEnd_ItsReportKept()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = files.Untold(run.InboxFile);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var session = JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!;
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, HarnessExit.Cancelled, untold, byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.Refused, session["exitCode"]!.GetValue<int>());
+        Assert.Equal(FlowPauseRequest.Poller, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause!.Cause);
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past that ends the session where it stood - here a record of the session's own the loop
+    /// writes - is answered as what it means, 13 naming the place, as every end of the session that is no defect is: never
+    /// raised past what the session says of what was handed to it and of its records, and the run's log keeps the
+    /// answer's line, never a defect's.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceThatEndsTheSessionWhereItStood_IsAnsweredAsWhatItMeans_NeverADefect()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.FlowFile, untold);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+    }
+
+    /// <summary>
+    /// A failure of a file that ends the session where it stood - a full disk as the run's state is written - is no defect
+    /// of the tool's: it is answered in its own code (16) and words, the run's records named, and the run's log keeps that
+    /// answer - never "the session ended by a defect", never raised. Red where the session's end is read by its type alone
+    /// (FlowService.SessionHeldAsync, KnownCauses.MeaningAmong).
+    /// </summary>
+    [Fact]
+    public async Task AFileFailureThatEndsTheSession_IsAnsweredInItsOwnCode_NeverLoggedAsADefect()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        files.BreaksNextWrite(run.FlowFile, new IOException("There is not enough space on the disk."));
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal((HarnessExit.FileFailed, "There is not enough space on the disk."), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((HarnessExit.FileFailed, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+    }
+
+    /// <summary>
+    /// A stop raised together with a failure of a file inside the session - the run's state written as the stop came - ends
+    /// the session as every stop does, raised as it came: read as what it began as, never answered as an end of the session's
+    /// in the words of the type the two were raised as. Red where the session's catches read the stop by its type
+    /// (FlowService.SessionHeldAsync).
+    /// </summary>
+    [Fact]
+    public async Task AStopRaisedBesideAFileFailureInTheSession_EndsItAsAStopDoes()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        files.BreaksNextWrite(run.FlowFile, KnownCauses.BesideFailure(new OperationCanceledException(new CancellationToken(canceled: true)), new IOException("There is not enough space on the disk.")));
+        _ = release.TrySetResult();
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => driving.WaitAsync(Bound, Token));
+        var logged = File.Exists(run.LogFile("r1")) ? File.ReadAllLines(run.LogFile("r1")) : [];
+
+        Assert.True(KnownCauses.Stopped(raised));
+        Assert.DoesNotContain(logged, line => line.Contains("the session ended by a defect", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A stop raised together with a defect inside the session - the run's state written as the stop came, its writer broken -
+    /// stays the defect it is: the session's defect line in the run's log, raised with the stop kept beside it, never let
+    /// past the session's defect catch as a stop alone would be. Red where that catch reads a stop among what was raised as
+    /// the end, whatever came with it (FlowService.SessionHeldAsync).
+    /// </summary>
+    [Fact]
+    public async Task AStopRaisedBesideADefectInTheSession_StaysADefect_ItsLineInTheRunsLog()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        files.BreaksNextWrite(run.FlowFile, KnownCauses.BesideFailure(new OperationCanceledException(new CancellationToken(canceled: true)), new InvalidOperationException("the state's writer broke")));
+        _ = release.TrySetResult();
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => driving.WaitAsync(Bound, Token));
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal((true, true), (KnownCauses.MeaningAmong(raised).Defect, KnownCauses.Stopped(raised)));
+        Assert.Equal(
+            (HarnessExit.InternalError, $"the session ended by a defect: {ReportText.Sentence(raised.Message)}"),
+            ((int?)logged["exitCode"], (string?)logged["message"]));
+    }
+
+    /// <summary>
+    /// A place that ends the session where it stood and stays - every read of the run's state meets it from then on: the
+    /// read the session's last record is written over, which is raised beside the end the place made, the answer's own read
+    /// of it and the run's letting go among them - is answered as what it means all the same: 13 naming it, then what the
+    /// last record's write met, the run's records named, unread, and the answer's line in the run's log - never raised past
+    /// the answer by the read made for it, nor by the letting go, whose place is the one said already.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceThatEndsTheSessionAndStays_IsAnsweredAsWhatItMeans_TheRecordsNamed()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why);
+        UntoldPathException? stays = null;
+        files.BreaksNextWrite(run.FlowFile, untold, () => stays = files.Untold(run.FlowFile));
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.NotNull(stays);
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Beside(untold, stays).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A place the walk could not see past that the run's letting go meets - the session ended in order, its records and
+    /// report written, the run's state a place as its engine's mark is taken back - is said after the session's answer,
+    /// which stands with its own code and words, the run's records named and the answer's line in the run's log saying it
+    /// too: never raised past the answer, the answer and the records it names lost.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheRunsLettingGoMeets_AfterTheSessionEndedInOrder_IsSaidAfterItsAnswer_ItsCodeKept()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        UntoldPathException? untold = null;
+        files.AfterChanging([run.ReportJsonFile], () => untold = files.Untold(run.FlowFile));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.NotNull(untold);
+        var then = outcome.Message.IndexOf(" Then, met beside it: ", StringComparison.Ordinal);
+        Assert.True(then > 0, outcome.Message);
+        Assert.Equal(
+            (FlowExit.Paused, KnownCauses.AfterTheEnd(new CommandOutcome(FlowExit.Paused, outcome.Message[..then]), untold, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((FlowExit.Paused, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
+    }
+
+    /// <summary>The words a command says after its answer where the run's owner could not be removed, for <paramref name="why"/>.</summary>
+    private static string NotLetGo(OrchestratorLayout run, string why)
+        => $"run '{run.Name}' was not let go, its owner '{run.OwnerFile}' left standing - once this process has ended, the next session of the run reclaims it: {why}";
+
+    /// <summary>
+    /// The words a command says after its answer where the run's owner could not be let go for it does not read, for
+    /// <paramref name="why"/>: what holds there and what to do, as the claim refused over it says.
+    /// </summary>
+    private static string LeftUnread(OrchestratorLayout run, string why)
+        => $"run '{run.Name}' was not let go: {OwnerDoesNotRead(run, why)}";
+
+    /// <summary>What holds where the run's owner does not read, and what to do, for <paramref name="why"/>.</summary>
+    private static string OwnerDoesNotRead(OrchestratorLayout run, string why)
+        => $"its owner '{run.OwnerFile}' does not read, and every claim of run '{run.Name}' is refused while it stays so - once the process that wrote it has ended, removing it lets run '{run.Name}' be claimed again: {why}";
+
+    /// <summary>What a read of a run's owner that another process holds is refused with.</summary>
+    private static string OwnerUnread(OrchestratorLayout run)
+        => $"'{run.OwnerFile}', {OrchestrationStore.OwnerKind}, could not be read: {Signalling.Unread}. Nothing was changed.";
+
+    /// <summary>A flow of one step, which ends done.</summary>
+    private const string OneStep = """
+        name: flow
+        steps:
+          - name: one
+            type: orient
+        """;
+
+    /// <summary>
+    /// An owner the run's letting go cannot read - the session ended done, its records and report written - is said after
+    /// the session's answer in a line of its own, in its answer and in the answer's line in the run's log alike: the answer
+    /// stands with its own code and words, the owner left as it is - said with what holds there and what to do, every claim
+    /// refused while it does not read, never that the next claim reclaims it - never answered as the session's end, nor
+    /// raised past it.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerTheRunsLettingGoCannotRead_AfterTheSessionEndedDone_IsSaidAfterItsAnswer_ItsCodeKept()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        files.AfterChanging([run.ReportJsonFile], () => files.Unreadable(run.OwnerFile));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal((HarnessExit.Success, "done"), (outcome.ExitCode, outcome.Message));
+        Assert.Contains(LeftUnread(run, OwnerUnread(run)), outcome.Details ?? []);
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Success, "done"), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.Contains(LeftUnread(run, OwnerUnread(run)), said["details"]!.AsArray().Select(detail => (string?)detail));
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An owner the run's letting go cannot remove - a file another process holds open, the session ended done - is said
+    /// after the session's answer in a line of its own, the owner left standing as an engine gone, which the next claim
+    /// reclaims once this process has ended: the answer stands with its own code and words.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerTheRunsLettingGoCannotRemove_AfterTheSessionEndedDone_IsSaidLeftStanding_ForTheNextClaimToReclaim()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        files.AfterChanging([run.ReportJsonFile], () => files.FailsDeleteOnce(run.OwnerFile));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "done"), (outcome.ExitCode, outcome.Message));
+        Assert.Contains(NotLetGo(run, $"The process cannot access the file '{run.OwnerFile}' because it is being used by another process."), outcome.Details ?? []);
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// A resume whose claim meets an owner that does not read as one - one holding null - is refused (13) with what holds
+    /// there and what to do, as a letting go that leaves such an owner says it: every claim refused while it stays so, and
+    /// removing it once the process that wrote it has ended lets the run be claimed again - never read as no owner, nor
+    /// claimed over.
+    /// </summary>
+    [Fact]
+    public async Task AResumeWhoseClaimMeetsAnOwnerThatDoesNotRead_IsRefusedSayingWhatHoldsAndWhatToDo()
+    {
+        var (repository, runner) = await RepositoryAsync(WaitedAt);
+        using var disposed = repository;
+
+        var service = Service(repository.Harness, runner);
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        File.WriteAllText(run.OwnerFile, "null");
+
+        var outcome = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"run 'r1' was not claimed: {OwnerDoesNotRead(run, $"'{run.OwnerFile}' is {OrchestrationStore.OwnerKind}, and does not read as one: it holds null. Nothing was changed: a record is never guessed at.")}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal("null", File.ReadAllText(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An owner the run's letting go cannot see past - the session ended done, its records and report written - is handed
+    /// back as the place it is and said after the session's answer, which stands, ending 13 - in its answer and the answer's
+    /// line in the run's log alike - never raised past the answer, nor taken for an owner that could not be read.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerTheRunsLettingGoCannotSeePast_AfterTheSessionEndedDone_IsSaidAfterItsAnswer_Ending13()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        UntoldPathException? untold = null;
+        files.AfterChanging([run.ReportJsonFile], () => untold = files.Untold(run.OwnerFile));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.NotNull(untold);
+        Assert.Equal((HarnessExit.Refused, KnownCauses.AfterWhole(CommandOutcome.Ok("done"), untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An owner the run's letting go cannot read, where a place the walk could not see past ended the session where it stood,
+    /// is said after the session's answer in a line of its own: the refusal stands, 13 naming the place, with the run's
+    /// records and its line in the run's log - never raised past it, the answer and its line lost.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerTheRunsLettingGoCannotRead_AfterAPlaceEndedTheSession_IsSaidAfterTheRefusal_WhichStands()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.FlowFile, untold, () => files.Unreadable(run.OwnerFile));
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(untold).Message), (outcome.ExitCode, outcome.Message));
+        Assert.Contains(LeftUnread(run, OwnerUnread(run)), outcome.Details ?? []);
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((HarnessExit.Refused, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An owner the run's letting go cannot read, where a defect raised as the session's report is written ended the session,
+    /// is raised beside the defect, which stays one, both said, and the run's log keeps the line of the session a defect
+    /// ended: the defect never lost to the letting go's refusal, nor its line.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerTheRunsLettingGoCannotRead_AfterADefectEndedTheSession_IsRaisedBesideIt_TheLineWritten()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        var broke = new InvalidOperationException("the disk said something no one expected.");
+        files.BreaksNextWrite(run.ReportJsonFile, broke, () => files.Unreadable(run.OwnerFile));
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Same(broke, both.InnerExceptions[0]);
+        var refused = Assert.IsType<HarnessException>(both.InnerExceptions[1]);
+        Assert.Equal((HarnessExit.FileFailed, LeftUnread(run, OwnerUnread(run))), (refused.ExitCode, refused.Message));
+        Assert.Equal(
+            (HarnessExit.InternalError, $"the session ended by a defect: {ReportText.Sentence(both.Message)}"),
+            ((int?)logged["exitCode"], (string?)logged["message"]));
+    }
+
+    /// <summary>
+    /// A session's report that cannot be written as the session ends in order - a full disk - is the end's last step on its
+    /// way out, never an end of its own nor a defect of the tool's: the session's own end is answered in its words, the
+    /// failure's after them, in the code the end keeps - a session done then the failure's own (16), one paused on a
+    /// question keeping 1, one stopped keeping 130 - the run's records named, and the run's log keeps that answer, never
+    /// "the session ended by a defect". Red where the report's failure is answered in the end's place (FlowService.SessionHeldAsync,
+    /// FlowService.WriteReport), or read by its type alone (KnownCauses.MeaningAmong).
+    /// </summary>
+    /// <param name="end">How the session ends: <c>done</c>, <c>paused</c> on a question, or <c>stopped</c> by a stop asked of the run before it was gone on with.</param>
+    [Theory]
+    [InlineData("done")]
+    [InlineData("paused")]
+    [InlineData("stopped")]
+    public async Task AReportThatCannotBeWrittenAsTheSessionEnds_IsSaidAfterTheEnd_InTheCodeTheEndKeeps(string end)
+    {
+        const string Full = "There is not enough space on the disk.";
+        var (repository, runner) = await RepositoryAsync(end == "done" ? OneStep : HeldBeforeItsQuestion);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+
+        if (end == "stopped")
+        {
+            Assert.Equal(FlowExit.Paused, (await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+            _ = repository.Harness.OrchestrationStore.AskStopFile(run, new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UtcNow)));
+        }
+
+        files.BreaksNextWrite(run.ReportJsonFile, new IOException(Full));
+
+        var outcome = await (end == "stopped"
+            ? service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token)
+            : service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token)).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal(
+            end switch
+            {
+                "done" => (HarnessExit.FileFailed, $"done. Then, met beside it: {Full}"),
+                "paused" => (FlowExit.Paused, $"paused; waiting on q1. Then, met beside it: {Full}"),
+                _ => (HarnessExit.Cancelled, $"stopped. Then, met beside it: {Full}"),
+            },
+            (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"state: {run.FlowFile}", outcome.Details ?? []);
+        Assert.Equal((outcome.ExitCode, outcome.Message), ((int?)said["exitCode"], (string?)said["message"]));
+    }
+
+    /// <summary>
+    /// A report whose markdown cannot be written leaves no machine record of it either: report.md is written first and
+    /// report.json last, so no report.json stands saying the session ended done while the session answers done then failed.
+    /// Red where report.json is written before report.md (FlowReports.Write).
+    /// </summary>
+    [Fact]
+    public async Task AReportWhoseMarkdownCannotBeWritten_LeavesNoMachineRecordOfIt()
+    {
+        const string Full = "There is not enough space on the disk.";
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var run = RunOf(repository);
+        files.BreaksNextWrite(run.ReportFile, new IOException(Full));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.FileFailed, $"done. Then, met beside it: {Full}"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((false, false), (File.Exists(run.ReportFile), File.Exists(run.ReportJsonFile)));
+    }
+
+    /// <summary>
+    /// A command that claims the run as a session lets it go - here, opening the run's event log as the owner's removal
+    /// is done, as the next session's records do - meets the session's records closed: the run is let go only once they
+    /// are, so the next command is never refused for a writer that no longer works on the run.
+    /// </summary>
+    [Fact]
+    public async Task ACommandClaimingTheRunAsItIsLetGo_MeetsTheSessionsRecordsClosed()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files);
+        var run = RunOf(repository);
+        var opened = false;
+        Exception? held = null;
+        files.AfterChanging([run.ReportJsonFile], () => files.AfterChanging([run.OwnerFile], () =>
+        {
+            try
+            {
+                using var events = FlowEventLog.Open(repository.Harness.FileSystem, run.EventsFile, FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile));
+                opened = true;
+            }
+            catch (IOException ex)
+            {
+                held = ex;
+            }
+        }));
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "done"), (outcome.ExitCode, outcome.Message));
+        Assert.Null(held);
+        Assert.True(opened);
+        Assert.False(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// A place the run's letting go met, where the answer that says it then meets a defect - the run's log taking its line
+    /// raises one - is raised beside the defect: the run let go once, what that letting go met kept, never lost to a second
+    /// letting go that finds the run let go already.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheRunsLettingGoMeets_WhereTheAnswerThenMeetsADefect_IsRaisedBesideTheDefect()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        UntoldPathException? untold = null;
+        Exception? broke = null;
+        files.AfterChanging([run.ReportJsonFile], () =>
+        {
+            untold = files.Untold(run.FlowFile);
+            broke = files.BreaksWrites(run.LogFile("r1"));
+        });
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Same(broke, both.InnerExceptions[0]);
+        Assert.Same(untold, KnownCauses.Meaning(both.InnerExceptions[1]).Untold);
+        Assert.False(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// A place the session itself met once its work was whole - its report's write could not see past one - where the
+    /// answer that says it then meets a defect - the run's log taking its line raises one - is raised beside the defect by
+    /// the one owner of how a command leaves its run (<c>FlowRunLeaving.Answer</c>): never lost with the answer that would
+    /// have said it, the run let go.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheSessionMet_WhereItsAnswerThenMeetsADefect_IsRaisedBesideTheDefect()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        var untold = new UntoldPathException(run.ReportJsonFile, run.Directory, UntoldPast.Why);
+        Exception? broke = null;
+        files.BreaksNextWrite(run.ReportJsonFile, untold, () => broke = files.BreaksWrites(run.LogFile("r1")));
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Same(broke, both.InnerExceptions[0]);
+        Assert.Same(untold, KnownCauses.Meaning(both.InnerExceptions[1]).Untold);
+        Assert.False(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// A place the session met once its work was whole, where the run's letting go then meets a defect - its owner's read
+    /// raises one - is raised beside that defect once the answer's line is written: the defect raised once, the session's
+    /// place beside it, never the letting go's defect a second time.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheSessionMet_WhereTheRunsLettingGoThenMeetsADefect_IsRaisedOnceBesideIt_TheLineWritten()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        var untold = new UntoldPathException(run.ReportJsonFile, run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.ReportJsonFile, untold, () => files.Breaks(run.OwnerFile));
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+        files.Mends(run.OwnerFile);
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Equal("the disk said something no one expected.", Assert.IsType<InvalidOperationException>(both.InnerExceptions[0]).Message);
+        Assert.Same(untold, KnownCauses.Meaning(both.InnerExceptions[1]).Untold);
+        Assert.Equal(HarnessExit.Refused, (int?)logged["exitCode"]);
+        Assert.True(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// A failure no place made that the run's letting go let through - the repository's section across its runs could not be
+    /// left, a full disk - is no defect (KnownCauses.MeaningAmong): the session's answer, whole, is said first and the failure
+    /// after it in its own words and code, 16, in the answer and the run's log alike (KnownCauses.MetOnTheWayOut), never
+    /// raised past the answer as a defect of this tool's. Red where the letting go keeps it as a defect (FlowRunLeaving.Go,
+    /// FlowService.Released).
+    /// </summary>
+    [Fact]
+    public async Task AFileFailureTheRunsLettingGoLetThrough_IsSaidAfterTheAnswer_InItsOwnCode_NeverRaisedAsADefect()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var full = new IOException("There is not enough space on the disk.");
+        var sections = new LetGoUnleft(repository.Harness.Output, full);
+        var service = Service(repository.Harness, runner, sections: sections);
+        var run = RunOf(repository);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var said = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+        var expected = KnownCauses.MetOnTheWayOut(CommandOutcome.Ok("done"), full);
+
+        Assert.True(sections.Met, "the run's letting go left the section it entered");
+        Assert.Equal((HarnessExit.FileFailed, expected.Message), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((HarnessExit.FileFailed, expected.Message), ((int?)said["exitCode"], (string?)said["message"]));
+        Assert.False(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// The sections of the run's records as the machine holds them, but the first letting go of a run, whose section raises
+    /// <paramref name="left"/> once its work is done - the section's file could not be let go - as a failure no catch of the
+    /// letting go answers.
+    /// </summary>
+    private sealed class LetGoUnleft(IHarnessOutput output, Exception left) : IRecordSections
+    {
+        private readonly MachineWideSections _machine = new(TestFiles.Here, output);
+
+        /// <summary>Whether a letting go met it.</summary>
+        public bool Met { get; private set; }
+
+        public T Within<T>(string section, Func<T> work, CancellationToken cancellationToken)
+        {
+            var done = _machine.Within(section, work, cancellationToken);
+
+            if (done is FlowRunLet && !Met)
+            {
+                Met = true;
+                throw left;
+            }
+
+            return done;
+        }
+    }
+
+    /// <summary>
+    /// A session a defect ends, whose line the run's log then cannot take for a failure no place made, raises that failure
+    /// beside the defect in words that name the log and the line it kept out: never dropped with the log's own answer,
+    /// which nobody reads where the session raises.
+    /// </summary>
+    [Fact]
+    public async Task ASessionADefectEnds_WhoseLineTheLogCannotTake_RaisesThatBesideTheDefect_NamingTheLog()
+    {
+        var (repository, runner) = await RepositoryAsync(OneStep);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var run = RunOf(repository);
+        var broke = new InvalidOperationException("the disk said something no one expected.");
+        var full = new IOException("the log's disk is full.");
+        files.BreaksNextWrite(run.ReportJsonFile, broke, () => files.BreaksNextWrite(run.LogFile("r1"), full));
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Same(broke, both.InnerExceptions[0]);
+        var unlogged = Assert.IsType<HarnessException>(both.InnerExceptions[1]);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"its log '{run.LogFile("r1")}' could not take the line of the session's defect: {ReportText.Sentence(full.Message)}"),
+            (unlogged.ExitCode, unlogged.Message));
+        Assert.Same(full, unlogged.InnerException);
+        Assert.False(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
+    /// An answer handed over that a session of the run took before the command's claim, where the command's letting go of the
+    /// run meets a place - its own owner, which it could not look at - and the answer that says it then meets a defect - the
+    /// run's log taking its line raises one - is raised beside the defect, as a session's is: the one owner of how a
+    /// command leaves its run keeps the rule for every caller (<c>FlowRunLeaving.Answer</c>), the place never lost.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerASessionTookBeforeTheCommandsClaim_WhoseLettingGoMeetsAPlace_WhereTheAnswerThenMeetsADefect_IsRaisedBesideIt()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var store = repository.Harness.OrchestrationStore;
+        UntoldPathException? untold = null;
+        Exception? broke = null;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+        var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+
+        // The command's next change to the inbox is its emptying of the entry, once it holds the run: the run's owner is a
+        // place from then on, and the run's log takes no line.
+        files.AfterChanging([run.InboxFile], () =>
+        {
+            untold = files.Untold(run.OwnerFile);
+            broke = files.BreaksWrites(run.LogFile("r1"));
+        });
+        engines.LeavesWhenNextAsked(() => AtTheClaim(files, run, () => Engine(
+            store,
+            run,
+            answered: new FlowAnswerRecord("go", DateTimeOffset.UtcNow, By: new FlowAnswerBy("person", FlowService.AnswerCommand, Inbox: entry.Id)))));
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => answering.WaitAsync(Bound, Token));
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Same(broke, both.InnerExceptions[0]);
+        Assert.Same(untold, KnownCauses.Meaning(both.InnerExceptions[1]).Untold);
+        Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// An answer handed over whose engine went having weighed nothing, where reading what the run made of it meets a defect
+    /// once the command holds the run, lets the run go as the defect leaves the command - raised as it came, no owner left:
+    /// the command's whole hold of the run, from its claim on, is the one hold that lets it go (<c>FlowRunLeaving.HoldAsync</c>).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHandedOverWhoseWeighingMeetsADefectOnceTheCommandHoldsTheRun_LetsTheRunGo_TheDefectRaised()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var engines = new Engines(repository.Harness.Identity);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: HandedOverTimings, fileSystem: files, identity: engines);
+        var store = repository.Harness.OrchestrationStore;
+
+        store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+        var answering = service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+
+        await files.Written(run.InboxFile).WaitAsync(Bound, Token);
+
+        // The engine goes having weighed nothing; from the command's claim of the run on, its questions meet a defect.
+        files.AfterChanging([run.OwnerFile], () => files.Breaks(run.QuestionsFile));
+        engines.Alive = false;
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => answering.WaitAsync(Bound, Token));
+
+        Assert.Equal("the disk said something no one expected.", raised.Message);
+        Assert.Empty(runner.Started);
+        Assert.Null(store.ReadOwner(run));
+    }
+
+    /// <summary>
+    /// A place the run's log meets as it takes the line of a session a place ended where it stood is said after the
+    /// answer, which stands with the place that ended it said first, 13: never raised alone, the session's place and
+    /// its answer lost.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheLogMeets_AfterAPlaceEndedTheSession_IsSaidAfterTheAnswer_TheFirstPlaceKept()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, fileSystem: files, log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        await runner.WaitStartedAsync("slow");
+        var untold = new UntoldPathException(run.FlowFile, run.Directory, UntoldPast.Why);
+        var logged = new UntoldPathException(run.LogFile("r1"), run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.FlowFile, untold);
+        files.BreaksNextWrite(run.LogFile("r1"), logged);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.AfterTheEnd(CommandOutcome.Refused(KnownCauses.Refusal(untold).Message), logged, byThePlace: false).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"its log '{run.LogFile("r1")}' could not take this line", outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A place a read-only agent's deletion could not see past once the session ended done is said beside the session's
+    /// end, which stands: the run's --json document, its report and its status are the session's, the place said after its
+    /// summary through the one wording of work done whole and then met by one - in the words of the deletion's answer,
+    /// which say what it did not do and how to finish it - ending 13.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceAReadOnlyAgentsDeletionMeets_AfterTheSessionEndedDone_IsSaidBesideItsEnd_ItsDocumentKept()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, agents: StoppedAtThePlace(untold));
+
+        var ended = await service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(ended.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.Refused, ended.ExitCode);
+        Assert.Equal(HarnessExit.Refused, document["exitCode"]!.GetValue<int>());
+        Assert.Equal(KnownCauses.AfterWhole(CommandOutcome.Ok("done"), DeletionsEnd(untold)).Message, document["summary"]!.GetValue<string>());
+        Assert.Equal("Done", document["status"]!.GetValue<string>());
+        Assert.Equal(HarnessExit.Refused, JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!["exitCode"]!.GetValue<int>());
+    }
+
+    /// <summary>
+    /// A refusal a read-only agent's deletion raises that carries a place the walk could not see past is read for its place
+    /// by the one reader of it, never swallowed as a deleter's throw: the session that ended done ends 13 naming the place
+    /// after its summary.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalCarryingAPlace_AReadOnlyAgentsDeletionRaises_IsSaidBesideTheSessionsEnd_13()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var agents = Substitute.For<IAgentService>();
+        agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<UseCaseResult<AgentVerbFacts>>(KnownCauses.Refusal(untold)));
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, agents: agents);
+
+        var ended = await service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(ended.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.Refused, ended.ExitCode);
+        Assert.Equal(KnownCauses.AfterWhole(CommandOutcome.Ok("done"), KnownCauses.Refusal(untold)).Message, document["summary"]!.GetValue<string>());
+        Assert.Equal("Done", document["status"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A refusal in words of its own that a read-only agent's deletion raises, carrying a place the walk could not see past,
+    /// is kept whole: the session that ended done ends 13, its summary ending with the refusal's own words - what the
+    /// deletion did not do and how to finish it, never the bare place alone - its status and document the session's.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalInWordsOfItsOwn_CarryingAPlace_AReadOnlyAgentsDeletionRaises_IsSaidWholeAfterTheSessionsEnd_13()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        const string Words = "agent 'a1' of 'r1' was not deleted: its tree could not be looked into, so nothing of it was removed; run delete-agent again once this user may look there";
+        var refused = KnownCauses.RefusalOf(KnownCauses.PartWay(untold, HarnessExit.Incomplete).Outcome("stopped part way"), Words);
+        var agents = Substitute.For<IAgentService>();
+        agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<UseCaseResult<AgentVerbFacts>>(refused));
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, agents: agents);
+
+        var ended = await service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(ended.Data))!.AsObject();
+
+        Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (ended.ExitCode, document["exitCode"]!.GetValue<int>()));
+        Assert.Equal(KnownCauses.AfterWhole(CommandOutcome.Ok("done"), refused).Message, document["summary"]!.GetValue<string>());
+        Assert.Contains(Words, document["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("Done", document["status"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// Every place met once the session's work was whole is said after its end, in the order met: a read-only agent's
+    /// deletion's place, then the place the report's own write met - both said, ending 13 - never the report's lost for
+    /// the first.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionsPlace_ThenThePlaceTheReportsWriteMeets_AreBothSaidAfterTheSessionsEnd_InTheOrderMet()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var unwritten = new UntoldPathException(run.ReportJsonFile, run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.ReportJsonFile, unwritten);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, fileSystem: files, agents: StoppedAtThePlace(untold));
+
+        var ended = await service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(ended.Data))!.AsObject();
+
+        Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (ended.ExitCode, document["exitCode"]!.GetValue<int>()));
+        Assert.Equal(
+            KnownCauses.AfterWhole(CommandOutcome.Ok("done"), KnownCauses.Together([DeletionsEnd(untold), unwritten])).Message,
+            document["summary"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A place a read-only agent's deletion could not see past, where a defect is then raised as the session's report is
+    /// written, is raised beside that defect, which stays one, both said: never the defect alone with the place lost, and
+    /// the run's log keeps the line of what is raised, both in it.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceAReadOnlyAgentsDeletionMeets_WhereTheReportsWriteThenFails_IsRaisedBesideTheFailure_BothSaid()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var broke = new InvalidOperationException("the disk said something no one expected.");
+        files.BreaksNextWrite(run.ReportJsonFile, broke);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, fileSystem: files, agents: StoppedAtThePlace(untold));
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+        var logged = File.ReadAllLines(run.LogFile("r1")).Select(line => JsonNode.Parse(line)!).Last();
+
+        Assert.Same(broke, both.InnerExceptions[0]);
+        Assert.Equal((DeletionsEnd(untold).Message, untold), (both.InnerExceptions[1].Message, KnownCauses.Meaning(both.InnerExceptions[1]).Untold));
+        Assert.Equal(
+            (HarnessExit.InternalError, $"the session ended by a defect: {ReportText.Sentence(both.Message)}"),
+            ((int?)logged["exitCode"], (string?)logged["message"]));
+    }
+
+    /// <summary>
+    /// A place the run's log meets as it takes the line of a session a defect ended - a defect raised as its report is
+    /// written, beside a place a read-only agent's deletion met - is raised beside what was raised already: the defect stays
+    /// one, and the place met first is kept, never the log's place alone.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheLogMeets_AfterADefectEndedTheSession_IsRaisedBesideIt_TheDefectAndTheFirstPlaceKept()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var broke = new InvalidOperationException("the disk said something no one expected.");
+        var logged = new UntoldPathException(run.LogFile("r1"), run.Directory, UntoldPast.Why);
+        files.BreaksNextWrite(run.ReportJsonFile, broke);
+        files.BreaksNextWrite(run.LogFile("r1"), logged);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, fileSystem: files, agents: StoppedAtThePlace(untold), log: new OrchestrationLog(files, TimeProvider.System, repository.Harness.Output, repository.Harness.OrchestrationStore));
+
+        var all = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: false, cancellationToken: Token).WaitAsync(Bound, Token));
+
+        Assert.Equal(2, all.InnerExceptions.Count);
+        var first = Assert.IsType<AggregateException>(all.InnerExceptions[0]).InnerExceptions;
+        Assert.Equal(2, first.Count);
+        Assert.Same(broke, first[0]);
+        Assert.Equal((DeletionsEnd(untold).Message, untold), (first[1].Message, KnownCauses.Meaning(first[1]).Untold));
+        Assert.Same(logged, all.InnerExceptions[1]);
+    }
+
+    /// <summary>
+    /// A place a read-only agent's deletion could not see past before the session paused is said beside the session's end,
+    /// and the run is never driven on past it: an answer the last poll takes settles the question for the run's next
+    /// session, and nothing more of the run is started by this one.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceADeletionMet_KeepsTheRunFromBeingDrivenOn_ByAnAnswerTheLastPollTakes()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [plan]
+              - name: after
+                type: orient
+                dependsOn: [holding]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var agents = StoppedAtThePlace(untold);
+
+        // The poller reads once, at the session's start, so the answer is the last poll's to take.
+        runner.OnStart("plan", () =>
+        {
+            repository.Harness.OrchestrationStore.WriteAgent(
+                run,
+                new AgentRecord { Kind = AgentRecord.KindName, Name = "a1", Orchestrator = "r1", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Access = AgentRecord.AccessRead, State = AgentStates.Live });
+            repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow));
+        });
+        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), agents: agents);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        // 13, not the question's 1: the answer taken would have driven the run on, and only the place stopped it.
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, FlowExit.Paused, DeletionsEnd(untold), byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(["plan"], runner.Started);
+    }
+
+    /// <summary>
+    /// A place a read-only agent's deletion could not see past in a session that then failed is said after the failure,
+    /// which keeps its code (20): the session's report, summary and answer are the failure's, the place said after them -
+    /// never 13, which would hide what the run came to behind "the harness could not tell".
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceAReadOnlyAgentsDeletionMeets_WhereTheSessionFailed_IsSaidAfterTheFailure_WhichKeepsItsCode()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: fails
+                type: orient
+                dependsOn: [plan]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var agents = StoppedAtThePlace(untold);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        runner.On("fails", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed));
+        var service = Service(repository.Harness, runner, agents: agents);
+
+        var ended = await service.RunAsync(repository.Path, Workflow, run: null, inputs: [], json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(ended.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.CommandFailed, ended.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, document["exitCode"]!.GetValue<int>());
+        Assert.Equal(AfterTheSessionsEnd(repository, run, HarnessExit.CommandFailed, DeletionsEnd(untold), byThePlace: false).Message, document["summary"]!.GetValue<string>());
+        Assert.Equal("Failed", document["status"]!.GetValue<string>());
+        Assert.Equal(HarnessExit.CommandFailed, JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!["exitCode"]!.GetValue<int>());
+    }
+
+    /// <summary>
+    /// A place a read-only agent's deletion could not see past in a session that then paused on a question nobody answered
+    /// is said after the pause, which keeps its code (1): the question waits for its person as it would have, the place
+    /// said after it.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceAReadOnlyAgentsDeletionMeets_WhereTheSessionPausedOnAQuestion_IsSaidAfterThePause_WhichKeepsItsCode()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [plan]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var untold = ReadingAgentsPlace(run);
+        var agents = StoppedAtThePlace(untold);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        var service = Service(repository.Harness, runner, agents: agents);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(FlowExit.Paused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, FlowExit.Paused, DeletionsEnd(untold), byThePlace: false).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(FlowExit.Paused, JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!["exitCode"]!.GetValue<int>());
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past met as the inbox is emptied of an answer the session's last poll took is said beside
+    /// the session's end - never thrown past its report - and ends it 13: the answer would have driven the run on, and only
+    /// the place stopped it. The report is written, and nothing more of the run is started.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceTheInboxsEmptyingMeets_AfterTheLastPollTookAnAnswer_IsSaidBesideTheSessionsEnd_ItsReportKept()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [plan]
+              - name: after
+                type: orient
+                dependsOn: [holding]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why);
+
+        // The poller reads once, at the session's start, so the answer is the last poll's to take; the inbox's emptying of
+        // it, the first change the session makes to the inbox, meets the place.
+        files.BreaksNextWrite(run.InboxFile, untold);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow)));
+        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, FlowExit.Paused, untold, byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.Refused, JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!["exitCode"]!.GetValue<int>());
+        Assert.Equal(["plan"], runner.Started);
+    }
+
+    /// <summary>
+    /// A refusal carrying a place met as the inbox is emptied of an answer the session's last poll took - a writer that
+    /// words the place in its own refusal - is said beside the session's end and ends it 13, as the place itself does: never
+    /// taken for an emptying that only failed, the run driven on past it.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalCarryingAPlaceTheInboxsEmptyingMeets_AfterTheLastPollTookAnAnswer_EndsTheSession13_AsThePlaceDoes()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [plan]
+              - name: after
+                type: orient
+                dependsOn: [holding]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var carried = KnownCauses.Refusal(new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why));
+
+        files.BreaksNextWrite(run.InboxFile, carried);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow)));
+        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, FlowExit.Paused, carried, byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(["plan"], runner.Started);
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past met as the inbox is emptied of an answer the session's last poll took, where the
+    /// session's end then cannot read the run's state, is said after that refusal, which keeps its own code: the place
+    /// never ended it, and is said all the same.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceTheInboxsEmptyingMeets_WhereTheSessionsEndIsThenRefused_IsSaidAfterTheRefusal_WhichKeepsItsCode()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [plan]
+              - name: after
+                type: orient
+                dependsOn: [holding]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var untold = new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why);
+
+        // The poller reads once, at the session's start, so the answer is the last poll's to take; the inbox's emptying of
+        // it meets the place, and from then on the run's state cannot be read.
+        files.BreaksNextWrite(run.InboxFile, untold, () => files.Unreadable(run.FlowFile));
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow)));
+        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+
+        var ended = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var unread = Assert.Throws<HarnessException>(() => new OrchestrationStore(files, repository.Harness.Output).ReadFlow(run));
+        var said = KnownCauses.AfterTheEnd(new CommandOutcome(unread.ExitCode, unread.Message), untold, byThePlace: false);
+        var document = JsonNode.Parse(Assert.Single(ended.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.FileFailed, unread.ExitCode);
+        Assert.Equal((said.ExitCode, said.Message), (ended.ExitCode, document["summary"]!.GetValue<string>()));
+        Assert.Equal(["plan"], runner.Started);
+    }
+
+    /// <summary>
+    /// A place the session's way out met - a read-only agent's deletion stopped at it - and then one the poller met, which
+    /// paused the run, end the session 13 naming both, in the order met: the poller's pause is kept beside the place met
+    /// before it, so the place ended the session - never the pause's own code - and the poller's place is never dropped
+    /// for the first.
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheWayOutMet_ThenOneThePollerMeetsPausingTheRun_EndsTheSession13NamingBoth()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: slow
+                type: orient
+                dependsOn: [plan]
+              - name: after
+                type: orient
+                dependsOn: [slow]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var deleted = ReadingAgentsPlace(run);
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        runner.Holds("slow", release.Task);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files, agents: StoppedAtThePlace(deleted));
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+
+        // The read-only agent's deletion met its place as plan ended; the poller meets the inbox's while slow runs.
+        await runner.WaitStartedAsync("slow");
+        var polled = files.Untold(run.InboxFile);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        files.Mends(run.InboxFile);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(
+            AfterTheSessionsEnd(repository, run, HarnessExit.Cancelled, KnownCauses.Together([DeletionsEnd(deleted), polled]), byThePlace: true).Message,
+            outcome.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(FlowPauseRequest.Poller, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause!.Cause);
+        Assert.Equal(["plan", "slow"], runner.Started);
+    }
+
+    /// <summary>
+    /// A person's safe pause, handed to the engine before its poller meets a place the walk cannot see past, keeps its 130
+    /// with the place said after it: the pause is the person's - the poller's own pause is a cause of its own - so the
+    /// place never ended the session, and 13 would say it did.
+    /// </summary>
+    [Fact]
+    public async Task APersonsPause_ThenAPlaceThePollerMeets_KeepsThePausesCode_ThePlaceSaidAfterIt()
+    {
+        var (repository, runner) = await RepositoryAsync(Waiting);
+        using var disposed = repository;
+
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files);
+        var store = repository.Harness.OrchestrationStore;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("slow", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+        var run = RunOf(repository);
+
+        // The person's pause is handed on first - the poller takes stop.json as it hands it to the engine - and only then
+        // is the inbox made a place the walk cannot see past.
+        await runner.WaitStartedAsync("slow");
+        var handedOn = files.Deleted(run.StopFile);
+        _ = store.AskStopFile(run, new FlowStopFile(1, Pause: new FlowStopPause(All: false, DateTimeOffset.UtcNow)));
+        await handedOn.WaitAsync(Bound, Token);
+        var untold = files.Untold(run.InboxFile);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
         await warned.First.WaitAsync(Bound, Token);
         files.Mends(run.InboxFile);
@@ -5856,11 +18685,197 @@ public sealed class FlowServiceTests
         var outcome = await driving.WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
-        Assert.Equal("command", repository.Harness.OrchestrationStore.ReadFlow(run)!.Pause!.Cause);
-        Assert.Equal(
-            "the engine of run 'r1' can no longer read what is asked of it (InvalidOperationException: the disk said something no one expected); the run is asked to pause",
-            Assert.Single(warned.Warnings));
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, HarnessExit.Cancelled, untold, byThePlace: false).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal("command", store.ReadSpeltFlow(run)!.Pause!.Cause);
     }
+
+    /// <summary>
+    /// A defect the poller met, pausing the run for it, beside a place the session's way out met - a read-only agent's
+    /// deletion stopped at it - ends the session as a defect does, raised beside the place: the defect stays one, both
+    /// said, never the pause's 130 nor the place alone.
+    /// </summary>
+    [Fact]
+    public async Task ThePollersDefect_BesideAPlaceTheWayOutMet_IsRaisedBesideThePlace_TheDefectKept()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: slow
+                type: orient
+                dependsOn: [plan]
+              - name: after
+                type: orient
+                dependsOn: [slow]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var deleted = ReadingAgentsPlace(run);
+        var warned = new Warned(repository.Harness.Output);
+        var files = new Signalling(repository.Harness.FileSystem);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.OnStart("plan", () => repository.Harness.OrchestrationStore.WriteAgent(run, ReadingAgent()));
+        runner.Holds("slow", release.Task);
+        var service = Service(repository.Harness, runner, output: warned, fileSystem: files, agents: StoppedAtThePlace(deleted));
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+
+        // The read-only agent's deletion met its place as plan ended; the poller meets a defect reading the inbox while
+        // slow runs, and pauses the run for it.
+        await runner.WaitStartedAsync("slow");
+        files.Breaks(run.InboxFile);
+        repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
+
+        await warned.First.WaitAsync(Bound, Token);
+        files.Mends(run.InboxFile);
+        _ = release.TrySetResult();
+
+        var both = await Assert.ThrowsAsync<AggregateException>(() => driving.WaitAsync(Bound, Token));
+
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Equal("the disk said something no one expected.", Assert.IsType<InvalidOperationException>(both.InnerExceptions[0]).Message);
+        Assert.Equal((DeletionsEnd(deleted).Message, deleted), (both.InnerExceptions[1].Message, KnownCauses.Meaning(both.InnerExceptions[1]).Untold));
+        Assert.Equal(FlowPauseRequest.Poller, repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause!.Cause);
+        Assert.Equal(["plan", "slow"], runner.Started);
+    }
+
+    /// <summary>
+    /// An answer the session's last poll took before a place stopped that poll - an amendment beside it, whose record of
+    /// its refusal meets the place - stays counted: it would have driven the run on, and only the place stopped it, so the
+    /// session ends 13 naming the place - never the question's 1, for a question no longer open.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerTheLastPollTook_BeforeAPlaceStoppedThatPoll_EndsTheSession13NamingIt()
+    {
+        var (repository, runner) = await RepositoryAsync(HeldBeforeItsQuestion);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var files = new Signalling(repository.Harness.FileSystem);
+        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+        var untold = new UntoldPathException(run.UpdatesFile, run.Directory, UntoldPast.Why);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Holds("first", release.Task);
+
+        var driving = service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
+
+        // The poller reads once, at the session's start, so the answer and the amendment are the last poll's to take: the
+        // answer first, then the amendment, whose record of its refusal - the workflow takes no amended request - meets
+        // the place.
+        await runner.WaitStartedAsync("first");
+        store.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow));
+        store.AddAmendmentToInbox(run, new FlowInboxAmendment(FlowInboxAmendment.NewId(), "in fact, only the parser", DateTimeOffset.UtcNow, FlowService.AmendCommand));
+        files.BreaksNextWrite(run.UpdatesFile, untold);
+        _ = release.TrySetResult();
+
+        var outcome = await driving.WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, FlowExit.Paused, untold, byThePlace: true).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal("answered", Assert.Single(store.ReadSpeltQuestions(run)!.Questions).State);
+        Assert.Equal(["first"], runner.Started);
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past met by the session's last poll alone - the poller never met it, and nothing was
+    /// taken - is said after the session's end, which keeps its code: the session paused on a question nobody answered (1),
+    /// and the place never ended it.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceTheLastPollAloneMeets_IsSaidAfterTheSessionsEnd_WhichKeepsItsCode()
+    {
+        var (repository, _, runner) = await AmendedAsync("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                agent: planner
+                prompt: update.md
+                outputs: update.json
+              - name: holding
+                type: pause
+                question: what now?
+                options: [stay, go]
+                dependsOn: [plan]
+            """);
+        using var disposed = repository;
+        var run = RunOf(repository);
+        var files = new Signalling(repository.Harness.FileSystem);
+        UntoldPathException? untold = null;
+
+        // The poller reads once, at the session's start; the inbox it would read is written, and made untold, after it.
+        runner.OnStart("plan", () =>
+        {
+            repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow));
+            untold = files.Untold(run.InboxFile);
+        });
+        var service = Service(repository.Harness, runner, timings: new FlowTimings(TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30)), fileSystem: files);
+
+        var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(untold);
+        Assert.Equal(FlowExit.Paused, outcome.ExitCode);
+        Assert.EndsWith(AfterTheSessionsEnd(repository, run, FlowExit.Paused, untold, byThePlace: false).Message, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(FlowExit.Paused, JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!["exitCode"]!.GetValue<int>());
+        Assert.Null(repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!.Pause);
+    }
+
+    /// <summary>
+    /// What the one owner of an end in order beside a place says of this run's session (<see cref="KnownCauses.AfterTheEnd"/>):
+    /// the session's own end - <paramref name="code"/> and the summary its last record keeps - then the place, so a row
+    /// compares with the owner's answer and never spells its wording again.
+    /// </summary>
+    private static CommandOutcome AfterTheSessionsEnd(Repository repository, OrchestratorLayout run, int code, Exception untold, bool byThePlace)
+    {
+        var summary = SpeltRun.ReadEvents(run).Events
+            .Last(read => string.Equals(read.Kind, FlowEvent.KindOf(FlowChangeKind.SessionEnded), StringComparison.Ordinal))
+            .Detail!;
+
+        return KnownCauses.AfterTheEnd(new CommandOutcome(code, summary), untold, byThePlace);
+    }
+
+    /// <summary>A place under a read-only agent's tree that the walk could not see past.</summary>
+    private static UntoldPathException ReadingAgentsPlace(OrchestratorLayout run)
+        => new(Path.Combine(run.Directory, "agents", "a1", "tree", "x"), Path.Combine(run.Directory, "agents", "a1", "tree"), "is a directory this process may not look in");
+
+    /// <summary>An agent service whose every deletion stops part way at <paramref name="untold"/>, carried on its answer.</summary>
+    private static IAgentService StoppedAtThePlace(UntoldPathException untold)
+    {
+        var agents = Substitute.For<IAgentService>();
+        agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(UseCaseResult<AgentVerbFacts>.From(DeletionStoppedAt(untold))));
+        return agents;
+    }
+
+    /// <summary>
+    /// What the deletion of the read-only agent 'a1' answers where its tree's removal stopped part way at
+    /// <paramref name="untold"/>, as the agent service's answers do: what it did not do, the place, and how to finish it.
+    /// </summary>
+    private static CommandOutcome DeletionStoppedAt(UntoldPathException untold)
+    {
+        var partWay = KnownCauses.PartWay(untold, HarnessExit.Incomplete);
+        return partWay.Outcome($"Agent 'a1' of 'r1' is not deleted yet: {ReportText.Sentence(partWay.Why)} Run delete-agent again once that is dealt with.");
+    }
+
+    /// <summary>
+    /// What the engine's deleter raises for a deletion that stopped part way at <paramref name="untold"/>
+    /// (<see cref="DeletionStoppedAt"/>): the answer's code and words, the place carried on, as the one maker of a refusal
+    /// raised for an answer gives it (<see cref="KnownCauses.RefusalOf"/>) - so a row compares with the owner's answer and
+    /// never spells its wording again.
+    /// </summary>
+    private static HarnessException DeletionsEnd(UntoldPathException untold)
+    {
+        var stopped = DeletionStoppedAt(untold);
+        return KnownCauses.RefusalOf(stopped, stopped.Message);
+    }
+
+    /// <summary>The read-only agent 'a1' of run 'r1', live.</summary>
+    private static AgentRecord ReadingAgent()
+        => new() { Kind = AgentRecord.KindName, Name = "a1", Orchestrator = "r1", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Access = AgentRecord.AccessRead, State = AgentStates.Live };
 
     /// <summary>
     /// An answer the loop took stays the poller's until the inbox lets it go: a removal that fails is tried again at the
@@ -5893,7 +18908,7 @@ public sealed class FlowServiceTests
         _ = release.TrySetResult();
 
         var outcome = await driving.WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.DoesNotContain(events, read => read.Kind == "answer");
@@ -5933,7 +18948,7 @@ public sealed class FlowServiceTests
         runner.OnStart("first", () => repository.Harness.OrchestrationStore.AddToInbox(run, new FlowInboxAnswer(FlowInboxAnswer.NewId(), "q1", "go", DateTimeOffset.UtcNow)));
 
         var outcome = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(["first", "after"], runner.Started);
@@ -5974,7 +18989,7 @@ public sealed class FlowServiceTests
         files.FailsDeleteOnce(run.InboxFile);
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, resumed.ExitCode);
         Assert.Equal(["after"], runner.Started);
@@ -6030,7 +19045,7 @@ public sealed class FlowServiceTests
         files.Deletes(run.InboxFile);
 
         var next = await service.AnswerAsync(repository.Path, "r1", "yes", question: "q2", text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, next.ExitCode);
         Assert.Equal(["first", "after"], runner.Started);
@@ -6080,10 +19095,10 @@ public sealed class FlowServiceTests
         _ = await Assert.ThrowsAsync<Crashed>(() => service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token)).WaitAsync(Bound, Token);
 
         Assert.True(File.Exists(run.InboxFile));
-        Assert.Equal("go", Assert.Single(repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!.Of("q1")!.Answers).Answer);
+        Assert.Equal("go", Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Of("q1")!.Answers).Answer);
 
         var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, resumed.ExitCode);
         Assert.Equal(["first", "after"], runner.Started);
@@ -6123,8 +19138,8 @@ public sealed class FlowServiceTests
         repository.Harness.OrchestrationStore.AddToInbox(run, changed);
 
         var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
-        var refused = Assert.Single(repository.Harness.OrchestrationStore.ReadFlowQuestions(run)!.Refused!);
+        var (events, _) = SpeltRun.ReadEvents(run);
+        var refused = Assert.Single(repository.Harness.OrchestrationStore.ReadSpeltQuestions(run)!.Refused!);
         const string Why = "orchestrator 'flow' takes no changed answer: its amend names no changedAnswerMinutes";
 
         Assert.Equal(HarnessExit.Success, answered.ExitCode);
@@ -6193,7 +19208,7 @@ public sealed class FlowServiceTests
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Equal("nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it", refused.Message);
         Assert.Equal(late.Select(answer => answer.Id), store.ReadInbox(run)!.Answers.Select(answer => answer.Id));
-        Assert.Null(store.ReadFlowQuestions(run)!.Refused);
+        Assert.Null(store.ReadSpeltQuestions(run)!.Refused);
         Assert.Equal(
             [
                 $"2 answer(s) handed to this engine were not taken before its session ended; they stay in '{run.InboxFile}', and the next session of the run takes them",
@@ -6202,11 +19217,11 @@ public sealed class FlowServiceTests
             (refused.Details ?? []).Where(line => line.Contains("inbox", StringComparison.Ordinal)));
 
         var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
-        var (events, _) = FlowEventLog.Read(repository.Harness.FileSystem, run.EventsFile);
+        var (events, _) = SpeltRun.ReadEvents(run);
 
         Assert.Equal(HarnessExit.Success, answered.ExitCode);
         Assert.Equal(["after"], runner.Started);
-        Assert.Equal(late.Select(answer => (answer.Id, answer.Question)), store.ReadFlowQuestions(run)!.Refused!.Select(entry => (entry.Inbox, entry.Question)));
+        Assert.Equal(late.Select(answer => (answer.Id, answer.Question)), store.ReadSpeltQuestions(run)!.Refused!.Select(entry => (entry.Inbox, entry.Question)));
         Assert.Equal(
             ["'q8' is not a question this run leaves open", "'q9' is not a question this run leaves open"],
             events.Where(read => read.Kind == "answer").Select(read => read.Detail));
@@ -6268,13 +19283,13 @@ public sealed class FlowServiceTests
             Assert.Equal(FlowHandedOver.Taken, (await offered.WaitAsync(Bound, Token)).How);
         }
 
-        var questions = harness.OrchestrationStore.ReadFlowQuestions(run)!;
+        var questions = harness.OrchestrationStore.ReadSpeltQuestions(run)!;
 
         Assert.Equal("answered", questions.Questions[0].State);
         Assert.Equal("answer-orchestrator", questions.Questions[0].Answers[0].By!.Through);
     }
 
-    /// <summary>list-orchestrator says what the run's own files hold: its definition, its status, its engine, its open question - and with --questions and --steps each question and each step, by its visit and its directory.</summary>
+    /// <summary>list-orchestrator says what the run's own files hold: its definition, its status, its engine, its open question - and with --questions and --steps each question and each step, by its visit and its directory, where an earlier release made it too.</summary>
     [Fact]
     public async Task ListOrchestratorSaysWhatTheRunsOwnFilesHold()
     {
@@ -6300,6 +19315,15 @@ public sealed class FlowServiceTests
         Assert.Contains($"  step holding: paused (visit 1, attempt 1) at '{run.StepDirectory("holding")}'", lines);
         Assert.Contains("  question q1 (pause, open): what now?", lines);
 
+        // A run an earlier release kept lists each step at the directory that release made, under its dotted id.
+        Assert.Equal(1, EarlierRelease.NamesOf072(run));
+
+        var earlier = await repository.Harness.OrchestratorService.ListAsync(repository.Path, "r1", steps: true, questions: false, json: true, Token);
+        var kept = JsonNode.Parse(Assert.Single(earlier.Data))!["orchestrators"]![0]!["run"]!["steps"]![0]!;
+
+        Assert.Equal("holding", kept["instance"]!.GetValue<string>());
+        Assert.Equal(Path.Combine(run.StepsDirectory, "holding"), kept["directory"]!.GetValue<string>());
+
         // An engine recorded whose process has gone is said to be gone.
         repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(repository.Harness.Identity.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
 
@@ -6321,7 +19345,251 @@ public sealed class FlowServiceTests
         Assert.Contains($"  run of 'flow': paused, its engine (process {identity.CurrentId.ToString(CultureInfo.InvariantCulture)}) is stopping", stopping.Details ?? []);
     }
 
-    /// <summary>delete-orchestrator refuses a run a live engine owns, naming its process, pause-orchestrator and stop-orchestrator.</summary>
+    /// <summary>
+    /// A resume of a run release 0.7.2 wrote names the file that holds the run's steps as its facts do: refused before the run
+    /// is turned, that release's one document - though a turn cut off before it left a log there - and, once one has turned it
+    /// (refused then only beside the question its one step waits on), the log.
+    /// </summary>
+    /// <param name="cut">Whether a turn cut off before this one left a log of the steps.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AResumeOfARunRelease072Wrote_NamesTheFileItsFactsSayHoldsItsSteps(bool cut)
+    {
+        var (repository, service, _) = await ServiceAsync("name: flow\nsteps:\n  - name: holding\n    type: pause\n    question: what now?\n    options: [stay, go]\n");
+        using var disposed = repository;
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var run = RunOf(repository);
+        var log = File.ReadAllText(run.StepsFile);
+        var issues = File.ReadAllText(run.PreExistingIssuesFile);
+
+        Assert.Equal(1, EarlierRelease.NamesOf072(run));
+        Assert.False(File.Exists(run.StepsFile));
+
+        if (cut)
+        {
+            File.WriteAllText(run.StepsFile, log);
+        }
+
+        File.Delete(run.PreExistingIssuesFile);
+
+        var refused = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal((HarnessExit.Refused, FlowState.WholeSchema), (refused.ExitCode, repository.Harness.OrchestrationStore.ReadFlowState(run)!.Schema));
+        Assert.Equal([$"steps: {run.FlowFile}"], StepsSaid(refused));
+
+        File.WriteAllText(run.PreExistingIssuesFile, issues);
+
+        var turned = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        // The run's one step waits on its question, so the resume that turned the run is refused beside it - having turned
+        // it, its facts now naming the log.
+        Assert.Equal(
+            (HarnessExit.Refused, "nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it", FlowState.CurrentSchema),
+            (turned.ExitCode, turned.Message, repository.Harness.OrchestrationStore.ReadFlowState(run)!.Schema));
+        Assert.Equal([$"steps: {run.StepsFile}"], StepsSaid(turned));
+
+        static IEnumerable<string> StepsSaid(CommandOutcome outcome)
+            => (outcome.Details ?? []).Where(line => line.StartsWith("steps: ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// list-orchestrator names each step of a run whose records hold keys by its spelling - what runs next and each step, in
+    /// its lines and in its document alike - so what a caller reads there is what every option takes.
+    /// </summary>
+    [Fact]
+    public async Task ListOrchestratorNamesEachStepByItsSpelling_InARunOfKeys()
+    {
+        var (repository, service, _) = await ServiceAsync("name: flow\nsteps:\n  - name: holding\n    type: pause\n    question: what now?\n    options: [stay, go]\n");
+        using var disposed = repository;
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var held = store.ReadSpeltFlow(run)!;
+        FlowStepRecord Left(string instance, bool group) => new(instance, OrchestrationKit.Spelt.PathOf(instance), group, nameof(FlowInstanceState.NotStarted), 1, 1, [], []);
+        var flow = held with { Steps = [.. held.Steps, Left("stage", group: true), Left("stage.after", group: false)], Next = ["stage.after"] };
+        store.WriteFlow(run, SpeltRun.Keyed(flow, flow));
+        Assert.All(store.ReadFlow(run)!.Next, next => Assert.True(FlowInstanceId.IsKey(next), next));
+
+        var listed = await repository.Harness.OrchestratorService.ListAsync(repository.Path, "r1", steps: true, questions: false, json: false, Token);
+        var document = await repository.Harness.OrchestratorService.ListAsync(repository.Path, "r1", steps: true, questions: false, json: true, Token);
+        var said = JsonNode.Parse(Assert.Single(document.Data))!["orchestrators"]![0]!["run"]!;
+
+        Assert.Contains("  runs next: stage.after", listed.Details ?? []);
+        Assert.Equal(["stage.after"], said["next"]!.AsArray().Select(next => next!.GetValue<string>()));
+        Assert.Contains("holding", said["steps"]!.AsArray().Select(step => step!["instance"]!.GetValue<string>()));
+        Assert.DoesNotContain(said["steps"]!.AsArray(), step => FlowInstanceId.IsKey(step!["instance"]!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// A link at an agent's place of a run - or at its agents' directory - is said, never raised, by every reader that only
+    /// names or lists what is kept there: list-orchestrator --steps lists the run, naming the link among its agents and its
+    /// step in that agent as behind the link in the link's words, its directory none, nothing looked at through it; the run's report is answered, the step's
+    /// proof and the agent's closure ledger said unread in the same words, nothing of the other run's read as this run's - its
+    /// ledger, which would count a class this run never reopened, among it; and the keys of the run's status name the step by
+    /// its key, as behind the link, and the handoffs a report names it with, its file none; and a session's end over the
+    /// run, done, says in the link's words that whether the steps kept pages was not looked at, and writes its report, whose
+    /// handoff of the step names no file and why. What was not looked at - a proof, pages - is said so once for the link, its
+    /// steps named, never as there. So it is of a link whose end cannot be told past a place, the place named in the same
+    /// words; and whoever would open what is behind that one is refused, 13, the place carried. Red where any of them asks the
+    /// place as a reader that opens it does (OrchestratorLayout.InstanceDirectory, OrchestratorLayout.AgentPlaceAt) and the
+    /// whole answer is refused 13, where the ledger is read through the link, or where the refusal's words let the place that
+    /// cannot be told through (AgentPlace.ThroughALink).
+    /// </summary>
+    /// <param name="whole">Whether the link stands at the agents' directory, rather than at the agent's in it.</param>
+    /// <param name="untold">Whether where it leads cannot be told past a place.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ALinkAtAnAgentsPlace_IsNamedByTheListingTheReportAndTheKeys_NothingLookedAtThroughIt(bool whole, bool untold = false)
+    {
+        var (repository, service, runner) = await ServiceAsync("name: flow\nsteps:\n  - name: holding\n    type: pause\n    question: what now?\n    options: [stay, go]\n");
+        using var disposed = repository;
+        using var elsewhere = new TempDirectory();
+
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+        var held = store.ReadSpeltFlow(run)!;
+        var tested = new FlowStepRecord("tested", OrchestrationKit.Spelt.PathOf("tested"), false, nameof(FlowInstanceState.Done), 1, 1, [], [], Type: "test", Agent: "a1", Handoff: new FlowHandoffRecord("agent"));
+        var again = new FlowStepRecord("again", OrchestrationKit.Spelt.PathOf("again"), false, nameof(FlowInstanceState.Done), 1, 1, [], [], Type: "test", Agent: "a1");
+        var flow = held with { Steps = [.. held.Steps, tested, again] };
+        store.WriteFlow(run, SpeltRun.Keyed(flow, flow));
+
+        // Where no link stands, a session's report names the handoff's file, and no link.
+        var place = store.ReadFlow(run)!.Steps.Single(each => each.Handoff is not null).Instance;
+        Assert.Equal(
+            new JsonObject { ["instance"] = "tested", ["by"] = "agent", ["file"] = Path.Combine(run.InstanceDirectory(repository.Harness.FileSystem, place, "a1"), OrchestratorLayout.HandoffFileName) }.ToJsonString(),
+            HandedOff(repository.Harness.FileSystem).Document.ToJsonString());
+
+        // Another run's agent, with a closure ledger that counts a class reopened twice and a proof of its own.
+        var theirs = elsewhere.Combine("agents");
+        Directory.CreateDirectory(Path.Combine(theirs, "a1", OrchestratorLayout.StepsDirectoryName));
+        File.WriteAllText(Path.Combine(theirs, "a1", OrchestratorLayout.ClosureLedgerFileName), "{\"schema\":1,\"agent\":\"a1\",\"classes\":[]}");
+        var before = Directory.EnumerateFileSystemEntries(theirs, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+        string link;
+
+        if (whole)
+        {
+            link = run.AgentsDirectory;
+
+            if (Directory.Exists(link))
+            {
+                Directory.Delete(link, recursive: false);
+            }
+
+            TestLinks.DirectoryLink(link, theirs);
+        }
+        else
+        {
+            Directory.CreateDirectory(run.AgentsDirectory);
+            link = run.AgentDirectory("a1");
+            TestLinks.DirectoryLink(link, Path.Combine(theirs, "a1"));
+        }
+
+        try
+        {
+            var harness = repository.Harness;
+            var closed = elsewhere.Combine("closed");
+            IFileSystem files = untold ? new LinkToUntold(harness.FileSystem, link, closed) : harness.FileSystem;
+            var leads = untold ? $"a link, and where it leads cannot be told past '{closed}', which {UntoldPast.Why}" : $"a link to '{files.ResolveLinks(link)}'";
+            var why = $"No agent of 'r1' is reached through a link: '{link}' is {leads}. Nothing was read, "
+                + "written or run through it; remove the link, or put the agent's directory back in its place.";
+            var listing = new OrchestratorService(
+                harness.ContextLoader,
+                harness.GitClient,
+                files,
+                harness.Platform,
+                harness.Output,
+                harness.WorktreeService,
+                harness.HostCopies,
+                new OrchestrationStore(files, harness.Output),
+                harness.OrchestrationLog,
+                harness.ChildSessions,
+                harness.Identity,
+                TimeProvider.System);
+            var over = Service(harness, runner, fileSystem: files);
+
+            // Whoever would open what is behind it is refused, the place it cannot be told past carried.
+            var refused = Assert.Throws<HarnessException>(() => run.AgentPlaceAt(files, "a1"));
+            Assert.Equal((HarnessExit.Refused, why, untold ? closed : null), (refused.ExitCode, refused.Message, refused.Untold?.Place));
+
+            var plain = await listing.ListAsync(repository.Path, null, steps: false, questions: false, json: false, Token);
+            Assert.Equal(HarnessExit.Success, plain.ExitCode);
+            Assert.Contains($"  no agent, nothing looked at: {why}", plain.Details ?? []);
+
+            var listed = await listing.ListAsync(repository.Path, null, steps: true, questions: false, json: false, Token);
+            var document = await listing.ListAsync(repository.Path, null, steps: true, questions: false, json: true, Token);
+            var step = JsonNode.Parse(Assert.Single(document.Data))!["orchestrators"]![0]!["run"]!["steps"]!.AsArray().Single(each => each!["instance"]!.GetValue<string>() == "tested")!;
+
+            Assert.Equal((HarnessExit.Success, HarnessExit.Success), (listed.ExitCode, document.ExitCode));
+            Assert.Contains($"  step tested: done (visit 1, attempt 1), agent a1, nothing looked at: {why}", listed.Details ?? []);
+            Assert.Equal((null, why), (step["directory"]?.GetValue<string>(), step["behind"]!.GetValue<string>()));
+            Assert.Contains($"  no agent, nothing looked at: {why}", listed.Details ?? []);
+            Assert.Equal(
+                [(link, why)],
+                JsonNode.Parse(Assert.Single(document.Data))!["orchestrators"]![0]!["agentLinks"]!.AsArray().Select(each => (each!["path"]!.GetValue<string>(), each["why"]!.GetValue<string>())));
+
+            var report = await over.ReadReportAsync(repository.Path, "r1", json: true, cancellationToken: Token);
+            var notes = JsonNode.Parse(Assert.Single(report.Data))!["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()).ToList();
+
+            Assert.Equal(HarnessExit.Success, report.ExitCode);
+            Assert.Equal(
+                [$"whether 'tested', 'again' kept a {OrchestratorLayout.ProofFileName} was not looked at: {why} - so the report says nothing of who broke the red tests of those steps"],
+                notes.Where(note => note.Contains(OrchestratorLayout.ProofFileName, StringComparison.Ordinal)));
+            Assert.Contains($"the closure ledger of agent 'a1' was not read: {why} - so the report's convergence and its reopened-twice signal leave its item out", notes);
+            Assert.Equal(
+                $"{new string(' ', FlowStatus.LabelWidth)}{place} tested (behind a link on the way to its agent's place, nothing looked at)",
+                FlowStatus.Keys(store.ReadFlow(run)!, run, files)[^2]);
+            Assert.Equal([new FlowHandoffNamed(place, "agent", null, "tested", why)], FlowReports.HandoffsOf(files, run, store.ReadFlow(run)!));
+
+            // A session's end over a done run puts away the pages its steps kept: whether those behind the link kept any is not
+            // looked at, said in the link's words, and the end goes on to its report, whose handoff of one says why it names no file.
+            var (said, warned) = (new StringWriter(), new StringWriter());
+            FlowStepGraph.PutAwayRunPages(files, new ConsoleHarnessOutput(said, warned, verbose: false), run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Done) });
+            Assert.Equal(1, warned.ToString().Split("kept pages was not looked at").Length - 1);
+            Assert.Contains($"whether 'tested', 'again' kept pages was not looked at: {why} Any kept there stay in the records.", warned.ToString(), StringComparison.Ordinal);
+
+            var (handoff, text) = HandedOff(files);
+            Assert.Equal(new JsonObject { ["instance"] = "tested", ["by"] = "agent", ["file"] = null, ["behind"] = why }.ToJsonString(), handoff.ToJsonString());
+            Assert.Contains($"- tested, written by the agent: not looked at: {why}", text.Split('\n'));
+
+            foreach (var words in new[] { Prose.Document("README.md"), Prose.Words(DssHarness.Core.Help.HelpTopics.Render(HelpTopicNames.Orchestrators)) })
+            {
+                Assert.Contains(
+                    Prose.Words("where a link stands on the way to an agent's place, that agent's closure ledger, not read, and whether its test steps kept a proof, not looked at"),
+                    words,
+                    StringComparison.Ordinal);
+            }
+
+            Assert.Equal(before, Directory.EnumerateFileSystemEntries(theirs, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray());
+        }
+        finally
+        {
+            TestLinks.RemoveDirectoryLink(link);
+        }
+
+        // The one handoff a session's report holds, as its document says it, with the report's text.
+        (JsonNode Document, string Text) HandedOff(IFileSystem through)
+        {
+            _ = FlowReports.Write(through, new FlowRunReportSource(run, store.ReadFlow(run)!), "done", HarnessExit.Success, DateTimeOffset.UtcNow);
+
+            return (Assert.Single(JsonNode.Parse(File.ReadAllText(run.ReportJsonFile))!["session"]!["handoffs"]!.AsArray())!, File.ReadAllText(run.ReportFile));
+        }
+    }
+
+    /// <summary>
+    /// delete-orchestrator refuses a run a live engine owns, naming its process, pause-orchestrator and stop-orchestrator -
+    /// before it sweeps, so what the run's steps left is neither ended nor said: a step's record a sweep would have said and
+    /// left is not named. Red where the deletion sweeps before that refusal (OrchestratorService.DeleteAsync).
+    /// </summary>
     [Fact]
     public async Task DeleteOrchestratorRefusesARunALiveEngineOwns()
     {
@@ -6333,7 +19601,11 @@ public sealed class FlowServiceTests
 
         var run = RunOf(repository);
         var identity = repository.Harness.Identity;
+        var record = OrchestratorLayout.ChildFile(run.StepDirectory("one"), 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
 
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, kept);
         repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current));
 
         var outcome = await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: false, Token);
@@ -6344,6 +19616,8 @@ public sealed class FlowServiceTests
             + $"'{DssHarness.Core.Hosts.ToolPackage.Command} pause-orchestrator r1' pauses it and '{DssHarness.Core.Hosts.ToolPackage.Command} stop-orchestrator r1' ends it, "
             + "and once the engine is gone the run can be deleted. Nothing was changed.",
             outcome.Message);
+        Assert.DoesNotContain(repository.Harness.StandardError.ToString().Split('\n'), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
     }
 
     /// <summary>A run whose engine died - a crash, stop-orchestrator --now - is deleted with its owner file: an owner whose process has gone owns nothing.</summary>
@@ -6394,6 +19668,32 @@ public sealed class FlowServiceTests
     }
 
     /// <summary>
+    /// A session's claim holds the run to being the one its command read: a run deleted and made again by its name since is
+    /// another, refused in those words, and no owner is written beside it - no session of the one before drives the other.
+    /// </summary>
+    [Fact]
+    public async Task AClaimOfARunMadeAgainSinceItsSessionLooked_IsRefusedAsAnother_WritingNoOwner()
+    {
+        var (repository, service, runner) = await ServiceAsync();
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = repository.Harness.OrchestrationStore.ReadStanding(RunOf(repository))!.Layout;
+        var deleted = await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: true, Token);
+        var sessions = new FlowSessions(repository.Harness.OrchestrationStore, repository.Harness.FileSystem, repository.Harness.Identity, repository.Harness.GitClient, repository.Harness.Platform);
+
+        Assert.Equal(HarnessExit.Success, deleted.ExitCode);
+        repository.Harness.RunStands(RunOf(repository), run.Made!.Value.AddTicks(1));
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => sessions.ClaimAsync(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path), run, () => ChildSweep.None, FlowService.ResumeCommand, Token));
+
+        Assert.Equal((HarnessExit.Refused, OrchestrationReports.AnotherMade("r1")), (refused.ExitCode, refused.Message));
+        Assert.False(File.Exists(run.OwnerFile));
+    }
+
+    /// <summary>
     /// A deletion decides and removes inside the repository's one section, which a session's claim is made in: taken
     /// before the run's own, so no claim can come between the deletion's look at the owner and its removal of the run.
     /// </summary>
@@ -6410,12 +19710,37 @@ public sealed class FlowServiceTests
         var harness = repository.Harness;
         var section = OrchestrationStore.RunsSectionFile(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path));
         var removing = new Removing(harness.FileSystem, run.RecordFile, section);
-        var orchestrators = new OrchestratorService(harness.ContextLoader, harness.GitClient, removing, harness.Platform, harness.Output, harness.WorktreeService, harness.OrchestrationStore, harness.OrchestrationLog, harness.ChildSessions, harness.Identity, TimeProvider.System);
+        var orchestrators = new OrchestratorService(harness.ContextLoader, harness.GitClient, removing, harness.Platform, harness.Output, harness.WorktreeService, harness.HostCopies, harness.OrchestrationStore, harness.OrchestrationLog, harness.ChildSessions, harness.Identity, TimeProvider.System);
 
         var deleted = await orchestrators.DeleteAsync(repository.Path, "r1", deleteEvidence: true, Token);
 
         Assert.Equal(HarnessExit.Success, deleted.ExitCode);
         Assert.True(removing.SectionHeld);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="section"/> is held as this asks, without waiting - from a thread of its own, never the
+    /// caller's, for a machine-wide section is the thread's that took it, taken again freely: held, a reader working in it
+    /// would wait for its holder to end.
+    /// </summary>
+    /// <param name="section">The section's file.</param>
+    internal static bool HeldElsewhere(string section)
+    {
+        var held = false;
+        var asked = TestThread.Start(() =>
+        {
+            try
+            {
+                _ = MachineWideFile.Update(TestFiles.Here, section, TimeSpan.Zero, () => true);
+            }
+            catch (HarnessException)
+            {
+                held = true;
+            }
+        });
+
+        Assert.True(asked.Join(Bound), "the look at the section ended");
+        return held;
     }
 
     /// <summary>
@@ -6431,25 +19756,59 @@ public sealed class FlowServiceTests
         {
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(record), StringComparison.OrdinalIgnoreCase))
             {
-                var asked = new Thread(() =>
-                {
-                    try
-                    {
-                        _ = MachineWideFile.Update(section, TimeSpan.Zero, () => true);
-                        SectionHeld = false;
-                    }
-                    catch (HarnessException)
-                    {
-                        SectionHeld = true;
-                    }
-                });
-
-                asked.Start();
-                Assert.True(asked.Join(Bound), "the look at the section ended");
+                SectionHeld = HeldElsewhere(section);
             }
 
             base.DeleteFile(path);
         }
+    }
+
+    /// <summary>
+    /// The files a run keeps of its own steps, which --delete-evidence guards, are every file under its steps but those in
+    /// each step's children/ - the records of the sessions and groups its children led, which the sweep reads: a step that
+    /// holds its step.json and a child's record keeps exactly one step file, and delete-orchestrator without the flag is
+    /// refused naming 1; once the step holds only children/ - a record whose owner, this process, runs, which the sweep
+    /// leaves to it and which is not kept - the run keeps none and is deleted without it. The refusal says them as the
+    /// run's own steps and report, never among its agents. Red where the run's steps are counted whole
+    /// (OrchestratorService.StepFiles over the run's steps directory), or said as an agent's of the run's own name
+    /// (OrchestratorService.KeptFiles.Said).
+    /// </summary>
+    [Fact]
+    public async Task ARunsStepFiles_CountNoChildRecord_SoOneBesideItIsNamedAsOne_AndOnlyChildRecordsAreDeletedWithoutTheFlag()
+    {
+        var (repository, runner) = await RepositoryAsync(HoldingFlow);
+        using var disposed = repository;
+
+        Script(runner);
+        _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var step = run.StepDirectory("holding");
+        var stepFile = Path.Combine(step, "step.json");
+
+        if (Directory.Exists(run.StepsDirectory))
+        {
+            Directory.Delete(run.StepsDirectory, recursive: true);
+        }
+
+        File.Delete(run.ReportFile);
+        File.Delete(run.ReportJsonFile);
+        Directory.CreateDirectory(step);
+        File.WriteAllText(stepFile, "{}");
+        repository.Harness.ChildSessions.For(step).Placed(ChildSessionsTests.NoProcess, "its start", TestHost.AssemblyProgram, group: true);
+
+        var refused = await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: false, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"Orchestrator 'r1' was not deleted, because it keeps {ReportText.Counted(1, "step file")} of the run's own steps and report. "
+                + "Copy out what you need, or pass --delete-evidence to delete them with it. Nothing was changed."),
+            (refused.ExitCode, refused.Message));
+
+        File.Delete(stepFile);
+        var deleted = await repository.Harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: false, Token);
+
+        Assert.Equal(HarnessExit.Success, deleted.ExitCode);
+        Assert.False(Directory.Exists(run.Directory));
     }
 
     /// <summary>A run's own steps and report are kept records: deleted only with --delete-evidence, and the owner file beside the directory goes with the run.</summary>
@@ -6495,7 +19854,7 @@ public sealed class FlowServiceTests
 
         Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
 
-        var flow = repository.Harness.OrchestrationStore.ReadFlow(RunOf(repository))!;
+        var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(RunOf(repository))!;
 
         Assert.Equal("Failed", flow.Status);
         Assert.Contains(flow.Steps, step => step.Error!.Contains("no runner serves a step of type 'orient' yet", StringComparison.Ordinal));
@@ -6567,7 +19926,7 @@ public sealed class FlowServiceTests
             Assert.True(child.WaitForExit(Bound), $"the child ended once the run was paused; {Child()}");
 
             var run = RunOf(repository);
-            var flow = repository.Harness.OrchestrationStore.ReadFlow(run)!;
+            var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;
 
             Assert.True(child.ExitCode == HarnessExit.Cancelled, Child());
             Assert.Equal("Paused", flow.Status);
@@ -6673,6 +20032,95 @@ public sealed class FlowServiceTests
     /// <summary>Signals a process on Linux and macOS.</summary>
     [System.Runtime.InteropServices.DllImport("libc")]
     private static extern int kill(int process, int signal);
+
+    /// <summary>
+    /// The real file system and the real sections of the store, where each opening of <see cref="HeldFile"/> to be read inside
+    /// a section is refused, as the system refuses an open another program's hold forbids, a number of times - and none
+    /// outside every section: so a command's reads of the file outside its sections are made as they come, and a wait for
+    /// its holder is the one a section's door makes.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="held">The file held.</param>
+    /// <param name="output">Where a wait to enter a section is told.</param>
+    private sealed class HeldInSections(IFileSystem inner, string held, IHarnessOutput output) : PassThroughFileSystem(inner), IRecordSections
+    {
+        private readonly MachineWideSections _sections = new(TestFiles.Here, output);
+        private int _inside;
+
+        /// <summary>The file held.</summary>
+        public string HeldFile { get; } = held;
+
+        /// <summary>How many openings of it inside a section are refused yet.</summary>
+        public int Refusals { get; set; }
+
+        public T Within<T>(string file, Func<T> work, CancellationToken cancellationToken)
+            => _sections.Within(
+                file,
+                () =>
+                {
+                    _ = Interlocked.Increment(ref _inside);
+
+                    try
+                    {
+                        return work();
+                    }
+                    finally
+                    {
+                        _ = Interlocked.Decrement(ref _inside);
+                    }
+                },
+                cancellationToken);
+
+        public override Stream OpenRead(string path)
+            => Volatile.Read(ref _inside) > 0
+                && string.Equals(Path.GetFullPath(path), Path.GetFullPath(HeldFile), StringComparison.Ordinal)
+                && Refusals > 0
+                && Refusals-- > 0
+                    ? throw HeldReads.Refusal()
+                    : base.OpenRead(path);
+    }
+
+    /// <summary>
+    /// The real file system, but that once <see cref="Hold"/> is called another program holds <paramref name="held"/>: each
+    /// whole write of it waits, as the real wait does, until the holder lets go (<see cref="LetGo"/>), or until the stop it
+    /// was handed comes, which ends the wait as the real one ends it, nothing written (<see cref="Stopped"/>). A wait no one
+    /// ends is given up after a minute, as stopped, so the test fails rather than hangs.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="held">The file held.</param>
+    private sealed class HeldOnceAsked(IFileSystem inner, string held) : PassThroughFileSystem(inner)
+    {
+        private readonly ManualResetEventSlim _letGo = new();
+        private volatile bool _holding;
+
+        /// <summary>Completes once a write of the file has waited on its holder.</summary>
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Whether a wait was ended by the stop it was handed, its write not made.</summary>
+        public bool Stopped { get; private set; }
+
+        /// <summary>Another program takes hold of the file.</summary>
+        public void Hold() => _holding = true;
+
+        /// <summary>The holder lets go of the file.</summary>
+        public void LetGo() => _letGo.Set();
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (_holding && string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.Ordinal))
+            {
+                _ = Waiting.TrySetResult();
+
+                if (WaitHandle.WaitAny([_letGo.WaitHandle, cancellationToken.WaitHandle], TimeSpan.FromMinutes(1)) != 0)
+                {
+                    Stopped = true;
+                    throw StoppedLeavingException.LeftUndone(StoppedWhileHeld.Undone(path), cancellationToken);
+                }
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
 
     /// <summary>A runner whose steps are scripted: one result each, or a task the test holds until it releases it - safe to script from the test while the session runs it.</summary>
     internal sealed class SteppedRunner : IFlowStepRunner
@@ -6793,12 +20241,26 @@ public sealed class FlowServiceTests
             set => _anotherAlive = value;
         }
 
+        /// <summary>
+        /// The process this identity is: this one, by its own id, where none is given; <see cref="Another"/> where a session
+        /// the test drives in this process stands for another process's, whose owner record no other command of the test
+        /// reads as its own.
+        /// </summary>
+        public int? Being { get; init; }
+
         /// <summary>Whether the engine ends in the moment a stop comes to end it: as it is told apart, before it is ended.</summary>
         public bool GoesWhenEnded { get; init; }
 
-        public int CurrentId => real.CurrentId;
+        /// <summary>What happens once, in the moment the engine ends where <see cref="GoesWhenEnded"/> says it does; null where nothing.</summary>
+        public Action? WhenEnded { get; init; }
+
+        private int _ended;
+
+        public int CurrentId => Being ?? real.CurrentId;
 
         public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
 
         public string? Current => real.Current;
 
@@ -6833,9 +20295,65 @@ public sealed class FlowServiceTests
             if (processId == Engine && GoesWhenEnded)
             {
                 _alive = false;
+
+                if (Interlocked.Exchange(ref _ended, 1) == 0)
+                {
+                    WhenEnded?.Invoke();
+                }
             }
 
             return processId is not (Engine or Another) && real.IsSame(processId, stamp);
+        }
+    }
+
+    /// <summary>
+    /// The files as they are, saying at each look the sweep of what a run's steps left makes at <paramref name="steps"/>
+    /// whether <paramref name="asked"/> - a request to the engine - was there then.
+    /// </summary>
+    /// <param name="inner">The files.</param>
+    /// <param name="steps">The run's steps directory, which the sweep looks at first.</param>
+    /// <param name="asked">The request's file.</param>
+    private sealed class SweepLooks(IFileSystem inner, string steps, string asked) : PassThroughFileSystem(inner)
+    {
+        private readonly ConcurrentQueue<bool> _asked = new();
+
+        /// <summary>Whether the request was there at each look of the sweep, in order.</summary>
+        public IReadOnlyList<bool> AskedAtTheSweep => [.. _asked];
+
+        public override bool DirectoryExists(string path)
+        {
+            if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(steps), StringComparison.OrdinalIgnoreCase))
+            {
+                _asked.Enqueue(File.Exists(asked));
+            }
+
+            return base.DirectoryExists(path);
+        }
+    }
+
+    /// <summary>
+    /// The sections of the run's records as the machine holds them, but the one of <paramref name="file"/>, which refuses to
+    /// be entered with what <see cref="Shut"/> holds once it holds one: a section that cannot be entered, on demand.
+    /// </summary>
+    private sealed class ShutSection(string file, IHarnessOutput output) : IRecordSections
+    {
+        private readonly MachineWideSections _machine = new(TestFiles.Here, output);
+
+        /// <summary>What entering the section raises from now on; null while it is entered as the machine's is.</summary>
+        public Exception? Shut { get; set; }
+
+        /// <summary>Whether the section was asked for while it was shut.</summary>
+        public bool Refused { get; private set; }
+
+        public T Within<T>(string section, Func<T> work, CancellationToken cancellationToken)
+        {
+            if (Shut is { } shut && string.Equals(Path.GetFullPath(section), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
+            {
+                Refused = true;
+                throw shut;
+            }
+
+            return _machine.Within(section, work, cancellationToken);
         }
     }
 
@@ -6845,11 +20363,19 @@ public sealed class FlowServiceTests
         private readonly ConcurrentDictionary<string, TaskCompletionSource> _written = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, TaskCompletionSource> _deleted = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _broken = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, UntoldPathException> _untold = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, UntoldPathException> _untoldOnce = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Exception> _raisesOnRead = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _unreadable = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, bool> _unreadableOnce = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Exception> _breaksWrites = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Exception> _breaksNextWrite = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Action> _alongsideTheBreak = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _failsOnce = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _failsAlways = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _endsOnce = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, Action> _afterLooking = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, UntoldPathException> _untoldLooks = new(StringComparer.OrdinalIgnoreCase);
         private readonly Lock _changing = new();
         private (HashSet<string> Paths, Action What)? _afterChanging;
         private readonly Lock _flushing = new();
@@ -6888,7 +20414,11 @@ public sealed class FlowServiceTests
             what?.Invoke();
         }
 
-        public override IAppendFile OpenForAppend(string path) => new Flushing(base.OpenForAppend(path), Path.GetFullPath(path), this);
+        public override IAppendFile OpenForAppend(string path)
+        {
+            ThrowWhereBroken(path);
+            return new Flushing(base.OpenForAppend(path), Path.GetFullPath(path), this);
+        }
 
         /// <summary>The real file, which tells the disk what each flush put on the disk.</summary>
         private sealed class Flushing(IAppendFile file, string path, Signalling disk) : IAppendFile
@@ -6975,7 +20505,62 @@ public sealed class FlowServiceTests
         public void Breaks(string path) => _broken[Path.GetFullPath(path)] = true;
 
         /// <summary>Reads <paramref name="path"/> as it is again.</summary>
-        public void Mends(string path) => _broken.TryRemove(Path.GetFullPath(path), out _);
+        public void Mends(string path)
+        {
+            _ = _broken.TryRemove(Path.GetFullPath(path), out _);
+            _ = _untold.TryRemove(Path.GetFullPath(path), out _);
+            _ = _raisesOnRead.TryRemove(Path.GetFullPath(path), out _);
+        }
+
+        /// <summary>
+        /// Makes every read of <paramref name="path"/> meet a place the walk cannot see past - the directory above it - and
+        /// gives what each raises.
+        /// </summary>
+        public UntoldPathException Untold(string path)
+            => _untold[Path.GetFullPath(path)] = new UntoldPathException(path, Path.GetDirectoryName(Path.GetFullPath(path))!, UntoldPast.Why);
+
+        /// <summary>
+        /// Makes the next read of <paramref name="path"/> alone meet a place the walk cannot see past - as a moment's change
+        /// on the way to it would - every later read reading it as it is, and gives what that read raises.
+        /// </summary>
+        public UntoldPathException UntoldOnce(string path)
+            => _untoldOnce[Path.GetFullPath(path)] = new UntoldPathException(path, Path.GetDirectoryName(Path.GetFullPath(path))!, UntoldPast.Why);
+
+        /// <summary>
+        /// Makes every read of <paramref name="path"/> raise <paramref name="raised"/> - a refusal carrying a place, say, as
+        /// a reader that words the place in its own refusal raises it - until <see cref="Mends"/>, and gives it.
+        /// </summary>
+        public Exception RaisesOnRead(string path, Exception raised) => _raisesOnRead[Path.GetFullPath(path)] = raised;
+
+        /// <summary>Makes every write of <paramref name="path"/> meet a defect, and gives what each raises.</summary>
+        public Exception BreaksWrites(string path)
+            => _breaksWrites[Path.GetFullPath(path)] = new InvalidOperationException("the disk said something no one expected while writing.");
+
+        /// <summary>
+        /// Makes the next write of <paramref name="path"/> - its deletion among them - raise <paramref name="failure"/>, and
+        /// every later one write.
+        /// </summary>
+        public void BreaksNextWrite(string path, Exception failure) => _breaksNextWrite[Path.GetFullPath(path)] = failure;
+
+        /// <summary>
+        /// Makes the next write of <paramref name="path"/> raise <paramref name="failure"/> as <see cref="BreaksNextWrite(string, Exception)"/>
+        /// does, and does <paramref name="alongside"/> once as it fails, before it raises: as another process acting at the
+        /// moment of the failure.
+        /// </summary>
+        public void BreaksNextWrite(string path, Exception failure, Action alongside)
+        {
+            _alongsideTheBreak[Path.GetFullPath(path)] = alongside;
+            BreaksNextWrite(path, failure);
+        }
+
+        /// <summary>Does what <see cref="BreaksNextWrite(string, Exception, Action)"/> asked to do as a write of <paramref name="path"/> fails, where it asked.</summary>
+        private void AlongsideTheBreak(string path)
+        {
+            if (_alongsideTheBreak.TryRemove(Path.GetFullPath(path), out var alongside))
+            {
+                alongside();
+            }
+        }
 
         /// <summary>What a read of a file <see cref="Unreadable"/> made meets, as the system says it.</summary>
         public const string Unread = "The process cannot access the file because it is being used by another process";
@@ -6983,15 +20568,38 @@ public sealed class FlowServiceTests
         /// <summary>Makes every read of <paramref name="path"/> fail as a file another process holds does: a harness's refusal to read the record, never a defect.</summary>
         public void Unreadable(string path) => _unreadable[Path.GetFullPath(path)] = true;
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        /// <summary>Makes the next read of <paramref name="path"/> alone fail as <see cref="Unreadable"/> makes every one fail - a file being replaced - every later read reading it as it is.</summary>
+        public void UnreadableOnce(string path) => _unreadableOnce[Path.GetFullPath(path)] = true;
+
+        /// <summary>Raises what <see cref="BreaksWrites"/> or <see cref="BreaksNextWrite(string, Exception)"/> holds for a write of <paramref name="path"/>, whole or a log's.</summary>
+        private void ThrowWhereBroken(string path)
         {
-            base.WriteAtomic(path, write);
-            _ = Of(_written, path).TrySetResult();
+            if (_breaksWrites.TryGetValue(Path.GetFullPath(path), out var broke) || _breaksNextWrite.TryRemove(Path.GetFullPath(path), out broke))
+            {
+                AlongsideTheBreak(path);
+                throw broke;
+            }
+        }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            ThrowWhereBroken(path);
+
+            // What a test asks to happen after the next change happens before anyone waiting on this write goes on, so a
+            // hook armed once this write is awaited can meet only a later change.
+            base.WriteAtomic(path, write, cancellationToken);
             Changed(path);
+            _ = Of(_written, path).TrySetResult();
         }
 
         public override void DeleteFile(string path)
         {
+            if (_breaksNextWrite.TryRemove(Path.GetFullPath(path), out var broke))
+            {
+                AlongsideTheBreak(path);
+                throw broke;
+            }
+
             if (_failsOnce.TryRemove(Path.GetFullPath(path), out _) || _failsAlways.ContainsKey(Path.GetFullPath(path)))
             {
                 throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.");
@@ -7003,25 +20611,51 @@ public sealed class FlowServiceTests
             }
 
             base.DeleteFile(path);
-            _ = Of(_deleted, path).TrySetResult();
             Changed(path);
+            _ = Of(_deleted, path).TrySetResult();
         }
 
         public override Stream OpenRead(string path)
-            => _broken.ContainsKey(Path.GetFullPath(path)) ? throw new InvalidOperationException("the disk said something no one expected.")
-                : _unreadable.ContainsKey(Path.GetFullPath(path)) ? throw new IOException($"{Unread}.")
+            => _untoldOnce.TryRemove(Path.GetFullPath(path), out var once) ? throw once
+                : _untold.TryGetValue(Path.GetFullPath(path), out var untold) ? throw untold
+                : _raisesOnRead.TryGetValue(Path.GetFullPath(path), out var raised) ? throw raised
+                : _broken.ContainsKey(Path.GetFullPath(path)) ? throw new InvalidOperationException("the disk said something no one expected.")
+                : _unreadable.ContainsKey(Path.GetFullPath(path)) || _unreadableOnce.TryRemove(Path.GetFullPath(path), out _) ? throw new IOException($"{Unread}.")
                 : base.OpenRead(path);
+
+        /// <summary>
+        /// Makes every look at whether <paramref name="path"/> is there meet a place the walk cannot see past - the run's
+        /// directory above it, as a directory this process lost the right to list does - and gives what each raises.
+        /// </summary>
+        public UntoldPathException UntoldLook(string path)
+            => _untoldLooks[Path.GetFullPath(path)] = new UntoldPathException(path, Path.GetDirectoryName(Path.GetFullPath(path))!, UntoldPast.Why);
 
         public override PathKind KindOf(string path)
         {
-            var kind = base.KindOf(path);
+            if (_untoldLooks.TryGetValue(Path.GetFullPath(path), out var untold))
+            {
+                throw untold;
+            }
 
+            var kind = base.KindOf(path);
+            Looked(path);
+            return kind;
+        }
+
+        public override bool DirectoryExists(string path)
+        {
+            var exists = base.DirectoryExists(path);
+            Looked(path);
+            return exists;
+        }
+
+        /// <summary>Does what <see cref="AfterLookingAt"/> asked, where <paramref name="path"/> is the path it names.</summary>
+        private void Looked(string path)
+        {
             if (_afterLooking.TryRemove(Path.GetFullPath(path), out var what))
             {
                 what();
             }
-
-            return kind;
         }
 
         private static TaskCompletionSource Of(ConcurrentDictionary<string, TaskCompletionSource> signals, string path)
@@ -7149,7 +20783,7 @@ public sealed class FlowServiceTests
         var run = RunOf(repository);
         var harness = repository.Harness;
         var guarded = await harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: false, Token);
-        var graph = new DssHarness.Core.Codebase.CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System);
+        var graph = new DssHarness.Core.Codebase.CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System));
         _ = await graph.SyncAsync(new DssHarness.Core.Codebase.CodebaseGraphSync(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path), run, DssHarness.Core.Codebase.CodebaseGraphShape.Default, "worktrees", Rebuild: false, "test"), Token);
         Assert.True(File.Exists(run.GraphManifestFile));
         Assert.NotEmpty(Directory.EnumerateFiles(run.GraphExtractsDirectory, "*", SearchOption.AllDirectories));

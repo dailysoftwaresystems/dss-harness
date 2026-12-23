@@ -4,6 +4,7 @@ using System.Text;
 using AngleSharp.Html;
 using AngleSharp.Html.Parser;
 using AngleSharp.Text;
+using DssHarness.Core.Web.Html;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -21,64 +22,18 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </summary>
 internal sealed class MarkupText
 {
-    /// <summary>The elements no end tag closes, as HTML has them.</summary>
-    private static readonly HashSet<string> Void = new(StringComparer.Ordinal)
-    {
-        "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param", "source",
-        "track", "wbr",
-    };
-
-    /// <summary>The elements whose text is raw, each with how the tokenizer reads it.</summary>
-    private static readonly Dictionary<string, HtmlParseMode> Raw = new(StringComparer.Ordinal)
-    {
-        ["script"] = HtmlParseMode.Script,
-        ["style"] = HtmlParseMode.Rawtext,
-        ["xmp"] = HtmlParseMode.Rawtext,
-        ["iframe"] = HtmlParseMode.Rawtext,
-        ["noembed"] = HtmlParseMode.Rawtext,
-        ["noframes"] = HtmlParseMode.Rawtext,
-        ["textarea"] = HtmlParseMode.RCData,
-        ["title"] = HtmlParseMode.RCData,
-        ["plaintext"] = HtmlParseMode.Plaintext,
-    };
-
     /// <summary>
     /// Whether the tag <paramref name="written"/>, as written, is one no end tag closes where elements are matched as
     /// written - an HTML element's, in its own case: <c>input</c>, and no <c>Input</c> component - the one rule this
     /// reader closes them by, and a Razor file's reader finds where its markup ends by.
     /// </summary>
-    public static bool IsVoid(string written) => Void.Contains(written);
+    public static bool IsVoid(string written) => HtmlElements.IsVoid(written);
 
     /// <summary>
     /// Whether the tag <paramref name="written"/>, as written, is one whose text is raw - an HTML element's, in its own
     /// case: <c>script</c>, and no <c>Title</c> component - its text no markup.
     /// </summary>
-    public static bool IsRaw(string written) => Raw.ContainsKey(written);
-
-    /// <summary>The elements whose start tag closes a paragraph left open, as HTML closes it.</summary>
-    private static readonly HashSet<string> ClosesParagraph = new(StringComparer.Ordinal)
-    {
-        "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure",
-        "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "listing",
-        "search", "section", "summary", "table", "ul", "plaintext", "xmp", "li", "dd", "dt",
-    };
-
-    /// <summary>The elements a paragraph's closing by another start tag looks no further than, as HTML's button scope has them.</summary>
-    private static readonly HashSet<string> ButtonScope = new(StringComparer.Ordinal)
-    {
-        "applet", "caption", "html", "table", "td", "th", "marquee", "object", "template", "button", "svg", "math",
-    };
-
-    /// <summary>The elements an item's closing by the next item stops at, as HTML's special elements are, but those an item may be written in.</summary>
-    private static readonly HashSet<string> Special = new(StringComparer.Ordinal)
-    {
-        "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button", "caption", "center", "col",
-        "colgroup", "details", "dir", "dl", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3",
-        "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img", "input", "keygen", "link", "listing", "main", "marquee",
-        "menu", "meta", "nav", "noembed", "noframes", "noscript", "object", "ol", "param", "plaintext", "pre", "script", "search", "section",
-        "select", "source", "style", "summary", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track",
-        "ul", "wbr", "xmp",
-    };
+    public static bool IsRaw(string written) => HtmlElements.RawText(written) is not null;
 
     /// <summary>The elements a page's head holds, before which no other start tag leaves the head open.</summary>
     private static readonly HashSet<string> HeadContent = new(StringComparer.Ordinal)
@@ -88,8 +43,7 @@ internal sealed class MarkupText
 
     private readonly Counted<MarkupElement> _elements;
     private readonly Counted<(long Start, long End)> _texts;
-    private readonly List<int> _open = [];
-    private readonly Dictionary<string, int> _openNames = new(StringComparer.Ordinal);
+    private readonly OpenElements<int> _open = new();
     private readonly bool _closesAsHtml;
     private readonly Func<string, bool>? _closesSelf;
 
@@ -292,7 +246,7 @@ internal sealed class MarkupText
                         Imply(name, at);
                     }
 
-                    var element = new MarkupElement(Written(at, name), name, at, LineAt(at), _open.Count > 0 ? _open[^1] : -1,
+                    var element = new MarkupElement(Written(at, name), name, at, LineAt(at), _open.Count > 0 ? _open.Top : -1,
                         [.. tag.Attributes.Select(attribute => Attribute(attribute.Name, attribute.Value, attribute.Position.Index))]);
 
                     _elements.Add(element);
@@ -301,21 +255,20 @@ internal sealed class MarkupText
                     // A void element holds nothing - a component's tag is matched as written, so a component named as one,
                     // a Link, an Input, holds what it is written around - and a component's tag closed by /> holds nothing,
                     // as a page's foreign one does, and one the markup's framework closes so where the rest close as HTML.
-                    empty = (_closesAsHtml ? Void.Contains(name) : IsVoid(element.Tag)) || (tag.IsSelfClosing && (!_closesAsHtml || _foreign > 0 || _closesSelf?.Invoke(name) == true));
+                    empty = IsVoid(_closesAsHtml ? name : element.Tag) || (tag.IsSelfClosing && (!_closesAsHtml || _foreign > 0 || _closesSelf?.Invoke(name) == true));
 
                     if (empty)
                     {
                         break;
                     }
 
-                    _open.Add(_elements.Count - 1);
-                    _openNames[name] = _openNames.GetValueOrDefault(name) + 1;
+                    _open.Push(name, HtmlElements.KindsOf(name), _elements.Count - 1);
                     _foreign += name is "svg" or "math" ? 1 : 0;
                     tokenizer.IsAcceptingCharacterData = _foreign > 0;
 
                     // A component's tag is matched as written, so a component named as an element whose text is raw -
                     // a Title, a Textarea - holds markup as any component does.
-                    if (_foreign == 0 && (_closesAsHtml || element.Tag == name) && Raw.TryGetValue(name, out var mode))
+                    if (_foreign == 0 && (_closesAsHtml || element.Tag == name) && HtmlElements.RawText(name) is { } mode)
                     {
                         tokenizer.State = mode;
                         raw = name is "script" or "style";
@@ -329,7 +282,7 @@ internal sealed class MarkupText
                     var name = token.Name;
 
                     // An end tag no open element answers closes nothing.
-                    if (_openNames.GetValueOrDefault(name) == 0)
+                    if (_open.Nearest(name) < 0)
                     {
                         break;
                     }
@@ -368,9 +321,7 @@ internal sealed class MarkupText
     /// <summary>The element open last, closed where <paramref name="at"/> stands: an end tag's, or what closes it in its place.</summary>
     private MarkupElement Pop(long at)
     {
-        var top = _elements[_open[^1]];
-        _open.RemoveAt(_open.Count - 1);
-        _openNames[top.Name]--;
+        var top = _elements[_open.Pop()];
         _foreign -= top.Name is "svg" or "math" && _foreign > 0 ? 1 : 0;
         top.Close = Math.Max(at, top.OpenEnd);
         top.End = top.Close;
@@ -381,7 +332,7 @@ internal sealed class MarkupText
     private void Imply(string name, long at)
     {
         // A head is left at the first thing it does not hold, a body's start tag among them.
-        if (_open.Count > 0 && _elements[_open[^1]].Name == "head" && !HeadContent.Contains(name))
+        if (_open.TopName == "head" && !HeadContent.Contains(name))
         {
             Pop(at);
         }
@@ -421,91 +372,56 @@ internal sealed class MarkupText
                 break;
         }
 
-        if (ClosesParagraph.Contains(name) && IsOpen("p"))
+        // A paragraph left open is closed where no element of its own stands between.
+        if (HtmlElements.ClosesParagraph(name) && _open.Nearest("p") is var paragraph && paragraph > _open.Nearest(HtmlKinds.ButtonScope))
         {
-            for (var index = _open.Count - 1; index >= 0; index--)
-            {
-                var held = _elements[_open[index]].Name;
-
-                if (held == "p")
-                {
-                    PopTo(at, index);
-                    break;
-                }
-
-                if (ButtonScope.Contains(held))
-                {
-                    break;
-                }
-            }
+            PopTo(at, paragraph);
         }
 
         // A heading closes a heading left open.
-        if (name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6" && _open.Count > 0 && _elements[_open[^1]].Name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6")
+        if (name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6" && _open.TopName is "h1" or "h2" or "h3" or "h4" or "h5" or "h6")
         {
             Pop(at);
         }
     }
 
     /// <summary>An item of <paramref name="names"/> left open closed by the next, unless an element of its own stands between.</summary>
-    private void CloseItem(long at, params string[] names)
+    private void CloseItem(long at, params ReadOnlySpan<string> names)
     {
-        if (!IsOpen(names))
+        if (Nearest(names) is var item && item > _open.Nearest(HtmlKinds.ItemBarrier))
         {
-            return;
-        }
-
-        for (var index = _open.Count - 1; index >= 0; index--)
-        {
-            var held = _elements[_open[index]].Name;
-
-            if (names.Contains(held, StringComparer.Ordinal))
-            {
-                PopTo(at, index);
-                return;
-            }
-
-            if (Special.Contains(held) && held is not ("address" or "div" or "p"))
-            {
-                return;
-            }
+            PopTo(at, item);
         }
     }
 
-    /// <summary>Whether an element of one of <paramref name="names"/> is open: what a closing by implication looks for, never walked for where none is.</summary>
-    private bool IsOpen(params string[] names) => names.Any(name => _openNames.GetValueOrDefault(name) > 0);
+    /// <summary>The place of the nearest element open of one of <paramref name="names"/>; -1 where none is.</summary>
+    private int Nearest(params ReadOnlySpan<string> names)
+    {
+        var nearest = -1;
+
+        foreach (var name in names)
+        {
+            nearest = Math.Max(nearest, _open.Nearest(name));
+        }
+
+        return nearest;
+    }
 
     /// <summary>The element open last closed where it is <paramref name="name"/>.</summary>
     private void CloseTop(long at, string name)
     {
-        if (_open.Count > 0 && _elements[_open[^1]].Name == name)
+        if (_open.TopName == name)
         {
             Pop(at);
         }
     }
 
     /// <summary>The nearest element of <paramref name="names"/> open inside the nearest <paramref name="boundary"/>, closed with what it holds.</summary>
-    private void CloseWithin(long at, string boundary, params string[] names)
+    private void CloseWithin(long at, string boundary, params ReadOnlySpan<string> names)
     {
-        if (!IsOpen(names))
+        if (Nearest(names) is var part && part > Math.Max(_open.Nearest(boundary), _open.Nearest(HtmlKinds.TableScope)))
         {
-            return;
-        }
-
-        for (var index = _open.Count - 1; index >= 0; index--)
-        {
-            var held = _elements[_open[index]].Name;
-
-            if (names.Contains(held, StringComparer.Ordinal))
-            {
-                PopTo(at, index);
-                return;
-            }
-
-            if (held == boundary || held is "table" or "template" or "html")
-            {
-                return;
-            }
+            PopTo(at, part);
         }
     }
 

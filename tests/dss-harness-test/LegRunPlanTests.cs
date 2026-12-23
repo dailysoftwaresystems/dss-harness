@@ -80,6 +80,42 @@ public sealed class LegRunPlanTests
     }
 
     /// <summary>
+    /// What of a placed leg's environment is configured is what its host declares under env that the leg holds as declared,
+    /// by its name as declared - never a variable its developer environment sets otherwise, in any letter case, which is
+    /// the machine's - so a leg tool's run in the tree hands a step and a test runner through the commit what the
+    /// configuration wrote, and the machine's as it is. Red where every variable its host declares is read as held as
+    /// declared (LegEnvironment.HeldAsConfigured).
+    /// </summary>
+    [Fact]
+    public void WhatOfAPlacedLegsEnvironmentIsConfigured_IsWhatItsHostDeclares_AndItHoldsAsDeclared()
+    {
+        using var temp = new TempDirectory();
+        var here = Assert.Single(Place(new HarnessLayout(temp.Path, temp.Path), HostId.Local, here: null, namedWorktree: null));
+        var leg = here with
+        {
+            HostSettings = new LocalHostConfig
+            {
+                Env = new EnvironmentVariables { ["HOOK"] = ".harness-config/tools/hook.sh", ["Path"] = "configured", ["KEPT"] = "same" },
+            },
+            DeveloperEnvironment = new EnvironmentVariables { ["PATH"] = "the machine's", ["KEPT"] = "same" },
+        };
+
+        Assert.Equal(
+            [("HOOK", ".harness-config/tools/hook.sh"), ("KEPT", "same")],
+            leg.LegEnvironment.HeldAsConfigured.Select(variable => (variable.Key, variable.Value)));
+
+        // The two layers it is made of, as they were given, and the environment itself the developer environment's over the
+        // host's - its PATH the machine's.
+        Assert.Equal(
+            [("HOOK", ".harness-config/tools/hook.sh"), ("KEPT", "same"), ("Path", "configured")],
+            leg.LegEnvironment.Configured.Select(variable => (variable.Key, variable.Value)).Order());
+        Assert.Equal([("KEPT", "same"), ("PATH", "the machine's")], leg.LegEnvironment.Developer.Select(variable => (variable.Key, variable.Value)).Order());
+        Assert.Equal(
+            [("HOOK", ".harness-config/tools/hook.sh"), ("KEPT", "same"), ("PATH", "the machine's")],
+            leg.LegEnvironment.Whole.Select(variable => (variable.Key, variable.Value)).Order());
+    }
+
+    /// <summary>
     /// A leg that works in a copy of its tree kept in the tree's own .legs on this machine is synced and in a copy, and is
     /// dispatched nowhere: this machine makes its tree, and this machine's own process runs it. The executor is given
     /// its tree's key and its tree's name, as it is a host leg's, and neither for a leg that works in its own tree,
@@ -143,6 +179,64 @@ public sealed class LegRunPlanTests
             refusal.Message,
             StringComparison.Ordinal);
         Assert.EndsWith("Nothing was run. Rename one of the worktrees, or run them separately.", refusal.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Two legs that would build in one directory on one host are refused before either starts, said both - never all, which
+    /// says three or more - and asked to keep one of the group.
+    /// </summary>
+    [Fact]
+    public void TwoLegsThatWouldBuildInOneDirectory_AreRefusedAsBoth()
+    {
+        using var temp = new TempDirectory();
+        var context = new HarnessContext(new HarnessLayout(temp.Path, temp.Path), Config);
+        var report = new HostReport { Host = Pi, Os = "linux", Processor = "x86_64" };
+        var platform = HostDoubles.Platform(PlatformId.Linux);
+
+        LegPlacement Placed(string name)
+            => new(new SelectedLeg(name, new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug" }), report, null);
+
+        var directory = Assert.Single(LegRunPlan.From(context, new LegsReport([Placed("first")], [report], Named: false), platform, out _)).BuildDirectory;
+        var refusal = Assert.Throws<HarnessException>(() => LegRunPlan.From(
+            context,
+            new LegsReport([Placed("first"), Placed("second")], [report], Named: false),
+            platform,
+            out _));
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                $"Selected legs share a build directory: 'first' and 'second' both build in '{directory}' on ssh pi. Nothing was run. "
+                + "Give them different processors, toolchains, build configurations or sanitizers, or select one of each group."),
+            (refusal.ExitCode, refusal.Message));
+    }
+
+    /// <summary>
+    /// Three legs that would build in one directory on one host are refused before any starts, said all three - never
+    /// both - and asked to keep one of the group, never one of a pair.
+    /// </summary>
+    [Fact]
+    public void ThreeLegsThatWouldBuildInOneDirectory_AreRefusedAsAll()
+    {
+        using var temp = new TempDirectory();
+        var context = new HarnessContext(new HarnessLayout(temp.Path, temp.Path), Config);
+        var report = new HostReport { Host = Pi, Os = "linux", Processor = "x86_64" };
+        var platform = HostDoubles.Platform(PlatformId.Linux);
+
+        LegPlacement Placed(string name)
+            => new(new SelectedLeg(name, new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug" }), report, null);
+
+        var directory = Assert.Single(LegRunPlan.From(context, new LegsReport([Placed("first")], [report], Named: false), platform, out _)).BuildDirectory;
+        var refusal = Assert.Throws<HarnessException>(() => LegRunPlan.From(
+            context,
+            new LegsReport([Placed("first"), Placed("second"), Placed("third")], [report], Named: false),
+            platform,
+            out _));
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                $"Selected legs share a build directory: 'first', 'second' and 'third' all build in '{directory}' on ssh pi. Nothing was run. "
+                + "Give them different processors, toolchains, build configurations or sanitizers, or select one of each group."),
+            (refusal.ExitCode, refusal.Message));
     }
 
     /// <summary>
@@ -259,6 +353,40 @@ public sealed class LegRunPlanTests
 
         Assert.False(inPlace.LocalCopy);
         PathAssert.Same(temp.Path, inPlace.HostTreeRoot);
+    }
+
+    /// <summary>
+    /// Where the reserve alone takes a copy past the limit, the refusal names the longest reserve that fits, in words: held
+    /// to the check itself, so what it names is what then passes.
+    /// </summary>
+    [Fact]
+    public void ACopyTheReserveAloneTakesPastTheLimit_IsRefusedNamingTheReserveThatFits()
+    {
+        using var temp = new TempDirectory();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var budget = new PathBudget(new HostPlatform());
+        HarnessConfig Limited(int limit, int? reserve = null) => new()
+        {
+            Worktrees = new WorktreeSettings { PathLimit = limit, PathBudgetReserve = reserve ?? new WorktreeSettings().PathBudgetReserve },
+        };
+
+        IReadOnlyList<PlacedLeg> Placed(HarnessConfig config) => Place(layout, HostId.Local, here: null, namedWorktree: null, key: true, config: config, budget: budget);
+
+        var roomy = Limited(2000);
+        var leg = Assert.Single(Placed(roomy));
+        var needed = CopyPathBudget.Check(budget, roomy.Worktrees, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), roomy.Worktrees.PathBudgetReserve).RequiredLength;
+        var limit = needed - 9;
+        var fits = roomy.Worktrees.PathBudgetReserve - 10;
+
+        var refusal = Assert.Throws<HarnessException>(() => Placed(Limited(limit)));
+
+        Assert.EndsWith(
+            $"or run it with --in-place. {roomy.Worktrees.PathBudgetReserve} of those characters are worktrees.pathBudgetReserve, the longest path a build "
+            + $"makes below its build directory: where no build of yours makes one longer than {fits}, set it to {fits} in config.json, and this fits. "
+            + "Nothing was run.",
+            refusal.Message,
+            StringComparison.Ordinal);
+        Assert.Single(Placed(Limited(limit, fits)));
     }
 
     /// <summary>

@@ -35,11 +35,10 @@ public sealed class ExpectedExceptionMatcherTests
             "System.InvalidOperationException",
             "The operation is invalid.",
             [],
-            [new DssHarness.Core.Results.ExceptionRecord(
-                "System.ArgumentException",
-                "the argument was wrong",
-                [],
-                [new DssHarness.Core.Results.ExceptionRecord("System.Exception", "deepest", [], [])])]);
+            [
+                new DssHarness.Core.Results.ExceptionCause(1, "System.ArgumentException", "the argument was wrong", []),
+                new DssHarness.Core.Results.ExceptionCause(2, "System.Exception", "deepest", []),
+            ]);
 
         Assert.Same(
             entry,
@@ -71,7 +70,7 @@ public sealed class ExpectedExceptionMatcherTests
                 "System.InvalidOperationException",
                 outer,
                 [],
-                [new DssHarness.Core.Results.ExceptionRecord("System.ArgumentException", argument, [], [new DssHarness.Core.Results.ExceptionRecord("System.IO.IOException", deepest, [], [])])]);
+                [new DssHarness.Core.Results.ExceptionCause(1, "System.ArgumentException", argument, []), new DssHarness.Core.Results.ExceptionCause(2, "System.IO.IOException", deepest, [])]);
 
         // The message is the outer exception's, the run's, a deeper cause's or a printed line: no match.
         Assert.Null(Matcher().Find(scope, "linux-arm64-qemu", new RunFailure("InvalidOperationException", "the device was busy", Exception: Wrapped("the device was busy", "bad argument", "io"))));
@@ -97,7 +96,7 @@ public sealed class ExpectedExceptionMatcherTests
             "System.InvalidOperationException",
             "flush failed",
             [],
-            [new DssHarness.Core.Results.ExceptionRecord("System.IO.IOException", "Permission denied", [], [])]);
+            [new DssHarness.Core.Results.ExceptionCause(1, "System.IO.IOException", "Permission denied", [])]);
 
         Assert.Null(Matcher().Find(scope, "linux-arm64-qemu", new RunFailure("InvalidOperationException", "step failed", printed, thrown)));
         Assert.Same(entry, Matcher().Find(scope, "linux-arm64-qemu", new RunFailure("InvalidOperationException", "step failed", printed)));
@@ -159,6 +158,25 @@ public sealed class ExpectedExceptionMatcherTests
         Assert.Same(entry, Matcher().Find(Scope("corpus", ["linux-arm64-qemu"], entry), "linux-arm64-qemu", new RunFailure("IOException", Output: output)));
         Assert.Equal(1, output.Reads);
     }
+
+    /// <summary>
+    /// Each message an entry lists is compiled once for a failure, never again for each line of its output: as many lines
+    /// as a message's pattern is long - none of them holding it, the last matching it - costs steps that grow evenly with
+    /// them (<see cref="LinearWork.Holds"/>), the compile counted by the message it reads. Red where the pattern is compiled
+    /// at each line, a log of thousands of lines compiling it thousands of times.
+    /// </summary>
+    [Fact]
+    public void AMessagesPattern_IsCompiledOnceForAFailure_InWorkLinearInItsOutput()
+        => LinearWork.Holds(
+            size =>
+            {
+                var output = PhaseOutput.Of(string.Concat(Enumerable.Range(0, size).Select(line => $"case {line} ok\n")) + "fopen: " + new string('b', size) + "\n");
+                var entry = Entry(messages: ["^fopen: " + new string('b', size) + "$"]);
+                var scope = Scope("corpus", ["linux-arm64-qemu"], entry);
+
+                return () => Assert.Same(entry, Matcher().Find(scope, "linux-arm64-qemu", new RunFailure("IOException", Output: output)));
+            },
+            size: 200);
 
     [Fact]
     public void Find_ComparesTheTypeCaseIncluded()

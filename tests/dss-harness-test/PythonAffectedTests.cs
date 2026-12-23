@@ -86,9 +86,9 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                Path("schemas/a.json", 5), Path("b/b.json", 6), Path("data", 7, within: "**/c.json"), Path("d", 8, beside: true, within: "**/*.json"),
-                Path("logs", 9, within: "**"), Path("g/g.json", 11), Path("h/h.json", 12), Path(".", 13, beside: true, within: "**/*_test.py"),
-                Path("s", 14, within: "**"), Path("r.json", 15),
+                Path("schemas/a.json", 5, open: true), Path("b/b.json", 6, open: true), Path("data", 7, within: "**/c.json"), Path("d", 8, beside: true, within: "**/*.json"),
+                Path("logs", 9, within: "**"), Path("g/g.json", 11, open: true), Path("h/h.json", 12), Path(".", 13, beside: true, within: "**/*_test.py"),
+                Path("s", 14, within: "**"), Path("r.json", 15, open: true),
             ],
             extract.Paths);
         Assert.Equal(
@@ -98,7 +98,7 @@ public sealed class PythonAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, bool beside = false, string? within = null) => new(names, line) { Node = "python:src.loader.computed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, bool beside = false, string? within = null, bool open = false) => new(names, line) { Node = "python:src.loader.computed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -134,7 +134,7 @@ public sealed class PythonAffectedTests
         Assert.Equal(
             [
                 Path("cases", 7, "**", beside: true), Path("b", 8, "**"), Path("c/c", 9, "**"), Path("fixtures", 10, "**"), Path("sql", 11, "*.sql", beside: true),
-                Path("img", 12, "**/*.*pg"), Path("g", 13, "*.json"), Path("pages", 14, "**/*.yaml"), Path("i", 15, "**/*.md"),
+                Path("img", 12, "**/*.*pg"), Path("g", 13, "*.json"), Path("pages", 14, "**/*.yaml", open: true), Path("i", 15, "**/*.md"),
                 Path(".", 16, "**", beside: true), Path(".", 17, "**", beside: true), Path("j", 19, "**"),
             ],
             extract.Paths);
@@ -142,7 +142,7 @@ public sealed class PythonAffectedTests
             ["cases", "b", "c/c", "fixtures", "sql", "*.sql", "img", "*.[jp]pg", "g/*.json", "/pages/**/*.yaml", "i", "*.md", "j"],
             Joined(extract).Where(literal => literal.Joined).Select(literal => literal.Value));
 
-        static ExtractPath Path(string names, int line, string within, bool beside = false) => new(names, line) { Node = "python:tests.cases.listed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, string within, bool beside = false, bool open = false) => new(names, line) { Node = "python:tests.cases.listed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -169,7 +169,7 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                Path("a", 2, "**/*.json"), Path("b", 3, "**/*%.txt"), Path("c", 4, "**/c.json"), Path("d/{d}.json", 5, null), Path("e", 6, "**/*.json"),
+                Path("a", 2, "**/*.json"), Path("b", 3, "**/*%.txt"), Path("c", 4, "**/c.json"), Path("d/{d}.json", 5, null, open: true), Path("e", 6, "**/*.json"),
                 Path("i", 10, "**/*.json"),
             ],
             extract.Paths);
@@ -180,7 +180,7 @@ public sealed class PythonAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, string? within) => new(names, line) { Node = "python:src.names.named", Within = within };
+        static ExtractPath Path(string names, int line, string? within, bool open = false) => new(names, line) { Node = "python:src.names.named", Within = within, Open = open };
     }
 
     /// <summary>
@@ -213,8 +213,8 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                Path("test_reads", "a.json", 3, beside: true), Path("test_nested.inner", "b.json", 6, beside: true), Path("test_nested.other", "c.json", 8),
-                Path("test_rebound", "d.json", 12), Path("data", "e/e.json", 15, beside: true), Path("helper", "f.json", 17),
+                Path("test_reads", "a.json", 3, beside: true), Path("test_nested.inner", "b.json", 6, beside: true), Path("test_nested.other", "c.json", 8, open: true),
+                Path("test_rebound", "d.json", 12, open: true), Path("data", "e/e.json", 15, beside: true), Path("helper", "f.json", 17, open: true),
             ],
             extract.Paths);
 
@@ -225,9 +225,9 @@ public sealed class PythonAffectedTests
                 return request.path.parent / "g.json"
             """);
 
-        Assert.Equal([new ExtractPath("g.json", 4) { Node = "python:tests.conftest.shared" }], shared.Paths);
+        Assert.Equal([new ExtractPath("g.json", 4) { Node = "python:tests.conftest.shared", Open = true }], shared.Paths);
 
-        static ExtractPath Path(string node, string names, int line, bool beside = false) => new(names, line) { Node = $"python:tests.test_data.{node}", Beside = beside };
+        static ExtractPath Path(string node, string names, int line, bool beside = false, bool open = false) => new(names, line) { Node = $"python:tests.test_data.{node}", Beside = beside, Open = open };
     }
 
     /// <summary>
@@ -446,7 +446,7 @@ public sealed class PythonAffectedTests
     /// A test* name a pytest file's top or a test class binds to a value rather than declares is a test pytest collects -
     /// listed as a function or a method of its name is - that runs what the value is, its code the value's: a call of make
     /// there is the test's. One bound to a value that says nothing of what it runs - an element, an operator's result - is
-    /// marked, for it may run any code of its projects, as is a name of an earlier target list and one given a part of a
+    /// marked, as is a name of an earlier target list and one given a part of a
     /// value not taken apart, whose code another name holds; any other name is no test.
     /// </summary>
     [Fact]
@@ -479,7 +479,7 @@ public sealed class PythonAffectedTests
         Assert.Contains(extract.References, reference => reference.From.Whole() == "python:tests.test_bound.test_b" && reference is { Kind: CodeEdgeKinds.Calls, Name: "make" });
 
         // A name of an earlier target list, and one given a part of a value not taken apart, run what the reader does not tell.
-        Assert.Equal([(7, PythonReading.BoundTest), (9, PythonReading.BoundTest), (10, PythonReading.BoundTest)], extract.Dynamic.Where(mark => mark.ProjectWide).Select(mark => (mark.Line, mark.Kind)));
+        Assert.Equal([(7, PythonReading.BoundTest), (9, PythonReading.BoundTest), (10, PythonReading.BoundTest)], extract.Dynamic.Where(mark => mark.Kind == PythonReading.BoundTest).Select(mark => (mark.Line, mark.Kind)));
     }
 
     /// <summary>
@@ -585,7 +585,7 @@ public sealed class PythonAffectedTests
     /// No runner runs a test class's own tests where it cannot be made - an <c>abc</c> class one of whose own methods is
     /// abstract - nor pytest those of one it alone runs that says <c>__test__ = False</c> or makes itself; what unittest may
     /// run, it runs. A class of a test file that says <c>__test__ = True</c> is a test class whatever its name, as pytest
-    /// collects it, and one of any other file is none. No value is made of an abstract class, whether or not it is one of tests.
+    /// collects it, and one of any other file is none.
     /// </summary>
     [Fact]
     public void ATestClassWhoseOwnTestsNoRunnerRuns_SaysSo()
@@ -662,7 +662,6 @@ public sealed class PythonAffectedTests
             """);
 
         Assert.Equal(["TestAbstract", "TestMeta", "TestOff", "TestMade", "TestNew", "Shared"], extract.Nodes.Where(node => node.RunsNone).Select(node => node.Name));
-        Assert.Equal(["TestAbstract", "TestMeta", "Shared", "Helper"], extract.Nodes.Where(node => node.Unmade).Select(node => node.Name));
         Assert.Equal([("python:tests.test_none.Checks.test_on", "test_on", "pytest", true)], Listed(extract).Where(test => test.Name == "test_on"));
         Assert.True(Node(extract, "python:tests.test_none.Checks").Test);
         Assert.True(Node(extract, "python:tests.test_none.Checks.test_on").Test);
@@ -747,102 +746,6 @@ public sealed class PythonAffectedTests
     }
 
     /// <summary>
-    /// What a decorator hands to code that does not name it is found: by an attribute of a value - one the file binds, a
-    /// parameter, what a from-import takes - and by an expression that is no dotted name called at most once. A name alone,
-    /// called or not, one reached through an imported module, a mock's and a property's own setter hand nothing on, and a
-    /// test, a test class and a fixture are the runner's.
-    /// </summary>
-    [Fact]
-    public void WhatADecoratorHandsOn_IsFound_ToldByItsForm()
-    {
-        var extract = Read("src/app.py", """
-            import click
-            import functools
-            from celery import shared_task
-            from flask import Flask
-            from unittest import mock
-            from unittest.mock import patch
-            from . import registry
-
-            app = Flask(__name__)
-
-            @app.route("/")
-            def index():
-                pass
-
-            @registry.register
-            class View:
-                @app.before_request
-                def checked(self):
-                    pass
-
-                @property
-                def total(self):
-                    pass
-
-                @total.setter
-                def total(self, value):
-                    pass
-
-            @handlers["saved"]
-            def subscripted():
-                pass
-
-            @click.register("a")("b")
-            def called_twice():
-                pass
-
-            @click.command()
-            @functools.lru_cache(8)
-            @shared_task
-            @register("a")
-            def described():
-                pass
-
-            @mock.patch("shop.cart.total")
-            @patch.object(View, "total")
-            def mocked():
-                pass
-
-            def make(click):
-                @click.command()
-                def run():
-                    pass
-                return run
-            """);
-
-        Assert.Equal(["index", "View", "checked", "subscripted", "called_twice", "run"], extract.Nodes.Where(node => node.Found).OrderBy(node => node.Start).Select(node => node.Name));
-
-        var tests = Read("tests/test_app.py", """
-            import pytest
-            from app import app, marks, Base
-
-            @app.case
-            def test_listed():
-                pass
-
-            @app.cached
-            @pytest.fixture
-            def given():
-                pass
-
-            @marks.slow
-            class TestCart:
-                pass
-
-            @marks.slow
-            class Built(Base):
-                pass
-
-            @app.cached
-            def helper():
-                pass
-            """);
-
-        Assert.Equal(["helper"], tests.Nodes.Where(node => node.Found).Select(node => node.Name));
-    }
-
-    /// <summary>
     /// What finds or makes declarations as the code runs is marked so, with the kind of the limit it shows: an attribute, a
     /// module or a declaration a computed name names, a module loaded from a file, those found in a package or named by
     /// installed ones, code a string holds, what <c>globals</c>, <c>getmembers</c> and <c>__subclasses__</c> find and a class
@@ -894,15 +797,15 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                (12, PythonReading.ComputedAttribute, true), (13, PythonReading.ComputedAttribute, false), (14, PythonReading.ComputedAttribute, false),
-                (15, PythonReading.ComputedAttribute, false), (16, PythonReading.ComputedAttribute, true), (17, PythonReading.ComputedAttribute, true),
-                .. Enumerable.Range(18, 11).Select(line => (line, PythonReading.DynamicImport, true)),
-                (29, PythonReading.ComputedCode, true), (30, PythonReading.ComputedCode, true),
-                .. Enumerable.Range(31, 5).Select(line => (line, PythonReading.FoundDeclarations, true)),
+                (12, PythonReading.ComputedAttribute), (13, PythonReading.ComputedAttribute), (14, PythonReading.ComputedAttribute),
+                (15, PythonReading.ComputedAttribute), (16, PythonReading.ComputedAttribute), (17, PythonReading.ComputedAttribute),
+                .. Enumerable.Range(18, 11).Select(line => (line, PythonReading.DynamicImport)),
+                (29, PythonReading.ComputedCode), (30, PythonReading.ComputedCode),
+                .. Enumerable.Range(31, 5).Select(line => (line, PythonReading.FoundDeclarations)),
             ],
             Marks(extract));
         Assert.Equal(
-            [(8, PythonReading.FunctionValue, false)],
+            [(8, PythonReading.FunctionValue)],
             Marks(Read("src/own.py", """
                 from .own import eval, import_module
                 def globals():
@@ -913,16 +816,16 @@ public sealed class PythonAffectedTests
                     globals()
                     exec(name)
                 """)));
-        Assert.Equal([(1, PythonReading.DynamicImport, true)], Marks(Read("conftest.py", "pytest_plugins = [\"shop.plugin\", name()]\n")));
+        Assert.Equal([(1, PythonReading.DynamicImport)], Marks(Read("conftest.py", "pytest_plugins = [\"shop.plugin\", name()]\n")));
 
-        static List<(int Line, string Kind, bool Reflects)> Marks(FileExtract extract) => [.. extract.Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Reflects))];
+        static List<(int Line, string Kind)> Marks(FileExtract extract) => [.. extract.Dynamic.Select(mark => (mark.Line, mark.Kind))];
     }
 
     /// <summary>
     /// What a string names where the code is given it is what the code would name itself, and no mark: a module an import of
     /// the file, made once - beside the file where the call is given its package, with a program's <c>__main__</c> - what a
-    /// name is resolved to a use of it, and an attribute a use of each member of its name, but for one the language keeps to
-    /// itself and the file's own module.
+    /// name is resolved to a use of it, and an attribute of a value whose type the file does not say what it may name of each
+    /// member of its name, a doubt, but for one the language keeps to itself and the file's own module.
     /// </summary>
     [Fact]
     public void WhatAStringNames_IsAnImportOrAUse_AndNoMark()
@@ -979,15 +882,16 @@ public sealed class PythonAffectedTests
         Assert.Equal(
             [
                 new CodeEdge("python:shop.load.load", "python:shop.cart.Cart.total", CodeEdgeKinds.Uses, 16, CodeConfidences.Exact),
-                new CodeEdge("python:shop.load.load", "python:shop.cart.Cart.count", CodeEdgeKinds.Uses, 17, CodeConfidences.Unique),
+                new CodeEdge("python:shop.load.load", "python:shop.cart.Cart.count", CodeEdgeKinds.Uses, 17, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.From == "python:shop.load.load").OrderBy(edge => edge.Line));
     }
 
     /// <summary>
     /// What a mock takes the place of by its dotted path - a module's function, a class's method, whoever names it -
-    /// is a use of it through an import of its module made once, and what one takes the place of by an attribute's name a
-    /// use of each member of that name; a path of one name names nothing.
+    /// is a use of it through an import of its module made once, and what one takes the place of by an attribute's name
+    /// of a module or a class an import binds a use of its member of that name, as its dotted path is; a path of one name
+    /// names nothing.
     /// </summary>
     [Fact]
     public void WhatAMockTakesThePlaceOf_IsUsed()
@@ -1021,8 +925,8 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                Use("test_patched", "shop.cart.total", 6), Use("test_patched", "shop.cart.Cart.count", 7), Use("test_patched", "shop.cart.TAX", 9, CodeConfidences.Unique),
-                Use("test_given", "shop.cart.total", 13), Use("test_given", "shop.cart.Cart", 14), Use("test_given", "shop.cart.Cart.count", 14, CodeConfidences.Unique),
+                Use("test_patched", "shop.cart.total", 6), Use("test_patched", "shop.cart.Cart.count", 7), Use("test_patched", "shop.cart.TAX", 9),
+                Use("test_given", "shop.cart.total", 13), Use("test_given", "shop.cart.Cart", 14), Use("test_given", "shop.cart.Cart.count", 14),
                 Use("test_given", "shop.cart.TAX", 15), Use("test_given", "shop.cart.total", 16), Use("test_given", "top.run", 18),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.From.StartsWith("python:tests.", StringComparison.Ordinal))
@@ -1085,8 +989,8 @@ public sealed class PythonAffectedTests
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References).OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
         Assert.Equal(
-            [(14, PythonReading.FoundDeclarations, true)],
-            Read("tests/test_shop.py", test).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Reflects)));
+            [(14, PythonReading.FoundDeclarations)],
+            Read("tests/test_shop.py", test).Dynamic.Select(mark => (mark.Line, mark.Kind)));
 
         static CodeEdge Needs(string from, string to, int line)
             => new($"python:tests.test_shop.{from}", $"python:tests.{to}", CodeEdgeKinds.References, line, CodeConfidences.Exact);
@@ -1335,5 +1239,5 @@ public sealed class PythonAffectedTests
 
     /// <summary>The files linked together, each read by Python's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

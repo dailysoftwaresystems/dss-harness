@@ -8,6 +8,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Web;
 
 namespace DssHarness.Tests;
@@ -117,6 +118,25 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Contains("cannot be looked at", answer.Text, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(_worktree, "faulty.txt")));
         Assert.Equal(0, result.FilesWritten);
+    }
+
+    /// <summary>
+    /// A run whose write's graph sync meets a place the walk could not see past raises it, and tells what it did and used
+    /// until then - its turn, its call, its file, its tokens - before the raise goes on, for it answers no result. Red where
+    /// the loop raises saying nothing (ToolLoop.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunThatRaises_TellsWhatItDidAndUsedUntilThen()
+    {
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"))));
+        var place = new DssHarness.Core.FileSystem.UntoldPathException(Path.Combine(_worktree, "made.txt"), _worktree, "is a directory this process may not look in");
+        AgentRunResult? told = null;
+
+        var raised = await Assert.ThrowsAsync<DssHarness.Core.FileSystem.UntoldPathException>(
+            () => Ran(Run() with { Graph = new AgentGraphSupport(null, AfterWriteAsync: (_, _) => Task.FromException<string?>(place)), Raised = ended => told = ended }));
+
+        Assert.Same(place, raised);
+        Assert.Equal((1, 1, 1, FakeChat.Used()), (told!.Turns, told.ToolCalls, told.FilesWritten, told.Usage!.Total));
     }
 
     /// <summary>
@@ -595,6 +615,48 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal(0.00525m, result.Usage!.Cost!.Counted);
     }
 
+    /// <summary>
+    /// A request's cost at a price the configuration accepts that is past what the run's usage keeps a cost in - a decimal,
+    /// the number its released records hold - is refused as the request is counted, code 12, in the words of a cost past the
+    /// largest number a cost is counted in and naming the prices, never a defect of a conversion that overflows: two million
+    /// output tokens at 5e28 per million, a price the configuration accepts, cost 1e29, which a decimal does not hold. Red
+    /// where the cost is turned into a decimal as it is (AgentPrices.InDecimal in ToolLoop).
+    /// </summary>
+    [Fact]
+    public async Task ARequestsCostPastWhatADecimalHolds_IsRefusedNamingItsPrices()
+    {
+        _chat.Answer(FakeChat.Said("ok", FakeChat.Used(input: 100, output: 2_000_000)));
+        var terms = Terms() with { Model = new AgentModelConfig { Code = FakeChat.Model, MaxOutputTokens = 64000, ContextTokens = 200000, PriceInputMiss = 5, PriceInputHit = 1, PriceOutput = 5e28 } };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Ran(Run(), terms));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, $"a request's cost is past the largest number a cost is counted in, at the prices of providers 'anthropic', model '{FakeChat.Model}': priceInputMiss, priceOutput; nothing of it was charged: give the model prices a cost can be counted at"),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// What a run spent, each request's cost within what its usage keeps a cost in, is refused where its sum passes that - a
+    /// decimal's range - as the request that passes it is counted, code 12, in the words of a cost past the largest number a
+    /// cost is counted in and naming the prices, never a defect of a sum that overflows: two requests of a million output tokens at 5e28 per million,
+    /// a price the configuration accepts, cost 5e28 each, which a decimal holds, and 1e29 together, which it does not. Red
+    /// where the run's cost is added as it is (AgentPrices.Plus in ToolLoop).
+    /// </summary>
+    [Fact]
+    public async Task ARunsCostPastWhatADecimalHolds_IsRefusedAtTheRequestThatPassesIt()
+    {
+        var used = FakeChat.Used(input: 100, output: 1_000_000);
+        _chat.Answer(FakeChat.Calling(used, FakeChat.Call("c1", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x")))).Answer(FakeChat.Said("ok", used));
+        var terms = Terms() with { Model = new AgentModelConfig { Code = FakeChat.Model, MaxOutputTokens = 64000, ContextTokens = 200000, PriceInputMiss = 5, PriceInputHit = 1, PriceOutput = 5e28 } };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Ran(Run(), terms));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, $"what the run spent is past the largest number a cost is counted in, at the prices of providers 'anthropic', model '{FakeChat.Model}': priceInputMiss, priceOutput; nothing of it was charged: give the model prices a cost can be counted at"),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal(2, _chat.Requests.Count);
+    }
+
     /// <summary>Without a budget, a model missing a price runs: its cost is unknown and says the key to fill, never zero.</summary>
     [Fact]
     public async Task WithoutABudget_AMissingPrice_LeavesTheCostUnknown()
@@ -684,7 +746,7 @@ public sealed class ToolLoopTests : IDisposable
         _chat.Reply((_, cancellationToken) => SaidThenSilent(FakeChat.Used(input: 1000, output: 0), () => run.Interrupt!.Interrupt(), cancellationToken));
 
         // Bounded, so a cut the loop does not honour fails here rather than waiting on the silent request for good.
-        var result = await Ran(run).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var result = await Ran(run).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Cancelled, AgentTurnInterrupt.Cut, 1), (result.Status, result.Error, result.Turns));
         Assert.Equal((FakeChat.Used(input: 1000, output: 0), new AgentCost(Counted: 0.005m)), (result.Usage!.Total, result.Usage.Cost));
@@ -697,7 +759,7 @@ public sealed class ToolLoopTests : IDisposable
         var silent = new FakeChat();
         silent.Hang("half", whenHanging: () => unsaid.Interrupt!.Interrupt());
 
-        var unknown = await Ran(unsaid, chat: silent).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var unknown = await Ran(unsaid, chat: silent).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Cancelled, AgentTurnInterrupt.Cut), (unknown.Status, unknown.Error));
         Assert.Equal(
@@ -727,7 +789,7 @@ public sealed class ToolLoopTests : IDisposable
         var run = Run() with { Interrupt = new AgentTurnInterrupt() };
         _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")), Made("c2")));
 
-        var result = await Ran(run, loop: Loop(processes: new Blocking(() => run.Interrupt!.Interrupt()))).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var result = await Ran(run, loop: Loop(processes: new Blocking(() => run.Interrupt!.Interrupt()))).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Cancelled, AgentTurnInterrupt.Cut, 2), (result.Status, result.Error, result.ToolCalls));
         Assert.Single(_chat.Requests);
@@ -756,7 +818,7 @@ public sealed class ToolLoopTests : IDisposable
         {
             run.Interrupt!.Interrupt();
             return waitCut ? Task.Delay(Timeout.Infinite, cancellationToken) : Task.CompletedTask;
-        })).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        })).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Cancelled, AgentTurnInterrupt.Cut), (result.Status, result.Error));
         Assert.Equal((FakeChat.Used(input: 1000, output: 0), new AgentCost(Counted: 0.005m)), (result.Usage!.Total, result.Usage.Cost));
@@ -855,6 +917,274 @@ public sealed class ToolLoopTests : IDisposable
 
         Assert.Equal((AgentRunStatus.Completed, "the answer, told"), (result.Status, result.FinalText));
         Assert.Equal([FakeChat.User(Asked), FakeChat.Said("my answer").Message, FakeChat.User("the plan changed")], _chat.Requests[1].Messages);
+    }
+
+    /// <summary>
+    /// A message posted after the loop's last look at the run's messages - as the agent's answer is stored, before the run
+    /// ends - is given after it, and the answer is not the step's: the run's messages end only where none waits, so the step
+    /// ends on the answer that follows, and a message posted after that is refused, never taken by nobody. Red where the
+    /// loop ends on the stored answer, the message left untaken (ToolLoop's end through AgentMessages.EndUnlessWaiting).
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedAsTheAnswerIsStored_IsGivenAfterIt_AndTheStepEndsOnTheAnswerThatFollows()
+    {
+        var run = Run();
+        var disk = new PostingAsItStores(_harness.FileSystem, "my answer", () => run.Messages.Post("the plan changed"));
+        _chat.Answer(FakeChat.Said("my answer")).Answer(FakeChat.Said("the answer, told"));
+
+        var result = await Ran(run, loop: Loop(fileSystem: disk));
+
+        Assert.Equal((AgentRunStatus.Completed, "the answer, told"), (result.Status, result.FinalText));
+        Assert.Equal([true], disk.Posted);
+        Assert.Equal([FakeChat.User(Asked), FakeChat.Said("my answer").Message, FakeChat.User("the plan changed")], _chat.Requests[1].Messages);
+        Assert.False(run.Messages.Post("too late"));
+    }
+
+    /// <summary>
+    /// A message posted at the run's last turn - as its answer streams, as the answer is stored, or as the turn's calls run
+    /// - is never taken where no turn may follow to carry it: the answer stands as the step's, or the run ends on its turns
+    /// taken, and the message waits for the run's end to hand it back, never taken and lost. Red where the loop takes it
+    /// and goes on regardless of the turns it may take (ToolLoop.NoTurnLeft, asked before each take).
+    /// </summary>
+    /// <param name="when">When the message is posted: "streamed", "stored" or "calls".</param>
+    [Theory]
+    [InlineData("streamed")]
+    [InlineData("stored")]
+    [InlineData("calls")]
+    public async Task AMessagePostedAtTheLastTurn_IsLeftUntaken_AndTheRunEndsAsItsTurnsLetIt(string when)
+    {
+        Write("a.txt", "alpha");
+        var run = Run(limits: new AgentLimits(MaxTurns: 1, MaxBudgetUsd: null, MaxDuration: null, StallSeconds: null));
+        var disk = new PostingAsItStores(_harness.FileSystem, "my answer", () => when == "stored" && run.Messages.Post("the plan changed"));
+
+        if (when == "streamed")
+        {
+            _chat.Reply((_, _) => PostingThenAnswering(run, FakeChat.Said("my answer")));
+        }
+        else if (when == "calls")
+        {
+            _chat.Answer(FakeChat.Calling(View("c1", "a.txt")));
+        }
+        else
+        {
+            _chat.Answer(FakeChat.Said("my answer"));
+        }
+
+        var result = await Ran(run, loop: Loop(fileSystem: disk), sink: new Reacting(_events, @event => when == "calls" && @event is AssistantMessage { Calls.Count: > 0 }, () => run.Messages.Post("the plan changed")));
+
+        Assert.Equal(when == "calls" ? (AgentRunStatus.MaxTurns, (string?)null) : (AgentRunStatus.Completed, "my answer"), (result.Status, result.FinalText));
+        _ = Assert.Single(_chat.Requests);
+        Assert.DoesNotContain(_events.All.OfType<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        run.Messages.Close();
+        Assert.Equal(["the plan changed"], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message posted as a bound other than the turns is met - the step's budget its answer spent, the step's time
+    /// passed, or the person's cut raised - as the answer streams, as it is stored, or as the turn's calls run, is never
+    /// taken where no turn may follow to carry it: the answer stands as the step's, or the run ends at the bound, and the
+    /// message waits for the run's end to hand it back. Red where the one owner of whether a turn may follow leaves out the
+    /// budget, the time or the cut (ToolLoop.NoTurnLeft, its bounds and its cut, asked before each take).
+    /// </summary>
+    /// <param name="when">When the message is posted: "streamed", "stored" or "calls".</param>
+    /// <param name="bound">The bound met: "budget", "deadline" or "cut".</param>
+    [Theory]
+    [InlineData("streamed", "budget")]
+    [InlineData("stored", "budget")]
+    [InlineData("calls", "budget")]
+    [InlineData("streamed", "deadline")]
+    [InlineData("stored", "deadline")]
+    [InlineData("calls", "deadline")]
+    [InlineData("stored", "cut")]
+    [InlineData("calls", "cut")]
+    public async Task AMessagePostedAsABoundIsMet_IsLeftUntaken_AndTheRunEndsAtTheBound(string when, string bound)
+    {
+        Write("a.txt", "alpha");
+        var clock = new ManualClock();
+        var run = Run(limits: Limits(budget: bound == "budget" ? 0.0001m : null, maxDuration: bound == "deadline" ? TimeSpan.FromHours(1) : null)) with { Interrupt = new AgentTurnInterrupt() };
+
+        bool Posted()
+        {
+            // The step's time passes as the message is posted: its clock moves, and no timer of the machine's is waited on.
+            if (bound == "deadline")
+            {
+                clock.Advance(TimeSpan.FromHours(2));
+            }
+
+            var posted = run.Messages.Post("the plan changed");
+
+            if (bound == "cut")
+            {
+                run.Interrupt!.Interrupt();
+            }
+
+            return posted;
+        }
+
+        var disk = new PostingAsItStores(_harness.FileSystem, "my answer", () => when == "stored" && Posted());
+
+        if (when == "streamed")
+        {
+            // The step's time passes as the message is posted mid-answer, as Posted moves it at the other takes.
+            _chat.Reply((_, _) => PostingThenAnswering(run, FakeChat.Said("my answer"), asPosted: () =>
+            {
+                if (bound == "deadline")
+                {
+                    clock.Advance(TimeSpan.FromHours(2));
+                }
+            }));
+        }
+        else if (when == "calls")
+        {
+            _chat.Answer(FakeChat.Calling(View("c1", "a.txt")));
+        }
+        else
+        {
+            _chat.Answer(FakeChat.Said("my answer"));
+        }
+
+        var result = await Ran(run, loop: Loop(fileSystem: disk, clock: bound == "deadline" ? clock : null), sink: new Reacting(_events, @event => when == "calls" && @event is AssistantMessage { Calls.Count: > 0 }, () => Posted()));
+
+        var ended = (when, bound) switch
+        {
+            ("calls", "budget") => (AgentRunStatus.BudgetSpent, (string?)null),
+            ("calls", "deadline") => (AgentRunStatus.TimedOut, (string?)null),
+            ("calls", _) => (AgentRunStatus.Cancelled, (string?)null),
+            _ => (AgentRunStatus.Completed, "my answer"),
+        };
+        Assert.Equal(ended, (result.Status, result.FinalText));
+        _ = Assert.Single(_chat.Requests);
+        Assert.DoesNotContain(_events.All.OfType<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        run.Messages.Close();
+        Assert.Equal(["the plan changed"], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message told after an answer - so the answer is not the step's - and sent with the next request is given back as
+    /// the run ends where no answered request carried it: that request failing past its tries, written by another model,
+    /// left at the step's time, at its budget spent by what failed requests used, or at the person's cut. The run's next
+    /// launch or entry takes it first, and the run's end names it untaken, never "by a message"; where the run ends at a
+    /// met bound, the answer it was told past stands - also where a request that carried it was answered and its turn
+    /// never stored, cut off while calling a tool and asked again with more room, or declined to the step's next model,
+    /// before the time passed. One an answered request carried is the agent's, and never given back. A message posted as
+    /// the answer is stored - read once the gate read the answer, by the end that finds it waiting - is told and given
+    /// back alike, the answer as the gate read it standing. Red where the loop keeps what it took (ToolLoop's
+    /// AgentMessageTaking.GiveBack), takes one past an answer without keeping it (AgentMessageTaking.EndUnlessWaiting),
+    /// gives back what an answered request carried (AgentMessageTaking.GivenThrough at the store), ends at the bound with
+    /// the answer thrown away (AgentAnswerAside.StandingAsync), or drops the answer set aside at a request answered and
+    /// never stored (the set-aside answer dropped only by ToolLoop's Store, beside the give), or leaves what reached the
+    /// agent off its result (AgentRunResult.Reached, from ToolLoop's AgentMessageTaking.Reached).
+    /// </summary>
+    /// <param name="ending">How the next request ends: "answered", "failed", "model", "time", "budget", "cut", or "cutoff"
+    /// or "declined" and then the time.</param>
+    /// <param name="posted">When the message is posted: as the answer "streamed", or as it is "stored".</param>
+    [Theory]
+    [InlineData("answered", "streamed")]
+    [InlineData("failed", "streamed")]
+    [InlineData("model", "streamed")]
+    [InlineData("time", "streamed")]
+    [InlineData("budget", "streamed")]
+    [InlineData("cut", "streamed")]
+    [InlineData("cutoff", "streamed")]
+    [InlineData("declined", "streamed")]
+    [InlineData("answered", "stored")]
+    [InlineData("failed", "stored")]
+    [InlineData("time", "stored")]
+    public async Task AMessageToldAndNeverCarriedByAnAnsweredRequest_IsGivenBack_AndTheAnswerStandsAtABound(string ending, string posted)
+    {
+        var clock = new TimerClock();
+        var timed = ending is "time" or "cutoff" or "declined";
+        var run = Run(limits: Limits(budget: ending == "budget" ? 0.001m : null, maxDuration: timed ? TimeSpan.FromMilliseconds(300) : null)) with { Interrupt = new AgentTurnInterrupt() };
+
+        if (ending == "declined")
+        {
+            run = run with { Fallback = [Entry("claude-opus-4-8", "anthropic")] };
+        }
+
+        var disk = new PostingAsItStores(_harness.FileSystem, "my answer", () => posted == "stored" && run.Messages.Post("the plan changed"));
+        _ = posted == "stored" ? _chat.Answer(FakeChat.Said("my answer")) : _chat.Reply((_, _) => PostingThenAnswering(run, FakeChat.Said("my answer")));
+
+        _ = ending switch
+        {
+            "answered" => _chat.Answer(FakeChat.Said("the answer, told")),
+            "failed" => _chat.Fail(new ChatFailure(ChatFailureKind.Fatal, "the request is refused")),
+            "model" => _chat.Answer(FakeChat.Said("another's", model: "another-model")),
+            "time" => _chat.Hang(whenHanging: () => clock.Advance(TimeSpan.FromMilliseconds(300))),
+            "budget" => _chat.Reply(new ChatPart.Used(FakeChat.Used(input: 1000)), new ChatPart.Failed(new ChatFailure(ChatFailureKind.Transient, "the service is busy"))),
+            "cutoff" => _chat.Answer(FakeChat.CutOff(string.Empty, View("c1", "a.txt"))).Hang(whenHanging: () => clock.Advance(TimeSpan.FromMilliseconds(300))),
+            "declined" => _chat.Answer(FakeChat.Said(string.Empty, stop: ChatStop.Declined, category: "cyber")).Hang(whenHanging: () => clock.Advance(TimeSpan.FromMilliseconds(300))),
+            _ => _chat.Hang(whenHanging: () => run.Interrupt!.Interrupt()),
+        };
+
+        var result = await Ran(run, loop: Loop(fileSystem: disk, clock: clock));
+
+        var expected = ending switch
+        {
+            "answered" => (AgentRunStatus.Completed, "the answer, told"),
+            "failed" => (AgentRunStatus.Failed, (string?)null),
+            "model" => (AgentRunStatus.WrongModel, (string?)null),
+            _ => (AgentRunStatus.Completed, "my answer"),
+        };
+        Assert.Equal(expected, (result.Status, result.FinalText));
+
+        // The request answered and never stored, and the one asked after it, each carried the message: neither was stored.
+        Assert.Equal(ending is "cutoff" or "declined" ? 3 : 2, _chat.Requests.Count);
+        Assert.All(_chat.Requests.Skip(1), request => Assert.Equal(FakeChat.User("the plan changed"), request.Messages[^1]));
+        Assert.Equal(["the plan changed"], _events.All.OfType<MessageSent>().Where(sent => sent.Which == AgentMessageKind.PlanUpdate).Select(sent => sent.Text));
+
+        // What reached the agent is handed on by the result, for a run that goes on in a new conversation to give back.
+        AgentMessage[] reached = ending == "answered" ? [new AgentMessage("the plan changed")] : [];
+        Assert.Equal(reached, result.Reached);
+
+        if (ending == "answered")
+        {
+            // Carried and answered: the agent's, the run's messages ended where none waited, and nothing given back.
+            Assert.False(run.Messages.Post("posted after"));
+            run.Messages.Close();
+            Assert.Empty(run.Messages.Untaken);
+            return;
+        }
+
+        // Given back ahead of what waits: the run's next launch takes it first.
+        Assert.True(run.Messages.Post("posted after"));
+        Assert.True(run.Messages.TryTake(out var first));
+        Assert.Equal(new AgentMessage("the plan changed"), first);
+        run.Messages.Close();
+        Assert.Equal(["posted after"], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message told as a turn's calls end goes with the next request as a message of its own, and is stored - and
+    /// given - only with that request's answered turn: where the request fails, the stored conversation ends at the calls'
+    /// answers without it, and it is given back as the run ends, ahead of what waits - never both stored and given back,
+    /// so a run that goes on from the stored conversation never holds it twice, nor the record "in its prompt" one that
+    /// reached the agent. Red where the calls' answers are stored with the told messages (ToolLoop.RunCallsAsync).
+    /// </summary>
+    [Fact]
+    public async Task AMessageToldAsCallsEnd_AndTheNextRequestFailing_IsGivenBack_AndNeverStored()
+    {
+        Write("a.txt", "alpha");
+        var run = Run();
+        _chat.Answer(FakeChat.Calling(View("c1", "a.txt"))).Fail(new ChatFailure(ChatFailureKind.Fatal, "the request is refused"));
+
+        var result = await Ran(run, sink: new Reacting(_events, @event => @event is AssistantMessage { Calls.Count: > 0 }, () => run.Messages.Post("the plan changed")));
+
+        Assert.Equal(AgentRunStatus.Failed, result.Status);
+        Assert.Equal(2, _chat.Requests.Count);
+        Assert.Equal(FakeChat.User("the plan changed"), _chat.Requests[1].Messages[^1]);
+        Assert.True(Answer(_chat.Requests[1].Messages, "c1").Ok);
+
+        // Stored: the first prompt, the turn and its calls' answers, and nothing the failed request carried.
+        var stored = Assert.Single(File.ReadAllLines(Path.Combine(_sessions, result.Session!, StoredConversation.ConversationFileName)));
+        Assert.Equal(["user", "assistant", "tool"], Roles(stored));
+        Assert.DoesNotContain("the plan changed", stored, StringComparison.Ordinal);
+
+        // Given back ahead of what waits: the run's next launch takes it first.
+        Assert.True(run.Messages.Post("posted after"));
+        Assert.True(run.Messages.TryTake(out var first));
+        Assert.Equal(new AgentMessage("the plan changed"), first);
+        run.Messages.Close();
+        Assert.Equal(["posted after"], run.Messages.Untaken.Select(message => message.Text));
     }
 
     /// <summary>An answer that does not read against the step's schema is sent back with its problems, twice at most, then the run's output is invalid.</summary>
@@ -1338,20 +1668,25 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
-    /// The provider's own search that does not answer in time is a failed part of the search, saying so, beside the
-    /// configured sources' answers, and counted as nothing it used.
+    /// The provider's own search whose request fails - its answer cut, or the system's abort of the call, which the runtime
+    /// raises as a cancellation nobody gave - is a failed part of the search, saying why, beside the configured sources'
+    /// answers, and counted as nothing it used.
     /// </summary>
-    [Fact]
-    public async Task TheProvidersOwnSearch_ThatDoesNotAnswerInTime_IsAFailedPart()
+    /// <param name="raised">What the request raised, by its name in <see cref="RaisingStream"/>.</param>
+    /// <param name="why">Its words, as the part says them.</param>
+    [Theory]
+    [InlineData("failed", "The device is not ready.")]
+    [InlineData("aborted", "the system ended the call.")]
+    public async Task TheProvidersOwnSearch_WhoseRequestFails_IsAFailedPart_SayingWhy(string raised, string why)
     {
-        var native = new UsingNativeSearch(new AgentUsage(1000, 50, 0, 0, 0, 1), new TaskCanceledException("the request's own clock ran out"));
+        var native = new UsingNativeSearch(new AgentUsage(1000, 50, 0, 0, 0, 1), RaisingStream.Raised(raised));
         _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.WebSearch, ("query", "group by")))).Answer(FakeChat.Said("done"));
 
         var result = await Ran(Searching(native), Terms(perThousandSearches: 10), loop: Loop(search: true));
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
         Assert.EndsWith(
-            DssHarness.Core.Web.WebBlocks.Search("group by", "native", "native: the provider did not answer the search in time"),
+            DssHarness.Core.Web.WebBlocks.Search("group by", "native", $"native: {why}"),
             Answer(_chat.Requests[1].Messages, "c1").Text,
             StringComparison.Ordinal);
         Assert.Equal(new AgentUsage(200, 20, 0, 0, 0, 0), result.Usage!.Total);
@@ -1476,6 +1811,135 @@ public sealed class ToolLoopTests : IDisposable
 
         Assert.Equal((AgentRunStatus.HandedOff, "SPARE_KEY"), (next.Status, refused.Requests[1].Key!.Name));
         Assert.Equal(["WORK_KEY"], next.KeysRefused);
+    }
+
+    /// <summary>
+    /// The move a failed request planned as it spent the budget is said as the handoff turn's request takes it, and is a move
+    /// like any other there: an entry its provider does not serve is passed over for the one after it. With no handoff asked
+    /// no request follows, and no move is said. Red where the move is not kept for the handoff turn, or is taken unsaid
+    /// (ToolLoop.SendAsync).
+    /// </summary>
+    /// <param name="pausing">Whether the run is asked for its handoff meanwhile.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMovePlannedAsTheBudgetWasSpent_IsSaidWhereTheHandoffTurnTakesIt_PastAnEntryNotServed(bool pausing)
+    {
+        var run = Run(limits: Limits(budget: 0.001m)) with
+        {
+            Credential = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("WORK_KEY", "sk-1"), new AgentKey("SPARE_KEY", "sk-2"), new AgentKey("LAST_KEY", "sk-3")]),
+        };
+        _chat
+            .Reply(Using(1000, new ChatPart.Failed(new ChatFailure(ChatFailureKind.KeyRefused, "invalid"))))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"))
+            .Answer(FakeChat.Said("handed with the last"));
+
+        var result = await Ran(run, sink: new Reacting(_events, @event => pausing && @event is UsageReported, () => run.Handoff.Ask()));
+        var moves = _events.All.OfType<FallbackStarted>().Select(moved => (moved.FromKey, moved.ToKey));
+
+        if (!pausing)
+        {
+            Assert.Equal(AgentRunStatus.BudgetSpent, result.Status);
+            Assert.Single(_chat.Requests);
+            Assert.Empty(moves);
+            return;
+        }
+
+        Assert.Equal((AgentRunStatus.HandedOff, "handed with the last"), (result.Status, result.Handoff!.Answer));
+        Assert.Equal(["WORK_KEY", "SPARE_KEY", "LAST_KEY"], _chat.Requests.Select(request => request.Key!.Name));
+        Assert.Equal([("WORK_KEY", "SPARE_KEY"), ("WORK_KEY", "LAST_KEY")], moves);
+        Assert.Equal(new FallbackPassedOver(FakeChat.Model, "the model is not given this organization", Unserved: true, Provider: "anthropic", Client: "claude-api", Key: "SPARE_KEY"), Assert.Single(_events.All.OfType<FallbackPassedOver>()));
+    }
+
+    /// <summary>
+    /// A declined turn's move is taken only where a turn follows it: none does once that turn spent the budget or was the
+    /// last the run may take, so no move is said and nothing stands on a model never asked; a handoff turn takes it, says it,
+    /// and sends no credit, for the handoff's question makes its request another than the declined one. Red where the move is
+    /// taken as it is planned (ToolLoop.LoopAsync), and where the credit goes with it (ToolLoop.Redeemable).
+    /// </summary>
+    /// <param name="bound">What the declined turn spent.</param>
+    /// <param name="pausing">Whether the run is asked for its handoff meanwhile.</param>
+    [Theory]
+    [InlineData("budget", false)]
+    [InlineData("budget", true)]
+    [InlineData("turns", false)]
+    public async Task ADeclinedTurnsMove_IsTakenOnlyWhereATurnFollows(string bound, bool pausing)
+    {
+        const string Next = "claude-opus-4-8";
+        var run = Run(limits: bound == "budget" ? Limits(budget: 0.001m) : Limits(maxTurns: 1)) with { Fallback = [Entry(Next, "anthropic")] };
+        _chat
+            .Answer(FakeChat.Said("no", FakeChat.Used(input: 1000), stop: ChatStop.Declined, category: "cyber") with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) })
+            .Answer(FakeChat.Said("handed", model: Next));
+
+        var result = await Ran(run, sink: new Reacting(_events, @event => pausing && @event is UsageReported, () => run.Handoff.Ask()));
+        var moves = _events.All.OfType<FallbackStarted>().ToList();
+
+        if (!pausing)
+        {
+            Assert.Equal(bound == "budget" ? AgentRunStatus.BudgetSpent : AgentRunStatus.MaxTurns, result.Status);
+            Assert.Single(_chat.Requests);
+            Assert.Empty(moves);
+            return;
+        }
+
+        Assert.Equal((AgentRunStatus.HandedOff, "handed"), (result.Status, result.Handoff!.Answer));
+        Assert.Equal([FakeChat.Model, Next], _chat.Requests.Select(request => request.Model));
+        Assert.Null(_chat.Requests[1].CreditToken);
+        Assert.Equal((FakeChat.Model, Next, false), (Assert.Single(moves).FromModel, moves[0].ToModel, moves[0].CreditAsked));
+    }
+
+    /// <summary>
+    /// No credit goes with a request changed to say the envelope in words, which the next model refused as a schema earlier
+    /// in the client's life, and the move says none is asked. Red where the format's change is not looked at
+    /// (ToolLoop.Redeemable).
+    /// </summary>
+    [Fact]
+    public async Task ACredit_GoesNotWithARequestWhoseEnvelopeIsSaidInWords()
+    {
+        const string Next = "claude-opus-4-8";
+        var loop = Loop();
+        var answer = Envelopes.Text("""{ "a": "x" }""");
+        var refusing = new FakeChat().Fail(new ChatFailure(ChatFailureKind.SchemaRefused, "too large")).Answer(FakeChat.Said(answer, model: Next));
+        Assert.Equal(AgentRunStatus.Completed, (await Ran(Run(output: Schema) with { Model = Next }, OfModel(Next), loop, refusing, new RecordedEvents())).Status);
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined) with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) })
+            .Answer(FakeChat.Said(answer, model: Next));
+
+        var result = await Ran(Run(output: Schema) with { Fallback = [Entry(Next, "anthropic")] }, loop: loop);
+
+        Assert.Equal((AgentRunStatus.Completed, (string?)null, (string?)null), (result.Status, _chat.Requests[1].Schema, _chat.Requests[1].CreditToken?.Token));
+        Assert.False(Assert.Single(_events.All.OfType<FallbackStarted>()).CreditAsked);
+    }
+
+    /// <summary>
+    /// An answer paused, then cut off at its length, then ended is every piece of it, each once, in order. Red where the
+    /// paused piece is left out of what is stored, or kept to be said again (ToolLoop.GoesOnAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerPausedThenCutOff_IsEveryPieceOnce()
+    {
+        _chat.Answer(FakeChat.Said("a ", stop: ChatStop.Paused)).Answer(FakeChat.CutOff("b ")).Answer(FakeChat.Said("c"));
+
+        var result = await Ran(Run());
+
+        Assert.Equal((AgentRunStatus.Completed, "a b c"), (result.Status, result.FinalText));
+    }
+
+    /// <summary>
+    /// An answer the provider tells apart from a turn's text is the whole of it: a piece it paused before that answer, left
+    /// unfinished, is no part of it. Red where the paused piece is joined to it (ToolLoop.Said).
+    /// </summary>
+    [Fact]
+    public async Task ATurnsAnswerSaidApartFromItsText_AfterAPausedPiece_IsTheWholeAnswer()
+    {
+        var answer = Envelopes.Text("""{ "a": "x" }""");
+        _chat
+            .Answer(FakeChat.Said("{\"notes\":", stop: ChatStop.Paused))
+            .Answer(FakeChat.Said("{\"notes\":" + answer) with { Answer = answer });
+
+        var result = await Ran(Run(output: Schema));
+
+        Assert.Equal((AgentRunStatus.Completed, """{"a":"x"}""", 2), (result.Status, result.StructuredOutput, _chat.Requests.Count));
     }
 
     /// <summary>
@@ -1636,17 +2100,25 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal(1, _events.All.OfType<MessageSent>().Count(sent => sent.Which == AgentMessageKind.Continue));
     }
 
-    /// <summary>A message written while the agent's answer was makes one more turn, which counts against the step's turns.</summary>
+    /// <summary>
+    /// A message written while the agent's answer was makes one more turn, which counts against the step's turns: of two a
+    /// step may take, the second is the message's, so one written while that turn's answer was makes none - the answer
+    /// stands, as at any last turn (AMessagePostedAtTheLastTurn_IsLeftUntaken_AndTheRunEndsAsItsTurnsLetIt), and the message
+    /// is given back. Red where a message's turn is not counted, a third then asked.
+    /// </summary>
     [Fact]
     public async Task TheTurnAMessageMakes_CountsAgainstTheStepsTurns()
     {
-        var run = Run(limits: Limits(maxTurns: 1));
+        var run = Run(limits: Limits(maxTurns: 2));
         _chat.Reply((_, _) => PostingThenAnswering(run, FakeChat.Said("my answer")));
+        _chat.Reply((_, _) => PostingThenAnswering(run, FakeChat.Said("my second answer"), posted: "it changed again"));
 
         var result = await Ran(run);
 
-        Assert.Equal((AgentRunStatus.MaxTurns, 1), (result.Status, result.Turns));
-        Assert.Single(_chat.Requests);
+        Assert.Equal((AgentRunStatus.Completed, 2, "my second answer"), (result.Status, result.Turns, result.FinalText));
+        Assert.Equal(2, _chat.Requests.Count);
+        run.Messages.Close();
+        Assert.Equal(["it changed again"], run.Messages.Untaken.Select(message => message.Text));
     }
 
     /// <summary>
@@ -1785,16 +2257,26 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal((AgentRunStatus.Completed, "abcd", 0), (result.Status, result.FinalText, result.Retries));
     }
 
-    /// <summary>A file the agent writes is counted and named in the result.</summary>
+    /// <summary>
+    /// A file the agent writes is counted and named in the result among the files it wrote, and one it only reads among the
+    /// files it touched alone - each once, though one is read, then written twice. Red where the tool runtime's one list of
+    /// paths is the files written too (AgentToolTally, AgentFilesTouched).
+    /// </summary>
     [Fact]
-    public async Task AFileTheAgentWrites_IsCountedAndNamed()
+    public async Task AFileTheAgentWrites_IsCountedAndNamed_ApartFromOneItOnlyReads()
     {
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x")))).Answer(FakeChat.Said("done"));
+        File.WriteAllText(Path.Combine(_worktree, "only-read.txt"), "r");
+        _chat.Answer(FakeChat.Calling(
+            View("c1", "only-read.txt"),
+            FakeChat.Call("c2", AgentTools.CreateFile, ("path", "made.txt"), ("content", "y")),
+            View("c3", "made.txt"),
+            FakeChat.Call("c4", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"), ("overwrite", true)))).Answer(FakeChat.Said("done"));
 
         var result = await Ran(Run());
 
-        Assert.Equal((AgentRunStatus.Completed, 1), (result.Status, result.FilesWritten));
-        Assert.Contains(result.Files, file => file.EndsWith("made.txt", StringComparison.Ordinal));
+        Assert.Equal((AgentRunStatus.Completed, 2), (result.Status, result.FilesWritten));
+        Assert.Equal(["made.txt", "only-read.txt"], result.Files.Select(Path.GetFileName));
+        Assert.Equal(["made.txt"], result.Written.Select(Path.GetFileName));
         Assert.Equal("x", File.ReadAllText(Path.Combine(_worktree, "made.txt")));
     }
 
@@ -2391,6 +2873,77 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
+    /// An answer that matched nothing of the schema its request held it to is thrown away, what it used counted, and the
+    /// same request sent again at once with no schema and the envelope said in words after it - no try of the service's -
+    /// for this run alone: the next run of that envelope on that model still sends it. On a request that sent no schema it
+    /// fails the step.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerThatMatchedNothingOfItsSchema_IsThrownAway_AndTheEnvelopeSaidInWords_ForThisRunAlone()
+    {
+        var loop = Loop();
+        var envelope = AgentEnvelope.Schema(Schema);
+        var inWords = AgentEnvelope.InWords(envelope);
+        var unmet = new ChatFailure(ChatFailureKind.SchemaUnmet, "nothing matched sk-1");
+        _chat
+            .Reply(new ChatPart.Began(FakeChat.Model), new ChatPart.Text("""{"a":"""), new ChatPart.Used(FakeChat.Used(100, 7)), new ChatPart.Failed(unmet))
+            .Answer(FakeChat.Said(Envelopes.Text("""{ "a": "x" }""")));
+        var later = new FakeChat().Answer(FakeChat.Said(Envelopes.Text("""{ "a": "y" }""")));
+        var plain = new FakeChat().Fail(unmet with { Message = "nothing matched" });
+
+        var result = await Ran(Run(output: Schema) with { Mask = new Masking("sk-1") }, loop: loop);
+
+        Assert.Equal((AgentRunStatus.Completed, """{"a":"x"}""", 0, 1), (result.Status, result.StructuredOutput, result.Retries, result.Turns));
+        var used = _events.All.OfType<UsageReported>().Last().Cumulative;
+        Assert.Equal((200L, 17L), (used.InputTokens, used.OutputTokens));
+        Assert.Equal([envelope, null], _chat.Requests.Select(request => request.Schema));
+        Assert.Equal([FakeChat.User(Asked), FakeChat.User(inWords)], _chat.Requests[1].Messages);
+        Assert.Equal("the answer failed part way: nothing matched ***", Assert.Single(_events.All.OfType<TurnRestarted>()).Why);
+        Assert.Equal(ToolLoop.SchemaUnmetSaid("nothing matched ***"), Assert.Single(_events.All.OfType<Notice>()).Text);
+        Assert.Empty(_waits);
+
+        await Ran(Run(output: Schema), loop: loop, chat: later, sink: new RecordedEvents());
+        Assert.Equal([envelope], later.Requests.Select(request => request.Schema));
+
+        var failed = await Ran(Run(), chat: plain, sink: new RecordedEvents());
+        Assert.Equal((AgentRunStatus.Failed, "nothing matched"), (failed.Status, failed.Error));
+        Assert.Single(plain.Requests);
+    }
+
+    /// <summary>
+    /// What the provider paused of an answer held to a schema is thrown away where the envelope comes to be said in words:
+    /// the words never stand ahead of a stored answer made without them, and the answer in words is read alone.
+    /// </summary>
+    [Fact]
+    public async Task APausedPieceOfAnAnswerHeldToASchema_IsThrownAwayAsTheEnvelopeIsSaidInWords()
+    {
+        _chat
+            .Answer(FakeChat.Said("""{"notes":""", stop: ChatStop.Paused))
+            .Fail(new ChatFailure(ChatFailureKind.SchemaUnmet, "nothing matched"))
+            .Answer(FakeChat.Said(Envelopes.Text("""{ "a": "x" }""")));
+
+        var result = await Ran(Run(output: Schema));
+
+        Assert.Equal((AgentRunStatus.Completed, """{"a":"x"}""", 3), (result.Status, result.StructuredOutput, _chat.Requests.Count));
+        Assert.Equal([FakeChat.User(Asked), FakeChat.User(AgentEnvelope.InWords(AgentEnvelope.Schema(Schema)))], _chat.Requests[2].Messages);
+    }
+
+    /// <summary>The step's answer is the turn's own where the provider says it apart from the turn's text, and the turn is stored whole.</summary>
+    [Fact]
+    public async Task ATurnsAnswerSaidApartFromItsText_IsTheStepsAnswer()
+    {
+        var answer = Envelopes.Text("""{ "a": "x" }""");
+        var turn = FakeChat.Said("{\"notes\":" + answer) with { Answer = answer };
+        _chat.Answer(turn);
+
+        var result = await Ran(Run(output: Schema));
+
+        Assert.Equal((AgentRunStatus.Completed, """{"a":"x"}"""), (result.Status, result.StructuredOutput));
+        Assert.Single(_chat.Requests);
+        Assert.Equal(turn.Text, Assert.Single(_events.All.OfType<AssistantMessage>()).Text);
+    }
+
+    /// <summary>
     /// A run that moves to a model the provider refused the envelope on earlier in the loop's life sends that model no
     /// schema: the first request to it, the same request sent again, carries the envelope in words in a message after what
     /// it held, a notice saying why - and so does every later request of the run.
@@ -2636,9 +3189,10 @@ public sealed class ToolLoopTests : IDisposable
     /// <summary>The roles of the messages a stored line holds, in order.</summary>
     private static string[] Roles(string line) => [.. JsonNode.Parse(line)!.AsArray().Select(message => message!["role"]!.GetValue<string>())];
 
-    private static async IAsyncEnumerable<ChatPart> PostingThenAnswering(AgentRun run, ChatTurn turn, string posted = "the plan changed", [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    private static async IAsyncEnumerable<ChatPart> PostingThenAnswering(AgentRun run, ChatTurn turn, string posted = "the plan changed", Action? asPosted = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         yield return new ChatPart.Text(turn.Text);
+        asPosted?.Invoke();
         run.Messages.Post(posted);
         await Task.Yield();
         cancellationToken.ThrowIfCancellationRequested();
@@ -2681,6 +3235,7 @@ public sealed class ToolLoopTests : IDisposable
         return new ToolLoop(
             files,
             host,
+            AgentConversationHandling.Handed,
             clock ?? TimeProvider.System,
             (delay, token) =>
             {
@@ -2743,6 +3298,44 @@ public sealed class ToolLoopTests : IDisposable
         }
     }
 
+    /// <summary>A file system that posts a message, once, as a line holding <paramref name="text"/> is first appended to a file.</summary>
+    /// <param name="inner">The file system everything is done on.</param>
+    /// <param name="text">What the line holds.</param>
+    /// <param name="post">Posts the message, answering what the post answered.</param>
+    private sealed class PostingAsItStores(IFileSystem inner, string text, Func<bool> post) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What the post answered, where it was made.</summary>
+        public List<bool> Posted { get; } = [];
+
+        public override IAppendFile OpenForAppend(string path) => new Watched(base.OpenForAppend(path), this);
+
+        /// <summary>The real file, whose appends are watched for the line.</summary>
+        private sealed class Watched(IAppendFile file, PostingAsItStores disk) : IAppendFile
+        {
+            public long Length => file.Length;
+
+            public void ReadExactlyAt(long position, Span<byte> buffer) => file.ReadExactlyAt(position, buffer);
+
+            public void TruncateTo(long length) => file.TruncateTo(length);
+
+            public void AppendFlushed(ReadOnlySpan<byte> bytes)
+            {
+                file.AppendFlushed(bytes);
+
+                if (disk.Posted.Count == 0 && System.Text.Encoding.UTF8.GetString(bytes).Contains(disk._text, StringComparison.Ordinal))
+                {
+                    disk.Posted.Add(disk._post());
+                }
+            }
+
+            public void Dispose() => file.Dispose();
+        }
+
+        private readonly string _text = text;
+
+        private readonly Func<bool> _post = post;
+    }
+
     /// <summary>A file system that cannot look at <paramref name="file"/>: what decides a path's place fails on it.</summary>
     private sealed class FaultsOnResolve(IFileSystem inner, string file) : PassThroughFileSystem(inner)
     {
@@ -2761,6 +3354,8 @@ public sealed class ToolLoopTests : IDisposable
             return new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

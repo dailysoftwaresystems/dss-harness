@@ -71,14 +71,24 @@ public sealed class AgentRunnerTests
     /// <summary>
     /// A Claude Code launch the engine decided runs with no isolation of the operating system's says so as Claude Code
     /// starts, in its own stream, right after the run starts; the client is handed what its whole process runs under, never
-    /// the decision its asker releases; and the result records the isolation the launch ran under - one that runs under a
-    /// mechanism says no notice and records the mechanism, and so does one whose client throws, its process started.
+    /// the decision its asker releases; and the result records the isolation the launch ran under, as the client tells its
+    /// process's start - one that runs under a mechanism says no notice and records the mechanism, and so does one whose
+    /// client throws, or ends not started, its process started; one whose client throws before it starts one records that
+    /// none was needed.
     /// </summary>
     [Fact]
     public async Task ALaunchWithoutIsolation_SaysSoAtItsStart_AndItsResultRecordsWhatItRanUnder()
     {
         using var temp = new TempDirectory();
-        var client = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var client = new FakeClient
+        {
+            Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName,
+            Script = (run, _, _) =>
+            {
+                run.ProcessStarted!();
+                return Task.FromResult(Completed(run));
+            },
+        };
         var without = new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it");
         var seen = new List<AgentEvent>();
 
@@ -99,10 +109,36 @@ public sealed class AgentRunnerTests
         Assert.Same(under.Mechanism, client.Run.Isolation!.Mechanism);
         Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" }, isolated.Isolation);
 
-        var throwing = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (_, _, _) => throw new HarnessException(HarnessExit.CommandFailed, "the client failed") };
+        var ran = new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" };
+        var none = new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess };
+        var throwing = new FakeClient
+        {
+            Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName,
+            Script = (run, _, _) =>
+            {
+                run.ProcessStarted!();
+                throw new HarnessException(HarnessExit.CommandFailed, "the client failed");
+            },
+        };
+        var unstarted = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (_, _, _) => throw new HarnessException(HarnessExit.CommandFailed, "the client failed") };
+        var notHost = new FakeClient
+        {
+            Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName,
+            Script = (run, _, _) =>
+            {
+                run.ProcessStarted!();
+                return Task.FromResult(AgentEndings.NotStarted(DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, AgentNotStartedBecause.ProgramMissing, "it was not its host", run.Model, run.Mask));
+            },
+        };
 
         await Assert.ThrowsAsync<HarnessException>(() => Runner(throwing).RunAsync(Step(temp) with { Isolation = under, Attempt = 3 }, events: null, TestContext.Current.CancellationToken));
-        Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" }, ReadResult(temp).Isolation);
+        Assert.Equal(ran, ReadResult(temp).Isolation);
+        await Assert.ThrowsAsync<HarnessException>(() => Runner(unstarted).RunAsync(Step(temp) with { Isolation = under, Attempt = 4 }, events: null, TestContext.Current.CancellationToken));
+        Assert.Equal(none, ReadResult(temp).Isolation);
+
+        var refused = await Runner(notHost).RunAsync(Step(temp) with { Isolation = under, Attempt = 5 }, events: null, TestContext.Current.CancellationToken);
+
+        Assert.Equal((AgentRunStatus.NotStarted, ran), (refused.Status, refused.Isolation));
     }
 
     /// <summary>
@@ -153,6 +189,315 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
+    /// A run whose record's place its caller held made once and which was removed as the model worked - a run's ask or
+    /// analysis over a run deleted meanwhile - stands as it ended: what it answered is given back, never raised for the
+    /// result that could not be kept with its place.
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseHeldPlaceIsRemovedAsItWorks_StandsAsItEnded()
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var asks = Path.Combine(temp.Path, ".orchestrators", "r1", "asks", "20261030T101000Z-1f3ab");
+
+        var result = await new AgentRunner([client], new PlaceRemovedAt(Disk(), AgentRunner.ResultFileName), Elevation.User, TimeProvider.System)
+            .RunAsync(Step(temp) with { RecordDirectory = asks }, events: null, TestContext.Current.CancellationToken);
+
+        Assert.Equal((AgentRunStatus.Completed, "work done"), (result.Status, result.FinalText));
+        Assert.False(File.Exists(Path.Combine(asks, AgentRunner.ResultFileName)));
+    }
+
+    /// <summary>
+    /// Whoever keeps what a run did is told it whatever ended the run - a result that cannot be written, a client's raise -
+    /// and where telling it raises too - its own record that cannot be kept - that is raised beside what the run raises,
+    /// read together as each is: a full disk and a held file both said, in the first one's code (16), never a defect and
+    /// never one in the other's place; and a client's refusal keeps its code, the telling's failure said after it. Red where
+    /// the telling's raise takes the place of the write's failure or the client's (AgentRunner.TellRaised).
+    /// </summary>
+    /// <param name="refuses">Whether the client raises a refusal of its own; else it answers and the result cannot be written.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATellingThatRaisesAsTheRunRaises_IsRaisedBesideWhatTheRunRaised_NeverInItsPlace(bool refuses)
+    {
+        const string Full = "There is not enough space on the disk.";
+        const string Held = "The process cannot access the file because it is being used by another process.";
+        using var temp = new TempDirectory();
+        var client = new FakeClient
+        {
+            Script = (run, _, _) => refuses ? throw new HarnessException(HarnessExit.Refused, "the key was refused.") : Task.FromResult(Completed(run)),
+        };
+        IFileSystem files = refuses ? Disk() : new ResultUnwritten(Disk(), new IOException(Full));
+        AgentRunResult? told = null;
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => new AgentRunner([client], files, Elevation.User, TimeProvider.System).RunAsync(
+                Step(temp) with { Raised = ended => { told = ended; throw new IOException(Held); } },
+                events: null,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            refuses ? (HarnessExit.Refused, $"the key was refused. Then, met beside it: {Held}") : (HarnessExit.FileFailed, $"{Full} Then, met beside it: {Held}"),
+            (raised.ExitCode, raised.Message));
+        Assert.Equal(refuses ? AgentRunStatus.Failed : AgentRunStatus.Completed, told?.Status);
+    }
+
+    /// <summary>
+    /// A client that raises a refusal of its own as its run's result cannot be written - a full disk - is raised with what
+    /// the write met beside it: the refusal's code and words first, the failure said after them, neither in the other's
+    /// place; whoever keeps what the run did is told it. Red where what the write met is dropped beside what the client
+    /// raised (AgentRunner.RunAsync, KnownCauses.BesideFailure).
+    /// </summary>
+    [Fact]
+    public async Task AClientsRaiseWhoseResultCannotBeWritten_IsRaisedWithTheFailureBesideIt()
+    {
+        const string Full = "There is not enough space on the disk.";
+        using var temp = new TempDirectory();
+        var client = new FakeClient { Script = (_, _, _) => throw new HarnessException(HarnessExit.Refused, "the key was refused.") };
+        AgentRunResult? told = null;
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => new AgentRunner([client], new ResultUnwritten(Disk(), new IOException(Full)), Elevation.User, TimeProvider.System).RunAsync(
+                Step(temp) with { Raised = ended => told = ended },
+                events: null,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.Refused, $"the key was refused. Then, met beside it: {Full}"), (raised.ExitCode, raised.Message));
+        Assert.Equal(AgentRunStatus.Failed, told?.Status);
+    }
+
+    /// <summary>
+    /// A client that raises once it was handed the run - a refusal of its own - ends the run naming the model its launch
+    /// stood on, as a run that answered does, and whoever keeps what the run did is told it so - a run with no order on the
+    /// step's own model, and one walked through its order (AgentRunner.OrderedAsync) on the model of the entry it stood
+    /// on. Red where a raise's ending names no model a launch stood on (AgentRunner.OrderedAsync).
+    /// </summary>
+    /// <param name="ordered">Whether the step names an order of one entry; else it runs on its own model.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AClientThatRaisesOnceHandedTheRun_EndsNamingTheModelItsLaunchStoodOn(bool ordered)
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient { Script = (_, _, _) => throw new HarnessException(HarnessExit.Refused, "the key was refused.") };
+        AgentRunResult? told = null;
+        var step = Step(temp) with { Raised = ended => told = ended };
+
+        await Assert.ThrowsAsync<HarnessException>(
+            () => new AgentRunner([client], Disk(), Elevation.User, TimeProvider.System).RunAsync(
+                ordered ? step with { Order = [new AgentRunEntry("model-ordered", "zai", FakeClient.ClientName, Key: null, Effort: null, Usable: true)] } : step,
+                events: null,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal((AgentRunStatus.Failed, ordered ? "model-ordered" : "model-x"), (told?.Status, told?.LastModel));
+    }
+
+    /// <summary>
+    /// A run whose held place is removed inside its result's write - the result's directory found standing, the place gone
+    /// before the write's own file is made - stands as it ended, as one removed before the write does: the failure the write
+    /// met is the place's removal, never raised as the result's own failure. Red where only a directory's make reads the
+    /// removal (PhysicalFileSystem.RaiseWhereRemoved).
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseHeldPlaceIsRemovedInsideItsResultsWrite_StandsAsItEnded()
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var asks = Path.Combine(temp.Path, ".orchestrators", "r1", "asks", "20261030T101000Z-1f3ab");
+        Directory.CreateDirectory(asks);
+        var disk = Disk();
+        using var held = disk.MadeOnce(asks);
+
+        var result = await new AgentRunner([client], new RemovedInsideTheResultsWrite(disk, asks), Elevation.User, TimeProvider.System)
+            .RunAsync(Step(temp) with { RecordDirectory = asks }, events: null, TestContext.Current.CancellationToken);
+
+        Assert.Equal((AgentRunStatus.Completed, "work done"), (result.Status, result.FinalText));
+        Assert.False(Directory.Exists(asks));
+    }
+
+    /// <summary>
+    /// A file system on which <paramref name="place"/> is removed as the run's result is written: its directory standing as
+    /// the write begins, gone before the write's own file is made.
+    /// </summary>
+    /// <param name="inner">The file system everything is done on.</param>
+    /// <param name="place">The place removed.</param>
+    private sealed class RemovedInsideTheResultsWrite(IFileSystem inner, string place) : PassThroughFileSystem(inner)
+    {
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Path.GetFileName(path) == AgentRunner.ResultFileName)
+            {
+                Directory.Delete(place, recursive: true);
+                base.WriteAtomicIntoExisting(path, write, cancellationToken);
+                return;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>A file system whose run's result cannot be written, meeting <paramref name="failure"/>.</summary>
+    /// <param name="inner">The file system everything else is done on.</param>
+    /// <param name="failure">What a write of the result meets.</param>
+    private sealed class ResultUnwritten(IFileSystem inner, Exception failure) : PassThroughFileSystem(inner)
+    {
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Path.GetFileName(path) == AgentRunner.ResultFileName)
+            {
+                throw failure;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A run whose stored stream cannot be opened - its directory not made, a full disk - is raised as the failure was met,
+    /// before any event reaches its listener: the run was never begun (<see cref="RunStarted"/> is the first event of one
+    /// that was), no client was asked, and its caller counts no run made. Red where the runner tells its listener the run
+    /// began before its stream is open (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseStreamCannotBeOpened_IsRaisedAsItWasMet_BeforeAnyEvent()
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var asks = Path.Combine(temp.Path, ".orchestrators", "r1", "asks", "20261030T101000Z-1f3ab");
+        var full = new IOException("There is not enough space on the disk.");
+        var seen = new List<AgentEvent>();
+
+        var raised = await Assert.ThrowsAsync<IOException>(
+            () => new AgentRunner([client], new UnmadeDirectory(Disk(), asks, full), Elevation.User, TimeProvider.System)
+                .RunAsync(Step(temp) with { RecordDirectory = asks }, new Collecting(seen), TestContext.Current.CancellationToken));
+
+        Assert.Same(full, raised);
+        Assert.Empty(seen);
+        Assert.Null(client.Run);
+        Assert.False(Directory.Exists(asks));
+    }
+
+    /// <summary>
+    /// The continuation a run's first launch sends is made before the run begins: one whose making raises - a record of the
+    /// work it reads that does not read - is raised as it was met, the run never begun: no event reaches its listener, no
+    /// stream and no result are written, and no client is asked. A run whose launch goes on in the stored conversation its
+    /// client is handed sends none of it, and never makes it, nor does one whose first message is its compaction. Red where
+    /// the runner makes the continuation only as a launch's first message is written, once the run began, or before a run
+    /// whose first launch does not send it (AgentRunner.RunAsync, AgentPromptParts.ContinuationSent).
+    /// </summary>
+    [Fact]
+    public async Task AContinuationTheFirstLaunchSendsThatCannotBeMade_IsRaisedBeforeTheRunBegins_AndOneNoLaunchSendsIsNeverMade()
+    {
+        using var temp = new TempDirectory();
+        var made = 0;
+        var unread = new HarnessException(HarnessExit.Refused, "'record' does not read.");
+        AgentContinuationText Unreadable() => AgentContinuationText.WhenRead(_ =>
+        {
+            made++;
+            throw unread;
+        });
+        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var seen = new List<AgentEvent>();
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(
+            () => new AgentRunner([client], Disk(), Elevation.User, TimeProvider.System)
+                .RunAsync(Step(temp) with { Continuation = Unreadable() }, new Collecting(seen), TestContext.Current.CancellationToken));
+
+        Assert.Same(unread, raised);
+        Assert.Equal(1, made);
+        Assert.Empty(seen);
+        Assert.Null(client.Run);
+        Assert.Equal((false, false), (File.Exists(StreamFile(temp)), File.Exists(ResultFile(temp))));
+
+        // The step goes on in the conversation its client is handed: no launch sends the continuation, and the run works.
+        var handed = new FakeClient
+        {
+            Capabilities = new FakeClient().Capabilities with { GoesOnWith = AgentConversationHandling.Handed },
+            Script = (run, _, _) => Task.FromResult(Completed(run)),
+        };
+
+        var result = await new AgentRunner([handed], Disk(), Elevation.User, TimeProvider.System).RunAsync(
+            Step(temp) with { Continuation = Unreadable(), Conversation = new AgentSessionRef(FakeClient.ClientName, string.Empty, "s1") },
+            events: null,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (result.Status, made));
+        Assert.NotNull(handed.Run?.Conversation);
+
+        // A run whose first message is its compaction sends none of it either.
+        var compacted = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+
+        var fromCompaction = await new AgentRunner([compacted], Disk(), Elevation.User, TimeProvider.System).RunAsync(
+            Step(temp) with { Continuation = Unreadable(), Compaction = new AgentCompacted("the record", KeptWordForWord: 1, Reduced: 2, SizeBefore: 300, SizeAfter: 10) },
+            events: null,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((AgentRunStatus.Completed, 1, "the record"), (fromCompaction.Status, made, compacted.Run?.Compaction));
+    }
+
+    /// <summary>A file system on which <paramref name="directory"/> cannot be made, meeting <paramref name="failure"/>.</summary>
+    /// <param name="inner">The file system everything else is done on.</param>
+    /// <param name="directory">The directory whose make fails.</param>
+    /// <param name="failure">What its make meets.</param>
+    private sealed class UnmadeDirectory(IFileSystem inner, string directory, Exception failure) : PassThroughFileSystem(inner)
+    {
+        public override void CreateDirectory(string path)
+        {
+            if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(directory), StringComparison.Ordinal))
+            {
+                throw failure;
+            }
+
+            base.CreateDirectory(path);
+        }
+    }
+
+    /// <summary>
+    /// A run whose own writer meets the place its caller held made once removed as the run works - a launch's first message,
+    /// written once a run's ask or analysis was deleted - ends failed in the removal's words and stands as it ended: given
+    /// back, never raised for the place its records were to be kept in, its result kept nowhere.
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseWriterMeetsItsHeldPlaceRemoved_EndsFailedForIt_NeverRaised()
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var asks = Path.Combine(temp.Path, ".orchestrators", "r1", "asks", "20261030T101000Z-1f3ab");
+        var disk = new PlaceRemovedAt(Disk(), DssHarness.Core.Orchestration.OrchestratorLayout.StepUserFileName, AgentRunner.ResultFileName);
+
+        var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System)
+            .RunAsync(Step(temp) with { RecordDirectory = asks }, events: null, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(disk.First);
+        Assert.Equal((AgentRunStatus.Failed, disk.First.Message), (result.Status, result.Error));
+        Assert.False(File.Exists(Path.Combine(asks, AgentRunner.ResultFileName)));
+    }
+
+    /// <summary>
+    /// A file system on which a whole write of a file by one of <paramref name="names"/> meets its place removed, as one
+    /// beneath a place held made once does once it is gone.
+    /// </summary>
+    /// <param name="inner">The file system everything else is done on.</param>
+    /// <param name="names">The names of the files whose writes meet it.</param>
+    private sealed class PlaceRemovedAt(IFileSystem inner, params string[] names) : PassThroughFileSystem(inner)
+    {
+        /// <summary>The first removal a write met; null until one did.</summary>
+        public PlaceRemovedException? First { get; private set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (names.Contains(Path.GetFileName(path), StringComparer.Ordinal))
+            {
+                var removed = new PlaceRemovedException(Path.GetDirectoryName(path)!, Path.GetDirectoryName(path)!);
+                First ??= removed;
+                throw removed;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// A run the engine keeps elsewhere than an agent's steps - the run's reporter, whose attempt's files belong under
     /// the run's <c>asks/</c> - keeps its stream, its record and its first message there, by the directory its request
     /// names.
@@ -170,13 +515,15 @@ public sealed class AgentRunnerTests
         Assert.True(File.Exists(Path.Combine(asks, StoredStream.FileName)), "the stored stream is kept where the request names");
         Assert.True(File.Exists(Path.Combine(asks, AgentRunner.ResultFileName)), "and the run's own record beside it");
         Assert.True(File.Exists(Path.Combine(asks, "user.md")), "and the first user message as sent");
-        Assert.False(Directory.Exists(StepDirectory(temp)), "and nothing under the agent's steps");
+        var steps = DssHarness.Core.Orchestration.OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(temp.Path, temp.Path), "r1").AgentStepsDirectory("a7");
+
+        Assert.Empty(Directory.Exists(steps) ? Directory.EnumerateFileSystemEntries(steps) : []);
     }
 
     /// <summary>
     /// A client that throws leaves a record that says it failed - the run's last line and <c>result.json</c> alike - and
-    /// its failure is raised once both are written; where a listener failed too, the run's own failure is the one
-    /// answered with.
+    /// its failure is raised once both are written; where a listener failed too, the listener's failure is raised beside
+    /// the run's own, which comes first - neither dropped for the other.
     /// </summary>
     [Fact]
     public async Task AClientThatThrows_LeavesARecordThatSaysItFailed_AndItsFailureIsRaisedAfter()
@@ -192,10 +539,12 @@ public sealed class AgentRunnerTests
             },
         };
 
-        var failed = await Assert.ThrowsAsync<HarnessException>(
+        var raised = await Assert.ThrowsAsync<AggregateException>(
             () => Runner(client).RunAsync(Step(temp), failing, TestContext.Current.CancellationToken));
 
-        Assert.Equal("the client failed", failed.Message);
+        // The client's failure first, the listener's beside it: neither dropped for the other.
+        Assert.Equal(["the client failed", "the sink broke"], raised.InnerExceptions.Select(inner => inner.Message));
+        Assert.Equal((typeof(HarnessException), typeof(InvalidOperationException)), (raised.InnerExceptions[0].GetType(), raised.InnerExceptions[1].GetType()));
         Assert.Equal(["runStarted", "messageSent", "runFinished"], Lines(temp).Select(LineKind));
         Assert.Equal("""{"kind":"runFinished","status":"Failed","error":"the client failed"}""", WithoutWhenAndWhere(Lines(temp)[^1]));
 
@@ -227,11 +576,126 @@ public sealed class AgentRunnerTests
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => Runner(client).RunAsync(Step(temp), events: null, stop.Token).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            () => Runner(client).RunAsync(Step(temp), events: null, stop.Token).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Equal(["runStarted", "messageSent", "runFinished"], Lines(temp).Select(LineKind));
         Assert.Equal($$"""{"kind":"runFinished","status":"Cancelled","error":"{{AgentRunner.StoppedError}}"}""", WithoutWhenAndWhere(Lines(temp)[^1]));
         Assert.Equal(AgentRunStatus.Cancelled, ReadResult(temp).Status);
+    }
+
+    /// <summary>
+    /// A hard stop the client raised together with a failure met on its way out - a full disk - ends the run cancelled, read
+    /// as what it began as, the failure said after the stop's own words in the result - never failed in the words of the type
+    /// the two were raised as. Red where the run reads the stop by the raised type (AgentRunner.Thrown).
+    /// </summary>
+    [Fact]
+    public async Task AHardStopRaisedBesideAFailure_EndsTheRunCancelled_TheFailureSaidAfterIt()
+    {
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var client = new FakeClient
+        {
+            Script = async (_, events, token) =>
+            {
+                await events.EmitAsync(new MessageSent("begun", AgentMessageKind.FirstPrompt));
+                await stop.CancelAsync();
+                throw KnownCauses.BesideFailure(new OperationCanceledException(token), new IOException("There is not enough space on the disk."));
+            },
+        };
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(
+            () => Runner(client).RunAsync(Step(temp), events: null, stop.Token).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
+
+        Assert.True(KnownCauses.Stopped(raised));
+        Assert.Equal(
+            (AgentRunStatus.Cancelled, $"{AgentRunner.StoppedError} Then, met beside it: There is not enough space on the disk."),
+            (ReadResult(temp).Status, ReadResult(temp).Error));
+    }
+
+    /// <summary>
+    /// A hard stop whose client's work left something it made and could not take away - a leg tool's copy - ends the run
+    /// cancelled saying what the stop left after the stop's own words, in the record's last line and in <c>result.json</c>
+    /// alike, and raises the stop as it came after them: what a stop left is never dropped with it.
+    /// </summary>
+    [Fact]
+    public async Task AHardStopThatLeftSomething_EndsTheRunCancelled_SayingWhatItLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var client = new FakeClient
+        {
+            Script = async (_, events, token) =>
+            {
+                await events.EmitAsync(new MessageSent("begun", AgentMessageKind.FirstPrompt));
+                await stop.CancelAsync();
+                throw new StoppedLeavingException(Left, token);
+            },
+        };
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(
+            () => Runner(client).RunAsync(Step(temp), events: null, stop.Token).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
+
+        const string Said = $"The run was stopped before it ended. Then, met beside it: {Left}.";
+        var recorded = ReadResult(temp);
+
+        Assert.Equal(Left, raised.Said);
+        Assert.Equal(["runStarted", "messageSent", "runFinished"], Lines(temp).Select(LineKind));
+        Assert.Equal(("Cancelled", Said), (JsonNode.Parse(Lines(temp)[^1])!["status"]!.GetValue<string>(), JsonNode.Parse(Lines(temp)[^1])!["error"]!.GetValue<string>()));
+        Assert.Equal((AgentRunStatus.Cancelled, Said, Left), (recorded.Status, recorded.Error, recorded.StopLeft));
+    }
+
+    /// <summary>
+    /// A client whose throw is no stop of its own but carries one that left something - a defect met letting a set-up go
+    /// beside a stop that left a part-made copy, whichever of the two the throw began as, raised together as the defect they
+    /// are - ends the run failed, whether the hard stop was asked or not, its result written and reading back: what the stop
+    /// left kept apart and said once, after the words of the end it began as and what was met beside it, never twice in the
+    /// throw's own words; and the throw raised as it came, never a refusal of the runner's own to write the result in its
+    /// place.
+    /// </summary>
+    /// <param name="hardStop">Whether the run's hard stop was asked as the client threw.</param>
+    /// <param name="stopFirst">Whether the throw began as the stop, the defect met after it; else as the defect.</param>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task AClientsThrowCarryingAStopThatLeftSomething_IsRecordedSayingItOnce_AndRaisedAsItCame(bool hardStop, bool stopFirst)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        // A stop is one only where its own token was cancelled (KnownCauses.Stop): where the run's hard stop is not asked,
+        // the stop that left something is another's - the step's time limit - cancelled before it was raised.
+        var leaving = new StoppedLeavingException(Left, hardStop ? stop.Token : new CancellationToken(canceled: true));
+        var defect = new InvalidOperationException("the set-up's tell broke");
+        var thrown = stopFirst ? KnownCauses.BesideFailure(leaving, defect) : KnownCauses.BesideFailure(defect, leaving);
+        var client = new FakeClient
+        {
+            Script = async (_, events, _) =>
+            {
+                await events.EmitAsync(new MessageSent("begun", AgentMessageKind.FirstPrompt));
+
+                if (hardStop)
+                {
+                    await stop.CancelAsync();
+                }
+
+                throw thrown;
+            },
+        };
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(
+            () => Runner(client).RunAsync(Step(temp), events: null, stop.Token).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
+
+        var said = $"{(stopFirst ? "The run was stopped before it ended. Then, met beside it: " : string.Empty)}Unexpected InvalidOperationException: the set-up's tell broke. Then, met beside it: {Left}.";
+        var recorded = ReadResult(temp);
+
+        Assert.Same(thrown, raised);
+        Assert.Equal((AgentRunStatus.Failed, said, Left, null), (recorded.Status, recorded.Error, recorded.StopLeft, recorded.Problem()));
+        Assert.Equal(["runStarted", "messageSent", "runFinished"], Lines(temp).Select(LineKind));
+        Assert.Equal(("Failed", said), (JsonNode.Parse(Lines(temp)[^1])!["status"]!.GetValue<string>(), JsonNode.Parse(Lines(temp)[^1])!["error"]!.GetValue<string>()));
     }
 
     /// <summary>
@@ -358,7 +822,7 @@ public sealed class AgentRunnerTests
             {
                 if (@event.Seq == 1)
                 {
-                    gate.Task.Wait(TimeSpan.FromSeconds(30));
+                    gate.Task.Wait(TestBound.Hang);
                 }
 
                 seen.Add(@event);
@@ -426,10 +890,10 @@ public sealed class AgentRunnerTests
 
         var running = Runner(client).RunAsync(Step(temp), listener, stop.Token);
 
-        await listener.Holding.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await listener.Holding.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         await stop.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Equal(["runStarted", "messageSent", "assistantMessage", "assistantMessage", "runFinished"], Lines(temp).Select(LineKind));
         Assert.Equal(AgentRunStatus.Cancelled, ReadResult(temp).Status);
@@ -444,7 +908,7 @@ public sealed class AgentRunnerTests
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var record = new CallbackSink(_ => gate.Task.Wait(TimeSpan.FromSeconds(30)));
+        var record = new CallbackSink(_ => gate.Task.Wait(TestBound.Hang));
         var pump = new AgentEventPump(record, TimeProvider.System, stop.Token);
 
         var producing = Task.Run(
@@ -463,7 +927,7 @@ public sealed class AgentRunnerTests
 
         await stop.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => producing.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => producing.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         gate.SetResult();
         await pump.DisposeAsync();
@@ -509,6 +973,160 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
+    /// A listener that refuses an event - the run's own count, refusing a turn whose dollars pass the largest number a cost is
+    /// counted in - stops the run at once, as a lost record does: the client is stopped through the token it was handed,
+    /// the result says the run failed for the refusal, and the refusal, code 12, is raised once the result is written -
+    /// never a run that goes on spending turns nothing counts. Red where a listener's refusal is only kept for after the
+    /// run (AgentEventPump.HandAsync): the client is never stopped, and the run never ends.
+    /// </summary>
+    [Fact]
+    public async Task AListenerThatRefusesATurn_StopsTheRunAtOnce_AndItsRefusalIsRaised()
+    {
+        const string Refusal = "what the agent's run spent is past the largest number a cost is counted in, at the prices of providers 'anthropic', model 'claude-opus-5-5': priceOutput; nothing of it was charged: give the model prices a cost can be counted at";
+        using var temp = new TempDirectory();
+        var spend = new DssHarness.Core.Orchestration.Flow.AgentRunSpend(AgentRunSpendTests.Anthropic(priceOutput: 7e28), "claude-opus-5-5");
+        var turn = new AgentUsage(InputTokens: 0, OutputTokens: 1_000_000, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var stopped = false;
+        var client = new FakeClient
+        {
+            Script = async (_, events, token) =>
+            {
+                await events.EmitAsync(new UsageReported(turn, turn));
+                await events.EmitAsync(new UsageReported(turn, turn));
+
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    stopped = true;
+                    throw;
+                }
+
+                throw new InvalidOperationException("never reached");
+            },
+        };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => Runner(client).RunAsync(Step(temp), spend, TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.ConfigInvalid, Refusal), (refused.ExitCode, refused.Message));
+        Assert.True(stopped);
+
+        // The turn before it was counted, the refused one never.
+        Assert.Equal((7e28, 1_000_000L, 1), (spend.Dollars.Counted, spend.Tokens, spend.Turns.Count));
+        Assert.Equal(
+            (AgentRunStatus.Failed, $"A turn of the run was refused as it was counted, so the run was stopped: {Refusal}."),
+            (ReadResult(temp).Status, ReadResult(temp).Error));
+    }
+
+    /// <summary>
+    /// A listener that refuses a turn and a callback on the stop that refusal raised that throws are both raised once the
+    /// result is written, the refusal first - neither dropped for the other - read together as several things met together
+    /// are (KnownCauses.BesideFailure): the callback's a defect, raised as the defect it is. Red where only the first of them
+    /// is kept (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AListenersRefusalAndACallbackOnItsStopThatThrows_AreBothRaised_TheRefusalFirst()
+    {
+        const string Refusal = "what the agent's run spent is past the largest number a cost is counted in, at the prices of providers 'anthropic', model 'claude-opus-5-5': priceOutput; nothing of it was charged: give the model prices a cost can be counted at";
+        using var temp = new TempDirectory();
+        var spend = new DssHarness.Core.Orchestration.Flow.AgentRunSpend(AgentRunSpendTests.Anthropic(priceOutput: 7e28), "claude-opus-5-5");
+        var turn = new AgentUsage(InputTokens: 0, OutputTokens: 1_000_000, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var broke = new InvalidOperationException("the callback broke");
+        var client = new FakeClient
+        {
+            Script = async (_, events, token) =>
+            {
+                token.Register(() => throw broke);
+                await events.EmitAsync(new UsageReported(turn, turn));
+                await events.EmitAsync(new UsageReported(turn, turn));
+                await Task.Delay(Timeout.Infinite, token);
+                throw new InvalidOperationException("never reached");
+            },
+        };
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(
+            () => Runner(client).RunAsync(Step(temp), spend, TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
+
+        // The token's own cancel gathers what its callbacks threw: the callback's failure is the one it gathered.
+        var each = raised.Flatten().InnerExceptions;
+        Assert.Equal(2, each.Count);
+        var refused = Assert.IsType<HarnessException>(each[0]);
+        Assert.Equal((HarnessExit.ConfigInvalid, Refusal), (refused.ExitCode, refused.Message));
+        Assert.Same(broke, each[1]);
+        Assert.True(KnownCauses.MeaningAmong(raised).Defect);
+        Assert.Equal(
+            (AgentRunStatus.Failed, $"A turn of the run was refused as it was counted, so the run was stopped: {Refusal}."),
+            (ReadResult(temp).Status, ReadResult(temp).Error));
+    }
+
+    /// <summary>
+    /// A client that throws while a listener failed raises both, in that order, the client's first - neither dropped for the
+    /// other - read together as several things met together are (KnownCauses.BesideFailure): a defect among them raised as
+    /// the defect it is. Red where only the client's own is raised (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AClientThatThrowsWhileAListenerFailed_RaisesBoth_TheClientsFirst()
+    {
+        using var temp = new TempDirectory();
+        var sink = new InvalidOperationException("the sink broke");
+        var own = new IOException("the client broke");
+        var failing = new CallbackSink(
+            @event =>
+            {
+                if (@event is AssistantMessage)
+                {
+                    throw sink;
+                }
+            });
+        var client = new FakeClient
+        {
+            Script = async (_, events, _) =>
+            {
+                await Scripted(events);
+                throw own;
+            },
+        };
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(
+            () => Runner(client).RunAsync(Step(temp), failing, TestContext.Current.CancellationToken));
+
+        Assert.Equal<Exception>([own, sink], raised.InnerExceptions);
+        Assert.True(KnownCauses.MeaningAmong(raised).Defect);
+    }
+
+    /// <summary>
+    /// A run that answered, whose listener's failure is raised once it ended, tells what it came to before that failure is
+    /// raised, as a run that raised itself does: whoever keeps its turns keeps that one too. Red where only the client's own
+    /// raise tells it (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunThatAnsweredWhoseListenerFailed_TellsWhatItCameTo_BeforeTheListenersFailureIsRaised()
+    {
+        using var temp = new TempDirectory();
+        var failing = new CallbackSink(
+            @event =>
+            {
+                if (@event is AssistantMessage)
+                {
+                    throw new InvalidOperationException("the sink broke");
+                }
+            });
+        var client = new FakeClient { Script = async (_, events, _) => await Scripted(events) };
+        AgentRunResult? told = null;
+
+        var failed = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Runner(client).RunAsync(Step(temp) with { Raised = ended => told = ended }, failing, TestContext.Current.CancellationToken));
+
+        Assert.Equal("the sink broke", failed.Message);
+        Assert.NotNull(told);
+        Assert.Equal((AgentRunStatus.Completed, "work done", 1), (told.Status, told.FinalText, told.Turns));
+        Assert.Equal(["model-x"], told.Served.Select(served => served.Model));
+    }
+
+    /// <summary>
     /// Where the step's record cannot be written, the run is not one to go on with: the client is stopped through the
     /// token it was handed, the record keeps what it had, and the result - answered, written, and handed to a listener as
     /// the run's end - says the run failed, naming the record and what kept it from being written.
@@ -545,7 +1163,7 @@ public sealed class AgentRunnerTests
 
         var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System)
             .RunAsync(Step(temp), new Collecting(seen), TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {FullDiskFileSystem.Why}";
 
@@ -555,6 +1173,58 @@ public sealed class AgentRunnerTests
         Assert.Equal(new RunFinished(AgentRunStatus.Failed, error) { At = seen[^1].At, Seq = 4 }, seen[^1]);
         Assert.Equal(AgentRunStatus.Failed, ReadResult(temp).Status);
         Assert.Equal(error, ReadResult(temp).Error);
+    }
+
+    /// <summary>
+    /// Where the step's record cannot be written and the client's stop - the one the record's loss asked - left something
+    /// it made and could not take away, the run fails naming the record's loss and then what the stop left, in the result
+    /// it answers, its end and <c>result.json</c> alike, and keeps it apart (<see cref="AgentRunResult.StopLeft"/>): never
+    /// the record's loss alone, nor the stop raised as the run's own.
+    /// </summary>
+    [Fact]
+    public async Task WhereTheRecordCannotBeWritten_AndTheClientsStopLeftSomething_TheResultSaysBoth()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var disk = new FullDiskFileSystem(Disk());
+        var seen = new List<AgentEvent>();
+        var client = new FakeClient
+        {
+            Script = async (_, events, token) =>
+            {
+                await events.EmitAsync(new MessageSent("one", AgentMessageKind.FirstPrompt));
+                await Until(() => Lines(temp).Count == 2);
+
+                // The record has every line so far; the next is the one the full disk refuses.
+                disk.Full = true;
+                await events.EmitAsync(new AssistantMessage("two", []));
+
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                catch (OperationCanceledException stopped)
+                {
+                    throw new StoppedLeavingException(Left, token, stopped);
+                }
+                finally
+                {
+                    disk.Full = false;
+                }
+
+                throw new InvalidOperationException("never reached");
+            },
+        };
+
+        var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System)
+            .RunAsync(Step(temp), new Collecting(seen), TestContext.Current.CancellationToken)
+            .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {FullDiskFileSystem.Why} Then, met beside it: {Left}.";
+
+        Assert.Equal((AgentRunStatus.Failed, error, Left), (result.Status, result.Error, result.StopLeft));
+        Assert.Equal(new RunFinished(AgentRunStatus.Failed, error) { At = seen[^1].At, Seq = 4 }, seen[^1]);
+        Assert.Equal((AgentRunStatus.Failed, error, Left), (ReadResult(temp).Status, ReadResult(temp).Error, ReadResult(temp).StopLeft));
     }
 
     /// <summary>
@@ -571,7 +1241,7 @@ public sealed class AgentRunnerTests
 
         var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System).RunAsync(Step(temp), new Collecting(seen), TestContext.Current.CancellationToken);
 
-        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {SlowToFail.Why}";
+        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {SlowToFail.Why}.";
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.Equal(error, result.Error);
@@ -595,7 +1265,7 @@ public sealed class AgentRunnerTests
 
         var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System).RunAsync(Step(temp), events: null, TestContext.Current.CancellationToken);
 
-        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {WillNotClose.Unwritten}";
+        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {WillNotClose.Unwritten}.";
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.Equal(error, result.Error);
@@ -618,7 +1288,7 @@ public sealed class AgentRunnerTests
 
         var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System).RunAsync(Step(temp), events: null, TestContext.Current.CancellationToken);
 
-        var error = $"The step's stored stream '{StreamFile(temp)}' could not be closed whole, so its last lines may not be on the disk: {WillNotClose.Unclosed}";
+        var error = $"The step's stored stream '{StreamFile(temp)}' could not be closed whole, so its last lines may not be on the disk: {WillNotClose.Unclosed}.";
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.Equal(error, result.Error);
@@ -651,13 +1321,13 @@ public sealed class AgentRunnerTests
         var raised = await Assert.ThrowsAsync<AggregateException>(
             () => new AgentRunner([client], disk, Elevation.User, TimeProvider.System)
                 .RunAsync(Step(temp), events: null, TestContext.Current.CancellationToken)
-                .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+                .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Equal(["the callback broke"], raised.InnerExceptions.Select(inner => inner.Message));
         Assert.Equal(["runStarted", "messageSent"], Lines(temp).Select(LineKind));
         Assert.Equal(AgentRunStatus.Failed, ReadResult(temp).Status);
         Assert.Equal(
-            $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {SlowToFail.Why}",
+            $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {SlowToFail.Why}.",
             ReadResult(temp).Error);
     }
 
@@ -691,8 +1361,9 @@ public sealed class AgentRunnerTests
 
     /// <summary>
     /// The run's own record and its stream are written through the file system the runner was given: the stream opened
-    /// for appending, and the first user message (<c>user.md</c>, before the client is taken) and <c>result.json</c>
-    /// (after the stream's last line) each put in place in one step, so one that is there was written whole.
+    /// for appending - its id (<c>stream.id</c>) put beside it first, where the stream is new - and the first user message
+    /// (<c>user.md</c>, before the client is taken) and <c>result.json</c> (after the stream's last line) each put in place
+    /// in one step, so one that is there was written whole.
     /// </summary>
     [Fact]
     public async Task TheRecordsAreWritten_ThroughTheFileSystemTheRunnerWasGiven()
@@ -704,7 +1375,7 @@ public sealed class AgentRunnerTests
         await new AgentRunner([client], disk, Elevation.User, TimeProvider.System).RunAsync(Step(temp), events: null, TestContext.Current.CancellationToken);
 
         Assert.Equal([StreamFile(temp)], disk.Appended);
-        Assert.Equal([UserMdFile(temp), ResultFile(temp)], disk.Written);
+        Assert.Equal([Path.Combine(StepDirectory(temp), StoredStream.LogIdFileName), UserMdFile(temp), ResultFile(temp)], disk.Written);
     }
 
     /// <summary>
@@ -721,7 +1392,7 @@ public sealed class AgentRunnerTests
             Script = async (run, events, _) =>
             {
                 await events.EmitAsync(new MessageSent("begun", AgentMessageKind.FirstPrompt));
-                await gate.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                await gate.Task.WaitAsync(TestBound.Hang);
                 await events.EmitAsync(new AssistantMessage("done", []));
 
                 return Completed(run);
@@ -736,7 +1407,7 @@ public sealed class AgentRunnerTests
             // The client waits for the gate, which only this reader opens: the two events before it come while it waits.
             for (var count = 0; count < 2; count++)
             {
-                Assert.True(await reading.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+                Assert.True(await reading.MoveNextAsync().AsTask().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
                 seen.Add(reading.Current);
             }
 
@@ -771,7 +1442,7 @@ public sealed class AgentRunnerTests
             Script = async (_, events, _) =>
             {
                 await events.EmitAsync(new MessageSent("begun", AgentMessageKind.FirstPrompt));
-                await gate.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await gate.Task.WaitAsync(TestBound.Hang);
                 throw new InvalidOperationException("the client failed alone");
             },
         };
@@ -818,7 +1489,9 @@ public sealed class AgentRunnerTests
     /// Where no client can be taken, the run never began and the configuration is why: a record of the step exists all
     /// the same - its stream's two ends and a <c>result.json</c> saying it was not started and why - since a step that
     /// was not started is a step of the run whose record says so, and the result names where the step's records are.
-    /// Nothing else is written there but the stream's claim.
+    /// Nothing else is written there but the stream's claim, and no model is named as one a launch stood on, for none was
+    /// begun: the run ends on the model it was asked for. Red where the walk names the entry it could not start as the
+    /// last launch's model (AgentRunner, LastModel).
     /// </summary>
     [Fact]
     public async Task WhereNoClientCanBeTaken_TheRunNeverBegan_SayingTheConfiguration()
@@ -831,15 +1504,17 @@ public sealed class AgentRunnerTests
         Assert.Equal(AgentNotStartedBecause.ConfigurationWrong, result.NotStartedBecause);
         Assert.Equal("No agent client named 'not-there' is registered.", result.Error);
         Assert.Equal(HarnessExit.ConfigInvalid, result.ToOutcome().ExitCode);
+        Assert.Equal((null, "model-x"), (result.LastModel, result.EndedOn));
 
         // The lists the plan says are always filled are, even here.
         Assert.Empty(result.Files);
         Assert.Empty(result.Served);
         Assert.Empty(result.Assumptions);
 
-        // The stream's writer leaves its claim beside it, as every writer of an appended record does.
+        // The stream's writer leaves its claim beside it, as every writer of an appended record does, and the stream's id,
+        // which it wrote before it made the stream.
         Assert.Equal(
-            [AgentRunner.ResultFileName, StoredStream.FileName, StoredStream.FileName + PhysicalAppendFile.ClaimSuffix],
+            [AgentRunner.ResultFileName, StoredStream.LogIdFileName, StoredStream.FileName, StoredStream.FileName + PhysicalAppendFile.ClaimSuffix],
             Directory.EnumerateFileSystemEntries(StepDirectory(temp)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal(["runStarted", "runFinished"], Lines(temp).Select(LineKind));
         Assert.Equal("""{"kind":"runFinished","status":"NotStarted","error":"No agent client named 'not-there' is registered."}""", WithoutWhenAndWhere(Lines(temp)[^1]));
@@ -862,6 +1537,7 @@ public sealed class AgentRunnerTests
               "questions": [],
               "served": [],
               "files": [],
+              "written": [],
               "keysRefused": [],
               "sessionFilesRemoved": [],
               "uncontained": []
@@ -1066,12 +1742,40 @@ public sealed class AgentRunnerTests
         using var temp = new TempDirectory();
         var client = new FakeClient();
         const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
-        var unplaced = new DssHarness.Core.Agents.Isolation.HiddenPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Directory: false) { Unplaced = Why };
+        const string Remedy = "set GNUPGHOME to a whole path on a drive or a share whose names Windows keeps as they are spelt before this tool starts, or unset it";
+        var unplaced = new DssHarness.Core.Agents.Isolation.UnplacedPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Why, Remedy);
         var step = Step(temp) with { Ground = PolicyGrounds.Of(WorkDirectory(temp), [], [WorkDirectory(temp)], [], [], [], credentialPlaces: [unplaced]) };
 
         var result = await Runner(client).RunAsync(step, events: null, TestContext.Current.CancellationToken);
 
-        var said = $"The step's agent was not started: {Why}: set the variable to a place on a drive or a share whose names Windows keeps as they are spelt, or unset it, before this tool starts.";
+        var said = $"The step's agent was not started: {Why}; {Remedy}.";
+        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, said), (result.Status, result.NotStartedBecause, result.Error));
+        Assert.Null(client.Run);
+        Assert.Equal((AgentRunStatus.NotStarted, said), (ReadResult(temp).Status, ReadResult(temp).Error));
+    }
+
+    /// <summary>
+    /// A step whose launch's isolation can hide a place from nothing - one whose spellings cannot all be told - is never
+    /// begun, though its ground places every one: no action could be kept from it. No client is taken, and the record says
+    /// why, naming the place, and what to do.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseIsolationCannotHideAPlace_IsNeverStarted()
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient();
+        var unplaced = new DssHarness.Core.Agents.Isolation.UnplacedPlace(
+            @"H:\gh",
+            @"the short name of '\\fs\users$\u', on the way to the hidden place 'H:\gh', cannot be told: this account may not list the folder holding it",
+            DssHarness.Core.Agents.Isolation.PlaceSpellings.Remedy);
+        var step = Step(temp) with
+        {
+            Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", null, unplaced.Why, unplaced.Remedy) { Unplaced = unplaced },
+        };
+
+        var result = await Runner(client).RunAsync(step, events: null, TestContext.Current.CancellationToken);
+
+        var said = $"The step's agent was not started: {unplaced.Why}; {unplaced.Remedy}.";
         Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, said), (result.Status, result.NotStartedBecause, result.Error));
         Assert.Null(client.Run);
         Assert.Equal((AgentRunStatus.NotStarted, said), (ReadResult(temp).Status, ReadResult(temp).Error));
@@ -1079,8 +1783,8 @@ public sealed class AgentRunnerTests
 
     /// <summary>
     /// Whether the policy's directory is the one the agent starts in is asked as the file system there compares names,
-    /// whatever the machine's own rule: the directory spelt in another case is the same where that volume finds a name in
-    /// any case - the step is begun - and another where it tells cases apart - never begun.
+    /// whatever the machine's own rule: the directory spelt in another case, asked by a name it holds, is the same where that
+    /// volume finds a name in any case - the step is begun - and another where it tells cases apart - never begun.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -1090,6 +1794,7 @@ public sealed class AgentRunnerTests
         using var temp = new TempDirectory();
         var starts = WorkDirectory(temp);
         Directory.CreateDirectory(starts);
+        File.WriteAllText(Path.Combine(starts, "held.txt"), string.Empty);
         var otherCase = PathCase.OtherCase(starts)!;
         var client = new FakeClient();
         var step = Step(temp) with { Ground = PolicyGrounds.Of(otherCase, [], [starts], [], [], []) };
@@ -1099,7 +1804,7 @@ public sealed class AgentRunnerTests
 
         if (folds)
         {
-            Assert.NotEqual(AgentRunStatus.NotStarted, result.Status);
+            Assert.True(result.Status != AgentRunStatus.NotStarted, result.Error);
         }
         else
         {
@@ -1199,6 +1904,30 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
+    /// A result failed bare for what it would keep still says what a stop of its work left, after why it failed: what a
+    /// stop left is never dropped with the result that carried it.
+    /// </summary>
+    [Fact]
+    public async Task AResultWhoseKeptPartsDoNotHoldTogether_FailsTheRunBare_SayingWhatItsStopLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var client = new FakeClient
+        {
+            Script = (_, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Cancelled, Turns: -1, Error: $"cut. Then, met beside it: {Left}.") { StopLeft = Left }),
+        };
+
+        var result = await Runner(client).RunAsync(Step(temp), events: null, TestContext.Current.CancellationToken);
+
+        const string Said = $"Client 'fake' answered a result that does not hold together: its turns is -1, and a count is never below naught. Then, met beside it: {Left}.";
+
+        foreach (var bare in new[] { result, ReadResult(temp) })
+        {
+            Assert.Equal((AgentRunStatus.Failed, Said, Left, 0), (bare.Status, bare.Error, bare.StopLeft, bare.Turns));
+        }
+    }
+
+    /// <summary>
     /// A run whose record is lost fails however it ended, and what only its own ending carried goes with that ending: a
     /// run that handed off fails with no handoff, so its result still holds together and is written.
     /// </summary>
@@ -1218,7 +1947,7 @@ public sealed class AgentRunnerTests
 
         var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System).RunAsync(Step(temp), events: null, TestContext.Current.CancellationToken);
 
-        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {SlowToFail.Why}";
+        var error = $"The step's stored stream '{StreamFile(temp)}' could not be written, so the run was stopped: {SlowToFail.Why}.";
         Assert.Equal((AgentRunStatus.Failed, error, null, 1), (result.Status, result.Error, result.Handoff, result.Turns));
         Assert.Equal((AgentRunStatus.Failed, error), (ReadResult(temp).Status, ReadResult(temp).Error));
     }
@@ -1247,6 +1976,9 @@ public sealed class AgentRunnerTests
             (new(AgentRunStatus.Asked), "it ended Asked, and asks nothing"),
             (new(AgentRunStatus.Completed) { Questions = [new AgentQuestion("which?", "two stand", "the task", "the build", ["a", "b"], "a", "it is shorter")] }, "it ended Completed, and asks the person, which only a run that ended Asked does"),
             (new(AgentRunStatus.Completed, Error: "x"), "it completed, and says why it failed"),
+            (new(AgentRunStatus.Completed) { StopLeft = "y" }, "it holds what a stop of its work left, and its error says it not"),
+            (new(AgentRunStatus.Cancelled, Error: "x") { StopLeft = "y" }, "it holds what a stop of its work left, and its error says it not"),
+            (new(AgentRunStatus.Cancelled, Error: "x. Then, met beside it: y.") { StopLeft = "y" }, null),
             (new(AgentRunStatus.Completed, Turns: -1), "its turns is -1, and a count is never below naught"),
             (new(AgentRunStatus.Completed, Duration: TimeSpan.FromSeconds(-1)), "its duration is -00:00:01, and a run never ran for less than naught"),
             (new(AgentRunStatus.Completed) { Served = [new AgentServedModel("m", 0)] }, "it names 'm' as serving from turn 0, and turns are counted from one"),
@@ -1259,6 +1991,7 @@ public sealed class AgentRunnerTests
             (new(AgentRunStatus.Asked) { Questions = [null!] }, "it names a question as null"),
             (new(AgentRunStatus.Completed) { Served = [null!] }, "it names a model that served it as null"),
             (new(AgentRunStatus.Completed) { Files = ["a.txt", null!] }, "it names a file as null"),
+            (new(AgentRunStatus.Completed) { Written = ["a.txt", null!] }, "it names a file it wrote as null"),
             (new(AgentRunStatus.Completed) { KeysRefused = [null!] }, "it names a key refused as null"),
             (new(AgentRunStatus.Completed) { SessionFilesRemoved = [null!] }, "it names a session file removed as null"),
             (new(AgentRunStatus.Completed) { Uncontained = [null!] }, "it names an uncontained child as null"),
@@ -1284,6 +2017,10 @@ public sealed class AgentRunnerTests
 
         Assert.All(endings, ending => Assert.Null(ending.Problem()));
         Assert.All(endings, ending => Assert.Equal((AgentRunStatus.Failed, "lost", null), (ending.FailedFor("lost").Status, ending.FailedFor("lost").Error, ending.FailedFor("lost").Problem())));
+
+        // What a stop left stays said after the error a failure puts in place of the run's own, once.
+        var stopped = new AgentRunResult(AgentRunStatus.Cancelled, Error: "x. Then, met beside it: y.") { StopLeft = "y" }.FailedFor("lost");
+        Assert.Equal((AgentRunStatus.Failed, "lost. Then, met beside it: y.", "y", null), (stopped.Status, stopped.Error, stopped.StopLeft, stopped.Problem()));
     }
 
     /// <summary>
@@ -1328,7 +2065,7 @@ public sealed class AgentRunnerTests
             {
                 if (@event.Seq == 1)
                 {
-                    gate.Task.Wait(TimeSpan.FromSeconds(30));
+                    gate.Task.Wait(TestBound.Hang);
                 }
 
                 seen.Add(@event.Seq);
@@ -1356,7 +2093,7 @@ public sealed class AgentRunnerTests
 
         gate.SetResult();
 
-        await producing.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await producing.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         await pump.DisposeAsync();
 
         Assert.Equal(Enumerable.Range(1, posted).Select(count => (long)count), seen);
@@ -1404,10 +2141,10 @@ public sealed class AgentRunnerTests
         throw new InvalidOperationException("The stream yielded nothing.");
     }
 
-    /// <summary>Waits until <paramref name="condition"/> holds, failing the test where it does not within thirty seconds.</summary>
+    /// <summary>Waits until <paramref name="condition"/> holds, failing the test where it never does (<see cref="TestBound.Hang"/>).</summary>
     private static async Task Until(Func<bool> condition)
     {
-        var bound = DateTime.UtcNow.AddSeconds(30);
+        var bound = DateTime.UtcNow + TestBound.Hang;
 
         while (!condition())
         {
@@ -1456,7 +2193,7 @@ public sealed class AgentRunnerTests
 
     /// <summary>The step's own directory, where the one owner of the paths puts it.</summary>
     private static string StepDirectory(TempDirectory temp)
-        => Path.Combine(temp.Path, ".orchestrators", "r1", "agents", "a7", "steps", "s1");
+        => DssHarness.Core.Orchestration.OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(temp.Path, temp.Path), "r1").AgentStepDirectory("a7", "s1");
 
     /// <summary>The step's stored stream.</summary>
     private static string StreamFile(TempDirectory temp) => Path.Combine(StepDirectory(temp), StoredStream.FileName);
@@ -1513,7 +2250,7 @@ public sealed class AgentRunnerTests
 
         public string Name { get; init; } = ClientName;
 
-        public AgentClientCapabilities Capabilities { get; } = new(
+        public AgentClientCapabilities Capabilities { get; init; } = new(
             Streaming: true,
             Thinking: true,
             WritableWhileWorking: true,
@@ -1688,10 +2425,10 @@ public sealed class AgentRunnerTests
             return base.OpenForAppend(path);
         }
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             Written.Add(path);
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 }

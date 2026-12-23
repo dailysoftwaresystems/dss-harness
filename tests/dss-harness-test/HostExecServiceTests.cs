@@ -125,20 +125,22 @@ public sealed class HostExecServiceTests
     }
 
     /// <summary>
-    /// Where this machine could no longer write to the connection while the host worked, it says so, from this end: the
+    /// Where this machine could not write to the connection while the host worked, it says so, from this end: the
     /// host stops what it was asked for a machine that has gone, and that machine is here, reading how its command
-    /// ended with nothing else to say why.
+    /// ended with nothing else to say why. So it is whether the connection took nothing more or one write alone was lost.
     /// </summary>
-    [Fact]
-    public async Task ABeatThatCouldNoLongerBeWritten_IsSaidFromThisEnd_WithWhy()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABeatThatCouldNoLongerBeWritten_IsSaidFromThisEnd_WithWhy(bool ended)
     {
-        var fixture = Create(respond: (_, command) => HostResults.Finished(command, HarnessExit.Cancelled) with { BeatLost = "The pipe is being closed." });
+        var fixture = Create(respond: (_, command) => HostResults.Finished(command, HarnessExit.Cancelled) with { BeatLost = new BeatLoss("The pipe is being closed.", ended) });
 
         var outcome = await fixture.Service.RunAsync(Root, "vps", null, ["verify-git"], TestContext.Current.CancellationToken);
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
         Assert.Contains(
-            "ssh vps: this machine could no longer write to the connection it holds open to the host (The pipe is being closed), and a host that "
+            "ssh vps: this machine could not write to the connection it holds open to the host (The pipe is being closed), and a host that "
             + "hears nothing more from the machine that asked stops what it was asked",
             fixture.Error.ToString() + fixture.Output,
             StringComparison.Ordinal);
@@ -289,7 +291,7 @@ public sealed class HostExecServiceTests
             report: host => Reachable(host) with
             {
                 KeepAwake = ["caffeinate", "-dimsu", "-w", "{pid}"],
-                KeepAwakeEnvironment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["HOMEBREW_PREFIX"] = "/opt/homebrew" },
+                KeepAwakeEnvironment = new EnvironmentVariables { ["HOMEBREW_PREFIX"] = "/opt/homebrew" },
                 ProgramDirectories = new ProgramDirectories(["/opt/homebrew/opt/python@3.13/bin"], ["/opt/homebrew/bin"]),
             },
             respond: (_, command) =>

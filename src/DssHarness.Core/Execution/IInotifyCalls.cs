@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace DssHarness.Core.Execution;
 
 /// <summary>
@@ -17,7 +15,7 @@ internal interface IInotifyCalls
     /// <summary>
     /// <c>inotify_add_watch</c>: the watch's descriptor - the one the instance already has for the directory, where it has
     /// one - or -1. No link below <paramref name="root"/> is followed to the directory, one put there meanwhile among them:
-    /// it is refused as one the system would not follow (<see cref="InotifyErrors.Links"/>).
+    /// it is refused as one the system would not follow (<see cref="Platform.UnixErrors.Loop"/>).
     /// </summary>
     /// <param name="instance">The instance.</param>
     /// <param name="root">The directory it is reached from, itself or one above it, taken as it is.</param>
@@ -41,30 +39,4 @@ internal interface IInotifyCalls
     /// <summary><c>close</c>: the instance let go, with every watch it held.</summary>
     /// <param name="instance">The instance.</param>
     void Close(int instance);
-}
-
-/// <summary>The numbers of the errors the calls answer that are told apart: the same on every Linux this tool runs on.</summary>
-internal static class InotifyErrors
-{
-    /// <summary><c>ENOENT</c>: nothing is there.</summary>
-    public const int NothingThere = 2;
-
-    /// <summary><c>EINTR</c>: a signal came first; the call is made again.</summary>
-    public const int Interrupted = 4;
-
-    /// <summary><c>EACCES</c>: this user may not read it.</summary>
-    public const int NotAllowed = 13;
-
-    /// <summary><c>EMFILE</c>: at <c>inotify_init1</c>, this user's instances are all taken.</summary>
-    public const int InstancesTaken = 24;
-
-    /// <summary><c>ENOSPC</c>: at <c>inotify_add_watch</c>, this user's watches ran out.</summary>
-    public const int WatchesRanOut = 28;
-
-    /// <summary><c>ELOOP</c>: a link is on the way, where none is to be followed.</summary>
-    public const int Links = 40;
-
-    /// <summary>The system's own words for <paramref name="error"/>.</summary>
-    /// <param name="error">An error number a call answered.</param>
-    public static string Said(int error) => Marshal.GetPInvokeErrorMessage(error);
 }

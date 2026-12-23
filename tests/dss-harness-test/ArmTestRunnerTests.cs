@@ -3,6 +3,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -152,6 +153,31 @@ public sealed partial class ArmTestRunnerTests
     }
 
     /// <summary>
+    /// A report another program holds, read by a run handed no stop of its own, is waited for until the stop of the work the
+    /// run is made for (<see cref="FileHolds.StoppedBy"/>), and no further: ended by it as a stop, after the one read a stop
+    /// never keeps from being made.
+    /// </summary>
+    [Fact]
+    public async Task AHeldReport_IsWaitedForUntilTheWorksStop_WhereTheRunIsHandedNone()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var held = new HeldReport(harness.FileSystem, heldFor: 3, denied: false);
+        using var stop = new CancellationTokenSource();
+        var request = Child("write-file", temp.Combine("arms", "charge-bound"), "{report}", Report) with { Told = _ => stop.Cancel() };
+        Task<ArmRunResult> running;
+
+        using (FileHolds.StoppedBy(stop.Token))
+        {
+            running = RunAsync(request, CancellationToken.None, fileSystem: held, clock: new JumpingClock());
+        }
+
+        var stopped = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+
+        Assert.Equal((stop.Token, 1), (stopped.CancellationToken, held.Reads));
+    }
+
+    /// <summary>
     /// A run starts where it is told, with the directories it is given on its PATH.
     /// </summary>
     [Fact]
@@ -206,6 +232,77 @@ public sealed partial class ArmTestRunnerTests
         Assert.Null(result.Run.ExitCode);
         Assert.Same(RunReport.None, result.Run.Report);
         Assert.True(result.Duration < TimeSpan.FromSeconds(60), $"the run took {result.Duration}");
+    }
+
+    /// <summary>
+    /// A run past its bound whose process slot could not then be given back - the stop raised with that beside it - is still
+    /// said as one stopped at its bound, read as the stop it began as (KnownCauses.Stopped), the failure carried to be said
+    /// after the stop (ArmRun.MetBesideTheStop), and no refusal of the run met. Red where only a bare cancellation is read as
+    /// the bound's stop, or where what was met beside it is dropped with it.
+    /// </summary>
+    [Fact]
+    public async Task ARunPastItsBound_WhoseSlotCouldNotBeGivenBack_IsStillStoppedAtItsBound()
+    {
+        using var temp = new TempDirectory();
+        var bound = new RunBound(TimeSpan.FromSeconds(1), "10x the unmutated run");
+        var given = 0;
+        var slot = Admission.Lent(
+            new AdmissionFact(true, 0),
+            () =>
+            {
+                given++;
+                throw new IOException("There is not enough space on the disk.");
+            });
+
+        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) });
+
+        Assert.Same(bound, result.Run.PastBound);
+        Assert.Null(result.Run.ExitCode);
+        Assert.Equal(1, given);
+        Assert.Equal(("There is not enough space on the disk.", (HarnessException?)null), (result.Run.MetBesideTheStop, result.EndsTheRun));
+    }
+
+    /// <summary>
+    /// A run past its bound whose process slot's giving back then met a defect of this tool's raises it as it came - read by
+    /// the one reader of several met together, 70 - never hidden behind the arm's verdict of a run stopped at its bound.
+    /// Red where every stop at the bound is answered as one, whatever was met beside it (ArmTestRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunPastItsBound_WhoseSlotsGivingBackMetADefect_RaisesItAsItCame()
+    {
+        using var temp = new TempDirectory();
+        var bound = new RunBound(TimeSpan.FromSeconds(1), "10x the unmutated run");
+        var defect = new InvalidOperationException("the slots' table is broken");
+        var slot = Admission.Lent(new AdmissionFact(true, 0), () => throw defect);
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(
+            () => RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) }));
+        var meaning = KnownCauses.MeaningAmong(raised);
+
+        Assert.True(KnownCauses.Stopped(raised));
+        Assert.Contains(defect, KnownCauses.EachKept(raised));
+        Assert.Equal((HarnessExit.InternalError, true), (meaning.ExitCode, meaning.Defect));
+    }
+
+    /// <summary>
+    /// A run past its bound whose process slot's giving back then met a place the walk could not see past is still said as
+    /// one stopped at its bound, the place's refusal said after the stop, and that refusal carried to end the run once the
+    /// arm's line is kept (ArmRunResult.EndsTheRun), 13 naming the place. Red where a place met beside the bound's stop is
+    /// swallowed with it.
+    /// </summary>
+    [Fact]
+    public async Task ARunPastItsBound_WhoseSlotsGivingBackMetAPlace_RefusesTheRunOnceItsLineIsKept()
+    {
+        using var temp = new TempDirectory();
+        var bound = new RunBound(TimeSpan.FromSeconds(1), "10x the unmutated run");
+        var place = new UntoldPathException(temp.Combine("locked", "slots.json"), temp.Combine("locked"), "is a directory this process may not look in");
+        var slot = Admission.Lent(new AdmissionFact(true, 0), () => throw place);
+
+        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) });
+
+        Assert.Same(bound, result.Run.PastBound);
+        Assert.Equal(KnownCauses.Refusal(place).Message, result.Run.MetBesideTheStop);
+        Assert.Equal((HarnessExit.Refused, (UntoldPathException?)place), (result.EndsTheRun?.ExitCode, result.EndsTheRun?.Untold));
     }
 
     /// <summary>A run that prints nothing for <c>defaults.stallSeconds</c> is stopped as hung, as every phase is, and said as that.</summary>
@@ -307,7 +404,9 @@ public sealed partial class ArmTestRunnerTests
             return inner.RunAsync(request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>
@@ -360,7 +459,9 @@ public sealed partial class ArmTestRunnerTests
             return inner.RunAsync(request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>A sweep stopped while a run goes is the sweep's to say: the run is not said as one past its bound.</summary>
@@ -424,30 +525,6 @@ public sealed partial class ArmTestRunnerTests
     {
         private const string Held = "'report.xml' is held by another process";
 
-        /// <summary>
-        /// The code this machine's system gives a refusal of a file another open holds: met once, by opening a file this
-        /// process itself holds sharing nothing, so the double's refusal is the one the harness reads as a hold.
-        /// </summary>
-        private static readonly Lazy<int> HeldResult = new(() =>
-        {
-            using var temp = new TempDirectory();
-            var path = temp.WriteFile("held", "held");
-
-            using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            {
-                try
-                {
-                    using var opened = File.OpenRead(path);
-                }
-                catch (IOException ex) when (FileHolds.HeldElsewhere(ex))
-                {
-                    return ex.HResult;
-                }
-            }
-
-            throw new InvalidOperationException("A file this process holds, sharing nothing, was opened again, or refused as no hold.");
-        });
-
         private int _reads;
 
         /// <summary>How many times the report was read, or tried.</summary>
@@ -465,7 +542,7 @@ public sealed partial class ArmTestRunnerTests
                 return base.OpenRead(path);
             }
 
-            throw denied ? new UnauthorizedAccessException(Held) : new IOException(Held, HeldResult.Value);
+            throw denied ? new UnauthorizedAccessException(Held) : HeldRefusals.Of(Held);
         }
     }
 

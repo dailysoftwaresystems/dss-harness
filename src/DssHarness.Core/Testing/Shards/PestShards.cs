@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -104,6 +106,8 @@ public sealed class PestShards : ITestShardStrategy
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = Takes,
         Flags = TakesNone,
         TakesOptions = true,
@@ -180,22 +184,12 @@ public sealed class PestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pest, Codebase.CodeTestFrameworks.PhpUnit];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Pest reads a name as a regular expression of PHP's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Pest's own script, and PHP, which starts it (<see cref="RunnerStart.ReadsPhp"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsPhp(program, path => IsScript(path) || IsBatch(path));
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -205,11 +199,9 @@ public sealed class PestShards : ITestShardStrategy
         var start = StartOf(tests.Command)!;
         var words = Options.Read(start.Own);
 
-        return (IsBatch(start.Program)
-                ? $"'{start.Program}' is a batch file, whose arguments cmd.exe reads again, and each shard's filter holds what cmd reads as its own: start PHP, and give it the path of Pest"
-                : start.Before is [.., var script] && IsBatch(script)
-                    ? $"'{script}' is a batch file, which PHP prints as text and runs no test of: give PHP the path of Pest"
-                    : null)
+        return (start.Before is [.., var script] && IsBatch(script)
+                ? $"'{script}' is a batch file, which PHP prints as text and runs no test of: give PHP the path of Pest"
+                : null)
             ?? words.UnclearProblem
             ?? words.Refused(Refused);
     }
@@ -227,7 +219,7 @@ public sealed class PestShards : ITestShardStrategy
 
         var answer = await tests.Ask(start.Giving(tests.Command, words.With([$"{List}={list}"], null, Report, Log)), cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             throw Unlisted($"did not list its tests as XML: {answer.Said}");
         }
@@ -326,11 +318,10 @@ public sealed class PestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A reported test is of the class the report's <c>class</c> attribute names, Pest's prefix left out, which the reader
-    /// splits the test's whole name by (<see cref="Mutations.JUnitCase.Owner"/>): its name is the description, which may hold a
-    /// dot of its own, and the class is told whole, with Pest's prefix and without it, the listing saying which is a unit. A
-    /// report that named no class would be split at its last dot, and a description with a dot would then name no unit: red,
-    /// never another unit's.
+    /// A reported test is of the class the report writes beside its name (<see cref="Mutations.JUnitCase.Class"/>), Pest's prefix
+    /// left out: its name is the description, which may hold a dot of its own, and the class is told whole, with Pest's prefix
+    /// and without it, the listing saying which is a unit. A test of a report that names no class is in no unit: red, never
+    /// another unit's.
     /// </remarks>
     public IEnumerable<string> ListedAs(ReportedTest test)
     {
@@ -346,7 +337,7 @@ public sealed class PestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(run);
 
-        var log = Path.GetRelativePath(run.Results, run.About[0]).Replace('\\', '/');
+        var log = PathContainment.Forward(Path.GetRelativePath(run.Results, run.About[0]));
         var (wanted, unread) = DependenceSkips.Read(tests.Files, run, log, run.About.Skip(1).ToHashSet(StringComparer.Ordinal));
 
         if (unread is not null)
@@ -364,14 +355,18 @@ public sealed class PestShards : ITestShardStrategy
     /// <inheritdoc/>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
+
     /// <summary>
     /// How <paramref name="command"/> starts Pest: PHP given Pest's file, or Pest's own program; either of them Composer's batch
-    /// file beside it, which <see cref="Problem"/> refuses. Null where it does not.
+    /// file beside it, which <see cref="Problem"/> refuses given to PHP, as text PHP would print. Null where it does not.
     /// </summary>
     /// <param name="command">The command.</param>
     private static RunnerStart? StartOf(TestCommand command) => RunnerStart.OfPhp(command, path => IsScript(path) || IsBatch(path));
 
-    private static bool IsScript(string path) => string.Equals(Path.GetFileName(path.Replace('\\', '/')), Program, StringComparison.OrdinalIgnoreCase);
+    private static bool IsScript(string path) => string.Equals(Path.GetFileName(PathPatterns.Slashed(path)), Program, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether <paramref name="path"/> is Pest's batch file, which Composer writes beside its script on Windows.</summary>
     private static bool IsBatch(string path) => BatchFiles.Is(path) && IsScript(Path.GetFileNameWithoutExtension(path.TrimEnd('.', ' ')));
@@ -394,7 +389,7 @@ public sealed class PestShards : ITestShardStrategy
                 files.TryAdd(ClassOf(Path.GetRelativePath(tests.Start, file)), file);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // What cannot be read names nothing: a class whose file is not named is refused for it.
         }

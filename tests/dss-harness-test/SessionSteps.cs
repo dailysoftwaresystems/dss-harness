@@ -11,12 +11,12 @@ namespace DssHarness.Tests;
 /// engine asking for one step past the work the test declared for the session is a run that would never end, and the
 /// session is ended there by that token - the test fails as soon as the step is asked, and the failure names it
 /// (<see cref="Ended"/>). A session the engine ends by its own word is held to the count: one that asked for fewer steps
-/// fails on it. A loop stuck on nothing asks for no step, so it is past no count: the test's own token ends it, as it
-/// ends every wait of the suite.
+/// fails on it. A loop stuck on nothing asks for no step, so it is past no count: the run is then quiet, and the wait for its
+/// session's end fails saying so (<see cref="StepStarts.Ended{T}(Task{T}, string)"/>).
 /// </summary>
 /// <param name="runner">The runner that answers the steps as the test scripted them.</param>
 /// <param name="testToken">The test's own token.</param>
-internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken testToken) : IFlowStepRunner, IDisposable
+internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken testToken) : IFlowStepRunner, IHoldsStepStarts, IDisposable
 {
     private readonly CancellationTokenSource _end = CancellationTokenSource.CreateLinkedTokenSource(testToken);
     private readonly List<string> _asked = [];
@@ -91,7 +91,7 @@ internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken tes
 
         try
         {
-            end = await session;
+            end = await Starts.Ended(session, "the session never ended");
         }
         catch (OperationCanceledException ex)
         {
@@ -125,14 +125,14 @@ internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken tes
     /// <inheritdoc/>
     public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
-        _asked.Add(run.Instance);
+        _asked.Add(run.Spelling);
 
         if (_until is { } until && _asked.Count > until)
         {
             // Past the work declared: the session is ended by its token from here, and the step is answered nothing of the scene's.
-            Past ??= run.Instance;
+            Past ??= run.Spelling;
             _end.Cancel();
-            return Task.FromResult(FlowStepResult.Ended(passed: false, HarnessExit.InternalError, error: $"the run asked for '{run.Instance}', a step past the {until - _from} declared for the session"));
+            return Task.FromResult(FlowStepResult.Ended(passed: false, HarnessExit.InternalError, error: $"the run asked for '{run.Spelling}', a step past the {until - _from} declared for the session"));
         }
 
         return runner.RunAsync(run, cancellationToken);
@@ -140,6 +140,9 @@ internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken tes
 
     /// <inheritdoc/>
     public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken) => runner.HandoffAsync(run, cancellationToken);
+
+    /// <inheritdoc/>
+    public StepStarts Starts { get; } = StepStarts.Of(runner);
 
     /// <summary>Lets go of the session's token. A session still running under it goes on; the test's own token still ends it.</summary>
     public void Dispose() => _end.Dispose();

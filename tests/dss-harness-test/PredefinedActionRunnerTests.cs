@@ -26,7 +26,7 @@ public sealed class PredefinedActionRunnerTests
             new Dictionary<string, string>(StringComparer.Ordinal) { ["corpus"] = "real-examples/c" },
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("real-examples/c", result.Environment[PredefinedActionRunner.InputPrefix + "CORPUS"]);
+        Assert.Equal("real-examples/c", result.Environment["INPUT_CORPUS"]);
         Assert.Equal(["read (harness/read-inputs)"], result.Performed);
     }
 

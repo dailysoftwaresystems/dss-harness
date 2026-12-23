@@ -76,6 +76,16 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>A rule is a mount alone: one whose place is not there is skipped, and a mount made over such a path puts a file of bubblewrap's own there, so an absent file is held by no rule.</summary>
     public bool HoldsAnAbsentFile => false;
 
+    /// <summary>
+    /// The bound bubblewrap holds its command line to (<c>MAX_ARGS</c> of bubblewrap.c's <c>parse_args_recurse</c>, 9000 in 0.8.0 and
+    /// in its main branch, read 2026-12-22): every argument after its own name, the program's after <c>--</c> among them, and one
+    /// more than 9000 ends it before anything runs.
+    /// </summary>
+    public int? MostArguments => 9000;
+
+    /// <summary>The system's temporary directory, in whose place the child's own stands.</summary>
+    public string? Replaced => SystemTemp;
+
     /// <summary>The child's own temporary directory is bound in the system's one's place.</summary>
     public bool OwnTemp => false;
 
@@ -112,8 +122,50 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
 
         var hiddenDirectories = new List<string>();
 
-        foreach (var hidden in profile.Hidden.Concat(Masked))
+        // A mount made anew: an empty tmpfs, then every name listed there bound or made again at that one name, and what a
+        // hidden place leaves read, before it is made read-only. The places left out of it are the names it is not given.
+        foreach (var mount in profile.Hollowed)
         {
+            hiddenDirectories.Add(mount.Point);
+            line.AddRange(["--tmpfs", mount.Point]);
+
+            foreach (var entry in mount.Entries)
+            {
+                line.AddRange(entry.As switch
+                {
+                    HollowedAs.Way => ["--dir", entry.Path],
+                    HollowedAs.Read => ["--ro-bind-try", entry.Path, entry.Path],
+                    HollowedAs.Link => ["--symlink", entry.Target!, entry.Path],
+                    _ => throw new ArgumentOutOfRangeException(nameof(profile), entry.As, "a way a name of a mount is made that no command line says"),
+                });
+            }
+
+            foreach (var reopened in profile.Reopened.Where(reopened => IsolationProfile.Covers(mount.Point, reopened)))
+            {
+                line.AddRange(["--ro-bind-try", reopened, reopened]);
+            }
+
+            foreach (var socket in profile.Sockets.Where(socket => IsolationProfile.Covers(mount.Point, socket)))
+            {
+                line.AddRange(["--bind-try", socket, socket]);
+            }
+
+            line.AddRange(["--remount-ro", mount.Point]);
+        }
+
+        // Every other hidden place by its own rule, one on a mount made anew that it was not left out of among them - the outer
+        // first, and none at or beneath a place that is empty by then: nothing stands there, and nothing can be made there.
+        var emptied = profile.Hollowed.SelectMany(mount => mount.LeftOut).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var hidden in profile.Hidden.OrderBy(hidden => IsolationProfile.Depth(hidden.Path)).Concat(Masked.OrderBy(masked => IsolationProfile.Depth(masked.Path))))
+        {
+            if (IsolationProfile.AtAndAbove(hidden.Path).Any(emptied.Contains))
+            {
+                continue;
+            }
+
+            emptied.Add(hidden.Path);
+
             if (!hidden.Directory)
             {
                 line.AddRange(["--ro-bind", "/dev/null", hidden.Path]);

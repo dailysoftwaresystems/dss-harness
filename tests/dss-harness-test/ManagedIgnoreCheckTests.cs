@@ -284,6 +284,73 @@ public sealed class ManagedIgnoreCheckTests
     }
 
     /// <summary>
+    /// The excludes file the tree's configuration names is read as git spells it, never trimmed: one whose name ends in a
+    /// space is that file on Linux and macOS, which keep every name as it is spelt - its .env exclusion is what keeps each
+    /// .env slot's placeholder, so the re-include of each is needed and not named. On Windows git finds that file without the
+    /// space and opens none by such a name (Git for Windows 2.56.0's compat/mingw.c: mingw_access, which drops it, and
+    /// mingw_open, which takes it for no path), so every question of what is ignored ends there in git's own words naming it.
+    /// </summary>
+    [Fact]
+    public async Task AnExcludesFileWhoseNameEndsInASpace_IsReadAsGitSpellsIt()
+    {
+        var finding = FindAsync(
+            before: "!/.harness-config/runner/.env/\n!/.harness-config/workflows/.env/\n",
+            excluded: ".env\n",
+            inInfoExclude: false,
+            excludesName: "excludes ");
+
+        if (OperatingSystem.IsWindows())
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => finding);
+
+            Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+            Assert.StartsWith("Could not determine whether '", refused.Message, StringComparison.Ordinal);
+            Assert.Contains("' is ignored: fatal: cannot use ", refused.Message, StringComparison.Ordinal);
+            Assert.EndsWith(@"\excludes  as an exclude file.", refused.Message, StringComparison.Ordinal);
+
+            return;
+        }
+
+        var (findings, _) = await finding;
+
+        Assert.Empty(findings.Conflicts);
+        Assert.Empty(findings.Unruled);
+    }
+
+    /// <summary>
+    /// On Windows an excludes file the tree's configuration names on a drive from no root of it - <c>C:rules</c> - is read
+    /// from that drive's current directory of whichever program reads it: no whole path, refused naming what git answered
+    /// and the setting to set, never read as one file.
+    /// </summary>
+    [Fact]
+    public async Task AnExcludesFileNamedByNoWholePath_IsRefusedNamingItAndTheSetting_OnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a path on a drive from no root of it, from that drive's current directory.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile(".gitignore", "!/.harness-config/runner/.env/\n!/.harness-config/workflows/.env/\n");
+        await harness.InitService.InitializeAsync(temp.Path, token);
+        Assert.True((await harness.GitClient.RunAsync(temp.Path, ["config", "core.excludesFile", "C:rules"], cancellationToken: token)).Succeeded);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Check(harness).FindAsync(
+            temp.Path,
+            File.ReadAllText(temp.Combine(".gitignore")),
+            InitService.BuildIgnoreRules(Seeded),
+            InitService.KeptInGit([], [], Seeded),
+            token));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"git answered 'C:rules' for the excludes file read in '{temp.Path}', which is no whole path, read from wherever each program "
+                + "reading it starts, so no place of it can be told; set core.excludesFile to one in a directory on a drive or a share whose names Windows "
+                + "keeps as they are spelt."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
     /// The files the harness keeps in git are its configuration, each placeholder - the actions
     /// directory's too - an action's own files - each one git keeps, and a name standing for any
     /// action's - and each anchor registry git tracks, spelled with forward separators; one git ignores
@@ -584,7 +651,7 @@ public sealed class ManagedIgnoreCheckTests
     /// says so in a note and carries on, rather than failing as a defect in this tool.
     /// </summary>
     [Fact]
-    public async Task AScratchRepositoryThatCannotBeWritten_IsRefused_NamingIt()
+    public async Task AScratchRepositoryThatCannotBeWritten_EndsInTheCodeOfAFileFailure_NamingIt()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -602,7 +669,7 @@ public sealed class ManagedIgnoreCheckTests
             InitService.KeptInGit([], [], Seeded),
             token));
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.StartsWith("the scratch repository in '", refused.Message, StringComparison.Ordinal);
         Assert.Contains("dssharness-ignore-", refused.Message, StringComparison.Ordinal);
         Assert.EndsWith($"' could not be written: {ScratchFileSystem.Said.TrimEnd('.')}", refused.Message, StringComparison.Ordinal);
@@ -791,7 +858,7 @@ public sealed class ManagedIgnoreCheckTests
                 ["GIT_CONFIG_GLOBAL"] = home.WriteFile("gitconfig", string.Empty),
                 ["GIT_CONFIG_NOSYSTEM"] = "1",
             }),
-            harness.Output);
+            harness.Output, WindowsDouble.Disks());
         var findings = await new ManagedIgnoreCheck(git, harness.FileSystem, harness.Platform, harness.Output).FindAsync(
             temp.Path,
             File.ReadAllText(temp.Combine(".gitignore")),
@@ -872,15 +939,16 @@ public sealed class ManagedIgnoreCheckTests
     /// Initialises a tree whose .gitignore holds <paramref name="before"/> ahead of the block and
     /// <paramref name="after"/> behind it, with <paramref name="nested"/> as .harness-config's own
     /// .gitignore when given, and <paramref name="excluded"/> in its <c>.git/info/exclude</c> - or, where
-    /// <paramref name="inInfoExclude"/> is false, in an excludes file its configuration names - and asks
-    /// which rules turn a managed path.
+    /// <paramref name="inInfoExclude"/> is false, in an excludes file its configuration names, named
+    /// <paramref name="excludesName"/> - and asks which rules turn a managed path.
     /// </summary>
     private static async Task<(ManagedIgnoreFindings Findings, string Content)> FindAsync(
         string before = "",
         string after = "",
         string? nested = null,
         string? excluded = null,
-        bool inInfoExclude = true)
+        bool inInfoExclude = true,
+        string excludesName = "excludes")
     {
         using var temp = new TempDirectory();
         using var elsewhere = new TempDirectory();
@@ -896,7 +964,7 @@ public sealed class ManagedIgnoreCheckTests
         }
         else if (excluded is not null)
         {
-            var excludesFile = elsewhere.WriteFile("excludes", excluded);
+            var excludesFile = elsewhere.WriteFile(excludesName, excluded);
 
             Assert.True((await harness.GitClient.RunAsync(temp.Path, ["config", "core.excludesFile", excludesFile], cancellationToken: token)).Succeeded);
         }
@@ -939,7 +1007,9 @@ public sealed class ManagedIgnoreCheckTests
             return inner.RunAsync(request with { Environment = merged }, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>

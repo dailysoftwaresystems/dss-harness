@@ -140,7 +140,32 @@ internal static class TestAdvice
     /// A run of <paramref name="definition"/> as a session of a run is built: its workflow naming an advisor - the test's,
     /// where it names none (<see cref="Named(WorkflowDefinition)"/>) - and given a runner for it - the test's own, where it gives one, else
     /// <see cref="None"/> - so every question its steps raise is recommended before it is asked, as a run's is. Every other
-    /// argument is the coordinator's own, by the same names and in the same order.
+    /// argument is the coordinator's own, by the same names and in the same order; <paramref name="startAsking"/> starts its
+    /// askings of the advisor (<see cref="FlowCoordinator.StartAsking"/>), on the thread pool where none is given;
+    /// <paramref name="beforeTheDriveEnds"/> and <paramref name="beforeTheStopStands"/> are what a test does at those two
+    /// moments (<see cref="FlowCoordinator.BeforeTheDriveEnds"/>, <see cref="FlowCoordinator.BeforeTheStopStands"/>); and
+    /// <paramref name="leftWaiting"/> what it does with each step the loop decides not to start yet
+    /// (<see cref="FlowCoordinator.LeftWaiting"/>); <paramref name="walkCounted"/> what it does with the work of each admission walk,
+    /// of each look of the wait over a runner that outlived its attempt, of each ask whether the always phase begins, and of
+    /// the schedule's turn as a failure begins to end the run and as the always phase begins
+    /// (<see cref="FlowCoordinator.WalkCounted"/>); <paramref name="adviceCounted"/> what it does with the work of each pass's taking of what
+    /// the loop read of its askings (<see cref="FlowCoordinator.AdviceCounted"/>); <paramref name="heldAsked"/> what it does with how many steps each asking of
+    /// what holds them asks (<see cref="FlowCoordinator.HeldAsked"/>); and
+    /// <paramref name="beforeTheAdviceIsWaitedFor"/> and
+    /// <paramref name="beforeTheDeletionsAreWaitedFor"/> what it does as the session's end begins each of its two waits
+    /// (<see cref="FlowCoordinator.BeforeTheAdviceIsWaitedFor"/>, <see cref="FlowCoordinator.BeforeTheDeletionsAreWaitedFor"/>);
+    /// and <paramref name="beforeATakenAskIsMade"/> what it does between a poll's take and the engine's ask
+    /// (<see cref="FlowCoordinator.BeforeATakenAskIsMade"/>); and <paramref name="fixPartMade"/> what it does with the place of each
+    /// issue whose part of the holds of a fix is made (<see cref="FlowCoordinator.FixPartMade"/>).
+    /// Whatever it says of a step - to the step's agent, in an error, a question - is held to the step's spelling
+    /// (<see cref="SaidKeys"/>).
+    /// Every change it makes, with records or none, is held to the steps the changes before it said, and the engine, once the
+    /// test is done with it, against the run read from nothing (<see cref="NothingUnsaid"/>) - each change at the cost of what
+    /// it changed, the engine read whole once, so a run of any length is held so, a chain of handlers 100,000 long among them -
+    /// and, written to a run's own records, whatever a row stands over them, read back as the run it holds
+    /// (<see cref="StepsLogHeld"/>) - then told to <paramref name="taken"/>, as it was taken, where one is given; and everything
+    /// its schedule does is held to its rules written plainly (<see cref="NothingOutOfTurn"/>), each turn at the cost of what
+    /// the schedule looks at, then told to <paramref name="scheduled"/>, where one is given.
     /// </summary>
     public static FlowCoordinator Coordinator(
         WorkflowDefinition definition,
@@ -161,18 +186,35 @@ internal static class TestAdvice
         Func<string, string?>? workflowFileIfThere = null,
         Func<FlowInstance, string, string?>? runFacts = null,
         Func<string, bool>? agentLive = null,
-        Func<string, bool>? startTreeDirectories = null)
-        => new(
-            Named(definition),
-            runner,
+        Func<string, bool>? startTreeDirectories = null,
+        Func<Func<Task<FlowAdvice>>, Task<FlowAdvice>>? startAsking = null,
+        Action? beforeTheDriveEnds = null,
+        Action? beforeTheStopStands = null,
+        Action<FlowInstance, IReadOnlyList<string>>? leftWaiting = null,
+        Action<long>? walkCounted = null,
+        Action<int>? heldAsked = null,
+        Action<long>? adviceCounted = null,
+        Action? beforeTheAdviceIsWaitedFor = null,
+        Action? beforeTheDeletionsAreWaitedFor = null,
+        Action? beforeATakenAskIsMade = null,
+        Action<FlowSnapshot>? taken = null,
+        Action<FlowTurn, FlowCoordinator.ScheduleView>? scheduled = null,
+        Action<int>? fixPartMade = null,
+        Func<FlowInstance, Task>? earlyAnswerHeld = null)
+    {
+        var named = Named(definition);
+
+        return Held(runner, (held, looks) => SaidKeys.Watch(new(
+            named,
+            SaidKeys.Held(held),
             runnerFacts,
             clock,
             inputs,
-            records,
+            records is null ? null : looks.Records!(records),
             resume,
             runName,
             place,
-            agentModels,
+            named.ModelsOf(agentModels),
             workflowFile,
             deleteAgent,
             advisor ?? None,
@@ -181,7 +223,106 @@ internal static class TestAdvice
             workflowFileIfThere,
             runFacts,
             agentLive,
-            startTreeDirectories);
+            startTreeDirectories)
+        {
+            StartAsking = startAsking ?? FlowCoordinator.OnThePool,
+            Looks = looks with
+            {
+                BeforeTheDriveEnds = beforeTheDriveEnds + looks.BeforeTheDriveEnds,
+                Taken = (snapshot, whole) =>
+                {
+                    looks.Taken!(snapshot, whole);
+                    taken?.Invoke(snapshot);
+                },
+                Scheduled = looks.Scheduled + scheduled,
+            },
+            BeforeTheStopStands = beforeTheStopStands,
+            LeftWaiting = leftWaiting,
+            WalkCounted = walkCounted,
+            HeldAsked = heldAsked,
+            AdviceCounted = adviceCounted,
+            BeforeTheAdviceIsWaitedFor = beforeTheAdviceIsWaitedFor,
+            BeforeTheDeletionsAreWaitedFor = beforeTheDeletionsAreWaitedFor,
+            BeforeATakenAskIsMade = beforeATakenAskIsMade,
+            FixPartMade = fixPartMade,
+            EarlyAnswerHeld = earlyAnswerHeld,
+        }));
+    }
+
+    /// <summary>
+    /// The engine <paramref name="make"/> makes with the looks made for it alone (<see cref="Looks"/>) and with
+    /// <paramref name="runner"/> as they hold it (<see cref="FlowLooks.Runner"/>) - whose starts each wait of a row on the run
+    /// is kept in - handed to them as made (<see cref="FlowLooks.Made"/>), so they read it whole once the test is done with it:
+    /// the one way a test makes an engine, so none is looked at with its runner's starts unknown.
+    /// </summary>
+    /// <param name="runner">What runs the engine's steps, as the test wrote it.</param>
+    /// <param name="make">Makes the engine with the runner and the looks it is handed: the looks its own, or with the test's beside them.</param>
+    public static FlowCoordinator Held(IFlowStepRunner runner, Func<IFlowStepRunner, FlowLooks, FlowCoordinator> make)
+    {
+        var looks = Looks();
+        var engine = make(looks.Runner!(runner), looks);
+        looks.Made!(engine);
+        return engine;
+    }
+
+    /// <summary>
+    /// What holds one engine, made for that engine alone: each snapshot it takes against the steps the changes before it said,
+    /// and the engine once the test is done with it against the run read from nothing (<see cref="NothingUnsaid"/>, read whole
+    /// once: <see cref="SaidKeys.WholeRead"/>, handed the engine as it is made, <see cref="FlowLooks.Made"/>), each thing its schedule does against its rules written plainly
+    /// (<see cref="NothingOutOfTurn"/>), the sets it keeps of its instances against a look at each instance a change said, and at
+    /// the end against a look over every instance (<see cref="KeptLooks"/>, told of each change and each turn), and each write that reaches the run's own records against what a reader then reads
+    /// (<see cref="StepsLogHeld"/>), with what each step's runner is handed of the run's steps as it is asked
+    /// (<see cref="StepsLogHeld.Asked"/>); and the starts the test's runner holds are told when each session of the engine begins
+    /// and ends, so a row's wait for a start ends with the session it waits in, and each time what its loop waits on may have
+    /// turned, so a row's wait fails once the run goes quiet without it (<see cref="StepStarts"/>). Every engine a test
+    /// makes is held by it: here (<see cref="Held"/>), a row's own among them, and where <see cref="FlowService"/> makes one
+    /// (<see cref="FlowService.Looks"/>).
+    /// </summary>
+    internal static FlowLooks Looks()
+    {
+        StepsLogHeld? held = null;
+        StepStarts? starts = null;
+        FlowCoordinator? made = null;
+        var kept = new KeptLooks();
+        var unsaid = new NothingUnsaid(kept.Said);
+        var turns = new NothingOutOfTurn(kept);
+        var whole = new SaidKeys.WholeRead(unsaid.End, kept.End, turns.End);
+
+        return new(
+            (taken, read) =>
+            {
+                whole.Looked();
+                unsaid.Look(taken, read);
+            },
+            turns.Look,
+            records =>
+            {
+                var over = StepsLogHeld.Over(records);
+                held = StepsLogHeld.Beneath(over);
+                return over;
+            },
+            runner =>
+            {
+                starts = StepStarts.Of(runner);
+                return StepsLogHeld.Asking(runner, () => held);
+            },
+            engine =>
+            {
+                made = engine;
+                Starts().Tells(engine);
+                whole.Made(engine);
+            },
+            () =>
+            {
+                whole.DriveEnds();
+                Starts().SessionEnded(made!);
+            },
+            () => Starts().SessionBegan(made!, made!.LoopWaitsOn),
+            () => Starts().LoopTurned());
+
+        // An engine is handed to its looks once its runner was: its one maker hands them the runner first (Held).
+        StepStarts Starts() => starts ?? throw new InvalidOperationException("an engine is made with the runner its looks hold (TestAdvice.Held)");
+    }
 
     /// <summary>The runner <see cref="None"/> is: no recommendation, at once.</summary>
     private sealed class Nothing : IFlowAdvisorRunner

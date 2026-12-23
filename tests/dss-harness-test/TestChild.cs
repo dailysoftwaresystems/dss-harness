@@ -38,6 +38,7 @@ internal static class TestChild
             "close-input-then-sleep" => CloseInputThenSleep(arguments),
             "sleep" => Sleep(arguments),
             "print-ids" => PrintIds(standardOutput),
+            "print-timestamp" => PrintTimestamp(standardOutput),
             "spawn-orphan" => SpawnOrphan(standardOutput, arguments),
             "spawn-orphan-and-sleep" => SpawnOrphanAndSleep(standardOutput, arguments),
             "spawn-holder" => SpawnHolder(standardOutput, arguments),
@@ -71,6 +72,7 @@ internal static class TestChild
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
             "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
             HostPlatformTests.AccountHomeChild => HostPlatformTests.AccountHomeFromInside(standardOutput),
+            HostPlatformTests.SystemFolderChild => HostPlatformTests.SystemFolderFromInside(standardOutput),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
             "stream" => Stream(standardOutput, standardError, arguments),
             "flood" => Flood(standardOutput, arguments),
@@ -88,7 +90,7 @@ internal static class TestChild
             "link-directory" => LinkDirectory(arguments),
             "link-itself" => LinkItself(arguments),
             "claude-code" => ClaudeCode(standardOutput, arguments),
-            "flow-interrupted" => FlowServiceTests.InterruptedChild(standardOutput, arguments),
+            "flow-interrupted" => (int)SaidKeys.InAChild("flow-interrupted", () => FlowServiceTests.InterruptedChild(standardOutput, arguments))!,
             StructuralScannerTests.AssertionsChild => StructuralScannerTests.AssertionsOnASmallStack(standardOutput, arguments),
             ChildRun.Mode => ChildRun.Run(standardOutput, standardError, arguments),
             ChildRun.UnprivilegedMode => ChildRun.RunUnprivileged(standardOutput, standardError, arguments),
@@ -337,6 +339,13 @@ internal static class TestChild
         }
 
         return 98;
+    }
+
+    /// <summary>Prints the machine's monotonic timestamp as this process reads it, and how many of them make a second.</summary>
+    private static int PrintTimestamp(TextWriter output)
+    {
+        output.Write(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{TimeProvider.System.GetTimestamp()} {TimeProvider.System.TimestampFrequency}\n"));
+        return 0;
     }
 
     /// <summary>

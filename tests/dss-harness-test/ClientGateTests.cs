@@ -49,7 +49,7 @@ public sealed class ClientGateTests
         }
 
         first.Dispose();
-        using var second = await pending.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        using var second = await pending.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
     }
 
     /// <summary>A minute's requests are waited past: the third of two waits for the oldest of the minute to be a minute old.</summary>
@@ -149,7 +149,7 @@ public sealed class ClientGateTests
             cancellation.ThrowIfCancellationRequested();
         });
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        bounded.CancelAfter(TimeSpan.FromSeconds(30));
+        bounded.CancelAfter(TestBound.Hang);
         var lane = gates.Lane("anthropic", "hash-of-key", new ClientGateSettings(4, InputTokensPerMinute: 100));
 
         using var first = await lane.EnterAsync(60, bounded.Token);
@@ -301,16 +301,6 @@ public sealed class ClientGateTests
     }
 
     private static ClientGateSettings Settings => new(2);
-
-    /// <summary>A clock whose wall time a test steps alone, its timestamps going on with the time that passed.</summary>
-    private sealed class SteppedWallClock(DateTimeOffset start) : ManualClock(start)
-    {
-        private TimeSpan _stepped;
-
-        public void StepWall(TimeSpan by) => _stepped += by;
-
-        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + _stepped;
-    }
 
     private static string ClaudeCodeClientName() => DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName;
 

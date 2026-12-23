@@ -3,7 +3,9 @@ using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using static DssHarness.Tests.DeepFlow;
 
 namespace DssHarness.Tests;
 
@@ -13,9 +15,11 @@ namespace DssHarness.Tests;
 /// into a prompt and the folder handed to a step, and the definition's check refusing a missing or unusable skill with
 /// every place looked for it.
 /// </summary>
-public sealed class AgentSkillsTests
+public sealed class AgentSkillsTests : IDisposable
 {
     private readonly TempDirectory _temp = new();
+
+    public void Dispose() => _temp.Dispose();
 
     /// <summary>The one skill the tests read, in the tool's own place under the main checkout.</summary>
     private string SkillAt(string place, string name, string text)
@@ -74,7 +78,7 @@ public sealed class AgentSkillsTests
             metadata:
               owner: releases
             license: MIT
-            compatibility: 2.1.287
+            compatibility: 2.1.331
             shell: pwsh
             ---
             Writes the notes, from the beginning to the end.
@@ -138,7 +142,7 @@ public sealed class AgentSkillsTests
 
         Assert.Null(skill);
         Assert.Equal(
-            $"line 4 names '{shell}' in allowed-tools, which runs a command, and no agent runs one: the leg tools - measure, build_leg and "
+            $"line 4 names '{shell}' in allowed-tools, which runs a command, and no agent runs one: the leg tools - measure, list_tests, build_leg and "
                 + "run_runner - build, test and run what config.json declares. Put a copy without it in .harness-config/skills/release-notes",
             Assert.Single(problems));
     }
@@ -306,7 +310,7 @@ public sealed class AgentSkillsTests
 
         Assert.Equal(
             [$"skill 'release-notes' ('{Path.Combine(_temp.Path, ".harness-config", "skills", "release-notes", "SKILL.md")}') cannot be used: its folder is 'release-notes' and line 2 names it 'notes'; Claude Code would call it 'notes'"],
-            found.ProblemsFor(step: "release", agent: null, AgentDefinition.AllCapabilities));
+            found.ProblemsFor(step: Said.Of("release"), agent: null, AgentDefinition.AllCapabilities));
     }
 
     [Fact]
@@ -331,7 +335,7 @@ public sealed class AgentSkillsTests
                 $"skill 'release-notes' ('{skill.File}') cannot be used by step 'review.comments': it asks for the tool 'Edit', and agent 'reviewer-comments' has no 'write' capability",
                 $"skill 'release-notes' ('{skill.File}') cannot be used by step 'review.comments': it asks for the tool 'mcp__other__tool', which no capability of this tool names - an MCP tool, the sub-agent tool and the skill tool among them - and no client of this tool gives an agent one",
             ],
-            skill.ProblemsFor("review.comments", "reviewer-comments", ["read"]));
+            skill.ProblemsFor(Said.Of("review.comments"), "reviewer-comments", ["read"]));
     }
 
     [Fact]
@@ -462,6 +466,25 @@ public sealed class AgentSkillsTests
             problems);
     }
 
+    /// <summary>
+    /// A skill named inside a larger placeholder is refused where the definition is checked: its text is given only where its
+    /// name is all the braces hold, and the run would read it as a value and find none, or drop it unsaid on the side a
+    /// <c>??</c> does not take. The same name alone in its braces beside it is no refusal, and hides none.
+    /// </summary>
+    [Theory]
+    [InlineData("Say: {!skill.release-notes}.\n", 1)]
+    [InlineData("Say: {empty(run.name) || skill.release-notes}.\n", 1)]
+    [InlineData("Say: {run.name ?? skill.release-notes}.\n", 1)]
+    [InlineData("Use {skill.release-notes} here.\nSay: {!skill.release-notes}.\n", 2)]
+    public void ASkillNamedInsideALargerPlaceholderIsRefused(string prompt, int line)
+    {
+        SkillAt(AgentSkills.HarnessPlace, "release-notes", GoodSkill);
+
+        Assert.Equal(
+            [$"step 'implement' prompt 'prompts/implement.md' line {line} reads 'skill.release-notes' as a value, and a skill is none: its text is given only where its name is all the braces hold, {{skill.release-notes}}"],
+            Checked(prompt: prompt));
+    }
+
     /// <summary>A skill named twice in one prompt: once is enough, and both lines are said - twice on one line among them.</summary>
     [Fact]
     public void ASkillNamedTwiceInOnePromptIsRefused()
@@ -533,6 +556,79 @@ public sealed class AgentSkillsTests
         Assert.Empty(Checked(prompt: "Use {skill.release-notes} here.\n", lookup: null));
     }
 
+    /// <summary>
+    /// A skill a step inside a group cannot use, and a placeholder of its prompt that names no skill, each say the step's
+    /// whole path, as 0.7.2 said them: the words are made only where the skill holds a problem for the step, and then by
+    /// the path. Red where a nested step's skill refusals are said by its own name, or the words that stood for the step in
+    /// the first asking are said (WorkflowValidator.Skills).
+    /// </summary>
+    [Fact]
+    public void ANestedStepsSkillRefusals_SayItsWholePath()
+    {
+        SkillAt(AgentSkills.HarnessPlace, "release-notes", "---\nname: release-notes\ndescription: d\nallowed-tools: [Edit]\n---\nWrites.\n");
+        var file = Path.Combine(_temp.Path, ".harness-config", "skills", "release-notes", "SKILL.md");
+
+        Assert.Equal(
+            [
+                "step 'planning.implement' resumePrompt 'prompts/again.md' line 2 names {skill.} alone: name one - {skill.<name>} names it by its folder's name",
+                $"skill 'release-notes' ('{file}') cannot be used by step 'planning.implement': it asks for the tool 'Edit', and agent 'implementer' has no 'write' capability",
+            ],
+            Checked(resume: "Use {skill.release-notes} here.\nAnd {skill.} there.\n"));
+    }
+
+    /// <summary>
+    /// A skill the prompt of a step at every depth names is looked for once, and no step's words are made where the skill holds
+    /// nothing against it: a flow whose every level, 10, 1,000 and 100,000 deep, holds a reason step whose prompt names one
+    /// skill the step can use holds, the skill's folder looked for once, in work and text linear in the depth. Red where a
+    /// step's words are made to ask what the skill holds against it (WorkflowValidator.Skills), or the skill is looked for
+    /// again for each step that names it (WorkflowValidator.SkillOf).
+    /// </summary>
+    [Fact]
+    public void ASkillNamedAtEveryDepth_IsLookedForOnce_WithNoStepsWordsMadeUnsaid()
+    {
+        SkillAt(AgentSkills.HarnessPlace, "release-notes", GoodSkill);
+
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["agents/implementer.md"] = "---\nname: implementer\ndescription: does the work\ncapabilities: [read]\n---\nYou do the work.\n",
+            ["prompts/implement.md"] = "Use {skill.release-notes} here.\n",
+            ["schemas/implement.json"] = """{ "type": "object", "additionalProperties": false, "properties": { "done": { "type": "boolean" } }, "required": ["done"] }""",
+        };
+        var looked = new LookedForFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()), "release-notes");
+        var skills = Skills(looked);
+
+        LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                var definition = Advised(Nest(
+                    size,
+                    (level, inner) =>
+                    [
+                        Step(
+                            Name("r", level),
+                            "reason",
+                            ("agent", Text("implementer")),
+                            ("prompt", Text("prompts/implement.md")),
+                            ("outputs", Text("schemas/implement.json"))),
+                        Map(("name", Text(Name("g", level))), ("steps", inner)),
+                    ],
+                    Step("leaf", "orient")));
+
+                return () =>
+                {
+                    looked.Times = 0;
+
+                    Assert.Empty(WorkflowValidator.Validate(
+                        definition,
+                        hasCommitTemplate: false,
+                        (path, owner) => owner is null ? files.GetValueOrDefault(path) : null,
+                        skills: skills));
+                    Assert.Equal(1, looked.Times);
+                };
+            },
+            "a skill named at every depth");
+    }
+
     /// <summary>The body of an agent definition is the system prompt, sent as written: a skill is named in a step's prompt.</summary>
     [Fact]
     public void AnAgentBodyNamesNoSkill()
@@ -592,8 +688,24 @@ public sealed class AgentSkillsTests
             skills: lookup ?? Skills())];
     }
 
-    private AgentSkills Skills()
-        => new(new PhysicalFileSystem(FilePermissionsFactory.Create()), HostDoubles.Platform(home: Path.Combine(_temp.Path, "home")), _temp.Path, name => name == ClaudeTranscripts.ConfigDirectoryVariable ? Path.Combine(_temp.Path, "user", ".claude") : null);
+    private AgentSkills Skills(IFileSystem? fileSystem = null)
+        => new(fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create()), HostDoubles.Platform(home: Path.Combine(_temp.Path, "home")), _temp.Path, name => name == ClaudeTranscripts.ConfigDirectoryVariable ? Path.Combine(_temp.Path, "user", ".claude") : null);
+
+    /// <summary>The real file system, counting how often a directory named <paramref name="named"/> is looked for.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="named">The directory's name.</param>
+    private sealed class LookedForFileSystem(IFileSystem inner, string named) : PassThroughFileSystem(inner)
+    {
+        /// <summary>How often it was looked for.</summary>
+        public int Times { get; set; }
+
+        /// <inheritdoc/>
+        public override bool DirectoryExists(string path)
+        {
+            Times += string.Equals(Path.GetFileName(path), named, StringComparison.Ordinal) ? 1 : 0;
+            return base.DirectoryExists(path);
+        }
+    }
 
     private AgentSkillFound? Find(string name, string? user = null)
         => new AgentSkills(

@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Agents;
 
@@ -218,6 +219,15 @@ public sealed record AgentOutput(string Name, string Schema, int MaxRepairs = 2,
     /// it (<see cref="StructuredOutputGate"/>).
     /// </summary>
     public Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? Corrections { get; init; }
+
+    /// <summary>
+    /// The calls the output may cite by the numbers their answers gave them, which the gate fills each citation in from
+    /// (<see cref="AgentCitations"/>); null where the run's calls carry none, and a citation stays the number it is.
+    /// </summary>
+    public AgentCallLog? Calls { get; init; }
+
+    /// <summary>The output last sent back to the step's agent, whose members its next answer may leave out: the step's own, shared by each launch of its run.</summary>
+    public AgentAnswerGiven Given { get; init; } = new();
 
     /// <summary>
     /// Why <see cref="Schema"/> is no schema an answer can be held to, as <see cref="Schemas.JsonSchemaSubset.TextProblems"/>
@@ -456,6 +466,11 @@ public sealed record AgentKey(string Name, string Value)
     public override string ToString() => Name;
 }
 
+/// <summary>A message posted to a run (<see cref="AgentMessages.Post"/>): its text, whole, and the id its poster names it by.</summary>
+/// <param name="Text">The message, whole.</param>
+/// <param name="Id">What its poster names it by - the plan update it tells - so what was never taken is matched to it by id alone; null where the poster names none.</param>
+public sealed record AgentMessage(string Text, string? Id = null);
+
 /// <summary>
 /// What the engine has to tell the agent while it works: a further message, a note that no tool runs now, what a plan
 /// update changes for its work. Posted by the engine, read by the client as its wire allows.
@@ -464,9 +479,22 @@ public sealed class AgentMessages
 {
     // Read by more than one at a time: a client hands the launch what waits as its interrupt is raised, on the thread
     // that raises it, while its own reader waits for the next message.
-    private readonly Channel<string> _messages = Channel.CreateUnbounded<string>();
+    private readonly Channel<AgentMessage> _messages = Channel.CreateUnbounded<AgentMessage>();
 
     private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Held by a post, a giving back and each end (EndUnlessWaiting, Close, Complete): a message is posted wholly before an
+    // end looks at what waits, or wholly after it - refused - never between the look and the end.
+    private readonly Lock _gate = new();
+
+    // What a client took and gave back unsaid (GiveBack), in the order posted: taken again before anything the channel holds,
+    // for each was posted before all of that.
+    private readonly Queue<AgentMessage> _back = new();
+
+    // Ended: no more is posted (every end). Closed: nothing is taken any more either - the run's end handed back what waited
+    // (Close), or the client's end found none waiting (EndUnlessWaiting) - so what a client gives back after is untaken; a
+    // chat's end (Complete) leaves what is unread to be taken.
+    private bool _closed;
 
     /// <summary>
     /// Completes once the messages are ended (<see cref="Complete"/>), whatever is still unread: for a chat, the person
@@ -474,39 +502,438 @@ public sealed class AgentMessages
     /// </summary>
     public Task Ended => _ended.Task;
 
+    /// <summary>
+    /// What was posted and never taken, each with the id its poster named it by, in the order posted: as <see cref="Close"/>
+    /// handed it back, and what a client gave back once nothing was taken any more (<see cref="GiveBack"/>) - the one holder
+    /// of what no agent was given; empty until then, and where every message was taken.
+    /// </summary>
+    public IReadOnlyList<AgentMessage> Untaken { get; private set; } = [];
+
     /// <summary>Tells the agent <paramref name="message"/>.</summary>
     /// <param name="message">The message, whole.</param>
+    /// <param name="id">What the poster names it by, kept with it to the end (<see cref="Untaken"/>); null where it names none.</param>
     /// <returns>Whether the channel holds it for the agent: false where the run's messages were ended, so nothing posted to an ended run is lost unsaid.</returns>
-    public bool Post(string message)
+    public bool Post(string message, string? id = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
-        return _messages.Writer.TryWrite(message);
+
+        lock (_gate)
+        {
+            return _messages.Writer.TryWrite(new AgentMessage(message, id));
+        }
+    }
+
+    /// <summary>
+    /// The end a client asks for where it decides the run ends - its answer is the step's: the messages are ended where
+    /// none waits, and every one posted after is refused (<see cref="Post"/> answers false); where some wait, they are
+    /// taken and handed back, the messages left open, and the client goes on with them, for its answer is not the step's.
+    /// Under the one gate a post holds, so no message lands between the look and the end.
+    /// </summary>
+    /// <returns>What waited, in the order posted; empty where none did and the messages are ended.</returns>
+    public IReadOnlyList<AgentMessage> EndUnlessWaiting()
+    {
+        lock (_gate)
+        {
+            if (Waiting() is [_, ..] waiting)
+            {
+                return waiting;
+            }
+
+            End();
+            _closed = true;
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Ends the messages however the run ended, takes nothing more, and keeps every one posted and never taken as
+    /// <see cref="Untaken"/>, the one holder of it: the end of every run as its end is decided, which hands back what
+    /// matters where no client ended it (<see cref="EndUnlessWaiting"/>) - one never begun, one that failed or raised - and
+    /// of an attempt the engine stops - so its poster records what each told as told in a later prompt, never by a message
+    /// the run held. Under the gate a post holds.
+    /// </summary>
+    public void Close()
+    {
+        lock (_gate)
+        {
+            End();
+            _closed = true;
+
+            if (Waiting() is [_, ..] untaken)
+            {
+                Untaken = [.. Untaken, .. untaken];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives back what was taken and is held by no conversation that goes on - what a launch took and never gave its agent
+    /// (taken unsaid, or said and never taken by the agent) as it ends or as the run's stop is raised, and what reached the
+    /// agents of a conversation the run goes on from in a new one (<see cref="AgentRunResult.Reached"/>), as that one
+    /// begins, a launch of another key begun where nothing worked included - in the order given: ahead
+    /// of every message still waiting, so the run's next launch takes them first, and where nothing is taken any more
+    /// (<see cref="Close"/>, or a client's end that found none waiting), kept as <see cref="Untaken"/> ahead of what the end
+    /// handed back, for no conversation that goes on holds them. Under the gate a post holds.
+    /// </summary>
+    /// <param name="taken">What is given back, in the order it was taken.</param>
+    public void GiveBack(IReadOnlyList<AgentMessage> taken)
+    {
+        ArgumentNullException.ThrowIfNull(taken);
+
+        if (taken.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_closed)
+            {
+                Untaken = [.. taken, .. Untaken];
+                return;
+            }
+
+            // Ahead of what was given back before and not taken again: what this client gave back was taken before it.
+            var after = _back.ToList();
+            _back.Clear();
+
+            foreach (var message in taken.Concat(after))
+            {
+                _back.Enqueue(message);
+            }
+        }
     }
 
     /// <summary>
     /// Takes the oldest message posted and not yet taken, without waiting: for a client that gives the agent what it was
-    /// told at the points its loop reaches, or as each is posted (<see cref="WaitToReadAsync"/>).
+    /// told at the points its loop reaches, or as each is posted (<see cref="WaitToReadAsync"/>). What a client gave back
+    /// (<see cref="GiveBack"/>) is taken first.
     /// </summary>
     /// <param name="message">The message; null where none waits.</param>
     /// <returns>Whether one waited.</returns>
-    public bool TryTake([System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string message) => _messages.Reader.TryRead(out message);
+    public bool TryTake([System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out AgentMessage message)
+    {
+        lock (_gate)
+        {
+            return _back.TryDequeue(out message) || _messages.Reader.TryRead(out message);
+        }
+    }
 
     /// <summary>
     /// Waits until a message is posted and not yet taken, for a client that gives the agent each message as it is posted
-    /// - taking what waits with <see cref="TryTake"/> - rather than at the points its loop reaches.
+    /// - taking what waits with <see cref="TryTake"/> - rather than at the points its loop reaches. What a client gave
+    /// back waits already: a launch gives back what never reached its agent as it ends or as the run's stop is raised, and
+    /// takes nothing after, before the run's next launch waits here; what reached its agent is given back by whoever goes on
+    /// where its agent never saw it - the runner's walk before a launch that does not go on in the session it was stored
+    /// in (a retry, a move, a key moved on), Claude Code's walk of its keys before another key's launch, which begins with
+    /// the step's prompt where nothing worked - before that launch waits here.
     /// </summary>
     /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>True once one waits; false once the messages were ended and every one was taken.</returns>
     public ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken)
-        => _messages.Reader.WaitToReadAsync(cancellationToken);
+    {
+        lock (_gate)
+        {
+            if (_back.Count > 0)
+            {
+                return ValueTask.FromResult(true);
+            }
+        }
 
-    /// <summary>Ends the messages: no more will be posted, and the reader's wait ends.</summary>
+        return _messages.Reader.WaitToReadAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Ends the messages: no more will be posted, and the reader's wait ends; what is unread stays to be taken - a chat's
+    /// end, the person leaving, whose own count says which of its lines no turn answered.
+    /// </summary>
     public void Complete()
+    {
+        lock (_gate)
+        {
+            End();
+        }
+    }
+
+    /// <summary>Ends the messages, under the gate its caller holds.</summary>
+    private void End()
     {
         _messages.Writer.TryComplete();
         _ended.TrySetResult();
     }
+
+    /// <summary>Takes every message waiting - what a client gave back first - in the order posted, under the gate its caller holds.</summary>
+    private List<AgentMessage> Waiting()
+    {
+        var waiting = new List<AgentMessage>(_back);
+        _back.Clear();
+
+        while (_messages.Reader.TryRead(out var message))
+        {
+            waiting.Add(message);
+        }
+
+        return waiting;
+    }
 }
+
+/// <summary>
+/// What one launch of a run took of the run's messages (<see cref="AgentMessages"/>): the one owner of "take, mark given,
+/// give back the rest", which every client's launch holds. Each message taken is kept with its id, in the order taken; one
+/// is given once it reached the agent - on the tool loop, a request that carried it answered and its turn stored; on Claude
+/// Code, its echo of the line the message was written in - and the rest are given back once, as the launch ends
+/// (<see cref="GiveBack"/>), so the run's next launch takes them first, or the run's end names them untaken
+/// (<see cref="AgentMessages.Untaken"/>). Nothing is taken once the launch gave back. What reached the agent
+/// (<see cref="Reached"/>) the launch hands the run on its result (<see cref="AgentRunResult.Reached"/>), for whoever begins
+/// a new conversation after it to give back.
+/// </summary>
+/// <param name="messages">The run's messages.</param>
+public sealed class AgentMessageTaking(AgentMessages messages)
+{
+    // Taken for the launch by more than one thread - Claude Code hands on what is posted from its pump and from the
+    // interrupt's raiser - while its reader marks what reached the agent.
+    private readonly Lock _gate = new();
+    private readonly List<AgentMessage> _took = [];
+
+    // What reached the agent: every message taken before _givenThrough (the loop's, in order), and each named apart
+    // (Claude Code's, by the line it was written in), in the order each was named.
+    private int _givenThrough;
+    private readonly HashSet<int> _given = [];
+    private readonly List<int> _givenInOrder = [];
+    private readonly Dictionary<string, int> _carriedBy = new(StringComparer.Ordinal);
+    private bool _gaveBack;
+
+    // GiveBack ran (a chat's StopTaking gives back nothing): no message reaches the agent after it, for it was given back
+    // then, and what is reached no longer after it is given back at once.
+    private bool _handedBack;
+
+    /// <summary>How many messages the launch took.</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _took.Count;
+            }
+        }
+    }
+
+    /// <summary>Whether the launch gave back what it took (<see cref="GiveBack"/>, <see cref="StopTaking"/>): it takes nothing more.</summary>
+    public bool GaveBack
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _gaveBack;
+            }
+        }
+    }
+
+    /// <summary>Takes the oldest message waiting (<see cref="AgentMessages.TryTake"/>), kept as the launch's.</summary>
+    /// <param name="message">The message; null where none was taken.</param>
+    /// <param name="taken">Its place among what the launch took.</param>
+    /// <returns>Whether one was taken: false where none waits, or where the launch gave back already.</returns>
+    public bool TryTake([System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out AgentMessage message, out int taken)
+    {
+        lock (_gate)
+        {
+            taken = _took.Count;
+
+            if (_gaveBack || !messages.TryTake(out message))
+            {
+                message = null;
+                return false;
+            }
+
+            _took.Add(message);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The end a client asks for where its answer is the step's (<see cref="AgentMessages.EndUnlessWaiting"/>): what waited
+    /// is taken, kept as the launch's, each with its place; where none waited the messages are ended. Where the launch gave
+    /// back already nothing is taken or ended, for the run's end hands back what waits.
+    /// </summary>
+    /// <returns>What waited, each with its place among what the launch took, in the order posted.</returns>
+    public IReadOnlyList<(AgentMessage Message, int Taken)> EndUnlessWaiting()
+    {
+        lock (_gate)
+        {
+            if (_gaveBack)
+            {
+                return [];
+            }
+
+            var waiting = new List<(AgentMessage, int)>();
+
+            foreach (var message in messages.EndUnlessWaiting())
+            {
+                waiting.Add((message, _took.Count));
+                _took.Add(message);
+            }
+
+            return waiting;
+        }
+    }
+
+    /// <summary>The message the launch took at <paramref name="taken"/> was written for the agent in the line <paramref name="line"/> names, which its echo names again (<see cref="Given(string)"/>).</summary>
+    /// <param name="taken">Its place among what the launch took.</param>
+    /// <param name="line">What the line it was written in is named by.</param>
+    public void Carrying(int taken, string line)
+    {
+        lock (_gate)
+        {
+            _carriedBy[line] = taken;
+        }
+    }
+
+    /// <summary>
+    /// The line <paramref name="line"/> names reached the agent: the message it carried, where it carried one the launch took,
+    /// is given. Nothing once the launch gave back (<see cref="GiveBack"/>): a message it handed back then is told again by
+    /// whoever takes it next, so one echoed since is not also said to have reached the agent, and is given back once.
+    /// </summary>
+    /// <param name="line">What the line is named by.</param>
+    public void Given(string line)
+    {
+        lock (_gate)
+        {
+            if (!_handedBack && _carriedBy.TryGetValue(line, out var taken) && _given.Add(taken))
+            {
+                _givenInOrder.Add(taken);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every message the launch took before its <paramref name="through"/>th reached the agent: a request that carried them was
+    /// answered, and its turn stored. Nothing once the launch gave back, as <see cref="Given(string)"/> says.
+    /// </summary>
+    /// <param name="through">How many of what the launch took, from its first, were carried.</param>
+    public void GivenThrough(int through)
+    {
+        lock (_gate)
+        {
+            if (!_handedBack)
+            {
+                _givenThrough = Math.Max(_givenThrough, through);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every message the launch took that reached its agent (<see cref="GivenThrough"/>, <see cref="Given"/>), in the order
+    /// taken: what a conversation begun after this launch's never holds, so whoever begins one gives it back
+    /// (<see cref="AgentMessages.GiveBack"/>, <see cref="AgentRunResult.Reached"/>).
+    /// </summary>
+    public IReadOnlyList<AgentMessage> Reached
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _took.Where((_, taken) => ReachedTheAgent(taken))];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives back every message the launch took and never gave the agent (<see cref="AgentMessages.GiveBack"/>), in the
+    /// order taken, and takes nothing more: once, as the launch ends, however it ends - a later call gives back nothing.
+    /// What reached the agent is not given back here: the conversation that holds it may go on, and where it does not, the
+    /// one that begins after it gives it back (<see cref="Reached"/>).
+    /// </summary>
+    public void GiveBack()
+    {
+        lock (_gate)
+        {
+            if (_gaveBack)
+            {
+                return;
+            }
+
+            (_gaveBack, _handedBack) = (true, true);
+            messages.GiveBack([.. _took.Where((_, taken) => !ReachedTheAgent(taken))]);
+        }
+    }
+
+    /// <summary>Where what reached the agent stands now: what an answer set aside stands on (<see cref="AgentAnswerAside"/>).</summary>
+    public AgentReachedMark ReachedMark
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return new AgentReachedMark(_givenThrough, _givenInOrder.Count);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every message marked as reaching the agent since <paramref name="mark"/> is reached no longer: the answer that stands
+    /// was made before it, and never saw it - so it is given back and <see cref="Reached"/> leaves it out. Given back by
+    /// <see cref="GiveBack"/> as the launch ends, or here at once where the launch gave back already - the run's stop raised
+    /// while the answer's standing was decided - landing among what is untaken once the messages are closed
+    /// (<see cref="AgentMessages.GiveBack"/>): which of the two runs first changes nothing. Each mark undone once, a step
+    /// each.
+    /// </summary>
+    /// <param name="mark">Where what reached the agent stood as the answer was set aside (<see cref="ReachedMark"/>).</param>
+    public void UnreachedSince(AgentReachedMark mark)
+    {
+        lock (_gate)
+        {
+            var through = _givenThrough;
+            _givenThrough = Math.Min(_givenThrough, mark.Through);
+            List<int> named = mark.Named < _givenInOrder.Count ? _givenInOrder.GetRange(mark.Named, _givenInOrder.Count - mark.Named) : [];
+
+            foreach (var taken in named)
+            {
+                _given.Remove(taken);
+            }
+
+            _givenInOrder.RemoveRange(Math.Min(mark.Named, _givenInOrder.Count), named.Count);
+
+            if (!_handedBack)
+            {
+                return;
+            }
+
+            // What the launch's give-back kept as reached, in the order taken - nothing it gave back is among these, for none
+            // of that is marked after it, nor what was taken and never carried: each once, though a message carried in order
+            // was also named apart.
+            var unreached = new SortedSet<int>(named.Where(taken => !ReachedTheAgent(taken)));
+
+            for (var taken = _givenThrough; taken < Math.Min(through, _took.Count); taken++)
+            {
+                if (!ReachedTheAgent(taken))
+                {
+                    unreached.Add(taken);
+                }
+            }
+
+            messages.GiveBack([.. unreached.Select(taken => _took[taken])]);
+        }
+    }
+
+    /// <summary>Whether the message the launch took at <paramref name="taken"/> reached its agent, under the gate its caller holds.</summary>
+    private bool ReachedTheAgent(int taken) => taken < _givenThrough || _given.Contains(taken);
+
+    /// <summary>Takes nothing more, and gives back nothing: a chat's launch, whose lines are its own to count (<see cref="AgentRunResult.MessagesAnswered"/>).</summary>
+    public void StopTaking()
+    {
+        lock (_gate)
+        {
+            _gaveBack = true;
+        }
+    }
+}
+
+/// <summary>Where what reached a launch's agent stood (<see cref="AgentMessageTaking.ReachedMark"/>).</summary>
+/// <param name="Through">How many of what the launch took, from its first, had reached the agent in order.</param>
+/// <param name="Named">How many messages had been named apart as reaching it.</param>
+public readonly record struct AgentReachedMark(int Through, int Named);
 
 /// <summary>
 /// The signal the engine raises to interrupt the agent's current turn alone, leaving the conversation open: what a
@@ -552,6 +979,19 @@ public sealed class AgentTurnInterrupt
     /// <param name="asked">What the client does with the interrupt; it must not throw.</param>
     /// <returns>The registration, disposed once the client no longer serves the run: its disposal waits for a call under way.</returns>
     public CancellationTokenRegistration WhenAsked(Action asked) => _raised.Token.Register(asked);
+
+    /// <summary>
+    /// A stop that ends at <paramref name="stop"/> or at this interrupt's raise still to come: what a wait made for the
+    /// turn it cuts - the context pack of the message the turn answers - waits on, so the person's press that cuts the turn
+    /// ends that wait too. One raised already joins nothing: its raise cut a turn before this one - a launch held open has
+    /// one interrupt for all its turns - and the press after it reaches the wait through <paramref name="stop"/>.
+    /// </summary>
+    /// <param name="stop">The stop the turn runs under.</param>
+    /// <returns>The joined stop, which the caller lets go once its wait is done.</returns>
+    public CancellationTokenSource Joined(CancellationToken stop)
+        => _raised.IsCancellationRequested
+            ? CancellationTokenSource.CreateLinkedTokenSource(stop)
+            : CancellationTokenSource.CreateLinkedTokenSource(stop, _raised.Token);
 }
 
 /// <summary>
@@ -628,10 +1068,32 @@ public sealed record AgentStepRequest(
     public AgentLegs? Legs { get; init; }
 
     /// <summary>
+    /// Looks up the issues that were there before the run which the run holds - for a triage, those taken before its own -
+    /// each as a line (<see cref="Runtime.AgentTools.SearchIssues"/>), those whose line holds the text given where one is:
+    /// how a reason step that reports issues and a triage learn of them, none of which is pushed into their prompts - the
+    /// handoff's alone, which says the issues once at the run's end, reads them. Null where none is given.
+    /// </summary>
+    public Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues { get; init; }
+
+    /// <summary>
+    /// The issues the repository keeps for later, which the agent files, changes and closes (<c>file_issue</c>,
+    /// <c>amend_issue</c>, <c>close_issue</c>): given a reason step that says <c>filesIssues</c>, or goes on with one that
+    /// does, where the repository keeps them. Null where none is given.
+    /// </summary>
+    public IAgentIssues? KeptIssues { get; init; }
+
+    /// <summary>
+    /// Numbers the answers of the agent's calls and keeps what each asked and found (<see cref="AgentCallLog"/>), so what the
+    /// step answers cites a call by its number alone; null where nothing the run answers cites one, and its answers carry none.
+    /// </summary>
+    public AgentCallLog? Calls { get; init; }
+
+    /// <summary>
     /// The run's codebase section, the <c>&lt;codebase&gt;</c> part of the first user message of each launch that begins a
     /// conversation of its own, after the repository map where there is one (<see cref="AgentPromptParts"/>): a reason
-    /// step's context pack, or the sentence for a graph the run never built, where its step pushes its pack; null or empty
-    /// where the run was pushed none - a step whose graph is tools asks the graph tool's pack for its pages.
+    /// step's context pack, or the sentence for a graph the run never built or for one whose records do not read, where
+    /// its step pushes its pack; null or empty where the run was pushed none - a step whose graph is tools asks the graph
+    /// tool's pack for its pages.
     /// </summary>
     public string? Codebase { get; init; }
 
@@ -737,8 +1199,11 @@ public sealed record AgentStepRequest(
     /// <summary>Each plan update that told this work something, with what raised it; null where the engine gave none.</summary>
     public string? PlanUpdates { get; init; }
 
-    /// <summary>The continuation record of the work the step goes on with; null where the step begins its own.</summary>
-    public string? Continuation { get; init; }
+    /// <summary>
+    /// The continuation record of the work the step goes on with, made where a run that begins a conversation first reads
+    /// it (<see cref="AgentContinuationText"/>); null where the step begins its own.
+    /// </summary>
+    public AgentContinuationText? Continuation { get; init; }
 
     /// <summary>
     /// The engine's compaction of the conversation the run begins from, where it compacted one: the record the new
@@ -751,9 +1216,12 @@ public sealed record AgentStepRequest(
     /// <summary>Where the run's every entry records what its key spent, for the next step's choice of one; null where nothing is counted.</summary>
     public IAgentSpendSink? Spend { get; init; }
 
+    /// <summary>Told each key a provider refuses the run, by name, for the run's later steps to pass over; null where nothing listens.</summary>
+    public IAgentRefusedKeySink? RefusedKeys { get; init; }
+
     /// <summary>
     /// Where this run's own records are kept: a reason step's own directory as the one owner of where a step instance is
-    /// kept spells it (<see cref="Orchestration.OrchestratorLayout.InstanceDirectory"/>), an advice's under the asking
+    /// kept spells it (<see cref="Orchestration.OrchestratorLayout.InstanceDirectory(FileSystem.IFileSystem, string, string?)"/>), an advice's under the asking
     /// step's <c>advice/&lt;n&gt;/</c>, the run's reporter's under the run's <c>asks/&lt;stamp&gt;/</c>. Null where the
     /// caller names none, and the runner keeps them where that owner says of the request's agent and instance.
     /// </summary>
@@ -787,6 +1255,14 @@ public sealed record AgentStepRequest(
     /// the run's order is its own.
     /// </summary>
     public AgentMove? Moved { get; init; }
+
+    /// <summary>
+    /// Told, where the run ends by raising and so answers no result, what it came to as <c>result.json</c> says it - what
+    /// every launch of it did and used, the raising one's among them - before the raise goes on: whoever keeps its turns
+    /// keeps that one too. Told so as well where <c>result.json</c> itself could not be written, before what the write met
+    /// is raised. Null where nothing listens.
+    /// </summary>
+    public Action<AgentRunResult>? Raised { get; init; }
 }
 
 /// <summary>
@@ -818,7 +1294,12 @@ public sealed record AgentStepRequest(
 /// <param name="Messages">What the engine has to tell the agent while it works.</param>
 /// <param name="RunContext">The run context, the block of the run's facts the engine gives every step; null where it gave none.</param>
 /// <param name="PlanUpdates">Each plan update that told this work something, with what raised it; null where the engine gave none.</param>
-/// <param name="Continuation">The continuation record of the work the step goes on with; null where the step begins its own.</param>
+/// <param name="Continuation">
+/// The continuation record of the work the step goes on with, handed unread (<see cref="AgentContinuationText"/>): read only
+/// by the first message of a run that begins a conversation (<see cref="AgentPromptParts.FirstMessage"/>,
+/// <see cref="AgentPromptParts.NewConversation"/>), so a run that goes on in a stored conversation, which sends none of it,
+/// never makes it; null where the step begins its own.
+/// </param>
 /// <param name="Compaction">The compaction record of the conversation this run begins, where the engine compacted one; null where it did not.</param>
 public sealed record AgentRun(
     string SystemPrompt,
@@ -839,7 +1320,7 @@ public sealed record AgentRun(
     AgentMessages Messages,
     string? RunContext = null,
     string? PlanUpdates = null,
-    string? Continuation = null,
+    AgentContinuationText? Continuation = null,
     string? Compaction = null)
 {
     /// <summary>
@@ -854,6 +1335,14 @@ public sealed record AgentRun(
     /// mechanism; null where none was decided. An API client's launch starts no process of its own, and reads none.
     /// </summary>
     public Processes.ProcessIsolation? Isolation { get; init; }
+
+    /// <summary>
+    /// Told once a process of the agent's that the client starts is running - the client's own report of its process's
+    /// start, as its process runner tells it (<see cref="Processes.ProcessRequest.OnStarted"/>), whatever the launch then
+    /// comes to: what the run's record names the mechanism it ran under by. Null where nothing listens; an API client's
+    /// launch starts no process of its own, and tells none.
+    /// </summary>
+    public Action? ProcessStarted { get; init; }
 
     /// <summary>
     /// The credential the run signs in with, where its client signs in; null for the machine's login. Its keys are the
@@ -899,10 +1388,32 @@ public sealed record AgentRun(
     public AgentLegs? Legs { get; init; }
 
     /// <summary>
+    /// Looks up the issues that were there before the run which the run holds - for a triage, those taken before its own -
+    /// each as a line (<see cref="Runtime.AgentTools.SearchIssues"/>), those whose line holds the text given where one is:
+    /// how a reason step that reports issues and a triage learn of them, none of which is pushed into their prompts - the
+    /// handoff's alone, which says the issues once at the run's end, reads them. Null where none is given.
+    /// </summary>
+    public Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues { get; init; }
+
+    /// <summary>
+    /// The issues the repository keeps for later, which the agent files, changes and closes (<c>file_issue</c>,
+    /// <c>amend_issue</c>, <c>close_issue</c>): given a reason step that says <c>filesIssues</c>, or goes on with one that
+    /// does, where the repository keeps them. Null where none is given.
+    /// </summary>
+    public IAgentIssues? KeptIssues { get; init; }
+
+    /// <summary>
+    /// Numbers the answers of the agent's calls and keeps what each asked and found (<see cref="AgentCallLog"/>), so what the
+    /// step answers cites a call by its number alone; null where nothing the run answers cites one, and its answers carry none.
+    /// </summary>
+    public AgentCallLog? Calls { get; init; }
+
+    /// <summary>
     /// The run's codebase section, the <c>&lt;codebase&gt;</c> part of the first user message of each launch that begins a
     /// conversation of its own, after the repository map where there is one (<see cref="AgentPromptParts"/>): a reason
-    /// step's context pack, or the sentence for a graph the run never built, where its step pushes its pack; null or empty
-    /// where the run was pushed none - a step whose graph is tools asks the graph tool's pack for its pages.
+    /// step's context pack, or the sentence for a graph the run never built or for one whose records do not read, where
+    /// its step pushes its pack; null or empty where the run was pushed none - a step whose graph is tools asks the graph
+    /// tool's pack for its pages.
     /// </summary>
     public string? Codebase { get; init; }
 
@@ -972,6 +1483,17 @@ public sealed record AgentRun(
     /// itself.
     /// </summary>
     public ClientGates? Gates { get; init; }
+
+    /// <summary>
+    /// Told by a client that raises once its launch began, as it raises, what the launch did and used up to there - its
+    /// counts, its usage and cost, the files it wrote, what it left running - as the result it would have answered says
+    /// them, so the run's result holds them however the launch ended; how it ended is the raise's, which the runner words.
+    /// Null where nothing listens.
+    /// </summary>
+    public Action<AgentRunResult>? Raised { get; init; }
+
+    /// <summary>Told by a client the name of each key its provider refuses, the moment it does, never its value; null where nothing listens.</summary>
+    public Action<string>? KeyRefused { get; init; }
 }
 
 /// <summary>
@@ -1049,14 +1571,15 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// <param name="Recorded">Told of each line the graph leaves - a call, an escape, a whole read answered with the file's outline - where the run keeps them; null where it keeps none.</param>
 /// <param name="AfterWriteAsync">
 /// Syncs the graph by what a write or a writing runner of the run's wrote, and makes <paramref name="Tool"/> answer from the view
-/// it leaves (<see cref="Runtime.AfterWrites.SyncGraphAsync"/>); null where nothing syncs.
+/// it leaves (<see cref="Runtime.AfterWrites.SyncGraphAsync"/>), answering what the run is told of a sync that failed, null
+/// where none did; null where nothing syncs.
 /// </param>
 /// <param name="Operations">The operations the run's step is given; null where it is given every one (a side-task's).</param>
 /// <param name="Narrow">Whether the run's whole-file reads are narrowed to the graph (<c>graphReads: narrow</c>).</param>
 public sealed record AgentGraphSupport(
     Runtime.CodebaseGraphTool? Tool,
     Action<Runtime.GraphStepLine>? Recorded = null,
-    Func<Runtime.AgentGraphWrite, CancellationToken, Task>? AfterWriteAsync = null,
+    Func<Runtime.AgentGraphWrite, CancellationToken, Task<string?>>? AfterWriteAsync = null,
     IReadOnlySet<Runtime.GraphOp>? Operations = null,
     bool Narrow = false)
 {
@@ -1088,23 +1611,88 @@ public static class AgentMeasureSupport
 
     /// <summary>How the tool describes itself to the agent that is offered it.</summary>
     public const string Told =
-        "Measures one cell of the universe a class of your item names: runs the tests the filter names on the leg, built "
-        + "as its variant says - the build configuration the leg's configuration declares - where this run works, and answers what they showed: "
-        + "passed where the leg passed, failed where its build or its tests failed. Anything else is answered unmeasured, with the reason - "
-        + "a leg that is not declared, a configuration the leg does not build, a leg refused, skipped or stopped, a filter that matched no test - "
-        + "for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the digest of what it printed with the "
-        + "lines it does not hold, and its log where you may read it; a leg that neither passed nor failed holds the same as unpassed. "
-        + "The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
+        "Measures one cell of the universe a class of your item names: runs the tests you name on the leg - each exactly as "
+        + AgentLegCalls.ListTestsToolName + " gives it, a unit's name or a test's, and the unit that holds each runs whole; every test of the "
+        + "leg where you name none - built as the leg's own configuration declares, where this run works, and answers what they showed: "
+        + "each test you named judged by how it came out itself, as its reports say: passed where the leg passed and each test you named "
+        + "ran, failed where its build failed or a test you named came out red (a unit's name is red where a test of it is; any test of "
+        + "the leg where you name none). Anything "
+        + "else is answered unmeasured, with the reason - a leg that is not declared, a name the leg's listing does not hold or one whose tests "
+        + "its runner runs none of (list_tests says each as off), a test you named that did not run - skipped or disabled - or that no report "
+        + "of the run names, a leg that failed where its reports name none of the tests you named red - its answer holding red, naming the tests they name red - "
+        + "a leg whose runner takes no tests by name - refused before the build where that is known then, nothing run, the answer "
+        + "holding the reason alone; where it is met only after the build, it fails the leg, its answer holding red - or that "
+        + "could not list its tests to find them, which fails it, its answer holding red - a leg refused, "
+        + "skipped or stopped - for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the "
+        + "digest of what it printed with the lines it does not hold, and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read; a leg that neither passed nor "
+        + "failed holds the same as unpassed. " + AgentLegCalls.WaitedTold + " The answer names where the run's records are. One run "
+        + "shows every cell whose tests its reports name as run, until the tree is edited: your record names the cell, the leg and the tests, and the harness finds the run.";
 
-    /// <summary>What the tool asks, as its input schema says it.</summary>
-    public const string Asked =
-        """
-        {"type":"object","additionalProperties":false,"required":["leg","variant","filter","cell"],"properties":{
-        "leg":{"type":"string","description":"The leg to measure on, one this run's configuration declares."},
-        "variant":{"type":"string","description":"The build configuration to measure as: the one the leg's configuration declares."},
-        "filter":{"type":"string","description":"The tests to run, as the leg's test runner's own filter takes it; empty for all of them."},
-        "cell":{"type":"string","description":"The cell of the universe being measured, as the record will name it."}}}
-        """;
+    /// <summary>
+    /// What the tool asks, as its input schema says it: the leg, one of <paramref name="legs"/> by the one form every leg
+    /// tool takes a leg in (<see cref="AgentLegCalls.LegChosen"/>); the tests, each exactly as the leg's listing names it,
+    /// none for every test of the leg; and the cell.
+    /// </summary>
+    /// <param name="legs">The legs the repository declares, by name, in its configuration's order.</param>
+    public static string Asked(IReadOnlyList<string> legs)
+    {
+        ArgumentNullException.ThrowIfNull(legs);
+
+        return new System.Text.Json.Nodes.JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new System.Text.Json.Nodes.JsonArray("leg", "cell"),
+            ["properties"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["leg"] = AgentLegCalls.LegChosen(legs, "The leg to measure on, one this run's configuration declares; it is built as its configuration declares."),
+                ["tests"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["type"] = "array",
+                    ["items"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string" },
+                    ["description"] = $"The tests to run, each exactly as {AgentLegCalls.ListTestsToolName} gives it: a unit's name runs the unit, a test's name runs the unit that holds it. Absent or empty for every test of the leg.",
+                },
+                ["cell"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string", ["description"] = "The cell of the universe being measured. Where the tests show several, any one of them: this one run shows each." },
+            },
+        }.ToJsonString(AgentEnvelope.Written);
+    }
+
+    /// <summary>
+    /// The members an earlier release's measure took and this one takes none of, each with why and what does its work now:
+    /// a call that gives one - a conversation that release began may - is refused in the tool's own words before its schema
+    /// reads it (<see cref="RetiredRefusal"/>), and a record such a call left is read as one this release's check cannot
+    /// hold a cell to (<see cref="Orchestration.ClassClosureMeasure.Of"/>).
+    /// </summary>
+    public static IReadOnlyList<(string Member, string Why)> RetiredMembers { get; } =
+    [
+        ("variant", "the leg is built as its own configuration declares, the one build a measurement of it runs"),
+        ("filter", $"name the tests to run in tests, each exactly as {AgentLegCalls.ListTestsToolName} gives it, for a runner's own filter is never given"),
+    ];
+
+    /// <summary>
+    /// Why <paramref name="input"/> is refused in the tool's own words: each member of an earlier release's it gives
+    /// (<see cref="RetiredMembers"/>), with why and what does its work now; null where it gives none.
+    /// </summary>
+    /// <param name="input">The call's input, as the agent gave it.</param>
+    public static string? RetiredRefusal(System.Text.Json.Nodes.JsonObject input)
+    {
+        var given = RetiredIn(input);
+
+        return given.Count == 0 ? null : string.Join("; ", given.Select(member => $"{member.Member} is no longer taken: {member.Why}"));
+    }
+
+    /// <summary>
+    /// Each member of an earlier release's measure <paramref name="input"/> gives (<see cref="RetiredMembers"/>), in their
+    /// order: the one lookup a call's refusal (<see cref="RetiredRefusal"/>) and a record's reading
+    /// (<see cref="Orchestration.ClassClosureMeasure.Of"/>) make.
+    /// </summary>
+    /// <param name="input">A call's input, or the record a call left.</param>
+    public static IReadOnlyList<(string Member, string Why)> RetiredIn(System.Text.Json.Nodes.JsonObject input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        return [.. RetiredMembers.Where(member => input.ContainsKey(member.Member))];
+    }
 
     /// <summary>
     /// Where the measure call <paramref name="callId"/> of the step kept at <paramref name="stepDirectory"/> keeps its
@@ -1128,8 +1716,8 @@ public static class AgentMeasureSupport
     public static string RecordFileOf(string stepDirectory, string callId) => Path.Combine(RecordsOf(stepDirectory, callId), RecordFileName);
 
     /// <summary>
-    /// What <paramref name="call"/> answered, as the agent is given it and its records keep it: the call's leg, variant,
-    /// filter and cell said back with its result (<see cref="AgentMeasureAnswer.Result"/>), the verdict, detail and reason
+    /// What <paramref name="call"/> answered, as the agent is given it and its records keep it: the call's leg, the tests it
+    /// named - none for every test of the leg - and its cell said back with its result (<see cref="AgentMeasureAnswer.Result"/>), the verdict, detail and reason
     /// where there are any, a red leg's entry as a leg step hands it (<see cref="AgentMeasureAnswer.Red"/>) or the same entry
     /// of a leg that neither passed nor is red (<see cref="AgentMeasureAnswer.Unpassed"/>), where the run's
     /// records are where a run was made, and where the call's own are.
@@ -1144,43 +1732,62 @@ public static class AgentMeasureSupport
         var said = new System.Text.Json.Nodes.JsonObject
         {
             ["leg"] = call.Leg,
-            ["variant"] = call.Variant,
-            ["filter"] = call.Filter,
+            ["tests"] = new System.Text.Json.Nodes.JsonArray([.. call.Tests.Select(test => (System.Text.Json.Nodes.JsonNode)test)]),
             ["cell"] = call.Cell,
             ["result"] = answer.Result,
         };
 
-        if (answer.Verdict.Length > 0)
+        return WithRun(said, answer, call.Records);
+    }
+
+    /// <summary>
+    /// <paramref name="said"/>, the tool's own members first, with what a leg tool's leg run came to written after them
+    /// (<see cref="IAgentLegRunAnswer"/>) - its verdict, its detail, why the call came to nothing, the leg's red or
+    /// unpassed entry, what it waited to be let start and where the run's records are, each where it has one - and then where the call's own records are:
+    /// the one writer of it, for a <c>measure</c> call's answer and a <c>list_tests</c> call's alike
+    /// (<see cref="AgentLegCalls.ListedSaid"/>), so both say it in the same members, in the same order.
+    /// </summary>
+    /// <param name="said">The answer, holding the tool's own members.</param>
+    /// <param name="run">What the call's leg run came to.</param>
+    /// <param name="records">Where the call keeps its records.</param>
+    internal static System.Text.Json.Nodes.JsonObject WithRun(System.Text.Json.Nodes.JsonObject said, IAgentLegRunAnswer run, string records)
+    {
+        ArgumentNullException.ThrowIfNull(said);
+        ArgumentNullException.ThrowIfNull(run);
+
+        if (run.Verdict.Length > 0)
         {
-            said["verdict"] = answer.Verdict;
+            said["verdict"] = run.Verdict;
         }
 
-        if (answer.Detail is { Length: > 0 } detail)
+        if (run.Detail is { Length: > 0 } detail)
         {
             said["detail"] = detail;
         }
 
-        if (answer.Reason is { Length: > 0 } reason)
+        if (run.Reason is { Length: > 0 } reason)
         {
             said["reason"] = reason;
         }
 
-        if (answer.Red is { } red)
+        if (run.Red is { } red)
         {
             said["red"] = red.DeepClone();
         }
 
-        if (answer.Unpassed is { } unpassed)
+        if (run.Unpassed is { } unpassed)
         {
             said["unpassed"] = unpassed.DeepClone();
         }
 
-        if (answer.RunDirectory is { Length: > 0 } run)
+        run.Waited.SaidIn(said);
+
+        if (run.RunDirectory is { Length: > 0 } directory)
         {
-            said["runDirectory"] = run;
+            said["runDirectory"] = directory;
         }
 
-        said["records"] = call.Records;
+        said["records"] = records;
 
         return said;
     }
@@ -1201,7 +1808,7 @@ public static class AgentMeasureSupport
 
         var file = RecordFileOf(stepDirectory, callId);
 
-        if (!fileSystem.FileExists(file))
+        if (!fileSystem.IsFileOrUnlooked(file))
         {
             return null;
         }
@@ -1222,17 +1829,19 @@ public static class AgentMeasureSupport
     }
 }
 
-/// <summary>One call of the measure tool: its id, the leg, its variant, the filter and the cell, as the agent gave them, and where the call keeps its records.</summary>
+/// <summary>One call of the measure tool: its id, the leg, the tests and the cell, as the agent gave them, and where the call keeps its records.</summary>
 /// <param name="Id">The call's id, as the run's stored stream records it: what a closure record's <c>measuredBy</c> cites.</param>
 /// <param name="Leg">The leg to measure on.</param>
-/// <param name="Variant">The build configuration to measure as.</param>
-/// <param name="Filter">The tests to run, as the leg's runner takes it; empty for all of them.</param>
+/// <param name="Tests">The tests to run, each exactly as the leg's listing names it (<see cref="Testing.Affected.NamedTestsAsk"/>); none for every test of the leg.</param>
 /// <param name="Cell">The cell of the universe being measured, as the record will name it.</param>
 /// <param name="Records">Where the call keeps its records (<see cref="AgentMeasureSupport.RecordsOf"/>): the ledger of its leg run among them.</param>
-public sealed record AgentMeasureCall(string Id, string Leg, string Variant, string Filter, string Cell, string Records)
+public sealed record AgentMeasureCall(string Id, string Leg, IReadOnlyList<string> Tests, string Cell, string Records)
 {
-    /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may - none where no reader is given (<see cref="AgentLegCalls.ReadsNothing"/>).</summary>
-    public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+    /// <summary>What the answer names a red leg's log by, given its path (<see cref="Runtime.HandedPlaces.Named"/>): null where it names it by nothing - none where no namer is given (<see cref="AgentLegCalls.NamesNothing"/>) - its last lines beside its digest then.</summary>
+    public Func<string, string?> LogNamed { get; init; } = AgentLegCalls.NamesNothing;
+
+    /// <summary>The id <c>read_result</c> reads a red leg's digest's items by, given the log's path - null where the answer names no log - and its digest (<see cref="Runtime.KeptResults.HandDigest"/>): the log's id where one is named, else the digest's own - none where no reader is given (<see cref="AgentLegCalls.ReadsNothing"/>).</summary>
+    public Func<string?, Results.ResultDigest, string?> DigestRead { get; init; } = AgentLegCalls.ReadsNothing;
 
     /// <summary>
     /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
@@ -1243,15 +1852,53 @@ public sealed record AgentMeasureCall(string Id, string Leg, string Variant, str
 }
 
 /// <summary>
+/// What a leg tool's call - <c>measure</c> or <c>list_tests</c> - came to of the one leg run it made, as both answers hold it
+/// and one writer says it (<see cref="AgentMeasureSupport.WithRun"/>).
+/// </summary>
+public interface IAgentLegRunAnswer
+{
+    /// <summary>The leg run's verdict, as the ledger spells it (<see cref="Verdicts.Display"/>); empty where no leg reached one.</summary>
+    string Verdict { get; }
+
+    /// <summary>What the leg's line said beside its verdict; null where it said nothing.</summary>
+    string? Detail { get; }
+
+    /// <summary>Why the call came to nothing - the cell unmeasured, nothing listed; null where it did not.</summary>
+    string? Reason { get; }
+
+    /// <summary>Where the leg run the call made keeps its records; null where none was made.</summary>
+    string? RunDirectory { get; }
+
+    /// <summary>How long the leg was held back by its machine, as the run's record tells it.</summary>
+    Runs.LegsWaited Waited { get; }
+
+    /// <summary>A red leg's entry, as a leg step hands it (<see cref="Orchestration.Flow.LegRedEntry"/>); null where the leg is not red.</summary>
+    System.Text.Json.Nodes.JsonObject? Red { get; }
+
+    /// <summary>What a leg that neither passed nor is red showed (<see cref="Orchestration.Flow.LegRedEntry.Unpassed"/>); null otherwise.</summary>
+    System.Text.Json.Nodes.JsonObject? Unpassed { get; }
+
+    /// <summary>
+    /// Whether the call did what it was asked - a measure's cell measured and passed, a listing's tests listed: the one reading
+    /// of it, which the call's answer and the words of a call whose record is lost take alike.
+    /// </summary>
+    bool Done { get; }
+}
+
+/// <summary>
 /// What one measure call showed: the verdict of the tests it ran, with their detail - or, where the cell could not be
 /// measured, the reason, nothing run or nothing of the cell shown by what ran.
 /// </summary>
-/// <param name="Measured">Whether the cell was measured at all: its leg passed, or its build or its tests failed.</param>
+/// <param name="Measured">Whether the cell was measured at all: its leg passed and each test named ran, or its build failed or a test named came out red.</param>
 /// <param name="Passed">Whether the tests it ran passed.</param>
 /// <param name="Verdict">The leg run's verdict, as the ledger spells it (<see cref="Verdicts.Display"/>); empty where no leg reached one.</param>
-/// <param name="Detail">What the leg's line said of the phase that did not pass, where it did not; null where none.</param>
+/// <param name="Detail">
+/// What the leg's line said of the phase that did not pass, where it did not - of a leg that ran none of the tests named,
+/// for names its listing does not hold or whose tests its runner runs none of, each such name and why, said here alone in
+/// the one wording of it (<see cref="Testing.Affected.AffectedLeg.NamedRanNone"/>); null where none.
+/// </param>
 /// <param name="Reason">Why the cell could not be measured, where it could not; null where it was.</param>
-public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdict, string? Detail, string? Reason)
+public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdict, string? Detail, string? Reason) : IAgentLegRunAnswer
 {
     /// <summary>Every result a measure call answers, as its answer and its record spell it.</summary>
     public static IReadOnlyList<string> Results { get; } = ["passed", "failed", "unmeasured"];
@@ -1259,9 +1906,12 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// <summary>Where the leg run the call made keeps its records; null where none was made.</summary>
     public string? RunDirectory { get; init; }
 
+    /// <inheritdoc/>
+    public Runs.LegsWaited Waited { get; init; } = Runs.LegsWaited.None;
+
     /// <summary>
     /// A red leg's entry, as a leg step hands it (<see cref="Orchestration.Flow.LegRedEntry"/>): the phase that did not pass,
-    /// the digest of what it printed with the lines it does not hold, and the log where the agent may read it; null where
+    /// the digest of what it printed with the lines it does not hold, and its log as the agent is told where it is; null where
     /// the leg is not red.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Red { get; init; }
@@ -1269,11 +1919,16 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// <summary>
     /// What the leg showed where it neither passed nor is red - it reached no verdict of its own, or it failed in a way that
     /// is no finding about the code - by the owner of a red leg's entry (<see cref="Orchestration.Flow.LegRedEntry.Unpassed"/>):
-    /// the phase it ended in, the digest of what it printed with the lines it does not hold, and its log where the agent may
-    /// read it; null where the leg passed, is red, or no leg ran.
+    /// the phase it ended in, the digest of what it printed with the lines it does not hold, and its log - its path where the
+    /// agent may open it, else the id <c>read_result</c> reads it by, nothing where its policy keeps it from the log, its last
+    /// lines beside the digest then and where the log, named, does not open or read; null where the leg passed, is red, or no
+    /// leg ran.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Unpassed { get; init; }
 
     /// <summary>The call's result, as its answer and its record spell it: <c>unmeasured</c>, <c>passed</c> or <c>failed</c>.</summary>
     public string Result => !Measured ? Results[2] : Passed ? Results[0] : Results[1];
+
+    /// <inheritdoc/>
+    public bool Done => Measured && Passed;
 }

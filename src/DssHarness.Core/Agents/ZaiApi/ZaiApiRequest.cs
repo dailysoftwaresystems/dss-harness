@@ -7,7 +7,7 @@ using DssHarness.Core.Configuration;
 namespace DssHarness.Core.Agents.ZaiApi;
 
 /// <summary>
-/// What the glm client sends Z.AI with every request (part 03, "How the two API clients talk to their APIs"): one shape -
+/// What the glm client sends Z.AI with every request: one shape -
 /// the conversation's system prompt as its first message, every stored message after it as it was stored, its tools as it
 /// began with them, the calls' input streamed, the model's thinking on at the step's effort - and the one owner of what
 /// a glm client's <c>requestExtras</c> may add to it.

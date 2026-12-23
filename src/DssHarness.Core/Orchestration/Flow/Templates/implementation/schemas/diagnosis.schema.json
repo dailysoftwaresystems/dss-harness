@@ -30,9 +30,17 @@
     },
     "evidence": {
       "type": "array",
-      "description": "What shows the cause, each read or run in this task and quoted as given: a line of the output, a file and line, a tool call and what it answered.",
+      "description": "What shows the cause: the number of each call of this task that does, as its answer says it - 7 for the answer that begins 'call 7'; the engine keeps what it asked and found - and, as a string, a line of the failure you were given, in the few words that tell it.",
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "integer",
+            "cites": "call"
+          },
+          {
+            "type": "string"
+          }
+        ]
       }
     },
     "items": {
@@ -95,8 +103,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

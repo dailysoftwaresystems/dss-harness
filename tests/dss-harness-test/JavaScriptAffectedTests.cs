@@ -100,7 +100,8 @@ public sealed class JavaScriptAffectedTests
 
         Assert.Equal(
             [
-                Path("schemas/a.json", 4), Path("b/b.json", 5), Path("data", 6, within: "**/c.json"), Path("d", 7, beside: true, within: "**/*.json"), Path("logs", 8, within: "**"),
+                Path("schemas/a.json", 4, open: true), Path("b/b.json", 5, open: true), Path("data", 6, within: "**/c.json"), Path("d", 7, beside: true, within: "**/*.json"),
+                Path("logs", 8, within: "**"),
                 Path(".", 9, beside: true, within: "**/*Test.js"), Path("../g", 10, beside: true, within: "**/g.json"),
             ],
             extract.Paths);
@@ -111,7 +112,7 @@ public sealed class JavaScriptAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, bool beside = false, string? within = null) => new(names, line) { Node = "javascript:lib/load.cjs.computed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, bool beside = false, string? within = null, bool open = false) => new(names, line) { Node = "javascript:lib/load.cjs.computed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -149,7 +150,7 @@ public sealed class JavaScriptAffectedTests
         Assert.Equal(
             [
                 Path("cases", 9, "**", beside: true), Path("b", 10, "**"), Path("c/c", 11, "**"), Path("d", 12, "*.sql"), Path("e", 13, "**/*.js"), Path(".", 13, "*.md"),
-                Path("f", 14, "*.*"), Path("g", 15, "*.yaml"), Path("h", 16, "*.md"), Path("i", 17, "*.vue"), Path("j", 18, "**"),
+                Path("f", 14, "*.*"), Path("g", 15, "*.yaml", open: true), Path("h", 16, "*.md"), Path("i", 17, "*.vue"), Path("j", 18, "**"),
                 Path(".", 19, "**", beside: true), Path(".", 20, "**", beside: true),
             ],
             extract.Paths);
@@ -160,7 +161,7 @@ public sealed class JavaScriptAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, string within, bool beside = false) => new(names, line) { Node = "javascript:src/cases.mjs.listed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, string within, bool beside = false, bool open = false) => new(names, line) { Node = "javascript:src/cases.mjs.listed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -225,7 +226,7 @@ public sealed class JavaScriptAffectedTests
             export const a = path.join(__dirname, 'data/a.json');
             """);
 
-        Assert.Equal([new ExtractPath("data/a.json", 5) { Node = "javascript:src/where.mjs.a", Beside = own }], extract.Paths);
+        Assert.Equal([new ExtractPath("data/a.json", 5) { Node = "javascript:src/where.mjs.a", Beside = own, Open = !own }], extract.Paths);
     }
 
     /// <summary>
@@ -240,7 +241,7 @@ public sealed class JavaScriptAffectedTests
 
         LinearWork.Holds(many => () => new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(many))), 200);
 
-        Assert.Equal([new ExtractPath("a.json", 203) { Node = "javascript:src/where.mjs.a" }], new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(200))).Paths);
+        Assert.Equal([new ExtractPath("a.json", 203) { Node = "javascript:src/where.mjs.a", Open = true }], new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(200))).Paths);
         Assert.Equal(
             [("./data.js", "data")],
             Read("src/open.js", "const first = await\nconst second = 1, data = require('./data.js');\n").Imports.Select(import => (import.Target, import.Prefix)));
@@ -272,7 +273,7 @@ public sealed class JavaScriptAffectedTests
 
         LinearWork.Holds(many => () => new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(many))), 200);
 
-        Assert.Equal([new ExtractPath("a.json", 203) { Node = "javascript:src/where.mjs.a" }], new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(200))).Paths);
+        Assert.Equal([new ExtractPath("a.json", 203) { Node = "javascript:src/where.mjs.a", Open = true }], new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(200))).Paths);
     }
 
     /// <summary>A module one function loads gives its calls by the names that function takes them by, as an import of the file does.</summary>
@@ -372,7 +373,7 @@ public sealed class JavaScriptAffectedTests
 
     /// <summary>
     /// A blank string names nothing: no module is imported by one, and one that code loads is a module it computes; no
-    /// name is taken of a module by one; and a member it is called by is one the code computes.
+    /// name is taken of a module by one; and a member it is called or read by is one the code computes.
     /// </summary>
     [Fact]
     public void ABlankString_NamesNoModule_AndNoMember()
@@ -395,7 +396,9 @@ public sealed class JavaScriptAffectedTests
         var extract = Read("test/blank.test.mjs", Text);
 
         Assert.Equal([("./a.js", null, 0)], extract.Imports.Select(import => (import.Target, import.Prefix, import.Show?.Count)));
-        Assert.Equal([(6, JsReading.FunctionValue), (8, JsReading.ComputedImport), (9, JsReading.ComputedImport)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind)));
+        Assert.Equal(
+            [(6, JsReading.FunctionValue), (8, JsReading.ComputedImport), (9, JsReading.ComputedImport), (10, JsReading.ComputedRead)],
+            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind)));
         Assert.Null(extract.Problem("javascript", CodeFileText.Lines(Text).Count));
     }
 
@@ -973,7 +976,9 @@ public sealed class JavaScriptAffectedTests
     /// A member a computed name finds among declarations is marked as found as the code runs: one called on this, super, a
     /// type or the global object, and one of a module's namespace, called or not; and a type read so is used whole. One
     /// called on any other value - a style sheet's names among them - is a call through what that holds, and a member a
-    /// string names is called as one a dot names is.
+    /// string names is called as one a dot names is. Each a computed name reaches, called or read, may be any member of
+    /// what it is of - read on this, a type or a value, it finds no declaration as it runs - but one a number alone
+    /// reaches, an element.
     /// </summary>
     [Fact]
     public void AMemberAComputedNameFindsAmongDeclarations_IsMarkedAsFoundSo()
@@ -995,14 +1000,16 @@ public sealed class JavaScriptAffectedTests
               const other = Cart[name];
               handlers[name]();
               sheet[name]();
-              return icons['cart']() + data[name] + sheet[name];
+              return icons['cart']() + data[name] + sheet[name] + handlers[0];
             }
             """);
 
         Assert.Equal(
             [
-                Found(6, "this"), Found(6, "super"), Found(10, "Cart"), Found(11, "window"), Found(12, "globalThis"), Found(13, "icons"),
-                new ExtractDynamic(15, "a call through a computed member", JsReading.FunctionValue), new ExtractDynamic(16, "a call through a computed member", JsReading.FunctionValue),
+                Found(6, "this"), Found(6, "super"), ReadOf(6, "this"), Found(10, "Cart"), Found(11, "window"), Found(12, "globalThis"), Found(13, "icons"), ReadOf(14, "Cart"),
+                new ExtractDynamic(15, "a call through a computed member", JsReading.FunctionValue),
+                new ExtractDynamic(16, "a call through a computed member", JsReading.FunctionValue),
+                OfValue(17), OfValue(17),
             ],
             extract.Dynamic);
         Assert.Equal([10, 14], extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Uses, Name: "Cart" }).Select(reference => reference.Line));
@@ -1011,15 +1018,17 @@ public sealed class JavaScriptAffectedTests
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Arity, reference.Qualifier!.Kind, extract.Written(reference.Qualifier), reference.Line)));
         CodeGraphContract.Signed(new JavaScriptExtractor(), extract, "src/find.mjs");
 
-        static ExtractDynamic Found(int line, string on) => new(line, $"a member of {on} by a name the code computes", JsReading.ComputedMember) { Reflects = true };
+        static ExtractDynamic Found(int line, string on) => ReadOf(line, on) with { Kind = JsReading.ComputedMember };
+        static ExtractDynamic ReadOf(int line, string on) => new(line, $"a member of {on} by a name the code computes", JsReading.ComputedRead);
+        static ExtractDynamic OfValue(int line) => new(line, "a value's member read by a name the code computes", JsReading.ComputedRead);
     }
 
-    /// <summary>Code a string holds, and a module the code computes, may name any declaration, and are marked as finding them; a call through a value was handed one, and is not.</summary>
+    /// <summary>Code a string holds, a module the code computes and a call through a value are each marked, by their own kind.</summary>
     [Fact]
     public void CodeAStringHolds_AndAModuleTheCodeComputes_AreMarkedAsFindingDeclarations()
         => Assert.Equal(
             [
-                (JsReading.ComputedCode, true), (JsReading.ComputedCode, true), (JsReading.ComputedImport, true), (JsReading.ComputedImport, true), (JsReading.FunctionValue, false),
+                JsReading.ComputedCode, JsReading.ComputedCode, JsReading.ComputedImport, JsReading.ComputedImport, JsReading.FunctionValue,
             ],
             Read("src/run.mjs", """
                 export function go(name, handlers) {
@@ -1029,7 +1038,7 @@ public sealed class JavaScriptAffectedTests
                   require(name);
                   handlers[name]();
                 }
-                """).Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects)));
+                """).Dynamic.Select(dynamic => dynamic.Kind));
 
     /// <summary>
     /// A test five thousand groups deep is listed by the title of each, and has several cases where the outermost's table
@@ -1088,5 +1097,5 @@ public sealed class JavaScriptAffectedTests
 
     /// <summary>The files linked together, each read by JavaScript's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "javascript", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "javascript", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

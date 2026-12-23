@@ -5,6 +5,8 @@ using System.Xml;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Text;
 
@@ -417,8 +419,8 @@ internal sealed partial class MSBuildWitness
                 _project,
                 startedIn ?? Path.GetDirectoryName(_project)!,
                 arguments,
-                Variable(environment)))
-            .ToLookup(response => response.File, MSBuildResponseFiles.Names(_fileSystem, _project));
+                MSBuildResponseFiles.Variable(environment)))
+            .ToLookup(response => response.File, MSBuildResponseFiles.Names);
         var read = new List<MSBuildResponseFiles.Response>();
         var unread = new SortedSet<string>(StringComparer.Ordinal);
 
@@ -438,18 +440,20 @@ internal sealed partial class MSBuildWitness
 
         return (read, [.. unread]);
 
-        // Each file of a tree of them, the root first and what its lines name after, on a stack: however many lead on to another.
+        // Each file of a tree of them, the root first and what its lines name after, in the order MSBuild reads them: each
+        // named once among the root's arguments (MSBuildResponseFiles.Response.Arguments), however many lead on to another.
         static IEnumerable<MSBuildResponseFiles.Response> Each(IEnumerable<MSBuildResponseFiles.Response> roots)
         {
-            var waiting = new Stack<MSBuildResponseFiles.Response>(roots.Reverse());
-
-            while (waiting.TryPop(out var response))
+            foreach (var root in roots)
             {
-                yield return response;
+                yield return root;
 
-                foreach (var named in response.Names.SelectMany(names => names).Reverse())
+                foreach (var argument in root.Arguments)
                 {
-                    waiting.Push(named);
+                    if (argument.Names is { } named)
+                    {
+                        yield return named;
+                    }
                 }
             }
         }
@@ -896,7 +900,7 @@ internal sealed partial class MSBuildWitness
 
         if (said.ConfigurationHash.Length == 0)
         {
-            return _fileSystem.FileExists(file) ? null : [];
+            return _fileSystem.IsFileOrUnlooked(file) ? null : [];
         }
 
         if (AsItWas(file, said.ConfigurationHash, comparison) is not { } held)
@@ -1022,7 +1026,7 @@ internal sealed partial class MSBuildWitness
             // MSBuild writes its hash in either case.
             return string.Equals(FileContentHash.Of(held), hash, StringComparison.OrdinalIgnoreCase) ? held : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
         {
             return null;
         }
@@ -1137,19 +1141,20 @@ internal sealed partial class MSBuildWitness
     /// <param name="value">What it holds; <see langword="null"/> where that is not known, as of a project's, which is never said.</param>
     private static bool VariableChooses(string name, string? value)
     {
-        if (Named(name, IgnoredExitCodes))
+        // The variable's name by the rule a configured one's is read by, as the platform reads it in any case.
+        if (EnvironmentVariables.ConfiguredNames.Equals(name, IgnoredExitCodes))
         {
             return value is not { Length: 0 };
         }
 
         var key = name.Replace("__", ":", StringComparison.Ordinal);
 
-        if (Named(key, "xUnit:explicit"))
+        if (string.Equals(key, "xUnit:explicit", EnvironmentVariables.ConfiguredComparison))
         {
             return value is null || ChoosesExplicitOnes(value);
         }
 
-        if (Named(key, "mstest:enableBaseClassTestMethodsFromOtherAssemblies"))
+        if (string.Equals(key, "mstest:enableBaseClassTestMethodsFromOtherAssemblies", EnvironmentVariables.ConfiguredComparison))
         {
             return value is null || IsFalse(value);
         }

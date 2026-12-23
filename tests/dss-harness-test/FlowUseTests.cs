@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using YamlDotNet.RepresentationModel;
 
 namespace DssHarness.Tests;
 
@@ -334,6 +335,64 @@ public sealed class FlowUseTests
     }
 
     /// <summary>
+    /// A failure inside a used workflow whose own recovery is at work shows Recovering, and is counted so, against that
+    /// recovery's bound: the visit stands in the used workflow's scope, and the caller's recovery, which declares another
+    /// bound, is none of its.
+    /// </summary>
+    [Fact]
+    public void AFailureAUsedWorkflowsRecoveryIsAtWorkOn_ShowsRecovering_ThatRecoveryPlacedUnderTheUse()
+    {
+        var at = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.Zero);
+        var definition = Resolved(
+            """
+            name: flow
+            steps:
+              - name: items
+                use: ./pipeline/pipeline.yml
+                with:
+                  title: t
+                  prompt: prompts/implement.md
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 1
+              steps:
+                - name: root-diagnose
+                  type: orient
+            """,
+            Swap(Pipeline, "onSuccess: failed-step", "onSuccess: failed-step\n    maxVisits: 2"));
+        var snapshot = new FlowSnapshot(
+            FlowRunStatus.Running,
+            null,
+            new FlowBudgetRecord(0, 0, 0),
+            0,
+            null,
+            [
+                WorkflowStatusTests.SnapshotStep("items", definition.PlaceOf("items"), null, group: true, FlowInstanceState.Running, at, null),
+                WorkflowStatusTests.SnapshotStep("items.verify", definition.PlaceOf("items.verify"), "orient", group: false, FlowInstanceState.Failed, at, at),
+                WorkflowStatusTests.SnapshotStep("items.recover", definition.PlaceOf("items.recover"), null, group: true, FlowInstanceState.Running, at, null, raisedBy: "items.verify"),
+                WorkflowStatusTests.SnapshotStep("items.recover.diagnose", definition.PlaceOf("items.recover.diagnose"), "orient", group: false, FlowInstanceState.Running, at, null),
+            ],
+            [])
+        {
+            Ids = new FlowInstanceTree(keyed: false),
+        };
+
+        var status = WorkflowStatusWriter.StatusOf(FlowRunContext.Of("r1", definition, startedAt: at), snapshot, at);
+        var plan = WorkflowStatusTests.PlanOf(definition, snapshot, at);
+
+        var recovery = WorkflowStatusTests.At(plan, definition, "items.recover");
+
+        // A plan step's parent is how many places back the plan holds it, by the declared order: verify stands behind the
+        // steps the used workflow declares before it.
+        int Back(string path) => FlowScope.Of(definition).All.Single(placed => placed.Path == path).Index - FlowScope.Of(definition).All.Single(placed => placed.Path == "items").Index;
+
+        Assert.Equal(new WorkflowPlanStep(FlowScope.Of(definition).All.Single(placed => placed.Path == "items.verify").Index, "verify", Back("items.verify"), null, WorkflowPlanStep.Recovering, at, at, 0, new WorkflowInstances(Recovering: 1, Failed: 1)), WorkflowStatusTests.At(plan, definition, "items.verify"));
+        Assert.Equal((FlowScope.Recovery, FlowScope.Recovery, Back("items.recover")), (recovery.Name, recovery.In, recovery.Parent));
+        Assert.Equal((1, 1), (status.Progress.Recovering, status.Progress.Failed));
+    }
+
+    /// <summary>
     /// WF1: where the called workflow holds no recovery of its own, a failure a step of it gives to one reaches the
     /// caller's - the use's own <c>onFailure: recover</c>, here, which gives it to the run's, under the use.
     /// </summary>
@@ -629,6 +688,48 @@ public sealed class FlowUseTests
     }
 
     /// <summary>
+    /// V58 goes by the uses around a step, never by every use the resolution has met: a workflow used by two steps side by
+    /// side, and again below a step after a use of it beside that step ended, closes no circle - a use with a recovery and
+    /// one without alike, each left once its steps, and its recovery's, are resolved. Red where a use is still counted
+    /// around the steps after it (WorkflowResolver.Left).
+    /// </summary>
+    [Fact]
+    public void AWorkflowUsedAgainAfterItsUseEnded_ClosesNoCircle()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["flow/healed/healed.yml"] = "name: healed\nsteps:\n  - name: leaf\n    type: orient\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: heal\n      type: orient\n",
+            ["flow/plain/plain.yml"] = "name: plain\nsteps:\n  - name: leaf\n    type: orient\n",
+            ["flow/outer/outer.yml"] = "name: outer\nsteps:\n  - name: healed\n    use: ../healed/healed.yml\n  - name: plain\n    use: ../plain/plain.yml\n",
+        };
+
+        var (definition, problems) = WorkflowResolver.Resolve(
+            Parse("""
+                name: flow
+                steps:
+                  - name: healed
+                    use: ./healed/healed.yml
+                  - name: plain
+                    use: ./plain/plain.yml
+                  - name: again
+                    steps:
+                      - name: healed
+                        use: ./healed/healed.yml
+                      - name: plain
+                        use: ./plain/plain.yml
+                  - name: outer
+                    use: ./outer/outer.yml
+                """),
+            "flow",
+            path => files.GetValueOrDefault(path));
+
+        Assert.Empty(problems);
+        Assert.Equal(
+            ["flow/healed", "flow/plain", "flow/healed", "flow/plain", "flow/healed", "flow/plain"],
+            definition.Steps.Take(2).Concat(definition.Steps[2].Steps).Concat(definition.Steps[3].Steps).Select(step => step.Use!.Name));
+    }
+
+    /// <summary>
     /// V58 goes by files, never by directories: two workflows of one directory, the one using the other, close no
     /// circle; and the files are told apart as the machine's paths are, so on a file system that folds case a use that
     /// spells a workflow's directory in another case is the same file, and closes the circle it would.
@@ -664,67 +765,156 @@ public sealed class FlowUseTests
     }
 
     /// <summary>
-    /// V59: steps nest at most ten deep in all - a used workflow's own steps counted below the step that uses it, its
-    /// recovery's as much as its flow's - so a use placed under groups of the caller's nests no deeper than one file may.
+    /// Steps nest as deep as they are written, with no bound - a used workflow's own steps below the step that uses it, its
+    /// recovery's as much as its flow's: a use placed under groups of the caller's however deep is resolved as one at the
+    /// top is, its workflow's steps and its recovery's groups placed below it. The walk is the resolution's own, on a stack of
+    /// its own, so the deepest asked here takes no thread's stack. The caller is read from its YAML as the YAML reader gives
+    /// it, for the text of a file that deep is no measure of the walk (WorkflowFileParserTests' depth row says why). Red
+    /// where a depth is refused, or recursed through (WorkflowResolver.ResolveStepsAsync).
     /// </summary>
     [Fact]
-    public void StepsNestTenDeepInAll_AUsedWorkflowsCountedBelowTheStepThatUsesIt()
+    public void StepsNestAsDeepAsTheyAreWritten_AUsedWorkflowsOwnBelowTheStepThatUsesIt() => LinearWork.AtAnySize(depth =>
     {
-        // A group of the caller's eight levels deep, the use at the ninth, and the used workflow's steps at the tenth.
-        var caller = new System.Text.StringBuilder("name: flow\nsteps:\n");
-
-        for (var level = 1; level < WorkflowFileParser.MaxDepth - 1; level++)
-        {
-            caller.Append(new string(' ', (level - 1) * 4)).Append($"  - name: g{level}\n").Append(new string(' ', (level - 1) * 4)).Append("    steps:\n");
-        }
-
-        caller.Append(new string(' ', (WorkflowFileParser.MaxDepth - 2) * 4)).Append("  - name: items\n").Append(new string(' ', (WorkflowFileParser.MaxDepth - 2) * 4)).Append("    use: ./w/w.yml\n");
-
-        var flat = "name: w\nsteps:\n  - name: leaf\n    type: orient\n";
+        var items = new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode("items"), new YamlScalarNode("use"), new YamlScalarNode("./w/w.yml"));
+        var caller = TestAdvice.Named(WorkflowFileParser.Read("workflows/flow/flow.yml", WorkflowFileParserTests.NestedSteps("flow", depth - 1, items)));
         var grouped = "name: w\nsteps:\n  - name: leaf\n    type: orient\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: block\n      steps:\n        - name: heal\n          type: orient\n";
 
-        var (_, fits) = WorkflowResolver.Resolve(Parse(caller.ToString()), "flow", path => path == "flow/w/w.yml" ? flat : null);
-        var (_, deeper) = WorkflowResolver.Resolve(Parse(caller.ToString()), "flow", path => path == "flow/w/w.yml" ? grouped : null);
-
-        Assert.Empty(fits);
-        Assert.Equal(
-            [$"step 'g1.g2.g3.g4.g5.g6.g7.g8.items' uses './w/w.yml' 9 levels deep, and the workflow it uses nests its steps 2 levels below it, 11 in all; steps nest at most {WorkflowFileParser.MaxDepth} deep in all, a used workflow's own counted below the step that uses it"],
-            deeper);
-    }
-
-    /// <summary>
-    /// V59 holds the run's records to what they can be written as: the deepest definition the bound lets through - each
-    /// level reached through a used workflow's recovery, the deepest the frozen definition nests - is frozen, digested
-    /// and read back whole.
-    /// </summary>
-    [Fact]
-    public void TheDeepestDefinitionTheBoundLetsThrough_IsFrozenAndReadBackWhole()
-    {
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        for (var level = 1; level < WorkflowFileParser.MaxDepth; level++)
-        {
-            var heal = level + 1 < WorkflowFileParser.MaxDepth
-                ? $"    - name: heal\n      use: ../r{level + 1}/r{level + 1}.yml\n"
-                : "    - name: heal\n      type: orient\n";
-
-            files[$"flow/r{level}/r{level}.yml"] = $"name: r{level}\nsteps:\n  - name: work\n    type: orient\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n{heal}";
-        }
-
-        var (definition, problems) = WorkflowResolver.Resolve(
-            Parse("name: flow\nsteps:\n  - name: work\n    type: orient\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: heal\n      use: ./r1/r1.yml\n"),
-            "flow",
-            path => files.GetValueOrDefault(path));
+        var (definition, problems) = WorkflowResolver.Resolve(caller, "flow", path => path == "flow/w/w.yml" ? grouped : null);
 
         Assert.Empty(problems);
 
-        var frozen = System.Text.Json.JsonSerializer.Serialize(definition, DssHarness.Core.FileSystem.JsonStateFile.Options);
-        var read = System.Text.Json.JsonSerializer.Deserialize<WorkflowDefinition>(frozen, DssHarness.Core.FileSystem.JsonStateFile.Options)!;
+        var use = Deepest(definition.Steps, depth - 1);
+
+        Assert.Equal(("items", "flow/w"), (use.Name, use.Use!.Name));
+        Assert.Equal(["leaf"], use.Steps.Select(step => step.Name));
+        Assert.Equal("heal", Assert.Single(Assert.Single(use.Use.Recover!.Steps).Steps).Name);
+    });
+
+    /// <summary>
+    /// A definition nested however deep - groups, then a used workflow's recovery below them - is frozen as a run's
+    /// definition.json step by step and read back whole, and its digest is of that text: every step an entry of its own
+    /// beside where its parent stands, so no line stands deeper 100,000 groups down than one group down, and the text - its
+    /// characters and its lines - and the steps of writing, digesting and reading it grow by as much with each group as with
+    /// the one before. Red where a step is written inside its parent, or digested so: the text grows with the square of the
+    /// depth.
+    /// </summary>
+    [Fact]
+    public void ADefinitionNestedAnyDepth_IsFrozenStepByStep_ItsTextAndWorkLinearInItsDepth() => LinearWork.AtAnySize(depth =>
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var one = Frozen(temp, files, 2);
+        var two = Frozen(temp, files, 3);
+
+        // No step's JSON stands deeper for the steps around it, before the deep one is written at all.
+        Assert.Equal(one.Indented, two.Indented);
+
+        var deep = Frozen(temp, files, depth);
+        var each = two.Measured.Zip(one.Measured, (more, less) => more - less).ToArray();
+
+        Assert.Equal(one.Indented, deep.Indented);
+        Assert.Equal(one.Measured.Select((measured, at) => measured + ((depth - 2) * each[at])).ToArray(), deep.Measured);
+        Assert.Equal("heal", Assert.Single(Assert.Single(Deepest(deep.Read.Steps, depth - 1).Use!.Recover!.Steps).Steps).Name);
+    });
+
+    /// <summary>
+    /// A definition a release up to 0.7.2 froze nested however deep - each step inside its parent, groups then a used
+    /// workflow's recovery below them - is read as it was written and whole, on a stack that holds its levels, for the
+    /// serializer goes one call per level of a step: the definition it froze, digest for digest. Red where it is read on the
+    /// stack it was asked on (FrozenDefinition.Read), or read as this build writes a definition.
+    /// </summary>
+    /// <param name="depth">How deep the use stands.</param>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(1000)]
+    public void ADefinitionAnEarlierReleaseFrozeNestedAnyDepth_IsReadBackWhole(int depth)
+    {
+        using var temp = new TempDirectory();
+        var (definition, problems) = WorkflowResolver.Resolve(Parse(Nested(depth - 1, "{name: items, use: ./w/w.yml}")), "flow", path => path == "flow/w/w.yml" ? Grouped : null);
+        var files = new HarnessFactory().FileSystem;
+        var frozen = temp.Combine("definition.json");
+
+        Assert.Empty(problems);
+
+        // As that release wrote it: the definition whole, as every state file is written, on a stack that holds its levels.
+        File.WriteAllText(
+            frozen,
+            Core.Walks.DeepCalls.RunSized((2L * depth) + 64, FrozenDefinition.FrameBytes, () => System.Text.Json.JsonSerializer.Serialize(definition, Core.FileSystem.JsonStateFile.Options)) + "\n");
+
+        var read = FrozenDefinition.Read(files, frozen)!;
 
         Assert.Equal(FlowRunContext.DigestOf(definition), FlowRunContext.DigestOf(read));
-        Assert.Equal(
-            $"recover.heal{string.Concat(Enumerable.Repeat(".recover.heal", WorkflowFileParser.MaxDepth - 1))}",
-            FlowScope.Declared(read).Last().Path);
+        Assert.Equal("heal", Assert.Single(Assert.Single(Deepest(read.Steps, depth - 1).Use!.Recover!.Steps).Steps).Name);
+    }
+
+    /// <summary>The workflow the deepest group uses: one step, and a recovery holding a group of one step.</summary>
+    private const string Grouped = "name: w\nsteps:\n  - name: leaf\n    type: orient\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: block\n      steps:\n        - name: heal\n          type: orient\n";
+
+    /// <summary>
+    /// The definition <paramref name="depth"/> deep - groups, the deepest using <see cref="Grouped"/> - frozen in
+    /// <paramref name="temp"/> and read back: the deepest a line of its file is indented, and what is measured of it - its
+    /// characters, its lines, and the steps of writing, digesting and reading it - with the definition read back. Its digest
+    /// is held to be of the file's own text, its path left empty and its last line's end no part of it, and to be the
+    /// definition read back's.
+    /// </summary>
+    private static (int Indented, long[] Measured, WorkflowDefinition Read) Frozen(TempDirectory temp, Core.FileSystem.IFileSystem files, int depth)
+    {
+        var items = new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode("items"), new YamlScalarNode("use"), new YamlScalarNode("./w/w.yml"));
+        var (definition, problems) = WorkflowResolver.Resolve(TestAdvice.Named(WorkflowFileParser.Read("workflows/flow/flow.yml", Chain(depth - 1, items))), "flow", path => path == "flow/w/w.yml" ? Grouped : null);
+        var frozen = temp.Combine($"definition-{depth}.json");
+        var digest = string.Empty;
+        WorkflowDefinition? read = null;
+
+        Assert.Empty(problems);
+
+        var written = Core.Work.Counted(() => FrozenDefinition.Write(files, frozen, definition with { Path = string.Empty }, TestContext.Current.CancellationToken));
+        var digested = Core.Work.Counted(() => digest = FlowRunContext.DigestOf(definition));
+        var reading = Core.Work.Counted(() => read = FrozenDefinition.Read(files, frozen));
+        var bytes = File.ReadAllBytes(frozen);
+        var lines = File.ReadAllLines(frozen);
+
+        Assert.NotNull(read);
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan(0, bytes.Length - 1))), digest);
+        Assert.Equal(digest, FlowRunContext.DigestOf(read));
+
+        return (lines.Max(line => line.Length - line.TrimStart(' ').Length), [bytes.Length, lines.Length, written, digested, reading], read);
+    }
+
+    /// <summary>
+    /// A flow of <paramref name="groups"/> groups each holding the next, the last holding <paramref name="deepest"/>: each group
+    /// named alike, so each is as much text as the one before, and built as the YAML reader gives a file, for the text of a
+    /// file that deep is no measure of what is frozen of it.
+    /// </summary>
+    private static YamlMappingNode Chain(int groups, YamlMappingNode deepest)
+    {
+        var steps = new YamlSequenceNode(deepest);
+
+        for (var level = 0; level < groups; level++)
+        {
+            steps = new YamlSequenceNode(new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode("g"), new YamlScalarNode("steps"), steps));
+        }
+
+        return new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode("flow"), new YamlScalarNode("steps"), steps);
+    }
+
+    /// <summary>
+    /// A flow whose steps are <paramref name="groups"/> groups each holding the next, the last holding <paramref name="step"/>:
+    /// written in the flow style, so its text grows with its depth alone.
+    /// </summary>
+    private static string Nested(int groups, string step)
+        => $"name: flow\nsteps: {string.Concat(Enumerable.Repeat("[{name: g, steps: ", groups))}[{step}]{string.Concat(Enumerable.Repeat("}]", groups))}\n";
+
+    /// <summary>The step <paramref name="groups"/> groups down, each the first of the one before's: gone down in a loop.</summary>
+    private static WorkflowStep Deepest(IReadOnlyList<WorkflowStep> steps, int groups)
+    {
+        var step = steps[0];
+
+        for (var level = 0; level < groups; level++)
+        {
+            step = step.Steps[0];
+        }
+
+        return step;
     }
 
     /// <summary>
@@ -930,8 +1120,8 @@ public sealed class FlowUseTests
 
     /// <summary>
     /// The help, the README and the architecture say what a used workflow applies not - its budget and reporter carried
-    /// and applied by nothing yet under useParentLimits: false - how a use that closes a circle and one nested too deep
-    /// are refused, and where a relative use inside a remote workflow resolves, as the resolution does.
+    /// and applied by nothing yet under useParentLimits: false - how a use that closes a circle is refused, that steps nest
+    /// with no bound, and where a relative use inside a remote workflow resolves, as the resolution does.
     /// </summary>
     [Fact]
     public void TheHelpTheReadmeAndTheArchitecture_SayWhatAUseAppliesNot_AndHowItResolves()
@@ -948,8 +1138,8 @@ public sealed class FlowUseTests
             StringComparison.Ordinal);
         Assert.Contains("Its budget and its reporter are carried and not applied: the run's budget counts its steps' spend, and the run's reporter words the run as a whole.", help, StringComparison.Ordinal);
         Assert.Contains(
-            $"A workflow file that uses itself, directly or through others, is refused with the circle of the files that close it, and steps nest at most {WorkflowFileParser.MaxDepth} "
-                + "deep in all, a used workflow's own counted below the step that uses it;",
+            "A workflow file that uses itself, directly or through others, is refused with the circle of the files that close it, and steps nest as deep as they "
+                + "are written, a used workflow's own below the step that uses it;",
             help,
             StringComparison.Ordinal);
         Assert.Contains("a relative use inside it resolves inside the same entry - one that leaves the entry refused -", help, StringComparison.Ordinal);
@@ -960,7 +1150,7 @@ public sealed class FlowUseTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains("Its budget and its reporter are carried and not applied: the run's budget counts its steps' spend, and the run's reporter words the run as a whole.", readme, StringComparison.Ordinal);
-        Assert.Contains("steps nest at most ten deep in all - a used workflow's own counted below the step that uses it -", readme, StringComparison.Ordinal);
+        Assert.Contains("steps nest as deep as they are written, with no bound - a used workflow's own below the step that uses it -", readme, StringComparison.Ordinal);
         Assert.Contains("a relative use inside it resolves inside the same entry - one that leaves the entry is refused -", readme, StringComparison.Ordinal);
 
         Assert.Contains(
@@ -976,7 +1166,7 @@ public sealed class FlowUseTests
             $"relative use inside it resolves inside the same entry (`{nameof(WorkflowResolution)}.{nameof(WorkflowResolution.ReadCached)}`, the resolution carrying the remote one's place down, a use that leaves the fetched directory refused)",
             architecture,
             StringComparison.Ordinal);
-        Assert.Contains("and steps nest at most ten deep in all, a used workflow's own counted below the step that uses it, its recovery's as much as its flow's", architecture, StringComparison.Ordinal);
+        Assert.Contains("and steps nest as deep as they are written, a used workflow's own below the step that uses it, its recovery's as much as its flow's", architecture, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1180,6 +1370,32 @@ public sealed class FlowUseTests
                           failTo: recover
                 """, pipeline), hasCommitTemplate: false));
     }
+
+    /// <summary>
+    /// What governs each step of a workflow is found by the step's path, however many steps stand beside it or the step that
+    /// uses its workflow: each of the 10 and 1,000 steps of a workflow used under <c>useParentLimits: false</c>,
+    /// after as many steps of the flow's own, is given the retries the workflow declares, in work linear in the steps. Red
+    /// where the steps beside the use are gone through for each step asked of (FlowUse.Governing).
+    /// </summary>
+    [Fact]
+    public void WhatGovernsEachOfManySteps_IsFoundByItsPath_InWorkLinearInTheSteps()
+        => LinearWork.HoldsAtAnyWidth(
+            size =>
+            {
+                var steps = string.Concat(Enumerable.Range(1, size).Select(at => $"  - name: {DeepFlow.Name("s", at)}\n    type: orient\n"));
+                var definition = DeepFlow.Looked(WorkflowValidatorTests.Resolved(
+                    $"name: flow\nsteps:\n{steps}  - name: part\n    use: ./part/part.yml\n    useParentLimits: false\n",
+                    ("flow/part/part.yml", $"name: part\nmaxRetries: 7\nsteps:\n{steps}")));
+
+                return () =>
+                {
+                    foreach (var step in FlowScope.Of(definition).Top[size].Members)
+                    {
+                        Assert.Equal(7, FlowUse.RetriesOf(definition, step, step.Step));
+                    }
+                };
+            },
+            "what governs each of many steps");
 
     /// <summary>
     /// WF4, the key: a use that says <c>useParentLimits: false</c> governs itself - the workflow it uses declares
@@ -1489,7 +1705,8 @@ public sealed class FlowUseTests
     /// WF4b: a question a step of a use that governs itself raises is recommended by the advisor the workflow it runs in
     /// declares - its files read in its own directory, its prompt handed the inputs the use filled and the bar the
     /// workflow's own <c>texts.recommendations</c> names, and what it recommends credited to it - and where it declares
-    /// none, the run's own advisor stands as it always did, handed the run's inputs and bar.
+    /// none, the run's own advisor stands as it always did, handed the run's inputs and bar - each prompt here reads the
+    /// inputs, which an advisor is handed only where its prompt does.
     /// </summary>
     [Fact]
     public async Task TheQuestionsOfAStepOfAUseThatGovernsItself_AreRecommendedByItsAdvisor()
@@ -1528,7 +1745,7 @@ public sealed class FlowUseTests
             new FakeRunner(),
             Facts(),
             new JumpingClock(),
-            workflowFile: (owner, file) => $"{owner ?? "the run"}: {file}",
+            workflowFile: (owner, file) => $"{owner ?? "the run"}: {file}{(file == "prompts/advise.md" ? " for {input.title}" : string.Empty)}",
             advisor: governed,
             workflowFileIfThere: _ => "the bar");
         _ = await governedRun.RunAsync(TestContext.Current.CancellationToken);
@@ -1536,6 +1753,7 @@ public sealed class FlowUseTests
         Assert.Equal(("consul", "flow/pipeline"), governed.Called.Single());
         var call = governed.Calls.Single();
         Assert.Equal("flow/pipeline: texts/bar.md", call.Bar);
+        Assert.Equal("flow/pipeline: prompts/advise.md for {input.title}", call.Prompt.Text);
         Assert.Equal("t", call.Inputs["title"]?.GetValue<string>());
         Assert.Equal(("given", "consul"), (governedRun.Questions.Single().Recommendation?.State, governedRun.Questions.Single().Recommendation?.Agent));
 
@@ -1545,7 +1763,7 @@ public sealed class FlowUseTests
             new FakeRunner(),
             Facts(),
             new JumpingClock(),
-            workflowFile: (owner, file) => $"{owner ?? "the run"}: {file}",
+            workflowFile: (owner, file) => $"{owner ?? "the run"}: {file}{(file == "prompts/advise.md" ? " for {input.title}" : string.Empty)}",
             advisor: plain,
             workflowFileIfThere: _ => "the bar",
             inputs: new Dictionary<string, string>(StringComparer.Ordinal) { ["title"] = "the run's own" });
@@ -1553,6 +1771,7 @@ public sealed class FlowUseTests
 
         Assert.Equal(("helper", "flow"), plain.Called.Single());
         Assert.Equal("the bar", plain.Calls.Single().Bar);
+        Assert.Equal("the run: prompts/advise.md for {input.title}", plain.Calls.Single().Prompt.Text);
         Assert.Equal("the run's own", plain.Calls.Single().Inputs["title"]?.GetValue<string>());
         Assert.Equal(("given", "helper"), (plainRun.Questions.Single().Recommendation?.State, plainRun.Questions.Single().Recommendation?.Agent));
     }
@@ -1792,6 +2011,35 @@ public sealed class FlowUseTests
     }
 
     /// <summary>
+    /// A use's own cap holds at each step of it, not at a loop alone: the second step of a use whose maxInstances is 1 is
+    /// refused naming the workflow, while the use itself is the one instance the run's own cap of 1 counts.
+    /// </summary>
+    [Fact]
+    public async Task AUsesOwnInstanceCap_IsAskedOfEachStepOfIt_AndTheRunsOfTheUseAlone()
+    {
+        var runner = new FakeRunner();
+        var run = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            maxInstances: 1
+            steps:
+              - name: items
+                use: ./pipeline/pipeline.yml
+                useParentLimits: false
+                with:
+                  title: t
+                  prompt: prompts/implement.md
+            """, Swap(Pipeline, "name: pipeline\n", "name: pipeline\nmaxInstances: 1\n")), runner, Facts(), new JumpingClock());
+
+        _ = await run.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["items.implement"], runner.Started);
+        var verify = run.Instances["items.verify"];
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.Refused, "step 'items.verify' would bring the workflow 'flow/pipeline' to 2 step instances, and at most 1 are allowed (its maxInstances, counted across every instance of the use in the place of the run's own cap). Raise the workflow's maxInstances, or lower a loop's bounds"),
+            (verify.State, verify.Exit, verify.Error));
+    }
+
+    /// <summary>
     /// The run's own recovery, taken for a failure inside a used workflow, reads the run's own inputs and params: its
     /// visit stands in the scope the failure happened in, and every lookup across a use's boundary is made in the scope
     /// that declares the recovery - the flow's root - never in the used workflow its source failed in, whose own input
@@ -1962,7 +2210,7 @@ public sealed class FlowUseTests
 
         var mend = coordinator.Instances["items.mend"];
         Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.ConfigInvalid), (mend.State, mend.Exit));
-        Assert.Equal("expression 'then' of 'items.mend': '{input.back}' reads nothing", mend.Error);
+        Assert.Equal("expression 'then' of 'items.mend': '{input.back}' names no step that a scope around 'items.mend' declares", mend.Error);
         Assert.Equal(["items.implement", "items.verify", "items.mend"], runner.Started);
     }
 
@@ -2027,6 +2275,601 @@ public sealed class FlowUseTests
     }
 
     /// <summary>
+    /// The run reads a work item where the check does (V61): a step of a used workflow reads nothing of the use's own
+    /// forEach - the calling workflow's, past the use's boundary - so its read of <c>item</c> finds none, as a step outside
+    /// every forEach does, while the use's with, read as the item's scope is filled, still reads the use's own item.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAUsedWorkflow_ReadsNoItemOfItsUsesOwnForEach_AsTheCheckReadsIt()
+    {
+        var pipeline = Swap(Pipeline, "  - name: verify\n", "  - name: tidy\n    type: orient\n    when: \"(item ?? 'outside') == 'outside'\"\n  - name: verify\n");
+        var runner = new FakeRunner().On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["list"] = new JsonArray("a") }));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: items
+                use: ./pipeline/pipeline.yml
+                forEach: listing.list
+                dependsOn: [listing]
+                with:
+                  title: '{item}'
+                  prompt: prompts/implement.md
+            """, pipeline), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // The with read the item as the title - or the item would have failed - and tidy read no item, so its when held and it ran.
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["items[0].tidy"].State);
+    }
+
+    /// <summary>
+    /// A repeat that uses a workflow reads its until as the calling workflow's, as the check reads it: a group's own keys
+    /// are the caller's, so inside a forEach its until reads the item of the group around the use - read in the use's own
+    /// iteration, whose steps read none of it, the loop would read nothing there and fail.
+    /// </summary>
+    [Fact]
+    public async Task ARepeatThatUsesAWorkflow_ReadsTheItemAroundItInItsUntil()
+    {
+        var runner = new FakeRunner().On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["list"] = new JsonArray("a") }));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: each
+                forEach: listing.list
+                dependsOn: [listing]
+                steps:
+                  - name: loop
+                    use: ./pipeline/pipeline.yml
+                    repeat:
+                      until: "item == 'a'"
+                      maxIterations: 3
+                    with:
+                      title: t
+                      prompt: prompts/implement.md
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["listing", "each[0].loop#1.implement", "each[0].loop#1.verify"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["each[0].loop"].State);
+    }
+
+    /// <summary>
+    /// A repeat that uses a workflow reads an input in its until as the calling workflow's, as the check reads it: the
+    /// caller's value of a name both workflows declare, never what the use filled the used workflow's with.
+    /// </summary>
+    [Fact]
+    public async Task ARepeatThatUsesAWorkflow_ReadsTheCallersInputInItsUntil()
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            inputs:
+              - name: title
+                kind: text
+            steps:
+              - name: loop
+                use: ./pipeline/pipeline.yml
+                repeat:
+                  until: 'input.title == "outer"'
+                  maxIterations: 3
+                with:
+                  title: filled
+                  prompt: prompts/implement.md
+            """), runner, Facts(), new JumpingClock(), inputs: new Dictionary<string, string>(StringComparer.Ordinal) { ["title"] = "outer" });
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // Read as the used workflow's input, the until would be false each time and the loop would run to its bound.
+        Assert.Equal(["loop#1.implement", "loop#1.verify"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["loop"].State);
+    }
+
+    /// <summary>
+    /// A repeat that uses a workflow reads the iteration before in its with as the check reads it: of its own loop, the step
+    /// it names found from the use's own place - a step of the used workflow, in the iteration before the one the with opens.
+    /// The first iteration has none before it and reads the default; the second reads the first's step.
+    /// </summary>
+    [Fact]
+    public async Task ARepeatThatUsesAWorkflow_ReadsTheIterationBeforeInItsWith()
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: loop
+                use: ./pipeline/pipeline.yml
+                repeat:
+                  until: 'iteration == 2'
+                  maxIterations: 2
+                with:
+                  last: "previous.tally.outcome ?? 'none'"
+            """, """
+            name: pipeline
+            inputs:
+              - name: last
+                kind: value
+            steps:
+              - name: tally
+                type: orient
+              - name: chore
+                type: orient
+                dependsOn: [tally]
+                when: "input.last == 'none'"
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // Found from where the use is declared, 'tally' names no step, and the second iteration's with would read 'none' too.
+        Assert.Equal(["loop#1.tally", "loop#1.chore", "loop#2.tally"], runner.Started);
+        Assert.Equal(FlowInstanceState.Skipped, coordinator.Instances["loop#2.chore"].State);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["loop"].State);
+    }
+
+    /// <summary>
+    /// A repeat that uses a workflow reads the input in its until, its blocking and its leftover as the calling workflow's,
+    /// as the check reads them, whether it decides where its iteration ends or at a step of its own (decideAfter): the
+    /// caller's value of a name both workflows declare, never what the use filled the used workflow's with. Read as the
+    /// used workflow's, the until would end the loop before its rounds, or the blocking take it into another iteration, or
+    /// the leftover say what the use was filled with.
+    /// </summary>
+    /// <param name="decides">Whether the loop decides at a step of its own.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepeatThatUsesAWorkflow_ReadsTheCallersInputInItsBlockingAndLeftover(bool decides)
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved($$"""
+            name: flow
+            inputs:
+              - name: title
+                kind: text
+            steps:
+              - name: loop
+                use: ./pipeline/pipeline.yml
+                repeat:
+                  until: 'input.title != "outer"'
+                  rounds: 1
+                  blocking: 'input.title != "outer"'
+                  leftover: 'input.title'
+                  maxIterations: 3{{(decides ? "\n      decideAfter: verify" : string.Empty)}}
+                with:
+                  title: filled
+                  prompt: prompts/implement.md
+            """), runner, Facts(), new JumpingClock(), inputs: new Dictionary<string, string>(StringComparer.Ordinal) { ["title"] = "outer" });
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["loop#1.implement", "loop#1.verify"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["loop"].State);
+        Assert.Equal("\"outer\"", coordinator.Instances["loop"].Leftover?.ToJsonString());
+    }
+
+    /// <summary>
+    /// A repeat that uses a workflow reads the used workflow's steps in its until, its blocking and its leftover, by their
+    /// bare names, for they have run where each is read (<see cref="FlowScope.OwnKey.OnceItsMembersRan"/>). Red where one is
+    /// read as a key the use reads as it opens, which reads no step of its own.
+    /// </summary>
+    [Fact]
+    public async Task ARepeatThatUsesAWorkflow_ReadsItsStepsOnceTheyRan_InItsUntilBlockingAndLeftover()
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: loop
+                use: ./pipeline/pipeline.yml
+                repeat:
+                  until: "tally.outcome != 'done'"
+                  rounds: 1
+                  blocking: "tally.outcome != 'done'"
+                  leftover: 'tally.outcome'
+                  maxIterations: 3
+            """, """
+            name: pipeline
+            steps:
+              - name: tally
+                type: orient
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var loop = coordinator.Instances["loop"];
+        Assert.Null(loop.Error);
+        Assert.Equal(FlowInstanceState.Done, loop.State);
+        Assert.Equal("\"done\"", loop.Leftover?.ToJsonString());
+        Assert.Equal(["loop#1.tally"], runner.Started);
+    }
+
+    /// <summary>
+    /// A use's with reads no step of the workflow it uses, as the check refuses it: it is read as the use opens, before any
+    /// has run (<see cref="FlowScope.OwnKey.AsEachOpens"/>), so the read is refused and never taken for a step that yielded
+    /// nothing. Red where the with is read as a key whose group's steps have run.
+    /// </summary>
+    [Fact]
+    public async Task AUsesWith_ReadsNoStepOfTheWorkflowItUses()
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: part
+                use: ./pipeline/pipeline.yml
+                with:
+                  last: "tally.outcome ?? 'none'"
+            """, """
+            name: pipeline
+            inputs:
+              - name: last
+                kind: value
+            steps:
+              - name: tally
+                type: orient
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var part = coordinator.Instances["part"];
+        Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.ConfigInvalid), (part.State, part.Exit));
+        Assert.Equal("expression 'with.last' of 'part': 'part.tally' is a step of the group whose own key reads it, and none of the group's steps has run where the key is read", part.Error);
+        Assert.Empty(runner.Started);
+    }
+
+    /// <summary>
+    /// A group's own when and its own forEach read none of its steps, as the check refuses it and as a use's with is refused:
+    /// each is read before the group opens (<see cref="FlowScope.OwnKey.BeforeItsItems"/>), and a default beside the read
+    /// never stands for it. Of a group that runs a forEach the step is one of many, whichever of the two reads it, said in
+    /// the words the check says it in (<see cref="FlowScope.Tree.Read"/>). Red where such a read is taken for a step that
+    /// yielded nothing.
+    /// </summary>
+    /// <param name="key">The group's key.</param>
+    /// <param name="expression">What it reads.</param>
+    /// <param name="items">What the group runs a forEach over beside the key, where it is a when; none for a group that runs none.</param>
+    [Theory]
+    [InlineData("when", "(part.tally.outcome ?? 'none') == 'none'", null)]
+    [InlineData("when", "(part.tally.outcome ?? 'none') == 'none'", "listing.items")]
+    [InlineData("forEach", "part.tally.items ?? listing.items", null)]
+    public async Task AGroupsOwnWhenAndForEach_ReadNoStepOfTheGroup(string key, string expression, string? items)
+    {
+        var runner = new FakeRunner().On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"items": ["one"]}""")));
+        var coordinator = TestAdvice.Coordinator(Resolved($$"""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: part
+                dependsOn: [listing]{{(items is null ? "" : $"\n    forEach: {items}")}}
+                {{key}}: "{{expression}}"
+                steps:
+                  - name: tally
+                    type: orient
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var part = coordinator.Instances["part"];
+        Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.ConfigInvalid), (part.State, part.Exit));
+        Assert.Equal(
+            $"expression '{key}' of 'part': "
+                + (key == "forEach" || items is not null
+                    ? "'part' runs a forEach: read from outside it, a member is one of many, and nothing says which"
+                    : "'part.tally' is a step of the group whose own key reads it, and none of the group's steps has run where the key is read"),
+            part.Error);
+        Assert.Equal(["listing"], runner.Started);
+    }
+
+    /// <summary>
+    /// A member of a forEach group read of the iteration before is refused by neither the check nor the run: it is one of many,
+    /// so it reads nothing in every iteration and a default beside it stands. Red where the run refuses it, which only the
+    /// second iteration meets.
+    /// </summary>
+    [Fact]
+    public async Task AMemberOfAForEachGroup_ReadOfTheIterationBefore_ReadsNothing_AndTheDefaultStands()
+    {
+        var definition = Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: loop
+                dependsOn: [listing]
+                repeat:
+                  until: "iteration == 2 && review.outcome == 'done'"
+                  maxIterations: 3
+                steps:
+                  - name: fan
+                    forEach: listing.tests
+                    steps:
+                      - name: look
+                        type: orient
+                  - name: review
+                    type: orient
+                    dependsOn: [fan]
+                    when: "(previous.fan.look.outcome ?? 'none') == 'none'"
+            """);
+        var runner = new FakeRunner().On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"tests": ["one"]}""")));
+        var coordinator = TestAdvice.Coordinator(definition, runner, Facts(), new JumpingClock());
+
+        Assert.Empty(WorkflowValidator.Validate(definition, hasCommitTemplate: false));
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(TestContext.Current.CancellationToken)).Status);
+        Assert.Equal(["listing", "loop#1.fan[0].look", "loop#1.review", "loop#2.fan[0].look", "loop#2.review"], runner.Started);
+    }
+
+    /// <summary>
+    /// The from of an output a used workflow declares is read inside that workflow's world
+    /// (<see cref="FlowScope.OwnKey.OnceTheUseEnds"/>), as the check reads it: its own input of a name the caller declares
+    /// too, as the use filled it, and no iteration of the use's own loop, which is the caller's. Red where the from is read
+    /// as the use's until is, in the calling workflow's world.
+    /// </summary>
+    [Fact]
+    public async Task ADeclaredOutput_IsReadInTheUsedWorkflowsWorld()
+    {
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            inputs:
+              - name: title
+                kind: text
+            steps:
+              - name: loop
+                use: ./pipeline/pipeline.yml
+                repeat:
+                  until: 'iteration == 1'
+                  maxIterations: 1
+                with:
+                  title: filled
+            """, """
+            name: pipeline
+            inputs:
+              - name: title
+                kind: text
+            outputs:
+              - name: titled
+                from: 'input.title'
+              - name: round
+                from: "iteration ?? 'none'"
+            steps:
+              - name: tally
+                type: orient
+            """), new FakeRunner(), Facts(), new JumpingClock(), inputs: new Dictionary<string, string>(StringComparer.Ordinal) { ["title"] = "outer" });
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var loop = coordinator.Instances["loop"];
+        Assert.Equal(FlowInstanceState.Done, loop.State);
+        Assert.Equal("""{"titled":"filled","round":"none"}""", loop.Output?.ToJsonString());
+    }
+
+    /// <summary>
+    /// A step of a used workflow reads no iteration before of a repeat around its use (V61), as the check refuses it: the
+    /// repeat is the calling workflow's, past the use's boundary, so in the second iteration the step reads nothing there
+    /// and its default holds. Red where the run walks the scopes the read stands in with no world, reading the first
+    /// iteration's step of the caller.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAUsedWorkflow_ReadsNoIterationBeforeOfARepeatAroundItsUse()
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: rounds
+                repeat:
+                  until: 'iteration == 2'
+                  maxIterations: 2
+                steps:
+                  - name: tally
+                    type: orient
+                  - name: part
+                    use: ./pipeline/pipeline.yml
+                    dependsOn: [tally]
+            """, """
+            name: pipeline
+            steps:
+              - name: chore
+                type: orient
+                when: "(previous.tally.outcome ?? 'none') == 'none'"
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // Read past the use, the second iteration's chore would read the first's tally and be skipped.
+        Assert.Equal(["rounds#1.tally", "rounds#1.part.chore", "rounds#2.tally", "rounds#2.part.chore"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["rounds#2.part.chore"].State);
+    }
+
+    /// <summary>
+    /// A visit of the run's recovery reads no iteration before of the loop whose step it was given, as the check refuses
+    /// it: the recovery is declared at the flow's top, which runs no loop, though its visit stands in the iteration's scope.
+    /// The step is named by its path from the top, where the recovery's reads find it, so the iteration before would hold
+    /// it. Red where the run walks the scopes the visit stands in, reading the iteration before the one that failed.
+    /// </summary>
+    [Fact]
+    public async Task AVisitOfTheRunsRecovery_ReadsNoIterationBeforeOfTheStepItWasGiven()
+    {
+        var calls = 0;
+        var runner = new FakeRunner()
+            .On("work", () => ++calls == 2 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed) : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: rounds
+                repeat:
+                  until: 'iteration == 2'
+                  maxIterations: 2
+                steps:
+                  - name: work
+                    type: orient
+                    onFailure: recover
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: heal
+                  type: orient
+                  when: "(previous.rounds.work.outcome ?? 'none') == 'none'"
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // The visit stands in the second iteration's scope, yet read no iteration before: its when held and it ran. Read
+        // there, the first iteration's work ended done, and the visit's step would be skipped.
+        Assert.Equal(["rounds#1.work", "rounds#2.work", "rounds#2.recover.heal", "rounds#2.work+2"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["rounds#2.recover.heal"].State);
+    }
+
+    /// <summary>
+    /// A visit of the run's recovery reads the work item as the check reads it, by the groups that declare the recovery -
+    /// the flow's top, which runs no forEach - never the item of the step whose failure it was given, in whose scope the
+    /// visit stands.
+    /// </summary>
+    [Fact]
+    public async Task AVisitOfTheRunsRecovery_ReadsNoItemOfTheStepItWasGiven()
+    {
+        var failures = 0;
+        var runner = new FakeRunner()
+            .On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["list"] = new JsonArray("a") }))
+            .On("work", () => ++failures == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed) : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: each
+                forEach: listing.list
+                dependsOn: [listing]
+                steps:
+                  - name: work
+                    type: orient
+                    onFailure: recover
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: heal
+                  type: orient
+                  when: "(item ?? 'outside') == 'outside'"
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // The visit stands in the item's scope, yet read no item: its when held and it ran.
+        Assert.Equal(["listing", "each[0].work", "each[0].recover.heal", "each[0].work+2"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["each[0].recover.heal"].State);
+    }
+
+    /// <summary>
+    /// A visit of the run's recovery reads the index of a work item and the iteration of a loop as it reads the item, by the
+    /// groups that declare the recovery - the flow's top, which runs no loop - never those of the step whose failure it was
+    /// given, in whose scope the visit stands; as the check refuses both there.
+    /// </summary>
+    [Fact]
+    public async Task AVisitOfTheRunsRecovery_ReadsNoIndexOrIterationOfTheStepItWasGiven()
+    {
+        var failures = 0;
+        var runner = new FakeRunner()
+            .On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["list"] = new JsonArray("a") }))
+            .On("work", () => ++failures == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed) : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: rounds
+                dependsOn: [listing]
+                repeat:
+                  until: 'iteration == 1'
+                  maxIterations: 1
+                steps:
+                  - name: each
+                    forEach: listing.list
+                    steps:
+                      - name: work
+                        type: orient
+                        onFailure: recover
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: heal
+                  type: orient
+                  when: "(index ?? 7) == 7 && (iteration ?? 7) == 7"
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // The visit stands in the item's scope of the first iteration, yet read neither the index nor the iteration: its
+        // when held and it ran.
+        Assert.Equal(["listing", "rounds#1.each[0].work", "rounds#1.each[0].recover.heal", "rounds#1.each[0].work+2"], runner.Started);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["rounds#1.each[0].recover.heal"].State);
+    }
+
+    /// <summary>
+    /// A step of a used workflow reads the index of a work item as it reads the item (V61): nothing of the use's own
+    /// forEach - the calling workflow's, past the use's boundary - as the check refuses it there.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAUsedWorkflow_ReadsNoIndexOfItsUsesOwnForEach_AsTheCheckReadsIt()
+    {
+        var pipeline = Swap(Pipeline, "  - name: verify\n", "  - name: tidy\n    type: orient\n    when: '(index ?? 7) == 7'\n  - name: verify\n");
+        var runner = new FakeRunner().On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["list"] = new JsonArray("a") }));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: items
+                use: ./pipeline/pipeline.yml
+                forEach: listing.list
+                dependsOn: [listing]
+                with:
+                  title: t
+                  prompt: prompts/implement.md
+            """, pipeline), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // Read as the use's own index, 0, tidy's when would be false and it would be skipped.
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["items[0].tidy"].State);
+    }
+
+    /// <summary>
+    /// A step of a used workflow reads no work item of a group around the use either (V61): the forEach that holds the use is
+    /// the calling workflow's, past the use's boundary as much as the use's own forEach is, so the step reads nothing there.
+    /// Red where only the use's own forEach is kept out of the used workflow's world.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAUsedWorkflow_ReadsNoItemOfAGroupAroundItsUse()
+    {
+        var pipeline = Swap(Pipeline, "  - name: verify\n", "  - name: tidy\n    type: orient\n    when: \"(item ?? 'outside') == 'outside'\"\n  - name: verify\n");
+        var runner = new FakeRunner().On("listing", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["list"] = new JsonArray("a") }));
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: listing
+                type: orient
+              - name: each
+                forEach: listing.list
+                dependsOn: [listing]
+                steps:
+                  - name: part
+                    use: ./pipeline/pipeline.yml
+                    with:
+                      title: '{item}'
+                      prompt: prompts/implement.md
+            """, pipeline), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // The with read the item around the use as the title, and tidy read none, so its when held and it ran.
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["each[0].part.tidy"].State);
+    }
+
+    /// <summary>
     /// A step of a used workflow whose with could not be read reads no input at all: an always step of it, which runs
     /// though its use failed, is refused naming the use whose inputs were never filled - never handed the calling run's
     /// input of the same name in their place.
@@ -2056,6 +2899,43 @@ public sealed class FlowUseTests
         Assert.Equal(
             "expression 'when' of 'items.tidy': the inputs of the workflow 'flow/pipeline' were never filled in 'items': its with could not be read, and another workflow's inputs are never read in their place",
             tidy.Error);
+    }
+
+    /// <summary>
+    /// An input's default that stands for a with value the use does not give, and cannot be read, is said by the key that
+    /// wrote it - the used workflow's <c>inputs.&lt;name&gt;.default</c>, as the check says it - and never as a with the use
+    /// has not; of a text's template and of a value's expression alike.
+    /// </summary>
+    /// <param name="kind">The input's kind.</param>
+    /// <param name="fill">Its default.</param>
+    [Theory]
+    [InlineData("text", "{item.label}")]
+    [InlineData("value", "item.label")]
+    public async Task AnInputsDefaultThatCannotBeRead_IsSaidByTheKeyThatWroteIt(string kind, string fill)
+    {
+        var runner = new FakeRunner();
+        var coordinator = TestAdvice.Coordinator(Resolved("""
+            name: flow
+            steps:
+              - name: part
+                use: ./pipeline/pipeline.yml
+            """, $$"""
+            name: pipeline
+            inputs:
+              - name: note
+                kind: {{kind}}
+                default: '{{fill}}'
+            steps:
+              - name: tally
+                type: orient
+            """), runner, Facts(), new JumpingClock());
+
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var part = coordinator.Instances["part"];
+        Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.ConfigInvalid), (part.State, part.Exit));
+        Assert.Equal($"expression 'inputs.note.default' of 'part': '{fill}' reads nothing", part.Error);
+        Assert.Empty(runner.Started);
     }
 
     /// <summary>
@@ -2137,7 +3017,7 @@ public sealed class FlowUseTests
 
         var items = coordinator.Instances["items"];
         Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.ConfigInvalid), (items.State, items.Exit));
-        Assert.Equal("expression 'outputs.notes' of 'items': the workflow 'flow/pipeline' declares no text 'notes'", items.Error);
+        Assert.Equal("expression 'outputs.notes.from' of 'items': the workflow 'flow/pipeline' declares no text 'notes'", items.Error);
     }
 
     /// <summary>
@@ -2255,7 +3135,7 @@ public sealed class FlowUseTests
                     prompt: prompts/implement.md
             """), "flow", path => files.GetValueOrDefault(path)).Definition;
 
-        string? Governing(string path, FlowUseKey key) => FlowUse.Governing(definition, path, key)?.Path;
+        string? Governing(string path, FlowUseKey key) => FlowUse.Governing(definition.PlaceOf(path), key)?.Place.Path;
 
         // In the run's own recovery, and in the used workflow's recovery under it.
         Assert.Equal("recover.heal", Governing("recover.heal.implement", FlowUseKey.MaxRetries));
@@ -2265,12 +3145,12 @@ public sealed class FlowUseTests
         // Key by key through nested uses: the inner declares maxRetries and handoffSeconds, the outer maxRetries alone.
         Assert.Equal("items.inner", Governing("items.inner.implement", FlowUseKey.MaxRetries));
         Assert.Equal("items.inner", Governing("items.inner.implement", FlowUseKey.HandoffSeconds));
-        Assert.Equal("items", Governing("items.other", FlowUseKey.MaxRetries));
+        Assert.Equal("items", Governing("items.inner", FlowUseKey.MaxRetries));
         Assert.Null(Governing("items.inner.implement", FlowUseKey.MaxParallelProcesses));
 
         // The retry rule every reader shares follows it.
-        var implement = FlowScope.At("recover.heal.implement", definition)!.Step;
-        Assert.Equal(1, FlowUse.RetriesOf(definition, "recover.heal.implement", implement));
+        var implement = definition.PlaceOf("recover.heal.implement");
+        Assert.Equal(1, FlowUse.RetriesOf(definition, implement, implement.Step));
     }
 
     /// <summary>
@@ -2303,8 +3183,9 @@ public sealed class FlowUseTests
 
         Assert.Equal(
             [("governed.implement", 5), ("governed.recover.diagnose", 5), ("plain.implement", 3), ("governed", 3)],
-            new[] { "governed.implement", "governed.recover.diagnose", "plain.implement", "governed" }.Select(path => (path, FlowUse.PriorityOf(definition, path))));
-        Assert.Equal(1, FlowUse.PriorityOf(definition with { Priority = null }, "plain.implement"));
+            new[] { "governed.implement", "governed.recover.diagnose", "plain.implement", "governed" }.Select(path => (path, FlowUse.PriorityOf(definition, definition.PlaceOf(path)))));
+        var undeclared = definition with { Priority = null };
+        Assert.Equal(1, FlowUse.PriorityOf(undeclared, undeclared.PlaceOf("plain.implement")));
         Assert.Equal(["limits"], governed.Own!.Declared);
         Assert.Equal(5, governed.Own.Priority);
         Assert.Empty(governed.NotApplied);
@@ -2361,37 +3242,6 @@ public sealed class FlowUseTests
             return this;
         }
 
-        /// <summary>
-        /// Holds every run of <paramref name="step"/> open until the hold is opened, for a test that watches what
-        /// starts beside it.
-        /// </summary>
-        public HeldStep Hold(string step)
-        {
-            _holds[step] = new HeldStep();
-            return _holds[step];
-        }
-
-        private readonly Dictionary<string, HeldStep> _holds = new(StringComparer.Ordinal);
-
-        /// <summary>One held-open step, released by the test that held it.</summary>
-        public sealed class HeldStep
-        {
-            private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            private readonly TaskCompletionSource<FlowStepResult> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            /// <summary>Completes when the held step has started.</summary>
-            public Task StartedAsync() => _began.Task;
-
-            /// <summary>Ends the held step, passed or failed as asked.</summary>
-            public void Open(bool passed) => _ended.SetResult(FlowStepResult.Ended(passed, HarnessExit.Success));
-
-            /// <summary>Says the held step began.</summary>
-            public void Begun() => _began.SetResult();
-
-            /// <summary>The step's run, held until <see cref="Open"/> opens it.</summary>
-            public Task<FlowStepResult> EndedAsync() => _ended.Task;
-        }
-
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
@@ -2399,20 +3249,14 @@ public sealed class FlowUseTests
             // at a time, and read once the run has ended.
             lock (Started)
             {
-                Started.Add(run.Instance);
+                Started.Add(run.Spelling);
 
                 if (run.Prompts is { } asked)
                 {
-                    Asked[run.Instance] = asked;
+                    Asked[run.Spelling] = asked;
                 }
 
                 Ran.Add(run);
-            }
-
-            if (_holds.TryGetValue(run.Step.Name, out var held))
-            {
-                held.Begun();
-                return held.EndedAsync();
             }
 
             return Task.FromResult(_scripts.GetValueOrDefault(run.Step.Name, () => FlowStepResult.Ended(passed: true, HarnessExit.Success))());

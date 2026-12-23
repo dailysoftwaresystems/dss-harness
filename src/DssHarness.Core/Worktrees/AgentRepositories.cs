@@ -44,6 +44,9 @@ internal sealed record AgentRepositoryFound(WorktreeAddress Address, string Path
 /// <param name="fileSystem">Writes the repository's files and takes back one that could not be made.</param>
 internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSystem)
 {
+    /// <summary>The git setting naming where git-lfs keeps a repository's large files, read from its common directory where relative.</summary>
+    private const string LargeFileStoreSetting = "lfs.storage";
+
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
 
@@ -86,13 +89,14 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// <param name="worktreesDirectory">The worktrees root, as configured.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">
-    /// A directory could not be looked in, or git could not be asked (<see cref="HarnessExit.CommandFailed"/>) about one that
+    /// A directory could not be looked in (<see cref="HarnessExit.FileFailed"/>), or git could not be asked (<see cref="HarnessExit.CommandFailed"/>) about one that
     /// still holds its <c>.git</c>, or about the main checkout: never read as none there.
     /// </exception>
     /// <exception cref="ProgramStartException">git could not be started in a directory that still holds its <c>.git</c>.</exception>
     public async Task<IReadOnlyList<AgentRepositoryFound>> ListUnderAsync(string mainCheckoutRoot, string worktreesDirectory, CancellationToken cancellationToken)
     {
-        if (!_fileSystem.DirectoryExists(worktreesDirectory))
+        // A root that could not be looked at is listed, and raises what kept it: never read as none there.
+        if (!_fileSystem.IsDirectoryOrUnlooked(worktreesDirectory))
         {
             return [];
         }
@@ -101,7 +105,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         foreach (var group in Directories(worktreesDirectory).Where(group => !WorktreeInspector.HoldsOwnGit(_fileSystem, group)))
         {
-            foreach (var tree in Directories(group).Where(tree => _fileSystem.DirectoryExists(Path.Combine(tree, ".git"))))
+            foreach (var tree in Directories(group).Where(tree => _fileSystem.IsDirectoryOrUnlooked(Path.Combine(tree, ".git"))))
             {
                 candidates.Add(new AgentRepositoryFound(WorktreeAddress.Nested(Path.GetFileName(group), Path.GetFileName(tree)), tree));
             }
@@ -131,7 +135,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             {
                 return [.. _fileSystem.EnumerateDirectories(directory).Select(Path.TrimEndingDirectorySeparator)];
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 throw WorktreeInspector.CouldNotBeLookedIn(directory, ex);
             }
@@ -197,7 +201,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         {
             return await ask().ConfigureAwait(false);
         }
-        catch (Exception ex) when ((ex is HarnessException or ProgramStartException) && !WorktreeInspector.HoldsOwnGit(_fileSystem, path))
+        catch (Exception ex) when ((KnownCauses.Answerable(ex) || ex is ProgramStartException) && !WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, path))
         {
             return false;
         }
@@ -222,6 +226,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// taking it back is never interrupted.
     /// </param>
     /// <param name="atHead">The main checkout's HEAD as the caller read it a moment before, for the making; null where it read none, and it is read here.</param>
+    /// <exception cref="UntoldPathException">Where the way to the copy leads cannot be told past a place, which is named: never answered as a copy that could not be made.</exception>
     public async Task<AgentRepositoryMade> MakeAsync(string mainCheckoutRoot, WorktreeAddress address, string path, CancellationToken cancellationToken, string? atHead = null)
     {
         ArgumentNullException.ThrowIfNull(address);
@@ -239,13 +244,26 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             .RunAsync(mainCheckoutRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-object-format", "--is-shallow-repository"], cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        if (!asked.Succeeded || asked.OutputLines is not [var common, var format, var shallow])
+        if (!asked.Succeeded || asked.OutputLines is not [var spelled, var format, var shallow])
         {
-            return Failed(address, path, $"where the main checkout keeps its objects, and in what format, could not be read: {asked.FailureMessage.TrimEnd('.')}. Nothing was created.");
+            return Failed(address, path, $"where the main checkout keeps its objects, and in what format, could not be read: {asked.FailureSentence} Nothing was created.");
+        }
+
+        // Its common directory as git printed it, never trimmed, made whole by the one reading of a place git prints: one no
+        // reader can tell is refused, never trimmed into another place.
+        string common;
+
+        try
+        {
+            common = GitClient.Placed(spelled, $"for the common directory of '{ReportText.Printable(mainCheckoutRoot)}'", GitPlaceRemedy.Moving("that git directory"));
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+        {
+            return Failed(address, path, $"{ex.Message} Nothing was created.");
         }
 
         // Where the main checkout keeps its objects is what an engine's session asks once of it (AgentRepositoryMark.ObjectsOfAsync).
-        SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, common + "/objects");
+        SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, Path.Join(common, "objects"));
 
         var settings = await _gitClient
             .RunAsync(mainCheckoutRoot, ["config", "--null", "--get-regexp", @"^(extensions\.partialclone|core\.worktree|lfs\.storage)$"], cancellationToken: cancellationToken)
@@ -254,10 +272,27 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // git answers 1 where no key matches.
         if (!settings.Succeeded && (settings.ExitCode != 1 || settings.TimedOut))
         {
-            return Failed(address, path, $"the main checkout's configuration could not be read: {settings.FailureMessage.TrimEnd('.')}. Nothing was created.");
+            return Failed(address, path, $"the main checkout's configuration could not be read: {settings.FailureSentence} Nothing was created.");
         }
 
         var configured = settings.Succeeded ? Values(settings.StandardOutput) : new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // The main checkout's large-file store, as git-lfs reads it there: its value as git printed it, never trimmed, from
+        // the common directory where relative to git-lfs - rooted with no drive too on Windows, \x or /x, which git-lfs
+        // joins below it (fs/fs.go, New) - made whole by the one reading of a place git prints: one no reader can tell is
+        // refused, never trimmed into another store.
+        string storage;
+
+        try
+        {
+            storage = configured.TryGetValue(LargeFileStoreSetting, out var named)
+                ? GitClient.Placed(named, $"for {LargeFileStoreSetting} of '{ReportText.Printable(mainCheckoutRoot)}'", GitPlaceRemedy.Setting(LargeFileStoreSetting), from: common, rootedBelowFrom: true)
+                : Path.Join(common, "lfs");
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+        {
+            return Failed(address, path, $"{ex.Message} Nothing was created.");
+        }
 
         // A place inside the main checkout is reached as the system has it, by handles held from the main checkout's root: a
         // link on the way - one a work over the main checkout made - would have the directory made, and git make the
@@ -266,11 +301,11 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         try
         {
-            link = Inside(mainCheckoutRoot, path) ? UnfollowedFiles.HeldLinkOnTheWay(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path)) : null;
+            link = Inside(mainCheckoutRoot, path) ? UnfollowedFiles.LinkOnTheWay(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), itself: true) : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return Failed(address, path, $"the way to it could not be held from the main checkout's root: {ex.Message.TrimEnd('.')}. Nothing was created.");
+            return Failed(address, path, $"the way to it could not be held from the main checkout's root: {ReportText.Sentence(ex.Message)} Nothing was created.", KnownCauses.UnplacedCode(ex));
         }
 
         if (link is not null)
@@ -289,32 +324,39 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                 address,
                 path,
                 $"the commit it is made at, {ReportText.Commit(head)}, could not be kept alive in the main checkout as '{WorktreeKeepalive.BaseRef(address.Name)}': "
-                + $"{unkept.TrimEnd('.')}. Nothing was created.");
+                + $"{ReportText.Sentence(unkept)} Nothing was created.");
         }
 
         string? failure;
+        var failed = HarnessExit.CommandFailed;
 
         try
         {
-            failure = await BuildAsync(mainCheckoutRoot, address, path, head, common, format, shallow == "true", configured, cancellationToken).ConfigureAwait(false);
+            failure = await BuildAsync(mainCheckoutRoot, address, path, head, common, storage, format, shallow == "true", configured, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex) || KnownCauses.Answerable(ex))
         {
             failure = ex.Message;
+            failed = KnownCauses.CodeOfWhatStopped(ex);
         }
 
         return failure is null
             ? new AgentRepositoryMade(head, null)
-            : Failed(address, path, $"{failure.TrimEnd('.')}. {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}");
+            : Failed(address, path, $"{ReportText.Sentence(failure)} {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}", failed);
     }
 
-    /// <summary>Makes the repository once its commit is kept alive; why it could not be, or null where it was made and checked.</summary>
+    /// <summary>
+    /// Makes the repository once its commit is kept alive; why it could not be, or null where it was made and checked. A link
+    /// made on the way since the look, or any other file failure met, is raised in the code of a file failure
+    /// (<see cref="HarnessExit.FileFailed"/>), for the making to end in.
+    /// </summary>
     private async Task<string?> BuildAsync(
         string mainCheckoutRoot,
         WorktreeAddress address,
         string path,
         string head,
         string common,
+        string storage,
         string format,
         bool shallow,
         IReadOnlyDictionary<string, string> configured,
@@ -330,7 +372,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             }
             catch (LinkOnTheWayException ex)
             {
-                return $"'{ReportText.Printable(ex.Link)}', on the way to it, became a link once it was looked at, which the making never follows";
+                // A link on the way to the harness's own place is a file failure it met there: the making ends in that code, in
+                // its own words.
+                throw KnownCauses.UnplacedInOtherWords(ex, _ => $"'{ReportText.Printable(ex.Link)}', on the way to it, became a link once it was looked at, which the making never follows");
             }
         }
         else
@@ -352,11 +396,11 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
 
         var gitDirectory = Path.Combine(path, ".git");
-        var objects = common + "/objects";
+        var objects = Path.Join(common, "objects");
 
-        // Absolute, as git spells the main checkout's object directory: a relative one would follow the tree if it moved.
-        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "objects", "info", "alternates"), objects + "\n");
-        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "config"), Configuration(_fileSystem.ReadAllText(Path.Combine(gitDirectory, "config")), mainCheckoutRoot, address, path, common, configured));
+        // Absolute, the main checkout's object directory made whole: a relative one would follow the tree if it moved.
+        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "objects", "info", "alternates"), objects + "\n", cancellationToken);
+        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "config"), Configuration(_fileSystem.ReadAllText(Path.Combine(gitDirectory, "config")), mainCheckoutRoot, address, path, common, storage, configured), cancellationToken);
 
         // A history cut short in the main checkout is cut short in the same places here, or every walk past the cut would
         // look for parents neither store holds.
@@ -368,7 +412,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // The main checkout's sparse patterns, which its included configuration turns on here as well.
         var sparse = Path.Combine(common, "info", "sparse-checkout");
 
-        if (_fileSystem.FileExists(sparse))
+        if (_fileSystem.IsFileOrUnlooked(sparse))
         {
             _fileSystem.CreateDirectory(Path.Combine(gitDirectory, "info"));
             _fileSystem.CopyFile(sparse, Path.Combine(gitDirectory, "info", "sparse-checkout"));
@@ -385,7 +429,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         // git's exit codes are not taken as proof: a hook, a filter or a scanner can take the tree away between git's
         // success and here, and what is reported made must be there, at its commit, borrowing the main checkout's objects.
-        if (!_fileSystem.DirectoryExists(path))
+        if (!_fileSystem.IsDirectoryOrRaise(path))
         {
             return $"git reported it made, but '{ReportText.Printable(path)}' does not exist";
         }
@@ -410,12 +454,13 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="address">The agent's address.</param>
     /// <param name="path">The repository's root.</param>
-    /// <param name="common">The main checkout's git directory.</param>
+    /// <param name="common">The main checkout's git directory, made whole.</param>
+    /// <param name="storage">The main checkout's large-file store, made whole.</param>
     /// <param name="configured">The main checkout's settings that would be wrong here if they came through the include.</param>
-    private static string Configuration(string probed, string mainCheckoutRoot, WorktreeAddress address, string path, string common, IReadOnlyDictionary<string, string> configured)
+    private static string Configuration(string probed, string mainCheckoutRoot, WorktreeAddress address, string path, string common, string storage, IReadOnlyDictionary<string, string> configured)
     {
         var text = new StringBuilder()
-            .Append(GitConfigText.Section("include", [("path", common + "/config")]))
+            .Append(GitConfigText.Section("include", [("path", Path.Join(common, "config"))]))
             .Append(probed.EndsWith('\n') ? probed : probed + "\n");
 
         // The main checkout's work tree, where its configuration names one, is not this repository's.
@@ -439,11 +484,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             .Append(GitConfigText.Section("maintenance", [("auto", "false")]))
             .Append(GitConfigText.Section("fetch", [("writeCommitGraph", "false")]));
 
-        // The main checkout's large-file store, resolved as git-lfs resolves it there, against its git directory.
-        var storage = configured.TryGetValue("lfs.storage", out var named)
-            ? Path.GetFullPath(Path.Combine(common, named))
-            : common + "/lfs";
-
+        // The main checkout's large-file store, which the repository shares.
         text.Append(GitConfigText.Section("lfs", [("storage", storage)]));
 
         if (promisor is not null)
@@ -478,7 +519,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         {
             left.Add($"'{ReportText.Printable(path)}' is reached through the link '{ReportText.Printable(ex.Link)}', which the take-back never follows: what is there was left as it stands");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             left.Add($"'{ReportText.Printable(path)}' could not be removed: {ex.Message.TrimEnd('.')}; delete it by hand");
         }
@@ -490,7 +531,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         return left.Count == 0
             ? "What was made of it was taken back: nothing was created."
-            : $"What was made of it was taken back, but {string.Join(", and ", left)}.";
+            : $"What was made of it was taken back, but {ReportText.Clauses(left, "and")}.";
     }
 
     /// <summary>What <c>git config --null --get-regexp</c> answered, by key: the last of a key's values, which is the one git reads.</summary>
@@ -511,6 +552,10 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     private static bool Inside(string mainCheckoutRoot, string path)
         => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), PathCase.Compared);
 
-    private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message)
-        => new(null, CommandOutcome.Failed(HarnessExit.CommandFailed, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}"));
+    /// <summary>
+    /// The repository could not be made, in <paramref name="exitCode"/>: git's failing (<see cref="HarnessExit.CommandFailed"/>)
+    /// where none is given, a file failure of the harness's own in its code (<see cref="KnownCauses.UnplacedCode"/>).
+    /// </summary>
+    private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message, int exitCode = HarnessExit.CommandFailed)
+        => new(null, CommandOutcome.Failed(exitCode, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}"));
 }

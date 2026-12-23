@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using DssHarness.Core.Configuration;
 
 namespace DssHarness.Core.Agents;
@@ -90,7 +89,7 @@ public sealed class ClientGates(TimeProvider clock, Func<TimeSpan, CancellationT
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(client);
 
-        return Lane(provider, key is { Value.Length: > 0 } signed ? FileSystem.FileContentHash.Of(Encoding.UTF8.GetBytes(signed.Value)) : client, ClientGateSettings.Of(client, entry));
+        return Lane(provider, key is { Value.Length: > 0 } signed ? FileSystem.FileContentHash.OfText(signed.Value) : client, ClientGateSettings.Of(client, entry));
     }
 }
 

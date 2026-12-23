@@ -171,7 +171,7 @@ public sealed class DeveloperEnvironmentProbeTests
         var check = await visualStudio.Probe(new CannotList(new PhysicalFileSystem(FilePermissionsFactory.Create()), toolsets, denied))
             .CheckAsync(environment, TestContext.Current.CancellationToken);
 
-        Assert.Equal(DeveloperEnvironmentCheck.Unreadable($"the MSVC toolsets in '{toolsets}' could not be listed: the disk would not say."), check);
+        Assert.Equal(DeveloperEnvironmentCheck.Unreadable($"the MSVC toolsets in '{toolsets}' could not be listed: the disk would not say"), check);
     }
 
     /// <summary>
@@ -280,7 +280,7 @@ public sealed class DeveloperEnvironmentProbeTests
             .CheckAsync(VisualStudio, TestContext.Current.CancellationToken);
 
         Assert.Equal(DeveloperEnvironmentFound.Unreadable, check.Found);
-        Assert.Equal($"'{DeveloperEnvironmentProbe.VsWherePath}' could not be started: Access is denied.", check.Reason);
+        Assert.Equal($"'{DeveloperEnvironmentProbe.VsWherePath}' could not be started: Access is denied", check.Reason);
     }
 
     /// <summary>A vswhere that fails says so, with what it said, rather than reading its output as an answer.</summary>

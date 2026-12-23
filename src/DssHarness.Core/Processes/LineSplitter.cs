@@ -3,13 +3,16 @@ using System.Text;
 namespace DssHarness.Core.Processes;
 
 /// <summary>
-/// Cuts text into lines as it arrives, the one rule for every reader of a child's output: the process runner reading the
-/// child's pipes, and a phase's output read back from its log.
+/// Cuts text into lines as it arrives, the one rule for every reader of a child's output but git's, read as lines by
+/// <see cref="Git.GitLines"/>: the process runner reading the child's pipes, a detached process's standard error read for
+/// the last line it said (<see cref="DetachedErrorLines"/>), a phase's output read back from its log, and every reader of
+/// all a program wrote at once, to a pipe or to a file it was asked to write (<see cref="LinesOf"/>).
 /// </summary>
 /// <remarks>
 /// <para>
 /// A line ends at a line feed, and the carriage return before it, where its ending is one, goes with it; a last line with no
-/// line feed after it is still a line. A carriage return anywhere else is the line's own and stays, as a progress bar's does.
+/// line feed after it is still a line. A carriage return anywhere else is the line's own and stays, as a progress bar's does
+/// - one a last line ends with too, for no line feed follows it.
 /// </para>
 /// <para>
 /// Where a longest line is set, a line that runs longer is handed on in pieces, each a line of its own: one of at most that
@@ -65,6 +68,25 @@ internal sealed class LineSplitter(Action<string> onLine, int? longest = null, F
         return pieces;
     }
 
+    /// <summary>
+    /// Every line of <paramref name="output"/>, in order, cut as the process runner cuts a child's pipes: at each line feed,
+    /// the carriage return before it its ending whatever the program's platform; empty lines kept, so a line can be read by
+    /// its position; a last line with no line feed after it still a line, and a carriage return it ends with its own.
+    /// </summary>
+    /// <param name="output">All a program wrote, to a pipe or to a file it was asked to write.</param>
+    public static IReadOnlyList<string> LinesOf(string output)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+
+        var lines = new List<string>();
+        var splitter = new LineSplitter(lines.Add);
+
+        splitter.Add(output);
+        splitter.End();
+
+        return lines;
+    }
+
     /// <summary>Takes <paramref name="text"/>, handing on each line it completes, and each piece of a line it makes too long.</summary>
     /// <param name="text">What arrived next.</param>
     public void Add(ReadOnlySpan<char> text)
@@ -80,29 +102,54 @@ internal sealed class LineSplitter(Action<string> onLine, int? longest = null, F
                 return;
             }
 
-            onLine(Ended());
+            onLine(Taken(ended: true));
             text = text[(end + 1)..];
         }
     }
 
-    /// <summary>Hands on what is left once nothing more will arrive: a last line with no line feed after it is still a line.</summary>
+    /// <summary>
+    /// Hands on what is left once nothing more will arrive: a last line with no line feed after it is still a line, and a
+    /// carriage return it ends with is its own.
+    /// </summary>
     public void End()
     {
-        if (_line.Length > 0)
+        if (_line.Length == 0)
         {
-            onLine(Ended());
+            return;
         }
+
+        // A carriage return held past a full line, for the next character to say whether it ends it (Append), ends nothing
+        // once nothing follows it: the line's own, and the rest of the line after a full piece.
+        if (longest is { } most && _line.Length > most)
+        {
+            Piece(most);
+        }
+
+        onLine(Taken(ended: false));
     }
 
-    /// <summary>The line held, without the carriage return that ended it where that is its ending, and holds nothing after.</summary>
-    private string Ended()
+    /// <summary>
+    /// Drops what is left once nothing more will arrive, handing nothing on: for a stream whose last line with no line feed
+    /// after it was cut short, and is read again whole from its writer (<see cref="ProcessRequest.DropsUnendedLastLine"/>).
+    /// The one letting go of the line held, which a line taken (<see cref="Taken"/>) ends with too.
+    /// </summary>
+    public void Drop()
     {
-        var line = carriageReturnEnds && _line.Length > 0 && _line[^1] == '\r'
+        _line.Clear();
+        _pieced = false;
+    }
+
+    /// <summary>
+    /// The line held, without the carriage return it ends with where a line feed <paramref name="ended"/> it and that is
+    /// its ending, and holds nothing after.
+    /// </summary>
+    private string Taken(bool ended)
+    {
+        var line = ended && carriageReturnEnds && _line.Length > 0 && _line[^1] == '\r'
             ? _line.ToString(0, _line.Length - 1)
             : _line.ToString();
 
-        _line.Clear();
-        _pieced = false;
+        Drop();
         return line;
     }
 

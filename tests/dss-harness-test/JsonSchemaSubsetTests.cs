@@ -333,9 +333,9 @@ public sealed class JsonSchemaSubsetTests
     public void WhatTheSubsetDoesNotSay_IsRefusedNamingThePlace()
     {
         Assert.Equal(
-            ["$.properties.findings.items.minimum: is said by no schema this engine reads"],
+            ["$.properties.findings.items.minLength: is said by no schema this engine reads"],
             JsonSchemaSubset.SubsetProblems(Schema("""
-                {"type":"object","additionalProperties":false,"properties":{"findings":{"type":"array","items":{"type":"string","minimum":1}}}}
+                {"type":"object","additionalProperties":false,"properties":{"findings":{"type":"array","items":{"type":"string","minLength":1}}}}
                 """)));
 
         Assert.Equal(
@@ -474,7 +474,7 @@ public sealed class JsonSchemaSubsetTests
         });
 
         var problems = await Task.Run(() => JsonSchemaSubset.SubsetProblems(schema), TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Empty(problems);
     }
@@ -492,7 +492,7 @@ public sealed class JsonSchemaSubsetTests
         var schema = Chain(Depth, next => new JsonObject { ["anyOf"] = new JsonArray(Ref(next), Ref(next)) });
 
         var problems = await Task.Run(() => JsonSchemaSubset.Problems(schema, JsonNode.Parse("7")), TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         // Built from the innermost definition out: each level says the next one whole once, and names it the second time.
         var said = "$: 7 is not a string";
@@ -563,7 +563,7 @@ public sealed class JsonSchemaSubsetTests
     public void AMalformedType_IsAProblem_NeverAThrow()
     {
         Assert.Equal(
-            ["$.type: is not one of object, array, string, integer, number, boolean, null, or one of them with null"],
+            ["$.type: is not one of object, array, string, integer, number, boolean, null or one of them with null"],
             JsonSchemaSubset.SubsetProblems(Schema("""{"type":[1,"null"]}""")));
     }
 
@@ -721,6 +721,377 @@ public sealed class JsonSchemaSubsetTests
     }
 
     /// <summary>
+    /// A number's bounds - <c>minimum</c>, <c>maximum</c> - are said of an integer or a number alone, each a number, and a
+    /// document's number is held to them exactly however either is written: <c>1e2</c> is a hundred, a bound of more digits
+    /// than any machine number holds is read digit by digit, and one past either bound is refused naming it.
+    /// </summary>
+    [Fact]
+    public void ANumbersBounds_AreSaidOfANumberAlone_AndHeldExactlyHoweverWritten()
+    {
+        Assert.Equal(
+            [
+                "$.minimum: only a number's value is bounded",
+                "$.maximum: only a number's value is bounded",
+            ],
+            JsonSchemaSubset.SubsetProblems(Schema("""{"type":"string","minimum":1,"maximum":2}""")));
+        Assert.Equal(
+            ["$.minimum: is not a number", "$.maximum: is not a number"],
+            JsonSchemaSubset.SubsetProblems(Schema("""{"type":"integer","minimum":"1","maximum":null}""")));
+        Assert.Empty(JsonSchemaSubset.SubsetProblems(Schema("""{"type":["number","null"],"minimum":-0.5,"maximum":1e2}""")));
+
+        var integer = Schema("""{"type":"integer","minimum":1,"maximum":1e2}""");
+
+        foreach (var holds in new[] { "1", "1.0", "100", "100.0", "1e2", "0.01e4" })
+        {
+            Assert.Empty(JsonSchemaSubset.Problems(integer, JsonNode.Parse(holds)));
+        }
+
+        Assert.Equal(["$: 0 is less than 1, the least it may be"], JsonSchemaSubset.Problems(integer, JsonNode.Parse("0")));
+        Assert.Equal(["$: -5 is less than 1, the least it may be"], JsonSchemaSubset.Problems(integer, JsonNode.Parse("-5")));
+        Assert.Equal(["$: 101 is more than 1e2, the most it may be"], JsonSchemaSubset.Problems(integer, JsonNode.Parse("101")));
+
+        var nine = Schema("""{"type":"number","maximum":9}""");
+
+        Assert.Equal(["$: 1e999999999 is more than 9, the most it may be"], JsonSchemaSubset.Problems(nine, JsonNode.Parse("1e999999999")));
+        Assert.Equal(["$: 1e99999999999999999999 is more than 9, the most it may be"], JsonSchemaSubset.Problems(nine, JsonNode.Parse("1e99999999999999999999")));
+
+        var wide = Schema("""{"type":"number","minimum":-123456789012345678901234567890.5,"maximum":99999999999999999999999999999999999999}""");
+
+        Assert.Empty(JsonSchemaSubset.Problems(wide, JsonNode.Parse("-123456789012345678901234567890.4")));
+        Assert.Empty(JsonSchemaSubset.Problems(wide, JsonNode.Parse("99999999999999999999999999999999999999")));
+        Assert.Equal(
+            ["$: -123456789012345678901234567890.6 is less than -123456789012345678901234567890.5, the least it may be"],
+            JsonSchemaSubset.Problems(wide, JsonNode.Parse("-123456789012345678901234567890.6")));
+        Assert.Equal(
+            ["$: 100000000000000000000000000000000000000 is more than 99999999999999999999999999999999999999, the most it may be"],
+            JsonSchemaSubset.Problems(wide, JsonNode.Parse("100000000000000000000000000000000000000")));
+    }
+
+    /// <summary>
+    /// Two JSON numbers are ordered exactly however each is written - by sign, then magnitude, a zero of either sign
+    /// one number - in work linear in their digits, an exponent of any length read as the number it writes, added digit by
+    /// digit to where the digits put the point, so an exponent past what a long holds orders exactly too; and an exponent
+    /// that undoes exactly where the digits put the point - <c>5e-1</c>, <c>10e-2</c> - leaves the point at none, as the
+    /// number written without it does.
+    /// </summary>
+    [Theory]
+    [InlineData("1e2", "100.0", 0)]
+    [InlineData("-0", "0.0e5", 0)]
+    [InlineData("0.05", "5e-2", 0)]
+    [InlineData("0.15", "0.2", -1)]
+    [InlineData("12", "1.2e1", 0)]
+    [InlineData("-3", "-2.5", -1)]
+    [InlineData("-1e400", "1e-400", -1)]
+    [InlineData("1e400", "9e399", 1)]
+    [InlineData("1e999999999", "2e999999999", -1)]
+    [InlineData("1e99999999999999999999", "9e99999999999999999998", 1)]
+    [InlineData("123456789012345678901234567890", "123456789012345678901234567891", -1)]
+    [InlineData("10e99999999999999999999", "1e100000000000000000000", 0)]
+    [InlineData("0.01e-99999999999999999998", "1e-100000000000000000000", 0)]
+    [InlineData("0.01e-99999999999999999998", "1e-99999999999999999999", -1)]
+    [InlineData("-123.4e+00000000000000000000000001", "-1234", 0)]
+    [InlineData("1e-10", "0.0000000001", 0)]
+    [InlineData("5e-1", "0.5", 0)]
+    [InlineData("-0.05e1", "-0.5", 0)]
+    [InlineData("10e-2", "0.1", 0)]
+    public void TwoNumbers_AreOrderedExactly_HoweverEachIsWritten(string first, string second, int order)
+    {
+        Assert.Equal(order, JsonSchemaSubset.CompareNumbers(first, second));
+        Assert.Equal(-order, JsonSchemaSubset.CompareNumbers(second, first));
+    }
+
+    /// <summary>
+    /// Two JSON numbers are ordered in work linear in what is written, however long their exponents: each exponent read as
+    /// the digits it writes (a step each), added to or taken from where the digits put the point column by column (a step
+    /// each), and the two points compared character by character (a step each) - never parsed into a number of its own,
+    /// whose work no step counts and grows faster than its digits. Counted at exponents of 1,000, 2,000 and 3,000 digits,
+    /// raised and lowered, so a sum made faster than its columns, or an exponent made into a number, is red: the steps are
+    /// exactly the digits read, the columns gone through and the characters compared.
+    /// </summary>
+    [Fact]
+    public void TwoNumbers_AreOrderedInWorkLinearInTheirExponents_NeverMadeIntoANumberOfTheirOwn()
+    {
+        // 1e(10^n - 1) against 1e(10^n): the exponents read (n and n + 1 digits), each point made by a column more than its
+        // exponent's digits, the points (n + 1 digits each) compared to their last.
+        var raised = LinearWork.Holds(
+            size =>
+            {
+                var (first, second) = ($"1e{new string('9', size)}", $"1e1{new string('0', size)}");
+                return () => Assert.Equal(-1, JsonSchemaSubset.CompareNumbers(first, second));
+            },
+            1000,
+            "two numbers raised by exponents of a size");
+
+        // 1e-(10^n - 1) against 1e-(10^n): the exponents read, each point taken column by column from its exponent's digits,
+        // the points (n digits each) compared to their last.
+        var lowered = LinearWork.Holds(
+            size =>
+            {
+                var (first, second) = ($"1e-{new string('9', size)}", $"1e-1{new string('0', size)}");
+                return () => Assert.Equal(1, JsonSchemaSubset.CompareNumbers(first, second));
+            },
+            1000,
+            "two numbers lowered by exponents of a size");
+
+        Assert.Equal([5_007L, 10_007L, 15_007L], raised);
+        Assert.Equal([5_004L, 10_004L, 15_004L], lowered);
+    }
+
+    /// <summary>
+    /// Two JSON numbers whose points stand alike are told so by the one counted comparison of their points - a step each
+    /// character - and then ordered by their digits, never by a second comparison of the points that no step counts.
+    /// Counted at exponents of 1,000, 2,000 and 3,000 digits, raised and lowered, the steps exactly the digits read, the
+    /// columns gone through and the characters compared. Red where whether the points stand alike is asked apart from
+    /// their order.
+    /// </summary>
+    [Fact]
+    public void TwoNumbersWhosePointsStandAlike_AreToldSoByTheOneCountedComparisonOfTheirPoints()
+    {
+        // 1e(10^n - 1) against 1.5e(10^n - 1): each exponent read (n digits) and its point made by n + 1 columns, the points
+        // (n + 1 digits each) compared to their last and found alike, then the digits 1 and 15 by one character.
+        var raised = LinearWork.Holds(
+            size =>
+            {
+                var (first, second) = ($"1e{new string('9', size)}", $"1.5e{new string('9', size)}");
+                return () => Assert.Equal(-1, JsonSchemaSubset.CompareNumbers(first, second));
+            },
+            1000,
+            "two numbers raised alike by exponents of a size");
+
+        // 1e-(10^n - 1) against 1.5e-(10^n - 1): each exponent read, its point taken by n columns, the points (n digits
+        // each) compared to their last and found alike, then the digits by one character.
+        var lowered = LinearWork.Holds(
+            size =>
+            {
+                var (first, second) = ($"1e-{new string('9', size)}", $"1.5e-{new string('9', size)}");
+                return () => Assert.Equal(-1, JsonSchemaSubset.CompareNumbers(first, second));
+            },
+            1000,
+            "two numbers lowered alike by exponents of a size");
+
+        Assert.Equal([5_006L, 10_006L, 15_006L], raised);
+        Assert.Equal([5_003L, 10_003L, 15_003L], lowered);
+    }
+
+    /// <summary>
+    /// A JSON number is whole wherever its digits leave no fraction, however it is written - a point, an exponent, more
+    /// than a long holds - by the one reading of a whole number the schema's <c>integer</c> holds a document to
+    /// (<see cref="JsonSchemaSubset.IsWholeNumber"/>), never made into its digits; a fraction, and what is no number, are
+    /// not. Red where a whole number the schema takes is called none, or one with a fraction is called whole.
+    /// </summary>
+    /// <param name="number">The value, as JSON writes it.</param>
+    /// <param name="whole">Whether it is whole.</param>
+    [Theory]
+    [InlineData("6", true)]
+    [InlineData("6.0", true)]
+    [InlineData("6e0", true)]
+    [InlineData("1.5e1", true)]
+    [InlineData("60e-1", true)]
+    [InlineData("100000000000000000000", true)]
+    [InlineData("1e1000000000", true)]
+    [InlineData("-0", true)]
+    [InlineData("-7.0", true)]
+    [InlineData("1000e-2", true)]
+    [InlineData("1.25e2", true)]
+    [InlineData("1E+20", true)]
+    [InlineData("0e-99999999999999999999", true)]
+    [InlineData("1e99999999999999999999", true)]
+    [InlineData("6.5", false)]
+    [InlineData("1.255e2", false)]
+    [InlineData("1e-400", false)]
+    [InlineData("12.5e-99999999999999999999", false)]
+    [InlineData("\"6\"", false)]
+    public void AJsonNumber_IsWhole_WhereItsDigitsLeaveNoFraction_HoweverItIsWritten(string number, bool whole)
+        => Assert.Equal(whole, JsonSchemaSubset.IsWholeNumber(JsonNode.Parse(number)));
+
+    /// <summary>
+    /// Whether a JSON number is whole is read by the one reading of a number's digits and point the order of two numbers
+    /// reads by, so the two never part on what a number is: its exponent read as the digits it writes (a step each), added
+    /// to or taken from where the digits put the point column by column (a step each), and the point held to the count of
+    /// its digits - in work linear in the exponent's length, never by a parse of its own that no step counts. Counted at
+    /// exponents of 1,000, 2,000 and 3,000 digits, raised and lowered, the steps exactly the digits read and the columns
+    /// gone through. Red where whether a number is whole is read by a parse of its own.
+    /// </summary>
+    [Fact]
+    public void AJsonNumber_IsReadWhole_ByTheOneReadingOfItsPoint_InWorkLinearInItsExponent()
+    {
+        // 1e(10^n - 1): the exponent read (n digits), the point made by a column more than them, held to one digit.
+        var raised = LinearWork.Holds(
+            size =>
+            {
+                var number = JsonNode.Parse($"1e{new string('9', size)}");
+                return () => Assert.True(JsonSchemaSubset.IsWholeNumber(number));
+            },
+            1000,
+            "a number raised by an exponent of a size");
+
+        // 1e-(10^n - 1): the exponent read, the point taken column by column from its digits, below the one digit.
+        var lowered = LinearWork.Holds(
+            size =>
+            {
+                var number = JsonNode.Parse($"1e-{new string('9', size)}");
+                return () => Assert.False(JsonSchemaSubset.IsWholeNumber(number));
+            },
+            1000,
+            "a number lowered by an exponent of a size");
+
+        Assert.Equal([2_003L, 4_003L, 6_003L], raised);
+        Assert.Equal([2_002L, 4_002L, 6_002L], lowered);
+    }
+
+    /// <summary>
+    /// A whole JSON number's value is read exactly as it is written - a point, an exponent, digits past 2^53 - by the one
+    /// exact reader of a whole number's value (<see cref="JsonSchemaSubset.WholeValue"/>), from the least to the most a long
+    /// holds; a fraction, a number a long does not hold, and what is no number read as none. Red where the value is read
+    /// through a double, which reads 9007199254740993 as 9007199254740992, or where a number past a long reads as another.
+    /// </summary>
+    /// <param name="number">The value, as JSON writes it.</param>
+    /// <param name="value">Its value, in digits; none where it reads as none.</param>
+    [Theory]
+    [InlineData("7", "7")]
+    [InlineData("7.0", "7")]
+    [InlineData("7e0", "7")]
+    [InlineData("0.7e1", "7")]
+    [InlineData("700e-2", "7")]
+    [InlineData("-0", "0")]
+    [InlineData("0e-99999999999999999999", "0")]
+    [InlineData("-12.5e1", "-125")]
+    [InlineData("9007199254740993", "9007199254740993")]
+    [InlineData("9223372036854775807", "9223372036854775807")]
+    [InlineData("922337203685477580.7e1", "9223372036854775807")]
+    [InlineData("-9223372036854775808", "-9223372036854775808")]
+    [InlineData("9223372036854775808", null)]
+    [InlineData("-9223372036854775809", null)]
+    [InlineData("9999999999999999999", null)]
+    [InlineData("1e19", null)]
+    [InlineData("1e400", null)]
+    [InlineData("1e99999999999999999999", null)]
+    [InlineData("7.5", null)]
+    [InlineData("1e-400", null)]
+    [InlineData("\"7\"", null)]
+    public void AWholeNumbersValue_IsReadExactlyAsWritten_WhereALongHoldsIt(string number, string? value)
+        => Assert.Equal(value is null ? null : long.Parse(value, System.Globalization.CultureInfo.InvariantCulture), JsonSchemaSubset.WholeValue(JsonNode.Parse(number)));
+
+    /// <summary>
+    /// A whole number's digits are read exactly as JSON writes it, at any size - its digits, with the zeros after them to its
+    /// point, after a '-' below zero, zero as 0 however it is written - by the one reading of a number's digits and point
+    /// the schema's integer reads by, so a whole number a schema took reaches a reader of its digits (run_runner's integer
+    /// inputs) as the number it took; a fraction and what is no number have none.
+    /// </summary>
+    [Theory]
+    [InlineData("7", "7")]
+    [InlineData("7.0", "7")]
+    [InlineData("0.7e1", "7")]
+    [InlineData("700e-2", "7")]
+    [InlineData("1e2", "100")]
+    [InlineData("1.5E+3", "1500")]
+    [InlineData("-0", "0")]
+    [InlineData("0.000e-99999999999999999999", "0")]
+    [InlineData("-12.5e1", "-125")]
+    [InlineData("1234567890123456789012345678901234567890", "1234567890123456789012345678901234567890")]
+    [InlineData("0.12345678901234567890123e23", "12345678901234567890123")]
+    [InlineData("7.5", null)]
+    [InlineData("1e-1", null)]
+    [InlineData("\"7\"", null)]
+    [InlineData("true", null)]
+    public void AWholeNumbersDigits_AreReadExactlyAsWritten_AtAnySize(string number, string? digits)
+        => Assert.Equal(digits, JsonSchemaSubset.WholeDigits(JsonNode.Parse(number), "-1e60", "1e60"));
+
+    /// <summary>
+    /// A whole number's digits are asked with the bounds its reader holds it to, so no reader asks for the digits of a
+    /// number none bounds: one at either bound has its digits, and one below its least or past its most has none - its
+    /// places never written, however many its exponent says, in work linear in what is written. Red where the digits are
+    /// written before the bounds are held, or a bound is left unheld: an exponent of a thousand nines says more places than
+    /// a text holds, and the count is held to a step a character it writes.
+    /// </summary>
+    [Fact]
+    public void AWholeNumbersDigits_AreAskedWithinItsBounds_AndNoneArePastThem_InWorkLinearInWhatIsWritten()
+    {
+        Assert.Equal(
+            ["0", "9223372036854775807", null, null, "5", "-5", null],
+            [
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("0"), "0", "9223372036854775807"),
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("9.223372036854775807e18"), "0", "9223372036854775807"),
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("9223372036854775808"), "0", "9223372036854775807"),
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("-1"), "0", "9223372036854775807"),
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("5"), "-5", "5"),
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("-0.5e1"), "-5", "5"),
+                JsonSchemaSubset.WholeDigits(JsonNode.Parse("-6"), "-5", "5"),
+            ]);
+
+        foreach (var sign in new[] { string.Empty, "-" })
+        {
+            LinearWork.Holds(
+                size =>
+                {
+                    var number = JsonNode.Parse($"{sign}1e{new string('9', size)}");
+                    return () => Assert.Null(JsonSchemaSubset.WholeDigits(number, "0", "9223372036854775807"));
+                },
+                1000,
+                $"the digits of {sign}1e and an exponent of a size, past its bounds",
+                most: size => (10L * size) + 1_000);
+        }
+    }
+
+    /// <summary>
+    /// A whole number's value is read by the one reading of a number's digits and point, the one whether it is whole reads
+    /// by, so the two never part: its exponent read as the digits it writes (a step each), added to or taken from where the
+    /// digits put the point column by column (a step each), the point held to the count of its digits and to the places a
+    /// long's digits reach - in work linear in the exponent's length, never by a parse of its own that no step counts.
+    /// Counted at exponents of 1,000, 2,000 and 3,000 digits, raised and lowered, the steps exactly the digits read and the
+    /// columns gone through. Red where the exponent is read, or the point made or held, by a parse that counts no step or by
+    /// work that grows faster than the exponent's length; a value read by a parse of its own beside the one reading is red
+    /// on the row that counts the places a value is read by
+    /// (<see cref="AWholeNumbersValue_IsItsPlacesAsTheOneReadingGivesThem_AStepEach"/>).
+    /// </summary>
+    [Fact]
+    public void AWholeNumbersValue_IsReadByTheOneReadingOfItsPoint_InWorkLinearInItsExponent()
+    {
+        // 1e(10^n - 1): the exponent read (n digits), the point made by a column more than them, held to one digit and
+        // found past the places a long reaches by its length alone.
+        var raised = LinearWork.Holds(
+            size =>
+            {
+                var number = JsonNode.Parse($"1e{new string('9', size)}");
+                return () => Assert.Null(JsonSchemaSubset.WholeValue(number));
+            },
+            1000,
+            "a number raised by an exponent of a size");
+
+        // 1e-(10^n - 1): the exponent read, the point taken column by column from its digits, below the one digit.
+        var lowered = LinearWork.Holds(
+            size =>
+            {
+                var number = JsonNode.Parse($"1e-{new string('9', size)}");
+                return () => Assert.Null(JsonSchemaSubset.WholeValue(number));
+            },
+            1000,
+            "a number lowered by an exponent of a size");
+
+        Assert.Equal([2_003L, 4_003L, 6_003L], raised);
+        Assert.Equal([2_002L, 4_002L, 6_002L], lowered);
+    }
+
+    /// <summary>
+    /// A whole number's value is its places as the one reading of a number's digits and point gives them - a step each
+    /// place, at most the nineteen a long's digits reach - never a parse of its own: 7 is the one place read beside the
+    /// reading's three steps (its point written, made again from its digits' count and compared), and 9223372036854775807
+    /// its nineteen places beside the reading's eight (the point's two digits written twice and compared twice, once
+    /// against the places a long's digits reach). Red where the value is read by a parse of its own beside the one
+    /// reading - decimal's, which counts no step - or its places are read uncounted.
+    /// </summary>
+    [Fact]
+    public void AWholeNumbersValue_IsItsPlacesAsTheOneReadingGivesThem_AStepEach()
+    {
+        var seven = JsonNode.Parse("7");
+        var most = JsonNode.Parse("9223372036854775807");
+
+        Assert.Equal(
+            [4L, 27L],
+            [DssHarness.Core.Work.Counted(() => Assert.Equal(7L, JsonSchemaSubset.WholeValue(seven))), DssHarness.Core.Work.Counted(() => Assert.Equal(long.MaxValue, JsonSchemaSubset.WholeValue(most)))]);
+    }
+
+    /// <summary>
     /// A count - <c>minItems</c>, <c>maxItems</c> - is a whole number from 0 however it is written: <c>2.0</c> is two,
     /// both where the schema is checked and where a document is held to it, and a fraction or a number below 0 is
     /// refused where the schema says it.
@@ -812,7 +1183,10 @@ public sealed class JsonSchemaSubsetTests
     /// is its character; <c>\s</c> is ECMA-262's white space and <c>\S</c> its complement, in a class or out;
     /// within a class, or escaped, <c>$</c> and <c>.</c> are characters; and a class closes at its first
     /// <c>]</c>, so <c>[]</c> is the empty class nothing answers, <c>[^]</c> takes any one character, and
-    /// <c>[a-z-[aeiou]]</c> is a class and a <c>]</c>, never .NET's subtraction.
+    /// <c>[a-z-[aeiou]]</c> is a class and a <c>]</c>, never .NET's subtraction. A control escape is the character its
+    /// letter's code codes by its remainder by 32 - within a class after a digit or <c>_</c> too - and a <c>\c</c> before
+    /// anything else a backslash, its <c>c</c> and what follows read on, as ECMA-262's Annex B reads them with no flags
+    /// (EcmaPattern.Control), where .NET reads a control character after any of <c>@</c> to <c>_</c>.
     /// </summary>
     [Theory]
     [InlineData(@"^[a-z]+$", "abc", null)]
@@ -845,6 +1219,19 @@ public sealed class JsonSchemaSubsetTests
     [InlineData(@"^(a)\2$", "a\u0002", null)]
     [InlineData(@"^(a)\12$", "a\n", null)]
     [InlineData(@"^(a)\18$", "a\u00018", null)]
+    [InlineData(@"^[\c@]+$", @"\c@", null)]
+    [InlineData(@"^[\c@]$", "\u0000", "\"\\u0000\"")]
+    [InlineData(@"^x\c_$", @"x\c_", null)]
+    [InlineData(@"^x\c_$", "x\u001F", "\"x\\u001F\"")]
+    [InlineData(@"^\c[a]$", @"\ca", null)]
+    [InlineData(@"^\c[a]$", "\u001Ba]", "\"\\u001Ba]\"")]
+    [InlineData(@"^a\c$", @"a\c", null)]
+    [InlineData(@"^[\c]+$", @"c\", null)]
+    [InlineData(@"^\cJ\cj$", "\n\n", null)]
+    [InlineData(@"^[\c1\c_]+$", "\u0011\u001F", null)]
+    [InlineData(@"^[\cA-\cZ]+$", "\u0001\u001A", null)]
+    [InlineData(@"^[\cA-\cZ]$", "\u000D", null)]
+    [InlineData(@"^[\cA-\cZ]$", "\u001B", "\"\\u001B\"")]
     public void APattern_IsReadAsEcma262ReadsIt(string pattern, string text, string? refused)
     {
         var schema = new JsonObject { ["type"] = "string", ["pattern"] = pattern };
@@ -863,7 +1250,7 @@ public sealed class JsonSchemaSubsetTests
     [InlineData("(?>a)", "$.pattern: '(?>' is not ECMA-262, the dialect a pattern is written in")]
     [InlineData("(?<a-b>c)", "$.pattern: '(?<' is not ECMA-262, the dialect a pattern is written in")]
     [InlineData("(", "$.pattern: the pattern '(' is no regular expression .NET reads")]
-    [InlineData(@"\c$", @"$.pattern: the pattern '\c$' is no regular expression .NET reads")]
+    [InlineData("[b-a]", "$.pattern: the pattern '[b-a]' is no regular expression .NET reads")]
     [InlineData("(?<name>a)(?:b)", null)]
     public void APatternNotEcma262Writes_IsRefusedWhereTheSchemaIs(string pattern, string? problem)
     {
@@ -1070,7 +1457,8 @@ public sealed class JsonSchemaSubsetTests
     /// A schema is read for what it says of a document, as an expression's path is typed: the kinds a value may be -
     /// a number standing for a whole number too - what each member is, and what each item is, through a reference and
     /// through each shape of an anyOf. A member no closed object names is none, and where nothing says what a value is,
-    /// it and its members and items may be anything.
+    /// it and its members and items may be anything. An enum's whole number is an integer however it is written - by the
+    /// one reading of a whole number (<see cref="JsonSchemaSubset.IsWholeNumber"/>), never by whether a long holds it.
     /// </summary>
     [Fact]
     public void AReading_SaysTheKindsMembersAndItemsASchemaAllows()
@@ -1087,6 +1475,7 @@ public sealed class JsonSchemaSubsetTests
                 "loose": { "type": "array" },
                 "either": { "anyOf": [ { "type": "string" }, { "$ref": "#/$defs/item" } ] },
                 "level": { "enum": ["low", 3, null] },
+                "rate": { "enum": [1.0, 2, 1e20] },
                 "free": { "description": "anything" }
               },
               "$defs": {
@@ -1122,6 +1511,9 @@ public sealed class JsonSchemaSubsetTests
         // An enum's values say its kinds; a schema that says no kind says any, and its members may be anything.
         Assert.Equal(["string", "integer", "null"], reading.Member("level")!.Kinds);
         Assert.Null(reading.Member("free")!.Kinds);
+
+        // A whole number however it is written - 1.0, 1e20 - is an integer, as the document check reads a value's kind.
+        Assert.Equal(["integer"], reading.Member("rate")!.Kinds);
         Assert.Null(reading.Member("free")!.Member("anything")!.Kinds);
     }
 
@@ -1152,6 +1544,137 @@ public sealed class JsonSchemaSubsetTests
             "The schema is not one this engine reads, so nothing is typed by it: $: an object holds additionalProperties: false, saying every property is one it names. (Parameter 'schema')",
             refused.Message);
     }
+
+    /// <summary>
+    /// A value that may be any of several readings answers as they do together: a member where any of them holds it, an item
+    /// where any is a list, each kind any may be, and a kind taken out of every one; and one reading is itself, none nothing.
+    /// </summary>
+    [Fact]
+    public void AReadingOfAnyOfSeveral_AnswersAsTheyDoTogether()
+    {
+        var named = JsonSchemaSubset.Read(Schema("""{"type":"object","additionalProperties":false,"properties":{"ok":{"type":"boolean"}}}"""));
+        var counted = JsonSchemaSubset.Read(Schema("""{"type":"object","additionalProperties":false,"properties":{"ok":{"type":"integer"},"count":{"type":"number"}}}"""));
+        var texts = JsonSchemaSubset.Reading.ListOf(JsonSchemaSubset.Reading.Of("string", "null"));
+        var any = JsonSchemaSubset.Reading.AnyOf([named, counted, texts])!;
+
+        Assert.Equal(["object", "array"], any.Kinds);
+        Assert.Equal(["integer", "boolean"], any.Member("ok")!.Kinds);
+        Assert.Equal(["integer", "number"], any.Member("count")!.Kinds);
+        Assert.Null(any.Member("other"));
+        Assert.Equal(["string", "null"], any.Items!.Kinds);
+        Assert.Equal(["string"], any.Items!.Without("null").Kinds);
+        Assert.Null(named.Or(counted).Items);
+        Assert.Equal(["object"], any.Without("array").Kinds);
+        Assert.Null(any.Or(JsonSchemaSubset.Reading.Anything).Kinds);
+        Assert.Null(any.Or(JsonSchemaSubset.Reading.Anything).Member("other")!.Kinds);
+        Assert.Same(named, JsonSchemaSubset.Reading.AnyOf([named]));
+        Assert.Null(JsonSchemaSubset.Reading.AnyOf([]));
+    }
+
+    /// <summary>
+    /// The names a value may hold a member by are those every schema of one shape names, of the ones asked, and a shape no
+    /// schema closes leaves every name open; a value that may be any of several holds what any of them does, and one that is
+    /// no object holds none.
+    /// </summary>
+    [Fact]
+    public void TheMembersAReadingNames_AreThoseOfTheNamesAskedASchemaNames_AndAnOpenShapeLeavesAnyName()
+    {
+        var names = new HashSet<string>(["a", "b", "c"], StringComparer.Ordinal);
+        var closed = JsonSchemaSubset.Read(Schema("""{"type":"object","additionalProperties":false,"properties":{"a":{"type":"string"},"z":{"type":"string"}}}"""));
+        var either = JsonSchemaSubset.Read(Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "either": {
+                  "anyOf": [
+                    { "type": "object", "additionalProperties": false, "properties": { "b": { "type": "string" }, "d": { "type": "string" }, "e": { "type": "string" }, "f": { "type": "string" } } },
+                    { "type": "string" }
+                  ]
+                }
+              }
+            }
+            """)).Member("either")!;
+
+        Assert.Equal(["a"], closed.MembersNamed(names, out var open));
+        Assert.False(open);
+        Assert.Equal(["b"], either.MembersNamed(names, out open));
+        Assert.False(open);
+        Assert.Equal(["a", "b"], closed.Or(either).MembersNamed(names, out open).Order(StringComparer.Ordinal));
+        Assert.False(open);
+        Assert.Equal(["a"], closed.Or(JsonSchemaSubset.Reading.Anything).MembersNamed(names, out open));
+        Assert.True(open);
+        Assert.Empty(JsonSchemaSubset.Reading.Of("string").MembersNamed(names, out open));
+        Assert.False(open);
+    }
+
+    /// <summary>
+    /// A value that may be any of a reading and of one joined before it, joined so 10, 1,000 and 100,000 times, is asked for
+    /// a member, an item and what it is without a kind at every joining in work linear in them, the last first - each reading
+    /// asked each thing once - and however deep the joining no stack is spent. Red where what was asked is asked again of
+    /// each reading a value may be any of (Walks.Joined.OfEach).
+    /// </summary>
+    [Fact]
+    public void ReadingsJoinedOneByOne_AreEachAskedAThingOnce_InWorkLinearInThem()
+    {
+        var named = JsonSchemaSubset.Read(Schema("""{"type":"object","additionalProperties":false,"properties":{"ok":{"type":"boolean"}}}"""));
+        var listed = JsonSchemaSubset.Reading.ListOf(JsonSchemaSubset.Reading.Of("integer"));
+
+        LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                var joined = new List<JsonSchemaSubset.Reading> { named.Or(listed) };
+
+                for (var at = 1; at < size; at++)
+                {
+                    joined.Add(joined[^1].Or(named));
+                }
+
+                return () =>
+                {
+                    for (var at = size - 1; at >= 0; at--)
+                    {
+                        Assert.Equal(["boolean"], joined[at].Member("ok")!.Kinds);
+                        Assert.Equal(["integer"], joined[at].Items!.Kinds);
+                        Assert.Equal(["object"], joined[at].Without("array").Kinds);
+                    }
+                };
+            },
+            "readings joined one by one");
+    }
+
+    /// <summary>
+    /// The names a schema names among those asked are found by the fewer: a schema of 10, 1,000 and 100,000 properties asked
+    /// for one name by as many lists, and as many lists' names asked of as many schemas of one property each, take work
+    /// linear in either. Red where a schema's properties, or the names asked, are gone through whichever are more
+    /// (JsonSchemaSubset.Reading.MembersNamed).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheNamesASchemaNames_AreFoundByTheFewer_InWorkLinearInEither(bool wide)
+        => LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                string[] all = [.. Enumerable.Range(1, size).Select(at => $"p{at:D7}")];
+                var names = new HashSet<string>(wide ? ["p0000001"] : all, StringComparer.Ordinal);
+                var reading = JsonSchemaSubset.Read(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["type"] = "object",
+                    ["additionalProperties"] = false,
+                    ["properties"] = new System.Text.Json.Nodes.JsonObject(
+                        (wide ? all : ["p0000001"]).Select(name => KeyValuePair.Create<string, System.Text.Json.Nodes.JsonNode?>(name, new System.Text.Json.Nodes.JsonObject { ["type"] = "string" }))),
+                });
+
+                return () =>
+                {
+                    for (var at = 0; at < size; at++)
+                    {
+                        Assert.Equal(["p0000001"], reading.MembersNamed(names, out _));
+                    }
+                };
+            },
+            wide ? "one name asked of a wide schema" : "many names asked of a schema of one property");
 
     /// <summary>A document's problems are named from where it stands in a larger one: its root's path given, every path after it.</summary>
     [Fact]

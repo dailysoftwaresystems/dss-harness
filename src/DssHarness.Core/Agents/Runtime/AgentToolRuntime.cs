@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
@@ -11,6 +12,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
+using DssHarness.Core.Pages;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -35,7 +37,8 @@ public sealed record AgentToolCallRequest(string Id, string Name, string Input);
 /// Whether its tool ran, however it ended - a leg tool whose build or tests failed among them - or did nothing: false for a
 /// refusal, recorded as every denial is, and for an input that did not read.
 /// </param>
-public sealed record AgentToolCallResult(string Id, bool Ok, string Text, string? File, bool Ran);
+/// <param name="GraphPage">The page past the first of an answer of the graph's it gave, as the graph tool kept it; null for any other answer.</param>
+public sealed record AgentToolCallResult(string Id, bool Ok, string Text, string? File, bool Ran, GraphPageAsk? GraphPage = null);
 
 /// <summary>
 /// What may cut a turn's calls short - the run pausing, the step past its time, its budget spent before they began - and
@@ -76,7 +79,7 @@ public sealed class AgentToolTally
     private int _filesWritten;
     private int _webRequests;
     private readonly ConcurrentQueue<string> _uncontained = new();
-    private readonly ConcurrentDictionary<string, byte> _files = new(StringComparer.Ordinal);
+    private readonly AgentFilesTouched _files = new();
 
     /// <summary>How many calls were made.</summary>
     public int Calls => Volatile.Read(ref _calls);
@@ -91,7 +94,10 @@ public sealed class AgentToolTally
     public int WebRequests => Volatile.Read(ref _webRequests);
 
     /// <summary>The files read and written, each once, in ordinal order.</summary>
-    public IReadOnlyList<string> Files => [.. _files.Keys.Order(StringComparer.Ordinal)];
+    public IReadOnlyList<string> Files => _files.All;
+
+    /// <summary>The files written or removed alone, each once, in ordinal order: <see cref="AgentRunResult.Written"/>.</summary>
+    public IReadOnlyList<string> Written => _files.Written;
 
     /// <summary>What the end of a child a call started could not reach or end - its container, a process of its tree a stop could not end - one entry each.</summary>
     public IReadOnlyList<string> Uncontained => [.. _uncontained];
@@ -108,12 +114,12 @@ public sealed class AgentToolTally
     internal void Wrote(string file, int count = 1)
     {
         Interlocked.Add(ref _filesWritten, count);
-        _files.TryAdd(file, 0);
+        _files.Wrote(file);
     }
 
     /// <summary>Keeps a path read.</summary>
     /// <param name="file">The file or directory read.</param>
-    internal void Read(string file) => _files.TryAdd(file, 0);
+    internal void Read(string file) => _files.Read(file);
 
     /// <summary>Counts a request of the web asked, allowed or refused.</summary>
     internal void Asked() => Interlocked.Increment(ref _webRequests);
@@ -125,7 +131,7 @@ public sealed class AgentToolTally
 
 /// <summary>
 /// The harness's own tools, run for one agent's run on an API client, and for a Claude Code launch the tools it takes from
-/// the engine's tool server (part 03, "The tool runtime"): each call decided before it runs - its tool among those the step
+/// the engine's tool server: each call decided before it runs - its tool among those the step
 /// is given, its input held to the tool's schema, each path held to the agent's roots (<see cref="ConfinedPaths"/>) and
 /// asked of the policy, an address asked of it too - then run, its answer masked, one longer than a page
 /// kept whole beside the stream and given as its first page, and recorded: each denial and each request of the web by
@@ -139,7 +145,7 @@ public sealed class AgentToolTally
 /// that read run together, as many at once as <see cref="MostTogether"/> says; a call that writes or runs stands alone
 /// between them; answers are given in the order the calls were made, every one of them.
 /// </remarks>
-public sealed partial class AgentToolRuntime : IDisposable
+public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 {
     /// <summary>
     /// How many calls that read run at once in a turn: the machine's processors less the share the one owner of reading
@@ -165,6 +171,9 @@ public sealed partial class AgentToolRuntime : IDisposable
     private readonly AgentToolHost _host;
     private readonly AgentPolicy _policy;
     private readonly ConfinedPaths _paths;
+
+    /// <summary>The one decision of each place a tool reaches, on the run's ground: <see cref="_paths"/> and <see cref="_policy"/> asked together.</summary>
+    private readonly DecidedPlaces _reach;
     private readonly AgentCallRecords _records;
     private readonly bool _ownsRecords;
     private readonly IReadOnlyDictionary<string, AgentToolDefinition> _tools;
@@ -173,8 +182,34 @@ public sealed partial class AgentToolRuntime : IDisposable
     private readonly Web.Search.WebSearchStep? _webSearch;
     private readonly AgentNativeAsk? _native;
 
+    /// <summary>
+    /// The first place a write's graph sync met that the walk could not see past (<see cref="FollowedAsync"/>), kept until the
+    /// call's own answer is kept and raised then (<see cref="RaiseFollowed"/>).
+    /// </summary>
+    private UntoldPathException? _followedUntold;
+
+    /// <summary>
+    /// What each served call a stop ended left, by the call it was asked as, in the order the calls ended
+    /// (<see cref="ServeAsync"/>): kept for the client whose stream tells the calls' ends, which takes each once
+    /// (<see cref="TakeStopLeft"/>) - for no reply to a stopped call is read: Claude Code ignores one to a call it cancelled,
+    /// and none is read once the launch has ended the loop that reads them, however it ended - its outcome, a fault of the
+    /// loop's or the hard stop - so the client takes what every call its end stopped left once the calls have ended. Each is
+    /// found by the call it was asked as in one look (<see cref="_stopLeftOf"/>): a take of one call's never walks the
+    /// others', and a take of every call's walks what is kept once.
+    /// </summary>
+    private readonly LinkedList<string> _stopLeft = new();
+
+    /// <summary>
+    /// The place in <see cref="_stopLeft"/> of what each stop that ended a served call left, by the id the call was asked as,
+    /// in the order its ends came.
+    /// </summary>
+    private readonly Dictionary<string, List<LinkedListNode<string>>> _stopLeftOf = new(StringComparer.Ordinal);
+
     /// <summary>The whole results of the run's calls, which <c>read_result</c> pages: the conversation's, beside its stream.</summary>
     private readonly KeptResults _results;
+
+    /// <summary>How the step is told where its calls' whole results and the files its calls' answers name are (<see cref="HandedPlaces"/>).</summary>
+    private readonly HandedPlaces _places;
 
     /// <summary>The runtime of <paramref name="run"/>, its ground decided once.</summary>
     /// <param name="run">The run.</param>
@@ -192,13 +227,14 @@ public sealed partial class AgentToolRuntime : IDisposable
 
         var ground = run.Ground ?? throw new ArgumentException(AgentEndings.NoPolicy, nameof(run));
 
-        _policy = new AgentPolicy(host.FileSystem, host.Platform, ground);
-        _paths = new ConfinedPaths(host.FileSystem, host.Platform, ground);
+        _reach = DecidedPlaces.On(host.FileSystem, host.Platform, ground, out _policy);
+        _paths = _reach.Paths;
         _records = records ?? new AgentCallRecords(host.FileSystem, run, host.Clock, events);
         _ownsRecords = records is null;
         _results = KeptResults.Of(host.FileSystem, run.StepDirectory);
+        _places = HandedPlaces.Of(ground, host.FileSystem, run.StepDirectory);
         // The step's tools, chosen by the one owner every client's are (AgentTools.Offered): the runtime's own by the
-        // step's capabilities, and the run's graph and leg tools where the run gives them - a graph's edit and
+        // step's capabilities, and the run's graph, leg tools and issue tools where the run gives them - a graph's edit and
         // wholeFile stand alone in their turn by their operation (Locks, Alone), each leg tool by its row (Barrier).
         var tools = AgentTools.Offered(ground, AgentToolOffer.Of(run)).Where(tool => only?.Contains(tool.Name) != false).ToList();
 
@@ -240,7 +276,7 @@ public sealed partial class AgentToolRuntime : IDisposable
 
     /// <summary>What a call a cut ended in flight is answered: why its turn was cut, and that it may have run part way.</summary>
     /// <param name="why">Why the turn was cut.</param>
-    public static string Interrupted(string why) => $"interrupted: {why}; it may have run part way";
+    public static string Interrupted(string why) => $"interrupted: {ReportText.Clause(why)}; it may have run part way";
 
     /// <summary>What a call a cut came before is answered: it never ran.</summary>
     /// <param name="why">Why the turn was cut.</param>
@@ -250,7 +286,7 @@ public sealed partial class AgentToolRuntime : IDisposable
     public AgentToolTally Tally { get; } = new();
 
     /// <summary>The tool's own version, as a server of its tools names itself.</summary>
-    internal string ToolVersion => _host.Identity.Current.Version;
+    public string ToolVersion => _host.Identity.Current.Version;
 
     /// <summary>
     /// Runs the calls of one turn: those that read together, at most <see cref="MostTogether"/> at once, each that writes
@@ -259,7 +295,8 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// <remarks>
     /// A turn <paramref name="cut"/> cuts - the run pausing, the step past its time - still answers every call, so the
     /// conversation it is appended to stays whole: a call in flight is cancelled, a child it started with all that started,
-    /// and answered <see cref="Interrupted"/>; a call not begun is never run, and answered <see cref="NotRun"/>. The hard
+    /// and answered <see cref="Interrupted"/>, with what the cut left of the call's making after it where it left something
+    /// (<see cref="StoppedLeavingException.Told(string, Exception)"/>); a call not begun is never run, and answered <see cref="NotRun"/>. The hard
     /// stop answers nothing: it ends the turn where it stands.
     /// </remarks>
     /// <param name="calls">The turn's calls, in the order the model made them.</param>
@@ -289,9 +326,10 @@ public sealed partial class AgentToolRuntime : IDisposable
             {
                 return await RunAsync(call, token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cut?.Why is { } why && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException stopped) when (cut?.Why is { } why && cut.Token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
-                return await EndedAsync(call, await KeptAsync(call, Answer.Failed(Interrupted(why))).ConfigureAwait(false), started).ConfigureAwait(false);
+                // What the cut left of the call's making - a leg tool's copy it could not take back - is said in the answer.
+                return await EndedAsync(call, await KeptAsync(call, Answer.Failed(StoppedLeavingException.Told(Interrupted(why), stopped))).ConfigureAwait(false), started).ConfigureAwait(false);
             }
         }
 
@@ -331,27 +369,169 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// <summary>Runs one call, decided first, and records what it did.</summary>
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">The hard stop.</param>
+    /// <exception cref="UntoldPathException">
+    /// Where the graph sync after the call's write met a place the walk could not see past, which is named: raised once the
+    /// call is kept and ended as answered, the write standing.
+    /// </exception>
     public async Task<AgentToolCallResult> RunAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(call);
 
         var started = _host.Clock.GetTimestamp();
+        var ended = await EndedAsync(call, await KeptCallAsync(call, cancellationToken).ConfigureAwait(false), started).ConfigureAwait(false);
+        RaiseFollowed();
 
-        return await EndedAsync(call, await ServeAsync(call, cancellationToken).ConfigureAwait(false), started).ConfigureAwait(false);
+        return ended;
     }
 
     /// <summary>
     /// Runs one call as <see cref="RunAsync"/> does - decided first, recorded, its answer masked and paged - for a client whose
-    /// own stream tells the call's end: Claude Code's, whose calls of the engine's tool server end in its stream.
+    /// own stream tells the call's end: Claude Code's, whose calls of the engine's tool server end in its stream. A stop that
+    /// ended the call having left something is raised as it came, what it left kept for that client to say
+    /// (<see cref="TakeStopLeft"/>), for no reply to a stopped call is read. Calls asked together stand as a turn's do: one that
+    /// stands alone (<see cref="Alone"/>) after each asked before it and before each asked after, so no edit lands under a leg's run.
     /// </summary>
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">The hard stop.</param>
+    /// <exception cref="UntoldPathException">
+    /// Where the graph sync after the call's write met a place the walk could not see past, which is named: raised once the
+    /// call is kept as answered, the write standing.
+    /// </exception>
     public async Task<AgentToolCallResult> ServeAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(call);
 
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task before;
+
+        lock (_turns)
+        {
+            if (Alone(call))
+            {
+                before = Task.WhenAll(_lastAlone, _lastTogether);
+                _lastAlone = ended.Task;
+                _lastTogether = Task.CompletedTask;
+            }
+            else
+            {
+                before = _lastAlone;
+                _lastTogether = _lastTogether.IsCompleted ? ended.Task : Task.WhenAll(_lastTogether, ended.Task);
+            }
+        }
+
+        try
+        {
+            // Its place is taken as it is asked; the call itself never runs on its asker's thread.
+            await before.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+            return await ServedAsync(call, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // One stopped as it waited holds the calls after it until those before it end.
+            _ = before.ContinueWith(_ => ended.TrySetResult(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    // The served calls' order: the last that stands alone, and those asked together since.
+    private readonly Lock _turns = new();
+    private Task _lastAlone = Task.CompletedTask;
+    private Task _lastTogether = Task.CompletedTask;
+
+    private async Task<AgentToolCallResult> ServedAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
+    {
+        AgentToolCallResult kept;
+
+        try
+        {
+            kept = await KeptCallAsync(call, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped) && StoppedLeavingException.SaidOf(stopped) is { } left)
+        {
+            // What the stop left of the call is kept for the client to say, and the stop goes on as it came.
+            lock (_stopLeft)
+            {
+                if (!_stopLeftOf.TryGetValue(call.Id, out var ends))
+                {
+                    _stopLeftOf.Add(call.Id, ends = []);
+                }
+
+                ends.Add(_stopLeft.AddLast(left));
+            }
+
+            throw;
+        }
+
+        RaiseFollowed();
+
+        return kept;
+    }
+
+    /// <summary>
+    /// Takes what the served calls a stop ended left (<see cref="ServeAsync"/>), as one clause in the order they ended: the
+    /// call asked as <paramref name="call"/>'s alone, or every call's still kept where it is null - each taken once, so
+    /// whoever takes it says it once. Null where none left anything, or it was taken already. Work linear in what is taken:
+    /// one call's found by its id, never by a walk of the others'.
+    /// </summary>
+    /// <param name="call">The call asked as, by the id it was asked as; null for every call's.</param>
+    public string? TakeStopLeft(string? call = null)
+    {
+        lock (_stopLeft)
+        {
+            var taken = new List<string>();
+
+            if (call is null)
+            {
+                for (var end = _stopLeft.First; end is not null; end = end.Next)
+                {
+                    Work.Step();
+                    taken.Add(end.Value);
+                }
+
+                _stopLeft.Clear();
+                _stopLeftOf.Clear();
+            }
+            else if (_stopLeftOf.Remove(call, out var ends))
+            {
+                foreach (var end in ends)
+                {
+                    Work.Step();
+                    taken.Add(end.Value);
+                    _stopLeft.Remove(end);
+                }
+            }
+
+            return StoppedLeavingException.Joined(taken);
+        }
+    }
+
+    /// <summary>
+    /// Raises the place a write's graph sync met that the walk could not see past (<see cref="FollowedAsync"/>), where one was
+    /// met: the write stands and its call is kept as answered first, and the place is raised after it, as every untold
+    /// path is (13, naming the place) - never turned into the write's failure, nor a failed answer the run goes on past.
+    /// </summary>
+    private void RaiseFollowed()
+    {
+        if (Interlocked.Exchange(ref _followedUntold, null) is { } untold)
+        {
+            ExceptionDispatchInfo.Throw(untold);
+        }
+    }
+
+    /// <summary>
+    /// Runs one call - decided first, recorded, its answer masked and paged - and keeps it (<see cref="ServeAsync"/>); every
+    /// read of a graph's view it makes waits on <paramref name="cancellationToken"/> (<see cref="CodebaseGraphRead.AskedBy"/>).
+    /// </summary>
+    /// <param name="call">The call.</param>
+    /// <param name="cancellationToken">The call's stop: the hard stop, with the turn's cut where the turn has one.</param>
+    private async Task<AgentToolCallResult> KeptCallAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
+    {
         Tally.Called();
         Answer answer;
+
+        // Every read of the graph's view the call makes - its tool's, a narrowed read's - waits on this call's stop, never
+        // the stop of the call that made the view, ended by now (CodebaseGraphRead.AskedBy).
+        using var asked = CodebaseGraphRead.AskedBy(cancellationToken);
 
         // A side-task's write - a file tool that writes, the graph's edit - holds the main tree's
         // lock for its duration (Locks): the engine's folds and commits wait it out, as it waits out theirs, and its chat
@@ -367,7 +547,7 @@ public sealed partial class AgentToolRuntime : IDisposable
                 tree = await _host.TreeLock(_run.Workspace.MainCheckout, cancellationToken).ConfigureAwait(false)
                     ?? throw new OperationCanceledException(cancellationToken);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 return await KeptAsync(call, Answer.Refused(call.Name, MainTreeWriteLock.Refusal(ex))).ConfigureAwait(false);
             }
@@ -384,13 +564,29 @@ public sealed partial class AgentToolRuntime : IDisposable
             {
                 answer = await AnswerAsync(call, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && Faulted(ex))
+            catch (Exception ex) when (!KnownCauses.Stop(ex) && Faulted(ex))
             {
-                answer = Answer.Failed($"{call.Name} failed: {ex.Message.TrimEnd('.')}");
+                var said = KnownCauses.EachSaid(ex, static part => part.Message).TrimEnd('.');
+
+                // A write of the conversation's records that failed under the tool - a line of its answer, a message kept, a leg
+                // tool's record once its legs had ended - is never the tool's own failure: what it ran, it ran.
+                if (KnownCauses.EachKept(ex).OfType<StoreWriteFailure>().FirstOrDefault() is { } unkept)
+                {
+                    if (!unkept.LeftSaid)
+                    {
+                        await LeftAsync(unkept).ConfigureAwait(false);
+                    }
+
+                    answer = unkept.Done is { } done ? Answer.NotSaid(done, Lost(said)) : Answer.CutOff(Lost(said));
+                }
+                else
+                {
+                    answer = Answer.Failed($"{call.Name} failed: {said}");
+                }
             }
         }
 
-        return await KeptAsync(call, answer).ConfigureAwait(false);
+        return await KeptAsync(call, answer, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -402,7 +598,7 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// <param name="call">The call.</param>
     internal bool Alone(AgentToolCallRequest call)
         => _tools.TryGetValue(call.Name, out var tool)
-            && (tool.Barrier || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) is GraphOp.Edit or GraphOp.WholeFile));
+            && (tool.Barrier || AgentTools.Writes(tool.Name, call.Input) || (tool.Name == AgentGraphSupport.ToolName && AgentTools.GraphOpOf(call.Input) == GraphOp.WholeFile));
 
     /// <summary>
     /// Whether <paramref name="call"/>, for a side-task, holds the main tree's lock for its duration as it is served: a call
@@ -413,23 +609,7 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// <param name="call">The call.</param>
     internal bool Locks(AgentToolCallRequest call)
         => _tools.TryGetValue(call.Name, out var tool)
-            && ((tool.Barrier && !AgentLegCalls.IsOne(tool.Name)) || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) == GraphOp.Edit));
-
-    /// <summary>The operation a <c>graph</c> call's input asks; null for one that does not read, which runs no operation.</summary>
-    /// <param name="input">The call's input, as JSON.</param>
-    private static GraphOp? GraphOpOf(string input)
-    {
-        try
-        {
-            return JsonDepth.ParseNode(input) is JsonObject members && members["op"] is JsonValue op && op.TryGetValue<string>(out var name)
-                ? CodebaseGraphTool.OpOf(name)
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
+            && ((tool.Barrier && !AgentLegCalls.IsOne(tool.Name)) || AgentTools.Writes(tool.Name, call.Input));
 
     /// <summary>
     /// Answers a call that is not run, refused by <paramref name="denied"/> - a call made in a handoff turn, which no tool
@@ -459,9 +639,15 @@ public sealed partial class AgentToolRuntime : IDisposable
 
     /// <summary>
     /// A call's answer recorded: a denial as every denial is, and its text masked - a page of something paged already
-    /// given as it is, and any other answer longer than a page kept whole beside the stream and given as its first page.
+    /// given as it is, and any other answer longer than a page kept whole beside the stream and given as its first page - one
+    /// that could not be kept a failed call's, said by what failed the write and by no path (<see cref="StoreWriteFailure"/>),
+    /// after that the tool ran, where it did, and whether it did what it was asked (<see cref="Unsaid"/>): a call that did its
+    /// work is never read as one to make again. An answer the agent may cite carries its number (<see cref="NumberOfAsync"/>).
     /// </summary>
-    private async Task<AgentToolCallResult> KeptAsync(AgentToolCallRequest call, Answer answer)
+    /// <param name="call">The call.</param>
+    /// <param name="answer">Its answer.</param>
+    /// <param name="numbering">Stops a wait for the call's number; null for a call that is given none: one refused, or cut before its end.</param>
+    private async Task<AgentToolCallResult> KeptAsync(AgentToolCallRequest call, Answer answer, CancellationToken? numbering = null)
     {
         if (answer.Denial is { } denial)
         {
@@ -469,11 +655,131 @@ public sealed partial class AgentToolRuntime : IDisposable
             await _records.DeniedAsync(call.Name, denial.Subject, denial.Denied).ConfigureAwait(false);
         }
 
-        var (shown, file) = answer.File is { } kept ? (_run.Mask.Redact(answer.Text), kept)
-            : answer.Paged ? (_run.Mask.Redact(answer.Text), null)
-            : _records.Kept(call.Id, answer.Text);
+        if (answer.Unsaid is { } unsaid)
+        {
+            return Unsaid(call, answer, unsaid);
+        }
 
-        return new AgentToolCallResult(call.Id, answer.Ok, shown, file, answer.Ran);
+        var number = numbering is { } stop ? await NumberOfAsync(call, answer, stop).ConfigureAwait(false) : null;
+
+        // An answer that is JSON holds its number, so it stays the JSON it is however it is paged; any other says it first.
+        var json = AgentLegCalls.IsOne(call.Name);
+        var numbered = number is { } within && json ? AgentCallLog.Numbered(answer.Text, within, json) : answer.Text;
+        string Said(string shown) => number is { } first && ReferenceEquals(numbered, answer.Text) ? AgentCallLog.Numbered(shown, first, json: false) : shown;
+
+        if (answer.File is not null || answer.Paged)
+        {
+            return new AgentToolCallResult(call.Id, answer.Ok, Said(_run.Mask.Redact(numbered)), answer.File, answer.Ran, answer.GraphPage);
+        }
+
+        try
+        {
+            var (shown, file) = _records.Kept(call.Id, numbered);
+
+            return new AgentToolCallResult(call.Id, answer.Ok, Said(shown), file, answer.Ran, answer.GraphPage);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // An answer longer than a page whose file could not be written: its first page would name pages nothing gives.
+            await LeftAsync(ex).ConfigureAwait(false);
+
+            var unkept = new StoreWriteFailure(ex, ResultLines.Keeping).Message;
+
+            return answer.Ran ? Unsaid(call, answer, Lost(unkept))
+                : new AgentToolCallResult(call.Id, Ok: false, $"{call.Name} failed: {unkept}", File: null, answer.Ran, answer.GraphPage);
+        }
+    }
+
+    /// <summary>
+    /// The number a call's answer carries where the run numbers its calls (<see cref="AgentRun.Calls"/>): a later page's the
+    /// first page's, a call's of one of the tools a citation may name the next of its agent's work, and null for every other -
+    /// a write's, a refusal's, one whose tool did not run. A number that could not be kept is not given, and a person is told
+    /// so: an answer that carried it would have the agent cite what no record holds.
+    /// </summary>
+    private async Task<int?> NumberOfAsync(AgentToolCallRequest call, Answer answer, CancellationToken cancellationToken)
+    {
+        if (_run.Calls is not { } calls || !answer.Ran || answer.Denial is not null)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (call.Name == AgentTools.ReadResult)
+            {
+                return IdAsked(call.Input) is { } id ? calls.NumberOf(calls.IdOf(id)) : null;
+            }
+
+            return AgentCallLog.Tools.Contains(call.Name)
+                ? calls.Take(call.Id, call.Name, _run.Mask.Redact(call.Input), _run.Mask.Redact(answer.Text), answer.Ok, cancellationToken)
+                : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            await LeftAsync(ex).ConfigureAwait(false);
+            await _events.EmitAsync(new Notice(_run.Mask.Redact($"the answer of '{call.Name}' carries no number a record could cite: {new StoreWriteFailure(ex, "keeping the call's number").Message}"))).ConfigureAwait(false);
+
+            return null;
+        }
+    }
+
+    /// <summary>The id a <c>read_result</c> asked for; null where its input names none.</summary>
+    private static string? IdAsked(string input)
+    {
+        try
+        {
+            return (JsonDepth.ParseNode(input) as JsonObject)?["id"] is JsonValue id && id.TryGetValue<string>(out var asked) ? asked : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A failed call whose tool ran and whose answer is not given, <paramref name="why"/> a clause that says so: told first that
+    /// it ran, and whether it did what it was asked or was cut before its end, so a call that did its work is never read as one
+    /// to make again - the one owner of those words, whatever failed.
+    /// </summary>
+    private AgentToolCallResult Unsaid(AgentToolCallRequest call, Answer answer, string why)
+        => new(call.Id, Ok: false, _run.Mask.Redact($"{call.Name} ran and {(answer.Cut ? "was cut before its end" : answer.Ok ? "did what it was asked" : "did not do what it was asked")}, and {why}"), answer.File, answer.Ran, answer.GraphPage);
+
+    /// <summary>The clause that says an answer is lost, as <see cref="Unsaid"/> takes it.</summary>
+    private static string Lost(string why) => $"its answer is lost: {why}";
+
+    /// <summary>
+    /// Keeps <paramref name="text"/>, what a leg tool's call answered, masked, in <paramref name="file"/> of the call's own
+    /// records: null where it is kept; where the file system failed it, the clause that says the answer is lost and why, by
+    /// what failed the write and by no path (<see cref="StoreWriteFailure"/>), what the write left said for a person.
+    /// </summary>
+    private async Task<string?> UnrecordedAsync(string file, string text, CancellationToken cancellationToken)
+    {
+        try
+        {
+            _host.FileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
+            _host.FileSystem.WriteAllTextAtomic(file, _run.Mask.Redact(text) + "\n", cancellationToken);
+
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            await LeftAsync(ex).ConfigureAwait(false);
+
+            return Lost(new StoreWriteFailure(ex, "keeping the call's record").Message);
+        }
+    }
+
+    /// <summary>
+    /// What a failed write of the conversation's records left where it could not take it back, said for a person as every
+    /// leftover is (<see cref="Notice"/>): a call is told its failure in no path's words, so what was left is said here or nowhere.
+    /// </summary>
+    /// <param name="failed">What the write raised.</param>
+    private async Task LeftAsync(Exception failed)
+    {
+        if (TemporaryBeside.Left(failed) is { } left)
+        {
+            await _events.EmitAsync(new Notice(_run.Mask.Redact($"what this conversation keeps was not all written, and {left}")) { SaysLeft = true }).ConfigureAwait(false);
+        }
     }
 
     /// <summary>A call's end emitted, as the model is given it, with whether its tool ran.</summary>
@@ -486,7 +792,8 @@ public sealed partial class AgentToolRuntime : IDisposable
             _run.Mask.Redact(call.Input),
             result.Text,
             result.File,
-            result.Ran)).ConfigureAwait(false);
+            result.Ran,
+            result.GraphPage)).ConfigureAwait(false);
 
         return result;
     }
@@ -525,6 +832,16 @@ public sealed partial class AgentToolRuntime : IDisposable
             return Answer.NotRun($"{refused}; {Usage(tool)}");
         }
 
+        // A runner whose action could not be read as the tools were offered is answered with why, whatever inputs the call
+        // gives, before the schema judges inputs it types none of (AgentLegs.RunnersRefused).
+        if (tool.Name == AgentLegCalls.RunRunnerToolName
+            && input["runner"] is JsonValue named
+            && named.TryGetValue<string>(out var runner)
+            && _run.Legs?.RunnersRefused.TryGetValue(runner, out var unread) == true)
+        {
+            return Answer.NotRun($"the runner '{runner}' was not run, for its action could not be read: {unread}");
+        }
+
         if (JsonSchemaSubset.Problems(_schemas[tool.Name], input) is [_, ..] problems)
         {
             return Answer.NotRun($"{call.Name}'s input does not hold: {string.Join("; ", problems)}; {Usage(tool)}");
@@ -535,7 +852,7 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.ViewFile => await ViewAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.FindFiles => await FindAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchFiles => await SearchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
-            AgentTools.ReadResult => await ReadResultAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.ReadResult => await ReadResultAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.GitHistory => await GitHistoryAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.HarnessRead => await HarnessReadAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.CreateFile => await Create(input).ConfigureAwait(false),
@@ -549,8 +866,13 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.WebSearch => await WebSearchAsync(input, cancellationToken).ConfigureAwait(false),
             AgentGraphSupport.ToolName => await GraphAsync(input, cancellationToken).ConfigureAwait(false),
             AgentMeasureSupport.ToolName => await MeasureAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.ListTestsToolName => await ListTestsAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.RunRunnerToolName => await RunRunnerAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.SearchIssues => await SearchIssuesAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.FileIssue => await FileIssueAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.AmendIssue => await AmendIssueAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.CloseIssue => await CloseIssueAsync(input, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"the runtime offers '{tool.Name}' and runs no such tool"),
         };
     }
@@ -605,13 +927,13 @@ public sealed partial class AgentToolRuntime : IDisposable
             GraphToolOutcome.Usage => Answer.Failed(answer.Text),
             GraphToolOutcome.Refused when answer.Denied is { } denied => Answer.Refused(answer.Path ?? AgentGraphSupport.ToolName, denied),
             GraphToolOutcome.Refused => Answer.Failed(answer.Text),
-            _ => Answer.Done(answer.Text),
+            _ => Answer.Done(answer.Text) with { GraphPage = answer.PageOf },
         };
     }
 
     /// <summary>
     /// One call of the run's measure tool, answered by what it was given and recorded as each of its calls is: the call's
-    /// leg, variant, filter and cell said back with what they showed - the run's verdict and its detail where the cell
+    /// leg, the tests it named and its cell said back with what they showed - the run's verdict and its detail where the cell
     /// measured, the reason where it could not be, and where the records are (<see cref="AgentMeasureSupport.Said"/>) - so
     /// the agent's record cites the id of a call whose input and answer the run's stored stream holds whole. What it
     /// answered is kept, masked, in the call's own records (<see cref="AgentMeasureSupport.RecordFileOf"/>), under the id
@@ -619,7 +941,7 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// never the stream's capped text of it.
     /// </summary>
     /// <param name="callId">The call's id, as the run's stored stream records it.</param>
-    /// <param name="input">The call's input, its leg, variant, filter and cell among it.</param>
+    /// <param name="input">The call's input, its leg, tests and cell among it.</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<Answer> MeasureAsync(string callId, JsonObject input, CancellationToken cancellationToken)
     {
@@ -631,14 +953,16 @@ public sealed partial class AgentToolRuntime : IDisposable
         }
 
         var records = AgentMeasureSupport.RecordsOf(_run.StepDirectory, callId);
-        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records) { Reads = Readable, HoldTree = LegTreeHold };
+        IReadOnlyList<string> tests = input["tests"] is JsonArray named ? [.. named.Select(Text)] : [];
+        var asked = new AgentMeasureCall(callId, Text(input["leg"]), tests, Text(input["cell"]), records) { LogNamed = LogNamed, DigestRead = DigestRead, HoldTree = LegTreeHold };
         var answer = await _run.Legs!.Measure!(asked, cancellationToken).ConfigureAwait(false);
         var said = AgentMeasureSupport.Said(asked, answer).ToJsonString(AgentEnvelope.Written);
+        var passed = answer.Done;
+        var lost = await UnrecordedAsync(AgentMeasureSupport.RecordFileOf(_run.StepDirectory, callId), said, cancellationToken).ConfigureAwait(false);
 
-        _host.FileSystem.CreateDirectory(records);
-        _host.FileSystem.WriteAllTextAtomic(AgentMeasureSupport.RecordFileOf(_run.StepDirectory, callId), _run.Mask.Redact(said) + "\n");
-
-        return answer.Measured && answer.Passed ? Answer.Done(said) : Answer.Failed(said);
+        return lost is not null ? Answer.NotSaid(passed, lost)
+            : passed ? Answer.Done(said)
+            : Answer.Failed(said);
     }
 
     /// <summary>
@@ -660,12 +984,20 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// Why <paramref name="input"/> is refused in <paramref name="tool"/>'s own words, before its schema reads it; null where
     /// it is not: <c>search_files</c>' <c>max_results</c>, a member it no longer takes, for every hit is given, a page at a
     /// time; <c>harness_read</c>'s verb of the tool's that is not served, or an option of the verb's that is not given, each
-    /// with why (<see cref="HarnessReadVerbs.Refusal"/>).
+    /// with why (<see cref="HarnessReadVerbs.Refusal"/>); <c>measure</c>'s <c>variant</c> and <c>filter</c>, members an
+    /// earlier release's took, each with what does its work now (<see cref="AgentMeasureSupport.RetiredRefusal"/>);
+    /// <c>read_result</c>'s <c>item</c> that is no item's id (<see cref="Results.ResultDigest.ItemIds.Read"/>), or beside a
+    /// <c>page</c>, which would be read of the id and answered of the item.
     /// </summary>
     private static string? OwnRefusal(string tool, JsonObject input) => tool switch
     {
         AgentTools.SearchFiles when input.ContainsKey("max_results") => MaxResultsRetired,
         AgentTools.HarnessRead => HarnessReadVerbs.Refusal(input),
+        AgentMeasureSupport.ToolName => AgentMeasureSupport.RetiredRefusal(input),
+        AgentTools.ReadResult when input["item"] is JsonValue item && item.TryGetValue<string>(out var id) && Results.ResultDigest.ItemIds.Read(id) is null
+            => $"item '{ReportText.Printable(id)}' is no item's id: d, f or u and a whole number from 1, as a root's row gives it",
+        AgentTools.ReadResult when input["item"] is not null && input["page"] is not null
+            => "page is not taken with item: an item's answer is given from its first page, and each page after it by this call's own id",
         _ => null,
     };
 
@@ -679,25 +1011,33 @@ public sealed partial class AgentToolRuntime : IDisposable
             $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({TypeSaid(member.Value!)})"));
     }
 
-    /// <summary>A member's type as a refused call's answer says it: its type, or each its <c>anyOf</c> allows, joined by or.</summary>
+    /// <summary>
+    /// A member's type as a refused call's answer says it: its type, or each its <c>anyOf</c> allows as a type union is said
+    /// (<see cref="ReportText.Union"/>: <c>string or integer or null</c>), each member of it a type that may be a union itself.
+    /// </summary>
     private static string TypeSaid(JsonNode member)
         => member["type"] is { } type
             ? type.GetValue<string>()
-            : string.Join(" or ", member["anyOf"]!.AsArray().Select(each => TypeSaid(each!)));
+            : ReportText.Union(member["anyOf"]!.AsArray().Select(each => TypeSaid(each!)));
 
     /// <summary>
     /// Whether a tool's fault is told the model as its answer: a file system's, a process's, a bound's and git's - never a
     /// defect of this tool's own, which is raised: a guard's refusal of a null or of a value out of its range, a record's
     /// line holding a line break among them (<see cref="AppendLog.Append"/>). A path spelled as no place is refused before
-    /// any tool acts on it (<see cref="ConfinedPaths"/>), never told as a fault.
+    /// any tool acts on it (<see cref="ConfinedPaths"/>), never told as a fault; nor is a place the harness cannot look
+    /// into, bare or carried by a refusal - a write's leftover said beside one among them - which ends the command 13,
+    /// naming the place: a failure no place made is told, by the one rule of it (<see cref="KnownCauses.Unplaced"/>). Several
+    /// raised together - the lines a phase of <c>harness_read</c> could not tell, raised once it has ended - are told where
+    /// each is such a fault (<see cref="KnownCauses.EachIs"/>), each in its own words, the first first; one that is not is
+    /// what they end as.
     /// </summary>
     private static bool Faulted(Exception ex)
-        => ex is IOException or UnauthorizedAccessException or HarnessException or ProgramStartException or NotSupportedException
+        => KnownCauses.EachIs(ex, static part => KnownCauses.Unplaced(part) || part is ProgramStartException or NotSupportedException
             or System.Text.DecoderFallbackException or System.Text.EncoderFallbackException
-            or (ArgumentException and not (ArgumentNullException or ArgumentOutOfRangeException));
+            or (ArgumentException and not (ArgumentNullException or ArgumentOutOfRangeException)));
 
     /// <summary>A place a read reaches, decided: held to the roots, then asked of the policy.</summary>
-    private Decided ReadPlace(string path) => Decide(_paths.Read(path), full => _policy.Read(full));
+    private ConfinedPath ReadPlace(string path) => _reach.Read(path);
 
     /// <summary>
     /// A directory a search reaches, decided: held to the roots, then asked of the policy as a read of it, never refused
@@ -706,10 +1046,10 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// and the main checkout, which holds the tool's own credential slots and which an agent that only reads reads beside
     /// its own tree, is searched for the rest.
     /// </summary>
-    private Decided SearchPlace(string path) => Decide(_paths.Read(path), full => _policy.Read(full));
+    private ConfinedPath SearchPlace(string path) => _reach.Read(path);
 
     /// <summary>A place a write reaches, decided: held to the writable roots and through no link, then asked of the policy.</summary>
-    private Decided WritePlace(string path) => Decide(_paths.Write(path), full => _policy.Write(full));
+    private ConfinedPath WritePlace(string path) => _reach.Write(path);
 
     /// <summary>
     /// A place a tool takes away - a file or a directory deleted, the source of a move - decided: held to the writable roots
@@ -719,13 +1059,13 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// </summary>
     /// <param name="path">The path as the agent gave it.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    private async Task<Decided> TakenPlaceAsync(string path, CancellationToken cancellationToken)
+    private async Task<ConfinedPath> TakenPlaceAsync(string path, CancellationToken cancellationToken)
     {
         var confined = _paths.Write(path);
 
         if (confined.Full is not { } full)
         {
-            return new Decided(null, confined.Denied);
+            return confined;
         }
 
         // Asked only of a ground that holds the record of its step's start: no other's deletes are told apart, and git and the
@@ -733,7 +1073,7 @@ public sealed partial class AgentToolRuntime : IDisposable
         var untracked = _run.Ground?.StepStart is not null
             && (_host.FileSystem.KindOf(full) == PathKind.Directory || (await UntrackedAsync([full], cancellationToken).ConfigureAwait(false)).Count > 0);
 
-        return Decide(confined, decided => _policy.Delete(decided, untracked));
+        return confined.Allowed(decided => _policy.Delete(decided, untracked));
     }
 
     /// <summary>
@@ -769,25 +1109,14 @@ public sealed partial class AgentToolRuntime : IDisposable
         return beneath.Where(path => untracked.Contains(path.Relative!)).Select(path => path.Full).ToHashSet(comparer);
     }
 
-    /// <summary>
-    /// The place an open file stands at, decided: held to the roots by their own names as the system gives an open file's
-    /// (<see cref="ConfinedPaths.Opened"/>), then asked of the policy as a write where it is written, else as a read.
-    /// </summary>
-    private Decided OpenedPlace(string final, bool write) => Decide(_paths.Opened(final, write), full => write ? _policy.Write(full) : _policy.Read(full));
-
-    /// <summary>A place decided: refused where it is not confined to the roots, else as <paramref name="policy"/> answers it - reached only where it allows (<see cref="ConfinedPath.Allowed"/>).</summary>
-    private static Decided Decide(ConfinedPath confined, Func<string, AgentPolicyAnswer> policy)
-    {
-        var allowed = confined.Allowed(policy);
-
-        return new Decided(allowed.Full, allowed.Denied);
-    }
+    /// <summary>The place an open file stands at, decided (<see cref="DecidedPlaces.Opened"/>).</summary>
+    private ConfinedPath OpenedPlace(string final, bool write) => _reach.Opened(final, write);
 
     /// <summary>A member's text, or null where the input leaves it out.</summary>
     private static string? Text(JsonObject input, string name) => input[name]?.GetValue<string>();
 
-    /// <summary>A member's whole number, or null where the input leaves it out; one past what an int holds is refused by its caller's bound.</summary>
-    private static long? Number(JsonObject input, string name) => input[name] is { } node ? (long)node.GetValue<double>() : null;
+    /// <summary>A member's whole number, or null where the input leaves it out, read exactly by the reader of the runtime's own tools' whole numbers (<see cref="AgentTools.WholeOf"/>, through the one exact reader of a whole number's value, <see cref="JsonSchemaSubset.WholeValue"/>), within its schema's bounds, which the call was held to before its tool ran.</summary>
+    private static long? Number(JsonObject input, string name) => input[name] is { } node ? AgentTools.WholeOf(node) : null;
 
     /// <summary>A member's flag, false where the input leaves it out.</summary>
     private static bool Flag(JsonObject input, string name) => input[name]?.GetValue<bool>() ?? false;
@@ -797,9 +1126,6 @@ public sealed partial class AgentToolRuntime : IDisposable
 
     /// <summary>The hash of a file's bytes, as an edit compares it.</summary>
     private static string Hash(ReadOnlySpan<byte> bytes) => FileContentHash.Of(bytes);
-
-    /// <summary>A place decided: the place, or why it may not be reached.</summary>
-    private sealed record Decided(string? Full, AgentPolicyAnswer.Denied? Denied);
 
     /// <summary>
     /// What a call answered, before it is recorded, and whether its tool ran: every answer but a refusal and one its tool
@@ -827,11 +1153,29 @@ public sealed partial class AgentToolRuntime : IDisposable
         /// <summary>An answer whose whole is kept in <paramref name="file"/> already, given as its first page: an answer written a line at a time.</summary>
         public static Answer Kept(bool ok, string text, string file) => new(ok, text, file, null);
 
+        /// <summary>
+        /// A call whose tool ran - and did what it was asked, or did not - and whose answer is not given, <paramref name="why"/>
+        /// the clause that says so; <paramref name="file"/> the file its whole is kept in, where one is.
+        /// </summary>
+        public static Answer NotSaid(bool ok, string why, string? file = null) => new(ok, why, file, null) { Unsaid = why };
+
+        /// <summary>A call whose tool a failed write of its answer, or of what it keeps, cut before its end, <paramref name="why"/> the clause that says so.</summary>
+        public static Answer CutOff(string why) => NotSaid(ok: false, why) with { Cut = true };
+
+        /// <summary>Whether the tool was cut before its end (<see cref="CutOff"/>).</summary>
+        public bool Cut { get; private init; }
+
+        /// <summary>The clause that says why the answer is not given; null where it is.</summary>
+        public string? Unsaid { get; init; }
+
         /// <summary>A page of something paged already - a file viewed, a result read - given as it is, never paged again.</summary>
         public static Answer Page(string text) => new(true, text, null, null) { Paged = true };
 
         /// <summary>Whether the text is a page of something paged already, given as it is.</summary>
         public bool Paged { get; init; }
+
+        /// <summary>The page past the first of an answer of the graph's it gives, as the graph tool kept it; null for any other.</summary>
+        public GraphPageAsk? GraphPage { get; init; }
     }
 }
 

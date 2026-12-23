@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Processes;
 
 namespace DssHarness.Tests;
 
@@ -85,6 +86,79 @@ public sealed class TestMatrixTests
             Assert.StartsWith("echo \"::error::", deal[at + 1], StringComparison.Ordinal);
             Assert.Equal("exit 1", deal[at + 2]);
         }
+    }
+
+    /// <summary>
+    /// The deal, run as the job runs it over a suite of five classes: by the times the last run kept; by the repository's own
+    /// where that run kept none; and by the tests each class holds where the repository has no file, or one nobody can read.
+    /// A line of the repository's that is no seconds and a class, or names a class that is gone, ends no deal, and a class it does not
+    /// name weighs its tests at what a test it times took. A deal always holds every class once.
+    /// </summary>
+    /// <param name="kept">The times the last run kept, a line each.</param>
+    /// <param name="held">The times the repository holds, a line each; null for no file.</param>
+    /// <param name="by">What the deal says it dealt by.</param>
+    /// <param name="first">The classes of the first shard.</param>
+    /// <param name="second">The classes of the second.</param>
+    [Theory]
+    [InlineData("", null, "the tests each class holds", "Suite.Many", "Suite.Few Suite.One Suite.Outer+Inner Suite.Two")]
+    [InlineData("", "1.0 Suite.Many|90 Suite.One|2.5 Suite.Two|1 Suite.Few|1 Suite.Outer+Inner", "the times the repository holds", "Suite.One", "Suite.Few Suite.Many Suite.Outer+Inner Suite.Two")]
+    [InlineData("", "?? Suite.One|<<<<<<< ours|90|Suite.One|9e9 Suite.One|-5 Suite.Two|", "the tests each class holds", "Suite.Many", "Suite.Few Suite.One Suite.Outer+Inner Suite.Two")]
+    [InlineData("", "900 Suite.Gone|40 Suite.One|no line of it|2 Suite.Few", "the times the repository holds", "Suite.Many", "Suite.Few Suite.One Suite.Outer+Inner Suite.Two")]
+    [InlineData("90 Suite.Two|1 Suite.Many|1 Suite.One|1 Suite.Few|1 Suite.Outer+Inner", "90 Suite.One", "the times the last run kept", "Suite.Two", "Suite.Few Suite.Many Suite.One Suite.Outer+Inner")]
+    public async Task TheDeal_IsByTheTimesKept_ThenTheRepositorys_ThenTheTestsHeld(string kept, string? held, string by, string first, string second)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        var deal = temp.WriteFile("deal.sh", WorkflowFiles.Script("test.yml", "Deal"));
+        var suite = temp.WriteFile(
+            "build/bin/dss-harness-test/release/dss-harness-test",
+            """
+            #!/bin/sh
+            if [ "$1" = --xunit-list ]; then
+              printf 'Suite.Few\nSuite.Many\nSuite.One\nSuite.Outer+Inner\nSuite.Two\n'
+            else
+              printf '  Suite.Few.A\n  Suite.One.A\n  Suite.Outer+Inner.A\n  Suite.Two.A\n'
+              for at in 1 2 3 4 5 6 7 8 9; do printf '  Suite.Many.Holds(at: %s)\n' "$at"; done
+            fi
+            """.ReplaceLineEndings("\n"));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(suite, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+
+        if (kept.Length > 0)
+        {
+            temp.WriteFile("runner/test-times/ubuntu-latest.txt", kept.Replace('|', '\n') + "\n");
+        }
+
+        if (held is not null)
+        {
+            temp.WriteFile(".github/test-times/ubuntu-latest.txt", held.Replace('|', '\n') + "\n");
+        }
+
+        var ran = await new HarnessFactory().ProcessRunner.RunAsync(
+            new ProcessRequest
+            {
+                FileName = "bash",
+                Arguments = [deal],
+                WorkingDirectory = temp.Path,
+                Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["RUNNER_TEMP"] = temp.Combine("runner"),
+                    ["RUNNERS"] = "ubuntu-latest 2  # Linux\n",
+                    ["GITHUB_OUTPUT"] = temp.Combine("output"),
+                },
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Contains($"of 5 test classes, dealt by {by}.", ran.StandardOutput, StringComparison.Ordinal);
+        Assert.Equal(first.Split(' '), Shard(1));
+        Assert.Equal(second.Split(' '), Shard(2));
+
+        string[] Shard(int number) => [.. File.ReadAllLines(temp.Combine("runner", "test-deal", "shards", "ubuntu-latest", $"{number}.txt")).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>

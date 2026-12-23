@@ -14,13 +14,19 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public string Language => "dart";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 7;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> RootTypes { get; } = [DartReading.ObjectType];
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".dart");
 
     /// <inheritdoc/>
     public bool Outlines => false;
+
+    /// <inheritdoc/>
+    public string? UnnamedConstructor => DartReading.Unnamed;
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = ["pubspec"];
@@ -46,6 +52,16 @@ public sealed class DartExtractor : ICodeGraphExtractor
             new CodeGraphLimit("passed-over", "an augmentation (augment ...), and a declaration written in no way this reads: passed over with its body, its line marked dynamic") { Signs = [DartReading.PassedOver] },
             new CodeGraphLimit("unclosed", "a bracket or a string that never closes, which Dart refuses and a file being edited may hold: what follows it is read as held in the bracket, or as the string's text, and no declaration it takes in as one of its own; marked dynamic") { Signs = [DartReading.Unclosed] },
         ]);
+
+    /// <inheritdoc/>
+    public bool NamesByPath => true;
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Dart(input.Text);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)

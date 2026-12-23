@@ -1,9 +1,12 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
 
 namespace DssHarness.Core.Execution;
@@ -48,6 +51,15 @@ public sealed record LedgerLine(
     public RunId? HostRunId { get; init; }
 
     /// <summary>
+    /// The code the line's verdict was reached in where the verdict alone does not say it, as the one rule of a line's code
+    /// gives it of the entry's (<see cref="Verdicts.CodeCarried"/>, <see cref="LegEntry.ExitCode"/>); <see langword="null"/>
+    /// where the entry holds none, or one beside a pass, the code of success or the verdict's own. Read by the run's exit
+    /// (<see cref="LedgerReport.ExitCodeGiven"/>), and written in the line's <c>--json</c> as <c>exitCode</c> where it is
+    /// there, which a host answers the machine that dispatched the leg in (<see cref="LedgerDocumentLeg.ExitCode"/>).
+    /// </summary>
+    public int? ExitCode { get; init; }
+
+    /// <summary>
     /// The directory the run kept this leg's own records in, wherever the leg ran; <see langword="null"/> for a leg that
     /// kept none.
     /// </summary>
@@ -58,6 +70,9 @@ public sealed record LedgerLine(
 
     /// <summary>The log of the phase a leg another machine ran did not pass, brought back to this one, as <see cref="LegEntry.LogBroughtBack"/> says.</summary>
     public string? LogBroughtBack { get; init; }
+
+    /// <summary>Where this machine keeps the line another machine answered for the leg, as <see cref="LegEntry.HostLedger"/> says.</summary>
+    public string? HostLedger { get; init; }
 
     /// <summary>
     /// The log of <see cref="TailPhase"/> among the leg's own records, wherever it ran - a host's spelled as the host spells
@@ -114,6 +129,9 @@ public sealed record LedgerLine(
     /// <summary>Every item the detail stands for, whole, as <see cref="LegEntry.Named"/> says.</summary>
     public IReadOnlyList<string> Named { get; init; } = [];
 
+    /// <summary>What the leg's build lacks, as <see cref="LegEntry.Lacks"/> says.</summary>
+    public BuildLacks? Lacks { get; init; }
+
     /// <summary>The last lines the leg's last phase that did not pass printed, as <see cref="LegEntry.LogTail"/> says.</summary>
     public IReadOnlyList<string> LogTail { get; init; } = [];
 
@@ -156,6 +174,18 @@ public sealed record LedgerLine(
     /// <summary>Of a run again of the leg's red tests, how each came out, as <see cref="LegEntry.Again"/> says.</summary>
     public IReadOnlyList<Testing.Affected.LegAgainTest>? Again { get; init; }
 
+    /// <summary>Of a run of tests named to run that ran, how each name came out, as <see cref="LegEntry.Asked"/> says.</summary>
+    public IReadOnlyList<Testing.Affected.LegAgainTest>? Asked { get; init; }
+
+    /// <summary>
+    /// Of a leg whose tests ran under a filter given their runner as written, or in a work item's own run, every test its
+    /// reports named, as <see cref="LegEntry.Reported"/> says.
+    /// </summary>
+    public Testing.LegReported? Reported { get; init; }
+
+    /// <summary>Where a call asked for the leg's listing, each unit its runner listed, as <see cref="LegEntry.Listed"/> says.</summary>
+    public IReadOnlyList<Testing.Affected.LegListedUnit>? Listed { get; init; }
+
     /// <summary>What the leg's failing phase digested to, as <see cref="LegEntry.Digest"/> says: the typed errors, whole.</summary>
     public ResultDigest? Digest { get; init; }
 
@@ -176,6 +206,12 @@ public sealed record LedgerLine(
 
     /// <summary>What each start of the leg's command on its host that failed before anything ran said, as <see cref="LegEntry.Retried"/> says.</summary>
     public IReadOnlyList<string> Retried { get; init; } = [];
+
+    /// <summary>Each try the leg's work made of an ssh host lost under it, as <see cref="LegEntry.Outages"/> says.</summary>
+    public IReadOnlyList<Hosts.HostOutage> Outages { get; init; } = [];
+
+    /// <summary>Where this machine kept <see cref="Outages"/>, as <see cref="LegEntry.OutagesRecord"/> says.</summary>
+    public string? OutagesRecord { get; init; }
 
     /// <summary>
     /// The project whose tests the leg counted, as the test that reached its runner recorded it;
@@ -215,10 +251,16 @@ public sealed class LedgerReport
     /// <summary>Tells each text as it was written: a document read on the machine that wrote it.</summary>
     private static readonly Func<string, string> AsWritten = text => text;
 
-    private LedgerReport(IReadOnlyList<LedgerLine> lines, IReadOnlyList<(string Leg, SetUps.SetUpFact SetUp)> lineless)
+    private LedgerReport(
+        IReadOnlyList<LedgerLine> lines,
+        IReadOnlyList<(string Leg, SetUps.SetUpFact SetUp)> lineless,
+        IReadOnlyList<(string Leg, string Record)> outageRecords,
+        IReadOnlyList<LegCopy> copies)
     {
         Lines = lines;
         Lineless = lineless;
+        OutageRecords = outageRecords;
+        Copies = copies;
         Verdict = Verdicts.Worst(lines.Select(line => line.Verdict));
     }
 
@@ -227,6 +269,18 @@ public sealed class LedgerReport
 
     /// <summary>One row per leg, in the order the legs were recorded.</summary>
     public IReadOnlyList<LedgerLine> Lines { get; }
+
+    /// <summary>
+    /// Where each leg's tries of a lost host were kept as they were made (<see cref="LegRecords.Outages"/>) - one with a line,
+    /// or one stopped with none - in the order the first of each was kept: told in the text and the data however the run ended.
+    /// </summary>
+    public IReadOnlyList<(string Leg, string Record)> OutageRecords { get; }
+
+    /// <summary>
+    /// Each leg the run placed and the place it works in - for a leg a host runs, which tree syncs to which of its copies -
+    /// as the run said them before anything synced (<see cref="LegLedger.Copies"/>); none where no leg reached a host.
+    /// </summary>
+    public IReadOnlyList<LegCopy> Copies { get; }
 
     /// <summary>
     /// The verdict that decides the run: the most fundamental one any leg reached. A leg whose
@@ -257,11 +311,14 @@ public sealed class LedgerReport
     {
         ArgumentNullException.ThrowIfNull(unfinished);
 
-        // A failure's own code where anything failed; otherwise incomplete wherever a leg reached no verdict of its own,
-        // read from the same rows the summary names them from. A leg still running when the run stopped has no row, and
-        // reached none either.
+        // A failure's own code where anything failed - of the lines of the verdict ranked first, the highest code among
+        // them, each line's the code it carries where its verdict alone does not say it (LedgerLine.ExitCode), by the one
+        // rule of a removal that leaves copies (Verdicts.OfARemoval), so a clean whose hosts' copies a refusal left ends in
+        // 13 and never in the failed verdict's 20, and lines that carry none end in their verdict's code; otherwise
+        // incomplete wherever a leg reached no verdict of its own, read from the same rows the summary names them from. A
+        // leg still running when the run stopped has no row, and reached none either.
         return cancelled ? HarnessExit.Cancelled
-            : !Passed ? Verdicts.ExitCodeFor(Verdict)
+            : !Passed ? Verdicts.OfARemoval([.. Lines.Select(line => (line.Verdict, line.ExitCode ?? Verdicts.ExitCodeFor(line.Verdict)))], interrupted: false).ExitCode!.Value
             : Complete && unfinished.Count == 0 ? HarnessExit.Success
             : HarnessExit.Incomplete;
     }
@@ -326,8 +383,7 @@ public sealed class LedgerReport
                 .ToList();
 
             // What a leg left running is said whatever the verdicts: it runs on after the run, failed or not.
-            return string.Join(
-                "; ",
+            return ReportText.Apart(
                 [
                     $"{Verdicts.Display(Verdict)}: {worst} of {ReportText.Counted(Lines.Count, "leg")}",
                     .. others.Count == 0 ? Array.Empty<string>() : [string.Join(", ", others)],
@@ -355,7 +411,7 @@ public sealed class LedgerReport
             .. LeftRunningSaid,
         ];
 
-        return $"{Reported} of {ReportText.Counted(Lines.Count, "leg")} passed; {string.Join("; ", unreported)}";
+        return $"{Reported} of {ReportText.Counted(Lines.Count, "leg")} passed; {ReportText.Apart(unreported)}";
     }
 
     /// <summary>Each set-up a leg brought up and did not bring down, as the run's last line says it, and how to.</summary>
@@ -391,7 +447,7 @@ public sealed class LedgerReport
     /// legs ran and two failed report as incomplete — which reads as a run that did not finish,
     /// when it finished and found bugs. A set-up left up is a change begun and not finished, whatever
     /// the verdicts: what it started may still run, and bringing it down finishes it. Interruption is not visible from the rows at all, so the
-    /// caller that can see it supplies it to <see cref="ExitCodeGiven"/> and <see cref="ToJson(bool, IReadOnlyList{string}, string, Func{string, string}, RunId, string)"/>.
+    /// caller that can see it supplies it to <see cref="ExitCodeGiven"/> and <see cref="ToJson(bool, IReadOnlyList{string}, string, Func{string, string}, RunId, string, int?)"/>.
     /// </remarks>
     public bool Complete => WithoutVerdict.Count == 0 && LeftRunning.Count == 0;
 
@@ -413,7 +469,7 @@ public sealed class LedgerReport
     {
         ArgumentNullException.ThrowIfNull(digestOf);
 
-        return new LedgerReport([.. Lines.Select(line => line with { Digest = digestOf(line) })], Lineless);
+        return new LedgerReport([.. Lines.Select(line => line with { Digest = digestOf(line) })], Lineless, OutageRecords, Copies);
     }
 
     /// <summary>
@@ -424,10 +480,17 @@ public sealed class LedgerReport
     /// <param name="entries">Each leg's line.</param>
     /// <param name="durationWarningFactor">The factor; zero or less disables the mark.</param>
     /// <param name="lineless">What each leg stopped with no line did with its set-ups; none where none was.</param>
+    /// <param name="outageRecords">
+    /// Where each leg's tries of a lost host were kept, with a line or not, a leg once (<see cref="LegOutageRecords"/>); none
+    /// where none were. Taken as they stand now.
+    /// </param>
+    /// <param name="copies">Each leg placed and the place it works in, where a leg reached a host; none where none did.</param>
     public static LedgerReport From(
         IReadOnlyList<LegEntry> entries,
         double durationWarningFactor,
-        IReadOnlyList<(string Leg, SetUps.SetUpFact SetUp)>? lineless = null)
+        IReadOnlyList<(string Leg, SetUps.SetUpFact SetUp)>? lineless = null,
+        LegOutageRecords? outageRecords = null,
+        IReadOnlyList<LegCopy>? copies = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
@@ -450,7 +513,7 @@ public sealed class LedgerReport
                     entry.Leg,
                     entry.Verdict,
                     entry.Duration,
-                    Detail(entry),
+                    DetailOf(entry),
                     notes.Count > 0,
                     notes,
                     entry.CommandTime,
@@ -460,15 +523,18 @@ public sealed class LedgerReport
                 {
                     RunDirectory = entry.RunDirectory,
                     HostRunId = entry.HostRunId,
+                    ExitCode = Verdicts.CodeCarried(entry.Verdict, entry.ExitCode),
                     Records = entry.Records,
                     Logs = entry.Logs ?? [],
                     LogBroughtBack = entry.LogBroughtBack,
+                    HostLedger = entry.HostLedger,
                     Phases = entry.Phases,
                     SkippedSteps = entry.SkippedSteps,
                     RanSteps = entry.RanSteps,
                     ManualSteps = entry.ManualSteps,
                     UnselectedSteps = entry.UnselectedSteps,
                     Named = entry.Named,
+                    Lacks = entry.Lacks,
                     LogTail = entry.LogTail,
                     TailPhase = entry.TailPhase,
                     Compilers = entry.Compilers,
@@ -483,6 +549,9 @@ public sealed class LedgerReport
                     Affected = entry.Affected,
                     Red = entry.Red,
                     Again = entry.Again,
+                    Asked = entry.Asked,
+                    Reported = entry.Reported,
+                    Listed = entry.Listed,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
                     Proofs = entry.Proofs,
@@ -490,13 +559,17 @@ public sealed class LedgerReport
                     PendingSweep = entry.PendingSweep,
                     Controls = entry.Controls,
                     Retried = entry.Retried,
+                    Outages = entry.Outages,
+                    OutagesRecord = entry.OutagesRecord,
                     Project = entry.Project,
                     TestSet = entry.TestSet,
                     TestCountNote = counts.GetValueOrDefault(entry.Leg),
                 };
             }),
         ],
-        lineless ?? []);
+        lineless ?? [],
+        [.. outageRecords?.Kept ?? []],
+        copies ?? []);
     }
 
     /// <summary>
@@ -564,7 +637,7 @@ public sealed class LedgerReport
             line.Leg,
             Verdicts.Display(line.Verdict),
             FormatDuration(line.Duration),
-            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried, line.Shards, line.Affected),
+            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried, line.Shards, line.Affected, line.Outages, line.OutagesRecord),
             leg,
             verdict,
             duration)));
@@ -583,18 +656,31 @@ public sealed class LedgerReport
     }
 
     /// <summary>
-    /// The first error of each red leg that holds one, as a block below the table: one line a leg, under its verdict -
-    /// the place a reader starts, before the units, the tails or any log. Nothing where the leg digested nothing, for
-    /// a verdict that failed without a tool's saying why is said by its detail alone.
+    /// What each leg's digest holds, as a block below the table: its first error on the leg's line, under its verdict -
+    /// the place a reader starts, before the units, the tails or any log - then every other item the digest holds, one
+    /// indented line each, none left out, as a model's root lists them (<see cref="ResultDigest.Rows"/>): its id, its
+    /// kind, its one line and the place it stands at where a failure names no file. A digest that holds no error or
+    /// failure says its items under the leg alone. Nothing where the leg digested nothing, for a verdict that failed
+    /// without a tool's saying why is said by its detail alone.
     /// </summary>
     private IReadOnlyList<string> RenderFirstErrors()
     {
         var rows = new List<string>();
 
-        foreach (var line in Lines.Where(line => line.Digest?.FirstSaid() is not null))
+        foreach (var line in Lines.Where(line => line.Digest is not null))
         {
+            var digest = line.Digest!;
+            var first = digest.FirstSaid();
+            var items = digest.Rows(_ => true).Select(row => $"  {row.Id} {row.Kind}: {row.Said}{(row.At is { } at ? $" (at {at})" : string.Empty)}").ToList();
+
+            if (first is null && items.Count == 0)
+            {
+                continue;
+            }
+
             rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: first error: {line.Digest!.FirstSaid()}");
+            rows.Add(first is null ? $"{line.Leg}: what its digest holds:" : $"{line.Leg}: first error: {first}");
+            rows.AddRange(items);
         }
 
         return rows;
@@ -643,22 +729,34 @@ public sealed class LedgerReport
     }
 
     /// <summary>
-    /// Of each leg whose red tests were run again, how each came out, as a block below the table: how many under the leg,
-    /// then each test by its name, with the unit that held it where one did, and what it came to - every one, however many
-    /// (<see cref="LegEntry.Again"/>).
+    /// Of each leg whose red tests were run again, or that ran tests named to run, how each came out, as a block below the
+    /// table: how many under the leg, then each test by its name, with the unit that held it where one did, and what it came
+    /// to - every one, however many (<see cref="LegEntry.Again"/>, <see cref="LegEntry.Asked"/>).
     /// </summary>
     private IReadOnlyList<string> RenderAgain()
     {
         var rows = new List<string>();
 
-        foreach (var line in Lines.Where(line => line.Again is not null))
+        foreach (var line in Lines)
         {
-            rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: {ReportText.Counted(line.Again!.Count, "red test")} run again");
-            rows.AddRange(line.Again.Select(test => $"  {test.Name}{(test.Unit is { } unit ? $" (unit '{unit}')" : string.Empty)}: {test.Came}"));
+            Block(line.Leg, line.Again, "red test", "run again");
+            Block(line.Leg, line.Asked, "test", "named to run");
         }
 
         return rows;
+
+        // One block of a leg's tests, each as it came out, where the line holds them.
+        void Block(string leg, IReadOnlyList<Testing.Affected.LegAgainTest>? tests, string noun, string said)
+        {
+            if (tests is null)
+            {
+                return;
+            }
+
+            rows.Add(string.Empty);
+            rows.Add($"{leg}: {ReportText.Counted(tests.Count, noun)} {said}");
+            rows.AddRange(tests.Select(test => $"  {test.Name}{(test.Unit is { } unit ? $" (unit '{unit}')" : string.Empty)}: {test.Came}"));
+        }
     }
 
     /// <summary>
@@ -694,8 +792,9 @@ public sealed class LedgerReport
     /// <summary>
     /// What each leg's test invocation kept as failure evidence, as a block below the table: one line a leg, naming the
     /// directory, how many files were kept and their size, and how many were refused over the cap, could not be read, were
-    /// left as links, named nothing or were left uncopied by a stop, and how many directories a walk could not read - the counts a reader needs before opening anything,
-    /// beside the verdict they belong to.
+    /// left as links, named nothing or were left uncopied by a stop, how many directories a walk could not read, how
+    /// many paths a pattern met that no pattern reads, by why, and how many files left a part-copy that could not be
+    /// removed - the counts a reader needs before opening anything, beside the verdict they belong to.
     /// </summary>
     private IReadOnlyList<string> RenderKeptOnFailure()
     {
@@ -722,6 +821,11 @@ public sealed class LedgerReport
                 said += $", {ReportText.Counted(kept.UnreadableDirectories.Count, "directory")} could not be read";
             }
 
+            foreach (var unnamed in kept.Unnamed.GroupBy(name => name.Cause, StringComparer.Ordinal))
+            {
+                said += $", {ReportText.Counted(unnamed.Count(), "path")} no pattern reads ({unnamed.Key})";
+            }
+
             if (kept.Links.Count > 0)
             {
                 said += $", {ReportText.Counted(kept.Links.Count, "link")} left as links";
@@ -735,6 +839,11 @@ public sealed class LedgerReport
             if (kept.LeftAtStop.Count > 0)
             {
                 said += $", {ReportText.Counted(kept.LeftAtStop.Count, "file")} left uncopied by the stop";
+            }
+
+            if (kept.PartCopiesLeft.Count > 0)
+            {
+                said += $", {ReportText.Counted(kept.PartCopiesLeft.Count, "file")} left a part-copy that could not be removed";
             }
 
             rows.Add(string.Empty);
@@ -865,8 +974,9 @@ public sealed class LedgerReport
     /// The directory this run's verdicts of its mutation arms are recorded in, where it records them; <see langword="null"/>
     /// for a command that records none.
     /// </param>
-    public string ToJson(bool cancelled, IReadOnlyList<string> unfinished, string? runDirectory = null, Func<string, string>? shown = null, RunId? run = null, string? mutationRecord = null)
-        => Json(ExitCodeGiven(cancelled, unfinished), Summarize(cancelled, unfinished), cancelled, unfinished, stopped: false, run, runDirectory, shown ?? AsWritten, mutationRecord);
+    /// <param name="attempt">The attempt of a workflow's step the run is of, which the ledger the step keeps names; <see langword="null"/> of every other run.</param>
+    public string ToJson(bool cancelled, IReadOnlyList<string> unfinished, string? runDirectory = null, Func<string, string>? shown = null, RunId? run = null, string? mutationRecord = null, int? attempt = null)
+        => Json(ExitCodeGiven(cancelled, unfinished), Summarize(cancelled, unfinished), cancelled, unfinished, stopped: false, run, runDirectory, shown ?? AsWritten, mutationRecord, attempt: attempt);
 
     /// <summary>
     /// The ledger as data for a run something other than its legs ended - a refusal of the whole run,
@@ -891,6 +1001,13 @@ public sealed class LedgerReport
     /// The directory this run's verdicts of its mutation arms are recorded in, where it records them; <see langword="null"/>
     /// for a command that records none.
     /// </param>
+    /// <param name="unfinished">The legs the run's interruption left without a line; <see langword="null"/> where none was left.</param>
+    /// <param name="metBesideTheStop">
+    /// The refusal of the run met beside its stop, where a stopped run met one: said apart, with its own code, so the machine that
+    /// dispatched the leg here ends its run on it (<see cref="LedgerDocument.MetBesideTheStop"/>);
+    /// <see langword="null"/> of any other run.
+    /// </param>
+    /// <param name="attempt">The attempt of a workflow's step the run is of, which the ledger the step keeps names; <see langword="null"/> of every other run.</param>
     /// <remarks>
     /// Whatever ended the run, a reader who asked for data is answered with data: the machine that
     /// dispatched a leg reads a host's standard output as this document, and text there - a table, a
@@ -899,11 +1016,31 @@ public sealed class LedgerReport
     /// the run itself: it neither passed nor completed, and reached no verdict of its own. An
     /// interruption is said as one, from the code it ends with, so a script never reads it as red.
     /// </remarks>
-    public string ToJson(int exitCode, string stoppedBecause, string? runDirectory = null, Func<string, string>? shown = null, RunId? run = null, string? mutationRecord = null)
+    public string ToJson(
+        int exitCode,
+        string stoppedBecause,
+        string? runDirectory = null,
+        Func<string, string>? shown = null,
+        RunId? run = null,
+        string? mutationRecord = null,
+        IReadOnlyList<string>? unfinished = null,
+        HarnessException? metBesideTheStop = null,
+        int? attempt = null)
     {
         ArgumentNullException.ThrowIfNull(stoppedBecause);
 
-        return Json(exitCode, stoppedBecause, cancelled: exitCode == HarnessExit.Cancelled, [], stopped: true, run, runDirectory, shown ?? AsWritten, mutationRecord);
+        return Json(
+            exitCode,
+            stoppedBecause,
+            cancelled: exitCode == HarnessExit.Cancelled,
+            unfinished ?? [],
+            stopped: true,
+            run,
+            runDirectory,
+            shown ?? AsWritten,
+            mutationRecord,
+            metBesideTheStop,
+            attempt);
     }
 
     /// <summary>
@@ -932,7 +1069,7 @@ public sealed class LedgerReport
     /// last lines a phase printed are that program's own lines, beneath the table as here, and stay as it
     /// printed them.
     /// </remarks>
-    private string Json(int exitCode, string summary, bool cancelled, IReadOnlyList<string> unfinished, bool stopped, RunId? run, string? runDirectory, Func<string, string> show, string? mutationRecord = null) => JsonSerializer.Serialize(
+    private string Json(int exitCode, string summary, bool cancelled, IReadOnlyList<string> unfinished, bool stopped, RunId? run, string? runDirectory, Func<string, string> show, string? mutationRecord = null, HarnessException? metBesideTheStop = null, int? attempt = null) => JsonSerializer.Serialize(
         new
         {
             Verdict = stopped ? null : Verdicts.Display(Verdict),
@@ -950,12 +1087,19 @@ public sealed class LedgerReport
             // than left to work out which tree a run wrote into.
             RunDirectory = runDirectory is null ? null : show(runDirectory),
 
+            // Which attempt of its step a workflow's ledger is of, for the reader that finds it where every attempt keeps its own.
+            Attempt = attempt,
+
             // Where the verdicts of a sweep's arms are kept, for the one command that records them: a
             // caller reading them back needs no rule to work out which tree they were kept in.
             MutationRecord = mutationRecord is null ? null : show(mutationRecord),
             Passed = !stopped && !cancelled && Passed,
             Cancelled = cancelled,
             Unfinished = unfinished,
+
+            // What refused the run beside its stop, in its own code, which the summary says after the stop's words: a machine
+            // that dispatched the leg here reads it by this, never out of the words.
+            MetBesideTheStop = metBesideTheStop is null ? null : new { metBesideTheStop.ExitCode, Said = show(metBesideTheStop.Message) },
 
             // Beside Passed rather than folded into it: a script comparing two runs has to be able
             // to tell "nothing failed" from "nothing failed and everything reported", and those are
@@ -976,11 +1120,23 @@ public sealed class LedgerReport
                     left.SetUp.Detail,
                     Remedy = SetUps.SetUpFact.Remedy(left.SetUp.Name, left.SetUp.Inputs),
                 }),
+
+            // Where each leg's tries of a lost host were kept as they were made - one with a line, or one stopped mid-wait
+            // with none - however the run ended: a caller is told where the records land.
+            OutageRecords = OutageRecords.Count == 0 ? null : OutageRecords.Select(kept => new { kept.Leg, Record = show(kept.Record) }),
+
+            // Which tree each leg's host copy is synced from and where that copy is, said before anything synced: a caller
+            // reads which copy its legs wrote into, and whose. A copy's path is as its setting writes it, never resolved.
+            Copies = Copies.Count == 0 ? null : Copies.Select(copy => new { copy.Leg, copy.Host, Tree = show(copy.Tree), copy.Copy, copy.Said }),
             Legs = Lines.Select(line => new
             {
                 line.Leg,
                 Verdict = Verdicts.Display(line.Verdict),
                 Failure = Verdicts.IsFailure(line.Verdict),
+
+                // Only where the verdict alone does not say the code it was reached in: a host's clean of a leg answers the
+                // machine that dispatched it in this, so that machine's clean ends in the host's code, never one read back.
+                line.ExitCode,
                 DurationSeconds = Seconds(line.Duration),
                 CommandSeconds = Seconds(line.CommandTime),
                 OverheadSeconds = Seconds(line.Overhead),
@@ -1010,6 +1166,9 @@ public sealed class LedgerReport
                 // Only for a leg another host ran whose failing phase's log was brought back: where it is kept here.
                 LogBroughtBack = line.LogBroughtBack is { } brought ? show(brought) : null,
 
+                // Only for a leg another host ran: where this machine keeps the line that host answered, in this run's records.
+                HostLedger = line.HostLedger is { } kept ? show(kept) : null,
+
                 // Each phase the leg ran, with its own time - what a reader of the leg's run, the one that keeps a step's
                 // ledger among them, reads back of how long each phase took, and whether the clock stepped across it.
                 Phases = line.Phases.Count > 0
@@ -1028,6 +1187,9 @@ public sealed class LedgerReport
 
                 // Only where the detail stands for a list: every item of it, whole, where the line names those that fit.
                 Named = line.Named.Count > 0 ? line.Named : null,
+
+                // Only for a leg whose build is unwitnessed for one of the three: what it lacks, for whoever acts on it.
+                Unwitnessed = line is { Verdict: LegVerdict.Unwitnessed, Lacks: { } lacks } ? BuildLack.Word(lacks) : null,
 
                 // Only for a leg that has one: a phase of its own did not pass.
                 LogTail = line.LogTail.Count > 0 ? line.LogTail : null,
@@ -1071,9 +1233,10 @@ public sealed class LedgerReport
                 KeptOutputs = line.KeptOutputs.Count > 0 ? line.KeptOutputs : null,
 
                 // Only where the leg's test invocation did not pass and named paths to keep: where the evidence is, how
-                // much was kept, and each file by name - kept, refused over the cap, unreadable, a directory unread, a link left as one, a
-                // path that named nothing, or a file a stop left uncopied. A host's directory is spelled as that host
-                // spells it, as its records are.
+                // much was kept, and each file by name - kept, refused over the cap, unreadable, a directory unread, a path no
+                // pattern reads with why, a link left as one, a
+                // path that named nothing, a file a stop left uncopied, or one whose part-copy could not be removed. A host's
+                // directory is spelled as that host spells it, as its records are.
                 KeptOnFailure = line.KeptOnFailure is { } keptEvidence ? new
                 {
                     Directory = show(keptEvidence.Directory),
@@ -1083,9 +1246,11 @@ public sealed class LedgerReport
                     keptEvidence.RefusedOverCap,
                     keptEvidence.Unreadable,
                     keptEvidence.UnreadableDirectories,
+                    keptEvidence.Unnamed,
                     keptEvidence.Links,
                     keptEvidence.NamedNothing,
                     keptEvidence.LeftAtStop,
+                    keptEvidence.PartCopiesLeft,
                 } : null,
 
                 // Only where the leg's build was failed by its own tool: each unit it failed to build, by its source where the
@@ -1157,8 +1322,19 @@ public sealed class LedgerReport
                     }
                     : null,
 
-                // Of a run again of its red tests, how each came out, in the order they were asked.
+                // Of a run again of its red tests, how each came out, in the order they were asked; and of tests named to run
+                // that ran, how each name came out, in the order named.
                 line.Again,
+                line.Asked,
+
+                // Only where its tests ran under a filter given their runner as written, or ran a choice - a work item's
+                // changes', or units given by name (LegEntry.Reported): every test its reports named, each once, those no
+                // report said ran apart where any is, and why they may not be every test that filter or choice selected,
+                // shown as every other text is: the record itself, whole, which its reader reads back.
+                Reported = line.Reported?.Through(show),
+
+                // Where a call asked for its listing, each unit its runner listed, with the names its tests are listed by.
+                line.Listed,
 
                 // Where the leg worked: its path alone for a leg in its tree, and for a copy the tree it is a copy of and the
                 // reading it holds, where that is known - this run's, or what a run on what is staged found there.
@@ -1179,7 +1355,7 @@ public sealed class LedgerReport
 
                 // Only for a leg prove-affected-tests proved: each arm, what it came to, the units its change selected of
                 // those listed, the tests it reddened, each it missed with what the graph knows of it and what the change
-                // reached, the time of both runs, and where its records are.
+                // reached, the hand-off notes that widened its selection, the time of both runs, and where its records are.
                 Proofs = line.Proofs.Count > 0 ? line.Proofs.Select(proof => ProofDocument(proof, show)) : null,
 
                 // Only for a leg check-mutations --pending swept: how many of its arms held a passed, and how many it swept.
@@ -1190,6 +1366,9 @@ public sealed class LedgerReport
 
                 // Only for a leg whose host's DssHarness failed as it started and was started once more: what each such start said.
                 Retried = line.Retried.Count > 0 ? line.Retried.Select(show) : null,
+
+                // Only for a leg whose work lost an ssh host: each try made, in the shape its file of tries keeps it.
+                Outages = line.Outages.Count > 0 ? line.Outages.Select(outage => OutageDocument(outage, show)) : null,
                 Timings = line.Timings.Select(timing => new
                 {
                     timing.Phase,
@@ -1202,8 +1381,8 @@ public sealed class LedgerReport
 
     /// <summary>
     /// An arm's proof as data: what it came to and why, the units selected of those listed, the tests it reddened, each it
-    /// missed and what the change reached, the time of both runs and where its records are - each text of the harness's
-    /// own told as <paramref name="show"/> tells it.
+    /// missed and what the change reached, the hand-off notes that widened its selection, the time of both runs and where its
+    /// records are - each text of the harness's own told as <paramref name="show"/> tells it.
     /// </summary>
     private static object ProofDocument(Mutations.ProofEntry proof, Func<string, string> show)
         => new
@@ -1221,6 +1400,31 @@ public sealed class LedgerReport
             proof.WholeSeconds,
             Records = proof.Records is { } records ? show(records) : null,
         };
+
+    /// <summary>
+    /// A try of a host lost as the record it leaves among its leg's records holds it (<see cref="LegRecords.Outages"/>): the
+    /// very shape it has beneath its leg in the ledger's data, so one reader reads both, on one line.
+    /// </summary>
+    /// <param name="outage">The try.</param>
+    internal static string OutageJson(Hosts.HostOutage outage)
+    {
+        ArgumentNullException.ThrowIfNull(outage);
+
+        return JsonSerializer.Serialize(OutageDocument(outage, AsWritten), ReportJson.LineOptions);
+    }
+
+    /// <summary>
+    /// A try of a host lost as data: its stage, which try, the wait before it, how it lost the host and what it came to -
+    /// how it lost the host told as <paramref name="show"/> tells it.
+    /// </summary>
+    private static object OutageDocument(Hosts.HostOutage outage, Func<string, string> show) => new
+    {
+        outage.Stage,
+        outage.Try,
+        outage.WaitedSeconds,
+        Cause = outage.Cause is { } cause ? show(cause) : null,
+        outage.Came,
+    };
 
     /// <summary>
     /// A control's line as data: what it came to and why, the cases it reddened, where its records are, and what ctest
@@ -1247,6 +1451,24 @@ public sealed class LedgerReport
             }
             : null,
     };
+
+    /// <summary>
+    /// A leg's line as the run's own record holds it (<see cref="RunLog"/>): the very shape it has in the ledger's data, each
+    /// path and line as this machine spells it, so one reader reads both (<see cref="LedgerDocument.ReadLeg"/>).
+    /// </summary>
+    /// <param name="entry">The leg's line.</param>
+    internal static JsonObject LegDocument(LegEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        // Taken out of the ledger of the one leg, whose one writer says a line's shape; detached, so it is written alone.
+        var legs = JsonDepth.ParseNode(From([entry], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []))!["legs"]!.AsArray();
+        var line = legs[0]!.AsObject();
+
+        legs.RemoveAt(0);
+
+        return line;
+    }
 
     /// <summary>
     /// An arm's line as the record it leaves among its records holds it: the very shape it has beneath its leg in the
@@ -1432,7 +1654,7 @@ public sealed class LedgerReport
     /// explanation appeared twice, concatenated, in the one column a reader actually looks at.
     /// </para>
     /// </remarks>
-    private static string Detail(LegEntry entry)
+    internal static string DetailOf(LegEntry entry)
         => entry.Detail.Length == 0 && entry.TestCount is { } count
             ? $"{count} test{(count == 1 ? string.Empty : "s")}"
             : entry.Detail;
@@ -1454,6 +1676,8 @@ public sealed class LedgerReport
     /// <param name="retried">What each start of its command on its host that failed before anything ran said, if any did.</param>
     /// <param name="shards">The shards its tests were split into, if they were.</param>
     /// <param name="affected">What a work item's changes chose of its tests, if it was given their ask.</param>
+    /// <param name="outages">Each try its work made of an ssh host lost under it, if any was lost.</param>
+    /// <param name="outagesRecord">Where this machine kept those tries, if it kept them.</param>
     /// <remarks>
     /// Composed here, from fields that travel beside the detail rather than inside it, so a ledger a
     /// host reported and this machine reports again names each once.
@@ -1470,7 +1694,9 @@ public sealed class LedgerReport
         Build.FailedUnits? failedUnits = null,
         IReadOnlyList<string>? retried = null,
         Testing.Shards.LegShards? shards = null,
-        Testing.Affected.AffectedLeg? affected = null)
+        Testing.Affected.AffectedLeg? affected = null,
+        IReadOnlyList<Hosts.HostOutage>? outages = null,
+        string? outagesRecord = null)
     {
         var parts = new List<string>();
 
@@ -1531,15 +1757,21 @@ public sealed class LedgerReport
         // that happened, and a reader seeing it twice knows the host's tool is not settled.
         if (retried is { Count: > 0 })
         {
-            parts.Add($"retried {(retried.Count == 1 ? "once" : $"{retried.Count} times")}: " + string.Join("; ", retried));
+            parts.Add(HostRestarts.Retried(retried));
+        }
+
+        // Whatever the leg reached: a host lost under its work and taken up again is told, and where every try is kept.
+        if (Hosts.HostOutages.Describe(outages ?? [], outagesRecord) is { } lost)
+        {
+            parts.Add(lost);
         }
 
         if (notes.Count > 0)
         {
-            parts.Add("timings suspect: " + string.Join("; ", notes));
+            parts.Add("timings suspect: " + ReportText.Apart(notes));
         }
 
-        return string.Join("; ", parts);
+        return ReportText.Apart(parts);
     }
 
     private static int Width(string heading, IEnumerable<string> values)
@@ -1552,3 +1784,14 @@ public sealed class LedgerReport
     /// <param name="duration">The duration.</param>
     internal static double Seconds(TimeSpan duration) => Math.Round(duration.TotalSeconds, 3);
 }
+
+/// <summary>
+/// One leg a run placed and the place it works in, as the run says it before anything syncs: for a leg a host runs, the tree
+/// synced to that host and the copy there, as the host's copy place says it (<see cref="Sync.HostCopyPlace.Describe"/>).
+/// </summary>
+/// <param name="Leg">The leg.</param>
+/// <param name="Host">The host it runs on, as the command line names it.</param>
+/// <param name="Tree">The tree on this machine its copy is synced from, or the tree it works in where it runs here.</param>
+/// <param name="Copy">The copy it works in on that host, as its setting writes it; the tree itself where it runs here.</param>
+/// <param name="Said">The line that says it, after the leg's name.</param>
+public sealed record LegCopy(string Leg, string Host, string Tree, string Copy, string Said);

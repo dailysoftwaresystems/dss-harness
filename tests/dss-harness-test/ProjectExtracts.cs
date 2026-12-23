@@ -18,7 +18,7 @@ internal static class ProjectExtracts
 
     /// <summary>
     /// Each import of <paramref name="imports"/>, none of which makes a name visible: its line, its form where that is no
-    /// path's, what it names, after <c>from</c> the directory that is looked for in first and then in each above it,
+    /// path's, what it names (<see cref="Target"/>), after <c>from</c> the directory that is looked for in first and then in each above it,
     /// <c>at every level</c> where it is looked for there and in each directory above it, and after <c>|</c> each that
     /// stands in for it.
     /// </summary>
@@ -30,15 +30,17 @@ internal static class ProjectExtracts
         {
             Assert.NotNull(import.Show);
             Assert.Empty(import.Show);
-            Assert.Equal(new ExtractImport(import.Form, import.Target, import.Line) { From = import.From, EveryLevel = import.EveryLevel, Show = import.Show, Fallback = import.Fallback }, import);
+            Assert.Equal(new ExtractImport(import.Form, import.Target, import.Line) { From = import.From, EveryLevel = import.EveryLevel, Show = import.Show, Fallback = import.Fallback, Through = import.Through }, import);
+
+            var target = Target(import.Target, import.Through);
 
             if (import.Fallback)
             {
-                runs[^1] += $" | {import.Target}";
+                runs[^1] += $" | {target}";
             }
             else
             {
-                runs.Add(string.Create(CultureInfo.InvariantCulture, $"{import.Line}: {(import.Form == CodeImportForms.Relative ? "" : $"{import.Form} ")}{import.Target}{(import.From is { } from ? $" from {from}" : "")}{(import.EveryLevel ? " at every level" : "")}"));
+                runs.Add(string.Create(CultureInfo.InvariantCulture, $"{import.Line}: {(import.Form == CodeImportForms.Relative ? "" : $"{import.Form} ")}{target}{(import.From is { } from ? $" from {from}" : "")}{(import.EveryLevel ? " at every level" : "")}"));
             }
         }
 
@@ -46,14 +48,21 @@ internal static class ProjectExtracts
     }
 
     /// <summary>
+    /// What an import names, as a row writes it: <paramref name="named"/>, and after <c>by</c> the lookup where it is the file the
+    /// manifest named says its directory is loaded as (<see cref="ExtractImport.Through"/>), not the one named.
+    /// </summary>
+    public static string Target(string named, string? through) => through is null ? named : $"{named} by {through}";
+
+    /// <summary>
     /// The imports <paramref name="extractor"/> makes of what the file at <paramref name="path"/> itself writes
     /// (<see cref="Imports"/>): all but those of what its tools look for by names of their own, which are its last, and
-    /// the only ones of a file that writes nothing.
+    /// the only ones of a file that writes nothing - and but those it makes for the files of another language
+    /// (<see cref="ExtractImport.Of"/>), which no file it names is.
     /// </summary>
     public static string[] Written(ICodeGraphExtractor extractor, string path, string text)
     {
         var found = extractor.Extract(new CodeFileInput(path, string.Empty)).Imports;
-        var imports = extractor.Extract(new CodeFileInput(path, text)).Imports;
+        var imports = extractor.Extract(new CodeFileInput(path, text)).Imports.Where(import => import.Of is null).ToList();
 
         Assert.Equal(Imports(found), Imports(imports.TakeLast(found.Count)));
 

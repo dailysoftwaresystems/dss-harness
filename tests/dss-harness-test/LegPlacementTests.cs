@@ -4,6 +4,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -365,7 +366,7 @@ public sealed class LegPlacementTests
         const string Below = "no copy of 'qemu-aarch64' there is at least 8.0.0, the minVersion it is declared with: /usr/bin/qemu-aarch64 is 6.2.0";
         var leg = new SelectedLeg("arm", new LegConfig { Os = "linux", Processor = "arm64", Emulator = "qemu-arm64", Config = "debug" });
 
-        LegPlacement Placed(ProgramFound found, List<string>? legs = null, Dictionary<string, string>? env = null, LegWorkload? workload = null)
+        LegPlacement Placed(ProgramFound found, List<string>? legs = null, EnvironmentVariables? env = null, LegWorkload? workload = null)
         {
             var host = Ubuntu with
             {
@@ -385,7 +386,7 @@ public sealed class LegPlacementTests
                         HostOs = "linux",
                         HostProcessor = "x86_64",
                         Processor = "arm64",
-                        Env = env ?? new(StringComparer.OrdinalIgnoreCase),
+                        Env = env ?? new(),
                         Witness = new EmulatorWitness { Command = ["qemu-aarch64", "./witness"], Pattern = "aarch64" },
                     },
                 },
@@ -415,7 +416,7 @@ public sealed class LegPlacementTests
             below.Reason);
         Assert.Equal((LegVerdict.SkippedUnavailable, $"wsl Ubuntu: {Below}"), (unknown.Verdict, unknown.Reason));
         Assert.Equal(HostId.Wsl("Ubuntu"), Placed(ProgramFound.BelowFloor, legs: ["native"]).Host?.Host);
-        Assert.Equal(HostId.Wsl("Ubuntu"), Placed(ProgramFound.BelowFloor, env: new(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/qemu/bin" }).Host?.Host);
+        Assert.Equal(HostId.Wsl("Ubuntu"), Placed(ProgramFound.BelowFloor, env: new() { ["PATH"] = "/opt/qemu/bin" }).Host?.Host);
         Assert.Equal(HostId.Wsl("Ubuntu"), Placed(ProgramFound.BelowFloor, workload: LegWorkload.Copy).Host?.Host);
     }
 
@@ -471,8 +472,8 @@ public sealed class LegPlacementTests
     [Fact]
     public void Render_SaysEachHostsRoom_UnderVerbose_AndAlwaysAsData()
     {
-        var vps = new HostReport { Host = HostId.Ssh("vps"), Os = "linux", Processor = "arm64", Space = new DiskSpace(33L << 30, 48L << 30, "/") };
-        var unmeasured = Windows with { SpaceUnmeasured = "the drive is not ready" };
+        var vps = new HostReport { Host = HostId.Ssh("vps"), Os = "linux", Processor = "arm64", Space = new RoomReading.Measured(new DiskSpace(33L << 30, 48L << 30, "/")) };
+        var unmeasured = Windows with { Space = new RoomReading.Unmeasured("the drive is not ready") };
         var report = new LegsReport([new LegPlacement(Selected("a"), vps, null)], [unmeasured, vps], Named: false);
 
         var quiet = LegsReports.Render(report, json: false);
@@ -488,6 +489,68 @@ public sealed class LegPlacementTests
         Assert.Equal(33L << 30, hosts[1].GetProperty("space").GetProperty("freeBytes").GetInt64());
         Assert.Equal("/", hosts[1].GetProperty("space").GetProperty("filesystem").GetString());
         Assert.Equal("the drive is not ready", hosts[0].GetProperty("spaceUnmeasured").GetString());
+        Assert.False(hosts[0].TryGetProperty("space", out _));
+        Assert.False(hosts[1].TryGetProperty("spaceUnmeasured", out _));
+    }
+
+    /// <summary>
+    /// With -v a WSL distribution's line says the drive of this machine its disk grows on beside its own room - or why that
+    /// drive could not be measured - each read as one reading; as data the drive is always there, the room or why, never
+    /// both.
+    /// </summary>
+    [Fact]
+    public void Render_SaysTheDriveAWslDistributionsDiskGrowsOn_OrWhyItCouldNotBeMeasured()
+    {
+        var unread = new HostReport
+        {
+            Host = HostId.Wsl("Ubuntu"),
+            Os = "linux",
+            Processor = "x86_64",
+            Space = new RoomReading.Measured(new DiskSpace(40L << 30, 48L << 30, "/")),
+            DiskImage = new RoomReading.Unmeasured("WSL names no directory holding its disk"),
+        };
+        var read = unread with { Host = HostId.Wsl("Debian"), DiskImage = new RoomReading.Measured(new DiskSpace(8L << 30, 500L << 30, "C:\\")) };
+        var report = new LegsReport([new LegPlacement(Selected("a"), read, null)], [unread, read], Named: false);
+
+        var verbose = LegsReports.Render(report, json: false, verbose: true);
+
+        Assert.Contains("wsl Ubuntu: 40 GiB free of 48 GiB on '/'; the room on this machine's drive its disk grows on could not be measured: WSL names no directory holding its disk", verbose.Details!);
+        Assert.Contains("wsl Debian: 40 GiB free of 48 GiB on '/'; its disk grows on this machine's 'C:\\', 8 GiB free", verbose.Details!);
+
+        using var document = JsonDocument.Parse(Assert.Single(LegsReports.Render(report, json: true).Data));
+        var hosts = document.RootElement.GetProperty("hosts");
+
+        Assert.Equal("WSL names no directory holding its disk", hosts[0].GetProperty("diskImageUnmeasured").GetString());
+        Assert.False(hosts[0].TryGetProperty("diskImageSpace", out _));
+        Assert.Equal("C:\\", hosts[1].GetProperty("diskImageSpace").GetProperty("filesystem").GetString());
+        Assert.False(hosts[1].TryGetProperty("diskImageUnmeasured", out _));
+    }
+
+    /// <summary>
+    /// The programs a leg starts, each by what its look established, through the one reading of a look that started
+    /// nothing (ProgramLocation.Unstarted): missing - by its name, or as nothing at its path - only where the look found
+    /// none there, a skip for a tool missing; whether one is there could not be established where the look could not be
+    /// made, a skip for a host unavailable; a copy found, or held to a minimum version that is not the leg's, started; and
+    /// one never asked about, a defect of this tool. Red where the placement read a look by its own switch, a look that
+    /// could not be made said missing, or a held copy said not there.
+    /// </summary>
+    [Theory]
+    [InlineData(ProgramFound.Nowhere, "cmake", "'cmake' is not installed there: neither on the PATH nor in any directory searched for programs; install it, or name the directory under toolSearchDirectories", LegVerdict.SkippedToolMissing)]
+    [InlineData(ProgramFound.Nowhere, "/opt/cmake", "nothing is at '/opt/cmake' there; install it at that path, or name the program where it is", LegVerdict.SkippedToolMissing)]
+    [InlineData(ProgramFound.Unreadable, "cmake", "whether 'cmake' is there could not be established: its directory could not be read", LegVerdict.SkippedUnavailable)]
+    [InlineData(ProgramFound.OffPath, "cmake", null, null)]
+    [InlineData(ProgramFound.BelowFloor, "cmake", null, null)]
+    [InlineData(ProgramFound.FloorUnknown, "cmake", null, null)]
+    [InlineData(null, "cmake", "whether 'cmake' is there was never asked, which is a defect in this tool: a host is asked about every program a leg starts", LegVerdict.Poisoned)]
+    public void AProgramALegStarts_IsReadByWhatItsLookEstablished(ProgramFound? found, string program, string? reason, LegVerdict? verdict)
+    {
+        var location = found is { } look
+            ? new ProgramLocation(program, look, look is ProgramFound.Nowhere or ProgramFound.Unreadable ? null : "/usr/bin/cmake", look is ProgramFound.Unreadable ? "its directory could not be read" : null)
+            : null;
+
+        var missing = LegPlacement.MissingPrograms([program], _ => location, "the PATH", _ => null);
+
+        Assert.Equal((reason, verdict), (missing?.Reason, missing?.Verdict));
     }
 
     [Fact]

@@ -12,33 +12,35 @@ namespace DssHarness.Core.Execution;
 /// <param name="TakenUtc">When it claimed the directory, for display.</param>
 /// <param name="ProcessStamp">
 /// What tells that process from another that inherits its id, so a recycled id is not read as a live
-/// owner. Holds no clock, so a clock that steps cannot turn a live owner into a dead one. Left out by
-/// a build before stamps, and where the platform would not say.
+/// owner. Holds no clock, so a clock that steps cannot turn a live owner into a dead one. Left out
+/// where the platform would not say. An owner file holding instead the wall-clock start time a build
+/// before stamps recorded (<c>processStartedUtc</c>) is a shape older than 0.7.2, never read: refused
+/// as any member this build does not declare is.
 /// </param>
 public sealed record LogOwner(
     string Machine,
     int ProcessId,
     string RunId,
     DateTimeOffset TakenUtc,
-    string? ProcessStamp = null)
+    string? ProcessStamp = null) : IRecordedProcess
 {
     /// <summary>
-    /// The wall-clock start time a build before this one recorded here, kept only so such a file is
-    /// still readable. Nothing decides anything from it: it is exactly the value that moves when the
-    /// clock steps, which is why it stopped being what identifies a process.
+    /// The system it runs on (<see cref="IProcessIdentity.CurrentSystem"/>), which tells whether this system's process table
+    /// can say it still runs where Windows and its WSL - one name, two systems - both read the record. Kept beside the owner
+    /// file, never in it (<see cref="RecordedSystems"/>), which a build before this one reads strictly; untold where the file
+    /// beside it names none - an owner a build before systems were recorded wrote, told by its machine's name.
     /// </summary>
-    /// <remarks>
-    /// Declared rather than skipped so that every other unknown member can be refused, as this tool
-    /// refuses one everywhere else it reads JSON. Never written back: an entry rewritten by this
-    /// build carries a stamp instead.
-    /// </remarks>
-    [JsonPropertyName("processStartedUtc")]
-    public DateTimeOffset? LegacyStartedUtc { get; init; }
+    [JsonIgnore]
+    public string? System { get; init; }
 
     /// <summary>The owner as a refusal names it, said to be another machine's where it is, never naming that machine.</summary>
     /// <param name="identity">This process, which tells this machine from another.</param>
-    public string Describe(IProcessIdentity identity)
-        => identity.Describe(Machine, ProcessId, RunId, TakenUtc) + ProcessHolders.OlderBuildNote(ProcessStamp);
+    /// <param name="wayOut">
+    /// The way out the asking command has (<see cref="DirectoryClaims.WayOutOf"/>), where an owner recorded with no stamp cannot be
+    /// told from a reused id.
+    /// </param>
+    public string Describe(IProcessIdentity identity, WayOut wayOut)
+        => identity.Describe(Machine, ProcessId, RunId, TakenUtc, System) + ProcessHolders.UnstampedNote(ProcessStamp, wayOut);
 }
 
 /// <summary>
@@ -108,22 +110,27 @@ public sealed class LogOwnership(IFileSystem fileSystem, IHarnessOutput output, 
     /// <param name="logDirectory">The directory this run writes its logs to.</param>
     /// <param name="runId">The run claiming it.</param>
     /// <param name="force">
-    /// Whether to take a path a live owner still holds, which <c>--force-lock</c> asks for. The only
-    /// way out of an owner that cannot be reclaimed: without it the file has to be deleted by hand.
+    /// What the asking command's <c>--force-lock</c> takes, nothing where it has none: given, a path whose owner, live or
+    /// not, had it as the command began; a refusal names that option only to a command that has it, and the owner file to remove to every other
+    /// (<see cref="DirectoryClaims.WayOutOf"/>).
     /// </param>
     /// <param name="cancellationToken">Stops the attempt.</param>
     public Task<LogClaim> ClaimAsync(
         string logDirectory,
         RunId runId,
-        bool force = false,
+        LockForcing? force = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(logDirectory);
         ArgumentNullException.ThrowIfNull(runId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return Task.FromResult(_claims.Claim(logDirectory, runId, force));
+        return Task.FromResult(_claims.Claim(logDirectory, runId, force ?? LockForcing.Unoffered));
     }
+
+    /// <summary>Who owns <paramref name="logDirectory"/> now (<see cref="DirectoryClaims.Stood"/>).</summary>
+    /// <param name="logDirectory">The directory a run writes its logs to.</param>
+    internal IEnumerable<(string File, LogOwner Owner)> Stood(string logDirectory) => _claims.Stood(logDirectory);
 
     /// <summary>
     /// Gives up <paramref name="logDirectory"/>, and only when this run owns it. A release that did
@@ -157,8 +164,9 @@ public sealed class LogOwnership(IFileSystem fileSystem, IHarnessOutput output, 
     /// <remarks>
     /// Only a claim this machine can judge is released: one recorded on another machine stands, as it does beside a run
     /// claiming its own directory. One this build cannot read - a newer build's, a run's still going among them, or one
-    /// its machine stopped while it was being written - or cannot reach in the window is left as it is, and said: unsaid,
-    /// a run whose machine left its record unreadable would never be said, nor its record removed. No failure expected
+    /// its machine stopped while it was being written - or whose mutex could not be opened is left as it is, and said:
+    /// unsaid, a run whose machine left its record unreadable would never be said, nor its record removed. Another process's
+    /// change of one is waited for as long as that process holds it (<see cref="MachineWideFile.Window"/>). No failure expected
     /// here fails the run that found them: a directory that cannot be listed is said, and nothing in it is released.
     /// </remarks>
     public IReadOnlyList<LogOwner> ReleaseAbandoned(string logDirectory) => _claims.ReleaseAbandonedBeside(logDirectory);

@@ -19,8 +19,11 @@ public sealed class AgentRunnerSpendTests
     {
         public List<(string Provider, string? Key, string Model, decimal Cost)> Lines { get; } = [];
 
-        public void Record(string provider, string? key, string model, decimal cost)
-            => Lines.Add((provider, key, model, cost));
+        public string? Record(string provider, string? key, string model, decimal cost)
+        {
+            Lines.Add((provider, key, model, cost));
+            return null;
+        }
     }
 
     /// <summary>A client that works whatever its script says, remembering the run it was given.</summary>
@@ -67,7 +70,9 @@ public sealed class AgentRunnerSpendTests
             throw new InvalidOperationException($"'{request.FileName}' was started, and no program may be");
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>One entry of the order, priced, so the engine can count what it used, signing in with its key's value <c>sk-</c> and the key's name.</summary>
@@ -210,6 +215,130 @@ public sealed class AgentRunnerSpendTests
     }
 
     /// <summary>
+    /// What a launch that raised had spent until then is booked to the key that spent it, by the rule of every other launch -
+    /// the run stopped, or a refusal met on its way - and the run still raises what the launch raised, as it came. Red where
+    /// the walk's way out of a raise books nothing (AgentRunner.SpentAsItRaisedAsync), for the next step's choice would count
+    /// the key as spent less than it is.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALaunchThatRaised_BooksWhatItHadSpentToItsKey_AndTheRunRaisesItAsItCame(bool stopped)
+    {
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var spent = new Spent();
+        Exception raised = stopped
+            ? new OperationCanceledException(stop.Token)
+            : new DssHarness.Core.Results.HarnessException(DssHarness.Core.Results.HarnessExit.Refused, "the place is shut");
+        var raising = Raising(raised, stopped ? stop : null);
+        var runner = new AgentRunner([raising], new HarnessFactory().FileSystem, Elevation.User, TimeProvider.System);
+
+        var met = await Record.ExceptionAsync(() => runner.RunAsync(Step([Entry(client: "one")], spent, temp), events: null, stop.Token));
+
+        Assert.Same(raised, met);
+        Assert.Equal([("anthropic", "WORK_KEY", "claude-opus-5-5", 0.02m)], spent.Lines);
+    }
+
+    /// <summary>
+    /// What a launch that raised had spent and cannot be recorded is said as any other launch's is, and the run still raises
+    /// what the launch raised, as it came; a place no look can tell, met as it is recorded, is raised beside it, neither
+    /// hiding the other. Red where what the recording met takes the place of what the launch raised, and where it is dropped
+    /// (AgentRunner.SpentAsItRaisedAsync).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatARaisingLaunchSpent_ThatCannotBeRecorded_NeverTakesThePlaceOfWhatItRaised(bool untold)
+    {
+        using var temp = new TempDirectory();
+        var raised = new InvalidOperationException("the sync broke");
+        var place = new DssHarness.Core.FileSystem.UntoldPathException(temp.Combine("shut", "x"), temp.Combine("shut"), "is shut");
+        var runner = new AgentRunner([Raising(raised, stop: null)], new HarnessFactory().FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new List<AgentEvent>();
+
+        var met = await Record.ExceptionAsync(() => runner.RunAsync(
+            Step([Entry(client: "one")], new Spent(), temp) with { Spend = untold ? new Unwritable(place) : new Unwritable() },
+            new Collecting(seen),
+            Token));
+
+        string[] said = untold ? [] : [$"What WORK_KEY spent on 'claude-opus-5-5' could not be recorded for the balancing of keys: {Unwritable.Why}."];
+
+        Assert.Equal(said, seen.OfType<Notice>().Select(notice => notice.Text));
+
+        if (untold)
+        {
+            Assert.Equal(new DssHarness.Core.Results.KnownCauses.EndBeside(raised, place), DssHarness.Core.Results.KnownCauses.KeptBeside(met!));
+        }
+        else
+        {
+            Assert.Same(raised, met);
+        }
+    }
+
+    /// <summary>
+    /// What a launch that raised as the run was stopped had spent and cannot be recorded is still said, once there is room
+    /// for it: the pump's room filled behind a record that holds its first event, the notice waits for room however the run
+    /// stopped, and the run raises what the launch raised, as it came. Red where the notice is posted as a producer's event
+    /// is, refused in the stop (AgentRunner.SpentAsync, AgentEventPump.PostOwnAsync).
+    /// </summary>
+    [Fact]
+    public async Task WhatAStoppedRaisingLaunchSpent_ThatCannotBeRecorded_IsSaid_ThoughThePumpWasFull()
+    {
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var gate = new ManualResetEventSlim();
+        var raised = new InvalidOperationException("the sync broke");
+        var filling = new Scripted("one")
+        {
+            Script = async (run, events, _) =>
+            {
+                // The record holds the first, so the room is whole for what follows: filled, and the run stopped.
+                await events.EmitAsync(new Notice("held"));
+
+                for (var count = 0; count < AgentEventPump.Capacity; count++)
+                {
+                    await events.EmitAsync(new Notice("filling"));
+                }
+
+                await stop.CancelAsync();
+                run.Raised!(new AgentRunResult(AgentRunStatus.Failed, Usage: Used(100, 50)));
+
+                throw raised;
+            },
+        };
+        var runner = new AgentRunner([filling], new HarnessFactory().FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new List<AgentEvent>();
+
+        // The record lets the held event go as the spend is recorded and fails, the notice about to be posted.
+        var met = await Record.ExceptionAsync(() => runner.RunAsync(
+            Step([Entry(client: "one")], new Spent(), temp) with { Spend = new Unwritable(meeting: gate.Set) },
+            new HeldAt("held", gate, seen),
+            stop.Token));
+
+        Assert.Same(raised, met);
+        Assert.Equal(
+            ["held", .. Enumerable.Repeat("filling", AgentEventPump.Capacity), $"What WORK_KEY spent on 'claude-opus-5-5' could not be recorded for the balancing of keys: {Unwritable.Why}."],
+            seen.OfType<Notice>().Select(notice => notice.Text));
+    }
+
+    /// <summary>
+    /// A client named <c>one</c> that raises <paramref name="raised"/> having said what its launch used - two cents of
+    /// <c>WORK_KEY</c>'s - once <paramref name="stop"/>, where there is one, has stopped the run.
+    /// </summary>
+    private static Scripted Raising(Exception raised, CancellationTokenSource? stop)
+        => new("one")
+        {
+            Script = async (run, _, _) =>
+            {
+                await (stop?.CancelAsync() ?? Task.CompletedTask);
+                run.Raised!(new AgentRunResult(AgentRunStatus.Failed, Usage: Used(100, 50)));
+
+                throw raised;
+            },
+        };
+
+    /// <summary>
     /// The run's requests go through the lane of its provider and key: the lane held while the client works - a second
     /// request of it waits - and freed when the run is done, and a 429's cool-down holding every later request of the
     /// lane until the provider said the limit lifts.
@@ -240,7 +369,7 @@ public sealed class AgentRunnerSpendTests
             Script = async (_, _, _) =>
             {
                 started.SetResult();
-                await working.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+                await working.Task.WaitAsync(TestBound.Hang, Token);
                 return new AgentRunResult(AgentRunStatus.Completed, FinalText: "done", Usage: Used(100, 50));
             },
         };
@@ -251,7 +380,7 @@ public sealed class AgentRunnerSpendTests
         // The lane is held while the client works - a client that does not pace its own requests is held in it for the
         // whole run - so a second request of the same provider and key waits for the run to be done. The lane is the
         // key's own: the entry's credential holds the value, and the runner hashes the value, never the name.
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        await started.Task.WaitAsync(TestBound.Hang, Token);
         var second = lane.EnterAsync(inputTokens: 0, Token);
 
         await Assert.ThrowsAsync<TimeoutException>(() => second.WaitAsync(TimeSpan.FromMilliseconds(200), Token));
@@ -261,7 +390,7 @@ public sealed class AgentRunnerSpendTests
         _ = await run;
 
         // The lane is freed when the run is done: the second request is let in.
-        await second.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        await second.WaitAsync(TestBound.Hang, Token);
         second.Dispose();
     }
 
@@ -443,7 +572,31 @@ public sealed class AgentRunnerSpendTests
 
         Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
         Assert.Equal(
-            $"What WORK_KEY spent on 'claude-opus-5-5' could not be recorded for the balancing of keys: {Unwritable.Why}",
+            $"What WORK_KEY spent on 'claude-opus-5-5' could not be recorded for the balancing of keys: {Unwritable.Why}.",
+            Assert.Single(seen.OfType<Notice>()).Text);
+    }
+
+    /// <summary>
+    /// A spend recorded whose record could not drop, after the line, what it no longer reads is said as a notice of its own -
+    /// the line kept, the upkeep's failure in its own words - and the step ends as it ended. Red where the upkeep's failure
+    /// goes unsaid.
+    /// </summary>
+    [Fact]
+    public async Task ASpendRecordedWhoseRecordCouldNotDropWhatItNoLongerReads_IsSaidApartFromTheLine()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var done = new Scripted("one") { Script = (_, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Completed, FinalText: "done", Usage: Used(100, 50))) };
+        var runner = new AgentRunner([done], harness.FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new List<AgentEvent>();
+        var upkept = new Upkept();
+
+        var result = await runner.RunAsync(Step([Entry(client: "one")], new Spent(), temp) with { Spend = upkept }, new Collecting(seen), Token);
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal(["WORK_KEY"], upkept.Keys);
+        Assert.Equal(
+            $"What WORK_KEY spent on 'claude-opus-5-5' was recorded for the balancing of keys; what the record no longer reads could not be dropped, and the next entry tries again: {Upkept.Why}",
             Assert.Single(seen.OfType<Notice>()).Text);
     }
 
@@ -458,7 +611,9 @@ public sealed class AgentRunnerSpendTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var started = new NoProcesses();
-        var code = new DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient(started, harness.FileSystem, harness.Platform, harness.ChildSessions, TimeProvider.System);
+        using var fetch = new DssHarness.Core.Web.HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic, new WebEndpoint(_ => WebEndpoint.Page("page", "text/plain")));
+        var tools = new DssHarness.Core.Agents.Runtime.AgentToolHost(harness.FileSystem, harness.Platform, harness.GitClient, new PhaseRunner(started, harness.FileSystem, harness.Output), harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System);
+        var code = new DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient(started, harness.FileSystem, harness.Platform, harness.ChildSessions, TimeProvider.System, tools);
         var runner = new AgentRunner([code], harness.FileSystem, Elevation.User, TimeProvider.System);
 
         var result = await runner.RunAsync(
@@ -536,7 +691,7 @@ public sealed class AgentRunnerSpendTests
         var seen = new List<AgentEvent>();
 
         var result = await runner.RunAsync(Step([Entry(client: "claude-code"), Entry(model: "claude-fable-5-1", client: "claude-api")], new Spent(), temp), new Collecting(seen), Token)
-            .WaitAsync(TimeSpan.FromSeconds(30), Token);
+            .WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
         Assert.Empty(waits);
@@ -549,7 +704,8 @@ public sealed class AgentRunnerSpendTests
 
     /// <summary>
     /// A launch waiting its turn at the gate says so - the wait and when it ends - and the run's pause ends the wait: the
-    /// launch never began, so the run hands off nothing, saying why, and its client is never asked.
+    /// launch never began, so the run hands off nothing, saying why, its client is never asked, and it names no model a
+    /// launch stood on. Red where the walk names the entry it waited on as the last launch's (AgentRunner, Watching.BegunOn).
     /// </summary>
     [Fact]
     public async Task ALaunchWaitingAtTheGate_IsSaid_AndThePauseEndsIt()
@@ -568,16 +724,16 @@ public sealed class AgentRunnerSpendTests
         var seen = new List<AgentEvent>();
 
         var run = runner.RunAsync(Step([Entry()], new Spent(), temp) with { Handoff = handoff }, new Collecting(seen, waiting), Token);
-        var wait = await waiting.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var wait = await waiting.Task.WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(
             ($"the run waits for {ClientGate.CoolDown}", TimeSpan.FromMinutes(2), clock.GetUtcNow() + TimeSpan.FromMinutes(2)),
             (wait.Cause, wait.Delay, wait.Until));
 
         handoff.Ask();
-        var result = await run.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var result = await run.WaitAsync(TestBound.Hang, Token);
 
-        Assert.Equal((AgentRunStatus.HandedOff, AgentRunner.PausedAtTheGate), (result.Status, result.Handoff!.WhyNone));
+        Assert.Equal((AgentRunStatus.HandedOff, AgentRunner.PausedAtTheGate, (string?)null), (result.Status, result.Handoff!.WhyNone, result.LastModel));
         Assert.Equal(0, asked);
     }
 
@@ -598,14 +754,45 @@ public sealed class AgentRunnerSpendTests
         var seen = new List<AgentEvent>();
 
         var run = runner.RunAsync(Step([Entry()], new Spent(), temp) with { Handoff = handoff, Retries = 2, BackoffSeconds = 600 }, new Collecting(seen, waiting), Token);
-        var wait = await waiting.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var wait = await waiting.Task.WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(("the agent failed: boom", 1, 2, TimeSpan.FromSeconds(600)), (wait.Cause, wait.Attempt, wait.Of, wait.Delay));
 
         handoff.Ask();
-        var result = await run.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var result = await run.WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.HandedOff, $"{AgentRunner.PausedWhileItWaited}: boom", 1), (result.Status, result.Handoff!.WhyNone, asked));
+    }
+
+    /// <summary>
+    /// What a failed agent's stop left is said by its retry's cause: a pause that ends the wait hands off saying the failure
+    /// alone, the leftover carried by the run's result, never said again in why it has no handoff.
+    /// </summary>
+    [Fact]
+    public async Task AFailedAgentsLeftover_IsNeverSaidAgain_ByThePauseThatEndsItsRetrysWait()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var client = new Scripted("claude-api")
+        {
+            Script = (_, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.TimedOut, Error: $"boom. Then, met beside it: {Left}.") { StopLeft = Left }),
+        };
+        var runner = new AgentRunner([client], harness.FileSystem, Elevation.User, new LateTimers());
+        var handoff = new AgentHandoffSignal(TimeSpan.FromSeconds(30));
+        var waiting = new TaskCompletionSource<WaitingToRetry>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new List<AgentEvent>();
+
+        var run = runner.RunAsync(Step([Entry()], new Spent(), temp) with { Handoff = handoff, Retries = 2, BackoffSeconds = 600 }, new Collecting(seen, waiting), Token);
+
+        Assert.Equal($"the agent failed: boom. Then, met beside it: {Left}.", (await waiting.Task.WaitAsync(TestBound.Hang, Token)).Cause);
+
+        handoff.Ask();
+        var result = await run.WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            (AgentRunStatus.HandedOff, $"{AgentRunner.PausedWhileItWaited}: boom.", null, Left, null),
+            (result.Status, result.Handoff!.WhyNone, result.StopLeft, result.EarlierLeft, result.Problem()));
     }
 
     /// <summary>
@@ -636,6 +823,35 @@ public sealed class AgentRunnerSpendTests
     }
 
     /// <summary>
+    /// A pause asked as the walk passes over an entry whose lane a cool-down holds - a try that began no launch - begins no
+    /// launch after it either: the pause reads its own request, never whether the try before it began a launch, so the step
+    /// ends handed off before the entry it would have moved to, which is never asked, and names no model a launch stood on,
+    /// saying no launch had begun - never "between two launches". Red where the pause between two tries is read only once a
+    /// launch began, or says two launches where none began (AgentRunner.OrderedAsync).
+    /// </summary>
+    [Fact]
+    public async Task APauseAskedAsTheWalkPassesOverAHeldEntry_BeginsNoLaunchAfterIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var gates = new ClientGates(clock, (_, cancellationToken) => Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken));
+        LaneOfTheKey(gates, "WORK_KEY").RateLimited(TimeSpan.FromHours(2), "claude-opus-5-5");
+        var handoff = new AgentHandoffSignal(TimeSpan.FromSeconds(30));
+        handoff.Ask();
+
+        var held = new Scripted("claude-code") { Script = (_, _, _) => throw new InvalidOperationException("the held launch was begun") };
+        var asked = 0;
+        var later = new Scripted("claude-api") { Script = (_, _, _) => { asked++; return Task.FromResult(new AgentRunResult(AgentRunStatus.Completed, FinalText: "done")); } };
+        var runner = new AgentRunner([held, later], harness.FileSystem, Elevation.User, clock, gates);
+
+        var result = await runner.RunAsync(Step([Entry(client: "claude-code"), Entry(model: "claude-fable-5-1", client: "claude-api")], new Spent(), temp) with { Handoff = handoff }, events: null, Token)
+            .WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal((AgentRunStatus.HandedOff, AgentRunner.PausedBeforeItsFirstLaunch, 0, (string?)null), (result.Status, result.Handoff!.WhyNone, asked, result.LastModel));
+    }
+
+    /// <summary>
     /// A run that ended on a key its provider refused - the client handed the model's other key too, and ended before it
     /// moved to it - moves to the model's next key at once, never waiting a retry's backoff, which is for an agent that
     /// failed, and the step goes on there.
@@ -662,7 +878,7 @@ public sealed class AgentRunnerSpendTests
         var seen = new List<AgentEvent>();
 
         var result = await runner.RunAsync(Step([Entry(), Entry(key: "OTHER_KEY")], new Spent(), temp) with { Retries = 2, BackoffSeconds = 600 }, new Collecting(seen), Token)
-            .WaitAsync(TimeSpan.FromSeconds(30), Token);
+            .WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
         Assert.Equal(["WORK_KEY", "OTHER_KEY"], keys);
@@ -673,13 +889,50 @@ public sealed class AgentRunnerSpendTests
         Assert.Equal(("WORK_KEY", "OTHER_KEY", "key refused"), (moved.FromKey, moved.ToKey, moved.Why));
     }
 
-    /// <summary>A recorder whose every line fails as a section held past its wait does.</summary>
-    private sealed class Unwritable : IAgentSpendSink
+    /// <summary>A recorder whose every line fails as a section held past its wait does, or raises <paramref name="met"/> where it is given one.</summary>
+    private sealed class Unwritable(Exception? met = null, Action? meeting = null) : IAgentSpendSink
     {
         public const string Why = "the section across runs is held past its wait";
 
-        public void Record(string provider, string? key, string model, decimal cost)
-            => throw new DssHarness.Core.Results.HarnessException(DssHarness.Core.Results.HarnessExit.CommandFailed, Why);
+        public string? Record(string provider, string? key, string model, decimal cost)
+        {
+            meeting?.Invoke();
+            throw met ?? new DssHarness.Core.Results.HarnessException(DssHarness.Core.Results.HarnessExit.CommandFailed, Why);
+        }
+    }
+
+    /// <summary>A recorder that records each line, and answers that its upkeep after the line failed.</summary>
+    private sealed class Upkept : IAgentSpendSink
+    {
+        public const string Why = "the old week's file is held.";
+
+        /// <summary>The key of each line recorded, in order.</summary>
+        public List<string?> Keys { get; } = [];
+
+        public string? Record(string provider, string? key, string model, decimal cost)
+        {
+            Keys.Add(key);
+            return Why;
+        }
+    }
+
+    /// <summary>A sink that collects what it is given, holding the notice <paramref name="held"/> until <paramref name="gate"/> is set.</summary>
+    private sealed class HeldAt(string held, ManualResetEventSlim gate, List<AgentEvent> seen) : IAgentEventSink
+    {
+        public ValueTask EmitAsync(AgentEvent @event)
+        {
+            lock (seen)
+            {
+                seen.Add(@event);
+            }
+
+            if (@event is Notice notice && string.Equals(notice.Text, held, StringComparison.Ordinal))
+            {
+                gate.Wait(TestContext.Current.CancellationToken);
+            }
+
+            return ValueTask.CompletedTask;
+        }
     }
 
     /// <summary>A sink that collects what it is given, telling the first wait it sees.</summary>

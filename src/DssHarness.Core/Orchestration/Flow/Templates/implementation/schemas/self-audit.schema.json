@@ -2,17 +2,12 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "clean",
     "findings",
     "unverified",
     "items",
     "preExisting"
   ],
   "properties": {
-    "clean": {
-      "type": "boolean",
-      "description": "True exactly when items is empty: no finding is left that a further round of this run can settle."
-    },
     "findings": {
       "type": "array",
       "description": "Each thing that is not as the run says it is, or was left out, with what you checked; one only a person can settle says so, and gets no item.",
@@ -29,7 +24,7 @@
     },
     "items": {
       "type": "array",
-      "description": "The work items of a further round that would settle the findings; empty where clean is true. As many as the findings need, shaped as a plan's: each sized to one builder's cycle, with its own definition of done, each deciding item with its classes and each that decides none saying why in noClass.",
+      "description": "The work items of a further round that would settle the findings; empty says the round is clean: no finding is left that a further round can settle. As many as the findings need, shaped as a plan's: each sized to one builder's cycle, with its own definition of done, each deciding item with its classes and each that decides none saying why in noClass.",
       "items": {
         "$ref": "plan.schema.json#/$defs/workItem"
       }
@@ -64,8 +59,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

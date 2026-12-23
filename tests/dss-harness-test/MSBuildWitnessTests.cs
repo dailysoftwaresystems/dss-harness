@@ -453,6 +453,7 @@ public sealed class MSBuildWitnessTests
                 "built-hooks $([MSBuild]::Escape($(_DssHarnessBuiltHooks)))",
                 "built-variables $([MSBuild]::Escape($(_DssHarnessBuiltVariables)))",
                 "built-options $([MSBuild]::Escape($(_DssHarnessBuiltOptions)))",
+                "built-main $([MSBuild]::Escape($(_DssHarnessBuiltMain)))",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -1374,6 +1375,29 @@ public sealed class MSBuildWitnessTests
         Assert.Null(Unproved("--settings plain.runsettings", Held(plain)));
         Assert.Equal(Leaving($"commandLineOptions/filter-uid in '{config}'"), Unproved($"--config-file={config}", Held(config)));
         Assert.Equal(unread, Unproved("--settings gone.runsettings"));
+    }
+
+    /// <summary>
+    /// A response file read as dotnet test began is looked up again as the tests end by the one rule MSBuild tells a response
+    /// file by - its full path, its case ignored (<see cref="MSBuildResponseFiles.Names"/>) -: named then in another case, it
+    /// is that file where the file system finds the name in another case, proved by what it held as the tests began; where
+    /// the file system does not, that name is no file there, so the file read then proves nothing, naming it.
+    /// </summary>
+    [Fact]
+    public void AResponseFileReadAsTheTestsBegan_IsLookedUpAgainByItsFullPath_ItsCaseIgnored()
+    {
+        using var leg = new Leg();
+        var startedIn = leg.Whole(".");
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        var more = leg.Write("More.rsp", "--no-restore\n");
+        leg.Witness.BeginTests("test");
+        leg.Says("T", "T.dll", leg.TestedIn, gives: string.Empty);
+        var folds = PathCase.In(new HarnessFactory().FileSystem, startedIn).Equals("a", "A");
+
+        leg.Witness.Reading(["test", "{project}", "@More.rsp"], startedIn, Started());
+
+        Assert.Equal(folds ? null : NotRead($"'{more}'"), leg.Witness.Unproved("test", ["test", "{project}", "@more.rsp"], Started()));
     }
 
     /// <summary>
@@ -2399,6 +2423,31 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// A solution filter is told by its name in the case the system compares paths in, as MSBuild tells one (SolutionFile):
+    /// <c>Some.SLNF</c> is one on Windows and macOS, the projects it names alone asked for, and on Linux none, every project
+    /// listed asked for.
+    /// </summary>
+    [Fact]
+    public void ASolutionFilterNamedInCapitals_IsOneWhereTheSystemComparesPathsInNoCase()
+    {
+        using var leg = new Leg("filters/Some.SLNF");
+
+        leg.Write("filters/Some.SLNF", """{ "solution": { "path": "../App.slnx", "projects": [ "T/T.csproj" ] } }""");
+        leg.Lists(("T", true), ("U", true));
+        leg.Built(("T", "T.dll", true), ("U", "U.dll", true));
+        leg.Tested("T.dll");
+
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.StartsWith($"dotnet test ran nothing of {leg.Output("U.dll")}, ", leg.Unproved(), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Null(leg.Unproved());
+        }
+    }
+
+    /// <summary>
     /// A project's tests are its own, and never those of another it uses. Where what is built is no project of a language
     /// whose builds are heard, and no solution, as a file that only builds others, every test project it made is asked for.
     /// </summary>
@@ -2421,6 +2470,12 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// A directory that holds a project and a solution named in capitals, which MSBuild takes for one where the system
+    /// compares paths in no case (SolutionFile): two of them there, and on Linux, where it is none, the project alone.
+    /// </summary>
+    public static TheoryData<bool, string[]> ASolutionInCapitals() => new() { { !OperatingSystem.IsLinux(), ["T.csproj", "All.SLN"] } };
+
+    /// <summary>
     /// What is built of a directory is the one project or solution in it, as MSBuild takes it: a project's tests are then
     /// its own. Where it holds another number of them nothing here says which is, and every test project made is asked for.
     /// </summary>
@@ -2431,6 +2486,7 @@ public sealed class MSBuildWitnessTests
     [InlineData(true, "T.csproj", "Z.csproj")]
     [InlineData(true, "T.csproj", "All.slnx")]
     [InlineData(true)]
+    [MemberData(nameof(ASolutionInCapitals))]
     public void ADirectorysTests_AreThoseOfTheOneProjectInIt(bool everyOne, params string[] holds)
     {
         using var leg = new Leg("some.tests");
@@ -3234,8 +3290,8 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
-    /// A process is started with the targets file in the variable MSBuild reads, over what it was started with before:
-    /// what that variable named is imported still, but for another leg's file of this one, which this process can be below,
+    /// A process is started with the targets file in the variable MSBuild reads, over what it was started with before - spelt
+    /// as the harness spells it, over one of another case: what that variable named is imported still, but for another leg's file of this one, which this process can be below,
     /// and not for one that only has its name, or is only in a directory of that name; and what the legs build is each
     /// directory whole, for a build alone. The note of the SDK's test targets is so too, in its own variable.
     /// </summary>
@@ -3245,23 +3301,25 @@ public sealed class MSBuildWitnessTests
         using var leg = new Leg();
         var outer = Path.Combine("/outer/build/v", MSBuildWitness.DirectoryName, "witness.targets");
 
-        Dictionary<string, string?> Saying(string? named, params string[] builds)
+        IReadOnlyDictionary<string, string?> Saying(string? named, params string[] builds)
             => leg.Witness.Saying(new Dictionary<string, string?> { ["Kept"] = "yes", [MSBuildWitness.Imports.ToUpperInvariant()] = named }, builds);
 
         Assert.Equal("yes", Saying(null)["Kept"]);
-        Assert.Equal(Path.Combine(leg.BuildDirectory, MSBuildWitness.DirectoryName, "witness.targets"), Assert.Single(Saying("mine"), set => set.Key.Equals(MSBuildWitness.Imports, StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal(
+            new KeyValuePair<string, string?>(MSBuildWitness.Imports, Path.Combine(leg.BuildDirectory, MSBuildWitness.DirectoryName, "witness.targets")),
+            Assert.Single(Saying("mine"), set => set.Key.Equals(MSBuildWitness.Imports, StringComparison.OrdinalIgnoreCase)));
         Assert.All(
             new[] { "mine.targets", "/mine/witness.targets", $"/outer/{MSBuildWitness.DirectoryName}/mine.targets" },
             named => Assert.Equal(named, Saying(named)["DssHarnessImports"]));
         Assert.All(new[] { null, "", outer }, named => Assert.DoesNotContain("DssHarnessImports", Saying(named).Keys));
         Assert.DoesNotContain("DssHarnessLegsBuilds", Saying(null).Keys);
 
-        Dictionary<string, string?> Noting(string? named)
+        IReadOnlyDictionary<string, string?> Noting(string? named)
             => leg.Witness.Saying(new Dictionary<string, string?> { [MSBuildWitness.CommonImports.ToLowerInvariant()] = named }, []);
 
         Assert.Equal(
-            Path.Combine(leg.BuildDirectory, MSBuildWitness.DirectoryName, "witness.common.targets"),
-            Assert.Single(Noting("mine"), set => set.Key.Equals(MSBuildWitness.CommonImports, StringComparison.OrdinalIgnoreCase)).Value);
+            new KeyValuePair<string, string?>(MSBuildWitness.CommonImports, Path.Combine(leg.BuildDirectory, MSBuildWitness.DirectoryName, "witness.common.targets")),
+            Assert.Single(Noting("mine"), set => set.Key.Equals(MSBuildWitness.CommonImports, StringComparison.OrdinalIgnoreCase)));
         Assert.Equal("mine.targets", Noting("mine.targets")["DssHarnessCommonImports"]);
         Assert.All(
             new[] { null, "", Path.Combine("/outer/build/v", MSBuildWitness.DirectoryName, "witness.common.targets") },

@@ -54,7 +54,6 @@ public sealed class LegRedLedgerTests
         var many = new LegRed([.. Enumerable.Range(1, 120).Select(at => new LegRedTest($"Suite.t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}"))]);
         var rows = Report(Entry(many)).Render();
 
-        Assert.True(many.Tests.Count > Core.Results.ResultDigest.Bound, "more red tests than the digest keeps");
         Assert.Contains("linux: 120 test(s) reported red", rows);
         Assert.Equal(many.Tests.Select(test => $"  {test.Name}"), rows.Where(row => row.StartsWith("  Suite.t", StringComparison.Ordinal)));
         Assert.Equal(many.Tests, LedgerDocument.Read(Report(Entry(many)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single().Entry(text => text).Red!.Tests);
@@ -189,6 +188,79 @@ public sealed class LegRedLedgerTests
 
         Assert.True(none["legs"]![0]!["red"]!.AsObject().Remove("told"), "the line said it was told before that was taken out");
         Assert.Null(LedgerDocument.Read(none.ToJsonString())!.Legs!.Single().Entry(text => text).Red!.Beyond);
+    }
+
+    /// <summary>
+    /// A leg whose tests ran under a filter given their runner as written keeps every test its reports named, and why they
+    /// may not be every test that filter selected: the document holds them whole under the leg, those its run skipped apart
+    /// where any is, that why as this machine shows a text, and reads them back - that why as any text another machine wrote
+    /// is read; a line that keeps none apart reads as one where none was skipped, and a line an earlier release wrote, which
+    /// keeps none, reads as one that kept none.
+    /// </summary>
+    [Fact]
+    public void TheTestsARunUnderAFilterReported_AreCarriedInTheDocument_AndReadBack()
+    {
+        var reported = new LegReported(["Shop.CartTests.Adds", "Shop.CartTests.Holds"], LegReported.NoReport, ["Shop.CartTests.Holds"]);
+        var noneSkipped = new LegReported(reported.Tests, reported.Unknown);
+        var entry = Entry(null) with { Reported = reported };
+        var document = Report(entry).ToJson(cancelled: false, unfinished: [], shown: text => text.Replace("harness", "HARNESS", StringComparison.Ordinal));
+
+        using (var json = JsonDocument.Parse(document))
+        {
+            Assert.Equal(
+                """{"tests":["Shop.CartTests.Adds","Shop.CartTests.Holds"],"skipped":["Shop.CartTests.Holds"],"unknown":"its tests write no report of each test that the HARNESS reads, so which of them it ran is not known"}""",
+                JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("reported"), Plain));
+        }
+
+        // None skipped, none is written apart.
+        using (var json = JsonDocument.Parse(Report(entry with { Reported = noneSkipped }).ToJson(cancelled: false, unfinished: [])))
+        {
+            Assert.Equal(
+                """{"tests":["Shop.CartTests.Adds","Shop.CartTests.Holds"],"unknown":"its tests write no report of each test that the harness reads, so which of them it ran is not known"}""",
+                JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("reported"), Plain));
+        }
+
+        var read = LedgerDocument.Read(Report(entry).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+
+        Assert.NotEqual(noneSkipped, reported);
+        Assert.Equal(reported, read.Entry(text => text).Reported);
+        Assert.Equal("SAID", read.Entry(_ => "SAID").Reported!.Unknown);
+
+        var unskipped = JsonNode.Parse(Report(entry).ToJson(cancelled: false, unfinished: []))!.AsObject();
+
+        Assert.True(unskipped["legs"]![0]!["reported"]!.AsObject().Remove("skipped"), "the line kept the tests its run skipped before they were taken out");
+        Assert.Equal(noneSkipped, LedgerDocument.Read(unskipped.ToJsonString())!.Legs!.Single().Entry(text => text).Reported);
+
+        var earlier = JsonNode.Parse(Report(entry).ToJson(cancelled: false, unfinished: []))!.AsObject();
+
+        Assert.True(earlier["legs"]![0]!.AsObject().Remove("reported"), "the line kept what its run reported before it was taken out");
+        Assert.Null(LedgerDocument.Read(earlier.ToJsonString())!.Legs!.Single().Entry(text => text).Reported);
+
+        using var none = JsonDocument.Parse(Report(Entry(null)).ToJson(cancelled: false, unfinished: []));
+
+        Assert.False(none.RootElement.GetProperty("legs")[0].TryGetProperty("reported", out _));
+    }
+
+    /// <summary>
+    /// The record of what a run's reports said is written whole and read back whole, each member it has: one form, the record
+    /// itself, so none can be left out of a ledger. Red where a member is kept in memory and written nowhere.
+    /// </summary>
+    [Fact]
+    public void EachMemberOfWhatARunReported_IsWrittenToTheLedger_AndReadBack()
+    {
+        var reported = new LegReported(["Shop.CartTests.Adds", "Shop.CartTests.Holds"], "it may not be all", ["Shop.CartTests.Holds"])
+        {
+            Listed = [new("tests/test_cart.py::test_adds", "passed"), new("tests/test_cart.py::test_holds", "skipped")],
+            Filtered = true,
+        };
+        var document = Report(Entry(null) with { Reported = reported }).ToJson(cancelled: false, unfinished: []);
+
+        using var json = JsonDocument.Parse(document);
+
+        Assert.Equal(
+            typeof(LegReported).GetProperties().Select(property => JsonNamingPolicy.CamelCase.ConvertName(property.Name)).Order(StringComparer.Ordinal),
+            json.RootElement.GetProperty("legs")[0].GetProperty("reported").EnumerateObject().Select(member => member.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(reported, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Reported);
     }
 
     private static LegEntry Entry(LegRed? red) => new()

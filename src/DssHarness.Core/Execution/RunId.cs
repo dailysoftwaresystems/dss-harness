@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Execution;
 
@@ -23,8 +25,23 @@ public sealed class RunId : IEquatable<RunId>
     /// <summary>Characters of timestamp in an id, before the hyphen and the hex.</summary>
     private const int StampLength = 15;
 
-    /// <summary>The length of a well-formed id: the timestamp, a hyphen, and eight hex characters.</summary>
-    private const int IdLength = StampLength + 1 + 8;
+    /// <summary>Lowercase hex characters of the random part, after the timestamp and its hyphen: four random bytes.</summary>
+    private const int SuffixLength = 8;
+
+    /// <summary>
+    /// An id within a text, as a pattern reads it: the timestamp's digits as <see cref="TimestampFormat"/> groups them, a
+    /// hyphen, and <see cref="SuffixLength"/> lowercase hex characters - the one spelling of an id's shape, which
+    /// <see cref="TryParse"/> reads an id by and a reader that finds ids among other words (a pass cited beside one, and
+    /// history's <c>{run}</c>, in an anchor registry's row) builds on, never spelling it again.
+    /// </summary>
+    public static string Pattern { get; } = string.Join(
+        '-',
+        TimestampFormat.Split('-')
+            .Select(part => $"[0-9]{{{part.Length.ToString(CultureInfo.InvariantCulture)}}}")
+            .Append($"[0-9a-f]{{{SuffixLength.ToString(CultureInfo.InvariantCulture)}}}"));
+
+    /// <summary>A text that is an id whole, by <see cref="Pattern"/>.</summary>
+    private static readonly Regex Whole = LinearRegex.Compile($@"\A{Pattern}\z", RegexOptions.CultureInvariant);
 
     /// <summary>Where this process's monotonic floor starts: the wall clock when the type was first used.</summary>
     private static readonly DateTimeOffset MonotonicOrigin = DateTimeOffset.UtcNow;
@@ -74,7 +91,7 @@ public sealed class RunId : IEquatable<RunId>
     public static RunId Parse(string text)
         => TryParse(text, out var runId)
             ? runId
-            : throw new FormatException($"'{text}' is not a run id; the form is {TimestampFormat}-<8 hex>.");
+            : throw new FormatException($"'{text}' is not a run id; the form is {TimestampFormat}-<{SuffixLength.ToString(CultureInfo.InvariantCulture)} hex>.");
 
     /// <summary>Reads <paramref name="text"/> back into an id, without throwing when it is not one.</summary>
     /// <param name="text">The candidate text.</param>
@@ -84,7 +101,9 @@ public sealed class RunId : IEquatable<RunId>
     {
         runId = null!;
 
-        if (text is not { Length: IdLength } || text[StampLength] != '-')
+        // Uppercase is refused rather than accepted and lowered: two ids differing only in case would be one directory on
+        // Windows and two on Linux.
+        if (text is null || !Whole.IsMatch(text))
         {
             return false;
         }
@@ -97,16 +116,6 @@ public sealed class RunId : IEquatable<RunId>
                 out var started))
         {
             return false;
-        }
-
-        foreach (var character in text.AsSpan(StampLength + 1))
-        {
-            // Uppercase is refused rather than accepted and lowered: two ids differing only in case
-            // would be one directory on Windows and two on Linux.
-            if (character is not ((>= '0' and <= '9') or (>= 'a' and <= 'f')))
-            {
-                return false;
-            }
         }
 
         runId = new RunId(text, started);
@@ -151,8 +160,8 @@ public sealed class RunId : IEquatable<RunId>
     }
 
     /// <summary>
-    /// Eight lowercase hex characters from the system's cryptographic source, which is the one
+    /// <see cref="SuffixLength"/> lowercase hex characters from the system's cryptographic source, which is the one
     /// source that does not repeat when two runs start in the same millisecond on the same machine.
     /// </summary>
-    private static string RandomSuffix() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+    private static string RandomSuffix() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(SuffixLength / 2));
 }

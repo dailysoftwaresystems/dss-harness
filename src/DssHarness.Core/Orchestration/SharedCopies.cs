@@ -1,6 +1,7 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -13,18 +14,18 @@ namespace DssHarness.Core.Orchestration;
 /// <remarks>
 /// The copies are pruned to what the seed names each time the seed is written, and removed when their agent is deleted. One
 /// that cannot be kept, pruned or removed never fails the command that met it: the path is recorded all the same, and why
-/// is said.
+/// is said. The agent's place is asked again at each keeping, pruning and removal (<see cref="AgentPlace.BehindNow"/>): over a
+/// link put there since, nothing is written or removed, and that is why.
 /// </remarks>
 /// <param name="fileSystem">Reads and writes the copies.</param>
 /// <param name="permissions">Writes each copy as a file that is not run.</param>
-/// <param name="layout">The agent's orchestrator, which spells where they are kept.</param>
-/// <param name="agent">The agent's name.</param>
-internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions permissions, OrchestratorLayout layout, string agent)
+/// <param name="place">The agent's place, as its name was asked (<see cref="OrchestratorLayout.AgentPlaceAt"/>), which spells where they are kept.</param>
+internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions permissions, AgentPlace place)
 {
-    private readonly KeptContents _kept = new(fileSystem, permissions, digest => layout.SharedFile(agent, digest));
+    private readonly KeptContents _kept = new(fileSystem, permissions, place.SharedFile);
 
     /// <summary>The directory the copies are kept in.</summary>
-    public string Directory { get; } = layout.SharedDirectory(agent);
+    public string Directory { get; } = place.SharedDirectory;
 
     /// <summary>
     /// Keeps the bytes of the file at <paramref name="holding"/> under <paramref name="digest"/>, where no copy kept under
@@ -36,8 +37,22 @@ internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions perm
     /// <param name="holding">A file that holds those bytes: one of the two trees' copies, or a version the main tree's history held.</param>
     /// <param name="cancellationToken">Stops it before the copy is put in place.</param>
     /// <returns>Why they could not be kept; null where they were, or are already.</returns>
-    public Task<string?> KeepAsync(string digest, string? root, string holding, CancellationToken cancellationToken)
-        => _kept.KeepAsync(digest, root, holding, cancellationToken);
+    public async Task<string?> KeepAsync(string digest, string? root, string holding, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (place.BehindNow(fileSystem) is { } behind)
+            {
+                return behind.Message.TrimEnd('.');
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return ex.Message.TrimEnd('.');
+        }
+
+        return await _kept.KeepAsync(digest, root, holding, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>The copy kept under <paramref name="digest"/>, read again and hashed, or null where none was kept (<see cref="KeptContents.FindAsync"/>).</summary>
     /// <param name="digest">A SHA-256 the seed records.</param>
@@ -60,7 +75,13 @@ internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions perm
 
         try
         {
-            if (!fileSystem.DirectoryExists(Directory))
+            if (place.BehindNow(fileSystem) is { } behind)
+            {
+                return [$"the copies kept in '{Directory}' were not pruned to what the seed names: {behind.Message.TrimEnd('.')}; the next write of the seed prunes them"];
+            }
+
+            // A directory that could not be looked at is listed, and raises what kept it: never taken for one holding none.
+            if (!fileSystem.IsDirectoryOrUnlooked(Directory))
             {
                 return [];
             }
@@ -73,13 +94,13 @@ internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions perm
                 {
                     fileSystem.DeleteFile(file);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     left.Add((file, ex.Message.TrimEnd('.')));
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return [$"the copies kept in '{Directory}' could not be pruned to what the seed names: {ex.Message.TrimEnd('.')}; the next write of the seed prunes them"];
         }
@@ -88,8 +109,8 @@ internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions perm
         return ReportText.FailedInOneLine(
             [.. left.Select(copy => (Path.GetFileName(copy.File), copy.Why))],
             "kept copy",
-            (name, why) => $"a kept copy the seed no longer names, '{Path.Combine(Directory, name)}', could not be removed: {why}; the next write of the seed removes it",
-            (counted, names, why) => $"{counted} the seed no longer names, in '{Directory}', could not be removed - {names}: {why}; the next write of the seed removes them");
+            (name, why) => $"a kept copy the seed no longer names, '{Path.Combine(Directory, name)}', could not be removed: {ReportText.Clause(why)}; the next write of the seed removes it",
+            (counted, names, why) => $"{counted} the seed no longer names, in '{Directory}', could not be removed - {names}: {ReportText.Clause(why)}; the next write of the seed removes them");
     }
 
     /// <summary>Removes every copy, with their directory: what deleting the agent does, once its record says it is deleted.</summary>
@@ -98,10 +119,15 @@ internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions perm
     {
         try
         {
+            if (place.BehindNow(fileSystem) is { } behind)
+            {
+                return $"the bytes of the files it shared were not removed: {behind.Message.TrimEnd('.')}";
+            }
+
             fileSystem.DeleteDirectory(Directory);
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"the bytes of the files it shared are still kept in '{Directory}', which could not be removed: {ex.Message.TrimEnd('.')}; "
                 + "deleting its orchestrator removes them with its directory";

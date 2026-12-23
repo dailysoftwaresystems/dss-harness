@@ -1,5 +1,14 @@
 namespace DssHarness.Core.Processes;
 
+/// <summary>What of a beat, or of the further lines, a child's held-open input did not take while the child was still running.</summary>
+/// <param name="Why">Why the first that could not be written could not, in the system's words.</param>
+/// <param name="Ended">
+/// Whether the child stopped taking its input and went on: nothing more was written to it, and whatever counts on the beat
+/// at the child's far end hears no more of this process. <see langword="false"/> where the system aborted or denied single
+/// writes alone: those lines were lost, and the next ones went on.
+/// </param>
+public sealed record BeatLoss(string Why, bool Ended);
+
 /// <summary>Outcome of a child process.</summary>
 /// <param name="ExitCode">Process exit code. Meaningless when <paramref name="TimedOut"/> is set.</param>
 /// <param name="StandardOutput">
@@ -18,11 +27,21 @@ public sealed record ProcessResult(
     bool TimedOut)
 {
     /// <summary>
-    /// Why the beat written on the child's held-open input stopped while the child was still running, in the system's
-    /// words, or <see langword="null"/> where it did not: the child stopped taking its input and went on. Nothing
-    /// more was written to it, and whatever counts on the beat at the child's far end hears no more of this process.
+    /// What an earlier call said on standard error where this result is of that call made again, having run nothing - an ssh
+    /// call to a pinned address that took no connection, then made without the pin; empty where none was. For a reader shown
+    /// all that was said (<see cref="SaidOnError"/>), and never any evidence of how this result's own call ended, which
+    /// <see cref="StandardError"/> alone holds.
     /// </summary>
-    public string? BeatLost { get; init; }
+    public string EarlierError { get; init; } = string.Empty;
+
+    /// <summary>All that was said on standard error for the one thing asked: <see cref="EarlierError"/>, then <see cref="StandardError"/>.</summary>
+    public string SaidOnError => EarlierError + StandardError;
+
+    /// <summary>
+    /// That the beat, or a further line, could not be written on the child's held-open input while the child was still
+    /// running, and whether any more was, or <see langword="null"/> where each was written.
+    /// </summary>
+    public BeatLoss? BeatLost { get; init; }
 
     /// <summary>
     /// What the child's end could not reach or end, and why, or <see langword="null"/> where it reached and ended

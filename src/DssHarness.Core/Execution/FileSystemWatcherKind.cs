@@ -1,3 +1,5 @@
+using DssHarness.Core.Results;
+
 namespace DssHarness.Core.Execution;
 
 /// <summary>
@@ -60,7 +62,7 @@ public sealed class FileSystemWatcherKind : IWatchKind
             started = true;
             return new Watching(watchers);
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException or PlatformNotSupportedException)
         {
             // A machine that cannot watch this tree - one out of inotify instances, say - is told of before the work, in
             // the system's own words.
@@ -210,10 +212,10 @@ public sealed class FileSystemWatcherKind : IWatchKind
             {
                 watcher.Dispose();
             }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ObjectDisposedException)
             {
-                // Already gone, or the platform tore the watch down first; either way nothing is
-                // lost, because what it heard was handed on as it was heard.
+                // Already gone, or the platform tore the watch down first, or aborted its end; whichever it is nothing is
+                // lost, because what it heard was handed on as it was heard, and the rest are let go of all the same.
             }
         }
     }

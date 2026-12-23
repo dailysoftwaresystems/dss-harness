@@ -102,13 +102,7 @@ public static partial class ResultFiles
                     return null;
 
                 case "testsuites" or "testsuite":
-                    JUnitReport.CasesOf(reader, @case =>
-                    {
-                        var (_, name, owner) = Named(@case);
-
-                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.File, Red = @case.RanRed });
-                    });
-
+                    JUnitTests(reader, each);
                     return null;
 
                 case "Catch2TestRun":
@@ -129,6 +123,57 @@ public static partial class ResultFiles
         catch (XmlException ex)
         {
             return JUnitReport.Unread(ex, open);
+        }
+    }
+
+    /// <summary>
+    /// Every case of a JUnit report as a test. Catch2 writes a test's sections as cases of their own right after it, each
+    /// saying what stood in itself alone (<see cref="JUnitCase.Sectioned"/>), so a test of it is told after them, as the
+    /// worst of itself and them - red where one is, else not run where one skipped, as Catch2's own report has it. Each
+    /// section is told by its own name too, for nothing in the report says it is no test a person named so.
+    /// </summary>
+    private static void JUnitTests(XmlReader reader, Action<ReportedTest> each)
+    {
+        ReportedTest? whole = null;
+
+        try
+        {
+            JUnitReport.CasesOf(reader, @case =>
+            {
+                var (_, name, owner) = Named(@case);
+                var test = new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.Source, Red = @case.RanRed };
+
+                if (@case.Sectioned && whole is { } held && held.Class == owner && name.Length > held.Name.Length && name[held.Name.Length] == '/' && name.StartsWith(held.Name, StringComparison.Ordinal))
+                {
+                    whole = held with { Ran = held.Ran && test.Ran, Red = held.Red || test.Red };
+                    each(test);
+                    return;
+                }
+
+                Tell();
+
+                if (@case.Sectioned)
+                {
+                    whole = test;
+                }
+                else
+                {
+                    each(test);
+                }
+            });
+        }
+        finally
+        {
+            Tell();
+        }
+
+        void Tell()
+        {
+            if (whole is { } told)
+            {
+                whole = null;
+                each(told);
+            }
         }
     }
 
@@ -250,31 +295,15 @@ public static partial class ResultFiles
     }
 
     /// <summary>
-    /// How a JUnit case is named: whole, and split at its class. A case whose class is its own name - CTest names each test
-    /// so, a name that holds a dot as much as one that does not - is named once, with no class: the report's reader keeps
-    /// the case's id as an arm declares it (<c>classname.name</c>), and the test is named as the person who wrote it does.
-    /// Where the case names its class itself (<see cref="JUnitCase.Owner"/>), its id is split where that class ends, so a
-    /// name with a dot of its own - a Pest test's description - keeps it; else at its last dot.
+    /// How a JUnit case is named: whole, by its name and by its class, the two as the report writes them, so a name with a
+    /// dot of its own keeps it. A case whose class is its own name - CTest names each test so - is named once, with no class:
+    /// the report's reader keeps the case's id as an arm declares it (<c>classname.name</c>), and the test is named as the
+    /// person who wrote it does. One that names its file beside them is another runner's, a test named as its class is, and
+    /// keeps both.
     /// </summary>
     private static (string Named, string Name, string? Class) Named(JUnitCase @case)
-    {
-        var id = @case.Id;
-        var half = (id.Length - 1) / 2;
-
-        if (half > 0 && id.Length % 2 == 1 && id[half] == '.' && id.AsSpan(0, half).SequenceEqual(id.AsSpan(half + 1)))
-        {
-            return (id[..half], id[..half], null);
-        }
-
-        if (@case.Owner?.Replace('\\', '.') is { Length: > 0 } owner && id.Length > owner.Length + 1 && id.StartsWith(owner, StringComparison.Ordinal) && id[owner.Length] == '.')
-        {
-            return (id, id[(owner.Length + 1)..], owner);
-        }
-
-        var split = id.LastIndexOf('.');
-
-        return split > 0 ? (id, id[(split + 1)..], id[..split]) : (id, id, null);
-    }
+        => @case.Class == @case.Name && @case.Source is null ? (@case.Name, @case.Name, null)
+            : (@case.Class is null ? @case.Name : @case.Id, @case.Name, @case.Class);
 
     /// <summary>
     /// A JUnit case that failed, as a failure: how it is named (<see cref="Named"/>), what it said, where, and how long. One

@@ -127,22 +127,25 @@ public sealed class SshWakeWindow(INameLookup lookup, TimeProvider clock, TimeSp
     }
 
     /// <summary>
-    /// Runs <paramref name="probe"/> again while what it fails with is what a waking host explains, until it
-    /// succeeds or the window ends, and says what the last try came to and how many there were.
+    /// Runs <paramref name="probe"/> again while <paramref name="waking"/> says what it failed with is what a waking host
+    /// explains, until it succeeds or the window ends, and says what the last try came to and how many there were.
     /// </summary>
     /// <param name="failed">What the first try came to.</param>
     /// <param name="started">When the window began, a <see cref="Now"/>.</param>
     /// <param name="window">How long it lasts.</param>
+    /// <param name="waking">Whether what a try came to is worth another: what a host still waking explains, having run nothing there.</param>
     /// <param name="probe">One try.</param>
     /// <param name="cancellationToken">Stops the trying.</param>
     public async Task<(ProcessResult Result, int Attempts)> KeepProbingAsync(
         ProcessResult failed,
         long started,
         TimeSpan window,
+        Func<ProcessResult, bool> waking,
         Func<CancellationToken, Task<ProcessResult>> probe,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(failed);
+        ArgumentNullException.ThrowIfNull(waking);
         ArgumentNullException.ThrowIfNull(probe);
 
         var result = failed;
@@ -150,7 +153,7 @@ public sealed class SshWakeWindow(INameLookup lookup, TimeProvider clock, TimeSp
 
         // A try that itself takes connectTimeoutSeconds is charged to the window when it returns: the last one
         // may end after the window does, and none starts once it has.
-        while (!result.Succeeded && HostProbes.MayBeWaking(result) && Since(started) < window)
+        while (!result.Succeeded && waking(result) && Since(started) < window)
         {
             await WaitAsync(started, window, cancellationToken).ConfigureAwait(false);
 
@@ -166,11 +169,47 @@ public sealed class SshWakeWindow(INameLookup lookup, TimeProvider clock, TimeSp
         return (result, attempts);
     }
 
+    /// <summary>
+    /// Makes one connection to an ssh host with <paramref name="connect"/> - one try of those a host lost is given
+    /// (<see cref="HostOutages.Schedule"/>) - and, where it never reached a host that may be asleep and whose
+    /// <c>wakeWaitSeconds</c> gives it a window (<see cref="HostConnection.WakeWaitSeconds"/>), makes it again for that
+    /// window, as the host's first connection is made (<see cref="KeepProbingAsync"/>): all inside the one try.
+    /// </summary>
+    /// <param name="connection">The connection, whose window is kept.</param>
+    /// <param name="connect">Makes the connection, and answers what it came to.</param>
+    /// <param name="reached">Whether the last connection made reached the host's agent, whatever it then came to.</param>
+    /// <param name="cancellationToken">Stops the connecting.</param>
+    /// <returns>What the last connection made came to.</returns>
+    public async Task<ProcessResult> ReachingAsync(
+        HostConnection connection,
+        Func<CancellationToken, Task<ProcessResult>> connect,
+        Func<bool> reached,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(connect);
+        ArgumentNullException.ThrowIfNull(reached);
+
+        var started = Now;
+        var result = await connect(cancellationToken).ConfigureAwait(false);
+
+        if (connection.WakeWaitSeconds > 0 && NeverReachedIt(result))
+        {
+            (result, _) = await KeepProbingAsync(result, started, TimeSpan.FromSeconds(connection.WakeWaitSeconds), NeverReachedIt, connect, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result;
+
+        // Asked of each connection made, the first and every later one: what one may have reached is never asked again here.
+        bool NeverReachedIt(ProcessResult came)
+            => !reached() && HostOutages.NoReport(came, HostAgentStart.Unheard, connection) is HostCallEnd.Lost { Unreached: true };
+    }
+
     /// <summary>Waits the delay between tries, or what is left of the window where that is less.</summary>
     private Task WaitAsync(long started, TimeSpan window, CancellationToken cancellationToken)
     {
         var left = window - Since(started);
 
-        return Task.Delay(Waits.Shorter(_pollDelay, left), cancellationToken);
+        return Task.Delay(Waits.Shorter(_pollDelay, left), _clock, cancellationToken);
     }
 }

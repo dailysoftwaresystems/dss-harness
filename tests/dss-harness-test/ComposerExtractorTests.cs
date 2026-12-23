@@ -107,7 +107,7 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
             Assert.Empty(extract.References);
             var mark = Assert.Single(extract.Dynamic);
 
-            Assert.Equal((line, JsonOutline.NotAnObject, true, true), (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide));
+            Assert.Equal((line, JsonOutline.NotAnObject, true), (mark.Line, mark.Kind, mark.Unread));
             Assert.Null(extract.Items);
             CodeGraphContract.Signed(new ComposerExtractor(), extract, "composer.json");
         }

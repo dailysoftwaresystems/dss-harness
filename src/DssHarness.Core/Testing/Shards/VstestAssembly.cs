@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -75,7 +76,7 @@ internal sealed record VstestAssembly(string File, string Framework)
 
         var directory = DirectoryOf(tests);
         var file = Path.Combine(directory, "asked.targets");
-        var environment = new Dictionary<string, string>(listing.Environment) { [Variable] = file };
+        var environment = new EnvironmentVariables(listing.Environment) { [Variable] = file };
 
         if (tests.Variable(Variable) is { Length: > 0 } before)
         {
@@ -83,7 +84,7 @@ internal sealed record VstestAssembly(string File, string Framework)
         }
 
         TestResults.MakeEmpty(tests.Files, directory);
-        tests.Files.WriteAllTextAtomic(file, Asked);
+        tests.Files.WriteAllTextAtomic(file, Asked, CancellationToken.None);
 
         return listing with { Environment = environment };
     }

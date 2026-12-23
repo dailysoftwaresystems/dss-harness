@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
@@ -75,7 +73,7 @@ internal sealed class WebSearchRun : IDisposable
 
     /// <summary>What tells <paramref name="source"/> as it is now from itself as the configuration wrote it otherwise: its keys' digest.</summary>
     public static string SettingsOf(WebSearchSource source)
-        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source.Settings.GetRawText())))[..16];
+        => FileContentHash.OfText(source.Settings.GetRawText())[..16];
 
     /// <summary>
     /// What <paramref name="source"/>'s lookups found for the run, with each address they asked, which a later step's rules

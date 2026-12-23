@@ -2,8 +2,10 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Hosts;
 
@@ -25,6 +27,57 @@ public sealed record HostAgentPatience
     /// <see cref="Clock"/> itself.
     /// </summary>
     public Func<TimeSpan, CancellationToken, Task> Pause { get; init; } = Task.Delay;
+
+    /// <summary>
+    /// Told once a held run's keeper watches the run's input no more, however the watch ended: the sign that stops the run
+    /// dealt with whole - recorded, said and the run's token cancelled, or whatever dealing with it raised - or the run
+    /// answered first. Nothing, and otherwise only where a test's run ends of itself then, so that one its keeper failed to
+    /// stop fails its row rather than running for ever.
+    /// </summary>
+    public Action? Unwatched { get; init; }
+
+    /// <summary>
+    /// The silence <paramref name="request"/>'s beat lets pass before the machine that asked is taken to have gone:
+    /// <see cref="HostAgentProtocol.BeatsMissed"/> of its beats; <see langword="null"/> where it writes none.
+    /// </summary>
+    /// <param name="request">The request whose machine writes the beat.</param>
+    public TimeSpan? SilenceOf(HostAgentRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return request.BeatSeconds > 0 ? BeatUnit * ((long)request.BeatSeconds * HostAgentProtocol.BeatsMissed) : null;
+    }
+
+    /// <summary>
+    /// Waits until nothing has been heard for <paramref name="silence"/>, by <see cref="Clock"/>: looked at
+    /// <see cref="HostAgentProtocol.SilenceLooks"/> times in that long, and at least every <see cref="Waiting.Waits.SaidEvery"/>, so the
+    /// silence of a beat of any length is waited in looks that each fit a timer. The one rule of a beat fallen silent, for an
+    /// agent serving a request and one relaying a held run alike.
+    /// </summary>
+    /// <param name="silence">The silence that tells the machine that asked has gone.</param>
+    /// <param name="heard">When anything was last heard, as a timestamp of <see cref="Clock"/>.</param>
+    /// <param name="watched">Ends the watch.</param>
+    /// <returns>Whether the silence passed; <see langword="false"/> where <paramref name="watched"/> ended the watch first.</returns>
+    public async Task<bool> SilentAsync(TimeSpan silence, Func<long> heard, CancellationToken watched)
+    {
+        ArgumentNullException.ThrowIfNull(heard);
+
+        var look = Waiting.Waits.Shorter(silence / HostAgentProtocol.SilenceLooks, Waiting.Waits.SaidEvery);
+
+        try
+        {
+            while (Clock.GetElapsedTime(heard()) < silence)
+            {
+                await Pause(look, watched).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (KnownCauses.Stop(ex) || ex is ObjectDisposedException)
+        {
+            return false;
+        }
+
+        return true;
+    }
 }
 
 /// <summary>What a host's agent does when what it started will not stop.</summary>
@@ -80,7 +133,7 @@ public sealed record LastResortOutcome(IReadOnlyList<int> Ended, IReadOnlyList<i
             };
             var left = Left.Count == 0 ? null : string.Create(CultureInfo.InvariantCulture, $"{Left.Count} it started could not be ended ({Ids(Left)})");
 
-            return string.Join("; ", new[] { ended, left }.OfType<string>());
+            return ReportText.Apart(new[] { ended, left }.OfType<string>());
         }
     }
 }

@@ -55,7 +55,7 @@ internal static class CommandRunner
 
     /// <summary>
     /// Each command's <c>--json</c>, with the document it answers with where it has none of its own, as the command was
-    /// wired (<see cref="Wire(Command, Func{CommandContext, CancellationToken, Task{CommandOutcome}}, JsonAnswer?)"/>): the
+    /// wired (<see cref="Wire(Command, Func{CommandContext, CancellationToken, Task{CommandOutcome}}, JsonAnswer?, Func{ParseResult, bool}?)"/>): the
     /// one place a command line the parser refused, which reaches no command's action, finds the document its command
     /// answers with.
     /// </summary>
@@ -87,11 +87,16 @@ internal static class CommandRunner
     /// the parser answers before any command's action, and a --json given twice with a value each, which asks for none:
     /// a script reading standard output has one document to read whatever happened.
     /// </param>
+    /// <param name="serves">
+    /// Whether the parsed command line has the body speak a protocol of its own on standard output, which then holds nothing
+    /// else (<see cref="DocumentKind.Channel"/>); null for a command that never does.
+    /// </param>
     internal static void Wire(
         Command command,
         Func<CommandContext, CancellationToken, Task<CommandOutcome>> body,
-        JsonAnswer? json = null)
-        => Wire(command, (context, _, cancellationToken) => body(context, cancellationToken), json, beginsRun: _ => false);
+        JsonAnswer? json = null,
+        Func<ParseResult, bool>? serves = null)
+        => Wire(command, (context, _, cancellationToken) => body(context, cancellationToken), json, beginsRun: _ => false, serves: serves);
 
     /// <summary>
     /// Wires the body of a command that keeps runs - build, test, run and check-mutations - as the action the parser
@@ -100,7 +105,7 @@ internal static class CommandRunner
     /// </summary>
     /// <param name="command">The command, whose name prefixes every line it writes.</param>
     /// <param name="body">What the command does, given the run it began.</param>
-    /// <param name="json">The command's <c>--json</c>, as <see cref="Wire(Command, Func{CommandContext, CancellationToken, Task{CommandOutcome}}, JsonAnswer?)"/> takes it.</param>
+    /// <param name="json">The command's <c>--json</c>, as <see cref="Wire(Command, Func{CommandContext, CancellationToken, Task{CommandOutcome}}, JsonAnswer?, Func{ParseResult, bool}?)"/> takes it.</param>
     /// <remarks>
     /// The run is named in the command's first line, and as <c>runId</c> in its <c>--json</c> ledger on every exit, and
     /// is the one its records are kept under: a run refused before it had a directory keeps no records, and its id is
@@ -119,7 +124,7 @@ internal static class CommandRunner
     /// <param name="command">The command, whose name prefixes every line it writes.</param>
     /// <param name="body">What the command does, given the run it began, or nothing where it began none.</param>
     /// <param name="beginsRun">Whether the parsed command line begins a run.</param>
-    /// <param name="json">The command's <c>--json</c>, as <see cref="Wire(Command, Func{CommandContext, CancellationToken, Task{CommandOutcome}}, JsonAnswer?)"/> takes it.</param>
+    /// <param name="json">The command's <c>--json</c>, as <see cref="Wire(Command, Func{CommandContext, CancellationToken, Task{CommandOutcome}}, JsonAnswer?, Func{ParseResult, bool}?)"/> takes it.</param>
     /// <param name="outputLogs">
     /// Whether the command takes <see cref="OutputLogsOption"/>, which it then asks its session for - one of the commands
     /// that drive a session of a run - and where the command line gives it, the session writes the zip at every end.
@@ -182,7 +187,8 @@ internal static class CommandRunner
         Func<CommandContext, RunId?, CancellationToken, Task<CommandOutcome>> body,
         JsonAnswer? json,
         Func<ParseResult, bool> beginsRun,
-        bool outputLogs = false)
+        bool outputLogs = false,
+        Func<ParseResult, bool>? serves = null)
     {
         ArgumentNullException.ThrowIfNull(command);
 
@@ -209,7 +215,7 @@ internal static class CommandRunner
                     Prompting = !parseResult.GetValue(GlobalOptions.NoPrompt),
                     Origin = Origin.Value ?? CommandOrigin.Typed,
                     BeginsRun = beginsRun(parseResult),
-                    Document = asked ? DocumentKind.Own : DocumentKind.None,
+                    Document = asked ? DocumentKind.Own : serves?.Invoke(parseResult) == true ? DocumentKind.Channel : DocumentKind.None,
                     Directory = parseResult.GetValue(GlobalOptions.Directory),
                     OutputLogs = outputLogs ? OutputLogsOption.Requested(parseResult) : null,
                 },

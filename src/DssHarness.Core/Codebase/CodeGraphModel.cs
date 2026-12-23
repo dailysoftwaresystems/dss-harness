@@ -47,12 +47,27 @@ public static class CodeNodeKinds
     public const string Candidates = "candidates";
 
     /// <summary>
+    /// A declaration only generated code declares - a type or a member no file of the graph holds - that something names, or
+    /// whose code runs or names code of the repository: by the one id its resolver names it by wherever it is named
+    /// (<see cref="CodeGraphGeneratedMember"/>). A reference to one, in whichever project, is one edge to the node; what its own
+    /// code names is one edge from it each - to a node of the repository's, or to another such declaration - said by the own code
+    /// of the project that declares it alone, once a build (<see cref="ExtractBuilt.Edges"/>); and what answers or overrides
+    /// it, one edge from it, said by the file that declares that. So what a reference reaches through such code is what a walk
+    /// goes to through its node, never held at the reference; a member that comes to answer one joins
+    /// every call of it already linked; and the graph grows with what names it and what it names, never with the two multiplied.
+    /// Made when linking, never by an implementation, while an edge names it. One more node is of this kind and is no declaration: a
+    /// type's initialization (<see cref="CodeGraphGeneratedMember.Initialization"/>), a written type's too, which an answer goes through
+    /// and never shows.
+    /// </summary>
+    public const string Generated = "generated";
+
+    /// <summary>
     /// The kinds that are declarations - a type, a member, a section of a document - rather than a file, a project or a
     /// namespace, whose lines hold others': what a change is told by, and what a context pack seeds from a file.
     /// </summary>
     public static IReadOnlyList<string> Declarations { get; } = [Type, Member, Section];
 
-    /// <summary>Every kind an implementation may give a node of its extract: all but <see cref="File"/>, <see cref="Files"/> and <see cref="Candidates"/>, which are the core's.</summary>
+    /// <summary>Every kind an implementation may give a node of its extract: all but <see cref="File"/>, <see cref="Files"/>, <see cref="Candidates"/> and <see cref="Generated"/>, which are the core's.</summary>
     public static IReadOnlyList<string> Extracted { get; } = [Project, Namespace, Type, Member, Section];
 }
 
@@ -92,7 +107,8 @@ public static class CodeEdgeKinds
     /// <summary>
     /// A declaration to what it reads, writes or names without calling it: a field, a property, a constant or an enum
     /// member, and a name a <c>nameof</c> names; a style rule a page's markup names; a configuration key a project's
-    /// <c>$(Name)</c> names, and one the keys' join gives the code that names it.
+    /// <c>$(Name)</c> names, and one the keys' join gives the member of the type its reader binds its document to. Of a
+    /// project, whatever its own code reaches, its calls among it (<see cref="FileExtract.SaidEdges"/>).
     /// </summary>
     public const string Uses = "uses";
 
@@ -177,7 +193,7 @@ public static class CodeSubKinds
     /// <summary>
     /// A configuration key - JSON's and YAML's, a <c>.resx</c>'s <c>data</c>, a <c>.props</c> file's property - named by
     /// its path: reached by a key qualifier, an MSBuild project's <c>$(Name)</c>, and joined by the keys' join to the
-    /// code that names it.
+    /// member of the type its reader binds its document to.
     /// </summary>
     public const string Key = "key";
 
@@ -236,6 +252,27 @@ public static class CodeSubKinds
     /// </summary>
     public const string Solution = "solution";
 
+    /// <summary>
+    /// A type's constructor: what makes a value of its type, reached by a new of the type, never a member of a value - so no
+    /// call made on a value reaches it by its name.
+    /// </summary>
+    public const string Constructor = "constructor";
+
+    /// <summary>
+    /// A lambda given a call, or a local function: code that runs where what holds it invokes it, never where it is made -
+    /// a node of its own inside the one whose code makes it.
+    /// </summary>
+    public const string Delegate = "delegate";
+
+    /// <summary>A member a value is kept in, as the readers of the languages that declare one name it: read and written as its object's cell.</summary>
+    public const string Field = "field";
+
+    /// <summary>A member a value is read and written through, as C#, PHP and TypeScript's readers name it: its object's cell where no code of its own runs.</summary>
+    public const string Property = "property";
+
+    /// <summary>C#'s event: a member handlers are stored in; what a handler runs is reached from the member that writes it, never from a raise of the event.</summary>
+    public const string Event = "event";
+
     /// <summary>Whether <paramref name="subKind"/> is a data file's or a style sheet's, which no reference reaches by its name alone.</summary>
     /// <param name="subKind">A node's kind within its kind, or <see langword="null"/>.</param>
     public static bool IsData(string? subKind) => subKind is Key or Element or Rule or Keyframes or StyleMixin or StyleFunction or FontFace or StyleVariable or Sheet;
@@ -271,7 +308,8 @@ public static class CodeModifiers
     /// type's member to be its own. Python's reader writes none - its <c>@staticmethod</c> is read as a call that takes no
     /// receiver - and a chain never reaches a Python member through it: a chain is read so for what an extension extends,
     /// and only C#, Dart and JavaScript declare extensions, or for the receivers a value's chain gives an extension of
-    /// those languages, which no Python member is the type of.
+    /// those languages, which no Python member is the type of. Code that binds a value's members as C# does
+    /// (<see cref="FileExtract.InstancesByValueAt"/>) reaches none of these through a value of no known type by its name alone.
     /// </summary>
     public const string Static = "static";
 
@@ -284,9 +322,23 @@ public static class CodeModifiers
     /// <summary>
     /// The modifier a member's own code says nothing outside its type calls it by, as C#, PHP and TypeScript write it and
     /// their readers name it: code outside the tree, which may call any other member of a type handed to it, calls none of
-    /// these.
+    /// these; and code that binds a value's members as C# does (<see cref="FileExtract.InstancesByValueAt"/>) reaches one
+    /// through a value of no known type by its name alone only from code written in its type.
     /// </summary>
     public const string Private = "private";
+
+    /// <summary>
+    /// The modifier a member's own code says it answers for a member of a type its own is built on by, as C# and TypeScript
+    /// write it and their readers name it: a value of that type - one none of the repository's files declares among them - may
+    /// be of this member's type, which then answers.
+    /// </summary>
+    public const string Override = "override";
+
+    /// <summary>
+    /// The modifier a type's own code says it is declared in parts by, as C# writes it and its reader names it: a part a
+    /// generator writes, which no file of the tree holds, may declare what a value of it holds.
+    /// </summary>
+    public const string Partial = "partial";
 }
 
 /// <summary>How sure an edge is of its target.</summary>
@@ -300,13 +352,26 @@ public static class CodeConfidences
 
     /// <summary>
     /// Two or more declarations have that name and arity: an edge to each, none picked and none dropped, however many
-    /// they are. The keys' join is candidates whatever it finds, one key among them, for nothing says the code reads that
-    /// key; a literal or a member is joined to every key it names.
+    /// they are. The keys' join is candidates where a key's path names several members of the type its document is bound
+    /// to, and a string an assembly's metadata key is named by is joined to it at candidates, for nothing else says the
+    /// string reads it.
     /// </summary>
     public const string Candidates = "candidates";
 
+    /// <summary>
+    /// What the code names where the reader could not bind it - a member of a value whose type it cannot tell, a name no
+    /// scope or import of the code declares, a file named from a root known only as the code runs: each declaration of the
+    /// repository it may name, a doubt at the site and no link: an answer shows it, and nothing a change affects is reached
+    /// by it (<see cref="CodebaseAffected"/>).
+    /// </summary>
+    public const string Doubted = "doubted";
+
     /// <summary>Every confidence an edge may carry, the surest first.</summary>
-    public static IReadOnlyList<string> All { get; } = [Exact, Unique, Candidates];
+    public static IReadOnlyList<string> All { get; } = [Exact, Unique, Candidates, Doubted];
+
+    /// <summary>Whether an edge of <paramref name="confidence"/> may be of another declaration than the one meant: candidates, or doubted.</summary>
+    /// <param name="confidence">One of <see cref="All"/>.</param>
+    public static bool Unsure(string confidence) => confidence is Candidates or Doubted;
 
     /// <summary>The less sure of <paramref name="one"/> and <paramref name="other"/>: how sure a way of several edges is.</summary>
     /// <param name="one">One confidence of <see cref="All"/>.</param>
@@ -318,7 +383,9 @@ public static class CodeConfidences
     /// <param name="other">Another.</param>
     public static string Surer(string one, string other) => Rank(one) <= Rank(other) ? one : other;
 
-    private static int Rank(string confidence)
+    /// <summary>The place of <paramref name="confidence"/> in <see cref="All"/>, the surest first: what every comparison of confidences is by.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="confidence"/> is none of <see cref="All"/>.</exception>
+    internal static int Rank(string confidence)
     {
         for (var at = 0; at < All.Count; at++)
         {
@@ -377,6 +444,18 @@ public static class CodeFileStates
     /// <summary>A submodule: listed, and not entered.</summary>
     public const string Submodule = "submodule";
 
+    /// <summary>Whether the graph holds the declarations of a file in <paramref name="state"/> and links them: one read, and not kept out as generated. The one owner of which states do.</summary>
+    /// <param name="state">A file's state, one of these.</param>
+    public static bool Declares(string? state) => state is Parsed or Outlined or Listed;
+
+    /// <summary>
+    /// Whether a file in <paramref name="state"/> was given to no implementation, though one may read it: one the graph could
+    /// not read, one whose claimants each said it is theirs or none did, and one an earlier build held unread for its size -
+    /// what it holds is untold, never nothing. The one owner of which states are so.
+    /// </summary>
+    /// <param name="state">A file's state, one of these.</param>
+    public static bool Untold(string? state) => state is Unreadable or Ambiguous or TooLarge;
+
     /// <summary>The states whose file was read and given to an implementation, so its extract is kept.</summary>
     public static IReadOnlyList<string> Extracted { get; } = [Parsed, Outlined, Listed, Generated];
 
@@ -390,6 +469,58 @@ public static class CodeGraphIds
     /// <summary>The length of a handle where no other in its view begins alike.</summary>
     public const int HandleLength = 6;
 
+    /// <summary>
+    /// How many characters of a node's digest its hash is (<see cref="HashOf"/>): what an answer names a node's lines by,
+    /// what an edit is given back, and what an edit's written lines are kept as.
+    /// </summary>
+    public const int HashLength = 8;
+
+    /// <summary>
+    /// A node's hash: the first <see cref="HashLength"/> characters of <paramref name="digest"/>, the digest of its lines
+    /// (<see cref="Digest(IReadOnlyList{string}, int, int)"/>) - the one place a hash is cut from a digest.
+    /// </summary>
+    /// <param name="digest">The digest of the node's lines.</param>
+    public static string HashOf(string digest)
+    {
+        ArgumentNullException.ThrowIfNull(digest);
+
+        return digest[..HashLength];
+    }
+
+    /// <summary>
+    /// The hash of line <paramref name="line"/> of <paramref name="lines"/> alone, as a node's of that one line is
+    /// (<see cref="HashOf"/> of <see cref="Digest(IReadOnlyList{string}, int, int)"/>): what an edit's written lines are each
+    /// kept by (<see cref="LineHashes"/>), and what a file's lines are matched to them by.
+    /// </summary>
+    /// <param name="lines">The file's lines, without their endings.</param>
+    /// <param name="line">The line, from 1.</param>
+    public static string LineHashOf(IReadOnlyList<string> lines, int line) => HashOf(Digest(lines, line, line));
+
+    /// <summary>
+    /// The hash of each line from <paramref name="start"/> to <paramref name="end"/> of <paramref name="lines"/>
+    /// (<see cref="LineHashOf"/>), one after another in their order, <see cref="HashLength"/> characters each: what an edit's
+    /// written lines are kept by beside their hash, so a later read finds them in time linear in the file and in them.
+    /// </summary>
+    /// <param name="lines">The file's lines, without their endings.</param>
+    /// <param name="start">The first line, from 1.</param>
+    /// <param name="end">The last line, inclusive.</param>
+    public static string LineHashes(IReadOnlyList<string> lines, int start, int end)
+        => string.Concat(Enumerable.Range(start, end - start + 1).Select(line => LineHashOf(lines, line)));
+
+    /// <summary>The longest path any system opens, in characters, which is Windows': text that is longer names no file.</summary>
+    public const int LongestPath = 32_767;
+
+    /// <summary>
+    /// <paramref name="written"/> - a path the code of a language the graph reads writes, or one an asker of the graph
+    /// gives - with each backslash written <c>/</c>: either slash parts its names on every system. Every language the
+    /// graph reads - C and C++, JavaScript and TypeScript, PHP, Python, C#, and the manifests and configurations beside
+    /// them - is read with a backslash a separator on Windows, where the tree may be built, and the graph of a tree is one,
+    /// whichever system reads it. The one owner of that reading; MSBuild's text is <see cref="Build.MSBuildPaths"/>'s.
+    /// </summary>
+    /// <param name="written">The path, as the code or the asker writes it; <see langword="null"/> where there is none.</param>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(written))]
+    public static string? Slashed(string? written) => written?.Replace('\\', '/');
+
     /// <summary>The id of the file node of <paramref name="path"/>: what every file of a graph is named by.</summary>
     /// <param name="path">The file's path, relative to the tree's root with forward separators.</param>
     public static string FileId(string path) => $"{CodeNodeKinds.File}:{path}";
@@ -401,6 +532,19 @@ public static class CodeGraphIds
         ArgumentNullException.ThrowIfNull(id);
 
         return id.StartsWith(CodeNodeKinds.File + ":", StringComparison.Ordinal) ? id[(CodeNodeKinds.File.Length + 1)..] : null;
+    }
+
+    /// <summary>
+    /// What the id <paramref name="id"/> begins with before its first colon: the language of a node an implementation read,
+    /// <c>file</c> of a file's (<see cref="FileId"/>), the kind of a set's - the whole id where it holds no colon. What a
+    /// language's part of a graph counts its nodes by (<see cref="CodebaseGraphLanguage.Nodes"/>).
+    /// </summary>
+    /// <param name="id">A node's id.</param>
+    public static string Scheme(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+
+        return id.IndexOf(':', StringComparison.Ordinal) is var colon and >= 0 ? id[..colon] : id;
     }
 
     /// <summary>The name of the file <paramref name="path"/> names: its last part, which an exact claim and an import by a path's ending read.</summary>
@@ -448,7 +592,7 @@ public static class CodeGraphIds
     {
         var parts = new List<string>();
 
-        foreach (var part in path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var part in Slashed(path).Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (part == ".")
             {
@@ -487,7 +631,7 @@ public static class CodeGraphIds
     {
         ArgumentNullException.ThrowIfNull(ids);
 
-        var hashes = ids.Distinct(StringComparer.Ordinal).ToDictionary(id => id, Sha256, StringComparer.Ordinal);
+        var hashes = ids.Distinct(StringComparer.Ordinal).ToDictionary(id => id, FileContentHash.OfText, StringComparer.Ordinal);
         var handles = new Dictionary<string, string>(StringComparer.Ordinal);
         var length = HandleLength;
         var left = hashes.Keys.ToList();
@@ -634,22 +778,13 @@ public static class CodeGraphIds
         }
     }
 
-    /// <summary>The SHA-256 of <paramref name="text"/>'s UTF-8 bytes, in lowercase hexadecimal, as every content hash of the tool is (<see cref="FileContentHash"/>).</summary>
-    /// <param name="text">The text.</param>
-    public static string Sha256(string text)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-        return FileContentHash.Of(Encoding.UTF8.GetBytes(text));
-    }
-
     /// <summary>
     /// The name, under a graph's <c>extracts</c> directory and with forward separators, of the extract of the file at
     /// <paramref name="path"/> whose content is <paramref name="blob"/>, made by <paramref name="language"/> at
-    /// <paramref name="version"/>: <c>&lt;ab&gt;/&lt;blob&gt;-&lt;path&gt;.&lt;language&gt;-&lt;version&gt;.json</c>, <c>ab</c> the blob's first
+    /// <paramref name="version"/>: <c>&lt;ab&gt;/&lt;blob&gt;-&lt;path&gt;.&lt;language&gt;-&lt;version&gt;.json.gz</c>, <c>ab</c> the blob's first
     /// two characters and the path's part its whole SHA-256 - an implementation's answer may read the path, so a file's
     /// extract is its path's, and two paths of one blob never share an extract, however many files a tree holds. Every name
-    /// is of one length for a blob, a language and a version, whatever the path, so the graphify step checks the longest a
-    /// run makes against the platform's path budget before it syncs (<c>PathBudget</c>). A file read with settings a
+    /// is of one length for a blob, a language and a version, whatever the path. A file read with settings a
     /// configuration above it gives (<see cref="CodeGraphSettings"/>) has their digest hashed with its path: an extract is of
     /// the settings it was read with too, and one read with others is another, of the same length.
     /// </summary>
@@ -668,27 +803,6 @@ public static class CodeGraphIds
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{blob[..2]}/{blob}-{Sha256(read)}.{language}-{version}{OrchestratorLayout.GraphExtractExtension}");
-    }
-
-    /// <summary>
-    /// The name an earlier build of this tool gave the same extract, the path's part the first eight characters of its
-    /// SHA-256 alone - which two paths of one blob could share: read so a manifest that build wrote still reads, its
-    /// extracts served as they are until its next sync, which finds each name not the one <see cref="ExtractName"/> makes
-    /// and reads the file again. Never written.
-    /// </summary>
-    /// <param name="blob">The blob id git gives the file's content.</param>
-    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
-    /// <param name="language">The implementation that made it.</param>
-    /// <param name="version">Its version.</param>
-    public static string EarlierExtractName(string blob, string path, string language, int version)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(blob);
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        ArgumentException.ThrowIfNullOrWhiteSpace(language);
-
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{blob[..2]}/{blob}-{Sha256(path)[..8]}.{language}-{version}{OrchestratorLayout.GraphExtractExtension}");
+            $"{blob[..2]}/{blob}-{FileContentHash.OfText(read)}.{language}-{version}{OrchestratorLayout.GraphExtractExtension}");
     }
 }

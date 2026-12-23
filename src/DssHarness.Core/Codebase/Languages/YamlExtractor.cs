@@ -6,7 +6,8 @@ namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
 /// A YAML data file - <c>.yml</c> and <c>.yaml</c>, but a Dart package's <c>pubspec.yaml</c>, which its own extractor
-/// reads - read as the data it holds, its nodes made as every data file's are (<see cref="DataNodes"/>): each member that
+/// reads, and the configurations of no extension their tools read as YAML
+/// (<see cref="ConfigExtends.YamlWithoutExtension"/>) - read as the data it holds, its nodes made as every data file's are (<see cref="DataNodes"/>): each member that
 /// holds others a <c>section</c> over its lines inside the section that holds it, and each scalar key a <c>member</c>
 /// SubKind <c>key</c> named by its path - a name holding a dot or a bracket quoted in brackets
 /// <c>metadata.annotations["nginx.ingress.kubernetes.io/rewrite-target"]</c>, <c>[".defaults"]</c> - its value as its
@@ -33,17 +34,17 @@ public sealed class YamlExtractor : ICodeGraphExtractor
     public string Language => "yaml";
 
     /// <inheritdoc/>
-    public int Version => 6;
+    public int Version => 10;
 
     /// <inheritdoc/>
-    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".yml", ".yaml");
+    public CodeGraphClaims Claims { get; } = new([.. ConfigExtends.YamlWithoutExtension.Select(name => new CodeGraphClaim(name))], [new(".yml"), new(".yaml")]);
 
     /// <inheritdoc/>
     public bool Outlines => true;
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "YAML data files (.yml, .yaml): each scalar key anywhere in the file, however deep, as a key node named by its path with its value as its summary (a name holding a dot or a bracket quoted in brackets, metadata.annotations[\"nginx.ingress.kubernetes.io/rewrite-target\"], [\".defaults\"]), each member that holds others as a section over its lines inside the one that holds it, an alias as a key whose value is the alias with a uses edge to the node its anchor names, a mapping with a merge key as a uses edge to each mapping it merges, and to a list of them an alias names, which is one to each mapping in it - what an anchor names read once, where it is written - each document of a file of several as a section by its place ([0] the first), a GitHub Actions workflow's steps named by the text each writes as its own name:, else by their place, a step's uses: naming a local action as an import of its action.yml, and a job's uses: naming a reusable workflow of the repository as an import of its file; and each other reference its format defines as an import of the file it names, a read of every file of a folder it names, or of what a pattern matches: the members JSON's reader reads ($ref, $dynamicRef, $schema, $include, extends, externalValue, operationRef, a discriminator's mapping, and the file's own $id), the schema a # yaml-language-server: $schema= comment names at the file's start, what a local tag whose word is include or import names (!include, !include_dir_list), an action's scripts, its Dockerfile and its steps' local actions (action.yml), GitLab's include: and trigger: include: of a local: or a path of its own (in a file of another name than .gitlab-ci.yml, one with a wildcard or that begins with a / from the tree's root, and any other beside the file, else from the root), Compose's include:, and its services' extends: file:, env_file:, label_file:, build: (its context, and its dockerfile or the Dockerfile there) and the volumes: whose host path begins with a dot, and its configs:' and secrets:' file:, Kustomize's resources, bases, components and the rest it takes in, patches, replacements, generators' files and charts' values (kustomization.yaml), a Helm chart's file:// dependencies (Chart.yaml), an Azure pipeline's template:, Ansible's import_playbook, import_tasks, include_tasks and vars_files, Symfony's imports: resource:, and what a runner's configuration written as YAML (.mocharc.yml, .mocharc.yaml) has the runner load - each string of its require, file, setupFiles and the like, however deep in their lists and objects, an alias as the value its anchor names, as package.json's sections' are read",
+        "YAML data files (.yml, .yaml, and the configurations of no extension their tools read as YAML: ESLint's .eslintrc, its comments blanked first as ESLint blanks them, and stylelint's .stylelintrc and .config/stylelintrc): each scalar key anywhere in the file, however deep, as a key node named by its path with its value as its summary (a name holding a dot or a bracket quoted in brackets, metadata.annotations[\"nginx.ingress.kubernetes.io/rewrite-target\"], [\".defaults\"]), each member that holds others as a section over its lines inside the one that holds it, an alias as a key whose value is the alias with a uses edge to the node its anchor names, a mapping with a merge key as a uses edge to each mapping it merges, and to a list of them an alias names, which is one to each mapping in it - what an anchor names read once, where it is written - each document of a file of several as a section by its place ([0] the first), a GitHub Actions workflow's steps named by the text each writes as its own name:, else by their place, a step's uses: naming a local action as an import of its action.yml, and a job's uses: naming a reusable workflow of the repository as an import of its file; and each other reference its format defines as an import of the file it names, a read of every file of a folder it names, or of what a pattern matches: the members JSON's reader reads ($ref, $dynamicRef, $schema, $include, extends, externalValue, operationRef, a discriminator's mapping, and the file's own $id) - an extends in a file ESLint's legacy configuration or stylelint reads (.eslintrc.yml, .eslintrc.yaml and .eslintrc; .stylelintrc.yml, .stylelintrc.yaml and .stylelintrc, and the three under .config with no leading dot) at each place that tool reads one alone and as it finds it, as JSON's reader reads one, and in any other file wherever it stands, as written - the schema a # yaml-language-server: $schema= comment names at the file's start, what a local tag whose word is include or import names (!include, !include_dir_list), an action's scripts, its Dockerfile and its steps' local actions (action.yml), GitLab's include: and trigger: include: of a local: or a path of its own (in a file of another name than .gitlab-ci.yml, one with a wildcard or that begins with a / from the tree's root, and any other beside the file, else from the root), Compose's include:, and its services' extends: file:, env_file:, label_file:, build: (its context, and its dockerfile or the Dockerfile there) and the volumes: whose host path begins with a dot, and its configs:' and secrets:' file:, Kustomize's resources, bases, components and the rest it takes in, patches, replacements, generators' files and charts' values (kustomization.yaml), a Helm chart's file:// dependencies (Chart.yaml), an Azure pipeline's template:, Ansible's import_playbook, import_tasks, include_tasks and vars_files, Symfony's imports: resource:, and what a runner's configuration written as YAML (.mocharc.yml, .mocharc.yaml) has the runner load - each string of its require, file, setupFiles and the like, however deep in their lists and objects, an alias as the value its anchor names, as package.json's sections' are read, an absolute path the machine's, the tree's file there",
         [
             ("pubspec", "pubspec.yaml, which the pubspec extractor reads"),
             ("alias-keys", "a key reached only through an alias or a merge, as a node of its own where the alias is written: it is the anchor's node, which the uses edge reaches, and a key path written through the alias reaches it through that edge"),
@@ -54,8 +55,15 @@ public sealed class YamlExtractor : ICodeGraphExtractor
             ("external-refs", "a reference that is a pointer into this file, and one of an address no file of the tree gives as its $id"),
             ("other-references", "a reference of a format not said here (a site's nav:, a Taskfile's includes:), one an include tag's mapping writes, one a variable's ${ }, $( ) or $[ ] or a template's {{ }} is part of, a build's context that is the file's own folder or one above it, and the files a command in run:, script: or command: names"),
             ("plain-strings", "a path any other key holds - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
-            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load past where the file stops reading, or given an alias whose anchor the file does not hold - as a value of what it loads, or merged anywhere in the file: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
+            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load past where the file stops reading, or given an alias whose anchor the file does not hold - as a value of what it loads, or merged anywhere in the file: marked dynamic, and no test is chosen by it") { Signs = [NpmTools.RunnerLoad] },
         ]);
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Yaml(input.Text);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
@@ -63,7 +71,7 @@ public sealed class YamlExtractor : ICodeGraphExtractor
         ArgumentNullException.ThrowIfNull(input);
 
         var lines = new Lines(input.Text.LineIndex, input.Lines.Count, input.Text.Length);
-        var read = YamlReading.Written(input.Text.Reader());
+        var read = YamlReading.Written(ConfigExtends.BlanksComments(input.Path) ? new JsonCommentsBlanked(input.Text.Reader()) : input.Text.Reader());
         var nodes = new DataNodes(Language, input.Path, input.Lines.Count);
         var links = new FileLinks(input.Path, input.Lines.Count);
         var keys = new YamlMembers();

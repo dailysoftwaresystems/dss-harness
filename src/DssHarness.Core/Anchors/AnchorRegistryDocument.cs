@@ -51,21 +51,29 @@ public sealed class AnchorRegistryDocument
 
     private readonly List<string> _lines;
     private readonly List<(int HeaderIndex, int EndIndex)> _tables;
-    private bool _modified;
+    private readonly AnchorIdRules _rules;
+
+    /// <summary>What each line changed since the file was read holds now, by its index; null for one taken out.</summary>
+    private readonly Dictionary<int, string?> _changed = [];
+
+    /// <summary>The rows added since at the table's end, in order; null for one taken out again.</summary>
+    private readonly List<string?> _added = [];
 
     private AnchorRegistryDocument(
         List<string> lines,
         List<(int HeaderIndex, int EndIndex)> tables,
         IReadOnlyList<AnchorRow> rows,
-        IReadOnlyList<AnchorDocumentFinding> findings)
+        IReadOnlyList<AnchorDocumentFinding> findings,
+        AnchorIdRules rules)
     {
+        _rules = rules;
         _lines = lines;
         _tables = tables;
         Rows = rows;
         Findings = findings;
     }
 
-    /// <summary>Every row of every anchor table, in file order.</summary>
+    /// <summary>Every row of every anchor table, in file order, as the file was read.</summary>
     public IReadOnlyList<AnchorRow> Rows { get; }
 
     /// <summary>Structural problems, including a missing or duplicated anchor table.</summary>
@@ -159,7 +167,7 @@ public sealed class AnchorRegistryDocument
                 $"{tables.Count} anchor tables; a registry holds exactly one, or where a new row belongs would be a guess"));
         }
 
-        return new AnchorRegistryDocument(lines, tables, rows, findings.OrderBy(finding => finding.LineNumber).ToList());
+        return new AnchorRegistryDocument(lines, tables, rows, findings.OrderBy(finding => finding.LineNumber).ToList(), rules);
     }
 
     /// <summary>
@@ -186,8 +194,18 @@ public sealed class AnchorRegistryDocument
         throw new HarnessException(HarnessExit.CommandFailed, string.Join(Environment.NewLine, lines));
     }
 
-    /// <summary>The file's text, with any change made to it.</summary>
-    public string ToText() => string.Join('\n', _lines);
+    /// <summary>The file's text, with every change made to it.</summary>
+    public string ToText() => ToText(withTakenOut: false);
+
+    /// <summary>
+    /// The file's text with every change made to it, each row taken out of it standing still where
+    /// <paramref name="withTakenOut"/> asks so: what is written before the registry the rows went to is.
+    /// </summary>
+    /// <param name="withTakenOut">Whether a row taken out is left as the file held it.</param>
+    internal string ToText(bool withTakenOut)
+        => _changed.Count == 0 && _added.Count == 0
+            ? string.Join('\n', _lines)
+            : Edited(withTakenOut ? _changed.Where(line => line.Value is not null).ToDictionary() : _changed, [.. _added.OfType<string>()]);
 
     /// <summary>
     /// The registry <paramref name="held"/> with one change of its rows taken out by row - each row <paramref name="after"/>
@@ -336,41 +354,48 @@ public sealed class AnchorRegistryDocument
         return string.Join('\n', text);
     }
 
-    /// <summary>Appends a row at the end of the anchor table. Rows are never sorted.</summary>
-    internal void AppendRow(string row)
+    /// <summary>Appends a row at the end of the anchor table, after any added before it. Rows are never sorted.</summary>
+    /// <returns>The row as it is held now, past every line the file was read with.</returns>
+    internal AnchorRow AppendRow(string row)
     {
-        BeginChange();
-
-        var (header, end) = _tables[0];
-        _lines.Insert(end, row + LineEndingOf(_lines[header]));
+        _added.Add(row);
+        return RowAt(_lines.Count + _added.Count - 1, row + LineEndingOf(_lines[_tables[0].HeaderIndex]));
     }
 
     /// <summary>Replaces a row's line, keeping that line's own ending.</summary>
-    internal void ReplaceRow(AnchorRow existing, string row)
+    /// <returns>The row as it is held now.</returns>
+    internal AnchorRow ReplaceRow(AnchorRow existing, string row)
     {
-        BeginChange();
-        _lines[existing.LineIndex] = row + LineEndingOf(existing.RawLine);
+        if (existing.LineIndex >= _lines.Count)
+        {
+            _added[existing.LineIndex - _lines.Count] = row;
+        }
+        else
+        {
+            _changed[existing.LineIndex] = row + LineEndingOf(existing.RawLine);
+        }
+
+        return RowAt(existing.LineIndex, row + LineEndingOf(existing.RawLine));
     }
 
     /// <summary>Removes a row's line.</summary>
     internal void RemoveRow(AnchorRow existing)
     {
-        BeginChange();
-        _lines.RemoveAt(existing.LineIndex);
+        if (existing.LineIndex >= _lines.Count)
+        {
+            _added[existing.LineIndex - _lines.Count] = null;
+        }
+        else
+        {
+            _changed[existing.LineIndex] = null;
+        }
     }
 
-    /// <summary>
-    /// Allows one change per document. Row positions are read when the file is parsed, and a second
-    /// change would apply to positions the first one has already moved.
-    /// </summary>
-    private void BeginChange()
+    /// <summary>The row a line at <paramref name="index"/> holds: a line of the file by its place in it as read, one added past them all.</summary>
+    private AnchorRow RowAt(int index, string line)
     {
-        if (_modified)
-        {
-            throw new InvalidOperationException("A registry document takes one change; parse the file again for another.");
-        }
-
-        _modified = true;
+        var pieces = AnchorCells.Split(line);
+        return new AnchorRow(index, line, pieces, pieces.Count > 1 ? _rules.Identify(pieces[1]) : "<blank>");
     }
 
     /// <summary>

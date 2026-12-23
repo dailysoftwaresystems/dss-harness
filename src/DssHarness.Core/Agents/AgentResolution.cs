@@ -16,7 +16,7 @@ namespace DssHarness.Core.Agents;
 public sealed record AgentModelEntry(string Model, string Provider, string Client, string Key, string? Effort);
 
 /// <summary>
-/// A step's model resolved as part 03 rules ("Selecting a model is enough"): the entry that serves, and the order the
+/// A step's model resolved, naming the model being enough: the entry that serves, and the order the
 /// step goes on by - the serving model's other keys, then the later models of the tier the model came from, each with
 /// each of its provider's keys, in <c>tierConfig</c>'s order (a model named outright, by the step or by its definition,
 /// has its own other keys after it and no other model).

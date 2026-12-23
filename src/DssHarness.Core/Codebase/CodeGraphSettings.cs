@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Codebase;
 
@@ -14,9 +15,13 @@ namespace DssHarness.Core.Codebase;
 /// configuration stands at the tree's root, so a run started there finds none. What the file holds is what one of those runs
 /// would take, which never leaves out what any of them takes. Besides, every configuration of the kind any run of the tree may
 /// take (<see cref="FileSettings.Anywhere"/>), each once however many directories hold one alike, for what one file declares
-/// another file's may be built on and be run by that one's runs. Made once of a tree's extracts, a step a file; what a
+/// another file's may be built on and be run by that one's runs. Made once of a tree's extracts, a step a file, and changed by
+/// the files a change changed alone (<see cref="With"/>) - kept whole where none of them gives settings, else made again from
+/// those that give them; what a
 /// directory's files are read with made once, of its parent's and its own configuration's, at a step - its parent's shared, never
-/// copied - and asked of a file at a step.
+/// copied - and asked of a file at a step. A file that may give a kind whose settings are untold (<see cref="Untold"/>) is no
+/// configuration of the tree: what it governs - each file of a kind it may give at its directory or below - is read with
+/// settings that are not known (<see cref="UntoldFor"/>), and no other file is.
 /// </summary>
 public sealed class CodeGraphSettings
 {
@@ -28,6 +33,12 @@ public sealed class CodeGraphSettings
 
     /// <summary>The unions of a root that holds no configuration.</summary>
     private static readonly IReadOnlyDictionary<string, Union> NoUnions = new Dictionary<string, Union>(StringComparer.Ordinal);
+
+    /// <summary>Each file of the tree that gives settings, with what it gives, by its path: what a change of the tree's files changes (<see cref="With"/>).</summary>
+    private readonly ImmutableSortedDictionary<string, ExtractSettings> _givers;
+
+    /// <summary>Each file of <see cref="Untold"/>, by its path.</summary>
+    private readonly ImmutableSortedDictionary<string, UntoldSettings> _untold;
 
     /// <summary>By each directory that holds a file giving settings, the settings of each kind it holds taken there, with that file's path.</summary>
     private readonly Dictionary<string, Dictionary<string, (string Path, ExtractSettings Settings)>> _byFolder;
@@ -41,31 +52,207 @@ public sealed class CodeGraphSettings
     /// <summary>By each directory asked of and the kinds asked, what a file there is read with.</summary>
     private readonly ConcurrentDictionary<(string Folder, string Kinds), GivenSettings> _given = new();
 
-    private CodeGraphSettings(Dictionary<string, Dictionary<string, (string Path, ExtractSettings Settings)>> byFolder)
-        => (_byFolder, _tree) = (byFolder, Tree.Of(byFolder));
+    /// <summary>By each directory that holds a file of <see cref="Untold"/>, those it holds, by their paths.</summary>
+    private readonly Dictionary<string, List<UntoldSettings>> _untoldIn;
+
+    /// <summary>By each directory asked of, or above one, and the kinds asked, the file of <see cref="Untold"/> that governs a file there (<see cref="UntoldFor"/>), or null.</summary>
+    private readonly ConcurrentDictionary<(string Folder, string Kinds), UntoldSettings?> _governing = new();
+
+    /// <summary>The settings <paramref name="givers"/> give, with <paramref name="untold"/>: a step each giver and each untold file.</summary>
+    private CodeGraphSettings(ImmutableSortedDictionary<string, ExtractSettings> givers, ImmutableSortedDictionary<string, UntoldSettings> untold)
+    {
+        (_givers, _untold, _byFolder) = (givers, untold, ByFolder(givers));
+        (_tree, Untold) = (Tree.Of(_byFolder), [.. untold.Values]);
+        _untoldIn = UntoldIn(Untold);
+    }
 
     /// <summary>Where no file gives any: every file is read with none.</summary>
-    public static CodeGraphSettings None { get; } = new(new(StringComparer.Ordinal));
+    public static CodeGraphSettings None { get; } = new(ImmutableSortedDictionary.Create<string, ExtractSettings>(StringComparer.Ordinal), ImmutableSortedDictionary.Create<string, UntoldSettings>(StringComparer.Ordinal));
 
     /// <summary>Whether a file of the tree gives settings.</summary>
     public bool Any => _byFolder.Count > 0;
 
-    /// <summary>The settings <paramref name="files"/> give, each file with its extract where it has one.</summary>
+    /// <summary>
+    /// The files of the tree that may give settings - an implementation the graph uses that gives a kind claims them
+    /// (<see cref="ICodeGraphExtractor.Gives"/>) - and whose settings are untold: one the graph could not give to an
+    /// implementation (<see cref="CodeFileStates.Untold"/>: its read failed, its claimants each say it is theirs), in a sync
+    /// and in a read of its records alike, and of a read of the records one held as read whose extract is not there or does
+    /// not read, taken out (<see cref="CodebaseGraphService"/>'s <c>SettingsOf</c>). What each gives is untold, so a file it
+    /// governs is read with settings that are not known, never with those the rest give as if it gave none
+    /// (<see cref="UntoldFor"/>). None where every one reads; by their paths otherwise.
+    /// </summary>
+    public IReadOnlyList<UntoldSettings> Untold { get; }
+
+    /// <summary>
+    /// The file of <see cref="Untold"/> that governs the file at <paramref name="path"/>, whose implementation takes
+    /// <paramref name="kinds"/> - one that may give a kind of those, at the file's directory or above it, the nearest, the first
+    /// of one directory by its path - or null where none does: the one rule of which file a configuration that is untold
+    /// leaves untold. A run of a file below it may take it, so what the file is read with is not known; a file elsewhere takes it
+    /// in no run, and is read with the configurations that are told. What a configuration gives the files it stands above none of
+    /// (<see cref="FileSettings.Anywhere"/>) names the members a class built on theirs inherits, run by a run of the file that
+    /// class stands in - one the configuration stands above, governed by it, so untold with it: leaving it out of the rest leaves
+    /// out nothing the graph holds. Made once a directory and the kinds asked, of its parent's and its own, and asked of a file
+    /// at a step.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    /// <param name="kinds">The kinds its implementation takes.</param>
+    public UntoldSettings? UntoldFor(string path, IReadOnlyList<string> kinds)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(kinds);
+
+        Work.Step();
+
+        if (kinds.Count == 0 || _untoldIn.Count == 0)
+        {
+            return null;
+        }
+
+        var key = KindsKey(kinds);
+        var unmade = new List<string>();
+        UntoldSettings? above = null;
+
+        // Each directory looked up from the file's until one already made, or the root; each made once on the way back down.
+        for (var at = CodeGraphIds.DirectoryOf(path); ; at = CodeGraphIds.DirectoryOf(at))
+        {
+            Work.Step();
+
+            if (_governing.TryGetValue((at, key), out above))
+            {
+                break;
+            }
+
+            unmade.Add(at);
+
+            if (at.Length == 0)
+            {
+                break;
+            }
+        }
+
+        for (var index = unmade.Count - 1; index >= 0; index--)
+        {
+            var folder = unmade[index];
+            var own = _untoldIn.TryGetValue(folder, out var here) ? here.FirstOrDefault(untold => untold.Kinds.Any(kind => kinds.Contains(kind, StringComparer.Ordinal))) : null;
+            above = _governing.GetOrAdd((folder, key), own ?? above);
+        }
+
+        return above;
+    }
+
+    /// <summary>Each of <paramref name="untold"/> by the directory that holds it, in its order: a step each.</summary>
+    private static Dictionary<string, List<UntoldSettings>> UntoldIn(IReadOnlyList<UntoldSettings> untold)
+    {
+        var byFolder = new Dictionary<string, List<UntoldSettings>>(StringComparer.Ordinal);
+
+        foreach (var one in untold)
+        {
+            Work.Step();
+            var folder = CodeGraphIds.DirectoryOf(one.Path);
+
+            if (!byFolder.TryGetValue(folder, out var here))
+            {
+                byFolder[folder] = here = [];
+            }
+
+            here.Add(one);
+        }
+
+        return byFolder;
+    }
+
+    /// <summary>The key of <paramref name="kinds"/> what a directory's files are read with is made once for.</summary>
+    private static string KindsKey(IReadOnlyList<string> kinds) => kinds.Count == 1 ? kinds[0] : string.Join('\n', kinds);
+
+    /// <summary>The settings <paramref name="files"/> give, each file with its extract where it has one, with <paramref name="untold"/> (<see cref="Untold"/>).</summary>
     /// <param name="files">A tree's files, by their paths relative to the tree with forward separators.</param>
-    public static CodeGraphSettings Of(IEnumerable<(string Path, FileExtract? Extract)> files)
+    /// <param name="untold">The files that may give settings whose extract none reads, each once; held by their paths.</param>
+    public static CodeGraphSettings Of(IEnumerable<(string Path, FileExtract? Extract)> files, IReadOnlyList<UntoldSettings> untold)
     {
         ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(untold);
 
-        var byFolder = new Dictionary<string, Dictionary<string, (string Path, ExtractSettings Settings)>>(StringComparer.Ordinal);
+        var givers = ImmutableSortedDictionary.CreateBuilder<string, ExtractSettings>(StringComparer.Ordinal);
 
         foreach (var (path, extract) in files)
         {
             Work.Step();
 
-            if (extract?.Gives is not { } gives)
+            if (extract?.Gives is { } gives)
             {
-                continue;
+                givers[path] = gives;
             }
+        }
+
+        var untoldByPath = ImmutableSortedDictionary.CreateBuilder<string, UntoldSettings>(StringComparer.Ordinal);
+
+        foreach (var one in untold)
+        {
+            Work.Step();
+            untoldByPath[one.Path] = one;
+        }
+
+        return givers.Count == 0 && untoldByPath.Count == 0 ? None : new CodeGraphSettings(givers.ToImmutable(), untoldByPath.ToImmutable());
+    }
+
+    /// <summary>
+    /// The settings of the tree once each file of <paramref name="changed"/> - by its path, its extract now and, where it may
+    /// give settings whose settings are untold, that (<see cref="Untold"/>); none of either where it is gone - holds what it holds
+    /// now: this very one where each gives the very settings it gave - none where it gave none - and is untold alike, or is not
+    /// untold - what every file is read with, and what was made of it, kept - a step each; else made again from the files that
+    /// give settings and those untold alone, a step each, never from every file of the tree. Each file read with settings that
+    /// moved is read again with them anyway.
+    /// </summary>
+    /// <param name="changed">Each path whose file may have changed since these were made, each once: one that did not changes nothing.</param>
+    public CodeGraphSettings With(IEnumerable<(string Path, FileExtract? Extract, UntoldSettings? Untold)> changed)
+    {
+        ArgumentNullException.ThrowIfNull(changed);
+
+        var (givers, untold) = (_givers.ToBuilder(), _untold.ToBuilder());
+
+        foreach (var (path, extract, unread) in changed)
+        {
+            Work.Step();
+
+            // Settings given alike - by what they hold (ExtractSettings.Equals) - are the ones it holds: nothing moved.
+            if (extract?.Gives is { } gives)
+            {
+                givers[path] = gives;
+            }
+            else
+            {
+                givers.Remove(path);
+            }
+
+            // One untold alike - the same kinds, untold for the same reason - is the one it holds: nothing moved.
+            if (unread is null)
+            {
+                untold.Remove(path);
+            }
+            else if (!untold.TryGetValue(path, out var had) || had.Why != unread.Why || !had.Kinds.SequenceEqual(unread.Kinds, StringComparer.Ordinal))
+            {
+                untold[path] = unread;
+            }
+        }
+
+        var (nowGivers, nowUntold) = (givers.ToImmutable(), untold.ToImmutable());
+
+        return ReferenceEquals(nowGivers, _givers) && ReferenceEquals(nowUntold, _untold) ? this
+            : nowGivers.Count == 0 && nowUntold.Count == 0 ? None
+            : new CodeGraphSettings(nowGivers, nowUntold);
+    }
+
+    /// <summary>
+    /// What <paramref name="givers"/> give, by each directory that holds one: of each kind, the one of the lowest rank there, the
+    /// first by its path between two of one rank. A step each.
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, (string Path, ExtractSettings Settings)>> ByFolder(ImmutableSortedDictionary<string, ExtractSettings> givers)
+    {
+        var byFolder = new Dictionary<string, Dictionary<string, (string Path, ExtractSettings Settings)>>(StringComparer.Ordinal);
+
+        foreach (var (path, gives) in givers)
+        {
+            Work.Step();
 
             var folder = CodeGraphIds.DirectoryOf(path);
 
@@ -80,7 +267,7 @@ public sealed class CodeGraphSettings
             }
         }
 
-        return byFolder.Count == 0 ? None : new CodeGraphSettings(byFolder);
+        return byFolder;
     }
 
     /// <summary>
@@ -104,7 +291,7 @@ public sealed class CodeGraphSettings
             return GivenSettings.None;
         }
 
-        var key = (Folder: CodeGraphIds.DirectoryOf(path), Kinds: kinds.Count == 1 ? kinds[0] : string.Join('\n', kinds));
+        var key = (Folder: CodeGraphIds.DirectoryOf(path), Kinds: KindsKey(kinds));
 
         if (_given.TryGetValue(key, out var known))
         {
@@ -125,14 +312,14 @@ public sealed class CodeGraphSettings
                 var union = unions.GetValueOrDefault(kind);
                 found.Add((
                     new FileSettings(kind, union?.Runs ?? OnlyNone) { Anywhere = tree.Runs },
-                    CodeGraphIds.Sha256($"{union?.Digest ?? "none"}\n{tree.Digest}")));
+                    FileContentHash.OfText($"{union?.Digest ?? "none"}\n{tree.Digest}")));
             }
         }
 
         return _given.GetOrAdd(
             key,
             found.Count == 0 ? GivenSettings.None
-                : new GivenSettings([.. found.Select(one => one.Settings)], found.Count == 1 ? found[0].Digest : CodeGraphIds.Sha256(string.Join('\n', found.Select(one => $"{one.Settings.Kind}:{one.Digest}")))));
+                : new GivenSettings([.. found.Select(one => one.Settings)], found.Count == 1 ? found[0].Digest : FileContentHash.OfText(string.Join('\n', found.Select(one => $"{one.Settings.Kind}:{one.Digest}")))));
     }
 
     /// <summary>
@@ -233,7 +420,7 @@ public sealed class CodeGraphSettings
         public static Union Of(ExtractSettings settings, Union? outer, bool open)
             => new(
                 (outer?.Runs ?? (open ? ImmutableList.Create(FindsNone) : ImmutableList<IReadOnlyDictionary<string, IReadOnlyList<string>>>.Empty)).Add(settings.Values),
-                CodeGraphIds.Sha256($"{Canonical(settings)}\n{outer?.Digest ?? (open ? "open" : "root")}"));
+                FileContentHash.OfText($"{Canonical(settings)}\n{outer?.Digest ?? (open ? "open" : "root")}"));
     }
 
     /// <summary>
@@ -274,7 +461,7 @@ public sealed class CodeGraphSettings
                 tree[kind] = new Tree(
                     runs,
                     alike.Values.Any(settings => settings.Values.Count > 0),
-                    CodeGraphIds.Sha256(string.Join('\n', alike.Keys.Prepend(open ? "open" : "root"))));
+                    FileContentHash.OfText(string.Join('\n', alike.Keys.Prepend(open ? "open" : "root"))));
             }
 
             return tree;
@@ -313,3 +500,9 @@ public sealed record GivenSettings(IReadOnlyList<FileSettings> Settings, string?
     /// <summary>Read with none: each tool's defaults.</summary>
     public static GivenSettings None { get; } = new([], null);
 }
+
+/// <summary>A file that may give settings whose settings are untold (<see cref="CodeGraphSettings.Untold"/>): what it gives is untold.</summary>
+/// <param name="Path">The file, relative to the tree with forward separators.</param>
+/// <param name="Kinds">The kinds an implementation that claims it says it may give (<see cref="ICodeGraphExtractor.Gives"/>).</param>
+/// <param name="Why">Why what it gives is untold, as a clause that follows the file's name.</param>
+public sealed record UntoldSettings(string Path, IReadOnlyList<string> Kinds, string Why);

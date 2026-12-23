@@ -35,9 +35,10 @@ public static class FlowShards
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        return FlowScope.Declared(definition)
+        return FlowScope.Of(definition)
+            .OfType("test")
             .Select(declared => declared.Step)
-            .Where(step => step is { Type: "test", Shards: > ShardDealer.Fewest })
+            .Where(step => step.Shards > ShardDealer.Fewest)
             .SelectMany(step => LegsOf(step, config).Select(leg => new LegAsked(leg, step.Shards!.Value)));
     }
 
@@ -75,7 +76,7 @@ public static class FlowShards
     /// <param name="tree">The tree the legs are read against.</param>
     /// <param name="files">Reads the tree.</param>
     public static IEnumerable<string> Problems(WorkflowDefinition definition, HarnessConfig config, string tree, IFileSystem files)
-        => FlowScope.Declared(definition).Any(declared => declared.Step.Type == WorkflowStepTypes.ShardForm)
+        => FlowScope.Of(definition).OfType(WorkflowStepTypes.ShardForm).Any()
             ? []
             : UnshardedLegs.Of(config, tree, files, Asked(definition, config)).Select(legs =>
                 $"it runs the tests of {string.Join(", ", legs.Legs.Select(leg => $"'{leg.Name}'"))} in {ReportText.Counted(legs.Shards, "shard")}, nothing says how "

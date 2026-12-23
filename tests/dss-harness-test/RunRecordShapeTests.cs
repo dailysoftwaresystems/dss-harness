@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using DssHarness.Core;
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
@@ -13,36 +15,39 @@ using DssHarness.Core.Repository;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The shape of every record a run keeps, held to the options each is written and read with
-/// (<see cref="JsonStateFile.Options"/>): a member that is null is left out as it is written, and a member the reader's
-/// constructor needs is refused where it is left out - so a member a record may leave null must be one the reader can do
-/// without (a default) or one written as null all the same. A record that breaks it is written once and never read
-/// again: every command over the run refuses it as one that cannot be read.
+/// The shape of every record a run and its codebase graph keep, held to the options each is written and read with
+/// (<see cref="JsonStateFile.Options"/>): a member that is null is left out as it is written, so a member that may be null
+/// is one the read does without where it is left out - read as null - whatever the record says of it. A record that
+/// broke it would be written once and never read again: every command over the run refusing it as one that cannot be read,
+/// and the graph making it again at every sync.
 /// </summary>
 public sealed class RunRecordShapeTests
 {
     /// <summary>
-    /// Every member a run's records may leave null reads back where it is left out: a constructor's parameter that may be
-    /// null is optional, or written as null all the same - the one rule, held over every type the run's store reads,
-    /// whatever reaches it, the frozen definition among them.
+    /// Every member a record the stores keep may leave null reads back where it is left out, as the state files' options
+    /// read it: none that may be null is one the read needs - a constructor's parameter with no default, a required member -
+    /// the one rule of the options (<see cref="JsonStateFile.Options"/>), never each record's own, held over every type the
+    /// run's store reads and every type the graph keeps, whatever reaches them: the frozen definition, an extract's stored
+    /// records, each resolver's record and the preparation it holds, a page kept.
     /// </summary>
     [Fact]
-    public void EveryMemberARunsRecordsMayLeaveNull_ReadsBackWhereItIsLeftOut()
+    public void EveryMemberAStoredRecordMayLeaveNull_ReadsBackWhereItIsLeftOut()
     {
-        var unreadable = Reachable(RecordsTheRunsStoreReads()).SelectMany(Unreadable).Order(StringComparer.Ordinal).ToList();
+        var unreadable = Reachable(RecordsTheStoresRead()).SelectMany(Unreadable).Order(StringComparer.Ordinal).ToList();
 
         // Named whole, every one at once, so a failure says each member to put right.
-        Assert.True(unreadable.Count == 0, $"members a run's records cannot read back where they are left out: {string.Join(", ", unreadable)}");
+        Assert.True(unreadable.Count == 0, $"members a stored record cannot read back where they are left out: {string.Join(", ", unreadable)}");
     }
 
     /// <summary>
-    /// The walk the rule above takes reaches the definition's nested records: a frozen definition's recovery and its
-    /// codebase graph are among the types it holds to the rule, so a nested record cannot slip past it.
+    /// The walk the rule above takes reaches every nested record of both stores: a frozen definition's recovery and its
+    /// codebase graph; an extract's records as its converter keeps them; a C# project's record, its reading, its references and its preparation; a page kept - so no nested
+    /// record, and none written through a converter of its own, can slip past it.
     /// </summary>
     [Fact]
-    public void TheWalk_ReachesTheDefinitionsNestedRecords()
+    public void TheWalk_ReachesTheNestedRecordsOfTheRunsStoreAndTheGraphs()
     {
-        var reached = Reachable(RecordsTheRunsStoreReads());
+        var reached = Reachable(RecordsTheStoresRead());
 
         Assert.Contains(typeof(WorkflowDefinition), reached);
         Assert.Contains(typeof(FlowRecover), reached);
@@ -50,6 +55,13 @@ public sealed class RunRecordShapeTests
         Assert.Contains(typeof(WorkflowStep), reached);
         Assert.Contains(typeof(FlowQuestionsFile), reached);
         Assert.Contains(typeof(FlowRefusedAnswer), reached);
+        Assert.Contains(typeof(CSharpTreeIndexChange), reached);
+        Assert.Contains(typeof(CSharpProjectRecord), reached);
+        Assert.Contains(typeof(CSharpProjectRead), reached);
+        Assert.Contains(typeof(CSharpReference), reached);
+        Assert.Contains(typeof(CSharpGenerated), reached);
+        Assert.Contains(typeof(ResolverPrepared), reached);
+        Assert.Contains(typeof(GraphPageKept), reached);
     }
 
     /// <summary>
@@ -146,7 +158,8 @@ public sealed class RunRecordShapeTests
 
     /// <summary>
     /// A definition an earlier release froze reads as that release meant it: its advisor's retired kinds - written
-    /// empty where the file named none, or naming kinds - and its graph's retired maxFileBytes read and ignored, and
+    /// empty where the file named none, or naming kinds - its graph's retired maxFileBytes, and its inputs and params by
+    /// name, which this build never writes, read and ignored, and
     /// every member that may be null and that it left out - an advisor's tier, model, effort and client, a recovery's
     /// maxVisits, an input's and a param's description and default - read as null. So it is the definition this build
     /// reads of the same file, digest for digest, and written again it is what this build writes of it, nothing retired
@@ -175,6 +188,56 @@ public sealed class RunRecordShapeTests
         harness.OrchestrationStore.WriteDefinition(layout, frozen);
 
         Assert.Equal(ours, File.ReadAllText(layout.DefinitionFile));
+    }
+
+    /// <summary>
+    /// A definition's inputs and params by name - made of its inputs and its params, saying nothing they do not - are never
+    /// written: not into the run's definition.json, and not into the digest, which is of what that file holds, its path left
+    /// empty. Red where either map is written (WorkflowDefinition.InputsByName, WorkflowDefinition.ParamsByName).
+    /// </summary>
+    [Fact]
+    public void ADefinitionsInputsAndParamsByName_AreNeverWritten_NorDigested()
+    {
+        using var temp = new TempDirectory();
+        var (_, _, definition, ours) = FrozenByThisBuild(temp);
+        var written = JsonNode.Parse(ours)!.AsObject();
+        var frozen = written["definition"]!.AsObject();
+
+        Assert.Equal(["request"], frozen["inputs"]!.AsArray().Select(input => input!["name"]!.GetValue<string>()));
+        Assert.Equal(["tone"], frozen["params"]!.AsArray().Select(param => param!["name"]!.GetValue<string>()));
+        Assert.DoesNotContain("inputsByName", frozen.Select(member => member.Key));
+        Assert.DoesNotContain("paramsByName", frozen.Select(member => member.Key));
+
+        frozen["path"] = string.Empty;
+
+        Assert.Equal(
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(written.ToJsonString(JsonStateFile.Options)))),
+            FlowRunContext.DigestOf(definition));
+    }
+
+    /// <summary>
+    /// The inputs and params by name an earlier build wrote of a definition are read in the shape it wrote them in and
+    /// ignored unsaid: a map of inputs, or of params, by name reads (ADefinitionAnEarlierReleaseFroze_ReadsAsTheOneThisBuildReadsOfTheSameFile),
+    /// and one of another shape is no definition that build wrote, refused as any member of a shape it never held is. Red
+    /// where they are skipped unread, or refused as a member no definition ever held (FrozenDefinition.Derived).
+    /// </summary>
+    [Theory]
+    [InlineData("inputsByName")]
+    [InlineData("paramsByName")]
+    public void TheInputsOrParamsByNameAnEarlierBuildWrote_AreHeldToTheShapeItWroteThemIn(string member)
+    {
+        using var temp = new TempDirectory();
+        var (harness, layout, _, _) = FrozenByThisBuild(temp);
+        var earlier = EarlierRelease.Frozen(layout);
+
+        earlier[member] = "request";
+        File.WriteAllText(layout.DefinitionFile, earlier.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var refused = Assert.Throws<JsonException>(() => FrozenDefinition.Read(harness.FileSystem, layout.DefinitionFile));
+
+        // Held to its shape, at its own place: never as a member the definition does not know.
+        Assert.Equal($"$.{member}", refused.Path);
+        Assert.DoesNotContain("a key nothing reads", refused.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -325,23 +388,29 @@ public sealed class RunRecordShapeTests
 
     /// <summary>
     /// A reshaped member is read in the shapes a release wrote it in and in no other: a sweep's arms given as one text and
-    /// a test step's filter given as a list - a list written out is this build's record of one - are each refused, the
-    /// filter at the line it stands on, and never read as nothing.
+    /// a test step's filter given as a list - a list written out is this build's record of one - are each refused where
+    /// they stand, the step among the steps and the line, and never read as nothing.
     /// </summary>
     /// <param name="step">The step whose member is written in a shape no release wrote it in.</param>
     /// <param name="member">The member.</param>
     /// <param name="value">What it is written as.</param>
-    /// <param name="why">The refusal, its line and the byte after the value's first token in it - each from 0 - as {0} and {1}.</param>
+    /// <param name="token">The value's first token, as written.</param>
+    /// <param name="why">
+    /// The refusal, its line and the byte after the value's first token in it - each from 0 - and the step's place among the
+    /// steps, as {0}, {1} and {2}.
+    /// </param>
     [Theory]
-    [InlineData("swept", "arms", "\"arm-1\"", "Expected an array, found String")]
-    [InlineData("tested", "filter", "[\"run.affectedTests\"]","The JSON value could not be converted to DssHarness.Core.Orchestration.Flow.WorkflowDefinition. Path: $.steps | LineNumber: {0} | BytePositionInLine: {1}")]
-    public void AReshapedMemberInAShapeNoReleaseWroteItIn_IsRefused(string step, string member, string value, string why)
+    [InlineData("swept", "arms", "\"arm-1\"", "\"arm-1\"", "what stands there is not what is wanted: a list, each item a text, at $.steps[{2}].arms")]
+    [InlineData("tested", "filter", "[\"run.affectedTests\"]", "[", "what stands there is not what is wanted: an object, at $.steps[{2}].filter")]
+    public void AReshapedMemberInAShapeNoReleaseWroteItIn_IsRefused(string step, string member, string value, string token, string why)
     {
         using var temp = new TempDirectory();
         var (harness, layout, _, _) = FrozenByThisBuild(temp);
         var frozen = EarlierRelease.WithArmsListed(EarlierRelease.Frozen(layout));
+        var steps = frozen["steps"]!.AsArray();
+        var reshaped = steps.Single(written => (string?)written!["name"] == step)!;
 
-        frozen["steps"]!.AsArray().Single(written => (string?)written!["name"] == step)![member] = JsonNode.Parse(value);
+        reshaped[member] = JsonNode.Parse(value);
 
         var text = frozen.ToJsonString(JsonStateFile.Options) + "\n";
         var lines = text.Split('\n');
@@ -352,7 +421,9 @@ public sealed class RunRecordShapeTests
         var (read, refused) = harness.OrchestrationStore.ReadDefinitionOrWhy(layout);
 
         Assert.Null(read);
-        Assert.Equal(string.Format(CultureInfo.InvariantCulture, why, line, lines[line].IndexOf(value[0], StringComparison.Ordinal) + 1), refused);
+        Assert.Equal(
+            new StoreUnread(string.Format(CultureInfo.InvariantCulture, why, line, lines[line].IndexOf($": {value[0]}", StringComparison.Ordinal) + 2 + token.Length, steps.IndexOf(reshaped)), AsOne: true),
+            refused);
     }
 
     /// <summary>
@@ -377,13 +448,15 @@ public sealed class RunRecordShapeTests
 
     /// <summary>
     /// A frozen definition is read as strictly as every state file otherwise: a retired member in a shape no release wrote
-    /// it in, a member no release wrote, and a member that needs a value left out are each refused, and never read as
-    /// nothing - only what an earlier release meant by its own form is taken as it meant it.
+    /// it in, a member no release wrote, and a member that needs a value left out are each refused, saying where it stands,
+    /// and never read as nothing - only what an earlier release meant by its own form is taken as it meant it.
     /// </summary>
+    /// <param name="member">The advisor's member written as 5, or left out where it needs a value.</param>
+    /// <param name="why">The refusal, the line the member is written on and the byte after its value - each from 0 - as {0} and {1}.</param>
     [Theory]
-    [InlineData("kinds", "Expected an array, found Number")]
-    [InlineData("unknown", "The JSON property 'unknown' could not be mapped to any .NET member contained in type 'DssHarness.Core.Orchestration.Flow.FlowAdvisor'")]
-    [InlineData("agent", "JSON deserialization for type 'DssHarness.Core.Orchestration.Flow.FlowAdvisor' was missing required properties including: 'agent'")]
+    [InlineData("kinds", "what stands there is not what is wanted: a list, each item a text, at $.advisor.kinds")]
+    [InlineData("unknown", "'unknown' is a key nothing reads there, at $.advisor.unknown")]
+    [InlineData("agent", "what must be given is missing: 'agent', at $.advisor")]
     public void AFrozenDefinitionsMemberNoReleaseWroteSo_IsRefused(string member, string why)
     {
         using var temp = new TempDirectory();
@@ -400,19 +473,131 @@ public sealed class RunRecordShapeTests
             advisor[member] = 5;
         }
 
-        File.WriteAllText(layout.DefinitionFile, frozen.ToJsonString(JsonStateFile.Options) + "\n");
+        var text = frozen.ToJsonString(JsonStateFile.Options) + "\n";
+        var lines = text.Split('\n');
+        var line = Array.FindIndex(lines, written => written.TrimStart().StartsWith($"\"{member}\": 5", StringComparison.Ordinal));
+
+        File.WriteAllText(layout.DefinitionFile, text);
 
         var (read, refused) = harness.OrchestrationStore.ReadDefinitionOrWhy(layout);
 
         Assert.Null(read);
-        Assert.Equal(why, refused);
+        Assert.Equal(new StoreUnread(line < 0 ? why : string.Format(CultureInfo.InvariantCulture, why, line, lines[line].IndexOf(": 5", StringComparison.Ordinal) + 3), AsOne: true), refused);
     }
 
-    /// <summary>The types the run's store reads, each its record whole: what every <c>Read</c> of <see cref="OrchestrationStore"/> answers.</summary>
-    private static IEnumerable<Type> RecordsTheRunsStoreReads()
+    /// <summary>
+    /// A definition written step by step is read as strictly as every state file: an entry that names its parent where no
+    /// entry before it stands, stands in a list no step has, stands in a recovery its parent's use or the flow has not, or
+    /// holds steps of its own - each of which stands after it as an entry of its own - is refused, naming the entry by its
+    /// place and its step, and never read as another tree; so is a definition, or its recovery, that holds steps of its own.
+    /// </summary>
+    /// <param name="wrong">What is written wrong.</param>
+    /// <param name="why">The refusal.</param>
+    [Theory]
+    [InlineData("parent", "step 1 of the definition's steps ('swept') names its parent 2 entries before it, where no step stands")]
+    [InlineData("in", "step 1 of the definition's steps ('swept') stands in 'use', and a step stands in 'steps' or 'recover'")]
+    [InlineData("use", "step 1 of the definition's steps ('swept') stands in the recovery of the workflow step 0 uses, and it uses none with one")]
+    [InlineData("flow", "step 4 of the definition's steps ('mend') stands in the flow's recovery, and the definition has none")]
+    [InlineData("steps", "step 0 of the definition's steps ('one') holds steps of its own, which stand after it as entries of their own")]
+    [InlineData("definition", "the definition holds steps of its own, which stand in the definition's steps as entries of their own")]
+    [InlineData("recovery", "the definition's recovery holds steps of its own, which stand in the definition's steps as entries of their own")]
+    public void ADefinitionWrittenStepByStep_WhoseEntryStandsNowhere_IsRefused(string wrong, string why)
+    {
+        using var temp = new TempDirectory();
+        var (harness, layout, _, _) = FrozenByThisBuild(temp);
+        var written = JsonNode.Parse(File.ReadAllText(layout.DefinitionFile))!.AsObject();
+        var entries = written["steps"]!.AsArray();
+
+        switch (wrong)
+        {
+            case "parent":
+                entries[1]!["parent"] = 2;
+                break;
+            case "in":
+                entries[1]!["in"] = "use";
+                break;
+            case "use":
+                entries[1]!["parent"] = 1;
+                entries[1]!["in"] = "recover";
+                break;
+            case "flow":
+                _ = written["definition"]!.AsObject().Remove("recover");
+                break;
+            case "definition":
+                written["definition"]!["steps"] = new JsonArray(entries[0]!["step"]!.DeepClone());
+                break;
+            case "recovery":
+                written["definition"]!["recover"]!["steps"] = new JsonArray(entries[4]!["step"]!.DeepClone());
+                break;
+            default:
+                entries[0]!["step"]!["steps"]!.AsArray().Add(entries[1]!["step"]!.DeepClone());
+                break;
+        }
+
+        File.WriteAllText(layout.DefinitionFile, written.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var (read, refused) = harness.OrchestrationStore.ReadDefinitionOrWhy(layout);
+
+        Assert.Null(read);
+        Assert.Equal(new StoreUnread(why, AsOne: true), refused);
+    }
+
+    /// <summary>
+    /// An entry that holds its use's recovery's steps inline - each of which stands after it as an entry of its own - is
+    /// refused as one that holds its own steps is, naming the entry by its place and its step, and never read as another tree.
+    /// </summary>
+    [Fact]
+    public void ADefinitionWrittenStepByStep_WhoseEntryHoldsItsUsesRecovery_IsRefused()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var definition = WorkflowValidatorTests.Resolved(
+            "name: flow\nsteps:\n  - name: fix\n    use: ./fix/fix.yml\n",
+            ("flow/fix/fix.yml", "name: fix\nsteps:\n  - name: work\n    type: orient\n    onFailure: recover\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: heal\n      type: orient\n"));
+
+        harness.FileSystem.CreateDirectory(layout.Directory);
+        harness.OrchestrationStore.WriteDefinition(layout, definition);
+
+        var written = JsonNode.Parse(File.ReadAllText(layout.DefinitionFile))!.AsObject();
+        var entries = written["steps"]!.AsArray();
+
+        // The use stands first, its workflow's step after it, then its recovery's.
+        Assert.Equal(["fix", "work", "heal"], entries.Select(entry => (string?)entry!["step"]!["name"]));
+        entries[0]!["step"]!["use"]!["recover"]!["steps"] = new JsonArray(entries[2]!["step"]!.DeepClone());
+        File.WriteAllText(layout.DefinitionFile, written.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var (read, refused) = harness.OrchestrationStore.ReadDefinitionOrWhy(layout);
+
+        Assert.Null(read);
+        Assert.Equal(new StoreUnread("step 0 of the definition's steps ('fix') holds steps of its own, which stand after it as entries of their own", AsOne: true), refused);
+    }
+
+    /// <summary>
+    /// The types the stores read, each its record whole: what every <c>Read</c> of <see cref="OrchestrationStore"/> answers,
+    /// each resolver's record it reads by the resolver's own type (<see cref="RecordsResolversKeep"/>), and a page of the
+    /// graph's kept (<see cref="GraphPageKept"/>).
+    /// </summary>
+    private static IEnumerable<Type> RecordsTheStoresRead()
         => typeof(OrchestrationStore).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Where(method => method.Name.StartsWith("Read", StringComparison.Ordinal) && method.ReturnType != typeof(void))
-            .Select(method => method.ReturnType);
+            .Select(method => method.ReturnType)
+            .Concat(RecordsResolversKeep())
+            .Append(typeof(GraphPageKept));
+
+    /// <summary>
+    /// The records a resolver keeps, found by what they implement in every part of the core, so one added is held to every rule
+    /// of them by being written: each <see cref="ICodeGraphResolvedRecord"/>, and each line of a change one is written by
+    /// (<see cref="IJournaledRecord{TSelf, TLine}"/>).
+    /// </summary>
+    internal static IEnumerable<Type> RecordsResolversKeep()
+        => ArchitectureTests.CoreTypes
+            .Where(type => typeof(ICodeGraphResolvedRecord).IsAssignableFrom(type) && type is { IsInterface: false, IsAbstract: false })
+            .SelectMany(type => type.GetInterfaces()
+                .Where(held => held.IsGenericType && held.GetGenericTypeDefinition() == typeof(IJournaledRecord<,>))
+                .SelectMany(held => held.GetGenericArguments())
+                .Prepend(type))
+            .Distinct();
 
     /// <summary>Every type of this tool's own that <paramref name="roots"/> reach through the members they serialize.</summary>
     private static HashSet<Type> Reachable(IEnumerable<Type> roots)
@@ -424,8 +609,19 @@ public sealed class RunRecordShapeTests
         {
             foreach (var own in OwnTypesIn(type))
             {
-                if (!reached.Add(own) || own.IsEnum || own.GetCustomAttribute<JsonConverterAttribute>() is not null)
+                if (!reached.Add(own) || own.IsEnum)
                 {
+                    continue;
+                }
+
+                // A type written through a converter of its own is kept as the records the converter writes it as.
+                if (own.GetCustomAttribute<JsonConverterAttribute>() is { } converter)
+                {
+                    foreach (var kept in converter.ConverterType?.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic).Where(IsRecord) ?? [])
+                    {
+                        waiting.Enqueue(kept);
+                    }
+
                     continue;
                 }
 
@@ -457,12 +653,12 @@ public sealed class RunRecordShapeTests
             return OwnTypesIn(type.GetElementType()!);
         }
 
-        if (type.IsGenericType && type.Assembly != typeof(OrchestrationStore).Assembly)
+        if (type.IsGenericType && !CoreParts.All.Contains(type.Assembly))
         {
             return type.GetGenericArguments().SelectMany(OwnTypesIn);
         }
 
-        return type.Assembly == typeof(OrchestrationStore).Assembly ? [type] : [];
+        return CoreParts.All.Contains(type.Assembly) ? [type] : [];
     }
 
     /// <summary>The members of <paramref name="type"/> its record holds: each public property read, that no <see cref="JsonIgnoreAttribute"/> leaves out always.</summary>
@@ -471,46 +667,47 @@ public sealed class RunRecordShapeTests
             .Where(property => property.GetMethod is { IsPublic: true } && property.GetIndexParameters().Length == 0)
             .Where(property => property.GetCustomAttribute<JsonIgnoreAttribute>() is not { Condition: JsonIgnoreCondition.Always });
 
+    /// <summary>Whether <paramref name="type"/> is a record: what a converter of a type of the tool's own keeps it as.</summary>
+    private static bool IsRecord(Type type) => type.GetMethod("<Clone>$", BindingFlags.Public | BindingFlags.Instance) is not null;
+
     /// <summary>
-    /// The members of <paramref name="type"/> that cannot be read back where they were null, by name: a constructor's
-    /// parameter that may be null, neither optional nor written as null, and a required member that may be null and is
-    /// not written as null.
+    /// The members of <paramref name="type"/> that cannot be read back where they were null, as the state files' options read
+    /// it, by name: each that may be null by its annotations - a constructor's parameter's, a property's - that the read
+    /// needs all the same. A type the options cannot read is named with why.
     /// </summary>
     private static IEnumerable<string> Unreadable(Type type)
     {
+        if (type.IsInterface || type.IsAbstract || type.ContainsGenericParameters)
+        {
+            return [];
+        }
+
+        JsonTypeInfo record;
+
+        try
+        {
+            record = JsonStateFile.Options.GetTypeInfo(type);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            return [$"{type.Name}: {ex.Message}"];
+        }
+
+        if (record.Kind != JsonTypeInfoKind.Object)
+        {
+            return [];
+        }
+
         var nullability = new NullabilityInfoContext();
-        var properties = Serialized(type).ToList();
+        var parameters = (record.ConstructorAttributeProvider as ConstructorInfo)?.GetParameters()
+            .Where(parameter => MayBeNull(parameter.ParameterType, nullability.Create(parameter)))
+            .Select(parameter => parameter.Name!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
 
-        bool WrittenAsNull(string name)
-            => properties.FirstOrDefault(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                ?.GetCustomAttribute<JsonIgnoreAttribute>() is { Condition: JsonIgnoreCondition.Never };
-
-        var constructor = ReadersConstructor(type);
-
-        foreach (var parameter in constructor?.GetParameters() ?? [])
-        {
-            if (!parameter.IsOptional && MayBeNull(parameter.ParameterType, nullability.Create(parameter)) && !WrittenAsNull(parameter.Name!))
-            {
-                yield return $"{type.Name}({parameter.Name})";
-            }
-        }
-
-        foreach (var property in properties.Where(property => property.GetCustomAttribute<RequiredMemberAttribute>() is not null || property.GetCustomAttribute<JsonRequiredAttribute>() is not null))
-        {
-            if (MayBeNull(property.PropertyType, nullability.Create(property)) && !WrittenAsNull(property.Name))
-            {
-                yield return $"{type.Name}.{property.Name}";
-            }
-        }
-    }
-
-    /// <summary>The constructor the serializer reads <paramref name="type"/> through: the one marked for it, else the one public constructor with parameters where the type has no parameterless one.</summary>
-    private static ConstructorInfo? ReadersConstructor(Type type)
-    {
-        var constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
-
-        return constructors.FirstOrDefault(constructor => constructor.GetCustomAttribute<JsonConstructorAttribute>() is not null)
-            ?? (constructors.Any(constructor => constructor.GetParameters().Length == 0) ? null : constructors.SingleOrDefault());
+        return record.Properties
+            .Where(member => member.IsRequired && member.AttributeProvider is PropertyInfo property
+                && (parameters.Contains(property.Name) || MayBeNull(property.PropertyType, nullability.Create(property))))
+            .Select(member => $"{type.Name}.{member.Name}");
     }
 
     /// <summary>Whether a member of <paramref name="type"/>, as its annotations say, may be null.</summary>

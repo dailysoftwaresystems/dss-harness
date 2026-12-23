@@ -102,6 +102,29 @@ public sealed class NestedRepositoryFilesTests : IDisposable
     }
 
     /// <summary>
+    /// On Windows a file of the person's rules named on a drive from no root of it - <c>C:rules</c> - is read from that
+    /// drive's current directory of whichever program reads it: no whole path, refused naming what git answered and the
+    /// setting to set, never read as one file.
+    /// </summary>
+    [Fact]
+    public async Task ThePersonsRulesNamedByNoWholePath_AreRefusedNamingThemAndTheSetting_OnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a path on a drive from no root of it, from that drive's current directory.");
+
+        var inner = await RepositoryAsync("inner");
+
+        Write("[core]\n\texcludesFile = C:rules\n", _temp.Path, "home", ".gitconfig");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => ListAsync(inner));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"git answered 'C:rules' for the excludes file read in '{inner}', which is no whole path, read from wherever each program "
+                + "reading it starts, so no place of it can be told; set core.excludesFile to one in a directory on a drive or a share whose names Windows "
+                + "keeps as they are spelt."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
     /// A file of rules that the tool is not shown says nothing: neither the repository's own where its git directory is
     /// hidden, nor the person's where that is.
     /// </summary>
@@ -125,9 +148,10 @@ public sealed class NestedRepositoryFilesTests : IDisposable
     /// <summary>
     /// By its index, a file is listed though its directory is ignored. One that is not there, or that git cannot read from a
     /// copy of it, as one damaged, one split in two or one that names its objects another way, is as none: that file is not
-    /// listed, and the others are. So is one in a hidden place, though it is hidden only as it is opened, and a link in an
-    /// index's place, which is the same whether it leads to that very index or to nothing. git is never named the index, and
-    /// the copies are gone.
+    /// listed, and the others are. So is one in a hidden place, though it is hidden only as it is opened, one the system will
+    /// not say is hidden or not while the work is isolated, which is warned about, naming why, and a link in an index's place,
+    /// which is the same whether it leads to that very index or to nothing. git is never named the index, and the copies
+    /// are gone.
     /// </summary>
     [Theory]
     [InlineData("there", true)]
@@ -139,6 +163,7 @@ public sealed class NestedRepositoryFilesTests : IDisposable
     [InlineData("dangling", false)]
     [InlineData("hidden", false)]
     [InlineData("hidden since", false)]
+    [InlineData("unanswered", false)]
     public async Task AnIndex_IsReadByTheTool_AndCopiedForGit(string how, bool read)
     {
         var inner = await RepositoryAsync("inner");
@@ -179,6 +204,11 @@ public sealed class NestedRepositoryFilesTests : IDisposable
                 files = new Opening(files, how == "hidden since" ? git : null);
                 held = TestIsolation.Hiding(Path.GetDirectoryName(git)!);
                 break;
+
+            case "unanswered":
+                files = new Unanswered(files);
+                held = TestIsolation.Hiding(_temp.Combine("secrets"));
+                break;
         }
 
         using (held)
@@ -186,8 +216,78 @@ public sealed class NestedRepositoryFilesTests : IDisposable
             Assert.Equal((read ? ".gitignore README.md whole/o.txt" : ".gitignore README.md", string.Empty), await ListAsync(inner, files: files));
         }
 
+        string[] warned = how == "unanswered" ? [TakenForNone(index, Unanswered.Why)] : [];
+
         Assert.Equal(how == "hidden since", files is Opening { Held: true });
-        AssertOnlyCopies();
+        AssertOnlyCopies(warned);
+    }
+
+    /// <summary>
+    /// An index, or a file that says what is ignored, that leads past a place the walk could not see past - as the index is
+    /// opened, as whether it is hidden is asked while the work is isolated, or as the repository's own excludes are read -
+    /// raises that place, and a command it ends is refused (13): never an index taken for none, warned of, nor excludes
+    /// left out as git leaves out a file it cannot read.
+    /// </summary>
+    [Theory]
+    [InlineData("opened")]
+    [InlineData("hidden")]
+    [InlineData("excludes")]
+    public async Task AnIndexOrItsExcludesUntoldPastAPlace_IsRaisedNamingIt_NeverTakenForNone(string where)
+    {
+        var inner = await RepositoryAsync("inner");
+        var git = Path.Combine(inner, ".git");
+        var index = Path.Combine(git, "index");
+
+        Write("own.txt\n", inner, ".git", "info", "exclude");
+        Write("text", inner, "kept.txt");
+        await _harness.RunGitAsync(inner, ["add", "--", "kept.txt"], Token);
+
+        // Whether it is hidden is asked of the index by the name the system gives it opened.
+        var untold = where switch
+        {
+            "opened" => new UntoldOn(_harness.FileSystem, nameof(IFileSystem.Hold), index),
+            "hidden" => new UntoldOn(_harness.FileSystem, nameof(IFileSystem.IsHidden), _harness.FileSystem.FinalPathAt(index)),
+            _ => new UntoldOn(_harness.FileSystem, nameof(IFileSystem.OpenRead), Path.Combine(git, "info", "exclude")),
+        };
+
+        using (where == "hidden" ? TestIsolation.Hiding(_temp.Combine("secrets")) : null)
+        {
+            var raised = await Assert.ThrowsAsync<UntoldPathException>(() => ListAsync(inner, files: untold));
+            var meaning = KnownCauses.Meaning(raised);
+
+            Assert.Same(Assert.Single(untold.Raised), raised);
+            Assert.Equal((HarnessExit.Refused, false), (meaning.ExitCode, meaning.Defect));
+        }
+    }
+
+    /// <summary>
+    /// The name the system gives the index opened is asked only while the work is isolated, as nothing is hidden otherwise:
+    /// with no isolation held, an index the system will not name as opened - as on a volume that cannot tell a file from
+    /// every other - is read, and its name never asked; while one is held, it is taken for none, and that is warned about,
+    /// naming why.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheNameOfTheIndexOpened_IsAskedOnlyWhileTheWorkIsIsolated(bool isolated)
+    {
+        var inner = await RepositoryAsync("inner");
+        var index = Path.Combine(inner, ".git", "index");
+        var files = new Unnamed(_harness.FileSystem);
+
+        Write("whole/\n", inner, ".gitignore");
+        Write("text", inner, "whole", "o.txt");
+        await _harness.RunGitAsync(inner, ["add", "--force", "--", "whole/o.txt"], Token);
+
+        using (isolated ? TestIsolation.Hiding(_temp.Combine("secrets")) : null)
+        {
+            Assert.Equal((isolated ? ".gitignore README.md" : ".gitignore README.md whole/o.txt", string.Empty), await ListAsync(inner, files: files));
+        }
+
+        string[] warned = isolated ? [TakenForNone(index, Unnamed.Why + ".")] : [];
+
+        Assert.Equal(isolated ? 1 : 0, files.Asked);
+        AssertOnlyCopies(warned);
     }
 
     /// <summary>The copies are gone after git fails to list, which is raised.</summary>
@@ -200,7 +300,7 @@ public sealed class NestedRepositoryFilesTests : IDisposable
         _person.Fails = true;
 
         Assert.Equal(HarnessExit.CommandFailed, (await Assert.ThrowsAsync<HarnessException>(() => ListAsync(inner))).ExitCode);
-        AssertOnlyCopies();
+        AssertOnlyCopies([]);
     }
 
     /// <summary>
@@ -292,8 +392,14 @@ public sealed class NestedRepositoryFilesTests : IDisposable
             => string.Join(' ', names.Select(name => name.Text).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
     }
 
-    /// <summary>Asserts that each path git was handed was one of the tool's own copies, and that none of them is left.</summary>
-    private void AssertOnlyCopies()
+    /// <summary>What is warned where an index is taken for none, as whether it is hidden could not be read, for <paramref name="why"/>.</summary>
+    private static string TakenForNone(string index, string why) => $"'{index}' is taken for no index, as whether it is kept from the work could not be read: {why}";
+
+    /// <summary>
+    /// Asserts that each path git was handed was one of the tool's own copies, that none of them is left, and that what was
+    /// warned is <paramref name="warned"/>, in order.
+    /// </summary>
+    private void AssertOnlyCopies(string[] warned)
     {
         var copies = _processes.Started
             .Where(request => request.Environment.GetValueOrDefault("GIT_INDEX_FILE") is not null)
@@ -309,7 +415,7 @@ public sealed class NestedRepositoryFilesTests : IDisposable
             Assert.StartsWith(Path.Combine(Path.GetTempPath(), ScratchDirectory.Prefix + "nested-"), copy, StringComparison.Ordinal);
             Assert.False(Directory.Exists(Path.GetDirectoryName(copy)), copy);
         });
-        Assert.Empty(_warned);
+        Assert.Equal(warned, _warned);
     }
 
     /// <summary>
@@ -336,7 +442,9 @@ public sealed class NestedRepositoryFilesTests : IDisposable
                 : Runner.RunAsync(asked ? Asked(request) : request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => Runner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => Runner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Runner.Locate(command, startsIn);
 
         private ProcessRequest Asked(ProcessRequest request)
             => request with
@@ -349,6 +457,36 @@ public sealed class NestedRepositoryFilesTests : IDisposable
                     ["GIT_CONFIG_NOSYSTEM"] = "1",
                 },
             };
+    }
+
+    /// <summary>A file system that will not say whether a file named <c>index</c> is hidden: asking fails, as a disk that will not answer does.</summary>
+    private sealed class Unanswered(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What the failure says.</summary>
+        public const string Why = "The disk would not say.";
+
+        public override bool IsHidden(string path)
+            => string.Equals(Path.GetFileName(path), "index", StringComparison.Ordinal) ? throw new IOException(Why) : base.IsHidden(path);
+    }
+
+    /// <summary>
+    /// A file system that will not name any open file (<see cref="IFileSystem.FinalPathOf"/>), as on a volume that cannot tell
+    /// a file from every other, counting each asking.
+    /// </summary>
+    private sealed class Unnamed(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What it raises with: words that end with no stop, which a warning ending with them ends with one.</summary>
+        public const string Why = "the open file is named nowhere";
+
+        /// <summary>How many times an open file's name was asked.</summary>
+        public int Asked { get; private set; }
+
+        public override string FinalPathOf(Stream opened)
+        {
+            Asked++;
+
+            throw new IOException(Why);
+        }
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Git;
 
@@ -56,7 +57,7 @@ public sealed partial class GitClient
         Ensure(run, what);
 
         // An older git ends well though it could not write a file it was told to.
-        return File.Exists(WrittenAt(written, path))
+        return _fileSystem.IsFileOrRaise(WrittenAt(written, path))
             ? WrittenAt(written, path)
             : throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git wrote no '{path}'.");
     }
@@ -86,7 +87,7 @@ public sealed partial class GitClient
         var index = await IndexOfAsync(directory, [.. files.Select(file => (GitEntry.FileMode, file.Blob, file.Path))], scratch, what, cancellationToken).ConfigureAwait(false);
         var (written, run) = await CheckOutOfAsync(directory, index, settings: [], paths, scratch, cancellationToken).ConfigureAwait(false);
 
-        if (run.Succeeded && paths.All(path => File.Exists(WrittenAt(written, path))))
+        if (run.Succeeded && paths.All(path => _fileSystem.IsFileOrRaise(WrittenAt(written, path))))
         {
             return (written, unwritten);
         }
@@ -95,7 +96,7 @@ public sealed partial class GitClient
         var passing = Path.Combine(scratch, "passing");
         (written, run) = await CheckOutOfAsync(directory, index, NotRequired(filters.Values, passing), paths, scratch, cancellationToken).ConfigureAwait(false);
 
-        foreach (var path in paths.Where(path => !File.Exists(WrittenAt(written, path))))
+        foreach (var path in paths.Where(path => !_fileSystem.IsFileOrRaise(WrittenAt(written, path))))
         {
             unwritten[path] = run.Succeeded ? $"git wrote no '{path}'" : $"git wrote no '{path}': {run.FailureMessage}";
         }
@@ -112,8 +113,8 @@ public sealed partial class GitClient
             Ensure(run, what);
         }
 
-        var passed = File.Exists(passing)
-            ? Records(await File.ReadAllTextAsync(passing, Encoding.UTF8, cancellationToken).ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal)
+        var passed = _fileSystem.IsFileOrUnlooked(passing)
+            ? Records(Encoding.UTF8.GetString(await _fileSystem.ReadAllBytesAsync(passing, cancellationToken).ConfigureAwait(false))).ToHashSet(StringComparer.Ordinal)
             : [];
         var served = new List<string>();
 
@@ -146,9 +147,9 @@ public sealed partial class GitClient
 
         return (written, unwritten);
 
-        static async Task<string> ContentOfAsync(string file, CancellationToken cancellationToken)
+        async Task<string> ContentOfAsync(string file, CancellationToken cancellationToken)
         {
-            var read = File.OpenRead(file);
+            var read = _fileSystem.OpenRead(file);
 
             await using (read.ConfigureAwait(false))
             {
@@ -198,7 +199,7 @@ public sealed partial class GitClient
 
         // git makes the directories that lead to the file inside the prefix, but not the prefix itself, so it is made
         // here before anything is checked out into it.
-        Directory.CreateDirectory(written);
+        _fileSystem.CreateDirectory(written);
 
         // Given in its environment, where a name holds what it holds (GitOwnSettings.Counted).
         var run = await RunCoreAsync(
@@ -290,8 +291,9 @@ public sealed partial class GitClient
     /// </summary>
     private static List<(string Name, string Value)> NotRequired(IEnumerable<RequiredFilter> filters, string passing)
     {
-        // git reads a percent sign in a filter's command as its own, and a shell a quote: each is written as itself.
-        var file = passing.Replace('\\', '/').Replace("%", "%%", StringComparison.Ordinal).Replace("'", @"'\''", StringComparison.Ordinal);
+        // git reads a percent sign in a filter's command as its own, then hands the command to a shell, which reads the
+        // file's name back as the one word it is (PosixQuoting).
+        var file = PosixQuoting.Quoted(PathContainment.Forward(passing).Replace("%", "%%", StringComparison.Ordinal));
         var settings = new List<(string Name, string Value)>();
 
         foreach (var filter in filters.DistinctBy(filter => filter.Name, StringComparer.Ordinal))
@@ -301,7 +303,7 @@ public sealed partial class GitClient
             if (filter is { ServesAll: false, Smudge: { Length: > 0 } smudge })
             {
                 // A line of its own ends it, so a comment it ends in closes nothing but itself.
-                settings.Add(($"filter.{filter.Name}.smudge", $"( {smudge}\n) && printf '%%s\\000' %f >>'{file}'"));
+                settings.Add(($"filter.{filter.Name}.smudge", $"( {smudge}\n) && printf '%%s\\000' %f >>{file}"));
             }
         }
 

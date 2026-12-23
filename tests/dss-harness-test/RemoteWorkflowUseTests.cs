@@ -182,6 +182,42 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
+    /// A listing tells an entry's blob that could not be looked at from one that is not there: the first may be there, and is
+    /// named with why, never counted among those a use fetches again. Red where a look that failed counts as a blob missing.
+    /// </summary>
+    [Fact]
+    public async Task AListedEntry_SaysABlobItCouldNotLookAt_ApartFromOneThatIsNotThere()
+    {
+        using var temp = new TempDirectory();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition), ("prompts/review.md", Prompt));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        var unlooked = cache.BlobFile(WorkflowCache.BlobSha(Prompt));
+        var blind = new WorkflowCache(new UnlookedAt(Physical(), unlooked), cache.Directory);
+
+        var closed = Assert.Single(blind.List().Entries);
+        File.Delete(cache.BlobFile(WorkflowCache.BlobSha(Definition)));
+        var both = Assert.Single(blind.List().Entries);
+
+        Assert.Equal((Encoding.UTF8.GetByteCount(Definition), 0, 1), (closed.Bytes, closed.Missing, closed.Unlooked.Count));
+        Assert.Contains(
+            $" bytes, 1 blob(s) of it that could not be looked at, the first '{unlooked}': {UnlookedAt.Why}, fetched ",
+            WorkflowCacheService.EntryLine(closed),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"(2 file(s), 0 bytes, 1 blob(s) of it not there - it is fetched again where a use resolves to it, 1 blob(s) of it that could not be looked at, the first '{unlooked}': {UnlookedAt.Why}, fetched ",
+            WorkflowCacheService.EntryLine(both),
+            StringComparison.Ordinal);
+
+        const string said = "What an entry's line says of its blobs tells one that is not there, which a use fetches again, from one that could "
+            + "not be looked at, which may be there: each kind counted by itself, the first of the second named with why.";
+
+        Assert.Contains(said, Prose.Words(DssHarness.Core.Help.HelpTopics.WorkflowCacheHelp), StringComparison.Ordinal);
+        Assert.Contains(said, Prose.Document("README.md"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// An annotated tag's ref names its tag object, never the commit: the tag object is fetched with the tag and peeled to
     /// the commit, and that commit - a real one - is what is recorded, named and cached; a tag of a tree names no commit a
     /// workflow is read at.
@@ -1230,7 +1266,9 @@ public sealed class RemoteWorkflowUseTests
 
         var outcome = WorkflowCacheReports.Render(new WorkflowCacheReport(cache.Directory, [], stuck.Unread, stuck), json: false);
 
-        Assert.Equal(HarnessExit.Incomplete, outcome.ExitCode);
+        // A file the disk would not let go is a file failure the harness met, read by its one owner: never the cache's own
+        // failure (21) - the user's rule for every harness-met file failure.
+        Assert.Equal((HarnessExit.FileFailed, HarnessExit.FileFailed), (stuck.ExitCode, outcome.ExitCode));
         Assert.Equal($"pruned 1 entry(ies) and 0 blob(s) from the workflow cache '{root}', and did not finish: 1 file(s) could not be removed; run it again once they can be", outcome.Message);
         Assert.Equal([$"could not be removed: '{cache.BlobFile(WorkflowCache.BlobSha(Definition))}': this file system keeps its blobs"], outcome.Details);
 
@@ -1247,6 +1285,338 @@ public sealed class RemoteWorkflowUseTests
         var said = WorkflowCacheReports.Render(new WorkflowCacheReport(root, [], blind.Unread, blind), json: false);
 
         Assert.Equal($"pruned 0 entry(ies) and 0 blob(s) from the workflow cache '{root}', and did not finish: 1 file(s) of its own could not be read, so no blob was removed; run it again once they can be", said.Message);
+        Assert.Equal(WorkflowCache.FailedExit, said.ExitCode);
+    }
+
+    /// <summary>
+    /// A blob in a directory this process may list but not search is said as not removed, and never counted among those
+    /// that went: it is there still. Red where its removal takes a look that failed for a blob already gone.
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task ABlobThatCannotBeLookedAt_IsSaidAsNotRemoved_NeverCountedAsPruned()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user out on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var cache = new WorkflowCache(Physical(), temp.Combine("workflow-cache"));
+        var blob = cache.BlobFile(WorkflowCache.BlobSha(Definition));
+        var closed = Path.GetDirectoryName(blob)!;
+        System.IO.Directory.CreateDirectory(closed);
+        await File.WriteAllTextAsync(blob, Definition, Token);
+        File.SetUnixFileMode(closed, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(blob), "This user reads past a directory's permissions.");
+
+            var pruning = cache.Prune(0, new ManualClock().GetUtcNow());
+
+            Assert.Equal((0, 0, false, HarnessExit.FileFailed), (pruning.Entries, pruning.Blobs, pruning.Whole, pruning.ExitCode));
+            Assert.Equal([blob], pruning.NotRemoved.Select(file => file.File));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        Assert.True(File.Exists(blob));
+    }
+
+    /// <summary>
+    /// A pruning that could not remove a file ends in the code of the file failure the harness met (16), read by its one
+    /// owner from what the disk raised, even beside a file of the cache's own that went unread - which alone ends incomplete
+    /// (21): what the harness could not do on the disk is never said as the cache's own failure.
+    /// </summary>
+    [Fact]
+    public async Task APruningThatCouldNotRemoveAnEntry_BesideOneUnread_EndsAsTheFileFailureItMet()
+    {
+        using var temp = new TempDirectory();
+        var clock = new ManualClock();
+        var root = temp.Combine("workflow-cache");
+        var cache = new WorkflowCache(new UndeletableEntries(Physical()), root);
+        var remote = new Remote(temp.Combine("remotes"));
+        var fetcher = new WorkflowRemoteFetcher(remote.Git, Physical(), cache, Person(), clock: clock, address: remote.AddressOf);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        clock.Advance(TimeSpan.FromDays(31));
+        var entries = Path.Combine(root, "entries");
+        var stale = Assert.Single(System.IO.Directory.EnumerateFiles(entries));
+        var unreadable = Path.Combine(entries, "0000000000000000000000000000000000000000000000000000000000000000.json");
+        await File.WriteAllTextAsync(unreadable, "{ not an entry", Token);
+
+        var pruning = cache.Prune(30, clock.GetUtcNow());
+
+        Assert.Equal((0, 0), (pruning.Entries, pruning.Blobs));
+        Assert.Equal([(stale, "this file system keeps its entries")], pruning.NotRemoved.Select(file => (file.File, file.Why)));
+        Assert.Equal([unreadable], pruning.Unread.Select(file => file.File));
+        Assert.True(File.Exists(stale));
+
+        var outcome = WorkflowCacheReports.Render(new WorkflowCacheReport(cache.Directory, [], pruning.Unread, pruning), json: false);
+
+        Assert.Equal((HarnessExit.FileFailed, HarnessExit.FileFailed), (pruning.ExitCode, outcome.ExitCode));
+        Assert.Equal(
+            $"pruned 0 entry(ies) and 0 blob(s) from the workflow cache '{root}', and did not finish: 1 file(s) could not be removed, and 1 file(s) of its own could not be read, so no blob was removed; run it again once they can be",
+            outcome.Message);
+        Assert.Equal(
+            [$"could not be removed: '{stale}': this file system keeps its entries", $"could not be read: '{unreadable}': {pruning.Unread[0].Why}"],
+            outcome.Details);
+    }
+
+    /// <summary>
+    /// A listing beside a record of the cache's own that does not read as the cache writes it says it under the entries it
+    /// holds, and ends incomplete (21), the cache's own failure, never a listing that did all it was to.
+    /// </summary>
+    [Fact]
+    public async Task AListingBesideARecordThatDoesNotRead_SaysIt_AndEndsIncomplete()
+    {
+        using var temp = new TempDirectory();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+
+        var unreadable = Path.Combine(cache.Directory, "entries", "0000000000000000000000000000000000000000000000000000000000000000.json");
+        await File.WriteAllTextAsync(unreadable, "{ not an entry", Token);
+
+        var listing = cache.List();
+        var outcome = WorkflowCacheReports.Render(new WorkflowCacheReport(cache.Directory, listing.Entries, listing.Unread), json: false);
+
+        Assert.Equal([unreadable], listing.Unread.Select(file => file.File));
+        Assert.Equal(
+            (HarnessExit.Incomplete, $"the workflow cache '{cache.Directory}' holds 1 entry(ies), and 1 file(s) of its own could not be read"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal($"could not be read: '{unreadable}': {listing.Unread[0].Why}", outcome.Details![^1]);
+        Assert.StartsWith($"the workflow cache's entry '{unreadable}' could not be read: ", listing.Unread[0].Why, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A record of the cache's own - an entry's or a resolution's - that the disk would not give, another program holding it
+    /// or this user not let read it, ends a listing and a pruning in the code of a file failure the harness met (16),
+    /// naming it: never said as one that does not read, nor a pruning that removes nothing and ends incomplete.
+    /// </summary>
+    [Fact]
+    public async Task ARecordOfTheCachesOwnTheDiskWouldNotGive_EndsAListingAndAPruning_InTheCodeOfAFileFailure()
+    {
+        using var temp = new TempDirectory();
+        var clock = new ManualClock();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        var root = cache.Directory;
+        var entry = System.IO.Directory.EnumerateFiles(Path.Combine(root, "entries")).Single();
+        var resolution = System.IO.Directory.EnumerateFiles(Path.Combine(root, "resolutions"), "*.json", SearchOption.AllDirectories).Single();
+        var physical = Physical();
+
+        foreach (var (unreadable, what) in new[] { (entry, "entry"), (resolution, "resolution") })
+        {
+            foreach (var denied in new[] { false, true })
+            {
+                var held = new WorkflowCache(new Held(physical, unreadable, denied), root);
+                var said = $"the workflow cache's {what} '{unreadable}' could not be read: {Held.Why}; it is not taken for one that is not there";
+
+                foreach (var met in new Func<object>[] { () => held.List(), () => held.Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1)) })
+                {
+                    var refused = Assert.Throws<HarnessException>(met);
+
+                    Assert.Equal((HarnessExit.FileFailed, said, false), (refused.ExitCode, refused.Message, refused.CachesOwn));
+                }
+            }
+        }
+
+        // An entry the disk gave as it was listed and would not give as it was read again under the lock, before it goes.
+        var again = Assert.Throws<HarnessException>(() => new WorkflowCache(new HeldAfterItsFirstRead(physical, entry), root).Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1)));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"the workflow cache's entry '{entry}' could not be read: {Held.Why}; it is not taken for one that is not there"),
+            (again.ExitCode, again.Message));
+
+        // Nothing was pruned by the pruning that met it.
+        Assert.Equal([entry], System.IO.Directory.EnumerateFiles(Path.Combine(root, "entries")));
+    }
+
+    /// <summary>
+    /// A listing of the cache's blobs the disk would not give whole - a blob shard below it this user may not read - met once
+    /// the stale entry was removed stops the pruning part way in the code of the failure it met (16), its words said: what it
+    /// removed is still said beside it, never lost to a failure raised past the pruning. Red where the pruning takes only a
+    /// refusal of the tool's own for what stopped it.
+    /// </summary>
+    [Fact]
+    public async Task APruningStoppedByABlobListingTheDiskWouldNotGive_StillSaysTheEntryItRemoved()
+    {
+        using var temp = new TempDirectory();
+        var clock = new ManualClock();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        var root = cache.Directory;
+        var blobs = Path.Combine(root, "blobs");
+        var denied = new UnauthorizedAccessException($"Access to the path '{Path.Combine(blobs, "ab")}' is denied.");
+
+        var pruning = new WorkflowCache(new UnlistedBelow(Physical(), blobs, denied), root).Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1));
+
+        Assert.Equal((1, 0, false, HarnessExit.FileFailed), (pruning.Entries, pruning.Blobs, pruning.Whole, pruning.ExitCode));
+        Assert.Same(denied, pruning.Stopped);
+        Assert.Empty(System.IO.Directory.EnumerateFiles(Path.Combine(root, "entries")));
+
+        var text = WorkflowCacheReports.Render(new WorkflowCacheReport(root, [], pruning.Unread, pruning), json: false);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"pruned 1 entry(ies) and 0 blob(s) from the workflow cache '{root}', and did not finish: it stopped part way: {denied.Message.TrimEnd('.')}; run it again once they can be"),
+            (text.ExitCode, text.Message));        Assert.Contains(
+            Prose.Words(
+                "a listing of the cache the disk would not give (a blob shard this user may not read), a place on its way, or the lock "
+                + "it could not open, is answered as what stopped it beside what it did (`WorkflowCachePruning.Stopped`), never losing "
+                + "what it removed, could not and did not read, in its own code - a file failure the harness met, the lock's, a place "
+                + "refused naming it (13, bare or carried, in the words and code the one reader of what was met gives it, "
+                + "`KnownCauses.MeaningAmong`, never work that failed);"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A place on the way to the cache's blobs the walk could not see past, met once the stale entry was removed, stops the
+    /// pruning part way refused (13) in the place's own words, naming it, as the one reader of what stopped work reads a place
+    /// bare or carried (<see cref="KnownCauses.CodeOfWhatStopped(Exception)"/>, <see cref="KnownCauses.MeaningAmong"/>): what it
+    /// removed is still said, in text and in <c>--json</c>'s <c>stopped</c>, never work that failed (20), which a bare place once
+    /// came to. Red where a bare place is read as work that failed.
+    /// </summary>
+    [Fact]
+    public async Task APruningStoppedByAnUntoldPlaceAfterARemoval_IsRefusedNamingThePlace_TheRemovalSaid()
+    {
+        using var temp = new TempDirectory();
+        var clock = new ManualClock();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        var root = cache.Directory;
+        var blobs = Path.Combine(root, "blobs");
+        var place = new UntoldPathException(blobs, root, "is a directory this process may not look in");
+        var refusal = KnownCauses.Refusal(place).Message;
+
+        var pruning = new WorkflowCache(new LinkUntoldAt(Physical(), blobs, place), root).Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1));
+
+        Assert.Equal((1, 0, false, HarnessExit.Refused), (pruning.Entries, pruning.Blobs, pruning.Whole, pruning.ExitCode));
+        Assert.Same(place, pruning.Stopped);
+        Assert.Empty(System.IO.Directory.EnumerateFiles(Path.Combine(root, "entries")));
+
+        var text = WorkflowCacheReports.Render(new WorkflowCacheReport(root, [], pruning.Unread, pruning), json: false);
+        var json = WorkflowCacheReports.Render(new WorkflowCacheReport(root, [], pruning.Unread, pruning), json: true);
+        var document = System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(json.Data))!;
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"pruned 1 entry(ies) and 0 blob(s) from the workflow cache '{root}', and did not finish: it stopped part way: {refusal.TrimEnd('.')}; run it again once they can be"),
+            (text.ExitCode, text.Message));
+        Assert.Equal((HarnessExit.Refused, 1, refusal), (json.ExitCode, document["prunedEntries"]!.GetValue<int>(), document["stopped"]!.GetValue<string>()));
+        Assert.Contains(
+            Prose.Words(
+                "a place refused naming it (13, bare or carried, in the words and code the one reader of what was met gives it, "
+                + $"`{nameof(KnownCauses)}.{nameof(KnownCauses.MeaningAmong)}`, never work that failed)"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>The real file system, save that a whole listing of <paramref name="directory"/> raises <paramref name="raised"/>, as one with a part this user may not read does.</summary>
+    private sealed class UnlistedBelow(IFileSystem inner, string directory, Exception raised) : PassThroughFileSystem(inner)
+    {
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+            => recursive && string.Equals(path, directory, StringComparison.Ordinal) ? throw raised : base.EnumerateFiles(path, recursive);
+    }
+
+    /// <summary>
+    /// A directory of the cache's own the disk would not let be looked at - its entries', its blobs' - ends a listing and a
+    /// pruning in the code of a file failure the harness met (16), naming it: never taken for one that holds nothing, which
+    /// would list no entry and end 0, or remove no blob and say so.
+    /// </summary>
+    [Theory]
+    [InlineData("entries")]
+    [InlineData("blobs")]
+    public async Task ADirectoryOfTheCachesOwnTheDiskWouldNotLetBeLookedAt_EndsInTheCodeOfAFileFailure(string directory)
+    {
+        using var temp = new TempDirectory();
+        var clock = new ManualClock();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        var root = cache.Directory;
+        var unlooked = Path.Combine(root, directory);
+        var blind = new WorkflowCache(new UnlookedAt(Physical(), unlooked), root);
+        var said = $"the workflow cache's directory '{unlooked}' could not be looked at: {UnlookedAt.Why}; it is not taken for one that holds nothing";
+
+        if (directory == "entries")
+        {
+            foreach (var asked in new Func<object>[] { () => blind.List(), () => blind.Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1)) })
+            {
+                var refused = Assert.Throws<HarnessException>(asked);
+
+                Assert.Equal((HarnessExit.FileFailed, said, false), (refused.ExitCode, refused.Message, refused.CachesOwn));
+            }
+
+            return;
+        }
+
+        // The blobs' directory is met once the stale entry was removed: the pruning says what it removed beside what stopped
+        // it, in that failure's code, the cache named in text and --json - never losing the entry it took.
+        var pruning = blind.Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1));
+
+        Assert.Equal((1, 0, false, HarnessExit.FileFailed), (pruning.Entries, pruning.Blobs, pruning.Whole, pruning.ExitCode));
+        Assert.Equal((HarnessExit.FileFailed, said), (Assert.IsType<HarnessException>(pruning.Stopped).ExitCode, pruning.Stopped.Message));
+        Assert.Empty(System.IO.Directory.EnumerateFiles(Path.Combine(root, "entries")));
+
+        var text = WorkflowCacheReports.Render(new WorkflowCacheReport(root, [], pruning.Unread, pruning), json: false);
+        var json = WorkflowCacheReports.Render(new WorkflowCacheReport(root, [], pruning.Unread, pruning), json: true);
+        var document = System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(json.Data))!;
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"pruned 1 entry(ies) and 0 blob(s) from the workflow cache '{root}', and did not finish: it stopped part way: {said.TrimEnd('.')}; run it again once they can be"),
+            (text.ExitCode, text.Message));
+        Assert.Equal((root, 1, said), (document["cache"]!.GetValue<string>(), document["prunedEntries"]!.GetValue<int>(), document["stopped"]!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// A directory of the cache's own that is a link is told by where it leads: one to a place the disk would not let be
+    /// looked at ends a listing and a pruning in the code of a file failure the harness met (16), naming it - never taken for
+    /// one that leads to nothing, which a link's own look alone once made it, listing no entry and ending 0.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryOfTheCachesOwnLinkingToAPlaceThatCannotBeLookedAt_EndsInTheCodeOfAFileFailure()
+    {
+        using var temp = new TempDirectory();
+        var clock = new ManualClock();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Definition));
+        await remote.TagAsync("v1", commit);
+        _ = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
+        var root = cache.Directory;
+        var linked = Path.Combine(root, "entries");
+        var blind = new WorkflowCache(new LinkToUnlooked(Physical(), linked), root);
+        var said = $"the workflow cache's directory '{linked}' could not be looked at: {LinkToUnlooked.Why}; it is not taken for one that holds nothing";
+
+        foreach (var asked in new Func<object>[] { () => blind.List(), () => blind.Prune(0, clock.GetUtcNow() + TimeSpan.FromDays(1)) })
+        {
+            var refused = Assert.Throws<HarnessException>(asked);
+
+            Assert.Equal((HarnessExit.FileFailed, said, false), (refused.ExitCode, refused.Message, refused.CachesOwn));
+        }
+    }
+
+    /// <summary>The real file system, save that <paramref name="path"/> is read once and then held by another process.</summary>
+    private sealed class HeldAfterItsFirstRead(IFileSystem inner, string path) : OpeningFileSystem(inner)
+    {
+        private int _opened;
+
+        protected override void Opening(string open)
+        {
+            if (Path.GetFullPath(open) == Path.GetFullPath(path) && ++_opened > 1)
+            {
+                throw new IOException(Held.Why);
+            }
+        }
     }
 
     /// <summary>
@@ -1269,14 +1639,14 @@ public sealed class RemoteWorkflowUseTests
         var refused = Assert.Throws<HarnessException>(() => cache.Find("github.com", "dailysoftwaresystems", "shared", commit, Directory));
 
         // A record of the cache's own that does not hold is the cache's failure, never a problem of a definition's.
-        Assert.Equal(WorkflowCache.FailedExit, refused.ExitCode);
+        Assert.Equal((WorkflowCache.FailedExit, true), (refused.ExitCode, refused.CachesOwn));
         Assert.Equal($"the workflow cache's entry '{file}' names the blob '../../escape', which is no 40 hex characters; it was not read, and a resolution of it fetches it again", refused.Message);
         Assert.Equal([file], cache.List().Unread.Select(unread => unread.File));
 
         var again = await fetcher.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token);
 
         Assert.Equal(Definition, again.Definition);
-        Assert.Equal($"{WorkflowRemoteFetcher.Said}: '{Source}': {refused.Message}", Assert.Single(warned));
+        Assert.Equal($"{WorkflowRemoteFetcher.Said}: '{Source}': {refused.Message}.", Assert.Single(warned));
         Assert.Empty(cache.List().Unread);
     }
 
@@ -1300,7 +1670,7 @@ public sealed class RemoteWorkflowUseTests
         var refused = Assert.Throws<HarnessException>(() => cache.List());
 
         // A cache with nowhere to be kept is the cache's own failure, which a resolution never takes for the source's.
-        Assert.Equal(WorkflowCache.FailedExit, refused.ExitCode);
+        Assert.Equal((WorkflowCache.FailedExit, true), (refused.ExitCode, refused.CachesOwn));
         Assert.Equal(
             "the workflow cache has nowhere to be kept: no directory of this user's own application data could be named: the process was given no home, and the system has none for its account; a remote workflow is neither fetched nor read, and a workflow that names none runs as it would",
             refused.Message);
@@ -1355,6 +1725,7 @@ public sealed class RemoteWorkflowUseTests
             Substitute.For<IWorkflowValidationService>(),
             harness.FileSystem,
             new FixedProcessContext { Fixed = temp.Path },
+            harness.RunningTool,
             harness.ContextLoader,
             fetcher,
             cache).ExportAsync(
@@ -1398,7 +1769,7 @@ public sealed class RemoteWorkflowUseTests
         await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig { WorkflowSources = anyRef });
 
         WorkflowExportService Export()
-            => new(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.ContextLoader, fetcher, cache);
+            => new(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.RunningTool, harness.ContextLoader, fetcher, cache);
 
         var commit = await remote.CommitAsync(("security-review.yml", Definition), ("prompts/review.md", Prompt));
         await remote.BranchAsync("v1", commit);
@@ -1445,7 +1816,7 @@ public sealed class RemoteWorkflowUseTests
         System.IO.Directory.CreateDirectory(temp.Combine("vendor", "security-review"));
 
         WorkflowExportService Export()
-            => new(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.ContextLoader, fetcher, cache);
+            => new(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.RunningTool, harness.ContextLoader, fetcher, cache);
 
         var taken = await Assert.ThrowsAsync<HarnessException>(() => Export()
             .ExportAsync(temp.Path, new WorkflowExportRequest(Workflow: null, temp.Combine("vendor"), Shipped: false, From: Source), Token));
@@ -1484,7 +1855,7 @@ public sealed class RemoteWorkflowUseTests
 
         await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig { WorkflowSources = Allowed() });
 
-        var export = await new WorkflowExportService(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.ContextLoader, fetcher, cache)
+        var export = await new WorkflowExportService(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.RunningTool, harness.ContextLoader, fetcher, cache)
             .ExportAsync(temp.Path, new WorkflowExportRequest(Workflow: null, temp.Combine("vendor"), Shipped: false, From: Source), Token);
 
         Assert.Equal(cache.Directory, export.Cache);
@@ -1552,6 +1923,49 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
+    /// A workflow's <c>codebaseGraph</c> is held to the names this tool extracts, in its languages and its claims alike - but by a
+    /// process that could not load a part of the core, whose own languages are missing from them: the workflow is not blamed
+    /// for the tool's part, which the graph's refusal names (14). Red where a name of the missing part is refused.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWorkflowNamingALanguageOfAPartThatCouldNotBeLoaded_IsNotRefusedForIt(bool unloaded)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, Token, TestAdvice.Config("flow"));
+        System.IO.Directory.CreateDirectory(temp.Combine(".harness-config", "workflows", "flow"));
+        TestAdvice.WriteWorkflowFile(
+            temp.Combine(".harness-config", "workflows", "flow", "flow.yml"),
+            "name: flow\ncodebaseGraph:\n  languages: [toy, markdown]\n  claims:\n    toy: [.toys]\nsteps:\n  - name: graph\n    type: graphify-codebase\n");
+        var extractors = new DssHarness.Core.Codebase.CodeGraphExtractors([.. DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild.All])
+        {
+            Unloaded = unloaded ? [new DssHarness.Core.CorePartUnloaded("a part", "the file is not there")] : [],
+        };
+
+        var report = await new WorkflowValidationService(
+            harness.ContextLoader,
+            harness.FileSystem,
+            harness.Platform,
+            new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
+            extractors).CheckAsync(temp.Path, "flow", Token);
+        var known = string.Join(", ", extractors.Languages);
+
+        Assert.Equal(unloaded, report.Workflows.Single().Holds);
+
+        if (!unloaded)
+        {
+            Assert.Equal(
+                [
+                    $".harness-config/workflows/flow/flow.yml: codebaseGraph extracts 'toy', which this tool has no extractor for; it extracts: {known}",
+                    $".harness-config/workflows/flow/flow.yml: codebaseGraph.claims maps endings to 'toy', which this tool has no extractor for; it extracts: {known}",
+                ],
+                report.Workflows.Single().Lines);
+        }
+    }
+
+    /// <summary>
     /// validate-workflow names the workflow cache's directory - where the check reads what it resolved, and writes what
     /// it fetches - on the line it ends on wherever it went to resolve a remote use, whether the workflows hold or not, and
     /// in its document on every exit, so the person who ran it knows where that landed; the line of each resolution says
@@ -1586,6 +2000,66 @@ public sealed class RemoteWorkflowUseTests
 
         Assert.Equal(HarnessExit.ConfigInvalid, failing.ExitCode);
         Assert.Equal($"0 workflow(s) valid, 1 with problems; remote workflows are read from and fetched into the workflow cache '{cache.Directory}'. Nothing was run.", failing.Message);
+    }
+
+    /// <summary>
+    /// Once validate-workflow went to resolve a remote use, every end of it names the workflow cache on the line it ends on,
+    /// as its report does: a declared workflow checked after it whose definition the disk would not give ends the check in
+    /// the code of a file failure the harness met (16), that line naming the cache - one place for every stop of the check,
+    /// never only the fetch's own - while a check that never went to resolve one names no cache.
+    /// </summary>
+    [Fact]
+    public async Task Validation_ThatWentToResolveARemoteUse_NamesTheWorkflowCache_OnAStopAfterIt()
+    {
+        using var temp = new TempDirectory();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        await remote.TagAsync("v1", await remote.CommitAsync(("security-review.yml", "name: security-review\nsteps:\n  - name: review\n    type: orient\n")));
+
+        var harness = new HarnessFactory();
+        var agents = DssHarness.Core.Agents.AgentProviderTemplates.Read();
+
+        await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig
+        {
+            WorkflowSources = Allowed(),
+            Workflows = ["flow", "later"],
+            Defaults = new HarnessDefaults { AgentTier = agents.AgentTier },
+            Providers = [.. agents.Providers],
+            TierConfig = new Dictionary<string, List<string>>(agents.TierConfig, StringComparer.OrdinalIgnoreCase),
+        });
+
+        foreach (var (name, definition) in new[] { ("flow", $"name: flow\nsteps:\n  - name: scan\n    use: {Source}\n"), ("later", "name: later\nsteps:\n  - name: look\n    type: orient\n") })
+        {
+            System.IO.Directory.CreateDirectory(temp.Combine(".harness-config", "workflows", name));
+            TestAdvice.WriteWorkflowFile(temp.Combine(".harness-config", "workflows", name, $"{name}.yml"), definition);
+        }
+
+        var layout = (await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout;
+        var held = new HeldReads(harness.FileSystem, harness.FileSystem.ResolveLinks(layout.WorkflowFile("later"))) { Refusals = int.MaxValue };
+        var service = new WorkflowValidationService(
+            harness.ContextLoader,
+            held,
+            harness.Platform,
+            new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
+            DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild,
+            fetcher,
+            cache);
+
+        var after = await Assert.ThrowsAsync<HarnessException>(() => service.CheckAsync(temp.Path, named: null, Token));
+        var alone = await Assert.ThrowsAsync<HarnessException>(() => service.CheckAsync(temp.Path, "later", Token));
+
+        Assert.Equal(
+            [
+                (HarnessExit.FileFailed, $".harness-config/workflows/later/later.yml could not be read: {HeldReads.Why}; remote workflows are read from and fetched into the workflow cache '{cache.Directory}'"),
+                (HarnessExit.FileFailed, $".harness-config/workflows/later/later.yml could not be read: {HeldReads.Why}."),
+            ],
+            new[] { after, alone }.Select(failure => (failure.ExitCode, failure.Message)));
+        Assert.Contains(
+            Prose.Words(
+                "and once a check went to resolve a remote use, every other end of it names the cache too - a file the disk would "
+                + "not give read after it, in that workflow or another - in one place for every stop "
+                + $"(`{nameof(WorkflowValidationService)}.{nameof(WorkflowValidationService.CheckAsync)}`), a defect and a stop passing as they came."),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1628,23 +2102,119 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
-    /// A workflow cache that cannot be written is the cache's own failure, never a problem of the definition's: the check
-    /// ends with the cache's code, naming the cache, rather than saying the use does not hold.
+    /// A workflow cache the disk would not write is a file failure the harness met, never a problem of the definition's nor
+    /// the cache's own failure: the check ends in the code of a file failure (16), naming the cache, rather than saying the
+    /// use does not hold.
     /// </summary>
     [Fact]
-    public async Task Validation_OverACacheThatCannotBeWritten_EndsWithTheCachesOwnCode_NamingIt()
+    public async Task Validation_OverACacheThatCannotBeWritten_EndsInTheCodeOfAFileFailure_NamingIt()
     {
         using var temp = new TempDirectory();
         var (remote, _, _, _) = Fixture(temp);
         var root = temp.Combine("workflow-cache");
-        var cache = new WorkflowCache(new Unwritable(Physical(), root), root);
+        await remote.TagAsync("v1", await remote.CommitAsync(("security-review.yml", "name: security-review\nsteps:\n  - name: review\n    type: orient\n")));
+
+        // A blob, written before the cache's lock is taken, and the entry's record, written under it: what the work under
+        // the lock met goes on as it came, never said as the lock's own failure.
+        foreach (var refused in new[] { root, Path.Combine(root, "entries") })
+        {
+            var cache = new WorkflowCache(new Unwritable(Physical(), refused), root);
+            var failed = await Assert.ThrowsAsync<HarnessException>(() => ValidatedAsync(temp, cache, Over(cache, remote), Source));
+
+            Assert.Equal((HarnessExit.FileFailed, false), (failed.ExitCode, failed.CachesOwn));
+            Assert.StartsWith($"The workflow cache's '{refused}", failed.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("lock could not be taken", failed.Message, StringComparison.Ordinal);
+            Assert.EndsWith($"; remote workflows are read from and fetched into the workflow cache '{root}'", failed.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A workflow cache whose lock this user may not open - its mutex made by another user, as a run under another account
+    /// leaves it - is the lock's failure, never the remote source's refusal: the check ends refused in the lock's own code
+    /// (13), saying whose lock it is, never as a problem of the use's. Windows' alone, where a mutex is made with an access
+    /// list another user's opening is refused by.
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task Validation_OverACacheWhoseLockThisUserMayNotOpen_EndsInTheLocksCode_NeverTheUsesProblem()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows makes a mutex with an access list that refuses this user.");
+
+        using var temp = new TempDirectory();
+        var (remote, _, _, _) = Fixture(temp);
+        var root = temp.Combine("workflow-cache");
+        var cache = new WorkflowCache(Physical(), root);
+        await remote.TagAsync("v1", await remote.CommitAsync(("security-review.yml", "name: security-review\nsteps:\n  - name: review\n    type: orient\n")));
+
+        // The cache's lock made first, by a hand that lets this user nothing of it: every opening of it by name is refused.
+        var refused = new System.Security.AccessControl.MutexSecurity();
+        refused.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(
+            System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+            System.Security.AccessControl.MutexRights.FullControl,
+            System.Security.AccessControl.AccessControlType.Deny));
+        using var other = System.Threading.MutexAcl.Create(
+            initiallyOwned: false,
+            DssHarness.Core.Execution.MachineWideFile.NameFor(TestFiles.Here, Path.Combine(root, "entries")),
+            out var made,
+            refused);
+
+        Assert.True(made, "the cache's lock was there before the test made it");
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(() => ValidatedAsync(temp, cache, Over(cache, remote), Source));
+
+        Assert.Equal(HarnessExit.Refused, failed.ExitCode);
+        Assert.Contains("belongs to another user", failed.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("could not be resolved", failed.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A place the walk cannot see past, met where the fetch writes the workflow cache, is a fetch that could not run, never
+    /// a refusal of the source: the check ends refused in the place's refusal, naming the cache, and carries the place on
+    /// for whoever reads the end by its meaning - never said as the use's problem, nor raised as the bare place.
+    /// </summary>
+    [Fact]
+    public async Task Validation_OverACacheWhosePathMeetsAPlace_EndsRefusedNamingThePlaceAndTheCache()
+    {
+        using var temp = new TempDirectory();
+        var (remote, _, _, _) = Fixture(temp);
+        var root = temp.Combine("workflow-cache");
+        var untold = new UntoldUnder(Physical(), root);
+        var cache = new WorkflowCache(untold, root);
         await remote.TagAsync("v1", await remote.CommitAsync(("security-review.yml", "name: security-review\nsteps:\n  - name: review\n    type: orient\n")));
 
         var failed = await Assert.ThrowsAsync<HarnessException>(() => ValidatedAsync(temp, cache, Over(cache, remote), Source));
 
-        Assert.Equal(WorkflowCache.FailedExit, failed.ExitCode);
-        Assert.StartsWith("The workflow cache's '", failed.Message, StringComparison.Ordinal);
-        Assert.EndsWith($"; remote workflows are read from and fetched into the workflow cache '{root}'", failed.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            (HarnessExit.Refused, $"{KnownCauses.Refusal(untold.Raised!).Message.TrimEnd('.')}; remote workflows are read from and fetched into the workflow cache '{root}'"),
+            (failed.ExitCode, failed.Message));
+        Assert.Same(untold.Raised, KnownCauses.Meaning(failed).Untold);
+    }
+
+    /// <summary>
+    /// export-workflow --from, whose fetch meets a place the walk cannot see past where it writes the workflow cache, ends
+    /// refused in the place's refusal, naming the cache and that nothing was written, and carries the place on.
+    /// </summary>
+    [Fact]
+    public async Task ExportFrom_OverACacheWhosePathMeetsAPlace_EndsRefusedNamingThePlaceAndTheCache_NothingWritten()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (remote, _, _, _) = Fixture(temp);
+        var root = temp.Combine("workflow-cache");
+        var untold = new UntoldUnder(Physical(), root);
+        var cache = new WorkflowCache(untold, root);
+        await remote.TagAsync("v1", await remote.CommitAsync(("security-review.yml", Definition)));
+
+        await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig { WorkflowSources = Allowed() });
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(() => new WorkflowExportService(Substitute.For<IWorkflowValidationService>(), harness.FileSystem, new FixedProcessContext { Fixed = temp.Path }, harness.RunningTool, harness.ContextLoader, Over(cache, remote), cache)
+            .ExportAsync(temp.Path, new WorkflowExportRequest(Workflow: null, temp.Combine("vendor"), Shipped: false, From: Source), Token));
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"{KnownCauses.Refusal(untold.Raised!).Message.TrimEnd('.')}; remote workflows are read from and fetched into the workflow cache '{root}'. Nothing was written."),
+            (failed.ExitCode, failed.Message));
+        Assert.Same(untold.Raised, KnownCauses.Meaning(failed).Untold);
+        Assert.False(System.IO.Directory.Exists(temp.Combine("vendor")));
     }
 
     /// <summary>
@@ -1738,6 +2308,175 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
+    /// A pruning is linear in what the cache holds: a batch of blobs looks at as many as the entries read again before
+    /// it, and at least <see cref="WorkflowCache.BlobsPerHold"/>, so the entries are read no more often in all than there
+    /// are entries and blobs - a cache of more entries than one floor's batch is swept in one holding, never read again
+    /// for every floor's worth of its blobs - and every blob is looked at, the kept entries reading whole after it.
+    /// </summary>
+    [Fact]
+    public void APruning_ReadsTheEntriesNoMoreOftenThanThereAreEntriesAndBlobs()
+    {
+        using var temp = new TempDirectory();
+        var root = temp.Combine("cache");
+        var entries = WorkflowCache.BlobsPerHold + 44;
+        var now = DateTimeOffset.UtcNow;
+
+        // Every entry fresh and one blob of its own, so each blob is looked at and kept.
+        var writing = new WorkflowCache(Physical(), root);
+
+        for (var i = 0; i < entries; i++)
+        {
+            var content = Encoding.UTF8.GetBytes($"entry {i}\n");
+            var file = new WorkflowCacheFile("flows/a.yml", WorkflowCache.BlobSha(content), "100644");
+            writing.Write(new WorkflowCacheEntry("github.com", "o", "r", i.ToString("x40", CultureInfo.InvariantCulture), "flows", now, now, [file]), new Dictionary<string, byte[]> { [file.Path] = content }, resolution: null);
+        }
+
+        var counting = new ListingsCounted(Physical(), Path.Combine(root, "entries"));
+        var pruning = new WorkflowCache(counting, root).Prune(30, now);
+
+        Assert.Equal((0, 0, true), (pruning.Entries, pruning.Blobs, pruning.Whole));
+        // Once for the entries' own decisions, and once for the one holding the blobs take: entries plus blobs readings.
+        Assert.Equal(2, counting.Listings);
+        Assert.True(counting.Listings * entries <= entries + entries, $"the entries were listed and read {counting.Listings} times over {entries} entries and {entries} blobs");
+        Assert.Equal("entry 7\n", writing.ReadText(writing.Find("github.com", "o", "r", 7.ToString("x40", CultureInfo.InvariantCulture), "flows")!, "flows/a.yml"));
+    }
+
+    /// <summary>
+    /// A listing matches the resolutions to the entries by the one rule of which entry a resolution names, grouping them
+    /// once by it: its work is linear in the entries and the resolutions, never each entry matched against every
+    /// resolution - and each entry is listed with the resolutions naming it, and only those.
+    /// </summary>
+    [Fact]
+    public void AListing_MatchesTheResolutionsToTheEntriesInWorkLinearInBoth()
+    {
+        using var temp = new TempDirectory();
+        var now = DateTimeOffset.UtcNow;
+
+        LinearWork.Holds(
+            size =>
+            {
+                var root = temp.Combine($"cache-{size}");
+                var writing = new WorkflowCache(Physical(), root);
+
+                for (var i = 0; i < size; i++)
+                {
+                    var commit = i.ToString("x40", CultureInfo.InvariantCulture);
+                    var content = Encoding.UTF8.GetBytes($"entry {i}\n");
+                    var file = new WorkflowCacheFile("flows/a.yml", WorkflowCache.BlobSha(content), "100644");
+                    writing.Write(
+                        new WorkflowCacheEntry("github.com", "o", "r", commit, "flows", now, now, [file]),
+                        new Dictionary<string, byte[]> { [file.Path] = content },
+                        new WorkflowCacheResolution("GitHub.com", "o", "r", "flows", $"v{i}", commit, Branch: false, now));
+                }
+
+                var cache = new WorkflowCache(Physical(), root);
+
+                return () =>
+                {
+                    var listed = cache.List();
+
+                    // The host in any case, as a forge's name is: each entry with the one resolution naming it.
+                    Assert.Equal(
+                        Enumerable.Range(0, size).Select(i => (i.ToString("x40", CultureInfo.InvariantCulture), $"v{i}")).OrderBy(pair => pair.Item1, StringComparer.Ordinal),
+                        listed.Entries.Select(entry => (entry.Entry.Commit, Assert.Single(entry.Resolutions).Ref)).OrderBy(pair => pair.Item1, StringComparer.Ordinal));
+                };
+            },
+            size: 10,
+            what: "a listing's matching of resolutions to the entries");
+    }
+
+    /// <summary>
+    /// A pruning matches the resolutions to the stale entries it removes by grouping them once by the entry each names, each
+    /// stale entry handed its own group alone: its work is linear in the entries and the resolutions, never each stale entry
+    /// matched against every resolution - and every stale entry and the resolution naming it go.
+    /// </summary>
+    [Fact]
+    public void APruning_MatchesTheResolutionsToTheStaleEntriesInWorkLinearInBoth()
+    {
+        using var temp = new TempDirectory();
+        var now = DateTimeOffset.UtcNow;
+        var old = now - TimeSpan.FromDays(60);
+
+        LinearWork.Holds(
+            size =>
+            {
+                var root = temp.Combine($"cache-{size}");
+                var writing = new WorkflowCache(Physical(), root);
+
+                for (var i = 0; i < size; i++)
+                {
+                    var commit = i.ToString("x40", CultureInfo.InvariantCulture);
+                    var content = Encoding.UTF8.GetBytes($"entry {i}\n");
+                    var file = new WorkflowCacheFile("flows/a.yml", WorkflowCache.BlobSha(content), "100644");
+                    writing.Write(
+                        new WorkflowCacheEntry("github.com", "o", "r", commit, "flows", old, old, [file]),
+                        new Dictionary<string, byte[]> { [file.Path] = content },
+                        new WorkflowCacheResolution("github.com", "o", "r", "flows", $"v{i}", commit, Branch: false, old));
+                }
+
+                var cache = new WorkflowCache(Physical(), root);
+
+                return () =>
+                {
+                    var pruned = cache.Prune(30, now);
+
+                    Assert.Equal((size, size, true), (pruned.Entries, pruned.Blobs, pruned.Whole));
+                    Assert.Empty(System.IO.Directory.EnumerateFiles(Path.Combine(root, "resolutions"), "*", SearchOption.AllDirectories));
+                };
+            },
+            size: 10,
+            what: "a pruning's matching of resolutions to the stale entries");
+    }
+
+    /// <summary>
+    /// A pruning's batch of blobs is sized by what the holding before it read - the entries and the files they name - so an
+    /// entry naming many files is read once for as many blobs, never again for every floor's worth of them: one entry of
+    /// more than twice <see cref="WorkflowCache.BlobsPerHold"/> files is swept in one holding, the entries listed twice in
+    /// all, once for their own decisions and once for that holding.
+    /// </summary>
+    [Fact]
+    public void APruning_ReadsAnEntryOfManyFilesNoMoreOftenThanThereAreFilesAndBlobs()
+    {
+        using var temp = new TempDirectory();
+        var root = temp.Combine("cache");
+        var count = (2 * WorkflowCache.BlobsPerHold) + 10;
+        var now = DateTimeOffset.UtcNow;
+        var contents = Enumerable.Range(0, count).ToDictionary(i => $"flows/f{i}.yml", i => Encoding.UTF8.GetBytes($"file {i}\n"), StringComparer.Ordinal);
+        var files = contents.Select(file => new WorkflowCacheFile(file.Key, WorkflowCache.BlobSha(file.Value), "100644")).ToList();
+        var writing = new WorkflowCache(Physical(), root);
+        writing.Write(new WorkflowCacheEntry("github.com", "o", "r", new string('a', 40), "flows", now, now, files), contents, resolution: null);
+
+        var counting = new ListingsCounted(Physical(), Path.Combine(root, "entries"));
+        var pruning = new WorkflowCache(counting, root).Prune(30, now);
+
+        Assert.Equal((0, 0, true), (pruning.Entries, pruning.Blobs, pruning.Whole));
+        Assert.Equal(2, counting.Listings);
+        Assert.Equal("file 7\n", writing.ReadText(writing.Find("github.com", "o", "r", new string('a', 40), "flows")!, "flows/f7.yml"));
+        Assert.Contains(
+            Prose.Words(
+                "a batch as many blobs as the records read again before it, the entries and the files they name, and at least "
+                + "that many, so a pruning is linear in the entries, the files they name and the blobs"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>A file system that counts the listings of <paramref name="listed"/>, each of which a pruning reads every entry of.</summary>
+    private sealed class ListingsCounted(IFileSystem inner, string listed) : PassThroughFileSystem(inner)
+    {
+        public int Listings { get; private set; }
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+        {
+            if (path == listed)
+            {
+                Listings++;
+            }
+
+            return base.EnumerateFiles(path, recursive);
+        }
+    }
+
+    /// <summary>
     /// A use is recorded with the look that its entry is still there: one a pruning removed as it was read is warned of
     /// and fetched again whole, never answered as held.
     /// </summary>
@@ -1801,25 +2540,23 @@ public sealed class RemoteWorkflowUseTests
     {
         using var temp = new TempDirectory();
         var (_, cache, _, _) = Fixture(temp);
-        Exception? failed = null;
-        Thread? other = null;
+        TestThread? other = null;
 
         _ = DssHarness.Core.Execution.MachineWideFile.Update(
+            TestFiles.Here,
             Path.Combine(cache.Directory, "entries"),
             DssHarness.Core.Execution.MachineWideFile.Window,
             () =>
             {
                 // A thread of its own, never this one: a machine-wide section is the thread's that took it, taken again
                 // freely; while this one holds it, the other's hold waits.
-                other = new Thread(() => failed = Record.Exception(() => cache.Hold(Entry(), resolution: null, DateTimeOffset.UtcNow)));
-                other.Start();
+                other = TestThread.Start(() => cache.Hold(Entry(), resolution: null, DateTimeOffset.UtcNow));
 
                 Assert.False(other.Join(TimeSpan.FromSeconds(2)), "the other thread's hold ended while the lock was held");
                 return true;
             });
 
         Assert.True(other!.Join(TimeSpan.FromMinutes(1)), "the other thread's hold never ended once the lock was released");
-        Assert.Null(failed);
     }
 
     /// <summary>
@@ -1881,13 +2618,14 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
-    /// Where nothing is fetched over it - under an agent, and offline where the cache's last resolution would stand in -
-    /// an entry's record or a blob of the cache's own that could not be read is the cache's own failure, never said as a
+    /// An entry's record or a blob of the cache's own that the disk would not give - another program holds it, or this user
+    /// may not read it - is a file failure the harness met (16), under an agent, offline where the cache's last resolution
+    /// would stand in, and where a fetch would follow alike: never the cache's own failure, read past, nor said as a
     /// workflow the cache does not hold, which a check would take for the definition's problem; a blob gone leaves its
     /// entry not whole, and is refused as the cache not holding the workflow.
     /// </summary>
     [Fact]
-    public async Task AFileOfTheCachesOwnThatCouldNotBeRead_IsTheCachesOwnFailure_WhereNothingIsFetchedOverIt()
+    public async Task AFileOfTheCachesOwnTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NeverReadPast()
     {
         using var temp = new TempDirectory();
         var (remote, cache, fetcher, _) = Fixture(temp);
@@ -1907,23 +2645,29 @@ public sealed class RemoteWorkflowUseTests
             (blob, $"the workflow cache's '{blob}', the file '{PromptPath}' of the entry for 'github.com/dailysoftwaresystems/shared' at '{commit}', could not be read: {Held.Why}; it is not taken for one that is not there"),
         })
         {
-            var over = Over(new WorkflowCache(new Held(physical, unreadable), root), remote);
-            remote.Offline = false;
-            remote.Clear();
+            foreach (var denied in new[] { false, true })
+            {
+                var over = Over(new WorkflowCache(new Held(physical, unreadable, denied), root), remote);
+                remote.Offline = false;
+                remote.Clear();
 
-            var underAnAgent = await Assert.ThrowsAsync<HarnessException>(() => over.ResolveAsync(Parsed(), Allowed(), Agent, recorded: null, Token));
+                var underAnAgent = await Assert.ThrowsAsync<HarnessException>(() => over.ResolveAsync(Parsed(), Allowed(), Agent, recorded: null, Token));
 
-            Assert.Equal((WorkflowCache.FailedExit, why), (underAnAgent.ExitCode, underAnAgent.Message));
-            Assert.False(WorkflowResolution.RefusesTheSource(underAnAgent));
-            Assert.Empty(remote.Runs);
+                Assert.Equal((HarnessExit.FileFailed, why, false), (underAnAgent.ExitCode, underAnAgent.Message, underAnAgent.CachesOwn));
+                Assert.False(WorkflowResolution.RefusesTheSource(underAnAgent));
+                Assert.Empty(remote.Runs);
 
-            remote.Offline = true;
+                // Where a fetch would follow, the record is not read past: what the disk would not give ends the resolution.
+                var fetching = await Assert.ThrowsAsync<HarnessException>(() => over.ResolveAsync(Parsed(), Allowed(), NoVariables, recorded: null, Token));
 
-            var offline = await Assert.ThrowsAsync<HarnessException>(() => over.ResolveAsync(Parsed(), lastResolved, NoVariables, recorded: null, Token));
+                Assert.Equal((HarnessExit.FileFailed, why), (fetching.ExitCode, fetching.Message));
 
-            Assert.Equal(WorkflowCache.FailedExit, offline.ExitCode);
-            Assert.StartsWith(NotReached, offline.Message, StringComparison.Ordinal);
-            Assert.EndsWith($"; and the workflow cache, which would stand in, could not be read: {why}", offline.Message, StringComparison.Ordinal);
+                remote.Offline = true;
+
+                var offline = await Assert.ThrowsAsync<HarnessException>(() => over.ResolveAsync(Parsed(), lastResolved, NoVariables, recorded: null, Token));
+
+                Assert.Equal((HarnessExit.FileFailed, why), (offline.ExitCode, offline.Message));
+            }
         }
 
         // A blob gone leaves the entry not whole: the cache does not hold the workflow, and the refusal says which file.
@@ -2018,6 +2762,136 @@ public sealed class RemoteWorkflowUseTests
 
         Assert.Equal((HarnessExit.Success, "done"), (answered.ExitCode, answered.Message));
         Assert.Equal(Paused, kept.ReadText(kept.Find("github.com", "dailysoftwaresystems", "shared", commit, Directory)!, Yml));
+    }
+
+    /// <summary>
+    /// A run's own copy of its remote workflows that cannot be looked at may be there, and is named among the run's records
+    /// all the same; a run that keeps none names none. Red where a look that failed is read as a run that uses none.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunsCopyOfItsRemoteWorkflowsThatCannotBeLookedAt_IsNamedAmongItsRecords(bool unlooked)
+    {
+        var (repository, _) = await FlowServiceTests.RepositoryAsync(FlowOutputLogsTests.Paused);
+        using var disposed = repository;
+        var directory = FlowServiceTests.RunOf(repository).RemoteWorkflowsDirectory;
+        var service = FlowServiceTests.Service(
+            repository.Harness, new Pausing(), fileSystem: unlooked ? new UnlookedAt(repository.Harness.FileSystem, directory) : null);
+
+        var started = await service.RunAsync(repository.Path, FlowServiceTests.Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
+
+        Assert.Equal(FlowExit.Paused, started.ExitCode);
+        Assert.Equal(
+            unlooked ? [$"remoteWorkflows: {directory}"] : [],
+            (started.Details ?? []).Where(line => line.StartsWith("remoteWorkflows: ", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A resume or an answer whose session claimed the run but could not keep the remote workflows it began with in the run's
+    /// own copy - a file where the copy's directory goes - is refused in the cache's code, naming the copy and the cache's own
+    /// words, and lets the run go: once the copy can be written, the next session claims it and goes on. Red where a session
+    /// goes on without keeping them, or says the cache's failure in no words of the copy's (FlowService.KeepRemotes, Resumed).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASessionThatCannotKeepItsRemoteWorkflowsAfterItsClaim_IsRefusedInTheCachesWords_AndLetsTheRunGo(bool answer)
+    {
+        const string Paused = "name: security-review\nsteps:\n  - name: review\n    type: pause\n    question: go on?\n    options: [stay, go]\n";
+        using var temp = new TempDirectory();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var commit = await remote.CommitAsync(("security-review.yml", Paused));
+        await remote.TagAsync("v1", commit);
+        var (repository, _) = await FlowServiceTests.RepositoryAsync(
+            $"name: flow\nsteps:\n  - name: scan\n    use: {Source}\n",
+            new HarnessConfig { Workflows = [FlowServiceTests.Workflow], WorkflowSources = Allowed(), Defaults = new HarnessDefaults { AgentTier = TestAdvice.AgentTier }, Providers = TestAdvice.Providers, TierConfig = TestAdvice.TierConfig });
+        using var disposed = repository;
+        var harness = repository.Harness;
+        var validation = new WorkflowValidationService(
+            harness.ContextLoader,
+            harness.FileSystem,
+            harness.Platform,
+            new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
+            DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild,
+            fetcher,
+            cache);
+        var service = FlowServiceTests.Service(harness, new Pausing(), validation: validation);
+        var run = FlowServiceTests.RunOf(repository);
+        var kept = WorkflowCache.OfRun(harness.FileSystem, run);
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, FlowServiceTests.Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token)).ExitCode);
+
+        // What the session keeps, as the start kept it; then a file where the copy's directory goes, which no keep writes past.
+        var entry = kept.Find("github.com", "dailysoftwaresystems", "shared", commit, Directory)!;
+        var contents = entry.Files.ToDictionary(file => file.Path, file => kept.ReadBytes(entry, file.Path)!, StringComparer.Ordinal);
+        System.IO.Directory.Delete(run.RemoteWorkflowsDirectory, recursive: true);
+        File.WriteAllText(run.RemoteWorkflowsDirectory, "in the way");
+        var said = Assert.Throws<HarnessException>(() => WorkflowCache.OfRun(harness.FileSystem, run).Keep(entry, contents));
+
+        var refused = await Session();
+
+        Assert.Equal(
+            (said.ExitCode, $"run 'r1' began of workflow '{FlowServiceTests.Workflow}', and the remote workflows it began with could not be kept with it in '{run.RemoteWorkflowsDirectory}': {ReportText.Sentence(said.Message)}"),
+            (refused.ExitCode, refused.Message));
+
+        File.Delete(run.RemoteWorkflowsDirectory);
+
+        // The paused run waits on its question, which an answer settles whichever session was refused.
+        var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "done"), (answered.ExitCode, answered.Message));
+        Assert.Equal(Paused, kept.ReadText(kept.Find("github.com", "dailysoftwaresystems", "shared", commit, Directory)!, Yml));
+
+        Task<CommandOutcome> Session()
+            => answer
+                ? service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token)
+                : service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
+    }
+
+    /// <summary>
+    /// A resume or an answer keeps the run's copy of its remote workflows only once its session has claimed the run: a run
+    /// deleted while the command checked its definition is refused at the claim as one that is not there, and no copy
+    /// brings its folder back - a folder with no record would refuse every later start of that name.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunDeletedWhileItsDefinitionIsChecked_IsRefused_AndNoCopyOfItsRemoteWorkflowsBringsItsFolderBack(bool answer)
+    {
+        const string Paused = "name: security-review\nsteps:\n  - name: review\n    type: pause\n    question: go on?\n    options: [stay, go]\n";
+        using var temp = new TempDirectory();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        await remote.TagAsync("v1", await remote.CommitAsync(("security-review.yml", Paused)));
+        var (repository, _) = await FlowServiceTests.RepositoryAsync(
+            $"name: flow\nsteps:\n  - name: scan\n    use: {Source}\n",
+            new HarnessConfig { Workflows = [FlowServiceTests.Workflow], WorkflowSources = Allowed(), Defaults = new HarnessDefaults { AgentTier = TestAdvice.AgentTier }, Providers = TestAdvice.Providers, TierConfig = TestAdvice.TierConfig });
+        using var disposed = repository;
+        var harness = repository.Harness;
+        var validation = new AfterTheCheck(
+            new WorkflowValidationService(
+                harness.ContextLoader,
+                harness.FileSystem,
+                harness.Platform,
+                new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
+                DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild,
+                fetcher,
+                cache),
+            async () => Assert.Equal(HarnessExit.Success, (await harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: true, Token)).ExitCode));
+        var service = FlowServiceTests.Service(harness, new Pausing(), validation: validation);
+        var run = FlowServiceTests.RunOf(repository);
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, FlowServiceTests.Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token)).ExitCode);
+        Assert.Equal(0, validation.Done);
+
+        var refused = answer
+            ? await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token)
+            : await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
+
+        Assert.Equal(1, validation.Done);
+        Assert.Equal((HarnessExit.Refused, DssHarness.Core.Orchestration.OrchestrationReports.NoOrchestrator("r1")), (refused.ExitCode, refused.Message));
+        Assert.False(System.IO.Directory.Exists(run.Directory));
+        Assert.False(File.Exists(run.OwnerFile));
     }
 
     /// <summary>
@@ -2241,6 +3115,65 @@ public sealed class RemoteWorkflowUseTests
         Assert.Equal(["ls-remote", "fetch refs/tags/v1", "fetch by id", "fetch by id"], remote.Asked);
     }
 
+    /// <summary>
+    /// What a git the caller's stop ended said it left is raised on with that stop, past the wait on it, never a bare stop in
+    /// its place: a remote's listing stopped as git ran. Red where the wait's stop is raised bare (WorkflowGitFetch's remote
+    /// run, WaitEnd.Stopped).
+    /// </summary>
+    [Fact]
+    public async Task AGitTheCallersStopEnded_RaisesTheStopWithWhatItLeft()
+    {
+        const string Left = "'x.part-1', the temporary copy made for 'x', could not be removed: it is held";
+        var git = Substitute.For<IGitClient>();
+        git.RunRemoteAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(call => StoppedAsync(call.ArgAt<CancellationToken>(4)));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var listing = new WorkflowGitFetch(git, Physical(), null, TimeProvider.System).RefsAsync(Parsed(), credential: null, stop.Token);
+
+        await stop.CancelAsync();
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => listing);
+        Assert.Equal((Left, stop.Token), (raised.Left, raised.CancellationToken));
+
+        static async Task<GitCommandResult> StoppedAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw new StoppedLeavingException(Left, token);
+        }
+    }
+
+    /// <summary>
+    /// A scratch directory the disk would not make stops a fetch before git is started, in the code of a file failure the
+    /// harness met (16), naming the clone and where it was to be made - never as a program's failing (20).
+    /// </summary>
+    [Fact]
+    public async Task AScratchTheDiskWouldNotMake_StopsTheFetch_InTheCodeOfAFileFailure()
+    {
+        using var temp = new TempDirectory();
+        var (remote, _, _, _) = Fixture(temp);
+        var refused = new NoScratch(Physical());
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(
+            () => new WorkflowGitFetch(remote.Git, refused, null, TimeProvider.System, remote.AddressOf).RefsAsync(Parsed(), credential: null, Token));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"the clone '{Parsed().Owner}/{Parsed().Repo}' is fetched into could not be made at '{refused.Asked}': There is not enough space on the disk."),
+            (failed.ExitCode, failed.Message));
+        Assert.Empty(remote.Asked);
+    }
+
+    /// <summary>The real file system, save that no directory can be made, as on a full disk; the last one asked for is kept.</summary>
+    private sealed class NoScratch(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public string? Asked { get; private set; }
+
+        public override void CreateDirectory(string path)
+        {
+            Asked = path;
+            throw new IOException("There is not enough space on the disk.");
+        }
+    }
+
     /// <summary>Two hundred tags are listed whole in one call, and the last of them in the order git names them resolves.</summary>
     [Fact]
     public async Task TwoHundredTags_AreAllListed()
@@ -2367,6 +3300,7 @@ public sealed class RemoteWorkflowUseTests
         foreach (var said in new[]
         {
             "It is fetched by git itself.",
+            $"answering what does not read ({HarnessExit.CommandFailed}), the scratch directory its clone is made in that could not be made ({HarnessExit.FileFailed}), a file of the workflow cache",
             "through the repository's own refs, every one of them listed in one call (git ls-remote)",
             "an annotated one peeled through each tag object it names, however many, to the commit",
             "is fetched only once git's own walk over every branch and tag of the repository (for-each-ref --contains) finds one that reaches it",
@@ -2377,21 +3311,48 @@ public sealed class RemoteWorkflowUseTests
             "a ref the cache last resolved as a branch refused where the pin is not any",
             "refused with what git said, and nothing stands in for it",
             $"the forge not reached with nothing standing in ({HarnessExit.CommandFailed}, git saying it made no connection)",
-            $"or whose lock could not be taken ({WorkflowCache.FailedExit})",
+            $"a file of the workflow cache the disk would not give or write ({HarnessExit.FileFailed}), and the workflow cache that could not be named, or a record of whose own does not read as it writes it ({WorkflowCache.FailedExit})",
             "A remote workflow's schemas are held to the subset of JSON Schema the engine reads as a local one's are.",
             $"told by the one rule {DssHarness.Core.Agents.SideTasks.SideTaskService.RunCommand} is told by, the agent's mark or a process of this tool's above it in the process tree, one whose tree cannot be read taken as no person's",
             "both name it in --json, as cache, on every exit.",
             "as the check a resume goes through reads them there first - the cache, and then the forge, asked only for a use the copy does not hold whole: neither a pruning of the cache, the network not being there, nor a tag deleted or a branch pushed over since takes a file from a run that started or refuses it",
             "so a command any process of this tool's starts (a leg's, a check's or a machine step's as much) is taken for an agent's",
-            $"a use the cache does not hold whole is refused saying what made the command an agent's - the mark, the process of this tool's by its name and id, or why the tree could not be read - and that a person fills the cache from {AgentAncestryAnswer.APersonsShell}, with 'dssharness {WorkflowValidationService.CommandName}' or 'dssharness {WorkflowExportService.CommandName} --from'; a record or a blob of the cache's that could not be read is the cache's own failure there too ({WorkflowCache.FailedExit}).",
+            $"a use the cache does not hold whole is refused saying what made the command an agent's - the mark, the process of this tool's by its name and id, or why the tree could not be read - and that a person fills the cache from {AgentAncestryAnswer.APersonsShell}, with 'dssharness {WorkflowValidationService.CommandName}' or 'dssharness {WorkflowExportService.CommandName} --from'; a record or a blob of the cache's that the disk would not give is a file failure the harness met there too ({HarnessExit.FileFailed}), and a record that does not read as the cache writes it the cache's own failure ({WorkflowCache.FailedExit}).",
         })
         {
             Assert.Contains(said, remote, StringComparison.Ordinal);
         }
 
         Assert.Contains("held for one record or one batch of blobs at a time", cacheHelp, StringComparison.Ordinal);
+        Assert.Contains(
+            $"every file of the cache's own that does not read as it writes it, ending incomplete ({HarnessExit.Incomplete}) where one does not.",
+            cacheHelp,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"a file it could not remove, or one that does not read, is said: the pruning ends in the code of a file failure the harness met ({HarnessExit.FileFailed}) where a file could not be removed, and incomplete ({WorkflowCache.FailedExit}) where only one of its own does not read. A record of the cache's, or a listing of it, the disk would not give ends either in the code of a file failure the harness met ({HarnessExit.FileFailed}).",
+            cacheHelp,
+            StringComparison.Ordinal);
         Assert.Contains("a wait for the lock lasts while the process holding it lives, told every five minutes", cacheHelp, StringComparison.Ordinal);
-        Assert.Contains($"or whose lock could not be taken, ends incomplete ({WorkflowCache.FailedExit})", cacheHelp, StringComparison.Ordinal);
+        Assert.Contains(
+            "A pruning that meets one, or a lock it cannot open, once it has removed or met anything still says what it removed, what it could not and what did not read, and ends in the code of what stopped it, its words said too ('stopped' in --json).",
+            cacheHelp,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words("A pruning that meets one, or a lock it cannot open, once it has removed or met anything still says what it removed, what it could not and what did not read, and ends in the code of what stopped it, its words said too (`stopped` in `--json`)."),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words("is answered as what stopped it beside what it did (`WorkflowCachePruning.Stopped`), never losing what it removed, could not and did not read"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"and a lock that could not be opened ends a fetch, which writes the cache, in the code its opening gives, never said as a problem of the use's, while a use the cache already holds is warned of, its date and resolution unkept, and the use stands; a cache that could not be named ends incomplete ({WorkflowCache.FailedExit}), as a record of its own that does not read as it writes it does where nothing is fetched over it; a file of it the disk would not give or write ends in the code of a file failure the harness met ({HarnessExit.FileFailed}), save the record of a use the cache already holds, which is warned of as the lock is, its date and resolution unkept, and the use stands.",
+            cacheHelp,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words("the harness met (16), save the record of a use the cache already holds, which is warned of as the lock is, its date and resolution unkept, and the use stands."),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
         Assert.Contains("the days required, 0 or more - any number, those reaching back past the clock's start putting the cut-off there", cacheHelp, StringComparison.Ordinal);
         Assert.Contains(
             "or a remote workflow, owner/repo/path/workflow.yml@ref or the same under a GitHub Enterprise host the configuration names, fetched into the workflow cache and read from it",
@@ -2410,16 +3371,17 @@ public sealed class RemoteWorkflowUseTests
             "each blob as its bytes at `blobs/<first 2 hex>/<remaining 38 hex>`",
             "every branch and tag listed by git itself in one call (`git ls-remote`)",
             "`workflow-cache prune --unused-days N`, the days required, 0 or more - any number, those reaching back past the clock's start putting the cut-off there -",
-            $"every blob an entry it keeps holds kept, and no blob removed at all while a file of the cache's own could not be read; a file it could not remove or read is said, and the pruning ends incomplete ({HarnessExit.Incomplete})",
+            $"every blob an entry it keeps holds kept, and no blob removed at all while a file of the cache's own does not read; a file it could not remove, or one that does not read, is said: the pruning ends in the code of a file failure the harness met ({HarnessExit.FileFailed}) where a file could not be removed, and incomplete ({WorkflowCache.FailedExit}) where only one of its own does not read. A record of the cache's, or a listing of it, the disk would not give ends either in the code of a file failure the harness met ({HarnessExit.FileFailed}).",
+            "every file of the cache's own that does not read as it writes it, ending incomplete (21) where one does not.",
             "`offline` says what happens where the network keeps the forge from being reached",
             "in `remote-workflows/` of its own directory",
-            $"the forge not reached with nothing standing in (20, git saying it made no connection), git failing otherwise or answering what does not read (20), and the workflow cache that could not be named, written or read, or whose lock could not be taken ({WorkflowCache.FailedExit})",
-            "or its lock could not be taken",
+            $"the forge not reached with nothing standing in (20, git saying it made no connection), git failing otherwise or answering what does not read (20), the scratch directory its clone is made in that could not be made (16), a file of the workflow cache the disk would not give or write (16), and the workflow cache that could not be named, or a record of whose own does not read as it writes it ({WorkflowCache.FailedExit})",
+            "and a lock that could not be opened ends a fetch, which writes the cache, in the code its opening gives, never said as a problem of the use's, while a use the cache already holds is warned of, its date and resolution unkept, and the use stands; a cache that could not be named ends incomplete (21)",
             "both name it in `--json`, as `cache`, on every exit",
             "a `--from` that names no remote workflow, is a usage error (10)",
             "as the check a resume goes through reads them there first - the cache, and then the forge, asked only for a use the copy does not hold whole: neither a pruning of the cache, the network not being there, nor a tag deleted or a branch pushed over since takes a file from a run that started or refuses it",
             "so a command any process of this tool's starts (a leg's, a check's or a machine step's as much) is taken for an agent's",
-            "a use the cache does not hold whole is refused saying what made the command an agent's - the mark, the process of this tool's by its name and id, or why the tree could not be read - and that a person fills the cache from a shell of their own, which no process of this tool's started and which carries no `DSSHARNESS_UNDER_AGENT`, with `dssharness validate-workflow` or `dssharness export-workflow --from`; a record or a blob of the cache's that could not be read is the cache's own failure there too (21).",
+            "a use the cache does not hold whole is refused saying what made the command an agent's - the mark, the process of this tool's by its name and id, or why the tree could not be read - and that a person fills the cache from a shell of their own, which no process of this tool's started and which carries no `DSSHARNESS_UNDER_AGENT`, with `dssharness validate-workflow` or `dssharness export-workflow --from`; a record or a blob of the cache's that the disk would not give is a file failure the harness met there too (16), and a record that does not read as the cache writes it the cache's own failure (21).",
         })
         {
             Assert.Contains(said, readme, StringComparison.Ordinal);
@@ -2435,10 +3397,12 @@ public sealed class RemoteWorkflowUseTests
             $"(`{nameof(WorkflowGitFetch)}.{nameof(WorkflowGitFetch.Unreached)}`) - is the network not being there",
             $"(`WorkflowCache.{nameof(WorkflowCache.BlobOf)}`, the inverse of the blob's path)",
             "at `blobs/<first 2 hex>/<remaining 38 hex>`",
+            "the scratch directory its clone is made in that the disk would not make, a file failure the harness met (16);",
             $"(`WorkflowCache.{nameof(WorkflowCache.BlobsPerHold)}`)",
             $"(`WorkflowCache.{nameof(WorkflowCache.Hold)}`)",
+            "while a use the cache already holds is warned of, its use's date and its resolution unkept, and the use stands (`WorkflowRemoteFetcher.Hold`).",
             $"(`OrchestratorLayout.{nameof(DssHarness.Core.Orchestration.OrchestratorLayout.RemoteWorkflowsDirectory)}`,",
-            $"(`WorkflowCache.{nameof(WorkflowCache.Keep)}`,",
+            $"(`FlowService.KeepRemotes`, over `WorkflowCache.{nameof(WorkflowCache.Keep)}`, which keeps again only what the copy does not hold whole)",
             $"(`WorkflowNamedFiles.{nameof(WorkflowNamedFiles.OfRun)}`)",
             $"(`WorkflowResolution.{nameof(WorkflowResolution.RefusesTheSource)}`: {HarnessExit.Refused}, or {HarnessExit.ConfigInvalid} for a workflow file that is no text)",
             $"(`WorkflowCache.{nameof(WorkflowCache.FailedExit)}`, {WorkflowCache.FailedExit})",
@@ -2447,7 +3411,8 @@ public sealed class RemoteWorkflowUseTests
             $"reads it from the run's own copy first (`{nameof(WorkflowRecordedUse)}`, which `{nameof(WorkflowRunRecord)}` hands the fetcher from the check)",
             "only where neither holds it whole: one order of where a recorded resolution's files come from, whoever runs the command",
             $"(`{nameof(AgentAncestryAnswer)}.{nameof(AgentAncestryAnswer.Why)}`: the mark, the process of this tool's by its name and id, or why the tree could not be read; `{nameof(AgentAncestryAnswer)}.{nameof(AgentAncestryAnswer.APersonsShell)}`:",
-            $"(`WorkflowCache.{nameof(WorkflowCache.ReadBytes)}`: a blob gone or changed on disk leaves its entry not whole, one that could not be read is the cache's failure)",
+            $"(`WorkflowCache.{nameof(WorkflowCache.Blob)}`, the one reading of a blob: a blob gone or changed on disk leaves its entry not whole, one the disk would not give is a file failure)",
+            $"made by `WorkflowCache.{nameof(WorkflowCache.Unworked)}` alone and marked `HarnessException.{nameof(HarnessException.CachesOwn)}`, which a resolution that reads the cache past asks, never the code",
         })
         {
             Assert.Contains(said, architecture, StringComparison.Ordinal);
@@ -3058,14 +4023,33 @@ public sealed class RemoteWorkflowUseTests
     /// <summary>A file system on which nothing under <paramref name="root"/> can be written, as a full disk or a directory nobody may write.</summary>
     private sealed class Unwritable(IFileSystem inner, string root) : PassThroughFileSystem(inner)
     {
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (path.StartsWith(root, StringComparison.Ordinal))
             {
                 throw new IOException("There is not enough space on the disk.");
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A file system whose walk of a path under <paramref name="root"/> cannot see past the root as it writes there: the
+    /// place raised kept, for a row to find it whole.
+    /// </summary>
+    private sealed class UntoldUnder(IFileSystem inner, string root) : PassThroughFileSystem(inner)
+    {
+        public UntoldPathException? Raised { get; private set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (path.StartsWith(root, StringComparison.Ordinal))
+            {
+                throw Raised = new UntoldPathException(path, root, "is a directory this process may not look in");
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 
@@ -3081,7 +4065,47 @@ public sealed class RemoteWorkflowUseTests
             => Task.FromResult<string?>(null);
     }
 
+    /// <summary>
+    /// The real check, after which a check that goes on with a run - a resume's, an answer's - does what another terminal can
+    /// while the check fetches (<paramref name="meanwhile"/>): delete the run, or make another by its name; a start's check
+    /// does nothing more.
+    /// </summary>
+    internal sealed class AfterTheCheck(IWorkflowValidationService inner, Func<Task> meanwhile) : IWorkflowValidationService
+    {
+        /// <summary>How many times it did it.</summary>
+        public int Done { get; private set; }
+
+        public Task<WorkflowValidationReport> CheckAsync(string startDirectory, string named, IReadOnlyDictionary<string, string> planned, CancellationToken cancellationToken = default)
+            => inner.CheckAsync(startDirectory, named, planned, cancellationToken);
+
+        public async Task<WorkflowValidationReport> CheckAsync(string startDirectory, string? named, CancellationToken cancellationToken = default, WorkflowRunRecord? recorded = null)
+        {
+            var report = await inner.CheckAsync(startDirectory, named, cancellationToken, recorded);
+
+            if (recorded is not null)
+            {
+                await meanwhile();
+                Done++;
+            }
+
+            return report;
+        }
+    }
+
     /// <summary>A file system that keeps every blob of the cache's: deleting one fails, as a file held open would.</summary>
+    private sealed class UndeletableEntries(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override void DeleteFile(string path)
+        {
+            if (string.Equals(Path.GetFileName(Path.GetDirectoryName(path)), "entries", StringComparison.Ordinal))
+            {
+                throw new IOException("this file system keeps its entries.");
+            }
+
+            base.DeleteFile(path);
+        }
+    }
+
     private sealed class UndeletableBlobs(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         public override void DeleteFile(string path)

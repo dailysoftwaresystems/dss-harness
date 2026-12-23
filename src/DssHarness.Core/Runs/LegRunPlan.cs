@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -122,6 +123,12 @@ public sealed record PlacedLeg(
     public int? ShardsAtOnce { get; init; }
 
     /// <summary>
+    /// Whether it waits, on the machine it is dispatched to, for a lock another run holds there
+    /// (<see cref="Hosts.HostAgentRequest.WaitsForLocks"/>), decided as it is.
+    /// </summary>
+    public bool WaitsForLocks { get; init; }
+
+    /// <summary>
     /// The least room the leg's builds leave free on each filesystem they fill, on the machine that runs them, below which
     /// each is stopped; <see langword="null"/> until its work starts there, and where nothing stops them for room.
     /// </summary>
@@ -138,23 +145,20 @@ public sealed record PlacedLeg(
     /// What the developer environment the leg's toolchain names set up for it, on the machine that runs
     /// it: empty until it is set up there, and for a leg whose toolchain names none.
     /// </summary>
-    public IReadOnlyDictionary<string, string> DeveloperEnvironment { get; init; } = new Dictionary<string, string>();
+    public EnvironmentVariables DeveloperEnvironment { get; init; } = new();
 
     /// <summary>Which developer environment that is; <see langword="null"/> until it is set up, and where the toolchain names none.</summary>
     public DeveloperEnvironmentFact? DeveloperEnvironmentFact { get; init; }
 
     /// <summary>
-    /// The environment every process the leg starts is given beneath its command's own: what its host
-    /// declares under <c>env</c>, with its <see cref="DeveloperEnvironment"/> over it.
+    /// What the leg's host gives every process it starts, beneath its command's own: what its host declares under
+    /// <c>env</c>, with its <see cref="DeveloperEnvironment"/> over it - made here alone, and carried whole by the leg's
+    /// build's, its tests' and its runner's requests (<see cref="Platform.LegEnvironment"/>).
     /// </summary>
-    /// <remarks>
-    /// Over the host's rather than beneath it, because it was set up under the host's: a PATH it put
-    /// Visual Studio's directories ahead of already holds the one the host declares, and ranked beneath
-    /// it that PATH would lose them.
-    /// </remarks>
-    public IReadOnlyDictionary<string, string> Environment
-        => PhaseEnvironment.Layered(HostSettings.Env, DeveloperEnvironment)
-            .ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
+    public LegEnvironment LegEnvironment => new(HostSettings.Env, DeveloperEnvironment);
+
+    /// <summary>The environment every process the leg starts is given beneath its command's own (<see cref="LegEnvironment.Whole"/>).</summary>
+    public EnvironmentVariables Environment => new(LegEnvironment.Whole);
 
     /// <summary>The build this leg runs, with what its host declares for it.</summary>
     /// <param name="config">The whole configuration.</param>
@@ -192,8 +196,7 @@ public sealed record PlacedLeg(
             time)
         {
             ProgramDirectories = Host.ProgramDirectories,
-            HostEnvironment = Environment,
-            HostDeclares = HostSettings.Env,
+            LegEnvironment = LegEnvironment,
             DeveloperEnvironment = DeveloperEnvironmentFact,
             Floor = Floor,
             Beside = Beside,
@@ -466,7 +469,8 @@ public static class LegRunPlan
     /// </param>
     /// <remarks>
     /// A leg turned away by a defect in this tool keeps that defect's exit code even though nothing
-    /// ran: "no selected leg can run" and nothing else would send the reader to the hosts.
+    /// ran: "no selected leg can run" and nothing else would send the reader to the hosts. Where not one leg was selected,
+    /// none is declared, which is said as <c>legs</c> says it (<see cref="LegSelection.NoneDeclared"/>).
     /// </remarks>
     public static CommandOutcome NothingRuns(IReadOnlyList<LegEntry> skipped, int unavailable = LegsExit.Unavailable)
     {
@@ -476,7 +480,7 @@ public static class LegRunPlan
 
         return CommandOutcome.Failed(
             worst.IsFailure ? worst.ExitCode : unavailable,
-            "no selected leg can run",
+            skipped.Count == 0 ? LegSelection.NoneDeclared : "no selected leg can run",
             [.. skipped.Select(entry => $"{entry.Leg}: {Verdicts.Display(entry.Verdict)}: {entry.Detail}")]);
     }
 
@@ -538,7 +542,8 @@ public static class LegRunPlan
         foreach (var leg in placed.Where(leg => leg.LocalCopy))
         {
             var settings = context.Config.Worktrees;
-            var reckoned = CopyPathBudget.Check(budget, settings, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), settings.PathBudgetReserve);
+            PathBudgetResult Budget(int reserve) => CopyPathBudget.Check(budget, settings, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), reserve);
+            var reckoned = Budget(settings.PathBudgetReserve);
 
             if (!reckoned.IsWithinBudget && reckoned.Limit is { } limit)
             {
@@ -547,7 +552,7 @@ public static class LegRunPlan
                     $"Leg '{leg.Name}' is to work in a copy of '{leg.TreeRoot}', kept at '{leg.HostTreeRoot}', where its build "
                     + $"needs paths of {reckoned.RequiredLength} characters, as worktrees.pathBudgetReserve and pathBudgetMargin "
                     + $"reckon them, and every path must stay under {limit}. Keep the tree at a shorter path, set worktrees.pathLimit "
-                    + "where every tool its build runs takes longer ones, or run it with --in-place. Nothing was run.");
+                    + $"where every tool its build runs takes longer ones, or run it with --in-place.{PathReserve.Mend(settings, reckoned, Budget)} Nothing was run.");
             }
         }
     }
@@ -572,7 +577,7 @@ public static class LegRunPlan
             .GroupBy(leg => leg.TreeKey, LegPlan.TreeKeyComparer)
             .Where(group => group.Select(leg => leg.TreeRoot).Distinct(comparer).Count() > 1)
             .Select(group =>
-                $"{string.Join(" and ", group.Select(leg => $"'{leg.Name}'"))} would each put a different tree in "
+                $"{ReportText.Listed(group.Select(leg => $"'{leg.Name}'"), "and")} would each put a different tree in "
                 + $"'{group.First().HostTreeRoot}' on {group.First().Named}: "
                 + string.Join(", ", group.Select(leg => leg.TreeRoot).Distinct(comparer)))
             .ToList();
@@ -589,12 +594,13 @@ public static class LegRunPlan
     }
 
     /// <summary>
-    /// Refuses two legs that would build in one directory, before either starts.
+    /// Refuses every group of two or more legs that would build in one directory, before any of them starts, naming each
+    /// group.
     /// </summary>
     /// <remarks>
-    /// Caught here rather than by the build directory guard, which would only notice once the second
-    /// leg reached it — by which time the first has already been reconfigured out from under itself,
-    /// and both legs report on objects neither of them alone produced.
+    /// Caught here rather than by the build directory guard, which would only notice once a later
+    /// leg of a group reached it — by which time an earlier one has already been reconfigured out from
+    /// under itself, and every leg of the group reports on objects none of them alone produced.
     /// </remarks>
     private static void RefuseSharedBuildDirectories(List<PlacedLeg> placed, IHostPlatform platform)
     {
@@ -613,13 +619,13 @@ public static class LegRunPlan
         }
 
         var described = byDirectory.Select(group =>
-            $"{string.Join(" and ", group.Select(leg => $"'{leg.Name}'"))} both build in "
+            $"{ReportText.Listed(group.Select(leg => $"'{leg.Name}'"), "and")} {ReportText.All(group.Count())} build in "
             + $"'{group.First().BuildDirectory}' on {group.First().Named}");
 
         throw new HarnessException(
             HarnessExit.Refused,
             $"Selected legs share a build directory: {string.Join("; ", described)}. Nothing was run. "
             + "Give them different processors, toolchains, build configurations or sanitizers, or "
-            + "select one of each pair.");
+            + "select one of each group.");
     }
 }

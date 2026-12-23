@@ -163,9 +163,6 @@ public sealed record MutationRegistryReading(MutationRegistry Registry, IReadOnl
 /// </param>
 public sealed record TextDirectoryListing(string Directory, IReadOnlyList<string>? Files)
 {
-    /// <summary>Why the directory, which is there, could not be listed; <see langword="null"/> where it was, or is not there.</summary>
-    public string? Unlisted { get; init; }
-
     /// <summary>
     /// How many files directly in it a sync withholds from every copy of the tree, which <see cref="Files"/> leaves
     /// out: no copy holds one, so it is no text anybody could drive.

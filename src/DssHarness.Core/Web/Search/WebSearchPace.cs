@@ -92,7 +92,7 @@ public sealed class WebSearchPace
         while (true)
         {
             var now = _clock.GetUtcNow();
-            var (turn, wait, asking) = _record.Value.Update<(WebSearchTurn? Turn, TimeSpan? Wait, bool Asking)>((entries, _) =>
+            var (turn, wait, asking) = _record.Value.Update<(WebSearchTurn? Turn, TimeSpan? Wait, bool Asking)>(entries =>
             {
                 var list = Live(entries, now);
                 var entry = list.FirstOrDefault(kept => kept.Source == source.Name) ?? new WebSearchPaceEntry { Source = source.Name };
@@ -192,13 +192,13 @@ public sealed class WebSearchPace
         {
             var now = _clock.GetUtcNow();
 
-            _record.Value.Change((entries, _) =>
+            _record.Value.Change(entries =>
             {
                 var list = Live(entries, now);
                 return [.. list.Select(entry => entry.Source == source && entry.Asking?.Lease == lease ? entry with { Asking = null } : entry)];
             });
         }
-        catch (Results.HarnessException)
+        catch (Results.HarnessException caught) when (Results.KnownCauses.Answerable(caught))
         {
             // The hold is let go of in this process whatever the record says: a fetch of this process takes the turn back
             // at its next asking (Holds), and another process's waits end with this one, whose stamp the record still
@@ -222,7 +222,7 @@ public sealed class WebSearchPace
 
         var now = _clock.GetUtcNow();
 
-        _record.Value.Change((entries, _) =>
+        _record.Value.Change(entries =>
         {
             var list = Live(entries, now);
             var entry = list.FirstOrDefault(other => other.Source == source) ?? new WebSearchPaceEntry { Source = source };
@@ -262,7 +262,7 @@ public sealed class WebSearchPace
         }
 
         var now = _clock.GetUtcNow();
-        _record.Value.Change((entries, _) => [.. Live(entries, now).Select(entry => entry.Source == source ? entry with { UnsaidFor = null } : entry)]);
+        _record.Value.Change(entries => [.. Live(entries, now).Select(entry => entry.Source == source ? entry with { UnsaidFor = null } : entry)]);
     }
 
     /// <summary>The pause <paramref name="source"/> is held to on this machine; <see langword="null"/> where none is in force.</summary>
@@ -276,18 +276,20 @@ public sealed class WebSearchPace
     }
 
     /// <summary>
-    /// Whether <paramref name="asking"/> holds its source: its process runs, and - where it is this process - a fetch of
-    /// this process still holds it, for one that let go of it without the record saying so holds nothing.
+    /// Whether <paramref name="asking"/> holds its source: its process runs, and - where it is this very process
+    /// (<see cref="ProcessHolders.IsThisProcess(IProcessIdentity, int, string?)"/>, the record being this system's alone,
+    /// kept in its own user state) - a fetch of this process still holds it, for one that let go of it without the record
+    /// saying so holds nothing.
     /// </summary>
     private bool Holds(WebSearchAsking asking)
-        => asking.ProcessId == _identity.CurrentId && asking.Stamp == _identity.Current
+        => _identity.IsThisProcess(asking.ProcessId, asking.Stamp)
             ? _open.ContainsKey(asking.Lease)
             : _identity.IsAlive(asking.ProcessId, asking.Stamp);
 
     /// <summary>Who holds <paramref name="source"/> as the record says it now, as a wait names it; <see langword="null"/> where nothing does.</summary>
     private WaitHolder? Holder(string source)
         => _record.Value.Read().FirstOrDefault(entry => entry.Source == source)?.Asking is { } asking
-            && (asking.ProcessId != _identity.CurrentId || asking.Stamp != _identity.Current || _open.ContainsKey(asking.Lease))
+            && (!_identity.IsThisProcess(asking.ProcessId, asking.Stamp) || _open.ContainsKey(asking.Lease))
             ? new WaitHolder(asking.ProcessId, asking.Stamp, $"pid {asking.ProcessId.ToString(CultureInfo.InvariantCulture)}, asking it since {WebRateLimit.Said(asking.Since)}")
             : null;
 

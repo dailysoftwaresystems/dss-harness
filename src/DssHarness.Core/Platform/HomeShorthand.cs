@@ -1,5 +1,6 @@
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -45,6 +46,14 @@ public sealed class HomeShorthand
     }
 
     /// <summary>
+    /// Why where the links along the home lead could not be told, so it is written as <c>~</c> only as the platform names it
+    /// and a path spelt by where they lead is written as it stands: what a command whose lines this writes says of itself
+    /// (<see cref="Application.CommandSession"/>); <see langword="null"/> where they were followed, or the home is none to
+    /// follow.
+    /// </summary>
+    public string? Unfollowed { get; private init; }
+
+    /// <summary>
     /// Writes every text as it is: for a command somebody typed on the machine it runs on, whose own paths
     /// are theirs to see.
     /// </summary>
@@ -59,7 +68,10 @@ public sealed class HomeShorthand
     /// Both, because git names a repository by its path with every link resolved: on a machine whose home is
     /// reached through a link - <c>/home</c> linked to <c>/var/home</c> - every path the harness takes from git
     /// is spelt the second way, and a path built from the home itself, or from a directory it was given, the
-    /// first. A home whose links cannot be read is written as the platform names it. One that is not a whole
+    /// first. A home where its links lead cannot be told - one that leads round to itself, or could not be read or
+    /// followed, or leads past a place the walk cannot see past (<see cref="UntoldPathException"/>) - is written as the
+    /// platform names it, saying why (<see cref="Unfollowed"/>), never raised: everything a command says is written
+    /// through this, its failure line among them, so it is built whatever the home is. One that is not a whole
     /// path is never resolved: made whole against wherever this process happens to be, it would name that
     /// directory as the home.
     /// </remarks>
@@ -70,6 +82,7 @@ public sealed class HomeShorthand
 
         var home = platform.HomeDirectory;
         var homes = new List<string> { home };
+        string? unfollowed = null;
 
         if (!string.IsNullOrEmpty(home) && PlatformPaths.IsAbsoluteOn(home, platform.PlatformKey))
         {
@@ -77,13 +90,14 @@ public sealed class HomeShorthand
             {
                 homes.Add(fileSystem.ResolveLinks(home));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex) || ex is ArgumentException)
             {
                 // Written as the platform names it: a link nobody may read is still where the home is.
+                unfollowed = ex.Message;
             }
         }
 
-        return For(homes, platform.PlatformKey);
+        return For(homes, platform.PlatformKey, unfollowed);
     }
 
     /// <summary>
@@ -129,11 +143,14 @@ public sealed class HomeShorthand
     /// The platform the home is on, which decides how its text is read (see <see cref="PlatformPaths"/>): on
     /// Windows either separator, and case ignored; elsewhere <c>/</c> alone, and case kept.
     /// </param>
-    public static HomeShorthand For(IEnumerable<string?> homes, string? platformKey)
+    public static HomeShorthand For(IEnumerable<string?> homes, string? platformKey) => For(homes, platformKey, unfollowed: null);
+
+    /// <summary>As <see cref="For(IEnumerable{string?}, string?)"/>, with why where the links along the home lead could not be told (<see cref="Unfollowed"/>).</summary>
+    private static HomeShorthand For(IEnumerable<string?> homes, string? platformKey, string? unfollowed)
     {
         ArgumentNullException.ThrowIfNull(homes);
 
-        var windows = string.Equals(platformKey, PlatformNames.Windows, StringComparison.OrdinalIgnoreCase);
+        var windows = PlatformNames.Same(platformKey, PlatformNames.Windows);
 
         var usable = homes
             .OfType<string>()
@@ -144,7 +161,7 @@ public sealed class HomeShorthand
             .OrderByDescending(home => home.Length)
             .ToList();
 
-        return usable.Count == 0 ? None : new HomeShorthand(usable, windows);
+        return usable.Count == 0 ? None : new HomeShorthand(usable, windows) { Unfollowed = unfollowed };
     }
 
     /// <summary>

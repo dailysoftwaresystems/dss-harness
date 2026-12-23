@@ -1,7 +1,10 @@
+using System.Collections.Immutable;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Pages;
 
@@ -71,10 +74,35 @@ public static class KeptAnswers
             fileSystem.DeleteDirectory(directory);
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return ex.Message.TrimEnd('.');
         }
+    }
+
+    /// <summary>
+    /// Why a store's own file could not be read or written, as the page an agent is given says it: what failed it - the
+    /// system denied it, the file system failed it with the code it failed with, or the system aborted it (a cancellation no
+    /// stop made, read as whose it is: <see cref="KnownCauses.Stop"/>) - never the system's
+    /// own words, which name the file's path, a place of the conversation's records an agent may not open and never reads:
+    /// so no page, and no continuation record a page is replayed into, tells an agent a path through a store's failure. A
+    /// write whose writer said it so already (<see cref="StoreWriteFailure"/>) is said as it said it: a read that had to
+    /// write first failed writing.
+    /// </summary>
+    /// <param name="failure">The file failure caught (<see cref="KnownCauses.FileFailure"/>).</param>
+    /// <param name="doing">What was done, as a clause that begins with a verb's <c>-ing</c> form: <c>writing the file they are kept in</c>.</param>
+    public static string FailureSaid(Exception failure, string doing)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        ArgumentException.ThrowIfNullOrWhiteSpace(doing);
+
+        return failure switch
+        {
+            StoreWriteFailure written => written.Message,
+            UnauthorizedAccessException => $"the system denied {doing}",
+            OperationCanceledException when !KnownCauses.Stop(failure) => $"the system aborted {doing}",
+            _ => string.Create(CultureInfo.InvariantCulture, $"the file system failed {doing} (code 0x{failure.HResult:X8})"),
+        };
     }
 
     /// <summary>
@@ -98,7 +126,8 @@ public static class KeptAnswers
 /// a result of more than one page keeps it, and a later page of the same ask - in the same process, or a conversation
 /// resumed over the same directory - reads what was kept, so it is a page of that one result. A conversation that goes on
 /// with earlier work reads too what the directories of that work kept, the work it went on from nearest first, where its
-/// own holds nothing under the state asked of, and keeps what it reads there as its own.
+/// own holds nothing under the state asked of, and keeps what it reads there as its own; the visits of one thread of that
+/// work read once for all of them as it goes on, found by ask and state (<see cref="KeptEarlier{TKept}"/>).
 /// </summary>
 /// <remarks>
 /// A kept result is a cache of one computation, not a record of what is true: one that does not read - a shape this build
@@ -118,6 +147,9 @@ public sealed class KeptAnswers<TKept>
     private readonly JsonTypeInfo<TKept> _json;
     private readonly IKeptFreshness<TKept> _freshness;
     private readonly IReadOnlyList<string> _earlier;
+
+    /// <summary>What the earlier work's own visits kept, read once for all of them and found by ask and state: looked at before <see cref="_earlier"/>, for they are nearer.</summary>
+    private readonly KeptEarlier<TKept> _thread;
     private readonly object _lock = new();
 
     /// <summary>
@@ -126,8 +158,8 @@ public sealed class KeptAnswers<TKept>
     /// </summary>
     private readonly Dictionary<string, Visit> _own = new(StringComparer.Ordinal);
 
-    /// <summary>What each of the earlier work's directories was found to keep for an ask, by the directory's place and the ask's key: each read once.</summary>
-    private readonly Dictionary<(int At, string Key), Visit> _visited = [];
+    /// <summary>What each of the earlier work's directories was found to keep for an ask, by the directory and the ask's key: each read once.</summary>
+    private readonly Dictionary<(string Directory, string Key), Visit> _visited = [];
 
     /// <summary>The store over <paramref name="directory"/>, read and written through <paramref name="fileSystem"/>.</summary>
     /// <param name="directory">The directory its results are kept in, absolute.</param>
@@ -138,7 +170,12 @@ public sealed class KeptAnswers<TKept>
     /// The directories of the work this conversation goes on with, the nearest first - the order that work went, newest
     /// first: read, never written, where this store's own holds nothing for an ask under the state asked of.
     /// </param>
-    public KeptAnswers(string directory, IFileSystem fileSystem, JsonTypeInfo<TKept> json, IKeptFreshness<TKept> freshness, IReadOnlyList<string>? earlier = null)
+    /// <param name="thread">
+    /// What the directories of the visits of the work nearer than <paramref name="earlier"/> keep, read once for all of them
+    /// (<see cref="Nearer"/>): looked at after this store's own and before <paramref name="earlier"/>, a directory read only
+    /// where it keeps the ask under the state asked of.
+    /// </param>
+    public KeptAnswers(string directory, IFileSystem fileSystem, JsonTypeInfo<TKept> json, IKeptFreshness<TKept> freshness, IReadOnlyList<string>? earlier = null, KeptEarlier<TKept>? thread = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -150,6 +187,61 @@ public sealed class KeptAnswers<TKept>
         _json = json;
         _freshness = freshness;
         _earlier = earlier ?? [];
+        _thread = thread ?? KeptEarlier<TKept>.None;
+    }
+
+    /// <summary>
+    /// <paramref name="kept"/> with <paramref name="directory"/> - the directory of a visit of the work nearer than every one
+    /// it holds - read whole, once: each result it keeps under this store's rules, by its ask and the state it was computed
+    /// on, and why each that does not read does not. Only what a read settled is kept so: a directory whose listing or one of
+    /// whose files the file system failed to read is held unfolded, in its place among the visits, and read again, an ask
+    /// at a time, by each store that looks past the visits nearer than it (<see cref="KeptEarlier{TKept}.Unfolded"/>) - a
+    /// failure of the moment never kept as what the visit holds, and never raised to the step whose pages it is. A directory
+    /// that is not there keeps nothing.
+    /// </summary>
+    /// <param name="kept">What the visits before it keep.</param>
+    /// <param name="directory">The visit's directory, absolute.</param>
+    public KeptEarlier<TKept> Nearer(KeptEarlier<TKept> kept, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        try
+        {
+            if (_fileSystem.KindOf(directory) != PathKind.Directory)
+            {
+                return kept;
+            }
+
+            var found = new List<(string Key, string? State, string? Why)>();
+
+            foreach (var file in Work.Each(_fileSystem.EnumerateFiles(directory, recursive: false)))
+            {
+                var name = Path.GetFileName(file);
+
+                if (!name.EndsWith(KeptAnswers.Extension, StringComparison.Ordinal) || name.Length == KeptAnswers.Extension.Length)
+                {
+                    continue;
+                }
+
+                var key = name[..^KeptAnswers.Extension.Length];
+                var read = ReadIn(directory, key);
+
+                if (read.Unsettled)
+                {
+                    return kept.Unfolded(directory);
+                }
+
+                found.Add((key, read.Kept is { } result ? _freshness.StateOf(result) : null, read.Kept is null ? read.Why : null));
+            }
+
+            return kept.Nearer(directory, found);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // The visit's pages could not be listed: what it keeps is read again by the stores that look at it.
+            return kept.Unfolded(directory);
+        }
     }
 
     /// <summary>
@@ -168,12 +260,34 @@ public sealed class KeptAnswers<TKept>
 
         lock (_lock)
         {
-            var moved = false;
+            // The visits of the work kept apart (_thread) are looked at after its own: only the directory that keeps the ask
+            // under the state asked of is read - and each visit nearer than it held unfolded - and whether one keeps it under
+            // another, or why the nearest does not read, is known of them all without reading any.
+            var (looks, moved) = _thread.Find(key, state);
             string? why = null;
 
-            for (var at = -1; at < _earlier.Count; at++)
+            for (var at = -1; at < looks.Count + _earlier.Count; at++)
             {
-                var visit = at < 0 ? Own(key) : Earlier(at, key);
+                Visit visit;
+
+                if (at == -1)
+                {
+                    visit = Own(key);
+                }
+                else if (at < looks.Count)
+                {
+                    if (looks[at].Directory is not { } directory)
+                    {
+                        why ??= looks[at].Why;
+                        continue;
+                    }
+
+                    visit = Earlier(directory, key);
+                }
+                else
+                {
+                    visit = Earlier(_earlier[at - looks.Count], key);
+                }
 
                 if (visit.Kept is not { } kept)
                 {
@@ -189,7 +303,7 @@ public sealed class KeptAnswers<TKept>
 
                 // What the earlier work kept is this store's own from now on, for a conversation that goes on from this one
                 // in turn; where it cannot be written, it is held here, as every result this store holds is.
-                if (at >= 0)
+                if (at > -1)
                 {
                     _own[key] = visit;
                     _ = Write(key, Packed(kept));
@@ -205,8 +319,8 @@ public sealed class KeptAnswers<TKept>
     /// <summary>
     /// Keeps <paramref name="kept"/> for its ask (<see cref="IKeptFreshness{TKept}.KeyOf"/>), for the conversation's life:
     /// in memory, and packed in the store's directory for a resume. Where it is not written, why - what the page that
-    /// computed it says, for a resumed conversation counts its later pages again: the disk refused it; null where it was
-    /// written.
+    /// computed it says, for a resumed conversation counts its later pages again: the disk refused it, said without the
+    /// file's path (<see cref="KeptAnswers.FailureSaid"/>); null where it was written.
     /// </summary>
     /// <param name="kept">The result to keep.</param>
     /// <exception cref="ArgumentException">It is no result this store keeps (<see cref="IKeptFreshness{TKept}.Problem"/>), named in the message.</exception>
@@ -251,23 +365,29 @@ public sealed class KeptAnswers<TKept>
         return JsonSerializer.Deserialize(decompressing, _json);
     }
 
-    /// <summary>What this store holds for <paramref name="key"/>: what it kept or took, else what its own directory keeps, read once.</summary>
+    /// <summary>
+    /// What this store holds for <paramref name="key"/>: what it kept or took, else what its own directory keeps, read once
+    /// where the read settles it - again at the next ask where the file system failed it.
+    /// </summary>
     private Visit Own(string key)
     {
-        if (!_own.TryGetValue(key, out var own))
+        if (!_own.TryGetValue(key, out var own) && !(own = ReadIn(_directory, key)).Unsettled)
         {
-            _own[key] = own = ReadIn(_directory, key);
+            _own[key] = own;
         }
 
         return own;
     }
 
-    /// <summary>What the earlier work's directory at <paramref name="at"/> keeps for <paramref name="key"/>, read once.</summary>
-    private Visit Earlier(int at, string key)
+    /// <summary>
+    /// What the earlier work's directory <paramref name="directory"/> keeps for <paramref name="key"/>, read once where the
+    /// read settles it - again at the next ask where the file system failed it.
+    /// </summary>
+    private Visit Earlier(string directory, string key)
     {
-        if (!_visited.TryGetValue((at, key), out var visit))
+        if (!_visited.TryGetValue((directory, key), out var visit) && !(visit = ReadIn(directory, key)).Unsettled)
         {
-            _visited[(at, key)] = visit = ReadIn(_earlier[at], key);
+            _visited[(directory, key)] = visit;
         }
 
         return visit;
@@ -304,7 +424,12 @@ public sealed class KeptAnswers<TKept>
                 : !string.Equals(_freshness.KeyOf(read), key, StringComparison.Ordinal) ? new(null, "its file is of another ask")
                 : new(read, null);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidDataException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // The file system failed the read: nothing is settled of what the file holds.
+            return new(null, $"its file does not read: {KeptAnswers.FailureSaid(ex, "reading it")}") { Unsettled = true };
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidDataException)
         {
             // A file not compressed as a result is - another build's, or written over - is one that does not read.
             return new(null, $"its file does not read: {ex.Message.TrimEnd('.')}");
@@ -317,12 +442,12 @@ public sealed class KeptAnswers<TKept>
         try
         {
             _fileSystem.CreateDirectory(_directory);
-            _fileSystem.WriteAtomic(Path.Combine(_directory, key + KeptAnswers.Extension), stream => stream.Write(bytes));
+            _fileSystem.WriteAtomic(Path.Combine(_directory, key + KeptAnswers.Extension), stream => stream.Write(bytes), CancellationToken.None);
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return ex.Message.TrimEnd('.');
+            return KeptAnswers.FailureSaid(ex, "writing the file they are kept in");
         }
     }
 
@@ -330,5 +455,126 @@ public sealed class KeptAnswers<TKept>
     private sealed record Visit(TKept? Kept, string? Why)
     {
         public static Visit None { get; } = new(null, null);
+
+        /// <summary>Whether the file system failed the read, so nothing is settled of what the directory keeps: read again.</summary>
+        public bool Unsettled { get; init; }
     }
 }
+
+/// <summary>
+/// What the directories of the visits of earlier work a conversation goes on with keep (<see cref="KeptAnswers{TKept}"/>),
+/// each read whole once as it is added, the nearest last (<see cref="KeptAnswers{TKept}.Nearer"/>), and found by ask and
+/// state: for each ask, the nearest directory that keeps it under each state it was computed on, and why the nearest one
+/// that does not read does not. So a store finds what the visits keep for an ask by reading the one directory that keeps
+/// it under the state asked of, and none where none does, however many visits the work went over. A visit whose read the
+/// file system failed is held unfolded in its place (<see cref="Unfolded"/>): a store reads it, an ask at a time, where it
+/// is nearer than the directory that answers - none is held so where every read settled. Held by value: one made nearer
+/// leaves what was handed before as it was.
+/// </summary>
+/// <typeparam name="TKept">The kept form.</typeparam>
+public sealed class KeptEarlier<TKept>
+    where TKept : class
+{
+    /// <summary>No visit's directory.</summary>
+    public static KeptEarlier<TKept> None { get; } = new(ImmutableDictionary.Create<string, Asked>(StringComparer.Ordinal), [], 0);
+
+    /// <summary>What the visits keep for each ask, by its key.</summary>
+    private readonly ImmutableDictionary<string, Asked> _asks;
+
+    /// <summary>The visits held unfolded, each with its place among the visits, the nearest last.</summary>
+    private readonly ImmutableList<(int At, string Directory)> _unfolded;
+
+    /// <summary>How many visits it holds: the place the next one takes.</summary>
+    private readonly int _count;
+
+    private KeptEarlier(ImmutableDictionary<string, Asked> asks, ImmutableList<(int At, string Directory)> unfolded, int count)
+        => (_asks, _unfolded, _count) = (asks, unfolded, count);
+
+    /// <summary>
+    /// This with <paramref name="directory"/> nearer than every directory it holds: each ask it keeps a result of under a
+    /// state found there for that state, and the why of each that does not read the nearest why of its ask.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="found">What it keeps, each ask once: the state the result was computed on, or why it does not read.</param>
+    internal KeptEarlier<TKept> Nearer(string directory, IEnumerable<(string Key, string? State, string? Why)> found)
+    {
+        var asks = _asks.ToBuilder();
+
+        foreach (var (key, state, why) in Work.Each(found))
+        {
+            var asked = asks.GetValueOrDefault(key) ?? Asked.None;
+            asks[key] = state is not null
+                ? asked with { Nearest = asked.Nearest.SetItem(state, (directory, _count)) }
+                : why is null ? asked : asked with { Why = (why, _count) };
+        }
+
+        return new(asks.ToImmutable(), _unfolded, _count + 1);
+    }
+
+    /// <summary>
+    /// This with <paramref name="directory"/> nearer than every directory it holds, held unfolded: what it keeps is read by
+    /// each store that looks at it, for the file system failed its read (<see cref="KeptAnswers{TKept}.Nearer"/>).
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    internal KeptEarlier<TKept> Unfolded(string directory) => new(_asks, _unfolded.Add((_count, directory)), _count + 1);
+
+    /// <summary>
+    /// What the visits keep for <paramref name="key"/>, as what a store looks at, the nearest first: each visit held unfolded
+    /// that is nearer than the directory that keeps it under <paramref name="state"/> - every one where none does - that
+    /// directory, and why the nearest one of it that does not read does not, each in its place; and whether one keeps it
+    /// under another state.
+    /// </summary>
+    /// <param name="key">The ask's key.</param>
+    /// <param name="state">The state the answer is asked under.</param>
+    internal (IReadOnlyList<KeptLook> Looks, bool Moved) Find(string key, string state)
+    {
+        var asked = _asks.GetValueOrDefault(key) ?? Asked.None;
+        var nearest = asked.Nearest.TryGetValue(state, out var found) ? found : ((string Directory, int At)?)null;
+        var from = nearest?.At ?? -1;
+        var looks = new List<KeptLook>();
+        var (why, nearer) = (asked.Why, nearest);
+
+        // The unfolded visits nearer than the one that answers, the nearest first, the why and that one each in its place.
+        for (var at = _unfolded.Count - 1; ; at--)
+        {
+            var place = at >= 0 && _unfolded[at].At > from ? _unfolded[at].At : int.MinValue;
+
+            if (why is { } said && said.At > place)
+            {
+                looks.Add(new KeptLook(null, said.Why));
+                why = null;
+            }
+
+            if (nearer is { } answers && answers.At > place)
+            {
+                looks.Add(new KeptLook(answers.Directory, null));
+                nearer = null;
+            }
+
+            if (place == int.MinValue)
+            {
+                break;
+            }
+
+            looks.Add(new KeptLook(_unfolded[at].Directory, null));
+        }
+
+        return (looks, asked.Nearest.Count > (nearest is null ? 0 : 1));
+    }
+
+    /// <summary>What the visits keep for one ask.</summary>
+    /// <param name="Nearest">The nearest directory that keeps a result of it under each state, with its place among the visits.</param>
+    /// <param name="Why">Why the nearest one that does not read does not, with its place; null where every one reads.</param>
+    private sealed record Asked(ImmutableDictionary<string, (string Directory, int At)> Nearest, (string Why, int At)? Why)
+    {
+        public static Asked None { get; } = new(ImmutableDictionary.Create<string, (string Directory, int At)>(StringComparer.Ordinal), null);
+    }
+}
+
+/// <summary>
+/// One thing a store looks at among the visits of a thread (<see cref="KeptEarlier{TKept}.Find"/>): a directory it reads,
+/// or why the nearest one that keeps the ask and does not read does not.
+/// </summary>
+/// <param name="Directory">The visit's directory to read; null where this is a why.</param>
+/// <param name="Why">Why the nearest one that does not read does not; null where this is a directory.</param>
+internal readonly record struct KeptLook(string? Directory, string? Why);

@@ -47,33 +47,6 @@ public sealed partial class AgentPolicyTests
     }
 
     /// <summary>
-    /// A tilde at a path's start names what runs to a separator or the path's end - a final line break before it among
-    /// them - and the path goes on from the name's end: <c>~+</c> is where the shell stands, what follows it read there;
-    /// <c>~name</c> that user's home beside the user's own, a name of digits that goes on in letters a user's and not the
-    /// directory stack's. A tilde before more than a name - a blank, a letter after <c>~+</c> - is none the shell expands,
-    /// and the path is read as written.
-    /// </summary>
-    [Fact]
-    public void ATildesName_RunsToASeparatorOrThePathsEnd_AndThePathGoesOnFromIt()
-    {
-        const string Home = "/home/me";
-        var homes = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Home))!;
-
-        Assert.Equal("src", AgentPolicy.HomeExpanded("~+/src", Home));
-        Assert.Equal(".", AgentPolicy.HomeExpanded("~+", Home));
-        Assert.Equal(Path.Join(homes, "bob") + "/src", AgentPolicy.HomeExpanded("~bob/src", Home));
-        Assert.Equal(Path.Join(homes, "bob") + @"\src", AgentPolicy.HomeExpanded(@"~bob\src", Home));
-        Assert.Equal(Path.Join(homes, "bob"), AgentPolicy.HomeExpanded("~bob", Home));
-        Assert.Equal(Path.Join(homes, "bob") + "\n", AgentPolicy.HomeExpanded("~bob\n", Home));
-        Assert.Equal(Path.Join(homes, "12a") + "/x", AgentPolicy.HomeExpanded("~12a/x", Home));
-        Assert.Equal("~bob x/y", AgentPolicy.HomeExpanded("~bob x/y", Home));
-        Assert.Equal("~+x/y", AgentPolicy.HomeExpanded("~+x/y", Home));
-        Assert.Equal(
-            "'~12/x' names a directory of the stack pushd keeps, which this does not know",
-            Assert.Throws<NotSupportedException>(() => AgentPolicy.HomeExpanded("~12/x", Home)).Message);
-    }
-
-    /// <summary>
     /// The places the user keeps credentials in are refused as the slots are: a file tool's read and write in one.
     /// </summary>
     [Fact]
@@ -82,7 +55,7 @@ public sealed partial class AgentPolicyTests
         using var ground = Ground();
         using var home = new TempDirectory();
         var credentials = Path.Combine(Directory.CreateDirectory(Path.Combine(home.Path, ".aws")).FullName, "credentials");
-        var policy = ground.Policy(home: home.Path, credentialPlaces: UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Linux, _ => null));
+        var policy = ground.Policy(credentialPlaces: UserCredentials.Of(new HarnessConfig(), home.Path, new HostPlatform().Current, _ => null, new SystemKept(null)));
         const string Rule = "the user's credentials";
 
         Assert.Equal(new AgentPolicyAnswer.Denied(Rule, AgentPolicySource.Builtin, $"'{credentials}' lies in a place the user keeps credentials in: no file tool of an agent reads or writes one"), policy.Read(credentials));
@@ -90,10 +63,141 @@ public sealed partial class AgentPolicyTests
     }
 
     /// <summary>
+    /// The places the Windows machine's user keeps credentials in, which a WSL distribution reaches through its mounts, are
+    /// refused as this user's are, whether or not the isolation can hide them.
+    /// </summary>
+    [Fact]
+    public void NoFileToolReadsAPlaceTheWindowsMachinesUserKeepsCredentialsIn()
+    {
+        using var ground = Ground();
+        using var profile = new TempDirectory();
+        var aws = Directory.CreateDirectory(Path.Combine(profile.Path, ".aws")).FullName;
+        var credentials = Path.Combine(aws, "credentials");
+        var policy = ground.Policy(windowsUser: new WindowsUserGround([new HiddenPlace(aws, Directory: true)], "a mount is not told"));
+        var denied = new AgentPolicyAnswer.Denied("the Windows user's credentials", AgentPolicySource.Builtin, $"'{credentials}' lies in a place the Windows machine's user keeps credentials in: no file tool of an agent reads or writes one");
+
+        Assert.Equal((denied, denied), (policy.Read(credentials), policy.Write(credentials)));
+        Assert.Equal(AgentPolicyAnswer.Allow, policy.Read(Path.Combine(profile.Path, "sdk", "sdk.h")));
+    }
+
+    /// <summary>
+    /// A place of the Windows machine's user whose way cannot be followed - a link this process may not read, a cycle - is
+    /// refused by its own spelling, and every other as before: no agent is kept from starting for it. Red where one was.
+    /// </summary>
+    [Fact]
+    public void APlaceOfTheWindowsMachinesUserThatCannotBeFollowed_IsRefusedAsSpelt_AndKeepsNoAgentFromStarting()
+    {
+        using var ground = Ground();
+        using var profile = new TempDirectory();
+        var (aws, ssh) = (Path.Combine(profile.Path, ".aws"), Path.Combine(profile.Path, ".ssh"));
+        var policy = ground.Policy(
+            files: inner => new Unfollowed(inner, aws),
+            windowsUser: new WindowsUserGround([new HiddenPlace(aws, Directory: true), new HiddenPlace(ssh, Directory: true)], null));
+
+        Assert.All([aws, Path.Combine(ssh, "id")], file => Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(file)));
+        Assert.Equal(AgentPolicyAnswer.Allow, policy.Read(Path.Combine(profile.Path, "sdk")));
+    }
+
+    /// <summary>This machine's files, where what is at <paramref name="place"/> cannot be followed.</summary>
+    private sealed class Unfollowed(IFileSystem inner, string place) : PassThroughFileSystem(inner)
+    {
+        public override string ResolveLinks(string path) => path == place && !_asked ? throw Once() : base.ResolveLinks(path);
+
+        private bool _asked;
+
+        private UnauthorizedAccessException Once()
+        {
+            _asked = true;
+
+            return new UnauthorizedAccessException("Access to the path is denied.");
+        }
+    }
+
+    /// <summary>
+    /// A place the user keeps credentials in is refused by both names macOS gives what is on its data volume: a path asked
+    /// through the volume's own name, as the system may tell it, is refused as the place is. Off Windows, which makes a path
+    /// from the root <c>/</c> whole on a drive.
+    /// </summary>
+    [Fact]
+    public void APlaceTheUserKeepsCredentialsIn_IsRefusedByEitherNameOfMacOsDataVolume()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows makes a path from the root / whole on a drive, which no volume's name begins.");
+
+        using var ground = Ground();
+        using var home = new TempDirectory();
+        var aws = Directory.CreateDirectory(Path.Combine(LinkPaths.Resolve(home.Path), ".aws")).FullName;
+        var credentials = "/System/Volumes/Data" + Path.Combine(aws, "credentials");
+        var policy = ground.Policy(credentialPlaces: UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Linux, _ => null, new SystemKept(null)));
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, $"'{credentials}' lies in a place the user keeps credentials in: no file tool of an agent reads or writes one"),
+            policy.Read(credentials));
+    }
+
+    /// <summary>
+    /// A rule beneath a root, and git's own files beneath a tree, refuse a path by both names macOS gives what is on its data
+    /// volume: one asked by the other name than the root's - through the volume's own name, or without it where the root
+    /// is named through it - is beneath the root as one asked by the root's own name is, so a read the rule refuses is
+    /// never let through for its other name, where a read outside every root is allowed. Off Windows, which makes a path
+    /// from the root <c>/</c> whole on a drive.
+    /// </summary>
+    /// <param name="rootByTheVolume">Whether the root is named through the volume's name, and the path without it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARuleBeneathARoot_RefusesAPathByEitherNameOfMacOsDataVolume(bool rootByTheVolume)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows makes a path from the root / whole on a drive, which no volume's name begins.");
+
+        using var ground = Ground();
+        var worktree = LinkPaths.Resolve(ground.Worktree);
+        var (root, asked) = rootByTheVolume ? ("/System/Volumes/Data" + worktree, worktree) : (worktree, "/System/Volumes/Data" + worktree);
+        var secret = Path.Combine(asked, "secrets", "keys.json");
+        var config = Path.Combine(asked, ".git", "config");
+        var policy = ground.Policy([new("Read(secrets/**)", AgentPolicySource.Agent)], worktree: root);
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("Read(secrets/**)", AgentPolicySource.Agent, $"'{secret}' is denied by Read(secrets/**), a restriction of this agent"),
+            policy.Read(secret));
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied(AgentPolicy.GitsOwnRule, AgentPolicySource.Builtin, $"'{config}' is git's own: written by git's verbs and this tool's, never by an agent's file tool, whatever worktreeRules and protectedPaths say"),
+            policy.Write(config));
+    }
+
+    /// <summary>
+    /// A link in a directory this process may pass through and not list - which the system follows all the same - is
+    /// followed by the policy as the system follows it: one into a place the user keeps credentials in is refused as that
+    /// place is, never let through as it is spelt. On Windows the junction's own attributes are denied this user too.
+    /// </summary>
+    [Fact]
+    public void ALinkInADirectoryThisProcessMayPassAndNotList_IntoTheUsersCredentials_IsRefused()
+    {
+        using var ground = Ground();
+        using var home = new TempDirectory();
+        using var temp = new TempDirectory();
+        var ssh = Directory.CreateDirectory(Path.Combine(home.Path, ".ssh")).FullName;
+        var closed = Directory.CreateDirectory(temp.Combine("closed")).FullName;
+        var asked = Path.Combine(closed, "l", "id_rsa");
+        var key = Path.Combine(LinkPaths.Resolve(ssh), "id_rsa");
+        var policy = ground.Policy(credentialPlaces: UserCredentials.Of(new HarnessConfig(), home.Path, new HostPlatform().Current, _ => null, new SystemKept(null)));
+
+        File.WriteAllText(Path.Combine(ssh, "id_rsa"), "key");
+        TestLinks.DirectoryLink(Path.Combine(closed, "l"), ssh);
+
+        using var unlisted = TestLinks.Unlisted(closed, "l");
+
+        Assert.SkipWhen(unlisted is null, "This user lists a directory past its permissions.");
+        Assert.Equal("key", File.ReadAllText(asked));
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, $"'{key}' lies in a place the user keeps credentials in: no file tool of an agent reads or writes one"),
+            policy.Read(asked));
+    }
+
+    /// <summary>
     /// A place the user keeps credentials in that no reader can tell - a variable naming it on a device that is no drive and
     /// no share - leaves the policy made, never thrown, and every path a file tool asks about refused in its words, naming
-    /// the variable: none could be told to lie outside it. Windows' policy among them, which reads a device's prefix and
-    /// could not resolve such a place.
+    /// the variable and its remedy, by a rule of its own: none could be told to lie outside it. Windows' policy among them,
+    /// which reads a device's prefix and could not resolve such a place.
     /// </summary>
     [Theory]
     [InlineData(PlatformId.Linux)]
@@ -104,8 +208,9 @@ public sealed partial class AgentPolicyTests
 
         using var ground = Ground(platform);
         const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
-        var policy = ground.Policy(credentialPlaces: [new HiddenPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Directory: false) { Unplaced = Why }]);
-        var denied = new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, Why);
+        const string Remedy = "set GNUPGHOME to a whole path on a drive or a share whose names Windows keeps as they are spelt before this tool starts, or unset it";
+        var policy = ground.Policy(credentialPlaces: [new UnplacedPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Why, Remedy)]);
+        var denied = new AgentPolicyAnswer.Denied("a place no reader can tell", AgentPolicySource.Builtin, $"{Why}; {Remedy}");
 
         Assert.Equal(denied, policy.Read(Path.Combine(ground.Worktree, "README.md")));
         Assert.Equal(denied, policy.Write(Path.Combine(ground.Worktree, "README.md")));
@@ -127,9 +232,51 @@ public sealed partial class AgentPolicyTests
     }
 
     /// <summary>
-    /// A write is let through a writable root as the root's own volume compares names, whatever the system's rule: the root
-    /// spelt in another case is another place on a volume that tells cases apart - refused, though macOS takes the two for
-    /// one - and the root itself on one that finds a name in any case - let through, though Linux tells the two apart.
+    /// Elsewhere than Windows a backslash is a character of a name, no separator: a name beside a writable root that begins
+    /// with the root's own name and a backslash lies outside the root, and a write of it is refused.
+    /// </summary>
+    [Fact]
+    public void ElsewhereThanWindows_ANameBesideAWritableRootHoldingABackslash_LiesOutsideIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows reads a backslash as a separator.");
+
+        using var ground = Ground();
+        var beside = ground.Worktree + "\\x";
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("the writable roots", AgentPolicySource.Builtin, $"'{beside}' is outside the writable roots of this agent: {ground.Worktree}, {ground.WorkDirectory}"),
+            ground.Policy().Write(beside));
+    }
+
+    /// <summary>
+    /// A path's names are parted as the system it is on parts them, by a rule and the step's writes alike: on Windows a
+    /// backslash is a separator, and <c>a\b</c> lies beneath <c>a</c> - inside writes of <c>a/**</c>, outside writes of
+    /// <c>a?b</c>, refused by a rule of <c>a/**</c>; on Linux and macOS it is a character of a name, and <c>a\b</c> is a
+    /// name in the root - outside writes of <c>a/**</c>, inside writes of <c>a?b</c>, and refused by no rule of <c>a/**</c>.
+    /// </summary>
+    [Fact]
+    public void APathsNames_ArePartedAsItsSystemPartsThem_ByARuleAndTheStepsWrites()
+    {
+        using var ground = Ground();
+        var named = Path.Combine(ground.Worktree, @"a\b");
+        var windows = OperatingSystem.IsWindows();
+
+        Assert.Equal(
+            windows ? AgentPolicyAnswer.Allow : new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{named}' is outside the paths this step may write: a/**"),
+            ground.Policy(writes: ["a/**"]).Write(named));
+        Assert.Equal(
+            windows ? new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{named}' is outside the paths this step may write: a?b") : AgentPolicyAnswer.Allow,
+            ground.Policy(writes: ["a?b"]).Write(named));
+        Assert.Equal(
+            windows ? new AgentPolicyAnswer.Denied("Write(a/**)", AgentPolicySource.Config, $"'{named}' is denied by Write(a/**), a restriction of agentPolicy.restrictions") : AgentPolicyAnswer.Allow,
+            ground.Policy([new("Write(a/**)", AgentPolicySource.Config)]).Write(named));
+    }
+
+    /// <summary>
+    /// A write is let through a writable root as each directory that looks up a name of the root, and the root itself,
+    /// compare names, whatever the system's rule: the root spelt in another case is another place on a volume that tells
+    /// cases apart - refused, though macOS takes the two for one - and the root itself, asked by a name it holds, on one that
+    /// finds a name in any case from its top down - let through, though Linux tells the two apart.
     /// </summary>
     [Theory]
     [InlineData(PlatformId.MacOs, false)]
@@ -139,6 +286,7 @@ public sealed partial class AgentPolicyTests
         using var ground = Ground(platform);
         var disk = new PhysicalFileSystem(FilePermissionsFactory.Create());
         var root = disk.ResolveLinks(Path.GetFullPath(ground.Worktree));
+        File.WriteAllText(Path.Combine(root, "held.txt"), string.Empty);
         var policy = ground.Policy(files: inner => new CaseOf(inner, root, folds));
         var asked = Path.Combine(PathCase.OtherCase(root)!, "made.txt");
 
@@ -189,6 +337,62 @@ public sealed partial class AgentPolicyTests
         Assert.Equal("Write(.github/**)", denied.Rule);
     }
 
+    /// <summary>
+    /// A write the tool cannot decide, for the path beneath its root holds a name of white space alone - no path a pattern
+    /// of its rules reads - is denied, the cause named: a no-break space, which every system keeps in a name.
+    /// </summary>
+    [Fact]
+    public void AWriteByAPathNoPatternReads_IsDeniedUndecided_NamingWhy()
+    {
+        using var ground = Ground();
+        var path = Path.Combine(ground.Worktree, "\u00A0", ".claude", "settings.json");
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied(
+                "undecided",
+                AgentPolicySource.Builtin,
+                $"this tool could not decide '{path}' ('\u00A0/.claude/settings.json' is no path a pattern reads: it holds a name of white "
+                    + "space alone (Parameter 'relativePath')): it denies what it cannot decide"),
+            ground.Policy().Write(path));
+    }
+
+    /// <summary>
+    /// A write by a path beneath the tool's root that is a name of white space alone and nothing more is denied undecided,
+    /// the cause named as of any name of white space alone - never refused as a blank argument, which names no cause.
+    /// </summary>
+    [Fact]
+    public void AWriteByAPathOfWhiteSpaceAlone_IsDeniedUndecided_NamingWhy()
+    {
+        using var ground = Ground();
+        var path = Path.Combine(ground.Worktree, " ");
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied(
+                "undecided",
+                AgentPolicySource.Builtin,
+                $"this tool could not decide '{path}' (' ' is no path a pattern reads: it holds a name of white space alone "
+                    + "(Parameter 'relativePath')): it denies what it cannot decide"),
+            ground.Policy().Write(path));
+    }
+
+    /// <summary>
+    /// A path is decided as asked, never trimmed: a name that begins with a space is the name the system opens, so a write
+    /// through a link so named is decided where the link leads - denied by the rule written for that place, never decided
+    /// as the name without its space, at which nothing stands.
+    /// </summary>
+    [Fact]
+    public void APathIsDecidedAsAsked_NeverTrimmed_SoALinkWhoseNameBeginsWithASpaceReachesPastNothing()
+    {
+        using var ground = Ground();
+        TestLinks.DirectoryLink(Path.Combine(ground.Worktree, " linked"), Path.Combine(ground.Worktree, ".github"));
+        var policy = ground.Policy([new("Write(.github/**)", AgentPolicySource.Config)]);
+
+        var denied = Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(" linked/x.yml"));
+
+        Assert.Equal("Write(.github/**)", denied.Rule);
+        Assert.Equal(AgentPolicyAnswer.Allow, policy.Write("linked/x.yml"));
+    }
+
     [Fact]
     public void WhereTheToolCannotDecide_ItDenies()
     {
@@ -202,6 +406,34 @@ public sealed partial class AgentPolicyTests
             Assert.Equal("undecided", denied.Rule);
             Assert.Contains("this tool could not decide 'src/a.cs'", denied.Reason, StringComparison.Ordinal);
             Assert.EndsWith("it denies what it cannot decide", denied.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A path whose destination cannot be told past a place the walk could not see past is a decision this tool cannot
+    /// make: denied as undecided, naming that place, read and write alike - never allowed, never thrown.
+    /// </summary>
+    [Fact]
+    public void APathUntoldPastAPlace_IsDeniedAsUndecided_NamingThePlace()
+    {
+        using var ground = Ground();
+        var untold = new UntoldPast(new PhysicalFileSystem(FilePermissionsFactory.Create()), Path.Combine(ground.Worktree, "locked"));
+        var policy = new AgentPolicy(
+            untold,
+            HostDoubles.Platform(),
+            PolicyGrounds.Of(ground.Worktree, [ground.Main], [ground.Worktree], [ground.Slot], [ground.ClaudeDirectory], []));
+
+        foreach (var decide in new Func<string, AgentPolicyAnswer>[] { policy.Read, policy.Write })
+        {
+            untold.Raised.Clear();
+
+            var answer = decide("locked/x");
+            var raised = Assert.Single(untold.Raised);
+
+            Assert.Equal(untold.Place, raised.Place);
+            Assert.Equal(
+                new AgentPolicyAnswer.Denied(AgentPolicy.UndecidedRule, AgentPolicySource.Builtin, $"this tool could not decide 'locked/x' ({raised.Message}): it denies what it cannot decide"),
+                answer);
         }
     }
 
@@ -309,6 +541,52 @@ public sealed partial class AgentPolicyTests
         problems);
     }
 
+    /// <summary>
+    /// A path rule that holds a choice or a class nothing closes, one that begins with <c>!</c> - which would refuse everything
+    /// but what follows, where its writer means to open that - and a class of what it does not hold, whose other spellings no
+    /// key tells apart, is refused where it is read, naming the key, its place and the form.
+    /// </summary>
+    [Fact]
+    public void RuleProblems_RefuseABrokenChoice_AnOpening_AndAClassOfWhatItDoesNotHold()
+    {
+        var problems = AgentPolicy.RuleProblems(new HarnessConfig
+        {
+            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Write(src/*.{c,h})", "Read(src/*.{c,h)", "Write(!src/**)", "Read([!a]*)", "Read(app/[id]/**)", "Write({caf\u00E9,*}x)"] },
+        });
+
+        Assert.Equal(
+        [
+            "agentPolicy.restrictions[1] 'Read(src/*.{c,h)' does not read: the pattern 'src/*.{c,h' holds a '{' no '}' closes: write a choice '{a,b}', or '?' where the character is part of a name",
+            "agentPolicy.restrictions[2] 'Write(!src/**)' does not read: the pattern '!src/**' begins with '!', which would take everything but what follows it: a list names what it takes, so write that, or '?' where the name itself begins with '!'",
+            "agentPolicy.restrictions[3] 'Read([!a]*)' does not read: the pattern '[!a]*' holds '[!a]', every character but those, which a rule that refuses cannot hold in every spelling a file system takes for a name: write the characters it refuses, or '*' for any",
+        ],
+        problems);
+    }
+
+    /// <summary>
+    /// A path rule whose pattern the key a refusal compares names by cannot match soundly - literal text beside a wildcard
+    /// that begins or ends with what the key may join to the wildcard's match - is refused where it is read, saying which
+    /// text and why: a combining mark right after a star, an iota right before one.
+    /// </summary>
+    [Fact]
+    public void RuleProblems_RefuseAPatternTheKeyCannotMatchSoundly()
+    {
+        const string Joined = "a mark of a canonical class other than 0 once decomposed (an accented letter's), an iota or half of a surrogate pair, which the key a refusal compares names by may join to what the "
+            + "wildcard matches, so no match of it is sure";
+
+        var problems = AgentPolicy.RuleProblems(new HarnessConfig
+        {
+            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Write(docs/*\u0301x)", "Read(\u03B1\u03B9*/**)"] },
+        });
+
+        Assert.Equal(
+        [
+            $"agentPolicy.restrictions[0] 'Write(docs/*\u0301x)' does not read: the pattern 'docs/*\u0301x' holds '\u0301x' right after a wildcard, beginning with {Joined}",
+            $"agentPolicy.restrictions[1] 'Read(\u03B1\u03B9*/**)' does not read: the pattern '\u03B1\u03B9*/**' holds '\u03B1\u03B9' right before a wildcard, ending with {Joined}",
+        ],
+        problems);
+    }
+
     [Fact]
     public void RuleProblems_AreEmptyWhereEveryRuleReads_AndWhereNothingIsDeclared()
     {
@@ -342,6 +620,31 @@ public sealed partial class AgentPolicyTests
         var denied = Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write("jump/flow.json"));
 
         Assert.Equal("the tool's own state", denied.Rule);
+    }
+
+    /// <summary>
+    /// The tool's own state is refused by both names macOS gives what is on its data volume: a path in it asked by the other
+    /// name than the state's - through the volume's own name, or without it where the state is named through it - is the
+    /// state's as one asked by the state's own name is. Off Windows, which makes a path from the root <c>/</c> whole on a
+    /// drive.
+    /// </summary>
+    /// <param name="stateByTheVolume">Whether the state is named through the volume's name, and the path without it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheToolsOwnState_IsRefusedByEitherNameOfMacOsDataVolume(bool stateByTheVolume)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows makes a path from the root / whole on a drive, which no volume's name begins.");
+
+        using var ground = Ground();
+        var state = Path.Combine(LinkPaths.Resolve(ground.Main), ".orchestrators");
+        var (given, asked) = stateByTheVolume ? ("/System/Volumes/Data" + state, state) : (state, "/System/Volumes/Data" + state);
+        var flow = Path.Combine(asked, "r1", "flow.json");
+        var policy = ground.Policy(stateDirectories: [given]);
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("the tool's own state", AgentPolicySource.Builtin, $"'{flow}' is the tool's own state: written by its verbs alone, never by an agent's - its own place within it alone excepted"),
+            policy.Write(flow));
     }
 
     [Fact]
@@ -478,21 +781,93 @@ public sealed partial class AgentPolicyTests
             Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(elsewhere)).Reason);
     }
 
-    /// <summary>The shipped protected-path list, pinned word for word: a change in it is a change someone made.</summary>
+    /// <summary>
+    /// The paths Claude Code guards: the directories and the files its 2.1.331 lists, then the files 2.1.352 and 2.1.354
+    /// guard besides.
+    /// </summary>
+    public static TheoryData<string> GuardedByClaudeCode { get; } =
+        [
+            ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", "**/.config/git",
+            ".gitconfig", ".gitmodules",
+            ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".zshenv", ".zlogin", ".zlogout",
+            ".bash_login", ".bash_aliases", ".bash_logout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json",
+            ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnp.cjs", ".pnp.loader.mjs", ".pnp.js", ".pnp.data.json", ".pnpmfile.cjs",
+            "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
+            ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook.yaml", ".lefthook.yaml",
+            "gradle-wrapper.properties", "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
+            ".pre-commit-config.yml", "prek.toml", ".pnpmfile.mjs",
+            "lefthook.toml", "lefthook.json", "lefthook.jsonc", ".lefthook.toml", ".lefthook.json", ".lefthook.jsonc",
+            "lefthook-local.yml", "lefthook-local.yaml", "lefthook-local.toml", "lefthook-local.json", "lefthook-local.jsonc",
+            ".lefthook-local.yml", ".lefthook-local.yaml", ".lefthook-local.toml", ".lefthook-local.json", ".lefthook-local.jsonc",
+        ];
+
+    /// <summary>
+    /// The shipped protected-path list, pinned word for word: Claude Code's whole, then this tool's own; a change in it is
+    /// a change someone made.
+    /// </summary>
     [Fact]
     public void TheProtectedPathsArePinned()
     {
+        Assert.Equal(GuardedByClaudeCode.Select(row => row.Data), AgentPolicy.ClaudeCodeGuardedPaths);
         Assert.Equal(
             new[]
             {
-                ".git/**", ".config/git/**", ".claude/**", ".vscode/**", ".idea/**", ".husky/**", ".cargo/**",
-                ".devcontainer/**", ".yarn/**", ".mvn/**", ".ssh/**", ".mcp.json", ".claude.json",
-                ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv", ".config/fish/config.fish",
+                ".ssh/**", ".config/fish/config.fish",
                 "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
                 "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "requirements.txt", "pyproject.toml",
                 "Gemfile", "Gemfile.lock", "composer.json", "composer.lock",
             },
-            AgentPolicy.ProtectedPathRules);
+            AgentPolicy.OwnProtectedPaths);
+        Assert.Equal([.. AgentPolicy.ClaudeCodeGuardedPaths, .. AgentPolicy.OwnProtectedPaths], AgentPolicy.ProtectedPathRules);
+    }
+
+    /// <summary>
+    /// Each path Claude Code guards is refused as it guards it: at the root and at any depth, in another letter case, by a
+    /// spelling holding a character file systems pass over, and with everything beneath it - and a name that only holds it
+    /// is not.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(GuardedByClaudeCode))]
+    public void APathClaudeCodeGuards_IsRefusedAtAnyDepthInAnySpelling_AndANeighbourIsNot(string rule)
+    {
+        using var ground = Ground();
+        var policy = ground.Policy(worktreeRules: false);
+        var name = rule.Replace("**/", string.Empty, StringComparison.Ordinal);
+        var said = rule == ".git" ? AgentPolicy.GitsOwnRule : $"Write({rule})";
+
+        foreach (var path in new[] { name, $"packages/app/{name}", $"packages/{name.ToUpperInvariant()}", $"{name[..2]}\u200C{name[2..]}", $"packages/{name}/deep/file.txt" })
+        {
+            Assert.Equal(said, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path)).Rule);
+        }
+
+        foreach (var path in new[] { $"{name}x", $"packages/x{name}", $"docs/{name}-notes.md" })
+        {
+            Assert.Equal(AgentPolicyAnswer.Allow, policy.Write(path));
+        }
+
+        var off = ground.Policy(worktreeRules: false, protectedPaths: false).Write($"packages/{name}/file.txt");
+
+        Assert.Equal(rule == ".git" ? AgentPolicy.GitsOwnRule : null, (off as AgentPolicyAnswer.Denied)?.Rule);
+    }
+
+    /// <summary>
+    /// A refusal of a protected path says whose guard it is: Claude Code's, or this tool's own besides. A <c>.claude</c> is
+    /// refused whole, the worktrees Claude Code lets through beneath it too.
+    /// </summary>
+    [Fact]
+    public void AProtectedPathsRefusal_SaysWhoseGuardItIs()
+    {
+        using var ground = Ground();
+        var policy = ground.Policy();
+        var (theirs, ours) = (Path.GetFullPath(Path.Combine(ground.Worktree, ".envrc")), Path.GetFullPath(Path.Combine(ground.Worktree, "package.json")));
+
+        Assert.Equal(
+            $"'{theirs}' is denied by Write(.envrc), a protected path: one Claude Code guards, refused on every client, so a role is not stopped on one where it passes on another",
+            Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(".envrc")).Reason);
+        Assert.Equal(
+            $"'{ours}' is denied by Write(package.json), a protected path: one this tool guards besides those Claude Code does, refused on every client",
+            Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write("package.json")).Reason);
+        Assert.Equal("Write(.claude)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write("app/.claude/worktrees/one/a.cs")).Rule);
     }
 
     [Fact]
@@ -515,7 +890,56 @@ public sealed partial class AgentPolicyTests
         Directory.CreateDirectory(Path.Combine(ground.Worktree, ".husky"));
         TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(ground.Worktree, "h"), Path.Combine(ground.Worktree, ".husky")));
 
-        Assert.Equal("Write(.husky/**)", Assert.IsType<AgentPolicyAnswer.Denied>(ground.Policy().Write("h/pre-commit")).Rule);
+        Assert.Equal("Write(.husky)", Assert.IsType<AgentPolicyAnswer.Denied>(ground.Policy().Write("h/pre-commit")).Rule);
+    }
+
+    /// <summary>
+    /// Each path Claude Code guards is refused where a link leads to it - as it is written and in another letter case, a
+    /// place of its own where names tell case - and where a <c>..</c> climbs back to it: by where the path resolves, its
+    /// own names holding none of the guarded ones.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(GuardedByClaudeCode))]
+    public void APathClaudeCodeGuards_IsRefusedThroughALinkAndPastAClimb_InAnyCase(string rule)
+    {
+        using var ground = Ground();
+        var policy = ground.Policy(worktreeRules: false);
+        var name = rule.Replace("**/", string.Empty, StringComparison.Ordinal);
+        var said = rule == ".git" ? AgentPolicy.GitsOwnRule : $"Write({rule})";
+
+        foreach (var (link, place) in new[] { ("one", Path.Combine("packages", name)), ("two", Path.Combine("others", name.ToUpperInvariant())) })
+        {
+            var guarded = Directory.CreateDirectory(Path.Combine(ground.Worktree, place)).FullName;
+            TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(ground.Worktree, link), guarded));
+
+            foreach (var path in new[] { link, $"{link}/file.txt", $"{link}/deep/../file.txt", $"src/../{link}/file.txt", $"src/../{place}" })
+            {
+                Assert.Equal(said, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path)).Rule);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A guarded file is refused by the name of a symbolic link to it, in either letter case, one that leads to another
+    /// among them.
+    /// </summary>
+    [Fact]
+    public void AGuardedFileIsRefusedThroughASymbolicLinkToIt()
+    {
+        using var ground = Ground();
+        var policy = ground.Policy();
+
+        foreach (var (link, file) in new[] { ("notes.txt", ".envrc"), ("others.txt", ".ENVRC") })
+        {
+            var guarded = Path.Combine(Directory.CreateDirectory(Path.Combine(ground.Worktree, link + ".d")).FullName, file);
+            File.WriteAllText(guarded, "export A=1\n");
+            TestLinks.OrSkip(() => File.CreateSymbolicLink(Path.Combine(ground.Worktree, link), guarded));
+            TestLinks.OrSkip(() => File.CreateSymbolicLink(Path.Combine(ground.Worktree, "to-" + link), Path.Combine(ground.Worktree, link)));
+
+            Assert.Equal(
+                ["Write(.envrc)", "Write(.envrc)"],
+                new[] { link, "to-" + link }.Select(path => Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path)).Rule));
+        }
     }
 
     [Fact]
@@ -532,31 +956,35 @@ public sealed partial class AgentPolicyTests
 
     /// <summary>
     /// A nested repository's or a submodule's .git is git's own as the root's is, at any depth beneath any root and in
-    /// any case: its hooks run as surely. A name that merely begins with .git is no repository's.
+    /// any case, whatever the switches say: its hooks run as surely. A name that merely begins with .git is no repository's.
     /// </summary>
     [Fact]
     public void ANestedRepositorysGit_IsGitsOwnToo_AtAnyDepthAndInAnyCase()
     {
         using var ground = Ground();
-        var policy = ground.Policy(protectedPaths: false);
 
-        foreach (var path in new[]
+        foreach (var policy in new[] { ground.Policy(protectedPaths: false), ground.Policy(worktreeRules: false, protectedPaths: false) })
         {
-            "vendor/lib/.git/hooks/post-checkout",
-            "vendor/lib/.git",
-            "modules/sub/.GIT/config",
-            Path.Combine(ground.WorkDirectory, "clone", ".Git", "hooks", "pre-commit"),
-        })
-        {
-            var denied = Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path));
+            foreach (var path in new[]
+            {
+                "vendor/lib/.git/hooks/post-checkout",
+                "vendor/lib/.git",
+                "modules/sub/.GIT/config",
+                Path.Combine(ground.WorkDirectory, "clone", ".Git", "hooks", "pre-commit"),
+            })
+            {
+                var denied = Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path));
 
-            Assert.Equal(AgentPolicy.GitsOwnRule, denied.Rule);
-            Assert.Contains("is git's own: written by git's verbs and this tool's, never by an agent's file tool", denied.Reason, StringComparison.Ordinal);
+                Assert.Equal(AgentPolicy.GitsOwnRule, denied.Rule);
+                Assert.EndsWith(
+                    "is git's own: written by git's verbs and this tool's, never by an agent's file tool, whatever worktreeRules and protectedPaths say",
+                    denied.Reason,
+                    StringComparison.Ordinal);
+            }
+
+            Assert.Equal(AgentPolicyAnswer.Allow, policy.Write("vendor/lib/.github/workflows/ci.yml"));
+            Assert.Equal(AgentPolicyAnswer.Allow, policy.Write("vendor/lib/.gitignore"));
         }
-
-        Assert.Equal(AgentPolicyAnswer.Allow, policy.Write("vendor/lib/.github/workflows/ci.yml"));
-        Assert.Equal(AgentPolicyAnswer.Allow, policy.Write("vendor/lib/.gitignore"));
-        Assert.Equal(AgentPolicyAnswer.Allow, ground.Policy(worktreeRules: false, protectedPaths: false).Write("vendor/lib/.git/hooks/post-checkout"));
     }
 
     [Fact]
@@ -569,6 +997,56 @@ public sealed partial class AgentPolicyTests
 
         Assert.Equal("the credential slots", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(slot)).Rule);
         Assert.Equal("Write(.harness-config/config.json)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(".Harness-Config/CONFIG.json")).Rule);
+    }
+
+    /// <summary>
+    /// A refusal is decided by the key no file system's matching is finer than, on every system, where the runtime's
+    /// ignore-case comparison let a spelling through: a rule refuses every spelling of a name its pattern matches - folded in
+    /// full, its marks in another order, one Georgian script for another, a dotless i for an i - and no other name; git's
+    /// own directory, a credential slot, the tool's policy and a protected path are refused by a spelling holding a
+    /// default-ignorable character; the tool's own state, and what lies beneath a worktree the step's writes narrow, by one
+    /// folded in full.
+    /// </summary>
+    [Fact]
+    public void ARefusal_MissesNoSpellingAFileSystemTakesForWhatItRefuses()
+    {
+        using var ground = Ground();
+        var policy = ground.Policy(
+        [
+            new("Write(secrets/stra\u00DFe/**)", AgentPolicySource.Config),
+            new("Read(**/strasse)", AgentPolicySource.Config),
+            new("Write(e\u0316\u0301/*)", AgentPolicySource.Config),
+            new("Write(\u10A0*.txt)", AgentPolicySource.Agent),
+            new("Write(f\u0131le.txt)", AgentPolicySource.Agent),
+        ]);
+        var secret = Path.GetFullPath(Path.Combine(ground.Worktree, "SECRETS", "STRASSE", "key"));
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("Write(secrets/stra\u00DFe/**)", AgentPolicySource.Config, $"'{secret}' is denied by Write(secrets/stra\u00DFe/**), a restriction of agentPolicy.restrictions"),
+            policy.Write(secret));
+        Assert.Equal(
+            ["Write(e\u0316\u0301/*)", "Write(\u10A0*.txt)", "Write(f\u0131le.txt)"],
+            new[] { "\u00E9\u0316/x", "\u10D0a.txt", "FILE.TXT" }.Select(path => Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path)).Rule));
+        Assert.Equal("Read(**/strasse)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read("a/Stra\u00DFe/b")).Rule);
+        Assert.Equal(AgentPolicyAnswer.Allow, policy.Write("secrets/strase/key"));
+        Assert.Equal(AgentPolicyAnswer.Allow, policy.Read("a/strase/b"));
+
+        Assert.Equal(AgentPolicy.GitsOwnRule, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write("vendor/lib/.gi\u200Ct/hooks/post-checkout")).Rule);
+        Assert.Equal("the credential slots", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(Path.Combine(ground.Main, ".harness-con\u200Cfig", "workflows", ".env", "keys.env"))).Rule);
+        Assert.Equal("Write(.harness-config/config.json)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(".harness-con\u200Cfig/config.json")).Rule);
+        Assert.Equal("Write(package.json)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write("pac\u200Ckage.json")).Rule);
+
+        var state = Path.GetFullPath(Path.Combine(ground.Main, "ZUSTAND-STRASSE", "runs.json"));
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("the tool's own state", AgentPolicySource.Builtin, $"'{state}' is the tool's own state: written by its verbs alone, never by an agent's - its own place within it alone excepted"),
+            ground.Policy(stateDirectories: [Path.Combine(ground.Main, "zustand-stra\u00DFe")]).Write(state));
+
+        var beneath = Path.GetFullPath(Path.Combine(ground.Worktree, "STRASSE", "x.txt"));
+
+        Assert.Equal(
+            new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{beneath}' is outside the paths this step may write: src/**"),
+            ground.Policy(worktree: Path.Combine(ground.Worktree, "stra\u00DFe"), writes: ["src/**"]).Write(beneath));
     }
 
     [Fact]
@@ -659,17 +1137,13 @@ public sealed partial class AgentPolicyTests
     private static string Posix(string path) => $"/{char.ToLowerInvariant(path[0])}{path[2..].Replace('\\', '/')}";
 
     [Fact]
-    public void AClaudeCodeDirectory_IsNeitherReadNorWrittenNorNamedByItsHome()
+    public void AClaudeCodeDirectory_IsNeitherReadNorWritten()
     {
         using var ground = Ground();
-        var policy = ground.Policy(home: Path.GetDirectoryName(ground.ClaudeDirectory));
-        var name = Path.GetFileName(ground.ClaudeDirectory);
+        var policy = ground.Policy();
 
         Assert.Equal("the Claude Code directories", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(Path.Combine(ground.ClaudeDirectory, ".credentials.json"))).Rule);
         Assert.Equal("the Claude Code directories", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(Path.Combine(ground.ClaudeDirectory, "settings.json"))).Rule);
-        Assert.Equal("the Claude Code directories", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read($"~/{name}/x")).Rule);
-        Assert.Equal("the Claude Code directories", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read($"$USERPROFILE/{name}/x")).Rule);
-        Assert.Equal("the Claude Code directories", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read($"${{USERPROFILE}}/{name}/x")).Rule);
     }
 
     [Fact]
@@ -711,20 +1185,19 @@ public sealed partial class AgentPolicyTests
         Assert.Equal("undecided", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Web(" ")).Rule);
     }
 
-    [Fact]
-    public void GitsOwnFilesAreNotWrittenWhateverProtectedPathsSays()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GitsOwnFilesAreNotWritten_WhateverTheSwitchesSay(bool worktreeRules)
     {
         using var ground = Ground();
-        var policy = ground.Policy(protectedPaths: false);
-
-        var denied = Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(".git/config"));
+        var denied = Assert.IsType<AgentPolicyAnswer.Denied>(ground.Policy(worktreeRules: worktreeRules, protectedPaths: false).Write(".git/config"));
 
         Assert.Equal("Write(**/.git/**)", denied.Rule);
-        Assert.Contains("is git's own: written by git's verbs and this tool's, never by an agent's file tool, whatever protectedPaths says", denied.Reason, StringComparison.Ordinal);
-
-        var off = ground.Policy(worktreeRules: false, protectedPaths: false);
-
-        Assert.Equal(AgentPolicyAnswer.Allow, off.Write(".git/config"));
+        Assert.EndsWith(
+            "is git's own: written by git's verbs and this tool's, never by an agent's file tool, whatever worktreeRules and protectedPaths say",
+            denied.Reason,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -805,11 +1278,11 @@ public sealed partial class AgentPolicyTests
 
         foreach (var (path, rule) in new[]
         {
-            (Path.Combine(ground.Worktree, ".vscode", "settings.json"), "Write(.vscode/**)"),
-            (Path.Combine(ground.Main, ".vscode", "settings.json"), "Write(.vscode/**)"),
+            (Path.Combine(ground.Worktree, ".vscode", "settings.json"), "Write(.vscode)"),
+            (Path.Combine(ground.Main, ".vscode", "settings.json"), "Write(.vscode)"),
             (Path.Combine(ground.Worktree, "package.json"), "Write(package.json)"),
-            (Path.Combine(ground.Main, ".idea", "vcs.xml"), "Write(.idea/**)"),
-            (Path.Combine(ground.Worktree, ".husky", "pre-commit"), "Write(.husky/**)"),
+            (Path.Combine(ground.Main, ".idea", "vcs.xml"), "Write(.idea)"),
+            (Path.Combine(ground.Worktree, ".husky", "pre-commit"), "Write(.husky)"),
             (Path.Combine(ground.WorkDirectory, "Cargo.toml"), "Write(Cargo.toml)"),
         })
         {
@@ -819,7 +1292,7 @@ public sealed partial class AgentPolicyTests
             Assert.Equal(AgentPolicySource.Builtin, denied.Source);
         }
 
-        Assert.Equal("Write(.vscode/**)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(".vscode/settings.json")).Rule);
+        Assert.Equal("Write(.vscode)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(".vscode/settings.json")).Rule);
 
         var off = ground.Policy(protectedPaths: false);
 
@@ -897,7 +1370,7 @@ public sealed partial class AgentPolicyTests
 
         // Every other refusal of a write holds a delete of what the step made as it holds the write.
         Assert.Equal(AgentPolicy.GitsOwnRule, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Delete(".git/hooks/pre-commit", untracked: true)).Rule);
-        Assert.Equal("Write(.vscode/**)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Delete(".vscode/settings.json", untracked: true)).Rule);
+        Assert.Equal("Write(.vscode)", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Delete(".vscode/settings.json", untracked: true)).Rule);
         Assert.Equal(
             "Write(gen/**)",
             Assert.IsType<AgentPolicyAnswer.Denied>(ground.Policy(restrictions: [new("Write(gen/**)", AgentPolicySource.Config)], writes: ["Makefile"], stepStart: start).Delete("gen/x.o", untracked: true)).Rule);
@@ -910,6 +1383,17 @@ public sealed partial class AgentPolicyTests
         Assert.Equal(
             $"the record of the step's start is of '{ground.Main}', and the agent works in '{ground.Worktree}' (Parameter 'ground')",
             Assert.Throws<ArgumentException>(() => ground.Policy(writes: ["Makefile"], stepStart: new AgentStepStart(ground.Main, []))).Message);
+
+        // And it is the worktree's only where the worktree's file system takes the two for one: spelled in another case, it
+        // is another tree's where that system tells cases apart, never one by the key a refusal compares by.
+        var otherCase = PathCase.OtherCase(ground.Worktree)!;
+        var made = Record.Exception(() => ground.Policy(writes: ["Makefile"], stepStart: new AgentStepStart(otherCase, [])));
+
+        Assert.Equal(
+            PathCase.Permitting(new PhysicalFileSystem(FilePermissionsFactory.Create()), ground.Worktree) is StringComparison.Ordinal
+                ? $"the record of the step's start is of '{otherCase}', and the agent works in '{ground.Worktree}' (Parameter 'ground')"
+                : null,
+            made?.Message);
     }
 
     [Fact]
@@ -1202,32 +1686,36 @@ public sealed partial class AgentPolicyTests
             IReadOnlyList<string>? writes = null,
             string? reporterRoot = null,
             IReadOnlyList<string>? stateDirectories = null,
-            string? home = null,
             string? worktree = null,
             string? workDirectory = null,
-            IReadOnlyList<HiddenPlace>? credentialPlaces = null,
+            IReadOnlyList<ReadPlace>? credentialPlaces = null,
             AgentStepStart? stepStart = null,
             TreeDirectories? writesTree = null,
-            Func<IFileSystem, IFileSystem>? files = null)
-            => new(
+            Func<IFileSystem, IFileSystem>? files = null,
+            WindowsUserGround? windowsUser = null)
+        {
+            var ground = PolicyGrounds.Of(
+                worktree ?? Worktree,
+                [Main],
+                [worktree ?? Worktree, workDirectory ?? WorkDirectory],
+                [Slot],
+                [ClaudeDirectory],
+                restrictions ?? [],
+                capabilities: web ? null : [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run],
+                webDomains: webDomains,
+                writes: writes,
+                reporterRoot: reporterRoot,
+                worktreeRules: worktreeRules,
+                protectedPaths: protectedPaths,
+                stateDirectories: stateDirectories,
+                credentialPlaces: credentialPlaces,
+                writesTree: writesTree);
+
+            return new(
                 (files ?? (inner => new PassThroughFileSystem(inner)))(new PhysicalFileSystem(FilePermissionsFactory.Create())),
-                HostDoubles.Platform(platform, home: home),
-                PolicyGrounds.Of(
-                    worktree ?? Worktree,
-                    [Main],
-                    [worktree ?? Worktree, workDirectory ?? WorkDirectory],
-                    [Slot],
-                    [ClaudeDirectory],
-                    restrictions ?? [],
-                    capabilities: web ? null : [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run],
-                    webDomains: webDomains,
-                    writes: writes,
-                    reporterRoot: reporterRoot,
-                    worktreeRules: worktreeRules,
-                    protectedPaths: protectedPaths,
-                    stateDirectories: stateDirectories,
-                    credentialPlaces: credentialPlaces,
-                    writesTree: writesTree) with { StepStart = stepStart });
+                HostDoubles.Platform(platform),
+                ground with { StepStart = stepStart, Hidden = ground.Hidden with { WindowsUser = windowsUser ?? WindowsUserGround.None } });
+        }
 
         public void Dispose()
         {

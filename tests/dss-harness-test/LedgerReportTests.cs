@@ -17,6 +17,17 @@ namespace DssHarness.Tests;
 public sealed class LedgerReportTests
 {
     /// <summary>
+    /// A leg whose host's DssHarness failed at two starts before one answered says so on its line by the count's word, in the
+    /// words the failure that ends a leg says it in (<see cref="DssHarness.Core.Runs.HostRestarts.Retried"/>): retried twice,
+    /// then what each start said. Red where the line says the count in digits, or words it apart from the failure.
+    /// </summary>
+    [Fact]
+    public void ALegRetriedTwice_SaysItOnItsLineByTheCountsWord()
+        => Assert.Equal(
+            "passed; retried twice: the host's DssHarness exited 70; the host's DssHarness exited 71",
+            LedgerReport.Marked("passed", null, [], [], null, [], null, null, retried: ["the host's DssHarness exited 70", "the host's DssHarness exited 71"]));
+
+    /// <summary>
     /// A command stopped before any leg had a line answers with a ledger holding none - and one it
     /// was interrupted in says so, from the code it ends with, so a script never reads it as red.
     /// </summary>
@@ -423,8 +434,8 @@ public sealed class LedgerReportTests
     /// <summary>
     /// What a leg's test invocation kept as failure evidence is its own line below the table - the directory, how
     /// many files were kept and their size, and how many were refused over the cap, could not be read, were left as
-    /// links, named nothing or were left uncopied by a stop, and how many directories a walk could not read - and the
-    /// same facts as data, each file and directory named.
+    /// links, named nothing or were left uncopied by a stop, how many directories a walk could not read, and how many
+    /// files left a part-copy that could not be removed - and the same facts as data, each file and directory named.
     /// </summary>
     [Fact]
     public void TheReport_NamesWhatALegKeptOnFailure_TextAndData()
@@ -439,7 +450,9 @@ public sealed class LedgerReportTests
         {
             Links = ["lib/libfoo.so", "lib/far.bin"],
             UnreadableDirectories = ["corpus-out/locked"],
+            Unnamed = [new("corpus-out/   ", "it holds a name of white space alone")],
             LeftAtStop = ["corpus-out/zz.json"],
+            PartCopiesLeft = ["corpus-out/huge.bin"],
         };
         var report = LedgerReport.From(
         [
@@ -453,8 +466,9 @@ public sealed class LedgerReportTests
 
         Assert.Contains(
             "lin: kept 2 file(s) (5 MiB) as failure evidence in '/home/dev/repo/.harness-config/runs/r/lin/kept-on-failure', "
-            + "1 file(s) refused over the cap, 1 file(s) could not be read, 1 directory(ies) could not be read, 2 link(s) left as links, "
-            + "1 path(s) named nothing, 1 file(s) left uncopied by the stop",
+            + "1 file(s) refused over the cap, 1 file(s) could not be read, 1 directory(ies) could not be read, "
+            + "1 path(s) no pattern reads (it holds a name of white space alone), 2 link(s) left as links, "
+            + "1 path(s) named nothing, 1 file(s) left uncopied by the stop, 1 file(s) left a part-copy that could not be removed",
             table,
             StringComparison.Ordinal);
 
@@ -475,26 +489,13 @@ public sealed class LedgerReportTests
         Assert.Equal(["corpus-out/huge.bin"], evidence.GetProperty("refusedOverCap").EnumerateArray().Select(file => file.GetString()));
         Assert.Equal(["corpus-out/held.dat"], evidence.GetProperty("unreadable").EnumerateArray().Select(file => file.GetString()));
         Assert.Equal(["corpus-out/locked"], evidence.GetProperty("unreadableDirectories").EnumerateArray().Select(directory => directory.GetString()));
+        Assert.Equal(
+            [("corpus-out/   ", "it holds a name of white space alone")],
+            evidence.GetProperty("unnamed").EnumerateArray().Select(name => (name.GetProperty("path").GetString(), name.GetProperty("cause").GetString())));
         Assert.Equal(["absent"], evidence.GetProperty("namedNothing").EnumerateArray().Select(path => path.GetString()));
         Assert.Equal(["lib/libfoo.so", "lib/far.bin"], evidence.GetProperty("links").EnumerateArray().Select(file => file.GetString()));
         Assert.Equal(["corpus-out/zz.json"], evidence.GetProperty("leftAtStop").EnumerateArray().Select(file => file.GetString()));
-    }
-
-    /// <summary>
-    /// A ledger written before a keep named its links, the directories it could not read and what a stop left is read with
-    /// each empty, never as nothing at all: the record's lists are read on every line, an old one's included.
-    /// </summary>
-    [Fact]
-    public void KeptEvidenceWrittenWithoutItsNewerLists_IsReadWithThemEmpty()
-    {
-        var read = JsonSerializer.Deserialize<DssHarness.Core.Testing.KeptOnFailure>(
-            """{"Directory":"/d","Bytes":1,"Kept":["a"],"RefusedOverCap":[],"Unreadable":[],"NamedNothing":[]}""");
-
-        Assert.NotNull(read);
-        Assert.Equal(["a"], read.Kept);
-        Assert.Empty(read.Links);
-        Assert.Empty(read.UnreadableDirectories);
-        Assert.Empty(read.LeftAtStop);
+        Assert.Equal(["corpus-out/huge.bin"], evidence.GetProperty("partCopiesLeft").EnumerateArray().Select(file => file.GetString()));
     }
 
     /// <summary>
@@ -989,6 +990,133 @@ public sealed class LedgerReportTests
     }
 
     /// <summary>
+    /// A line that carries the code its verdict was reached in (<see cref="LegEntry.ExitCode"/>) ends the run in it where its
+    /// verdict ranks first - of the lines of that verdict, the highest code, by the one rule of a removal that leaves copies
+    /// (<see cref="Verdicts.OfARemoval"/>) - never in the verdict's own code read back: a failed line carrying 13 alone ends
+    /// it 13, its cause no wait; beside a failed line carrying none, the failed verdict's 20; beside a file-failed line, that
+    /// line's 16. Lines that carry none end it as they always did. Red where the run's code is read back from its verdict.
+    /// </summary>
+    [Fact]
+    public void ALineCarryingTheCodeItsVerdictWasReachedIn_EndsTheRunInIt_WhereItRanksFirst()
+    {
+        LegEntry Failed(string leg, int? code) => Entry(leg, LegVerdict.Failed, TimeSpan.FromSeconds(1), "a copy stays") with { ExitCode = code };
+
+        var alone = LedgerReport.From([Failed("ssh pi", HarnessExit.Refused)], durationWarningFactor: 0);
+
+        Assert.Equal(
+            [HarnessExit.Refused, HarnessExit.CommandFailed, HarnessExit.FileFailed, HarnessExit.CommandFailed],
+            new[]
+            {
+                alone,
+                LedgerReport.From([Failed("ssh pi", HarnessExit.Refused), Failed("ssh mac", null)], durationWarningFactor: 0),
+                LedgerReport.From(
+                    [Failed("ssh pi", HarnessExit.Refused), Entry("ssh mac", LegVerdict.FileFailed, TimeSpan.FromSeconds(1), "the disk is full")],
+                    durationWarningFactor: 0),
+                LedgerReport.From([Failed("ssh pi", null)], durationWarningFactor: 0),
+            }.Select(report => report.ExitCode));
+        Assert.Equal(OutcomeCause.None, alone.CauseGiven(cancelled: false, []));
+        Assert.Equal(HarnessExit.Cancelled, alone.ExitCodeGiven(cancelled: true, []));
+    }
+
+    /// <summary>
+    /// The code a line's verdict was reached in travels in the line's <c>--json</c> as <c>exitCode</c> where its verdict
+    /// does not give it - what a host answers the machine that dispatched the leg in - and is read back beside that verdict,
+    /// so the run that reads it ends in it; a line whose code is its verdict's own writes none. A line read back carrying a
+    /// code beside a pass, the code of success, or its verdict's own is one no build writes, refused as it is read naming
+    /// the leg; one whose verdict this build does not know is poisoned and keeps no code, which would rank it below its
+    /// own. Red where the line drops the code on the way, or reads back one no line is written with.
+    /// </summary>
+    [Fact]
+    public void ALinesCode_TravelsInItsJson_WhereItsVerdictDoesNotGiveIt_AndOneNoLineIsWrittenWithIsRefused()
+    {
+        var report = LedgerReport.From(
+            [
+                Entry("arm", LegVerdict.Failed, TimeSpan.FromSeconds(1), "a worker was left") with { ExitCode = HarnessExit.Refused },
+                Entry("mac", LegVerdict.FileFailed, TimeSpan.FromSeconds(1), "the disk is full") with { ExitCode = HarnessExit.FileFailed },
+            ],
+            durationWarningFactor: 0);
+        var written = report.ToJson(cancelled: false, unfinished: []);
+
+        using (var document = JsonDocument.Parse(written))
+        {
+            var lines = document.RootElement.GetProperty("legs").EnumerateArray().ToDictionary(line => line.GetProperty("leg").GetString()!, StringComparer.Ordinal);
+
+            Assert.Equal(HarnessExit.Refused, lines["arm"].GetProperty("exitCode").GetInt32());
+            Assert.False(lines["mac"].TryGetProperty("exitCode", out _));
+        }
+
+        var read = LedgerDocument.Read(written)!.Report(said => said, durationWarningFactor: 0);
+
+        Assert.Equal(
+            new[] { ("arm", (int?)HarnessExit.Refused), ("mac", (int?)null) },
+            read.Lines.Select(line => (line.Leg, line.ExitCode)).OrderBy(line => line.Leg, StringComparer.Ordinal));
+        Assert.Equal(HarnessExit.FileFailed, read.ExitCode);
+        Assert.Equal(HarnessExit.Refused, LedgerReport.From([Assert.Single(LedgerDocument.Read(Line("failed", HarnessExit.Refused))!.Legs!).Entry(said => said)], 0).ExitCode);
+        Assert.Null(Assert.Single(LedgerDocument.Read(Line("no-such-verdict", HarnessExit.Refused))!.Legs!).Entry(said => said).ExitCode);
+
+        Assert.Equal(
+            [
+                "its code of leg 'arm': 13 beside its verdict, passed, which no line carries: a line carries the code its verdict was reached in only where that verdict is not passed and does not give it",
+                "its code of leg 'arm': 0 beside its verdict, failed, which no line carries: a line carries the code its verdict was reached in only where that verdict is not passed and does not give it",
+                "its code of leg 'arm': 20 beside its verdict, failed, which no line carries: a line carries the code its verdict was reached in only where that verdict is not passed and does not give it",
+            ],
+            new[] { Line("passed", HarnessExit.Refused), Line("failed", HarnessExit.Success), Line("failed", HarnessExit.CommandFailed) }
+                .Select(line => Assert.Throws<JsonException>(() => Assert.Single(LedgerDocument.Read(line)!.Legs!).Entry(said => said)).Message));
+
+        static string Line(string verdict, int code)
+            => $$"""{"legs":[{"leg":"arm","verdict":"{{verdict}}","detail":"","durationSeconds":1,"commandSeconds":0,"exitCode":{{code}}}]}""";
+    }
+
+    /// <summary>
+    /// A line whose space gives one kind of the copies both a number and how many could not be counted is one no build of this
+    /// tool writes, refused as it is read naming the two; each alone reads. Red where a reader takes both.
+    /// </summary>
+    [Theory]
+    [InlineData("workerBytes", "workersUncounted")]
+    [InlineData("copyBytes", "copiesUncounted")]
+    public void ALineWhoseSpaceGivesANumberBesideACountOfTheUncounted_IsRefused(string bytes, string uncounted)
+    {
+        Assert.Equal(
+            $"its space of leg 'arm': '{bytes}' beside '{uncounted}', which no line carries: a number is given only where every one was counted",
+            Assert.Throws<JsonException>(() => Read($"\"{bytes}\":7,\"{uncounted}\":1")).Message);
+        Assert.NotNull(Read($"\"{bytes}\":7").Space);
+        Assert.NotNull(Read($"\"{uncounted}\":1").Space);
+
+        static LegEntry Read(string members)
+            => Assert.Single(LedgerDocument.Read(
+                $$$"""{"legs":[{"leg":"arm","verdict":"passed","detail":"","durationSeconds":1,"commandSeconds":0,"space":{"directory":"/b","buildBytes":0,"removed":false,{{{members}}}}}]}""")!.Legs!)
+                .Entry(said => said);
+    }
+
+    /// <summary>
+    /// The line writes of its entry's code only what the one rule of a line's code gives: an entry holding a code beside a
+    /// pass, the code of success, or its verdict's own writes no <c>exitCode</c>, and the line written reads back as the
+    /// line it was - for its reader refuses exactly the codes that rule gives none for, so a host never writes what the
+    /// machine that dispatched its leg refuses. Red where the writer keeps a code its reader would refuse.
+    /// </summary>
+    [Theory]
+    [InlineData(LegVerdict.Passed, HarnessExit.Refused)]
+    [InlineData(LegVerdict.Failed, HarnessExit.Success)]
+    [InlineData(LegVerdict.Failed, HarnessExit.CommandFailed)]
+    [InlineData(LegVerdict.FileFailed, HarnessExit.FileFailed)]
+    public void AnEntrysCodeNoLineCarries_IsWrittenAsNone_AndTheLineReadsBack(LegVerdict verdict, int code)
+    {
+        var report = LedgerReport.From([Entry("arm", verdict, TimeSpan.FromSeconds(1), "a worker was left") with { ExitCode = code }], durationWarningFactor: 0);
+        var written = report.ToJson(cancelled: false, unfinished: []);
+
+        Assert.Null(Assert.Single(report.Lines).ExitCode);
+
+        using (var document = JsonDocument.Parse(written))
+        {
+            Assert.False(Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).TryGetProperty("exitCode", out _));
+        }
+
+        var read = Assert.Single(LedgerDocument.Read(written)!.Legs!).Entry(said => said);
+
+        Assert.Equal((verdict, (int?)null), (read.Verdict, read.ExitCode));
+    }
+
+    /// <summary>
     /// A set-up left running is named whatever else ended the run - a leg failing, or the run interrupted - since what
     /// it started runs on after the run either way; the code stays the failure's, or the interruption's.
     /// </summary>
@@ -1097,6 +1225,34 @@ public sealed class LedgerReportTests
         Assert.False(root.GetProperty("complete").GetBoolean());
         Assert.True(root.GetProperty("cancelled").GetBoolean());
         Assert.Equal("b", Assert.Single(root.GetProperty("unfinished").EnumerateArray()).GetString());
+    }
+
+    /// <summary>
+    /// The document of a run stopped beside a refusal says the stop's code, the legs left without a verdict, and the refusal
+    /// apart with its own code, each told as the reader is told a path - and the reader of it reads the refusal back. A run
+    /// that met none has no such member. Red where the refusal is said in the summary alone.
+    /// </summary>
+    [Fact]
+    public void TheJsonLedger_OfARunStoppedBesideARefusal_SaysTheRefusalApart_AndTheLegsLeft()
+    {
+        var report = LedgerReport.From([Entry("a", LegVerdict.Stopped, TimeSpan.FromSeconds(1), "what went")], durationWarningFactor: 0);
+        var refusal = new HarnessException(HarnessExit.FileFailed, "/home/me/lock could not be read");
+
+        var json = report.ToJson(
+            HarnessExit.Cancelled,
+            "stopped",
+            shown: said => said.Replace("/home/me", "~", StringComparison.Ordinal),
+            unfinished: ["b"],
+            metBesideTheStop: refusal);
+
+        using var document = JsonDocument.Parse(json);
+        using var without = JsonDocument.Parse(report.ToJson(HarnessExit.Cancelled, "stopped"));
+
+        Assert.Equal(HarnessExit.Cancelled, document.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.True(document.RootElement.GetProperty("cancelled").GetBoolean());
+        Assert.Equal("b", Assert.Single(document.RootElement.GetProperty("unfinished").EnumerateArray()).GetString());
+        Assert.Equal(new LedgerDocumentMet(HarnessExit.FileFailed, "~/lock could not be read"), LedgerDocument.Read(json)!.MetBesideTheStop);
+        Assert.False(without.RootElement.TryGetProperty("metBesideTheStop", out _));
     }
 
     /// <summary>
@@ -1478,8 +1634,9 @@ public sealed class LedgerReportTests
 
     /// <summary>
     /// The first error of each red leg that holds one is printed under its verdict, as a block below the table, before
-    /// the units and the tails - the place a reader starts - and the JSON ledger carries the digest whole: every
-    /// diagnostic and failure typed, for a reader that asks. A leg that digested nothing says neither.
+    /// the units and the tails - the place a reader starts - every other item of its digest under it, one line each by
+    /// its id, none left out; and the JSON ledger carries the digest whole: every diagnostic and failure typed, for a
+    /// reader that asks. A leg that digested nothing says neither.
     /// </summary>
     [Fact]
     public void TheFirstErrorOfARedLeg_IsSaidUnderItsVerdict_AndTheJsonCarriesTheDigestWhole()
@@ -1492,17 +1649,26 @@ public sealed class LedgerReportTests
                 TailPhase = "test",
                 Digest = ResultDigest.Of(
                     [],
-                    [new TestFailure("ctest", "git_state", "git_state", Message: "state mismatch")],
-                    []),
+                    [
+                        new TestFailure("ctest", "git_state", "git_state", Message: "state mismatch"),
+                        .. Enumerable.Range(2, 299).Select(at => new TestFailure("ctest", $"t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}", Outcome: "timedOut")),
+                    ],
+                    ["Errors while running CTest"]),
             },
             Entry("win-msvc-release", LegVerdict.Passed, TimeSpan.FromSeconds(134), "412 tests"),
         ],
         durationWarningFactor: 0);
 
-        var rows = report.Render();
+        var rows = report.Render().ToList();
         var first = Assert.Single(rows, row => row.StartsWith("mac-release: first error:", StringComparison.Ordinal));
 
         Assert.Equal("mac-release: first error: ctest git_state: state mismatch", first);
+        Assert.Equal(
+            [
+                .. Enumerable.Range(2, 299).Select(at => $"  f{at.ToString(System.Globalization.CultureInfo.InvariantCulture)} timedOut: ctest t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}"),
+                "  u1 unparsed: Errors while running CTest",
+            ],
+            rows.Skip(rows.IndexOf(first) + 1).Take(300));
         Assert.DoesNotContain(rows, row => row.StartsWith("win-msvc-release: first error:", StringComparison.Ordinal));
 
         using var json = System.Text.Json.JsonDocument.Parse(report.ToJson(cancelled: false, unfinished: []));
@@ -1513,6 +1679,31 @@ public sealed class LedgerReportTests
         Assert.Equal("git_state", digest.GetProperty("failures")[0].GetProperty("id").GetString());
         Assert.Equal("state mismatch", digest.GetProperty("failures")[0].GetProperty("message").GetString());
         Assert.False(legs[1].TryGetProperty("digest", out var none) && none.ValueKind != System.Text.Json.JsonValueKind.Null);
+    }
+
+    /// <summary>
+    /// A red leg whose digest holds no error and no failure - warnings and lines no parser held alone - says what it holds
+    /// under its verdict all the same, each item by its id. Red where the block is made of a leg with a first error alone
+    /// (LedgerReport.RenderFirstErrors).
+    /// </summary>
+    [Fact]
+    public void ARedLegWhoseDigestHoldsNoError_SaysWhatItHolds_EachByItsId()
+    {
+        var report = LedgerReport.From(
+        [
+            Entry("native", LegVerdict.Failed, TimeSpan.FromSeconds(80), "build exited 1") with
+            {
+                TailPhase = "build",
+                Digest = ResultDigest.Of([new Diagnostic("gcc", "warning", "-Wunused", "unused x", "a.c", 3)], [], ["make: *** [all] Error 1"]),
+            },
+        ],
+        durationWarningFactor: 0);
+
+        var rows = report.Render().ToList();
+
+        Assert.Equal(
+            ["native: what its digest holds:", "  d1 warning: gcc -Wunused a.c(3): unused x", "  u1 unparsed: make: *** [all] Error 1"],
+            rows.Skip(rows.IndexOf("native: what its digest holds:")).Take(3));
     }
 
     [Fact]

@@ -1,3 +1,7 @@
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -1094,6 +1098,46 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// Given by id, a test whose id the platform would read on a line of a shard's file of arguments as something else - an
+    /// option, another file of arguments, a comment, two words, a quoted one, nothing - is refused as its tests are listed,
+    /// by its id quoted; an id that only holds one of those signs after its first character is given as it is.
+    /// </summary>
+    [Theory]
+    [InlineData("-x", "\"-x\"")]
+    [InlineData("@x", "\"@x\"")]
+    [InlineData("#x", "\"#x\"")]
+    [InlineData("a b", "\"a b\"")]
+    [InlineData("a\\tb", "\"a\\tb\"")]
+    [InlineData("a\\\"b", "\"a\\\"b\"")]
+    [InlineData("", "\"\"")]
+    [InlineData("0-1001@#", null)]
+    public async Task A_test_whose_id_a_file_of_arguments_reads_as_another_is_refused_where_ids_are_given(string id, string? quoted)
+    {
+        var answers = new Answers((command, _) => new ShardAnswer(
+            0,
+            command.Arguments[0] == "test" ? Discovered(2)
+                : command.Arguments.Contains("--help") ? "    --report-xunit-trx\n"
+                : $$"""{"tests":[{{Test("same", "A", "Same")}},{{Test(id, "A", "Odd")}}]}""",
+            string.Empty));
+        var listing = () => new TestingPlatformShards().ListAsync(PlatformTests(answers, ["--no-build"]), TestContext.Current.CancellationToken);
+
+        if (quoted is null)
+        {
+            Assert.Equal(["N.A.Odd", "N.A.Same"], (await listing())!.Units.SelectMany(unit => unit.Tests).Select(test => test.Name).Order(StringComparer.Ordinal));
+            return;
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(listing);
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"'{Work}\\T\\release\\T.dll' takes its tests by their ids, and lists some that the file of arguments a shard is given them "
+                + "in would give as no id - one that is empty, begins with '-', '@' or '#', or holds a blank or '\"', is read there as "
+                + $"something else: {quoted}. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
     /// An application that lists another number than <c>dotnet test</c> shows of it is refused: its project has it run with
     /// something the listing does not know, so its shards could run other tests than the whole run.
     /// </summary>
@@ -1186,7 +1230,10 @@ public sealed class DotnetShardsTests : IDisposable
 
     /// <summary>
     /// An application's configuration file is read through no link, which a process of the leg's tests may have put there,
-    /// and one that is no JSON object is no configuration the platform reads: either is refused, never read as none.
+    /// and one that is no JSON object is no configuration the platform reads: either is refused, never read as none. A link
+    /// in the leg's own place is the leg's own work (<see cref="KnownCauses.InALegsPlace"/>), so the listing fails
+    /// (<see cref="HarnessExit.CommandFailed"/>), as a step's directory reached through one does - never a file failure the
+    /// harness met.
     /// </summary>
     [Fact]
     public async Task A_configuration_through_a_link_or_of_no_object_is_refused()
@@ -1216,6 +1263,35 @@ public sealed class DotnetShardsTests : IDisposable
                 $"'{Path.GetFullPath(list)}', the configuration of '{Work}\\T\\release\\T.dll', could not be read: a test application's configuration is no object. "
                 + "No test was run."),
             (none.ExitCode, none.Message));
+    }
+
+    /// <summary>
+    /// An application's configuration file the disk would not give - denied to this user, or held by another program - is a
+    /// file failure the harness met, never the work failing: the listing ends in a file failure's own code
+    /// (<see cref="HarnessExit.FileFailed"/>), in its own words, as a Dart runner's listing does; one that is none the
+    /// platform reads stays the work's failing (above).
+    /// </summary>
+    [Fact]
+    public async Task A_configuration_the_disk_would_not_give_ends_as_a_file_failure()
+    {
+        var file = Path.GetFullPath(_temp.WriteFile("my.json", """{ "commandLineOptions": { } }"""));
+        var tests = PlatformTests(Platform(Discovered(1), json: $$"""{"tests":[{{Test("1", "A", "M")}}]}"""), ["--no-build", "--config-file", "my.json"])
+            with { Files = new DeniedRead(new PhysicalFileSystem(FilePermissionsFactory.Create()), file) };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{file}', the configuration of '{Work}\\T\\release\\T.dll', could not be read: Access to the path is denied. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>The real file system, but the file <paramref name="denied"/> is denied to this user as its directory is held to open it.</summary>
+    private sealed class DeniedRead(IFileSystem inner, string denied) : PassThroughFileSystem(inner)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => !make && string.Equals(asked, denied, StringComparison.Ordinal)
+                ? throw new UnauthorizedAccessException("Access to the path is denied.")
+                : base.Hold(anchor, directory, make, asked);
     }
 
     /// <summary>
@@ -1315,6 +1391,48 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(DeclaredInT, all.Units.SelectMany(unit => unit.Tests).Select(test => test.Name).Distinct().Order(StringComparer.Ordinal));
         Assert.Equal(["Alpha.Plain", "Alpha.Rows"], chosen.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
         Assert.Equal([2, 4], chosen.Units.OrderBy(unit => unit.Name, StringComparer.Ordinal).Select(unit => unit.Tests.Count));
+    }
+
+    /// <summary>
+    /// The variables the test applications start with are named as the system they start on names its variables: one that
+    /// dotnet test's <c>-e</c> spells in another case than the environment's is that variable, its value standing over the
+    /// environment's, where the system takes any case for one; where it tells spellings apart it is another, beside it.
+    /// </summary>
+    [Fact]
+    public void A_variable_given_by_e_in_another_case_is_the_environments_where_the_system_takes_any_case_for_one()
+    {
+        using var temp = new TempDirectory();
+
+        var (_, variables) = DotnetTest.Reading(
+            ["test", "-e", "TestingPlatform_Deadline=5"],
+            new HarnessFactory().FileSystem,
+            temp.Path,
+            temp.Path,
+            temp.Path,
+            [],
+            new Dictionary<string, string?> { ["TESTINGPLATFORM_DEADLINE"] = "600000" },
+            HarnessExit.CommandFailed);
+
+        (string, string?)[] expected = new HostPlatform().Current == PlatformId.Windows
+            ? [("TESTINGPLATFORM_DEADLINE", "5")]
+            : [("TESTINGPLATFORM_DEADLINE", "600000"), ("TestingPlatform_Deadline", "5")];
+
+        Assert.Equal(expected, variables.Select(variable => (variable.Name, variable.Value)).OrderBy(variable => variable.Name, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A command asked for in English over an environment that names the SDK's language variable in another case is given the
+    /// variable as the SDK reads it: the harness's spelling and value stand in the configured one's place, so a system that
+    /// tells spellings apart hands dotnet <c>DOTNET_CLI_UI_LANGUAGE</c> and what is read of it is in English - kept under the
+    /// configured spelling, dotnet there would answer in the machine's language, read as English.
+    /// </summary>
+    [Fact]
+    public void A_command_asked_in_english_over_its_language_spelt_in_another_case_is_given_it_as_dotnet_reads_it()
+    {
+        var asked = DotnetOptions.InEnglish(new TestCommand("dotnet", ["test", "--list-tests"], new EnvironmentVariables([new("dotnet_cli_ui_language", "de")])));
+
+        Assert.Equal(new KeyValuePair<string, string>("DOTNET_CLI_UI_LANGUAGE", "en"), Assert.Single(asked.Environment));
+        Assert.Equal("en", ProcessRunner.Sees(PhaseEnvironment.Layered(asked.Environment))["DOTNET_CLI_UI_LANGUAGE"]);
     }
 
     /// <summary>
@@ -1742,11 +1860,13 @@ public sealed class DotnetShardsTests : IDisposable
 
     /// <summary>
     /// It is given everything in one file, which it takes alone or not at all: what its command gives it first, a line
-    /// each, then each test by its id, and where its report goes.
+    /// each, then each test by its id, and where its report goes. Its assembly stays on the command where dotnet starts it,
+    /// dotnet known by its name as a program's is read (Windows' trailing dots gone).
     /// </summary>
     [Theory]
     [InlineData("./suite", new string[0])]
     [InlineData("dotnet", new[] { "bin/suite.dll" })]
+    [InlineData("dotnet.exe.", new[] { "bin/suite.dll" })]
     [InlineData("dotnet", new[] { "exec", "--roll-forward", "Major", "bin/suite.dll" })]
     public void Xunits_own_runner_is_given_one_file(string program, string[] before)
     {
@@ -1813,7 +1933,7 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(["--filter-not-class", "X", "--results-directory", tests.Results, "--list-tests", "json"], answers.Asked[0].Arguments);
         Assert.Equal(["--filter-not-class", "X", "--results-directory", run.Results, "@" + run.Given, "--report-xunit-trx"], run.Command.Arguments);
         Assert.Equal(["--filter-uid", .. listing.Units[0].Tests.Select(test => test.Given)], File.ReadAllLines(run.Given));
-        Assert.Equal(new Dictionary<string, string> { ["TESTINGPLATFORM_EXITCODE_IGNORE"] = "8" }, run.Command.Environment);
+        Assert.Equal(new KeyValuePair<string, string>("TESTINGPLATFORM_EXITCODE_IGNORE", "8"), Assert.Single(run.Command.Environment));
     }
 
     /// <summary>What would break its shards is refused by name before anything is built, on either of its command lines.</summary>

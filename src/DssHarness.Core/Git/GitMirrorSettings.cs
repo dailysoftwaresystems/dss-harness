@@ -1,4 +1,6 @@
 using System.Text;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Git;
 
@@ -23,14 +25,17 @@ internal static class GitMirrorSettings
     /// the repository is kept (its format and every extension, its index), how its files read (letter case, links, modes,
     /// line endings, the sparse checkout) and who writes its commits - each a word, a number or a name, never a program or a
     /// place. No housekeeping is taken: every git over a mirror is kept from it whatever a configuration says
-    /// (<see cref="GitOwnSettings.NoHousekeeping"/>).
+    /// (<see cref="GitOwnSettings.NoHousekeeping"/>). Nor is a setting that guards the git that reads it - the names git
+    /// refuses to write or open as the file systems of Windows and macOS would read them otherwise (<c>core.protectNTFS</c>,
+    /// <c>core.protectHFS</c>): a guard of the tool's git is the person's, from their own configuration or git's default,
+    /// never one the work lowered.
     /// </summary>
     internal static IReadOnlyList<string> Taken { get; } =
     [
         "core.repositoryformatversion", "core.bare", "core.filemode", "core.symlinks", "core.ignorecase",
         "core.precomposeunicode", "core.autocrlf", "core.eol", "core.safecrlf", "core.quotepath", "core.logallrefupdates",
-        "core.sparsecheckout", "core.sparsecheckoutcone", "core.checkstat", "core.trustctime", "core.protecthfs",
-        "core.protectntfs", "extensions.", "index.", "user.name", "user.email",
+        "core.sparsecheckout", "core.sparsecheckoutcone", "core.checkstat", "core.trustctime", "extensions.", "index.",
+        "user.name", "user.email",
     ];
 
     /// <summary>
@@ -80,8 +85,9 @@ internal static class GitMirrorSettings
     /// isolation seals, the person's own, carried whole (<see cref="FileSystem.TreeMirror"/>).
     /// </summary>
     /// <param name="entries">Every key set, in the order git reads them.</param>
+    /// <param name="windows">Whether git runs on Windows, where an address that starts with a drive's name is a path (<see cref="GitTransport.Of"/>).</param>
     /// <param name="carried">The includes among <paramref name="entries"/> carried whole; none where null.</param>
-    internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries, IReadOnlySet<GitConfigEntry>? carried = null)
+    internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries, bool windows, IReadOnlySet<GitConfigEntry>? carried = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
@@ -94,7 +100,7 @@ internal static class GitMirrorSettings
 
         foreach (var entry in all)
         {
-            if (entry is { Section: "remote", Subsection: { } remote } && OfARemote(entry, out var why) && why is not null)
+            if (entry is { Section: "remote", Subsection: { } remote } && OfARemote(entry, windows, out var why) && why is not null)
             {
                 if (!refused.TryGetValue(remote, out var whys))
                 {
@@ -135,7 +141,7 @@ internal static class GitMirrorSettings
                 continue;
             }
 
-            if (!OfARemote(entry, out var why))
+            if (!OfARemote(entry, windows, out var why))
             {
                 continue;
             }
@@ -144,7 +150,7 @@ internal static class GitMirrorSettings
             {
                 if (told.Add(remote))
                 {
-                    notCarried.Add($"remote '{remote}' ({string.Join("; ", whys)})");
+                    notCarried.Add($"remote '{remote}' ({ReportText.Apart(whys)})");
                 }
 
                 continue;
@@ -407,7 +413,7 @@ internal static class GitMirrorSettings
         static bool IsSeparator(char letter) => letter == '/' || letter == Path.DirectorySeparatorChar;
 
         // A name as git for Windows names it, its parts parted by '/'; as it is where '/' is the system's separator.
-        static string Slashed(string name) => name.Replace(Path.DirectorySeparatorChar, '/');
+        static string Slashed(string name) => PathContainment.Forward(name);
 
         bool Same(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
         {
@@ -433,7 +439,7 @@ internal static class GitMirrorSettings
     /// (<see cref="GitTransport.Refused"/>) - a remote's <c>url</c> or <c>pushurl</c>, and a branch's remote or the default
     /// push remote where it is no remote's name but an address, holding a <c>/</c> or a <c>:</c>.
     /// </summary>
-    private static bool OfARemote(GitConfigEntry entry, out string? why)
+    private static bool OfARemote(GitConfigEntry entry, bool windows, out string? why)
     {
         why = null;
         bool address;
@@ -465,7 +471,7 @@ internal static class GitMirrorSettings
         }
         else if (address && (entry.Key is "url" or "pushurl" || value.Contains('/', StringComparison.Ordinal) || value.Contains(':', StringComparison.Ordinal)))
         {
-            why = GitTransport.Refused(value);
+            why = GitTransport.Refused(value, windows);
         }
 
         return true;

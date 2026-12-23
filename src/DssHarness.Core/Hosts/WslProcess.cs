@@ -68,7 +68,7 @@ internal static class WslProcess
                 : Ended(read.StandardOutput, process) is { } ended ? (ended, null)
                 : (false, HostProbes.Failure($"{connection.Host} did not say whether process {id} runs there", read, connection));
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return (false, ex.Message);
         }
@@ -83,7 +83,7 @@ internal static class WslProcess
     /// <param name="process">The process asked about.</param>
     internal static bool? Ended(string said, HostProcess process)
     {
-        var lines = said.Split('\n', 2, StringSplitOptions.TrimEntries);
+        var lines = LineSplitter.LinesOf(said).Select(line => line.Trim()).ToList();
 
         if (lines is not [var boot, { Length: > 0 } status] || !Guid.TryParse(boot, out _))
         {

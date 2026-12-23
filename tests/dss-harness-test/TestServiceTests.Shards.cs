@@ -436,7 +436,7 @@ public sealed partial class TestServiceTests
 
             return await TestServiceTests.Service(factory, Runner, strategies: [strategy]).RunAsync(
                 TestServiceTests.Config(),
-                host is null ? request : request with { HostEnvironment = host },
+                host is null ? request : request with { LegEnvironment = new LegEnvironment(host, []) },
                 TestContext.Current.CancellationToken).ConfigureAwait(false);
         }
     }
@@ -462,10 +462,6 @@ public sealed partial class TestServiceTests
         }
 
         public string Runner => "dotnet test of the test's own";
-
-        public bool RunsPrograms => false;
-
-        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it is asked nothing of names");
 
         public string Reports => "*.xml";
 
@@ -494,7 +490,7 @@ public sealed partial class TestServiceTests
             return [run.With([selection, string.Join(',', chosen.Select(unit => unit.Name)), run.Given])];
         }
 
-        public IEnumerable<string> ListedAs(ReportedTest test) => [test.Full];
+        public IEnumerable<string> ListedAs(ReportedTest test) => [test.Joined];
     }
 
     /// <summary>
@@ -612,6 +608,8 @@ public sealed partial class TestServiceTests
                 => $"<testsuites><testsuite name=\"all\">{string.Concat(tests.Select(test => Fails(test) ? $"<testcase name=\"{test}\"><failure message=\"broke\" /></testcase>" : $"<testcase name=\"{test}\" />"))}</testsuite></testsuites>\n";
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

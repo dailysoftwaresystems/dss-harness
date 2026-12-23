@@ -2,6 +2,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Isolation;
 
@@ -23,13 +25,25 @@ namespace DssHarness.Core.Agents.Isolation;
 /// that is held open with no link on its way. A name that is no UTF-8, which Linux keeps, a listing hands on by its bytes
 /// escaped (<see cref="HeldName.Said"/>), as no text names it, and asks how its file stands by them; a directory so named is
 /// walked into by them; a link so named is followed nowhere.
+/// <para>
+/// A place past which the walk cannot see (<see cref="UntoldPathException"/>) is answered as the whole file system answers
+/// this process for the same place, by the one contract of <see cref="IFileSystem"/>: where that answers what it may not
+/// look at - no file and no directory there, nothing counted in a measure, a link through it no directory in a list - so
+/// does this - a file failure or such a place, taken as one rule (<see cref="KnownCauses.FileFailureOrUntoldPlace"/>) and
+/// answered by one receiver (<see cref="AsTheWholeFileSystemAnswers{T}"/>); where
+/// that raises - what is there itself, where it leads, a list of it - this
+/// raises, naming the place. Where the system may still follow what the walk cannot - a link whose target this
+/// process may not read, or that says what is no path here - the whole file system may answer what is past it; this answers nothing there, never what lies
+/// past a place that may be hidden.
+/// </para>
 /// </remarks>
-/// <param name="whole">The whole file system.</param>
-/// <param name="dosDevice">
-/// What a drive letter's device is linked to (<see cref="SpeltPath.DosDeviceOf"/>), which says whether the letter is another
-/// machine's; the system's own where left out, or what a test stands in for it, as no test maps a drive.
+/// <param name="whole">
+/// The whole file system. What Windows says of where a place is - whether a drive letter is another machine's, and what a
+/// place really opens - is the held isolation's own (<see cref="PhaseIsolation.Enter(Processes.ProcessIsolation, IWindowsPlaces)"/>),
+/// the one every path read while it is held is judged by, its hidden places among them: no other is given here, so the two
+/// can never differ.
 /// </param>
-public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosDevice = null) : IFileSystem
+public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
 {
     private readonly ConditionalWeakTable<HeldIsolation, HiddenPlaces> _hidden = [];
 
@@ -52,6 +66,22 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         => Asked(path, itself: true, one => linkKind ? whole.KindOf(one, linkKind: true) : whole.KindOf(one), reach => linkKind ? OwnKind(reach) : reach.Kind);
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Asked of what the one walk reached, every link followed as far as a hidden place, as it stands itself, read by the
+    /// directory held that it is in (<see cref="HeldReach.Standing"/>): a hidden place answers as nothing there does. Where
+    /// nothing is hidden, the same question of the whole file system.
+    /// </remarks>
+    public bool IsSpecialFile(string path)
+        => Asked(path, itself: false, whole.IsSpecialFile, reach => reach.Standing() is { Regular: false, Directory: false, Link: false });
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Where something is hidden, by the one walk every path is read by while it is (<see cref="PathContainment.EndsAtNothing"/>):
+    /// a hidden place answers as nothing there does. Where nothing is hidden, the same question of the whole file system.
+    /// </remarks>
+    public bool OpensNothing(string path) => Held(path) is null ? whole.OpensNothing(path) : PathContainment.EndsAtNothing(this, path);
+
+    /// <inheritdoc/>
     /// <remarks>Where the walk led, its links followed as far as a hidden place: from there on, as it is spelt.</remarks>
     public string ResolveLinks(string path) => Asked(path, itself: false, whole.ResolveLinks, reach => reach.Path);
 
@@ -61,7 +91,27 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         => Asked(path, itself: false, one => whole.ResolveLinks(one, followed), reach => reach.Path, followed);
 
     /// <inheritdoc/>
+    /// <remarks>Where the walk led, as <see cref="ResolveLinks(string)"/>, its names taken as the system takes a path handed it as it stands.</remarks>
+    public OpenedPath Opened(string spelt, string directory)
+    {
+        if (Held(spelt) is not { } places)
+        {
+            return whole.Opened(spelt, directory);
+        }
+
+        return OpenedPath.Walked(lookingIn =>
+        {
+            using var reach = places.Opened(spelt, directory, lookingIn);
+
+            return reach.Path;
+        });
+    }
+
+    /// <inheritdoc/>
     public void CreateDirectory(string path) => whole.CreateDirectory(path);
+
+    /// <inheritdoc/>
+    public IDisposable MadeOnce(string place) => whole.MadeOnce(place);
 
     /// <inheritdoc/>
     public void DeleteFile(string path) => whole.DeleteFile(path);
@@ -94,7 +144,8 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     public void CopyFile(Stream opened, string destination, bool overwrite = false) => whole.CopyFile(opened, destination, overwrite);
 
     /// <inheritdoc/>
-    public void ReplaceFile(string source, string destination) => whole.ReplaceFile(source, destination);
+    public Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
+        => whole.ReplaceFileAsync(source, destination, cancellationToken);
 
     /// <inheritdoc/>
     public void DeleteDirectory(string path) => whole.DeleteDirectory(path);
@@ -104,12 +155,22 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         => whole.EmptyDirectory(path, keeping, cancellationToken);
 
     /// <inheritdoc/>
-    public void MoveDirectory(string source, string destination) => whole.MoveDirectory(source, destination);
+    public Task MoveDirectoryAsync(string source, string destination, CancellationToken cancellationToken)
+        => whole.MoveDirectoryAsync(source, destination, cancellationToken);
 
     /// <inheritdoc/>
     public bool IsLink(string path) => Asked(path, itself: true, whole.IsLink, reach => reach.Kind == PathKind.Link);
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Walked as every question is (<see cref="HiddenPlaces.Of"/>). Links on the way that lead round to one still being
+    /// followed lead nowhere - the system, following them, opens nothing there either (<see cref="LinkCycleException"/>) - so
+    /// nothing there is hidden: raised only once every place the walk took still stands where it was judged, so a cycle met
+    /// in a directory swapped since is raised as moved, never answered. Every other walk that cannot tell where the path
+    /// leads - a link the walk cannot follow, which the system may still follow, a directory or a root this process may not
+    /// pass or hold, a name the system will not give - is raised as the walk raised it, never answered "not hidden": the
+    /// unsafe answer, which a caller would act on.
+    /// </remarks>
     public bool IsHidden(string path)
     {
         if (Held(path) is not { } places)
@@ -121,10 +182,8 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         {
             return places.Of(path, itself: true).Hidden;
         }
-        catch (IOException)
+        catch (LinkCycleException)
         {
-            // A link on the way to it that leads nowhere, or one the walk cannot follow, which is no hidden place, as the
-            // system may still follow it (LinkWalk.Nowhere): this tells nothing hidden there.
             return false;
         }
     }
@@ -153,28 +212,36 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
             return whole.DirectorySize(path);
         }
 
-        var total = 0L;
-
-        try
-        {
-            if (DirectoryAt(places, path) is not { } reach)
-            {
-                return 0;
-            }
-
-            // What cannot be read counts as nothing, as the whole file system counts it: a directory in it, a file in it, and
-            // the directory itself.
-            foreach (var met in Below(places, reach, path, recursive: true, hidden: null, CancellationToken.None))
-            {
-                if (met.Step.Kind == HeldWalkKind.Met && met.Directory == false)
-                {
-                    total += Told(() => Standing(met.Step)?.Length ?? 0);
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        // The one rule of a reader that lists a directory it was told of, as the whole file system measures by it: none there,
+        // nothing; a look that failed, listed, so what kept it is raised.
+        if (!this.IsDirectoryOrUnlooked(path))
         {
             return 0;
+        }
+
+        var total = 0L;
+        var reach = places.Reach(path, itself: false);
+
+        if (reach.Hidden || reach.Kind != PathKind.Directory)
+        {
+            reach.Dispose();
+            return 0;
+        }
+
+        if (reach.Directory is null)
+        {
+            reach.Dispose();
+            throw new UnauthorizedAccessException($"Access to the path '{path}' is denied.");
+        }
+
+        // As the whole file system measures it: the look at the directory and its listing raised where they fail, never a size
+        // of nothing; what cannot be read below it - a directory in it, a file in it - counts as nothing.
+        foreach (var met in Below(places, reach, path, recursive: true, hidden: null, CancellationToken.None))
+        {
+            if (met.Step.Kind == HeldWalkKind.Met && met.Directory == false)
+            {
+                total += Told(() => Standing(met.Step)?.Length ?? 0);
+            }
         }
 
         return total;
@@ -185,9 +252,9 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
             {
                 return length();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
             {
-                return 0;
+                return AsTheWholeFileSystemAnswers(ex, 0L);
             }
         }
     }
@@ -236,7 +303,9 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     /// <inheritdoc/>
     /// <remarks>
     /// The directory, then every entry below it, each asked of by its handle's directory as a deletion opens it; none in a
-    /// hidden place.
+    /// hidden place. A way that cannot be walked raises, an <see cref="IOException"/> and an
+    /// <see cref="UnauthorizedAccessException"/> alike, as the contract does - never answered as nothing held, which would
+    /// let a deletion go on to stop part-way: its caller says the place could not be looked through instead.
     /// </remarks>
     public IReadOnlyList<HeldEntry> FindHeld(string path, CancellationToken cancellationToken = default)
     {
@@ -245,18 +314,7 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
             return whole.FindHeld(path, cancellationToken);
         }
 
-        HeldReach? reach;
-
-        try
-        {
-            reach = DirectoryAt(places, path);
-        }
-        catch (IOException)
-        {
-            return [];
-        }
-
-        if (reach is null)
+        if (DirectoryAt(places, path) is not { } reach)
         {
             return [];
         }
@@ -305,7 +363,9 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     /// <inheritdoc/>
     /// <remarks>
     /// Opened by the directory the walk holds it in, as itself - a link put in its place since refused, and anything but a
-    /// regular file refused before a byte is read - and held to what is hidden by the name the system gives what it opened.
+    /// regular file refused before a byte is read - before the walk answers, so the pass that checks every place the walk
+    /// took checks the file opened too (<see cref="HiddenPlaces.Read"/>): one moved, or swapped for another, while the walk
+    /// judged it is raised, never read. No name the system gives what was opened is asked: the pass is the one check.
     /// </remarks>
     public Stream OpenRead(string path)
     {
@@ -314,38 +374,30 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
             return whole.OpenRead(path);
         }
 
-        Stream opened;
+        using var reach = places.Read(path);
 
-        using (var reach = places.Reach(path, itself: false))
+        return reach switch
         {
-            opened = reach switch
-            {
-                { Hidden: true } or { Kind: PathKind.None } => throw NoFile(path),
-                { Kind: PathKind.Directory } => throw new UnauthorizedAccessException($"Access to the path '{path}' is denied."),
-                { Parent: { } parent, Name: { } name } => parent.OpenRead(name),
-                _ => throw NoFile(path),
-            };
-        }
-
-        try
-        {
-            return places.Holding(whole.FinalPathOf(opened)) is null ? opened : throw NoFile(path);
-        }
-        catch
-        {
-            opened.Dispose();
-            throw;
-        }
+            { Opened: { } opened } => opened,
+            { Hidden: false, Kind: PathKind.Directory } => throw new UnauthorizedAccessException($"Access to the path '{path}' is denied."),
+            _ => throw NoFile(path),
+        };
     }
 
     /// <inheritdoc/>
     public string FinalPathOf(Stream opened) => whole.FinalPathOf(opened);
 
     /// <inheritdoc/>
-    /// <remarks>The name the system gives what the walk holds, told only where that is no hidden place.</remarks>
+    /// <remarks>
+    /// The name the system gives what the walk holds, told only where that is no hidden place. A path that is no whole one is
+    /// refused before anything is walked, held or not, as the whole file system refuses it (<see cref="OpenedFiles.Whole"/>):
+    /// the walk would read it against whatever directory is current.
+    /// </remarks>
     public string FinalPathAt(string path)
     {
-        if (Held(path) is not { } places)
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        if (Held(OpenedFiles.Whole(path)) is not { } places)
         {
             return whole.FinalPathAt(path);
         }
@@ -364,10 +416,50 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The whole file system's answer where the path is in no place the isolation holds; in one, the name the system gives
+    /// what the walk holds there (<see cref="FinalPathAt"/>), and none where nothing is there or it is hidden, as the
+    /// system opens nothing there for a process the isolation holds.
+    /// </remarks>
+    public string? OpensAt(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        if (Held(OpenedFiles.Whole(path)) is null)
+        {
+            return whole.OpensAt(path);
+        }
+
+        try
+        {
+            return FinalPathAt(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc/>
     public HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => whole.Hold(anchor, directory, make, asked);
 
     /// <inheritdoc/>
     public IAppendFile OpenForAppend(string path) => whole.OpenForAppend(path);
+
+    /// <inheritdoc/>
+    public IAppendFile OpenExistingForAppend(string path) => whole.OpenExistingForAppend(path);
+
+    /// <inheritdoc/>
+    public Stream OpenToWrite(string path) => whole.OpenToWrite(path);
+
+    /// <inheritdoc/>
+    public FileMade CreateNew(string path, byte[] contents, string making, byte[]? held = null) => whole.CreateNew(path, contents, making, held);
+
+    /// <inheritdoc/>
+    public UnheldRemoval RemoveUnheld(string path, Func<byte[], bool> itIs) => whole.RemoveUnheld(path, itIs);
+
+    /// <inheritdoc/>
+    public string FileSystemIdOf(string path) => whole.FileSystemIdOf(path);
 
     /// <inheritdoc/>
     public DateTime LastWriteTimeUtc(string path)
@@ -398,7 +490,18 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         => whole.WriteAllBytesAtomicAsync(path, contents, cancellationToken);
 
     /// <inheritdoc/>
-    public void WriteAtomic(string path, Action<Stream> write) => whole.WriteAtomic(path, write);
+    public void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken) => whole.WriteAtomic(path, write, cancellationToken);
+
+    /// <inheritdoc/>
+    public void WriteAtomicIntoExisting(string path, Action<Stream> write, CancellationToken cancellationToken)
+        => whole.WriteAtomicIntoExisting(path, write, cancellationToken);
+
+    /// <inheritdoc/>
+    public bool WriteAtomicOver(string path, Action<Stream> write, Func<bool> stands, CancellationToken cancellationToken)
+        => whole.WriteAtomicOver(path, write, stands, cancellationToken);
+
+    /// <inheritdoc/>
+    public void PutOnDisk(Stream written) => whole.PutOnDisk(written);
 
     /// <inheritdoc/>
     public void ProtectSecretFile(string path) => whole.ProtectSecretFile(path);
@@ -414,7 +517,7 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     {
         var profile = held.Isolation.Profile;
 
-        return new HiddenPlaces(whole, profile.Hidden, [.. profile.Writes.Select(write => write.Path), .. profile.Reads], dosDevice);
+        return new HiddenPlaces(whole, held.Windows, profile.Hidden, [.. profile.Writes.Select(write => write.Path), .. profile.Reads]);
     }
 
     /// <summary>
@@ -445,16 +548,19 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         var standing => HeldStanding.KindOf(standing),
     };
 
-    /// <summary>Whether what <paramref name="path"/> leads to is what <paramref name="what"/> asks: nothing is where it cannot be told.</summary>
+    /// <summary>
+    /// Whether what <paramref name="path"/> leads to is what <paramref name="what"/> asks: nothing is where it cannot be
+    /// told, past a place the walk could not see past too, as the whole file system finds nothing where it may not look.
+    /// </summary>
     private bool Is(string path, Func<string, bool> unheld, Func<HeldReach, bool> what)
     {
         try
         {
             return Asked(path, itself: false, unheld, what);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            return false;
+            return AsTheWholeFileSystemAnswers(ex, false);
         }
     }
 
@@ -639,8 +745,9 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     /// <summary>
     /// Whether the entry a walk met is a directory, as the whole file system lists it: a link by what its own listing says of
     /// it, as Windows' does, and else by where it leads, walked - and one that leads to a hidden place, which would say what
-    /// is there, or that the walk will not follow elsewhere, is neither, and so in no list. A link that cannot be followed is no directory, as the runtime takes one; so is
-    /// a link whose name is no UTF-8 (<see cref="HeldName.Bytes"/>), by which no walk goes.
+    /// is there, or that the walk will not follow elsewhere, is neither, and so in no list. A link that cannot be followed -
+    /// past a place the walk could not see past too - is no directory, as the runtime takes one; so is a link whose name is
+    /// no UTF-8 (<see cref="HeldName.Bytes"/>), by which no walk goes.
     /// </summary>
     private static bool? IsDirectory(HiddenPlaces places, HeldWalkStep step, string named)
     {
@@ -665,11 +772,22 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
 
             return led.Hidden ? null : led.Kind == PathKind.Directory;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            return false;
+            return AsTheWholeFileSystemAnswers(ex, false);
         }
     }
+
+    /// <summary>
+    /// What a question the whole file system answers rather than raises comes to where the walk met what this process may
+    /// not look at - a file failure, or a place it could not see past (<paramref name="unseen"/>): <paramref name="nothing"/>,
+    /// no file and no directory there and nothing counted, as <see cref="IFileSystem"/>'s one contract has every file system
+    /// answer it. The one receiver of such a place in this file system's answers: it is answered here, never raised, and
+    /// nothing past it is told.
+    /// </summary>
+    /// <param name="unseen">What the walk met.</param>
+    /// <param name="nothing">The answer that finds nothing there.</param>
+    private static T AsTheWholeFileSystemAnswers<T>(Exception unseen, T nothing) => nothing;
 
     /// <summary>How the entry a walk met stands itself: as its listing says, or asked of the directory it is in, by the name the listing gave it (<see cref="HeldDirectory.StandingOf(HeldName)"/>); null where it is gone.</summary>
     private static HeldStanding? Standing(HeldWalkStep step) => step.Entry.Standing ?? step.Directory.StandingOf(step.Entry);

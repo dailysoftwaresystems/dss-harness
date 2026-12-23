@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -11,17 +13,25 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// (<see cref="JsonStateFile"/>) - a member no record declares, a member written twice, a null where a value is needed and
 /// a member that needs a value left out are each refused - with the three things an earlier release's definition holds
 /// that this build's own never does read as what that release meant by them. A member that may be null and is left out
-/// reads as null: an earlier release left out every null - before this build wrote each such member null or not - and
-/// had none of the members added since, each of which says what null means as the release before it did. A member
+/// reads as null, as it does of every state file (<see cref="JsonStateFile"/>): an earlier release left out every null -
+/// before this build wrote each such member null or not - and had none of the members added since, each of which says
+/// what null means as the release before it did. A member
 /// this build retired (<see cref="Retired"/>) is read in the shape it was written in and ignored: never applied, never
 /// written back, so nothing read of the run's definition - its steps, its advisor, the digest a resume compares
 /// (<see cref="FlowResume.RefuseAChangedDefinition"/>) - carries it. A new definition naming a retired key is refused by
 /// its reader, naming what replaced it (<see cref="WorkflowFileParser.RetiredAdvisorKey"/>,
 /// <see cref="WorkflowFileParser.RetiredGraphKey"/>). A value this build retired from a list a member holds
 /// (<see cref="RetiredValues"/>) is dropped from it as it is read, as a retired member is, the rest of the list kept; a new
-/// definition naming one is refused by its reader too. And a member this build reshaped (<see cref="Reshaped"/>) is read in
+/// definition naming one is refused by its reader too. A member an earlier build made of others the definition holds
+/// (<see cref="Derived"/>) is read in its shape and ignored unsaid. And a member this build reshaped (<see cref="Reshaped"/>) is read in
 /// the shape that release wrote it in, as what this build's parser makes of the same words - so the definition says what
 /// the unchanged entry does, digest for digest, and is written back in this build's shape alone.
+/// <para>
+/// This build writes the definition step by step (<see cref="FrozenSteps"/>): every step an entry of its own beside where
+/// its parent stands, so the file grows with the steps alone however deep they nest, and is read at one depth. A release
+/// up to 0.7.2 wrote each step inside its parent; such a file is told by its top members, which never hold this build's
+/// <c>definition</c>, and read as it was written, on a stack that holds as many levels as it nests.
+/// </para>
 /// <para>
 /// The one owner of what an earlier release kept: each retired member that says something and each retired value dropped
 /// is said where a session reads the definition to go on with (<see cref="Read"/>), in the one sentence
@@ -46,6 +56,22 @@ public static class FrozenDefinition
 
         // codebaseGraph.maxFileBytes: every file the graph claims is read whole now, whatever its size.
         (typeof(FlowCodebaseGraph), "maxFileBytes", typeof(int?), "the codebase graph", WorkflowFileParser.RetiredGraphKey("maxFileBytes")!),
+    ];
+
+    /// <summary>
+    /// Every member an earlier build wrote of a definition that it made of others the definition holds, which this build
+    /// never writes: the record that held it, its name as the file spells it, and the shape that build wrote it in, which it
+    /// is still held to as it is read. Each is read and ignored, never said - it said nothing the members it was made of do
+    /// not, and they are read - so a definition that held one reads as the same one held without it, and nothing read of
+    /// the run's definition, the digest a resume compares among it (<see cref="FlowResume.RefuseAChangedDefinition"/>),
+    /// carries it.
+    /// </summary>
+    public static IReadOnlyList<(Type Record, string Member, Type Shape)> Derived { get; } =
+    [
+        // The inputs and the params by name: made of the inputs and the params, written by every release up to 0.7.2 and
+        // by each build after it until they were written no more (WorkflowDefinition.InputsByName, ParamsByName).
+        (typeof(WorkflowDefinition), "inputsByName", typeof(IReadOnlyDictionary<string, FlowInput>)),
+        (typeof(WorkflowDefinition), "paramsByName", typeof(IReadOnlyDictionary<string, FlowParam>)),
     ];
 
     /// <summary>
@@ -79,13 +105,14 @@ public static class FrozenDefinition
     ];
 
     /// <summary>
-    /// The options <c>definition.json</c> is read with: the state files' own (<see cref="JsonStateFile.Options"/>), with
-    /// what an earlier release's definition holds read as that release meant it. Never written with: this build writes
-    /// its definitions as every state file is written.
+    /// The options <c>definition.json</c> is read with: the state files' own (<see cref="JsonStateFile.Options"/>), their
+    /// reading of every record kept - a list's null item refused (<see cref="Configuration.NonNullLists"/>), a member that
+    /// may be null read as null where it is left out - with what an earlier release's definition holds read as that release
+    /// meant it. Never written with: this build writes its definitions as every state file is written.
     /// </summary>
     public static JsonSerializerOptions ReadOptions { get; } = new(JsonStateFile.Options)
     {
-        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { AsAnEarlierReleaseFroze } },
+        TypeInfoResolver = JsonStateFile.Options.TypeInfoResolver!.WithAddedModifier(AsAnEarlierReleaseFroze),
     };
 
     /// <summary>What the read under way says each retired member and value it drops to; null where it says nothing.</summary>
@@ -103,18 +130,95 @@ public static class FrozenDefinition
     /// <exception cref="JsonException">It does not read as a definition.</exception>
     public static WorkflowDefinition? Read(IFileSystem fileSystem, string path, Action<string>? said = null)
     {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
         var outer = Ambient.Value;
         Ambient.Value = said is null ? null : new Saying(said);
 
         try
         {
-            return JsonStateFile.Read<WorkflowDefinition>(fileSystem, path, ReadOptions);
+            // Read as every state file is read, from the disk a little at a time, on a stack that holds as many levels as
+            // the file nests - counted first, from the disk too, so the file is never held whole - in the form it was
+            // written in: this build's step by step, an earlier release's each step inside its parent.
+            var shape = ShapeOf(fileSystem, path);
+
+            return DeepCalls.RunSized(
+                shape.Levels,
+                FrameBytes,
+                () => shape.StepByStep
+                    ? JsonStateFile.Read<FrozenSteps>(fileSystem, path, ReadOptions)?.Whole()
+                    : JsonStateFile.Read<WorkflowDefinition>(fileSystem, path, ReadOptions));
         }
         finally
         {
             Ambient.Value = outer;
         }
     }
+
+    /// <summary>
+    /// The most stack one level of a definition's JSON takes as the serializer reads it: the serializer goes one call per
+    /// level of a typed shape, unguarded (<see cref="Json.JsonDepth"/>), and a definition an earlier release wrote nests a
+    /// level for each of its steps' - steps nest as deep as they are written - so a definition is read on a stack that holds
+    /// its levels (<see cref="DeepCalls.RunSized"/>).
+    /// </summary>
+    /// <remarks>
+    /// Measured on .NET 10, x64, of a chain of groups 4,000 deep - two levels of its JSON a group, its object and its steps'
+    /// list - by the stack each writing and reading had taken where it stood deepest: writing to a stream, to a text or to
+    /// bytes 472 bytes a level at most; reading with the options a frozen definition is read with, from a stream as it is
+    /// read 745 and from bytes 960; with the serializer compiled by the runtime rather than run as it ships precompiled, no
+    /// more. 2048 bytes is more than twice the most measured: the margin for a level of another record - a use, a recovery
+    /// - other processors, other compilations of the runtime's and later versions of the serializer.
+    /// </remarks>
+    internal const int FrameBytes = 2048;
+
+    /// <summary>
+    /// Writes <paramref name="definition"/> to <paramref name="path"/> step by step (<see cref="FrozenSteps"/>), as every
+    /// state file is written (<see cref="JsonStateFile.Write"/>): the one writing of a run's <c>definition.json</c>. Each
+    /// step is written at one depth, so the serializer goes as deep for a step nested however deep as for one at the top.
+    /// </summary>
+    /// <param name="fileSystem">The file system it is written through.</param>
+    /// <param name="path">The run's <c>definition.json</c>.</param>
+    /// <param name="definition">The definition, as the run began with it.</param>
+    /// <param name="cancellationToken">The stop of the work it is written for.</param>
+    public static void Write(IFileSystem fileSystem, string path, WorkflowDefinition definition, CancellationToken cancellationToken)
+        => JsonStateFile.Write(fileSystem, path, FrozenSteps.Of(definition), cancellationToken);
+
+    /// <summary>
+    /// How many levels the JSON of the file at <paramref name="path"/> nests to, and whether it is written step by step -
+    /// its top object holding this build's <c>definition</c>, which a definition an earlier release wrote never holds - read
+    /// once from the disk a token at a time, its nesting kept on the heap (<see cref="JsonTokens"/>), by the rules the
+    /// serializer reads it by - a byte order mark passed over, nothing more. Where the text is no JSON the count stops there:
+    /// the serializer, which reads it next, says what is wrong in its own words, never this count.
+    /// </summary>
+    /// <param name="fileSystem">The file system it is read through.</param>
+    /// <param name="path">The run's <c>definition.json</c>.</param>
+    private static (long Levels, bool StepByStep) ShapeOf(IFileSystem fileSystem, string path)
+    {
+        using var stream = fileSystem.OpenRead(path);
+        var tokens = new JsonTokens(stream);
+        var deepest = 0L;
+        var stepByStep = false;
+
+        try
+        {
+            while (tokens.Read())
+            {
+                // One step of the count: each token is read once.
+                Work.Step();
+                deepest = Math.Max(deepest, tokens.CurrentDepth + 1L);
+                stepByStep |= tokens is { CurrentDepth: 1, TokenType: JsonTokenType.PropertyName } && string.Equals(tokens.GetString(), DefinitionMember, StringComparison.Ordinal);
+            }
+        }
+        catch (JsonException)
+        {
+            // No JSON past here: the serializer says so as it reads it.
+        }
+
+        return (deepest, stepByStep);
+    }
+
+    /// <summary>The member of this build's <c>definition.json</c> that holds the definition without its steps (<see cref="FrozenSteps.Definition"/>).</summary>
+    private const string DefinitionMember = "definition";
 
     /// <summary>
     /// The one sentence a setting an earlier release kept, which this build retired, is said with as it is dropped - from
@@ -128,10 +232,11 @@ public static class FrozenDefinition
         => $"{where} holds {what}, which this build no longer reads: {why}; it is dropped, and the run goes on without it";
 
     /// <summary>
-    /// A record of the definition as an earlier release's frozen definition is read: each member that may be null no
-    /// longer needed, each member retired from it read and ignored, each list's retired values dropped, and each member
-    /// reshaped read in either shape - what is dropped said where the read says it (<see cref="Ambient"/>): a retired
-    /// member where it holds something, and a retired value as the record that holds it ends, named by it.
+    /// A record of the definition as an earlier release's frozen definition is read, over the state files' own reading of it
+    /// (a member that may be null read as null where it is left out): each member retired from it read and ignored, each
+    /// list's retired values dropped, and each member reshaped read in either shape - what is dropped said where the read
+    /// says it (<see cref="Ambient"/>): a retired member where it holds something, and a retired value as the record that
+    /// holds it ends, named by it.
     /// </summary>
     /// <param name="record">What the serializer knows of one record.</param>
     private static void AsAnEarlierReleaseFroze(JsonTypeInfo record)
@@ -139,11 +244,6 @@ public static class FrozenDefinition
         if (record.Kind != JsonTypeInfoKind.Object)
         {
             return;
-        }
-
-        foreach (var member in record.Properties.Where(member => member.IsRequired && member.IsSetNullable))
-        {
-            member.IsRequired = false;
         }
 
         foreach (var (_, name, shape, where, why) in Retired.Where(retired => retired.Record == record.Type))
@@ -160,6 +260,17 @@ public static class FrozenDefinition
                     Ambient.Value?.Said(Dropped($"{where} of the run's definition", $"the key '{name}'", why));
                 }
             };
+            record.Properties.Add(read);
+        }
+
+        foreach (var (_, name, shape) in Derived.Where(derived => derived.Record == record.Type))
+        {
+            // This build's member, never written, is out of the contract (Configuration.IgnoredMembers): its reading stands alone.
+            var read = record.CreateJsonPropertyInfo(shape, name);
+
+            // Read whole, in its shape, and dropped unsaid: nothing gets it, so nothing writes it again.
+            read.Get = null;
+            read.Set = static (_, _) => { };
             record.Properties.Add(read);
         }
 

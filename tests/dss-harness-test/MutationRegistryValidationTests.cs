@@ -5,6 +5,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
 
 namespace DssHarness.Tests;
@@ -489,9 +490,9 @@ public sealed class MutationRegistryValidationTests
 
     /// <summary>
     /// A text directory the tree does not hold is one once a command writes a file directly into it - and only directly:
-    /// what lies below it is not listed, as in a tree. One that is there and could not be listed stays so, whatever is
-    /// written, since what else it holds cannot be told. And a file a sync withholds that the command removes is
-    /// withheld no longer: it is not there to be.
+    /// what lies below it is not listed, as in a tree. One that is there and could not be listed raises, whatever is
+    /// written, since what else it holds cannot be told: a file failure the harness met (16), naming it, as the tree's own
+    /// listing raises it. And a file a sync withholds that the command removes is withheld no longer: it is not there to be.
     /// </summary>
     [Fact]
     public async Task ATextDirectory_IsListedAsTheCommandLeavesIt()
@@ -519,7 +520,7 @@ public sealed class MutationRegistryValidationTests
 
         Assert.Equal("mutations/later", made.Directory);
         Assert.Equal(["a.before"], made.Files);
-        Assert.Equal((0, null), (made.Withheld, made.Unlisted));
+        Assert.Equal(0, made.Withheld);
 
         Assert.Equal(1, tree.List("mutations/texts")!.Withheld);
 
@@ -534,10 +535,33 @@ public sealed class MutationRegistryValidationTests
         Assert.Equal(0, emptied.Withheld);
 
         var unlisted = await TreeRegistryFiles.OfAsync(Withholding(), new CannotListFiles(harness.FileSystem, temp.Combine("mutations", "texts")), context, token);
-        var over = new OverlaidRegistryFiles(unlisted, new Dictionary<string, Func<CancellationToken, Task<byte[]>>?> { ["mutations/texts/floor.diag"] = Holding("f") }).List("mutations/texts")!;
+        var over = new OverlaidRegistryFiles(unlisted, new Dictionary<string, Func<CancellationToken, Task<byte[]>>?> { ["mutations/texts/floor.diag"] = Holding("f") });
 
-        Assert.Null(over.Files);
-        Assert.Equal("the disk would not say.", over.Unlisted);
+        foreach (var listing in (IRegistryFiles[])[unlisted, over])
+        {
+            var raised = Assert.Throws<HarnessException>(() => listing.List("mutations/texts"));
+
+            Assert.Equal(
+                (HarnessExit.FileFailed, "the text directory 'mutations/texts' could not be listed, so whether every text in it is cited cannot be read: the disk would not say."),
+                (raised.ExitCode, raised.Message));
+        }
+
+        // One the disk would not let be looked at is never taken for none, which the registry would be told to name again.
+        var unlooked = await TreeRegistryFiles.OfAsync(Withholding(), new UnlookedAt(harness.FileSystem, temp.Combine("mutations", "texts")), context, token);
+        var blind = Assert.Throws<HarnessException>(() => unlooked.List("mutations/texts"));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"the text directory 'mutations/texts' could not be looked at, so whether every text in it is cited cannot be read: {UnlookedAt.Why}."),
+            (blind.ExitCode, blind.Message));
+
+        // A link there is told by where it leads: one to a place the disk would not let be looked at is never taken for a
+        // link to nothing, which the registry would be told is no directory.
+        var linked = await TreeRegistryFiles.OfAsync(Withholding(), new LinkToUnlooked(harness.FileSystem, temp.Combine("mutations", "texts")), context, token);
+        var unfollowed = Assert.Throws<HarnessException>(() => linked.List("mutations/texts"));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"the text directory 'mutations/texts' could not be looked at, so whether every text in it is cited cannot be read: {LinkToUnlooked.Why}."),
+            (unfollowed.ExitCode, unfollowed.Message));
     }
 
     /// <summary>

@@ -81,6 +81,9 @@ public static class PhaseDigest
 
         var gathering = new ResultDigest.Gathering();
         var filed = files?.Invoke(gathering) ?? false;
+
+        // What a results file gave is in no line of the log, whatever the log says of the same tests: its stack, its message.
+        gathering.GatheredBeyondTheLog();
         PhaseFindings? log;
 
         try

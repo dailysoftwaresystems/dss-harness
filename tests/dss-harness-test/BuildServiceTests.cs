@@ -6,6 +6,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -87,7 +88,103 @@ public sealed partial class BuildServiceTests
 
         Assert.Equal(LegVerdict.Unwitnessed, result.Verdict.Verdict);
         Assert.Equal(LegExit.Unwitnessed, Verdicts.ExitCodeFor(result.Verdict.Verdict));
-        Assert.Contains("declares no buildOutputs", result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.Equal(
+            "project 'app' declares no buildOutputs, and MSBuild said nothing of what it makes, so nothing established that this build produced "
+            + "anything; a zero exit code is not that evidence. Declare a file it makes, by its path in the build directory, in that project's "
+            + "entry of config.json: \"buildOutputs\": [\"bin/app\"]",
+            result.Verdict.Detail);
+        Assert.Equal(BuildLacks.Undeclared, result.Line("here", emulated: false, TimeSpan.Zero).Lacks);
+    }
+
+    /// <summary>
+    /// A CMake build whose project declares nothing is held to the files CMake names for what it makes: passed where each is
+    /// there, unwitnessed naming the one that is not, and unwitnessed with why where the build makes none - and one whose
+    /// project declares its own is held to those alone, whatever CMake names.
+    /// </summary>
+    [Theory]
+    [InlineData("there", LegVerdict.Passed, "")]
+    [InlineData("missing", LegVerdict.Unwitnessed, "the build exited 0 and 1 of the 1 file(s) CMake names for what it builds are not there: ")]
+    [InlineData("none", LegVerdict.Unwitnessed, "project 'app' declares no buildOutputs, and no target it builds makes a program or a library, by what CMake says of each, so nothing established ")]
+    [InlineData("declared", LegVerdict.Passed, "")]
+    public async Task ACMakeBuildThatDeclaresNoOutputs_IsHeldToTheFilesCMakeNames(string which, LegVerdict verdict, string said)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var named = which is "missing" or "declared" ? "bin/other" : App;
+        var declares = which == "declared";
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = ".", BuildOutputs = declares ? tracked.Project.BuildOutputs : [] } };
+        var phases = new ConfiguringRunner("GNU", "13.2.0")
+        {
+            Reads = [],
+            Target = which == "none" ? "{}" : $$"""{ "nameOnDisk": "{{named[4..]}}", "artifacts": [ { "path": "{{named}}" } ] }""",
+            Configuring = () => temp.WriteFile(
+                Path.GetRelativePath(temp.Path, Path.Combine(tracked.BuildDirectory, "build.ninja")),
+                $"rule link\n  command = link\nbuild {named}: link app.o\nbuild all: phony {named}\n"),
+        };
+
+        var dependencies = new RecordingRunner("app.o: #deps 1, deps mtime 1 (VALID)\n    app.h\n");
+        var result = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, dependencies: dependencies, phases: phases));
+
+        Assert.Equal(verdict, result.Verdict.Verdict);
+        Assert.StartsWith(said, result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.Equal(which == "there" ? [App] : [], result.Witnessed);
+        Assert.Equal(which switch { "missing" => BuildLacks.Missing, "none" => BuildLacks.Undeclared, _ => null }, result.Verdict.Lacks);
+
+        if (which == "missing")
+        {
+            Assert.EndsWith(Path.Combine(tracked.BuildDirectory, named).Replace('/', Path.DirectorySeparatorChar), result.Verdict.Detail.Replace('/', Path.DirectorySeparatorChar), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A Dart build whose project declares nothing is held to the file its own command names, and a .NET build to the assembly
+    /// the SDK said each of its projects put in place, whatever their files, frameworks and configurations are called: passed
+    /// where each is there, unwitnessed naming the one that is not - and, where no project put one in place, undeclared.
+    /// </summary>
+    [Theory]
+    [InlineData("dart", "there", LegVerdict.Passed, "witnessed by 1 file(s) dart compile's own command names for what it builds")]
+    [InlineData("dart", "missing", LegVerdict.Unwitnessed, "the build exited 0 and 1 of the 1 file(s) dart compile's own command names for what it builds are not there: ")]
+    [InlineData("dotnet", "there", LegVerdict.Passed, "witnessed by 2 file(s) MSBuild names for what it builds")]
+    [InlineData("dotnet", "missing", LegVerdict.Unwitnessed, "the build exited 0 and 1 of the 2 file(s) MSBuild names for what it builds are not there: ")]
+    [InlineData("dotnet", "none", LegVerdict.Unwitnessed, "project 'app' declares no buildOutputs, and no project of it put an assembly in place, by what MSBuild says of each, so nothing established ")]
+    public async Task ABuildThatDeclaresNoOutputs_IsHeldToWhatItsOwnToolSaysItMakes(string type, string which, LegVerdict verdict, string said)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = type, Path = type == "dart" ? "." : "App.slnx" } };
+        string[] files = type == "dart" ? ["out"] : ["bin/App/debug_net10.0/App.dll", "bin/Lib/debug/Other.dll"];
+        var runner = new Seeing(started =>
+        {
+            foreach (var (file, at) in files.Select((file, at) => (Path.GetFullPath(Path.Combine(request.BuildDirectory, file)), at)))
+            {
+                if (which == "there" || (which == "missing" && at > 0))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllText(file, "built");
+                }
+
+                if (type == "dotnet")
+                {
+                    MSBuildWords.Say(
+                        MSBuildWords.In(request.BuildDirectory, started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal))),
+                        temp.Combine("src", $"P{at}", $"P{at}.csproj"),
+                        file,
+                        calibration: string.Empty,
+                        shown: string.Empty,
+                        hooks: string.Empty,
+                        built: "||",
+                        main: which == "none" ? string.Empty : file);
+                }
+            }
+        });
+
+        var result = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner, leaves: []));
+
+        Assert.Equal(verdict, result.Verdict.Verdict);
+        Assert.StartsWith(said, verdict == LegVerdict.Passed ? result.WitnessedSaid : result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.Equal(which switch { "missing" => BuildLacks.Missing, "none" => BuildLacks.Undeclared, _ => null }, result.Verdict.Lacks);
     }
 
     /// <summary>
@@ -103,9 +200,15 @@ public sealed partial class BuildServiceTests
         var (_, factory) = await TrackedWithFactoryAsync(temp, cancellationToken);
         var service = Service(factory, exitCode: 1, phases: new Printing(1, "src/main.cpp(5): error C2065: 'x': undeclared identifier\n"));
 
+        var phases = new PhasesAsked();
+        using var watching = PhaseWatch.Enter(phases);
         var result = await service.BuildAsync(Config(), Request(temp, [App]), cancellationToken);
 
         Assert.NotEqual(LegVerdict.Passed, result.Verdict.Verdict);
+
+        // Each phase says the parsers its log is read by, for whoever reads it as it runs.
+        Assert.NotEmpty(phases.Begun);
+        Assert.All(phases.Begun, phase => Assert.Contains("msbuild", phase.Reads!.Select(parser => parser.Name)));
 
         var first = result.Digest!.First!;
 
@@ -477,6 +580,25 @@ public sealed partial class BuildServiceTests
         Assert.Contains("bin/app.dll", result.Verdict.Detail, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A declared output that is there and cannot be looked at is not one the build did not produce: the build ends in the
+    /// failure the look met, a file failure of the harness's (16), never unwitnessed. Red where the look that failed is read
+    /// as no file there.
+    /// </summary>
+    [Fact]
+    public async Task AnOutputThatCannotBeLookedAt_IsNeverSaidNotToBeProduced()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var output = Path.Combine(request.Variant.DirectoryUnder(temp.Path), "bin", "app");
+
+        var raised = await Assert.ThrowsAsync<UnauthorizedAccessException>(
+            () => Service(factory, exitCode: 0, fileSystem: new UnlookedAt(factory.FileSystem, output, () => File.Exists(output))).BuildAsync(Config(), request, token));
+
+        Assert.Equal((HarnessExit.FileFailed, $"{UnlookedAt.Why}."), (KnownCauses.Meaning(raised).ExitCode, raised.Message));
+    }
+
     [Fact]
     public async Task ABuildThatProducedWhatItDeclared_Passes()
     {
@@ -622,8 +744,7 @@ public sealed partial class BuildServiceTests
                 config,
                 request with
                 {
-                    HostEnvironment = new Dictionary<string, string>(declared) { ["PATH"] = path },
-                    HostDeclares = declared,
+                    LegEnvironment = new LegEnvironment(declared, new Dictionary<string, string> { ["PATH"] = path }),
                     DeveloperEnvironment = developer,
                 },
                 token);
@@ -651,10 +772,10 @@ public sealed partial class BuildServiceTests
             await ExpectAsync("what its arguments choose");
 
             Set(project.Env, "Flavor", value);
-            await ExpectAsync($"the variable '{ProcessRunner.NameOf("Flavor")}'");
+            await ExpectAsync($"the variable '{EnvironmentVariables.NameOn(new HostPlatform().Current, "Flavor")}'");
 
             Set(declared, "Region", value);
-            await ExpectAsync($"the variable '{ProcessRunner.NameOf("Region")}'");
+            await ExpectAsync($"the variable '{EnvironmentVariables.NameOn(new HostPlatform().Current, "Region")}'");
 
             developer = value is null ? null : new DeveloperEnvironmentFact("vs", "D:/VS", "17.1", value, "amd64");
             await ExpectAsync("its developer environment");
@@ -665,7 +786,7 @@ public sealed partial class BuildServiceTests
             Assert.DoesNotContain("secret", await File.ReadAllTextAsync(RecordOf(request, temp), token), StringComparison.Ordinal);
         }
 
-        static void Set(Dictionary<string, string> among, string name, string? value)
+        static void Set(IDictionary<string, string> among, string name, string? value)
         {
             if (value is null)
             {
@@ -720,11 +841,12 @@ public sealed partial class BuildServiceTests
     /// <summary>
     /// A build starts from clean where a variable that a file of its tree names - one git tracks, or one it would add - is
     /// not what it was, wherever it is set: what came of it the first time is not worked out again. What names them cannot
-    /// all be told where one of those files cannot be read, and each build starts from clean until it can be.
+    /// all be told where one of those files cannot be read, and each build starts from clean until it can be. A CMake file
+    /// names one in a command's argument, as cmake-language(7) reads it: a reference outside every command is no CMake.
     /// </summary>
     [Theory]
     [InlineData("dotnet", "Directory.Build.props", "$(NAME)")]
-    [InlineData("cmake", "cmake/Find.cmake", "$ENV{NAME}")]
+    [InlineData("cmake", "cmake/Find.cmake", "set(Found \"$ENV{NAME}\")")]
     public async Task ABuildWhoseFilesNameAVariableThatChanged_StartsFromClean(string type, string naming, string written)
     {
         using var temp = new TempDirectory();
@@ -732,7 +854,8 @@ public sealed partial class BuildServiceTests
         var (factory, tracked) = await TrackedTreeAsync(temp, token);
         var project = new ProjectConfig { Name = "app", Type = type, Path = "app", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] };
         var request = tracked with { Project = project };
-        // Which the process of these tests has, and the configuration does not set.
+        // Which the process of these tests has, and the configuration does not set: a developer environment sets it otherwise,
+        // for a variable the host declares is what a build records it was given, whether or not a file names it.
         const string Variable = "PATHEXT";
         var named = Environment.GetEnvironmentVariable(Variable) is null ? "HOME" : Variable;
 
@@ -740,7 +863,7 @@ public sealed partial class BuildServiceTests
 
         async Task<string?> BuildAsync(string? value = null, IFileSystem? fileSystem = null) => (await Service(factory, exitCode: 0, fileSystem: fileSystem).BuildAsync(
             Config(),
-            request with { HostEnvironment = value is null ? new Dictionary<string, string>() : new Dictionary<string, string> { [named] = value } },
+            request with { LegEnvironment = new LegEnvironment([], value is null ? new Dictionary<string, string>() : new Dictionary<string, string> { [named] = value }) },
             token)).RebuiltFromClean;
 
         Assert.Null(await BuildAsync());
@@ -764,6 +887,199 @@ public sealed partial class BuildServiceTests
 
         Assert.StartsWith("a build given otherwise: every variable its files name ", await BuildAsync("another"), StringComparison.Ordinal);
         Assert.Null(await BuildAsync("another"));
+    }
+
+    /// <summary>
+    /// A build whose files read every variable starts from clean where any the build is given is another, and says which read
+    /// of which file has that one count, though no file names it; so does what says that tests run without building are of
+    /// another build. A secret-looking one counts as any other, and no value of one is said.
+    /// </summary>
+    /// <param name="variable">The variable another value of which is given: named before every other this process has, so it is the one said.</param>
+    [Theory]
+    [InlineData("0_ANY")]
+    [InlineData("0_DEPLOY_TOKEN")]
+    public async Task ABuildWhoseFilesReadEveryVariable_StartsFromCleanWhereAnyIsAnother_SayingWhichReadIs(string variable)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "app", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] } };
+        const string Every = " - its files read every variable, by '$([System.Environment]::GetEnvironmentVariables())' in 'Directory.Build.props', so another value of any one counts";
+
+        BuildRequest Given(string value) => request with { LegEnvironment = new LegEnvironment([], new Dictionary<string, string> { [variable] = value }) };
+
+        temp.WriteFile("Directory.Build.props", "<Project><A>$([System.Environment]::GetEnvironmentVariables())</A></Project>");
+        await Service(factory, exitCode: 0).BuildAsync(Config(), Given("value-1"), token);
+
+        var unproved = await Service(factory, exitCode: 0).UnprovedAsync(Config(), Given("value-2"), token);
+        var rebuilt = (await Service(factory, exitCode: 0).BuildAsync(Config(), Given("value-2"), token)).RebuiltFromClean;
+
+        Assert.StartsWith($"the variable '{variable}' is not as ", unproved, StringComparison.Ordinal);
+        Assert.Contains(Every, unproved, StringComparison.Ordinal);
+        Assert.StartsWith($"a build given otherwise: the variable '{variable}' is not as the last build here recorded it", rebuilt, StringComparison.Ordinal);
+        Assert.Contains(Every, rebuilt, StringComparison.Ordinal);
+        Assert.DoesNotContain("value-", unproved + rebuilt, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A read of a CMake file whose variable nothing tells is said by each build, once however often the file makes it, and
+    /// starts none from clean whatever variable is another; what says that tests run without building are of another build
+    /// says none of it. One whose name the files give has another value of its variable start the build from clean.
+    /// </summary>
+    [Fact]
+    public async Task ACMakeReadNothingTells_IsSaidOnceByEachBuild_AndStartsNoneFromClean()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "app", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] } };
+        const string Untold = $"{Leg}: which variable '$ENV{{${{Unknown}}_HOME}}' in 'cmake/Find.cmake' reads cannot all be told, so one that changes starts no build from clean by it";
+
+        BuildRequest Given(string told, string untold)
+            => request with { LegEnvironment = new LegEnvironment([], new Dictionary<string, string> { ["0_MY_HOME"] = told, ["0_OUR_HOME"] = untold }) };
+
+        int Said()
+        {
+            var said = factory.StandardOutput.ToString() + factory.StandardError;
+
+            factory.StandardOutput.GetStringBuilder().Clear();
+            factory.StandardError.GetStringBuilder().Clear();
+
+            return said.Split(Untold).Length - 1;
+        }
+
+        async Task<string?> BuildAsync(string told, string untold)
+        {
+            var rebuilt = (await Service(factory, exitCode: 0).BuildAsync(Config(), Given(told, untold), token)).RebuiltFromClean;
+
+            Assert.Equal(1, Said());
+            return rebuilt;
+        }
+
+        temp.WriteFile(Path.Combine("cmake", "Find.cmake"), "set(A $ENV{${Unknown}_HOME} $ENV{${Unknown}_HOME})\nset(X 0_MY)\nset(B $ENV{${X}_HOME})\n");
+
+        Assert.Null(await BuildAsync("1", "1"));
+        Assert.Null(await BuildAsync("1", "2"));
+        await Service(factory, exitCode: 0).UnprovedAsync(Config(), Given("1", "2"), token);
+        Assert.Equal(0, Said());
+        Assert.StartsWith("a build given otherwise: the variable '0_MY_HOME' is not as the last build here recorded it", await BuildAsync("2", "2"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A read of a .NET file by a name made of what a build gives a project beside the tree's files - the name of each
+    /// project of the tree, and where the file that reads it is - has another value of each such variable start the build from
+    /// clean, and no other's: the first build too, whose own restore writes what the packages of the project give it, has the
+    /// next go on from it, as what it read is told again once it ends. Red where the service does not say where each file it
+    /// reads is, looks for the build's <c>dotnet</c> elsewhere than its phases find it, or keeps what was told before the
+    /// restore: every variable then counts.
+    /// </summary>
+    /// <param name="onPath">Whether that <c>dotnet</c> is on the PATH; else in a directory a survey found it in off it.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADotnetReadMadeOfAProjectsOwnName_StartsABuildFromCleanByThatVariableAlone(bool onPath)
+    {
+        using var temp = new TempDirectory();
+        using var tools = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "app", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] } };
+        var toolset = BuildVariantTests.Toolset(tools);
+
+        async Task<string?> BuildAsync(string project, string file, string other) => (await Service(factory, exitCode: 0, leaves: [App, "obj/Acme/Acme.csproj.nuget.g.props"]).BuildAsync(
+            Config(),
+            request with
+            {
+                LegEnvironment = new LegEnvironment([], new Dictionary<string, string> { ["0_Acme.props"] = project, ["0_Directory.Build.props"] = file, ["0_OUR.props"] = other, ["PATH"] = onPath ? toolset : tools.Path }),
+                ProgramDirectories = ProgramDirectories.After(onPath ? [] : [toolset]),
+            },
+            token)).RebuiltFromClean;
+
+        temp.WriteFile(Path.Combine("src", "Acme.csproj"), "<Project />");
+        temp.WriteFile(
+            "Directory.Build.props",
+            "<Project><Import Project=\"eng/common.tasks\" /><A>$([System.Environment]::GetEnvironmentVariable('0_$(MSBuildProjectName).props'))$([System.Environment]::GetEnvironmentVariable('0_$(MSBuildThisFile)'))</A></Project>");
+        temp.WriteFile(Path.Combine("eng", "common.tasks"), "<Project />");
+
+        Assert.Null(await BuildAsync("1", "1", "1"));
+        Assert.Null(await BuildAsync("1", "1", "2"));
+        // Named as the build's system keeps a variable's one name, in capitals where it takes any case for the same one.
+        var system = new HostPlatform().Current;
+
+        Assert.StartsWith($"a build given otherwise: the variable '{EnvironmentVariables.NameOn(system, "0_Acme.props")}' is not as the last build here recorded it", await BuildAsync("2", "1", "2"), StringComparison.Ordinal);
+        Assert.StartsWith($"a build given otherwise: the variable '{EnvironmentVariables.NameOn(system, "0_Directory.Build.props")}' is not as the last build here recorded it", await BuildAsync("2", "2", "2"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A file of the tree that a .NET project's file imports by another kind of name is read as any other: another value of a
+    /// variable it names starts the next build from clean, as does another content of it. One of its kind that none imports
+    /// does neither. Red where the service reads the files of the kinds it knows alone.
+    /// </summary>
+    [Fact]
+    public async Task AFileADotnetProjectImportsByAnotherKindOfName_IsReadAsAnyOther()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "app", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] } };
+
+        async Task<string?> BuildAsync(string imported, string other) => (await Service(factory, exitCode: 0).BuildAsync(
+            Config(),
+            request with { LegEnvironment = new LegEnvironment([], new Dictionary<string, string> { ["0_IMPORTED"] = imported, ["0_OTHER"] = other }) },
+            token)).RebuiltFromClean;
+
+        void Write(string name, string variable, string more = "")
+            => temp.WriteFile(Path.Combine("eng", name), $"<Project><A>$([System.Environment]::GetEnvironmentVariable('{variable}'))</A>{more}</Project>");
+
+        temp.WriteFile("Directory.Build.props", "<Project><Import Project=\"eng/common.tasks\" /></Project>");
+        Write("common.tasks", "0_IMPORTED");
+        Write("other.tasks", "0_OTHER");
+
+        Assert.Null(await BuildAsync("1", "1"));
+        Assert.Null(await BuildAsync("1", "2"));
+        Assert.StartsWith("a build given otherwise: the variable '0_IMPORTED' is not as the last build here recorded it", await BuildAsync("2", "2"), StringComparison.Ordinal);
+
+        Write("other.tasks", "0_OTHER", "<B />");
+        Assert.Null(await BuildAsync("2", "2"));
+
+        Write("common.tasks", "0_IMPORTED", "<B />");
+        Assert.Equal(SaidOtherwise("eng/common.tasks"), await BuildAsync("2", "2"));
+    }
+
+    /// <summary>
+    /// The file a task of a .NET project's says its code is in is read as that code: another value of a variable it names
+    /// starts the next build from clean, as does another content of it, which MSBuild compares with nothing. One like it that
+    /// no task names does neither. Red where the service reads the files MSBuild loads alone.
+    /// </summary>
+    [Fact]
+    public async Task TheFileATasksCodeIsIn_IsReadAsAnyOther()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "app", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] } };
+
+        async Task<string?> BuildAsync(string stamp, string other) => (await Service(factory, exitCode: 0).BuildAsync(
+            Config(),
+            request with { LegEnvironment = new LegEnvironment([], new Dictionary<string, string> { ["0_STAMP"] = stamp, ["0_OTHER"] = other }) },
+            token)).RebuiltFromClean;
+
+        void Write(string name, string variable, string more = "")
+            => temp.WriteFile(Path.Combine("eng", name), $"class A {{ string B => Environment.GetEnvironmentVariable(\"{variable}\"); }}{more}\n");
+
+        temp.WriteFile("Directory.Build.props", "<Project><UsingTask TaskName=\"A\" TaskFactory=\"RoslynCodeTaskFactory\"><Task><Code Type=\"Class\" Language=\"cs\" Source=\"$(MSBuildThisFileDirectory)eng/Stamp.cs\" /></Task></UsingTask></Project>");
+        Write("Stamp.cs", "0_STAMP");
+        Write("Other.cs", "0_OTHER");
+
+        Assert.Null(await BuildAsync("1", "1"));
+        Assert.Null(await BuildAsync("1", "2"));
+        Assert.StartsWith("a build given otherwise: the variable '0_STAMP' is not as the last build here recorded it", await BuildAsync("2", "2"), StringComparison.Ordinal);
+
+        Write("Other.cs", "0_OTHER", " // more");
+        Assert.Null(await BuildAsync("2", "2"));
+
+        Write("Stamp.cs", "0_STAMP", " // more");
+        Assert.Equal(SaidOtherwise("eng/Stamp.cs"), await BuildAsync("2", "2"));
     }
 
     /// <summary>
@@ -1041,6 +1357,469 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A link of the tree whose walk meets a place it could not see past is never recorded as leading nowhere - a change
+    /// behind it would then be missed by every build after - nor built from clean through it: the build raises it, naming
+    /// the place, for the leg to refuse the run.
+    /// </summary>
+    [Fact]
+    public async Task ALinkOfTheTreeUntoldPastAPlace_IsRaised_NeverRecordedAsLeadingNowhere()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var link = temp.Combine("src", "impl.txt");
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(link, outside.WriteFile("impl.txt", "impl")));
+
+        var untold = new UntoldPast(factory.FileSystem, link);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, fileSystem: untold)));
+
+        Assert.Equal(untold.Message(Path.Combine(temp.Path, "src/impl.txt")), raised.Message);
+        Assert.Null(BuildRecord.In(factory.FileSystem, request.BuildDirectory));
+    }
+
+    /// <summary>
+    /// A link in the build directory whose walk meets a place it could not see past is never read as an unreadable build
+    /// directory, to start from clean through it: the build that would go on from the last one raises it, naming the place,
+    /// for the leg to refuse the run, and leaves what the last one built as it was.
+    /// </summary>
+    [Fact]
+    public async Task ALinkInTheBuildDirectoryUntoldPastAPlace_IsRaised_NeverReadAsAnUnreadableDirectory()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+
+        Assert.Equal(LegVerdict.Passed, (await BuildOnceAsync(factory, request, token)).Verdict.Verdict);
+
+        var link = Path.Combine(request.BuildDirectory, "deps");
+        TestLinks.DirectoryLink(link, outside.Path);
+        var untold = new UntoldPast(factory.FileSystem, link);
+        var recorded = File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName));
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(recorded, File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName)));
+    }
+
+    /// <summary>
+    /// A file a step of the last build reads, where a link on the way to it leads past a place the walk could not see past,
+    /// is never read as what was built here could not be told, to start from clean through it: the build that goes on from
+    /// the last one raises it once it has read the build directory, naming the place, for the leg to refuse the run - and
+    /// leaves what the last one built as it was.
+    /// </summary>
+    [Fact]
+    public async Task AFileAStepReadsUntoldPastAPlace_IsRaisedByTheBuildThatGoesOn_NeverBuiltFromCleanThrough()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [], Configuring = () => LeaveCache(request) };
+        var link = outside.Combine("linked");
+
+        Assert.Equal(LegVerdict.Passed, (await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases))).Verdict.Verdict);
+
+        outside.WriteFile(Path.Combine("real", "x.h"), "x");
+        TestLinks.DirectoryLink(link, outside.Combine("real"));
+        Leave(request, NinjaDependencyCheck.ManifestFileName, $"rule make\n  command = make\nbuild out: make {NinjaSpelt(Path.Combine(link, "x.h"))}\n");
+        Leave(request, "out", "made");
+
+        var untold = new UntoldPast(factory.FileSystem, link);
+        var recorded = File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName));
+        var started = phases.Started.Count;
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(started, phases.Started.Count);
+        Assert.Equal(recorded, File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName)));
+    }
+
+    /// <summary>
+    /// A link that comes in the build directory as a build that goes on from the last one configures, and whose walk meets
+    /// a place it could not see past, is never read as what this build made could not be told, to start from clean through
+    /// it: the build raises it as it holds what the last one made to what the configure left, naming the place, for the leg
+    /// to refuse the run - and builds nothing.
+    /// </summary>
+    [Fact]
+    public async Task ALinkThatCameInTheBuildDirectoryUntoldPastAPlace_IsRaisedAsTheBuildSettles_NeverBuiltFromCleanThrough()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [], Configuring = () => LeaveCache(request) };
+        var link = Path.Combine(request.BuildDirectory, "deps");
+        var linked = false;
+
+        Assert.Equal(LegVerdict.Passed, (await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases))).Verdict.Verdict);
+
+        phases.Configuring = () =>
+        {
+            LeaveCache(request);
+
+            // Once: what a build from clean through it configures finds none there.
+            if (!linked)
+            {
+                linked = true;
+                TestLinks.DirectoryLink(link, outside.Path);
+            }
+        };
+
+        var untold = new UntoldPast(factory.FileSystem, link);
+        var started = phases.Started.Count;
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(["-S"], phases.Started.Skip(started).Select(arguments => arguments[0]));
+    }
+
+    /// <summary>
+    /// What a CMake build says it makes, where a link on the way to it leads past a place the walk could not see past, is
+    /// never read as what could not be read, to warn of and pass: the build that passed raises it, naming the place, for
+    /// the leg to refuse the run.
+    /// </summary>
+    [Fact]
+    public async Task WhatABuildMakesUntoldPastAPlace_IsRaisedOnceItPassed_NeverWarnedOfAsUnread()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var link = outside.Combine("linked");
+        var phases = new ConfiguringRunner("GNU", "13.2.0")
+        {
+            Reads = [],
+            Target = $$"""{ "artifacts": [ { "path": "{{Path.Combine(link, "app").Replace('\\', '/')}}" } ] }""",
+        };
+
+        TestLinks.DirectoryLink(link, Directory.CreateDirectory(outside.Combine("real")).FullName);
+
+        var untold = new UntoldPast(factory.FileSystem, link);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(["-S", "--build"], phases.Started.Select(arguments => arguments[0]));
+    }
+
+    /// <summary>
+    /// What a configure read that is a link of the tree, whose walk meets a place it could not see past, is never taken for
+    /// what was written since the build began - which would have the next build configure without its cache through it:
+    /// the build raises it as the configure passed, naming the place, for the leg to refuse the run - and builds nothing.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheConfigureReadUntoldPastAPlace_IsRaised_NeverTakenForWrittenSince()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+
+        // Below the build directory, which the tree's own walk leaves to the build: made by the configure, as one it fetches.
+        var link = Path.Combine(request.BuildDirectory, "vendor");
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [link.Replace('\\', '/')], Configuring = () => TestLinks.DirectoryLink(link, outside.Path) };
+
+        var untold = new UntoldPast(factory.FileSystem, link);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(["-S"], phases.Started.Select(arguments => arguments[0]));
+    }
+
+    /// <summary>
+    /// An input that changed since the last build, where the link it now is leads past a place the walk could not see
+    /// past, is never read as an input that could not be dated, to start from clean through it: the build that would go on
+    /// from the last one raises it as it dates the change, naming the place, for the leg to refuse the run - and leaves what
+    /// the last one built as it was.
+    /// </summary>
+    [Fact]
+    public async Task AChangedInputUntoldPastAPlace_IsRaisedAsItIsDated_NeverReadAsUndated()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var input = temp.Combine("src", "app.cpp");
+
+        Assert.Equal(LegVerdict.Passed, (await BuildOnceAsync(factory, request, token)).Verdict.Verdict);
+        await EditAsync(temp, "src/app.cpp", "int main(){ return 1; }\n", HoursFromNow(2), token);
+
+        var untold = new UntoldPast(factory.FileSystem, input);
+        var recorded = File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName));
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, fileSystem: new SaidALink(untold, input))));
+
+        // Once: dated as the change, and never again by a build from clean that the undated input would have started.
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(Path.Combine(temp.Path, "src/app.cpp")), raised.Message);
+        Assert.Equal(recorded, File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName)));
+    }
+
+    /// <summary>
+    /// A file that says what there is to build, where the link it now is leads past a place the walk could not see past,
+    /// is never read as one whose writing since a build that never finished could not be told, to start from clean through
+    /// it: the build that would go on raises it, naming the place, for the leg to refuse the run - and leaves what the last
+    /// one built as it was.
+    /// </summary>
+    [Fact]
+    public async Task AnImportUntoldPastAPlaceSinceABuildThatNeverFinished_IsRaised_NeverReadAsUndated()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var own = temp.WriteFile(Path.Combine("src", "App.csproj.user"), "<Project />");
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+
+        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => Service(factory, exitCode: 0, phases: new Seeing(_ => limit.Cancel())).BuildAsync(Config(), request, limit.Token));
+        }
+
+        var untold = new UntoldPast(factory.FileSystem, own);
+        var recorded = File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName));
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, fileSystem: new SaidALink(untold, own))));
+
+        // Once: as whether it was written again is asked, and never again by a build from clean the doubt would have started.
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(recorded, File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName)));
+    }
+
+    /// <summary>
+    /// An input whose link leads past a place the walk could not see past is never left out of when the files a build
+    /// begins from were last written, as one whose time could not be read: the build raises it as it begins, naming the
+    /// place, for the leg to refuse the run - and records nothing and starts no phase.
+    /// </summary>
+    [Fact]
+    public async Task AnInputUntoldPastAPlaceAsABuildBegins_IsRaised_NeverLeftUndated()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var input = temp.Combine("src", "app.cpp");
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [] };
+
+        var untold = new UntoldPast(factory.FileSystem, input);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: new SaidALink(untold, input))));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Null(BuildRecord.In(factory.FileSystem, request.BuildDirectory));
+        Assert.Empty(phases.Started);
+    }
+
+    /// <summary>
+    /// A build directory with no record whose files lead past a place the walk could not see past, as whether it holds
+    /// anything is asked, raises that place - never an unreadable directory started from clean through it - before any
+    /// phase starts.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryWithNoRecordUntoldPastAPlace_IsRaised_NeverStartedFromCleanAsUnreadable()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [] };
+
+        Directory.CreateDirectory(request.BuildDirectory);
+
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.EnumerateWrittenFiles), request.BuildDirectory);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Empty(phases.Started);
+    }
+
+    /// <summary>
+    /// A file of the tree gone since the last build, where the build directory's files lead past a place the walk could not
+    /// see past as whether it holds a copy of the file is asked, raises that place - never an unreadable directory started
+    /// from clean through it - and leaves what the last build made as it was, no phase started.
+    /// </summary>
+    [Fact]
+    public async Task AFileGoneWhereTheBuildDirectoryIsUntoldPastAPlace_IsRaised_NeverStartedFromCleanAsUnreadable()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+
+        temp.WriteFile(Path.Combine("data", "Case.txt"), "data");
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        File.Delete(temp.Combine("data", "Case.txt"));
+        LeaveCache(request);
+
+        var recorded = File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName));
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [] };
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.EnumerateWrittenFiles), request.BuildDirectory);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Empty(phases.Started);
+        Assert.Equal(recorded, File.ReadAllText(Path.Combine(request.BuildDirectory, BuildRecord.FileName)));
+    }
+
+    /// <summary>
+    /// What a build left in its directory, surveyed as it finishes, where its files lead past a place the walk could not see
+    /// past, raises that place - never a directory whose files could not be read, said and gone on past.
+    /// </summary>
+    [Fact]
+    public async Task WhatABuildLeftUntoldPastAPlace_IsRaisedAsItFinishes_NeverSurveyedAsUnreadable()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.EnumerateWrittenFiles), request.BuildDirectory);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+    }
+
+    /// <summary>
+    /// A file the last configure read, where it now leads past a place the walk could not see past, raises that place as
+    /// the build asks whether it changed - never a file whose content cannot be told, configured again through it - before
+    /// any phase starts.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheConfigureReadUntoldPastAPlace_IsRaisedAsItIsAskedAgain_NeverConfiguredAgainThrough()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var read = outside.WriteFile("toolchain.cmake", "set(X 1)\n");
+
+        Assert.Null((await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: new ConfiguringRunner("GNU", "13.2.0") { Reads = [read.Replace('\\', '/')] }))).RebuiltFromClean);
+
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [read.Replace('\\', '/')] };
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.OpenRead), read);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Empty(phases.Started);
+    }
+
+    /// <summary>
+    /// A file that defines the build, read as the tree is compared with the last build's, where it leads past a place the
+    /// walk could not see past, raises that place - never a tree that could not be read, gone on from the last build as
+    /// though nothing were known of it - before any phase starts.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatDefinesTheBuildUntoldPastAPlace_IsRaisedAsTheTreeIsCompared_NeverGoneOnFrom()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var definition = temp.WriteFile("CMakeLists.txt", "project(app)\n");
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        LeaveCache(request);
+
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [] };
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.OpenRead), definition);
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Empty(phases.Started);
+    }
+
+    /// <summary>
+    /// A build that failed, where saying that it ended leads past a place the walk could not see past, raises that place -
+    /// never what it made said to be unkept, warned of and gone on past.
+    /// </summary>
+    [Fact]
+    public async Task ABuildThatFailedUntoldPastAPlaceAsItEnds_IsRaised_NeverWarnedOfAsUnkept()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var runner = new Seeing(started => MSBuildWords.Say(
+            MSBuildWords.In(request.BuildDirectory, started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal))),
+            temp.Combine("a", "T.csproj"),
+            Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "T.dll")))) { ExitCode = 2 };
+        var building = MSBuildWitness.SavedOf(request.TreeRoot, request.BuildDirectory, DotnetAdapter.Built(request.TreeRoot, request.Project)) + ".building";
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.Hold), building);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+    }
+
+    /// <summary>
+    /// What make says a compile read, where its records lead past a place the walk could not see past, raises that place as
+    /// a file that came is weighed - never records that could not be read, taken for a make that says nothing.
+    /// </summary>
+    [Fact]
+    public async Task WhatMakeSaysItsCompilesReadUntoldPastAPlace_IsRaised_NeverTakenForNothingSaid()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [] };
+        var ninja = new RecordingRunner(Compiled(request, "app.o", "src/app.cpp"));
+
+        await EditAsync(temp, "src/app.cpp", "#include <config.h>\n", HoursFromNow(-1), token);
+        await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, dependencies: ninja));
+        Assert.Null((await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, dependencies: ninja))).RebuiltFromClean);
+        LeaveCache(request, "Unix Makefiles");
+        LeaveCompile(request, "Unix Makefiles", "app.o", "src/app.cpp", "-Isrc/../src -Isrc/inc");
+        temp.WriteFile(Path.Combine("src", "config.h"));
+
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.OpenRead), Path.Combine(request.BuildDirectory, "CMakeFiles", "TargetDirectories.txt"));
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, dependencies: ninja, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+    }
+
+    /// <summary>
+    /// The builds the tree's legs keep under its build root, listed as the tree is compared with the last build's, where
+    /// that root leads past a place the walk could not see past, raise that place - never builds that could not be listed,
+    /// passed over as none.
+    /// </summary>
+    [Fact]
+    public async Task TheLegsBuildsUntoldPastAPlace_AreRaisedAsTheTreeIsCompared_NeverPassedOverAsNone()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        LeaveCache(request);
+
+        var untold = new UntoldOn(factory.FileSystem, nameof(IFileSystem.EnumerateDirectories), Path.Combine(request.TreeRoot, VariantKey.BuildRootName));
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, fileSystem: untold)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+    }
+
+    /// <summary>
+    /// The file system given, save that one file of the tree, which is no link, is said to be one where a build asks
+    /// whether it is before it dates it (<c>IsLink</c>), and by nothing that looks at it whole as the tree's walk and the
+    /// fingerprints do (<c>StandingOf</c>, <c>KindOf</c>): as a link put in its place once those looked, which the dating
+    /// meets first.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="file">The file said to be a link.</param>
+    private sealed class SaidALink(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    {
+        public override bool IsLink(string path)
+            => string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase) || base.IsLink(path);
+    }
+
+    /// <summary>
     /// An input that is a link is dated by the earlier of its own date and that of what it leads to, as build systems
     /// differ in which they ask.
     /// </summary>
@@ -1153,7 +1932,7 @@ public sealed partial class BuildServiceTests
             ],
             Files().Where(path => path.StartsWith("libs/", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
 
-        Assert.Contains($"the variable '{ProcessRunner.NameOf(named)}'", BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Given.Keys);
+        Assert.Contains($"the variable '{EnvironmentVariables.NameOn(new HostPlatform().Current, named)}'", BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Given.Keys);
 
         foreach (var gone in new[] { "libs/inner/deep/gone.props", "libs/inner/more/deep/gone.props" })
         {
@@ -1640,6 +2419,45 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A CMake cache that is a link to nothing, where a file the last configure read is not as it was, is one there: it goes
+    /// as itself, and the build says it configures without it, never configuring through the link (red where a look that
+    /// follows the link picks what the removal takes, <see cref="BuildService"/>'s CachesIn).
+    /// </summary>
+    [Fact]
+    public async Task ACMakeCacheThatIsALinkToNothing_GoesAsItself_WhereWhatTheConfigureReadIsNotAsItWas()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var cache = Path.Combine(request.BuildDirectory, BuildDirectoryGuard.CMakeCacheFileName);
+
+        temp.WriteFile("CMakeLists.txt", "option(CHOSEN \"\" OFF)");
+        temp.WriteFile("version.txt", "1");
+        File.SetLastWriteTimeUtc(temp.Combine("version.txt"), HoursFromNow(-1));
+        await factory.CommitAllAsync(temp.Path, "its file", token);
+
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = ["version.txt"] };
+
+        Task<BuildResult> BuildAsync(IFileSystem? fileSystem = null) => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: fileSystem));
+
+        Assert.Null((await BuildAsync()).RebuiltFromClean);
+        await File.WriteAllTextAsync(cache, CacheOf(request), token);
+        Assert.Null((await BuildAsync()).RebuiltFromClean);
+        Assert.True(File.Exists(cache));
+
+        await EditAsync(temp, "version.txt", "2", HoursFromNow(-2), token);
+
+        // The cache, as the build sees it: no file, and a link at the name.
+        Assert.Null((await BuildAsync(new LinkToNothingAt(factory.FileSystem, cache))).RebuiltFromClean);
+        Assert.False(File.Exists(cache));
+        Assert.Contains(
+            $"{Leg}: configuring without CMake's cache, because 'version.txt' is not as the last build here read it, and a cache holds what an "
+                + "option, a find or a check came to before",
+            factory.StandardOutput.ToString() + factory.StandardError,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A file the configure read can be written while it runs, after it is read: one the configure before it read too is
     /// recorded as this build began, whatever its date is then, and any other of the tree's written since that is none that
     /// is known - nor is a directory of the tree, or one of its files that is gone by then - so the next build is
@@ -1928,6 +2746,42 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// The cache of a build below that nothing configures again, which is a link to nothing, is one there, as a file there is:
+    /// where a file the leg's configure read is not as it was, the leg starts from clean, as that build keeps a cache of its
+    /// own (red where a look that follows the link takes the build for one with no cache, <see cref="BuildService"/>'s
+    /// CachesIn).
+    /// </summary>
+    [Fact]
+    public async Task ACacheOfABuildBelowThatIsALinkToNothing_IsOneThere_AsAFileIs()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = ".", BuildOutputs = tracked.Project.BuildOutputs } };
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = ["version.txt"] };
+        var cache = Path.GetFullPath("own/build/CMakeCache.txt", request.BuildDirectory);
+
+        Task<BuildResult> BuildAsync(IFileSystem? fileSystem = null) => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: fileSystem));
+
+        temp.WriteFile("CMakeLists.txt", "option(CHOSEN \"\" OFF)");
+        File.SetLastWriteTimeUtc(temp.WriteFile("version.txt", "1"), HoursFromNow(-1));
+        Assert.Null((await BuildAsync()).RebuiltFromClean);
+
+        Leave(request, "CMakeCache.txt", CacheOf(request));
+        Leave(request, "own/build/CMakeCache.txt", "# of any source");
+        Assert.Null((await BuildAsync()).RebuiltFromClean);
+        Assert.True(File.Exists(cache));
+
+        await EditAsync(temp, "version.txt", "2", HoursFromNow(1), token);
+
+        // The cache below, as the build sees it: no file, and a link at the name.
+        Assert.Equal(
+            "another CMake build that this one runs: 'version.txt' is not as the last build here read it, and the build in "
+                + "'own/build' keeps a cache of its own, which holds what an option, a find or a check came to before",
+            (await BuildAsync(new LinkToNothingAt(factory.FileSystem, cache))).RebuiltFromClean);
+    }
+
+    /// <summary>
     /// A build below that ExternalProject configures loses its cache with the leg's own, and keeps its rules until it is
     /// configured again, so what they made is told of them as before: nothing starts from clean, whatever the last configure
     /// came to. Nor does it for one that something else configures and that has no cache, which keeps nothing.
@@ -2080,7 +2934,8 @@ public sealed partial class BuildServiceTests
     /// <summary>
     /// Where a file came, or is gone, that a compile may include or ask for now, what that made is removed, for the build
     /// to make again, and how many are is said: ninja and make say what each read. Where it is not there, there is nothing
-    /// to remove, or to say. Where nothing says what one read, as nothing does of another build tool's, or of no cache of
+    /// to remove, or to say; a link to nothing there is there, and goes as itself, for the build to make the output in its
+    /// place (red where a look that follows the link decides it). Where nothing says what one read, as nothing does of another build tool's, or of no cache of
     /// CMake's, or ninja cannot say, the build starts from clean. One that git is told to ignore since, which is there still,
     /// is none that is gone.
     /// </summary>
@@ -2089,6 +2944,7 @@ public sealed partial class BuildServiceTests
     [InlineData("Ninja Multi-Config", "src/config.h", "removed")]
     [InlineData("Unix Makefiles", "src/config.h", "removed")]
     [InlineData("Unix Makefiles", "src/config.h", "absent")]
+    [InlineData("Ninja", "src/config.h", "dangling")]
     [InlineData("Ninja", "gone:src/asked.h", "removed")]
     [InlineData("Unix Makefiles", "gone:src/asked.h", "removed")]
     [InlineData("Ninja", "src/other.h", "kept")]
@@ -2126,8 +2982,8 @@ public sealed partial class BuildServiceTests
 
         bool Recorded() => BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.ContainsKey("src/held/asked.h");
 
-        Task<BuildResult> BuildAsync(IProcessRunner ninja)
-            => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, dependencies: ninja));
+        Task<BuildResult> BuildAsync(IProcessRunner ninja, IFileSystem? fileSystem = null)
+            => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, dependencies: ninja, fileSystem: fileSystem));
 
         var ninja = new RecordingRunner(Compiled(request, "app.o", "src/app.cpp"));
 
@@ -2161,14 +3017,15 @@ public sealed partial class BuildServiceTests
         }
 
         var how = changed.StartsWith("gone:", StringComparison.Ordinal) ? $"'{name}' is gone" : $"'{name}' came";
-        var result = await BuildAsync(expected == "unanswered" ? new QuietRunner(1) : ninja);
+        // A link to nothing at the output, as the build sees it: no file, and a link at the name.
+        var result = await BuildAsync(expected == "unanswered" ? new QuietRunner(1) : ninja, expected == "dangling" ? new LinkToNothingAt(factory.FileSystem, made) : null);
         var said = factory.StandardOutput.ToString() + factory.StandardError;
 
         // Otherwise git was not told to ignore it, and the row says nothing.
         Assert.False(ignored && Recorded());
         Assert.Equal(expected == "kept", File.Exists(made));
         Assert.Equal(
-            expected == "removed",
+            expected is "removed" or "dangling",
             said.Contains($"{Leg}: making 1 output(s) again that a build tool can miss, 'obj/app.o' among them: {how}, which it may be made otherwise by", StringComparison.Ordinal));
 
         switch (expected)
@@ -2213,7 +3070,7 @@ public sealed partial class BuildServiceTests
             given[says] = cl ? systems : looks;
         }
 
-        var request = tracked with { HostEnvironment = given };
+        var request = tracked with { LegEnvironment = new LegEnvironment(given, []) };
 
         Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases));
 
@@ -2712,10 +3569,13 @@ public sealed partial class BuildServiceTests
     /// cache names - is asked, in its directory, with the script CMake wrote for that: where it says that a glob finds
     /// otherwise, or touches what says so, the build below is configured again over its cache, and built; where it says
     /// neither, nothing is. Where it fails, cannot be started, or no cmake is named, nothing is taken for found as it was:
-    /// the build below is configured as from nothing. One for which CMake wrote no such script is asked nothing.
+    /// the build below is configured as from nothing. One for which CMake wrote no such script is asked nothing. Where each
+    /// stamp is a link to nothing, its cmake is asked all the same, and each goes as itself (red where the gate before it
+    /// follows the links and takes them for none, <see cref="BuildService"/>'s GlobbedAsync).
     /// </summary>
     [Theory]
     [InlineData("said", "otherwise")]
+    [InlineData("dangling", "otherwise")]
     [InlineData("touched", "otherwise")]
     [InlineData("same", "same")]
     [InlineData("failed", "untold")]
@@ -2739,7 +3599,7 @@ public sealed partial class BuildServiceTests
 
         var globs = new Answering(_ => !asked ? ok : how switch
         {
-            "said" => new ProcessResult(0, string.Empty, "-- GLOB mismatch!\n", TimeSpan.Zero, TimedOut: false),
+            "said" or "dangling" => new ProcessResult(0, string.Empty, "-- GLOB mismatch!\n", TimeSpan.Zero, TimedOut: false),
             "touched" => Touched(),
             "failed" => new ProcessResult(1, string.Empty, "CMake Error: cannot read the script\n", TimeSpan.Zero, TimedOut: false),
             "unstarted" => throw new ProgramStartException(cmake, $"'{cmake}' could not be started: Text file busy."),
@@ -2754,7 +3614,16 @@ public sealed partial class BuildServiceTests
 
         string Built(string name) => Path.GetFullPath(name, request.BuildDirectory);
 
-        Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, globs: globs));
+        Task<BuildResult> BuildAsync(IFileSystem? fileSystem = null)
+            => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: fileSystem, globs: globs));
+
+        // Each stamp of the build below, as the build sees it where the row says: no file, and a link at the name.
+        IFileSystem? Stamps()
+            => how != "dangling"
+                ? null
+                : new[] { "configure", "build", "install" }
+                    .Select(step => Built($"core-prefix/src/core-stamp/core-{step}"))
+                    .Aggregate(factory.FileSystem, (files, stamp) => new LinkToNothingAt(files, stamp));
 
         temp.WriteFile(Path.Combine("core", "main.c"), "int main(void){return 0;}\n");
         await BuildAsync();
@@ -2777,7 +3646,7 @@ public sealed partial class BuildServiceTests
         }
 
         asked = true;
-        Assert.Null((await BuildAsync()).RebuiltFromClean);
+        Assert.Null((await BuildAsync(Stamps())).RebuiltFromClean);
         Assert.Equal(
             (then == "same", then == "same", true, then != "untold"),
             (File.Exists(Built("core-prefix/src/core-stamp/core-configure")),
@@ -2793,7 +3662,7 @@ public sealed partial class BuildServiceTests
 
         var why = how switch
         {
-            "said" or "touched" => $"a glob with CONFIGURE_DEPENDS of the build in '{Named}' finds otherwise now, as its own cmake says",
+            "said" or "touched" or "dangling" => $"a glob with CONFIGURE_DEPENDS of the build in '{Named}' finds otherwise now, as its own cmake says",
             "failed" => $"what the build in '{Named}' globs with CONFIGURE_DEPENDS could not be told: '{cmake} -P VerifyGlobs.cmake' exited 1",
             "unstarted" => $"what the build in '{Named}' globs with CONFIGURE_DEPENDS could not be told: '{cmake}' could not be started to run 'VerifyGlobs.cmake': '{cmake}' could not be started: Text file busy",
             "unnamed" => $"what the build in '{Named}' globs with CONFIGURE_DEPENDS could not be told: its cache names no cmake (CMAKE_COMMAND) to run 'VerifyGlobs.cmake' with",
@@ -2832,7 +3701,9 @@ public sealed partial class BuildServiceTests
             }
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -2841,11 +3712,13 @@ public sealed partial class BuildServiceTests
     /// directory is, as a file there came or is gone; and as that is beside what its configure read, it is configured again
     /// over its cache first. And it is configured as from nothing first where its configure read that. One that says
     /// nothing of it, as another tool builds it, is for any. One that something else runs is left to that; but where its
-    /// configure read the file, the leg starts from clean.
+    /// configure read the file, the leg starts from clean. A stamp that is a link to nothing is one there, and goes as itself
+    /// (red where a look that follows the link picks what the removal takes, <see cref="BuildService"/>'s Again).
     /// </summary>
     [Theory]
     [InlineData("Unix Makefiles", "of", true, "built")]
     [InlineData("Ninja", "of", true, "built")]
+    [InlineData("Ninja", "dangling", true, "built")]
     [InlineData("Unix Makefiles", "read", true, "built")]
     [InlineData("Unix Makefiles", "configured", true, "configured")]
     [InlineData("Ninja", "configured", true, "configured")]
@@ -2875,7 +3748,7 @@ public sealed partial class BuildServiceTests
         var target = outside.WriteFile("target.txt", "first");
         var of = how switch
         {
-            "of" => read,
+            "of" or "dangling" => read,
             "listed" or "unlisted" => temp.Combine("docs"),
             "linked" => Path.Combine(request.BuildDirectory, "link", "read.txt"),
             "alias" => Path.Combine(request.BuildDirectory, "alias.txt"),
@@ -2883,7 +3756,7 @@ public sealed partial class BuildServiceTests
             _ => none,
         };
 
-        Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases));
+        Task<BuildResult> BuildAsync(IFileSystem? fileSystem = null) => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases, fileSystem: fileSystem));
 
         bool Stands(string file) => File.Exists(Path.GetFullPath(file, request.BuildDirectory));
 
@@ -2939,7 +3812,10 @@ public sealed partial class BuildServiceTests
                 ? "another CMake build that this one runs: 'docs/read.txt' is not as it was, and the build in 'one' keeps a cache of its own, "
                     + "which holds what an option, a find or a check came to before"
                 : null,
-            (await BuildAsync()).RebuiltFromClean);
+
+            // The stamp of its build, as the build sees it: no file, and a link at the name.
+            (await BuildAsync(how == "dangling" ? new LinkToNothingAt(factory.FileSystem, Path.GetFullPath("one-prefix/src/one-stamp/one-build", request.BuildDirectory)) : null))
+                .RebuiltFromClean);
         Assert.Equal(again is not ("configured" or "clean"), Stands(name + "/CMakeCache.txt"));
 
         if (project)
@@ -2962,7 +3838,7 @@ public sealed partial class BuildServiceTests
     /// </summary>
     private static void LeaveBuild(BuildRequest request, string name, string generator, string of, string configured)
     {
-        var (from, read) = generator == "Ninja" ? (Escaped(of), Escaped(configured)) : (Slashed(of).Replace(" ", "\\ ", StringComparison.Ordinal), Slashed(configured));
+        var (from, read) = generator == "Ninja" ? (NinjaSpelt(of), NinjaSpelt(configured)) : (Slashed(of).Replace(" ", "\\ ", StringComparison.Ordinal), Slashed(configured));
 
         Leave(request, name + "/CMakeCache.txt", CacheOf(request, generator));
         Leave(request, name + "/CMakeFiles/cmake.check_cache");
@@ -2984,10 +3860,11 @@ public sealed partial class BuildServiceTests
         }
 
         static string Slashed(string path) => path.Replace('\\', '/');
-
-        static string Escaped(string path)
-            => Slashed(path).Replace("$", "$$", StringComparison.Ordinal).Replace(":", "$:", StringComparison.Ordinal).Replace(" ", "$ ", StringComparison.Ordinal);
     }
+
+    /// <summary><paramref name="path"/> as a ninja manifest spells it: with forward slashes, and each <c>$</c>, <c>:</c> and space escaped.</summary>
+    private static string NinjaSpelt(string path)
+        => path.Replace('\\', '/').Replace("$", "$$", StringComparison.Ordinal).Replace(":", "$:", StringComparison.Ordinal).Replace(" ", "$ ", StringComparison.Ordinal);
 
     /// <summary>
     /// What a build below reads in the build directory, and that a phase changes, has it run again: before the build phase
@@ -3560,13 +4437,16 @@ public sealed partial class BuildServiceTests
     /// before that phase made again by another: as ninja takes it for what it was as it started. What was made as it ran is
     /// of it or not as from clean; what a rule makes later its tool sees to, and what the configure does too. Written again
     /// as it was, it changes nothing, but only once a build that finished has said what that is, and where nothing else has
-    /// written it since, as what reads it can have been made of that.
+    /// written it since, as what reads it can have been made of that. What was made of it that is a link to nothing is there,
+    /// and goes as itself (red where a look that follows the link picks what the removal takes, <see cref="BuildService"/>'s
+    /// OutdatedSinceAsync).
     /// </summary>
     [Theory]
-    [InlineData("Unix Makefiles", false)]
-    [InlineData("Ninja", false)]
-    [InlineData("Ninja", true)]
-    public async Task WhatWasMadeOfAFileThatABuildChanged_IsMadeAgain(string generator, bool rule)
+    [InlineData("Unix Makefiles", false, false)]
+    [InlineData("Ninja", false, false)]
+    [InlineData("Ninja", false, true)]
+    [InlineData("Ninja", true, false)]
+    public async Task WhatWasMadeOfAFileThatABuildChanged_IsMadeAgain(string generator, bool rule, bool dangling)
     {
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
@@ -3608,7 +4488,7 @@ public sealed partial class BuildServiceTests
         var phases = new ConfiguringRunner("GNU", "13.2.0", building: Building) { Reads = [], Configuring = Configuring };
         var header = installed.Replace('\\', '/');
 
-        async Task<(string? Clean, int Phases, bool Again)> BuildAsync()
+        async Task<(string? Clean, int Phases, bool Again)> BuildAsync(IFileSystem? fileSystem = null)
         {
             var before = phases.Started.Count;
 
@@ -3625,7 +4505,8 @@ public sealed partial class BuildServiceTests
                     factory,
                     exitCode: 0,
                     phases: exitCode == 0 ? phases : new ScriptedPhases(Configuring, Building, exitCode),
-                    dependencies: new RecordingRunner(Compiled(request, "app.o", "src/app.cpp") + (rule ? string.Empty : $"    {header}\n"))));
+                    dependencies: new RecordingRunner(Compiled(request, "app.o", "src/app.cpp") + (rule ? string.Empty : $"    {header}\n")),
+                    fileSystem: fileSystem));
 
             return (result.RebuiltFromClean, phases.Started.Count - before, File.Exists(output) && File.ReadAllText(output) == "made again");
         }
@@ -3645,8 +4526,9 @@ public sealed partial class BuildServiceTests
         Write(installed, "first");
         Assert.Equal((null, 2, false), await BuildAsync());
 
+        // What was made of it, as the build sees it where the row says: no file, and a link at the name.
         content = "second";
-        Assert.Equal((null, 3, true), await BuildAsync());
+        Assert.Equal((null, 3, true), await BuildAsync(dangling ? new LinkToNothingAt(factory.FileSystem, output) : null));
         Assert.Contains(
             $"{Leg}: making 1 output(s) again that a build tool can miss, '{(rule ? "out" : "obj/app.o")}' among them: "
             + $"'build/{request.Variant.DirectoryName}/inst/x.h' is not as it was, which it may be made otherwise by",
@@ -4272,7 +5154,10 @@ public sealed partial class BuildServiceTests
         Assert.InRange(counting.Kinds, 1, 100_000);
     }
 
-    /// <summary>A file system that counts how often it is asked what is at a path.</summary>
+    /// <summary>
+    /// A file system that counts how often it is asked what is at a path, or to hold a directory: the look for a link on the
+    /// way to a path holds the place's root once and passes down from it.
+    /// </summary>
     private sealed class CountingKinds(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         private int _kinds;
@@ -4285,6 +5170,13 @@ public sealed partial class BuildServiceTests
             Interlocked.Increment(ref _kinds);
 
             return base.KindOf(path);
+        }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            Interlocked.Increment(ref _kinds);
+
+            return base.Hold(anchor, directory, make, asked);
         }
     }
 
@@ -4386,11 +5278,30 @@ public sealed partial class BuildServiceTests
     /// it goes. What a build makes that something else runs is left to that. A build below that makes the file itself, and
     /// was configured by it, is configured as from nothing where it comes no later than that was, and what says when it was
     /// stays; but otherwise it is not so much as run. And what is said is what had that run again, not what else changed.
+    /// One outside that is a link to nothing is there, as itself, and its date is its own (red where a look that follows the
+    /// link takes it for none, <see cref="BuildService"/>'s IsAsItStood). So is one that is a link to a directory - a junction
+    /// on Windows, dated as itself, never taken for no file (red there where the date of a file is asked of it,
+    /// <see cref="LookedFiles.WrittenAtName"/>) - outside the tree too, as a file of the tree that became one starts the build
+    /// from clean before any date is weighed, on Linux and macOS, where git lists a link. A directory at its name is none: said once in the build, though met again as
+    /// its build phase changes what it is made of, left as it stands, and the build goes on (red where it is taken as standing
+    /// and its date asked, <see cref="BuildService"/>'s OutputStands, or said each time it is met); and so where the build meets it as it begins, by what one that did not
+    /// finish left ("found", red where what was met before the phases is never said). Where another output has
+    /// the build start from clean, a directory met is never said, as that removes it and makes all again: neither where a phase
+    /// brought that ("cleaned", red where it is said as it is met), nor where the build found it as it began ("begun", red
+    /// where a build from clean says what it met before that). One a rule of the build put a file in place of is not said
+    /// ("replaced", red where the end says each it met without asking what stands there then).
     /// </summary>
     [Theory]
     [InlineData("some", 2, true)]
     [InlineData("outside", 2, true)]
     [InlineData("outside", 3, false)]
+    [InlineData("dangling", 2, true)]
+    [InlineData("linked", 2, true)]
+    [InlineData("directory", 2, true)]
+    [InlineData("found", 2, true)]
+    [InlineData("replaced", 2, true)]
+    [InlineData("cleaned", 2, true)]
+    [InlineData("begun", 2, true)]
     [InlineData("else", 2, false)]
     [InlineData("chain", 2, true)]
     [InlineData("chain", 3, false)]
@@ -4400,13 +5311,19 @@ public sealed partial class BuildServiceTests
         const string Below = "one-prefix/src/one-build";
 
         using var temp = new TempDirectory();
+        using var ledTo = new TempDirectory();
+        using var beyond = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
         var (factory, request) = await TrackedTreeAsync(temp, token);
         string Built(string file) => Path.GetFullPath(file, request.BuildDirectory);
+        var elsewhere = how == "linked" ? Path.GetRelativePath(request.BuildDirectory, beyond.Combine("app.o")).Replace('\\', '/') : "../elsewhere/app.o";
         var read = Built(how == "chain" ? Below + "/out" : "gen/x.h");
-        var output = Built(how switch { "outside" => "../elsewhere/app.o", "some" or "named" => "obj/app.o", _ => Below + "/out" });
+        var outside = how is "outside" or "dangling" or "linked" or "directory" or "found" or "replaced" or "cleaned" or "begun";
+        var output = Built(outside ? elsewhere : how is "some" or "named" ? "obj/app.o" : Below + "/out");
         var made = HoursFromNow(-2);
         var changes = false;
+        var rewrites = false;
+        var replaces = false;
 
         void Configuring()
         {
@@ -4419,18 +5336,43 @@ public sealed partial class BuildServiceTests
             }
         }
 
-        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [], Configuring = Configuring };
+        // The directory at the output's name is met again after the build phase, which changes what it is made of once more.
+        void Building()
+        {
+            if (rewrites)
+            {
+                rewrites = false;
+                File.WriteAllText(read, "third");
+            }
 
-        Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases));
+            // As a rule that removes what is at its output's name before it makes it does.
+            if (replaces)
+            {
+                replaces = false;
+                Directory.Delete(output);
+                File.WriteAllText(output, "made by its rule");
+            }
+        }
+
+        var phases = new ConfiguringRunner("GNU", "13.2.0", building: Building) { Reads = [], Configuring = Configuring };
+
+        Task<BuildResult> BuildAsync(IFileSystem? fileSystem = null, IProcessRunner? runner = null)
+            => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner ?? phases, fileSystem: fileSystem));
 
         await BuildAsync();
         LeaveCache(request, "Unix Makefiles");
         Leave(request, "gen/x.h", "first");
         Leave(request, "gen/z.h", "first");
 
-        if (how is "some" or "outside" or "named")
+        if (outside || how is "some" or "named")
         {
-            LeaveCompile(request, "Unix Makefiles", how == "outside" ? "../elsewhere/app.o" : "obj/app.o", "src/app.cpp", string.Empty, reads: read);
+            LeaveCompile(request, "Unix Makefiles", outside ? elsewhere : "obj/app.o", "src/app.cpp", string.Empty, reads: read);
+        }
+
+        // A directory inside the build directory, at the name of what another target makes of the same file.
+        if (how is "cleaned" or "begun")
+        {
+            LeaveCompile(request, "Unix Makefiles", "obj/app.o", "src/app.cpp", string.Empty, target: "inner", reads: read);
         }
 
         if (how == "some")
@@ -4463,14 +5405,49 @@ public sealed partial class BuildServiceTests
         }
 
         Assert.Null((await BuildAsync()).RebuiltFromClean);
-        changes = true;
+
+        if (how is "found" or "begun")
+        {
+            // One that did not finish keeps what it found, and what it is held to has changed as the next begins.
+            Assert.NotEqual(LegVerdict.Passed, (await BuildAsync(runner: new ScriptedPhases(building: () => { }, buildExitCode: 1))).Verdict.Verdict);
+            Assert.NotNull(FilesFound.In(factory.FileSystem, temp.Path, request.BuildDirectory));
+            await File.WriteAllTextAsync(read, "second", token);
+            File.SetLastWriteTimeUtc(read, made.AddSeconds(later));
+        }
+
+        changes = how is not ("found" or "begun");
+        rewrites = how == "directory";
+        replaces = how == "replaced";
+
+        if (how is "cleaned" or "begun")
+        {
+            File.Delete(Built("obj/app.o"));
+            Directory.CreateDirectory(Built("obj/app.o"));
+        }
+
+        if (how is "linked" or "directory" or "found" or "replaced")
+        {
+            File.Delete(output);
+
+            if (how == "linked")
+            {
+                TestLinks.DirectoryLink(output, ledTo.Path);
+            }
+            else
+            {
+                Directory.CreateDirectory(output);
+            }
+        }
 
         var before = phases.Started.Count;
-        var result = await BuildAsync();
-        var cleans = how == "outside" && again;
+
+        // The output outside, as the build sees it where the row says: no file, and a link at the name.
+        var result = await BuildAsync(how == "dangling" ? new LinkToNothingAt(factory.FileSystem, output) : null);
+        var cleans = how is "outside" or "dangling" or "linked" or "cleaned" or "begun" && again;
+        var directory = $"{Leg}: '../elsewhere/app.o', which a build here makes, is a directory as the build ends: the harness left it as it stands, and removed nothing of it to have it made again";
 
         Assert.Equal(
-            (cleans ? NotMadeAgain($"'build/{request.Variant.DirectoryName}/gen/x.h' is not as it was", "../elsewhere/app.o") : null, cleans ? 3 : 2),
+            (cleans ? NotMadeAgain($"'build/{request.Variant.DirectoryName}/gen/x.h' is not as it was", elsewhere) : null, cleans && how != "begun" ? 3 : 2),
             (result.RebuiltFromClean, phases.Started.Count - before));
 
         switch (how)
@@ -4495,10 +5472,49 @@ public sealed partial class BuildServiceTests
                     factory.StandardOutput.ToString(),
                     StringComparison.Ordinal);
                 break;
+            case "linked":
+                Assert.Equal(PathKind.Link, factory.FileSystem.KindOf(output));
+                break;
+            case "cleaned" or "begun":
+                Assert.False(Directory.Exists(Built("obj/app.o")));
+                Assert.DoesNotContain(
+                    $"{Leg}: 'obj/app.o', which a build here makes, is a directory",
+                    factory.StandardOutput.ToString() + factory.StandardError,
+                    StringComparison.Ordinal);
+                break;
+            case "directory" or "found":
+                Assert.True(Directory.Exists(output));
+                Assert.Equal(how == "found" ? "second" : "third", await File.ReadAllTextAsync(read, token));
+                Assert.Contains(
+                    Prose.Words(
+                        "a directory at an output's name is none, never removed, dated nor said made again, but left as it stands: each met is held "
+                        + "(`Making.Meet`) until the build ends, and said once then, where one is there still - a rule of the build can have put a file "
+                        + "in its place - and the build went on from what it found all the way"),
+                    Prose.Document("docs", "architecture.md"),
+                    StringComparison.Ordinal);
+
+                foreach (var words in new[] { Prose.Document("README.md"), Prose.Words(DssHarness.Core.Help.HelpTopics.Render(HelpTopicNames.Config)) })
+                {
+                    Assert.Contains(
+                        Prose.Words(
+                            "Whatever decides this takes what stands at the name of what a build makes one way in one build: a file, or a link - to "
+                            + "nothing too, or on Windows a junction - which goes as itself and is dated as itself; a directory there is none of it, "
+                            + "left as it stands, and said once, where one is there still, as a build that went on from what it found ends - never in one that starts from clean "
+                            + "at any point, which makes all again."),
+                        words,
+                        StringComparison.Ordinal);
+                }
+
+                break;
             default:
                 Assert.True(File.Exists(output));
                 break;
         }
+
+        // Said once in the build, however many of its filters met it; and of no output that is none.
+        Assert.Equal(
+            how is "directory" or "found" ? 1 : 0,
+            factory.StandardOutput.ToString().Split('\n').Count(line => line.Contains(directory, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -4748,7 +5764,7 @@ public sealed partial class BuildServiceTests
     /// <summary>A file system that will not write a record of a build that finished.</summary>
     private sealed class UnfinishedRecord(IFileSystem inner) : PassThroughFileSystem(inner)
     {
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             using var held = new MemoryStream();
 
@@ -4759,7 +5775,7 @@ public sealed partial class BuildServiceTests
                 throw new IOException("stopped");
             }
 
-            base.WriteAtomic(path, stream => stream.Write(held.ToArray()));
+            base.WriteAtomic(path, stream => stream.Write(held.ToArray()), cancellationToken);
         }
     }
 
@@ -4770,7 +5786,9 @@ public sealed partial class BuildServiceTests
     /// that: what is itself one is where it is. Of what they make in the tree, only what is there, and of anything else,
     /// each, as whether one is there is not for a build to tell. Where its sources are is none of them, unless it is built
     /// there. From clean, and where it goes on from an earlier one; and where the tree, and the build directory with it, is
-    /// reached through a link, by where it leads.
+    /// reached through a link, by where it leads. What a build below makes in the tree that is a link to nothing is there, as
+    /// itself, judged as every filter of what a build made judges it (red where it is followed and taken for none,
+    /// <see cref="BuildService"/>'s NotKept).
     /// </summary>
     [Theory]
     [InlineData("nothing", "")]
@@ -4787,6 +5805,7 @@ public sealed partial class BuildServiceTests
     [InlineData("rule of a link", "")]
     [InlineData("rule beyond the tree", "{beyond}/out")]
     [InlineData("gone", "")]
+    [InlineData("dangling", "elsewhere/out")]
     public async Task WhatIsMadeOutside_IsNoneOfTheLegsAlone(string how, string outside)
     {
         using var temp = new TempDirectory();
@@ -4804,7 +5823,7 @@ public sealed partial class BuildServiceTests
         var elsewhere = Directory.CreateDirectory(temp.Combine("elsewhere")).FullName;
         var made = how switch
         {
-            "rule" or "gone" => Path.Combine(elsewhere, "out"),
+            "rule" or "gone" or "dangling" => Path.Combine(elsewhere, "out"),
             "rule through a link" => Path.Combine(request.BuildDirectory, "link", "out"),
             "rule of a link" => Path.Combine(request.BuildDirectory, "linked"),
             "rule beyond the tree" => beyond.Combine("out"),
@@ -4845,9 +5864,14 @@ public sealed partial class BuildServiceTests
                     $"file(REMOVE_RECURSE\n  \"{made.Replace('\\', '/')}\"\n)\n");
             }
 
-            if (how != "gone")
+            if (how is not ("gone" or "dangling"))
             {
                 File.WriteAllText(Path.Combine(elsewhere, "out"), string.Empty);
+            }
+
+            if (how == "dangling" && new FileInfo(made!).LinkTarget is null)
+            {
+                TestLinks.OrSkip(() => File.CreateSymbolicLink(made!, temp.Combine("nothing-there")));
             }
 
             if (how == "rule of a link" && !File.Exists(made))
@@ -5492,6 +6516,39 @@ public sealed partial class BuildServiceTests
         Assert.Null(FilesFoundIn());
 
         FilesFound? FilesFoundIn() => FilesFound.In(factory.FileSystem, temp.Path, request.BuildDirectory);
+    }
+
+    /// <summary>
+    /// A source a build generates outside its directory is found as what is inside it is: a link to nothing at its name
+    /// among it, as itself, with its own date (red where the look follows the link, <see cref="BuildService"/>'s Take).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASourceGeneratedOutside_IsFoundAsItself_ALinkToNothingToo(bool dangling)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var generated = temp.Combine("elsewhere", "made.cpp");
+        var phases = new ConfiguringRunner("GNU", "13.2.0")
+        {
+            Reads = [],
+            Target = $$"""{ "sources": [ { "path": "{{generated.Replace('\\', '/')}}", "isGenerated": true } ] }""",
+        };
+        var files = dangling ? new LinkToNothingAt(factory.FileSystem, generated) : factory.FileSystem;
+
+        Task<BuildResult> BuildAsync(IProcessRunner runner)
+            => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner, fileSystem: files));
+
+        Directory.CreateDirectory(temp.Combine("elsewhere"));
+        await File.WriteAllTextAsync(generated, "made", token);
+        await BuildAsync(phases);
+        LeaveCache(request, "Unix Makefiles");
+
+        // One that did not finish keeps what it found.
+        Assert.Equal(LegVerdict.Failed, (await BuildAsync(new ScriptedPhases(buildExitCode: 1))).Verdict.Verdict);
+        Assert.Equal(File.GetLastWriteTimeUtc(generated), FilesFound.In(factory.FileSystem, temp.Path, request.BuildDirectory)!.Files[generated]);
     }
 
     /// <summary>
@@ -6181,7 +7238,7 @@ public sealed partial class BuildServiceTests
 
         await ExpectAsync("what it builds", Of("app", ".", "a", "b"));
         await ExpectAsync("what it builds", Of("app", "other", "a"));
-        await ExpectAsync($"the variable '{ProcessRunner.NameOf("Flavor")}'", app with { HostDeclares = new Dictionary<string, string> { ["Flavor"] = "x" } });
+        await ExpectAsync($"the variable '{EnvironmentVariables.NameOn(new HostPlatform().Current, "Flavor")}'", app with { LegEnvironment = new LegEnvironment(new Dictionary<string, string> { ["Flavor"] = "x" }, []) });
         await ExpectAsync("its developer environment", app with { DeveloperEnvironment = new DeveloperEnvironmentFact("vs", "D:/VS", "17.1", "14.2", "amd64") });
 
         var config = Config();
@@ -7658,6 +8715,129 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A build its floor stops whose phase's stop left something on its way out is stopped saying why, then what the stop
+    /// left - never dropped with the stop the floor asked. Red where the floor's stop answers in its own words alone
+    /// (BuildService's floor catch).
+    /// </summary>
+    [Fact]
+    public async Task ABuildItsFloorStops_WhosePhasesStopLeftSomething_SaysWhatItLeft_AfterWhy()
+    {
+        const string Left = "'obj/a.o.part', the temporary copy made for 'obj/a.o', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        using var tick = new SemaphoreSlim(0);
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var rooms = new Rooms(factory.FileSystem);
+        var service = await FlooredAsync(
+            temp,
+            factory,
+            rooms,
+            new UntilStopped(
+                () =>
+                {
+                    rooms.Space = _ => new DiskSpace(1L << 30, 200L << 30, "/data");
+                    tick.Release();
+                },
+                Left),
+            (_, cancel) => tick.WaitAsync(cancel),
+            token);
+        var request = Request(temp, [App]) with { Floor = RoomFloor.Of(Leg, 2L << 30) };
+
+        var result = await service.BuildAsync(Config(), request, token);
+
+        Assert.Equal(
+            (LegVerdict.Stopped,
+                "stopped with 1 GiB free on '/data', under the 2 GiB admission.minFreeGiB keeps free for every leg there; what it "
+                + $"built is left for 'dssharness clean --legs {Leg}'. Then, met beside it: {Left}."),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+    }
+
+    /// <summary>
+    /// A build its floor stops whose phase's stop met something more on its way out - raised beside the stop, as every way
+    /// out raises what it met - is read as the floor's stop however it was raised: stopped, saying why, then what was met
+    /// beside the stop, then what the stop left where it left something, as every stop's end is said - never dropped with it
+    /// (KnownCauses.Stopped, KnownCauses.StopWords, StoppedLeavingException.Told). A place the walk could not see past among
+    /// it is taken beside the stop: the leg's line kept stopped, with the floor's why and the place said after it, and the
+    /// place carried to refuse the run (13) once the line is kept (BuildResult.EndsTheRun, LegEntry.EndsTheRun); a defect is
+    /// no stop of the floor's, raised as it came for the leg's end to say. Red where the floor's catch reads the stop by its
+    /// type alone, missing a stop raised beside a failure, says what the stop left before what was met, or raises a place
+    /// past the line, or drops it.
+    /// </summary>
+    /// <param name="met">What the stop met: a failure of a file, one by a stop that left something too, a place, or a defect.</param>
+    [Theory]
+    [InlineData("failure")]
+    [InlineData("left and failure")]
+    [InlineData("place")]
+    [InlineData("defect")]
+    public async Task ABuildItsFloorStops_WhosePhasesStopMetMoreOnItsWayOut_SaysItAfterWhy_ARefusalOrADefectRaised(string met)
+    {
+        const string Full = "There is not enough space on the disk.";
+        const string Left = "'obj/a.o.part', the temporary copy made for 'obj/a.o', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        using var tick = new SemaphoreSlim(0);
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var rooms = new Rooms(factory.FileSystem);
+        var leaves = met == "left and failure";
+        Exception beside = met switch
+        {
+            "failure" or "left and failure" => new IOException(Full),
+            "place" => new UntoldPathException(temp.Combine("locked", "x"), temp.Combine("locked"), "is a directory this process may not look in"),
+            _ => new InvalidOperationException("the table is broken"),
+        };
+        var service = await FlooredAsync(
+            temp,
+            factory,
+            rooms,
+            new UntilStopped(
+                () =>
+                {
+                    rooms.Space = _ => new DiskSpace(1L << 30, 200L << 30, "/data");
+                    tick.Release();
+                },
+                leaves ? Left : null,
+                metBeside: beside),
+            (_, cancel) => tick.WaitAsync(cancel),
+            token);
+        var request = Request(temp, [App]) with { Floor = RoomFloor.Of(Leg, 2L << 30) };
+
+        if (met == "defect")
+        {
+            var raised = await Assert.ThrowsAnyAsync<Exception>(() => service.BuildAsync(Config(), request, token));
+
+            Assert.Null(KnownCauses.RefusalAmong(raised));
+            Assert.True(KnownCauses.MeaningAmong(raised).Defect);
+            return;
+        }
+
+        var result = await service.BuildAsync(Config(), request, token);
+
+        if (met == "place")
+        {
+            var refusal = Assert.IsType<HarnessException>(result.EndsTheRun);
+            var line = result.Line(Leg, emulated: false, TimeSpan.Zero);
+
+            Assert.Equal(LegVerdict.Stopped, result.Verdict.Verdict);
+            Assert.StartsWith(
+                "stopped with 1 GiB free on '/data', under the 2 GiB admission.minFreeGiB keeps free for every leg there; what it "
+                + $"built is left for 'dssharness clean --legs {Leg}'. Then, met beside it: ",
+                result.Verdict.Detail,
+                StringComparison.Ordinal);
+            Assert.Contains(((UntoldPathException)beside).Place, result.Verdict.Detail, StringComparison.Ordinal);
+            Assert.Equal((HarnessExit.Refused, ((UntoldPathException)beside).Place), (refusal.ExitCode, refusal.Untold?.Place));
+            Assert.Same(refusal, line.EndsTheRun);
+            Assert.Equal(LegVerdict.Stopped, line.Verdict);
+            return;
+        }
+
+        Assert.Equal(
+            (LegVerdict.Stopped,
+                "stopped with 1 GiB free on '/data', under the 2 GiB admission.minFreeGiB keeps free for every leg there; what it "
+                + $"built is left for 'dssharness clean --legs {Leg}'. Then, met beside it: {Full}" + (leaves ? $" Then, met beside it: {Left}." : string.Empty)),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+    }
+
+    /// <summary>
     /// A build that fails while a filesystem it fills stands under its floor - filled between two readings, faster than the
     /// next came - failed for want of room, which says nothing about the code: it is stopped, as that reading would have
     /// stopped it, naming its leg as what cleans it though it builds as a sweep's worker does. One that fails with room to
@@ -7803,6 +8983,49 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A phase under its build's floor whose lines beside its log cannot be told - the echo of what it printed and the warning
+    /// of a process holding its output, the disk they go to full - and, where <paramref name="logUnclosed"/>, whose log
+    /// cannot be closed either, raises them together once it has ended (PhaseRunner.LinesSaid): the build is stopped for
+    /// want of room all the same, as for one write that failed - several failures of a file raised together read as one
+    /// where each is (KnownCauses.EachIs) - never a failure that ends every leg of its run. Red where the floor's catch reads
+    /// the type they were raised together as.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APhaseUnderItsFloorWhoseLinesFailTogether_StopsTheBuild_ForWantOfRoom(bool logUnclosed)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var rooms = new Rooms(factory.FileSystem);
+        var full = new IOException(Unwritten);
+        var output = new UntellableOutput(new HarnessFactory(verbose: true).Output, _ => true, full);
+        var service = await FlooredAsync(
+            temp,
+            factory,
+            rooms,
+            new PrintsLeavingItsOutputHeld(() => rooms.Space = _ => new DiskSpace(1L << 30, 200L << 30, "/data")),
+            (_, cancel) => Task.Delay(Timeout.Infinite, cancel),
+            token,
+            phaseOutput: output,
+            phaseFiles: logUnclosed ? new UnwritableFiles(factory.FileSystem, path => path.EndsWith(".log", StringComparison.Ordinal), full, unclosed: true) : null);
+        var request = Request(temp, [App]) with { Floor = RoomFloor.Of(Leg, 2L << 30) };
+
+        var result = await service.BuildAsync(Config(), request, token);
+
+        Assert.Equal(LegVerdict.Stopped, result.Verdict.Verdict);
+        Assert.StartsWith("stopped with 1 GiB free on '/data', under the 2 GiB admission.minFreeGiB", result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.Equal(["first", $"{Leg}: {PrintsLeavingItsOutputHeld.Held}"], output.Untold);
+        Assert.Contains(
+            Prose.Words(
+                "So is a build whose own write fails then - a phase's log, its record - however many of its lines that could not be "
+                + "told failed with it, each a write (`KnownCauses.EachIs`)"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A build that starts under its floor writes nothing - not its record, which would say its directory was built from a
     /// tree no phase of it read, and not on a disk with no room for it - and is stopped before its first phase.
     /// </summary>
@@ -7887,6 +9110,38 @@ public sealed partial class BuildServiceTests
         Assert.Equal(LegVerdict.Stopped, result.Verdict.Verdict);
         Assert.Contains(result.Phases, phase => phase.ClockStepped);
         Assert.StartsWith("stopped with 1 GiB free on '/data'", result.Verdict.Detail, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A write of the build's own that fails where its room, read again to judge the failure, leads past a place the walk
+    /// could not see past raises that place - never a failure the room does not explain, read as the build's own, nor one
+    /// it does: the run is refused naming the place.
+    /// </summary>
+    [Fact]
+    public async Task AWriteThatFails_WhereTheRoomIsUntoldPastAPlace_RaisesThePlace()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var rooms = new Rooms(factory.FileSystem);
+        var clock = new SteppingClock();
+        var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
+        var service = await FlooredAsync(
+            temp,
+            factory,
+            rooms,
+            new PassingAfter(() =>
+            {
+                clock.Step(TimeSpan.FromSeconds(25));
+                rooms.Space = _ => throw untold;
+                rooms.Full = true;
+            }),
+            (_, cancel) => Task.Delay(Timeout.Infinite, cancel),
+            token,
+            clock);
+        var request = Request(temp, [App]) with { Floor = RoomFloor.Of(Leg, 2L << 30) };
+
+        Assert.Same(untold, await Assert.ThrowsAsync<UntoldPathException>(() => service.BuildAsync(Config(), request, token)));
     }
 
     /// <summary>
@@ -8008,7 +9263,8 @@ public sealed partial class BuildServiceTests
     /// A service over a tracked tree in <paramref name="temp"/>, its phases run by <paramref name="phases"/> - each leaving
     /// the app a build makes - its room read through <paramref name="rooms"/>, and each wait between readings of it as
     /// <paramref name="wait"/> waits. The tree tracks one file, <paramref name="tracked"/>: a source the build reads,
-    /// unless a test says otherwise.
+    /// unless a test says otherwise. Its phases say what they say beside their logs through <paramref name="phaseOutput"/>,
+    /// and write their logs through <paramref name="phaseFiles"/>, where a test gives them.
     /// </summary>
     private static async Task<BuildService> FlooredAsync(
         TempDirectory temp,
@@ -8018,13 +9274,15 @@ public sealed partial class BuildServiceTests
         Func<TimeSpan, CancellationToken, Task> wait,
         CancellationToken cancellationToken,
         TimeProvider? wallClock = null,
-        string tracked = "src.cs")
+        string tracked = "src.cs",
+        IHarnessOutput? phaseOutput = null,
+        IFileSystem? phaseFiles = null)
     {
         await factory.InitializeGitRepositoryAsync(temp.Path, cancellationToken);
         await File.WriteAllTextAsync(temp.Combine(tracked), "class App;" + Environment.NewLine, cancellationToken);
         await factory.CommitAllAsync(temp.Path, "initial", cancellationToken);
 
-        return Service(factory, 0, phases: phases, fileSystem: rooms, wallClock: wallClock, floorWait: wait);
+        return Service(factory, 0, phases: phases, fileSystem: rooms, wallClock: wallClock, floorWait: wait, phaseOutput: phaseOutput, phaseFiles: phaseFiles);
     }
 
     /// <summary>What a write says where its disk has no room left.</summary>
@@ -8052,14 +9310,14 @@ public sealed partial class BuildServiceTests
             return Space(path);
         }
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (Full)
             {
                 throw new IOException(Unwritten);
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 
@@ -8117,7 +9375,7 @@ public sealed partial class BuildServiceTests
 
         var request = tracked with
         {
-            HostEnvironment = new Dictionary<string, string> { ["CC"] = "gcc", ["PATH"] = temp.Combine("empty-path") },
+            LegEnvironment = new LegEnvironment(new Dictionary<string, string> { ["CC"] = "gcc", ["PATH"] = temp.Combine("empty-path") }, []),
             ProgramDirectories = ProgramDirectories.After([temp.Combine(ToolchainDirectory)]),
         };
 
@@ -8215,6 +9473,30 @@ public sealed partial class BuildServiceTests
         Assert.NotEmpty(first.Compilers);
         Assert.Equal(LegVerdict.Failed, failed.Verdict.Verdict);
         Assert.Empty(failed.Compilers);
+    }
+
+    /// <summary>
+    /// A build's words take no name in braces - its cache entries reach configure as written, a directory's name among them
+    /// unfilled - so a build names no place of the tree's .harness-config by one, and a leg tool's build in the tree, given
+    /// no reader of the commit's, reads the tree as its words name it. Red where a build's word is filled in.
+    /// </summary>
+    [Fact]
+    public async Task ABuildsWords_TakeNoNameInBraces_ACacheEntryReachingConfigureAsWritten()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        var (factory, request) = await TrackedTreeAsync(temp, cancellationToken);
+        var runner = new ConfiguringRunner("GNU", "13.2.0");
+        var asked = request with
+        {
+            Project = request.Project.WithCacheVarsBeneath(new Dictionary<string, string> { ["TOOL"] = "{harnessDir}/tools/x", ["BUILT"] = "{buildDir}/y" }),
+        };
+
+        await Service(factory, exitCode: 0, phases: runner).BuildAsync(Config(), asked, cancellationToken);
+
+        var configure = runner.Started.Single(arguments => arguments is ["-S", ..]);
+
+        Assert.Equal(["-DBUILT={buildDir}/y", "-DTOOL={harnessDir}/tools/x"], configure.Where(argument => argument.StartsWith("-DBUILT=", StringComparison.Ordinal) || argument.StartsWith("-DTOOL=", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -8429,7 +9711,9 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(exitCode, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Where a test puts the compilers its build's PATH names, outside anything the build reads.</summary>
@@ -8442,10 +9726,14 @@ public sealed partial class BuildServiceTests
     /// A build service over <paramref name="factory"/>, whose phases exit with
     /// <paramref name="exitCode"/> unless another runner is given, and whose build phase leaves
     /// <paramref name="leaves"/> - <see cref="App"/> unless told otherwise - below the directory it
-    /// builds; <paramref name="fileSystem"/> is what the service and its fingerprints read the tree and
-    /// the build directory through, <paramref name="wallClock"/> the clock its phases are timed against,
+    /// builds; <paramref name="fileSystem"/> is what the service and every reader of it that follows a
+    /// link - its fingerprints, its toolchain reader and its build directory guard - read the tree and
+    /// the build directory through, so a double of it answers every such read of a build alike,
+    /// <paramref name="wallClock"/> the clock its phases are timed against,
     /// <paramref name="compilers"/> what answers a compiler asked its version, and
-    /// <paramref name="processTable"/> the machine its guards find - a quiet one unless told otherwise.
+    /// <paramref name="processTable"/> the machine its guards find - a quiet one unless told otherwise; its phases say what
+    /// they say beside their logs through <paramref name="phaseOutput"/> and write their logs through
+    /// <paramref name="phaseFiles"/> - the factory's, unless told otherwise.
     /// </summary>
     /// <remarks>
     /// The phases are timed against a clock that steps only when a test steps it, never this machine's
@@ -8467,12 +9755,14 @@ public sealed partial class BuildServiceTests
         IProcessRunner? deadOutputs = null,
         Func<TimeSpan, CancellationToken, Task>? floorWait = null,
         IWatchKind? watch = null,
-        IProcessRunner? globs = null)
+        IProcessRunner? globs = null,
+        IHarnessOutput? phaseOutput = null,
+        IFileSystem? phaseFiles = null)
         => new(
-            new PhaseRunner(new Leaving(phases ?? new QuietRunner(exitCode), leaves ?? [App]), factory.FileSystem, factory.Output, wallClock ?? new SteppingClock()),
-            new BuildDirectoryGuard(factory.FileSystem, factory.Platform, factory.FilePermissions),
-            new CMakeToolchainReader(factory.FileSystem),
-            new NinjaDependencyCheck(dependencies ?? new QuietRunner(exitCode), factory.FileSystem),
+            new PhaseRunner(new Leaving(phases ?? new QuietRunner(exitCode), leaves ?? [App]), phaseFiles ?? factory.FileSystem, phaseOutput ?? factory.Output, wallClock ?? new SteppingClock()),
+            new BuildDirectoryGuard(fileSystem ?? factory.FileSystem, factory.Platform, factory.FilePermissions),
+            new CMakeToolchainReader(fileSystem ?? factory.FileSystem, factory.Platform),
+            new NinjaDependencyCheck(dependencies ?? new QuietRunner(exitCode), factory.FileSystem, factory.Platform),
 
             // Asked of its own runner: the dependency check's is counted by tests that ask it alone.
             new NinjaDeadOutputCheck(deadOutputs ?? new QuietRunner(1), factory.FileSystem),
@@ -8488,6 +9778,8 @@ public sealed partial class BuildServiceTests
             new ProcessSampler(processTable ?? new QuietProcessTable(), factory.Platform, factory.Output),
             factory.GitClient,
             fileSystem ?? factory.FileSystem,
+            factory.Windows,
+            factory.Platform,
             factory.Output,
 
             // The same clock its phases are timed against, so which build wrote a file is decided here by a
@@ -8590,6 +9882,41 @@ public sealed partial class BuildServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+    }
+
+    /// <summary>
+    /// On Linux and macOS an output <c>config.json</c> writes with a backslash is the file its check at load reads - either
+    /// slash parting the names of every configured path - so a build that leaves <c>bin/app</c> is witnessed by
+    /// <c>bin\app</c>. Red where it was joined to the build directory as this machine spells a path, its backslash a
+    /// character of one name, and the build refused as having made nothing.
+    /// </summary>
+    [Fact]
+    public async Task OnLinuxAndMacOs_AnOutputWrittenWithABackslash_IsLookedForAsItsCheckAtLoadReadsIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a backslash parts the names of every path.");
+
+        using var temp = new TempDirectory();
+
+        var result = await (await TrackedAsync(temp, TestContext.Current.CancellationToken, leaves: ["bin/app"])).BuildAsync(
+            Config(),
+            Request(temp, [(BuildOutput)@"bin\app"], "linux"),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+    }
+
+    /// <summary>
+    /// The product a leg's steps name (<c>{product}</c>) is its one output as the configuration reads every path, either slash
+    /// parting its names on every system: the file a build is held to, never another spelling of it. Red where the product
+    /// was read as written while a build was held to the configuration's reading.
+    /// </summary>
+    [Fact]
+    public void AProductWrittenWithABackslash_IsNamedAsABuildIsHeldToIt()
+    {
+        var project = new ProjectConfig { Name = "app", Type = "cmake", BuildOutputs = [(BuildOutput)@"bin\app", Keyed(("windows", @"bin\app.exe"))] };
+
+        Assert.Equal<(string?, string?)>(("bin/app", null), project.Product("linux"));
+        Assert.Equal(["bin/app", "bin/app.exe"], project.DeclaredOutputs("windows"));
     }
 
     /// <summary>
@@ -8721,7 +10048,8 @@ public sealed partial class BuildServiceTests
     /// A host's own environment reaches every phase of the build and the ninja that reads its
     /// records, beneath the variant's: a name only the host sets is the host's, one the toolchain
     /// sets too is the toolchain's, and a compiler cache the host declares is keyed against the leg's
-    /// own tree.
+    /// own tree - spelt as ccache reads it over one the host declares in another case, which a system
+    /// that tells spellings apart would give the build instead.
     /// </summary>
     [Fact]
     public async Task TheHostsEnvironment_ReachesEveryPhaseAndTheCheck_BeneathTheVariants()
@@ -8731,12 +10059,13 @@ public sealed partial class BuildServiceTests
         var (factory, tracked) = await TrackedTreeAsync(temp, cancellationToken);
         var request = tracked with
         {
-            HostEnvironment = new Dictionary<string, string>
+            LegEnvironment = new LegEnvironment(new Dictionary<string, string>
             {
                 ["RH_HOST"] = "host",
                 ["RH_BOTH"] = "host",
                 ["CCACHE_DIR"] = temp.Combine("cache"),
-            },
+                ["ccache_basedir"] = temp.Combine("elsewhere"),
+            }, []),
         };
         var buildDirectory = request.Variant.DirectoryUnder(temp.Path);
 
@@ -8760,7 +10089,10 @@ public sealed partial class BuildServiceTests
         {
             Assert.Equal("host", started.Environment["RH_HOST"]);
             Assert.Equal("variant", started.Environment["RH_BOTH"]);
-            Assert.Equal(temp.Path, started.Environment["CCACHE_BASEDIR"]);
+            Assert.Equal(
+                new KeyValuePair<string, string?>("CCACHE_BASEDIR", temp.Path),
+                Assert.Single(started.Environment, pair => EnvironmentVariables.ConfiguredNames.Equals(pair.Key, "CCACHE_BASEDIR")));
+            Assert.Equal(temp.Path, ProcessRunner.Sees(started.Environment)["CCACHE_BASEDIR"]);
         }
     }
 
@@ -8775,7 +10107,7 @@ public sealed partial class BuildServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         using var temp = new TempDirectory();
         var (factory, tracked) = await TrackedTreeAsync(temp, cancellationToken);
-        var request = tracked with { HostEnvironment = new Dictionary<string, string> { ["CC"] = "clang-17" } };
+        var request = tracked with { LegEnvironment = new LegEnvironment(new Dictionary<string, string> { ["CC"] = "clang-17" }, []) };
         var buildDirectory = request.Variant.DirectoryUnder(temp.Path);
 
         Directory.CreateDirectory(buildDirectory);
@@ -8808,7 +10140,7 @@ public sealed partial class BuildServiceTests
         var ccache = temp.WriteProgram(ToolchainDirectory, "ccache");
         var request = tracked with
         {
-            HostEnvironment = new Dictionary<string, string> { ["CC"] = "ccache clang", ["PATH"] = temp.Combine(ToolchainDirectory) },
+            LegEnvironment = new LegEnvironment(new Dictionary<string, string> { ["CC"] = "ccache clang", ["PATH"] = temp.Combine(ToolchainDirectory) }, []),
         };
         var buildDirectory = request.Variant.DirectoryUnder(temp.Path);
 
@@ -8843,7 +10175,7 @@ public sealed partial class BuildServiceTests
         Directory.CreateDirectory(temp.Combine("empty-path"));
         var request = tracked with
         {
-            HostEnvironment = new Dictionary<string, string> { ["CC"] = "clang", ["PATH"] = temp.Combine("empty-path") },
+            LegEnvironment = new LegEnvironment(new Dictionary<string, string> { ["CC"] = "clang", ["PATH"] = temp.Combine("empty-path") }, []),
             ProgramDirectories = ProgramDirectories.After([temp.Combine(ToolchainDirectory)]),
         };
         var buildDirectory = request.Variant.DirectoryUnder(temp.Path);
@@ -8877,7 +10209,7 @@ public sealed partial class BuildServiceTests
 
         var runner = new RecordingRunner("app.o: #deps 1, deps mtime 1 (VALID)\n    app.h\n");
 
-        _ = await new NinjaDependencyCheck(runner, new HarnessFactory().FileSystem)
+        _ = await new NinjaDependencyCheck(runner, new HarnessFactory().FileSystem, new HostPlatform())
             .CheckAsync(buildDirectory, ProgramDirectories.None, UnreachedSaid.Nowhere, "tools/ninja", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(Path.Combine(buildDirectory, "tools", "ninja"), Assert.Single(runner.Started).FileName);
@@ -8899,7 +10231,7 @@ public sealed partial class BuildServiceTests
         runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new ProgramStartException("/opt/arm/bin/ninja", "'/opt/arm/bin/ninja' could not be started: Text file busy"));
 
-        var failure = await Assert.ThrowsAsync<HarnessException>(() => new NinjaDependencyCheck(runner, new HarnessFactory().FileSystem)
+        var failure = await Assert.ThrowsAsync<HarnessException>(() => new NinjaDependencyCheck(runner, new HarnessFactory().FileSystem, new HostPlatform())
             .CheckAsync(buildDirectory, ProgramDirectories.None, UnreachedSaid.Nowhere, "/opt/arm/bin/ninja", cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, failure.ExitCode);
@@ -8917,21 +10249,37 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(0, output, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Each phase does <paramref name="starting"/> as it starts, and then runs until it is stopped - for 30 seconds at most.</summary>
-    private sealed class UntilStopped(Action starting) : IProcessRunner
+    private sealed class UntilStopped(Action starting, string? left = null, Exception? metBeside = null) : IProcessRunner
     {
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             starting();
-            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            catch (OperationCanceledException stopped) when (left is not null || metBeside is not null)
+            {
+                // A stop that could not take back what the phase made says what it left, as such a stop does; one that met
+                // something more on its way out is raised beside it, as every way out raises what it met.
+                Exception stop = left is null ? stopped : new StoppedLeavingException(left, cancellationToken, stopped);
+
+                throw metBeside is null ? stop : KnownCauses.BesideFailure(stop, metBeside);
+            }
 
             throw new TimeoutException("A phase that runs until it is stopped ran 30 seconds, and nothing stopped it.");
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -8952,7 +10300,9 @@ public sealed partial class BuildServiceTests
             return new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Each phase does <paramref name="happening"/>, then fails, having printed nothing.</summary>
@@ -8965,7 +10315,9 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(1, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -8981,7 +10333,34 @@ public sealed partial class BuildServiceTests
             throw new IOException(Unwritten);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
+    }
+
+    /// <summary>
+    /// Each phase does <paramref name="happening"/>, prints one line, <c>first</c>, and passes, a process it left running
+    /// holding its output (<see cref="Held"/>).
+    /// </summary>
+    private sealed class PrintsLeavingItsOutputHeld(Action happening) : IProcessRunner
+    {
+        /// <summary>What the process it left running holds, as its result says it.</summary>
+        public const string Held = "a process it left running holds its output";
+
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            happening();
+            request.OnStarted?.Invoke();
+            request.OnOutputLine?.Invoke("first");
+
+            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false) { OutputHeld = Held });
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Each phase does <paramref name="happening"/>, then passes, having printed nothing.</summary>
@@ -8994,7 +10373,9 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A runner that starts nothing, counts how many phases it was asked to run, and passes each.</summary>
@@ -9012,7 +10393,9 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -9038,7 +10421,9 @@ public sealed partial class BuildServiceTests
             throw new TimeoutException("A phase that runs until it is stopped ran 30 seconds, and nothing stopped it.");
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A runner that starts nothing, prints nothing, and exits as it was told to.</summary>
@@ -9047,7 +10432,9 @@ public sealed partial class BuildServiceTests
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new ProcessResult(exitCode, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Every phase is seen as it starts, kept, and exits as told.</summary>
@@ -9067,7 +10454,9 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(ExitCode, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Every phase prints <paramref name="output"/> and exits as told: a failing phase whose log says why.</summary>
@@ -9083,7 +10472,9 @@ public sealed partial class BuildServiceTests
             return Task.FromResult(new ProcessResult(exitCode, output, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -9117,7 +10508,9 @@ public sealed partial class BuildServiceTests
                 new ProcessResult(build ? buildExitCode : configureExitCode, build ? buildOutput : string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -9150,7 +10543,9 @@ public sealed partial class BuildServiceTests
             return inner.RunAsync(request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>A file system that refuses a walk of one build directory, as one it may not read refuses.</summary>
@@ -9208,12 +10603,14 @@ public sealed partial class BuildServiceTests
 
     /// <summary>
     /// A file system whose removal of one directory, or file, is stopped before anything of it is gone: what is asked of it
-    /// otherwise is asked from another place than <paramref name="from"/>, where that is given.
+    /// otherwise is asked from another place than <paramref name="from"/>, where that is given, or holds that place itself, as a
+    /// look for a link on the way does before it passes on, where a removal holds the directory what it removes is in.
     /// </summary>
     private sealed class StoppingAsItRemoves(IFileSystem inner, string removed, string? from = null) : PassThroughFileSystem(inner)
     {
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
             => !make && asked is not null && (from ?? anchor) == anchor && Path.GetFullPath(asked) == Path.GetFullPath(removed)
+                && Path.GetFullPath(directory) == Path.GetDirectoryName(Path.GetFullPath(removed))
                 ? throw new IOException("stopped")
                 : base.Hold(anchor, directory, make, asked);
     }
@@ -9254,7 +10651,9 @@ public sealed partial class BuildServiceTests
                 TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A process table this machine will not let anybody read.</summary>

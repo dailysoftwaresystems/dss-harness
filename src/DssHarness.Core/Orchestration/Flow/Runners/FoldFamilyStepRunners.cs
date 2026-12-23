@@ -1,9 +1,8 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -58,7 +57,11 @@ public sealed record FoldCall(
 /// </summary>
 public static class FoldWithin
 {
-    /// <summary>The paths of <paramref name="paths"/> none of <paramref name="within"/> matches; none where the step names no <c>within</c>.</summary>
+    /// <summary>
+    /// The paths of <paramref name="paths"/> none of <paramref name="within"/> matches, one no pattern reads among them
+    /// (<see cref="GlobPattern.Reads"/>), which no entry can vouch for, its cause said (<see cref="Said"/>); none where the
+    /// step names no <c>within</c>.
+    /// </summary>
     /// <param name="paths">The paths it would write.</param>
     /// <param name="within">The entries the step's <c>within</c> names, already checked; null where it names none.</param>
     /// <param name="startTree">
@@ -79,13 +82,15 @@ public static class FoldWithin
 
         var patterns = within.Select(startTree.ForWriting).ToList();
 
-        return [.. paths.Where(path => !patterns.Any(pattern => pattern.Matches(path, comparison)))];
+        return [.. paths.Where(path => !GlobPattern.Reads(path) || !patterns.Any(pattern => pattern.Matches(path, comparison)))];
     }
 
     /// <summary>
-    /// What the entries of <paramref name="within"/> say of how to write what they once meant, where a path of
-    /// <paramref name="outside"/> - each one it leaves out (<see cref="Outside"/>) - lies where an entry would have reached
-    /// before the reading from the root (<see cref="GlobPattern.WrittenFor(IEnumerable{ValueTuple{GlobPattern, string}}, IEnumerable{string}, StringComparison)"/>),
+    /// Why each path of <paramref name="outside"/> no pattern reads is left out, its cause said
+    /// (<see cref="GlobPattern.Cause"/>); then what the entries of <paramref name="within"/> say of how to write what they
+    /// once meant, where a path of <paramref name="outside"/> - each one it leaves out (<see cref="Outside"/>) - lies where
+    /// an entry would have reached before the reading from the root
+    /// (<see cref="GlobPattern.WrittenFor(IEnumerable{ValueTuple{GlobPattern, string}}, IEnumerable{string}, StringComparison)"/>),
     /// each sentence once, and why the start tree could not be read where that made an entry name no directory; null where
     /// they say nothing.
     /// </summary>
@@ -103,7 +108,13 @@ public static class FoldWithin
             return null;
         }
 
-        return GlobPattern.WrittenFor(within.Select(entry => (startTree.ForWriting(entry), entry)), outside, comparison);
+        IEnumerable<string?> said =
+        [
+            .. outside.Select(path => GlobPattern.Unread(path) is { } why ? $"'{path}' is no path a pattern reads ({GlobPattern.Cause(why)}), so no entry can take it in" : null),
+            GlobPattern.WrittenFor(within.Select(entry => (startTree.ForWriting(entry), entry)), outside, comparison),
+        ];
+
+        return said.OfType<string>().ToList() is { Count: > 0 } sentences ? ReportText.Apart(sentences) : null;
     }
 }
 
@@ -125,8 +136,9 @@ public enum FoldStanding
 /// the one rule of a dry run (<see cref="DryRuns.Answer"/>) says what stands in the apply's way: in order, a dry run that
 /// could not be weighed ends the step with its code; a refused one asks, or fails 13; paths its <c>within</c> leaves out
 /// ask; a consent it lacks asks; a sound one a run holds, or holds a copy of, ends with the code that one rule gives it -
-/// 13 with the cause of a held lock where that run is the one thing in the way, which the retry table waits out, and 21
-/// where it holds only a copy a deletion removes - and a sound one nothing stands in the way of applies.
+/// 13 with the cause of a held lock where that run is the one thing in the way, which the retry table waits out, and, where
+/// it holds only a copy a deletion removes, the code that deletion's removal ends it in (<see cref="AgentService.RemovalEnd"/>):
+/// 21 for one that has written by then - and a sound one nothing stands in the way of applies.
 /// </summary>
 public static class FoldStandings
 {
@@ -247,7 +259,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
         if ((run.Target ?? run.WorksIn) is not { } agent)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Instance}' is a {Type} step, and the engine named no agent for it to work on");
+            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Spelling}' is a {Type} step, and the engine named no agent for it to work on");
         }
 
         if (WeighsNothing(run))
@@ -257,8 +269,8 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         var directory = run.Target is { } target
-            ? OrchestratorLayout.TargetDirectory(layout.InstanceDirectory(run.Instance, null), target)
-            : layout.InstanceDirectory(run.Instance, run.WorksIn);
+            ? OrchestratorLayout.TargetDirectory(layout.InstanceDirectory(store.FileSystem, run.Instance, null), target)
+            : layout.InstanceDirectory(store.FileSystem, run.Instance, run.WorksIn);
         var worksOn = store.ReadAgent(layout, agent);
         var record = store.ReadFoldRecord(directory) ?? new FlowFoldRecord(run.Instance, run.Attempt, agent, Type, [], []);
         var call = new FoldCall(run, place, agent, worksOn is { State: AgentStates.Closed }, [], [], Apply: false);
@@ -266,7 +278,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
         if (WithinOf(call, folds) is { Problem: { } typo })
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' takes within: {typo}");
+            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' takes within: {typo}");
         }
 
         if (ledger is not null)
@@ -303,7 +315,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
             if (ProblemOf(bare) is { } spelt)
             {
-                return Ended(FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' takes {spelt}"));
+                return Ended(FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' takes {spelt}"));
             }
 
             // The dry run on the keys alone, which every consent is held to: what it names now is what the trees hold now.
@@ -345,7 +357,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
             if (ProblemOf(given) is { } givenSpelt)
             {
-                return Ended(FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' takes {givenSpelt}"));
+                return Ended(FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' takes {givenSpelt}"));
             }
 
             var dry = grants.Count == 0 && leftConflicting.Count == 0 ? first : await CallAsync(given, token).ConfigureAwait(false);
@@ -390,13 +402,13 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             // the very sides it was told from.
             if (folds && expected is { } planned && (Writes(planned) || planned.Own is { Count: > 0 }))
             {
-                var told = await changes.TellAsync(place, context, run.Instance, agent, planned, token).ConfigureAwait(false);
-                intent = await ledger!.IntendAsync(layout, place.Repository, run.Instance, run.Attempt, Type, agent, planned, told, token).ConfigureAwait(false);
+                var told = await changes.TellAsync(place, context, run.Instance, run.Items, agent, planned, token).ConfigureAwait(false);
+                intent = await ledger!.IntendAsync(layout, place.Repository, run.Instance, run.Attempt, Type, agent, planned, told, run.Ids, token).ConfigureAwait(false);
             }
 
             // What a refresh or a rebase takes in is told from what its dry run names too, and recorded by it, as it begins
             // to write: one that is refused takes nothing, so nothing of it is recorded.
-            var moving = folds ? null : await changes.TakingInAsync(place, context, run.Instance, agent, dry.Facts?.Planned?.TakenIn ?? [], token).ConfigureAwait(false);
+            var moving = folds ? null : await changes.TakingInAsync(place, context, run.Instance, agent, dry.Facts?.Planned?.TakenIn ?? [], run.Items, token).ConfigureAwait(false);
 
             var applying = given with { Apply = true, Expected = expected, Intent = intent is null ? null : new FoldIntent(ledger!, layout, intent), Told = moving };
             UseCaseResult<AgentVerbFacts> applied;
@@ -405,7 +417,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             {
                 applied = await CallAsync(applying, token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (intent is not null)
+            catch (OperationCanceledException) when (token.IsCancellationRequested && intent is not null)
             {
                 // A stop wrote nothing of the main tree: all an apply writes after its measure is written uncancelled, so
                 // a stop that ends it came before its write - while it waited for the tree's lock, a side-task perhaps
@@ -478,9 +490,9 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             }
 
             // Refused under its hold for what it was not refused for a moment before - its trees moved between the two -
-            // it is weighed again, the trees as this pass found them its state; a run holding its trees is waited out by
-            // the retry table, as a held lock is.
-            if (applied.Outcome.ExitCode == HarnessExit.Refused && applied.Outcome.Cause != OutcomeCause.LockHeld)
+            // it is weighed again, the trees as this pass found them its state; what ends by itself - a run holding its trees,
+            // another program its files - is waited out by the retry table.
+            if (applied.Outcome.ExitCode == HarnessExit.Refused && !applied.Outcome.Cause.IsWaited())
             {
                 return new FixpointStep<FoldPass>(new FoldPass(StateOf(dry, moving, applied), applied.Outcome, Ended: null), Done: false);
             }
@@ -500,8 +512,8 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
         var refused = passes.State.Refused!;
         var said = refused.Message.TrimEnd();
         var round = passes.Cycled
-            ? $"Weighed {passes.Steps.ToString(System.Globalization.CultureInfo.InvariantCulture)} times, its trees came back to what an earlier pass weighed: weighed again, they would go round for ever."
-            : $"Weighed {passes.Steps.ToString(System.Globalization.CultureInfo.InvariantCulture)} times, its trees held what the pass before weighed: weighed again, the apply would be refused the same.";
+            ? $"Weighed {ReportText.Times(passes.Steps)}, its trees came back to what an earlier pass weighed: weighed again, they would go round for ever."
+            : $"Weighed {ReportText.Times(passes.Steps)}, its trees held what the pass before weighed: weighed again, the apply would be refused the same.";
 
         return FlowStepResult.Failed(refused with { Message = $"{said}{(said.EndsWith('.') ? string.Empty : ".")} {round}" });
     }
@@ -545,7 +557,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             ["refusals"] = new JsonArray([.. (applied.Facts?.Refusals ?? []).Select(reason => (JsonNode?)reason.ToString())]),
         };
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(state.ToJsonString())));
+        return FileContentHash.OfText(state.ToJsonString());
     }
 
     /// <summary>Whether <paramref name="planned"/> writes anything into the main tree, or applies a row.</summary>

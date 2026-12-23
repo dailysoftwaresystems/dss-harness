@@ -51,6 +51,18 @@ public sealed record ProcessRequest
     public System.Text.Encoding? StandardOutputEncoding { get; init; }
 
     /// <summary>
+    /// Where the child's standard output goes as the bytes it wrote, or <see langword="null"/> where it is read as text: each
+    /// read written on as it arrives, none decoded and none kept, so output that is no text and as large as what the child
+    /// makes - a pack git writes - is held nowhere whole. <see cref="ProcessResult.StandardOutput"/> is then empty, and
+    /// nothing that reads the output as text is named beside it (<see cref="OnOutputLine"/>, <see cref="OutputLog"/>,
+    /// <see cref="StandardOutputEncoding"/>): refused, the child never started. The stream is the caller's, never flushed
+    /// nor closed here. A write it refuses - a full disk - is written to no more: the child's output is still read to its end,
+    /// so the child is never held on a full pipe, and what the write raised is raised once the child has gone, as a line
+    /// handler's failure is.
+    /// </summary>
+    public Stream? StandardOutputTo { get; init; }
+
+    /// <summary>
     /// Keeps standard input open after <see cref="StandardInput"/> is written, until the child exits,
     /// instead of closing it at once. A child that acts on what it read and then watches for the end of
     /// its input learns from that end that this process has gone. A child that reads to the end before
@@ -136,6 +148,15 @@ public sealed record ProcessRequest
     /// a reader's thread, as a line is, so a line matched in pieces is said, never passed over.
     /// </summary>
     public Action? OnLineInPieces { get; init; }
+
+    /// <summary>
+    /// Whether a stream's last line, where the stream ended with no line feed after it, is dropped rather than handed on
+    /// (<see cref="OnOutputLine"/>, <see cref="OnErrorLine"/>): so for a child whose every line is ended by what it relays,
+    /// where a last line with none is one a lost connection cut short - a held run's relay over ssh, whose reader asks for
+    /// the run again by the count of whole lines it was handed, and is relayed the line whole then. The result's text
+    /// keeps what arrived either way.
+    /// </summary>
+    public bool DropsUnendedLastLine { get; init; }
 
     /// <summary>
     /// Where stdout is written whole as it arrives - every character, as the child wrote it - so the result's tail is

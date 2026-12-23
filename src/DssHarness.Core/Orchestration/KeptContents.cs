@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -85,7 +86,7 @@ internal sealed class KeptContents(IFileSystem fileSystem, IFilePermissions perm
 
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return ex.Message.TrimEnd('.');
         }

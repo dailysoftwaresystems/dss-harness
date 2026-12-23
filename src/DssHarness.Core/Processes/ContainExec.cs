@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
@@ -55,6 +56,13 @@ public static class ContainExec
 
     /// <summary>The option naming the Windows job object to join.</summary>
     public const string JobOption = "--job";
+
+    /// <summary>
+    /// The option naming the Windows job object the program is counted in, joined after <see cref="JobOption"/>'s, whose it
+    /// becomes a part of: what one operation's children take together (<see cref="ChildrenMemory"/>). It ends nothing, and
+    /// a program that cannot join it runs uncounted.
+    /// </summary>
+    public const string CountedOption = "--counted";
 
     /// <summary>The option asking for a process group of one's own, apart from the terminal.</summary>
     public const string GroupOption = "--group";
@@ -134,6 +142,7 @@ public static class ContainExec
     /// starts and waits for, <paramref name="program"/>.
     /// </summary>
     /// <param name="job">The name of the Windows job object to join, for full containment there.</param>
+    /// <param name="counted">The name of the Windows job object the program is counted in, joined after <paramref name="job"/>; none for none.</param>
     /// <param name="group">Whether a process group of one's own is the containment asked for, apart from the terminal alone.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals, on Linux.</param>
     /// <param name="utf8">Whether the program's console is made UTF-8, on Windows.</param>
@@ -146,7 +155,7 @@ public static class ContainExec
     /// (<see cref="Waits.SaidEvery"/>): before the program starts, the step's streams are its own.
     /// </param>
     /// <returns>The program's own exit code, or <see cref="Failed"/> where the step did not start it.</returns>
-    public static int Run(string? job, bool group, bool scope, bool utf8, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
+    public static int Run(string? job, string? counted, bool group, bool scope, bool utf8, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -199,9 +208,9 @@ public static class ContainExec
         {
             channel = StartStatus.Reach(status, StarterLives(starter.Value), told => error.WriteLine($"{CommandName}: {told.Line()}"), TimeProvider.System);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            error.WriteLine($"contain-exec could not reach the channel '{status}' it says the start on: {ex.Message}");
+            error.WriteLine($"contain-exec could not reach the channel '{status}' it says the start on: {ReportText.Sentence(ex.Message)}");
             return Failed;
         }
 
@@ -211,9 +220,32 @@ public static class ContainExec
             return Failed;
         }
 
+        return PlacedOn(channel, program, said => Containment.Place(job, counted, group, scope, utf8, program, arguments, said, error), error);
+    }
+
+    /// <summary>
+    /// Places and starts <paramref name="program"/> as <paramref name="place"/> does, saying how far it got on
+    /// <paramref name="channel"/>, which is closed as it ends; a start given up for a line that could not be said there is
+    /// the step's own failure, said on <paramref name="error"/>, since the process runner did not hear it.
+    /// </summary>
+    /// <param name="channel">The channel, reached and taken.</param>
+    /// <param name="program">The program, as it is named where its start is given up.</param>
+    /// <param name="place">Places and starts it, and answers the code the step ends with.</param>
+    /// <param name="error">Where a start given up is said.</param>
+    /// <returns>What <paramref name="place"/> answers, or <see cref="Failed"/> where the start was given up.</returns>
+    internal static int PlacedOn(StartStatus channel, string program, Func<StartStatus, int> place, TextWriter error)
+    {
         using (channel)
         {
-            return Containment.Place(job, group, scope, utf8, program, arguments, channel, error);
+            try
+            {
+                return place(channel);
+            }
+            catch (StartUnsaidException ex)
+            {
+                error.WriteLine($"contain-exec gave up the start of '{program}': {ReportText.Sentence(ex.Message)}");
+                return Failed;
+            }
         }
     }
 
@@ -261,7 +293,7 @@ public static class ContainExec
         string? started = null;
         long? program = null;
 
-        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var line in LineSplitter.LinesOf(text).Select(line => line.Trim()).Where(line => line.Length > 0))
         {
             var words = line.Split(' ');
 
@@ -317,13 +349,25 @@ public static class ContainExec
         public long? Program { get; init; }
     }
 
+    /// <summary>
+    /// A line of the step's could not be said on its channel though the process runner still reads it: the system aborted or
+    /// denied the write (<see cref="StartStatus"/>). The process runner, which did not hear it, takes the program for one
+    /// not started, so the step starts none, and ends the one it started.
+    /// </summary>
+    /// <param name="line">The line.</param>
+    /// <param name="innerException">What the write raised.</param>
+    internal sealed class StartUnsaidException(string line, Exception innerException)
+        : Exception($"'{line}' could not be said to the process runner: {innerException.Message}", innerException);
+
     /// <summary>The step's end of the channel: one line said for each thing it has to say, and closed as it ends.</summary>
     internal sealed class StartStatus : IDisposable
     {
-        private readonly NamedPipeClientStream _pipe;
+        private readonly Stream _pipe;
         private bool _closed;
 
-        private StartStatus(NamedPipeClientStream pipe)
+        /// <summary>The step's end of a channel reached and taken (<see cref="Reach"/>); or a test's.</summary>
+        /// <param name="pipe">The channel.</param>
+        internal StartStatus(Stream pipe)
         {
             _pipe = pipe;
         }
@@ -444,6 +488,7 @@ public static class ContainExec
         /// Writes one line and flushes it. A channel the process runner has stopped reading takes
         /// nothing: the step's own end is how it learns the rest.
         /// </summary>
+        /// <exception cref="StartUnsaidException">The system aborted or denied the write, the process runner still reading.</exception>
         private void Say(string line)
         {
             if (_closed)
@@ -460,6 +505,12 @@ public static class ContainExec
             catch (IOException)
             {
                 // Read by nobody now: the process runner gave up on this start.
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // The process runner still reads, and did not hear it: passed over, the program would run as one that the
+                // process runner says never started.
+                throw new StartUnsaidException(line, ex);
             }
         }
     }

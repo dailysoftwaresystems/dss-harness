@@ -14,6 +14,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -166,6 +167,12 @@ public sealed class SideTaskServiceTests
         public Func<int, Task>? BeforeAnswering { get; set; }
 
         /// <summary>
+        /// Where set, the turn of that launch and number raises before it answers, what the launch did told first - as the
+        /// real client raises a failure a turn met, a write's graph sync meeting a place among them.
+        /// </summary>
+        public (int Launch, int Turn, Exception Raise)? RaisesAt { get; set; }
+
+        /// <summary>
         /// Where set, waited on inside each turn of a launch, once it began and its text came, with the turn's number; the
         /// messages written to the launch meanwhile are said then - as the real client says each the moment it is written -
         /// and each waits for a turn of its own.
@@ -174,6 +181,24 @@ public sealed class SideTaskServiceTests
 
         /// <summary>Where set, what each launch that ends well reports it cost, booked to the key it signed in with, as Claude Code reports a launch's.</summary>
         public decimal? LaunchCost { get; set; }
+
+        /// <summary>
+        /// Where set, what a chat's launch ends with as its messages end - the person left - in place of completing, as one
+        /// whose own ending came as the person left does: an error of its own, saying what its end left.
+        /// </summary>
+        public AgentRunResult? EndsAsLeft { get; set; }
+
+        /// <summary>
+        /// Where set, what a launch says in its stream before it ends completed - a chat's as its messages end, the person
+        /// left - what its end left, as the real client says it of a launch that ends with no error to say it after.
+        /// </summary>
+        public string? SaysAsLeft { get; set; }
+
+        /// <summary>
+        /// Where set, what a chat's launch raises as its messages end - the person left - in place of ending: a refusal met as
+        /// it ended.
+        /// </summary>
+        public Exception? RefusesAsLeft { get; set; }
 
         public async Task<AgentRunResult> RunAsync(AgentRun run, IAgentEventSink events, CancellationToken cancellationToken)
         {
@@ -187,6 +212,8 @@ public sealed class SideTaskServiceTests
                 return AgentEndings.NotStarted(ClientName, AgentNotStartedBecause.ConfigurationWrong, "the model has no maxOutputTokens", run.Model, run.Mask);
             }
 
+            // Its process runs, as Claude Code's client tells it.
+            run.ProcessStarted?.Invoke();
             await events.EmitAsync(new SessionStarted(ClientName, run.Model ?? "m", "hash", [], [], HandedConversation: false, Provider: "anthropic"));
 
             // The first message is the launch's own prompt; each later one reaches the agent through the channel a
@@ -205,7 +232,7 @@ public sealed class SideTaskServiceTests
                 {
                     if (run.Messages.TryTake(out var posted))
                     {
-                        return posted;
+                        return posted.Text;
                     }
                 }
 
@@ -264,6 +291,12 @@ public sealed class SideTaskServiceTests
                         : new AgentRunResult(AgentRunStatus.ContextExhausted, Model: run.Model, Error: "the context is full") { Turns = turns, MessagesAnswered = Chat(answered), EndedWithItsLastTurn = atItsEnd };
                 }
 
+                if (RaisesAt is { } raising && raising.Launch == Launched() && raising.Turn == turns)
+                {
+                    run.Raised!(Ended(AgentRunStatus.Failed, "raised"));
+                    throw raising.Raise;
+                }
+
                 if (BeforeAnswering is { } before)
                 {
                     await before(turns);
@@ -299,6 +332,23 @@ public sealed class SideTaskServiceTests
 
                 if (!run.Chat || await NextAsync() is not { } next)
                 {
+                    if (run.Chat && EndsAsLeft is { } left)
+                    {
+                        return left with { Model = run.Model, Turns = turns, MessagesAnswered = Chat(answered) };
+                    }
+
+                    if (run.Chat && RefusesAsLeft is { } refused)
+                    {
+                        // As the real client does: what the launch did is told before its raise goes on.
+                        run.Raised!(Ended(AgentRunStatus.Failed, "refused"));
+                        throw refused;
+                    }
+
+                    if (SaysAsLeft is { } said)
+                    {
+                        await events.EmitAsync(new Notice(said) { SaysLeft = true });
+                    }
+
                     break;
                 }
 
@@ -351,8 +401,8 @@ public sealed class SideTaskServiceTests
 
                 while (run.Messages.TryTake(out var line))
                 {
-                    written.Enqueue(line);
-                    await events.EmitAsync(new MessageSent(line, AgentMessageKind.ChatMessage));
+                    written.Enqueue(line.Text);
+                    await events.EmitAsync(new MessageSent(line.Text, AgentMessageKind.ChatMessage));
                 }
             }
 
@@ -445,14 +495,16 @@ public sealed class SideTaskServiceTests
             harness.Platform,
             new RunningToolDouble(),
             harness.Output,
-            TimeProvider.System);
+            TimeProvider.System,
+            DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System));
 
     /// <summary>
     /// A side-task has its own codebase graph, under its records: opened - synced whole - before its first message is
     /// sent, its repository map made once from the base as it stands, and its agent given the graph tool among its own.
     /// Pull, not push: the message reaches the agent exactly as typed, and the tool, under the operations its agent was
     /// offered, answers pack's page 1 with the context pack made from that message and map's page 1 with the kept map's,
-    /// for none of either was pushed.
+    /// for none of either was pushed. Its graph lets go of every read it held as its work ends: no hold of the process
+    /// stays named among the graph's. Red where the side-task's work ends with its graph still held.
     /// </summary>
     [Fact]
     public async Task ASideTask_HasItsOwnGraph_ItsMessageAsTyped_ItsPackAndItsMapAskedOfTheTool()
@@ -465,7 +517,8 @@ public sealed class SideTaskServiceTests
 
         Assert.Equal(0, outcome.ExitCode);
         var task = Assert.Single(Directory.EnumerateDirectories(temp.Path, ".side-tasks", SearchOption.AllDirectories));
-        Assert.Single(Directory.EnumerateFiles(task, "graph.json", SearchOption.AllDirectories));
+        var manifest = Assert.Single(Directory.EnumerateFiles(task, "graph.json", SearchOption.AllDirectories));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(manifest)!, DssHarness.Core.Orchestration.OrchestratorLayout.GraphSyncsDirectoryName)));
         var kept = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(task, "map.md", SearchOption.AllDirectories)));
         var run = Assert.Single(stored.Runs);
         var support = Assert.IsType<AgentGraphSupport>(run.Graph);
@@ -482,10 +535,12 @@ public sealed class SideTaskServiceTests
 
     /// <summary>
     /// A side-task's agent, on a repository that declares legs and runners, is given the leg tools a reason step's agent
-    /// is - measure, build_leg, and run_runner with the runners declared - by the ground its turn runs on; each call runs
+    /// is - measure, list_tests, build_leg, and run_runner with the runners declared - by the ground its turn runs on; each call runs
     /// over the main tree, as the person's own build there would - no local copy, at the least priority, for a side-task
     /// belongs to no run - under a process scope over the side-task's own directory, its records kept among the
-    /// side-task's. A repository that declares no leg gives it none.
+    /// side-task's, the commit's .harness-config read from the side-task's own copy of it, in its committed/, never from a
+    /// call's records. A repository that declares no leg gives it none. Red where a side-task's leg tools keep the copy
+    /// elsewhere (SideTaskService, SideTaskLayout.CommittedDirectory).
     /// </summary>
     [Fact]
     public async Task ASideTask_IsGivenTheLegTools_RunOverTheMainTree_ItsRecordsAmongTheSideTasks()
@@ -511,10 +566,12 @@ public sealed class SideTaskServiceTests
         var asked = Assert.IsType<BuildLegsRequest>(Assert.Single(legs.Asked));
 
         Assert.NotNull(run.Legs!.Measure);
+        Assert.NotNull(run.Legs.ListTests);
         Assert.NotNull(run.Legs.RunRunner);
         Assert.Equal(["probe"], run.Legs.Runners);
         Assert.True(built!.Passed, built.Refusal);
         Assert.Equal((main, false, DssHarness.Core.Execution.DispatchOrder.LeastPriority), (asked.Directory, asked.LocalCopy, asked.Priority));
+        Assert.Equal(Path.Combine(run.StepDirectory, DssHarness.Core.Repository.CommittedHarness.DirectoryName), Path.GetDirectoryName(asked.Committed!.Root));
         Assert.NotNull(Assert.Single(legs.Scopes));
         Assert.StartsWith(Path.Combine(main, ".side-tasks"), records!, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(records!, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName)));
@@ -523,6 +580,44 @@ public sealed class SideTaskServiceTests
         _ = await none.RunAsync(new SideTaskCall(plain.Path, Prompt: "hello", Model: "glm-5.4", Json: false), Token);
 
         Assert.Null(Assert.Single(unlegged.Runs).Legs);
+    }
+
+    /// <summary>
+    /// A side-task's agent may write .harness-config - a side-task works over the main tree, and is held to none of a
+    /// step's protected paths - so an action file it writes there, then runs, would run as though a person had committed
+    /// it: its run_runner call is refused, nothing run, naming the file to commit or revert; the tree's own state there, which
+    /// no commit holds, named never. Once the file is committed, the same call runs.
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskThatWritesAnActionFile_ThenCallsRunRunner_IsRefused_NamingTheFile_NothingRun()
+    {
+        var legs = new AskedLegs();
+        var (harness, temp, service, stored, _) = await RepoAsync(legs: legs);
+        var answers = new List<AgentLegRun>();
+        string? name = null;
+
+        stored.Script = async (run, events, token) =>
+        {
+            name = Path.GetFileName(run.StepDirectory);
+            OrchestrationKit.Write(temp.Path, Path.Combine(".harness-config", "runner", "actions", "planted", "planted.yml"), "name: planted\nsteps:\n  - name: own\n    run: [[tools/own]]\n");
+            OrchestrationKit.Write(temp.Path, Path.Combine(".harness-config", DssHarness.Core.Repository.HarnessLayout.BuildsSaidDirectoryName, "said.json"), "{}\n");
+            answers.Add(await run.Legs!.RunRunner!(new AgentRunnerCall("c-1", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), AgentLegCalls.RecordsOf(run.StepDirectory, AgentLegCalls.RunRunnerToolName, "c-1")), token));
+
+            await harness.CommitAllAsync(temp.Path, "planted", token);
+            answers.Add(await run.Legs!.RunRunner!(new AgentRunnerCall("c-2", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), AgentLegCalls.RecordsOf(run.StepDirectory, AgentLegCalls.RunRunnerToolName, "c-2")), token));
+
+            return await StoredClient.Answered(run, events, "ran");
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "plant it", Model: "glm-5.4", Json: false), Token);
+
+        Assert.Equal(0, outcome.ExitCode);
+        Assert.Equal(2, answers.Count);
+        Assert.Equal(
+            $"the run_runner call 'c-1' of the side-task '{name}' reads .harness-config as the tree's HEAD holds it, and the tree's working copy differs from HEAD in '.harness-config/runner/actions/planted/planted.yml': commit or revert them. Nothing was run.",
+            answers[0].Refusal);
+        Assert.True(answers[1].Passed, answers[1].Refusal);
+        Assert.Equal("probe", Assert.IsType<RunnerLegsRequest>(Assert.Single(legs.Asked)).Runner);
     }
 
     /// <summary>The leg use cases a side-task's leg tools run through: each request kept with the process scope it ran under, and every leg passed.</summary>
@@ -583,22 +678,137 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "Two", "Widget.cs"), "namespace Two;\n\npublic sealed class Widget\n{\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
-        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
         await graph.OpenAsync(Token);
-        var view = new DssHarness.Core.Codebase.CodebaseGraphQueries((await kit.Harness.CodebaseGraph.ReadOnlyAsync(SideTaskLayout.Of(repository, "t1").AsGraph, null, Token))!);
+        using var read = (await kit.Harness.CodebaseGraph.ReadOnlyAsync(SideTaskLayout.Of(repository, "t1").AsGraph, null, Token))!;
+        var view = new DssHarness.Core.Codebase.CodebaseGraphQueries(read);
         var widgets = view.Find("Widget", "type", null, 10, 0).Cards.OrderBy(card => card.Id, StringComparer.Ordinal).ToList();
 
         Assert.Equal(2, widgets.Count);
 
         // The message names the namespace of the one the ids put last: its pack holds that one, and not the other.
         var named = widgets[^1].Path;
-        graph.MakePack($"look under {widgets[^1].Qualified.Split('.')[0]}");
-        var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, [], []))!;
+        graph.MakePack($"look under {widgets[^1].Qualified.Split('.')[0]}", TestContext.Current.CancellationToken);
+        var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
         var found = await support.Tool!.RunAsync(new JsonObject { ["op"] = "find", ["query"] = "Widget", ["kind"] = "type" }, CodebaseGraphTool.Operations(write: true, narrow: false), Token);
         var near = found.Text.IndexOf($"| {named}:", StringComparison.Ordinal);
         var far = found.Text.IndexOf($"| {widgets[0].Path}:", StringComparison.Ordinal);
 
         Assert.True(near >= 0 && far > near, $"the nearer declaration is not first:\n{found.Text}");
+    }
+
+    /// <summary>
+    /// A side-task's graph holds the read its view was read from at its opening - its graph named among the reads under way,
+    /// so no sweep takes out what that view reads - until it is let go as the side-task's work ends, when none is named. Red
+    /// where the side-task's graph keeps its read past its end.
+    /// </summary>
+    [Fact]
+    public async Task ASideTasksGraph_HoldsItsOpeningsRead_UntilItIsLetGo()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
+        var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        var layout = SideTaskLayout.Of(repository, "t1");
+        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        await graph.OpenAsync(Token);
+
+        Assert.Single(Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory));
+
+        graph.Dispose();
+
+        Assert.Empty(Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// The view a side-task's tool answers from after a write's sync - a check's answer, used long after that sync ended -
+    /// holds the graph while it is the one answered from, the opening's read let go in its place, until the side-task's
+    /// graph is let go as its work ends. Red where a check's answer holds nothing, or where the side-task's graph keeps the
+    /// view its tool answers from past its end.
+    /// </summary>
+    [Fact]
+    public async Task ASideTasksViewAfterAWritesSync_HoldsTheGraph_UntilTheSideTasksGraphIsLetGo()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
+        var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        var layout = SideTaskLayout.Of(repository, "t1");
+        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        await graph.OpenAsync(Token);
+        var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
+        var written = Path.Combine(kit.Main, "src", "One", "Gadget.cs");
+        File.WriteAllText(written, "namespace One;\n\npublic sealed class Gadget\n{\n}\n");
+
+        var unsynced = await support.AfterWriteAsync!(AgentGraphWrite.Of("create_file", written), Token);
+        var held = Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory).Count();
+        var answered = support.Tool!.Queries.Files.ContainsKey("src/One/Gadget.cs");
+        graph.Dispose();
+
+        Assert.Null(unsynced);
+        Assert.Equal((1, true), (held, answered));
+        Assert.Empty(Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory));
+    }
+
+    /// <summary>
+    /// A side-task's next turn is given a tool over the view its last tool answered from - one that tool's check of a file
+    /// left in place of the opening's, which the side-task's holder let go - never the view the side-task was opened with.
+    /// Red where the side-task keeps a view of its own apart from the one its tools took.
+    /// </summary>
+    [Fact]
+    public async Task ASideTasksNextTurn_AnswersFromTheViewItsLastToolsCheckLeft()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
+        var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        await graph.OpenAsync(Token);
+        var ground = SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None);
+        var first = graph.Support(ground)!.Tool!;
+        var opened = first.Queries;
+
+        var checkedAgain = await first.ReadAgainAsync(["src/One/Widget.cs"], Token);
+        var next = graph.Support(ground)!.Tool!;
+
+        Assert.True(checkedAgain);
+        Assert.NotSame(opened, first.Queries);
+        Assert.Same(first.Queries, next.Queries);
+    }
+
+    /// <summary>
+    /// A side-task's message after its tool checked a file again is given the context pack made from the view that check
+    /// left - the one its holder holds now - never from the view the side-task was opened with: a class the file gained
+    /// since the opening is in the pack the tool pages. Red where the pack is made from any view but the one held now.
+    /// </summary>
+    [Fact]
+    public async Task ASideTasksPack_AfterItsToolsCheck_IsMadeFromTheViewThatCheckLeft()
+    {
+        const string Message = "where is `Gadget`";
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
+        var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        await graph.OpenAsync(Token);
+        var ground = SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None);
+        var first = graph.Support(ground)!.Tool!;
+        var opening = PackOf(first.Queries, Message).Text;
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n\npublic sealed class Gadget\n{\n}\n");
+
+        var checkedAgain = await first.ReadAgainAsync(["src/One/Widget.cs"], Token);
+        graph.MakePack(Message, TestContext.Current.CancellationToken);
+        var support = graph.Support(ground)!;
+        var made = PackOf(first.Queries, Message).Text;
+
+        Assert.True(checkedAgain);
+        Assert.Contains(first.Queries.Find("Gadget", "type", null, 10, 0).Cards, card => string.Equals(card.Path, "src/One/Widget.cs", StringComparison.Ordinal));
+        Assert.NotEqual(opening, made);
+        Assert.Equal((GraphToolOutcome.Answered, made), await FirstPageAsync(support, "pack"));
     }
 
     /// <summary>
@@ -614,12 +824,12 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "Two", "Widget.cs"), "namespace Two;\n\npublic sealed class Widget\n{\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
-        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
         await graph.OpenAsync(Token);
 
         // The tool is made once, after the first message, and the chat goes on with it.
-        graph.MakePack("look under One");
-        var tool = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, [], []))!.Tool!;
+        graph.MakePack("look under One", TestContext.Current.CancellationToken);
+        var tool = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!.Tool!;
 
         async Task<string> FirstWidgetAsync()
         {
@@ -633,11 +843,11 @@ public sealed class SideTaskServiceTests
 
         Assert.Equal("One", await FirstWidgetAsync());
 
-        graph.MakePack("now look under Two");
+        graph.MakePack("now look under Two", TestContext.Current.CancellationToken);
 
         Assert.Equal("Two", await FirstWidgetAsync());
 
-        graph.MakePack("and back under One");
+        graph.MakePack("and back under One", TestContext.Current.CancellationToken);
 
         Assert.Equal("One", await FirstWidgetAsync());
     }
@@ -703,7 +913,7 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(temp.Path, "Greeter.cs", "public class Greeter { }\n");
         var typed = new Typed(["hello", "where is `Greeter`"]);
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "held", Chat: typed.Chat()), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "held", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         var launch = Assert.Single(rendered.Runs);
@@ -721,25 +931,190 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
-    /// A side-task whose graph cannot be opened - its records cannot be written, or the graph service refuses - goes on
-    /// without it, its message sent as typed and no graph tool given, and says so once, with why: in its one shot's
-    /// answer beside its records, and in its graph's record as the prompt line that names why no pack is given.
+    /// What a wait made for a turn waits on (<see cref="AgentTurnInterrupt.Joined"/>): the stop the turn runs under, joined
+    /// with the turn's interrupt still to come - so the press that cuts the turn ends the wait - while an interrupt raised
+    /// already, by a turn before it of a launch held open, joins nothing and the wait stands until its stop ends. Red where
+    /// the join leaves the interrupt out, or takes one raised before for this turn's.
+    /// </summary>
+    [Fact]
+    public void ATurnsInterrupt_JoinedWithItsStop_EndsAtItsRaiseOrTheStop_AndOneRaisedBeforeJoinsNothing()
+    {
+        var cut = new AgentTurnInterrupt();
+        using var stop = new CancellationTokenSource();
+        using var joined = cut.Joined(stop.Token);
+
+        Assert.False(joined.IsCancellationRequested);
+
+        cut.Interrupt();
+
+        Assert.True(joined.IsCancellationRequested);
+        Assert.False(stop.IsCancellationRequested);
+
+        using var later = cut.Joined(stop.Token);
+
+        Assert.False(later.IsCancellationRequested);
+
+        stop.Cancel();
+
+        Assert.True(later.IsCancellationRequested);
+    }
+
+    /// <summary>
+    /// Each press of the person's while a message's context pack is made ends the wait of a read of the graph's view it
+    /// makes (<see cref="DssHarness.Core.Codebase.CodebaseGraphRead.AskedBy"/>) - a take-out's move while another program holds an extract: in a chat
+    /// on a launch held open (Claude Code), the first press, which cuts the launch's turn, and the second, which ends the
+    /// chat, the launch's interrupt raised by the first joining nothing after it; in a chat whose client stores its
+    /// conversations, the press that cuts each turn; in one shot, the first. Red where a pack waits on the stop the
+    /// command or a launch runs under, or on the turn's stop alone, which no such press reaches, or where it takes the
+    /// launch's interrupt raised by an earlier press for its own and is stopped before any press.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ASideTaskWhoseGraphCannotBeOpened_GoesOnWithoutIt_SayingSoOnceWithWhy(bool io)
+    [InlineData("claude-sonnet-5-6", true)]
+    [InlineData("glm-5.4", true)]
+    [InlineData("glm-5.4", false)]
+    public async Task EachPressWhileAMessagesPackIsMade_EndsTheWaitOfItsReadsOfTheGraphsView(string model, bool chat)
     {
-        Exception failure = io
-            ? new IOException("There is not enough space on the disk.")
-            : new HarnessException(HarnessExit.CommandFailed, "The graph's records do not read.");
+        string[] lines = ["hello", "look at Greeter.cs", "and at Greeter.cs again"];
+        var interrupts = new SideTaskInterrupts();
+        var pressed = new List<(string Line, bool Before, bool After)>();
+        string? packing = null;
+
+        // The view's files looked at under the stop a message's pack named: the person presses Ctrl+C once in the pack of
+        // each line after the first, and the stop is seen to end - or not - as the press is taken.
+        void Asked(CancellationToken stop)
+        {
+            if (packing is not { } line || line == lines[0] || pressed.Exists(one => one.Line == line))
+            {
+                return;
+            }
+
+            var before = stop.IsCancellationRequested;
+            interrupts.Pressed();
+            pressed.Add((line, before, stop.WaitHandle.WaitOne(TimeSpan.FromMinutes(1))));
+        }
+
+        var (_, temp, service, _, _) = await RepoAsync(graphs: harness => new AskedGraph(RealGraph(harness), Asked));
+        using var tree = temp;
+        OrchestrationKit.Write(temp.Path, "Greeter.cs", "public class Greeter { }\n");
+        var typed = new Queue<string>(lines);
+        var front = new SideTaskChat(
+            token =>
+            {
+                packing = typed.TryDequeue(out var line) ? line : null;
+                return Task.FromResult(packing);
+            },
+            _ => { });
+
+        if (chat)
+        {
+            _ = await service.RunAsync(new SideTaskCall(temp.Path, Model: model, Name: "pressed", Chat: front) { Interrupts = interrupts }, Token);
+
+            Assert.Equal([(lines[1], false, true), (lines[2], false, true)], pressed);
+        }
+        else
+        {
+            packing = lines[1];
+            _ = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: lines[1], Model: model, Json: false) { Interrupts = interrupts }, Token);
+
+            Assert.Equal([(lines[1], false, true)], pressed);
+        }
+    }
+
+    /// <summary>
+    /// The real graph service, each view it reads only told to <paramref name="asked"/> - with the stop the asking call
+    /// named - wherever its files are looked at under a stop an asking call named (<see cref="DssHarness.Core.Codebase.CodebaseGraphRead.Asking"/>):
+    /// what a message's context pack reads the view under.
+    /// </summary>
+    private sealed class AskedGraph(DssHarness.Core.Codebase.ICodebaseGraphService inner, Action<CancellationToken> asked) : DssHarness.Core.Codebase.ICodebaseGraphService
+    {
+        public Task<DssHarness.Core.Codebase.CodebaseGraphSynced> SyncAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, CancellationToken cancellationToken = default)
+            => inner.SyncAsync(request, cancellationToken);
+
+        public Task<DssHarness.Core.Codebase.CodebaseGraphSynced?> SyncPathsAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => inner.SyncPathsAsync(request, paths, cancellationToken);
+
+        public Task<DssHarness.Core.Codebase.CodebaseGraphChecked> CheckAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => inner.CheckAsync(request, paths, cancellationToken);
+
+        public Task DropViewAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)
+            => inner.DropViewAsync(run, agent, cancellationToken);
+
+        public async Task<DssHarness.Core.Codebase.CodebaseGraphRead?> ReadOnlyAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default)
+            => await inner.ReadOnlyAsync(run, agent, cancellationToken) is { } read
+                ? new DssHarness.Core.Codebase.CodebaseGraphRead(read.View, read.Root, read.Head, new AskedFiles(read.Files, asked), linked: null, new Dictionary<string, DssHarness.Core.Codebase.FileExtract>(StringComparer.Ordinal), () => read.Symbols, (path, _, _) => read.Extract(path), read.Join, holding: read)
+                : null;
+
+        public Task<IReadOnlyList<string>> DifferingAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, string baseCommit, CancellationToken cancellationToken = default)
+            => inner.DifferingAsync(request, baseCommit, cancellationToken);
+
+        public Task<DssHarness.Core.Codebase.CodebaseGraphChanges> ChangesAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, DssHarness.Core.Codebase.CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken = default)
+            => inner.ChangesAsync(request, read, baseCommit, cancellationToken);
+
+        public Task<DssHarness.Core.Codebase.CodebaseGraphCompared> CompareAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<DssHarness.Core.Codebase.CodeFileSides> files, bool reach, CancellationToken cancellationToken = default)
+            => inner.CompareAsync(request, files, reach, cancellationToken);
+    }
+
+    /// <summary>A view's files, each look at them told to <paramref name="asked"/> where an asking call named its stop.</summary>
+    private sealed class AskedFiles(IReadOnlyDictionary<string, DssHarness.Core.Codebase.CodeGraphFileEntry> inner, Action<CancellationToken> asked) : IReadOnlyDictionary<string, DssHarness.Core.Codebase.CodeGraphFileEntry>
+    {
+        public DssHarness.Core.Codebase.CodeGraphFileEntry this[string key] => Told(inner[key]);
+
+        public IEnumerable<string> Keys => Told(inner.Keys);
+
+        public IEnumerable<DssHarness.Core.Codebase.CodeGraphFileEntry> Values => Told(inner.Values);
+
+        public int Count => Told(inner.Count);
+
+        public bool ContainsKey(string key) => Told(inner.ContainsKey(key));
+
+        public bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out DssHarness.Core.Codebase.CodeGraphFileEntry value)
+            => Told(inner.TryGetValue(key, out value));
+
+        public IEnumerator<KeyValuePair<string, DssHarness.Core.Codebase.CodeGraphFileEntry>> GetEnumerator() => Told(inner.GetEnumerator());
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private T Told<T>(T answer)
+        {
+            if (DssHarness.Core.Codebase.CodebaseGraphRead.Asking is { } stop)
+            {
+                asked(stop);
+            }
+
+            return answer;
+        }
+    }
+
+    /// <summary>
+    /// A side-task whose graph cannot be opened - its records cannot be written, the system aborts a call of its opening, or
+    /// the graph service refuses - goes on without it, its message sent as typed and no graph tool given, and says so once,
+    /// with why: in its one shot's answer beside its records, and in its graph's record as the prompt line that names why no
+    /// pack is given. The system's abort is said in its words, never as a stop; an opening stopped on a token that is not
+    /// the command's - which goes on - is said as stopped, and what was met beside the stop after it, never in the words of
+    /// the type the two were raised together as. Red where the stop is read by the raised type (SideTaskService.WithoutGraph).
+    /// </summary>
+    [Theory]
+    [InlineData("disk", "There is not enough space on the disk")]
+    [InlineData("refused", "The graph's records do not read")]
+    [InlineData("aborted", "the system ended the read")]
+    [InlineData("stopped", "its opening was stopped")]
+    [InlineData("stopped beside", "its opening was stopped. Then, met beside it: There is not enough space on the disk")]
+    public async Task ASideTaskWhoseGraphCannotBeOpened_GoesOnWithoutIt_SayingSoOnceWithWhy(string kind, string why)
+    {
+        Exception failure = kind switch
+        {
+            "disk" => new IOException("There is not enough space on the disk."),
+            "refused" => new HarnessException(HarnessExit.CommandFailed, "The graph's records do not read."),
+            "aborted" => new OperationCanceledException("the system ended the read."),
+            "stopped beside" => KnownCauses.BesideFailure(new OperationCanceledException("the graph's own opening was ended.", new CancellationToken(canceled: true)), new IOException("There is not enough space on the disk.")),
+            _ => new OperationCanceledException("the graph's own opening was ended.", new CancellationToken(canceled: true)),
+        };
         var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(failure));
         using var tree = temp;
 
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "hello there", Model: "glm-5.4", Name: "blind"), Token);
 
         var directory = LayoutOf(temp, "blind").Directory;
-        var why = failure.Message.TrimEnd('.');
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal([$"side-task 'blind' runs without its codebase graph, which could not be opened: {why}", $"Records: {directory}"], outcome.Details);
@@ -748,6 +1123,22 @@ public sealed class SideTaskServiceTests
         Assert.Equal(
             new GraphPromptLine(0, 0, 0, 0, 0, $"the side-task's graph could not be opened: {why}"),
             Assert.Single(harness.OrchestrationStore.ReadGraphStepLines(directory)));
+    }
+
+    /// <summary>The chat says what its agent streams with each control character of it as its escape, whatever the line begins with.</summary>
+    [Fact]
+    public async Task AChat_HandsTheTerminalNoControlCharacterOfWhatItsAgentSays()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        stored.Script = (run, events, _) => StoredClient.Answered(run, events, "  | \u001b[2Jgone");
+        var typed = new Typed(["hello"], until: "  | \\u001b[2Jgone");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "clears", Chat: typed.Chat()), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Contains("  | \\u001b[2Jgone", typed.Said);
+        Assert.DoesNotContain(typed.Said, line => line.Contains('\u001b', StringComparison.Ordinal));
     }
 
     /// <summary>A chat whose graph cannot be opened says so once, as the chat's first line, and goes on without it.</summary>
@@ -768,11 +1159,17 @@ public sealed class SideTaskServiceTests
         Assert.Equal("hello", Assert.Single(stored.Runs).UserPrompt);
     }
 
-    /// <summary>A graph service that cannot open anything: every call fails with the one failure it is given.</summary>
-    private sealed class UnopenableGraph(Exception failure) : DssHarness.Core.Codebase.ICodebaseGraphService
+    /// <summary>
+    /// A graph service that cannot open anything: every call fails with the one failure it is given - its sync once
+    /// <paramref name="syncing"/>, where given, has done what it does as the sync is asked.
+    /// </summary>
+    private sealed class UnopenableGraph(Exception failure, Action? syncing = null) : DssHarness.Core.Codebase.ICodebaseGraphService
     {
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced> SyncAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, CancellationToken cancellationToken = default)
-            => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(failure);
+        {
+            syncing?.Invoke();
+            return Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(failure);
+        }
 
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced?> SyncPathsAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced?>(failure);
@@ -821,7 +1218,7 @@ public sealed class SideTaskServiceTests
     /// The chat's front end as a person's typed lines: one read per message, the chat's own lines collected, and a
     /// completion heard once the chat has said that line - as a person who waits for the answer before leaving.
     /// </summary>
-    private sealed class Typed(IEnumerable<string> lines, string? until = null)
+    private sealed class Typed(IEnumerable<string> lines, string? until = null, Exception? raises = null)
     {
         private readonly Queue<string> _lines = new(lines);
         private readonly TaskCompletionSource _heard = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -837,6 +1234,12 @@ public sealed class SideTaskServiceTests
                         {
                             return _lines.Dequeue();
                         }
+                    }
+
+                    // Where given, what reading the next line raises once every line was read.
+                    if (raises is not null)
+                    {
+                        throw raises;
                     }
 
                     if (until is not null)
@@ -877,7 +1280,12 @@ public sealed class SideTaskServiceTests
         TimeProvider? runnerClock = null,
         Func<HarnessFactory, DssHarness.Core.Codebase.ICodebaseGraphService>? graphs = null,
         AskedLegs? legs = null,
-        Func<HarnessFactory, DssHarness.Core.Orchestration.ChildSessions>? children = null)
+        Func<HarnessFactory, DssHarness.Core.Orchestration.ChildSessions>? children = null,
+        IFileSystem? owners = null,
+        IFileSystem? runnerFiles = null,
+        IFileSystem? serviceFiles = null,
+        Func<DssHarness.Core.Repository.IHarnessContextLoader, DssHarness.Core.Repository.IHarnessContextLoader>? loader = null,
+        bool balanceKeyUsage = false)
     {
         var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -898,17 +1306,17 @@ public sealed class SideTaskServiceTests
 
         // A tier of two models Claude Code reaches, for a move between two launches held open; one of three, the third
         // reached by an API client; and one whose first model an API client reaches, Claude Code its fallback.
-        foreach (var model in agents.Providers.SelectMany(provider => provider.Models).Where(model => model.Code is "claude-sonnet-5-5" or "claude-opus-5-5"))
+        foreach (var model in agents.Providers.SelectMany(provider => provider.Models).Where(model => model.Code is "claude-sonnet-5-6" or "claude-opus-5-6"))
         {
             model.Tiers.Add("claudes");
         }
 
-        foreach (var model in agents.Providers.SelectMany(provider => provider.Models).Where(model => model.Code is "claude-sonnet-5-5" or "claude-opus-5-5" or "glm-5.4"))
+        foreach (var model in agents.Providers.SelectMany(provider => provider.Models).Where(model => model.Code is "claude-sonnet-5-6" or "claude-opus-5-6" or "glm-5.4"))
         {
             model.Tiers.Add("trio");
         }
 
-        foreach (var model in agents.Providers.SelectMany(provider => provider.Models).Where(model => model.Code is "claude-sonnet-5-5" or "glm-5.4"))
+        foreach (var model in agents.Providers.SelectMany(provider => provider.Models).Where(model => model.Code is "claude-sonnet-5-6" or "glm-5.4"))
         {
             model.Tiers.Add("api-first");
         }
@@ -918,8 +1326,9 @@ public sealed class SideTaskServiceTests
         {
             Defaults = new() { AgentTier = agents.AgentTier },
             Providers = [.. agents.Providers, narrow],
-            TierConfig = new Dictionary<string, List<string>>(agents.TierConfig, StringComparer.OrdinalIgnoreCase) { ["narrow"] = ["narrow-1"], ["pair"] = ["narrow-2", "narrow-1"], ["claudes"] = ["claude-sonnet-5-5", "claude-opus-5-5"], ["trio"] = ["claude-sonnet-5-5", "claude-opus-5-5", "glm-5.4"], ["api-first"] = ["glm-5.4", "claude-sonnet-5-5"] },
+            TierConfig = new Dictionary<string, List<string>>(agents.TierConfig, StringComparer.OrdinalIgnoreCase) { ["narrow"] = ["narrow-1"], ["pair"] = ["narrow-2", "narrow-1"], ["claudes"] = ["claude-sonnet-5-6", "claude-opus-5-6"], ["trio"] = ["claude-sonnet-5-6", "claude-opus-5-6", "glm-5.4"], ["api-first"] = ["glm-5.4", "claude-sonnet-5-6"] },
             AgentClients = clients ?? new(StringComparer.OrdinalIgnoreCase),
+            BalanceKeyUsage = balanceKeyUsage ? true : null,
         };
 
         // A leg this machine runs and a runner, where the test gives the leg use cases a side-task's leg tools run through.
@@ -938,30 +1347,36 @@ public sealed class SideTaskServiceTests
             harness.FilePermissions.ProtectSecret(Path.Combine(temp.Path, ".harness-config", "workflows", ".env", name));
         }
 
+        // Committed where the side-task is given the leg tools, which read .harness-config as the tree's HEAD holds it.
+        if (legs is not null)
+        {
+            await harness.CommitAllAsync(temp.Path, "harness", Token);
+        }
+
         var stored = new StoredClient();
         var rendered = new RenderedClient();
         IReadOnlyList<IAgentClient> serving = apis is null ? [stored, rendered] : [.. apis(harness), rendered];
-        var runner = new AgentRunner(serving, harness.FileSystem, harness.Platform, runnerClock ?? TimeProvider.System, gates);
+        var runner = new AgentRunner(serving, runnerFiles ?? harness.FileSystem, harness.Platform, runnerClock ?? TimeProvider.System, gates);
         var keys = new AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform);
         var service = new SideTaskService(
-            harness.ContextLoader,
+            loader is null ? harness.ContextLoader : loader(harness.ContextLoader),
             runner,
             serving,
             harness.Platform,
             harness.Identity,
-            harness.OrchestrationStore,
+            owners is null ? harness.OrchestrationStore : new DssHarness.Core.Orchestration.OrchestrationStore(owners, harness.Output),
             keys,
             new WebSearchKeys(keys, new GhProcess(harness.ProcessRunner)),
             updates,
-            harness.FileSystem,
+            serviceFiles ?? harness.FileSystem,
             harness.Output,
             harness.GitClient,
             new AgentAncestry(new AgentAncestryTests.FixedTable(tree?.Invoke(harness.Identity.CurrentId) ?? AgentAncestryTests.UnderAShell(harness.Identity.CurrentId)), harness.Identity, new AgentAncestryTests.OwnProgramAt(null), harness.Platform, harness.FileSystem),
             isolation ?? new TestIsolation(),
             graphs is null ? new EmptyGraph() : graphs(harness),
             legs is null
-                ? new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One)
-                : new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), legs, legs, legs),
+                ? new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One, new ActionFileParser(harness.FileSystem, harness.Output, harness.Platform), new ActionValuesReader(harness.FileSystem, harness.Output), harness.GitClient, harness.FilePermissions)
+                : new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), legs, legs, legs, new ActionFileParser(harness.FileSystem, harness.Output, harness.Platform), new ActionValuesReader(harness.FileSystem, harness.Output), harness.GitClient, harness.FilePermissions),
             children?.Invoke(harness) ?? harness.ChildSessions,
             clock,
             environment ?? (_ => null));
@@ -1023,6 +1438,561 @@ public sealed class SideTaskServiceTests
     private static SideTaskRecord? RecordOf(HarnessFactory harness, TempDirectory temp, string directory)
         => new SideTaskStore(harness.FileSystem).Read(LayoutOf(temp, Path.GetFileName(directory)));
 
+    /// <summary>A turn of a side-task's record, told apart by its model.</summary>
+    private static SideTaskTurn TurnOn(string model, AgentRunStatus? status = null)
+        => new(new DateTimeOffset(2026, 12, 12, 9, 0, 0, TimeSpan.Zero), "glm", "zai", model, Status: status, Policy: SideTaskPolicy.Said);
+
+    /// <summary>
+    /// A side-task's record kept at each of its turns writes each turn once - a line of its log of turns - and its own file
+    /// without them: the work of keeping it is linear in its turns, never every turn again as each ends. Red where a write
+    /// writes every turn again (SideTaskStore.Write).
+    /// </summary>
+    [Fact]
+    public void ASideTasksRecordKeptAtEachTurn_WritesEachTurnOnce_LinearInItsTurns()
+    {
+        using var temp = new TempDirectory();
+        var store = new SideTaskStore(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+
+        LinearWork.Holds(
+            size =>
+            {
+                var layout = LayoutOf(temp, $"linear-{size}");
+                Directory.CreateDirectory(layout.Directory);
+
+                return () =>
+                {
+                    var record = store.Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch), from: 0);
+
+                    for (var turn = 0; turn < size; turn++)
+                    {
+                        record = store.Write(layout, record with { Turns = [.. record.Turns, TurnOn($"model-{turn}")] }, from: turn);
+                    }
+                };
+            },
+            size: 20,
+            what: "a side-task's record kept at each of its turns");
+
+        var read = store.Read(LayoutOf(temp, "linear-60"))!;
+
+        Assert.Equal(Enumerable.Range(0, 60).Select(turn => $"model-{turn}"), read.Turns.Select(turn => turn.Model));
+        Assert.Empty(JsonNode.Parse(File.ReadAllText(LayoutOf(temp, "linear-60").TaskFile))!["turns"]!.AsArray());
+    }
+
+    /// <summary>
+    /// A side-task's log of turns another open holds as a write appends to it - a program that looks at it - is waited for
+    /// and appended to once it is let go, the turn kept: the log is opened anew at each write, as every log of what
+    /// happened is, through the one helper that waits for a holder. Red where the log is opened at once and the write fails
+    /// on the holder (SideTaskStore.Write).
+    /// </summary>
+    [Fact]
+    public void ASideTasksLogOfTurnsAnotherOpenHolds_IsWaitedFor_AndTheTurnKept()
+    {
+        using var temp = new TempDirectory();
+        var layout = LayoutOf(temp, "held");
+        var files = new EntryLogTests.HeldLog(new PhysicalFileSystem(FilePermissionsFactory.Create()), () => new AppendFileHeldException("another writer holds its claim.", new IOException("held")), layout.TurnsFile);
+        var store = new SideTaskStore(files, TimeProvider.System);
+        Directory.CreateDirectory(layout.Directory);
+
+        var record = store.Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch) with { Turns = [TurnOn("model-0")] }, from: 0);
+        files.Refusals = 1;
+        store.Write(layout, record with { Turns = [.. record.Turns, TurnOn("model-1")] }, from: 1);
+
+        Assert.Equal(new[] { "model-0", "model-1" }, store.Read(layout)!.Turns.Select(turn => turn.Model));
+        Assert.Equal(2, files.Openings);
+    }
+
+    /// <summary>
+    /// A chat of many turns, through the service, keeps its record at each turn and goes on from its stream in work linear
+    /// in its turns: each turn written to its log once, and each event of its stored stream folded into the conversation
+    /// once as the stream grows - never every turn written again, nor the stream walked or copied again, at each keeping
+    /// or each next message - and the conversation so far reduced only where a turn begins a conversation of its own, never
+    /// at a turn that goes on in its stored one, which sends none of it. Red where a keeping writes every turn again
+    /// (Working.Kept), the stream is folded again from its start (Working.ConversationFold), or the conversation is reduced
+    /// at every turn (Working.GoingOn, AgentPromptParts.FirstMessage).
+    /// </summary>
+    [Fact]
+    public async Task AChatOfManyTurns_KeepsItsRecordAndGoesOn_LinearInItsTurns()
+    {
+        var (harness, temp, service, _, _) = await RepoAsync();
+        using var tree = temp;
+        CommandOutcome? outcome = null;
+
+        await LinearWork.HoldsAsync(
+            turns =>
+            {
+                var typed = new Typed(Enumerable.Repeat("again", turns));
+                return async () => outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: $"turns-{turns}", Chat: typed.Chat()), Token);
+            },
+            20);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'turns-60' ended, 60 turn(s) in all"), (outcome!.ExitCode, outcome.Message));
+        Assert.Equal((SideTaskStatus.Ended, 60), (RecordOf(harness, temp, LayoutOf(temp, "turns-60").Directory)!.Status, RecordOf(harness, temp, LayoutOf(temp, "turns-60").Directory)!.Turns.Count));
+    }
+
+    /// <summary>
+    /// A chat whose stored stream cannot seek - a file system whose reads go one way only - reads it on from where it stood at
+    /// each turn, held open between them, and goes on as on any other: each run after the first handed the session the run
+    /// before began, read from the stream; the stream opened once and every byte of it read once - the stream's length as the
+    /// last fold read it - a fold that met a line still being written carrying its half to the next. Red where a stream that
+    /// cannot seek is read again at a fold, its half line dropped, or a session read wrong from it (StreamTail.Fold).
+    /// </summary>
+    [Fact]
+    public async Task AChatWhoseStreamCannotSeek_ReadsItOnFromWhereItStood_EachByteOnce()
+    {
+        var files = new OneWayStream { HalvesALineOnce = true };
+        var (harness, temp, service, stored, _) = await RepoAsync(serviceFiles: files);
+        using var tree = temp;
+        var typed = new Typed(Enumerable.Repeat("again", 6));
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "one-way", Chat: typed.Chat()), Token);
+
+        var layout = LayoutOf(temp, "one-way");
+        Assert.Equal((HarnessExit.Success, "side-task 'one-way' ended, 6 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(6, RecordOf(harness, temp, layout.Directory)!.Turns.Count);
+
+        // Each run after the first goes on in the session the first began: the one the stream names.
+        var begun = stored.Runs[1].Conversation?.Id;
+        Assert.Equal<string?>([null, .. Enumerable.Repeat(begun, 5)], stored.Runs.Select(run => run.Conversation?.Id));
+        Assert.True(Directory.Exists(Path.Combine(stored.Runs[0].SessionsDirectory!, begun!)));
+
+        // A fold met half a line, and the next read on past it: opened once, each byte read once, let go at the end.
+        Assert.Equal((1, files.LastEnd, 1, true), (files.Opens, files.Read, files.Disposes, files.HalvedAt > 0));
+    }
+
+    /// <summary>
+    /// A chat whose stored stream cannot seek lets the stream it holds go on every way out: the chat answered, or raising what
+    /// its turn met - every stream opened of it disposed. Red where the side-task's way out leaves its work's stream held
+    /// (SideTaskService.WorkAsync's leaving, Working.Dispose).
+    /// </summary>
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("raising")]
+    public async Task AChatWhoseStreamCannotSeek_LetsItGoOnEveryWayOut(string way)
+    {
+        var files = new OneWayStream();
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: files);
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var defect = new InvalidOperationException("the client broke");
+        var call = new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "held", Chat: new Typed(["first", "again"]).Chat());
+
+        if (way == "raising")
+        {
+            // The second turn's client stops raising a defect beside its stop, as a broken client does.
+            stored.Script = (run, events, _) =>
+            {
+                if (stored.Runs.Count < 2)
+                {
+                    return StoredClient.Answered(run, events, "the answer");
+                }
+
+                stop.Cancel();
+                return Task.FromException<AgentRunResult>(KnownCauses.BesideFailure(new OperationCanceledException(stop.Token), defect));
+            };
+
+            var raised = await Assert.ThrowsAnyAsync<Exception>(() => service.RunAsync(call, stop.Token).WaitAsync(TestBound.Hang, Token));
+            Assert.Same(defect, KnownCauses.EachKept(raised).Last());
+        }
+        else
+        {
+            Assert.Equal(HarnessExit.Success, (await service.RunAsync(call, stop.Token)).ExitCode);
+        }
+
+        Assert.Equal((true, files.Opens), (files.Opens > 0, files.Disposes));
+    }
+
+    /// <summary>
+    /// A file system whose reads of a side-task's stored stream go one way only - a stream that cannot seek - counting every
+    /// byte read of it, each open and each dispose, and, where told, ending one read part way through the stream's last line
+    /// once, as a read that meets a line still being written does: the stream ends there for that fold, and gives the rest to
+    /// the next read after it.
+    /// </summary>
+    private sealed class OneWayStream() : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        /// <summary>How far before the stream's end the read that meets half a line ends.</summary>
+        private const int HalfOf = 5;
+
+        private long _read;
+        private int _opens;
+        private int _disposes;
+        private int _halved;
+
+        /// <summary>Every byte read of the stored stream so far.</summary>
+        public long Read => Interlocked.Read(ref _read);
+
+        /// <summary>How many times the stored stream was opened.</summary>
+        public int Opens => Volatile.Read(ref _opens);
+
+        /// <summary>How many of the streams opened were disposed.</summary>
+        public int Disposes => Volatile.Read(ref _disposes);
+
+        /// <summary>Whether one read ends part way through the stream's last line, once.</summary>
+        public bool HalvesALineOnce { get; init; }
+
+        /// <summary>Where the read that met half a line ended; naught where none did.</summary>
+        public long HalvedAt { get; private set; }
+
+        /// <summary>Where the last read that reached the stream's end stood: the stream's length as it was read last.</summary>
+        public long LastEnd { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            if (!string.Equals(Path.GetFileName(path), StoredStream.FileName, StringComparison.Ordinal))
+            {
+                return base.OpenRead(path);
+            }
+
+            Interlocked.Increment(ref _opens);
+            return new OneWay(this, base.OpenRead(path), read => Interlocked.Add(ref _read, read));
+        }
+
+        /// <summary>A stream read one way only, each read counted.</summary>
+        private sealed class OneWay(OneWayStream files, Stream inner, Action<int> counted) : Stream
+        {
+            private bool _paused;
+
+            public override bool CanRead => true;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => false;
+
+            public override long Length => throw new NotSupportedException();
+
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                // The read after the one that met half a line ends the fold's reading there, once: the rest comes after.
+                if (_paused)
+                {
+                    _paused = false;
+                    return 0;
+                }
+
+                // The one read that meets a line still being written: it ends part way through the stream's last line.
+                if (files.HalvesALineOnce && inner.Length - HalfOf > inner.Position && inner.Position + count >= inner.Length
+                    && Interlocked.Exchange(ref files._halved, 1) == 0)
+                {
+                    _paused = true;
+                    files.HalvedAt = inner.Length - HalfOf;
+                    count = (int)(files.HalvedAt - inner.Position);
+                }
+
+                var read = inner.Read(buffer, offset, count);
+                counted(read);
+
+                if (read == 0)
+                {
+                    files.LastEnd = inner.Position;
+                }
+
+                return read;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    inner.Dispose();
+                    Interlocked.Increment(ref files._disposes);
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A side-task's record an earlier release wrote - its turns inside it, no log of them named - reads as it was written,
+    /// and its first write keeps every turn it held in the log, then the record without them: read back, it holds each turn
+    /// as before with the new one after them. Red where a record read keeps the log's turns alone (SideTaskStore.Read), or a
+    /// write leaves the turns inside the record too (SideTaskStore.Write).
+    /// </summary>
+    [Fact]
+    public void ARecordAnEarlierReleaseWrote_ReadsAsItWas_ItsFirstWriteKeepsItsTurnsInTheLog()
+    {
+        using var temp = new TempDirectory();
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var store = new SideTaskStore(files);
+        var layout = LayoutOf(temp, "earlier");
+        Directory.CreateDirectory(layout.Directory);
+        JsonStateFile.Write(files, layout.TaskFile, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch, Turns: [TurnOn("one"), TurnOn("two")]), Token);
+
+        var earlier = store.Read(layout)!;
+        store.Write(layout, earlier with { Turns = [.. earlier.Turns, TurnOn("three")] }, from: 2);
+
+        Assert.Equal(["one", "two"], earlier.Turns.Select(turn => turn.Model));
+        Assert.Null(earlier.TurnsKept);
+        Assert.Equal(["one", "two", "three"], store.Read(layout)!.Turns.Select(turn => turn.Model));
+        Assert.Equal(3, File.ReadAllLines(layout.TurnsFile).Length);
+    }
+
+    /// <summary>
+    /// A turn written over - its launch's ending said of it once it was kept - reads as the last line said it, and lines past
+    /// where the record names its log read to - a crash between the log's write and the record's left them - are none of
+    /// the record's: read past, and cut by the next write. A log that holds less than its record names is refused, naming
+    /// it. Red where a line written over is taken for a turn of its own, or a write appends after what lies past the record
+    /// (SideTaskStore).
+    /// </summary>
+    [Fact]
+    public void ATurnWrittenOver_AndLinesPastTheRecord_ReadAsTheRecordNamesThem()
+    {
+        using var temp = new TempDirectory();
+        var store = new SideTaskStore(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        var layout = LayoutOf(temp, "over");
+        Directory.CreateDirectory(layout.Directory);
+
+        var record = store.Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch, Turns: [TurnOn("one"), TurnOn("two")]), from: 0);
+        record = store.Write(layout, record with { Turns = [record.Turns[0], TurnOn("two", AgentRunStatus.Completed)] }, from: 1);
+        File.AppendAllText(layout.TurnsFile, "{\"number\":7,\"turn\":null}\n");
+
+        var read = store.Read(layout)!;
+        store.Write(layout, read with { Turns = [.. read.Turns, TurnOn("three")] }, from: 2);
+
+        Assert.Equal([(AgentRunStatus?)null, AgentRunStatus.Completed], read.Turns.Select(turn => turn.Status));
+        Assert.Equal(["one", "two", "three"], store.Read(layout)!.Turns.Select(turn => turn.Model));
+
+        File.WriteAllText(layout.TurnsFile, string.Empty);
+        var refused = Assert.Throws<HarnessException>(() => store.Read(layout));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith($"'{layout.TurnsFile}' does not read as side-task 'over''s turns", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Each way a side-task's log of turns does not hold what its record names is refused (13) in words of its own, naming
+    /// the log: a line naming a turn out of order, a log whose lines come to another count of turns, a log shorter than
+    /// the byte its record names, and a log that is not there, said as that and never as one cut; and a write that says turns were written that the record does not hold is refused before
+    /// anything is written. Red where a refusal of the log loses its words or its log (SideTaskStore.TurnsOf), or a write
+    /// takes a place its record cannot hold (SideTaskStore.Write).
+    /// </summary>
+    /// <param name="how">What is wrong.</param>
+    [Theory]
+    [InlineData("out of order")]
+    [InlineData("count")]
+    [InlineData("short")]
+    [InlineData("removed")]
+    [InlineData("from")]
+    public void EachWayALogOfTurnsDoesNotHoldItsRecord_IsRefusedInItsOwnWords_NamingTheLog(string how)
+    {
+        using var temp = new TempDirectory();
+        var store = new SideTaskStore(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        var layout = LayoutOf(temp, "unheld");
+        Directory.CreateDirectory(layout.Directory);
+        var record = store.Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch, Turns: [TurnOn("one"), TurnOn("two")]), from: 0);
+        var log = File.ReadAllText(layout.TurnsFile);
+        var head = $"'{layout.TurnsFile}' does not read as side-task 'unheld''s turns: ";
+
+        if (how == "from")
+        {
+            var written = File.ReadAllBytes(layout.TaskFile);
+            var refused = Assert.Throws<InvalidOperationException>(() => store.Write(layout, record with { Turns = [record.Turns[0]] }, from: 1));
+            Assert.Equal("Refusing to write side-task 'unheld''s record: its log holds 2 turn(s), it holds 1, and turns from 2 on were said written.", refused.Message);
+            // A tuple holds its array by reference: the bytes are compared apart, item by item.
+            Assert.Equal(written, File.ReadAllBytes(layout.TaskFile));
+            Assert.Equal(log, File.ReadAllText(layout.TurnsFile));
+            return;
+        }
+
+        if (how == "removed")
+        {
+            File.Delete(layout.TurnsFile);
+        }
+        else
+        {
+            File.WriteAllText(
+                layout.TurnsFile,
+                how switch
+                {
+                    "out of order" => log.Replace("\"number\":2", "\"number\":3", StringComparison.Ordinal),
+                    "count" => log.Replace("\"number\":2", "\"number\":1", StringComparison.Ordinal),
+                    _ => log[..(log.IndexOf('\n', StringComparison.Ordinal) + 1)],
+                });
+        }
+
+        var unread = Assert.Throws<HarnessException>(() => store.Read(layout));
+
+        Assert.Equal(
+            (HarnessExit.Refused, how switch
+            {
+                "out of order" => $"{head}line 2: it names turn 3, and 1 came before it",
+                "count" => $"{head}it holds 1 turn(s), and its record names 2",
+                "removed" => $"{head}it is not there, and its record names {record.TurnsKept!.Bytes} byte(s) of it",
+                _ => $"{head}it does not hold the {record.TurnsKept!.Bytes} byte(s) its record names",
+            }),
+            (unread.ExitCode, unread.Message));
+    }
+
+    /// <summary>
+    /// Lines past where the record names its log read to - a crash between the log's write and the record's left them - are
+    /// cut by the next write even where it adds no turn - a side-task opened again and left with no message, a record ended
+    /// as its work never began - so the log ends where the record says. Red where a write that adds no turn leaves what lies
+    /// past the record (SideTaskStore.Write).
+    /// </summary>
+    [Fact]
+    public void LinesPastTheRecord_AreCutByTheNextWrite_ThoughItAddsNoTurn()
+    {
+        using var temp = new TempDirectory();
+        var store = new SideTaskStore(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        var layout = LayoutOf(temp, "stray");
+        Directory.CreateDirectory(layout.Directory);
+
+        var record = store.Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch, Turns: [TurnOn("one")]), from: 0);
+        var kept = File.ReadAllBytes(layout.TurnsFile);
+        File.AppendAllText(layout.TurnsFile, "{\"number\":2,\"turn\":null}\n");
+
+        var ended = store.Write(layout, store.Read(layout)! with { Status = SideTaskStatus.Ended }, from: 1);
+
+        Assert.Equal(record.TurnsKept, ended.TurnsKept);
+        Assert.Equal(kept, File.ReadAllBytes(layout.TurnsFile));
+        Assert.Equal(SideTaskStatus.Ended, store.Read(layout)!.Status);
+        Assert.Equal(["one"], store.Read(layout)!.Turns.Select(turn => turn.Model));
+    }
+
+    /// <summary>
+    /// A side-task's log of turns removed, or cut short, under the write that goes on appending to it is refused (13) in the
+    /// words a reading of the record refuses it in - never a file failure - and a log removed is never made again in its
+    /// place: nothing is created, and the record stands as it was. Red where the write opens the log where its record says
+    /// it ends whatever stands there (SideTaskStore.Appended).
+    /// </summary>
+    /// <param name="removed">Whether the log is removed; else it is cut short.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALogOfTurnsRemovedOrCutUnderItsWrite_IsRefusedAsTheRecordsReadingRefusesIt_NothingMade(bool removed)
+    {
+        using var temp = new TempDirectory();
+        var store = new SideTaskStore(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        var layout = LayoutOf(temp, "gone");
+        Directory.CreateDirectory(layout.Directory);
+
+        var record = store.Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch, Turns: [TurnOn("one")]), from: 0);
+        var written = File.ReadAllText(layout.TaskFile);
+
+        if (removed)
+        {
+            File.Delete(layout.TurnsFile);
+        }
+        else
+        {
+            File.WriteAllText(layout.TurnsFile, "{");
+        }
+
+        var refused = Assert.Throws<HarnessException>(() => store.Write(layout, record with { Turns = [.. record.Turns, TurnOn("two")] }, from: 1));
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"'{layout.TurnsFile}' does not read as side-task 'gone''s turns: {(removed ? $"it is not there, and its record names {record.TurnsKept!.Bytes} byte(s) of it" : $"it does not hold the {record.TurnsKept!.Bytes} byte(s) its record names")}"),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal(written, File.ReadAllText(layout.TaskFile));
+
+        if (removed)
+        {
+            // A write that adds no turn has nothing to cut of a log that is not there: kept, nothing made.
+            Assert.Equal(record.TurnsKept, store.Write(layout, record, from: 1).TurnsKept);
+            Assert.Empty(Directory.EnumerateFiles(layout.Directory, Path.GetFileName(layout.TurnsFile) + "*"));
+        }
+        else
+        {
+            Assert.Equal("{", File.ReadAllText(layout.TurnsFile));
+        }
+    }
+
+    /// <summary>
+    /// A side-task's log of turns this process may not look at is raised as what it is - a failure of this machine's, never
+    /// the refusal that says the log was cut or removed - by a write that adds a turn and by one that adds none, whether or
+    /// not its record names bytes of the log, the record standing as it was. Red where a write takes a path it may not look
+    /// at for no log there (SideTaskStore.Appended, its look where no turn is added to a log its record names none of, and
+    /// the opening of a log its record names the bytes of).
+    /// </summary>
+    /// <param name="holdsATurn">Whether the record names a turn the log holds.</param>
+    /// <param name="addsATurn">Whether the write adds a turn.</param>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void ALogOfTurnsThisProcessMayNotLookAt_IsRaisedAsWhatItIs_NeverAsOneCut(bool holdsATurn, bool addsATurn)
+    {
+        using var temp = new TempDirectory();
+        var layout = LayoutOf(temp, "hidden");
+        Directory.CreateDirectory(layout.Directory);
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var record = new SideTaskStore(files).Write(layout, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch, Turns: holdsATurn ? [TurnOn("one")] : []), from: 0);
+        var written = File.ReadAllText(layout.TaskFile);
+        var store = new SideTaskStore(new Unlookable(files, layout.TurnsFile));
+        var held = record.Turns.Count;
+
+        var raised = Assert.Throws<UnauthorizedAccessException>(() => store.Write(layout, addsATurn ? record with { Turns = [.. record.Turns, TurnOn("two")] } : record, from: held));
+
+        Assert.Equal(Unlookable.Why, raised.Message);
+        Assert.Equal(written, File.ReadAllText(layout.TaskFile));
+    }
+
+    /// <summary>
+    /// The real file system, save that <paramref name="path"/> may not be looked at or opened by this process: asked whether a
+    /// file is there it answers no, as the system answers for a path it may not look at, and every look at it or opening of
+    /// it is refused.
+    /// </summary>
+    /// <param name="inner">The file system every other member passes through to.</param>
+    /// <param name="path">The path this process may not look at.</param>
+    private sealed class Unlookable(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What a look at the path, or an opening of it, raises.</summary>
+        public const string Why = "Access to the path is denied.";
+
+        public override bool FileExists(string asked) => !Is(asked) && base.FileExists(asked);
+
+        public override PathKind KindOf(string asked) => Is(asked) ? throw new UnauthorizedAccessException(Why) : base.KindOf(asked);
+
+        public override IAppendFile OpenForAppend(string asked) => Is(asked) ? throw new UnauthorizedAccessException(Why) : base.OpenForAppend(asked);
+
+        public override IAppendFile OpenExistingForAppend(string asked) => Is(asked) ? throw new UnauthorizedAccessException(Why) : base.OpenExistingForAppend(asked);
+
+        /// <summary>Whether <paramref name="asked"/> is the path this process may not look at.</summary>
+        private bool Is(string asked) => string.Equals(Path.GetFullPath(asked), Path.GetFullPath(path), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A side-task's record that names its log of turns by a count or a byte below 0 - a damaged <c>task.json</c> - is
+    /// refused (13) as no side-task's record, naming what it says, never read through to the log as a defect. Red where
+    /// the record's strict read leaves the place it names unread (SideTaskRecord.Problems, SideTaskTurnsKept.Problem).
+    /// </summary>
+    /// <param name="turns">The count the record names.</param>
+    /// <param name="bytes">The byte it names.</param>
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(1, -5)]
+    public void ARecordNamingItsLogBelowZero_IsRefusedAsNoRecord_NamingWhatItSays(int turns, long bytes)
+    {
+        using var temp = new TempDirectory();
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var layout = LayoutOf(temp, "damaged");
+        Directory.CreateDirectory(layout.Directory);
+        JsonStateFile.Write(files, layout.TaskFile, new SideTaskRecord(layout.Name, DateTimeOffset.UnixEpoch) { TurnsKept = new SideTaskTurnsKept(turns, bytes) }, Token);
+
+        var refused = Assert.Throws<HarnessException>(() => new SideTaskStore(files).Read(layout));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"'{layout.TaskFile}' does not read as a side-task's record: turnsKept: it names {turns} turn(s) ending at byte {bytes}, and neither is ever below 0"),
+            refused.Message);
+        Assert.False(File.Exists(layout.TurnsFile), "nothing was read of a log, nor made");
+    }
+
     /// <summary>An owner file naming this very process, live as any running one is - a chat open in another process - or, given another stamp, one whose process has gone.</summary>
     private static void HeldElsewhere(TempDirectory temp, string name, string? stamp = null)
     {
@@ -1030,7 +2000,8 @@ public sealed class SideTaskServiceTests
         JsonStateFile.Write(
             new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())),
             Path.Combine(temp.Path, ".side-tasks", name + SideTaskLayout.OwnerSuffix),
-            new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, stamp ?? identity.Current));
+            new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, stamp ?? identity.Current),
+            TestContext.Current.CancellationToken);
     }
 
     /// <summary>The one shot: one message, one turn, the answer printed and the records named on every exit.</summary>
@@ -1075,6 +2046,29 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
+    /// What a person and a model said is kept in the transcript a line to a line, whatever it holds: a NUL kept as a space,
+    /// a lone carriage return ending a line as a line feed does - never a line the log refuses, never a turn lost to it.
+    /// </summary>
+    [Theory]
+    [InlineData("a\0b\rc\r\nd", "the\0answer\rgoes on")]
+    [InlineData("a\rb", "\0\rdone")]
+    public async Task WhatAPersonAndAModelSay_IsKeptInTheTranscript_ALineToALine(string prompt, string answer)
+    {
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        stored.Script = (run, events, _) => StoredClient.Answered(run, events, answer);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: prompt, Model: "glm-5.4", Name: "said"), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(
+            ["person:", .. AppendLog.LinesOf(prompt).Select(line => $"    {line}"), string.Empty, "agent:", .. AppendLog.LinesOf(answer).Select(line => $"    {line}")],
+            (await File.ReadAllLinesAsync(Path.Combine(LayoutOf(temp, "said").Directory, "transcript.md"), Token)).SkipWhile(line => line.Length == 0));
+        Assert.Equal(["a b", "c", "d"], AppendLog.LinesOf("a\0b\rc\r\nd"));
+        Assert.Equal([" ", string.Empty], AppendLog.LinesOf("\0\r"));
+    }
+
+    /// <summary>
     /// Where agentPolicy.isolation is required and the machine has no isolation of the operating system's, a side-task on
     /// the client that starts Claude Code's process starts all the same, its turn's record saying why it ran under none;
     /// one on an API client starts no process of the agent's and is never asked of the isolation, its record saying it
@@ -1089,7 +2083,7 @@ public sealed class SideTaskServiceTests
         var (unheldHarness, unheldTemp, unheldService, unheldStored, unheldRendered) = await RepoAsync(isolation: unavailable);
         using var unheldTree = unheldTemp;
 
-        var started = await unheldService.RunAsync(new SideTaskCall(unheldTemp.Path, Prompt: "add a search source", Model: "claude-sonnet-5-5", Name: "one"), Token);
+        var started = await unheldService.RunAsync(new SideTaskCall(unheldTemp.Path, Prompt: "add a search source", Model: "claude-sonnet-5-6", Name: "one"), Token);
 
         Assert.Equal(HarnessExit.Success, started.ExitCode);
         Assert.Null(Assert.Single(unheldRendered.Runs).Isolation);
@@ -1100,7 +2094,7 @@ public sealed class SideTaskServiceTests
         var (ground, launchDirectory) = Assert.Single(unavailable.Asked);
 
         Assert.Equal((true, LayoutOf(unheldTemp, "one").Directory), (ground.SideTask, launchDirectory));
-        Assert.Contains(Path.Combine(unheldHarness.Platform.HomeDirectory, ".ssh"), ground.CredentialPlaces.Select(place => place.Path));
+        Assert.Contains(Path.Combine(unheldHarness.Platform.HomeDirectory, ".ssh"), ground.Hidden.CredentialPlaces.Select(place => place.Path));
 
         var api = await unheldService.RunAsync(new SideTaskCall(unheldTemp.Path, Prompt: "add a search source", Model: "glm-5.4", Name: "two"), Token);
 
@@ -1115,7 +2109,7 @@ public sealed class SideTaskServiceTests
         var (harness, temp, service, stored, rendered) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
         using var tree = temp;
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Model: "claude-sonnet-5-5", Name: "one"), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Model: "claude-sonnet-5-6", Name: "one"), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(under.ForClaudeCode, Assert.Single(rendered.Runs).Isolation);
@@ -1147,7 +2141,7 @@ public sealed class SideTaskServiceTests
         var (harness, temp, service, _, rendered) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
         using var tree = temp;
         rendered.FailsOnTurn = 1;
-        rendered.NotStartedOn = "claude-opus-5-5";
+        rendered.NotStartedOn = "claude-opus-5-6";
         var lines = new Queue<string>(["first", "second"]);
         var answered = 0;
         var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1184,8 +2178,49 @@ public sealed class SideTaskServiceTests
         var none = new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess };
 
         Assert.Equal(
-            [(RenderedClient.ClientName, "claude-sonnet-5-5", ran), (StoredClient.ClientName, "glm-5.4", none), (StoredClient.ClientName, "glm-5.4", none)],
+            [(RenderedClient.ClientName, "claude-sonnet-5-6", ran), (StoredClient.ClientName, "glm-5.4", none), (StoredClient.ClientName, "glm-5.4", none)],
             RecordOf(harness, temp, LayoutOf(temp, "served").Directory)!.Turns.Select(turn => (turn.Client, turn.Model, turn.Isolation)));
+    }
+
+    /// <summary>
+    /// A turn of a launch held open records the isolation that launch's process was started under, though it is recorded
+    /// once <c>/model</c> has set the chat up on a model an API client reaches, which needs none.
+    /// </summary>
+    [Fact]
+    public async Task ATurnRecordedAfterAModelIsChosen_RecordsTheIsolationItsLaunchRanUnder()
+    {
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = IsolationProfile.Nothing };
+        var (harness, temp, service, _, rendered) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
+        using var tree = temp;
+
+        // The launch's turn runs until its messages end, as the person's /model ends them.
+        rendered.WhileTurning = (run, _) => run.Messages.Ended.WaitAsync(TimeSpan.FromMinutes(1));
+        var lines = new Queue<string>(["A", "/model narrow-1"]);
+        var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chat = new SideTaskChat(
+            async token =>
+            {
+                if (lines.Count == 1)
+                {
+                    await heard.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                }
+
+                return lines.TryDequeue(out var line) ? line : null;
+            },
+            line =>
+            {
+                if (line == "about: A")
+                {
+                    heard.TrySetResult();
+                }
+            });
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "chosen", Chat: chat), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'chosen' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [("claude-sonnet-5-6", new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" })],
+            RecordOf(harness, temp, LayoutOf(temp, "chosen").Directory)!.Turns.Select(turn => (turn.Model, turn.Isolation)));
     }
 
     /// <summary>The one shot's document: the exit code and its line first, the task, its records, how the turn stood, what it used and cost, its denials and its text.</summary>
@@ -1201,7 +2236,7 @@ public sealed class SideTaskServiceTests
         var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
 
         Assert.Equal(
-            ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "finalText"],
+            ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "left", "finalText"],
             document.Select(member => member.Key));
         Assert.Equal(HarnessExit.Success, (int)document["exitCode"]!);
         Assert.Equal("side-task 'sized' answered on glm-5.4", (string)document["summary"]!);
@@ -1214,6 +2249,7 @@ public sealed class SideTaskServiceTests
         Assert.Equal(1, (int)document["turns"]!);
         Assert.Equal(10, (int)document["usage"]!["inputTokens"]!);
         Assert.Empty(document["denials"]!.AsArray());
+        Assert.Null(document["left"]);
     }
 
     /// <summary>
@@ -1240,6 +2276,168 @@ public sealed class SideTaskServiceTests
         Assert.All(new[] { json, both, effort }, outcome => Assert.Equal([SideTaskService.NoRecords], outcome.Details));
         Assert.Empty(stored.Runs);
         Assert.False(Directory.Exists(LayoutOf(temp, "b").Directory));
+    }
+
+    /// <summary>
+    /// A --prompt-file the disk would not give - another program holds it - ends before the side-task is claimed in the code
+    /// of a file failure the harness met (16), naming it and saying no records were written: nothing the command line has
+    /// to put right, never a usage error.
+    /// </summary>
+    [Fact]
+    public async Task APromptFileTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NoRecordsWritten()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: new PromptHeld(new HarnessFactory().FileSystem));
+        using var tree = temp;
+        temp.WriteFile(PromptHeld.Name, "hello there");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, PromptFile: PromptHeld.Name, Model: "glm-5.4", Json: false), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, $"--prompt-file '{PromptHeld.Name}' could not be read: {HeldReads.Why}."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>
+    /// A --prompt-file gone by the read - removed between the look and the read - is no file, a usage error (10) naming it
+    /// before the side-task is claimed, as one the look found none at: the one look and read of a file a person names
+    /// (<see cref="LookedFiles.ReadNamedFile"/>).
+    /// </summary>
+    [Fact]
+    public async Task APromptFileGoneByTheRead_IsAUsageError_NoRecordsWritten()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: new PromptGone(new HarnessFactory().FileSystem));
+        using var tree = temp;
+        temp.WriteFile(PromptGone.Name, "hello there");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, PromptFile: PromptGone.Name, Model: "glm-5.4", Json: false), Token);
+
+        Assert.Equal((HarnessExit.UsageError, $"--prompt-file names '{PromptGone.Name}', which is not a file: one message is asked"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>
+    /// A --prompt-file that names no file - nothing there, or a directory - is the command line's to put right: a usage error
+    /// (10) naming it, before the side-task is claimed and with no records written, never a file failure the harness met (16),
+    /// which a file the disk would not give is (<see cref="APromptFileTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NoRecordsWritten"/>).
+    /// </summary>
+    [Fact]
+    public async Task APromptFileThatNamesNoFile_IsAUsageError_NoRecordsWritten()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        Directory.CreateDirectory(temp.Combine("prompts"));
+
+        var outcomes = new List<CommandOutcome>();
+
+        foreach (var named in new[] { "nosuch.md", "prompts" })
+        {
+            outcomes.Add(await service.RunAsync(new SideTaskCall(temp.Path, PromptFile: named, Model: "glm-5.4", Json: false), Token));
+        }
+
+        Assert.Equal(
+            [
+                (HarnessExit.UsageError, "--prompt-file names 'nosuch.md', which is not a file: one message is asked"),
+                (HarnessExit.UsageError, "--prompt-file names 'prompts', which is not a file: one message is asked"),
+            ],
+            outcomes.Select(outcome => (outcome.ExitCode, outcome.Message)));
+        Assert.All(outcomes, outcome => Assert.Equal([SideTaskService.NoRecords], outcome.Details));
+        Assert.Empty(stored.Runs);
+
+        // The help says the two apart: a path that names no file is the command line's, a file the disk kept the harness's.
+        Assert.Contains(
+            $"a --prompt-file that names no file, or names it by what the system takes no file by, is a usage error "
+                + $"({HarnessExit.UsageError}) too, and one the disk would not let be looked at or give ends before anything is "
+                + $"written, a file failure the harness met ({HarnessExit.FileFailed}).",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("side-tasks")),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A --prompt-file named by what Windows takes no file by - a '*' the shell passed through - is the command line's to put
+    /// right as one that names no file is: a usage error (10) in the words of the system's refusal, before the side-task is
+    /// claimed and with no records written, never a file failure the harness met (16), which the look's failure alone once
+    /// made it. Windows' alone: Linux and macOS take '*' in a name.
+    /// </summary>
+    [Fact]
+    public async Task APromptFileNamedByWhatTheSystemTakesNoFileBy_IsAUsageError_NoRecordsWritten()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses '*' in a file's name.");
+
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        var refused = Assert.ThrowsAny<IOException>(() => File.GetAttributes(temp.Combine("a*b.md")));
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, PromptFile: "a*b.md", Model: "glm-5.4", Json: false), Token);
+
+        Assert.Equal((HarnessExit.UsageError, $"--prompt-file 'a*b.md' could not be looked at: {ReportText.Sentence(refused.Message)}"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>
+    /// A --prompt-file that is a link is told by where it leads: one to a place the disk would not let be looked at ends
+    /// before the side-task is claimed in the code of a file failure the harness met (16), naming it, with no records
+    /// written - never a usage error saying it is not a file, which a link's own look alone once made it.
+    /// </summary>
+    [Fact]
+    public async Task APromptFileLinkingToAPlaceThatCannotBeLookedAt_EndsInTheCodeOfAFileFailure_NoRecordsWritten()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync(
+            serviceFiles: new LinkToUnlooked(new HarnessFactory().FileSystem, asked => string.Equals(Path.GetFileName(asked), "linked.md", StringComparison.Ordinal)));
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, PromptFile: "linked.md", Model: "glm-5.4", Json: false), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, $"--prompt-file 'linked.md' could not be looked at: {LinkToUnlooked.Why}."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>
+    /// A --prompt-file the disk would not let be looked at - under a directory this user may not search, so neither said there
+    /// nor told apart - is a file failure the harness met (16), naming the file and what the system said, nothing written and
+    /// no run begun: never said as a file that is not there.
+    /// </summary>
+    [Fact]
+    public async Task APromptFileThatCouldNotBeLookedAt_EndsInTheCodeOfAFileFailure_NoRecordsWritten()
+    {
+        using var elsewhere = new TempDirectory();
+        var file = elsewhere.Combine("unsearchable", "prompt.md");
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: new UnlookedAt(new HarnessFactory().FileSystem, file));
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, PromptFile: file, Model: "glm-5.4", Json: false), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, $"--prompt-file '{file}' could not be looked at: {UnlookedAt.Why}."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>The real file system, save that the prompt file is removed as it is opened to be read: gone by the read.</summary>
+    private sealed class PromptGone(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>The prompt file's name.</summary>
+        public const string Name = "gone.md";
+
+        public override Stream OpenRead(string path)
+        {
+            if (Path.GetFileName(path) == Name)
+            {
+                File.Delete(path);
+            }
+
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>The real file system, but that a file named <see cref="Name"/> is held by another program as it is opened to be read.</summary>
+    private sealed class PromptHeld(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>The prompt file's name.</summary>
+        public const string Name = "prompt.md";
+
+        public override Stream OpenRead(string path) => Path.GetFileName(path) == Name ? throw HeldReads.Refusal() : base.OpenRead(path);
     }
 
     /// <summary>
@@ -1479,6 +2677,79 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
+    /// A side-task's directory that holds what a killed process left - children/ - and no record of its own (task.json
+    /// never written, or removed) is no side-task, so --name takes its name: the claim sweeps it once every refusal has
+    /// passed, before its owner is written, and what was left is ended before anything of the new one runs - said as a line
+    /// of the command, its record gone. Windows ends nothing a record names: the record is said as one that system never
+    /// writes, and left. Red where a side-task named by the person sweeps nothing at its claim (SideTaskService.NewAsync).
+    /// </summary>
+    [Fact]
+    public async Task ANameWhoseDirectoryHoldsOnlyWhatAKilledProcessLeft_IsTaken_AndWhatWasLeftIsEnded()
+    {
+        var said = new StringWriter();
+        var ended = new DssHarness.Core.Orchestration.EndedChildSessions();
+        var (harness, temp, service, stored, _) = await RepoAsync(children: made => new DssHarness.Core.Orchestration.ChildSessions(
+            made.FileSystem,
+            made.Identity,
+            new LeftSessions(made.Platform, new ChildSessionsTests.WithheldTable()),
+            new DssHarness.Core.Output.ConsoleHarnessOutput(said, said, verbose: false),
+            ended));
+        using var tree = temp;
+        const int Owner = ChildSessionsTests.NoProcess - 1;
+        var layout = LayoutOf(temp, "left");
+        var record = DssHarness.Core.Orchestration.OrchestratorLayout.ChildFile(layout.Directory, ChildSessionsTests.NoProcess);
+        bool? leftAtTheTurn = null;
+
+        Directory.CreateDirectory(DssHarness.Core.Orchestration.OrchestratorLayout.ChildrenDirectory(layout.Directory));
+        File.WriteAllText(record, new JsonObject
+        {
+            ["session"] = ChildSessionsTests.NoProcess,
+            ["started"] = "a start",
+            ["program"] = "p",
+            ["owner"] = new JsonObject { ["machine"] = harness.Identity.CurrentMachine, ["processId"] = Owner },
+        }.ToJsonString());
+
+        stored.Script = (run, events, _) =>
+        {
+            leftAtTheTurn = File.Exists(record);
+            return StoredClient.Answered(run, events, "the answer");
+        };
+
+        var run = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "first", Model: "glm-5.4", Name: "left"), Token);
+
+        Assert.Equal(HarnessExit.Success, run.ExitCode);
+        Assert.True(File.Exists(layout.TaskFile));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                [
+                    $"run-side-task: WARN - '{record}' is {DssHarness.Core.Orchestration.ChildSessions.RecordKind}, which this system never writes: session "
+                        + $"{ChildSessionsTests.NoProcess} cannot be ended on Windows, whose bound and contained children are held in a job that ends them with "
+                        + "the process that held it, so none is ever left running for a sweep to end. It was left as it is.",
+                ],
+                ChildSessionsTests.Lines(said).Where(line => line.Length > 0));
+            Assert.Equal(((bool?)true, true), (leftAtTheTurn, File.Exists(record)));
+            Assert.Empty(ended.All);
+            return;
+        }
+
+        var unreached = "the process table could not be read to end the contained child's session (the table is withheld): its group had "
+            + "already ended, and what it started outside the group was not reached";
+
+        Assert.Equal(
+            [
+                $"run-side-task: the side-task 'left' left session {ChildSessionsTests.NoProcess} ('p') running, and the process that started it "
+                    + $"(pid {Owner}) has gone; it was ended, and {unreached}",
+            ],
+            ChildSessionsTests.Lines(said).Where(line => line.Length > 0));
+        Assert.Equal(
+            [new DssHarness.Core.Orchestration.EndedChildSession(null, null, null, ChildSessionsTests.NoProcess, "p", Owner, unreached, Group: false, SideTask: "left")],
+            ended.All);
+        Assert.Equal(((bool?)false, false), (leftAtTheTurn, File.Exists(record)));
+    }
+
+    /// <summary>
     /// A side-task the person did not name is named by the second it began with the first words of its first message;
     /// another begun in the same second with the same words takes the first free suffix, inside the claim.
     /// </summary>
@@ -1518,7 +2789,7 @@ public sealed class SideTaskServiceTests
         }
 
         File.WriteAllText(Path.Combine(root, "same-1001" + SideTaskLayout.OwnerSuffix), "{}");
-        var owner = new SideTaskOwner(harness.FileSystem, harness.OrchestrationStore, harness.Identity, new NoPathLimit());
+        var owner = new SideTaskOwner(harness.FileSystem, harness.OrchestrationStore, harness.Identity);
 
         var (layout, record, reclaimed) = owner.ClaimNew(root, "same", derived: true, taken => new SideTaskRecord(taken, DateTimeOffset.UnixEpoch));
 
@@ -1531,12 +2802,105 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
-    /// A name of two hundred characters is a side-task's where this machine's paths hold its records - taken, its records
-    /// under it - and refused where they do not, saying so by the machine's own limit on a path's length; never by a
-    /// ceiling of the tool's own on a name.
+    /// A side-task whose owner file the system would not write ends in the code of a file failure the harness met (16), saying
+    /// why, however the system ended the write - its failure, a denial, its abort - in the one wording of a claim whose owner is
+    /// not written, with no advice of another name, which the same would meet, and nothing of the side-task written.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", "The device is not ready.")]
+    [InlineData("denied", "Access to the path is denied.")]
+    [InlineData("aborted", "the system ended the call.")]
+    public void ASideTaskWhoseOwnerCannotBeWritten_IsRefused_SayingWhy(string how, string said)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var root = Path.Combine(temp.Path, ".side-tasks");
+        var layout = new SideTaskLayout(root, "kept");
+        var files = new UnwrittenFile(harness.FileSystem, layout.OwnerFile, RaisingStream.Raised(how));
+        var owner = new SideTaskOwner(files, new DssHarness.Core.Orchestration.OrchestrationStore(files, harness.Output), harness.Identity);
+
+        var refused = Assert.Throws<HarnessException>(() => owner.ClaimNew(root, "kept", derived: false, taken => new SideTaskRecord(taken, DateTimeOffset.UnixEpoch)));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"side-task 'kept' was not claimed: its owner '{layout.OwnerFile}' could not be written, and every claim of side-task 'kept' is refused while it cannot be - once it can be, side-task 'kept' can be claimed again: {said}"),
+            (refused.ExitCode, refused.Message));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+    }
+
+    /// <summary>
+    /// A new side-task whose first record cannot be written - a full disk - and whose owner cannot then be given back - a file
+    /// another program holds - raises the record's failure with the owner's beside it, never in its place, in the code they
+    /// come to (16), the record's words first. Red where what giving the owner back met replaces the claim's own failure
+    /// (SideTaskOwner.ClaimNew).
     /// </summary>
     [Fact]
-    public async Task ATwoHundredCharacterSideTaskName_IsTakenWhereThePathBudgetAllows()
+    public void ANewClaimWhoseOwnerCannotBeGivenBack_RaisesItBesideTheClaimsFailure()
+    {
+        const string Full = "There is not enough space on the disk.";
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var root = Path.Combine(temp.Path, ".side-tasks");
+        var layout = new SideTaskLayout(root, "kept");
+        var files = new UnreleasedClaim(harness.FileSystem, layout, new IOException(Full), new IOException(Held));
+        var owner = new SideTaskOwner(files, new DssHarness.Core.Orchestration.OrchestrationStore(files, harness.Output), harness.Identity);
+
+        var raised = Assert.IsType<HarnessException>(Assert.ThrowsAny<Exception>(() => owner.ClaimNew(root, "kept", derived: false, taken => new SideTaskRecord(taken, DateTimeOffset.UnixEpoch))));
+
+        Assert.Equal((HarnessExit.FileFailed, $"{Full} Then, met beside it: {Held}"), (raised.ExitCode, raised.Message));
+        Assert.Equal<Exception>([files.Unwritten, files.Unreleased], Assert.IsType<AggregateException>(raised.InnerException).InnerExceptions);
+        Assert.True(File.Exists(layout.OwnerFile));
+    }
+
+    /// <summary>The file system, but a side-task's record of <paramref name="layout"/> meets <see cref="Unwritten"/> as it is written, and its owner <see cref="Unreleased"/> as it is removed.</summary>
+    private sealed class UnreleasedClaim(IFileSystem inner, SideTaskLayout layout, Exception unwritten, Exception unreleased) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What a write of the record meets.</summary>
+        public Exception Unwritten { get; } = unwritten;
+
+        /// <summary>What a removal of the owner meets.</summary>
+        public Exception Unreleased { get; } = unreleased;
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (string.Equals(path, layout.TaskFile, StringComparison.Ordinal))
+            {
+                throw Unwritten;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+
+        public override void DeleteFile(string path)
+        {
+            if (string.Equals(path, layout.OwnerFile, StringComparison.Ordinal))
+            {
+                throw Unreleased;
+            }
+
+            base.DeleteFile(path);
+        }
+    }
+
+    /// <summary>The file system, but the system ends the write of <paramref name="file"/> as <paramref name="raised"/> says.</summary>
+    private sealed class UnwrittenFile(IFileSystem inner, string file, Exception raised) : PassThroughFileSystem(inner)
+    {
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (string.Equals(path, file, StringComparison.Ordinal))
+            {
+                throw raised;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A name of two hundred characters is a side-task's, its records past Windows' 260 characters written under it and read
+    /// back: no name is held to a length of the tool's own, only to what the file system takes as one.
+    /// </summary>
+    [Fact]
+    public async Task ATwoHundredCharacterSideTaskName_IsTaken_ItsRecordsPastTheSystemsOldLimit()
     {
         var (harness, temp, service, _, _) = await RepoAsync();
         using var tree = temp;
@@ -1545,24 +2909,41 @@ public sealed class SideTaskServiceTests
 
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: name), Token);
 
-        var owner = new PathBudget(harness.Platform).Check(layout.OwnerFile, 0, 0);
+        Assert.True(HarnessExit.Success == outcome.ExitCode, outcome.Message);
+        Assert.Equal([$"Records: {layout.Directory}"], outcome.Details);
+        Assert.Equal(name, RecordOf(harness, temp, layout.Directory)!.Name);
+        Assert.Contains(harness.FileSystem.EnumerateFiles(layout.Directory, recursive: true), file => file.Length > 260 || !OperatingSystem.IsWindows());
+    }
 
-        if (owner.IsWithinBudget && new PathBudget(harness.Platform).Check(layout.Directory, SideTaskLayout.TaskFileName.Length, 0).IsWithinBudget)
+    /// <summary>
+    /// A one shot's try that failed as the one before it did, in the same words, on another model than that try ended on, is
+    /// a new failure, tried again: the model a try ended on is the one its walk last stood on, never the one it was asked
+    /// for. Here the first try moves to the second model and fails there; the second fails on the first, the second model
+    /// not starting; the third fails as the second did, and ends the turn. Red where a try's failure is told by the model
+    /// it was asked for (Failing).
+    /// </summary>
+    [Fact]
+    public async Task ATryThatFailsInTheSameWordsOnAnotherModel_IsTriedAgain_TheModelBeingTheOneItEndedOn()
+    {
+        var clock = new TimerClock();
+        var (_, temp, service, stored, _) = await RepoAsync(clock);
+        using var tree = temp;
+        stored.Script = (run, _, _) => Task.FromResult(stored.Runs.Count switch
         {
-            Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-            Assert.Equal([$"Records: {layout.Directory}"], outcome.Details);
-            Assert.Equal(name, RecordOf(harness, temp, layout.Directory)!.Name);
-        }
-        else
-        {
-            // Past this machine's limit - Windows' path length, under a temporary root as long as this one - the refusal
-            // names it, and nothing of the side-task was written.
-            Assert.Equal(
-                (HarnessExit.Refused, $"side-task '{name}' cannot keep its records on this machine: {owner.Describe(layout.OwnerFile)} --name gives it a shorter name. Nothing was changed."),
-                (outcome.ExitCode, outcome.Message));
-            Assert.False(File.Exists(layout.OwnerFile));
-            Assert.False(Directory.Exists(layout.Directory));
-        }
+            1 => new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "the first failure"),
+            4 or 6 => AgentEndings.NotStarted(StoredClient.ClientName, AgentNotStartedBecause.ProgramMissing, "the program is gone", run.Model, new Masking()),
+            _ => new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "E"),
+        });
+
+        var outcome = await ClockDrive.UntilEndedAsync(
+            clock,
+            service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Tier: "pair", Name: "models", Efforts: ["high"]), Token),
+            SideTaskService.RetryFirstWait,
+            mostSteps: 10,
+            Token);
+
+        Assert.Equal((HarnessExit.CommandFailed, $"side-task 'models' ended Failed, {Working.FailedTheSameWay}: E"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["narrow-2", "narrow-1", "narrow-2", "narrow-1", "narrow-2", "narrow-1"], stored.Runs.Select(run => run.Model));
     }
 
     /// <summary>
@@ -1587,7 +2968,7 @@ public sealed class SideTaskServiceTests
             Token);
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"side-task 'failing' ended Failed: the second failure, {Working.FailedTheSameWay}"),
+            (HarnessExit.CommandFailed, $"side-task 'failing' ended Failed, {Working.FailedTheSameWay}: the second failure"),
             (outcome.ExitCode, outcome.Message));
         Assert.Equal(3, stored.Runs.Count);
         Assert.Empty(errors);
@@ -1602,12 +2983,39 @@ public sealed class SideTaskServiceTests
             harness.StandardOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 
-    /// <summary>A machine that sets no limit on a path's length, as Linux and macOS set none: every path is within it.</summary>
-    private sealed class NoPathLimit : IPathBudget
+    /// <summary>
+    /// A try that fails as an earlier one did ends the tries whatever each try's stop left: a temporary is named anew each
+    /// time, and one failure stands the same beside one, beside another and beside none - each of them a launch paid for.
+    /// </summary>
+    /// <param name="first">What the first try's stop left; null for nothing.</param>
+    /// <param name="second">What the second's did; null for nothing.</param>
+    [Theory]
+    [InlineData("'c.part-1' could not be removed: it is held", "'c.part-2' could not be removed: it is held")]
+    [InlineData("'c.part-1' could not be removed: it is held", null)]
+    [InlineData(null, "'c.part-2' could not be removed: it is held")]
+    public async Task ASideTaskFailingTheSameWayTwice_Stops_WhateverEachTryLeft(string? first, string? second)
     {
-        public PathBudgetResult Check(string directory, int reserve, int margin, int? limit = null) => PathBudgetResult.Unbounded();
+        var clock = new TimerClock();
+        var (_, temp, service, stored, _) = await RepoAsync(clock);
+        using var tree = temp;
+        stored.Script = (run, _, _) =>
+        {
+            var left = stored.Runs.Count == 1 ? first : second;
 
-        public bool Bounds(int? limit = null) => false;
+            return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told("the same failure", left)) { StopLeft = left });
+        };
+
+        var outcome = await ClockDrive.UntilEndedAsync(
+            clock,
+            service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "same"), Token),
+            SideTaskService.RetryFirstWait,
+            mostSteps: 10,
+            Token);
+
+        Assert.Equal(2, stored.Runs.Count);
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"side-task 'same' ended Failed, {Working.FailedTheSameWay}: {StoppedLeavingException.Told("the same failure", second)}"),
+            (outcome.ExitCode, outcome.Message));
     }
 
     /// <summary>
@@ -1649,7 +3057,7 @@ public sealed class SideTaskServiceTests
         using var tree = temp;
         var typed = new Typed(["first", "second"]);
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "held", Chat: typed.Chat()), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "held", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         var run = Assert.Single(rendered.Runs);
@@ -1680,7 +3088,7 @@ public sealed class SideTaskServiceTests
         rendered.EndsAfterTurns = 1;
         var typed = new Typed(["first", "second"], until: "about: second");
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "relaunched", Chat: typed.Chat()), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "relaunched", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(["first", "second"], rendered.Runs.Select(run => run.UserPrompt));
@@ -1702,7 +3110,7 @@ public sealed class SideTaskServiceTests
                 "The task again:",
                 string.Empty,
                 "first"),
-            rendered.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+            rendered.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
         Assert.Equal(
             [
                 "about: first",
@@ -1759,7 +3167,7 @@ public sealed class SideTaskServiceTests
                 }
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "between", Chat: chat), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "between", Chat: chat), Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'between' ended, 2 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(["first", "second"], rendered.Runs.Select(run => run.UserPrompt));
@@ -1776,6 +3184,60 @@ public sealed class SideTaskServiceTests
 
         var transcript = await File.ReadAllLinesAsync(Path.Combine(LayoutOf(temp, "between").Directory, "transcript.md"), Token);
         Assert.Equal(["    first", "    second"], transcript.Where((line, at) => at > 0 && transcript[at - 1] == "person:"));
+    }
+
+    /// <summary>
+    /// An interrupt at a chat's prompt, which a Windows console ends the reading of the line with, leaves the chat open: it
+    /// is said as the first interrupt, the line typed next is the agent's, and only the end of the input ends the chat.
+    /// </summary>
+    [Fact]
+    public async Task AnInterruptThatEndsTheReadingOfAChatsLine_LeavesTheChatOpen_AndTheNextLineIsTaken()
+    {
+        var (harness, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        using var answered = new ManualResetEventSlim();
+        var token = Token;
+        var terminal = new SideTaskTerminal(harness.Output, chat: true);
+        var readings = 0;
+        var interrupted = false;
+        var lines = new TerminalLines(
+            () =>
+            {
+                interrupted = false;
+
+                switch (++readings)
+                {
+                    case 1:
+                        // The reading ends before the process is told of the interrupt, as it may.
+                        interrupted = true;
+                        return null;
+                    case 2:
+                        terminal.Interrupted();
+                        return "first";
+                    default:
+                        Assert.True(answered.Wait(TimeSpan.FromMinutes(1), token), "the line typed after the interrupt was never answered");
+                        return null;
+                }
+            },
+            () => interrupted);
+        var chat = SideTaskChat.Typed(
+            lines,
+            said =>
+            {
+                if (said == "about: first")
+                {
+                    answered.Set();
+                }
+            });
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "prompted", Chat: chat) { Interrupts = terminal.Interrupts }, token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'prompted' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["first"], rendered.Runs.Select(run => run.UserPrompt));
+        Assert.Equal(3, readings);
+        Assert.Equal(
+            [$"{SideTaskService.RunCommand}: WARN - {SideTaskTerminal.ChatIdle}"],
+            harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 
     /// <summary>
@@ -1830,7 +3292,7 @@ public sealed class SideTaskServiceTests
                 }
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "pressed", Chat: chat) { Interrupts = terminal.Interrupts }, Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "pressed", Chat: chat) { Interrupts = terminal.Interrupts }, Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'pressed' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(1, terminal.Interrupts.Presses);
@@ -1897,7 +3359,7 @@ public sealed class SideTaskServiceTests
                 }
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "waited", Chat: chat), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "waited", Chat: chat), Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'waited' ended, 3 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(["first", "third"], rendered.Runs.Select(run => run.UserPrompt));
@@ -1930,7 +3392,7 @@ public sealed class SideTaskServiceTests
         rendered.EndsAfterTurns = 1;
         var typed = new Typed(["first", "second", "third"], until: "about: third");
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "numbered", Chat: typed.Chat()), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "numbered", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(["first", "second", "third"], rendered.Runs.Select(run => run.UserPrompt));
@@ -1961,7 +3423,7 @@ public sealed class SideTaskServiceTests
                 "The task again:",
                 string.Empty,
                 "first"),
-            rendered.Runs[2].Continuation!.ReplaceLineEndings("\n"));
+            rendered.Runs[2].Continuation!.Text!.ReplaceLineEndings("\n"));
     }
 
     /// <summary>
@@ -1981,13 +3443,13 @@ public sealed class SideTaskServiceTests
         rendered.FailsWithoutAResult = withoutAResult;
         var typed = new Typed(["first", "second"], until: "about: second");
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "unretried", Chat: typed.Chat()), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "unretried", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(["first", "second"], rendered.Runs.Select(run => run.UserPrompt));
         Assert.Equal(
             Carried(1, "first", ["iteration 1 of 1:", "about: first"]),
-            rendered.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+            rendered.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
         Assert.Equal(
             [
                 "about: first",
@@ -2007,7 +3469,7 @@ public sealed class SideTaskServiceTests
     /// read and written once.
     /// </summary>
     [Theory]
-    [InlineData("claudes", "claude-opus-5-5")]
+    [InlineData("claudes", "claude-opus-5-6")]
     [InlineData("balanced", "glm-5.4")]
     public async Task AFallbackInAChat_GoesOnFromTheConversation_NeverFromTheLaunchsFirstMessage(string tier, string movedTo)
     {
@@ -2023,7 +3485,7 @@ public sealed class SideTaskServiceTests
         Assert.Equal(
             [
                 "about: first",
-                $"claude-sonnet-5-5 -> {movedTo} (failed, with no retries)",
+                $"claude-sonnet-5-6 -> {movedTo} (failed, with no retries)",
                 "the agent's launch ended Failed: the API failed; the next message begins a new launch, going on from the conversation so far",
                 rendersIt ? "about: second" : "the answer",
             ],
@@ -2041,8 +3503,381 @@ public sealed class SideTaskServiceTests
 
         var record = RecordOf(harness, temp, LayoutOf(temp, "moved").Directory)!;
         Assert.Equal(
-            [("claude-sonnet-5-5", (AgentRunStatus?)null), ("claude-sonnet-5-5", AgentRunStatus.Failed), (movedTo, AgentRunStatus.Completed)],
+            [("claude-sonnet-5-6", (AgentRunStatus?)null), ("claude-sonnet-5-6", AgentRunStatus.Failed), (movedTo, AgentRunStatus.Completed)],
             record.Turns.Select(turn => (turn.Model, turn.Status)));
+    }
+
+    /// <summary>
+    /// A one shot whose walk moved to a model that served nothing - its launch failed at its first request - ends on that
+    /// model, and its document says so beside the one that did serve. Red where `model` is the last that served.
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseLastLaunchWasServedNothing_NamesTheModelItStoodOn()
+    {
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.EndsWith = (launch, _) => launch == 1
+            ? new AgentRunResult(AgentRunStatus.Failed, Error: "the API failed") { Turns = 1, Served = [new AgentServedModel("claude-sonnet-5-6", 1)] }
+            : new AgentRunResult(AgentRunStatus.Failed, Error: "its service is down") { ServiceFailed = true };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Tier: "claudes", Name: "moved", Json: true), Token);
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+
+        Assert.Equal((HarnessExit.CommandFailed, 2, "claude-opus-5-6"), (outcome.ExitCode, rendered.Runs.Count, (string?)document["model"]));
+        Assert.Equal(["claude-sonnet-5-6"], document["served"]!.AsArray().Select(served => (string)served!));
+    }
+
+    /// <summary>
+    /// A one shot's walk that moves past a launch whose stop left something says what it left with the move in the
+    /// side-task's transcript, once, and tells the person, whom no line of a chat told the move, after the answer's own
+    /// words, once: in the line the command ends on, which is its document's summary, and there as a member of its own too.
+    /// The answer is on the model that answered, never the one the walk moved from. Red where the front keeps nothing of a
+    /// move it tells no one (TurnFront's FallbackStarted), and where the answer names the first model that served. A control character of the answer
+    /// is its escape in text, and as the agent wrote it in the document.
+    /// </summary>
+    /// <param name="json">Whether the answer is a document.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AOneShotsMovePastALaunchThatLeftSomething_IsSaidWithTheMove_AndToldThePersonWithTheAnswer(bool json)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.EndsWith = (launch, _) => launch == 1
+            ? new AgentRunResult(AgentRunStatus.Failed, Error: StoppedLeavingException.Told("the API failed", Left)) { StopLeft = Left, Served = [new AgentServedModel("claude-sonnet-5-6", 1)] }
+            : new AgentRunResult(AgentRunStatus.Completed, FinalText: "added\u001b[2J") { Served = [new AgentServedModel("claude-opus-5-6", 1)] };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Tier: "claudes", Name: "moved", Json: json), Token);
+
+        Assert.Equal(
+            (HarnessExit.Success, $"side-task 'moved' answered on claude-opus-5-6. Then, met beside it: {Left}.", 2),
+            (outcome.ExitCode, outcome.Message, rendered.Runs.Count));
+
+        if (json)
+        {
+            var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+            Assert.Equal((outcome.Message, Left, "claude-opus-5-6", "added\u001b[2J"), ((string?)document["summary"], (string?)document["left"], (string?)document["model"], (string?)document["finalText"]));
+        }
+        else
+        {
+            Assert.Equal(["added\\u001b[2J"], outcome.Data);
+        }
+
+        var transcript = await File.ReadAllLinesAsync(Path.Combine(LayoutOf(temp, "moved").Directory, "transcript.md"), Token);
+        Assert.Equal(
+            [$"    moved to claude-opus-5-6: failed, with no retries. Then, met beside it: {Left}."],
+            transcript.Where(line => line.Contains(Left, StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// What each launch of a one shot left is said once, in the order it was: the launch moved past's, then what the ending's
+    /// own stop left, after the ending's own words. Red where the answer says the ending's error whole and the move's
+    /// leftover after it, the ending's leftover between the two sentences or twice.
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseLaunchesEachLeftSomething_SaysEachOnce_InTheirOrder()
+    {
+        const string First = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        const string Later = "'d.part-1', the temporary copy made for 'd', could not be removed: it is held";
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.EndsWith = (launch, _) => launch == 1
+            ? new AgentRunResult(AgentRunStatus.Failed, Error: StoppedLeavingException.Told("the API failed", First)) { StopLeft = First }
+            : new AgentRunResult(AgentRunStatus.Refused, Error: StoppedLeavingException.Told("the model declined", Later)) { StopLeft = Later };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Tier: "claudes", Name: "both", Json: true), Token);
+
+        Assert.Equal(2, rendered.Runs.Count);
+        Assert.Equal($"side-task 'both' ended Refused: the model declined. Then, met beside it: {First}; and {Later}.", outcome.Message);
+        Assert.Equal($"{First}; and {Later}", (string?)JsonNode.Parse(Assert.Single(outcome.Data))!["left"]);
+    }
+
+    /// <summary>
+    /// What a line of a one shot's wait told is never said again by its answer, and what no line told - the launch its walk
+    /// moved past in the try before - still is, though a try after it answered: its document holds both. Red where each try
+    /// begins with nothing seen of the one before it (TriedAsync's take), and where what the wait told is kept untold.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnEarlierTryOfAOneShotLeft_IsToldWithTheAnswer_WhereNoWaitToldIt()
+    {
+        const string First = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        const string Later = "'d.part-1', the temporary copy made for 'd', could not be removed: it is held";
+        var clock = new TimerClock();
+        var (harness, temp, service, _, rendered) = await RepoAsync(clock);
+        using var tree = temp;
+        rendered.EndsWith = (launch, _) => launch switch
+        {
+            1 => new AgentRunResult(AgentRunStatus.Failed, Error: StoppedLeavingException.Told("the first failure", First)) { StopLeft = First },
+            2 => new AgentRunResult(AgentRunStatus.Failed, Error: StoppedLeavingException.Told("the second failure", Later)) { StopLeft = Later },
+            _ => new AgentRunResult(AgentRunStatus.Completed, FinalText: "added") { Served = [new AgentServedModel("claude-sonnet-5-6", 1)] },
+        };
+
+        var outcome = await ClockDrive.UntilEndedAsync(
+            clock,
+            service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Tier: "claudes", Name: "tried", Json: true), Token),
+            SideTaskService.RetryFirstWait,
+            mostSteps: 10,
+            Token);
+
+        Assert.Equal(3, rendered.Runs.Count);
+        Assert.Equal((HarnessExit.Success, $"side-task 'tried' answered on claude-sonnet-5-6. Then, met beside it: {First}."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal($"{First}; and {Later}", (string?)JsonNode.Parse(Assert.Single(outcome.Data))!["left"]);
+        Assert.Equal(
+            [$"{SideTaskService.RunCommand}: waits for the turn of side-task 'tried': the turn ended Failed: the second failure. Then, met beside it: {Later}; tries again in 30s"],
+            harness.StandardOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    /// <summary>
+    /// A one shot's document says what every try of its message did and used, however the turn ended - answered, interrupted
+    /// as its agent failed again, or refused, its status then none: never the last try's alone, nor nothing though the tries
+    /// worked and cost; and the files it names are those written, never one only read. Red where the turn ends with its last
+    /// try's result (TriedAsync), where the interrupted ending is made anew, where a refusal's document holds nothing, and
+    /// where the document names every file touched (SideTaskReports).
+    /// </summary>
+    /// <param name="ended">How the turn ended: its second try.</param>
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("interrupted")]
+    [InlineData("refused")]
+    public async Task AOneShotsDocument_SaysWhatEveryTryDidAndUsed_HoweverTheTurnEnded(string ended)
+    {
+        static AgentUsageReport Used(decimal cost) => new(new AgentUsage(10, 5, 0, 0, 0, 0), [new AgentModelUsage("glm-5.4", new AgentUsage(10, 5, 0, 0, 0, 0))], new AgentCost(Counted: cost));
+
+        var clock = new TimerClock();
+        var (_, temp, service, stored, _) = await RepoAsync(clock);
+        using var tree = temp;
+        var interrupts = new SideTaskInterrupts();
+        stored.Script = (run, _, _) =>
+        {
+            if (stored.Runs.Count == 1)
+            {
+                return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "the first failure")
+                {
+                    Turns = 2,
+                    ToolCalls = 3,
+                    WebRequests = 1,
+                    Files = ["a.cs", "only-read.cs"],
+                    Written = ["a.cs"],
+                    Usage = Used(0.25m),
+                });
+            }
+
+            if (ended == "refused")
+            {
+                throw new HarnessException(HarnessExit.Refused, "the provider refused the key");
+            }
+
+            if (ended == "interrupted")
+            {
+                interrupts.Pressed();
+            }
+
+            return Task.FromResult(new AgentRunResult(
+                ended == "answered" ? AgentRunStatus.Completed : AgentRunStatus.Failed,
+                FinalText: ended == "answered" ? "the answer" : null,
+                Model: run.Model,
+                Error: ended == "answered" ? null : "the second failure")
+            {
+                Turns = 1,
+                ToolCalls = 1,
+                WebRequests = 1,
+                Files = ["a.cs", "b.cs"],
+                Written = ["b.cs"],
+                Usage = Used(0.5m),
+            });
+        };
+
+        var outcome = await ClockDrive.UntilEndedAsync(
+            clock,
+            service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "summed", Json: true) { Interrupts = interrupts }, Token),
+            SideTaskService.RetryFirstWait,
+            mostSteps: 10,
+            Token);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal(2, stored.Runs.Count);
+        Assert.Equal(
+            ended switch
+            {
+                "answered" => ("Completed", "the answer"),
+                "interrupted" => ("Cancelled", null),
+                _ => (null, (string?)null),
+            },
+            ((string?)document["status"], (string?)document["finalText"]));
+        Assert.Equal(
+            ended == "refused" ? (10, 0.25m, 2, 3, 1) : (20, 0.75m, 3, 4, 2),
+            ((int)document["usage"]!["inputTokens"]!, (decimal)document["cost"]!, (int)document["turns"]!, (int)document["toolCalls"]!, (int)document["webRequests"]!));
+        Assert.Equal(ended == "refused" ? ["a.cs"] : ["a.cs", "b.cs"], document["filesWritten"]!.AsArray().Select(file => (string)file!));
+    }
+
+    /// <summary>
+    /// A one shot whose agent wrote a file the graph's sync could not see where it leads ends refused, 13, in the place's
+    /// own refusal, the place carried on its answer - and its document and its record say what every try did and used, the
+    /// raising one's launch among them, and what the try before it left; the record is ended. Red where the place passes the
+    /// one shot (OneShotAsync), where a raising run tells no one what it came to (AgentRunner.RunAsync), and where the turn
+    /// that raised is not recorded (TurnAsync).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseWriteMeetsAnUntoldPlace_EndsInThatPlacesRefusal_WithWhatItsTriesDidAndLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        static AgentUsageReport Used(decimal cost) => new(new AgentUsage(10, 5, 0, 0, 0, 0), [new AgentModelUsage("glm-5.4", new AgentUsage(10, 5, 0, 0, 0, 0))], new AgentCost(Counted: cost));
+
+        var clock = new TimerClock();
+        var (harness, temp, service, stored, _) = await RepoAsync(clock);
+        using var tree = temp;
+        var place = new UntoldPathException(Path.Combine(temp.Path, "c.cs"), temp.Path, "is a directory this process may not look in");
+        stored.Script = (run, _, _) =>
+        {
+            if (stored.Runs.Count == 1)
+            {
+                return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told("the first failure", Left)) { StopLeft = Left, Turns = 2, ToolCalls = 3, Usage = Used(0.25m) });
+            }
+
+            // As the API clients' loop does: what the launch did is told before its raise goes on.
+            run.Raised!(new AgentRunResult(AgentRunStatus.Failed) { Turns = 1, ToolCalls = 1, Files = ["c.cs", "only-read.cs"], Written = ["c.cs"], Usage = Used(0.5m) });
+            throw place;
+        };
+
+        var outcome = await ClockDrive.UntilEndedAsync(
+            clock,
+            service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "untold", Json: true), Token),
+            SideTaskService.RetryFirstWait,
+            mostSteps: 10,
+            Token);
+
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(place).Message, place), (outcome.ExitCode, outcome.Message, outcome.Untold));
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((outcome.Message, "untold", Left, null), ((string?)document["summary"], (string?)document["task"], (string?)document["left"], (string?)document["status"]));
+        Assert.Equal(
+            ("glm-5.4", 20, 0.75m, 3, 4),
+            ((string?)document["model"], (int)document["usage"]!["inputTokens"]!, (decimal)document["cost"]!, (int)document["turns"]!, (int)document["toolCalls"]!));
+        Assert.Equal(["c.cs"], document["filesWritten"]!.AsArray().Select(file => (string)file!));
+
+        var record = RecordOf(harness, temp, LayoutOf(temp, "untold").Directory)!;
+        Assert.Equal((SideTaskStatus.Ended, 2, 0.75m), (record.Status, record.Turns.Count, record.InAll?.Cost?.Usd));
+    }
+
+    /// <summary>
+    /// A chat's turn that meets a place the walk could not see past is refused in that place's own refusal, its launch's use
+    /// recorded, and the chat stays open for the next message. Red where the place ends the chat (ChatTurnAsync).
+    /// </summary>
+    [Fact]
+    public async Task AChatsTurnThatMeetsAnUntoldPlace_IsRefusedNamingIt_AndTheChatStaysOpen()
+    {
+        var (harness, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        var place = new UntoldPathException(Path.Combine(temp.Path, "c.cs"), temp.Path, "is a directory this process may not look in");
+        stored.Script = async (run, events, _) =>
+        {
+            if (stored.Runs.Count > 1)
+            {
+                return await StoredClient.Answered(run, events, "the answer");
+            }
+
+            await StoredClient.SpeakAsync(run, events, "writing");
+            run.Raised!(new AgentRunResult(AgentRunStatus.Failed) { Turns = 1, Usage = new AgentUsageReport(new AgentUsage(10, 5, 0, 0, 0, 0), [new AgentModelUsage("glm-5.4", new AgentUsage(10, 5, 0, 0, 0, 0))]) });
+            throw place;
+        };
+        var typed = new Typed(["first", "second"], until: "the answer");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "untold-chat", Chat: typed.Chat()), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'untold-chat' ended, 2 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["writing", $"the turn was refused: {KnownCauses.Refusal(place).Message}", "the answer"], typed.Said);
+
+        var record = RecordOf(harness, temp, LayoutOf(temp, "untold-chat").Directory)!;
+        Assert.Equal((SideTaskStatus.Ended, new AgentUsage(20, 10, 0, 0, 0, 0)), (record.Status, record.InAll?.Total));
+        Assert.Equal([AgentRunStatus.Failed, AgentRunStatus.Completed], record.Turns.Select(turn => turn.Status));
+    }
+
+    /// <summary>
+    /// A side-task whose own graph meets a place it cannot see past as it is opened is refused in that place's own refusal,
+    /// in its document's own shape with its records named, and its record is ended, no work of it begun. Red where the place
+    /// passes the side-task (SideTaskService.WorkAsync), and where a side-task refused before its work leaves its record open.
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskWhoseGraphMeetsAnUntoldPlace_EndsInThatPlacesRefusal_ItsRecordEnded()
+    {
+        var place = new UntoldPathException(Path.Combine(Path.GetTempPath(), "c.cs"), Path.GetTempPath(), "is a directory this process may not look in");
+        var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(place));
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "untold-graph", Json: true), Token);
+
+        var directory = LayoutOf(temp, "untold-graph").Directory;
+        Assert.Equal((HarnessExit.Refused, KnownCauses.Refusal(place).Message, place), (outcome.ExitCode, outcome.Message, outcome.Untold));
+        Assert.Empty(stored.Runs);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((outcome.Message, "untold-graph", directory), ((string?)document["summary"], (string?)document["task"], (string?)document["records"]));
+        Assert.Equal(SideTaskStatus.Ended, RecordOf(harness, temp, directory)!.Status);
+    }
+
+    /// <summary>
+    /// A side-task whose own graph meets, as it is opened, a refusal that carries a place it cannot see past - a full disk
+    /// with a place beside it - is refused (13) in what the two say together, the place carried, its records named and its
+    /// record ended: never taken for a failure the side-task goes on without its graph for. Red where the graph's opening
+    /// takes a refusal by its type (SideTaskService.WorkAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskWhoseGraphMeetsARefusalCarryingAPlace_EndsRefused_NeverWithoutItsGraph()
+    {
+        var place = new UntoldPathException(Path.Combine(Path.GetTempPath(), "c.cs"), Path.GetTempPath(), "is a directory this process may not look in");
+        var carried = KnownCauses.BesideFailure(new IOException("There is not enough space on the disk."), place);
+        var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(carried));
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "carried-graph"), Token);
+
+        var directory = LayoutOf(temp, "carried-graph").Directory;
+        Assert.Equal((HarnessExit.Refused, carried.Message, place), (outcome.ExitCode, outcome.Message, outcome.Untold));
+        Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+        Assert.Empty(stored.Runs);
+        Assert.Equal(SideTaskStatus.Ended, RecordOf(harness, temp, directory)!.Status);
+    }
+
+    /// <summary>
+    /// A one shot whose launch is refused once the walk moved past one that left something says it after the refusal, and
+    /// in its document. Red where the refusal's answer is its own words alone (OneShotAsync's catch).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotRefusedPastALaunchThatLeftSomething_SaysWhatItLeftAfterTheRefusal()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.EndsWith = (launch, _) => launch == 1
+            ? new AgentRunResult(AgentRunStatus.Failed, Error: StoppedLeavingException.Told("the API failed", Left)) { StopLeft = Left }
+            : null;
+        rendered.BeforeAnswering = _ => throw new HarnessException(HarnessExit.Refused, "the provider refused the key");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Tier: "claudes", Name: "refused-left", Json: true), Token);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((HarnessExit.Refused, $"the provider refused the key. Then, met beside it: {Left}."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((outcome.Message, Left, null), ((string?)document["summary"], (string?)document["left"], (string?)document["status"]));
+    }
+
+    /// <summary>
+    /// What a one shot's launch that answered says its end left, in its stream, is told with the answer: no chat is there to
+    /// be told the line, and its ending says no error to say it after. Red where the front keeps nothing of a notice that
+    /// says what was left (<see cref="Notice.SaysLeft"/>).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseLaunchsEndLeftSomething_TellsItWithTheAnswer()
+    {
+        const string Left = "the launch's end stopped the calls of the engine's tool server still running, and 'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.SaysAsLeft = Left;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "end-left"), Token);
+
+        Assert.Equal((HarnessExit.Success, $"side-task 'end-left' answered on claude-sonnet-5-6. Then, met beside it: {Left}."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["the launch's last word"], outcome.Data);
     }
 
     /// <summary>
@@ -2060,7 +3895,7 @@ public sealed class SideTaskServiceTests
         var (_, temp, service, _, rendered) = await RepoAsync(gates: gates, runnerClock: wall);
         using var tree = temp;
         rendered.EndsWith = (launch, turn) => launch == 1 && turn == 1
-            ? new AgentRunResult(AgentRunStatus.RateLimited, Model: "claude-sonnet-5-5", Error: "limit") { Limit = new AgentAccountLimit(false, wall.GetUtcNow().AddSeconds(25), null, "claude-sonnet-5-5") }
+            ? new AgentRunResult(AgentRunStatus.RateLimited, Model: "claude-sonnet-5-6", Error: "limit") { Limit = new AgentAccountLimit(false, wall.GetUtcNow().AddSeconds(25), null, "claude-sonnet-5-6") }
             : null;
         var interrupts = new SideTaskInterrupts();
         var lines = new Queue<string>(["first"]);
@@ -2094,7 +3929,7 @@ public sealed class SideTaskServiceTests
                 }
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "gate", Chat: chat) { Interrupts = interrupts }, Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "gate", Chat: chat) { Interrupts = interrupts }, Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'gate' ended, 0 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Single(rendered.Runs);
@@ -2129,7 +3964,7 @@ public sealed class SideTaskServiceTests
         var (harness, temp, service, _, rendered) = await RepoAsync(gates: gates, runnerClock: wall);
         using var tree = temp;
         rendered.EndsWith = (launch, turn) => launch == 1 && turn == 1
-            ? new AgentRunResult(AgentRunStatus.RateLimited, Model: "claude-sonnet-5-5", Error: "limit") { Limit = new AgentAccountLimit(false, wall.GetUtcNow().AddSeconds(2), null, "claude-sonnet-5-5") }
+            ? new AgentRunResult(AgentRunStatus.RateLimited, Model: "claude-sonnet-5-6", Error: "limit") { Limit = new AgentAccountLimit(false, wall.GetUtcNow().AddSeconds(2), null, "claude-sonnet-5-6") }
             : null;
         var terminal = new SideTaskTerminal(harness.Output, chat: true);
         var lines = new Queue<string>(["first"]);
@@ -2161,7 +3996,7 @@ public sealed class SideTaskServiceTests
                 (line.StartsWith("the run waits for ", StringComparison.Ordinal) ? waiting : line == "about: first" ? answered : null)?.TrySetResult();
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "gate-press", Chat: chat) { Interrupts = terminal.Interrupts }, Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "gate-press", Chat: chat) { Interrupts = terminal.Interrupts }, Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'gate-press' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(["first", "first"], rendered.Runs.Select(run => run.UserPrompt));
@@ -2200,7 +4035,7 @@ public sealed class SideTaskServiceTests
         var interrupts = new SideTaskInterrupts();
         _ = waiting.Task.ContinueWith(_ => interrupts.Pressed(), TaskScheduler.Default);
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-5", Name: "gate-once") { Interrupts = interrupts }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-6", Name: "gate-once") { Interrupts = interrupts }, Token).WaitAsync(TestBound.Hang, Token);
 
         var directory = LayoutOf(temp, "gate-once").Directory;
         Assert.Equal(
@@ -2225,15 +4060,270 @@ public sealed class SideTaskServiceTests
         rendered.EndsWith = (_, _) =>
         {
             interrupts.Pressed();
-            return new AgentRunResult(AgentRunStatus.Failed, Model: "claude-sonnet-5-5", Error: "the API failed");
+            return new AgentRunResult(AgentRunStatus.Failed, Model: "claude-sonnet-5-6", Error: "the API failed");
         };
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-5", Name: "fail-once") { Interrupts = interrupts }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-6", Name: "fail-once") { Interrupts = interrupts }, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(
             (HarnessExit.Cancelled, $"side-task 'fail-once' ended Cancelled: {AgentRunner.CutBeforeItBegan}"),
             (outcome.ExitCode, outcome.Message));
         Assert.Single(rendered.Runs);
+    }
+
+    /// <summary>
+    /// A one shot interrupted as its launch fails, the launch's end having left something, ends interrupted saying what was
+    /// left after its own words: no wait is told for a turn never tried again, so the ending is the one place it is said.
+    /// </summary>
+    [Fact]
+    public async Task AOneShotInterruptedAsItsLaunchFails_SaysWhatItsStopLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (harness, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        var interrupts = new SideTaskInterrupts();
+        rendered.EndsWith = (_, _) =>
+        {
+            interrupts.Pressed();
+            return new AgentRunResult(AgentRunStatus.Failed, Model: "claude-sonnet-5-6", Error: StoppedLeavingException.Told("the API failed", Left)) { StopLeft = Left };
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-6", Name: "fail-left") { Interrupts = interrupts }, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'fail-left' ended Cancelled: {AgentRunner.CutBeforeItBegan}. Then, met beside it: {Left}."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Single(rendered.Runs);
+        Assert.DoesNotContain(Left, harness.StandardOutput.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A chat's turn interrupted as its agent fails, the launch's end having left something, is said interrupted, and what
+    /// was left in the chat's last words: never dropped with the failure the interrupt takes the place of.
+    /// </summary>
+    [Fact]
+    public async Task AChatsTurnInterruptedAsItFails_SaysWhatItsStopLeft_AsTheChatEnds()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        var interrupts = new SideTaskInterrupts();
+        var typed = new Typed(["slow one"]);
+        stored.Script = (run, _, _) =>
+        {
+            interrupts.Pressed();
+            return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told("the API failed", Left)) { StopLeft = Left });
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "chat-fail-left", Chat: typed.Chat()) { Interrupts = interrupts }, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal([$"the turn was interrupted; {Working.KeptWhole} - ask again, or /exit to leave"], typed.Said);
+        Assert.Equal(
+            (HarnessExit.Success, $"side-task 'chat-fail-left' ended, 1 turn(s) in all. Then, met beside it: {Left}."),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// What a failed try's stop left is told by the line of the wait before the next try: an interrupt that ends the wait,
+    /// or the command's stop, ends the turn never saying it again - the interrupted ending, and the failure that stands, in
+    /// their own words alone - its document, whose reader is told no line of a wait, holding it as what was left.
+    /// </summary>
+    /// <param name="pressed">Whether the person's interrupt ends the wait, and not the command's stop.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatAFailedTryLeft_ToldByItsWait_IsNeverSaidAgainByTheTurnsEnding(bool pressed)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var clock = new TimerClock();
+        var (harness, temp, service, stored, _) = await RepoAsync(clock);
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var interrupts = new SideTaskInterrupts();
+        stored.Script = (run, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told("the API failed", Left)) { StopLeft = Left });
+
+        var run = service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "wait-left", Json: true) { Interrupts = interrupts }, stop.Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+
+        if (pressed)
+        {
+            interrupts.Pressed();
+        }
+        else
+        {
+            await stop.CancelAsync();
+        }
+
+        var outcome = await run.WaitAsync(ClockDrive.Within, Token);
+
+        Assert.Equal(
+            pressed
+                ? (HarnessExit.Cancelled, $"side-task 'wait-left' ended Cancelled: {AgentRunner.CutBeforeItBegan}")
+                : (HarnessExit.CommandFailed, "side-task 'wait-left' ended Failed: the API failed."),
+            (outcome.ExitCode, outcome.Message));
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((outcome.Message, Left), ((string?)document["summary"], (string?)document["left"]));
+        Assert.Single(stored.Runs);
+        Assert.Equal(
+            [$"{SideTaskService.RunCommand}: waits for the turn of side-task 'wait-left': the turn ended Failed: the API failed. Then, met beside it: {Left}; tries again in 30s"],
+            harness.StandardOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    /// <summary>
+    /// A line of a wait speaks for the try before it alone: what a later try's stop left, the person interrupting as that
+    /// try fails, is said by the turn's ending, though an earlier try's was told by its wait.
+    /// </summary>
+    [Fact]
+    public async Task WhatALaterTryLeft_InterruptedAsItFails_IsSaidByTheTurnsEnding_ThoughAnEarlierWaitTold()
+    {
+        const string First = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        const string Later = "'d.part-1', the temporary copy made for 'd', could not be removed: it is held";
+        var clock = new TimerClock();
+        var (harness, temp, service, stored, _) = await RepoAsync(clock);
+        using var tree = temp;
+        var interrupts = new SideTaskInterrupts();
+        stored.Script = (run, _, _) =>
+        {
+            var left = stored.Runs.Count == 1 ? First : Later;
+
+            if (left == Later)
+            {
+                interrupts.Pressed();
+            }
+
+            return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told(left == First ? "the first failure" : "the second failure", left)) { StopLeft = left });
+        };
+
+        var outcome = await ClockDrive.UntilEndedAsync(
+            clock,
+            service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "later-left") { Interrupts = interrupts }, Token),
+            SideTaskService.RetryFirstWait,
+            mostSteps: 10,
+            Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'later-left' ended Cancelled: {AgentRunner.CutBeforeItBegan}. Then, met beside it: {Later}."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(2, stored.Runs.Count);
+        Assert.Equal(
+            [$"{SideTaskService.RunCommand}: waits for the turn of side-task 'later-left': the turn ended Failed: the first failure. Then, met beside it: {First}; tries again in 30s"],
+            harness.StandardOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    /// <summary>
+    /// A one shot the command's stop ends as its launch's work left something it made and could not take away - a leg
+    /// tool's copy - ends cancelled saying what the stop left after the stop's words, its turn recorded as the stop ended
+    /// it, with what its launch had used: never "the command was stopped" alone, nor a launch that cost nothing.
+    /// </summary>
+    [Fact]
+    public async Task AOneShotStoppedHavingLeftSomething_EndsCancelled_SayingWhatItLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (harness, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        rendered.BeforeAnswering = async _ =>
+        {
+            await stop.CancelAsync();
+            Assert.Single(rendered.Runs).Raised!(new AgentRunResult(AgentRunStatus.Failed) { Turns = 1, Usage = new AgentUsageReport(new AgentUsage(7, 3, 0, 0, 0, 0), []) });
+            throw new StoppedLeavingException(Left, stop.Token);
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-6", Name: "stop-left"), stop.Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'stop-left' ended Cancelled: the command was stopped. Then, met beside it: {Left}."),
+            (outcome.ExitCode, outcome.Message));
+        var record = RecordOf(harness, temp, LayoutOf(temp, "stop-left").Directory)!;
+        Assert.Equal([(AgentRunStatus?)AgentRunStatus.Cancelled], record.Turns.Select(turn => turn.Status));
+        Assert.Equal(new AgentUsage(7, 3, 0, 0, 0, 0), record.InAll?.Total);
+    }
+
+    /// <summary>
+    /// A one shot the command's stop ends as its run's result cannot be written - a full disk - is read as the stop it began
+    /// as, never by the type the two were raised together as: it ends cancelled (130), the disk's failure said after the
+    /// stop's words in its own, its records named, its record ended with its turn cancelled and what the run used before it
+    /// raised. Red where a side-task's stop catch reads the raised type (TurnAsync, KnownCauses.Stopped) - the stop then
+    /// passing every catch, its record left open and its records unnamed - or where the failure met beside the stop is
+    /// dropped (KnownCauses.StopWords).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotStoppedAsItsResultCannotBeWritten_EndsCancelled_SayingTheFailureBesideTheStop()
+    {
+        const string Full = "There is not enough space on the disk.";
+        var results = new ResultsUnwritten { Failure = new IOException(Full) };
+        var (harness, temp, service, _, rendered) = await RepoAsync(runnerFiles: results);
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        rendered.BeforeAnswering = async _ =>
+        {
+            await stop.CancelAsync();
+            Assert.Single(rendered.Runs).Raised!(new AgentRunResult(AgentRunStatus.Failed) { Turns = 1, Usage = new AgentUsageReport(new AgentUsage(7, 3, 0, 0, 0, 0), []) });
+            throw new OperationCanceledException(stop.Token);
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-6", Name: "stop-unwritten"), stop.Token).WaitAsync(TestBound.Hang, Token);
+
+        var directory = LayoutOf(temp, "stop-unwritten").Directory;
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'stop-unwritten' ended Cancelled: the command was stopped. Then, met beside it: {Full}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+        var record = RecordOf(harness, temp, directory)!;
+        Assert.Equal(SideTaskStatus.Ended, record.Status);
+        Assert.Equal([(AgentRunStatus?)AgentRunStatus.Cancelled], record.Turns.Select(turn => turn.Status));
+        Assert.Equal(new AgentUsage(7, 3, 0, 0, 0, 0), record.InAll?.Total);
+    }
+
+    /// <summary>
+    /// A launch held open that ended by itself is ended once, however the chat leaves after it: where going on from it raises
+    /// - the chat's own line failing as it says how the launch ended - the chat's end asks it no second time, so what it used
+    /// is counted once in the side-task's record and how it ended is said once, and what was raised goes on. Red where the
+    /// chat's end ends a launch already ended again (Working.EndAsync, Launch.Ending).
+    /// </summary>
+    [Fact]
+    public async Task ALaunchEndedAsTheChatGoesOn_IsNeverEndedAgain_WhenGoingOnRaises()
+    {
+        const string Ended = "the agent's launch ended Failed: the API failed; the next message begins a new launch, going on from the conversation so far";
+        var (harness, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.EndsWith = (launch, _) => launch == 1
+            ? new AgentRunResult(AgentRunStatus.Failed, Error: "the API failed") { Usage = new AgentUsageReport(new AgentUsage(7, 3, 0, 0, 0, 0), []) }
+            : null;
+        var said = new List<string>();
+        var broke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lines = new Queue<string>(["first"]);
+        var chat = new SideTaskChat(
+            async token =>
+            {
+                if (lines.TryDequeue(out var line))
+                {
+                    return line;
+                }
+
+                await broke.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                return null;
+            },
+            line =>
+            {
+                lock (said)
+                {
+                    said.Add(line);
+                }
+
+                if (broke.TrySetResult())
+                {
+                    throw new InvalidOperationException("the chat's front end broke");
+                }
+            });
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "ended-once", Chat: chat), Token));
+
+        Assert.Equal("the chat's front end broke", raised.Message);
+        Assert.Equal([Ended], said);
+        var record = RecordOf(harness, temp, LayoutOf(temp, "ended-once").Directory)!;
+        Assert.Equal((SideTaskStatus.Ended, new AgentUsage(7, 3, 0, 0, 0, 0)), (record.Status, record.InAll?.Total));
     }
 
     /// <summary>
@@ -2249,8 +4339,8 @@ public sealed class SideTaskServiceTests
         using var tree = temp;
 
         // The first launch's turn runs until its messages end, as the person's /model ends them.
-        rendered.WhileTurning = (run, _) => run.Model == "claude-sonnet-5-5" ? run.Messages.Ended.WaitAsync(TimeSpan.FromMinutes(1)) : Task.CompletedTask;
-        var lines = new Queue<string>(["A", "B", "/model claude-opus-5-5"]);
+        rendered.WhileTurning = (run, _) => run.Model == "claude-sonnet-5-6" ? run.Messages.Ended.WaitAsync(TimeSpan.FromMinutes(1)) : Task.CompletedTask;
+        var lines = new Queue<string>(["A", "B", "/model claude-opus-5-6"]);
         var heard = new Dictionary<string, TaskCompletionSource>
         {
             ["about: A"] = new(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -2279,18 +4369,18 @@ public sealed class SideTaskServiceTests
                 heard.GetValueOrDefault(line)?.TrySetResult();
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "chosen", Chat: chat), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "chosen", Chat: chat), Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'chosen' ended, 2 turn(s) in all"), (outcome.ExitCode, outcome.Message));
-        Assert.Equal([("claude-sonnet-5-5", "A"), ("claude-opus-5-5", "B")], rendered.Runs.Select(run => (run.Model, run.UserPrompt)));
-        Assert.Equal(Carried(1, "A", ["iteration 1 of 1:", "about: A"]), rendered.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+        Assert.Equal([("claude-sonnet-5-6", "A"), ("claude-opus-5-6", "B")], rendered.Runs.Select(run => (run.Model, run.UserPrompt)));
+        Assert.Equal(Carried(1, "A", ["iteration 1 of 1:", "about: A"]), rendered.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
         Assert.Equal(
-            ["about: A", "the next message goes to claude-opus-5-5 through claude-code, at its own default effort", "about: B"],
+            ["about: A", "the next message goes to claude-opus-5-6 through claude-code, at its own default effort", "about: B"],
             said);
 
         var directory = LayoutOf(temp, "chosen").Directory;
         Assert.Equal(
-            [("claude-sonnet-5-5", (AgentRunStatus?)AgentRunStatus.Completed), ("claude-opus-5-5", AgentRunStatus.Completed)],
+            [("claude-sonnet-5-6", (AgentRunStatus?)AgentRunStatus.Completed), ("claude-opus-5-6", AgentRunStatus.Completed)],
             RecordOf(harness, temp, directory)!.Turns.Select(turn => (turn.Model, turn.Status)));
 
         var transcript = await File.ReadAllLinesAsync(Path.Combine(directory, "transcript.md"), Token);
@@ -2308,7 +4398,7 @@ public sealed class SideTaskServiceTests
         var (_, temp, service, stored, rendered) = await RepoAsync();
         using var tree = temp;
         rendered.FailsOnTurn = 1;
-        rendered.NotStartedOn = "claude-opus-5-5";
+        rendered.NotStartedOn = "claude-opus-5-6";
         var lines = new Queue<string>(["first", "second"]);
         var answered = 0;
         var said = new List<string>();
@@ -2346,13 +4436,13 @@ public sealed class SideTaskServiceTests
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Tier: "trio", Name: "past", Chat: chat), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-        Assert.Equal(["claude-sonnet-5-5", "claude-opus-5-5"], rendered.Runs.Select(run => run.Model));
+        Assert.Equal(["claude-sonnet-5-6", "claude-opus-5-6"], rendered.Runs.Select(run => run.Model));
         Assert.Equal(["first", "second"], stored.Runs.Select(run => run.UserPrompt));
         Assert.Equal(
             [
-                "claude-sonnet-5-5 -> claude-opus-5-5 (failed, with no retries)",
+                "claude-sonnet-5-6 -> claude-opus-5-6 (failed, with no retries)",
                 "the agent's launch ended Failed: the API failed; the next message begins a new launch, going on from the conversation so far",
-                "claude-sonnet-5-5 -> glm-5.4 (failed, with no retries)",
+                "claude-sonnet-5-6 -> glm-5.4 (failed, with no retries)",
                 "the agent's launch ended NotStarted: client 'claude-code' was not started: the model has no maxOutputTokens; the next message begins a new launch, going on from the conversation so far",
                 "the answer",
                 "the answer",
@@ -2401,7 +4491,7 @@ public sealed class SideTaskServiceTests
                 (line == gone ? told : line == "about: second" ? heard : null)?.TrySetResult();
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "idle", Chat: chat), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "idle", Chat: chat), Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'idle' ended, 2 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(["about: first", gone, "about: second"], said);
@@ -2427,7 +4517,7 @@ public sealed class SideTaskServiceTests
             return Task.CompletedTask;
         };
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-5", Name: "cut-launch") { Interrupts = interrupts }, Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: "claude-sonnet-5-6", Name: "cut-launch") { Interrupts = interrupts }, Token);
 
         Assert.Equal(
             (HarnessExit.Cancelled, $"side-task 'cut-launch' ended Cancelled: {ClaudeCodeClient.TurnCut}"),
@@ -2478,7 +4568,7 @@ public sealed class SideTaskServiceTests
                 }
             });
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "left", Chat: chat) { Interrupts = interrupts }, Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "left", Chat: chat) { Interrupts = interrupts }, Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'left' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
 
@@ -2505,7 +4595,7 @@ public sealed class SideTaskServiceTests
         var (_, temp, service, _, rendered) = await RepoAsync(updates: kit.Service());
         using var tree = temp;
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-5", Name: "unfinished"), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "unfinished"), Token);
 
         Assert.Equal((HarnessExit.Incomplete, finder.Message), (outcome.ExitCode, outcome.Message));
         Assert.Equal([.. finder.Details, SideTaskService.NoRecords], outcome.Details);
@@ -2548,7 +4638,7 @@ public sealed class SideTaskServiceTests
 
         var typed = new Typed(["first", "second"], until: "about: second");
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "turned", Chat: typed.Chat()), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "turned", Chat: typed.Chat()), Token);
 
         Assert.Equal((HarnessExit.Success, "side-task 'turned' ended, 2 turn(s) in all"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(1, recordedBeforeTheSecond);
@@ -2619,7 +4709,7 @@ public sealed class SideTaskServiceTests
         var (_, temp, service, _, rendered) = await RepoAsync(updates: kit.Service());
         using var tree = temp;
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-5", Name: "held-back"), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "held-back"), Token);
 
         Assert.Equal(
             (HarnessExit.Refused, "a session of Claude Code is running on this machine (pid 4242); start the side-task again when they have ended."),
@@ -2673,8 +4763,8 @@ public sealed class SideTaskServiceTests
         using var tree = temp;
 
         var call = chat
-            ? new SideTaskCall(temp.Path, Model: "claude-sonnet-5-5", Name: "stopped", Chat: new Typed(["never read"]).Chat())
-            : new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-5", Name: "stopped");
+            ? new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "stopped", Chat: new Typed(["never read"]).Chat())
+            : new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "stopped");
 
         var outcome = await service.RunAsync(call with { Interrupts = interrupts }, Token);
 
@@ -2683,6 +4773,137 @@ public sealed class SideTaskServiceTests
         Assert.True(table.Stopped, "the wait it stood in was stopped");
         Assert.Empty(rendered.Runs);
         Assert.False(Directory.Exists(LayoutOf(temp, "stopped").Directory));
+    }
+
+    /// <summary>What a stop the side-task's tests raise left: a copy it made and could not take away.</summary>
+    private const string StopLeft = "'s.part-1', the temporary copy made for 's', could not be removed: it is held";
+
+    /// <summary>
+    /// A side-task stopped where it stands - being set up, opened again, its graph opened, another model made ready in its
+    /// chat - by a stop that left something on its way out ends saying what it left after its own words, never dropping it
+    /// with the stop. Red where any of those catches answers in its own words alone (SideTaskService.RunAsync, AgainAsync,
+    /// WorkAsync; SideTaskWorking.ChatAsync).
+    /// </summary>
+    [Theory]
+    [InlineData("set-up")]
+    [InlineData("again")]
+    [InlineData("graph")]
+    [InlineData("model")]
+    public async Task ASideTaskStoppedWhereItStands_ByAStopThatLeftSomething_SaysWhatItLeft_AfterItsOwnWords(string where)
+    {
+        var interrupts = new SideTaskInterrupts();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var table = new PressingTable(interrupts, where == "model" ? 2 : 1, StopLeft);
+        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.201", program: "2.1.201");
+        var (_, temp, service, _, _) = await RepoAsync(
+            updates: kit.Service(table: table),
+            graphs: where == "graph" ? _ => new UnopenableGraph(new StoppedLeavingException(StopLeft, stop.Token), () => stop.Cancel()) : null);
+        using var tree = temp;
+
+        if (where == "again")
+        {
+            var first = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "again"), Token);
+            Assert.Equal(HarnessExit.Success, first.ExitCode);
+        }
+
+        // Only Claude Code's making ready reads the table, so the first run, on a model an API client reaches, never does.
+        var call = where switch
+        {
+            "set-up" => new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "set-up"),
+            "again" => new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Resume: "again"),
+            "graph" => new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "graph"),
+            _ => new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "model", Chat: new Typed(["/model claude-sonnet-5-6"]).Chat()),
+        };
+
+        var outcome = await service.RunAsync(call with { Interrupts = interrupts }, stop.Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            where switch
+            {
+                "set-up" => (HarnessExit.Cancelled, $"'run-side-task' was stopped before the side-task began. Nothing was started. Then, met beside it: {StopLeft}."),
+                "again" => (HarnessExit.Cancelled, $"side-task 'again' was stopped before it was opened again. Nothing of it was changed; --resume again opens it again. Then, met beside it: {StopLeft}."),
+                "graph" => (HarnessExit.Cancelled, $"side-task 'graph' was stopped where it stood; its records hold what it did, and --resume graph opens it again. Then, met beside it: {StopLeft}."),
+                _ => (HarnessExit.Success, $"side-task 'model' ended, 0 turn(s) in all. Then, met beside it: {StopLeft}."),
+            },
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(where != "graph", table.Stopped);
+    }
+
+    /// <summary>
+    /// A side-task whose stop is raised together with a defect - wherever it stands: being set up, opened again, its graph
+    /// opened (on the command's stop, or on a token that is not the command's), its turn run, another model made ready in
+    /// its chat, its chat's next line read, its chat's launch ended as the person leaves - raises the defect as it is, the
+    /// stop beside it, never ended as a stop (130) with the defect only in its words: a defect is never hidden behind a
+    /// stop. Red where any of those catches takes a stop raised together with a defect as a stop (SideTaskService.RunAsync,
+    /// AgainAsync, WorkAsync; SideTaskWorking.TurnAsync, ChatAsync - its line's reading too - the launch's end;
+    /// KnownCauses.StoppedWithoutDefect).
+    /// </summary>
+    [Theory]
+    [InlineData("set-up")]
+    [InlineData("again")]
+    [InlineData("graph")]
+    [InlineData("foreign graph")]
+    [InlineData("turn")]
+    [InlineData("model")]
+    [InlineData("reading")]
+    [InlineData("left")]
+    public async Task ASideTaskStoppedBesideADefect_RaisesTheDefect_TheStopBesideIt(string where)
+    {
+        var defect = new InvalidOperationException("the client broke");
+        var interrupts = new SideTaskInterrupts();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var table = new PressingTable(interrupts, where == "model" ? 2 : 1, beside: defect);
+        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.201", program: "2.1.201");
+        var (harness, temp, service, stored, rendered) = await RepoAsync(
+            updates: where is "set-up" or "again" or "model" ? kit.Service(table: table) : null,
+            graphs: where switch
+            {
+                "graph" => _ => new UnopenableGraph(KnownCauses.BesideFailure(new OperationCanceledException(stop.Token), defect), () => stop.Cancel()),
+                "foreign graph" => _ => new UnopenableGraph(KnownCauses.BesideFailure(new OperationCanceledException(new CancellationToken(canceled: true)), defect)),
+                _ => null,
+            });
+        using var tree = temp;
+
+        if (where == "again")
+        {
+            var first = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "again"), Token);
+            Assert.Equal(HarnessExit.Success, first.ExitCode);
+        }
+
+        if (where == "turn")
+        {
+            stored.Script = (_, _, _) =>
+            {
+                stop.Cancel();
+                return Task.FromException<AgentRunResult>(KnownCauses.BesideFailure(new OperationCanceledException(stop.Token), defect));
+            };
+        }
+
+        rendered.RefusesAsLeft = KnownCauses.BesideFailure(new OperationCanceledException(new CancellationToken(canceled: true)), defect);
+
+        var call = where switch
+        {
+            "set-up" => new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "set-up"),
+            "again" => new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Resume: "again"),
+            "graph" or "foreign graph" or "turn" => new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "graph"),
+            "model" => new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "model", Chat: new Typed(["/model claude-sonnet-5-6"]).Chat()),
+            "reading" => new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "reading", Chat: new Typed([], raises: KnownCauses.BesideFailure(new OperationCanceledException(new CancellationToken(canceled: true)), defect)).Chat()),
+            _ => new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "left", Chat: new Typed(["first"], until: "about: first").Chat()),
+        };
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => service.RunAsync(call with { Interrupts = interrupts }, stop.Token).WaitAsync(TestBound.Hang, Token));
+
+        // The stop the side-task's work met is said beside the defect, which stays what it is: nothing else was met.
+        Assert.Equal((true, true), (KnownCauses.Stopped(raised), KnownCauses.MeaningAmong(raised).Defect));
+        Assert.Same(defect, KnownCauses.EachKept(raised).Last());
+        Assert.Equal(2, KnownCauses.EachKept(raised).Count());
+
+        if (where == "turn")
+        {
+            // What the turn's run did is told on as it raises: the turn kept in the record, which is ended.
+            var record = RecordOf(harness, temp, LayoutOf(temp, "graph").Directory)!;
+            Assert.Equal((SideTaskStatus.Ended, 1), (record.Status, record.Turns.Count));
+        }
     }
 
     /// <summary>
@@ -2725,9 +4946,10 @@ public sealed class SideTaskServiceTests
 
     /// <summary>
     /// A process table whose reading takes the person's interrupts - pressed as it is read - and waits, as a slow machine
-    /// does, until it is stopped or a while has passed.
+    /// does, until it is stopped or a while has passed; its stop leaving <paramref name="left"/> where given, as a reading
+    /// whose stop could not take back what it made does.
     /// </summary>
-    private sealed class PressingTable(SideTaskInterrupts interrupts, int presses) : IProcessTable
+    private sealed class PressingTable(SideTaskInterrupts interrupts, int presses, string? left = null, Exception? beside = null) : IProcessTable
     {
         public bool Stopped { get; private set; }
 
@@ -2742,14 +4964,274 @@ public sealed class SideTaskServiceTests
             {
                 await Task.Delay(TimeSpan.FromSeconds(20), cancellationToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException stopped)
             {
                 Stopped = true;
+
+                if (left is not null)
+                {
+                    throw new StoppedLeavingException(left, cancellationToken, stopped);
+                }
+
+                // What reading the table met beside the stop on its way out, where a test gives it, raised together with it.
+                if (beside is not null)
+                {
+                    throw KnownCauses.BesideFailure(stopped, beside);
+                }
+
                 throw;
             }
 
             return new ProcessTableReading([], null);
         }
+    }
+
+    /// <summary>
+    /// A chat the command's stop ends as its turn's work left something it made and could not take away - a leg tool's
+    /// copy - ends cancelled saying what the stop left after its ending's words, on a client that stores its conversations
+    /// (its turn recorded as the stop ended it) and on Claude Code's launch held open alike: never dropped with the stop.
+    /// </summary>
+    [Theory]
+    [InlineData("glm-5.4", 1)]
+    [InlineData("claude-sonnet-5-6", 0)]
+    public async Task AChatStoppedAsItsTurnLeftSomething_EndsCancelled_SayingWhatItLeft(string model, int turns)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, stored, rendered) = await RepoAsync();
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var typed = new Typed(["slow one"]);
+
+        stored.Script = async (run, events, token) =>
+        {
+            await StoredClient.SpeakAsync(run, events, "half an answer");
+            await stop.CancelAsync();
+            throw new StoppedLeavingException(Left, token);
+        };
+        rendered.BeforeAnswering = async _ =>
+        {
+            await stop.CancelAsync();
+            throw new StoppedLeavingException(Left, stop.Token);
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: model, Name: "chat-left", Chat: typed.Chat()), stop.Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'chat-left' ended, {turns} turn(s) in all. Then, met beside it: {Left}."),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// A chat the command's stop ends whose record cannot be written - a file another program holds - says so in a line as
+    /// its stopped turn is kept, and ends cancelled (130), the stop's code kept: the record's failure said once after the
+    /// chat's own ending, never in its place. Red where the chat's last keep replaces its ending or is left unsaid
+    /// (ChatAsync, Working.LeftAsync), or an end beside a failure loses the stop's code (KnownCauses.MetOnTheWayOut).
+    /// </summary>
+    [Fact]
+    public async Task AChatStoppedWhoseRecordCannotBeWritten_EndsCancelled_TheFailureBesideIt()
+    {
+        var results = new ResultsUnwritten { RecordFailure = new IOException(Held) };
+        var (_, temp, service, stored, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var typed = new Typed(["slow one"]);
+
+        stored.Script = async (run, events, token) =>
+        {
+            await StoredClient.SpeakAsync(run, events, "half an answer");
+            await stop.CancelAsync();
+            throw new OperationCanceledException(token);
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "chat-unkept", Chat: typed.Chat()), stop.Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'chat-unkept' ended, 1 turn(s) in all. Then, met beside it: {Held}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Contains($"the side-task's record could not be written: {Held}", typed.Said);
+    }
+
+    /// <summary>
+    /// A chat the command's stop ends as its launch's result cannot be written - a full disk - ends cancelled (130), the
+    /// stop's code kept, and the write's failure said once after the chat's own ending: on a client that stores its
+    /// conversations, whose turn the stop ended, and on Claude Code's launch held open alike - never dropped with the stop.
+    /// Red where what was met beside the stop is left out of the chat's ending (Working.TurnAsync, Working.StopMet,
+    /// ChatAsync).
+    /// </summary>
+    /// <param name="model">The model, which picks the client.</param>
+    /// <param name="turns">The turns the chat ends with.</param>
+    [Theory]
+    [InlineData("glm-5.4", 1)]
+    [InlineData("claude-sonnet-5-6", 0)]
+    public async Task AChatStoppedAsItsLaunchsResultCannotBeWritten_EndsCancelled_TheFailureBesideIt(string model, int turns)
+    {
+        const string Full = "There is not enough space on the disk.";
+        var results = new ResultsUnwritten { Failure = new IOException(Full) };
+        var (_, temp, service, stored, rendered) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var typed = new Typed(["slow one"]);
+
+        stored.Script = async (run, events, token) =>
+        {
+            await StoredClient.SpeakAsync(run, events, "half an answer");
+            await stop.CancelAsync();
+            throw new OperationCanceledException(token);
+        };
+        rendered.BeforeAnswering = async _ =>
+        {
+            await stop.CancelAsync();
+            throw new OperationCanceledException(stop.Token);
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: model, Name: "chat-full", Chat: typed.Chat()), stop.Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'chat-full' ended, {turns} turn(s) in all. Then, met beside it: {Full}"),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// A chat's turn that failed, its stop having left something, says it in the turn's line alone - its error, which ends
+    /// with it - on a client that stores its conversations: the chat's last words keep what no line said, and never say it
+    /// again.
+    /// </summary>
+    [Fact]
+    public async Task WhatAFailedChatTurnLeft_IsSaidInItsLine_NeverAgainInTheChatsLastWords()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+
+        // The provider's service failing is no failure another try of the turn mends, so the turn ends with it.
+        stored.Script = async (run, events, _) =>
+        {
+            await StoredClient.SpeakAsync(run, events, "half an answer");
+            return new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told("the service is down", Left)) { StopLeft = Left, ServiceFailed = true };
+        };
+
+        var line = $"the turn ended Failed: the service is down. Then, met beside it: {Left}; {Working.KeptWhole}";
+        var typed = new Typed(["first"], until: line);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "failed-left", Chat: typed.Chat()), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'failed-left' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["half an answer", line], typed.Said);
+    }
+
+    /// <summary>
+    /// A chat's turn whose run moves past a launch whose stop left something tells the person what it left with the move, the
+    /// one place it is said, on a client that stores its conversations: the model moved to answers for itself alone, so
+    /// neither the turn's end nor the chat's last words say it.
+    /// </summary>
+    [Fact]
+    public async Task AChatTurnsMovePastALaunchThatLeftSomething_SaysWhatItLeftInTheMovesLine_Once()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        stored.Script = (run, events, _) => run.Model == "narrow-2"
+            ? Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: StoppedLeavingException.Told("it broke", Left)) { StopLeft = Left })
+            : StoredClient.Answered(run, events, "the answer");
+        var typed = new Typed(["first"], until: "the answer");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Tier: "pair", Name: "moved-left", Chat: typed.Chat(), Efforts: ["high"]), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'moved-left' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [$"narrow-2 -> narrow-1 (failed, with no retries). Then, met beside it: {Left}.", "the answer"],
+            typed.Said);
+    }
+
+    /// <summary>
+    /// A chat the person leaves as its open launch raises a refusal says it once, in a line of the chat, though nothing goes on
+    /// from it: the person left, and how the launch ended is said all the same - a place it could not see past in that
+    /// place's own refusal, never ending the command in the chat's place - and its record is ended, with what the launch
+    /// used. Red where the place passes the launch's end (EndAsync), and where what a launch that raised used is dropped.
+    /// </summary>
+    /// <param name="untold">Whether the launch raises a place it could not see past; else a refusal.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeavingAChatWhoseLaunchIsRefusedAsItEnds_SaysTheRefusalOnce(bool untold)
+    {
+        var (harness, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        var place = new UntoldPathException(Path.Combine(temp.Path, "c.cs"), temp.Path, "is a directory this process may not look in");
+        rendered.RefusesAsLeft = untold ? place : new HarnessException(HarnessExit.CommandFailed, "the launch's own record could not be read back");
+        var typed = new Typed(["first"], until: "about: first");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "refused", Chat: typed.Chat()), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'refused' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["about: first", $"the launch was refused: {(untold ? KnownCauses.Refusal(place).Message : "the launch's own record could not be read back")}"], typed.Said);
+
+        var record = RecordOf(harness, temp, LayoutOf(temp, "refused").Directory)!;
+        Assert.Equal(SideTaskStatus.Ended, record.Status);
+        Assert.NotNull(record.InAll);
+    }
+
+    /// <summary>
+    /// A chat whose launch held open raises in its second turn while the chat goes on says it once, and sends the launch it
+    /// goes on with the line that turn never answered - and only that one: the first was answered, as the raising launch
+    /// told it, and is never done twice. Red where the lines sent again are counted by a result the raising launch never
+    /// answered (EndAsync).
+    /// </summary>
+    [Fact]
+    public async Task AChatsLaunchThatRaisesInItsSecondTurn_SendsTheNextLaunchTheLineItNeverAnswered_Alone()
+    {
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.RaisesAt = (1, 2, new HarnessException(HarnessExit.Refused, "the provider refused the key"));
+        var typed = new Typed(["first", "second"], until: "about: second");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "raised-turn", Chat: typed.Chat()), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(["about: first", "the launch was refused: the provider refused the key", "about: second"], typed.Said);
+        Assert.Equal(2, rendered.Runs.Count);
+        Assert.Equal("second", rendered.Runs[1].UserPrompt);
+    }
+
+    /// <summary>
+    /// A chat the person leaves as its launch held open ends by an ending of its own, its stop having left something,
+    /// says it once as the chat ends, in a line of the chat: its error, which says what was left. Never read and dropped as
+    /// the chat ends.
+    /// </summary>
+    [Fact]
+    public async Task LeavingAChatWhoseLaunchEndsOnItsOwn_SaysHowItEndedAndWhatItLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        var error = StoppedLeavingException.Told("the program is gone", Left);
+        rendered.EndsAsLeft = new AgentRunResult(AgentRunStatus.Failed, Error: error) { StopLeft = Left };
+        var typed = new Typed(["first"], until: "about: first");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "left", Chat: typed.Chat()), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'left' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["about: first", $"the agent's launch ended Failed: {error}"], typed.Said);
+    }
+
+    /// <summary>
+    /// What the end of a launch the person's leaving cut left is a line of the chat as the launch ends - its client says it in
+    /// the launch's stream, for a chat's launch the person left ends completed, with no error to say it after - and is said
+    /// nowhere again: the chat's last words say how it ended alone.
+    /// </summary>
+    [Fact]
+    public async Task LeavingAChatWhoseLaunchsEndLeftSomething_SaysItInALineOfTheChat_AndNeverAgain()
+    {
+        const string Left = "the launch's end stopped the calls of the engine's tool server still running, and 'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var (_, temp, service, _, rendered) = await RepoAsync();
+        using var tree = temp;
+        rendered.SaysAsLeft = Left;
+        var typed = new Typed(["first"], until: "about: first");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "cut-left", Chat: typed.Chat()), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'cut-left' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["about: first", Left], typed.Said);
     }
 
     /// <summary>The first interrupt cuts the agent's turn and leaves the chat open; what was said is kept.</summary>
@@ -2772,7 +5254,7 @@ public sealed class SideTaskServiceTests
 
             // The person presses Ctrl+C while the turn runs; the client cuts the turn where it stands, as every client does.
             interrupts.Pressed();
-            await run.Interrupt!.Asked.WaitAsync(TimeSpan.FromSeconds(30), token);
+            await run.Interrupt!.Asked.WaitAsync(TestBound.Hang, token);
             return new AgentRunResult(AgentRunStatus.Cancelled, Model: run.Model, Error: AgentTurnInterrupt.Cut);
         };
 
@@ -2801,7 +5283,7 @@ public sealed class SideTaskServiceTests
         {
             await StoredClient.SpeakAsync(run, events, "half an answer");
             interrupts.Pressed();
-            await run.Interrupt!.Asked.WaitAsync(TimeSpan.FromSeconds(30), token);
+            await run.Interrupt!.Asked.WaitAsync(TestBound.Hang, token);
             return new AgentRunResult(AgentRunStatus.Cancelled, Model: run.Model, Error: AgentTurnInterrupt.Cut);
         };
 
@@ -2925,7 +5407,7 @@ public sealed class SideTaskServiceTests
                 // Sonnet at 2 a million in and 10 out: the cut request's 1000 in and 1 out cost 0.00201, the answer's 10 in
                 // and 5 out 0.00007.
                 return new Api(
-                    "claude-sonnet-5-5",
+                    "claude-sonnet-5-6",
                     held => ApiReply.Silent(ClaudeApiFixtures.Events(Begun(1000), TextBegun, Text("half an answer")), held),
                     text => ApiReply.Stream(ClaudeApiFixtures.Events([Begun(10), TextBegun, Text(text), ("content_block_stop", """{"type":"content_block_stop","index":0}"""), .. ClaudeApiFixtures.End("end_turn")])),
                     new AgentUsage(1000, 1, 0, 0, 0, 0),
@@ -2948,7 +5430,7 @@ public sealed class SideTaskServiceTests
                 unsaid);
 
             static (string, string) Begun(long input)
-                => ("message_start", """{"type":"message_start","message":{"id":"msg_000000000000000000000099","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[],"stop_reason":null,"usage":{"input_tokens":""" + input.ToString(System.Globalization.CultureInfo.InvariantCulture) + ""","output_tokens":1}}}""");
+                => ("message_start", """{"type":"message_start","message":{"id":"msg_000000000000000000000099","type":"message","role":"assistant","model":"claude-sonnet-5-6","content":[],"stop_reason":null,"usage":{"input_tokens":""" + input.ToString(System.Globalization.CultureInfo.InvariantCulture) + ""","output_tokens":1}}}""");
 
             static (string, string) Text(string text)
                 => ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""" + JsonSerializer.Serialize(text) + "}}");
@@ -3023,7 +5505,7 @@ public sealed class SideTaskServiceTests
         Assert.Equal("go on", stored.Runs[1].UserPrompt);
         Assert.Equal(
             Carried(1, "a long one", ["iteration 1 of 1:", "too much"]),
-            stored.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+            stored.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
 
         var directory = LayoutOf(temp, "compacted").Directory;
         var stream = (await File.ReadAllLinesAsync(Path.Combine(directory, StoredStream.FileName), Token))
@@ -3033,7 +5515,7 @@ public sealed class SideTaskServiceTests
         var said = Assert.Single(stream.OfType<Compacted>());
 
         Assert.Equal(
-            (AgentCompaction.OutgrewItsContext, left, stream.OfType<SessionStarted>().Last().SessionId, 1, 0, (long)stored.Runs[1].Continuation!.Length),
+            (AgentCompaction.OutgrewItsContext, left, stream.OfType<SessionStarted>().Last().SessionId, 1, 0, (long)stored.Runs[1].Continuation!.Text!.Length),
             (said.Why, said.Left, said.Began, said.KeptWordForWord, said.Reduced, said.SizeAfter));
         Assert.True(stream.FindLastIndex(one => one is RunStarted) < stream.IndexOf(said), "said by the second turn's run, which is given it");
         Assert.Equal(
@@ -3085,7 +5567,7 @@ public sealed class SideTaskServiceTests
         Assert.Equal(("go on", (AgentSessionRef?)null), (stored.Runs[1].UserPrompt, stored.Runs[1].Conversation));
         Assert.Equal(
             Carried(1, "a long one", ["iteration 1 of 1:", "too much"]),
-            stored.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+            stored.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
 
         var stream = (await File.ReadAllLinesAsync(Path.Combine(directory, StoredStream.FileName), Token))
             .Select(line => System.Text.Json.JsonSerializer.Deserialize<AgentEvent>(line, JsonStateFile.LineOptions)!)
@@ -3123,7 +5605,7 @@ public sealed class SideTaskServiceTests
 
         Assert.Equal(["a long one", "go on", "again"], stored.Runs.Select(run => run.UserPrompt));
         Assert.Equal(((AgentSessionRef?)null, (AgentSessionRef?)null), (stored.Runs[1].Conversation, stored.Runs[2].Conversation));
-        Assert.Equal(stored.Runs[1].Continuation, stored.Runs[2].Continuation);
+        Assert.Equal(stored.Runs[1].Continuation?.Text, stored.Runs[2].Continuation?.Text);
 
         var stream = (await File.ReadAllLinesAsync(Path.Combine(LayoutOf(temp, "unserved").Directory, StoredStream.FileName), Token))
             .Select(line => System.Text.Json.JsonSerializer.Deserialize<AgentEvent>(line, JsonStateFile.LineOptions)!)
@@ -3132,6 +5614,34 @@ public sealed class SideTaskServiceTests
 
         Assert.Equal((AgentCompaction.OutgrewItsContext, stream.OfType<SessionStarted>().Last().SessionId), (said.Why, said.Began));
         Assert.True(stream.FindLastIndex(one => one is RunStarted) < stream.IndexOf(said), "said by the third message's run, which began the conversation");
+    }
+
+    /// <summary>
+    /// A side-task's compaction that gives its oldest message by reference keeps it among the results of the side-task's
+    /// own directory, where its read_result reads it: read back by its id with the stored stream gone, never opened again.
+    /// Red where the side-task hands the compaction another directory to keep its references in (SideTaskWorking.Reduced's
+    /// KeptResults.Of).
+    /// </summary>
+    [Fact]
+    public async Task ASideTasksCompactionReferences_AreKeptInItsOwnDirectory_ReadBackWithNoStreamOpen()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        var analysis = string.Concat(Enumerable.Range(0, 250_000 / 10).Select(at => at.ToString("D9", System.Globalization.CultureInfo.InvariantCulture) + " "));
+        var typed = new Typed(["analyse", "then", "more", "a long one", "go on"]);
+        var outgrows = OutgrowsItsContextOn("a long one");
+        stored.Script = (run, events, token) => run.UserPrompt == "analyse" ? StoredClient.Answered(run, events, analysis) : outgrows(run, events, token);
+
+        await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "referenced", Chat: typed.Chat()), Token);
+
+        var id = StoredStream.MessageId(analysis);
+        var directory = LayoutOf(temp, "referenced").Directory;
+
+        Assert.Contains($"[a message of 250,000 characters, given whole by read_result with id '{id}']", stored.Runs[^1].Continuation!.Text!, StringComparison.Ordinal);
+
+        File.Delete(Path.Combine(directory, StoredStream.FileName));
+
+        Assert.Contains(analysis[..100], (await KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), directory).ReadAsync(id, 1, Token))!.Text, StringComparison.Ordinal);
     }
 
     /// <summary>A stored client's script whose turn on <paramref name="prompt"/> outgrows the model's context, every other answered.</summary>
@@ -3184,17 +5694,17 @@ public sealed class SideTaskServiceTests
 
         await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin here", Model: "glm-5.4", Name: "moved"), Token);
         var other = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "go on there", Resume: "moved", Model: "narrow-1", Efforts: ["high"]), Token);
-        var claude = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "and here", Resume: "moved", Model: "claude-sonnet-5-5"), Token);
+        var claude = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "and here", Resume: "moved", Model: "claude-sonnet-5-6"), Token);
 
         Assert.Equal((HarnessExit.Success, HarnessExit.Success), (other.ExitCode, claude.ExitCode));
         Assert.Equal(
             Carried(1, "begin here", ["iteration 1 of 1:", "the answer"]),
-            stored.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+            stored.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
 
         var launch = Assert.Single(rendered.Runs);
         Assert.Equal(
             Carried(2, "begin here", ["iteration 1 of 2:", "the answer", string.Empty, "the engine:", "go on there", string.Empty, "iteration 2 of 2:", "the answer"]),
-            launch.Continuation!.ReplaceLineEndings("\n"));
+            launch.Continuation!.Text!.ReplaceLineEndings("\n"));
     }
 
     /// <summary>
@@ -3216,12 +5726,12 @@ public sealed class SideTaskServiceTests
             await service.RunAsync(new SideTaskCall(temp.Path, Prompt: prompt, Resume: "carried"), Token);
         }
 
-        var six = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "six", Resume: "carried", Model: "claude-sonnet-5-5"), Token);
+        var six = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "six", Resume: "carried", Model: "claude-sonnet-5-6"), Token);
 
         Assert.Equal(HarnessExit.Success, six.ExitCode);
         Assert.Equal(
             Carried(1, "one", ["iteration 1 of 1:", "the answer"]),
-            stored.Runs[1].Continuation!.ReplaceLineEndings("\n"));
+            stored.Runs[1].Continuation!.Text!.ReplaceLineEndings("\n"));
         Assert.Null(stored.Runs[1].Conversation);
         Assert.All(stored.Runs.Skip(2), run => Assert.NotNull(run.Conversation));
 
@@ -3264,7 +5774,7 @@ public sealed class SideTaskServiceTests
                 "The task again:",
                 string.Empty,
                 "one"),
-            Assert.Single(rendered.Runs).Continuation!.ReplaceLineEndings("\n"));
+            Assert.Single(rendered.Runs).Continuation!.Text!.ReplaceLineEndings("\n"));
     }
 
     /// <summary>--resume naming no side-task is refused saying none were written, and one open in another process is refused naming its records.</summary>
@@ -3294,8 +5804,144 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
+    /// run-side-task --resume sweeps what a side-task's gone process left running once every refusal of the command, of the
+    /// claim and of the set-up has passed, right before its work's first write, so a refused run ends nothing and removes no
+    /// record, as its "Nothing was changed." says: one open in another process is refused at its claim, and one naming a
+    /// model no provider serves at its set-up (12), its owner given back; the record a sweep would have said is neither said
+    /// nor touched. Red where the run sweeps before it claims the side-task (SideTaskService.RunAsync), or at the claim, before
+    /// the set-up (SideTaskOwner.ClaimAgain's taking).
+    /// </summary>
+    /// <param name="refusing">What refuses the run.</param>
+    [Theory]
+    [InlineData("a live owner")]
+    [InlineData("a model no provider serves")]
+    public async Task ARunRefusedAtItsClaimOrItsSetUp_SweepsNothing_AsItsNothingWasChangedSays(string refusing)
+    {
+        var (harness, temp, service, _, _) = await RepoAsync();
+        using var tree = temp;
+
+        _ = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "glm-5.4", Name: "held"), Token);
+
+        if (refusing == "a live owner")
+        {
+            HeldElsewhere(temp, "held");
+        }
+
+        var layout = LayoutOf(temp, "held");
+        var record = DssHarness.Core.Orchestration.OrchestratorLayout.ChildFile(layout.Directory, 7);
+        const string kept = """{ "session": 0, "started": "1", "program": "p", "owner": { "machine": "m", "processId": 1 } }""";
+
+        Directory.CreateDirectory(DssHarness.Core.Orchestration.OrchestratorLayout.ChildrenDirectory(layout.Directory));
+        File.WriteAllText(record, kept);
+
+        var held = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "again", Model: refusing == "a live owner" ? "glm-5.4" : "no-such-model", Resume: "held"), Token);
+
+        Assert.Equal(
+            refusing == "a live owner"
+                ? (HarnessExit.Refused, $"side-task 'held' is open in another process (process {Environment.ProcessId}); end its chat there, or wait for it to leave. Nothing was changed.")
+                : (HarnessExit.ConfigInvalid, "the side-task names model 'no-such-model', which no provider of the configuration serves; list-agent-providers lists them"),
+            (held.ExitCode, held.Message));
+        Assert.DoesNotContain(ChildSessionsTests.Lines(harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
+        Assert.Equal(kept, File.ReadAllText(record));
+
+        // Refused at its set-up, the side-task's owner was given back: none holds it.
+        Assert.Equal(refusing == "a live owner", File.Exists(layout.OwnerFile));
+    }
+
+    /// <summary>
+    /// run-side-task --resume whose sweep keeps a record because the session it names holds this very process is refused
+    /// (13) in the sweep's words, nothing of its work begun: its owner given back and the isolation its set-up made let go,
+    /// once each - never a side-task left claimed by this process, nor an isolation's place left behind - and the record
+    /// kept, for a command run from outside it. Linux's and macOS's: Windows ends nothing a record names, and says such a
+    /// record and leaves it (WhatAGoneProcessOfASideTaskLeftRunning_IsEndedByItsNextRun_BeforeAnythingRuns_AndByTheListing).
+    /// Red where the sweep's refusal leaves the owner written or the isolation held (SideTaskService.AgainAsync).
+    /// </summary>
+    [Fact]
+    public async Task AResumeWhoseSweepKeepsARecordHoldingThisProcess_IsRefused_ItsOwnerGivenBack_ItsIsolationLetGo()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing there ends a recorded session: a record found is said and left, which WhatAGoneProcessOfASideTaskLeftRunning_IsEndedByItsNextRun_BeforeAnythingRuns_AndByTheListing holds.");
+
+        var released = 0;
+        var (harness, temp, service, _, _) = await RepoAsync(isolation: new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = IsolationProfile.Nothing, Release = () => released++ }));
+        using var tree = temp;
+
+        _ = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "claude-sonnet-5-6", Name: "held"), Token);
+
+        var first = released;
+        var layout = LayoutOf(temp, "held");
+        var here = Environment.ProcessId;
+        var record = DssHarness.Core.Orchestration.OrchestratorLayout.ChildFile(layout.Directory, here);
+
+        // The session this very process is in, its leader this process as it started, left by a process of the side-task
+        // that has gone: the sweep would end it, and refuses before anything is read or signalled.
+        Directory.CreateDirectory(DssHarness.Core.Orchestration.OrchestratorLayout.ChildrenDirectory(layout.Directory));
+        File.WriteAllText(record, new JsonObject
+        {
+            ["session"] = here,
+            ["started"] = harness.Identity.StampOf(here),
+            ["program"] = "p",
+            ["owner"] = new JsonObject { ["machine"] = harness.Identity.CurrentMachine, ["processId"] = ChildSessionsTests.NoProcess - 1 },
+        }.ToJsonString());
+        var kept = File.ReadAllText(record);
+
+        var held = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "again", Model: "claude-sonnet-5-6", Resume: "held"), Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"side-task 'held' was not opened: '{record}' records session {here}, which holds this very process (pid {here}), and its work inside it "
+                + $"would be ended with it by the next command run from outside. Run {SideTaskService.RunCommand} from outside it. Nothing was changed.", 1),
+            (held.ExitCode, held.Message, released - first));
+        Assert.Equal([$"Records: {layout.Directory}"], held.Details);
+        Assert.False(File.Exists(layout.OwnerFile), $"the side-task is still claimed: '{layout.OwnerFile}'");
+        Assert.Equal(kept, File.ReadAllText(record));
+    }
+
+    /// <summary>
+    /// A side-task whose sweep raises a defect - a listing of its records' children that breaks, at the claim of a new one
+    /// the person named or at the opening again of one - raises the defect as it came, nothing of its work begun: the
+    /// isolation its set-up made let go once, and, opened again, its owner given back - never a side-task left claimed by
+    /// this process, nor an isolation's place left behind, by a command a defect ended. Every system's: the sweep lists
+    /// before it ends anything. Red where the claim's raise, or the sweep's, goes out of the command without its way out
+    /// (SideTaskService.NewAsync, AgainAsync, Raising).
+    /// </summary>
+    /// <param name="where">Where the sweep raises: the claim of a new side-task, or the opening again of one.</param>
+    [Theory]
+    [InlineData("new")]
+    [InlineData("again")]
+    public async Task ASideTaskWhoseSweepRaisesADefect_RaisesItAsItCame_ItsIsolationLetGoOnce_ItsOwnerGivenBack(string where)
+    {
+        var defect = new InvalidOperationException("the listing broke");
+        var released = 0;
+        var files = new SideTasksUnseen(defect);
+        var (_, temp, service, _, _) = await RepoAsync(
+            isolation: new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = IsolationProfile.Nothing, Release = () => released++ }),
+            children: made => made.SessionsOver(files));
+        using var tree = temp;
+        var layout = LayoutOf(temp, "swept");
+
+        if (where == "again")
+        {
+            Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "claude-sonnet-5-6", Name: "swept"), Token)).ExitCode);
+        }
+
+        // The directory a process of the side-task keeps its children's records in, there to be listed.
+        var children = DssHarness.Core.Orchestration.OrchestratorLayout.ChildrenDirectory(layout.Directory);
+        Directory.CreateDirectory(children);
+        files.Root = children;
+        var first = released;
+        var call = where == "again"
+            ? new SideTaskCall(temp.Path, Prompt: "again", Model: "claude-sonnet-5-6", Resume: "swept")
+            : new SideTaskCall(temp.Path, Prompt: "open me", Model: "claude-sonnet-5-6", Name: "swept");
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => service.RunAsync(call, Token));
+
+        Assert.Same(defect, raised);
+        Assert.Equal(1, released - first);
+        Assert.False(File.Exists(layout.OwnerFile), $"the side-task is still claimed: '{layout.OwnerFile}'");
+    }
+
+    /// <summary>
     /// An owner file that does not read as an owner - one holding null - is refused, never read as no owner and claimed
-    /// over: the side-task is left as it is, its records named.
+    /// over, saying what holds there and what to do: the side-task is left as it is, its records named.
     /// </summary>
     [Fact]
     public async Task AnOwnerThatDoesNotReadAsOne_IsRefused_NeverClaimedOver()
@@ -3310,10 +5956,1113 @@ public sealed class SideTaskServiceTests
         var again = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "again", Resume: "unread"), Token);
 
         Assert.Equal(HarnessExit.Refused, again.ExitCode);
-        Assert.Equal($"'{owner}' is {SideTaskOwner.OwnerKind}, and does not read as one: it holds null. Nothing was changed: a record is never guessed at.", again.Message);
+        Assert.Equal(
+            $"side-task 'unread' was not claimed: its owner '{owner}' does not read, and every claim of side-task 'unread' is refused while it stays so - once the process that wrote it has ended, removing it lets side-task 'unread' be claimed again: '{owner}' is {SideTaskOwner.OwnerKind}, and does not read as one: it holds null. Nothing was changed: a record is never guessed at.",
+            again.Message);
         Assert.Equal([$"Records: {LayoutOf(temp, "unread").Directory}"], again.Details);
         Assert.Single(stored.Runs);
         Assert.Equal("null", File.ReadAllText(owner));
+    }
+
+    /// <summary>
+    /// A file system whose reads of a file named <see cref="Named"/> - a side-task's record (<see cref="SideTaskLayout.TaskFileName"/>)
+    /// unless another is named - meet <see cref="Failure"/>, where it is set.
+    /// </summary>
+    private sealed class RecordsUnread() : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        /// <summary>The name of the file whose reads fail.</summary>
+        public string Named { get; init; } = SideTaskLayout.TaskFileName;
+
+        /// <summary>What a read of the file meets; null where it is read.</summary>
+        public Exception? Failure { get; set; }
+
+        public override Stream OpenRead(string path)
+        {
+            if (Failure is { } failure && string.Equals(Path.GetFileName(path), Named, StringComparison.Ordinal))
+            {
+                throw failure;
+            }
+
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>
+    /// A side-task opened again whose record cannot be read - another program holds it - is not opened: it ends failed (16)
+    /// in the failure's own words, never as a defect of this tool's, its records named and left as they were. Red where the
+    /// claim's catch takes a refusal alone (AgainAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskOpenedAgainWhoseRecordCannotBeRead_EndsFailedInTheFailuresWords_ItsRecordsNamed()
+    {
+        const string Held = "The process cannot access the file because it is being used by another process.";
+        var files = new RecordsUnread();
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: files);
+        using var tree = temp;
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "glm-5.4", Name: "held"), Token)).ExitCode);
+        files.Failure = new IOException(Held);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "again", Resume: "held"), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, Held), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {LayoutOf(temp, "held").Directory}"], outcome.Details ?? []);
+        Assert.Single(stored.Runs);
+    }
+
+    /// <summary>A file system whose writes of a side-task's record (<see cref="SideTaskLayout.TaskFileName"/>) meet <see cref="RecordFailure"/>, where it is set.</summary>
+    private sealed class ClaimsUnmade() : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        /// <summary>What a write of a side-task's record meets; null where it is written.</summary>
+        public Exception? RecordFailure { get; set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (RecordFailure is { } failure && string.Equals(Path.GetFileName(path), SideTaskLayout.TaskFileName, StringComparison.Ordinal))
+            {
+                throw failure;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A new side-task whose claim cannot make its first record - a full disk - or its directory - a file stands where it
+    /// would be - is not begun: it ends failed (16) in the failure's own words, never as a defect of this tool's, the
+    /// directory named where it stands and no records said written where it does not, the owner the claim wrote given
+    /// back, so the same name is claimed once the failure is gone, and the isolation its set-up made let go once, whatever
+    /// the claim came to. Red where the new side-task's claim takes a refusal alone (NewAsync), the claim keeps its owner
+    /// past a failure after it (SideTaskOwner.ClaimNew), or a claim that made the directory answers without letting the
+    /// isolation go (NewAsync).
+    /// </summary>
+    /// <param name="record">Whether the first record cannot be written; else the directory cannot be made.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ANewSideTaskWhoseClaimCannotMakeItsRecords_EndsFailedInTheFailuresWords_ItsOwnerGivenBack(bool record)
+    {
+        const string Full = "There is not enough space on the disk.";
+        var files = new ClaimsUnmade();
+        var released = 0;
+        var (harness, temp, service, stored, _) = await RepoAsync(
+            serviceFiles: files,
+            isolation: new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = IsolationProfile.Nothing, Release = () => released++ }));
+        using var tree = temp;
+        var layout = LayoutOf(temp, "unmade");
+        files.RecordFailure = record ? new IOException(Full) : null;
+
+        if (!record)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(layout.Directory)!);
+            File.WriteAllText(layout.Directory, "a stray file\n");
+        }
+
+        // What making the directory over the stray file meets, in the platform's own words.
+        var why = record ? Full : Assert.ThrowsAny<IOException>(() => Directory.CreateDirectory(layout.Directory)).Message;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "claude-sonnet-5-6", Name: "unmade"), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, why), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([record ? $"Records: {layout.Directory}" : SideTaskService.NoRecords], outcome.Details ?? []);
+        Assert.Equal((0, false, 1), (stored.Runs.Count, File.Exists(layout.OwnerFile), released));
+
+        files.RecordFailure = null;
+
+        if (!record)
+        {
+            File.Delete(layout.Directory);
+        }
+
+        var claimed = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "claude-sonnet-5-6", Name: "unmade"), Token);
+
+        Assert.Equal(HarnessExit.Success, claimed.ExitCode);
+        Assert.Equal("unmade", RecordOf(harness, temp, layout.Directory)!.Name);
+    }
+
+    /// <summary>
+    /// A new side-task whose derived name took a suffix - another began in the same second with the same words - and whose
+    /// first record then cannot be written - a full disk - ends failed (16) in the failure's own words, naming the records
+    /// of the name it took, suffix and all, in its text and its document, never the other side-task's, and its owner given
+    /// back. Red where the claim's catch names the records of the name asked (NewAsync), or the claim raises without what
+    /// it came to (SideTaskOwner.ClaimNew).
+    /// </summary>
+    [Fact]
+    public async Task ADerivedNameThatTookASuffix_WhoseFirstRecordCannotBeWritten_NamesItsOwnRecords()
+    {
+        const string Full = "There is not enough space on the disk.";
+        var clock = new ManualClock();
+        var files = new ClaimsUnmade();
+        var (_, temp, service, stored, _) = await RepoAsync(clock, serviceFiles: files);
+        using var tree = temp;
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "Hello there, agent!", Model: "glm-5.4"), Token)).ExitCode);
+        files.RecordFailure = new IOException(Full);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "Hello there, agent!", Model: "glm-5.4", Json: true), Token);
+
+        var name = clock.GetUtcNow().LocalDateTime.ToString("yyyy-MM-dd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-hello-there-agent-2";
+        var layout = LayoutOf(temp, name);
+        Assert.Equal((HarnessExit.FileFailed, Full), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {layout.Directory}"], outcome.Details ?? []);
+        Assert.Equal((1, false), (stored.Runs.Count, File.Exists(layout.OwnerFile)));
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((Full, name, layout.Directory), ((string?)document["summary"], (string?)document["task"], (string?)document["records"]));
+    }
+
+    /// <summary>
+    /// A new side-task whose side-tasks' directory this user cannot look in - named or derived - ends failed (16) in the
+    /// failure's own words, saying no records were written: the look at the records there are takes the failure, never
+    /// raising it in the claim's place. Red where the claim's catch looks with a look that raises (NewAsync, SideTaskService.Stands).
+    /// </summary>
+    /// <param name="named">Whether the person named the side-task; else its name is derived.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASideTasksDirectoryThisUserCannotLookIn_EndsFailedInItsWords_NoRecordsWritten(bool named)
+    {
+        const string Denied = "Access to the path is denied.";
+        var files = new SideTasksUnseen(new UnauthorizedAccessException(Denied));
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: files);
+        using var tree = temp;
+        files.Root = LayoutOf(temp, "unseen").Root;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "glm-5.4", Name: named ? "unseen" : null), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, Denied), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details ?? []);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>A file system whose looks inside <see cref="Root"/> - and its listings of it - meet <paramref name="failure"/>, once it is set.</summary>
+    private sealed class SideTasksUnseen(Exception failure) : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        /// <summary>The directory nothing inside is seen; null where everything is.</summary>
+        public string? Root { get; set; }
+
+        public override PathKind KindOf(string path)
+            => Inside(path) ? throw failure : base.KindOf(path);
+
+        public override IEnumerable<string> EnumerateDirectories(string path)
+            => Root is not null && string.Equals(path, Root, StringComparison.Ordinal) ? throw failure : base.EnumerateDirectories(path);
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+            => Root is not null && string.Equals(path, Root, StringComparison.Ordinal) ? throw failure : base.EnumerateFiles(path, recursive);
+
+        /// <summary>Whether <paramref name="path"/> is inside <see cref="Root"/>.</summary>
+        private bool Inside(string path)
+            => Root is not null && path.StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    /// <summary>A loader whose loads of the repository's context meet <see cref="Failure"/>, where it is set, and are <paramref name="inner"/>'s otherwise.</summary>
+    private sealed class ConfigUnread(DssHarness.Core.Repository.IHarnessContextLoader inner) : DssHarness.Core.Repository.IHarnessContextLoader
+    {
+        /// <summary>What a load meets; null where it loads.</summary>
+        public Exception? Failure { get; set; }
+
+        public Task<DssHarness.Core.Repository.HarnessContext> LoadAsync(string startDirectory, CancellationToken cancellationToken = default)
+            => Failure is { } failure ? Task.FromException<DssHarness.Core.Repository.HarnessContext>(failure) : inner.LoadAsync(startDirectory, cancellationToken);
+
+        public Task<DssHarness.Core.Repository.HarnessContext> LoadAtAsync(string startDirectory, DssHarness.Core.Repository.CommittedHarness? committed, CancellationToken cancellationToken = default)
+            => inner.LoadAtAsync(startDirectory, committed, cancellationToken);
+
+        public DssHarness.Core.Repository.HarnessContext ForCopy(DssHarness.Core.Repository.HarnessContext of, string copy) => inner.ForCopy(of, copy);
+
+        public Task<string> RepositoryOfAsync(DssHarness.Core.Repository.HarnessContext context, CancellationToken cancellationToken = default)
+            => inner.RepositoryOfAsync(context, cancellationToken);
+    }
+
+    /// <summary>
+    /// The side-tasks' listing whose configuration cannot be read - another program holds it - lists nothing: it ends failed
+    /// (16) in the failure's own words, never as a defect of this tool's, as a side-task's own start does. Red where the
+    /// listing's load takes a refusal alone (ListAsync).
+    /// </summary>
+    [Fact]
+    public async Task AListingWhoseConfigurationCannotBeRead_EndsFailedInTheFailuresWords()
+    {
+        const string Held = "The process cannot access the file because it is being used by another process.";
+        ConfigUnread? unread = null;
+        var (_, temp, service, _, _) = await RepoAsync(loader: inner => unread = new ConfigUnread(inner));
+        using var tree = temp;
+        unread!.Failure = new IOException(Held);
+
+        var outcome = await service.ListAsync(temp.Path, json: false, Token);
+
+        Assert.Equal((HarnessExit.FileFailed, Held), (outcome.ExitCode, outcome.Message));
+        Assert.Empty(outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A side-task whose configuration cannot be read - another program holds it - is not begun: it ends failed (16) in the
+    /// failure's own words, never as a defect of this tool's, no records said written, for nothing of it was. Red where the
+    /// side-task's load takes a refusal alone (SideTaskService.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskWhoseConfigurationCannotBeRead_EndsFailedInTheFailuresWords_NoRecordsWritten()
+    {
+        const string Held = "The process cannot access the file because it is being used by another process.";
+        ConfigUnread? unread = null;
+        var (_, temp, service, stored, _) = await RepoAsync(loader: inner => unread = new ConfigUnread(inner));
+        using var tree = temp;
+        unread!.Failure = new IOException(Held);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unloaded"), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, Held), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details ?? []);
+        Assert.Empty(stored.Runs);
+        Assert.False(Directory.Exists(LayoutOf(temp, "unloaded").Directory));
+    }
+
+    /// <summary>
+    /// The side-tasks' listing that meets a record it cannot read - another program holds it - ends failed (16) in the
+    /// failure's own words, never as a defect of this tool's, naming where the side-tasks' records are. Red where the
+    /// listing's walk takes a refusal alone (SideTaskService.ListAsync).
+    /// </summary>
+    [Fact]
+    public async Task AListingThatMeetsARecordItCannotRead_EndsFailedInTheFailuresWords_TheRecordsNamed()
+    {
+        const string Held = "The process cannot access the file because it is being used by another process.";
+        var files = new RecordsUnread();
+        var (_, temp, service, _, _) = await RepoAsync(serviceFiles: files);
+        using var tree = temp;
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "list me", Model: "glm-5.4", Name: "held"), Token)).ExitCode);
+        files.Failure = new IOException(Held);
+
+        var outcome = await service.ListAsync(temp.Path, json: false, Token);
+
+        Assert.Equal((HarnessExit.FileFailed, Held), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {Path.GetDirectoryName(LayoutOf(temp, "held").Directory)}"], outcome.Details ?? []);
+    }
+
+    /// <summary>
+    /// A side-task whose set-up cannot read what each key spent - balanceKeyUsage on, the record held by another program -
+    /// is not begun: it ends failed (16) in the failure's own words, never as a defect of this tool's, no records said
+    /// written and no launch begun. Red where the set-up takes a refusal alone (SideTaskService.SetUpAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskWhoseSetUpCannotReadWhatItsKeysSpent_EndsFailedInTheFailuresWords_NoRecordsWritten()
+    {
+        const string Held = "The process cannot access the file because it is being used by another process.";
+        var files = new RecordsUnread { Named = AgentKeySpend.EarlierFileName };
+        var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: files, balanceKeyUsage: true);
+        using var tree = temp;
+        OrchestrationKit.Write(temp.Path, Path.Combine(DssHarness.Core.Repository.HarnessLayout.OrchestratorsDirectoryName, AgentKeySpend.EarlierFileName), "");
+        files.Failure = new IOException(Held);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unspent"), Token);
+
+        Assert.Equal((HarnessExit.FileFailed, Held), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([SideTaskService.NoRecords], outcome.Details ?? []);
+        Assert.Empty(stored.Runs);
+    }
+
+    /// <summary>
+    /// A side-task stopped while its own graph is opened, before any work of it began, ends stopped (130) with its records
+    /// named, and its record ended - never left open as it was claimed. Red where the stop leaves the record as it stood
+    /// (WorkAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskStoppedWhileItsGraphOpens_EndsStopped_ItsRecordEnded()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(new OperationCanceledException(stop.Token), syncing: stop.Cancel));
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "stopped-graph"), stop.Token);
+
+        var directory = LayoutOf(temp, "stopped-graph").Directory;
+        Assert.Equal(
+            (HarnessExit.Cancelled, "side-task 'stopped-graph' was stopped where it stood; its records hold what it did, and --resume stopped-graph opens it again."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+        Assert.Empty(stored.Runs);
+        Assert.Equal(SideTaskStatus.Ended, RecordOf(harness, temp, directory)!.Status);
+    }
+
+    /// <summary>
+    /// A side-task stopped while its own graph is opened, as the opening met a place it cannot see past beside the stop, ends
+    /// stopped (130) in the stop's own words with --resume, the place's refusal said after them, its records named and its
+    /// record ended - the stop's catch answering it, never taken as the place. Red where a stop beside a place is taken as
+    /// the place (KnownCauses.UnplacedOrPlace).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskStoppedBesideAPlaceAsItsGraphOpens_EndsStopped_ThePlaceSaidAfter()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var place = new UntoldPathException(Path.Combine(Path.GetTempPath(), "c.cs"), Path.GetTempPath(), "is a directory this process may not look in");
+        var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(KnownCauses.BesideFailure(new OperationCanceledException(stop.Token), place), syncing: stop.Cancel));
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "stopped-place"), stop.Token);
+
+        var directory = LayoutOf(temp, "stopped-place").Directory;
+        Assert.Equal(
+            (HarnessExit.Cancelled, $"side-task 'stopped-place' was stopped where it stood; its records hold what it did, and --resume stopped-place opens it again. Then, met beside it: {KnownCauses.Refusal(place).Message}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+        Assert.Empty(stored.Runs);
+        Assert.Equal(SideTaskStatus.Ended, RecordOf(harness, temp, directory)!.Status);
+    }
+
+    /// <summary>
+    /// A side-task whose graph raises a defect as it is opened, before any work of it began, raises the defect as it came,
+    /// its record ended - never left open as it was claimed - and its claim given back. Red where only a refusal or a stop
+    /// there ends the record (WorkAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskWhoseGraphRaisesADefectAsItOpens_EndsItsRecord()
+    {
+        var broke = new InvalidOperationException("the graph broke as it opened");
+        var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(broke));
+        using var tree = temp;
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "broken-graph"), Token));
+
+        var layout = LayoutOf(temp, "broken-graph");
+        Assert.Same(broke, raised);
+        Assert.Empty(stored.Runs);
+        Assert.Equal((SideTaskStatus.Ended, false), (RecordOf(harness, temp, layout.Directory)!.Status, File.Exists(layout.OwnerFile)));
+    }
+
+    /// <summary>
+    /// A side-task refused while its graph opens - a place it cannot see past - before any work of it began, whose record
+    /// cannot be ended - a file another program holds - is refused in the place's refusal, the record's failure said once
+    /// beside it, in the code they come to (13), the place carried, its records named; a defect there is raised with the
+    /// record's failure beside it, read as the defect it is; and one the command's stop ended there ends stopped (130) in the
+    /// stop's own words, the record's failure said after them. Red where the record's end replaces what ended the work, or
+    /// is left unsaid (SideTaskService.Unbegun).
+    /// </summary>
+    /// <param name="how">How the graph's opening ends: a place it cannot see past, a defect, or the command's stop.</param>
+    [Theory]
+    [InlineData("place")]
+    [InlineData("defect")]
+    [InlineData("stop")]
+    public async Task ASideTaskEndedBeforeItsWorkBeganWhoseRecordCannotBeEnded_SaysItBesideTheEnd(string how)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var place = new UntoldPathException(Path.Combine(Path.GetTempPath(), "c.cs"), Path.GetTempPath(), "is a directory this process may not look in");
+        Exception ending = how switch
+        {
+            "defect" => new InvalidOperationException("the graph broke as it opened"),
+            "stop" => new OperationCanceledException(stop.Token),
+            _ => place,
+        };
+        var results = new ResultsUnwritten { EndedFailure = new IOException(Held) };
+        var (harness, temp, service, stored, _) = await RepoAsync(graphs: _ => new UnopenableGraph(ending, syncing: how == "stop" ? stop.Cancel : null), serviceFiles: results);
+        using var tree = temp;
+        var layout = LayoutOf(temp, "unended");
+
+        if (how == "stop")
+        {
+            var stopped = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unended"), stop.Token);
+            Assert.Equal(
+                (HarnessExit.Cancelled, $"side-task 'unended' was stopped where it stood; its records hold what it did, and --resume unended opens it again. Then, met beside it: {Held}"),
+                (stopped.ExitCode, stopped.Message));
+            Assert.Equal($"Records: {layout.Directory}", stopped.Details![^1]);
+        }
+        else if (how == "defect")
+        {
+            var raised = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unended"), Token));
+            Assert.Equal([ending.Message, Held], raised.InnerExceptions.Select(inner => inner.Message));
+            Assert.Same(ending, raised.InnerExceptions[0]);
+            Assert.True(KnownCauses.MeaningAmong(raised).Defect);
+        }
+        else
+        {
+            var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unended"), Token);
+            Assert.Equal((HarnessExit.Refused, KnownCauses.BesideFailure(place, new IOException(Held)).Message, place), (outcome.ExitCode, outcome.Message, outcome.Untold));
+            Assert.Equal($"Records: {layout.Directory}", outcome.Details![^1]);
+        }
+
+        Assert.Empty(stored.Runs);
+        Assert.Equal((SideTaskStatus.Open, false), (RecordOf(harness, temp, layout.Directory)!.Status, File.Exists(layout.OwnerFile)));
+    }
+
+    /// <summary>
+    /// A file system whose writes of a run's result (<see cref="AgentRunner.ResultFileName"/>) meet <see cref="Failure"/>,
+    /// whose writes of a side-task's record (<see cref="SideTaskLayout.TaskFileName"/>) that holds a turn - every one once
+    /// the side-task has worked, as a disk that filled after its claim - meet <see cref="RecordFailure"/>, and whose writes of
+    /// one that ends it meet <see cref="EndedFailure"/>, where they are set: each write a failure of its own in those words,
+    /// as a real disk raises a fresh one for every write it refuses.
+    /// </summary>
+    private sealed class ResultsUnwritten() : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        /// <summary>What a write of a run's result meets; null where it is written.</summary>
+        public Exception? Failure { get; set; }
+
+        /// <summary>What a write of a side-task's record holding a turn meets; null where it is written.</summary>
+        public Exception? RecordFailure { get; set; }
+
+        /// <summary>What a write of a side-task's record that ends it meets; null where it is written.</summary>
+        public Exception? EndedFailure { get; set; }
+
+        /// <summary>Whether <see cref="EndedFailure"/> is met as a defect - a fault no file failure is - rather than as a failure of the file's.</summary>
+        public bool EndedDefect { get; set; }
+
+        /// <summary>What a removal of a side-task's owner meets - it given back as its work ends; null where it is removed.</summary>
+        public Exception? OwnerFailure { get; set; }
+
+        /// <summary>What an opening of a side-task's log of turns to append to meets; null where it opens.</summary>
+        public Exception? LogFailure { get; set; }
+
+        public override IAppendFile OpenForAppend(string path)
+        {
+            if (LogFailure is { } unopened && string.Equals(Path.GetFileName(path), SideTaskLayout.TurnsFileName, StringComparison.Ordinal))
+            {
+                throw new IOException(unopened.Message);
+            }
+
+            return base.OpenForAppend(path);
+        }
+
+        public override void DeleteFile(string path)
+        {
+            if (OwnerFailure is { } unreleased && Path.GetFileName(path).EndsWith(SideTaskLayout.OwnerSuffix, StringComparison.Ordinal))
+            {
+                throw new IOException(unreleased.Message);
+            }
+
+            base.DeleteFile(path);
+        }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Failure is { } failure && string.Equals(Path.GetFileName(path), AgentRunner.ResultFileName, StringComparison.Ordinal))
+            {
+                throw new IOException(failure.Message);
+            }
+
+            if (RecordFailure is { } unkept && string.Equals(Path.GetFileName(path), SideTaskLayout.TaskFileName, StringComparison.Ordinal) && Turned(write))
+            {
+                throw new IOException(unkept.Message);
+            }
+
+            if (EndedFailure is { } unended && string.Equals(Path.GetFileName(path), SideTaskLayout.TaskFileName, StringComparison.Ordinal) && Read(write)?["status"]?.ToString() == nameof(SideTaskStatus.Ended))
+            {
+                throw EndedDefect ? new InvalidOperationException(unended.Message) : new IOException(unended.Message);
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+
+        /// <summary>Whether the record <paramref name="write"/> writes holds a turn.</summary>
+        private static bool Turned(Action<Stream> write) => (int?)Read(write)?["turnsKept"]?["turns"] > 0;
+
+        /// <summary>The record <paramref name="write"/> writes.</summary>
+        private static JsonNode? Read(Action<Stream> write)
+        {
+            using var held = new MemoryStream();
+            write(held);
+            return JsonNode.Parse(held.ToArray());
+        }
+    }
+
+    /// <summary>What a side-task's record that another program holds meets as it is written.</summary>
+    private const string Held = "The process cannot access the file because it is being used by another process.";
+
+    /// <summary>
+    /// A one shot whose run's result cannot be written - a full disk - ends failed (16) in the failure's own words, never as
+    /// a defect of this tool's, its records named, its document and its record holding what the run told it did before it
+    /// raised, and its record ended. Where its own record cannot be written either, each failure is said once, in order - the
+    /// result's, then the record's, which its keeping of the turn and its ending both met - and the document still holds what
+    /// the run did. Red where the one shot lets a file failure through (OneShotAsync), where the answer gives it a defect's
+    /// code (KnownCauses.PartWay), where a run whose result cannot be written tells no one what it did
+    /// (AgentRunner.RunAsync), where a record that cannot be kept takes the place of what the turn raised (TriedAsync) or
+    /// of the one shot's answer (OneShotAsync), and where the record's failure, raised afresh by each write, is said again in
+    /// its own words (KnownCauses.EachKept).
+    /// </summary>
+    /// <param name="records">Whether the side-task's own record cannot be written either.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AOneShotWhoseResultCannotBeWritten_EndsFailedInTheFailuresWords_WithWhatItsRunDid(bool records)
+    {
+        const string Full = "There is not enough space on the disk.";
+        var results = new ResultsUnwritten { Failure = new IOException(Full), RecordFailure = records ? new IOException(Held) : null };
+        var (harness, temp, service, stored, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        stored.Script = (run, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Completed, Model: run.Model) { Turns = 2, ToolCalls = 3 });
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unwritten-result", Json: true), Token);
+
+        var directory = LayoutOf(temp, "unwritten-result").Directory;
+        var said = records ? $"{Full} Then, met beside it: {Held}" : Full;
+        Assert.Equal((HarnessExit.FileFailed, said, null), (outcome.ExitCode, outcome.Message, outcome.Untold));
+        Assert.Equal($"Records: {directory}", outcome.Details![^1]);
+        Assert.Single(stored.Runs);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((said, "unwritten-result", 2, 3), ((string?)document["summary"], (string?)document["task"], (int)document["turns"]!, (int)document["toolCalls"]!));
+
+        // The record stands as it was last written: ended with the turn, or as claimed where no write holding a turn was.
+        var record = RecordOf(harness, temp, directory)!;
+        Assert.Equal(records ? SideTaskStatus.Open : SideTaskStatus.Ended, record.Status);
+        Assert.Equal(records ? Array.Empty<AgentRunStatus?>() : new AgentRunStatus?[] { AgentRunStatus.Completed }, record.Turns.Select(turn => turn.Status));
+    }
+
+    /// <summary>
+    /// A one shot that answered whose record cannot be written - a file another program holds - answers with what its turn
+    /// did, the record's failure said once beside it, in its own words and code (16): its final words, its document's turns
+    /// and tool calls, its records named - never the failure in the answer's place, never an answer that says nothing of it.
+    /// Red where the per-try keep raises in the try's place (TriedAsync), or the last keep is made before the answer is built
+    /// or replaces it (OneShotAsync).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotThatAnsweredWhoseRecordCannotBeWritten_AnswersWithTheFailureBesideIt()
+    {
+        var results = new ResultsUnwritten { RecordFailure = new IOException(Held) };
+        var (harness, temp, service, stored, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        stored.Script = (run, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Completed, Model: run.Model) { Turns = 2, ToolCalls = 3 });
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unkept-answer", Json: true), Token);
+
+        var directory = LayoutOf(temp, "unkept-answer").Directory;
+        var said = $"side-task 'unkept-answer' answered on glm-5.4. Then, met beside it: {Held}";
+        Assert.Equal((HarnessExit.FileFailed, said), (outcome.ExitCode, outcome.Message));
+        Assert.Equal($"Records: {directory}", outcome.Details![^1]);
+        Assert.Single(stored.Runs);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((said, HarnessExit.FileFailed, 2, 3), ((string?)document["summary"], (int)document["exitCode"]!, (int)document["turns"]!, (int)document["toolCalls"]!));
+        Assert.Equal((SideTaskStatus.Open, 0), (RecordOf(harness, temp, directory)!.Status, RecordOf(harness, temp, directory)!.Turns.Count));
+    }
+
+    /// <summary>
+    /// A one shot that answered whose record cannot be ended - only its last keeping fails, a file another program holds -
+    /// answers as it would have, its words first and the failure's after them, in the failure's own code (16): in text its
+    /// final words still given, in --json its document saying that end, its records named either way. Red where the one
+    /// shot's last keep is left unsaid or replaces its answer (Working.OneShotAsync, Working.EndedBeside).
+    /// </summary>
+    /// <param name="json">Whether the answer is a document; else text.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AOneShotWhoseLastKeepAloneFails_AnswersAsItWould_TheFailureSaidAfter(bool json)
+    {
+        var results = new ResultsUnwritten { EndedFailure = new IOException(Held) };
+        var (harness, temp, service, _, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "last-keep", Json: json), Token);
+
+        var directory = LayoutOf(temp, "last-keep").Directory;
+        var said = $"side-task 'last-keep' answered on glm-5.4. Then, met beside it: {Held}";
+        Assert.Equal((HarnessExit.FileFailed, said), (outcome.ExitCode, outcome.Message));
+        Assert.Equal($"Records: {directory}", outcome.Details![^1]);
+
+        if (json)
+        {
+            var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+            Assert.Equal((said, HarnessExit.FileFailed), ((string?)document["summary"], (int)document["exitCode"]!));
+        }
+        else
+        {
+            Assert.Equal(["the answer"], outcome.Data);
+        }
+
+        Assert.Equal((SideTaskStatus.Open, 1), (RecordOf(harness, temp, directory)!.Status, RecordOf(harness, temp, directory)!.Turns.Count));
+    }
+
+    /// <summary>
+    /// A chat whose turn raises a defect, and whose record cannot be ended as it goes out - a file another program holds -
+    /// raises the defect with the record's failure beside it, never in its place, read as the defect it is. Red where a chat
+    /// that raised loses what keeping its record ended met, or raises it in the defect's place (Working.LeftRaisingAsync,
+    /// Working.EndedBeside).
+    /// </summary>
+    [Fact]
+    public async Task AChatThatRaisesWhoseRecordCannotBeEnded_RaisesTheDefect_TheFailureBesideIt()
+    {
+        const string Broke = "the client broke";
+        var results = new ResultsUnwritten { EndedFailure = new IOException(Held) };
+        var (harness, temp, service, stored, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        var defect = new InvalidOperationException(Broke);
+        stored.Script = (_, _, _) => throw defect;
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(
+            () => service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "broke-unended", Chat: new Typed(["first"]).Chat()), Token));
+
+        Assert.Same(defect, raised.InnerExceptions[0]);
+        Assert.Equal([Broke, Held], raised.InnerExceptions.Select(inner => inner.Message));
+        Assert.True(KnownCauses.MeaningAmong(raised).Defect);
+        Assert.Equal(SideTaskStatus.Open, RecordOf(harness, temp, LayoutOf(temp, "broke-unended").Directory)!.Status);
+    }
+
+    /// <summary>
+    /// A one shot whose turn raises a defect after its run told what it did raises it as the defect it is, its record kept
+    /// ended; where its record cannot be written throughout - a file another program holds - what keeping its try met, and
+    /// keeping it ended, is raised beside the defect, never dropped. Red where the one shot's way out takes only a failure or
+    /// a place (Working.OneShotAsync).
+    /// </summary>
+    /// <param name="records">Whether the side-task's own record cannot be written.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AOneShotWhoseTurnRaisesADefect_EndsItsRecord_WhatItsKeepingMetRaisedBesideIt(bool records)
+    {
+        const string Broke = "the client broke";
+        var results = new ResultsUnwritten { RecordFailure = records ? new IOException(Held) : null };
+        var (harness, temp, service, stored, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        stored.Script = (_, _, _) => throw new InvalidOperationException(Broke);
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "broke"), Token));
+
+        var record = RecordOf(harness, temp, LayoutOf(temp, "broke").Directory)!;
+
+        if (records)
+        {
+            // Each keeping raises a failure of its own in the same words: what is pinned is that none is dropped for the defect,
+            // which the whole began as. Flatten lists an aggregate's own failures before those of the aggregates inside it, so
+            // its order is no order of what was met: the messages are compared as a set.
+            Assert.Equal(Broke, KnownCauses.FirstEnd(raised).Message);
+            Assert.Equal([Held, Broke], Assert.IsType<AggregateException>(raised).Flatten().InnerExceptions.Select(inner => inner.Message).Distinct().Order(StringComparer.Ordinal));
+            Assert.True(KnownCauses.MeaningAmong(raised).Defect);
+        }
+        else
+        {
+            Assert.Equal(Broke, Assert.IsType<InvalidOperationException>(raised).Message);
+            Assert.Equal(SideTaskStatus.Ended, record.Status);
+        }
+    }
+
+    /// <summary>
+    /// A one shot whose turn raises other than a refusal ends its record all the same: a stop on a token that is not the
+    /// command's goes on as itself, its record ended; and where keeping the record ended raises a defect of its own, that is
+    /// raised beside what the turn raised - the turn's first - never in its place. Red where the one shot's way out takes
+    /// only what is no stop (Working.OneShotAsync), or the end keep's defect replaces what was ending
+    /// (Working.EndedBeside).
+    /// </summary>
+    /// <param name="how">What the turn raises and what its end keep meets: a foreign stop, or a defect whose end keep raises a defect.</param>
+    [Theory]
+    [InlineData("foreign stop")]
+    [InlineData("end keep defect")]
+    public async Task AOneShotWhoseTurnRaises_EndsItsRecord_WhatEndingItRaisesBesideWhatTheTurnRaised(string how)
+    {
+        const string Broke = "the client broke";
+        var results = new ResultsUnwritten { EndedFailure = how == "end keep defect" ? new IOException(Held) : null, EndedDefect = true };
+        var (harness, temp, service, stored, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        Exception turn = how == "foreign stop" ? new OperationCanceledException(new CancellationToken(canceled: true)) : new InvalidOperationException(Broke);
+        stored.Script = (_, _, _) => Task.FromException<AgentRunResult>(turn);
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "raising"), Token));
+
+        if (how == "foreign stop")
+        {
+            Assert.Same(turn, raised);
+            Assert.Equal(SideTaskStatus.Ended, RecordOf(harness, temp, LayoutOf(temp, "raising").Directory)!.Status);
+        }
+        else
+        {
+            var kept = KnownCauses.EachKept(raised).ToList();
+            Assert.Equal(2, kept.Count);
+            Assert.Same(turn, kept[0]);
+            Assert.Equal((Held, true), (Assert.IsType<InvalidOperationException>(kept[1]).Message, KnownCauses.MeaningAmong(raised).Defect));
+        }
+    }
+
+    /// <summary>
+    /// A side-task's work that raises a defect - its one shot's client, or setting it up as it is opened again - whose owner
+    /// cannot be given back as it ends raises the defect first and what giving the owner back met after it, together: the
+    /// owner's failure never in the defect's place, nor dropped. Red where the way out of a side-task's work, or of its opening
+    /// again, gives its owner back in place of what was raised (SideTaskService.WorkAsync, AgainAsync).
+    /// </summary>
+    /// <param name="where">Where the defect is raised: the work's turn, or the set-up of a side-task opened again.</param>
+    [Theory]
+    [InlineData("work")]
+    [InlineData("again")]
+    public async Task ASideTasksDefectWhoseOwnerCannotBeGivenBack_RaisesTheDefectFirst_ThenWhatTheOwnerMet(string where)
+    {
+        var defect = new InvalidOperationException("the client broke");
+        var results = new ResultsUnwritten();
+        var interrupts = new SideTaskInterrupts();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.201", program: "2.1.201");
+        var (_, temp, service, stored, _) = await RepoAsync(owners: results, updates: where == "again" ? kit.Service(table: new PressingTable(interrupts, 1, beside: defect)) : null);
+        using var tree = temp;
+
+        if (where == "again")
+        {
+            Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "again"), Token)).ExitCode);
+        }
+
+        stored.Script = (_, _, _) => Task.FromException<AgentRunResult>(defect);
+        results.OwnerFailure = new IOException(Held);
+        var call = where == "again"
+            ? new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Resume: "again")
+            : new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "work");
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(() => service.RunAsync(call with { Interrupts = interrupts }, stop.Token).WaitAsync(TestBound.Hang, Token));
+
+        var kept = KnownCauses.EachKept(raised).ToList();
+        Assert.Equal<(bool, Exception, string)>((true, defect, Held), (KnownCauses.MeaningAmong(raised).Defect, kept[^2], Assert.IsType<IOException>(kept[^1]).Message));
+    }
+
+    /// <summary>
+    /// A one shot whose record cannot be written at any try - its log of turns another program holds - holds what each
+    /// keeping met in the order met and raises it together once its turn has ended: the work of it linear in its tries,
+    /// never each failure read beside all before it as it comes. It answers as its turn ended, the failure said once after
+    /// its words. Red where each keeping's failure is raised beside all before it as it comes (Working.OneShotAsync), or
+    /// where each try that begins a conversation reads the conversation's events again to make its continuation, never its
+    /// items read once as they came (ConversationFold, ConversationSoFar.Items).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseRecordCannotBeWrittenAtAnyTry_HoldsWhatEachKeepingMet_LinearInItsTries()
+    {
+        var clock = new TimerClock();
+        var results = new ResultsUnwritten { LogFailure = new IOException(Held) };
+        var (_, temp, service, stored, _) = await RepoAsync(clock, runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        CommandOutcome? outcome = null;
+
+        await LinearWork.HoldsAsync(
+            tries =>
+            {
+                var tried = 0;
+                stored.Script = (run, _, _) => Task.FromResult(++tried < tries
+                    ? new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: $"failure {tried}")
+                    : new AgentRunResult(AgentRunStatus.Completed, Model: run.Model));
+
+                return async () => outcome = await ClockDrive.UntilEndedAsync(
+                    clock,
+                    service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: $"tries-{tries}"), Token),
+                    SideTaskService.RetryFirstWait,
+                    mostSteps: tries * 1_000,
+                    Token);
+            },
+            20);
+
+        Assert.Equal((HarnessExit.FileFailed, $"side-task 'tries-60' answered on glm-5.4. Then, met beside it: {Held}"), (outcome!.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
+    /// A one shot whose record's own file cannot be written at any try once it has worked - another program holds it - while
+    /// its log of turns takes each line writes each turn to the log once, whatever every keeping's record met: the next
+    /// keeping appends after what the one before appended, never every unkept turn again, so the work is linear in its
+    /// tries. Its log holds each try once, in order, and it answers as its turn ended, the failure said once after its words.
+    /// Red where a keeping whose record failed leaves the log's place where the record last named it (Working.Kept), the
+    /// writer is not told where the log ends before the record is written (SideTaskStore.Write), or each try that begins a
+    /// conversation reads the conversation's events again to make its continuation (ConversationSoFar.Items).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseRecordFailsAtEveryTry_WritesEachTurnToItsLogOnce_LinearInItsTries()
+    {
+        var clock = new TimerClock();
+        var results = new ResultsUnwritten { RecordFailure = new IOException(Held) };
+        var (_, temp, service, stored, _) = await RepoAsync(clock, runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        CommandOutcome? outcome = null;
+
+        await LinearWork.HoldsAsync(
+            tries =>
+            {
+                var tried = 0;
+                stored.Script = (run, _, _) => Task.FromResult(++tried < tries
+                    ? new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: $"failure {tried}")
+                    : new AgentRunResult(AgentRunStatus.Completed, Model: run.Model));
+
+                return async () => outcome = await ClockDrive.UntilEndedAsync(
+                    clock,
+                    service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: $"unkept-{tries}"), Token),
+                    SideTaskService.RetryFirstWait,
+                    mostSteps: tries * 1_000,
+                    Token);
+            },
+            20);
+
+        Assert.Equal((HarnessExit.FileFailed, $"side-task 'unkept-60' answered on glm-5.4. Then, met beside it: {Held}"), (outcome!.ExitCode, outcome.Message));
+        Assert.Equal(
+            Enumerable.Range(1, 60),
+            File.ReadAllLines(LayoutOf(temp, "unkept-60").TurnsFile).Select(line => (int)JsonNode.Parse(line)!["number"]!));
+    }
+
+    /// <summary>
+    /// A one shot that answered whose owner cannot be given back as its work ends - a file another program holds - answers
+    /// as it would have, the failure said after its words in the failure's own code (16): its document saying that end, its
+    /// turns and tool calls kept, its records named and its record ended - never the failure in the answer's place. Red where
+    /// the way out of a side-task's work raises in place of its answer (SideTaskService.WorkAsync, Left), or its document
+    /// says the end it had before (SideTaskAnswer.Written).
+    /// </summary>
+    [Fact]
+    public async Task AOneShotWhoseOwnerCannotBeGivenBack_AnswersAsItWould_TheFailureSaidAfter()
+    {
+        var results = new ResultsUnwritten { OwnerFailure = new IOException(Held) };
+        var (harness, temp, service, stored, _) = await RepoAsync(owners: results);
+        using var tree = temp;
+        stored.Script = (run, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Completed, Model: run.Model) { Turns = 2, ToolCalls = 3 });
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unreleased", Json: true), Token);
+
+        var layout = LayoutOf(temp, "unreleased");
+        var said = $"side-task 'unreleased' answered on glm-5.4. Then, met beside it: {Held}";
+        Assert.Equal((HarnessExit.FileFailed, said), (outcome.ExitCode, outcome.Message));
+        Assert.Equal($"Records: {layout.Directory}", outcome.Details![^1]);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((said, HarnessExit.FileFailed, 2, 3), ((string?)document["summary"], (int)document["exitCode"]!, (int)document["turns"]!, (int)document["toolCalls"]!));
+        Assert.Equal(SideTaskStatus.Ended, RecordOf(harness, temp, layout.Directory)!.Status);
+        Assert.True(File.Exists(layout.OwnerFile), "the owner it could not give back stands");
+    }
+
+    /// <summary>
+    /// A defect a chat raises - its client's, as a turn runs, or its launch's, as the person leaves - goes on as itself, its
+    /// trace kept from where it was raised, for whoever says a defect to say where it came from - never a trace that begins
+    /// where the chat raised it again. Red where the chat raises again what it caught, a trace of its own
+    /// (Working.ChatAsync).
+    /// </summary>
+    /// <param name="launch">Whether the chat's launch held open raises as the person leaves; else its client raises as its turn runs.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADefectRaisedOutOfAChat_GoesOnAsItself_ItsTraceKeptFromWhereItWasRaised(bool launch)
+    {
+        const string Broke = "the client broke";
+        var (_, temp, service, stored, rendered) = await RepoAsync();
+        using var tree = temp;
+        var defect = new InvalidOperationException(Broke);
+        stored.Script = (_, _, _) => throw defect;
+        rendered.RefusesAsLeft = defect;
+        var typed = new Typed(["first"], until: launch ? "about: first" : null);
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.RunAsync(new SideTaskCall(temp.Path, Model: launch ? "claude-sonnet-5-6" : "glm-5.4", Name: "broke-chat", Chat: typed.Chat()), Token));
+
+        Assert.Same(defect, raised);
+        Assert.Contains(nameof(SideTaskServiceTests), raised.StackTrace, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A chat whose owner cannot be given back as it ends - a file another program holds - ends as it would have, its
+    /// summary first and the failure's words after it, in the failure's own code (16), its records named and its record
+    /// ended - never the failure in the chat's place. Red where the way out of a side-task's work raises in place of its
+    /// answer (SideTaskService.WorkAsync, Left).
+    /// </summary>
+    [Fact]
+    public async Task AChatWhoseOwnerCannotBeGivenBack_EndsAsItWould_TheFailureSaidAfter()
+    {
+        var results = new ResultsUnwritten { OwnerFailure = new IOException(Held) };
+        var (harness, temp, service, _, _) = await RepoAsync(owners: results);
+        using var tree = temp;
+        var typed = new Typed(["first"]);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "unreleased-chat", Chat: typed.Chat()), Token);
+
+        var directory = LayoutOf(temp, "unreleased-chat").Directory;
+        Assert.Equal((HarnessExit.FileFailed, $"side-task 'unreleased-chat' ended, 1 turn(s) in all. Then, met beside it: {Held}"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+        Assert.Equal(["the answer"], typed.Said);
+        Assert.Equal((SideTaskStatus.Ended, 1), (RecordOf(harness, temp, directory)!.Status, RecordOf(harness, temp, directory)!.Turns.Count));
+    }
+
+    /// <summary>
+    /// A side-task opened again whose set-up is refused - a model no provider serves - and whose owner cannot be given back
+    /// ends in the refusal's own code (12), the failure said after its words, its document saying that end and its records
+    /// named - never the failure in the refusal's place. Red where opening a side-task again gives its owner back in place of
+    /// what it answered (SideTaskService.AgainAsync, Left).
+    /// </summary>
+    [Fact]
+    public async Task ASideTaskOpenedAgainWhoseSetUpIsRefused_AndWhoseOwnerCannotBeGivenBack_SaysTheRefusalFirst()
+    {
+        var results = new ResultsUnwritten();
+        var (_, temp, service, _, _) = await RepoAsync(owners: results);
+        using var tree = temp;
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "again"), Token)).ExitCode);
+        results.OwnerFailure = new IOException(Held);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "no-such-model", Resume: "again", Json: true), Token);
+
+        var said = $"the side-task names model 'no-such-model', which no provider of the configuration serves; list-agent-providers lists them. Then, met beside it: {Held}";
+        Assert.Equal((HarnessExit.ConfigInvalid, said), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {LayoutOf(temp, "again").Directory}"], outcome.Details ?? []);
+
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+        Assert.Equal((said, HarnessExit.ConfigInvalid), ((string?)document["summary"], (int)document["exitCode"]!));
+    }
+
+    /// <summary>
+    /// A chat on an API client whose record cannot be written says so in a line of the chat as each turn is kept, the turn's
+    /// answer still said and the chat open to the person leaving; as it ends, the record's failure is said beside the chat's
+    /// own ending, never in its place: the chat's summary first, the failure's words after it, in the failure's code (16),
+    /// its records named. Red where the per-try keep raises in the turn's place (TriedAsync), or the chat's last keep
+    /// replaces its ending (ChatAsync, Working.LeftAsync).
+    /// </summary>
+    [Fact]
+    public async Task AChatWhoseRecordCannotBeWritten_SaysItAsItGoes_AndBesideItsEnding()
+    {
+        var unkept = $"the side-task's record could not be written: {Held}";
+        var results = new ResultsUnwritten { RecordFailure = new IOException(Held) };
+        var (harness, temp, service, _, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        var typed = new Typed(["first"], until: unkept);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "unkept-chat", Chat: typed.Chat()), Token);
+
+        var directory = LayoutOf(temp, "unkept-chat").Directory;
+        Assert.Equal((HarnessExit.FileFailed, $"side-task 'unkept-chat' ended, 1 turn(s) in all. Then, met beside it: {Held}"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+        Assert.Equal(["the answer", unkept], typed.Said);
+        Assert.Equal((SideTaskStatus.Open, 0), (RecordOf(harness, temp, directory)!.Status, RecordOf(harness, temp, directory)!.Turns.Count));
+    }
+
+    /// <summary>
+    /// A chat the person leaves as the result of its launch held open cannot be written says it once, in a line of the chat,
+    /// in the failure's own words, and ends 0 as every chat the person left does, its record ended with the launch's turn.
+    /// Where its own record cannot be written either, each keeping of it says so in a line of the chat - the turn's as it
+    /// ends, and the launch's - and the chat goes on to the person leaving; the record's last keeping, as the chat ends, is
+    /// said beside the chat's own ending, in the failure's own words and code (16), its records named. Red where a file
+    /// failure passes the launch's end (EndAsync), a record that cannot be kept ends the chat as a turn or a launch ends
+    /// (KeptGoingOn), or the chat's last keep replaces its ending (Working.LeftAsync).
+    /// </summary>
+    /// <param name="records">Whether the side-task's own record cannot be written either.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeavingAChatWhoseLaunchsResultCannotBeWritten_SaysItInTheChat_AndEndsItsRecord(bool records)
+    {
+        const string Full = "There is not enough space on the disk.";
+        var unkept = $"the side-task's record could not be written: {Held}";
+        var results = new ResultsUnwritten { Failure = new IOException(Full), RecordFailure = records ? new IOException(Held) : null };
+        var (harness, temp, service, _, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        var typed = new Typed(["first"], until: records ? unkept : "about: first");
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "unwritten-chat", Chat: typed.Chat()), Token);
+
+        var directory = LayoutOf(temp, "unwritten-chat").Directory;
+        var record = RecordOf(harness, temp, directory)!;
+
+        if (records)
+        {
+            Assert.Equal((HarnessExit.FileFailed, $"side-task 'unwritten-chat' ended, 1 turn(s) in all. Then, met beside it: {Held}"), (outcome.ExitCode, outcome.Message));
+            Assert.Equal([$"Records: {directory}"], outcome.Details ?? []);
+            Assert.Equal(["about: first", unkept, $"the launch was refused: {Full}", unkept], typed.Said);
+            Assert.Equal((SideTaskStatus.Open, 0), (record.Status, record.Turns.Count));
+            return;
+        }
+
+        Assert.Equal((HarnessExit.Success, "side-task 'unwritten-chat' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["about: first", $"the launch was refused: {Full}"], typed.Said);
+        Assert.Equal((SideTaskStatus.Ended, 1), (record.Status, record.Turns.Count));
+    }
+
+    /// <summary>
+    /// A chat whose run's result cannot be written - a full disk - says it in a line of the chat, in the failure's own words,
+    /// and stays open to the person leaving, ending 0 as every chat the person left does, its record ended with the turn:
+    /// on an API client as the turn's refusal, the turn ending; on Claude Code as its launch's, the launch held open ending
+    /// as the person leaves. Never a defect of this tool's, never the chat's end. Red where a chat's turn lets a file failure
+    /// through (SideTaskWorking.ChatTurnAsync), or a launch's end does (EndAsync).
+    /// </summary>
+    /// <param name="api">Whether the chat runs on an API client; else on Claude Code.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AChatWhoseResultCannotBeWritten_SaysItInTheChat_AndStaysOpen(bool api)
+    {
+        const string Full = "There is not enough space on the disk.";
+        var results = new ResultsUnwritten { Failure = new IOException(Full) };
+        var (harness, temp, service, _, _) = await RepoAsync(runnerFiles: results, serviceFiles: results);
+        using var tree = temp;
+        string[] said = api ? ["the answer", $"the turn was refused: {Full}"] : ["about: first", $"the launch was refused: {Full}"];
+        var typed = new Typed(["first"], until: api ? said[^1] : said[0]);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: api ? "glm-5.4" : "claude-sonnet-5-6", Name: "unwritten-turn", Chat: typed.Chat()), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'unwritten-turn' ended, 1 turn(s) in all"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(said, typed.Said);
+
+        var record = RecordOf(harness, temp, LayoutOf(temp, "unwritten-turn").Directory)!;
+        Assert.Equal((SideTaskStatus.Ended, 1), (record.Status, record.Turns.Count));
+    }
+
+    /// <summary>A file system whose writes of a side-task's owner file meet <see cref="Failure"/>, where it is set.</summary>
+    private sealed class OwnersUnwritten() : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        /// <summary>What a write of an owner file meets; null where it is written.</summary>
+        public Exception? Failure { get; set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Failure is { } failure && path.EndsWith(SideTaskLayout.OwnerSuffix, StringComparison.Ordinal))
+            {
+                throw failure;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A side-task whose owner file cannot be written is not claimed, its records as they were: a new one whose name the file
+    /// system refuses is refused (13) with the advice of another name; for every other failure, and for a side-task opened
+    /// again, whose name is not asked anew, the claim is refused in the one wording of it, in the failure's own code - never
+    /// with advice to take another name, which the same failure would meet.
+    /// </summary>
+    /// <param name="again">Whether the side-task is opened again; else it is new.</param>
+    /// <param name="name">Whether the file system refuses the name; else the disk is full.</param>
+    /// <param name="json">Whether the command answers with its document.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task AnOwnerThatCannotBeWritten_IsRefusedInTheFailuresCode_AnotherNameAdvisedWhereTheNameIsRefusedAlone(bool again, bool name, bool json)
+    {
+        var owners = new OwnersUnwritten();
+        var (harness, temp, service, stored, _) = await RepoAsync(owners: owners);
+        using var tree = temp;
+        var layout = LayoutOf(temp, "unwritten");
+
+        if (again)
+        {
+            Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "open me", Model: "glm-5.4", Name: "unwritten"), Token)).ExitCode);
+        }
+
+        var ran = stored.Runs.Count;
+        var why = name ? "The specified file name is too long." : "There is not enough space on the disk.";
+        owners.Failure = name ? new PathTooLongException(why) : new IOException(why);
+
+        var outcome = await service.RunAsync(
+            again
+                ? new SideTaskCall(temp.Path, Prompt: "again", Resume: "unwritten", Json: json)
+                : new SideTaskCall(temp.Path, Prompt: "open me", Model: "glm-5.4", Name: "unwritten", Json: json),
+            Token);
+
+        Assert.Equal(
+            name && !again
+                ? (HarnessExit.Refused, $"side-task 'unwritten' cannot keep its records on this machine: its owner file '{layout.OwnerFile}' could not be written ({why.TrimEnd('.')}); --name gives it another name. Nothing was changed.")
+                : (HarnessExit.FileFailed,
+                    $"side-task 'unwritten' was not claimed: its owner '{layout.OwnerFile}' could not be written, and every claim of side-task 'unwritten' is refused while it cannot be - once it can be, side-task 'unwritten' can be claimed again: {why}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([again ? $"Records: {layout.Directory}" : SideTaskService.NoRecords], outcome.Details ?? []);
+        Assert.Equal((ran, false, again), (stored.Runs.Count, File.Exists(layout.OwnerFile), Directory.Exists(layout.Directory)));
+
+        if (again && json)
+        {
+            // The document of a side-task opened again names it and its records; a new one's command answers in its stopped shape.
+            var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+            Assert.Equal((outcome.Message, "unwritten", layout.Directory), ((string?)document["summary"], (string?)document["task"], (string?)document["records"]));
+        }
+        else
+        {
+            Assert.Empty(outcome.Data);
+        }
+
+        // Once it can be written, the same name is claimed: nothing the refusal left stands in its way.
+        owners.Failure = null;
+        var claimed = await service.RunAsync(
+            again
+                ? new SideTaskCall(temp.Path, Prompt: "again", Resume: "unwritten")
+                : new SideTaskCall(temp.Path, Prompt: "open me", Model: "glm-5.4", Name: "unwritten"),
+            Token);
+
+        Assert.Equal(HarnessExit.Success, claimed.ExitCode);
+        Assert.Equal("unwritten", RecordOf(harness, temp, layout.Directory)!.Name);
     }
 
     /// <summary>An owner recorded for a side-task whose process has gone is reclaimed, said so, and the side-task opens again.</summary>
@@ -3358,6 +7107,25 @@ public sealed class SideTaskServiceTests
 
         // No document of the side-task's: the command answers in its stopped shape, naming no records of its own.
         Assert.Empty(json.Data);
+    }
+
+    /// <summary>
+    /// A new side-task whose claim is refused - its name taken - lets go of the isolation its set-up made for the Claude Code
+    /// it would start, once, as every refused way out of the command does: never an isolation's place left behind by a command that changed nothing. Red
+    /// where the claim's refusal answers without it (SideTaskService.NewAsync).
+    /// </summary>
+    [Fact]
+    public async Task ANewSideTaskWhoseClaimIsRefused_LetsGoOfTheIsolationItsSetUpMade()
+    {
+        var released = 0;
+        var (_, temp, service, _, _) = await RepoAsync(isolation: new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = IsolationProfile.Nothing, Release = () => released++ }));
+        using var tree = temp;
+
+        var first = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "one", Model: "claude-sonnet-5-6", Name: "mine"), Token);
+        var made = released;
+        var second = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "two", Model: "claude-sonnet-5-6", Name: "mine"), Token);
+
+        Assert.Equal((HarnessExit.Success, HarnessExit.Refused, 1), (first.ExitCode, second.ExitCode, released - made));
     }
 
     /// <summary>A name that begins with what no name begins with, or holds what none holds, is refused by the rule it breaks.</summary>
@@ -3479,6 +7247,28 @@ public sealed class SideTaskServiceTests
         Assert.Equal(["glm-5.4", "glm-5.4", "glm-5.4"], three.PerModel.Select(part => part.Model));
         Assert.Same(two, AgentUsageReport.Sum(two, null));
         Assert.Null(AgentUsageReport.Sum(null, null));
+    }
+
+    /// <summary>
+    /// Two parts of a run whose costs, each within what a run's usage keeps a cost in, sum past it - a decimal's range - are
+    /// refused as they are summed by the one fold of usage over parts, code 12, naming the models that served them, never a
+    /// defect of a sum that overflows: the counted cost and the reported one alike. Red where either sum is added as it is
+    /// (AgentPrices.Plus in AgentCost.Sum).
+    /// </summary>
+    /// <param name="reported">Whether the parts' cost is the one their client reported, not the one this tool counted.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TwoPartsWhoseCostsSumPastWhatADecimalHolds_AreRefusedNamingTheirModels(bool reported)
+    {
+        static AgentUsageReport Part(string model, AgentCost cost) => new(new AgentUsage(10, 5, 0, 0, 0, 0), [new AgentModelUsage(model, new AgentUsage(10, 5, 0, 0, 0, 0))], cost);
+        var cost = reported ? new AgentCost(Reported: 5e28m) : new AgentCost(Counted: 5e28m);
+
+        var refused = Assert.Throws<HarnessException>(() => AgentUsageReport.Sum(Part("glm-5.4", cost), Part("glm-5.5", cost)));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, "what the parts of a run cost together is past the largest number a cost is counted in, at the prices of model 'glm-5.4', model 'glm-5.5'; nothing of it was charged: give the model prices a cost can be counted at"),
+            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>The listing: each side-task newest first, with its model, turns and whether it is open now.</summary>

@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -39,9 +40,9 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
     /// <summary>
     /// Every file a unit's lines name is the unit's, each once, by its path from where the tests start however the list wrote
     /// it, and a test the graph places in one of them - by its path from the tree's root, which may begin above where the
-    /// tests start - is held by each such unit and no other; a file no line names, by none, which is a doubt: its leg runs
-    /// whole. A list that leaves any test's file unnamed gives no unit a file - that test may be of any, and its unit hold a
-    /// test of a file only another's lines name - so it holds none. A form's unit keeps no one file of its own, so a shard
+    /// tests start - is held by each such unit and no other; a file no line names, by none. A
+    /// unit a line of which names no file is given none - that test may be of any - so it is told to hold none and may hold
+    /// any, and the others are told by theirs. A form's unit keeps no one file of its own, so a shard
     /// of it is held to its tests as before.
     /// </summary>
     [Fact]
@@ -60,10 +61,14 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
         Assert.Equal(["Order"], _strategy.Holding(listing, GraphTests.In("app/tests/order.py")).Select(unit => unit.Name));
         Assert.Empty(_strategy.Holding(listing, GraphTests.In("tests/other.py")));
 
-        var unnamed = await _strategy.ListAsync(Tests(Printing("Cart\tadds\ttests/cart.py\nOther\tholds\nOrder\tkeeps\ttests/order.py\n")), TestContext.Current.CancellationToken);
+        var unnamed = await _strategy.ListAsync(Tests(Printing("Cart\tadds\ttests/cart.py\nOther\tholds\nOther\tkept\ttests/cart.py\nOrder\tkeeps\ttests/order.py\n")), TestContext.Current.CancellationToken);
 
-        Assert.All(unnamed.Units, unit => Assert.Empty(unit.Sources));
-        Assert.Empty(_strategy.Holding(unnamed, GraphTests.In("tests/cart.py")));
+        var reached = GraphTests.In("tests/cart.py");
+
+        Assert.Equal([1, 0, 1], unnamed.Units.Select(unit => unit.Sources.Count));
+        Assert.Equal(["Cart"], _strategy.Holding(unnamed, reached).Select(unit => unit.Name));
+        Assert.Equal([("Other", "the listing does not name the file of each test of theirs, which would tell it")], _strategy.MayHold(unnamed, new UntoldAsk([reached], [], [])).Select(one => (one.Unit.Name, one.Why)));
+        Assert.Empty(_strategy.MayHold(listing, new UntoldAsk([reached], [reached], [])));
     }
 
     /// <summary>A list of no test is one: that its command chooses none is for whoever deals them to say.</summary>
@@ -157,7 +162,7 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
 
         return tests with
         {
-            Command = tests.Command with { Environment = new Dictionary<string, string> { ["OWN"] = "the leg's" } },
+            Command = tests.Command with { Environment = new EnvironmentVariables { ["OWN"] = "the leg's" } },
             Invocation = tests.Invocation with
             {
                 Shard = new ShardForm
@@ -165,7 +170,7 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
                     List = ["--list", "{{name}}"],
                     Run = ["--only={units}", "{shard} of {shards}", "{{none}}"],
                     Report = ["--report={resultsDir}"],
-                    Env = new Dictionary<string, string>
+                    Env = new EnvironmentVariables
                     {
                         ["OWN"] = "the form's",
                         ["CHOSEN"] = "{shard}:{units}",

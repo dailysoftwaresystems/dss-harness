@@ -152,7 +152,7 @@ public sealed record LegGuardReport(InputComparison? Inputs, ContentionReport? C
         var chosen = ReachedVerdict.WorstOf(candidates);
 
         // The list the chosen detail stands for goes with it, whole, for the leg's line to keep.
-        return ReachedVerdict.OrPoisoned(chosen.Verdict, leg, chosen.Detail) with { Named = chosen.Named };
+        return ReachedVerdict.OrPoisoned(chosen.Verdict, leg, chosen.Detail) with { Named = chosen.Named, Lacks = chosen.Lacks };
     }
 }
 

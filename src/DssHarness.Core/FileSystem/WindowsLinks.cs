@@ -1,10 +1,10 @@
 using System.Buffers;
 using System.Buffers.Binary;
-using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -51,20 +51,22 @@ internal static class WindowsLinks
     /// <summary>What the link at <paramref name="path"/> says it leads to; null where no link is there.</summary>
     /// <param name="path">A fully qualified path.</param>
     /// <exception cref="IOException">The link could not be read.</exception>
-    /// <exception cref="UnauthorizedAccessException">This process may not look there, so whether one is cannot be told.</exception>
+    /// <exception cref="UnauthorizedAccessException">
+    /// This process may not look there, so whether one is cannot be told, or may not read the link that is there.
+    /// </exception>
     [SupportedOSPlatform("windows")]
     public static LinkTarget? TargetOf(string path)
     {
         using var handle = Win32Files.Open(path, access: 0, Win32Files.BackupSemantics);
 
-        return handle.IsInvalid ? Unread(path, Marshal.GetLastPInvokeError()) : TargetOf(handle, path);
+        return handle.IsInvalid ? Unread(path, Marshal.GetLastPInvokeError(), File.GetAttributes) : TargetOf(handle, path);
     }
 
     /// <summary>What the link that <paramref name="handle"/> holds says it leads to; null where that is no link.</summary>
     /// <param name="handle">A handle of the entry itself, opened as no link is followed.</param>
     /// <param name="path">The entry, as a refusal says it, and where what Windows lists of it is read.</param>
     /// <exception cref="IOException">The link could not be read.</exception>
-    /// <exception cref="UnauthorizedAccessException">This process may not read it, so whether it is one cannot be told.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read the link, or may not look whether it is one.</exception>
     [SupportedOSPlatform("windows")]
     public static LinkTarget? TargetOf(SafeFileHandle handle, string path)
     {
@@ -74,7 +76,7 @@ internal static class WindowsLinks
         {
             var error = Win32Files.ReadReparsePoint(handle, data, out var length);
 
-            return error == 0 ? Parse(data.AsSpan(0, length), path) : Unread(path, error);
+            return error == 0 ? Parse(data.AsSpan(0, length), WalkedPath.Whole(path)) : Unread(path, error, File.GetAttributes);
         }
         finally
         {
@@ -82,22 +84,71 @@ internal static class WindowsLinks
         }
     }
 
-    /// <summary>Whether a link is at <paramref name="path"/>: one that cannot be read is one.</summary>
+    /// <summary>
+    /// Whether a link is at <paramref name="path"/>: one that cannot be read is one, whatever keeps it from being read - a
+    /// failure, the system's abort of the call, a denial of its data - and none is told where this process may not look at
+    /// the entry either.
+    /// </summary>
     /// <param name="path">A fully qualified path.</param>
     [SupportedOSPlatform("windows")]
-    public static bool IsLink(string path)
+    public static bool IsLink(string path) => IsLink(path, TargetOf, File.GetAttributes);
+
+    /// <summary>
+    /// <see cref="IsLink(string)"/>, the link read by <paramref name="targetOf"/> and the entry looked at by
+    /// <paramref name="attributesOf"/>: a link this process may not read is one all the same, as the look at it says
+    /// (<see cref="Stands"/>) - a walk that took it for none would follow it - and only where this process may not look
+    /// either is none told.
+    /// </summary>
+    /// <param name="path">A fully qualified path.</param>
+    /// <param name="targetOf">What the link at a path says it leads to (<see cref="TargetOf(string)"/>).</param>
+    /// <param name="attributesOf">What the system says of the entry at a path.</param>
+    internal static bool IsLink(string path, Func<string, LinkTarget?> targetOf, Func<string, FileAttributes> attributesOf)
     {
+        ArgumentNullException.ThrowIfNull(targetOf);
+        ArgumentNullException.ThrowIfNull(attributesOf);
+
         try
         {
-            return TargetOf(path) is not null;
+            return targetOf(path) is not null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Denied, its data or the look itself: the look again says which.
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return true;
+        }
+
+        try
+        {
+            return Stands(path, attributesOf);
         }
         catch (UnauthorizedAccessException)
         {
             return false;
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether the look at <paramref name="path"/> says a link of any kind is there: none where nothing is there; any other
+    /// failure of the look is no answer, and passes.
+    /// </summary>
+    /// <param name="path">The entry looked at.</param>
+    /// <param name="attributesOf">What the system says of the entry at a path.</param>
+    private static bool Stands(string path, Func<string, FileAttributes> attributesOf)
+    {
+        try
+        {
+            return (attributesOf(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
         }
     }
 
@@ -117,28 +168,30 @@ internal static class WindowsLinks
     /// (<see cref="SpeltPath.TakesForAnother(string, string)"/>, the one rule of such a name) - a dot or a space at its end,
     /// a device's name where it does so - as the walks here ask for what a link says by a path, and the system follows the
     /// link by what it says. It is told where the walks make that whole: what a link says from
-    /// where it is from the directory of <paramref name="path"/>, which each walk gives as it spells the link, the directory
-    /// it makes what the link says whole from - below a volume reached by its number, the name the system gives that volume,
-    /// never the number the walk by handles holds it by, by which Windows takes nothing off a name - and a drive's or a
-    /// share's path from its root; never from where this process is.
+    /// where it is from the root of <paramref name="path"/> as each walk spells the link - below a volume reached by its
+    /// number, the root of the name the system gives that volume, never the number the walk by handles holds it by, by which
+    /// Windows takes nothing off a name - as the walks take its <c>..</c> off the link's directory by its names, never past
+    /// that root (<see cref="PlatformPaths.WindowsLinkSays"/>), so the names it says and the kind of root they are below
+    /// alone decide, and nothing of the directory's own names is read; and a drive's or a share's path from its root; never
+    /// from where this process is.
     /// </remarks>
     /// <param name="data">What is kept on the entry.</param>
     /// <param name="path">
-    /// The entry, whole, as a refusal says it and as the caller spells it: what it says from where it is is told from its
-    /// directory.
+    /// The entry, whole, as a walk made it (<see cref="WalkedPath"/>) and as a refusal says it - its text made only where a
+    /// fault names it: what it says from where it is is told from its root, read off the start the walk made it from.
     /// </param>
     /// <exception cref="IOException">It is cut short, or says what can be no path.</exception>
-    /// <exception cref="ArgumentException">On Windows, the entry's directory is no whole path.</exception>
-    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, string path) => Parse(data, path, SpeltPath.TakesForAnother);
+    /// <exception cref="ArgumentException">On Windows, the entry's root is no whole path.</exception>
+    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, WalkedPath path) => Parse(data, path, SpeltPath.TakesForAnother);
 
     /// <summary>
-    /// <see cref="Parse(ReadOnlySpan{byte}, string)"/>, the names a link says judged by <paramref name="takenForAnother"/>.
+    /// <see cref="Parse(ReadOnlySpan{byte}, WalkedPath)"/>, the names a link says judged by <paramref name="takenForAnother"/>.
     /// </summary>
     /// <param name="data">What is kept on the entry.</param>
     /// <param name="path">The entry, whole, as a refusal says it.</param>
     /// <param name="takenForAnother">The rule of a name taken for another, asked of names from a whole directory.</param>
     /// <exception cref="IOException">It is cut short, or says what can be no path.</exception>
-    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, string path, Func<string, string, bool> takenForAnother)
+    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, WalkedPath path, Func<string, string, bool> takenForAnother)
     {
         if (data.Length < sizeof(uint))
         {
@@ -177,37 +230,27 @@ internal static class WindowsLinks
 
         // A junction says a whole path too, as a symbolic link with a whole target does: the tag alone tells them apart, and is read here alone.
         return tag == SymbolicLinkTag && (BinaryPrimitives.ReadUInt32LittleEndian(data[16..]) & RelativeFlag) != 0
-            ? new LinkTarget(said, said.Length > 0 && !PlatformPaths.IsWindowsAbsolute(said) && Path.GetDirectoryName(path) is { } directory && AreNames(said, directory, takenForAnother)
+            ? new LinkTarget(said, said.Length > 0 && !PlatformPaths.IsWindowsAbsolute(said) && PlatformPaths.Root(path.Top.Text) is { } root && AreNames(said, root, takenForAnother)
                 ? LinkTargetKind.Relative
                 : LinkTargetKind.NoPlace)
             : Whole(said, takenForAnother) with { Junction = tag == MountPointTag };
     }
 
     /// <summary>
-    /// What is at <paramref name="path"/>, whose data could not be read: null where that is no link, or nothing is there.
+    /// What is at <paramref name="path"/>, whose data could not be read: null where that is no link, or nothing is there;
+    /// else what the one reading of a failed Windows file call raises of <paramref name="error"/>
+    /// (<see cref="Win32Files.Failed"/>) - a <see cref="PathTooLongException"/> where the system would not look it up at
+    /// once, as <see cref="LinkPaths.TargetOf"/> promises, never taken for no link.
     /// </summary>
+    /// <param name="path">The entry whose data could not be read.</param>
+    /// <param name="error">The system's error, as Windows gave it.</param>
+    /// <param name="attributesOf">What the system says of the entry at a path, looked up again: the runtime's own look.</param>
     [SupportedOSPlatform("windows")]
-    private static LinkTarget? Unread(string path, int error)
+    internal static LinkTarget? Unread(string path, int error, Func<string, FileAttributes> attributesOf)
     {
-        if (None.Contains(error))
-        {
-            return null;
-        }
+        ArgumentNullException.ThrowIfNull(attributesOf);
 
-        try
-        {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
-            {
-                return null;
-            }
-        }
-        catch (IOException)
-        {
-            // Nothing that can be reached is there.
-            return null;
-        }
-
-        throw new IOException($"The link at '{path}' could not be read: {new Win32Exception(error).Message}");
+        return None.Contains(error) || !Stands(path, attributesOf) ? null : throw Win32Files.Failed(error, path, CancellationToken.None);
     }
 
     /// <summary>What a whole path, in Windows' own form, leads to: each name it says judged by <paramref name="takenForAnother"/>.</summary>
@@ -236,7 +279,7 @@ internal static class WindowsLinks
     /// none is a drive's or a stream of a file, and the system takes none for another (<paramref name="takenForAnother"/>).
     /// </summary>
     /// <param name="names">What a link says below a directory.</param>
-    /// <param name="directory">The directory it says them from, whole, as the walks make them whole from it.</param>
+    /// <param name="directory">The directory it says them from, whole - for what a link says from where it is, the root of its own.</param>
     /// <param name="takenForAnother">The rule of a name taken for another.</param>
     private static bool AreNames(string names, string directory, Func<string, string, bool> takenForAnother)
         => !names.Contains(':', StringComparison.Ordinal) && !takenForAnother(names, directory);

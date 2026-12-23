@@ -93,7 +93,7 @@ public static class ArmSelection
 
                 scopes[arm.Id] = new HashSet<string>(legs.Select(leg => leg.Name), StringComparer.OrdinalIgnoreCase);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 problems.Add(ex.Message);
             }

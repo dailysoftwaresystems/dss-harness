@@ -1,3 +1,5 @@
+using DssHarness.Core.Processes;
+
 namespace DssHarness.Core.Git;
 
 /// <summary>
@@ -20,47 +22,25 @@ internal static class GitTransport
     public static string Allowed { get; } = string.Join(':', Safe);
 
     /// <summary>
-    /// The transport git reaches <paramref name="address"/> by: the name before a <c>::</c> where the address starts with
-    /// one of URL-scheme characters (a letter or digit, then letters, digits, <c>+</c>, <c>-</c> and <c>.</c>) - a helper
-    /// git runs as <c>git-remote-&lt;name&gt;</c>, <c>ext</c> and <c>fd</c> among them; else the scheme before a <c>://</c>,
-    /// <c>ssh</c> for each spelling git reads as ssh; else <c>ssh</c> for git's scp-like form
-    /// (<see cref="GitSsh.IsSshAddress"/>); else <c>file</c>, a path on this machine.
+    /// The transport git reaches <paramref name="address"/> by, by the one reading of a git address
+    /// (<see cref="HostedOperands.GitAddressOf"/>, <see cref="GitAddress.Transport"/>): the name before a <c>::</c> where
+    /// the address starts with one of URL-scheme characters - a helper git runs as <c>git-remote-&lt;name&gt;</c>,
+    /// <c>ext</c> and <c>fd</c> among them; else the scheme before a <c>://</c>, <c>ssh</c> for each spelling git reads as
+    /// ssh; else <c>ssh</c> for git's scp-like form; else <c>file</c>, a path on the machine git runs on.
     /// </summary>
     /// <param name="address">The address, as a configuration holds it.</param>
-    public static string Of(string address)
-    {
-        ArgumentNullException.ThrowIfNull(address);
-
-        var at = 0;
-
-        while (at < address.Length && (char.IsAsciiLetterOrDigit(address[at]) || (at > 0 && address[at] is '+' or '-' or '.')))
-        {
-            at++;
-        }
-
-        if (at > 0 && address.AsSpan(at).StartsWith("::", StringComparison.Ordinal))
-        {
-            return address[..at];
-        }
-
-        if (at > 0 && address.AsSpan(at).StartsWith("://", StringComparison.Ordinal))
-        {
-            var scheme = address[..at];
-
-            return scheme is "ssh" or "git+ssh" or "ssh+git" ? "ssh" : scheme;
-        }
-
-        return GitSsh.IsSshAddress(address) ? "ssh" : "file";
-    }
+    /// <param name="windows">Whether git runs on Windows, where an address that starts with a drive's name is a path (<see cref="HostedOperands.GitAddressOf"/>).</param>
+    public static string Of(string address, bool windows) => HostedOperands.GitAddressOf(address, windows).Transport;
 
     /// <summary>
     /// Why git may not be given <paramref name="address"/> from a configuration the work wrote; null where it may: where its
     /// transport (<see cref="Of"/>) is one of <see cref="Safe"/>.
     /// </summary>
     /// <param name="address">The address, as a configuration holds it.</param>
-    public static string? Refused(string address)
+    /// <param name="windows">Whether git runs on Windows, where an address that starts with a drive's name is a path (<see cref="HostedOperands.GitAddressOf"/>).</param>
+    public static string? Refused(string address, bool windows)
     {
-        var transport = Of(address);
+        var transport = Of(address, windows);
 
         if (Safe.Contains(transport, StringComparer.Ordinal))
         {

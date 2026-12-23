@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Codebase.NodeLookup;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Codebase.Languages;
@@ -45,7 +46,23 @@ public sealed class VueExtractor : ICodeGraphExtractor
     public string Language => "vue";
 
     /// <inheritdoc/>
-    public int Version => 7;
+    /// <remarks>
+    /// Its own reading's (<see cref="OwnVersion"/>), JavaScript's and TypeScript's, whose reading reads its scripts and its
+    /// template's code in the language each is written in (<see cref="JavaScriptExtractor.Current"/>,
+    /// <see cref="TypeScriptExtractor.Current"/>), and CSS's, whose reading reads its style blocks
+    /// (<see cref="CssExtractor.Current"/>) - each carried in its extracts - held as <see cref="ReadingVersions"/> holds them:
+    /// a raise of any raises it.
+    /// </remarks>
+    public int Version => ReadingVersions.Holding(OwnVersion, JavaScriptExtractor.Current, TypeScriptExtractor.Current, CssExtractor.Current);
+
+    /// <summary>The version of its own reading of a component (<see cref="Version"/>).</summary>
+    internal const int OwnVersion = 7;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> SharesNamesWith { get; } = ["javascript", "typescript", "html"];
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> RootTypes { get; } = ["Object"];
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".vue");
@@ -75,6 +92,16 @@ public sealed class VueExtractor : ICodeGraphExtractor
     {
         Holds = "AngleSharp's text source, which keeps every character the tokenizer decodes - its HTML tokenizer reads a source of its buffered kind alone (a TextSource over a stream), and the source that lets go of what it read is offered to its parser alone, which builds a document rather than the tokens this reader matches - so reading a file holds its markup's text once, in pieces, never as one string",
     };
+
+    /// <inheritdoc/>
+    public bool NamesByPath => true;
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Markup(input.Text, JsTokens.Embedded);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
@@ -139,7 +166,7 @@ public sealed class VueExtractor : ICodeGraphExtractor
 
                 if (MarkupTemplates.Read(markup, MarkupDialect.Vue, component.Id, references, template) is { Count: > 0 } regions)
                 {
-                    embedded.Add(MarkupTemplates.Members(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, regions, typescript), MarkupDialect.Vue));
+                    embedded.Add(MarkupTemplates.Members(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, regions, typescript, page: false), MarkupDialect.Vue));
                 }
             }
         }
@@ -190,7 +217,7 @@ public sealed class VueExtractor : ICodeGraphExtractor
     /// <summary>
     /// Adds the file the address <paramref name="written"/> on <paramref name="line"/> names, as Vue's compiler imports it:
     /// what follows a <c>~</c>, and what an <c>@</c> begins, as a script's specifier is - by an alias, whose <c>~</c> may
-    /// be a part of it, or a package - and any other as a page's is, from the file's folder or from a root only its server
+    /// be a part of it, which the project's path mappings give (<see cref="CodeImportForms.Mapped"/>), or a package - and any other as a page's is, from the file's folder or from a root only its server
     /// knows. Nothing where it names no file of the tree.
     /// </summary>
     /// <param name="links">Where it is added.</param>
@@ -210,13 +237,33 @@ public sealed class VueExtractor : ICodeGraphExtractor
             return;
         }
 
-        ExtractImport Import(string target) => new(CodeImportForms.Address, target, line);
+        // As it is written, then past its ~: by the project's mappings, by a package's directory, and last by what the package exports.
+        var past = address.Names.TrimStart('~', '/');
+        var first = true;
 
-        links.Import(apart ? FileLinks.Apart(Import(address.Names)) : Import(address.Names));
-
-        if (address.Names.TrimStart('~', '/') is var past && !string.IsNullOrWhiteSpace(past) && past != address.Names)
+        foreach (var name in past == address.Names ? [address.Names] : (string[])[address.Names, past])
         {
-            links.Import((apart ? FileLinks.Apart(Import(past)) : Import(past)) with { Fallback = true });
+            if (JsReading.MayBeMapped(name))
+            {
+                Import(CodeImportForms.Mapped, name);
+            }
+
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                Import(CodeImportForms.Address, name);
+            }
+        }
+
+        if (NodePaths.Exported(NodePaths.ExportsLookup, past) is { } exported)
+        {
+            Import(CodeImportForms.Address, exported);
+        }
+
+        void Import(string form, string target)
+        {
+            var import = new ExtractImport(form, target, line) { Fallback = !first };
+            links.Import(apart ? FileLinks.Apart(import) : import);
+            first = false;
         }
     }
 

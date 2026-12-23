@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
@@ -122,7 +123,7 @@ internal sealed class NinjaRebuildGraph(
             // as the check that did not run, never as the build failing, and never as a pass.
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"'ninja -t deps' could not be started for '{buildDirectory}': {ex.Message}",
+                $"'ninja -t deps' could not be started for '{buildDirectory}': {ReportText.Sentence(ex.Message)}",
                 ex);
         }
 
@@ -134,7 +135,7 @@ internal sealed class NinjaRebuildGraph(
                 $"'ninja -t deps' failed for '{buildDirectory}' (exit {result.ExitCode}).");
         }
 
-        var records = ReadRecords(result.StandardOutput.Split('\n'));
+        var records = ReadRecords(LineSplitter.LinesOf(result.StandardOutput));
 
         if (records.Count == 0 && !empty)
         {
@@ -821,14 +822,14 @@ internal sealed class NinjaRebuildGraph(
         {
             var directory = Path.GetDirectoryName(file) ?? string.Empty;
 
-            headers = fileSystem.FileExists(file)
+            headers = fileSystem.IsFileOrUnlooked(file)
                 ? [.. SurelyCompiledQuotedIncludes(fileSystem.ReadAllText(file), language)
                     .Select(header => Beside(directory, header))
                     .OfType<string>()
                     .Where(Kept)]
                 : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Fails closed: a file that cannot be read excuses nothing.
             headers = null;
@@ -840,7 +841,7 @@ internal sealed class NinjaRebuildGraph(
     }
 
     /// <summary>Whether <paramref name="header"/> is there, and ninja keeps it when cl names it.</summary>
-    private bool Kept(string header) => fileSystem.FileExists(header) && !NinjaTakesForTheSystems(header);
+    private bool Kept(string header) => fileSystem.IsFileOrRaise(header) && !NinjaTakesForTheSystems(header);
 
     /// <summary>
     /// Whether ninja takes <paramref name="header"/> for the system's own under <c>deps = msvc</c>, and

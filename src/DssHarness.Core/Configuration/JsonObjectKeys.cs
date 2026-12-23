@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Configuration;
 
@@ -72,9 +73,10 @@ public static class JsonObjectKeys
         }
 
         var spellings = twice.Distinct(StringComparer.Ordinal).ToList();
+        var given = ReportText.Times(twice.Count());
 
         return spellings.Count > 1
-            ? $"'{prefix}{spellings[0]}' is given twice, as {string.Join(" and ", spellings.Select(spelling => $"'{prefix}{spelling}'"))}: a key is one whatever its case, and nothing could say which value was meant"
-            : $"'{prefix}{spellings[0]}' is given twice, and nothing could say which value was meant";
+            ? $"'{prefix}{spellings[0]}' is given {given}, as {ReportText.Listed(spellings.Select(spelling => $"'{prefix}{spelling}'"), "and")}: a key is one whatever its case, and nothing could say which value was meant"
+            : $"'{prefix}{spellings[0]}' is given {given}, and nothing could say which value was meant";
     }
 }

@@ -1,5 +1,6 @@
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Runs;
 
@@ -76,7 +77,7 @@ internal sealed class HeldLines(IFileSystem fileSystem, Action<string> show, Act
             File().AppendFlushed(_batch.GetBuffer().AsSpan(0, checked((int)_batch.Length)));
             _batch.SetLength(0);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Never lost: what could not be held is shown now, in order, and what follows as it comes - and the failure
             // it followed is then not read from it.
@@ -158,7 +159,7 @@ internal sealed class HeldLines(IFileSystem fileSystem, Action<string> show, Act
                 at += count;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             _warn($"the lines a host printed after its failure line could not be read back from '{_scratch?.Path}': {ex.Message.TrimEnd('.')}");
         }
@@ -198,7 +199,7 @@ internal sealed class HeldLines(IFileSystem fileSystem, Action<string> show, Act
         {
             _file?.TruncateTo(0);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // A file that cannot be emptied is let go, and the next batch held in a file of its own.
             _warn($"'{_scratch?.Path}' could not be emptied: {ex.Message.TrimEnd('.')}");

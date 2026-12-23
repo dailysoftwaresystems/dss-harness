@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Text;
@@ -66,6 +68,92 @@ public sealed record OrchestratorRecord
                 ?? OrchestrationRules.ModelProblem(Model)
                 ?? OrchestrationRules.ParallelProblem(Parallel)
                 ?? OrchestrationRules.SessionProblem(Session);
+}
+
+/// <summary>
+/// The mark of an orchestrator's deletion begun: <c>.orchestrators/&lt;name&gt;/agent.json.deleting</c>, beside its record, which keeps
+/// the shape a released build reads - a file no released build reads, put down by <c>delete-orchestrator</c> once every refusal
+/// is passed and before anything of the orchestrator goes, its reading agents' trees included, and removed after its record,
+/// the last of all, so the orchestrator reads as gone from the moment its deletion begins to every reader of its name
+/// (<see cref="OrchestrationStore.Gone"/>), and a deletion stopped part way leaves it so until <c>delete-orchestrator</c> run
+/// again finishes it. It marks the record made when <see cref="RecordCreatedAt"/> says alone: one a removal stopped past
+/// leaves in a folder another record is made in by the name marks nothing (<see cref="OrchestrationStore.DeletionMark"/>).
+/// </summary>
+public sealed record OrchestratorDeletion
+{
+    /// <summary>What <see cref="Kind"/> holds for the mark.</summary>
+    public const string KindName = "orchestrator-deletion";
+
+    /// <summary>What this record is: always <see cref="KindName"/>.</summary>
+    public required string Kind { get; init; }
+
+    /// <summary>The orchestrator's name: its directory's.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>When the record it marks was created (<see cref="OrchestratorRecord.CreatedAt"/>).</summary>
+    public required DateTimeOffset RecordCreatedAt { get; init; }
+
+    /// <summary>
+    /// True where the deletion begun was given <c>--delete-evidence</c>: what it decided, kept with its mark, so
+    /// <c>delete-orchestrator</c> run again finishes what it decided and says it (<see cref="OrchestratorDeleted.EvidenceDeleted"/>),
+    /// whether or not it is given the flag again. Null where the deletion was not given <c>--delete-evidence</c> (it had no
+    /// evidence to delete), so the tool writes no <c>evidence</c> for it.
+    /// </summary>
+    public bool? Evidence { get; init; }
+
+    /// <summary>What is wrong with this mark, kept in the directory named <paramref name="directoryName"/>; null when nothing is.</summary>
+    /// <param name="directoryName">The name of the directory it is kept in.</param>
+    public string? Problem(string directoryName)
+        => Kind != KindName ? $"its kind is '{Kind}', not '{KindName}'"
+            : Name != directoryName ? $"it names '{Name}', and it is kept in '{directoryName}'"
+            : Evidence == false ? "its evidence is false, which the tool writes as no evidence at all"
+            : OrchestrationRules.NameProblem(Name);
+}
+
+/// <summary>
+/// An orchestrator's deletion begun, as its mark says it (<see cref="OrchestrationStore.DeletionMark"/>): the mark as it reads,
+/// or - where one is there and does not read as one - why, a deletion begun all the same, what it decided of the evidence
+/// untold; a mark this process could not read at all is no answer of it, but the read's failure, raised by the one read of
+/// the mark (<see cref="OrchestrationStore.DeletionMark"/>, through the store's read of a record or why it does not read),
+/// so none can be built of it. The one answer every reader of the mark takes, so a mark never reads as none to one reader
+/// and as down to another. Exactly one of the two is held, made only by its two makers (<see cref="Of"/>, <see cref="NotReading"/>).
+/// </summary>
+public sealed class DeletionBegun
+{
+    private DeletionBegun(OrchestratorDeletion? mark, string? unread)
+    {
+        Mark = mark;
+        Unread = unread;
+    }
+
+    /// <summary>The mark as it reads; null where it does not.</summary>
+    public OrchestratorDeletion? Mark { get; }
+
+    /// <summary>Why the mark there does not read as one; null where it reads.</summary>
+    public string? Unread { get; }
+
+    /// <summary>A deletion begun whose mark reads.</summary>
+    /// <param name="mark">The mark, as it reads.</param>
+    public static DeletionBegun Of(OrchestratorDeletion mark)
+    {
+        ArgumentNullException.ThrowIfNull(mark);
+        return new(mark, null);
+    }
+
+    /// <summary>A deletion begun whose mark is there and does not read as one.</summary>
+    /// <param name="unread">Why it does not read as one.</param>
+    public static DeletionBegun NotReading(string unread)
+    {
+        ArgumentNullException.ThrowIfNull(unread);
+        return new(null, unread);
+    }
+
+    /// <summary>
+    /// Whether the evidence goes, as the deletion begun decided it: the mark's own decision where it reads, else
+    /// <paramref name="given"/> - the flag of the deletion that finishes it.
+    /// </summary>
+    /// <param name="given">Whether the deletion finishing it was given <c>--delete-evidence</c>.</param>
+    public bool EvidenceGoes(bool given) => Mark is { } mark ? mark.Evidence == true : given;
 }
 
 /// <summary>An agent's record: <c>.orchestrators/&lt;orchestrator&gt;/agents/&lt;name&gt;/agent.json</c>.</summary>
@@ -197,6 +285,14 @@ public sealed record AgentRecord
     /// every agent made since whose work is folded. Null for an agent that only reads, which has no change of its own, and
     /// in a record an older tool wrote: some of that agent's may have left it with nothing recorded. Never false.
     /// </summary>
+    /// <remarks>
+    /// Kept beside the record, never in it (<see cref="OrchestrationStore.ChangesKeptKind"/>): a release before this one
+    /// reads an agent's record strictly, and would refuse it - and list the agent as unreadable - over a member it does not
+    /// know. Named there by the record's digest and the seed's as written, so a fold, a refresh or a seed such a release runs by
+    /// hand - which rewrites the seed and records nothing of what it takes - leaves it unsaid, as a rebase or a closing of
+    /// that release does by rewriting the record.
+    /// </remarks>
+    [JsonIgnore]
     public bool? ChangesKept { get; init; }
 
     /// <summary>One of <see cref="AgentStates"/>.</summary>
@@ -502,13 +598,78 @@ public sealed record AppliedRowsRecord
     {
         if (Rows.GroupBy(row => row.Id, Anchors.AnchorIdMatch.Comparer).FirstOrDefault(group => group.Count() > 1) is { } twice)
         {
-            return $"it names row '{twice.Key}' {twice.Count()} times";
+            return $"it names row '{twice.Key}' {ReportText.Times(twice.Count())}";
         }
 
         return Rows.FirstOrDefault(row => !Anchors.AnchorStatus.TryParse(row.Status, out _) || (row.Priority is { } band && !Anchors.AnchorPriority.TryNormalize(band, out _))) is { } unread
             ? $"it declares row '{unread.Id}' with status '{unread.Status}' and priority '{unread.Priority}', and one of them is not one"
             : null;
     }
+}
+
+/// <summary>
+/// The issues an agent filed, changed or closed through its issue tools (<see cref="Flow.FlowIssues"/>): what each call said,
+/// in order, and how far its folds took them in. The one source of what the agent does to an issue: its tools and its fold
+/// both make the issue's row from it, onto the registries' own as it stands (<see cref="Anchors.ComposedIssue"/>), and no row
+/// is written beside it. Kept as a log of its changes, <c>issues.jsonl</c> (<see cref="AgentIssuesChange"/>), so a call costs
+/// its own line, however many the agent made.
+/// </summary>
+/// <param name="Run">The run's name.</param>
+/// <param name="Said">What each call said, in order.</param>
+/// <param name="Taken">How many of them the agent's folds took in: the first so many.</param>
+public sealed record AgentIssuesRecord(string Run, IReadOnlyList<AgentIssueEntry> Said, int Taken = 0) : ILoggedRecord<AgentIssuesRecord, AgentIssuesChange>
+{
+    /// <summary>The schema the log of its changes says.</summary>
+    static int ILoggedRecord<AgentIssuesRecord, AgentIssuesChange>.LogSchema => 1;
+
+    /// <summary>The record of an agent that said nothing of an issue.</summary>
+    /// <param name="run">The run's name.</param>
+    public static AgentIssuesRecord Begun(string run) => new(run, RecordEntries<AgentIssueEntry>.None());
+
+    /// <summary>The record with <paramref name="line"/> taken in.</summary>
+    /// <param name="line">The change.</param>
+    public AgentIssuesRecord With(AgentIssuesChange line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return this with { Said = RecordEntries<AgentIssueEntry>.Over(Said).With([], line.Put), Taken = line.Taken ?? Taken };
+    }
+
+    /// <summary>All of it as one change; null where it holds nothing.</summary>
+    public AgentIssuesChange? Whole() => Said.Count == 0 ? null : new(Said) { Taken = Taken };
+
+    /// <summary>What no fold took in yet, each issue's in the order it was said, the issues in the order first named.</summary>
+    internal IEnumerable<IGrouping<string, AgentIssueEntry>> Untaken() => Said.Skip(Taken).GroupBy(entry => entry.Issue, Anchors.AnchorIdMatch.Comparer);
+}
+
+/// <summary>One change of an agent's issues, as a line of its <c>issues.jsonl</c> holds it.</summary>
+/// <param name="Put">What a call said.</param>
+public sealed record AgentIssuesChange(IReadOnlyList<AgentIssueEntry> Put) : ILoggedLine<AgentIssuesRecord>
+{
+    /// <summary>How many of all that was said a fold has taken in now; null where the change is of no fold.</summary>
+    public int? Taken { get; init; }
+
+    /// <summary>
+    /// Why this change may not follow what <paramref name="file"/> holds; null where it may: each call follows the last one
+    /// said, and a fold takes in no less than the folds before it and no more than was said.
+    /// </summary>
+    /// <param name="file">The record as the changes before this one left it.</param>
+    public string? Problem(AgentIssuesRecord file)
+        => Put.Count == 0 && Taken is null ? "it makes and changes nothing"
+            : Put.Where((entry, index) => entry.N != file.Said.Count + index + 1).FirstOrDefault() is { } stray
+                ? $"it says call {stray.N.ToString(CultureInfo.InvariantCulture)} of issue '{stray.Issue}' after call {file.Said.Count.ToString(CultureInfo.InvariantCulture)}"
+            : Taken is { } taken && (taken < file.Taken || taken > file.Said.Count + Put.Count)
+                ? $"it takes in {taken.ToString(CultureInfo.InvariantCulture)} of {(file.Said.Count + Put.Count).ToString(CultureInfo.InvariantCulture)} calls, and {file.Taken.ToString(CultureInfo.InvariantCulture)} were taken in before"
+                : null;
+}
+
+/// <summary>What one call said of one issue.</summary>
+/// <param name="N">Its place among the agent's calls, from 1.</param>
+/// <param name="Issue">The issue's id.</param>
+/// <param name="Said">What it said.</param>
+public sealed record AgentIssueEntry(int N, string Issue, Agents.AgentIssueSaid Said) : IRecordEntry
+{
+    /// <summary>The entry's id in the record: its place.</summary>
+    string IRecordEntry.Id => N.ToString(CultureInfo.InvariantCulture);
 }
 
 /// <summary>The rules every orchestration record's values are held to, each spelt once.</summary>
@@ -563,33 +724,59 @@ public static partial class OrchestrationRules
     public const string GeneratedAgentPrefix = "a";
 
     /// <summary>
-    /// The longest name a run that may have <paramref name="mostInstances"/> step instances gives an agent it makes: the
-    /// letter and the digits of that bound. Each agent is made by one step instance and numbered one past the highest
-    /// number given before, from 1, so no run numbers one past its most instances.
+    /// The longest name a run that may name <paramref name="mostAgents"/> agents gives one: the letter and the digits of that
+    /// bound. Each agent is named by one step instance and numbered one past the highest number given before, from 1, so no
+    /// run numbers one past the most it may name - but a run whose own name is one of those, which its agents pass over
+    /// (<see cref="AgentNames"/>), and so numbers one more.
     /// </summary>
-    /// <param name="mostInstances">The most step instances the run may have (<c>maxInstances</c>).</param>
-    public static int LongestGeneratedAgentName(int mostInstances)
-        => GeneratedAgentPrefix.Length + Math.Max(mostInstances, 1).ToString(System.Globalization.CultureInfo.InvariantCulture).Length;
+    /// <param name="mostAgents">The most agents the run may name (<see cref="Flow.FlowInstanceCaps.MostAgents"/>).</param>
+    /// <param name="orchestrator">The run's name; null where the answer is to hold for a run of any name.</param>
+    public static int LongestGeneratedAgentName(long mostAgents, string? orchestrator = null)
+    {
+        var most = Math.Max(mostAgents, 1);
+        var passes = orchestrator is null || (NumberOf(orchestrator) is { } own && own <= most);
+
+        return GeneratedAgentPrefix.Length + (passes ? most + 1 : most).ToString(System.Globalization.CultureInfo.InvariantCulture).Length;
+    }
 
     /// <summary>
-    /// The name a run gives the next agent it makes: <see cref="GeneratedAgentPrefix"/> and one past the highest number any
-    /// of <paramref name="taken"/> carries - the run's agent directories and the names its steps' records hold - so a
-    /// name is never given twice, a deleted agent's included. Names of another shape are no number, and count for none,
-    /// a number too large to give among them.
+    /// The names a run has given its agents or holds - the names its steps' records hold, those the session gave and its
+    /// agent directories - as what decides the next: <see cref="GeneratedAgentPrefix"/> and one past the highest number any
+    /// of them carries, so a name is never given twice, a deleted agent's included. Names of another shape are no number, and
+    /// count for none, a number too large to give among them. The orchestrator's own name is no agent's
+    /// (<see cref="AgentNameProblem"/>), so where it is one of these it is passed over and the number after it given - it alone,
+    /// raising nothing, so a run named <c>a900</c> begins at <c>a1</c> all the same, in every session alike. One step for each
+    /// name taken, however many were before it.
     /// </summary>
-    /// <param name="taken">Every name the run has given or holds.</param>
-    public static string NextAgentName(IEnumerable<string> taken)
+    /// <param name="orchestrator">The orchestrator's name; null for a run held in memory with none.</param>
+    public sealed class AgentNames(string? orchestrator)
     {
-        ArgumentNullException.ThrowIfNull(taken);
+        private readonly long? _own = orchestrator is null ? null : NumberOf(orchestrator);
+        private long _highest;
 
-        var highest = taken
-            .Select(NumberOf)
-            .OfType<long>()
-            .Where(number => number < long.MaxValue)
-            .DefaultIfEmpty(0)
-            .Max();
+        /// <summary>The name that follows every one taken, the orchestrator's own passed over.</summary>
+        public string Following => GeneratedAgentPrefix + (_highest + 1 == _own ? _highest + 2 : _highest + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-        return GeneratedAgentPrefix + (highest + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        /// <summary>Takes <paramref name="name"/>, one the run gave or holds.</summary>
+        /// <param name="name">The name.</param>
+        public void Take(string name)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            Work.Step();
+
+            if (NumberOf(name) is { } number and < long.MaxValue)
+            {
+                _highest = Math.Max(_highest, number);
+            }
+        }
+
+        /// <summary>Gives the name that follows every one taken, which is taken with them.</summary>
+        public string Give()
+        {
+            var name = Following;
+            Take(name);
+            return name;
+        }
     }
 
     /// <summary>
@@ -625,7 +812,9 @@ public static partial class OrchestrationRules
 
     /// <summary>
     /// The agents of <paramref name="orchestrator"/> that count against its limit, by name: every one not deleted - a closed
-    /// agent's worktree may still be there - and every one whose worktree git lists, record or not. An agent that only
+    /// agent's worktree may still be there, and one whose record does not read may have one - and every one whose worktree git
+    /// lists, record or not. A folder that holds no record names no agent and counts as none
+    /// (<see cref="AgentEntry.Unrecorded"/>). An agent that only
     /// reads is none of these, its tree listed or not: the limit is a limit on the worktrees whose work is folded, and its
     /// tree is scratch the engine makes and discards as it needs.
     /// </summary>
@@ -633,16 +822,58 @@ public static partial class OrchestrationRules
     /// <param name="agents">Its agents' directories, each with its record where it reads.</param>
     /// <param name="worktrees">The worktrees git lists, by address.</param>
     public static IReadOnlyList<string> OpenAgents(string orchestrator, IEnumerable<AgentEntry> agents, IEnumerable<string> worktrees)
+        => OpenAgents(agents, worktrees.Select(worktree => WorktreeAddress.AgentOf(orchestrator, worktree)).OfType<string>());
+
+    /// <summary>
+    /// <see cref="OpenAgents(string, IEnumerable{AgentEntry}, IEnumerable{string})"/> over the agents the orchestrator's
+    /// listed worktrees name, read already (<see cref="WorktreeAddress.AgentsByOrchestrator"/>), so a reader of many
+    /// orchestrators reads each address once.
+    /// </summary>
+    /// <param name="agents">Its agents' directories, each with its record where it reads.</param>
+    /// <param name="worktreeAgents">The agents of the orchestrator whose worktrees git lists, by name.</param>
+    public static IReadOnlyList<string> OpenAgents(IEnumerable<AgentEntry> agents, IEnumerable<string> worktreeAgents)
     {
         var entries = agents.ToList();
         var reading = entries.Where(entry => entry.Record is { Reads: true }).Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
 
         return [.. entries
-            .Where(entry => entry.Record is not { State: AgentStates.Deleted } && !reading.Contains(entry.Name))
+            .Where(entry => entry is { Unrecorded: false, Record: not { State: AgentStates.Deleted } } && !reading.Contains(entry.Name))
             .Select(entry => entry.Name)
-            .Concat(worktrees.Select(worktree => WorktreeAddress.AgentOf(orchestrator, worktree)).OfType<string>().Where(agent => !reading.Contains(agent)))
+            .Concat(worktreeAgents.Where(agent => !reading.Contains(agent)))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// The worktrees git lists for an orchestrator's agents that name no agent directory of it, each as it was listed: its
+    /// agents' names made a set once, and its worktrees gone over once, so a listing costs its agents and its worktrees,
+    /// never their product.
+    /// </summary>
+    /// <typeparam name="T">How each worktree was listed.</typeparam>
+    /// <param name="agents">Its agents' directories, each with its record where it reads.</param>
+    /// <param name="trees">Its listed worktrees, each with the agent its address names.</param>
+    public static IReadOnlyList<T> WithNoAgent<T>(IEnumerable<AgentEntry> agents, IEnumerable<(string Agent, T Listed)> trees)
+    {
+        var named = agents.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+        return [.. trees.Where(tree => !named.Contains(tree.Agent)).Select(tree => tree.Listed)];
+    }
+
+    /// <summary>
+    /// Whose trees <paramref name="orchestrator"/>'s deletion takes, and which worktrees below its directory stand in its way:
+    /// every live agent that only reads, as the records name it, its tree below or gone already - a host may keep a copy of one
+    /// gone, which the deletion takes too - and every tree below that is none of theirs is left. The agents are gone over once,
+    /// each live reader's tree address made as it is met, and the worktrees below once, each told a reader's or left as it
+    /// comes, so the deletion costs its agents and its worktrees, never their product.
+    /// </summary>
+    /// <param name="orchestrator">The orchestrator's name.</param>
+    /// <param name="agents">Its agents' directories, each with its record where it reads.</param>
+    /// <param name="below">The worktrees git records below its directory, by address.</param>
+    public static (IReadOnlyList<AgentRecord> Readers, IReadOnlyList<string> Left) TreesBelow(string orchestrator, IEnumerable<AgentEntry> agents, IReadOnlyList<string> below)
+    {
+        List<AgentRecord> readers = [.. agents.Select(agent => agent.Record).OfType<AgentRecord>().Where(record => record is { Reads: true, State: AgentStates.Live })];
+        var theirs = readers.Select(reader => WorktreeAddress.Nested(orchestrator, reader.Name).Name).ToHashSet(StringComparer.Ordinal);
+
+        return (readers, [.. below.Where(worktree => !theirs.Contains(worktree))]);
     }
 
     /// <summary>What is wrong with the most agents an orchestrator allows with a worktree at once: at least one.</summary>
@@ -672,30 +903,42 @@ public static partial class OrchestrationRules
             ? null
             : $"'{session}' is not a Claude session's id: letters, digits, hyphens and underscores, beginning with a letter or a digit";
 
-    /// <summary>Whether <paramref name="id"/> is an id git gives an object - a commit's, a blob's: forty or sixty-four lower-case hexadecimal characters.</summary>
-    /// <param name="id">The id.</param>
-    public static bool IsObjectId(string? id) => id is not null && CommitPattern.IsMatch(id);
-
-    /// <summary>Whether <paramref name="digest"/> is a SHA-256 digest: sixty-four lower-case hexadecimal characters.</summary>
-    /// <param name="digest">The digest.</param>
-    public static bool IsDigest(string? digest) => digest is not null && DigestPattern.IsMatch(digest);
-
     /// <summary>
-    /// Whether <paramref name="id"/> is a record's id a run numbers - a letter, then a count from 1, written plain: a
-    /// question's <c>q&lt;n&gt;</c>, a fold's <c>f&lt;n&gt;</c>, a commit's <c>c&lt;n&gt;</c>.
+    /// Whether <paramref name="id"/> is an id git gives an object - a commit's, a blob's - whole, as the one owner of its
+    /// shape tells one (<see cref="Git.GitObjectId.IsWhole"/>).
     /// </summary>
     /// <param name="id">The id.</param>
-    /// <param name="letter">The letter the kind's ids begin with.</param>
-    public static bool IsNumbered(string? id, char letter)
-        => id is { Length: > 1 }
-            && int.TryParse(id.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
-            && n > 0
-            && string.Equals(id, Numbered(letter, n), StringComparison.Ordinal);
+    public static bool IsObjectId(string? id) => Git.GitObjectId.IsWhole(id);
 
-    /// <summary>The <paramref name="n"/>-th id of the kind whose ids begin with <paramref name="letter"/>, as <see cref="IsNumbered"/> reads one.</summary>
-    /// <param name="letter">The letter the kind's ids begin with.</param>
+    /// <summary>Whether <paramref name="digest"/> is a SHA-256 digest, as the one owner of its shape spells one (<see cref="FileContentHash.Spells"/>).</summary>
+    /// <param name="digest">The digest.</param>
+    public static bool IsDigest(string? digest) => digest is not null && FileContentHash.Spells(digest);
+
+    /// <summary>
+    /// The place, from 1, a record's id a run numbers says - what its kind's ids begin with, then the place written plain: 3
+    /// of a question's <c>q3</c>, a fold's <c>f3</c> and a pre-existing issue's <c>pe-3</c>; null where
+    /// <paramref name="id"/> is no id of that kind.
+    /// </summary>
+    /// <param name="id">The id.</param>
+    /// <param name="prefix">What the kind's ids begin with.</param>
+    public static int? PlaceOf(string? id, string prefix)
+        => id is not null
+            && id.StartsWith(prefix, StringComparison.Ordinal)
+            && int.TryParse(id.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+            && n > 0
+            && string.Equals(id, Numbered(prefix, n), StringComparison.Ordinal)
+                ? n
+                : null;
+
+    /// <summary>Whether <paramref name="id"/> is a record's id a run numbers, of the kind whose ids begin with <paramref name="prefix"/> (<see cref="PlaceOf"/>).</summary>
+    /// <param name="id">The id.</param>
+    /// <param name="prefix">What the kind's ids begin with.</param>
+    public static bool IsNumbered(string? id, string prefix) => PlaceOf(id, prefix) is not null;
+
+    /// <summary>The <paramref name="n"/>-th id of the kind whose ids begin with <paramref name="prefix"/>, as <see cref="PlaceOf"/> reads one.</summary>
+    /// <param name="prefix">What the kind's ids begin with.</param>
     /// <param name="n">Its place, from 1.</param>
-    public static string Numbered(char letter, int n) => $"{letter}{n.ToString(CultureInfo.InvariantCulture)}";
+    public static string Numbered(string prefix, int n) => $"{prefix}{n.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>What is wrong with a commit's id; null where it is one, or where none is recorded.</summary>
     /// <param name="commit">The id.</param>
@@ -732,10 +975,4 @@ public static partial class OrchestrationRules
 
     /// <summary>A Claude session's id: a letter or a digit, then letters, digits, hyphens and underscores, as many as it has.</summary>
     private static readonly Regex SessionPattern = LinearRegex.Compile(@"^[A-Za-z0-9][A-Za-z0-9_-]*\z");
-
-    /// <summary>An id git gives an object: forty lower-case hexadecimal characters, a SHA-1's, or sixty-four, a SHA-256's - the lengths git's two hashes are.</summary>
-    private static readonly Regex CommitPattern = LinearRegex.Compile(@"^[0-9a-f]{40}([0-9a-f]{24})?\z");
-
-    /// <summary>A SHA-256 digest: sixty-four lower-case hexadecimal characters, the length the hash is.</summary>
-    private static readonly Regex DigestPattern = LinearRegex.Compile(@"^[0-9a-f]{64}\z");
 }

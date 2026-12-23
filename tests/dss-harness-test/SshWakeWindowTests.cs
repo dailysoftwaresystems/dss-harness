@@ -85,6 +85,7 @@ public sealed class SshWakeWindowTests
             Refused(),
             window.Now,
             TimeSpan.FromSeconds(60),
+            Waking,
             _ =>
             {
                 clock.Advance(TimeSpan.FromSeconds(5));
@@ -112,6 +113,7 @@ public sealed class SshWakeWindowTests
             Refused(),
             window.Now,
             TimeSpan.FromSeconds(60),
+            Waking,
             _ =>
             {
                 clock.Advance(TimeSpan.FromSeconds(5));
@@ -129,7 +131,7 @@ public sealed class SshWakeWindowTests
     /// </summary>
     [Theory]
     [InlineData("Host key verification failed.")]
-    [InlineData("harness@host: Permission denied (publickey).")]
+    [InlineData("harness@mac.local: Permission denied (publickey).")]
     public async Task AHostThatAnswered_IsNeverTriedAgain(string said)
     {
         var clock = new ManualClock(Start);
@@ -140,6 +142,7 @@ public sealed class SshWakeWindowTests
             failed,
             window.Now,
             TimeSpan.FromSeconds(60),
+            Waking,
             _ => throw new InvalidOperationException("A host that answered was tried again."),
             TestContext.Current.CancellationToken);
 
@@ -172,6 +175,10 @@ public sealed class SshWakeWindowTests
 
         Assert.Null(window.RanOut(mac));
     }
+
+    /// <summary>Whether what a connection to mac.local came to is what one still waking explains.</summary>
+    private static bool Waking(ProcessResult result)
+        => HostProbes.MayBeWaking(result, new HostConnection { Host = HostId.Ssh("mac"), Address = "mac.local", User = "harness" });
 
     /// <summary>A name the resolver got no answer for, in the two lookups it makes before a window is given.</summary>
     private static AddressResolution Missed(string name) => AddressResolution.Missed(name, 2);

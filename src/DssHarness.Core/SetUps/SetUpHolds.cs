@@ -90,7 +90,7 @@ public enum SetUpTurn
 /// One file per machine, kept where this user's own state is kept (<see cref="UserState"/>), and changed under the
 /// machine-wide lock every such record is (<see cref="MachineWideFile"/>). A hold is the process's that took it: one
 /// whose process has ended is let go of when the record is next read, and said so, so a run that was killed holds no
-/// set-up forever - and a set-up it left up is brought up again by the next leg, which is why a set-up's lines must
+/// set-up forever - and a set-up it left up is brought up again by the next leg, which is why a set-up's commands must
 /// be safe to run twice.
 /// </para>
 /// <para>
@@ -126,7 +126,7 @@ public sealed class SetUpHolds
 
     /// <summary>The record kept at <paramref name="path"/>.</summary>
     /// <param name="fileSystem">Where the record is kept.</param>
-    /// <param name="output">Where a hold let go of for a process that ended is said.</param>
+    /// <param name="output">Spells the paths of what is said of a hold as its reader is told them, and says how the record is named, where that is to be said.</param>
     /// <param name="identity">This process, and how the liveness of another is told.</param>
     /// <param name="platform">Compares tree paths as this machine does.</param>
     /// <param name="path">The record's file, named when it is first needed.</param>
@@ -159,14 +159,14 @@ public sealed class SetUpHolds
             }
             catch (DirectoryNotFoundException ex)
             {
-                throw new HarnessException(HarnessExit.Refused, $"{Subject} has nowhere to be kept: {ex.Message.TrimEnd('.')}. {Consequence}", ex);
+                throw new HarnessException(HarnessExit.Refused, $"{Subject} has nowhere to be kept: {ReportText.Sentence(ex.Message)} {Consequence}", ex);
             }
 
             return new MachineWideList<SetUpHold>(_fileSystem, named, Subject, Consequence, Unreadable);
         });
     }
 
-    /// <summary>What the record's lines are said under, the reclaiming of a hold whose process ended among them.</summary>
+    /// <summary>What a line about how the record is named is said under (<see cref="PathFor"/>); every other is told its caller, the leg's.</summary>
     public const string CommandName = "set-up";
 
     /// <summary>
@@ -191,7 +191,10 @@ public sealed class SetUpHolds
     /// <param name="tree">The tree its lines run in.</param>
     /// <param name="runId">The run the leg is part of.</param>
     /// <param name="leg">The leg.</param>
-    /// <param name="waiting">Told once, with who it waits for, when the leg starts waiting.</param>
+    /// <param name="told">
+    /// Told who it waits for, once, when the leg starts waiting, and each hold let go of for a process that ended. A line it
+    /// cannot tell ends the taking with its failure, nothing held: a hold taken by then is let go of first.
+    /// </param>
     /// <param name="cancellationToken">Stops the wait, leaving nothing held.</param>
     /// <param name="sharing">Which legs share it with this one; the legs in <paramref name="tree"/> alone, where none is given.</param>
     /// <returns>Whether the leg brings the set-up up, or joins it.</returns>
@@ -201,12 +204,12 @@ public sealed class SetUpHolds
         string tree,
         string runId,
         string leg,
-        Action<string> waiting,
+        Action<string> told,
         CancellationToken cancellationToken = default,
         SetUpSharing? sharing = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
-        ArgumentNullException.ThrowIfNull(waiting);
+        ArgumentNullException.ThrowIfNull(told);
 
         var scope = sharing ?? new SetUpSharing(tree, MachineWide: false);
         var said = false;
@@ -217,7 +220,7 @@ public sealed class SetUpHolds
 
             var (turn, busy) = _record.Value.Update((standing, afterwards) =>
             {
-                var live = Live(standing, afterwards);
+                var live = Live(standing, afterwards, told);
                 var mine = live.Where(hold => Shares(hold, setUp, tree, scope)).ToList();
 
                 if (Busy(mine, setUp, inputs, tree) is { } why)
@@ -231,6 +234,15 @@ public sealed class SetUpHolds
                     setUp, tree, scope.Repository, instance, _identity.CurrentId, runId, leg, _clock.GetUtcNow(), phase, _identity.Current, inputs, scope.MachineWide);
 
                 return ([.. live, taken], (phase == SetUpPhase.Rising ? SetUpTurn.BringUp : SetUpTurn.Joined, (string?)null));
+            },
+            giveBack: answered =>
+            {
+                // Its leg is never told it holds it, so it would be let go of by nobody: every later leg would wait for a
+                // set-up nobody is bringing up, for as long as this process runs.
+                if (answered.Item1 is not null)
+                {
+                    Gone(setUp, tree, runId, leg, told);
+                }
             });
 
             if (turn is { } taken)
@@ -241,7 +253,7 @@ public sealed class SetUpHolds
             if (!said)
             {
                 said = true;
-                waiting(busy!);
+                told(busy!);
             }
 
             await _wait(Poll, cancellationToken).ConfigureAwait(false);
@@ -280,7 +292,7 @@ public sealed class SetUpHolds
     /// <param name="runId">The leg's run.</param>
     /// <param name="leg">The leg.</param>
     public void Stood(string setUp, string tree, string runId, string leg)
-        => _record.Value.Change((standing, _) => [.. standing.Select(hold => Mine(hold, setUp, tree, runId, leg) ? hold with { Phase = SetUpPhase.Standing } : hold)]);
+        => _record.Value.Change(standing => [.. standing.Select(hold => Mine(hold, setUp, tree, runId, leg) ? hold with { Phase = SetUpPhase.Standing } : hold)]);
 
     /// <summary>
     /// Lets go of <paramref name="leg"/>'s hold, or, where it is the last live one of the instance it holds, marks it
@@ -290,12 +302,17 @@ public sealed class SetUpHolds
     /// <param name="tree">Its tree.</param>
     /// <param name="runId">The leg's run.</param>
     /// <param name="leg">The leg.</param>
+    /// <param name="told">
+    /// Told each hold let go of for a process that ended. It is the teller of whoever lets the leg's set-ups go, which
+    /// raises nothing for a line it cannot tell: one it raised would lose the answer, and with it whether the set-up is the
+    /// leg's to bring down.
+    /// </param>
     /// <returns>Whether the leg brings the set-up down: no other live leg holds the instance it holds.</returns>
     /// <remarks>A hold no longer in the record - removed by hand - is let go of as one of its tree's.</remarks>
-    public bool Leave(string setUp, string tree, string runId, string leg)
+    public bool Leave(string setUp, string tree, string runId, string leg, Action<string> told)
         => _record.Value.Update((standing, afterwards) =>
         {
-            var live = Live(standing, afterwards);
+            var live = Live(standing, afterwards, told);
             var own = live.FirstOrDefault(hold => Mine(hold, setUp, tree, runId, leg));
             var others = live.Count(hold => !Mine(hold, setUp, tree, runId, leg)
                 && (own is null ? Same(hold, setUp, tree) : Same(hold, setUp) && string.Equals(hold.Instance, own.Instance, StringComparison.Ordinal)));
@@ -303,21 +320,29 @@ public sealed class SetUpHolds
             return others > 0
                 ? ((IReadOnlyList<SetUpHold>?)[.. live.Where(hold => !Mine(hold, setUp, tree, runId, leg))], false)
                 : ([.. live.Select(hold => Mine(hold, setUp, tree, runId, leg) ? hold with { Phase = SetUpPhase.Falling } : hold)], true);
-        });
+        },
+
+        // Nothing is taken: a hold left falling is its leg's still, which lets go of it once the set-up is down (Gone).
+        giveBack: null);
 
     /// <summary>
     /// Removes <paramref name="leg"/>'s hold, once it brought the set-up down or gave up bringing it up. Where the record
-    /// cannot be changed just then, that is said and nothing is thrown: the hold leaves it with this process's next
+    /// cannot be changed just then, that is told: the hold leaves it with this process's next
     /// change, or with this process, as a dead holder's does.
     /// </summary>
     /// <param name="setUp">The set-up.</param>
     /// <param name="tree">Its tree.</param>
     /// <param name="runId">The leg's run.</param>
     /// <param name="leg">The leg.</param>
-    public void Gone(string setUp, string tree, string runId, string leg)
-        => _record.Value.GiveBack(
+    /// <param name="told">Told why the record could not be changed, where it could not.</param>
+    public void Gone(string setUp, string tree, string runId, string leg, Action<string> told)
+    {
+        ArgumentNullException.ThrowIfNull(told);
+
+        _record.Value.GiveBack(
             hold => Mine(hold, setUp, tree, runId, leg),
-            ex => _output.Warn(CommandName, $"leg '{leg}' could not let go of set-up '{setUp}' in '{_output.Shown(tree)}': {ex.Message} It is let go of as this process ends."));
+            ex => told($"leg '{leg}' could not let go of set-up '{setUp}' in '{_output.Shown(tree)}': {ex.Message} It is let go of as this process ends."));
+    }
 
     /// <summary>
     /// The live holds on <paramref name="setUp"/> in <paramref name="tree"/> - or, where the machine shares it, in any
@@ -340,7 +365,8 @@ public sealed class SetUpHolds
         return _platform.PathComparer().Equals(hold.Tree, tree) ? hold.Describe() : $"{hold.Describe()} in '{_output.Shown(hold.Tree)}'";
     }
 
-    private List<SetUpHold> Live(IReadOnlyList<SetUpHold> holds, Action<Action> afterwards)
+    /// <summary>The holds whose process still runs; each other let go of, <paramref name="told"/> so once the record is let go.</summary>
+    private List<SetUpHold> Live(IReadOnlyList<SetUpHold> holds, Action<Action> afterwards, Action<string> told)
     {
         var live = new List<SetUpHold>();
 
@@ -352,7 +378,7 @@ public sealed class SetUpHolds
                 continue;
             }
 
-            afterwards(() => _output.Info(CommandName, ProcessHolders.Reclaimed($"set-up '{hold.SetUp}' in '{_output.Shown(hold.Tree)}'", hold.Describe())));
+            afterwards(() => told(ProcessHolders.Reclaimed($"set-up '{hold.SetUp}' in '{_output.Shown(hold.Tree)}'", hold.Describe())));
         }
 
         return live;
@@ -372,9 +398,14 @@ public sealed class SetUpHolds
             && (_platform.PathComparer().Equals(hold.Tree, tree)
                 || ((sharing.MachineWide || hold.MachineWide) && _platform.PathComparer().Equals(hold.Repository, sharing.Repository)));
 
+    /// <summary>
+    /// Whether <paramref name="hold"/> is the leg <paramref name="leg"/> of <paramref name="runId"/> holding the set-up in
+    /// <paramref name="tree"/>, by this very process (<see cref="ProcessHolders.IsThisProcess(IProcessIdentity, int, string?)"/>,
+    /// the record being this system's alone): one an ended process whose id this one now has left is never read as this one's.
+    /// </summary>
     private bool Mine(SetUpHold hold, string setUp, string tree, string runId, string leg)
         => Same(hold, setUp, tree)
-            && hold.ProcessId == _identity.CurrentId
+            && _identity.IsThisProcess(hold.ProcessId, hold.ProcessStamp)
             && string.Equals(hold.RunId, runId, StringComparison.Ordinal)
             && string.Equals(hold.Leg, leg, StringComparison.Ordinal);
 }

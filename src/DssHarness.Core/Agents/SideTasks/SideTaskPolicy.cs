@@ -30,8 +30,7 @@ public static class SideTaskPolicy
     /// </summary>
     /// <param name="layout">The repository's layout: the main checkout is both where the agent works and what it writes.</param>
     /// <param name="config">The configuration, whose worktrees root and state paths are guarded.</param>
-    /// <param name="claudeDirectories">Every Claude Code directory a client of the side-task uses, and the tool's own.</param>
-    /// <param name="credentialPlaces">Every place the user keeps credentials in on this machine (<see cref="Isolation.UserCredentials.Of"/>).</param>
+    /// <param name="hidden">Every Claude Code directory and every place the user keeps credentials in on this machine, read once for the launch (<see cref="Orchestration.Flow.ReasonLaunch.HiddenAsync"/>).</param>
     /// <param name="liveRun">
     /// The name of the run whose owner is live over the tree, asked where a file tool of the agent's wrote the
     /// configuration the run's steps read (<see cref="Runtime.AfterWrites.ConfigurationNotice"/>); null where the tree
@@ -41,14 +40,12 @@ public static class SideTaskPolicy
     public static AgentPolicyGround Ground(
         HarnessLayout layout,
         HarnessConfig config,
-        IReadOnlyList<string> claudeDirectories,
-        IReadOnlyList<Isolation.HiddenPlace> credentialPlaces,
+        Isolation.HiddenGround hidden,
         Func<string?>? liveRun = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(config);
-        ArgumentNullException.ThrowIfNull(claudeDirectories);
-        ArgumentNullException.ThrowIfNull(credentialPlaces);
+        ArgumentNullException.ThrowIfNull(hidden);
 
         var tree = layout.MainCheckoutRoot;
 
@@ -59,8 +56,7 @@ public static class SideTaskPolicy
             ReadRoots: [tree],
             WritableRoots: [tree],
             SlotDirectories: HarnessLayout.SecretSlotDirectoriesUnder(tree),
-            ClaudeCodeDirectories: [.. claudeDirectories.Distinct(StringComparer.OrdinalIgnoreCase)],
-            CredentialPlaces: credentialPlaces,
+            Hidden: hidden,
             Restrictions: [],
             Capabilities: AgentPolicyGround.EveryCapability,
             WebDomains: null,

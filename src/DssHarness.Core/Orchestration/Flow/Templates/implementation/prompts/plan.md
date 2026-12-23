@@ -43,20 +43,6 @@ holds to it.
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
-## What this run owes its next round
-
-The issues this run owes its next round, each with its id and its size - the files its fix touches, what must be
-built, and what must be measured first:
-
-{run.nextRound}
-
-An empty list means none is owed. Each issue listed becomes a work item of the plan's first round, listed and started
-first, built beside the rest - no other item may need its result. Make it one built to the issue's size - the files its
-fix touches among the paths it owns, what must be built and measured first in its instructions - with its class, for
-it is a defect too and the rules of a class below apply to it, or, where its fix decides nothing, why in noClass; and
-name the issue it settles in `settles`, by its id exactly. The round's check refuses a round whose items leave one
-unsettled.
-
 ## How the tests are run
 
 Each item names the tests its change affects, in tests, one unit to an entry: the test classes that test what the
@@ -73,20 +59,18 @@ given through, and what the leg leaves out:
 
 {orient.tests}
 
-Each unit is given to the runner after that option exactly as you write it - the units joined into one argument where
-the leg's settings join them, each after an option of its own where they do not: write each in what that option takes
-for that runner. The units are given to every leg the item is tested on, so each has to mean the same tests to each
-leg. A unit may name only tests that are there or that the item writes, and one that a leg's own exclusions leave
-nothing of is refused before anything is built, and a person is asked. Name those nothing in the tree answers to until
-the item writes them in newTests too: before any item is built, the baseline runs every other unit on the code as it
+Each unit is a unit's or a test's name exactly as a leg's runner lists it - never a pattern, and never given to the
+runner as its filter: the engine finds each as it is written in what each leg's runner lists after its own build, and
+one a leg's listing does not hold runs nowhere on that leg, which its line says. The units are given to every leg the
+item is tested on, so each has to mean the same tests to each leg. A unit may name only tests that are there or that
+the item writes, and none that a leg's own exclusions leave out. Name those nothing in the tree answers to until the
+item writes them in newTests too: before any item is built, the baseline runs every other unit on the code as it
 is, which says where to look for the cause of a test that is red later.
 
 ## What the recovery is fixing
 
-Every issue that was there before the run that the run has taken, each with its id, what became of it, its title and
-where; empty where none is:
-
-{run.preExisting}
+Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,
+what became of it, its title and where.
 
 {text.fixes}
 
@@ -115,17 +99,19 @@ For every defect the plan fixes and every behaviour it changes, write the class 
    say what it searched by text alone, for nothing is assumed of a language with no extractor. Its find, node and
    related beside it for the names and for what reads and calls them, its impact for everything a change of a node
    reaches, its around and its outline - of a file or a directory - to know where a node stands before reading any
-   file whole, and text search for what the graph does not see, each such text search said in notCovered.
-4. Record each search: what was searched, how, the query as it was made, and how many places it found.
+   file whole, and text search for what the graph does not see.
+4. Give each search by the number its answer begins with - 7 for `call 7` - and nothing more of it: the engine keeps what
+   it asked and found.
 5. Write the universe: an answer for every axis the closure text lists - your answer's schema refuses a universe that
    leaves one out - and for each further one it names. The references and the optimised forms it names are no axes:
    the universe answers neither, for every cell is measured on each of them. An axis the decision ranges over gives
    its values whole, from a search of the tree for every cell of its kind - for the targets, every file of every
    service that builds, tests, lints or checks the repository, never only the CI it names first - recorded as a class's
    searches are, and where the repository declares them; one it does not range over says why, as something an auditor
-   can check in the code. Its cells are the product of the counts of the values of the axes that apply. An axis
-   written from the cells you happened on leaves one out, and an auditor holds the plan back for it, as it does an axis
-   said not to apply that the code shows the decision ranges over.
+   can check in the code. Its cells are each value of an axis that applies with each value of every other; the
+   universe counts none of them - its size is the counts of those axes' values, said as factors, kinds 2 x tiers 3.
+   An axis written from the cells you happened on leaves one out, and an auditor holds the plan back for it, as it
+   does an axis said not to apply that the code shows the decision ranges over.
 6. Where more than one site decides, the action is consolidate: the home decides, every other site reads it, and the
    item owns every path that changes. Patching some of a class's sites is never done; a class with one site names the
    home itself, and its searches prove it is the only one. The site at the home's path and symbol is marked home, and
@@ -140,8 +126,8 @@ and says why in noClass.
 1. Read the code the work touches until you can say what has to change.
 2. Before you design anything, search the repository for what already does this work or a part of it: types,
    services, helpers, conventions, tests. Plan the work as an extension of what you find. Create something from
-   nothing only where the repository has no machinery related to what is needed, and then say what you searched for
-   and where.
+   nothing only where the repository has no machinery related to what is needed, and then give the
+   searches that found none.
 3. What triage lists as asked to be rebuilt is the one exception: replacing exactly that is the work. Reuse everything
    else, and remove what you replace in this plan; where that list is empty, nothing that exists is rebuilt.
 4. Where something is open that changes the design, your run context says whether you may ask the person. Ask now,
@@ -169,18 +155,17 @@ and says why in noClass.
 A summary of the plan, naming each part of the request no item covers, with the reason; the plan's definition of
 done - what holds when the whole plan is built, as statements a check can answer one by one, by the same rule, which
 the run's final audit holds every round against; whether it was built on a plan a person gave or made here; each departure from a
-given plan, with its reason; the items, each with its classes or its noClass; and under `scope` an empty list, since
+given plan, with its reason; the items, each with its classes or its noClass; under `scope` an empty list and under `disagreement` null, since
 nothing is being updated.
 
 A machine checks the items before anyone builds them: every name valid, no file under two items, forbidden paths kept,
 every path an item reuses or replaces there in the tree, every item saying what it reuses, creates or replaces, each
 home and site a path inside the tree, each class's home among the item's own paths and there in the tree, a site marked
 home only where it is the home, every other site the item's too, more than one site consolidated at the home, each
-class searched by data its queries name again, each axis of a universe answered one way or the other - values with where
-they are declared, or no value with why - each universe counting the cells its axes that apply make, one class id used
-once, and one home belonging to one item. It reads your answer as you give it: what it finds wrong is told you
-here, in this conversation, to put right in the answer you give again. An independent auditor then checks
-the plan against the code, searching for itself what you say does not exist - the classes above all. Then
+class giving the searches that found its sites, each axis of a universe answered one way or the other - values with where
+they are declared, or no value with why - one class id used once, and one home belonging to one item. It reads your
+answer as you give it: what it finds wrong is told you here, in this conversation, to put right in the answer you
+give again. An independent auditor then checks the plan against the code, searching for itself what you say does not exist - the classes above all. Then
 a person approves it, unless they approved it beforehand in what they gave this run.
 
 ## Issues that were there before

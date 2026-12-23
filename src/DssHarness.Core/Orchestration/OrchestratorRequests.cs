@@ -27,5 +27,10 @@ public sealed record OrchestratorCreated(string Name, bool Existed, int Parallel
 
 /// <summary>What deleting an orchestrator answered.</summary>
 /// <param name="Name">The orchestrator's name.</param>
-/// <param name="EvidenceDeleted">Whether the evidence its agents kept was deleted with it.</param>
+/// <param name="EvidenceDeleted">
+/// Whether the evidence its agents kept was deleted with it: as --delete-evidence said, or, where a deletion that began and
+/// stopped part way is finished, as that deletion decided (<see cref="OrchestratorDeletion.Evidence"/>) - a folder it left
+/// holding nothing but its mark included. Where no mark that reads stands - one that does not read, or a folder left
+/// holding nothing at all - what that deletion decided cannot be told, and this one's --delete-evidence says it.
+/// </param>
 public sealed record OrchestratorDeleted(string Name, bool EvidenceDeleted);

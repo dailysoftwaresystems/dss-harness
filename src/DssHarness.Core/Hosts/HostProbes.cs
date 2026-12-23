@@ -3,7 +3,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Text;
@@ -50,10 +52,6 @@ public static class HostProbes
     /// <summary>ssh's debug line naming the address it authenticates to, with the port straight after it.</summary>
     private static readonly Regex SshAuthenticatingTo = LinearRegex.Compile(@"Authenticating to (?<address>[0-9A-Za-z.:%_-]+):(?<port>[0-9]+) as '");
 
-    /// <summary>A line in which ssh says it never connected: see <see cref="NeverConnected"/>.</summary>
-    private static readonly Regex SshNeverConnected = LinearRegex.Compile(
-        @"^(?:ssh(?:\.exe)?: (?:Could not resolve hostname |connect to host \S+ port \S+: )|banner exchange: Connection to UNKNOWN port -1: |Connection timed out during banner exchange$)");
-
     /// <summary>One SDK as <c>dotnet --list-sdks</c> lists it: its version, then where it is in brackets.</summary>
     private static readonly Regex SdkLine = LinearRegex.Compile(@"^(?<version>\d+\.\d+\.\d+\S*)\s+\[(?<location>.+)\]$");
 
@@ -63,7 +61,12 @@ public static class HostProbes
     /// <see cref="SshFailed"/>; wsl.exe that failed itself
     /// exits with a code no program in a distribution can, a negative one, as Windows reports
     /// 0xFFFFFFFF, where a program's own status is 0 to 255; and one that hung has no exit code to
-    /// read. Only an answer says anything about the host.
+    /// read. Only an answer says anything about the host. Over ssh on Linux and macOS a code above 128 may still be the
+    /// <c>ssh</c> here that a signal ended rather than a program there: where that matters it is read by the one rule of a
+    /// code the program there gave of its own, which says whether no agent served a request
+    /// (<see cref="HostOutages.NeverServed(Processes.ProcessResult, HostAgentStart, HostConnection)"/>) and whether its agent
+    /// failed as a defect (<see cref="HostOutages.EndedAsADefect"/>) - before the agent's started line only: after it the code
+    /// is not read, the agent's own line saying an exception ended it is.
     /// </summary>
     /// <param name="result">What running the command produced.</param>
     public static bool Answered(Processes.ProcessResult result)
@@ -90,8 +93,7 @@ public static class HostProbes
     {
         ArgumentNullException.ThrowIfNull(output);
 
-        return [.. output
-            .Split('\n')
+        return [.. LineSplitter.LinesOf(output)
             .Select(line => SdkLine.Match(line.Trim()))
             .Where(match => match.Success)
             .Select(match => new SdkListing(match.Groups["version"].Value, match.Groups["location"].Value))];
@@ -167,15 +169,16 @@ public static class HostProbes
 
     /// <summary>
     /// Whether a process listing shows <paramref name="program"/> running: the output of
-    /// <c>ps -A -o comm=</c>, one name or path per line, or of <c>tasklist /FO CSV /NH</c>, which starts
-    /// each line with the quoted image name.
+    /// <c>ps -A -o comm=</c>, one name or POSIX path per line, or of <c>tasklist /FO CSV /NH</c>, which starts
+    /// each line with the quoted image name. A listing's lines alone: a program's whole path is read by
+    /// <see cref="IsProgram"/>, by the system that gave it.
     /// </summary>
     public static bool ListsProcess(string listing, string program)
     {
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
 
-        foreach (var raw in listing.Split('\n'))
+        foreach (var raw in LineSplitter.LinesOf(listing))
         {
             var line = raw.Trim();
             if (line.Length == 0)
@@ -184,16 +187,35 @@ public static class HostProbes
             }
 
             var image = line[0] == '"' ? line[1..].Split('"')[0] : line;
-            var name = Path.GetFileName(image.Replace('\\', '/'));
 
-            if (string.Equals(name, program, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, program + ".exe", StringComparison.OrdinalIgnoreCase))
+            // A line of ps names a POSIX path, a backslash in it a name's; one of tasklist names its image alone.
+            if (IsProgram(image, windows: false, program))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/>, a program's whole path or its bare name as the system that gave it spells it, is
+    /// <paramref name="program"/>'s: its last name there (<see cref="SpeltPath.LastNameOn"/>) - after either slash where
+    /// Windows gave it, after <c>/</c> alone where Linux or macOS did, a backslash there a character of a name - is the
+    /// program's, or that with <c>.exe</c>, in any case.
+    /// </summary>
+    /// <param name="path">The program's path or name, as the system that gave it spells it.</param>
+    /// <param name="windows">Whether that system is Windows.</param>
+    /// <param name="program">The program's name, without an extension.</param>
+    public static bool IsProgram(string path, bool windows, string program)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentException.ThrowIfNullOrWhiteSpace(program);
+
+        var name = SpeltPath.LastNameOn(path, windows);
+
+        return string.Equals(name, program, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, program + ".exe", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -221,13 +243,13 @@ public static class HostProbes
             return $"{what}: there was no answer within {result.Duration.TotalSeconds:0} seconds";
         }
 
-        var said = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput : result.StandardError;
+        var said = string.IsNullOrWhiteSpace(result.SaidOnError) ? result.StandardOutput : result.SaidOnError;
         return $"{what} (exit {result.ExitCode}): {Quoted(AsConfigured(said, through))}";
     }
 
     /// <summary>
     /// That <paramref name="through"/>'s host could not be reached, in ssh's own words, where ssh never
-    /// connected to it to start <paramref name="result"/>'s program - see <see cref="NeverConnected"/> - or
+    /// connected to it to start <paramref name="result"/>'s program (<see cref="SshCause.NeverConnected"/>) - or
     /// <see langword="null"/>: for a program that ran, one this machine or WSL started, and an ssh failure
     /// after the host answered - a key refused, or a connection that ended part way: the host was reached.
     /// </summary>
@@ -242,12 +264,9 @@ public static class HostProbes
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        return !result.TimedOut
-            && through?.Host.Kind == HostKind.Ssh
-            && result.ExitCode == SshFailed
-            && NeverConnected(result.StandardError) is { } said
-                ? CouldNotReach(AsConfigured(said, through))
-                : null;
+        return SshEnd.Of(result, through) is { Cause: SshCause.NeverConnected, Line: var said }
+            ? CouldNotReach(AsConfigured(said, through))
+            : null;
     }
 
     /// <summary>
@@ -259,7 +278,7 @@ public static class HostProbes
     {
         ArgumentNullException.ThrowIfNull(reasons);
 
-        return string.Join("; ", reasons.Where(reason => !string.IsNullOrEmpty(reason))) is { Length: > 0 } said ? said : null;
+        return ReportText.Apart(reasons.OfType<string>().Where(reason => !string.IsNullOrEmpty(reason))) is { Length: > 0 } said ? said : null;
     }
 
     /// <summary>That the host could not be reached, with what ssh said about it.</summary>
@@ -278,34 +297,7 @@ public static class HostProbes
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(through);
 
-        return CouldNotReach(Quoted(AsConfigured(result.StandardError, through)));
-    }
-
-    /// <summary>
-    /// The line in which ssh said it never connected to the host - the name did not resolve, nothing took
-    /// the connection at the address, or what took it never answered as an ssh server - or
-    /// <see langword="null"/> where it said no such thing.
-    /// </summary>
-    /// <param name="standardError">What ssh printed on standard error.</param>
-    /// <remarks>
-    /// Measured with OpenSSH for Windows 9.5p2 and 10.0p2 and Git for Windows' 10.5p1. A name that does not
-    /// resolve is "ssh: Could not resolve hostname", and an address where nothing answers "ssh: connect to
-    /// host ... port ...: Connection timed out", from each. A refused connection is "ssh: connect to host"
-    /// from Git's, and "banner exchange: Connection to UNKNOWN port -1" from the Windows builds, whose
-    /// connection has no far end to name. One taken where nothing then said it was an ssh server within the
-    /// connect timeout - a host asleep behind whatever took the connection for it, or one still waking - is
-    /// "Connection timed out during banner exchange", then "Connection to ... port ... timed out", from
-    /// 10.0p2 and 10.5p1 alike, measured against a listener that never spoke: no session began, so nothing
-    /// ran there. Anything else ssh fails over came after the host answered.
-    /// </remarks>
-    public static string? NeverConnected(string standardError)
-    {
-        ArgumentNullException.ThrowIfNull(standardError);
-
-        return standardError
-            .Split('\n')
-            .Select(line => line.Trim())
-            .FirstOrDefault(line => SshNeverConnected.IsMatch(line));
+        return CouldNotReach(Quoted(AsConfigured(result.SaidOnError, through)));
     }
 
     /// <summary>
@@ -315,11 +307,13 @@ public static class HostProbes
     /// that the name is not known by is the host answering, and would be refused again however long it waited.
     /// </summary>
     /// <param name="result">What an ssh call produced.</param>
-    public static bool MayBeWaking(ProcessResult result)
+    /// <param name="through">The connection it was made over.</param>
+    public static bool MayBeWaking(ProcessResult result, HostConnection through)
     {
         ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(through);
 
-        return result.TimedOut || (result.ExitCode == SshFailed && NeverConnected(result.StandardError) is not null);
+        return result.TimedOut || SshEnd.Of(result, through) is { Cause: SshCause.NeverConnected };
     }
 
     /// <summary>
@@ -329,33 +323,28 @@ public static class HostProbes
     /// it, and would refuse it again.
     /// </summary>
     /// <param name="result">What an ssh call produced.</param>
-    /// <remarks>
-    /// Measured with the same three clients: a key known_hosts does not hold, or holds another of, ends with
-    /// "Host key verification failed." from each.
-    /// </remarks>
-    public static bool FailedBeforeAnySession(ProcessResult result)
+    /// <param name="through">The connection it was made over.</param>
+    public static bool FailedBeforeAnySession(ProcessResult result, HostConnection through)
     {
         ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(through);
 
-        return !result.TimedOut
-            && result.ExitCode == SshFailed
-            && (NeverConnected(result.StandardError) is not null
-                || result.StandardError.Contains("Host key verification failed.", StringComparison.Ordinal));
+        return SshEnd.Of(result, through) is { Cause: SshCause.NeverConnected or SshCause.KeyRefused };
     }
 
     /// <summary>
-    /// That this machine stopped being heard by a host while what it had asked of it was still running, and why, where
-    /// <paramref name="result"/> says so; <see langword="null"/> where it does not. A host that hears no beat, or whose
-    /// input ends, stops what it was asked and says the machine that asked has gone: said from this end too, since that
-    /// machine is here, reading it.
+    /// That this machine could not write to the connection it holds open to a host while what it had asked of it was still
+    /// running - one line, or anything more - and why, where <paramref name="result"/> says so; <see langword="null"/>
+    /// where it does not. A host that hears no beat, or whose input ends, stops what it was asked and says the machine that
+    /// asked has gone: said from this end too, since that machine is here, reading it.
     /// </summary>
     /// <param name="result">What running a request through a connection produced.</param>
     public static string? BeatLost(ProcessResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        return result.BeatLost is { } why
-            ? $"this machine could no longer write to the connection it holds open to the host ({why.TrimEnd('.')}), and a host that hears "
+        return result.BeatLost is { Why: var why }
+            ? $"this machine could not write to the connection it holds open to the host ({why.TrimEnd('.')}), and a host that hears "
                 + "nothing more from the machine that asked stops what it was asked"
             : null;
     }
@@ -375,7 +364,7 @@ public static class HostProbes
 
         return Unreached(result, through)
             ?? $"{what} never reported how it finished, so it may not have run, or run only in part; "
-                + $"the connection ended with exit {result.ExitCode}{Detail(AsConfigured(result.StandardError, through))}";
+                + $"the connection ended with exit {result.ExitCode}{Detail(AsConfigured(result.SaidOnError, through))}";
     }
 
     /// <summary>
@@ -448,6 +437,20 @@ public static class HostProbes
             match => Spelt(match.Value) is ({ } address, var start, var length) && resolved.Contains(address)
                 ? match.Value[..start] + declared + match.Value[(start + length)..]
                 : match.Value);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="host"/>, a host as ssh names it, is where <paramref name="through"/> goes: the address its
+    /// item declares, the name ssh's own configuration gives that (<see cref="HostConnection.HostName"/>), the address it is
+    /// pinned to, or any the name has resolved to here - an address however it is spelt.
+    /// </summary>
+    internal static bool Dials(HostConnection through, string host)
+    {
+        string?[] named = [through.Address, through.HostName, through.Pin?.Address];
+
+        return named.Contains(host, StringComparer.OrdinalIgnoreCase)
+            || (Address(host) is { } address
+                && (Resolved(through).Contains(address) || named.Any(name => name is not null && address.Equals(Address(name)))));
     }
 
     /// <summary>
@@ -619,8 +622,7 @@ public static class HostProbes
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        return string.Join(" / ", text
-            .Split('\n')
+        return string.Join(" / ", LineSplitter.LinesOf(text)
             .Select(line => line.Trim())
             .Where(line => line.Length > 0));
     }

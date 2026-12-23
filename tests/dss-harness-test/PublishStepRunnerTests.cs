@@ -51,7 +51,7 @@ public sealed class PublishStepRunnerTests
         Assert.Equal(
             (false, HarnessExit.ToolMissing, "'push' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no hook of the repository's runs over the agents' work here; install it. Nothing was pushed."),
             (refused.Passed, refused.Exit, refused.Error));
-        Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(remote.Path, ["for-each-ref", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "for-each-ref", "refs/heads/work"], Token)).StandardOutput.Trim());
 
         var mechanism = new PassThroughMechanism();
         var pushed = await Push(kit, isolation: TestIsolation.Under(mechanism)).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
@@ -59,7 +59,7 @@ public sealed class PublishStepRunnerTests
         Assert.True(pushed.Passed, pushed.Error);
         Assert.Single(mechanism.Profiles);
         Assert.Equal("""{"mode":"required","mechanism":"test","version":"1.0"}""", pushed.Output!["isolation"]!.ToJsonString());
-        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(remote.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
     /// <summary>
@@ -114,7 +114,7 @@ public sealed class PublishStepRunnerTests
         Assert.True(first.Passed, first.Error);
         Assert.Equal($$$"""{"pushed":true,"remote":"origin","branch":"work","sha":"{{{start}}}","isolation":{"mode":"required","none":"the test asked none"}}""", first.Output!.ToJsonString());
         Assert.Equal($$$"""{"pushed":false,"remote":"origin","branch":"work","sha":"{{{start}}}","isolation":{"mode":"required","none":"the test asked none"}}""", again.Output!.ToJsonString());
-        Assert.Equal(start, (await kit.Harness.RunGitAsync(remote.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(start, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
         Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("push")!.Output!)!, first.Output));
 
         await kit.Harness.RunGitAsync(kit.Main, ["commit", "--quiet", "--allow-empty", "-m", "more"], Token);
@@ -142,7 +142,7 @@ public sealed class PublishStepRunnerTests
         var unrecorded = await Push(kit).RunAsync(Run(kit, PushStep(), start: start), Token);
 
         Assert.Equal((true, start), (unrecorded.Passed, unrecorded.Output!["sha"]!.GetValue<string>()));
-        Assert.Equal(start, (await kit.Harness.RunGitAsync(remote.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(start, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
 
         var committed = await HeadAsync(kit);
         await RecordedAsync(kit, start, committed);
@@ -155,7 +155,7 @@ public sealed class PublishStepRunnerTests
         Assert.Equal(
             [(true, true, committed), (true, false, committed)],
             new[] { onTop, elsewhere }.Select(pushed => (pushed.Passed, pushed.Output!["pushed"]!.GetValue<bool>(), pushed.Output["sha"]!.GetValue<string>())));
-        Assert.Equal(committed, (await kit.Harness.RunGitAsync(remote.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(committed, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
     /// <summary>A push goes to the remote the step names, where it names one, not to the one the run's branch goes to.</summary>
@@ -172,8 +172,8 @@ public sealed class PublishStepRunnerTests
         var pushed = await Push(kit).RunAsync(await StartedHereAsync(kit, PushStep() with { Remote = "mirror" }), Token);
 
         Assert.Equal("mirror", pushed.Output!["remote"]!.GetValue<string>());
-        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(other.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
-        Assert.False((await kit.Harness.GitClient.RunAsync(remote.Path, ["rev-parse", "--verify", "--quiet", "refs/heads/work"], cancellationToken: Token)).Succeeded);
+        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(other.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.False((await kit.Harness.GitClient.RunAsync(remote.Path, ["--git-dir=.", "rev-parse", "--verify", "--quiet", "refs/heads/work"], cancellationToken: Token)).Succeeded);
     }
 
     /// <summary>
@@ -201,7 +201,7 @@ public sealed class PublishStepRunnerTests
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.StartsWith($"git did not push {ours} to origin's 'work': [rejected]", refused.Message, StringComparison.Ordinal);
-        Assert.Equal(theirs, (await kit.Harness.RunGitAsync(remote.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(theirs, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
     /// <summary>
@@ -223,13 +223,13 @@ public sealed class PublishStepRunnerTests
         var unnamed = await Push(kit, publisher).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
         await kit.Harness.RunGitAsync(kit.Main, ["remote", "remove", "one"], Token);
         await kit.Harness.RunGitAsync(kit.Main, ["remote", "remove", "two"], Token);
-        var none = await Push(kit, publisher).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
+        var none = await Push(kit, publisher).RunAsync((await StartedHereAsync(kit, PushStep())).ByKey(), Token);
         await kit.Harness.RunGitAsync(kit.Main, ["remote", "add", "origin", remote.Path], Token);
         await kit.Harness.RunGitAsync(kit.Main, ["checkout", "--quiet", "--orphan", "fresh"], Token);
-        var unborn = await Push(kit, publisher).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
+        var unborn = await Push(kit, publisher).RunAsync((await StartedHereAsync(kit, PushStep())).ByKey(), Token);
         await kit.Harness.RunGitAsync(kit.Main, ["checkout", "--quiet", "--force", "work"], Token);
         await kit.Harness.RunGitAsync(kit.Main, ["checkout", "--quiet", "--detach"], Token);
-        var detached = await Push(kit, publisher).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
+        var detached = await Push(kit, publisher).RunAsync((await StartedHereAsync(kit, PushStep())).ByKey(), Token);
 
         Assert.All([unknown, unnamed, none, unborn, detached], refused => Assert.Equal((false, HarnessExit.Refused), (refused.Passed, refused.Exit)));
         Assert.Equal("'push' pushes the commit the run made on 'fresh', and it has made none there and started on none. Nothing was pushed.", unborn.Error);
@@ -278,7 +278,7 @@ public sealed class PublishStepRunnerTests
         var opened = await runner.RunAsync(Run(kit, PullRequestStep(), body: "the body\n"), Token);
         _ = await runner.RunAsync(Run(kit, PullRequestStep() with { Draft = true, TimeoutMinutes = 2 }, body: "the body\n"), Token);
 
-        var bodyFile = kit.Layout.InstancePullRequestBodyFile("pr");
+        var bodyFile = kit.Layout.InstancePullRequestBodyFile(kit.Harness.FileSystem, "pr");
         Assert.True(opened.Passed, opened.Error);
         Assert.Equal("""{"number":42,"url":"https://github.com/acme/widgets/pull/42","created":true}""", opened.Output!.ToJsonString());
         Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("pull-request")!.Output!)!, opened.Output));
@@ -317,7 +317,7 @@ public sealed class PublishStepRunnerTests
         Assert.True(found.Passed, found.Error);
         Assert.Equal("""{"number":7,"url":"https://github.com/acme/widgets/pull/7","created":false}""", found.Output!.ToJsonString());
         Assert.Equal(["--base", "release", "--head", "work", "--limit", "100"], Assert.Single(requests).Arguments.TakeLast(6));
-        Assert.False(File.Exists(kit.Layout.InstancePullRequestBodyFile("pr")));
+        Assert.False(File.Exists(kit.Layout.InstancePullRequestBodyFile(kit.Harness.FileSystem, "pr")));
     }
 
     /// <summary>
@@ -333,9 +333,9 @@ public sealed class PublishStepRunnerTests
         var requests = new List<ProcessRequest>();
         var runner = PullRequests(kit, requests, null, Exited(0, "[]"));
 
-        var blank = await runner.RunAsync(Run(kit, PullRequestStep() with { Title = "  " }, body: "the body\n"), Token);
+        var blank = await runner.RunAsync(Run(kit, PullRequestStep() with { Title = "  " }, body: "the body\n").ByKey(), Token);
         var elsewhere = await runner.RunAsync(Run(kit, PullRequestStep(), body: "the body\n", definition: PushingTo("elsewhere")), Token);
-        var itself = await runner.RunAsync(Run(kit, PullRequestStep() with { Base = "work" }, body: "the body\n"), Token);
+        var itself = await runner.RunAsync(Run(kit, PullRequestStep() with { Base = "work" }, body: "the body\n").ByKey(), Token);
         await kit.Harness.RunGitAsync(kit.Main, ["remote", "set-url", "origin", temp.Combine("elsewhere.git")], Token);
         var local = await runner.RunAsync(Run(kit, PullRequestStep(), body: "the body\n"), Token);
         await kit.Harness.RunGitAsync(kit.Main, ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"], Token);
@@ -344,7 +344,7 @@ public sealed class PublishStepRunnerTests
         await kit.Harness.RunGitAsync(kit.Main, ["remote", "remove", "origin"], Token);
         var none = await runner.RunAsync(Run(kit, PullRequestStep() with { Base = "main" }, body: "the body\n"), Token);
         await kit.Harness.RunGitAsync(kit.Main, ["checkout", "--quiet", "--detach"], Token);
-        var detached = await runner.RunAsync(Run(kit, PullRequestStep() with { Base = "main" }, body: "the body\n"), Token);
+        var detached = await runner.RunAsync(Run(kit, PullRequestStep() with { Base = "main" }, body: "the body\n").ByKey(), Token);
 
         Assert.Equal(
             (false, HarnessExit.ConfigInvalid, "'pr' has a title that is blank once filled, and a pull request takes one: give the step a title, or values that fill it. Nothing was opened."),
@@ -371,7 +371,9 @@ public sealed class PublishStepRunnerTests
     /// <summary>
     /// A remote reached over ssh by an alias - one account among several - names the repository on the host ssh's
     /// configuration gives the alias; where ssh cannot say, on the host as the address names it, as the forge's tool takes
-    /// it then: the tool is always given the repository by name, and reads no remote of the main checkout itself.
+    /// it then: the tool is always given the repository by name, and reads no remote of the main checkout itself. ssh is
+    /// asked in the checkout git's push starts its ssh in. Red where it is asked wherever this process stands
+    /// (PullRequestStepRunner, SshHostNames.HostNameAsync).
     /// </summary>
     [Fact]
     public async Task ARemoteOverSsh_NamesTheRepositoryOnTheHostSshDials()
@@ -387,12 +389,13 @@ public sealed class PublishStepRunnerTests
 
         Assert.Equal(
             [
-                ["-G", "work-gh"],
+                ["-G", "--", "work-gh"],
                 ["pr", "list", "--state", "open", "--json", "number,url,isCrossRepository", "--repo", "github.com/acme/widgets", "--base", "main", "--head", "work", "--limit", "100"],
-                ["-G", "work-gh"],
+                ["-G", "--", "work-gh"],
                 ["pr", "list", "--state", "open", "--json", "number,url,isCrossRepository", "--repo", "work-gh/acme/widgets", "--base", "main", "--head", "work", "--limit", "100"],
             ],
             requests.Select(request => request.Arguments.ToArray()));
+        Assert.Equal([kit.Main, kit.Main], requests.Where(request => request.FileName == "ssh").Select(request => request.WorkingDirectory));
     }
 
     /// <summary>
@@ -465,14 +468,14 @@ public sealed class PublishStepRunnerTests
         Assert.Equal(
             (false, HarnessExit.Refused, "'pr' works on 'work', the branch the run started on, and the main checkout is on 'main-like' now: check out 'work', then resume. Nothing was opened."),
             (opened.Passed, opened.Exit, opened.Error));
-        Assert.Empty((await kit.Harness.RunGitAsync(remote.Path, ["for-each-ref"], Token)).StandardOutput);
+        Assert.Empty((await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "for-each-ref"], Token)).StandardOutput);
         Assert.Empty(requests);
 
         await kit.Harness.RunGitAsync(kit.Main, ["checkout", "--quiet", "work"], Token);
         var back = await Push(kit).RunAsync(await StartedHereAsync(kit, PushStep(), branch: "work"), Token);
 
         Assert.True(back.Passed, back.Error);
-        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(remote.Path, ["rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
     private static WorkflowStep PushStep() => new() { Name = "push", Type = "push" };
@@ -491,8 +494,8 @@ public sealed class PublishStepRunnerTests
         var processes = Substitute.For<IProcessRunner>();
         var next = 0;
 
-        processes.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
-        processes.FindExecutable("ssh").Returns(ssh is null ? null : "ssh");
+        processes.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
+        processes.Locate("ssh").Returns(ssh is null ? HostDoubles.Missing("ssh") : HostDoubles.Found("ssh"));
         processes.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.Arg<ProcessRequest>().FileName == "ssh" ? ssh! : answers[Math.Min(next++, answers.Length - 1)]));
 
@@ -538,7 +541,10 @@ public sealed class PublishStepRunnerTests
             [],
             new NoEvents(),
             Place: new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, start, definition ?? Definition, branch),
-            Read: body is null ? null : new Dictionary<string, FlowValue> { ["body"] = FlowValue.Of(body) });
+            Read: body is null ? null : new Dictionary<string, FlowValue> { ["body"] = FlowValue.Of(body) })
+        {
+            Held = SpeltRun.HeldOf(new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, start, definition ?? Definition, branch)),
+        };
 
     /// <summary>One run of <paramref name="step"/> as <see cref="Run"/> makes it, of a run that started at the commit HEAD names now, where it names one.</summary>
     private static async Task<FlowStepRun> StartedHereAsync(OrchestrationKit kit, WorkflowStep step, string? branch = null)
@@ -548,7 +554,7 @@ public sealed class PublishStepRunnerTests
     private static async Task RecordedAsync(OrchestrationKit kit, string head, string sha)
     {
         var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
-        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
+        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
 
         ledger.Committed(kit.Layout, ledger.Staging(kit.Layout, "commit", 1, head, [new FlowCommitPath("a.txt", null)], [fold]), sha);
     }
@@ -561,7 +567,10 @@ public sealed class PublishStepRunnerTests
         return kit;
     }
 
-    /// <summary>A run's repository on <c>work</c>, its <c>origin</c> a bare repository at <paramref name="remote"/>.</summary>
+    /// <summary>
+    /// A run's repository on <c>work</c>, its <c>origin</c> a bare repository at <paramref name="remote"/>, which a git of the
+    /// tool's is asked of by naming it (<c>--git-dir</c>), for it takes no bare repository it finds by looking.
+    /// </summary>
     private static async Task<OrchestrationKit> PushingToAsync(TempDirectory temp, TempDirectory remote)
     {
         var kit = await OnWorkAsync(temp);
@@ -611,6 +620,10 @@ public sealed class PublishStepRunnerTests
         }
 
         public void HandoffTaken()
+        {
+        }
+
+        public void PlanToldTaken()
         {
         }
     }

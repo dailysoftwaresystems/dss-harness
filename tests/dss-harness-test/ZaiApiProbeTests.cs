@@ -8,7 +8,7 @@ using DssHarness.Core.Configuration;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The Z.AI probe (slice 25): what Z.AI's chat completions say that its reference leaves out - the streamed chunk, a
+/// The Z.AI probe: what Z.AI's chat completions say that its reference leaves out - the streamed chunk, a
 /// call's arguments as they stream, the reasoning, where the usage and the finish reason come, each refusal's body - asked
 /// live once, so the fixtures the glm client's tests replay are what the API sends. Person-run alone: skipped unless
 /// <see cref="SlotVariable"/> names a checkout whose key slot holds the template's Z.AI key, read by the key store
@@ -73,7 +73,7 @@ public sealed class ZaiApiProbeTests
     }
 
     /// <summary>
-    /// The turn the glm client asks an answer that read as no JSON again in (slice 26): with the conversation's calls and
+    /// The turn the glm client asks an answer that read as no JSON again in: with the conversation's calls and
     /// their answers in its history, the tools left out and <c>response_format: json_object</c>, the model answers one
     /// JSON object; and the same with the tools sent, for what Z.AI makes of the two together.
     /// </summary>
@@ -107,7 +107,7 @@ public sealed class ZaiApiProbeTests
     }
 
     /// <summary>
-    /// The glm client's map smoke (slice 27f): a step whose first message begins with the run's repository map and
+    /// The glm client's map smoke: a step whose first message begins with the run's repository map and
     /// whose turn calls a tool, so a second request follows, and the first request of the run's second step of the same
     /// agent. Z.AI caches a stable prefix itself - the engine sets no mark of its own - and says what the cache served
     /// of each request: from the step's second request on, and on the second step's first, the cache serves the map. What

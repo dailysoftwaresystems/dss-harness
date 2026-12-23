@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
 using DssHarness.Core.Platform;
@@ -31,8 +32,8 @@ public sealed class WorkflowTemplatesTests
 
     /// <summary>
     /// The repair prompts start from the digest: mend's first instruction names the digest's first - the first error
-    /// in the order the tool met it, the lines its log range names one read away in the log file the entry names, as
-    /// that file numbers them - and says what a red entry holds of it, and diagnose and rediagnose say the same, so no
+    /// in the order the tool met it, the lines its log range names one read away by what the entry's log names, as
+    /// that log numbers them - and says what a red entry holds of it, and diagnose and rediagnose say the same, so no
     /// model is told to search a log for what a file already holds, nor a directory for the file. The architecture says
     /// what the prompt says, in its own words, never a sentence no prompt holds.
     /// </summary>
@@ -43,15 +44,20 @@ public sealed class WorkflowTemplatesTests
         var diagnose = Prose.Words(WorkflowTemplates.TextOf("prompts/diagnose.md")!);
         var rediagnose = Prose.Words(WorkflowTemplates.TextOf("prompts/rediagnose.md")!);
 
-        Assert.Contains("1. Start from the digest's `first`: it is the first thing that went wrong, in the order the tool met it. The lines its `log` names are one read away in the entry's `log` file", mend, StringComparison.Ordinal);
-        Assert.Contains("Each line reaches you once: where the digest holds an error or a failure and the entry names its `log`, its `unparsed` holds the lines no parser held - the last ones, nearest the failure, `unparsedLeftOut` saying how many more there were - and the `tail` is empty; otherwise the `tail` holds the phase's last lines and `unparsed` those lines no parser held that the `tail` does not. The entry's `log` is the file that phase wrote, on this machine - a leg another machine ran has its log brought back here - and null only where it could not be brought back.", mend, StringComparison.Ordinal);
+        Assert.Contains("1. Start from the digest's `first`: it is the first thing that went wrong, in the order the tool met it. The lines its `log` names are one read away where the cause needs more than the digest says: in the file the entry's `log` names, or with the item, by the entry's id.", mend, StringComparison.Ordinal);
+        Assert.Contains("Each line reaches you once: where the digest holds an error or a failure and the entry names its `log`, which opens and reads, `items` holds a row for every line no parser held and the `tail` is empty; otherwise - or where the log it names does not open or read - the `tail` holds the phase's last lines and `items` rows for those lines no parser held that the `tail` does not; and where the whole log says all the digest does and costs less, the `tail` holds the whole log and there is no `digest`. The entry's `log` names the log that phase wrote, on this machine - a leg another machine ran has its log brought back here: its path, where you can open it; else an id, which `read_result` gives the log by, a page at a time; and null where it could not be brought back, or your policy keeps you from it, the `tail` holding the phase's last lines beside the `digest` then, as it does where the log it names does not open or read. `read_result` gives each item of a `digest` too, by the id in `read` - or by the one in `log` where that is an id, the entry holding no `read` then: asked with it and an item's id - the first's `item`, or a row's `id` - it answers the item whole, every frame and every level of its error, then the lines of the log it was read from, where the log is yours to read.", mend, StringComparison.Ordinal);
         Assert.Contains(
-            "`mend.md` starts from the digest's `first`, the first thing that went wrong in the order the tool met it, the lines its `log` names one read away in the entry's `log` file; `diagnose.md` and `rediagnose.md` say the same,",
+            "`mend.md` starts from the digest's `first`, the first thing that went wrong in the order the tool met it, the lines its `log` names one read away, in the file the entry's `log` names or with the item, by the entry's id - each prompt saying that the id is the one in `read`, or the one in `log` where that is an id; `diagnose.md` and `rediagnose.md` say the same,",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains("1. Start from the digest's `first` - the first thing that went wrong, in the order the tool met it - and read the", diagnose, StringComparison.Ordinal);
-        Assert.Contains("the lines a digest's `log` names are those of the entry's own `log` file, numbered as that file numbers them.", diagnose, StringComparison.Ordinal);
-        Assert.Contains("each red entry's digest, its `first` the first thing that went wrong in the order the tool met it, the lines its `log` names those of the entry's own `log` file.", rediagnose, StringComparison.Ordinal);
+        Assert.Contains("the lines a digest's `log` names are those of the log the entry names, numbered as that log numbers them.", diagnose, StringComparison.Ordinal);
+        Assert.Contains("each red entry's digest, its `first` the first thing that went wrong in the order the tool met it, the lines its `log` names those of the log the entry names - by its path, or by an id `read_result` gives it by; null where it is not here or your policy keeps you from it.", rediagnose, StringComparison.Ordinal);
+
+        // What gives an item, in every prompt that hands red entries.
+        Assert.All(
+            new[] { diagnose, rediagnose, Prose.Words(WorkflowTemplates.TextOf("shard-tests/prompts/again.md")!) },
+            prompt => Assert.Contains("the id in `read`, or the one in `log` where that is an id", prompt, StringComparison.Ordinal));
         Assert.DoesNotContain("Read the output and find the first thing that went wrong", mend + diagnose, StringComparison.Ordinal);
     }
 
@@ -101,9 +107,9 @@ public sealed class WorkflowTemplatesTests
         var definition = WorkflowTemplates.ShippedDefinition();
 
         Assert.Equal(WorkflowTemplates.ShippedWorkflowName, definition.Name);
-        Assert.Equal(197, Count(definition.Steps));
-        Assert.Equal(79, Count(definition.Recover!.Steps));
-        Assert.Equal(104, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
+        Assert.Equal(200, Count(definition.Steps));
+        Assert.Equal(80, Count(definition.Recover!.Steps));
+        Assert.Equal(105, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
         Assert.Equal(7, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
         Assert.Equal(["affected", "all"], definition.Inputs.Single(input => input.Name == "finalTests").Options);
@@ -207,6 +213,12 @@ public sealed class WorkflowTemplatesTests
         // Their units are kept apart from every other item's: those of another leg's way, and of an earlier answer.
         Assert.Equal("shards of {input.leg}, attempt {iteration}, {item.name}", ways.With["testsKey"]);
 
+        // The key says what the engine does with it: a redo's and an undo's units join the item's entry, for an undo is still
+        // its change, and no item's join another's.
+        Assert.Equal(
+            "What the item's entry in the run's record of affected tests is called - the item's name where a round builds it, one of its own everywhere else. Under affectedFrom named it is the key the item's units are kept under, so a redo's and an undo's units join its entry - an undo is still the item's change - and no item's units ever join another's; otherwise the entry is kept under the item itself, merged and never smaller, and this names it for a reader.",
+            items.Use.Inputs.Single(input => input.Name == "testsKey").Description);
+
         // The uses name the one file: its fingerprint is one, and the steps the flow holds are the pipeline's, placed at
         // each use.
         Assert.Equal(items.Use.Fingerprint, remedies.Use.Fingerprint);
@@ -220,11 +232,11 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The shipped flow makes its graph of a tree the repository's own compiler just built green (the user,
-    /// 2026-10-23): <c>build</c>, a build step, fails red and is taken by the recovery, and <c>codebase</c> makes the
+    /// The shipped flow makes its graph of a tree the repository's own compiler just built green:
+    /// <c>build</c>, a build step, fails red and is taken by the recovery, and <c>codebase</c> makes the
     /// graph after it, passed over where it cannot be made; every later step has it upstream, through <c>intake</c>.
-    /// Its <c>baseline</c> runs once the plan is approved and before any round (the user, 2026-11-30). Which type is served what the twenty-run measurement of 2026-11-11 set (README measurement 24),
-    /// by the user's ruling: the graph stays where it costs equal or less, and where what it bought - correction
+    /// Its <c>baseline</c> runs once the plan is approved and before any round. Which type is served what the twenty-run measurement of 2026-11-11 set:
+    /// the graph stays where it costs equal or less, and where what it bought - correction
     /// rounds avoided, each worth more than the step's own overhead - outweighs its cost. The steps that work on code
     /// keep the tool - the implementer and everything that resumes it, the six reviewers, the self-audit, the
     /// diagnosis, and the pre-existing-issue triage (which that measurement never served: raised outside every step's
@@ -326,6 +338,7 @@ public sealed class WorkflowTemplatesTests
             ("self-audit", null, "changes"),
             ("deferrals", "off", null),
             ("handoff", "off", null),
+            ("fix-plan", "off", null),
             ("notes-cite", null, null),
             ("diagnose", null, "changes"),
             ("redirect", null, "changes"),
@@ -473,7 +486,7 @@ public sealed class WorkflowTemplatesTests
 
     /// <summary>
     /// Where the repository has its own definition of the workflow, init writes back only the missing shipped files that
-    /// definition names: a file the repository took out with its step stays out (part 05), and a definition that does
+    /// definition names: a file the repository took out with its step stays out, and a definition that does
     /// not read writes nothing more, since only its check can say what it names.
     /// </summary>
     [Fact]
@@ -587,7 +600,7 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(
             $".harness-config/workflows/{name}/{name}.yml is the repository's own definition of the {name} workflow, and uses what does not resolve, so which shipped files it names cannot be told, "
                 + $"and none was written; run 'dssharness init' again once it does ('dssharness validate-workflow {name}' says the same):{Environment.NewLine}"
-                + $"  - step 'mine' uses './mine/mine.yml', and no workflow file is at '{name}/mine/mine.yml' under the repository's workflows directory",
+                + $"  - step 'mine' uses './mine/mine.yml', and no workflow file is at '{name}/mine/mine.yml' under the repository's workflows directory.",
             refusal.Message);
         Assert.False(File.Exists(Path.Combine(directory, "prompts", "triage.md")));
 
@@ -613,7 +626,7 @@ public sealed class WorkflowTemplatesTests
     /// which files it names cannot be told, and none is written in its place.
     /// </summary>
     [Fact]
-    public void ARepositorysOwnDefinitionThatCouldNotBeRead_IsRefused_AndNothingIsWritten()
+    public void ARepositorysOwnDefinitionThatCouldNotBeRead_EndsInTheCodeOfAFileFailure_AndNothingIsWritten()
     {
         using var temp = new TempDirectory();
         var real = new PhysicalFileSystem(FilePermissionsFactory.Create());
@@ -626,7 +639,7 @@ public sealed class WorkflowTemplatesTests
 
         var refusal = Assert.Throws<HarnessException>(() => WorkflowTemplates.EnsureShipped(workflows, new UnreadDefinition(real, $"{name}.yml"), PathComparison));
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Equal(
             $".harness-config/workflows/{name}/{name}.yml is the repository's own definition of the {name} workflow, and could not be read "
                 + "(it is held), so which shipped files it names cannot be told, and none was written; run 'dssharness init' again once it reads.",
@@ -679,15 +692,15 @@ public sealed class WorkflowTemplatesTests
         var triage = JsonNode.Parse(WorkflowTemplates.TextOf("schemas/pre-existing.schema.json")!)!.AsObject();
 
         Assert.Equal(
-            ["course", "title", "description", "where", "proof", "size", "blocks", "related", "critical", "why", "duplicates", "joins"],
+            ["course", "title", "description", "where", "proof", "solution", "days", "size", "workaround", "priority", "blocks", "related", "critical", "why", "duplicates", "joins"],
             triage["required"]!.AsArray().Select(member => member!.GetValue<string>()));
-        Assert.Equal(["fix", "next", "list", "duplicate", "unproven", "join"], triage["properties"]!["course"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.Equal(["fix", "ask", "list", "duplicate", "unproven", "join"], triage["properties"]!["course"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()));
     }
 
     /// <summary>
     /// The shipped triage agent says every course its schema lets it answer, each where it is chosen - read from the
     /// schema's own list, so a course added there is never one the agent was not told of - and what becomes of each: a
-    /// fix built by the recovery, a join with the fix it joins, a next by a work item of the next round, sized. An issue
+    /// fix built by the recovery, a join with the fix it joins, an ask as a person answers it, with its best solution. An issue
     /// the run holds already is a duplicate whatever became of it, never only one listed, being fixed or fixed - what
     /// becomes of that one settles it, as the engine settles it - save one whose fix was done before it was met, which did
     /// not hold and is fixed again: the agent and the triage's prompt say both, as the engine tells the triage.
@@ -701,15 +714,18 @@ public sealed class WorkflowTemplatesTests
 
         // Each course is said where the agent works out which to answer.
         Assert.Equal([], courses.Where(course => !work.Contains($"course `{course}`", StringComparison.Ordinal) && !work.Contains($"course is `{course}`", StringComparison.Ordinal)));
-        Assert.Contains("description: Checks an issue a step met that was there before the run, and decides what the run does with it - fixes it now, joins it to a fix, sends it to the next round, or lists it for the person", agent, StringComparison.Ordinal);
+        Assert.Contains("description: Checks an issue a step met that was there before the run, and decides what the run does with it - fixes it now, joins it to a fix, asks a person about it, or lists it", agent, StringComparison.Ordinal);
         Assert.Contains("Where the issues taken before yours hold it - the same cause at the same place, whatever became of it - the course is `duplicate`, with that issue's id: what becomes of that one settles yours, and a step yours stops runs again once its fix ends. Save where that one's fix was done before yours was met, as you are told: that fix did not hold, and the course is `fix`.", agent, StringComparison.Ordinal);
-        Assert.Contains("`duplicate` where the issues given hold it, whatever became of it - what becomes of that one settles yours, the step yours stops running again once its fix ends - save one whose fix was done before yours was met, which did not hold: yours is then `fix`;", Prose.Words(WorkflowTemplates.TextOf("prompts/pre-existing.md")!), StringComparison.Ordinal);
+        Assert.Contains("`duplicate` where the issues it finds hold it, whatever became of it - what becomes of that one settles yours, the step yours stops running again once its fix ends - save one whose fix was done before yours was met, which did not hold: yours is then `fix`;", Prose.Words(WorkflowTemplates.TextOf("prompts/pre-existing.md")!), StringComparison.Ordinal);
         Assert.Contains(
-            "Where none holds and it is a defect in code this run's change does not touch, worth a round of its own, the course is `next`: it becomes a work item of the run's next round, listed and started first, built beside the rest, and nothing of this round waits for it. "
-                + "Size it - the files the fix touches, one at least, what must be built and what must be measured first - for its item is built to that size; for every other course the size is empty. Where none of these holds, the course is `list`.",
+            "Else, related to the work or not, the course is `ask`: a person is asked what becomes of it, and nothing of the run waits for the answer but its end. "
+                + "The person reads your words and nothing else, so give them what they decide by, in plain words: - the best long-term solution, at the issue's root and never a workaround, as one work item could build it;",
             agent,
             StringComparison.Ordinal);
-        Assert.Contains("You fix nothing. A `fix` is built by the run's recovery, as a failure's fix is, a `join` with the fix it joins, and a `next` by a work item of the run's next round; a listed issue is shown to the person at the end.", agent, StringComparison.Ordinal);
+        Assert.Contains("The run fixes such an issue at once, asking nobody, and by the long-term solution alone: give it, at the issue's root and never a workaround, with the working days it costs a person.", agent, StringComparison.Ordinal);
+        Assert.Contains("{source.solution}", WorkflowTemplates.TextOf("prompts/diagnose.md")!, StringComparison.Ordinal);
+        Assert.Contains("{source.solution}", WorkflowTemplates.TextOf("prompts/rediagnose.md")!, StringComparison.Ordinal);
+        Assert.Contains("You fix nothing. A `fix` is built by the run's recovery, as a failure's fix is, a `join` with the fix it joins, and an `ask` as the person answers: your solution or your workaround built by the recovery, a plan of the fix made by the planner, or nothing, where they ignore it; a listed issue is shown to the person at the end.", agent, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -729,6 +745,8 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal("issues-before.md", definition.Texts!["issuesBefore"]);
         Assert.Equal([], Courses().Where(course => !text.Contains($"`{course}` - ", StringComparison.Ordinal)));
         Assert.Contains("you report in `preExisting` and never fix yourself, even in a path you may write, unless your task is to fix that issue, which you then do and do not report", text, StringComparison.Ordinal);
+        Assert.Contains("A defect that breaks what the code itself promises is one though nothing reaches it today: say `nothing reaches it today` in its description, grade it lowest where a grade is asked, and spend no more thought on it.", text, StringComparison.Ordinal);
+        Assert.Contains("The planner is given each of these with your assumptions, so say a thing once, where it belongs.", Prose.Words(Read("prompts/triage.md")), StringComparison.Ordinal);
 
         var reporting = NamedFiles.Steps(definition)
             .Where(entry => entry.Step.Type == "reason" && entry.Step.OnPreExisting is not null)
@@ -739,7 +757,7 @@ public sealed class WorkflowTemplatesTests
             .Order(StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(30, reporting.Count);
+        Assert.Equal(31, reporting.Count);
         Assert.Equal<IEnumerable<string>>(
             reporting,
             [.. WorkflowTemplates.Files.Where(file => WorkflowTemplates.TextOf(file)!.Contains("{text.issuesBefore}", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
@@ -784,7 +802,7 @@ public sealed class WorkflowTemplatesTests
         var mend = Prose.Words(Read("item-pipeline/prompts/mend.md"));
 
         Assert.Contains("the triage proves it on the run's base commit: a red baseline is a reason to make it, and never the proof.", mend, StringComparison.Ordinal);
-        Assert.Contains("With nothing to quote the red result is yours. So is one marked `unproven` among the issues given at the end of this prompt, where the run has taken any: do not report that one again, even where it stops your work.", mend, StringComparison.Ordinal);
+        Assert.Contains("With nothing to quote the red result is yours. So is one marked `unproven` among the issues `search_issues` finds: do not report that one again, even where it stops your work.", mend, StringComparison.Ordinal);
 
         // Once a plan is updated its newTests may name tests written since, and the update leaves them word for word.
         Assert.Contains("Where a plan update is under way, below, newTests is no finding:", Prose.Words(Read("prompts/plan-audit.md")), StringComparison.Ordinal);
@@ -798,29 +816,34 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// Every prompt that reads the issues the run has taken (<c>{run.preExisting}</c>) says each comes with what became
-    /// of it, never a part of the states the engine writes - listed, being fixed, fixed, fixed with another, next round,
-    /// fixed in a later round, duplicate, unproven, joined to another, being fixed with or after it - so no prompt reads as
-    /// though an issue in another state were none of those; and the pull request's body, which a person reads, says what
-    /// each mark means, every one of them.
+    /// Every prompt that reads the issues the run has taken (<c>{run.preExisting}</c>) - the handoff and the pull request's
+    /// body, each saying them once, at the run's end - or looks them up (<c>search_issues</c>) - the planner's prompts and
+    /// the self-audit - says each comes with what became of it, never a part of the states the engine writes - listed,
+    /// being fixed, fixed, fixed with another, next round, fixed in a later round, duplicate, unproven, joined to another,
+    /// being fixed with or after it - so no prompt reads as though an issue in another state were none of those; and the
+    /// pull request's body, which a person reads, says what each mark means, every one of them.
     /// </summary>
     [Fact]
     public void ThePromptsThatReadTheIssuesTaken_SayWhatBecameOfEach_NeverAPartOfItsStates()
     {
-        string[] readers = ["prompts/handoff.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/pr-body.md", "prompts/replan.md", "prompts/self-audit.md"];
+        string[] readers = ["prompts/handoff.md", "prompts/pr-body.md"];
+        string[] lookers = ["prompts/plan-update.md", "prompts/plan.md", "prompts/replan.md", "prompts/self-audit.md"];
 
         Assert.Equal<IEnumerable<string>>(
             readers,
             [.. WorkflowTemplates.Files.Where(file => WorkflowTemplates.TextOf(file)!.Contains("{run.preExisting}", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
+        Assert.Contains("each with its id, what became of it, its title and where", Prose.Words(Read("prompts/handoff.md")), StringComparison.Ordinal);
 
-        foreach (var prompt in readers.Where(prompt => prompt != "prompts/pr-body.md"))
+        foreach (var prompt in lookers)
         {
-            Assert.Contains("each with its id, what became of it, its title and where", Prose.Words(Read(prompt)), StringComparison.Ordinal);
+            Assert.Contains("is looked up with search_issues, each with its id, what became of it, its title and where.", Prose.Words(Read(prompt)), StringComparison.Ordinal);
         }
+
+        Assert.Contains("One said to be fixed, and closed when its fix's last steps end, is fixed: say so, by its commit.", Prose.Words(Read("prompts/handoff.md")), StringComparison.Ordinal);
 
         var body = Prose.Words(Read("prompts/pr-body.md"));
 
-        foreach (var mark in new[] { "One marked fixed", "fixed with another", "one marked next round", "one marked fixed in a later round", "one marked listed", "one marked duplicate of another", "one marked unproven", "One marked being fixed, or joined to another" })
+        foreach (var mark in new[] { "One marked fixed", "fixed with another", "one marked fixed by a workaround is not solved", "one marked ignored a person chose to leave", "one marked planned has the plan", "one marked listed", "one marked duplicate of another", "one marked unproven", "One marked being fixed, or joined to another" })
         {
             Assert.Contains(mark, body, StringComparison.Ordinal);
         }
@@ -838,7 +861,7 @@ public sealed class WorkflowTemplatesTests
     public void APinsTable_RangesOverTheAxesATestCanRangeOver_AndRunsOnEachLegAndConfiguration()
     {
         const string Table = "every value of each axis it says applies that a test can range over: its kinds, formats, entry points, tiers, forms and directions, and each further axis a test can - not over the reported case";
-        const string Runs = "The targets and the configurations it says apply are no rows of a table: the pin covers them by running on each leg and in each configuration, as the gate runs it on the legs and `measure` on a leg in a variant.";
+        const string Runs = "The targets and the configurations it says apply are no rows of a table: the pin covers them by running on each leg and in each configuration, as the gate runs it on the legs and `measure` on a leg built as it declares.";
 
         foreach (var builder in new[] { "item-pipeline/agents/implementer.md", "item-pipeline/prompts/implement.md", "item-pipeline/prompts/remedy.md" })
         {
@@ -861,6 +884,65 @@ public sealed class WorkflowTemplatesTests
     /// <summary>The courses the shipped triage's schema lets it answer, in its order.</summary>
     private static List<string> Courses()
         => [.. JsonNode.Parse(WorkflowTemplates.TextOf("schemas/pre-existing.schema.json")!)!["properties"]!["course"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>())];
+
+    /// <summary>
+    /// Each prompt that sends an agent to the run's records says how they name a step - a step's own record by its link, or
+    /// in a run an earlier release began by its name - and where each step's directory is given with its own name - the
+    /// facts' keys row, the keys beside the report - the directory its records are in whatever release began the run
+    /// (FlowStatus.Keys), so the prompt says it plainly, with no hedge on where an earlier release kept a step: so what the
+    /// agent answers a person names a step as the person knows it. Red where a prompt says a step's record never holds its
+    /// name, or its directory is always a key, or hedges on where an earlier release kept a step.
+    /// </summary>
+    /// <param name="file">The shipped file.</param>
+    [Theory]
+    [InlineData("prompts/ask.md")]
+    [InlineData("prompts/status.md")]
+    [InlineData("prompts/analyze.md")]
+    [InlineData("agents/report-analyst.md")]
+    public void APromptThatSendsToTheRunsRecords_SaysWhereAStepsNameStands(string file)
+    {
+        var words = Prose.Words(WorkflowTemplates.TextOf(file)!);
+
+        const string Directories = "the path, from the run's own directory, of the directory each step's records are kept in, with the step's own name after it";
+        var given = file switch
+        {
+            "prompts/analyze.md" => $"the steps' keys above give {Directories}, the one the report's rows have.",
+            "agents/report-analyst.md" => $"the steps' keys given beside the report give {Directories}, the one the report's rows have.",
+            _ => $"the facts' `keys` row gives {Directories}.",
+        };
+
+        Assert.Contains(
+            "These records keep each step in a directory of its own, and the `step.json` in it names the step by its link - the key of what it stands in (`parent`) and its own mark (`mark`) - or, in a run an earlier release began, by its name: "
+                + $"{given} Name a step by its own name, never by its key.",
+            words,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("spelling", words, StringComparison.Ordinal);
+        Assert.DoesNotContain("never its name", words, StringComparison.Ordinal);
+        Assert.DoesNotContain("hexadecimal", words, StringComparison.Ordinal);
+        Assert.DoesNotContain("may have kept", words, StringComparison.Ordinal);
+        Assert.DoesNotContain("this build keeps", words, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Each prompt that names a record kept as a log of its changes says both files it may stand in - the log, and the
+    /// document an earlier release kept where no log is there, for a crash may leave both and the log is the record - and
+    /// which line of an entry stands, so the agent reads the run whichever release began it.
+    /// </summary>
+    /// <param name="file">The shipped file.</param>
+    /// <param name="log">The record's log.</param>
+    /// <param name="entry">What the prompt calls an entry of it.</param>
+    [Theory]
+    [InlineData("prompts/status.md", OrchestratorLayout.PreExistingIssuesFileName, "an issue")]
+    [InlineData("prompts/analyze.md", OrchestratorLayout.QuestionsFileName, "a question")]
+    [InlineData("agents/report-analyst.md", OrchestratorLayout.QuestionsFileName, "a question")]
+    public void APromptThatNamesALog_SaysBothItsFiles_AndWhichLineStands(string file, string log, string entry)
+    {
+        var words = Prose.Words(WorkflowTemplates.TextOf(file)!);
+
+        Assert.Contains($"`{log}`, or `{OrchestratorLayout.EarlierFileOf(log)}` where no `.jsonl` is there -", words, StringComparison.Ordinal);
+        Assert.Contains("line after its first is one change, its `put` the ", words, StringComparison.Ordinal);
+        Assert.Contains($"and the newest line that holds {entry} is the one that stands.", words, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// No shipped agent file names a model, a tier or an effort: which model a step runs on is the step's to say, in the
@@ -889,7 +971,46 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The method this build ships plans and reviews by (user, 2026-10-17): a plan's items are sized to one builder's
+    /// Every agent of the implementation workflow runs at high effort, whichever model of its tier serves it, and the two of
+    /// the fast tier - the reporter, and the step that says what a review reads - at medium: its
+    /// advisor, its reporter and each reasoning step, the workflows it uses among them.
+    /// </summary>
+    [Fact]
+    public void AnAgentOfTheImplementationWorkflow_RunsAtHighEffort_AndOneOfTheFastTierAtMedium()
+    {
+        var workflows = WorkflowTemplates.Files.Where(file => file.EndsWith(".yml", StringComparison.Ordinal)).ToList();
+
+        Assert.Contains("implementation.yml", workflows);
+        Assert.Contains("item-pipeline/item-pipeline.yml", workflows);
+
+        var fast = 0;
+
+        foreach (var workflow in workflows)
+        {
+            var lines = WorkflowTemplates.TextOf(workflow)!.Split('\n').Select(line => line.Trim()).ToList();
+
+            for (var line = 0; line < lines.Count; line++)
+            {
+                if (lines[line].StartsWith("tier:", StringComparison.Ordinal))
+                {
+                    // Each names the tier it runs on and, on the line after it, its effort.
+                    var onFast = lines[line] == "tier: fast";
+                    fast += onFast ? 1 : 0;
+
+                    Assert.Equal(onFast ? "effort: medium" : "effort: high", lines[line + 1]);
+                }
+            }
+
+            Assert.Equal(
+                lines.Count(line => line.StartsWith("tier:", StringComparison.Ordinal)),
+                lines.Count(line => line.StartsWith("effort:", StringComparison.Ordinal)));
+        }
+
+        Assert.Equal(2, fast);
+    }
+
+    /// <summary>
+    /// The method this build ships plans and reviews by: a plan's items are sized to one builder's
     /// cycle each, every item - a further round's and a recovery's too - and the plan itself carry a definition of
     /// done, an item's said in statements that hold whatever the run's other work does beside it, and the review loop
     /// stands while a critical, high or medium finding does: three rounds, three more while
@@ -1292,10 +1413,10 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The item's own sweep runs the arms its builder's answer lists, pending, on the item's own commit; an arm that is
+    /// The item's own sweep runs the arms the record its newest closure check judged names, pending, on the item's own commit; an arm that is
     /// not as it should be - violated, survived or unattributed, the verdicts only an arm reaches - goes back to the
-    /// builder by the rearm, and every other failure of the sweep is the machine's. Each class-closure check of the item
-    /// - the first, the rearm's and the review fix's - holds the same answer's arms to the record it judges.
+    /// builder by the rearm, and every other failure of the sweep is the machine's. No class-closure check of the item
+    /// - the first, the rearm's, the review fix's - is given a list beside the record, for the builder writes none.
     /// </summary>
     [Fact]
     public void TheItemsSweep_RunsTheArmsItsBuilderLists_AndOnlyAnArmsOwnVerdictsGoBackToTheBuilder()
@@ -1305,12 +1426,12 @@ public sealed class WorkflowTemplatesTests
         var rearm = StepAt(items.Steps, "rearm");
 
         Assert.Equal(
-            ("check-mutations", true, "implement.latest.arms", SweepStepRunner.ItemBase),
+            ("check-mutations", true, "run.itemArms", SweepStepRunner.ItemBase),
             (sweep.Type, sweep.Pending, sweep.Arms?.Expression, sweep.Base));
         Assert.Equal(("item-arms", "failure", "item-arms"), (rearm.On!.Step, rearm.On.Outcome, rearm.Then));
         Assert.Equal([LegExit.Violated, LegExit.Survived, LegExit.Unattributed], rearm.On.Codes);
         Assert.Equal(
-            [("class-closure", "implement.latest.arms"), ("rearm-closure", "implement.latest.arms"), ("reclass-closure", "implement.latest.arms")],
+            [("class-closure", null), ("rearm-closure", null), ("reclass-closure", (string?)null)],
             [
                 .. new[] { StepAt(items.Steps, "class-closure"), StepAt(items.Steps, "rearm", "rearm-closure"), StepAt(items.Steps, "fix", "revise", "reclass-closure") }
                     .Select(step => (step.Name, step.Arms?.Expression)),
@@ -1407,7 +1528,7 @@ public sealed class WorkflowTemplatesTests
     /// it - the plan's, the plan audit's and the item audit's, and the plan's searches - so a class's site list is
     /// never searched by text alone where the graph joins the data, and what the graph lists only is said by the
     /// answer's coverage lines rather than assumed covered: the planner's text search for what the graph does not see,
-    /// each said in notCovered as the plan's schema says, and each audit's own text search over the whole tree beside the
+    /// and each audit's own text search over the whole tree beside the
     /// graph's, never the plan's searches (spec 01, the plan audit's step 11), so the audit stays the independent check.
     /// </summary>
     [Fact]
@@ -1420,11 +1541,11 @@ public sealed class WorkflowTemplatesTests
                 .Order(StringComparer.Ordinal)]);
         Assert.Contains(
             "graph's sites first: it joins every place that decides the data - what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it and every key it names - and its coverage lines say what it searched by text alone, for nothing is assumed of a language with no extractor. "
-                + "Its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline - of a file or a directory - to know where a node stands before reading any file whole, and text search for what the graph does not see, each such text search said in notCovered.",
+                + "Its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline - of a file or a directory - to know where a node stands before reading any file whole, and text search for what the graph does not see.",
             Prose.Words(WorkflowTemplates.TextOf("prompts/plan.md")!),
             StringComparison.Ordinal);
         Assert.Contains(
-            "the graph's sites first, which joins every place that decides the data and says by its coverage lines what it searched by text alone - its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline to know where a node stands before reading a file whole - and text search for what it does not see, each such search said in notCovered.",
+            "the graph's sites first, which joins every place that decides the data and says by its coverage lines what it searched by text alone - its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline to know where a node stands before reading a file whole - and text search for what it does not see.",
             WorkflowTemplates.TextOf("schemas/plan.schema.json")!,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -1465,7 +1586,7 @@ public sealed class WorkflowTemplatesTests
                 naming.Add(file);
 
                 // The graph a step is given is its conversation's: the step its chain of work began with, by that step's agent.
-                var root = ResumeChain.Root(definition, path, step);
+                var root = ResumeChain.Root(definition, definition.PlaceOf(path), step);
                 var agent = root.Agent is { } named
                     ? AgentDefinitionParser.Parse(WorkflowTemplates.TextOf(Below(root.WorkflowOf, $"agents/{named}.md"))!, named).Definition
                     : null;
@@ -1486,6 +1607,24 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// The shipped workflow's builders and its deferrals step file issues, and no other step says so; each balance of its
+    /// anchors lets through an issue that says what is in its way and what would lift it; and no shipped prompt sends an
+    /// agent to a rows directory, which none may write. Red where a step is given the tools its prompt never names, or a
+    /// balance fails the run for an honest deferral.
+    /// </summary>
+    [Fact]
+    public void TheShippedWorkflow_FilesIssuesInItsBuildersAndItsDeferrals_AndLetsThroughTheOnesThatWait()
+    {
+        var steps = NamedFiles.Steps(WorkflowTemplates.ShippedDefinition()).ToList();
+
+        Assert.Equal(["deferrals", "implement", "redo", "undo"], steps.Where(entry => entry.Step.FilesIssues is true).Select(entry => entry.Step.Name).Distinct().Order(StringComparer.Ordinal));
+        Assert.All(steps.Where(entry => entry.Step.Type == "anchor-balance"), entry => Assert.True(entry.Step.LetWaiting, entry.Path));
+        Assert.All(
+            WorkflowTemplates.ShippedWorkflows.SelectMany(workflow => WorkflowTemplates.FilesOf(workflow).Select(file => (workflow, file))).Where(entry => entry.file.EndsWith(".md", StringComparison.Ordinal)),
+            entry => Assert.DoesNotContain("rows directory", WorkflowTemplates.TextOf(entry.file, entry.workflow)!, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Every tool a shipped text names is one the registry offers the agent that reads it (<see cref="AgentTools.Offered"/>,
     /// the one place a step's tools are chosen), so no text sends its agent to a tool it does not have. A text names a tool
     /// by a code span that is the tool's name, or - as a schema's description says one - by a name of the registry's that
@@ -1502,7 +1641,7 @@ public sealed class WorkflowTemplatesTests
     public void EveryToolAShippedTextNames_IsOneTheRegistryOffersTheAgentThatReadsIt()
     {
         var workspace = new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1");
-        var legs = new AgentToolOffer { Measure = true, BuildLeg = true, Runners = ["units"] };
+        var legs = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["units"] };
         var named = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var workflow in WorkflowTemplates.ShippedWorkflows)
@@ -1512,12 +1651,14 @@ public sealed class WorkflowTemplatesTests
             foreach (var (path, step) in NamedFiles.Steps(definition).Where(entry => entry.Step.Type == "reason"))
             {
                 // The agent a step runs as is its conversation's: the step its chain of work began with, by that step's agent.
-                var root = ResumeChain.Root(definition, path, step);
+                var root = ResumeChain.Root(definition, definition.PlaceOf(path), step);
                 var agent = root.Agent is { } name ? AgentOf(workflow, Below(workflow, root.WorkflowOf, $"agents/{name}.md"), name) : null;
-                var ground = AgentStepGround.Of(new HarnessConfig(), agent, root, workspace, webSearchGiven: true, [], []);
+                var ground = AgentStepGround.Of(new HarnessConfig(), agent, root, workspace, webSearchGiven: true, DssHarness.Core.Agents.Isolation.HiddenGround.None);
                 var offer = legs with
                 {
                     Graph = WorkflowStep.GraphOf(root, agent, graphUpstream: true) == "tools" ? CodebaseGraphTool.Operations(write: true, narrow: true) : null,
+                    Issues = step.LooksUpIssues,
+                    KeptIssues = root.FilesIssues is true,
                 };
                 List<string> files = [.. new[] { step.Prompt, step.ResumePrompt }.OfType<string>().SelectMany(prompt => PromptsOf(workflow, definition, step, prompt))];
 
@@ -1544,8 +1685,7 @@ public sealed class WorkflowTemplatesTests
                 new WorkflowStep { Name = "advisor", Type = "reason" },
                 workspace,
                 webSearchGiven: false,
-                [],
-                [],
+                DssHarness.Core.Agents.Isolation.HiddenGround.None,
                 readsOnly: true);
 
             Holds($"the advisor of {workflow}", workflow, definition, [advisor.Prompt, $"agents/{advisor.Agent}.md"], advisorAgent, advises, new AgentToolOffer(), named);
@@ -1565,23 +1705,36 @@ public sealed class WorkflowTemplatesTests
         }
 
         var analyst = AgentOf(WorkflowTemplates.ShippedWorkflowName, $"agents/{WorkflowTemplates.AnalystAgent}.md", WorkflowTemplates.AnalystAgent);
+        string[] outputsOwn = [$"agents/{WorkflowTemplates.OutputsAgent}.md", $"prompts/{WorkflowTemplates.OutputsPrompt}.md"];
 
         Holds(
             "the report analyst",
             WorkflowTemplates.ShippedWorkflowName,
             WorkflowTemplates.ShippedDefinition(),
-            WorkflowTemplates.ToolOwnFiles,
+            [.. WorkflowTemplates.ToolOwnFiles.Except(outputsOwn)],
             analyst,
             RecordsReader(analyst, workspace),
             new AgentToolOffer(),
             named);
 
+        var outputsReader = AgentOf(WorkflowTemplates.ShippedWorkflowName, outputsOwn[0], WorkflowTemplates.OutputsAgent);
+
+        Holds(
+            "the reader of a project's build outputs",
+            WorkflowTemplates.ShippedWorkflowName,
+            WorkflowTemplates.ShippedDefinition(),
+            outputsOwn,
+            outputsReader,
+            AgentStepGround.Of(new HarnessConfig(), outputsReader, new WorkflowStep { Name = WorkflowTemplates.OutputsAgent, Type = "reason" }, workspace, webSearchGiven: false, DssHarness.Core.Agents.Isolation.HiddenGround.None, readsOnly: true),
+            new AgentToolOffer(),
+            named);
+
         // The tools the shipped texts name today, so a text that names one is held as it comes and none is lost unseen.
-        Assert.Equal(["build_leg", "find_files", "git_history", "harness_read", "measure", "run_runner", "search_files", "view_file", "web_fetch"], [.. named]);
+        Assert.Equal(["amend_issue", "build_leg", "close_issue", "file_issue", "git_history", "harness_read", "list_tests", "measure", "read_result", "run_runner", "search_files", "search_issues", "view_file", "web_fetch"], [.. named]);
 
         // The run's reporter and its report analyst, on the ground their runner builds: reads alone, narrowed to the run's records.
         static AgentPolicyGround RecordsReader(AgentDefinition? agent, AgentWorkspace workspace)
-            => AgentStepGround.Of(new HarnessConfig(), agent, new WorkflowStep { Name = "reporter", Type = "reason" }, workspace, webSearchGiven: false, [], [], readsOnly: true) with
+            => AgentStepGround.Of(new HarnessConfig(), agent, new WorkflowStep { Name = "reporter", Type = "reason" }, workspace, webSearchGiven: false, DssHarness.Core.Agents.Isolation.HiddenGround.None, readsOnly: true) with
             {
                 ReporterRoot = workspace.RunDirectory,
             };
@@ -1689,6 +1842,48 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// No issue is pushed into the prompt of a shipped step that looks the issues up (<see cref="WorkflowStep.LooksUpIssues"/>)
+    /// as it works: none of its prompts reads <c>{run.preExisting}</c> - every issue the run holds, said again at each
+    /// visit of the step and growing with the run - for it looks them up with <c>search_issues</c>, as a triage does. Only
+    /// the handoff reads it, saying the issues once, at the run's end, as the pull request's body does.
+    /// </summary>
+    [Fact]
+    public void NoShippedStepThatLooksUpIssues_IsToldEveryIssueInItsPromptButTheHandoff()
+    {
+        var told = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var workflow in WorkflowTemplates.ShippedWorkflows)
+        {
+            var definition = WorkflowTemplates.ShippedDefinition(workflow);
+
+            foreach (var (_, step) in NamedFiles.Steps(definition).Where(entry => entry.Step.LooksUpIssues))
+            {
+                foreach (var file in new[] { step.Prompt, step.ResumePrompt }.OfType<string>().SelectMany(prompt => PromptsOf(workflow, definition, step, prompt)))
+                {
+                    if (WorkflowTemplates.TextOf(file)!.Contains("{run.preExisting}", StringComparison.Ordinal))
+                    {
+                        _ = told.Add(file);
+                    }
+                }
+            }
+        }
+
+        Assert.Equal(["prompts/handoff.md"], told);
+        Assert.Contains(
+            "no issue is pushed into its prompt, and no shipped prompt of such a step but the handoff's, which says the issues once at the run's end, reads them.",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("workflows")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "no issue is pushed into its prompt, and no shipped prompt of such a step but the handoff's, which says the issues once at the run's end, reads them.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "the engine pushes none into their prompts, which grow with no issue the run took, and no shipped prompt of such a step reads `{run.preExisting}` but the handoff's, which says the issues once, at the run's end, as the pull request's body does.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// No shipped text asks its agent for a command line: a flow agent acts through this tool's own tools alone - the
     /// history read with <c>git_history</c>, the legs built, measured and run with <c>build_leg</c>, <c>measure</c> and
     /// <c>run_runner</c> - so no file of either shipped workflow, none of the report analyst's own, no tool's description
@@ -1746,9 +1941,7 @@ public sealed class WorkflowTemplatesTests
             [
                 "agents/advisor.md", "agents/auditor.md", "agents/pre-existing-triage.md", "agents/prioritizer.md",
                 "item-pipeline/prompts/review-scope.md", "item-pipeline/prompts/review.md", "item-pipeline/prompts/undo.md",
-                "item-pipeline/schemas/implement.schema.json",
                 "prompts/pre-existing.md", "prompts/priority.md", "prompts/self-audit.md",
-                "schemas/pre-existing.schema.json",
             ],
             [.. WorkflowTemplates.Files.Where(file => ToolsNamed(WorkflowTemplates.TextOf(file)!).Contains(AgentTools.GitHistory)).Order(StringComparer.Ordinal)]);
         Assert.Contains(AgentTools.GitHistory, ToolsNamed(WorkflowTemplates.TextOf("prompts/pre-existing.md", DssHarness.Core.Testing.Shards.UnshardedLegs.Workflow)!));
@@ -1762,9 +1955,9 @@ public sealed class WorkflowTemplatesTests
     /// (recite), unblock, redo and undo - reads them
     /// with the record so far under "The class you are closing", so a fresh agent is given the class, never trusted to
     /// remember it. The recovery's remedy builds fresh, so it holds the builders' part alone: its record starts empty,
-    /// and a step's prompt reads no step that is not before it. No other shipped prompt reads the classes: the
-    /// reviewers judge what the change-first pack shows them. The record is what the implement step's answer schema
-    /// requires, closure and arms among its members.
+    /// and a step's prompt reads no step that is not before it. Of the prompts that build nothing, the
+    /// review's alone reads the classes, for its reviewers to judge the work by. The record is what the implement step's answer schema
+    /// requires, closure among its members.
     /// </summary>
     [Fact]
     public void EveryPromptThatBuildsOrGoesOnWithAnItem_IsGivenTheClassItCloses_AndTheRecordSoFar()
@@ -1826,36 +2019,46 @@ public sealed class WorkflowTemplatesTests
 
         Assert.Contains(schema.GetProperty("required").EnumerateArray(), member => member.GetString() == "closure");
 
-        // Each class's arm is its own entry's: the record names it there, and the answer gathers the ids into its own
-        // list, which the item's sweep runs.
-        Assert.Contains(schema.GetProperty("required").EnumerateArray(), member => member.GetString() == "arms");
-        Assert.Equal("array", schema.GetProperty("properties").GetProperty("arms").GetProperty("type").GetString());
+        // Each class's arm is its own entry's, which the item's sweep runs by the record; and the builder writes nothing
+        // the engine or the plan already holds: no list of the arms, no account of its calls, no invariant, home or sites
+        // that are as planned.
+        Assert.Equal(["summary", "done", "closure", "tests", "reuse", "blocked", "declined", "preExisting"], schema.GetProperty("properties").EnumerateObject().Select(member => member.Name));
+        Assert.Equal(
+            ["class", "searches", "universe", "pin", "arm", "neighbours", "claim"],
+            schema.GetProperty("properties").GetProperty("closure").GetProperty("items").GetProperty("required").EnumerateArray().Select(member => member.GetString()));
 
-        // The builders measure on declared legs alone, and name any other reference unmeasured; a neighbour's result is
-        // what the call it cites answered for its cell, as the class-closure check holds it to that call's own record, and
-        // a cell is measured again after its fix, the same leg, variant, filter and cell, for the check holds the cell to the
-        // newest call of that measurement.
+        // The builders measure on declared legs alone, and name any other reference unmeasured; a neighbour
+        // names its leg and its tests and no call, for the check finds their newest run itself, one showing every cell whose
+        // tests it ran. And each says itself how the work is judged.
         foreach (var builds in new[] { "item-pipeline/prompts/implement.md", "item-pipeline/prompts/remedy.md" })
         {
+            Assert.Contains(
+                "`list_tests` lists a leg's tests on its build, running none. `measure` takes the leg, the tests - each exactly as `list_tests` gives it, none for every test of the leg - and the cell you are measuring, runs those tests of that leg, and answers what they showed",
+                Prose.Words(WorkflowTemplates.TextOf(builds)!),
+                StringComparison.Ordinal);
             Assert.Contains(
                 "Only a leg this run's configuration declares is measured; a reference that is no declared leg - a tool, a service, another implementation - is named unmeasured, with the reason, and so is a cell the tool answers unmeasured.",
                 Prose.Words(WorkflowTemplates.TextOf(builds)!),
                 StringComparison.Ordinal);
             Assert.Contains(
-                "Your record's `measuredBy` cites the id of the call that measured, and its `result` is what that call answered for that cell: `passed` where it passed, `failed-fixed` where it failed and you fixed it in this item. "
-                    + "A fix is shown, never said: after you fix a failed cell, measure it again - the same leg, variant, filter and cell - and the check holds the cell to the newest call of that measurement, which must answer passed, for `passed` and `failed-fixed` alike; your record may still cite the call that failed.",
+                "Every answer you may have to cite gives its call a number - `call 7` in its first line, or its `call` member - and your record cites a search by that number alone: the engine keeps what each asked and answered. "
+                    + "A cell it cites by no call: name the cell, the leg and the tests that show it, each by its whole name, and the check finds itself what ran them; a skipped test shows nothing. "
+                    + "Your work's own tests, which the engine runs after you answer, count as your `measure` calls do: they run what your change reaches, so a cell shown there needs no run of yours and may wait on them. "
+                    + "A run made before a later edit shows nothing. So measure what you need to know while you work, and the tests of a cell your change does not reach once, after your last edit, never again for another cell. "
+                    + "A fix is shown, never said: the newest run of those tests in the tree as it is must have passed.",
                 Prose.Words(WorkflowTemplates.TextOf(builds)!),
                 StringComparison.Ordinal);
+            Assert.Contains("## How your work is judged These lines are all of it: a reviewer's own instructions ask nothing more of your work.", Prose.Words(WorkflowTemplates.TextOf(builds)!), StringComparison.Ordinal);
         }
     }
 
     /// <summary>
-    /// The shipped flow never stops for no reason (user, 2026-10-17): a run of it ends done, or asks a person only what
+    /// The shipped flow never stops for no reason: a run of it ends done, or asks a person only what
     /// a person must settle. Every step says what its failure does, in the file: onFailure: recover on each step that
     /// builds, tests, folds, checks, commits, pushes or waits - the check steps of a block whose handler takes the
     /// block's failure first say it through the block - and the reads told on and never judged - the codebase's graph,
     /// the CI read, the baseline and the catch-ups - say continue;
-    /// a reasoning step is never recovered (user, 2026-10-17): its agent is tried again and on its fallback, quota or a
+    /// a reasoning step is never recovered: its agent is tried again and on its fallback, quota or a
     /// failing provider pauses the run, and what still fails is asked (onFailure: pause). The recovery says, in the
     /// file too, that the step that gave it its failure runs again once it is done (onSuccess: failed-step), and that a
     /// failure of its own work is asked (onFailure: pause) - no step calls itself; none of its steps gives it a failure. What is left to a person is the list below: what blocks the request, the plan's
@@ -1932,7 +2135,9 @@ public sealed class WorkflowTemplatesTests
         // triage step, which is raised by such an issue, never scheduled, and gives one it decides to fix to the recovery.
         // It reproduces the issue on the commit the run began on, which its tree is, and only reads.
         Assert.Empty(untriaged);
-        var triage = Assert.Single(definition.Steps, step => step.Raised is not null);
+        var plans = Assert.Single(definition.Steps, step => step.Raised == WorkflowStep.RaisedByPlan);
+        Assert.Equal(("fix-plan", "reason", "planner", "HEAD", "triage-pre-existing-issue"), (plans.Name, plans.Type, plans.Agent, plans.Commit, plans.OnPreExisting));
+        var triage = Assert.Single(definition.Steps, step => step.Raised == WorkflowStep.RaisedByPreExisting);
         Assert.Equal(
             ("triage-pre-existing-issue", "reason", WorkflowStep.RaisedByPreExisting, WorkflowStep.Recover, (string?)null, "{orient.startCommit}", (string?)null, (string?)null),
             (triage.Name, triage.Type, triage.Raised, triage.OnAddress, triage.OnPreExisting, triage.Commit, triage.Access, triage.In));
@@ -1998,7 +2203,7 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(["item-problems", "item-audit"], StepAt(definition.Steps, "rounds", "items").DependsOn);
         Assert.Equal("item-check.items", StepAt(definition.Steps, "rounds", "items").ForEach);
         Assert.Equal(
-            "self-audit.clean && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings) && empty(run.nextRound)",
+            "empty(self-audit.items) && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings)",
             StepAt(definition.Steps, "rounds").Repeat!.Until);
 
         Assert.Equal(["direction"], StepAt(recover, "redirect").DependsOn);
@@ -2029,12 +2234,12 @@ public sealed class WorkflowTemplatesTests
 
         Assert.Contains(
             $"That step says raised: {WorkflowStep.RaisedByPreExisting} - it is raised once per issue: a repeat of the same title at the same place raises nothing while a triage of it holds the issue, the run's records saying so, unless it stops the work of a step that triage will not run again, and one whose triage failed, or met again after its fix was done, is raised anew; and it is never scheduled, as the recovery is not - and "
-                + "onAddress: recover: it reproduces the issue on the run's base commit, gives the recovery one that is in a step's way, related to "
-                + "the work or critical, to fix at its root",
+                + "onAddress: recover: it reproduces the issue on the run's base commit, gives the recovery one that is in a step's way or critical, "
+                + "to fix at its root (a step it was in the way of runs again from where it stopped); has a person asked about any other worth a decision (olderIssue), one question an issue, in the triage's own words",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
-            "lists the rest, proven, with a title and a description, in the run's `pre-existing-issues.json`, shown in the pull request's body and the handoff",
+            "lists the rest, proven, with a title and a description, in the run's `pre-existing-issues.jsonl`, shown in the pull request's body and the handoff",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2058,16 +2263,17 @@ public sealed class WorkflowTemplatesTests
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains(
-            "An issue sent to fix is the recovery's at once, its visit beside any other at work - save one a step of a visit of the recovery reported, which waits for that visit to end, for the recovery never calls itself, and one a visit at work fixes already for another step it stopped, which waits for that visit, or for the one it joined to - so one defect has one fix at a time: a visit that ended failed is at work until what its failure does is answered, and answered retry, the fix waits for its next visit; one a plan update ended, in a work item it brought to rest, is over, and the fix that waited for it is taken; a step two issues stop runs again once, after both are settled. "
+            "An issue sent to fix is the recovery's at once, its visit beside any other at work - save one a step of a visit of the recovery reported, which waits for that visit to end, for the recovery never calls itself, and one a visit at work fixes already for another step it stopped, which waits for that visit, or for the one it joined to - so one defect has one fix at a time: a visit that ended failed is at work until what its failure does is answered; the next it is retried as, or one more a person gives the issue at its bound, waits where another fixes the issue already, with the text of its answer, and the fixes of one issue are taken in the order their triages ended, whatever asked for each; one a plan update ended, in a work item it brought to rest, is over, and the fix that waited for it is taken; a step two issues stop runs again once, after both are settled. "
+                + "A fix that would mend another issue beside its own - one joined to it, or that repeats it - waits for a visit at work on that issue too, and takes its turn among the fixes of that issue by where its triage ended, whichever was asked for first. "
                 + "From the moment it is sent to fix until its visit ends, the issue holds the files its triage's where names - each a path from the repository's root, never a command - and, once a check of its visit has read the remedy items its diagnosis gives, the paths those items own: an instance of the work-item group that has not begun and owns one of them, or whose item names the issue's id in its needs - the fix it builds on - starts once that visit has ended, building on the tree the fix leaves,",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
-            "an instance waiting on another, on the resume, on room - a claim, the run to be quiet, a counter of its limits - or on the fix of an issue that holds a file its work item owns or that the item needs,",
+            "an instance waiting on another, on the resume, on room - a claim, the run to be quiet, a counter of its limits, not yet weighed by the admission walk - or on the fix of an issue that holds a file its work item owns or that the item needs,",
             Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
             StringComparison.Ordinal);
         Assert.Contains(
-            "An issue sent to fix is the recovery's at once, its fix beside any other at work - save one that a step of the recovery itself reported, which waits for that visit to end, and one a fix at work already mends for another step, which waits for that fix, as one joined to that fix's issue does: one defect has one fix at a time, and a fix whose failure is put to a person is at work until it is answered - on retry, the waiting one waits for its next visit - and a visit a plan update ended, in a work item it brought to rest, is over, so the fix that waited for it is taken; a step two issues stop runs again once, after both are settled.",
+            "An issue sent to fix is the recovery's at once, its fix beside any other at work - save one that a step of the recovery itself reported, which waits for that visit to end, and one a fix at work already mends for another step, which waits for that fix, as one joined to that fix's issue does: one defect has one fix at a time, and a fix whose failure is put to a person is at work until it is answered; a retry, or one more visit given at the recovery's bound, waits the same way where another visit mends the issue already, and the fixes of one issue are taken in the order their triages ended, whatever asked for each - and a visit a plan update ended, in a work item it brought to rest, is over, so the fix that waited for it is taken; a step two issues stop runs again once, after both are settled. A fix that would mend another issue beside its own - one joined to it, or that repeats it - waits for a fix at work on that issue too, and takes its turn among the fixes of that issue by where its triage ended, whichever was asked for first.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2079,11 +2285,11 @@ public sealed class WorkflowTemplatesTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "a waiting fix is taken in the pass that frees it - a step of every pass, read from the run's state and never from the event that ended a visit (`DrainPendingFixes`), held while the run pauses or stops - so it waits through a failure's question, is taken once that is answered otherwise than retry, and on retry waits for the issue's next visit: never two visits of one issue side by side.",
+            "a waiting fix is taken in the pass that frees it - a step of every pass, read from the run's state and never from the event that ended a visit (`DrainPendingFixes`), held while the run pauses or stops - so it waits through a failure's question, is taken once that is answered: never two visits of one issue side by side.",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"the issue holds the files its triage's `where` names, each entry a path from the repository's root and never the command it may name instead (`{nameof(FlowIssueHold)}.{nameof(FlowIssueHold.IsPath)}`), and, once a check of its visit has read the remedy items its diagnosis gives, every path those items own: `{nameof(FlowIssueHold)}`, the one owner of what an issue holds and which of it a work item owns,",
+            $"the issue holds the files its triage's `where` names, each entry a path from the repository's root and never the command it may name instead (`{nameof(FlowIssueHold)}.{nameof(FlowIssueHold.IsPath)}`), and, once a check of its visit has read the remedy items its diagnosis gives, every path those items own - of each check that stands in the visit: ended done, and neither it nor a group around it in the visit left by a redirect that sent the visit back past it (`FlowInstance.LeftBy`, the check told as the redirect leaves it or its group) -: `{nameof(FlowIssueHold)}`, the one owner of what an issue holds and which of it a work item owns,",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2159,7 +2365,7 @@ public sealed class WorkflowTemplatesTests
 
     /// <summary>
     /// The workflows help, the README and the architecture say how issues of one root cause take one fix: the ids every
-    /// step told the issues reads, a triage told only those taken before its own, the join a triage answers - to one being
+    /// step that looks the issues up reads, a triage looking up only those taken before its own, the join a triage answers - to one being
     /// triaged, being fixed or fixed - refused where it names an issue taken after its own; the joined issue going with the
     /// fix it joined, read by its visit, settled by its end and said fixed with it; one that joined while a visit was
     /// diagnosing, or to one fixed already, taking its own; and one whose joined fix ended without it triaged again.
@@ -2172,7 +2378,7 @@ public sealed class WorkflowTemplatesTests
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains(
-            "The triage is told those taken before its own, with the ids of those it may join - being triaged, being fixed or fixed - and names by its id the one its issue repeats (duplicate, in duplicates) or whose root cause it shares (join, in joins) - only one taken before its own, or the step fails, so no two issues ever name each other, and of two raised together the later names the earlier.",
+            "The triage looks up those taken before its own, each marked where it may join it - being triaged, being fixed or fixed - and names by its id the one its issue repeats (duplicate, in duplicates) or whose root cause it shares (join, in joins) - only one taken before its own, or the step fails, so no two issues ever name each other, and of two raised together the later names the earlier.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2185,7 +2391,7 @@ public sealed class WorkflowTemplatesTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "the triage is told those taken before its own, and names by its id the issue its own repeats or whose root cause it shares - never one taken after it, which is triaged after it and names it where it repeats it, so of two raised together the later names the earlier, and neither is lost.",
+            "The triage looks up those taken before its own, and names by its id the issue its own repeats or whose root cause it shares - never one taken after it, which is triaged after it and names it where it repeats it, so of two raised together the later names the earlier, and neither is lost.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2205,11 +2411,11 @@ public sealed class WorkflowTemplatesTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A triage is told, where it starts, only those it may name - each taken before its own (`TakenBefore`), the tally's whose triage was and those being triaged - with the ids of those it may join (`JoinableBy`: of those, each whose issue had not ended without a fix as it began, `NamedEndedBefore` - being triaged, being fixed or fixed) and of those whose fix did not hold for its issue (`FixedBeforeMet`, over `FixDidNotHold`), all read from the rules its answer is refused by,",
+            "A triage looks up only those it may name - each taken before its own (`TakenBefore`), the tally's whose triage was and those being triaged - each marked `[may join]` where its answer joining the line's own id is taken (`TakenIssues.MayJoin`, the door's one rule of the ids a triage names, `TakenIssues.Naming`: a triage instance's id, taken before its own, whose issue had not ended without a fix as it began - being triaged, being fixed or fixed; never a listed issue's `pe-<n>` or the next round's `nx-<n>`, which no triage holds) and `[fixed before yours was met]` where that issue's fix did not hold for its report, or `[worked around before yours was met]` where it was a workaround (`FixDidNotHold`), all read from the rules its answer is refused by,",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A duplicate is settled by what becomes of the issue it repeats - a step it stops runs again once that issue is settled, as a join's does - save where that issue's fix was done before the duplicate's issue was met: it did not hold, the triage is told so, and an answer naming it a duplicate fails the step, for the issue is fixed again.",
+            "A duplicate is settled by what becomes of the issue it repeats - a step it stops runs again once that issue is settled, as a join's does - save where that issue's fix was done before the duplicate's issue was met: it did not hold, the triage's look marks it so, and an answer naming it a duplicate fails the step, for the issue is fixed again.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2223,9 +2429,9 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The planner's prompts and the self-audit leave an issue the recovery is fixing to the recovery: each reads
-    /// <c>{run.preExisting}</c> and, right after it, the workflow's text <c>fixes</c> - the one file that says that no work
-    /// item fixes an issue the list says is being fixed or rewrites its lines, and that an item needing its fix names it
+    /// The planner's prompts, the plan audit's and the self-audit's leave an issue the recovery is fixing to the recovery: each says it looks
+    /// the issues the run has taken up with <c>search_issues</c> and, right after it, reads the workflow's text <c>fixes</c>
+    /// - the one file that says that no work item fixes an issue search_issues says is being fixed or rewrites its lines, and that an item needing its fix names it
     /// under <c>needs</c> and is held until that fix has ended - a plan that folded the fix into an item of its own would
     /// build the fix's lines beside the recovery's remedy. No other shipped file says it, so the promise of a wait is made
     /// once, where the engine keeps it (<see cref="FlowIssueHold.NeededBy"/>).
@@ -2233,8 +2439,8 @@ public sealed class WorkflowTemplatesTests
     [Fact]
     public void ThePlannersPromptsAndTheSelfAudit_LeaveAnIssueBeingFixedToTheRecovery()
     {
-        const string Rule = "An issue the list says is being fixed is the recovery's: no work item fixes it or rewrites its lines. An item that needs its fix names the issue under needs, by its id as the list gives it, and the run holds the item until that fix has ended, so it builds on the tree the fix leaves; an item that owns a file the fix holds waits for it alike.";
-        string[] told = ["prompts/plan-update.md", "prompts/plan.md", "prompts/replan.md", "prompts/self-audit.md"];
+        const string Rule = "An issue search_issues says is being fixed is the recovery's: no work item fixes it or rewrites its lines. One it says is fixed, and closed when its fix's last steps end, is fixed: the run closes it itself, so it is no finding and nothing left to do. An item that needs its fix names the issue under needs, by its id as search_issues gives it, and the run holds the item until that fix has ended, so it builds on the tree the fix leaves; an item that owns a file the fix holds waits for it alike.";
+        string[] told = ["prompts/plan-audit.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/replan.md", "prompts/self-audit.md"];
 
         Assert.Equal("fixes.md", WorkflowTemplates.ShippedDefinition().Texts!["fixes"]);
         Assert.Equal<IEnumerable<string>>(
@@ -2249,8 +2455,8 @@ public sealed class WorkflowTemplatesTests
         {
             var words = Prose.Words(WorkflowTemplates.TextOf(prompt)!);
 
-            // The list the text names is the one the prompt reads, right before it, and the text is read once.
-            Assert.Contains("its title and where; empty where none is: {run.preExisting} {text.fixes}", words, StringComparison.Ordinal);
+            // The look the text names is the one the prompt sends its agent to, right before it, and the text is read once.
+            Assert.Contains("is looked up with search_issues, each with its id, what became of it, its title and where. {text.fixes}", words, StringComparison.Ordinal);
             Assert.Equal(words.IndexOf("{text.fixes}", StringComparison.Ordinal), words.LastIndexOf("{text.fixes}", StringComparison.Ordinal));
         }
 
@@ -2265,8 +2471,8 @@ public sealed class WorkflowTemplatesTests
     /// The recovery's reasoning prompts give the issues joined to the one a visit fixes, which its fix settles too - the
     /// diagnosis, its second word after a failure and the redirect on a person's answer, each reading
     /// <c>{source.joined}</c> once - and the diagnosis, beside it, what the fix an issue waited for
-    /// did (<c>{source.joinedTo}</c>); the triage's prompt reads no list of its own, for the engine tells it the issues it
-    /// may name at its end, and asks for the id it joins.
+    /// did (<c>{source.joinedTo}</c>); the triage's prompt reads no list of its own and is given
+    /// none: it looks up with <c>search_issues</c> the issues it may name, and is asked for the id it joins.
     /// </summary>
     [Fact]
     public void TheRecoverysPrompts_GiveTheIssuesJoinedToTheOneItFixes_AndTheTriagesAsksWhichItJoins()
@@ -2289,9 +2495,17 @@ public sealed class WorkflowTemplatesTests
         Assert.Contains("start from the tree they left; empty otherwise: {source.joinedTo}", diagnose, StringComparison.Ordinal);
         Assert.Contains("that the proof no longer shows the issue - nor the proof of any issue joined to it.", diagnose, StringComparison.Ordinal);
 
+        // The fix a person said yes to is the one built: its solution, its size and their yes are the diagnosis's to read.
+        Assert.Contains("The best solution its triage gave: {source.solution}", diagnose, StringComparison.Ordinal);
+        Assert.Contains("Whether a person was shown that solution and said yes to it: {source.approved}", diagnose, StringComparison.Ordinal);
+        Assert.Contains("Where a person said yes, that solution is what your items build, at that size. Only where the evidence shows that it cannot work,", diagnose, StringComparison.Ordinal);
+        Assert.Contains("do not build another in its place: the course is person, and the summary says to them what they approved, what shows it does not hold,", diagnose, StringComparison.Ordinal);
+        Assert.Contains("One a person said yes to stands, save where one a person chose since says otherwise:", Prose.Words(WorkflowTemplates.TextOf("prompts/rediagnose.md")!), StringComparison.Ordinal);
+
         var triage = Prose.Words(WorkflowTemplates.TextOf("prompts/pre-existing.md")!);
         Assert.DoesNotContain("{run.preExisting}", triage, StringComparison.Ordinal);
-        Assert.Contains("Every issue the run took before yours - those still being triaged among them - is given at the end of this prompt, each with its id, what became of it, its title and where, with the ids of those yours may join", triage, StringComparison.Ordinal);
+        Assert.Contains("The issues the run took before yours - those still being triaged among them - you look up with `search_issues`, each with its id, what became of it, its title and where, marked where yours may join it, and where its fix was done, or a workaround of it built, before yours was met; it finds none where the run took none.", triage, StringComparison.Ordinal);
+        Assert.Contains("`duplicate` where the issues it finds hold it,", triage, StringComparison.Ordinal);
         Assert.Contains("An issue taken after yours is not among them: it is triaged after yours, and names yours where it repeats it.", triage, StringComparison.Ordinal);
         Assert.Contains("is that of an issue taken before yours that is being triaged, being fixed or fixed, so that one fix settles both: its fix is that issue's, and the run fixes it there - or, where that fix is done already, gives yours a fix of its own, told what that one did;", triage, StringComparison.Ordinal);
         Assert.Contains("the id it duplicates, where it does; and the id it joins, where it does.", triage, StringComparison.Ordinal);
@@ -2317,63 +2531,37 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The planner is told the issues the run owes its next round wherever it writes the plan - planning it, revising it
-    /// and updating it - as the self-audit is, each to be a work item naming its id in <c>settles</c>: the round's check
-    /// refuses a round that leaves one unsettled, and a plan update the check raises for one adds the item that settles it.
+    /// The shipped triage sends no issue to a next round, and no shipped file says one is owed there: a person is asked about
+    /// such an issue (<c>ask</c>), and what the planner, its update and the self-audit were told of owed ones was told for
+    /// nothing. Red where a prompt reads <c>run.nextRound</c>, or a schema takes <c>settles</c>.
     /// </summary>
     [Fact]
-    public void ThePlannersPrompts_ListTheIssuesOwedTheNextRound_EachAWorkItemThatSettlesIt()
-    {
-        const string Listed = "The issues this run owes its next round, each with its id and its size - the files its fix touches, what must be built, and what must be measured first: {run.nextRound}";
-
-        foreach (var prompt in new[] { "prompts/plan.md", "prompts/replan.md", "prompts/plan-update.md", "prompts/self-audit.md" })
-        {
-            Assert.Contains(Listed, Prose.Words(Read(prompt)), StringComparison.Ordinal);
-        }
-
-        Assert.Contains(
-            "Each issue listed becomes a work item of the plan's first round, listed and started first, built beside the rest - no other item may need its result. Make it one built to the issue's size - the files its fix touches among the paths it owns, what must be built and measured first in its instructions - with its class, for it is a defect too and the rules of a class below apply to it, or, where its fix decides nothing, why in noClass; and name the issue it settles in `settles`, by its id exactly. The round's check refuses a round whose items leave one unsettled.",
-            Prose.Words(Read("prompts/plan.md")),
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Each issue listed is a work item of the plan's first round, listed and started first, built beside the rest - no other item may need its result - naming the issue it settles in `settles` by its id exactly: keep the one the plan has, or, where it has none, make one built to the issue's size, with its class or, where its fix decides nothing, why in noClass.",
-            Prose.Words(Read("prompts/replan.md")),
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "an issue the check says is owed the next round and settled by no work item is an `added` item that settles it, as below.",
-            Prose.Words(Read("prompts/plan-update.md")),
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Each issue listed becomes a work item of the round, listed and started first, built beside the rest - no other item may need its result - naming the issue it settles in `settles` by its id exactly: where no item of the round's list settles it yet - the list the round opens with, in the work below, and the plan's items while no round has opened - add one as an `added` piece, built to the issue's size, with its class or, where its fix decides nothing, why in noClass.",
-            Prose.Words(Read("prompts/plan-update.md")),
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Each issue the run owes its next round, listed above, becomes a work item of that round, listed and started first, built beside the rest - no other item may need its result. Make it one built to the issue's size",
-            Prose.Words(Read("prompts/self-audit.md")),
-            StringComparison.Ordinal);
-    }
+    public void NoShippedFile_OwesAnIssueToANextRound()
+        => Assert.Equal([], WorkflowTemplates.Files.Where(file => WorkflowTemplates.TextOf(file) is { } text
+            && (text.Contains("run.nextRound", StringComparison.Ordinal) || text.Contains("\"settles\"", StringComparison.Ordinal) || text.Contains("`settles`", StringComparison.Ordinal))));
 
     /// <summary>
-    /// An item that settles an issue the run owes is listed and started first, and built beside the rest - the check
-    /// orders it first, and a round builds its items side by side - so every shipped file that says where it stands says
-    /// that, and none says it is built first or before the rest, which would have a planner plan another item on its
-    /// result. Its work item has no size of its own - it is built to the issue's, its files among the paths it owns - and
-    /// one whose fix decides nothing says why in noClass, so no shipped file asks for one "with its size and a class".
+    /// The run's end waits for what a person decides of each older issue: the step that makes the scribe takes them
+    /// (<c>takesIssues</c>), and the deferrals, the handoff, the last push and the pull request all come after it. Red where
+    /// one of them would be written while an issue is undecided.
     /// </summary>
     [Fact]
-    public void AnItemThatSettlesAnOwedIssue_IsListedAndStartedFirst_AndBuiltBesideTheRest()
+    public void TheShippedRunsEnd_WaitsForEachOlderIssueToBeDecided()
     {
-        // The plan's schema is written beside the way to split tests' too, whose schema takes its work item from it.
-        string[] said = ["agents/pre-existing-triage.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/pre-existing.md", "prompts/replan.md", "prompts/self-audit.md", "schemas/plan.schema.json", "schemas/pre-existing.schema.json", "shard-tests/schemas/plan.schema.json"];
+        var steps = WorkflowTemplates.ShippedDefinition().Steps;
+        var takes = Assert.Single(steps, step => step.TakesIssues is true);
+        var after = new HashSet<string>(StringComparer.Ordinal) { takes.Name };
 
-        Assert.Equal<IEnumerable<string>>(
-            said,
-            [.. WorkflowTemplates.Files.Where(file => Prose.Words(WorkflowTemplates.TextOf(file)!).Contains("listed and started first, built beside the rest", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
-
-        foreach (var wrong in new[] { "built before the rest", "builds before the rest", "it is built first", "the first work item", "with its size and a class" })
+        foreach (var step in steps)
         {
-            Assert.Equal([], WorkflowTemplates.Files.Where(file => Prose.Words(WorkflowTemplates.TextOf(file)!).Contains(wrong, StringComparison.Ordinal)));
+            if (step.DependsOn.Any(after.Contains))
+            {
+                _ = after.Add(step.Name);
+            }
         }
+
+        Assert.Equal(("notes", "create-agent"), (takes.Name, takes.Type));
+        Assert.Equal([], new[] { "deferrals", "handoff", "notes-fold", "final-commit", "final-push", "pr", "checks" }.Where(name => !after.Contains(name)));
     }
 
     /// <summary>
@@ -2530,10 +2718,32 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// A class's universe holds no count of its cells: its size is what its axes that apply say, the counts of their values
+    /// as factors - kinds 2 x tiers 3 - which nothing multiplies into a count, a second owner of what the axes say whose
+    /// check would take work beyond what the plan writes. The plan's schema names no <c>cells</c>, so a universe that still
+    /// writes one - an earlier release's answer - is sent back within the step as any member the schema does not name is,
+    /// and the planner's prompt says the size by its factors and asks for no count. Red where the schema takes a count.
+    /// </summary>
+    [Fact]
+    public void APlanWhoseUniverseCountsItsCells_IsSentBackWithinThePlanStep_ItsSizeSaidByItsAxes()
+    {
+        var gate = new StructuredOutputGate(new AgentOutput("plan", Read("schemas/plan.schema.json")), new Masking());
+        var counted = Universes.Of(("kinds", ["weekly", "monthly"]), ("tiers", ["parse", "check", "emit"]));
+        counted["cells"] = 6;
+
+        Assert.Equal(["$.output.items[0].classes[0].universe.cells: is said by no property of the schema"], gate.Problems(Envelopes.Of(PlanAnswer(counted))));
+        Assert.Contains(
+            "Its cells are each value of an axis that applies with each value of every other; the universe counts none of them - its size is the counts of those axes' values, said as factors, kinds 2 x tiers 3.",
+            Prose.Words(Read("prompts/plan.md")),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("counting the cells", Prose.Words(Read("prompts/plan.md")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The universe is defined once: the items of a self-audit, of a diagnosis and of a way to split tests take the plan's
     /// work item whole, the class, its universe and the one shape of an axis among it, never a second definition; every axis - each of the eight the
     /// closure text lists, and each further one - is answered in that shape, so the schema holds no union but the scope's
-    /// item: a planner chooses no shape for an axis, and no API counts eight unions for every class. The axes it answers
+    /// item, a person's disagreement and an evidence's call or words, none of an axis: a planner chooses no shape for an axis, and no API counts eight unions for every class. The axes it answers
     /// are the eight the closure text lists, and the closure text names each by its member, and no other.
     /// </summary>
     [Fact]
@@ -2557,7 +2767,9 @@ public sealed class WorkflowTemplatesTests
 
         Assert.Equal(["values", "declaredIn", "why"], plan["$defs"]!["axis"]!["required"]!.AsArray().Select(member => member!.GetValue<string>()));
         Assert.Equal(Universes.Axis, universe["properties"]!["further"]!["items"]!["properties"]!["answer"]!["$ref"]!.GetValue<string>());
-        Assert.Single(Regex.Matches(Read("schemas/plan.schema.json"), "\"anyOf\""));
+        Assert.Equal(3, Regex.Count(Read("schemas/plan.schema.json"), "\"anyOf\""));
+        Assert.All(["closureClass", "axis"], definition => Assert.DoesNotContain("\"anyOf\"", plan["$defs"]![definition]!.ToJsonString(), StringComparison.Ordinal));
+        Assert.DoesNotContain("\"anyOf\"", universe.ToJsonString(), StringComparison.Ordinal);
         Assert.Equal(["kinds", "targets", "configurations", "formats", "entryPoints", "tiers", "forms", "directions"], Universes.Shipped);
 
         var closure = Read("closure.md").ReplaceLineEndings("\n");
@@ -2629,6 +2841,7 @@ public sealed class WorkflowTemplatesTests
             ["done"] = "the rate is decided in one place",
             ["source"] = "made",
             ["departures"] = new JsonArray(),
+            ["disagreement"] = null,
             ["items"] = new JsonArray(new JsonObject
             {
                 ["name"] = "one",
@@ -2648,10 +2861,9 @@ public sealed class WorkflowTemplatesTests
                     ["invariant"] = "The rate is decided by the home for every format",
                     ["home"] = new JsonObject { ["path"] = "src/Home.cs", ["symbol"] = "Home", ["exists"] = true },
                     ["sites"] = new JsonArray(new JsonObject { ["path"] = "src/Home.cs", ["symbol"] = "Home", ["decides"] = "the rate", ["then"] = "home" }),
-                    ["searches"] = new JsonArray(new JsonObject { ["data"] = "the rate", ["via"] = "graph", ["query"] = "rate:", ["hits"] = 1 }),
+                    ["searches"] = new JsonArray(1),
                     ["universe"] = universe.DeepClone(),
                     ["action"] = "fix-at-home",
-                    ["notCovered"] = "",
                 }),
                 ["noClass"] = "",
             }),

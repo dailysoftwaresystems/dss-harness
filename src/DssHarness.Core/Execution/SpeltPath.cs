@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Execution;
 
@@ -37,7 +38,7 @@ internal static class SpeltPath
 
             return IsElsewhere(whole, directory) ? null : whole;
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException or NotSupportedException)
         {
             return null;
         }
@@ -49,13 +50,22 @@ internal static class SpeltPath
     /// that whoever spelt it is shown nothing of.
     /// </summary>
     /// <param name="path">The path, as it is spelt.</param>
-    /// <param name="directory">The directory it is from, whole; null for the one this process is in.</param>
+    /// <param name="directory">
+    /// The directory it is from, whole; null for the one this process is in, read only for a path that is not whole
+    /// (<see cref="CurrentDirectory.From"/>).
+    /// </param>
     /// <exception cref="ArgumentException">It can be no path.</exception>
-    /// <exception cref="IOException">It is too long to be one.</exception>
+    /// <exception cref="IOException">It is too long to be one, or is not whole and this process's directory cannot be read.</exception>
     public static string ByName(string path, string? directory = null)
-    {
-        var from = directory ?? Environment.CurrentDirectory;
+        => directory is null ? ByNameFrom(path, static () => Environment.CurrentDirectory) : Named(path, directory);
 
+    /// <summary><see cref="ByName"/> of <paramref name="path"/> from the directory <paramref name="here"/> reads, asked only where the path is not whole.</summary>
+    /// <param name="path">The path, as it is spelt.</param>
+    /// <param name="here">Reads the directory this process is in.</param>
+    internal static string ByNameFrom(string path, Func<string> here) => Named(path, CurrentDirectory.From(path, here)!);
+
+    private static string Named(string path, string from)
+    {
         if (!path.Contains(ShortNameMark) && !from.Contains(ShortNameMark))
         {
             return Path.GetFullPath(path, from);
@@ -87,8 +97,9 @@ internal static class SpeltPath
 
     /// <summary>
     /// <see cref="TakesForAnother(string)"/> of <paramref name="path"/> made whole from <paramref name="directory"/>, as a
-    /// walk makes what a link says whole from the link's own directory, and a search a path it looks for from where it
-    /// starts: one from the root of no drive is from that directory's root, and a whole one from none.
+    /// walk tells what a link on Windows says from where it is from the root the link's path is below, and a search a path
+    /// it looks for from where it starts: one from the root of no drive is from that directory's root, and a whole one from
+    /// none.
     /// </summary>
     /// <param name="path">The path, as it is spelt.</param>
     /// <param name="directory">The directory it is from, whole.</param>
@@ -122,7 +133,7 @@ internal static class SpeltPath
         // system takes no dot or space off its end; before it, so it reads none as a device's, which it tells by the name
         // up to its first dot, an extension and all.
         var keep = StandIn(path + directory);
-        var names = path[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        var names = path[root..].Split(PathContainment.Separators);
         var kept = path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : keep + name + keep));
 
         return !string.Equals(asked, whole(kept, directory).Replace(keep.ToString(), string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
@@ -202,7 +213,7 @@ internal static class SpeltPath
         return names.Length == 0 ? "." : string.Join(Path.DirectorySeparatorChar, names);
 
         static string[] Names(string whole, int root)
-            => whole[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            => whole[root..].Split(PathContainment.Separators, StringSplitOptions.RemoveEmptyEntries);
     }
 
     /// <summary>
@@ -219,40 +230,33 @@ internal static class SpeltPath
     private static readonly string[] Kernel = ["/proc", "/sys"];
 
     /// <summary>
-    /// What the DOS device <paramref name="device"/> - a letter with its colon - is linked to, as Windows names it; null
-    /// where there is none, and on another system, which has none. Asked of the object namespace alone, so no file is
-    /// opened and no share is reached by asking (<see cref="Win32Files.DosDevice"/>).
-    /// </summary>
-    /// <param name="device">The device's name, as Windows spells it.</param>
-    internal static string? DosDeviceOf(string device) => OperatingSystem.IsWindows() ? Win32Files.DosDevice(device) : null;
-
-    /// <summary>
     /// What the drive letter <paramref name="letter"/> stands for, as far as this tool can tell it by the device it is
-    /// linked to (<see cref="DosDeviceOf"/>): a disk of this machine's (<see cref="DriveTold.Disk"/>); a share of another
+    /// linked to (<see cref="IDriveLetters.DosDevice"/>): a disk of this machine's (<see cref="DriveTold.Disk"/>); a share of another
     /// machine's, which a redirector's device names as the LAN Manager's does (<see cref="DriveTold.Share"/>); or a directory
-    /// another letter stands for by <c>subst</c>, judged again by this same rule. Every other device - one that names no
-    /// share, one this tool cannot tell, none at all - is neither, and is another machine's (<see cref="Machine(string)"/>).
+    /// another letter stands for by <c>subst</c>, judged again by this same rule - one of a mapped drive's is mapped to what
+    /// that drive is, with the directory's folders below it (<see cref="DriveTold.Mapped"/>). Every other device - one that names no
+    /// share, one this tool cannot tell, none at all - is neither, and is another machine's (<see cref="Machine"/>).
     /// </summary>
     /// <param name="letter">The letter, with its colon, as Windows spells the device.</param>
-    /// <param name="dosDevice">What the device of a letter is linked to; null where there is none.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="dosDevice"/> is null.</exception>
-    internal static DriveTold DriveOf(string letter, Func<string, string?> dosDevice) => DriveOf(letter, dosDevice, []);
+    /// <param name="windows">What Windows says of where a place is: the one owner of what a letter's device is linked to.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="windows"/> is null.</exception>
+    internal static DriveTold DriveOf(string letter, IDriveLetters windows) => DriveOf(letter, windows, []);
 
-    /// <summary><see cref="DriveOf(string, Func{string, string})"/>, each letter asked once: two that stand for each other are neither's.</summary>
-    private static DriveTold DriveOf(string letter, Func<string, string?> dosDevice, HashSet<string> asked)
+    /// <summary><see cref="DriveOf(string, IDriveLetters)"/>, each letter asked once: two that stand for each other are neither's.</summary>
+    private static DriveTold DriveOf(string letter, IDriveLetters windows, HashSet<string> asked)
     {
-        ArgumentNullException.ThrowIfNull(dosDevice);
+        ArgumentNullException.ThrowIfNull(windows);
 
-        var device = dosDevice(letter);
+        var device = windows.DosDevice(letter);
 
         if (device is null)
         {
-            return new DriveTold(letter, null, Disk: false, Share: null);
+            return DriveTold.Unlinked(letter);
         }
 
         if (Disks.Any(disk => device.StartsWith(disk, StringComparison.OrdinalIgnoreCase)))
         {
-            return new DriveTold(letter, device, Disk: true, Share: null);
+            return DriveTold.OfDisk(letter, device);
         }
 
         // What a letter stands for by subst is linked as a path of a drive's behind the object manager's prefix, read as every
@@ -262,36 +266,122 @@ internal static class SpeltPath
             && PlatformPaths.WindowsRoot(substituted) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] other
             && asked.Add(letter))
         {
-            var told = DriveOf(other[..2], dosDevice, asked);
-
-            return new DriveTold(letter, device, told.Disk, told.Share);
+            return DriveTold.Substituted(letter, device, DriveOf(other[..2], windows, asked), substituted[2..]);
         }
 
-        // Past the device's own name, an element that starts with a semicolon is the letter's marker there, not a name. The
-        // share is spelled as the runtime spells a share's root: with no separator at its end.
-        var share = device.Split('\\', StringSplitOptions.RemoveEmptyEntries).Skip(2).SkipWhile(name => name.StartsWith(';')).Take(2).ToArray();
+        // Past the device's own name, an element that starts with a semicolon is the letter's marker there, not a name: the
+        // server, the share, and every folder below it the letter is mapped to (net use H: \\server\share\folder), the whole
+        // of what the link stands for, for the object manager reads H:\x as the link's target followed by \x.
+        string[] names = [.. device.Split('\\', StringSplitOptions.RemoveEmptyEntries).Skip(2).SkipWhile(name => name.StartsWith(';'))];
 
-        return new DriveTold(letter, device, Disk: false, share.Length == 2 ? @"\\" + string.Join('\\', share) : null);
+        return names.Length >= 2 ? DriveTold.MappedTo(letter, device, names[0], names[1], names[2..]) : DriveTold.OfOther(letter, device);
+    }
+
+    /// <summary>
+    /// The place the drive letter <paramref name="letter"/> stands for, where it stands for one, as the device it is linked to
+    /// tells it (<see cref="IDriveLetters.DosDevice"/>): the directory <c>subst</c> put it over - <c>\??\C:\Users\u</c> is
+    /// <c>C:\Users\u</c> - read through what the letter that directory is spelt by stands for in turn, or the share Windows
+    /// mapped it to with every folder below the share the mapping names, as <see cref="DriveOf(string, IDriveLetters)"/>
+    /// reads one; always whole, joined by the one owner (<see cref="PlatformPaths.WindowsPlaceBelow"/>), so a directory
+    /// that is a drive's root is <c>D:\</c>, never the letter and colon alone Windows reads as the directory current on
+    /// it. Null for a disk of this machine's - whose places only the system tells, as it opens them, a letter defined
+    /// onto a folder of one among them - for no device, for one this tool cannot tell, and for letters that stand for each other.
+    /// </summary>
+    /// <param name="letter">The letter, with its colon, as Windows spells the device.</param>
+    /// <param name="windows">What Windows says of where a place is: the one owner of what a letter's device is linked to.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="windows"/> is null.</exception>
+    internal static string? StandsFor(string letter, IDriveLetters windows)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+
+        return StandsFor(letter, windows, []).Place;
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> spelt from the place its drive letter stands for (<see cref="StandsFor(string, IDriveLetters)"/>) -
+    /// <c>S:\repo</c> as <c>D:\work\repo</c> where <c>subst</c> put <c>S:</c> over <c>D:\work</c>, or as a path of the share
+    /// the letter is mapped to - so one place spelt by either is one; <see langword="null"/> where it is spelt from none, or
+    /// its letter stands for no other place: a disk, another device of its own, or nothing at all.
+    /// </summary>
+    /// <param name="path">The path, whole.</param>
+    /// <param name="windows">What Windows says of where a place is: the one owner of what a letter's device is linked to.</param>
+    /// <exception cref="UntoldPathException">
+    /// The letter stands for another place that cannot be told: one naming no drive or share, or letters that stand for each other.
+    /// </exception>
+    internal static string? FromWhatItsLetterStandsFor(string path, IDriveLetters windows)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+
+        if (!PlatformPaths.NamesADrive(path) || windows.DosDevice(path[..2]) is not { } device)
+        {
+            return null;
+        }
+
+        var (place, loops) = StandsFor(path[..2], windows, []);
+
+        return place is not null ? PlatformPaths.WindowsPlaceBelow(place, [path[2..]])
+            : loops ? throw new UntoldPathException(path, path[..2], "stands for a drive letter that stands for it in turn")
+            : PlatformPaths.HasWindowsDevicePrefix(device) ? throw new UntoldPathException(path, path[..2], $"stands for '{device}', which names no drive and no share")
+            : null;
+    }
+
+    /// <summary>
+    /// <see cref="StandsFor(string, IDriveLetters)"/>, each letter asked once, and whether the letters it is read
+    /// through come round to one asked already - so a letter standing for another that stands for it stands for nothing,
+    /// and what one stands for never begins with a letter that stands for something.
+    /// </summary>
+    private static (string? Place, bool Loops) StandsFor(string letter, IDriveLetters windows, HashSet<string> asked)
+    {
+        if (!asked.Add(letter.ToUpperInvariant()))
+        {
+            return (null, true);
+        }
+
+        if (windows.DosDevice(letter) is not { } device)
+        {
+            return (null, false);
+        }
+
+        // What a letter stands for by subst is linked as a path behind the object manager's prefix, read as every device prefix
+        // is (PlatformPaths.WindowsUndeviced); a path of another such letter's is read through what that one stands for.
+        if (PlatformPaths.HasWindowsDevicePrefix(device))
+        {
+            if (PlatformPaths.WindowsUndeviced(device) is not { } substituted)
+            {
+                return (null, false);
+            }
+
+            if (!PlatformPaths.NamesADrive(substituted))
+            {
+                return (substituted, false);
+            }
+
+            var (further, loops) = StandsFor(substituted[..2], windows, asked);
+
+            return loops ? (null, true) : (PlatformPaths.WindowsPlaceBelow(further ?? substituted[..2], [substituted[2..]]), false);
+        }
+
+        return (DriveOf(letter, windows) is { Disk: false, Mapped: { } mapped } ? mapped : null, false);
     }
 
     /// <summary>
     /// The first of <paramref name="places"/> that stands by a drive letter whose device is neither a disk of this machine's
-    /// as Windows names one nor one that names a share (<see cref="DriveOf(string, Func{string, string})"/>): while isolation
+    /// as Windows names one nor one that names a share (<see cref="DriveOf(string, IDriveLetters)"/>): while isolation
     /// is held, the place would be hidden as a path on another machine is, and the tool could not work over what is its own
     /// there. What the isolation refuses to be held over, by name (<see cref="IsolationNotHeldException"/>); null where none does.
     /// </summary>
     /// <param name="places">The places, each absolute as the file system names it.</param>
-    /// <param name="dosDevice">What a drive letter's device is linked to.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="dosDevice"/> is null.</exception>
-    internal static (string Path, DriveTold Drive)? UntoldDrive(IEnumerable<string?> places, Func<string, string?> dosDevice)
+    /// <param name="windows">What Windows says of where a place is: the one owner of what a letter's device is linked to.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="windows"/> is null.</exception>
+    internal static (string Path, DriveTold Drive)? UntoldDrive(IEnumerable<string?> places, IWindowsPlaces windows)
     {
-        ArgumentNullException.ThrowIfNull(dosDevice);
+        ArgumentNullException.ThrowIfNull(windows);
 
         foreach (var place in places)
         {
             if (place is not null
                 && PlatformPaths.Root(place) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] root
-                && DriveOf(root[..2], dosDevice) is { Disk: false, Share: null } told)
+                && DriveOf(root[..2], windows) is { Disk: false, Share: null } told)
             {
                 return (place, told);
             }
@@ -308,7 +398,7 @@ internal static class SpeltPath
     /// <remarks>
     /// Windows takes either separator, and more than one way to say a share: each that it takes for one is that share here,
     /// as a path from it is. A drive letter is this machine's only where its device is a disk's as Windows names one, or a
-    /// directory of such a one's that another letter stands for (<see cref="DriveOf(string, Func{string, string})"/>); every
+    /// directory of such a one's that another letter stands for (<see cref="DriveOf(string, IDriveLetters)"/>); every
     /// other device is another machine's - a redirector's of any name, by the share it names where it names one, so a place
     /// is the same machine's whichever way it is spelt; and a device this tool cannot tell, by what it is called. A drive or
     /// a volume by a device's prefix is that device, by its root. A path from a root its text cannot place
@@ -316,18 +406,11 @@ internal static class SpeltPath
     /// spelling, so no other path is ever on the same machine as it.
     /// </remarks>
     /// <param name="path">The path, as it is spelt.</param>
-    public static string? Machine(string path) => Machine(path, DosDeviceOf);
-
-    /// <summary>
-    /// <see cref="Machine(string)"/>, asking <paramref name="dosDevice"/> what a drive letter's device is linked to
-    /// (<see cref="DosDeviceOf"/>), which a test stands in for, as no test maps a drive.
-    /// </summary>
-    /// <param name="path">The path, as it is spelt.</param>
-    /// <param name="dosDevice">What the device of a letter, given with its colon, is linked to; null where there is none.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="dosDevice"/> is null.</exception>
-    public static string? Machine(string path, Func<string, string?> dosDevice)
+    /// <param name="windows">What Windows says of where a place is: the one owner of what a letter's device is linked to.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="windows"/> is null.</exception>
+    public static string? Machine(string path, IWindowsPlaces windows)
     {
-        ArgumentNullException.ThrowIfNull(dosDevice);
+        ArgumentNullException.ThrowIfNull(windows);
 
         // Linux: the kernel's file systems are a device's by their names alone.
         if (OperatingSystem.IsLinux() && Kernel.Any(place => path == place || path.StartsWith(place + "/", StringComparison.Ordinal)))
@@ -364,7 +447,7 @@ internal static class SpeltPath
 
         if (root is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..])
         {
-            var drive = DriveOf(root[..2], dosDevice);
+            var drive = DriveOf(root[..2], windows);
 
             // A disk of this machine's is no machine's; every other device is another machine's, by the share it names where it names one.
             return drive.Disk ? null : drive.Share ?? drive.Device ?? root;
@@ -378,12 +461,127 @@ internal static class SpeltPath
     /// <paramref name="directory"/>, or a device.
     /// </summary>
     private static bool IsElsewhere(string path, string directory)
-        => PhaseIsolation.Current is not null && Machine(path) is { } machine && !string.Equals(machine, Machine(directory), StringComparison.OrdinalIgnoreCase);
+        => PhaseIsolation.Held is { } held
+            && Machine(path, held.Windows) is { } machine
+            && !string.Equals(machine, Machine(directory, held.Windows), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// <paramref name="path"/>, a path as Windows spells one, read on any system - a backslash parting its names as Windows
+    /// parts them - with each backslash written <c>/</c>: a process's program or command line as Windows gives it (one
+    /// Linux or macOS gives read by <c>/</c> alone, <see cref="ForwardOn"/>), the place below a Windows directory a
+    /// distribution mounts, a drive's or a share's path made a URL, a name Windows reads as a device's, a path an agent's
+    /// settings write in Windows' way, a pattern a test runner on Windows reads, a resource's name as a build on Windows
+    /// embedded it, a path of a tree either system spelt, a file CMake's files name, and what a build tool on Windows writes - make's makefiles and directories, a ninja manifest's
+    /// paths as CMake writes them there. The one owner of that reading; a path of this system is
+    /// <see cref="PathContainment.Forward"/>'s.
+    /// </summary>
+    /// <param name="path">The path, as Windows spells it.</param>
+    internal static string WindowsForward(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return path.Replace('\\', '/');
+    }
+
+    /// <summary>
+    /// <paramref name="path"/>, a path as the system that gave it spells one, written with <c>/</c> between its names: one
+    /// Windows gave (<paramref name="windows"/>) through <see cref="WindowsForward"/>, one Linux or macOS gave as it is,
+    /// <c>/</c> alone parting its names there and a <c>\</c> a character of one - whichever system reads it, so a Windows
+    /// machine's program is named by its last name on Linux too, and a Linux machine's <c>x\dotnet</c> is never
+    /// <c>dotnet</c> on Windows.
+    /// </summary>
+    /// <param name="path">The path, as the system that gave it spells it.</param>
+    /// <param name="windows">Whether that system is Windows.</param>
+    internal static string ForwardOn(string path, bool windows) => windows ? WindowsForward(path) : path;
+
+    /// <summary>
+    /// The last name of <paramref name="path"/>, a path as the system that gave it spells one (<see cref="ForwardOn"/>):
+    /// what follows its last separator there, the whole of it where it has none.
+    /// </summary>
+    /// <param name="path">The path, as the system that gave it spells it.</param>
+    /// <param name="windows">Whether that system is Windows.</param>
+    internal static string LastNameOn(string path, bool windows)
+    {
+        var forward = ForwardOn(path, windows);
+
+        return forward[(forward.LastIndexOf('/') + 1)..];
+    }
 }
 
-/// <summary>What a drive letter stands for, as far as <see cref="SpeltPath.DriveOf(string, Func{string, string})"/> can tell.</summary>
-/// <param name="Letter">The letter, with its colon.</param>
-/// <param name="Device">What it is linked to, as Windows names it; null where nothing is.</param>
-/// <param name="Disk">Whether it is a disk of this machine's, or a directory of one's that another letter stands for.</param>
-/// <param name="Share">The share of another machine it is mapped to, where its device names one; null where it names none.</param>
-internal readonly record struct DriveTold(string Letter, string? Device, bool Disk, string? Share);
+/// <summary>
+/// What a drive letter stands for, as far as <see cref="SpeltPath.DriveOf(string, IDriveLetters)"/> can tell: made only
+/// by the one way each kind is told - linked to nothing, a disk, a share mapped, any other device, a directory <c>subst</c>
+/// put it over - so the share it is mapped to and what it is mapped to whole are told together, or neither is.
+/// </summary>
+internal sealed record DriveTold
+{
+    private DriveTold(string letter, string? device, bool disk, string? share, string? mapped)
+    {
+        Letter = letter;
+        Device = device;
+        Disk = disk;
+        Share = share;
+        Mapped = mapped;
+    }
+
+    /// <summary>The letter, with its colon.</summary>
+    public string Letter { get; }
+
+    /// <summary>What it is linked to, as Windows names it; null where nothing is.</summary>
+    public string? Device { get; }
+
+    /// <summary>Whether it is a disk of this machine's, or a directory of one's that another letter stands for.</summary>
+    public bool Disk { get; }
+
+    /// <summary>
+    /// The share of another machine it is mapped to - its own, or the one of the drive whose directory <c>subst</c> put it
+    /// over - spelled as the runtime spells a share's root, with no separator at its end; null where it is mapped to none.
+    /// </summary>
+    public string? Share { get; }
+
+    /// <summary>
+    /// What it is mapped to whole, where it is mapped to a share (<see cref="Share"/>): the share and every folder below it
+    /// the mapping names (<c>\\server\share\folder</c>), then the folders of the directory <c>subst</c> put it over, which a
+    /// path by the letter is read below, spelled as a share's path is, with no separator at its end; null where it is mapped
+    /// to none.
+    /// </summary>
+    public string? Mapped { get; }
+
+    /// <summary>A letter linked to nothing.</summary>
+    /// <param name="letter">The letter, with its colon.</param>
+    internal static DriveTold Unlinked(string letter) => new(letter, null, disk: false, share: null, mapped: null);
+
+    /// <summary>A letter of a disk of this machine's.</summary>
+    /// <param name="letter">The letter, with its colon.</param>
+    /// <param name="device">The disk's device, as Windows names it.</param>
+    internal static DriveTold OfDisk(string letter, string device) => new(letter, device, disk: true, share: null, mapped: null);
+
+    /// <summary>A letter linked to a device that is no disk of this machine's and names no share.</summary>
+    /// <param name="letter">The letter, with its colon.</param>
+    /// <param name="device">The device, as Windows names it.</param>
+    internal static DriveTold OfOther(string letter, string device) => new(letter, device, disk: false, share: null, mapped: null);
+
+    /// <summary>A letter mapped to <paramref name="server"/>'s <paramref name="share"/>, and every folder below it the mapping names.</summary>
+    /// <param name="letter">The letter, with its colon.</param>
+    /// <param name="device">The redirector's device, as Windows names it.</param>
+    /// <param name="server">The machine the share is on.</param>
+    /// <param name="share">The share's name.</param>
+    /// <param name="below">The folders below the share the mapping names, outermost first.</param>
+    internal static DriveTold MappedTo(string letter, string device, string server, string share, IEnumerable<string> below)
+    {
+        var root = $@"\\{server}\{share}";
+
+        return new(letter, device, disk: false, root, PlatformPaths.WindowsPlaceBelow(root, below));
+    }
+
+    /// <summary>
+    /// A letter <c>subst</c> put over the directory <paramref name="below"/> of the drive <paramref name="onto"/>: a disk's,
+    /// mapped to a share, or neither, as that drive is - and mapped to what that drive is, with the directory's folders below it.
+    /// </summary>
+    /// <param name="letter">The letter, with its colon.</param>
+    /// <param name="device">What it is linked to, as Windows names it.</param>
+    /// <param name="onto">What the letter the directory is spelt by stands for.</param>
+    /// <param name="below">The directory, past that letter and its colon.</param>
+    internal static DriveTold Substituted(string letter, string device, DriveTold onto, string below)
+        => new(letter, device, onto.Disk, onto.Share, onto.Mapped is { } mapped ? PlatformPaths.WindowsPlaceBelow(mapped, [below]) : null);
+}

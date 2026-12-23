@@ -85,7 +85,8 @@ public sealed class DartAffectedTests
 
         Assert.Equal(
             [
-                Path("schemas/a.json", 5), Path("b/b.json", 6), Path("data", 7, "**/c.json"), Path("d", 8, "**/*.json"), Path("logs", 9, "**"), Path("f.json", 10),
+                Path("schemas/a.json", 5, open: true), Path("b/b.json", 6, open: true), Path("data", 7, "**/c.json"), Path("d", 8, "**/*.json"), Path("logs", 9, "**"),
+                Path("f.json", 10, open: true),
                 Path("h", 12, "**/h.json"),
             ],
             extract.Paths);
@@ -96,7 +97,7 @@ public sealed class DartAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, string? within = null) => new(names, line) { Node = "dart:lib/computed.dart.computed", Within = within };
+        static ExtractPath Path(string names, int line, string? within = null, bool open = false) => new(names, line) { Node = "dart:lib/computed.dart.computed", Within = within, Open = open };
     }
 
     /// <summary>
@@ -123,14 +124,15 @@ public sealed class DartAffectedTests
 
         Assert.Equal(
             [
-                Path("a", 6, "**"), Path("b/b", 7, "**"), Path("c/c", 8, "**"), Path("d", 9, "**/*.yaml"), Path("e", 10, "*.json"), Path("f/f.md", 10, null), Path("g", 11, "**"),
+                Path("a", 6, "**"), Path("b/b", 7, "**"), Path("c/c", 8, "**"), Path("d", 9, "**/*.yaml"), Path("e", 10, "*.json"), Path("f/f.md", 10, null),
+                Path("g", 11, "**", open: true),
             ],
             extract.Paths);
         Assert.Equal(
             [("a", true), ("b/b", true), (".sql", false), ("c", true), ("c", true), ("d/**.yaml", true), ("e/*.json", true), ("f/f.md", true), ("/g", true)],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, string? within) => new(names, line) { Node = "dart:test/cases.dart.listed", Within = within };
+        static ExtractPath Path(string names, int line, string? within, bool open = false) => new(names, line) { Node = "dart:test/cases.dart.listed", Within = within, Open = open };
     }
 
     /// <summary>
@@ -452,41 +454,6 @@ public sealed class DartAffectedTests
         Assert.Equal(
             [(CodeQualifierKinds.Type, "Model")],
             extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Name: "run" }).Select(reference => (reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
-    }
-
-    /// <summary>
-    /// No value is made of an abstract or a sealed class itself, of a mixin or of an extension; and one may be of any other
-    /// type: a class that says only what may be built on it, a mixin class, an enum, an extension type, an alias.
-    /// </summary>
-    [Fact]
-    public void ATypeNoValueIsMadeOf_SaysSo()
-    {
-        var extract = Read("lib/types.dart", """
-            class Plain {}
-            base class Built {}
-            interface class Shown {}
-            final class Last {}
-            mixin class Both {}
-            abstract class Made { factory Made() => Plain(); }
-            abstract interface class Contract {}
-            abstract mixin class Mixed {}
-            sealed class Shape {}
-            mixin Adds {}
-            base mixin Keeps {}
-            extension Sums on int {}
-            extension type Id(int value) {}
-            enum Kind { one }
-            typedef Alias = Plain;
-            class Joined = Plain with Adds;
-            abstract class Unjoined = Plain with Adds;
-            """);
-
-        Assert.Equal(
-            [
-                ("Plain", false), ("Built", false), ("Shown", false), ("Last", false), ("Both", false), ("Made", true), ("Contract", true), ("Mixed", true), ("Shape", true),
-                ("Adds", true), ("Keeps", true), ("Sums", true), ("Id", false), ("Kind", false), ("Alias", false), ("Joined", false), ("Unjoined", true),
-            ],
-            extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Type).Select(node => (node.Name, node.Unmade)));
     }
 
     /// <summary>
@@ -833,101 +800,6 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
-    /// A type, a function, a method or a constructor an annotation marks is found by code that does not name it; but not
-    /// where each of its annotations only describes it - Dart's own, past a prefix too, or one that tells the compiler how
-    /// to compile it - as the one that keeps what the platform calls does not; nor is a field, or <c>main</c>.
-    /// </summary>
-    [Fact]
-    public void AnAnnotationThatHandsADeclarationOn_SaysItIsFound_AndOneThatDescribesItDoesNot()
-    {
-        var extract = Read("lib/order.dart", """
-            import 'package:meta/meta.dart' as meta;
-
-            @immutable
-            @JsonSerializable()
-            class Order {
-              @override
-              @meta.protected
-              void described() {}
-              @Deprecated('old')
-              @visibleForTesting
-              void old() {}
-              @Route.get('/orders')
-              void served() {}
-              @factoryMethod
-              Order.made();
-              @JsonKey(name: 'id')
-              final int id = 0;
-            }
-            @meta.sealed
-            class Plain {}
-            @riverpod
-            int total() => 0;
-            @pragma('vm:entry-point')
-            void background() {}
-            @pragma('vm:prefer-inline', true)
-            void inlined() {}
-            @pragma
-            void odd() {}
-            @GenerateMocks([Order])
-            void main() {}
-            enum Kind { @Named('a') one }
-            """);
-
-        Assert.Equal(
-            ["Order", "Order.served", "Order.made", "total", "background"],
-            extract.Nodes.Where(node => node.Found).Select(node => node.Id.Whole()["dart:lib/order.dart.".Length..]));
-    }
-
-    /// <summary>
-    /// An annotation that only describes is the one its library gives - <c>dart:core</c>, <c>package:meta</c>,
-    /// <c>package:test</c> or one that gives theirs - by what it is of, whatever constructor or constant of it is named: one
-    /// of its name is not where the file says it is another library's, by its prefix or the import that shows it, nor is one
-    /// of another type that names a constructor so. A name an import hides is none it shows, and one of a prefix the file
-    /// does not import by, as a part names one, is told by itself.
-    /// </summary>
-    [Fact]
-    public void AnAnnotation_IsItsLibrarys_ByWhatTheFileImports()
-    {
-        var extract = Read("lib/order.dart", """
-            import 'package:acme/acme.dart' as acme;
-            import 'package:acme/marks.dart' show Retry, Skip hide Skip;
-            import 'package:acme/more.dart' as more show Timeout;
-            import 'dart:core' as core;
-            import 'package:flutter/foundation.dart' as f;
-            import 'package:test/test.dart' as t show Timeout;
-            import 'src/marks.dart' show protected;
-
-            @Retry(2)
-            void retried() {}
-            @acme.Timeout(5)
-            void timed() {}
-            @protected
-            void guarded() {}
-            @Validator.required()
-            void validated() {}
-            @acme.Validator.required()
-            void valid() {}
-            @Skip()
-            void skipped() {}
-            @f.immutable
-            void fixed() {}
-            @t.Timeout.factor(2)
-            void slow() {}
-            @Timeout.none
-            void slower() {}
-            @meta.visibleForTesting
-            void seen() {}
-            @meta.Deprecated('')
-            void old() {}
-            @core.Deprecated('')
-            void older() {}
-            """);
-
-        Assert.Equal(["retried", "timed", "guarded", "validated", "valid"], extract.Nodes.Where(node => node.Found).Select(node => node.Name));
-    }
-
-    /// <summary>
     /// What finds declarations while it runs is marked as such - <c>dart:mirrors</c> as the file imports it, and the
     /// program <c>Isolate.spawnUri</c> runs - and nothing else of those names is.
     /// </summary>
@@ -952,12 +824,12 @@ public sealed class DartAffectedTests
 
         Assert.Equal(
             [
-                new ExtractDynamic(5, "reflect of dart:mirrors, which looks into what is declared", DartReading.Reflection) { Reflects = true },
-                new ExtractDynamic(6, "currentMirrorSystem of dart:mirrors, which looks into what is declared", DartReading.Reflection) { Reflects = true },
-                new ExtractDynamic(7, "Isolate.spawnUri, which runs the program an address names", DartReading.Reflection) { Reflects = true },
+                new ExtractDynamic(5, "reflect of dart:mirrors, which looks into what is declared", DartReading.Reflection),
+                new ExtractDynamic(6, "currentMirrorSystem of dart:mirrors, which looks into what is declared", DartReading.Reflection),
+                new ExtractDynamic(7, "Isolate.spawnUri, which runs the program an address names", DartReading.Reflection),
             ],
             extract.Dynamic);
-        Assert.Equal([new ExtractDynamic(2, "reflectClass of dart:mirrors, which looks into what is declared", DartReading.Reflection) { Reflects = true }], shown.Dynamic);
+        Assert.Equal([new ExtractDynamic(2, "reflectClass of dart:mirrors, which looks into what is declared", DartReading.Reflection)], shown.Dynamic);
         CodeGraphContract.Signed(new DartExtractor(), extract, "lib/find.dart");
     }
 
@@ -992,7 +864,7 @@ public sealed class DartAffectedTests
                     .Select(line => (line, "a declaration written in no way this reads, passed over with its body")),
             ],
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
-        Assert.All(extract.Dynamic, dynamic => Assert.Equal((DartReading.PassedOver, true, false), (dynamic.Kind, dynamic.Unread, dynamic.Reflects)));
+        Assert.All(extract.Dynamic, dynamic => Assert.Equal((DartReading.PassedOver, true), (dynamic.Kind, dynamic.Unread)));
         Assert.Equal(["Cart", "add", "last"], extract.Nodes.Select(node => node.Name));
         Assert.Equal(["count"], extract.References.Select(reference => reference.Name));
         Assert.Equal(
@@ -1041,7 +913,7 @@ public sealed class DartAffectedTests
     {
         var help = new DartExtractor().Help;
 
-        Assert.Equal(5, new DartExtractor().Version);
+        Assert.Equal(7, new DartExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
@@ -1067,5 +939,5 @@ public sealed class DartAffectedTests
 
     /// <summary>The files linked together, each read by Dart's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "dart", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "dart", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

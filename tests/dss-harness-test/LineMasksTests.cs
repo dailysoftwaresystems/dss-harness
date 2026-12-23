@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Runners;
 
 namespace DssHarness.Tests;
@@ -77,7 +78,7 @@ public sealed class LineMasksTests
     [Fact]
     public void TheStartOfATextCutShort_TellsNoPartOfASecret()
     {
-        var mask = new ActionValues(new Dictionary<string, string>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal) { ["K"] = "abcdef+ghijkl" });
+        var mask = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["K"] = "abcdef+ghijkl" });
 
         Assert.Equal("said ", mask.RedactHead("said abcdef"));
         Assert.Equal("said ", mask.RedactHead("said abcdef&#x"));
@@ -94,11 +95,11 @@ public sealed class LineMasksTests
         Assert.Equal("said ", mask.RedactHead("said abcdef%26%23x2"));
 
         // A secret that holds an escape of its own is cut as it stands, before a reading undoes it.
-        var escaped = new ActionValues(new Dictionary<string, string>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal) { ["K"] = "ab%41cd" });
+        var escaped = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["K"] = "ab%41cd" });
         Assert.Equal("said ", escaped.RedactHead("said ab%41c&#x"));
 
         // Read deepest first: its own start may hide behind an escape where another secret's shows plain.
-        var two = new ActionValues(new Dictionary<string, string>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal) { ["K"] = "abcdef+ghijkl", ["L"] = "bzzz" });
+        var two = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["K"] = "abcdef+ghijkl", ["L"] = "bzzz" });
         Assert.Equal("said ", two.RedactHead("said %61b"));
     }
 

@@ -1,14 +1,15 @@
 namespace DssHarness.Core.Agents.ClaudeCode;
 
 /// <summary>
-/// Which tools a Claude Code launch is given: the engine's tool server's, by the agent's capabilities, and of Claude Code's
+/// Which tools a Claude Code launch is given: the engine's tool server's - by the agent's capabilities, and read_result to
+/// every step - and of Claude Code's
 /// own a side-task's web tools alone - what <c>--tools</c> names, what the launch's settings hold an ask rule for, what the
 /// engine decides a call of, and what <c>help agent-clients</c> prints.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every tool the tool runtime offers an agent - its file tools, its reads of history and of this tool's own state, and
-/// the web's - is served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and
+/// Every tool the tool runtime offers an agent - its file tools, its reads of history and of this tool's own state, the
+/// web's, and read_result, which every step is given - is served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and
 /// leg tools, so each call is run by the runtime as on the API clients: an answer longer than a page kept whole and paged,
 /// a file opened and decided again by where the system names it. Claude Code's own shell and file tools are given no
 /// launch: <c>--tools</c> names a side-task's own <c>WebFetch</c> and <c>WebSearch</c>, or nothing.
@@ -58,8 +59,9 @@ public static class ClaudeCodeTools
     /// <summary>
     /// The tools the engine's tool server serves, by the runtime's names: every tool of the registry
     /// (<see cref="Runtime.AgentTools.Registry"/>) - the runtime's file tools, its reads and the web's, each to a launch
-    /// whose step the runtime offers it to, and the run's graph and leg tools, offered where its run is given them
-    /// (<c>graph: tools</c>; a repository that declares legs, and runners for <c>run_runner</c>) - each with an ask rule as
+    /// whose step the runtime offers it to, and the run's graph, leg tools and <c>search_issues</c>, offered where its run is
+    /// given them (<c>graph: tools</c>; a repository that declares legs, and runners for <c>run_runner</c>; a reason step that
+    /// reports issues, and a triage, for <c>search_issues</c>) - each with an ask rule as
     /// every tool has.
     /// </summary>
     public static IReadOnlyList<string> ServerTools { get; } = [.. Runtime.AgentTools.Registry.Select(tool => tool.Name)];
@@ -77,11 +79,12 @@ public static class ClaudeCodeTools
 
     /// <summary>
     /// The runtime's own tools of the engine's tool server <paramref name="capability"/> gives, as Claude Code names them,
-    /// in the registry's order: the run's graph and leg tools are not given by a capability alone.
+    /// in the registry's order: <c>read_result</c>, offered to every step, and the run's tools, given where the run gives
+    /// them, are not given by a capability alone.
     /// </summary>
     /// <param name="capability">The capability.</param>
     public static IReadOnlyList<string> ServedOf(AgentCapability capability)
-        => [.. Runtime.AgentTools.Registry.Where(tool => !tool.OfTheRun && tool.Needs == capability).Select(tool => ServedName(tool.Name))];
+        => [.. Runtime.AgentTools.Registry.Where(tool => tool.ByCapability && !tool.OfTheRun && tool.Needs == capability).Select(tool => ServedName(tool.Name))];
 
     /// <summary>What Claude Code calls a tool of the engine's tool server: <c>mcp__dssharness__web_search</c>.</summary>
     /// <param name="tool">The tool, by the runtime's name.</param>

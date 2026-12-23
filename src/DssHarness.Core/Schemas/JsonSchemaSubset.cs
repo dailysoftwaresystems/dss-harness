@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Text;
 using DssHarness.Core.Walks;
 
@@ -22,13 +23,15 @@ namespace DssHarness.Core.Schemas;
 /// <c>properties</c> and <c>required</c>, <c>additionalProperties: false</c> - which every object holds -
 /// <c>items</c>, a scalar <c>enum</c> and <c>const</c>, <c>anyOf</c>, a local non-recursive <c>$ref</c> to one of
 /// the <c>$defs</c> the root holds, <c>description</c>, <c>title</c> and <c>default</c>, <c>minItems</c> and
-/// <c>maxItems</c>, the three <c>format</c>s that are checked (RFC 3339's date-time and full-date, and a uuid written
+/// <c>maxItems</c>, <c>minimum</c> and <c>maximum</c> - each a JSON number, held exactly however it is written - the three <c>format</c>s that are checked (RFC 3339's date-time and full-date, and a uuid written
 /// in its hyphenated form) and an ECMA-262 <c>pattern</c> - written as .NET's, matched in time linear in the text it
 /// reads (<see cref="LinearRegex"/>), and refused where .NET would read it otherwise or that matcher lacks what it
-/// holds. Anything else is refused where the definition is checked, naming the place
+/// holds, and <c>cites</c> of an integer: the number of a tool call the agent made, of the kind it names, which stands in
+/// the output kept as what the harness recorded of the call (<see cref="Agents.AgentCitations"/>), so a reader of the output
+/// reads an object there (<see cref="CitedCall"/>) and a client is sent the integer alone. Anything else is refused where the definition is checked, naming the place
 /// in the schema that says it. Each key is said of its own type alone - <c>properties</c>, <c>required</c> and
-/// <c>additionalProperties</c> of an object, <c>items</c> and the bounds of an array, <c>format</c> and
-/// <c>pattern</c> of a string - so a schema that names properties says an object, and closes it. A <c>$ref</c>
+/// <c>additionalProperties</c> of an object, <c>items</c> and the bounds of an array, <c>minimum</c> and <c>maximum</c>
+/// of an integer or a number, <c>format</c> and <c>pattern</c> of a string - so a schema that names properties says an object, and closes it. A <c>$ref</c>
 /// stands alone, beside nothing but words that say nothing of a document - and, at the root, the
 /// definitions it names - since the drafts disagree on whether what is said beside one is read at all.
 /// </para>
@@ -73,6 +76,36 @@ public static class JsonSchemaSubset
     /// <summary>The keys that bound an array's length.</summary>
     private static readonly IReadOnlyList<string> Bounds = ["minItems", "maxItems"];
 
+    /// <summary>The key that says an integer is the number of a tool call the agent made, by the kind of call it is.</summary>
+    public const string Cites = "cites";
+
+    /// <summary>The kinds of call an integer may cite: any that is numbered, one that looked for something or read it, one that measured.</summary>
+    public static IReadOnlyList<string> CitedKinds { get; } = ["call", "search", "measure"];
+
+    /// <summary>The members of a cited call as the output kept holds it: its number, its tool, what it asked and what it found.</summary>
+    public static (string Call, string Tool, string Asked, string Found) CitedMembers { get; } = ("call", "tool", "asked", "found");
+
+    /// <summary>What an integer that cites a call is typed by where the output kept is read.</summary>
+    private static readonly JsonObject CitedCall = new()
+    {
+        ["type"] = "object",
+        ["additionalProperties"] = false,
+        ["required"] = new JsonArray(CitedMembers.Call, CitedMembers.Tool, CitedMembers.Asked, CitedMembers.Found),
+        ["properties"] = new JsonObject
+        {
+            [CitedMembers.Call] = new JsonObject { ["type"] = "integer" },
+            [CitedMembers.Tool] = new JsonObject { ["type"] = "string" },
+            [CitedMembers.Asked] = new JsonObject { ["type"] = "string" },
+            [CitedMembers.Found] = new JsonObject { ["type"] = "string" },
+        },
+    };
+
+    /// <summary>The keys that bound a number's value: an integer's or any number's.</summary>
+    private static readonly IReadOnlyList<string> ValueBounds = ["minimum", "maximum"];
+
+    /// <summary>How many places a long's digits reach, as a whole number is written (<see cref="Signed"/>): the furthest the point of a number <see cref="WholeValue"/> reads stands.</summary>
+    private static readonly (int Sign, string Digits) LongPlaces = (1, long.MaxValue.ToString(CultureInfo.InvariantCulture).Length.ToString(CultureInfo.InvariantCulture));
+
     /// <summary>
     /// What a <c>$ref</c> stands beside: words that say nothing of a document, and the definitions, which only the
     /// root holds.
@@ -81,13 +114,6 @@ public static class JsonSchemaSubset
 
     /// <summary>How a <c>$ref</c> names a definition: the name follows, and the root's <c>$defs</c> holds it.</summary>
     private const string Definitions = "#/$defs/";
-
-    /// <summary>
-    /// ECMA-262's white space and line terminators, written as a class's members: tab, line feed, vertical tab,
-    /// form feed, carriage return, every space separator, the byte order mark, and the line and paragraph
-    /// separators.
-    /// </summary>
-    private const string Space = @"\t\n\v\f\r\p{Zs}\uFEFF\p{Zl}\p{Zp}";
 
     /// <summary>
     /// How a value or a name is written into a problem: as JSON, escaping only what JSON itself must, so a model
@@ -211,6 +237,18 @@ public static class JsonSchemaSubset
     /// <param name="at">The document's own path, from the root of what holds it.</param>
     /// <exception cref="ArgumentException"><paramref name="schema"/> has subset problems.</exception>
     public static IReadOnlyList<string> Problems(JsonNode schema, JsonNode? document, string at)
+        => [.. PlacedProblems(schema, document, at).Select(problem => problem.Text)];
+
+    /// <summary>
+    /// Why <paramref name="document"/> does not answer <paramref name="schema"/>, as <see cref="Problems(JsonNode, JsonNode?, string)"/>
+    /// says it, each problem with the place in the document it is of: what a reader that meets the same place by another
+    /// road - a count's own bound (<see cref="Orchestration.ClosureCounts"/>) - tells it by, never by the words.
+    /// </summary>
+    /// <param name="schema">The schema to answer, free of subset problems.</param>
+    /// <param name="document">The answer to check; JSON null is a null document.</param>
+    /// <param name="at">The document's own path, from the root of what holds it.</param>
+    /// <exception cref="ArgumentException"><paramref name="schema"/> has subset problems.</exception>
+    public static IReadOnlyList<JsonSchemaProblem> PlacedProblems(JsonNode schema, JsonNode? document, string at = "$")
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentException.ThrowIfNullOrEmpty(at);
@@ -255,6 +293,11 @@ public static class JsonSchemaSubset
 
         return Respell(root, JsonWalk.Copy(document), new DocumentCheck(root, "$")).Run();
     }
+
+    /// <summary>The definition of <paramref name="root"/> the local <paramref name="reference"/> names, in a schema free of subset problems.</summary>
+    /// <param name="root">The schema's root.</param>
+    /// <param name="reference">The reference, as the schema writes it.</param>
+    internal static JsonObject DefinitionOf(JsonObject root, string reference) => (JsonObject)root["$defs"]![reference[Definitions.Length..]]!;
 
     /// <summary>
     /// Every schema <paramref name="schema"/> holds, itself first: each of its properties', its items', each shape of its
@@ -490,15 +533,52 @@ public static class JsonSchemaSubset
     /// What is said of the value at one place of a document: the kinds it may be, what a member of it is said to be,
     /// and what an item of it is - each place read from the schemas that say it, an <c>anyOf</c> read as its shapes,
     /// a <c>$ref</c> as the definition it names. Where nothing says what the value is, it may be anything, and so may
-    /// its members and its items: a reading refuses only what no value its schema allows could be.
+    /// its members and its items: a reading refuses only what no value its schema allows could be. A value that may be
+    /// any of several readings (<see cref="AnyOf"/>) holds them as they are, none copied, and what is asked of it is asked
+    /// of each of them once, however often it is asked (<see cref="Joined{TSelf, TAsked}"/>): what a list gathered at every
+    /// depth of a flow holds is read in work and memory linear in the depth. One read for keys that ask for one another is open
+    /// until they close (<see cref="Ring"/>), and may be anything until then.
     /// </summary>
-    public sealed class Reading
+    public sealed class Reading : Joined<Reading, Reading.Question>
     {
-        /// <summary>The ways the value may be, any one of which it is; none where no value is.</summary>
+        /// <summary>The ways the value may be, any one of which it is; none where it may be any of several readings.</summary>
         private readonly IReadOnlyList<Shape> _shapes;
 
         /// <summary>A reading of the shapes given, any one of which the value is.</summary>
-        private Reading(IReadOnlyList<Shape> shapes) => _shapes = shapes;
+        private Reading(IReadOnlyList<Shape> shapes)
+            : base(shapes.Select(shape => shape.ItemsSaid).OfType<Reading>())
+        {
+            _shapes = shapes;
+            Kinds = Together(shapes.Select(KindsOf));
+        }
+
+        /// <summary>A reading of a value that may be any of <paramref name="among"/>.</summary>
+        private Reading(IReadOnlyList<Reading> among)
+            : base(among)
+            => _shapes = [];
+
+        /// <summary>A reading <paramref name="ring"/> is to say, open in it - so of any kind - until it closes.</summary>
+        private Reading(JoinedRing<Reading, Question> ring)
+            : base(ring)
+            => _shapes = [];
+
+        /// <summary>What is asked of a reading.</summary>
+        /// <param name="What">What is asked.</param>
+        /// <param name="Name">The member's name, or the kind; empty where an item is asked for.</param>
+        public readonly record struct Question(Asked What, string Name);
+
+        /// <summary>What may be asked of a reading (<see cref="Question"/>).</summary>
+        public enum Asked
+        {
+            /// <summary>What a member of it is (<see cref="Reading.Member"/>).</summary>
+            Member,
+
+            /// <summary>What an item of it is (<see cref="Reading.Items"/>).</summary>
+            Items,
+
+            /// <summary>What it is where it is not of a kind (<see cref="Reading.Without"/>).</summary>
+            Without,
+        }
 
         /// <summary>
         /// One way the value may be: the schemas that hold of it at once, each with the root its references are read
@@ -519,6 +599,17 @@ public static class JsonSchemaSubset
             return new([new Shape([], new HashSet<string>(kinds, StringComparer.Ordinal), null)]);
         }
 
+        /// <summary>
+        /// What keys that all ask for one another may be, each read once (<see cref="JoinedRing{TSelf, TAsked}"/>): the least that
+        /// holds of it, what their readings take from outside the ring; and anything, where they take nothing.
+        /// </summary>
+        internal static IAskedRing<Reading> Ring() => new JoinedRing<Reading, Question>(static ring => new Reading(ring), Anything)!;
+
+        /// <summary><paramref name="reading"/>, or <see cref="Anything"/> where there is none - one still open, where it closes as none.</summary>
+        /// <param name="reading">What a read found, or null.</param>
+        internal static Reading OrAnything(Reading? reading)
+            => reading is null ? Anything : reading.IsOpen ? reading.Opened!.Ring.Otherwise(reading) : reading;
+
         /// <summary>The document at the root of <paramref name="root"/>, a schema the subset check passed.</summary>
         internal static Reading Of(JsonObject root) => new([.. Shapes(root, [root])]);
 
@@ -533,27 +624,9 @@ public static class JsonSchemaSubset
 
         /// <summary>
         /// The kinds the value may be, in the order the subset names them; <see langword="null"/> where it may be any:
-        /// a place no schema gives a type, or one an <c>anyOf</c> shape leaves open.
+        /// a place no schema gives a type, one an <c>anyOf</c> shape leaves open, or a reading still open.
         /// </summary>
-        public IReadOnlyList<string>? Kinds
-        {
-            get
-            {
-                var kinds = new HashSet<string>(StringComparer.Ordinal);
-
-                foreach (var shape in _shapes)
-                {
-                    if (KindsOf(shape) is not { } said)
-                    {
-                        return null;
-                    }
-
-                    kinds.UnionWith(said);
-                }
-
-                return [.. Types.Where(kinds.Contains)];
-            }
-        }
+        public IReadOnlyList<string>? Kinds { get; private set; }
 
         /// <summary>Whether the value may be of <paramref name="kind"/>: always, where it may be any.</summary>
         /// <param name="kind">A kind the subset names.</param>
@@ -565,18 +638,44 @@ public static class JsonSchemaSubset
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            return new([.. _shapes, .. other._shapes]);
+            return AnyOf([this, other])!;
+        }
+
+        /// <summary>The value read as any of <paramref name="readings"/>: the one there is as it is; <see langword="null"/> where there is none.</summary>
+        /// <param name="readings">The readings.</param>
+        public static Reading? AnyOf(IEnumerable<Reading> readings)
+        {
+            ArgumentNullException.ThrowIfNull(readings);
+
+            List<Reading> among = [.. Work.Each(readings)];
+
+            return among.Count switch
+            {
+                0 => null,
+                1 => among[0],
+                _ => new Reading(among),
+            };
         }
 
         /// <summary>The value read where it is not <paramref name="kind"/>: what is left of each shape once that kind is taken out.</summary>
         /// <param name="kind">A kind the subset names.</param>
         public Reading Without(string kind)
-            => new([.. _shapes.Select(shape => shape with
-            {
-                Limit = new HashSet<string>(
-                    ((IEnumerable<string>?)KindsOf(shape) ?? Types).Where(each => !string.Equals(each, kind, StringComparison.Ordinal)),
-                    StringComparer.Ordinal),
-            })]);
+        {
+            ArgumentNullException.ThrowIfNull(kind);
+
+            return Ask(new(Asked.Without, kind))!;
+        }
+
+        /// <summary>What <see cref="Without"/> answers of the shapes: the reading itself, where none of them may be of the kind.</summary>
+        private Reading ShapesWithout(string kind)
+            => !MayBe(kind)
+                ? this
+                : new([.. _shapes.Select(shape => shape with
+                {
+                    Limit = new HashSet<string>(
+                        ((IEnumerable<string>?)KindsOf(shape) ?? Types).Where(each => !string.Equals(each, kind, StringComparison.Ordinal)),
+                        StringComparer.Ordinal),
+                })]);
 
         /// <summary>
         /// What the member <paramref name="name"/> of the value is said to be, or <see langword="null"/> where no value
@@ -588,47 +687,132 @@ public static class JsonSchemaSubset
         {
             ArgumentNullException.ThrowIfNull(name);
 
+            return Ask(new(Asked.Member, name));
+        }
+
+        /// <summary>
+        /// Whether every document of the schema this reads holds the member <paramref name="name"/> with a value that may be of
+        /// <paramref name="kind"/>: each way the document may be requires it.
+        /// </summary>
+        /// <param name="name">The member's name.</param>
+        /// <param name="kind">A kind the subset names.</param>
+        public bool Requires(string name, string kind)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(kind);
+
+            return _shapes.Count > 0
+                && _shapes.All(shape => shape.Said.Any(said => said.Schema["required"] is JsonArray required && required.Any(member => member!.GetValue<string>() == name)))
+                && Member(name)?.MayBe(kind) is true;
+        }
+
+        /// <summary>What <see cref="Member"/> answers of the shapes: the one reading of what nothing is said of, where none says anything of it.</summary>
+        private Reading? ShapesMember(string name)
+        {
             var found = new List<Shape>();
 
-            foreach (var shape in _shapes)
+            foreach (var objects in Objects())
             {
-                if (KindsOf(shape) is { } kinds && !kinds.Contains("object"))
-                {
-                    continue;
-                }
-
-                // Every schema that says an object closes it (additionalProperties: false), so the member is one each
-                // of them names; where none says an object, nothing here says what the value holds.
-                var objects = shape.Said.Where(said => SaysType(said.Schema, "object")).ToList();
-
                 if (objects.Count == 0)
                 {
                     found.AddRange(Anything._shapes);
-                    continue;
                 }
-
-                var named = objects
-                    .Select(said => said.Schema["properties"] is JsonObject properties && properties[name] is JsonObject property ? property : null)
-                    .ToList();
-
-                if (named.All(property => property is not null))
+                else if (Named(objects, name) is { } named)
                 {
-                    found.AddRange(Shapes(objects[0].Root, [.. named.Select(property => property!)]));
+                    found.AddRange(Shapes(objects[0].Root, named));
                 }
             }
 
-            return found.Count == 0 ? null : new Reading(found);
+            return found.Count == 0 ? null : found.TrueForAll(shape => ReferenceEquals(shape, Anything._shapes[0])) ? Anything : new Reading(found);
+        }
+
+        /// <summary>
+        /// Which of <paramref name="names"/> a schema names a member of the value by, each once, and whether something leaves
+        /// what the value holds unsaid (<paramref name="open"/>), so that a member of any name may be anything
+        /// (<see cref="Member"/>). Found by the fewer - the names asked, or those a schema names - so what many lists are asked
+        /// of many schemas is found in work linear in either.
+        /// </summary>
+        /// <param name="names">The names asked.</param>
+        /// <param name="open">Whether a member of any name may be anything.</param>
+        public IReadOnlyCollection<string> MembersNamed(IReadOnlySet<string> names, out bool open)
+        {
+            ArgumentNullException.ThrowIfNull(names);
+
+            open = false;
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            var met = new HashSet<Reading>([this], ReferenceEqualityComparer.Instance);
+            var left = new Stack<Reading>([this]);
+
+            while (left.TryPop(out var reading))
+            {
+                foreach (var among in Work.Each(reading.Among))
+                {
+                    if (met.Add(among))
+                    {
+                        left.Push(among);
+                    }
+                }
+
+                foreach (var objects in reading.Objects())
+                {
+                    if (objects.Count == 0)
+                    {
+                        open = true;
+                    }
+                    else if (objects[0].Schema["properties"] is JsonObject properties)
+                    {
+                        var either = properties.Count < names.Count
+                            ? Work.Each(properties).Select(property => property.Key).Where(names.Contains)
+                            : Work.Each(names).Where(properties.ContainsKey);
+
+                        found.UnionWith(either.Where(name => Named(objects, name) is not null));
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// For each shape that may be an object, the schemas that say it is one: every one of them closes it
+        /// (<c>additionalProperties: false</c>), so what it holds is what each of them names (<see cref="Named"/>); none where
+        /// nothing here says what the value holds.
+        /// </summary>
+        private IEnumerable<IReadOnlyList<(JsonObject Root, JsonObject Schema)>> Objects()
+            => _shapes
+                .Where(shape => KindsOf(shape) is not { } kinds || kinds.Contains("object"))
+                .Select(shape => (IReadOnlyList<(JsonObject Root, JsonObject Schema)>)[.. shape.Said.Where(said => SaysType(said.Schema, "object"))]);
+
+        /// <summary>What each of <paramref name="objects"/> says the member <paramref name="name"/> is; <see langword="null"/> where one of them names none.</summary>
+        private static List<JsonObject>? Named(IReadOnlyList<(JsonObject Root, JsonObject Schema)> objects, string name)
+        {
+            var named = new List<JsonObject>(objects.Count);
+
+            foreach (var (_, schema) in objects)
+            {
+                if (schema["properties"] is not JsonObject properties || properties[name] is not JsonObject property)
+                {
+                    return null;
+                }
+
+                named.Add(property);
+            }
+
+            return named;
         }
 
         /// <summary>
         /// What an item of the value is said to be, or <see langword="null"/> where no value the reading allows is a
         /// list. Where a list's items are not said, an item may be anything.
         /// </summary>
-        public Reading? Items
+        public Reading? Items => Ask(new(Asked.Items, string.Empty));
+
+        /// <summary>What <see cref="Items"/> answers of the shapes.</summary>
+        private Reading? ShapesItems
         {
             get
             {
-                var found = new List<Shape>();
+                var found = new List<Reading>();
 
                 foreach (var shape in _shapes)
                 {
@@ -639,20 +823,69 @@ public static class JsonSchemaSubset
 
                     if (shape.ItemsSaid is { } said)
                     {
-                        found.AddRange(said._shapes);
+                        found.Add(said);
                         continue;
                     }
 
                     // Every schema that says the items holds of each, so an item answers them all at once.
                     var items = shape.Said.Where(each => each.Schema["items"] is JsonObject).ToList();
 
-                    found.AddRange(items.Count == 0
-                        ? Anything._shapes
-                        : Shapes(items[0].Root, [.. items.Select(each => (JsonObject)each.Schema["items"]!)]));
+                    found.Add(items.Count == 0
+                        ? Anything
+                        : new Reading([.. Shapes(items[0].Root, [.. items.Select(each => (JsonObject)each.Schema["items"]!)])]));
                 }
 
-                return found.Count == 0 ? null : new Reading(found);
+                return AnyOf(found);
             }
+        }
+
+        /// <inheritdoc/>
+        internal override bool AnswersItself(Question asked) => asked.What is Asked.Without;
+
+        /// <inheritdoc/>
+        internal override bool AnswersAsBefore(Question before, Question asked)
+            => before.What is Asked.Without
+                && asked.What switch
+                {
+                    Asked.Member => before.Name is not "object",
+                    Asked.Items => before.Name is not "array",
+                    _ => false,
+                };
+
+        /// <inheritdoc/>
+        internal override Reading? Answer(Question asked)
+            => asked.What switch
+            {
+                Asked.Member => ShapesMember(asked.Name),
+                Asked.Items => ShapesItems,
+                _ => ShapesWithout(asked.Name),
+            };
+
+        /// <inheritdoc/>
+        private protected override Reading? Join(IEnumerable<Reading> found) => AnyOf(found);
+
+        /// <inheritdoc/>
+        private protected override void Settle(IReadOnlyList<Reading> among) => Kinds = Together(among.Select(reading => reading.Kinds));
+
+        /// <summary>
+        /// The kinds a value of any of <paramref name="kinds"/> may be, in the order the subset names them;
+        /// <see langword="null"/> where one of them is any.
+        /// </summary>
+        private static IReadOnlyList<string>? Together(IEnumerable<IEnumerable<string>?> kinds)
+        {
+            var together = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var said in kinds)
+            {
+                if (said is null)
+                {
+                    return null;
+                }
+
+                together.UnionWith(said);
+            }
+
+            return [.. Types.Where(together.Contains)];
         }
 
         /// <summary>
@@ -677,11 +910,16 @@ public static class JsonSchemaSubset
             return combinations.Select(combination => new Shape([.. combination.Select(schema => (root, schema))], null, null));
         }
 
-        /// <summary>The definition a reference names, or the schema itself where it is none.</summary>
+        /// <summary>
+        /// The definition a reference names, or the schema itself where it is none - and, for an integer that cites a call, what
+        /// the output kept holds in its place.
+        /// </summary>
         private static JsonObject Resolve(JsonObject root, JsonObject schema)
-            => schema["$ref"] is JsonValue reference
-                ? (JsonObject)root["$defs"]![reference.GetValue<string>()[Definitions.Length..]]!
-                : schema;
+        {
+            var said = schema["$ref"] is JsonValue reference ? DefinitionOf(root, reference.GetValue<string>()) : schema;
+
+            return said.ContainsKey(Cites) ? CitedCall : said;
+        }
 
         /// <summary>The kinds one shape allows, or <see langword="null"/> where it allows any.</summary>
         private static IReadOnlySet<string>? KindsOf(Shape shape)
@@ -727,14 +965,18 @@ public static class JsonSchemaSubset
                 : null;
         }
 
-        /// <summary>The kind a scalar written in a schema is.</summary>
+        /// <summary>
+        /// The kind a scalar written in a schema is: a number whole as a document's number is read whole
+        /// (<see cref="IsWholeNumber"/>) an integer - <c>1.0</c> and <c>1e20</c> among them - so the kinds a schema's values say
+        /// are the kinds the document check holds a value to.
+        /// </summary>
         private static string KindOfValue(JsonNode? value)
             => value?.GetValueKind() switch
             {
                 null or JsonValueKind.Null => "null",
                 JsonValueKind.String => "string",
                 JsonValueKind.True or JsonValueKind.False => "boolean",
-                JsonValueKind.Number when value is JsonValue number && number.TryGetValue(out long _) => "integer",
+                JsonValueKind.Number when IsWholeNumber(value) => "integer",
                 JsonValueKind.Number => "number",
                 JsonValueKind.Array => "array",
                 _ => "object",
@@ -932,6 +1174,27 @@ public static class JsonSchemaSubset
 
                     break;
 
+                case Cites:
+                    if (value is not JsonValue cites || cites.GetValueKind() != JsonValueKind.String || !CitedKinds.Contains(cites.GetValue<string>(), StringComparer.Ordinal))
+                    {
+                        problems.Add($"{at.Member(Cites)}: is not one of {string.Join(", ", CitedKinds)}");
+                    }
+
+                    if (TypeOf(schema) != "integer")
+                    {
+                        problems.Add($"{at.Member(Cites)}: only an integer cites a call, by its number");
+                    }
+
+                    break;
+
+                case "minimum" or "maximum":
+                    if (value is not JsonValue bound || bound.GetValueKind() != JsonValueKind.Number)
+                    {
+                        problems.Add($"{at.Member(key)}: is not a number");
+                    }
+
+                    break;
+
                 case "format":
                     if (value is not JsonValue format || format.GetValueKind() != JsonValueKind.String
                         || !Formats.Contains(format.GetValue<string>(), StringComparer.Ordinal))
@@ -946,7 +1209,7 @@ public static class JsonSchemaSubset
                     {
                         problems.Add($"{at.Member("pattern")}: is not text");
                     }
-                    else if (ReadPattern(pattern.GetValue<string>(), out var unread) is null)
+                    else if (EcmaPattern.Read(pattern.GetValue<string>(), out var unread) is null)
                     {
                         problems.Add($"{at.Member("pattern")}: {unread}");
                     }
@@ -993,6 +1256,14 @@ public static class JsonSchemaSubset
             if (schema.ContainsKey(bound) && !SaysType(schema, "array"))
             {
                 problems.Add($"{at.Member(bound)}: only an array's length is bounded");
+            }
+        }
+
+        foreach (var bound in ValueBounds)
+        {
+            if (schema.ContainsKey(bound) && !SaysType(schema, "integer") && !SaysType(schema, "number"))
+            {
+                problems.Add($"{at.Member(bound)}: only a number's value is bounded");
             }
         }
 
@@ -1058,7 +1329,7 @@ public static class JsonSchemaSubset
         {
             if (!Types.Contains(one.GetValue<string>(), StringComparer.Ordinal))
             {
-                problems.Add($"{at.Member("type")}: '{one.GetValue<string>()}' is not one of {string.Join(", ", Types)}, or one of them with null");
+                problems.Add($"{at.Member("type")}: '{one.GetValue<string>()}' is not one of {TypesSaid}");
             }
 
             return;
@@ -1073,8 +1344,11 @@ public static class JsonSchemaSubset
             return;
         }
 
-        problems.Add($"{at.Member("type")}: is not one of {string.Join(", ", Types)}, or one of them with null");
+        problems.Add($"{at.Member("type")}: is not one of {TypesSaid}");
     }
+
+    /// <summary>The types the subset takes as a refusal of another says them: each, or one of them with null.</summary>
+    private static string TypesSaid => ReportText.Listed([.. Types, "one of them with null"], "or");
 
     /// <summary>Whether the schema's <c>type</c> says <paramref name="type"/>, alone or with null beside it.</summary>
     private static bool SaysType(JsonObject schema, string type)
@@ -1166,7 +1440,7 @@ public static class JsonSchemaSubset
         {
             if (!_patterns.TryGetValue(pattern, out var regex))
             {
-                regex = ReadPattern(pattern, out _)!;
+                regex = EcmaPattern.Read(pattern, out _)!;
                 _patterns.Add(pattern, regex);
             }
 
@@ -1324,17 +1598,17 @@ public static class JsonSchemaSubset
 
         if (said.ContainsKey("const") && !JsonWalk.Same(said["const"], document))
         {
-            problems.Add(new Worded($"{check.Spelt(at)}: {Said(document)} is not {Said(said["const"])}"));
+            problems.Add(new Worded(at, $"{Said(document)} is not {Said(said["const"])}"));
         }
 
         if (said["enum"] is JsonArray options && !options.Any(option => JsonWalk.Same(option, document)))
         {
-            problems.Add(new Worded($"{check.Spelt(at)}: {Said(document)} is not one of {string.Join(", ", options.Select(option => Said(option)))}"));
+            problems.Add(new Worded(at, $"{Said(document)} is not one of {string.Join(", ", options.Select(option => Said(option)))}"));
         }
 
         if (TypeOf(said) is { } type && !Answers(type, document))
         {
-            problems.Add(new Worded($"{check.Spelt(at)}: {Said(document)} is not {Kind(type)}"));
+            problems.Add(new Worded(at, $"{Said(document)} is not {Kind(type)}"));
             self.Give(problems);
             yield break;
         }
@@ -1345,7 +1619,7 @@ public static class JsonSchemaSubset
             {
                 if (!map.ContainsKey(name!.GetValue<string>()))
                 {
-                    problems.Add(new Worded($"{check.Spelt(at)}: '{name.GetValue<string>()}' is required and missing"));
+                    problems.Add(new Worded(at, $"'{name.GetValue<string>()}' is required and missing"));
                 }
             }
 
@@ -1367,7 +1641,7 @@ public static class JsonSchemaSubset
                 }
                 else if (closed)
                 {
-                    problems.Add(new Worded($"{check.Spelt(check.Member(at, name))}: is said by no property of the schema"));
+                    problems.Add(new Worded(check.Member(at, name), $"is said by no property of the schema"));
                 }
             }
 
@@ -1379,12 +1653,12 @@ public static class JsonSchemaSubset
         {
             if (Count(said["minItems"]) is { } least && list.Count < least)
             {
-                problems.Add(new Worded($"{check.Spelt(at)}: holds {list.Count} item{(list.Count == 1 ? string.Empty : "s")} and at least {least} {(least == 1 ? "is" : "are")} asked"));
+                problems.Add(new Worded(at, $"holds {list.Count} item{(list.Count == 1 ? string.Empty : "s")} and at least {least} {(least == 1 ? "is" : "are")} asked"));
             }
 
             if (Count(said["maxItems"]) is { } cap && list.Count > cap)
             {
-                problems.Add(new Worded($"{check.Spelt(at)}: holds {list.Count} item{(list.Count == 1 ? string.Empty : "s")} and at most {cap} {(cap == 1 ? "is" : "are")} taken"));
+                problems.Add(new Worded(at, $"holds {list.Count} item{(list.Count == 1 ? string.Empty : "s")} and at most {cap} {(cap == 1 ? "is" : "are")} taken"));
             }
 
             if (said["items"] is JsonObject items)
@@ -1408,13 +1682,29 @@ public static class JsonSchemaSubset
 
             if (said["format"] is JsonValue format && !FormatHolds(format.GetValue<string>(), text))
             {
-                problems.Add(new Worded($"{check.Spelt(at)}: {Said(document)} is not a {format.GetValue<string>()}"));
+                problems.Add(new Worded(at, $"{Said(document)} is not a {format.GetValue<string>()}"));
             }
 
             // Matched in time linear in the text, so a pattern never holds the check, and none is cut short.
             if (said["pattern"] is JsonValue pattern && !check.Pattern(pattern.GetValue<string>()).IsMatch(text))
             {
-                problems.Add(new Worded($"{check.Spelt(at)}: {Said(document)} does not match its pattern"));
+                problems.Add(new Worded(at, $"{Said(document)} does not match its pattern"));
+            }
+        }
+
+        // A number's bounds held exactly, as each is written, however many digits or however large an exponent.
+        if (document is JsonValue number && number.GetValueKind() == JsonValueKind.Number)
+        {
+            var value = number.ToJsonString();
+
+            if (said["minimum"] is JsonValue least && CompareNumbers(value, least.ToJsonString()) < 0)
+            {
+                problems.Add(new Worded(at, $"{value} is less than {least.ToJsonString()}, the least it may be"));
+            }
+
+            if (said["maximum"] is JsonValue most && CompareNumbers(value, most.ToJsonString()) > 0)
+            {
+                problems.Add(new Worded(at, $"{value} is more than {most.ToJsonString()}, the most it may be"));
             }
         }
 
@@ -1447,7 +1737,7 @@ public static class JsonSchemaSubset
                 "array" => document is JsonArray,
                 "string" => document is JsonValue value && value.GetValueKind() == JsonValueKind.String,
                 "boolean" => document is JsonValue value && value.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
-                "integer" => document is JsonValue value && value.GetValueKind() == JsonValueKind.Number && IsWhole(value.ToJsonString()),
+                "integer" => IsWholeNumber(document),
                 "number" => document is JsonValue value && value.GetValueKind() == JsonValueKind.Number,
                 _ => false,
             };
@@ -1464,9 +1754,10 @@ public static class JsonSchemaSubset
     /// <summary>One thing the document check found, kept until the check is over and then worded (<see cref="InWords"/>).</summary>
     private abstract record Objection;
 
-    /// <summary>A problem, in its words.</summary>
-    /// <param name="Text">The problem, its path first.</param>
-    private sealed record Worded(string Text) : Objection;
+    /// <summary>A problem at a place, in its words.</summary>
+    /// <param name="At">The place it is of.</param>
+    /// <param name="Text">The problem, after its place, which the check spells before it.</param>
+    private sealed record Worded(JsonPlace At, string Text) : Objection;
 
     /// <summary>
     /// What the definition <paramref name="Definition"/> found at the place <paramref name="At"/>: one object, kept once for
@@ -1493,28 +1784,28 @@ public static class JsonSchemaSubset
     /// </summary>
     /// <param name="found">What the check found.</param>
     /// <param name="check">The check, which spells each place.</param>
-    private static Frame<IReadOnlyList<string>> InWords(IReadOnlyList<Objection> found, DocumentCheck check)
+    private static Frame<IReadOnlyList<JsonSchemaProblem>> InWords(IReadOnlyList<Objection> found, DocumentCheck check)
         => Wording(found, check, new HashSet<(string, JsonPlace)>());
 
     /// <summary>The words of <paramref name="found"/>, each definition at a place worded once over the whole check (<paramref name="worded"/>).</summary>
-    private static Frame<IReadOnlyList<string>> Wording(IReadOnlyList<Objection> found, DocumentCheck check, HashSet<(string, JsonPlace)> worded)
+    private static Frame<IReadOnlyList<JsonSchemaProblem>> Wording(IReadOnlyList<Objection> found, DocumentCheck check, HashSet<(string, JsonPlace)> worded)
         => new(self => WordingOf(self, found, check, worded));
 
     /// <summary>The body of <see cref="Wording"/>.</summary>
-    private static IEnumerable<Frame> WordingOf(Frame<IReadOnlyList<string>> self, IReadOnlyList<Objection> found, DocumentCheck check, HashSet<(string, JsonPlace)> worded)
+    private static IEnumerable<Frame> WordingOf(Frame<IReadOnlyList<JsonSchemaProblem>> self, IReadOnlyList<Objection> found, DocumentCheck check, HashSet<(string, JsonPlace)> worded)
     {
-        var words = new List<string>();
+        var words = new List<JsonSchemaProblem>();
 
         foreach (var objection in found)
         {
             switch (objection)
             {
                 case Worded text:
-                    words.Add(text.Text);
+                    words.Add(new(text.At, $"{check.Spelt(text.At)}: {text.Text}"));
                     break;
 
                 case Defined defined when !worded.Add((defined.Definition, defined.At)):
-                    words.Add($"{check.Spelt(defined.At)}: does not answer '{Definitions}{defined.Definition}', as said above");
+                    words.Add(new(defined.At, $"{check.Spelt(defined.At)}: does not answer '{Definitions}{defined.Definition}', as said above"));
                     break;
 
                 case Defined defined:
@@ -1532,10 +1823,10 @@ public static class JsonSchemaSubset
                         var shapeWords = Wording(shape, check, worded);
                         yield return shapeWords;
 
-                        shapes.Add($"shape {(index + 1).ToString(CultureInfo.InvariantCulture)} ({string.Join("; ", shapeWords.Result)})");
+                        shapes.Add($"shape {(index + 1).ToString(CultureInfo.InvariantCulture)} ({string.Join("; ", shapeWords.Result.Select(problem => problem.Text))})");
                     }
 
-                    words.Add($"{check.Spelt(unanswered.At)}: answers none of the {unanswered.Shapes.Count.ToString(CultureInfo.InvariantCulture)} shape{(unanswered.Shapes.Count == 1 ? string.Empty : "s")} its schema offers - {string.Join(", ", shapes)}");
+                    words.Add(new(unanswered.At, $"{check.Spelt(unanswered.At)}: answers none of the {unanswered.Shapes.Count.ToString(CultureInfo.InvariantCulture)} shape{(unanswered.Shapes.Count == 1 ? string.Empty : "s")} its schema offers - {string.Join(", ", shapes)}"));
                     break;
             }
         }
@@ -1543,50 +1834,194 @@ public static class JsonSchemaSubset
         self.Give(words);
     }
 
-    /// <summary>A type as a refusal says it: <c>an integer</c>, <c>a string or null</c>, <c>null</c>.</summary>
+    /// <summary>A type as a refusal says it: <c>an integer</c>, <c>a string or null</c> - a union as every schema's type is said (<see cref="ReportText.Union"/>) - <c>null</c>.</summary>
     private static string Kind(string type)
     {
         var first = type.Split('+')[0];
         var article = first == "null" ? string.Empty : (first[0] is 'a' or 'e' or 'i' or 'o' or 'u') ? "an " : "a ";
 
-        return article + type.Replace("+", " or ", StringComparison.Ordinal);
+        return article + ReportText.Union(type.Split('+'));
     }
 
     /// <summary>
-    /// Whether a JSON number is whole - an integer as JSON Schema means one, any number with no fraction, so <c>7.0</c>
-    /// and <c>1.5e1</c> are and <c>7.5</c> is not - read from its digits as written, so no number is rounded into a
-    /// whole one or out of one however many digits it has, and none is too large to be one.
+    /// A JSON value read as a whole number, where it is one - an integer as JSON Schema means one, any number with no fraction, so <c>7.0</c>
+    /// and <c>1.5e1</c> are and <c>7.5</c> is not - read by the one reading of a number's digits and point
+    /// (<see cref="Scientific"/>), so no number is rounded into a whole one or out of one however many digits it has, none
+    /// is too large to be one, and an exponent of any length is read in work linear in its digits: whole where its point
+    /// stands at or past its last significant digit, zero - no digit, its point at none - among them.
+    /// </summary>
+    /// <param name="value">The value, as the document holds it.</param>
+    /// <returns>The number's sign, digits and point (<see cref="Scientific"/>); <see langword="null"/> for no number, or one that is not whole.</returns>
+    private static (int Sign, string Digits, (int Sign, string Digits) Point)? WholeRead(JsonNode? value)
+        => value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && Scientific(number.ToJsonString()) is var read && IsWhole(read)
+            ? read
+            : null;
+
+    /// <summary>Whether a number read by <see cref="Scientific"/> is whole: its point stands at or past its last significant digit, zero among them.</summary>
+    /// <param name="read">The number's sign, digits and point.</param>
+    private static bool IsWhole((int Sign, string Digits, (int Sign, string Digits) Point) read)
+        => Order(read.Point, Signed(read.Digits.Length.ToString(CultureInfo.InvariantCulture))) >= 0;
+
+    /// <summary>
+    /// The order of two JSON numbers, exact however each is written - <c>1e2</c>, <c>100</c> and <c>100.0</c> are one
+    /// number - read from their digits as written, so none is rounded however many digits it has: by sign, then by where
+    /// the point stands before their first significant digit, then digit by digit. Work linear in the digits written; an
+    /// exponent is read as the digits it writes, however many, and added to where the digits put the point digit by digit,
+    /// never made into its places nor into a number of its own. Each step of it is counted (<see cref="Work"/>) - a column
+    /// added or taken, a character two numbers are compared by, a character of the digits a whole number is read as - so a
+    /// test pins the work linear by its steps.
+    /// </summary>
+    /// <param name="first">The first, as JSON writes it.</param>
+    /// <param name="second">The second, as JSON writes it.</param>
+    internal static int CompareNumbers(string first, string second)
+    {
+        var (firstSign, firstDigits, firstPoint) = Scientific(first);
+        var (secondSign, secondDigits, secondPoint) = Scientific(second);
+
+        if (firstSign != secondSign || firstSign == 0)
+        {
+            return firstSign.CompareTo(secondSign);
+        }
+
+        // Of one sign: the larger magnitude stands its point further on, or, standing it alike, has the larger digits -
+        // neither begins or ends with a zero, so the shorter of two that agree is the smaller. The points are compared once,
+        // a step each character, and their order alone tells whether they stand alike.
+        var placed = Order(firstPoint, secondPoint);
+        var magnitude = placed != 0 ? placed : Ordinal(firstDigits, secondDigits);
+
+        return firstSign * magnitude;
+    }
+
+    /// <summary>
+    /// A JSON number as its sign - -1, 0 or 1 - its significant digits, no zero beginning or ending them, and the place its
+    /// point stands before them, a whole number as its sign and digits (<see cref="Signed"/>): the number is <c>0.</c> those
+    /// digits times ten to that place. The place is the exponent as written plus where the digits put the point, added digit
+    /// by digit (<see cref="Sum"/>), so an exponent of any length is read in work linear in its digits.
     /// </summary>
     /// <param name="number">The number as JSON writes it.</param>
-    private static bool IsWhole(string number)
+    private static (int Sign, string Digits, (int Sign, string Digits) Point) Scientific(string number)
     {
         var exponentAt = number.AsSpan().IndexOfAny('e', 'E');
         var significand = exponentAt < 0 ? number : number[..exponentAt];
-        var point = significand.IndexOf('.', StringComparison.Ordinal);
-        var fraction = point < 0 ? string.Empty : significand[(point + 1)..];
-        var digits = ((point < 0 ? significand : significand[..point]).TrimStart('-') + fraction).TrimStart('0');
+        var negative = significand.StartsWith('-');
+        var unsigned = negative ? significand[1..] : significand;
+        var point = unsigned.IndexOf('.', StringComparison.Ordinal);
+        var whole = point < 0 ? unsigned : unsigned[..point];
+        var written = whole + (point < 0 ? string.Empty : unsigned[(point + 1)..]);
+        var digits = written.TrimStart('0');
 
         if (digits.Length == 0)
         {
-            return true;
+            return (0, string.Empty, (0, string.Empty));
         }
 
-        var exponent = 0L;
+        var exponent = exponentAt < 0 ? (0, string.Empty) : Signed(number[(exponentAt + 1)..]);
+        var shift = whole.Length - (written.Length - digits.Length);
 
-        if (exponentAt >= 0
-            && !long.TryParse(number.AsSpan(exponentAt + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
-        {
-            // An exponent no long holds outweighs every digit written: it carries them all before the point, or leaves
-            // them all after it.
-            return number[exponentAt + 1] != '-';
-        }
-
-        // The value is its digits times ten to the exponent less the fraction's length: whole where the zeros that end
-        // the digits make up for every place that power leaves after the point.
-        var trailing = digits.Length - digits.TrimEnd('0').Length;
-
-        return exponent >= fraction.Length - trailing;
+        return (negative ? -1 : 1, digits.TrimEnd('0'), Sum(exponent, Signed(shift.ToString(CultureInfo.InvariantCulture))));
     }
+
+    /// <summary>
+    /// A whole number as JSON writes one - an exponent, a sign before its digits or none - as its sign, -1, 0 or 1, and its
+    /// digits with no zero beginning them, none for zero: the one form two of them are added and ordered in, digit by digit.
+    /// The digits are a text it makes, a step each (<see cref="Work.Text"/>).
+    /// </summary>
+    /// <param name="written">The number as written.</param>
+    private static (int Sign, string Digits) Signed(string written)
+    {
+        var digits = Work.Text(written.TrimStart('-', '+').TrimStart('0'));
+
+        return (digits.Length == 0 ? 0 : written.StartsWith('-') ? -1 : 1, digits);
+    }
+
+    /// <summary>The order of two whole numbers (<see cref="Signed"/>): by sign, then by their digits' length, then digit by digit.</summary>
+    private static int Order((int Sign, string Digits) first, (int Sign, string Digits) second)
+        => first.Sign != second.Sign ? first.Sign.CompareTo(second.Sign) : first.Sign * Longer(first.Digits, second.Digits);
+
+    /// <summary>The order of two numbers of digits with no zero beginning them: the longer is larger, else the first digit apart decides (<see cref="Ordinal"/>).</summary>
+    private static int Longer(string first, string second)
+        => first.Length != second.Length ? first.Length.CompareTo(second.Length) : Ordinal(first, second);
+
+    /// <summary>
+    /// The order of two texts of digits, character by character from the first, a step each character compared
+    /// (<see cref="Work.Step"/>): the first character apart decides, and where one ends first, it is the smaller.
+    /// </summary>
+    private static int Ordinal(string first, string second)
+    {
+        var shorter = Math.Min(first.Length, second.Length);
+
+        for (var at = 0; at < shorter; at++)
+        {
+            Work.Step();
+
+            if (first[at] != second[at])
+            {
+                return first[at].CompareTo(second[at]) < 0 ? -1 : 1;
+            }
+        }
+
+        return first.Length.CompareTo(second.Length);
+    }
+
+    /// <summary>Two whole numbers added (<see cref="Signed"/>), digit by digit: work linear in their digits.</summary>
+    private static (int Sign, string Digits) Sum((int Sign, string Digits) first, (int Sign, string Digits) second)
+    {
+        if (first.Sign == 0 || second.Sign == 0)
+        {
+            return first.Sign == 0 ? second : first;
+        }
+
+        if (first.Sign == second.Sign)
+        {
+            return (first.Sign, Added(first.Digits, second.Digits));
+        }
+
+        // Of two signs: the larger magnitude less the smaller, with the larger's sign.
+        return Longer(first.Digits, second.Digits) switch
+        {
+            0 => (0, string.Empty),
+            > 0 => (first.Sign, Taken(first.Digits, second.Digits)),
+            _ => (second.Sign, Taken(second.Digits, first.Digits)),
+        };
+    }
+
+    /// <summary>Two magnitudes added, column by column from the last digit, a step each column, no zero beginning the sum.</summary>
+    private static string Added(string first, string second)
+    {
+        var length = Math.Max(first.Length, second.Length) + 1;
+        var sum = new char[length];
+        var carry = 0;
+
+        for (var place = 0; place < length; place++)
+        {
+            Work.Step();
+            var digit = carry + DigitAt(first, place) + DigitAt(second, place);
+            sum[length - 1 - place] = (char)('0' + (digit % 10));
+            carry = digit / 10;
+        }
+
+        return new string(sum).TrimStart('0');
+    }
+
+    /// <summary>The smaller of two magnitudes taken from the larger, column by column from the last digit, a step each column, no zero beginning what is left.</summary>
+    private static string Taken(string larger, string smaller)
+    {
+        var left = new char[larger.Length];
+        var borrow = 0;
+
+        for (var place = 0; place < larger.Length; place++)
+        {
+            Work.Step();
+            var digit = DigitAt(larger, place) - borrow - DigitAt(smaller, place);
+            borrow = digit < 0 ? 1 : 0;
+            left[larger.Length - 1 - place] = (char)('0' + digit + (10 * borrow));
+        }
+
+        return new string(left).TrimStart('0');
+    }
+
+    /// <summary>The digit of <paramref name="digits"/> <paramref name="place"/> places before its last; 0 past its first.</summary>
+    private static int DigitAt(string digits, int place) => place < digits.Length ? digits[digits.Length - 1 - place] - '0' : 0;
 
     /// <summary>
     /// A count as a schema writes one - a whole number from 0, <c>2</c> and <c>2.0</c> alike - or <see langword="null"/>
@@ -1594,15 +2029,126 @@ public static class JsonSchemaSubset
     /// check passes is one the document check holds a document to.
     /// </summary>
     /// <param name="value">What the schema says the count is.</param>
-    internal static int? Count(JsonNode? value)
-        => value is JsonValue number
-            && number.GetValueKind() == JsonValueKind.Number
-            && number.ToJsonString() is var text
-            && IsWhole(text)
-            && decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var count)
-            && count is >= 0m and <= int.MaxValue
-                ? (int)count
-                : null;
+    internal static int? Count(JsonNode? value) => Integer(value) is >= 0 and var count ? count : null;
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is a JSON number that is whole (<see cref="WholeRead"/>): the one reading of a
+    /// whole number - the schema's <c>integer</c> at the door, the kind a schema's own value is, a whole number's digits
+    /// (<see cref="WholeDigits"/>), its value (<see cref="WholeValue"/>) and so a count (<see cref="Integer"/>) and a tool's whole number - so no reader calls whole what
+    /// another does not.
+    /// </summary>
+    /// <param name="value">The value, as the document holds it.</param>
+    internal static bool IsWholeNumber(JsonNode? value) => WholeRead(value) is not null;
+
+    /// <summary>
+    /// A JSON number that is whole as the schema's <c>integer</c> reads one (<see cref="WholeValue"/>) - <c>7</c>, <c>7.0</c> and
+    /// <c>7e0</c> alike - and that an <see cref="int"/> holds, as the number it writes; <see langword="null"/> for anything
+    /// else - no number, a fraction, one past what an <see cref="int"/> holds: the one reading of a count every reader of a
+    /// count the schema bounds reads by, so a number the door takes is the count a reader reads, never refused there as no
+    /// whole number.
+    /// </summary>
+    /// <param name="value">The value, as the document holds it.</param>
+    internal static int? Integer(JsonNode? value) => WholeValue(value) is >= int.MinValue and <= int.MaxValue and var whole ? (int)whole : null;
+
+    /// <summary>
+    /// The value of a JSON number that is whole as the schema's <c>integer</c> reads one, exactly as JSON writes it -
+    /// <c>7</c>, <c>7.0</c>, <c>0.7e1</c> and <c>7e0</c> alike, however the value is held: parsed from a text, or made as a
+    /// number of any width - where a <see cref="long"/> holds it; <see langword="null"/> for anything else - no number, a
+    /// fraction, one a long does not hold. The one exact reader of a whole number's value, every reader's - a count
+    /// (<see cref="Integer"/>), a tool's whole number - read by the one reading of a number's digits and point
+    /// (<see cref="Scientific"/>) and whole by the one test <see cref="IsWholeNumber"/> reads by, never through a double,
+    /// which reads a number past 2^53 as another, nor by a parse of its own: the one reading of a whole number
+    /// (<see cref="WholeRead"/>), which its digits (<see cref="WholeDigits"/>) are read by too, held to a long's places
+    /// before any of them is read - its point stands at no more than the places a long's digits reach
+    /// (<see cref="LongPlaces"/>) - its places (<see cref="Places"/>), a counted step each, its value, and that value held to
+    /// a long's range after they are read, so <c>9999999999999999999</c>, of as many places as a long's most, is read and then
+    /// refused. It never asks for its digits, nor their bounds.
+    /// </summary>
+    /// <param name="value">The value, as the document holds it.</param>
+    internal static long? WholeValue(JsonNode? value)
+    {
+        if (WholeRead(value) is not { } read || Order(read.Point, LongPlaces) > 0)
+        {
+            return null;
+        }
+
+        // At most nineteen digits, which an unsigned long holds whatever they are: the magnitude, then its sign.
+        var magnitude = 0UL;
+
+        foreach (var digit in Places(read))
+        {
+            magnitude = (magnitude * 10) + (ulong)(digit - '0');
+        }
+
+        return read.Sign switch
+        {
+            > 0 when magnitude <= long.MaxValue => (long)magnitude,
+            < 0 when magnitude <= (ulong)long.MaxValue + 1 => unchecked((long)(0UL - magnitude)),
+            0 => 0,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The plain decimal digits of a JSON number that is whole as the schema's <c>integer</c> reads one, exactly as JSON
+    /// writes it - <c>7.0</c>, <c>0.7e1</c> and <c>7e0</c> are <c>7</c>, <c>1e2</c> is <c>100</c>, <c>-0</c> is <c>0</c>, a
+    /// number below zero its digits after <c>-</c> - from <paramref name="least"/> to <paramref name="most"/>;
+    /// <see langword="null"/> for anything else - no number, a fraction, one below its least or past its most, each bound
+    /// held exactly as written (<see cref="CompareNumbers"/>). The one exact reading of a whole number's digits, by the one
+    /// reading of a number's digits and point (<see cref="Scientific"/>): its digits, with the zeros after them to its point
+    /// (<see cref="Places"/>), which <see cref="WholeValue"/> reads too, by the same reading (<see cref="WholeRead"/>), for
+    /// what a long holds. Its bounds are asked with it, so no reader asks for the
+    /// digits of a number none bounds - an exponent's few digits may say as many places as it likes - and the work is linear
+    /// in what is written and the places its bounds' digits allow: a call's value held to its schema's bounds, which its
+    /// caller hands on (<c>run_runner</c>'s integer inputs, which reach the runner as these digits).
+    /// </summary>
+    /// <param name="value">The value, as the document holds it.</param>
+    /// <param name="least">The least it may be, as JSON writes it.</param>
+    /// <param name="most">The most it may be, as JSON writes it.</param>
+    internal static string? WholeDigits(JsonNode? value, string least, string most)
+    {
+        ArgumentNullException.ThrowIfNull(least);
+        ArgumentNullException.ThrowIfNull(most);
+
+        if (WholeRead(value) is not { } read || value!.ToJsonString() is var written && (CompareNumbers(written, least) < 0 || CompareNumbers(written, most) > 0))
+        {
+            return null;
+        }
+
+        return read.Sign == 0 ? "0"
+            : read.Sign < 0 ? "-" + Places(read)
+            : Places(read);
+    }
+
+    /// <summary>
+    /// The places of a whole number read by <see cref="Scientific"/>: its digits, with the zeros after them to its point -
+    /// none for zero - a step each place written (<see cref="Work.Step"/>), so a test pins by its steps that a whole number's
+    /// value and digits are read from the one reading of it, never by a parse of their own.
+    /// </summary>
+    /// <param name="read">The number's sign, digits and point, whole (<see cref="IsWhole"/>).</param>
+    /// <exception cref="ArgumentException">Its point stands past the places a text holds, which no reader meets: each bounds what it reads first.</exception>
+    private static string Places((int Sign, string Digits, (int Sign, string Digits) Point) read)
+    {
+        if (read.Sign == 0)
+        {
+            return string.Empty;
+        }
+
+        if (!int.TryParse(read.Point.Digits, NumberStyles.None, CultureInfo.InvariantCulture, out var places))
+        {
+            throw new ArgumentException($"A whole number of {read.Point.Digits} places is more than a text holds; its reader bounds it before it asks.", nameof(read));
+        }
+
+        var written = new char[places];
+
+        for (var place = 0; place < places; place++)
+        {
+            Work.Step();
+            written[place] = place < read.Digits.Length ? read.Digits[place] : '0';
+        }
+
+        return new string(written);
+    }
 
     /// <summary>
     /// Whether a format's text holds: an RFC 3339 date-time or full-date, or a uuid in its hyphenated form - the
@@ -1750,488 +2296,6 @@ public static class JsonSchemaSubset
     }
 
     /// <summary>
-    /// A schema's pattern as .NET runs it the way ECMA-262 reads it, or why it cannot be read - the one reading both checks
-    /// share, so a pattern the subset check passes is one the document check runs. ECMA-262's pattern is written in .NET's
-    /// grammar and matched by .NET's linear-time engine (<see cref="LinearRegex"/>), in time linear in the text however the
-    /// pattern nests, with no timeout: <c>\d</c> and <c>\w</c>, and their complements, are ASCII's, in a class or out;
-    /// <c>\s</c> and <c>\S</c> ECMA-262's white space and its complement; the end anchor <c>$</c> the end of the text alone,
-    /// where .NET would also take the place before a final line feed; <c>.</c> takes no line terminator, where .NET takes all
-    /// but the line feed; a class closes at its first <c>]</c>, <c>[]</c> the empty class and <c>[^]</c> any character, and a
-    /// <c>[</c> within it is a character, where .NET reads class subtraction; an identity escape - <c>\q</c> - is its
-    /// character, as ECMA-262 reads one; and a number escaped past the groups the pattern holds is the character its octal
-    /// digits code, as ECMA-262's Annex B reads it, where .NET would read a group.
-    /// </summary>
-    /// <remarks>
-    /// What .NET reads one way and ECMA-262 another, where no such writing gives ECMA-262's meaning, is refused: a pattern
-    /// that means one thing here and another to whoever else reads the schema is one nobody can rely on. So are the groups
-    /// ECMA-262 does not write - inline options, comments, atomic and conditional groups - since they change what <c>$</c>
-    /// and <c>.</c> mean; .NET's own escapes - the anchors <c>\A</c>, <c>\Z</c>, <c>\z</c> and <c>\G</c> outside a class,
-    /// and in a class or out the categories <c>\p{..}</c> and <c>\P{..}</c>, the bell <c>\a</c> and the escape character
-    /// <c>\e</c> - which ECMA-262 reads as the letter escaped; a word boundary, <c>\b</c> or <c>\B</c> outside a class, which
-    /// ECMA-262 draws between ASCII's word characters and the linear engine between Unicode's; .NET's spellings of a
-    /// backreference beside ECMA-262's <c>\k&lt;name&gt;</c> - <c>\k'name'</c>, <c>\&lt;name&gt;</c>, <c>\'name'</c> and a
-    /// group's number in angle brackets - which ECMA-262 reads as characters or refuses; and a group's name given twice,
-    /// which .NET reads as one group and a provider refuses outright, so a schema the subset passes would be no schema to
-    /// whoever is sent it. The escapes are refused rather than read as ECMA-262 reads them: nobody writes <c>\A</c> to mean
-    /// the letter, and ECMA-262 read with its <c>u</c> flag, as a provider may read a schema's patterns, refuses each of
-    /// them - or, for <c>\p{..}</c>, reads the category .NET does.
-    /// <para>
-    /// What the linear engine lacks - a backreference, a lookahead or a lookbehind - is refused as that engine says it,
-    /// naming the pattern as the schema writes it: a pattern matched by backtracking could hold a check for as long as it
-    /// liked, and one cut short by a timeout would answer nothing.
-    /// </para>
-    /// </remarks>
-    /// <param name="pattern">The pattern as the schema writes it.</param>
-    /// <param name="problem">Why it cannot be read; <see langword="null"/> where it can.</param>
-    private static Regex? ReadPattern(string pattern, out string? problem)
-    {
-        var read = new StringBuilder(pattern.Length);
-
-        // Every capturing group the pattern holds, wherever it stands: a number escaped is a backreference only where the
-        // pattern holds that many groups, and a reference can come before its group.
-        var groups = GroupsIn(pattern);
-
-        // Each group's name, once: .NET reads a name given twice as one group, which a provider refuses outright.
-        var names = new HashSet<string>(StringComparer.Ordinal);
-
-        for (var index = 0; index < pattern.Length; index++)
-        {
-            switch (pattern[index])
-            {
-                case '\\':
-                    if (EscapeNotEcma(pattern.AsSpan(index + 1), inClass: false) is { } dotnet)
-                    {
-                        problem = ReadApart(dotnet);
-                        return null;
-                    }
-
-                    var escaped = index + 1 < pattern.Length ? pattern[index + 1] : '\0';
-
-                    if (escaped is >= '1' and <= '9')
-                    {
-                        index = CopyNumbered(pattern, index, groups, read);
-                        break;
-                    }
-
-                    if (Shorthand(escaped, inClass: false) is { } written)
-                    {
-                        read.Append(written);
-                        index++;
-                        break;
-                    }
-
-                    // Any other escape is copied whole, so the character it escapes is never read as an anchor or a dot; a
-                    // control escape takes the character after its 'c' as well.
-                    var escape = escaped == 'c' ? 3 : 2;
-
-                    read.Append(pattern, index, Math.Min(escape, pattern.Length - index));
-                    index += escape - 1;
-                    break;
-
-                case '[':
-                    index = CopyClass(pattern, index, read, out problem);
-
-                    if (problem is not null)
-                    {
-                        return null;
-                    }
-
-                    break;
-
-                case '(' when index + 1 < pattern.Length && pattern[index + 1] == '?':
-                    if (GroupNotEcma(pattern.AsSpan(index + 2)) is { } group)
-                    {
-                        problem = $"'(?{group}' is not ECMA-262, the dialect a pattern is written in";
-                        return null;
-                    }
-
-                    // A lookbehind is no group; anything else '(?<' opens that the check above takes is a named one.
-                    if (pattern.AsSpan(index + 2) is ['<', not ('=' or '!'), ..])
-                    {
-                        var name = pattern[(index + 3)..pattern.IndexOf('>', index + 3)];
-
-                        if (!names.Add(name))
-                        {
-                            problem = $"'(?<{name}>' names group '{name}' a second time, which a provider reading ECMA-262, the dialect a pattern is written in, refuses";
-                            return null;
-                        }
-                    }
-
-                    read.Append('(');
-                    break;
-
-                case '$':
-                    read.Append(@"\z");
-                    break;
-
-                case '.':
-                    read.Append(@"[^\n\r\p{Zl}\p{Zp}]");
-                    break;
-
-                default:
-                    read.Append(pattern[index]);
-                    break;
-            }
-        }
-
-        if (LinearRegex.TryCompile(read.ToString(), RegexOptions.None, pattern, out var regex, out var refused))
-        {
-            problem = null;
-            return regex;
-        }
-
-        // The linear engine's own sentence, which names the pattern as the schema writes it, said after the place's path.
-        problem = char.ToLowerInvariant(refused[0]) + refused[1..].TrimEnd('.');
-        return null;
-    }
-
-    /// <summary>
-    /// How many capturing groups <paramref name="pattern"/> holds, as ECMA-262 counts them: every <c>(</c> that is neither
-    /// escaped, in a class, nor followed by <c>?</c>, and every named group, <c>(?&lt;name&gt;</c>.
-    /// </summary>
-    private static int GroupsIn(string pattern)
-    {
-        var groups = 0;
-
-        for (var index = 0; index < pattern.Length; index++)
-        {
-            switch (pattern[index])
-            {
-                case '\\':
-                    index++;
-                    break;
-
-                case '[':
-                    index = ClassEnd(pattern, index);
-                    break;
-
-                case '(' when index + 1 < pattern.Length && pattern[index + 1] == '?':
-                    if (pattern.AsSpan(index + 2) is ['<', not ('=' or '!'), ..])
-                    {
-                        groups++;
-                    }
-
-                    break;
-
-                case '(':
-                    groups++;
-                    break;
-            }
-        }
-
-        return groups;
-    }
-
-    /// <summary>
-    /// Where the class that opens at <paramref name="index"/> closes, as ECMA-262 closes one: at its first unescaped
-    /// <c>]</c>, the one right after <c>[</c> or <c>[^</c> among them; the pattern's end where it never closes.
-    /// </summary>
-    private static int ClassEnd(string pattern, int index)
-    {
-        index++;
-
-        if (index < pattern.Length && pattern[index] == '^')
-        {
-            index++;
-        }
-
-        for (; index < pattern.Length && pattern[index] != ']'; index++)
-        {
-            if (pattern[index] == '\\')
-            {
-                index++;
-            }
-        }
-
-        return Math.Min(index, pattern.Length);
-    }
-
-    /// <summary>
-    /// Copies a number escaped outside a class, from its backslash at <paramref name="index"/>, as ECMA-262 reads it, and
-    /// answers the index of its last digit: a backreference where its number - every digit written - is a group's the
-    /// pattern holds, copied for the linear engine to refuse; else, as Annex B reads it, a <c>8</c> or <c>9</c> its own
-    /// character, or the character up to three octal digits code - <c>\12</c> beside one group is a line feed - and any
-    /// digit after them a character of its own.
-    /// </summary>
-    private static int CopyNumbered(string pattern, int index, int groups, StringBuilder read)
-    {
-        var end = index + 1;
-
-        while (end < pattern.Length && char.IsAsciiDigit(pattern[end]))
-        {
-            end++;
-        }
-
-        var digits = pattern.AsSpan(index + 1, end - index - 1);
-
-        if (!int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= groups)
-        {
-            read.Append('\\').Append(digits);
-            return end - 1;
-        }
-
-        var octal = 0;
-        var code = 0;
-
-        if (digits[0] is not ('8' or '9'))
-        {
-            // As many octal digits as stay within 0377: three where the first is 0 to 3, else two.
-            var most = digits[0] <= '3' ? 3 : 2;
-
-            while (octal < digits.Length && octal < most && digits[octal] is >= '0' and <= '7')
-            {
-                code = (code * 8) + (digits[octal] - '0');
-                octal++;
-            }
-
-            read.Append(CultureInfo.InvariantCulture, $@"\u{code:X4}");
-        }
-
-        foreach (var digit in digits[octal..])
-        {
-            read.Append(digit);
-        }
-
-        return end - 1;
-    }
-
-    /// <summary>
-    /// The class escapes ECMA-262 reads as ASCII's - <c>\d</c>, <c>\D</c>, <c>\w</c>, <c>\W</c> - and its white space, as
-    /// .NET is to read them: outside a class a class of its own, and within one its members, or <see langword="null"/>
-    /// where <paramref name="escaped"/> is none of them, or, within a class, <c>\S</c>, which no list of members spells
-    /// (<see cref="CopyClass"/>). An identity escape of a letter or a digit .NET does not read - <c>\q</c> - is its
-    /// character, by its code.
-    /// </summary>
-    private static string? Shorthand(char escaped, bool inClass)
-    {
-        var members = escaped switch
-        {
-            'd' => "0-9",
-            'D' => @"\u0000-/:-￿",
-            'w' => "0-9A-Za-z_",
-            'W' => @"\u0000-/:-@[-^`{-￿",
-            's' => Space,
-            _ => null,
-        };
-
-        if (members is not null)
-        {
-            return inClass ? members : $"[{members}]";
-        }
-
-        if (escaped == 'S')
-        {
-            return inClass ? null : $"[^{Space}]";
-        }
-
-        // ECMA-262 reads an escape it does not define as the character escaped. .NET refuses a word character it does not
-        // read as an escape of its own, and reads any other - punctuation, a space - as the character, as ECMA-262 does.
-        var known = inClass ? EscapesInAClass : EscapesOutsideAClass;
-
-        return (char.IsLetterOrDigit(escaped) || escaped == '_') && !known.Contains(escaped, StringComparison.Ordinal)
-            ? $@"\u{(int)escaped:X4}"
-            : null;
-    }
-
-    /// <summary>
-    /// The word characters a backslash leads outside a class that .NET reads as escapes of its own, each either read alike
-    /// by ECMA-262, written otherwise (<see cref="Shorthand"/>, <see cref="CopyNumbered"/>), or refused before
-    /// (<see cref="EscapeNotEcma"/>): every other is to ECMA-262 the character itself.
-    /// </summary>
-    private const string EscapesOutsideAClass = "0123456789aAbBcdDefGknpPrsStuvwWxzZ";
-
-    /// <summary>The word characters a backslash leads within a class that .NET reads as escapes of its own, as <see cref="EscapesOutsideAClass"/> are.</summary>
-    private const string EscapesInAClass = "01234567abcdDefnpPrsStuvwWx";
-
-    /// <summary>
-    /// Copies a character class as ECMA-262 reads it and answers the index of its closing bracket. A class closes
-    /// at its first unescaped <c>]</c>: <c>[^]</c> takes any one character, and <c>[]</c> is the empty class no character
-    /// answers - each written as a class of every code unit or of none, since .NET would read that bracket as one of the
-    /// class's characters. A <c>[</c> within is a character, and is escaped so .NET never reads <c>-[...]</c> as the
-    /// subtraction ECMA-262 does not have. <c>\d</c>, <c>\w</c> and their complements within are ASCII's, written as the
-    /// code units they hold; <c>\s</c> within is ECMA-262's white space; and a class holding <c>\S</c> - whose ECMA-262
-    /// meaning no list of .NET class members spells - is written as the choice between its other members and every
-    /// character but white space, or, negated, as the white space its other members do not hold. A <c>-</c> beside a class
-    /// escape is a character, as ECMA-262's Annex B reads it, and is escaped so .NET never reads a range of it. Within a
-    /// class <c>$</c> and <c>.</c> are characters, so nothing else in it is rewritten; an escape .NET reads otherwise there is
-    /// refused, as <see cref="ReadPattern"/> says.
-    /// </summary>
-    /// <param name="pattern">The pattern.</param>
-    /// <param name="index">Where the class opens.</param>
-    /// <param name="read">The pattern as .NET is to read it, the class appended.</param>
-    /// <param name="problem">Why the class cannot be read; <see langword="null"/> where it can.</param>
-    private static int CopyClass(string pattern, int index, StringBuilder read, out string? problem)
-    {
-        problem = null;
-
-        if (index + 1 < pattern.Length && pattern[index + 1] == ']')
-        {
-            read.Append(@"[^\u0000-￿]");
-            return index + 1;
-        }
-
-        index++;
-
-        var negated = index < pattern.Length && pattern[index] == '^';
-        var members = new StringBuilder();
-        var notSpace = false;
-
-        // Whether the member copied last is a class escape, which a '-' after it never makes a range of; and whether it is a
-        // '-' as written, which a class escape after it never makes a range of either.
-        var escapedLast = false;
-        var hyphenLast = false;
-
-        for (index += negated ? 1 : 0; index < pattern.Length && pattern[index] != ']'; index++)
-        {
-            if (pattern[index] == '\\' && index + 1 < pattern.Length)
-            {
-                if (EscapeNotEcma(pattern.AsSpan(index + 1), inClass: true) is { } dotnet)
-                {
-                    problem = ReadApart(dotnet);
-                    return index;
-                }
-
-                var escaped = pattern[++index];
-                var classEscape = escaped is 'd' or 'D' or 'w' or 'W' or 's' or 'S';
-
-                // A '-' just before a class escape is a character, never a range's: ECMA-262 makes no range of one.
-                if (classEscape && hyphenLast)
-                {
-                    members.Length--;
-                    members.Append(@"\-");
-                }
-
-                if (escaped == 'S')
-                {
-                    notSpace = true;
-                }
-                else
-                {
-                    members.Append(Shorthand(escaped, inClass: true) ?? $@"\{escaped}");
-                }
-
-                (escapedLast, hyphenLast) = (classEscape, false);
-                continue;
-            }
-
-            var hyphen = pattern[index] == '-';
-
-            members.Append(pattern[index] switch
-            {
-                '[' => @"\[",
-                '-' when escapedLast => @"\-",
-                var character => character.ToString(),
-            });
-            (escapedLast, hyphenLast) = (false, hyphen && !escapedLast);
-        }
-
-        if (index == pattern.Length)
-        {
-            // Unclosed: the pattern is refused where it is compiled.
-            read.Append(negated ? "[^" : "[").Append(members);
-            return index;
-        }
-
-        read.Append((negated, notSpace, members.Length) switch
-        {
-            (false, false, _) => $"[{members}]",
-            (true, false, 0) => @"[\u0000-￿]",
-            (true, false, _) => $"[^{members}]",
-            (false, true, 0) => $"[^{Space}]",
-            (false, true, _) => $"(?:[{members}]|[^{Space}])",
-            (true, true, 0) => $"[{Space}]",
-            (true, true, _) => $"[{Space}-[{members}]]",
-        });
-
-        return index;
-    }
-
-    /// <summary>
-    /// What follows <c>(?</c> where ECMA-262 does not write it, or <see langword="null"/> where it does: a
-    /// non-capturing group, a lookahead or lookbehind, or a group named as an identifier.
-    /// </summary>
-    private static string? GroupNotEcma(ReadOnlySpan<char> rest)
-    {
-        if (rest is [':' or '=' or '!', ..] or ['<', '=' or '!', ..])
-        {
-            return null;
-        }
-
-        // .NET names a group in word characters, so the names both read are identifiers without '$'.
-        if (rest is ['<', ..] && rest.IndexOf('>') is var close and > 1 && IsIdentifier(rest[1..close]))
-        {
-            return null;
-        }
-
-        return rest.IsEmpty ? string.Empty : rest[..1].ToString();
-    }
-
-    /// <summary>
-    /// The escape at the head of <paramref name="rest"/> - what follows a backslash - as written, where .NET reads it
-    /// one way and ECMA-262 another, or <see langword="null"/> where the two read it alike or .NET cannot read it at all.
-    /// </summary>
-    /// <param name="rest">The pattern from the character after the backslash.</param>
-    /// <param name="inClass">Whether the escape is within a class, where .NET reads the anchors' letters, a backspace and
-    /// the backreferences' characters as ECMA-262 does.</param>
-    private static string? EscapeNotEcma(ReadOnlySpan<char> rest, bool inClass)
-    {
-        switch (rest)
-        {
-            case ['p' or 'P' or 'a' or 'e', ..]:
-            case ['A' or 'Z' or 'z' or 'G' or 'b' or 'B', ..] when !inClass:
-                return $@"\{rest[0]}";
-
-            case ['k', '\'' or '<', ..] or ['<' or '\'', ..] when !inClass:
-                var opens = rest[0] == 'k' ? 1 : 0;
-                var close = rest[opens] == '<' ? '>' : '\'';
-                var name = rest[(opens + 1)..];
-                var length = name.IndexOf(close);
-
-                // Read as .NET reads a reference: a name or a number up to its closing mark. ECMA-262's own is
-                // \k<name>, by a name alone; anything else .NET either reads as ECMA-262 does or cannot read.
-                if (length < 1
-                    || (!IsIdentifier(name[..length]) && !IsDigits(name[..length]))
-                    || (opens == 1 && close == '>' && !char.IsAsciiDigit(name[0])))
-                {
-                    return null;
-                }
-
-                return $@"\{rest[..(opens + length + 2)]}";
-
-            default:
-                return null;
-        }
-    }
-
-    /// <summary>Why a pattern holding <paramref name="written"/> is refused: the two dialects read it apart.</summary>
-    /// <param name="written">What the pattern writes, as it writes it.</param>
-    private static string ReadApart(string written)
-        => $"'{written}' means one thing to .NET and another to ECMA-262, the dialect a pattern is written in";
-
-    /// <summary>Whether text is ASCII digits alone, at least one.</summary>
-    private static bool IsDigits(ReadOnlySpan<char> text)
-        => !text.IsEmpty && !text.ContainsAnyExceptInRange('0', '9');
-
-    /// <summary>Whether a group's name is one both dialects read: a letter or '_' in ASCII, then those or digits.</summary>
-    private static bool IsIdentifier(ReadOnlySpan<char> name)
-    {
-        if (name.IsEmpty || char.IsAsciiDigit(name[0]))
-        {
-            return false;
-        }
-
-        foreach (var character in name)
-        {
-            if (!char.IsAsciiLetterOrDigit(character) && character != '_')
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>
     /// The name of the root's definition a <c>$ref</c> reaches - <c>#/$defs/name</c> - or <see langword="null"/>
     /// where it reaches none.
     /// </summary>
@@ -2259,3 +2323,11 @@ public static class JsonSchemaSubset
             _ => document.ToJsonString(Written),
         };
 }
+
+/// <summary>
+/// One reason a document does not answer a schema (<see cref="JsonSchemaSubset.PlacedProblems"/>): the place in the document
+/// it is of, and its words, that place spelt first as every problem of the check is.
+/// </summary>
+/// <param name="At">The place in the document it is of, from the document's own root.</param>
+/// <param name="Text">The problem as <see cref="JsonSchemaSubset.Problems(System.Text.Json.Nodes.JsonNode, System.Text.Json.Nodes.JsonNode?)"/> says it.</param>
+public sealed record JsonSchemaProblem(JsonPlace At, string Text);

@@ -84,6 +84,12 @@ public static partial class HelpTopics
         builder.AppendLine("credential is passed to a privileged command on standard input, and reaches no");
         builder.AppendLine("log, no argument list and no error message.");
         builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"An {HostSecretsStore.AddressKey}= or a {HostSecretsStore.UserKey}= that starts with '-' is refused too: ssh, or a "
+            + "command its configuration runs with it, would read it as an option of its own, and no address or user name starts "
+            + "with one. ssh is given '--' before where it connects, so it reads no option of its own after it.");
+        builder.AppendLine();
         builder.AppendLine("init writes the ignore rules that keep all of it out of git. A fresh clone plus");
         builder.AppendLine("this tree is enough for 'legs' to reach every host.");
 

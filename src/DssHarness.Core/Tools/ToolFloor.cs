@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
@@ -191,5 +192,5 @@ public sealed record FloorSearch(ToolFloor Floor, IReadOnlyList<FloorCopy> Probe
     }
 
 
-    private string Said() => string.Join("; ", Probed.Select(copy => copy.Said));
+    private string Said() => ReportText.Apart(Probed.Select(copy => copy.Said));
 }

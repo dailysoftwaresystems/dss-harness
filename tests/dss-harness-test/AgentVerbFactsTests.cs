@@ -396,8 +396,9 @@ public sealed class AgentVerbFactsTests
 
     /// <summary>
     /// A deletion whose fold measured clean and whose evidence then could not be read failed for that, and stands as its
-    /// failure does: no request weighed - never sound, never a lock to wait on where a run holds a tree as well - since a
-    /// read that failed is no consent and no run in the way.
+    /// failure does: no request weighed, since a read that failed is no consent and no run in the way. Where a run holds a tree
+    /// as well, its --apply is refused at its hold before it reads any of that, and so is the dry run (13) - never as a lock to
+    /// wait on, nor a sound request, for what cannot be read is in the way once that run has ended (DryRuns.Answer).
     /// </summary>
     [Fact]
     public async Task ADeletionWhoseEvidenceCannotBeRead_StandsAsItsFailure_NeverSoundNorHeld()
@@ -409,7 +410,7 @@ public sealed class AgentVerbFactsTests
 
         var unread = await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, Agent, new FoldAllowances(), apply: false, discardUncommitted: false, Token, json: true);
 
-        Assert.Equal(HarnessExit.CommandFailed, unread.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, unread.ExitCode);
         Assert.Equal(
             $"Agent '{Agent}' of '{OrchestrationKit.Orchestrator}' was not deleted: what 'evidence' (the disk would not say) holds cannot be read, "
                 + "and what cannot be read is never taken for nothing there. Nothing was written or removed.",
@@ -421,8 +422,9 @@ public sealed class AgentVerbFactsTests
 
         var heldToo = await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, Agent, new FoldAllowances(), apply: false, discardUncommitted: false, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, heldToo.ExitCode);
-        Assert.Equal(OutcomeCause.None, heldToo.Cause);
+        Assert.Equal(
+            (HarnessExit.Refused, $"{unread.Message.TrimEnd('.')}. {TreeHolders.AlsoHeld}", OutcomeCause.None, (RequestStanding?)RequestStanding.Refused),
+            (heldToo.ExitCode, heldToo.Message, heldToo.Cause, Facts(heldToo).Standing));
         Assert.Contains(heldToo.Details!, line => line.StartsWith("held now: ", StringComparison.Ordinal));
     }
 
@@ -457,7 +459,8 @@ public sealed class AgentVerbFactsTests
                 + $"conflicts and `{OrchestrationReports.Named(RefusalKind.Other)}` for anything else, so a request refused for "
                 + "conflicting merges alone says `conflict` and nothing else; and `folded`, what the `--apply` of a fold and of a "
                 + "deletion, which folds back what is left of the agent, did - gone through or stopped part way after writing some of "
-                + "it (21): the paths written, deleted, merged and handed, each handed with its digest, the arm registry where it was "
+                + "it (21, or 13 where a place the harness cannot look into stopped it): the paths written, deleted, merged and handed, each "
+                + "handed with its digest, the arm registry where it was "
                 + "merged by arm, the registries its rows changed, the ids of the rows applied and the cells `--accept-over` took; null "
                 + "for every other answer and where it did nothing at all; and `planned`, what the plan of the verb names, its dry "
                 + "run's and its `--apply`'s alike: the paths taken, kept, handed and merged, the arm registry merged by arm, the "
@@ -749,6 +752,9 @@ public sealed class AgentVerbFactsTests
             "written adds 'c.txt' and drops 'a.txt'; merged adds 'arms.txt'; rows drops 'R-1'",
             (named with { Written = ["b.txt", "c.txt"], ArmRegistry = "arms.txt", Rows = [] }).DifferenceFrom(named));
         Assert.Equal("removed adds 'gone.txt'; handed drops 'h.txt'; registries adds '.plans/d.md'", (named with { Deleted = ["gone.txt"], Handed = [], Registries = [".plans/r.md", ".plans/d.md"] }).DifferenceFrom(named));
+
+        // What a member adds is said as a list of its own, its commas never run into the clause that says what it drops.
+        Assert.Equal("written adds 'c.txt', 'd.txt' and 'e.txt' and drops 'a.txt'", (named with { Written = ["b.txt", "c.txt", "d.txt", "e.txt"] }).DifferenceFrom(named));
     }
 
     /// <summary>
@@ -773,7 +779,7 @@ public sealed class AgentVerbFactsTests
         Assert.Equal("its own change is another at 'b.txt'", (named with { Own = [a, b with { Main = one }] }).DifferenceFrom(named));
         Assert.Equal("its own change is another at 'b.txt'", (named with { Own = [a, b with { Link = "a.txt" }] }).DifferenceFrom(named));
         Assert.Equal(
-            "written drops 'a.txt'; its own change is another at 'b.txt', 'c.txt'",
+            "written drops 'a.txt'; its own change is another at 'b.txt' and 'c.txt'",
             (named with { Written = [], Own = [new AgentOwnPath("c.txt", null, one)] }).DifferenceFrom(named));
 
         var rows = named with { Registries = ["r.md", "s.md"], OwnRegistries = [new AgentOwnRegistry("r.md", one, "after"), new AgentOwnRegistry("s.md", two, "after")] };
@@ -809,14 +815,14 @@ public sealed class AgentVerbFactsTests
     }
 
     /// <summary>Takes <paramref name="tree"/> whole for a run of another command, for as long as the caller holds it.</summary>
-    private static async Task<RunLockHandle> HoldAsync(OrchestrationKit kit, string tree)
+    private static async Task<HeldLock> HoldAsync(OrchestrationKit kit, string tree)
     {
         var attempt = await kit.Harness.RunLock.TryAcquireAsync(
             new HarnessLayout(kit.Main, kit.Main),
             new LockRequest { Host = "local", Tree = tree, Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "test" },
             Token);
 
-        return attempt.Handle ?? throw new InvalidOperationException($"the test could not hold '{tree}': {attempt.HeldBy}");
+        return HeldLock.Of(attempt);
     }
 
     private static AgentVerbFacts Facts(CommandOutcome outcome) => Assert.IsType<AgentVerbFacts>(outcome.Facts);

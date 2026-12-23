@@ -63,11 +63,16 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
         Assert.Equal((await harness.RunGitAsync(repository.Path, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim(), (string?)output["commit"]);
         Assert.True((bool)output["dirty"]!);
         Assert.Contains(output["languages"]!.AsArray(), language => (string?)language!["language"] == "markdown");
-        Assert.Contains(harness.OrchestrationStore.ReadGraphSymbols(OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1"))!.Nodes, node => node.Id == "markdown:docs/guide.md#Guide/Use");
+        Assert.Contains(GraphLookupsAlike.Whole(harness.FileSystem, OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1"), harness.OrchestrationStore.ReadGraphManifest(OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1"))!.Digest)!.Nodes, node => node.Id == "markdown:docs/guide.md#Guide/Use");
         Assert.DoesNotContain(harness.OrchestrationStore.ReadGraphManifest(OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1"))!.Files.Keys, path => path == "file.txt");
         Assert.Equal(
             output.Select(member => member.Key).Order(StringComparer.Ordinal),
-            ["commit", "dirty", "edges", "extracted", "files", "graph", "languages", "nodes", "removed", "reused", "seconds", "skipped", "view"]);
+            ["commit", "dirty", "edgeKinds", "edges", "extracted", "files", "graph", "languages", "nodes", "notes", "removed", "reused", "seconds", "skipped", "view"]);
+        Assert.Equal((int)output["edges"]!, output["edgeKinds"]!.AsArray().Sum(kind => (int)kind!["count"]!));
+        Assert.Contains(output["edgeKinds"]!.AsArray(), kind => (string?)kind!["kind"] == CodeEdgeKinds.Contains && (int)kind["count"]! > 0);
+
+        // A step's sync lists the whole tree and is told no change, so it did nothing whole that it was told the change of.
+        Assert.Empty(output["notes"]!.AsArray());
     }
 
     /// <summary>
@@ -137,7 +142,7 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
 
         var viewed = await Runner(kit.Harness).RunAsync(Run(step, kit.Main, definition, OrchestrationKit.Orchestrator) with { WorksIn = "worker" }, Token);
         var read = await Runner(kit.Harness).RunAsync(Run(step, kit.Main, definition, OrchestrationKit.Orchestrator) with { WorksIn = "reader" }, Token);
-        var none = await Runner(kit.Harness).RunAsync(Run(step, kit.Main, definition, OrchestrationKit.Orchestrator) with { WorksIn = "nobody" }, Token);
+        var none = await Runner(kit.Harness).RunAsync((Run(step, kit.Main, definition, OrchestrationKit.Orchestrator) with { WorksIn = "nobody" }).ByKey(), Token);
 
         Assert.True(viewed.Passed, viewed.Error);
         Assert.Equal("worker", (string?)viewed.Output!["view"]);
@@ -149,17 +154,24 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
         Assert.True(read.Passed, read.Error);
         Assert.Equal(CodebaseGraphService.BaseView, (string?)read.Output!["view"]);
         Assert.Equal((false, HarnessExit.Refused), (none.Passed, none.Exit));
-        Assert.EndsWith("of 'o1', which has no worktree to list. Nothing was synced.", none.Error, StringComparison.Ordinal);
+        Assert.Equal("'map' syncs the view of agent 'nobody' of 'o1', which has no worktree to list. Nothing was synced.", none.Error);
         Assert.Equal(["worker"], kit.Harness.OrchestrationStore.GraphViews(kit.Layout));
     }
 
-    /// <summary>A graph whose longest path would not fit under the run's directory is refused before anything is synced.</summary>
+    /// <summary>
+    /// A graph whose paths run past Windows' 260 characters, and past the length the repository keeps its trees' paths under
+    /// (<c>worktrees.pathLimit</c>, which is for what a build makes), is synced as any other, and synced again finding what it
+    /// wrote: this tool alone writes and reads it, and no path is too long for it.
+    /// </summary>
     [Fact]
-    public async Task AGraphWhosePathsWouldNotFit_IsRefused_BeforeAnySync()
+    public async Task AGraphWhosePathsRunPastTheSystemsOldLimit_IsSyncedAsAnyOther()
     {
         var (harness, repository) = await RepositoryAsync();
-        var graph = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1").GraphDirectory;
-        harness.WriteConfig(repository.Path, new HarnessConfig { Worktrees = new WorktreeSettings { PathLimit = graph.Length + 40 } });
+        repository.WriteFile("docs/guide.md", "# Guide\n");
+        var name = new string('r', 120);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), name);
+        harness.RunStands(layout);
+        harness.WriteConfig(repository.Path, new HarnessConfig { Worktrees = new WorktreeSettings { PathLimit = layout.GraphDirectory.Length + 40 } });
         var definition = Parse("""
             name: flow
             steps:
@@ -167,12 +179,14 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
                 type: graphify-codebase
             """);
 
-        var result = await Runner(harness).RunAsync(Run(Step(definition, "map"), repository.Path, definition), Token);
+        var first = await Runner(harness).RunAsync(Run(Step(definition, "map"), repository.Path, definition, name), Token);
+        var second = await Runner(harness).RunAsync(Run(Step(definition, "map"), repository.Path, definition, name), Token);
 
-        Assert.Equal((false, HarnessExit.Refused), (result.Passed, result.Exit));
-        Assert.StartsWith("the run's codebase graph keeps paths of ", result.Error, StringComparison.Ordinal);
-        Assert.EndsWith(" Nothing was synced.", result.Error, StringComparison.Ordinal);
-        Assert.False(Directory.Exists(graph));
+        Assert.True(first.Passed, first.Error);
+        Assert.True(second.Passed, second.Error);
+        Assert.True((int)first.Output!["extracted"]! > 0);
+        Assert.Equal((0, (int)first.Output["files"]!), ((int)second.Output!["extracted"]!, (int)second.Output["files"]!));
+        Assert.Contains(harness.FileSystem.EnumerateFiles(layout.GraphDirectory, recursive: true), file => file.Length > 260);
     }
 
     /// <summary>
@@ -259,6 +273,10 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
         await harness.InitializeHarnessAsync(repository.Path, Token, config);
         await harness.CommitAllAsync(repository.Path, "initial", Token);
 
+        // The run 'r1' each row's step syncs a graph for stands, as a flow's run does: a graph sync names itself under one
+        // that stands alone (OrchestrationStore.BeginGraphSyncs).
+        harness.RunStands(OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1"));
+
         return (harness, repository);
     }
 
@@ -269,13 +287,11 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
         => new(
             harness.ContextLoader,
             harness.Platform,
-            new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System),
-            harness.PathBudget,
-            CodeGraphExtractors.OfThisBuild,
+            new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System)),
             harness.OrchestrationStore);
 
     private static FlowStepRun Run(WorkflowStep step, string repository, WorkflowDefinition definition, string run = "r1")
-        => new(step, step.Name, 1, FlowValue.Missing, null, null, [], new NoEvents(), Place: new FlowRunPlace(repository, run, null, definition), Read: new Dictionary<string, FlowValue>());
+        => new(step, step.Name, 1, FlowValue.Missing, null, null, [], new NoEvents(), Place: new FlowRunPlace(repository, run, null, definition), Read: new Dictionary<string, FlowValue>()) { Held = SpeltRun.HeldOf(new FlowRunPlace(repository, run, null, definition)) };
 
     /// <summary>
     /// The real graph step for every graphify-codebase step - its first attempt of <c>flaky</c> ending incomplete (21), as a
@@ -306,12 +322,12 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
 
             if (run.Step.Name == "flaky" && Interlocked.Increment(ref _flaky) == 1)
             {
-                Graphed.Enqueue((run.Instance, null));
+                Graphed.Enqueue((run.Spelling, null));
                 return FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, error: "git did not answer in time");
             }
 
             var result = await graph.RunAsync(run, cancellationToken);
-            Graphed.Enqueue((run.Instance, result.Output));
+            Graphed.Enqueue((run.Spelling, result.Output));
 
             // A repeat's iteration reads its output: the sync's own, a clean tree's dirty false.
             return result;
@@ -342,5 +358,7 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 }

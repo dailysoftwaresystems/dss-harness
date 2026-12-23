@@ -7,7 +7,7 @@ namespace DssHarness.Tests;
 /// A class's universe in the shape the shipped plan schema holds it (<c>plan.schema.json</c>'s <c>universe</c>), so a
 /// test writes a planned class as a planner answers one: every axis the schema lists answered in the one shape of an
 /// axis - those a test names applying, with their values, and the rest said not to apply - each other axis a test names
-/// among the further ones, and the cells the product of the counts of the values that apply.
+/// among the further ones; no count of its cells, which the schema does not hold.
 /// </summary>
 internal static class Universes
 {
@@ -37,7 +37,7 @@ internal static class Universes
 
     /// <summary>
     /// A universe whose axes <paramref name="applying"/> name apply, with their values - a shipped axis by its member,
-    /// any other among the further axes - every other shipped axis said not to apply, and its cells the product.
+    /// any other among the further axes - every other shipped axis said not to apply.
     /// </summary>
     /// <param name="applying">The axes that apply, each with its values.</param>
     public static JsonObject Of(params (string Axis, string[] Values)[] applying)
@@ -56,7 +56,6 @@ internal static class Universes
             .. applying.Where(given => !Shipped.Contains(given.Axis, StringComparer.Ordinal))
                 .Select(given => (JsonNode)new JsonObject { ["name"] = given.Axis, ["answer"] = Applies(given.Values) }),
         ]);
-        universe["cells"] = applying.Aggregate(1, (cells, given) => cells * given.Values.Length);
 
         return universe;
     }

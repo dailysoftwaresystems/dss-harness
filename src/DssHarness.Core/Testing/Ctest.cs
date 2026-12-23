@@ -315,13 +315,12 @@ internal static class Ctest
     }
 
     /// <summary>
-    /// Whether <paramref name="runner"/> is ctest, by its program's name, however its path is spelled: ctest, or ctest3,
-    /// as the packages carrying CMake 3 beside an older CMake name it.
+    /// Whether <paramref name="runner"/> is ctest, by its program's name, however its path is spelled, as the one reading of
+    /// a program's name reads it (<see cref="Processes.ProgramTable.IsNamed"/>): ctest, or ctest3, as the packages carrying
+    /// CMake 3 beside an older CMake name it.
     /// </summary>
     public static bool Is(string runner)
-        => Path.GetFileNameWithoutExtension(runner) is var name
-            && (string.Equals(name, Program, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, Program + "3", StringComparison.OrdinalIgnoreCase));
+        => Processes.ProgramTable.IsNamed(runner, Program) || Processes.ProgramTable.IsNamed(runner, Program + "3");
 
     /// <summary>One of ctest's options that choose its tests.</summary>
     /// <param name="Spellings">Its spellings.</param>

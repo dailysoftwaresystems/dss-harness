@@ -137,16 +137,16 @@ public sealed class AgentPolicyConfig
     public List<string>? WebDomains { get; init; }
 
     /// <summary>
-    /// Whether the worktree rules are on: what keeps an agent's worktree a thing the engine can measure, and its run
-    /// a thing only the engine moves - git's state-writing verbs, the merges and CI starts of <c>gh</c>, the tool's
-    /// own configuration and state. True where nothing is said. The tool's own verbs and <c>run-side-task</c> are
-    /// refused whatever this says.
+    /// Whether the worktree rules are on: an agent does not edit its own policy or what the next launch loads
+    /// (<see cref="Agents.Policy.AgentPolicy.WorktreePolicyWrites"/>). True where nothing is said. Git's own files and the
+    /// tool's own state are written by no tool of an agent's, whatever this says.
     /// </summary>
     public bool? WorktreeRules { get; init; }
 
     /// <summary>
-    /// Whether Claude Code's protected paths are refused on every client - the writes Claude Code guards, held to
-    /// alike where this tool's own clients would pass them. True where nothing is said; false takes this tool's
+    /// Whether the protected paths are refused on every client - the writes Claude Code guards, held to alike where this
+    /// tool's own clients would pass them, and this tool's own besides
+    /// (<see cref="Agents.Policy.AgentPolicy.ProtectedPathRules"/>). True where nothing is said; false takes this tool's
     /// refusal away, and each client's own guard, where it has one, stays its own.
     /// </summary>
     public bool? ProtectedPaths { get; init; }

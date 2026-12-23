@@ -29,7 +29,7 @@ public sealed class ClaudeApiClientLiveTests
     private const string First = "claude-haiku-5-5";
 
     /// <summary>The model the conversation goes on with.</summary>
-    private const string Next = "claude-sonnet-5-5";
+    private const string Next = "claude-sonnet-5-6";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -91,7 +91,7 @@ public sealed class ClaudeApiClientLiveTests
     }
 
     /// <summary>
-    /// The run's repository map is read from the cache (slice 27f): a step whose first message carries the map pays for
+    /// The run's repository map is read from the cache: a step whose first message carries the map pays for
     /// it once - the first request writes it under the client's mark on its block - and every request of the step after
     /// the first reads it there; and the first request of the run's second step of the same agent reads it too, for the
     /// mark on the map's block covers the tools and the system text with it, the same for every step of the run. What a

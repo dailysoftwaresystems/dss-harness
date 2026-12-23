@@ -117,17 +117,19 @@ public sealed record AgentCost(decimal? Reported = null, decimal? Counted = null
     /// </summary>
     /// <param name="first">The first part's cost; null where nothing said or counted it.</param>
     /// <param name="second">The second part's cost; null where nothing said or counted it.</param>
-    public static AgentCost? Sum(AgentCost? first, AgentCost? second)
+    /// <param name="pricedAt">The models the parts were counted at, as a refusal of a sum past a decimal's range names them (<see cref="AgentPrices.Plus"/>).</param>
+    /// <exception cref="Results.HarnessException">Where a sum is past a decimal's range: refused by the one rule of a cost's range.</exception>
+    public static AgentCost? Sum(AgentCost? first, AgentCost? second, Func<string> pricedAt)
     {
         if (first is null || second is null)
         {
             return first ?? second;
         }
 
-        var counted = first.Counted is { } one && second.Counted is { } other ? one + other : (decimal?)null;
+        var counted = first.Counted is { } one && second.Counted is { } other ? AgentPrices.Plus(one, other, "what the parts of a run cost together", pricedAt) : (decimal?)null;
         var reported = first.Reported is null && second.Reported is null
             ? null
-            : first.Usd is { } said && second.Usd is { } more ? said + more : (decimal?)null;
+            : first.Usd is { } said && second.Usd is { } more ? AgentPrices.Plus(said, more, "what the parts of a run cost together", pricedAt) : (decimal?)null;
 
         return new AgentCost(reported, counted, first.MissingPrice ?? second.MissingPrice);
     }
@@ -163,7 +165,11 @@ public sealed record AgentUsageReport(AgentUsage Total, IReadOnlyList<AgentModel
     public static AgentUsageReport? Sum(AgentUsageReport? first, AgentUsageReport? second)
         => first is null || second is null
             ? first ?? second
-            : new(first.Total.Plus(second.Total), [.. first.PerModel, .. second.PerModel], AgentCost.Sum(CostOf(first), CostOf(second)));
+            : new(first.Total.Plus(second.Total), [.. first.PerModel, .. second.PerModel], AgentCost.Sum(CostOf(first), CostOf(second), () => ModelsOf(first, second)));
+
+    /// <summary>The models two parts were served by, each once in the order they served, as a refusal of their sum names them.</summary>
+    private static string ModelsOf(AgentUsageReport first, AgentUsageReport second)
+        => string.Join(", ", first.PerModel.Concat(second.PerModel).Select(part => part.Model).Distinct(StringComparer.Ordinal).Select(model => AgentPrices.PricedAt(null, model, [])));
 
     /// <summary>
     /// A part's cost as the fold reads it: its own, unknown where it used something and nothing said or counted it, and
@@ -230,7 +236,7 @@ public sealed record AgentHandoff(string? Answer = null, string? WhyNone = null)
 /// <param name="ToolCalls">How many tool calls it made.</param>
 /// <param name="Duration">How long it ran.</param>
 /// <param name="Denials">How many permissions it was denied.</param>
-/// <param name="FilesWritten">How many files it wrote.</param>
+/// <param name="FilesWritten">How many files it wrote or removed, one written twice counted twice; which they are is <see cref="Written"/>.</param>
 /// <param name="WebRequests">How many searches and fetches it asked the web for.</param>
 /// <param name="Compactions">How many times its conversation was compacted.</param>
 /// <param name="Retries">How many failures were retried.</param>
@@ -265,8 +271,18 @@ public sealed record AgentRunResult(
     /// <summary>Each model that served it, and from which turn; empty where none did.</summary>
     public IReadOnlyList<AgentServedModel> Served { get; init; } = [];
 
-    /// <summary>The files it wrote and read; always filled, empty where it touched none.</summary>
+    /// <summary>
+    /// The files it wrote and read, each once and in ordinal order, on every client alike; always filled, empty where it
+    /// touched none.
+    /// </summary>
     public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary>
+    /// The files it wrote, each once and in ordinal order - those among <see cref="Files"/> a call created, changed, moved
+    /// or deleted, a directory moved or deleted whole by its own path - and never one it only read; always filled, empty
+    /// where it wrote none. How many files that was is <see cref="FilesWritten"/>, which counts every write of one.
+    /// </summary>
+    public IReadOnlyList<string> Written { get; init; } = [];
 
     /// <summary>
     /// The keys the provider refused while it ran, by their names and never their values, in the order they were met:
@@ -311,6 +327,17 @@ public sealed record AgentRunResult(
     public bool EndedWithItsLastTurn { get; init; }
 
     /// <summary>
+    /// The run's messages that reached the agent of the conversation the run ended in, in the order taken
+    /// (<see cref="AgentMessageTaking.Reached"/>), and by the session they were stored in (<see cref="Session"/>): handed to
+    /// whoever goes on after the run, which gives them back (<see cref="AgentMessages.GiveBack"/>) wherever it does not go on
+    /// in that session - a new conversation of a retry, another model or a key moved on, which begins with the step's prompt,
+    /// or a stored one handed that never held them - for its agent never saw them. Empty where none reached it, and for a
+    /// chat, whose lines are its own to count: set empty by the client at a chat's result.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<AgentMessage> Reached { get; init; } = [];
+
+    /// <summary>
     /// The account's limit, where the run ended on one (<see cref="AgentRunStatus.RateLimited"/>): whether its balance or
     /// included usage is spent, and when it lifts where the provider says. Null for every other ending.
     /// </summary>
@@ -350,6 +377,74 @@ public sealed record AgentRunResult(
     public bool ServiceFailed { get; init; }
 
     /// <summary>
+    /// What a stop of the run's work left of its making and could not take away, and why, as one clause, masked - a call of
+    /// its tools a stop ended, its copy left (<see cref="StoppedLeavingException.Said"/>, read by
+    /// <see cref="StoppedLeavingException.SaidOf"/>): said in <see cref="Error"/> after the run's own words
+    /// (<see cref="StoppedLeavingException.Told(string, string?)"/>), and kept apart from them so an end that takes the
+    /// error's place says it once - a run failed after the fact (<see cref="FailedFor"/>), a step a stop drained. Null where no
+    /// stop left anything; also where the run says no error and its stream says what a stop left instead - a run that
+    /// completed, handed off or asked, its launch's end saying it in a notice - and for a call Claude Code cancelled, whose
+    /// leftover its notice says however the run ended; and, of a walk's result, for what the launches it went on past left,
+    /// the one whose ending stands because none after it could start among them, which <see cref="EarlierLeft"/> carries.
+    /// Written only where it is not null.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StopLeft { get; init; }
+
+    /// <summary>
+    /// What a stop of each launch the step's walk went on past left - one it tried again, or moved from to the order's next
+    /// entry - as one clause, in the order they ended, masked (<see cref="StopLeft"/> of each): each said once where the walk
+    /// went on past it - the retry's cause (<see cref="WaitingToRetry"/>), the move (<see cref="FallbackStarted.Left"/>) -
+    /// and carried here, whatever the launch after it answered, so whoever reads how the run ended holds everything its
+    /// launches left; never said again in <see cref="Error"/>, which says the last launch's own - nor where that launch's
+    /// ending is the run's after all, the launch tried again or moved to never started and none left
+    /// (<see cref="LeftSaid"/>). The same of a side-task message's tries, the line of each wait saying them
+    /// (<see cref="AgentRunTotals"/>). Null where none left anything, and for one launch's own result; written only where
+    /// one did.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EarlierLeft { get; init; }
+
+    /// <summary>
+    /// The model the last launch of the run stood on as it ended, as the walk that began it says it - the entry it was begun
+    /// on, or the one its client said it moved to last inside its own run - whether that model served anything or not: a
+    /// launch that failed at its first request is on it all the same, and none of <see cref="Served"/> names it - but for one
+    /// moved to that its provider does not serve, which leaves the run on the model it moved from. An ending no
+    /// launch made - a pause between two launches, an interrupt before one, an entry that could not be started - leaves the
+    /// last launch's. Null for one launch's own result and where no launch was begun; written only where one was.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastModel { get; init; }
+
+    /// <summary>
+    /// The model the run ended on: the one its last launch stood on (<see cref="LastModel"/>), for a run that moved ends on
+    /// the model it moved to - never the one it moved from, whatever the launch after the move came to, but where the
+    /// provider does not serve the one moved to inside a launch, which leaves the run on the model moved from; of one launch's own
+    /// result the last of those that served it (<see cref="Served"/>), else the model it was asked for; null where it names
+    /// none.
+    /// </summary>
+    [JsonIgnore]
+    public string? EndedOn => LastModel ?? (Served is [.., var last] ? last.Model : Model);
+
+    /// <summary>
+    /// The run's error in its own words, apart from what its stop left (<see cref="StopLeft"/>), which <see cref="Error"/>
+    /// says after them (<see cref="StoppedLeavingException.Apart"/>); null where it says no error.
+    /// </summary>
+    [JsonIgnore]
+    public string? ErrorApart => Error is { } error ? StoppedLeavingException.Apart(error, StopLeft) : null;
+
+    /// <summary>
+    /// This run as it ended, what its stop left said already where its runner went on past it - a walk's retry or move, the
+    /// wait before a side-task's next try - so an ending that stands after all never says it again: its error in its own
+    /// words (<see cref="ErrorApart"/>), and the leftover after those its earlier launches left
+    /// (<see cref="EarlierLeft"/>) in place of its own (<see cref="StopLeft"/>). As it is where its stop left nothing.
+    /// </summary>
+    public AgentRunResult LeftSaid()
+        => StopLeft is { } left
+            ? this with { Error = ErrorApart, StopLeft = null, EarlierLeft = StoppedLeavingException.Joined(EarlierLeft, left) }
+            : this;
+
+    /// <summary>
     /// What is wrong with this result, as its own fields say it; null when nothing is. Each field that only one ending
     /// carries is held to it - why it never began to <see cref="AgentRunStatus.NotStarted"/>, an account's limit to
     /// <see cref="AgentRunStatus.RateLimited"/>, what a declined request was of to <see cref="AgentRunStatus.Refused"/>, an
@@ -365,7 +460,7 @@ public sealed record AgentRunResult(
         var lists = new (string Name, string Item, IEnumerable<object?>? List)[]
         {
             ("assumptions", "an assumption", Assumptions), ("questions", "a question", Questions), ("served", "a model that served it", Served),
-            ("files", "a file", Files), ("keysRefused", "a key refused", KeysRefused), ("sessionFilesRemoved", "a session file removed", SessionFilesRemoved),
+            ("files", "a file", Files), ("written", "a file it wrote", Written), ("keysRefused", "a key refused", KeysRefused), ("sessionFilesRemoved", "a session file removed", SessionFilesRemoved),
             ("uncontained", "an uncontained child", Uncontained),
         };
 
@@ -399,6 +494,7 @@ public sealed record AgentRunResult(
             : AgentAssumption.ProblemIn(Assumptions) is { } assumed ? $"its {assumed}"
             : AgentQuestion.ProblemIn(Questions) is { } asked ? $"its {asked}"
             : Status == AgentRunStatus.Completed && Error is not null ? "it completed, and says why it failed"
+            : StopLeft is { } left && !StoppedLeavingException.Tells(Error, left) ? "it holds what a stop of its work left, and its error says it not"
             : Status is not (AgentRunStatus.Failed or AgentRunStatus.Stalled) && ServiceFailed ? $"it ended {Status}, and says the provider's service failed, which only a run that ended Failed or Stalled does"
             : Served.FirstOrDefault(served => served.FromTurn < 1) is { } early ? $"it names '{early.Model}' as serving from turn {early.FromTurn.ToString(System.Globalization.CultureInfo.InvariantCulture)}, and turns are counted from one"
             : null;
@@ -408,7 +504,8 @@ public sealed record AgentRunResult(
     /// This run as one that failed for <paramref name="error"/>: what only another ending carries - why it never began, an
     /// account's limit, what a declined request was of and its credit, an answer read against its schema, its notes, what it
     /// assumed, its questions, its handoff -
-    /// is not a failed run's, and goes; what it did and what it used stay.
+    /// is not a failed run's, and goes; what it did and what it used stay, and what a stop of it left
+    /// (<see cref="StopLeft"/>) is said after the new error, never dropped with the error it replaces.
     /// </summary>
     /// <param name="error">Why it failed, masked.</param>
     public AgentRunResult FailedFor(string error)
@@ -424,7 +521,7 @@ public sealed record AgentRunResult(
             Limit = null,
             DeclinedFor = null,
             Credit = null,
-            Error = error,
+            Error = StoppedLeavingException.Told(error, StopLeft),
         };
 
     /// <summary>
@@ -437,12 +534,12 @@ public sealed record AgentRunResult(
     /// The result as a command's outcome: the exit code its status table gives, over a line that says how the run ended.
     /// </summary>
     /// <remarks>
-    /// The line is the result's own terse one - status, turns, the model that served - because the result is data a
+    /// The line is the result's own terse one - status, turns, the model it ended on - because the result is data a
     /// front end reads, not text a person was meant to; the run command's own lines come with it.
     /// </remarks>
     public CommandOutcome ToOutcome()
     {
-        var on = Served is { Count: > 0 } served ? served[0].Model : Model ?? "no model";
+        var on = EndedOn ?? "no model";
 
         var line = $"{Status} after {Turns} turn{(Turns == 1 ? string.Empty : "s")} on {on}"
             + (Status == AgentRunStatus.Completed || Error is null ? string.Empty : $": {Error}");

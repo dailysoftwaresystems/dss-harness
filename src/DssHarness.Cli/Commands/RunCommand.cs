@@ -29,7 +29,7 @@ internal static class RunCommand
 
     private static readonly Option<bool> ForceLockOption = new("--force-lock")
     {
-        Description = "Take a lock another run holds, on this host or another. Always a human decision.",
+        Description = "Take a lock another run held as this command began, on this host or another; one taken since is met as without it. Always a human decision.",
     };
 
     private static readonly Option<bool> UseStagedOption = DispatchOptions.UseStaged("Run against");
@@ -60,12 +60,32 @@ internal static class RunCommand
 
     /// <summary>
     /// The hidden option that says the values --input gives are an agent's call's, held to more than a person's - never over
-    /// one this machine's .env or secrets supply, never one that begins with '-' unless the input's pattern takes it: given
+    /// one this machine's .env or secrets supply, only to an input that declares a kind: given
     /// by the machine that dispatched an agent's run to the machine one of its legs runs on; typed by nobody.
     /// </summary>
     private static readonly Option<bool> InputsOfAnAgentOption = new(CommandLineInputs.AgentOption)
     {
         Description = "Hold the values --input gives to what an agent's call may give.",
+        Hidden = true,
+    };
+
+    /// <summary>
+    /// The hidden option that says the values --input gives are a workflow's run step's, whose refusals say the step's way:
+    /// given by the machine whose run step dispatched the run to the machine one of its legs runs on; typed by nobody.
+    /// </summary>
+    private static readonly Option<bool> InputsOfAStepOption = new(CommandLineInputs.StepOption)
+    {
+        Description = "Say the values --input gives are a workflow's run step's.",
+        Hidden = true,
+    };
+
+    /// <summary>
+    /// The hidden option that names an input whose value the run step read from what an agent produced, held as an agent's
+    /// call's value is, once for each: given beside --inputs-of-a-step by the machine that dispatched the run; typed by nobody.
+    /// </summary>
+    private static readonly Option<string[]> AgentMadeInputOption = new(CommandLineInputs.AgentMadeOption)
+    {
+        Description = "Hold the value --input gives this input to what an agent's call may give.",
         Hidden = true,
     };
 
@@ -92,15 +112,21 @@ internal static class RunCommand
         command.Options.Add(DispatchOptions.SetUp);
         command.Options.Add(CheckBeforeAdmissionOption);
         command.Options.Add(InputsOfAnAgentOption);
+        command.Options.Add(InputsOfAStepOption);
+        command.Options.Add(AgentMadeInputOption);
         GlobalOptions.AddTo(command);
 
         CommandRunner.Wire(command, async (context, run, cancellationToken) =>
         {
             var arguments = context.ParseResult;
 
-            // Read before anything else is: a pair that gives nothing is a mistake on this line
+            // Read before anything else is: a person's pair that gives nothing is a mistake on this line
             // alone, and costs no configuration read to name. So is a --manual-step naming nothing.
-            var inputs = CommandLineInputs.Parse(arguments.GetValue(InputOption) ?? []);
+            var inputs = CommandLineInputs.Read(
+                arguments.GetValue(InputOption) ?? [],
+                arguments.GetValue(InputsOfAnAgentOption),
+                arguments.GetValue(InputsOfAStepOption),
+                arguments.GetValue(AgentMadeInputOption) ?? []);
             var manualSteps = StepSelection.Names(arguments.GetResult(ManualStepOption) is { Implicit: false }
                 ? arguments.GetValue(ManualStepOption) ?? []
                 : null);
@@ -112,7 +138,7 @@ internal static class RunCommand
                 LegNames = arguments.GetResult(LegsOption) is { Implicit: false }
                     ? arguments.GetValue(LegsOption) ?? []
                     : null,
-                ForceLock = arguments.GetValue(ForceLockOption),
+                ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                 Json = context.Json,
                 UseStaged = arguments.GetValue(UseStagedOption),
                 Time = arguments.GetValue(TimeOption),
@@ -122,7 +148,6 @@ internal static class RunCommand
                 InPlace = arguments.GetValue(DispatchOptions.InPlace),
                 KeepGoing = arguments.GetValue(DispatchOptions.KeepGoing),
                 Inputs = inputs,
-                InputsGivenBy = arguments.GetValue(InputsOfAnAgentOption) ? InputsGivenBy.Agent : InputsGivenBy.Person,
                 ManualSteps = manualSteps,
             };
 

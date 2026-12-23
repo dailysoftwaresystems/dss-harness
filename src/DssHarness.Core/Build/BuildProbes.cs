@@ -51,6 +51,6 @@ internal static class BuildProbes
                 cancellationToken)
             .ConfigureAwait(false);
 
-        return ended.Kind == WaitEndKind.Done ? ended.Value! : throw new OperationCanceledException(cancellationToken);
+        return ended.Kind == WaitEndKind.Done ? ended.Value! : throw ended.Stopped(cancellationToken);
     }
 }

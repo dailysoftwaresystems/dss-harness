@@ -260,7 +260,8 @@ public sealed class KeepGoingTests
             Request(temp, keepGoing: true),
             temp.Combine("build"),
             new BuildDirectoryRecord(null, null, null, null, MakeProgram: "/usr/bin/make", Generator: "Unix Makefiles"),
-            new Core.FileSystem.PhysicalFileSystem(Core.Platform.FilePermissionsFactory.Create()));
+            new Core.FileSystem.PhysicalFileSystem(Core.Platform.FilePermissionsFactory.Create()),
+            new Core.Platform.HostPlatform().Current);
 
         var units = new CMakeAdapter().FailedUnitsOf(failed);
 
@@ -338,6 +339,23 @@ public sealed class KeepGoingTests
         var otherCase = Path.Combine(tree.ToUpperInvariant(), "c.c");
 
         Assert.Equal((otherCase, "c.c"), (SourceIn(otherCase), SourceIn(otherCase, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// A unit's source in a directory whose name holds a backslash is named by the names it has on Linux and macOS, where a
+    /// backslash is a character of a name: the one directory <c>a\b</c>, never <c>a</c> and <c>b</c> - its path written
+    /// with <c>/</c> by the one owner of this system's separators, never by turning every backslash (on Windows, where a
+    /// backslash parts names, the source is named as <see cref="AUnitsSource_IsNamedRelativeToTheTree_WhereItIsInIt"/> holds).
+    /// </summary>
+    [Fact]
+    public void AUnitsSourceInADirectoryNamedWithABackslash_IsNamedByTheOneNameItIs()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A backslash parts a path's names on Windows.");
+
+        using var temp = new TempDirectory();
+        var source = Path.Combine(temp.Path, @"a\b", "c.c");
+
+        Assert.Equal(@"a\b/c.c", FailedUnits.SourceIn(source, temp.Combine("build", "x"), temp.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal));
     }
 
     /// <summary>

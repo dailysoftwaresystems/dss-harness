@@ -51,9 +51,10 @@ public static class YamlReading
     /// steps of 16 KiB, for the least stack each document reads on without overflowing. A level of a mapping took up to
     /// 568 bytes and one of a list 421 where the reading ran as the runtime first compiles it, unoptimised, which is how
     /// a reading that recurses at once runs; fully optimised, 320 and 208. Hashing a key of nested lists, comparing two
-    /// equal ones, and an error thrown and unwound at the deepest level took no more a level than reading did. 1024
-    /// bytes is nearly twice the most measured: the margin for other processors, other compilations of the runtime's
-    /// and later versions of the library.
+    /// equal ones, and an error thrown and unwound at the deepest level took no more a level than reading did. Measured
+    /// again on 18.1.2, which counts its nesting and guards a key's walk against itself: 558 and 408 unoptimised, 315 and
+    /// 204 optimised, a key's hash and comparison no more. 1024 bytes is nearly twice the most measured: the margin for
+    /// other processors, other compilations of the runtime's and later versions of the library.
     /// </remarks>
     internal const int FrameBytes = 1024;
 
@@ -80,7 +81,7 @@ public static class YamlReading
 
         if (stop is not null)
         {
-            problems.Add(stop.Line > 0 ? $"line {stop.Line}, column {stop.Column}: {stop.Why}" : stop.Why);
+            problems.Add(stop.Place is { } place ? $"{place}: {stop.Why}" : stop.Why);
         }
 
         return root;
@@ -130,7 +131,8 @@ public static class YamlReading
                 FrameBytes,
                 () =>
                 {
-                    var read = new YamlStream();
+                    // The model's own bound of a hundred levels taken off: this thread's stack holds the depth measured.
+                    var read = new YamlStream { MaxDepth = 0 };
                     read.Load(new YamlReplay(measured.Events, measured.Fault));
                     return read;
                 });
@@ -155,7 +157,7 @@ public static class YamlReading
 
         if (stream.Documents.Count == 0)
         {
-            stop = new YamlStop(0, 0, "the file is empty.");
+            stop = new YamlStop(0, 0, "the file is empty.") { Empty = true };
             return null;
         }
 
@@ -172,9 +174,18 @@ public static class YamlReading
         }
 
         var node = stream.Documents[0].RootNode;
-        stop = new YamlStop(Line(node.Start.Line), Line(node.Start.Column), "the file's top level is not a mapping of keys.");
+        stop = new YamlStop(Line(node.Start.Line), Line(node.Start.Column), "the file's top level is not a mapping of keys.") { Empty = IsNull(node) };
         return null;
     }
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is a null as YAML 1.2's core schema and js-yaml's default one read it - plain and
+    /// untagged, empty or <c>~</c>, <c>null</c>, <c>Null</c>, <c>NULL</c> (js-yaml's lib/type/null.js).
+    /// </summary>
+    /// <param name="value">The value.</param>
+    internal static bool IsNull(YamlNode value)
+        => value is YamlScalarNode { Style: ScalarStyle.Plain, Value: null or "" or "~" or "null" or "Null" or "NULL" } scalar
+            && scalar.Tag.IsEmpty;
 
     /// <summary>
     /// <paramref name="text"/>'s documents as the text writes them, read once as events: each node where it is written,
@@ -403,8 +414,7 @@ public static class YamlReading
     /// <para>
     /// The model hashes a key, and compares it with the other keys of its mapping, by walking all of it, with no record of
     /// what it walked: a key holding an alias that names a mapping or a list - one anchored before it, or one whose anchor
-    /// is still to come - would be walked again at each alias, so a few hundred bytes would take years, and a key whose
-    /// node holds itself would be walked without end, past any stack. No reader of this tool reads a key that is no plain
+    /// is still to come - would be walked again at each alias, so a few hundred bytes would take years. No reader of this tool reads a key that is no plain
     /// name, so such a key is refused here, where its alias is met, rather than walked; an alias of a scalar in a key is
     /// read, as any scalar is.
     /// </para>
@@ -438,7 +448,7 @@ public static class YamlReading
                         return Refused(alias.Start, $"the alias '*{alias.Value}' repeats a part of the file by reference; {noAlias}.");
 
                     case AnchorAlias alias when inKey && (!anchors.TryGetValue(alias.Value.Value, out var container) || container):
-                        return Refused(alias.Start, $"the alias '*{alias.Value}' makes part of a key of a mapping or a list; a key is a plain name, and such a key would be read by walking all it names again at each alias - without end where it holds itself - so the file is not read.");
+                        return Refused(alias.Start, $"the alias '*{alias.Value}' makes part of a key of a mapping or a list; a key is a plain name, and such a key would be read by walking all it names again at each alias, so the file is not read.");
 
                     case MappingStart or SequenceStart:
                         if (depth > deepest)
@@ -637,7 +647,18 @@ internal sealed record YamlWrittenStop(Mark At, string Why);
 /// <param name="Line">The line it is found at, from 1; 0 where it is the whole file's.</param>
 /// <param name="Column">The column, from 1; 0 where it is the whole file's.</param>
 /// <param name="Why">Why, as a sentence.</param>
-public sealed record YamlStop(int Line, int Column, string Why);
+public sealed record YamlStop(int Line, int Column, string Why)
+{
+    /// <summary>
+    /// Whether the text holds nothing - no document, as an empty file and one of comments alone hold none, or one whose top
+    /// level is a null (<see cref="YamlReading.IsNull"/>) - which a reader of another program's file that takes such a one as
+    /// setting nothing reads so; a file of this tool's own is refused all the same.
+    /// </summary>
+    public bool Empty { get; init; }
+
+    /// <summary>The place, as a reason names it; <see langword="null"/> where it is the whole file's, which names no line.</summary>
+    public string? Place => Line > 0 ? $"line {Line}, column {Column}" : null;
+}
 
 /// <summary>
 /// What a reader holds its files' YAML to before they are read into nodes (<see cref="YamlReading.Root"/>): the rules of

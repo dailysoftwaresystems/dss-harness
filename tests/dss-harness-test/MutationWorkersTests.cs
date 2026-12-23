@@ -318,9 +318,9 @@ public sealed class MutationWorkersTests
         var harness = new HarnessFactory();
         var claims = MutationWorkers.CopyClaims(harness.FileSystem, harness.Output, harness.Identity);
 
-        Assert.Equal("mutation worker", claims.Member);
+        Assert.Equal((KeptCopy.Worker, "mutation worker"), (claims.Copy, KeptCopyLine.Called(claims.Copy)));
         Assert.Equal("a sweep still running holds it: pid 7, run r", claims.SaidHeld("pid 7, run r"));
-        Assert.Equal((MutationWorkers.Member, MutationWorkers.SaidHeld("pid 7, run r")), (claims.Member, claims.SaidHeld("pid 7, run r")));
+        Assert.Equal(MutationWorkers.SaidHeld("pid 7, run r"), claims.SaidHeld("pid 7, run r"));
     }
 
     /// <summary>
@@ -332,7 +332,7 @@ public sealed class MutationWorkersTests
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
         var layout = new HarnessLayout(temp.Path, temp.Path);
         var cancellationToken = TestContext.Current.CancellationToken;
         var tree = temp.Combine("tree");
@@ -344,7 +344,7 @@ public sealed class MutationWorkersTests
         var first = await runLock.TryAcquireAsync(layout, sweep, cancellationToken);
         var second = await runLock.TryAcquireAsync(layout, MutationWorkers.SweepLock(HostId.Local, tree, Variant, RunId.New(), "check-mutations"), cancellationToken);
 
-        await using (first.Handle)
+        await using (HeldLock.Of(first))
         {
             Assert.NotNull(first.Handle);
             Assert.Null(second.Handle);
@@ -366,8 +366,8 @@ public sealed class MutationWorkersTests
         var worker = MutationWorkers.PathOf(temp.Combine("repo"), Variant, 1);
         var mine = RunId.New();
 
-        var claim = claims.Claim(worker, mine, force: false);
-        var other = claims.Claim(worker, RunId.New(), force: false);
+        var claim = claims.Claim(worker, mine, LockForce.Unoffered);
+        var other = claims.Claim(worker, RunId.New(), LockForce.Unoffered);
 
         Assert.True(claim.Taken);
         Assert.False(Directory.Exists(worker));
@@ -402,7 +402,7 @@ public sealed class MutationWorkersTests
         }
 
         WriteOwner(dead, int.MaxValue - 1, "a-process-that-has-gone");
-        claims.Claim(live, RunId.New(), force: false);
+        claims.Claim(live, RunId.New(), LockForce.Unoffered);
 
         var released = claims.ReleaseAbandoned(dead);
         var left = claims.ReleaseAbandoned(live);

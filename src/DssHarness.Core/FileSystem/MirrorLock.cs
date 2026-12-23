@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.Text;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -190,7 +190,7 @@ internal sealed class MirrorLock : IDisposable
             {
                 end = await Waits.ForAsync(token => blocking.Task.WaitAsync(token), watch, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 end = new WaitEnd<bool>(WaitEndKind.Cancelled, false, TimeSpan.Zero);
             }
@@ -204,7 +204,7 @@ internal sealed class MirrorLock : IDisposable
 
             return file;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex))
         {
             if (taken is null)
             {
@@ -270,26 +270,9 @@ internal sealed class MirrorLock : IDisposable
     /// </summary>
     private static bool Names(IHeldNative native, string locks, string path, SafeFileHandle file)
     {
-        byte[]? held;
-
-        try
-        {
-            held = native.IdentityOf(file, path);
-        }
-        catch (FileNotFoundException)
-        {
-            // No name holds what it is open on any more.
-            return false;
-        }
-
-        if (held is null)
-        {
-            return true;
-        }
-
         using var directory = HeldDirectory.Hold(native, Path.GetDirectoryName(locks)!, locks, make: false);
 
-        return directory.IdentityOf(Path.GetFileName(path)) is { } named && named.AsSpan().SequenceEqual(held);
+        return directory.StillHolds(Path.GetFileName(path), file) ?? true;
     }
 
     /// <summary>
@@ -315,7 +298,7 @@ internal sealed class MirrorLock : IDisposable
         {
             directory = HeldDirectory.Hold(native, Path.GetDirectoryName(locks)!, locks, make: false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // None made yet, or none that can be held: nothing to sweep now.
             return;
@@ -330,7 +313,7 @@ internal sealed class MirrorLock : IDisposable
                 {
                     SweepOne(native, directory, entry.Name, Path.Join(locks, entry.Name));
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     // Left for the next sweep, which finds it again.
                 }
@@ -338,8 +321,11 @@ internal sealed class MirrorLock : IDisposable
         }
     }
 
-    /// <summary>Whether <paramref name="name"/> is one a lock is given: a place's name as <see cref="HeldDirectory.KeyOf"/> makes it.</summary>
-    private static bool IsLockName(string name) => name.Length == SHA256.HashSizeInBytes * 2 && name.All(char.IsAsciiHexDigitUpper);
+    /// <summary>
+    /// Whether <paramref name="name"/> is one a lock is given: a place's name as <see cref="HeldDirectory.KeyOf"/> makes it, a
+    /// digest in capitals as its owner tells one (<see cref="FileContentHash.SpellsInCapitals"/>).
+    /// </summary>
+    private static bool IsLockName(string name) => FileContentHash.SpellsInCapitals(name);
 
     /// <summary>Removes the lock <paramref name="name"/> where it is held alone at once, and its place's directory is gone or it records none.</summary>
     private static void SweepOne(IHeldNative native, HeldDirectory directory, string name, string path)
@@ -358,7 +344,7 @@ internal sealed class MirrorLock : IDisposable
                 return;
             }
 
-            if (native.IdentityOf(file, path) is { } held && directory.IdentityOf(name) is { } named && named.AsSpan().SequenceEqual(held))
+            if (directory.StillHolds(name, file) is true)
             {
                 directory.DeleteFile(name);
             }
@@ -400,7 +386,7 @@ internal sealed class MirrorLock : IDisposable
         {
             native.Unlock(file, path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Let go by the close below, once the last copy of the handle is closed.
         }
@@ -425,7 +411,7 @@ internal sealed class MirrorLock : IDisposable
         {
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return false;
         }

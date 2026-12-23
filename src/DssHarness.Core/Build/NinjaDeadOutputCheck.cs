@@ -70,7 +70,7 @@ public sealed class NinjaDeadOutputCheck(IProcessRunner processRunner, IFileSyst
         ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
         ArgumentNullException.ThrowIfNull(programDirectories);
 
-        if (!_fileSystem.FileExists(Path.Combine(buildDirectory, NinjaDependencyCheck.ManifestFileName)))
+        if (!_fileSystem.IsFileOrUnlooked(Path.Combine(buildDirectory, NinjaDependencyCheck.ManifestFileName)))
         {
             return NinjaDeadOutputs.Unknown;
         }
@@ -105,9 +105,7 @@ public sealed class NinjaDeadOutputCheck(IProcessRunner processRunner, IFileSyst
         }
 
         return new NinjaDeadOutputs(
-            [.. result.StandardOutput
-                .Split('\n')
-                .Select(line => line.TrimEnd('\r'))
+            [.. LineSplitter.LinesOf(result.StandardOutput)
                 .Where(line => line.StartsWith(RemovePrefix, StringComparison.Ordinal) && line.Length > RemovePrefix.Length)
                 .Select(line => line[RemovePrefix.Length..])],
             Answered: true);

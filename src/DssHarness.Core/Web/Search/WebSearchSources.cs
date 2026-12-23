@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Web.Search;
 
@@ -34,7 +35,7 @@ public sealed class WebSearchSources
     /// <summary>The keys of <c>agentWebSearch</c>, each with what it is: what help lists.</summary>
     public static IReadOnlyList<KeyDescription> Keys { get; } =
     [
-        new("sources", $"each source by its name: its {string.Join(", ", WebSearchSource.OwnKeys.Select(key => key.Name))}, and its kind's own keys; a built-in's name changes it key by key, a new name adds a source"),
+        new("sources", $"each source by its name: its {ReportText.Listed([.. WebSearchSource.OwnKeys.Select(key => key.Name), "its kind's own keys"], "and")}; a built-in's name changes it key by key, a new name adds a source"),
         new("defaults", "names of sources or tags a reason step that says no search searches, those turned on; absent, the built-in ones"),
         new("maxPerStep", $"{MaxPerStepMeaning}, from 1 to {MostMaxPerStep.ToString("N0", CultureInfo.InvariantCulture)}; {DefaultMaxPerStep} where none is said"),
     ];
@@ -176,7 +177,7 @@ public sealed class WebSearchSources
         HarnessConfigValidator.RefuseGivenEmpty(declared?.Defaults, "agentWebSearch.defaults", "name sources or tags", "the built-in defaults", problems);
         // A source turned off is left out of the defaults, never refused there: turning one off is one key of its own.
         problems.AddRange(new WebSearchSources(all, defaults, maxPerStep, [])
-            .ListProblems(declared?.Defaults, "agentWebSearch.defaults", "agentWebSearch.defaults names", off: false));
+            .ListProblems(declared?.Defaults, Said.Of("agentWebSearch.defaults"), Said.Of("agentWebSearch.defaults names"), off: false));
 
         return new WebSearchSources(all, defaults, maxPerStep, problems);
     }
@@ -212,10 +213,10 @@ public sealed class WebSearchSources
     /// means something is.
     /// </summary>
     /// <param name="names">The list; <see langword="null"/> where it is not given.</param>
-    /// <param name="list">What the list is, as a problem begins: <c>the search of step 'research'</c>.</param>
-    /// <param name="naming">What names each name, as a problem begins: <c>step 'research' searches</c>.</param>
+    /// <param name="list">What the list is, as a problem begins: <c>the search of step 'research'</c> - made only where a problem says it.</param>
+    /// <param name="naming">What names each name, as a problem begins: <c>step 'research' searches</c> - made only where a problem says it.</param>
     /// <param name="off">Whether a name of nothing turned on is refused: a step's search, which would ask it; never the defaults.</param>
-    public IReadOnlyList<string> ListProblems(IReadOnlyList<string>? names, string list, string naming, bool off = true)
+    public IReadOnlyList<string> ListProblems(IReadOnlyList<string>? names, Said list, Said naming, bool off = true)
     {
         ArgumentNullException.ThrowIfNull(list);
         ArgumentNullException.ThrowIfNull(naming);
@@ -257,10 +258,11 @@ public sealed class WebSearchSources
     /// part of <see cref="ListProblems"/> a definition is held to where no configuration is given.
     /// </summary>
     /// <param name="names">The list.</param>
-    /// <param name="list">What the list is, as a problem begins.</param>
-    public static IReadOnlyList<string> TwiceProblems(IReadOnlyList<string> names, string list)
+    /// <param name="list">What the list is, as a problem begins - made only where a problem says it.</param>
+    public static IReadOnlyList<string> TwiceProblems(IReadOnlyList<string> names, Said list)
     {
         ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(list);
 
         return [.. names.GroupBy(name => name, StringComparer.Ordinal).Where(group => group.Count() > 1).Select(twice => $"{list} names '{twice.Key}' more than once")];
     }

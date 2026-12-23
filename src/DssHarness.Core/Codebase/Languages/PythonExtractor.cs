@@ -17,13 +17,33 @@ public sealed class PythonExtractor : ICodeGraphExtractor, IPythonModuleTops
     public string Language => "python";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 8;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".py", ".pyi", ".pyw");
 
     /// <inheritdoc/>
     public bool Outlines => false;
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeOutsideNaming> OutsideNamesOf(FileExtract extract, ILookup<int, string> imported)
+    {
+        ArgumentNullException.ThrowIfNull(extract);
+        var imports = new PythonOutsideImports(extract.Imports, imported);
+
+        foreach (var reference in extract.References.Where(reference => !reference.Probe))
+        {
+            if (imports.NameOf(reference) is { } name)
+            {
+                yield return new(name, reference.From, reference.Kind, reference.Line);
+            }
+        }
+
+        foreach (var call in extract.BuiltInCalls ?? [])
+        {
+            yield return new(call.Name, call.Node, CodeEdgeKinds.Calls, call.Line);
+        }
+    }
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = ["pyproject"];
@@ -44,7 +64,7 @@ public sealed class PythonExtractor : ICodeGraphExtractor, IPythonModuleTops
             new CodeGraphLimit("ambiguous-imports", "which module a bare import names where it may stand at two places or more: a file in a directory that is no package takes both its own directory's module - a script's, as Python run from there finds it - and the one above - a namespace package's - and a module under several roots of the layout is under each: each of them a candidate") { Signs = [CodeGraphLimit.CandidateImports] },
             ("monkey-patching", "monkey-patching and decorators that rewrite what they wrap, metaclass effects, and code generated at build time: not read"),
             ("plain-decorators", "whether a decorator written as a name alone or reached through an imported module keeps what it decorates for code that does not name it - a task (@shared_task), a signal's receiver (@receiver(saved)), a command (@click.command()), a registry of the repository's own (@register) - which is read as one that only changes or describes it; nor the classes a metaclass or an __init_subclass__ collects as they are declared"),
-            new CodeGraphLimit("bound-tests", "a test* name - or, in a class, one any run's python_functions names, listed for the classes built on it - bound to a value that says nothing of what it runs - an element, a conditional, an operator's result (test_x = cases[0]) - and one whose value's code another name holds - a name of an earlier target list (test_a = test_b = make()), one given a part of a value not taken apart (test_a, test_b = make()): marked dynamic, and the test may run any code of the projects its file is built with, so a change of any of them is in doubt for their tests") { Signs = [PythonReading.BoundTest] },
+            new CodeGraphLimit("bound-tests", "a test* name - or, in a class, one any run's python_functions names, listed for the classes built on it - bound to a value that says nothing of what it runs - an element, a conditional, an and or an or (test_x = cases[0]) - and one whose value's code another name holds - a name of an earlier target list (test_a = test_b = make()), one given a part of a value not taken apart (test_a, test_b = make()): marked dynamic, and what the test runs by it is reached by nothing; a name bound to what is never a callable - a literal, a list, a tuple, a set or a dict written out, a comparison's or another operator's result - is no test, for pytest collects callables alone") { Signs = [PythonReading.BoundTest] },
             new CodeGraphLimit("exec-eval", "exec and eval: code a string holds - marked dynamic, and not linked") { Signs = [PythonReading.ComputedCode] },
             new CodeGraphLimit("duck-typing", "a duck-typed receiver: a call on a parameter, a local or a value the file does not type is bound by its name alone, at candidates where several declarations share it - a member of an annotated parameter's type to each override of it; a call through a value a body binds - a parameter, a local given a function - is marked dynamic and not linked") { Signs = [CodeGraphLimit.Candidates, PythonReading.FunctionValue] },
             ("capital-functions", "a function written with a capital first letter: a call of its name is read as making a class of that name, never as calling the function"),
@@ -69,6 +89,19 @@ public sealed class PythonExtractor : ICodeGraphExtractor, IPythonModuleTops
     {
         Holds = "its tokens, read by position and never one string of the file: a name, a number, a punctuator and a string each by where it begins and ends, a string's value decoded from its pieces, an f-string's fields scanned as texts of their own where they stand",
     };
+
+    /// <inheritdoc/>
+    public bool NamesByPath => true;
+
+    /// <inheritdoc/>
+    public bool ImportsRun => true;
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Python(input.Text);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)

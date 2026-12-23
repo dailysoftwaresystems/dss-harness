@@ -7,6 +7,7 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -106,10 +107,21 @@ public static partial class HarnessConfigValidator
             return;
         }
 
-        var detail = string.Join(Environment.NewLine, problems.Select(problem => "  - " + problem));
-        throw new ConfigException(
-            $"'{path}' has {ReportText.Counted(problems.Count, "problem")}:{Environment.NewLine}{detail}");
+        throw new ConfigException($"'{path}' has {Listed(problems)}");
     }
+
+    /// <summary>
+    /// The problems of a file that could not be read, after the words that say so: one on the same line, and several each on
+    /// a line of its own, as every problem of a file that does read is said - never run together, for each is a sentence
+    /// that need not end as one.
+    /// </summary>
+    /// <param name="problems">The problems, in the order they were found; one at least.</param>
+    internal static string Said(IReadOnlyList<string> problems)
+        => problems is [var alone] ? $": {alone}" : $", for it has {Listed(problems)}";
+
+    /// <summary>How many problems there are, and each on a line of its own.</summary>
+    private static string Listed(IReadOnlyList<string> problems)
+        => $"{ReportText.Counted(problems.Count, "problem")}:{Environment.NewLine}{string.Join(Environment.NewLine, problems.Select(problem => "  - " + problem))}";
 
     private static void ValidateDefaults(HarnessConfig config, List<string> problems)
     {
@@ -337,8 +349,8 @@ public static partial class HarnessConfigValidator
         if (pendingValid
             && doneValid
             && string.Equals(
-                AnchorRegistryLocator.Normalize(anchors.PendingAnchorsPath),
-                AnchorRegistryLocator.Normalize(anchors.DoneAnchorsPath),
+                PathPatterns.Normalize(anchors.PendingAnchorsPath),
+                PathPatterns.Normalize(anchors.DoneAnchorsPath),
                 StringComparison.OrdinalIgnoreCase))
         {
             problems.Add(
@@ -359,6 +371,14 @@ public static partial class HarnessConfigValidator
         }
 
         RequireRelativePaths(anchors.CitationRoots, "anchors.citationRoots", problems);
+
+        foreach (var root in anchors.CitationRoots)
+        {
+            if (Repository.PathPatterns.Misspelling(root) is { } misspelled)
+            {
+                problems.Add($"anchors.citationRoots names '{root}', which {misspelled}");
+            }
+        }
 
         // A pass word is trimmed and matched, ignoring case, where no letter or digit runs into it from before and a run
         // id follows it: one empty or only whitespace would be no word at all, and the run ids a row names would each read
@@ -449,7 +469,7 @@ public static partial class HarnessConfigValidator
                 {
                     _ = MutationReport.Arguments([argument], "report.xml");
                 }
-                catch (HarnessException ex)
+                catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
                     problems.Add(ex.Message);
                 }
@@ -500,29 +520,34 @@ public static partial class HarnessConfigValidator
     /// </summary>
     private static void ValidateSecretItems(HarnessConfig config, List<string> problems)
     {
-        CheckItemNames(config.SshItems, "sshItems", problems);
-        CheckItemNames(config.WslDistros, "wslDistros", problems);
+        var sshItems = CheckItemNames(config.SshItems, "sshItems", problems);
+        var wslDistros = CheckItemNames(config.WslDistros, "wslDistros", problems);
 
         // An ssh host reached by a name with no directory behind it has nowhere to find its address,
-        // and would fail at connect time with a message about ssh rather than about this file.
-        foreach (var host in config.Hosts.Ssh.Keys.Where(host => DeclaredName.In(config.SshItems, host) is null))
+        // and would fail at connect time with a message about ssh rather than about this file. Each host is looked up
+        // among the names declared by its key, never by going through them.
+        foreach (var host in Work.Each(config.Hosts.Ssh.Keys).Where(host => !sshItems.Contains(host)))
         {
             problems.Add(
                 $"host ssh '{host}' has no entry in sshItems, so nothing declares where its "
                 + "address, user and key are kept");
         }
 
-        foreach (var distro in config.Hosts.Wsl.Keys.Where(distro => DeclaredName.In(config.WslDistros, distro) is null))
+        foreach (var distro in Work.Each(config.Hosts.Wsl.Keys).Where(distro => !wslDistros.Contains(distro)))
         {
             problems.Add($"host wsl '{distro}' has no entry in wslDistros");
         }
     }
 
-    private static void CheckItemNames(List<string> names, string setting, List<string> problems)
+    /// <summary>
+    /// Checks the names a list of connection data declares - each once, compared ignoring case, and each a name a host
+    /// may carry - and answers them as a set compared the same way, for each host to be looked up in by its key.
+    /// </summary>
+    private static HashSet<string> CheckItemNames(List<string> names, string setting, List<string> problems)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var name in names)
+        foreach (var name in Work.Each(names))
         {
             if (!seen.Add(name))
             {
@@ -531,6 +556,8 @@ public static partial class HarnessConfigValidator
 
             CheckHostName(name, setting, problems);
         }
+
+        return seen;
     }
 
     private static void ValidateTiming(HarnessConfig config, List<string> problems)
@@ -611,7 +638,9 @@ public static partial class HarnessConfigValidator
         // Left out, the key declares no workflow - the same as [] would, so one spelling of none is kept.
         RefuseGivenEmpty(config.Workflows, "workflows", "name a workflow", "no workflow", problems);
 
-        var declared = new List<string>();
+        // Each name declared first under its spelling with case ignored, looked up by that key, never by going through the
+        // names before it.
+        var declared = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var name in config.Workflows ?? [])
         {
@@ -623,10 +652,12 @@ public static partial class HarnessConfigValidator
 
             // Ignoring case, because two names that differ only by case are two workflow directories
             // on a file system that does not distinguish them: one of the two files could never be
-            // read, and which one depended on the machine.
-            if (declared.FirstOrDefault(earlier => string.Equals(earlier, name, StringComparison.OrdinalIgnoreCase)) is not { } other)
+            // read, and which one depended on the machine. One step of the check: each name is looked up once, by its key.
+            Work.Step();
+
+            if (!declared.TryGetValue(name, out var other))
             {
-                declared.Add(name);
+                declared.Add(name, name);
             }
             else if (string.Equals(other, name, StringComparison.Ordinal))
             {
@@ -717,6 +748,13 @@ public static partial class HarnessConfigValidator
         if (problems.Count == before && !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
         {
             problems.Add($"{setting} '{path}' must be a markdown (.md) file");
+        }
+
+        // Compared, handed to git and read as written once the configuration's reading has it (PathPatterns.Normalize):
+        // a spelling the file system reads past is refused with the one to write, as every configured path is.
+        if (problems.Count == before && Repository.PathPatterns.Misspelling(path) is { } misspelled)
+        {
+            problems.Add($"{setting} names '{path}', which {misspelled}");
         }
 
         return problems.Count == before;
@@ -810,6 +848,7 @@ public static partial class HarnessConfigValidator
             }
 
             ValidateBuildOutputs(config, project, problems);
+            ValidateSolutionName(config, project, problems);
             ValidateTest(config, project.Test, $"project '{project.Name}'", problems);
         }
     }
@@ -919,7 +958,34 @@ public static partial class HarnessConfigValidator
 
         problems.Add(
             $"{owner} names toolchain '{toolchain}', which declares platforms "
-            + $"{string.Join(", ", declared.Platforms)} and so does not exist on '{platform}'");
+            + $"{ReportText.Listed(declared.Platforms, "and")}, and so does not exist on '{platform}'");
+    }
+
+    /// <summary>
+    /// Refuses a .NET project whose file is a solution's only in another letter case, for each leg that builds it on a
+    /// system where MSBuild compares a path's letters exactly (<see cref="SolutionFile.Misread"/>): there it reads
+    /// the file as a project's and never builds it, and a test of it as the leg's build (<c>{buildProject}</c>) the same.
+    /// Refused here, naming the leg, for every leg and its operating system are known when the file is read, as a build
+    /// output's coverage is (<see cref="ValidateBuildOutputs"/>).
+    /// </summary>
+    /// <param name="config">The configuration, for its legs.</param>
+    /// <param name="project">The project.</param>
+    /// <param name="problems">Where a problem is added.</param>
+    private static void ValidateSolutionName(HarnessConfig config, ProjectConfig project, List<string> problems)
+    {
+        if (Build.BuildAdapters.Find(project.Type) is not Build.DotnetAdapter)
+        {
+            return;
+        }
+
+        // A leg's system that is none of those known is refused by its own check, and says nothing of how MSBuild compares.
+        foreach (var (leg, os) in LegsBuilding(config, project).Where(leg => PlatformNames.OperatingSystems.Contains(leg.Os, PlatformNames.Comparer)))
+        {
+            if (SolutionFile.Misread(project.Path, os, $"leg '{leg}' builds it") is { } misread)
+            {
+                problems.Add($"project '{project.Name}' path {misread}");
+            }
+        }
     }
 
     /// <summary>
@@ -941,7 +1007,7 @@ public static partial class HarnessConfigValidator
     /// <param name="config">The configuration, for its legs.</param>
     /// <param name="project">The project.</param>
     private static IEnumerable<string> OperatingSystemsBuilding(HarnessConfig config, ProjectConfig project)
-        => LegsBuilding(config, project).Select(leg => leg.Os).Distinct(StringComparer.OrdinalIgnoreCase);
+        => LegsBuilding(config, project).Select(leg => leg.Os).Distinct(PlatformNames.Comparer);
 
     /// <summary>
     /// Whether <paramref name="leg"/> builds <paramref name="project"/>, by its own name for it or
@@ -987,22 +1053,24 @@ public static partial class HarnessConfigValidator
 
             if (toolchain.DeveloperEnvironment is { } environmentName)
             {
+                var windowsAlone = toolchain.Platforms is [var only] && PlatformNames.Same(only, PlatformNames.Windows);
+
                 if (!config.DeveloperEnvironments.TryGetValue(environmentName, out var environment))
                 {
                     problems.Add(
                         $"toolchain '{name}' names developer environment '{environmentName}', which is not declared "
                         + "under developerEnvironments");
                 }
-                else if (string.Equals(environment.Kind, DeveloperEnvironmentKinds.VisualStudio, StringComparison.OrdinalIgnoreCase)
+                else if (DeveloperEnvironmentKinds.Is(environment.Kind, DeveloperEnvironmentKinds.VisualStudio)
                     && toolchain.Platforms.Count > 0
-                    && !(toolchain.Platforms is [var only] && string.Equals(only, PlatformNames.Windows, StringComparison.OrdinalIgnoreCase)))
+                    && !windowsAlone)
                 {
                     // Placed on a host of another system the leg would be turned away there, every
                     // time, for want of an environment that system never has. Platforms given empty
                     // are refused on their own account, above.
                     problems.Add(
                         $"toolchain '{name}' names developer environment '{environmentName}', which Visual Studio sets "
-                        + $"up on windows alone, and declares platforms {string.Join(", ", toolchain.Platforms)}; declare "
+                        + $"up on windows alone, and declares platforms {ReportText.Listed(toolchain.Platforms, "and")}; declare "
                         + "\"platforms\": [\"windows\"] for it");
                 }
             }
@@ -1015,20 +1083,17 @@ public static partial class HarnessConfigValidator
             // their own compilers, and its cacheVars are that build's properties.
             if (builtByCMake.Contains(name)
                 && !Build.CompilerValue.Named(toolchain.CacheVars, toolchain.Env)
-                && !toolchain.CacheVars.ContainsKey(ToolchainFileVariable)
+                && !toolchain.CacheVars.ContainsKey(Build.CMakeAdapter.ToolchainFile)
                 && toolchain.CompilerId.Count == 0)
             {
                 problems.Add(
                     $"toolchain '{name}', which CMake builds with, names no compiler: declare CC or CXX under "
-                    + $"its env, CMAKE_C_COMPILER, CMAKE_CXX_COMPILER or {ToolchainFileVariable} under its "
+                    + $"its env, CMAKE_C_COMPILER, CMAKE_CXX_COMPILER or {Build.CMakeAdapter.ToolchainFile} under its "
                     + "cacheVars, or the compilerId CMake must configure it with. Without one CMake takes "
                     + "whatever compiler it finds first, and the leg reports on a compiler nobody chose");
             }
         }
     }
-
-    /// <summary>The cache variable naming the CMake toolchain file, which names the compiler for CMake.</summary>
-    private const string ToolchainFileVariable = "CMAKE_TOOLCHAIN_FILE";
 
     /// <summary>
     /// The toolchains a CMake project builds with: each a CMake leg names or its project's
@@ -1062,7 +1127,7 @@ public static partial class HarnessConfigValidator
     {
         foreach (var (name, environment) in config.DeveloperEnvironments)
         {
-            if (!DeveloperEnvironmentKinds.All.Contains(environment.Kind, StringComparer.OrdinalIgnoreCase))
+            if (!DeveloperEnvironmentKinds.Known(environment.Kind))
             {
                 problems.Add(
                     $"developer environment '{name}' has kind '{environment.Kind}'; this build sets up "
@@ -1161,7 +1226,7 @@ public static partial class HarnessConfigValidator
                     {
                         _ = LegPathNames.Fill(part, KeepAwake.Names(0), $"{owner} keepAwake");
                     }
-                    catch (HarnessException ex)
+                    catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                     {
                         problems.Add(ex.Message);
                     }
@@ -1180,7 +1245,7 @@ public static partial class HarnessConfigValidator
             CheckProcessor(emulator.HostProcessor, $"{owner} hostProcessor", problems);
             CheckProcessor(emulator.Processor, $"{owner} processor", problems);
 
-            if (SameName(emulator.HostProcessor, emulator.Processor))
+            if (PlatformNames.Same(emulator.HostProcessor, emulator.Processor))
             {
                 problems.Add(
                     $"{owner} runs {emulator.Processor} programs on {emulator.HostProcessor} hosts, which needs no emulator");
@@ -1280,7 +1345,7 @@ public static partial class HarnessConfigValidator
     /// <param name="selectedWith">What selects it on the command line.</param>
     private static void CheckSelectableName(string name, string owner, List<string> problems, string selectedWith = "--legs")
     {
-        if (name.Length == 0 || name.Any(character => character == ',' || char.IsWhiteSpace(character)))
+        if (Legs.LegSelection.NameProblem(name) is not null)
         {
             problems.Add($"{owner} cannot be selected with {selectedWith}; use a name with no commas or spaces");
         }
@@ -1295,7 +1360,7 @@ public static partial class HarnessConfigValidator
     /// <param name="problems">Where a refusal is added.</param>
     private static bool RequirePlatformKey(string platform, string subject, List<string> problems)
     {
-        if (PlatformKeys.Contains(platform, StringComparer.OrdinalIgnoreCase))
+        if (PlatformKeys.Contains(platform, PlatformNames.Comparer))
         {
             return true;
         }
@@ -1306,15 +1371,15 @@ public static partial class HarnessConfigValidator
     }
 
     /// <summary>
-    /// Refuses a set-up the command line cannot name, an input its lines could not name in braces, a platform its lines
-    /// name that no host can be, a line that would run nothing or run with arguments missing, and a name in braces no
-    /// input of its fills in.
+    /// Refuses a set-up the command line cannot name, an input its commands could not name in braces, a platform its
+    /// commands name that no host can be, a command that names no program, a working directory given blank, and a name in
+    /// braces no input of its fills in.
     /// </summary>
     /// <remarks>
-    /// A line is read as it will run (<see cref="CommandLineText"/>), each argument filled in by the grammar every
-    /// configured string is (<see cref="LegPathNames.Fill"/>), so one refused here is never started in part. Whether its
-    /// program may run - a declared tool, or a path inside the repository - is asked of the values a run gives it, and
-    /// where it runs, since only there is the repository's root known.
+    /// Each command is read as it will run - its words, its working directory and its variables' values each filled in by
+    /// the grammar every configured string is (<see cref="LegPathNames.Fill"/>) - so one refused here is never started in
+    /// part. Whether its program may run - a declared tool, or a path inside the repository - is asked of the values a run
+    /// gives it, and where it runs, since only there is the repository's root known.
     /// </remarks>
     private static void ValidateSetUp(HarnessConfig config, List<string> problems)
     {
@@ -1340,25 +1405,38 @@ public static partial class HarnessConfigValidator
             {
                 var owner = $"setUp '{name}' {SetUpConfig.KeyOf(direction)}";
 
-                foreach (var (platform, line) in setUp.Line(direction).Values)
+                foreach (var (platform, sequence) in setUp.Line(direction).Values)
                 {
                     RequirePlatformKey(platform, $"{owner} has an entry for '{platform}'", problems);
 
-                    if (CommandLineText.Split(line, out var arguments) is { } problem)
+                    foreach (var command in sequence.Commands)
                     {
-                        problems.Add($"{owner} '{line}' {problem}");
-                        continue;
-                    }
+                        var said = $"{owner} {command}";
 
-                    foreach (var argument in arguments)
-                    {
-                        try
+                        // `required` guarantees the words are there, never that they name anything.
+                        if (IsBlankCommand(command.Command))
                         {
-                            _ = LegPathNames.Fill(argument, names, $"{owner} '{line}'");
+                            problems.Add($"{said} names no program: a command's first word is its program");
+                            continue;
                         }
-                        catch (HarnessException ex)
+
+                        if (command.WorkingDirectory is { } blank && string.IsNullOrWhiteSpace(blank))
                         {
-                            problems.Add(ex.Message);
+                            problems.Add($"{said} has a blank workingDirectory; leave it out to run where a set-up's commands run by default ('help setups')");
+                        }
+
+                        IEnumerable<string> directories = command.WorkingDirectory is { } directory ? [directory] : [];
+
+                        foreach (var written in command.Command.Concat(directories).Concat(command.Env.Values))
+                        {
+                            try
+                            {
+                                _ = LegPathNames.Fill(written, names, said);
+                            }
+                            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+                            {
+                                problems.Add(ex.Message);
+                            }
                         }
                     }
                 }
@@ -1502,7 +1580,7 @@ public static partial class HarnessConfigValidator
             {
                 problems.Add($"{owner} names wsl host '{wsl}', which is not declared under hosts.wsl");
             }
-            else if (!SameName(leg.Os, PlatformNames.Linux))
+            else if (!PlatformNames.Same(leg.Os, PlatformNames.Linux))
             {
                 problems.Add($"{owner} runs on {leg.Os} but names wsl host '{wsl}', which runs linux");
             }
@@ -1529,12 +1607,12 @@ public static partial class HarnessConfigValidator
 
         // An emulator runs programs for one processor, without changing the operating system, so
         // a leg it can never serve is a mistake in the file rather than something to measure.
-        if (!SameName(emulator.Processor, leg.Processor))
+        if (!PlatformNames.Same(emulator.Processor, leg.Processor))
         {
             problems.Add($"{owner} is for {leg.Processor}, but emulator '{emulatorName}' runs {emulator.Processor} programs");
         }
 
-        if (!SameName(emulator.HostOs, leg.Os))
+        if (!PlatformNames.Same(emulator.HostOs, leg.Os))
         {
             problems.Add($"{owner} runs on {leg.Os}, but emulator '{emulatorName}' runs on {emulator.HostOs} hosts");
         }
@@ -1635,7 +1713,7 @@ public static partial class HarnessConfigValidator
                 tool,
                 "processor",
                 tool.Processors ?? [],
-                name => PlatformNames.Processors.Contains(name, StringComparer.OrdinalIgnoreCase),
+                name => PlatformNames.Processors.Contains(name, PlatformNames.Comparer),
                 $"is not a processor; expected one of {string.Join(", ", PlatformNames.Processors)}",
                 problems);
 
@@ -1714,10 +1792,11 @@ public static partial class HarnessConfigValidator
                 problems.Add($"predefined runner '{name}' declares neither an action file nor phases");
             }
 
-            // The same rule the parser applies when it reads the file, so that a configuration
-            // 'legs' calls valid is one 'run' can act on. Applied here it is a problem listed with
-            // every other; left only to the parser it surfaced when a runner was finally invoked,
-            // which is exactly the late failure this file exists to prevent.
+            // The one place an action's spelling is checked: every action any reader reads comes from a
+            // configuration read through here (JsonConfigStore.Parse) - the tree's file, and a commit's
+            // written out - so the reader of an action (ActionPath.Resolve) takes it as spelled, and a
+            // configuration 'legs' calls valid is one 'run' can act on. Applied here it is a problem listed
+            // with every other, never the late failure of a runner finally invoked.
             if (hasAction && ActionPath.Problem(runner.Action) is { } actionProblem)
             {
                 problems.Add($"predefined runner '{name}' action {actionProblem}");
@@ -2129,6 +2208,16 @@ public static partial class HarnessConfigValidator
         RefuseGivenEmpty(test.Inputs, $"{owner} test.inputs", "name what the tests read", "every file git tracks", problems);
         RequireRelativePaths(test.Inputs ?? [], $"{owner} test.inputs", problems);
 
+        foreach (var input in (test.Inputs ?? []).Where(input => !Escapes(input) && GlobPattern.IsGlob(input)))
+        {
+            // Asked of the whole path and of its last name alone, which is what is matched against a directory's files; one of
+            // wildcards alone is matched as it always was, and held to what no list's pattern begins with.
+            if ((GlobPattern.IsChoice(input) ? GlobPattern.Problem(input) ?? GlobPattern.Read(Path.GetFileName(input)).Problem : GlobPattern.BeginsWithNot(input)) is { } problem)
+            {
+                problems.Add($"{owner} test.inputs names '{input}', which {problem}");
+            }
+        }
+
         (string Section, TestInvocation? Invocation)[] sections =
         [
             ("all", test.All),
@@ -2145,6 +2234,16 @@ public static partial class HarnessConfigValidator
             }
 
             var setting = $"{owner} test.{section}";
+
+            // One word, its program, which no shell splits: a runner holding a space names a program of that whole name,
+            // which no machine has, and what follows it was meant as its arguments.
+            if (invocation.Runner is { } runner && runner.Any(char.IsWhiteSpace))
+            {
+                problems.Add(
+                    $"{setting}.runner '{runner}' is more than one word, and names one program, by its name or its path: its arguments "
+                    + $"go under {setting}.args, each one string, and a program whose path holds a space is named by its name, found on "
+                    + "the PATH or in toolSearchDirectories");
+            }
 
             RequireAtLeastOne(invocation.Cores, $"{setting}.cores", problems);
             ValidateSetUpUses(config, invocation.SetUp, $"{setting}.setUp", problems);
@@ -2339,7 +2438,7 @@ public static partial class HarnessConfigValidator
 
             return null;
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return ex.Message;
         }
@@ -2382,7 +2481,7 @@ public static partial class HarnessConfigValidator
     /// </summary>
     private static void CheckOs(string value, string setting, List<string> problems)
     {
-        if (!PlatformNames.OperatingSystems.Contains(value, StringComparer.OrdinalIgnoreCase))
+        if (!PlatformNames.OperatingSystems.Contains(value, PlatformNames.Comparer))
         {
             problems.Add($"{setting} is '{value}'; expected one of {string.Join(", ", PlatformNames.OperatingSystems)}");
         }
@@ -2391,7 +2490,7 @@ public static partial class HarnessConfigValidator
     /// <summary>Rejects a processor the harness cannot measure a host as, for the reason <see cref="CheckOs"/> gives.</summary>
     private static void CheckProcessor(string value, string setting, List<string> problems)
     {
-        if (!PlatformNames.Processors.Contains(value, StringComparer.OrdinalIgnoreCase))
+        if (!PlatformNames.Processors.Contains(value, PlatformNames.Comparer))
         {
             problems.Add($"{setting} is '{value}'; expected one of {string.Join(", ", PlatformNames.Processors)}");
         }
@@ -2479,9 +2578,28 @@ public static partial class HarnessConfigValidator
                 // lists are held to, and the name a reader reports is the entry as written.
                 problems.Add($"{setting} names '{entry}', which {problem}");
             }
+            else if (GlobPattern.Read(Beneath(entry, directory)).Problem is { } beneath)
+            {
+                // Read again as the run reads it: from the directory, the name of it and a './' the entry begins with left out.
+                problems.Add($"{setting} names '{entry}', which {beneath}");
+            }
+            else if (GlobPattern.Read(Beneath(entry, directory).Replace("{{", "{", StringComparison.Ordinal).Replace("}}", "}", StringComparison.Ordinal)).Problem is { } filled)
+            {
+                // Read again as it is once its names are filled in, a doubled brace one: '{a,{b,c}}' would lose the brace that
+                // closes its first choice then.
+                problems.Add($"{setting} names '{entry}', which {filled} - a brace written twice is one here, as in every setting that takes a name in braces, so write each of two together twice");
+            }
         }
 
         CheckPlaceholders(entries, setting, problems);
+    }
+
+    /// <summary><paramref name="entry"/> as it stands beneath the directory <paramref name="directory"/> names, that name in braces left out where the entry begins with it.</summary>
+    private static string Beneath(string entry, string directory)
+    {
+        var normalized = PathPatterns.Normalize(entry);
+
+        return normalized.StartsWith($"{{{directory}}}/", StringComparison.Ordinal) ? PathPatterns.Normalize(normalized[(directory.Length + 2) ..]) : normalized;
     }
 
     /// <summary>
@@ -2517,7 +2635,11 @@ public static partial class HarnessConfigValidator
         }
     }
 
-    /// <summary>A tool's scopes as a refusal names them, or empty where it declares none.</summary>
+    /// <summary>
+    /// A tool's scopes as a refusal names them, or empty where it declares none: each axis with its values comma-separated,
+    /// the axes kept apart by "and" alone - never a list said by <see cref="ReportText.Listed"/>, whose commas would run one
+    /// axis's values into the next axis.
+    /// </summary>
     private static string Scope(ToolConfig tool)
         => string.Join(
             " and ",
@@ -2615,7 +2737,7 @@ public static partial class HarnessConfigValidator
             {
                 LegPathNames.RefuseUnknown(value, setting, PlaceholderPolicy.Refuse, extra, wslItems: wslItems);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 // Collected rather than thrown, so one read of the configuration reports every
                 // problem it has rather than the first.

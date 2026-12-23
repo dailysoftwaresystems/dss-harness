@@ -34,36 +34,18 @@ public sealed class CodeFileSetTests
         static (string Id, string Said) Named(CodeFileSet set) => (set.Id, set.Said);
     }
 
-    /// <summary>A set's id says all the set does, so one no view holds any more is told by it.</summary>
-    [Theory]
-    [InlineData("data/**", false, null)]
-    [InlineData("data/**", false, "data/a.json,data/old/**")]
-    [InlineData("App.Texts.*", true, null)]
-    [InlineData("/texts//a.json", true, null)]
-    public void ASet_IsToldByItsId(string pattern, bool embedded, string? except)
-    {
-        var set = CodeFileSet.Of(new CodeFileSet(pattern) { Embedded = embedded, Except = except?.Split(',') }.Id);
-
-        Assert.Equal((pattern, embedded), (set.Pattern, set.Embedded));
-        Assert.Equal(except, set.Except is null ? null : string.Join(',', set.Except));
-    }
-
     /// <summary>
-    /// A set of several patterns, which begin in one directory, writes each of them and each it leaves out once in its id,
-    /// and is told back whole by it; a file is in it by any of its patterns, but what it leaves out, and those that may be
+    /// A set of several patterns, which begin in one directory, writes each of them and each it leaves out once in its
+    /// id; a file is in it by any of its patterns, but what it leaves out, and those that may be
     /// in it are found by the names its patterns end with, else below their directory, once. A pattern that begins in
     /// another directory is no set with the first: the join makes one set for each directory an item's globs begin in.
     /// </summary>
     [Fact]
-    public void ASetOfSeveralPatterns_IsToldByItsId_AndHoldsWhatAnyOfThemMatches()
+    public void ASetOfSeveralPatterns_SaysEachInItsId_AndHoldsWhatAnyOfThemMatches()
     {
         var set = new CodeFileSet("data/a*") { Also = ["data/b*", "data/**/e.txt"], Except = ["data/b2.txt", "data/old/**"] };
-        var told = CodeFileSet.Of(set.Id);
 
         Assert.Equal(("files:data/a*///data/b*///data/**/e.txt//data/b2.txt//data/old/**", "data/a*, data/b*, data/**/e.txt except data/b2.txt, data/old/**"), (set.Id, set.Said));
-        Assert.Equal(set.Pattern, told.Pattern);
-        Assert.Equal(set.Also, told.Also);
-        Assert.Equal(set.Except, told.Except);
         Assert.Null(set.Problem());
 
         var index = new CodeFileSets([set]);
@@ -190,6 +172,26 @@ public sealed class CodeFileSetTests
         Assert.Equal(["**/*.tmp", "n/n/**/x/*"], below);
         Assert.True(allocated < 256 * 1024, $"what may leave out a file of a directory 2,000 names deep allocated {allocated} bytes");
     }
+
+    /// <summary>
+    /// A path asked of sets whose runs of names stand one inside the next - <c>**/a/**</c>, <c>**/a/a/**</c> and on, as many as
+    /// the path has names, each a run the path holds at nearly every place - is asked in steps linear in its names and the runs
+    /// together, and held by every one of them: each run told once, where it stands last before the file's own name. Red where
+    /// each place tells every run that ends there, the names times the runs.
+    /// </summary>
+    [Fact]
+    public void APathThatHoldsRunsOneInsideTheNext_IsAskedInStepsLinearInItsNamesAndTheRuns()
+        => LinearWork.Holds(
+            size =>
+            {
+                CodeFileSet[] sets = [.. Enumerable.Range(1, size).Select(count => new CodeFileSet($"**/{string.Join('/', Enumerable.Repeat("a", count))}/**"))];
+                var index = new CodeFileSets(sets);
+                var path = string.Join('/', Enumerable.Repeat("a", size)) + "/f.x";
+                List<string> holding = [.. sets.Select(set => set.Id).Order(StringComparer.Ordinal)];
+
+                return () => Assert.Equal(holding, index.Holding(path, names: null));
+            },
+            10);
 
     /// <summary>
     /// What may leave a file out of a directory, or of one below it, is what begins there, and each glob that begins above:

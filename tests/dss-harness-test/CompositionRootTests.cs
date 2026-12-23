@@ -113,7 +113,7 @@ public sealed class CompositionRootTests
             () => (provider.GetRequiredService<IProcessRunner>(), provider.GetRequiredService<IProcessTable>()),
             TestContext.Current.CancellationToken);
 
-        var (runner, table) = await resolved.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var (runner, table) = await resolved.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.IsType<ProcessRunner>(runner);
         Assert.NotNull(table);

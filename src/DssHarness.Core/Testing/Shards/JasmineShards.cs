@@ -7,6 +7,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -63,6 +64,8 @@ public sealed class JasmineShards : ITestShardStrategy
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set("--filter --filter-path --helper --require --random --seed --config --reporter --parallel"),
         Flags = RunnerOptions.Set("--no-color --color --list-not-applicable --fail-fast --verbose"),
     };
@@ -98,22 +101,12 @@ public sealed class JasmineShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jasmine];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("jasmine reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Jasmine's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsNode(program, "jasmine");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -141,7 +134,7 @@ public sealed class JasmineShards : ITestShardStrategy
 
         var start = StartOf(tests, tests.Command)!;
         var config = Options.Read(start.Own).Values(Config).LastOrDefault();
-        var environment = new Dictionary<string, string>(tests.Command.Environment, StringComparer.OrdinalIgnoreCase);
+        var environment = new EnvironmentVariables(tests.Command.Environment);
 
         if (config is not null)
         {
@@ -185,8 +178,7 @@ public sealed class JasmineShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        // A full name may hold a dot, which the JUnit reader takes for a class's end: the whole is the name.
-        return [test.Full];
+        return [test.Joined];
     }
 
     /// <inheritdoc/>
@@ -223,7 +215,7 @@ public sealed class JasmineShards : ITestShardStrategy
                 }
             });
         }
-        catch (Exception ex) when (ex is XmlException or LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException or LinkOnTheWayException or NotSupportedException)
         {
             return null;
         }
@@ -283,7 +275,7 @@ public sealed class JasmineShards : ITestShardStrategy
         var words = Options.Read(start.Own);
         var report = Path.Combine(run.Results, ReportName);
         var reporter = ShardReporters.Write(tests.Files, run, ShardReporters.Jasmine, ReporterFile);
-        var environment = new Dictionary<string, string>(run.Command.Environment, StringComparer.OrdinalIgnoreCase)
+        var environment = new EnvironmentVariables(run.Command.Environment)
         {
             [ShardReporters.ReportVariable] = report,
         };

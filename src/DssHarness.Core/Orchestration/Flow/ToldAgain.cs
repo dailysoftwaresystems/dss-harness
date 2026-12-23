@@ -42,7 +42,7 @@ internal static class ToldAgain
         // Nothing is read of one that went through, which began to record it, nor of any before it.
         var cutOff = new Dictionary<string, (IReadOnlyDictionary<string, string?> Wrote, IReadOnlyDictionary<string, FlowOwnPath> Told)>(StringComparer.Ordinal);
 
-        foreach (var fold in Enumerable.Reverse(ledger?.Folds ?? []).Where(fold => fold.Agent == agent))
+        foreach (var fold in ledger?.NewestFoldsOfAgent(agent) ?? [])
         {
             if (fold.State == FlowFoldEntry.Applied || WroteUnshared(store, layout, fold.Id) is not { } wrote)
             {
@@ -58,12 +58,11 @@ internal static class ToldAgain
         }
 
         var held = (Read(told)?.Paths ?? []).Where(path => path.InMain == true).ToList();
-        var newest = Newest(ledger!, agent, held.Select(path => path.Path).ToHashSet(StringComparer.Ordinal));
         var again = new List<FlowToldAgain>();
 
         foreach (var path in held)
         {
-            if (newest.TryGetValue(path.Path, out var id)
+            if (Newest(ledger!, agent, path.Path) is { } id
                 && cutOff.TryGetValue(id, out var fold)
                 && fold.Wrote.TryGetValue(path.Path, out var wrote)
                 && wrote == path.After?.Content
@@ -78,44 +77,13 @@ internal static class ToldAgain
     }
 
     /// <summary>
-    /// The newest fold that may have changed each of <paramref name="paths"/> in the main tree: none where something else
-    /// may have since, or took what <paramref name="agent"/> changed there.
+    /// The newest fold that may have changed <paramref name="path"/> in the main tree: null where something else may have
+    /// since, or took what <paramref name="agent"/> changed there.
     /// </summary>
-    private static Dictionary<string, string> Newest(FlowFoldLedgerFile ledger, string agent, HashSet<string> paths)
-    {
-        var newest = new Dictionary<string, string>(StringComparer.Ordinal);
-        var places = new Dictionary<string, int>(StringComparer.Ordinal);
-
-        foreach (var fold in ledger.Folds)
-        {
-            places.Add(fold.Id, places.Count);
-
-            foreach (var path in fold.Paths.Where(path => paths.Contains(path.Path) && MayHaveChanged(fold, path)))
-            {
-                newest[path.Path] = fold.Id;
-            }
-        }
-
-        foreach (var move in ledger.Moves.Where(move => move.After is not null && (move.Instance is null || move.Agent == agent)))
-        {
-            foreach (var path in move.Paths)
-            {
-                if (newest.TryGetValue(path, out var fold) && places[move.After!] >= places[fold])
-                {
-                    newest.Remove(path);
-                }
-            }
-        }
-
-        return newest;
-    }
-
-    /// <summary>
-    /// Whether <paramref name="fold"/> may have changed <paramref name="path"/> in the main tree: it did, or only the tree
-    /// tells whether it did, before it is settled or after.
-    /// </summary>
-    private static bool MayHaveChanged(FlowFoldEntry fold, FlowFoldPath path)
-        => fold.Unsettled ? fold.WrittenUnrecorded : fold.ReadFromTree == true || path.Changed == true;
+    private static string? Newest(FlowFoldLedgerFile ledger, string agent, string path)
+        => ledger.NewestFoldThatChanged(path)?.Id is { } fold && !(ledger.NewestFoldMovedAfter(path, agent) is { } after && !FlowFoldEntry.IsBefore(after, fold))
+            ? fold
+            : null;
 
     /// <summary>
     /// What the write of the fold <paramref name="id"/> left at each path it wrote; null where it began to record what
@@ -138,7 +106,7 @@ internal static class ToldAgain
         {
             return read();
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return null;
         }
@@ -173,7 +141,7 @@ internal sealed class FoldWrites(OrchestrationStore store, OrchestratorLayout la
         {
             Log().Write(FlowFoldWrite.LineOf(new FlowFoldWrite(path, digest)));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             _failed = true;
         }

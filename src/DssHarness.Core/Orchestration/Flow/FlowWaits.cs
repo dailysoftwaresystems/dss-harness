@@ -14,6 +14,13 @@ public static class FlowWaits
     /// <summary>The run to be quiet: an <c>alone</c> step running, or one waiting for nothing else to run.</summary>
     public const string Quiet = "the run to be quiet";
 
+    /// <summary>
+    /// Admission's first look: a ready step put in its queue - or in another, or among those asked one by one - since the
+    /// last admission walk, which no walk has weighed there yet. A record made before the next walk says this of it, never
+    /// a word of its queue that no walk said of it; the next walk's record says what that walk found.
+    /// </summary>
+    public const string NotWeighed = "not yet weighed";
+
     /// <summary>Room among the reasoning agents the run lets run at once.</summary>
     public const string ReasoningAgents = "reasoning agents";
 
@@ -38,27 +45,39 @@ public static class FlowWaits
     /// </summary>
     public const string IssueWork = "an issue's triage or fix to end";
 
-    /// <summary>An advice of the step's own question that was ended, and whose runner has not ended yet.</summary>
+    /// <summary>
+    /// Every issue met that was there before the run to be decided, by its triage or by a person, and its fix to end: what a
+    /// step that takes the run's issues starts after.
+    /// </summary>
+    public const string IssuesDecided = "each older issue to be decided, and its fix to end";
+
+    /// <summary>An advice of the step's own question that was ended, or that weighs a person's words to change its answer, until the loop has read its end (<c>Advising.Ended</c>), or let go of it at the drain's bound.</summary>
     public const string Advice = "an advice to end";
 
     /// <summary>A redirect not yet made, which will reset the step.</summary>
     public const string Redirect = "a redirect";
 
-    /// <summary>A plan update under way, planned by <paramref name="planner"/>: nothing starts outside the scope it is planned in until its plan stands.</summary>
-    /// <param name="planner">The id of the step instance that plans the update.</param>
+    /// <summary>
+    /// A plan update under way, planned by <paramref name="planner"/>: nothing starts outside what its hold covers - the scope
+    /// it is planned in and every other iteration of the loop that scope is one of - until its plan stands; and, inside an
+    /// iteration whose loop's bound question was withdrawn for it, nothing after the deciding step starts until that step
+    /// has decided anew.
+    /// </summary>
+    /// <param name="planner">The spelling of the step instance that plans the update, as every line a person reads names it.</param>
     public static string Hold(string planner) => $"hold {planner}";
 
-    /// <summary>The step whose work the planning of an update goes on with, in flight: the planning starts once it has ended.</summary>
-    /// <param name="inFlight">The id of the step instance in flight.</param>
-    public static string Resumes(string inFlight) => $"resumes {inFlight}";
+    /// <summary>The step whose work the planning of an update goes on with, in flight or still to run: the planning starts once it has ended.</summary>
+    /// <param name="first">The spelling of that step's instance, as every line a person reads names it.</param>
+    public static string Resumes(string first) => $"resumes {first}";
 
     /// <summary>The run bringing the step's instance to rest for a plan update: nothing starts in it.</summary>
     /// <param name="update">The update's id.</param>
     public static string EndedForUpdate(string update) => $"ended for update {update}";
 
     /// <summary>
-    /// The answer to the question a loop that decides at a step of its own asked there, at its bound: nothing of the
-    /// iteration starts until it says whether the loop goes on or ends.
+    /// The answer to a question another asked: a loop's that decides at a step of its own, at its bound, where nothing of the
+    /// iteration starts until it says whether the loop goes on or ends; or one of a person's disagreement with a work item,
+    /// which the run's end waits for.
     /// </summary>
     /// <param name="question">The question's id.</param>
     public static string Answer(string question) => $"{AnswerTo}{question}";
@@ -69,7 +88,7 @@ public static class FlowWaits
     /// (<see cref="FlowIssueHold"/>).
     /// </summary>
     /// <param name="title">The issue's title.</param>
-    /// <param name="fixer">The id of what fixes it: the recovery's visit, or the triage that sent it while that visit waits to be made.</param>
+    /// <param name="fixer">The spelling of what fixes it, as every line a person reads names it: the recovery's visit, or the triage that sent it while that visit waits to be made.</param>
     /// <param name="paths">The paths the issue holds that the item owns; none where it holds none of them.</param>
     /// <param name="needed">Whether the item names the issue among those whose fix it needs.</param>
     public static string Fix(string title, string fixer, IReadOnlyList<string> paths, bool needed = false)
@@ -97,18 +116,21 @@ public static class FlowWaits
     /// <summary>The machine a step's legs run on, the room its builds need: every leg of the step still to run waits for it.</summary>
     public const string MachineRoom = "the machine's room";
 
+    /// <summary>Another run, which holds the tree or the build directory a step's legs work in: every leg of the step still to run waits for it to let go.</summary>
+    public const string AnotherRun = "another run in its tree";
+
     /// <summary>
     /// Whether <paramref name="wait"/> is a wait for room - a claim, the run to be quiet, a counter of the run's limits,
-    /// or the machine its legs run on holding them in its queue, for its memory or for its room - which only the run's
-    /// or the machine's own pace ends, and whose length no step's time says.
+    /// admission's first look (<see cref="NotWeighed"/>), or the machine its legs run on holding them in its queue, for its
+    /// memory or for its room, or another run holding what they work in - which only the run's or the machine's own pace ends, and whose length no step's time says.
     /// </summary>
     /// <param name="wait">One word of a record's <c>waitsOn</c>.</param>
     public static bool ForRoom(string wait)
-        => wait is Claim or Quiet or ReasoningAgents or ParallelProcesses or OpenAgents or MachineQueue or MachineMemory or MachineRoom;
+        => wait is Claim or Quiet or NotWeighed or ReasoningAgents or ParallelProcesses or OpenAgents or MachineQueue or MachineMemory or MachineRoom or AnotherRun;
 
     /// <summary>
     /// Whether <paramref name="wait"/> is a wait on a person: a question's own id, which the step that asked it waits on,
-    /// or the answer to one a loop's bound asked (<see cref="Answer"/>) - a wait a person ends, whether or not an engine
+    /// or the answer to one another asked (<see cref="Answer"/>) - a wait a person ends, whether or not an engine
     /// runs while it is open.
     /// </summary>
     /// <param name="wait">One word of a record's <c>waitsOn</c>.</param>

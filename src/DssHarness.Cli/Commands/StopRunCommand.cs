@@ -27,7 +27,8 @@ internal static class StopRunCommand
     {
         var command = new Command(
             Name,
-            $"Stop a build, test, run or check-mutations run from another terminal: asked of its dispatcher, which stops every leg where it stands as an interrupt does and writes its ledger, and waited for while it lives, said every five minutes. --now ends the dispatcher's process where it stands.");
+            "Stop a build, test, run or check-mutations run from another terminal: asked of its dispatcher, which stops every leg where it stands as an interrupt does and writes its ledger, and waited for while it lives, said every five minutes. --now ends the dispatcher's process where it stands. What a run is doing, or what it came to, "
+                + $"is read with '{RunStateService.CommandName}'.");
 
         command.Arguments.Add(RunArgument);
         command.Options.Add(NowOption);

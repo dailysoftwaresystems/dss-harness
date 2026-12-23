@@ -211,7 +211,7 @@ public sealed class CodeText : IDisposable
                     {
                         if (starts.Count == int.MaxValue)
                         {
-                            throw TextPages.NotText($"'{path}' holds more lines than the graph numbers", binary: false, TooManyLines);
+                            throw TextPages.NotText(path, "holds more lines than the graph numbers", binary: false, TooManyLines);
                         }
 
                         starts.Add(position + 1);
@@ -314,6 +314,7 @@ public sealed class CodeText : IDisposable
     /// <summary>The characters from <paramref name="start"/> to the one before <paramref name="end"/>, as a string.</summary>
     /// <param name="start">Where they begin.</param>
     /// <param name="end">Where they end: past the last.</param>
+    /// <exception cref="InvalidOperationException">They are more than any string holds, whatever memory there is.</exception>
     public string Slice(long start, long end)
     {
         Check(start, end);
@@ -323,7 +324,13 @@ public sealed class CodeText : IDisposable
             return whole[(int)start..(int)end];
         }
 
-        return end == start ? string.Empty : string.Create(checked((int)(end - start)), (Text: this, Start: start), static (into, state) => state.Text.CopyTo(state.Start, into));
+        // A fact of .NET's, no lack of memory: said as what it is, of the file it is met in.
+        if (end - start > Processes.ProcessRunner.LongestLine)
+        {
+            throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture, $"{end - start:N0} of its characters are read as one string, past the {Processes.ProcessRunner.LongestLine:N0} the longest string .NET makes holds"));
+        }
+
+        return end == start ? string.Empty : string.Create((int)(end - start), (Text: this, Start: start), static (into, state) => state.Text.CopyTo(state.Start, into));
     }
 
     /// <summary>The characters from <paramref name="start"/> on, as many as <paramref name="into"/> holds, copied into it.</summary>
@@ -1172,12 +1179,17 @@ public sealed class CodeLineIndex
 }
 
 /// <summary>
-/// Where a text's lines begin, in order, held in segments of a fixed size: as many as a line's number counts, never one
-/// array of them all, nor one copied whole as it grows.
+/// Where a text's lines begin, in order, held in segments of at most one size: as many as a line's number counts, never one
+/// array of them all. The first grows as its lines come, to that size, so a text of few lines holds few: a graph's sync holds
+/// the text of every file it binds.
 /// </summary>
 internal sealed class LineStarts : IReadOnlyList<long>
 {
     private const int SegmentLength = 64 * 1024;
+
+    /// <summary>How many the first segment holds as it is made.</summary>
+    private const int FirstLength = 16;
+
     private readonly List<long[]> _segments = [];
 
     /// <summary>Starts holding a text's first line, at 0, or none where <paramref name="empty"/>.</summary>
@@ -1211,12 +1223,20 @@ internal sealed class LineStarts : IReadOnlyList<long>
     /// <summary>Adds a line beginning at <paramref name="start"/>, after every other.</summary>
     public void Add(long start)
     {
-        if (Count == _segments.Count * SegmentLength)
+        var (segment, at) = Math.DivRem(Count, SegmentLength);
+
+        if (segment == _segments.Count)
         {
-            _segments.Add(new long[SegmentLength]);
+            _segments.Add(new long[segment == 0 ? FirstLength : SegmentLength]);
+        }
+        else if (at == _segments[segment].Length)
+        {
+            var grown = _segments[segment];
+            Array.Resize(ref grown, Math.Min(2 * at, SegmentLength));
+            _segments[segment] = grown;
         }
 
-        _segments[Count / SegmentLength][Count % SegmentLength] = start;
+        _segments[segment][at] = start;
         Count++;
     }
 

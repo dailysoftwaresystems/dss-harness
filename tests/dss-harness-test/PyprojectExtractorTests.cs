@@ -217,7 +217,7 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         foreach (var (path, text) in unread)
         {
             var mark = Assert.Single(Read(path, text).Dynamic);
-            Assert.Equal((2, PyprojectExtractor.UnreadNaming, true), (mark.Line, mark.Kind, mark.ProjectWide));
+            Assert.Equal((2, PyprojectExtractor.UnreadNaming), (mark.Line, mark.Kind));
         }
 
         Assert.Empty(Read("pytest.ini", "[pytest]\npython_files = suites/*/check_*.py\npython_functions = 'check'\n").Dynamic);
@@ -232,19 +232,18 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
     /// <summary>
     /// A testpaths entry outside the configuration's directory - one whose <c>..</c> climbs above it, or one written from a
-    /// disk's root - is marked a doubt of the tests below the folder it names, by its path from the tree's root, for pytest
-    /// collects tests there that run with what the file loads: one that climbs out of the tree keeps its <c>..</c>, one from a
-    /// disk's root is as written, each a mark of its own; an entry inside it, a pattern's among them, is marked nothing.
+    /// disk's root - is marked, as written, for pytest collects tests
+    /// there that run with what the file loads: each a mark of its own; an entry inside it, a pattern's among them, is marked nothing.
     /// </summary>
     [Fact]
-    public void ATestpathsEntryOutsideTheDirectory_IsMarkedProjectWide()
+    public void ATestpathsEntryOutsideTheDirectory_IsMarkedAsWritten()
     {
         (string Path, string Text, (int Line, string Folder)[] Marks)[] read =
         [
-            ("ci/pytest.ini", "[pytest]\ntestpaths = tests ../suites ../../out\n", [(2, "suites"), (2, "../out")]),
+            ("ci/pytest.ini", "[pytest]\ntestpaths = tests ../suites ../../out\n", [(2, "../suites"), (2, "../../out")]),
             ("tox.ini", "[pytest]\ntestpaths =\n    tests\n    /srv/suites\n", [(2, "/srv/suites")]),
             ("pytest.toml", "[pytest]\ntestpaths = [\"tests\", \"C:/suites\"]\n", [(2, "C:/suites")]),
-            ("services/api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\", \"../../integration/api\"]\n", [(5, "integration/api")]),
+            ("services/api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\", \"../../integration/api\"]\n", [(5, "../../integration/api")]),
             ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests/*/unit\", \"a/../b\", \".\"]\n", []),
         ];
 
@@ -252,8 +251,8 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         {
             var marks = Read(path, text).Dynamic;
 
-            Assert.Equal(expected, marks.Select(mark => (mark.Line, mark.Folder!)));
-            Assert.All(marks, mark => Assert.Equal((PyprojectExtractor.Outside, true), (mark.Kind, mark.ProjectWide)));
+            Assert.Equal(expected.Select(one => (one.Line, $"the testpaths entry {one.Folder}, outside the configuration's directory, whose tests run with what it loads")), marks.Select(mark => (mark.Line, mark.Why)));
+            Assert.All(marks, mark => Assert.Equal(PyprojectExtractor.Outside, mark.Kind));
         }
     }
 
@@ -596,17 +595,16 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
     /// <summary>
     /// Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a
-    /// bracket's; one that hides the rest of the file - pytest's options among it, which may load any file of the project - is a
-    /// doubt of every change below the file's projects, in a pytest.toml as in a pyproject.toml.
+    /// bracket's, in a pytest.toml as in a pyproject.toml.
     /// </summary>
     [Fact]
     public void AValueThatNeverCloses_IsMarkedAsNotRead()
     {
         foreach (var path in new[] { "pyproject.toml", "pytest.toml" })
         {
-            foreach (var (text, wide) in new[] { ("a = \"b\n", false), ("a = \"\"\"b\n", true), ("a = [\n", true) })
+            foreach (var text in new[] { "a = \"b\n", "a = \"\"\"b\n", "a = [\n" })
             {
-                Assert.Equal([(1, PytestConfiguration.Unclosed, true, wide)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide)));
+                Assert.Equal([(1, PytestConfiguration.Unclosed, true)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread)));
             }
         }
     }

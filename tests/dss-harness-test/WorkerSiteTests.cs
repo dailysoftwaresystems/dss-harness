@@ -1,6 +1,7 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -108,8 +109,9 @@ public sealed class WorkerSiteTests
 
     /// <summary>
     /// A site the worker's own builds turned into a link, or put a linked directory on the way to, is neither read nor
-    /// written - each refused naming the link - and what the link leads to, a file of the user's, is left as it was: the
-    /// worker is a place its builds and runs write, and the tool reads and writes it outside every isolation.
+    /// written - each refused naming the link, as the leg failing (20) that the one owner of a failure in a leg's place
+    /// makes it, the link its cause - and what the link leads to, a file of the user's, is left as it was: the worker is a
+    /// place its builds and runs write, and the tool reads and writes it outside every isolation.
     /// </summary>
     [Fact]
     public async Task ASiteReachedThroughALink_IsNeitherReadNorWritten_AndWhatTheLinkLeadsToIsUntouched()
@@ -128,15 +130,64 @@ public sealed class WorkerSiteTests
         }
 
         var stamp = new DateTime(2031, 5, 4, 3, 2, 1, DateTimeKind.Utc);
-        var read = Assert.Throws<LinkOnTheWayException>(() => site.Read(worker.Path, linked));
-        var readThrough = Assert.Throws<LinkOnTheWayException>(() => site.Read(worker.Path, through));
-        var written = await Assert.ThrowsAsync<LinkOnTheWayException>(() => site.WriteAsync(worker.Path, through, "planted\n"u8.ToArray(), stamp, TestContext.Current.CancellationToken));
+        var read = Assert.Throws<HarnessException>(() => site.Read(worker.Path, linked));
+        var readThrough = Assert.Throws<HarnessException>(() => site.Read(worker.Path, through));
+        var written = await Assert.ThrowsAsync<HarnessException>(() => site.WriteAsync(worker.Path, through, "planted\n"u8.ToArray(), stamp, TestContext.Current.CancellationToken));
 
-        Assert.Equal($"'{linked}' is reached through the link '{linked}', which the tool never follows in a place an isolated process writes", read.Message);
-        Assert.Equal($"'{through}' is reached through the link '{worker.Combine("lib")}', which the tool never follows in a place an isolated process writes", readThrough.Message);
-        Assert.Equal(readThrough.Message, written.Message);
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"'{linked}' is reached through the link '{linked}', which the tool never follows in a place an isolated process writes."),
+            (read.ExitCode, read.Message));
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"'{through}' is reached through the link '{worker.Combine("lib")}', which the tool never follows in a place an isolated process writes."),
+            (readThrough.ExitCode, readThrough.Message));
+        Assert.Equal((readThrough.ExitCode, readThrough.Message), (written.ExitCode, written.Message));
+        Assert.All(new[] { read, readThrough, written }, refused => Assert.IsType<LinkOnTheWayException>(refused.InnerException));
         Assert.Equal("the user's\n", File.ReadAllText(users));
         Assert.NotEqual(stamp, File.GetLastWriteTimeUtc(users));
+    }
+
+    /// <summary>
+    /// A site the disk will not give or take - another process holds it, this user may not open it - is a file failure the
+    /// harness met in the worker's copy (16), in the failure's own words and the failure its cause: never the leg failing
+    /// (20), which a link alone is. Red where a site's failure is said in any code but the one its one owner gives it.
+    /// </summary>
+    /// <param name="denied">Whether this user may not open it, rather than another process holding it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASiteTheDiskWillNotGiveOrTake_IsAFileFailureTheHarnessMet_InItsOwnWords(bool denied)
+    {
+        using var worker = new TempDirectory();
+        var path = worker.WriteFile(Path.Combine("src", "fixture.cpp"), "int f();\n");
+        var site = new WorkerSite(new Refusing(new HarnessFactory().FileSystem, denied), new JumpingClock());
+        var stamp = new DateTime(2031, 5, 4, 3, 2, 1, DateTimeKind.Utc);
+
+        var read = Assert.Throws<HarnessException>(() => site.Read(worker.Path, path));
+        var written = await Assert.ThrowsAsync<HarnessException>(() => site.WriteAsync(worker.Path, path, "planted\n"u8.ToArray(), stamp, TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.FileFailed, "The disk would not give or take 'fixture.cpp'."), (read.ExitCode, read.Message));
+        Assert.Equal((read.ExitCode, read.Message), (written.ExitCode, written.Message));
+        Assert.All(new[] { read, written }, refused => Assert.IsType(denied ? typeof(UnauthorizedAccessException) : typeof(IOException), refused.InnerException));
+        Assert.Equal("int f();\n", File.ReadAllText(path));
+    }
+
+    /// <summary>
+    /// A file system that will not open any file below a directory it holds: as another process holding it, or, where
+    /// <paramref name="denied"/>, as this user not let open it.
+    /// </summary>
+    private sealed class Refusing(IFileSystem inner, bool denied) : PassThroughFileSystem(inner)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            if (asked is null)
+            {
+                return base.Hold(anchor, directory, make, asked);
+            }
+
+            var said = $"The disk would not give or take '{Path.GetFileName(asked)}'";
+
+            throw denied ? new UnauthorizedAccessException(said) : (Exception)new IOException(said);
+        }
     }
 
     /// <summary>
@@ -240,6 +291,30 @@ public sealed class WorkerSiteTests
         Assert.Null(BuildRecord.NewestIn(harness.FileSystem, temp.Combine("unfinished")));
         Assert.Equal(written, BuildRecord.NewestIn(harness.FileSystem, temp.Combine("finished")));
         Assert.Null(BuildRecord.NewestIn(harness.FileSystem, temp.Combine("garbled")));
+    }
+
+    /// <summary>
+    /// A file of a worker that is not there is read as none in work linear in how deep its path goes: the look for a link
+    /// on the way to it, which would make it a file of no worker's, is one walk down, a step a level. Red where each level
+    /// is asked by its whole path again.
+    /// </summary>
+    [Fact]
+    public void AWorkersFileThatIsNotThere_IsReadAsNoneInWorkLinearInHowDeepItsPathGoes()
+    {
+        using var temp = new TempDirectory();
+        var site = new WorkerSite(new HarnessFactory().FileSystem, new JumpingClock());
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var worker = Directory.CreateDirectory(temp.Combine($"w{depth}")).FullName;
+                var directory = Path.Combine([worker, .. Enumerable.Repeat("d", depth)]);
+
+                Directory.CreateDirectory(directory);
+
+                return () => Assert.Null(site.Read(worker, Path.Combine(directory, "f.c")));
+            },
+            10);
     }
 
     /// <summary>Writes a build record into <paramref name="build"/> naming <paramref name="newest"/> as the newest file it left, or none.</summary>

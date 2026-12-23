@@ -44,7 +44,7 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
 
         var configuration = Path.Combine(SharedBy(GitDirectory), "config");
 
-        return fileSystem.FileExists(configuration) && NamesObjects.Match(fileSystem.ReadAllText(configuration)) is { Success: true } named
+        return fileSystem.IsFileOrUnlooked(configuration) && NamesObjects.Match(fileSystem.ReadAllText(configuration)) is { Success: true } named
             ? named.Groups["format"].Value.ToLowerInvariant()
             : "sha1";
     }

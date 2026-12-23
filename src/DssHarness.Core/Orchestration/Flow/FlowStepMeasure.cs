@@ -1,8 +1,10 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -14,7 +16,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// an instance no pass of the engine's found free holds none. Every change of it is one of this record's own: an attempt's entry
 /// opened as the attempt starts (<see cref="Running"/>), each turn charged into it (<see cref="Charged"/>), its ending
 /// (<see cref="Ended"/>), and every wait settled where its causes change (<see cref="Waiting"/>) - the totals and the
-/// run time summed from the entries at each.
+/// run time those of its entries, which each change moves by what it changed (<see cref="FlowStepEntries"/>).
 /// </summary>
 /// <param name="ReadyAt">
 /// When everything the instance depends on ended and nothing of the run's held it, so it was free to be drawn: the
@@ -61,33 +63,42 @@ public sealed record FlowStepMeasure(
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? WaitingSince = null,
     IReadOnlyList<QueueAhead>? WaitingAhead = null)
 {
+    /// <summary>
+    /// How many times its machine held its attempts back or let them start again (<see cref="FlowStepHold"/>); null for none.
+    /// What places each hold the run's log says alone after the record it follows (<see cref="FlowStepHold.N"/>), and tells a
+    /// resume which of them a step's own record, which no hold rewrites, holds already.
+    /// </summary>
+    public int? Holds { get; init; }
+
     /// <summary>What is wrong with this measure; null when nothing is.</summary>
     public string? Problem()
-        => Attempts?.Select(attempt => attempt.Problem()).FirstOrDefault(problem => problem is not null) is { } attempt ? attempt
+        => Holds is < 0 ? $"it counts {Holds?.ToString(CultureInfo.InvariantCulture)} holds"
+            : Attempts?.Select(attempt => attempt.Problem()).FirstOrDefault(problem => problem is not null) is { } attempt ? attempt
             : Attempts is { } numbered && numbered.Select(entry => entry.N).Distinct().Count() != numbered.Count ? "it holds one attempt's entry twice"
             : Waited?.Select(wait => wait.Problem()).FirstOrDefault(problem => problem is not null) is { } wait ? wait
             : Waited is { } causes && causes.Select(entry => entry.Cause).Distinct(StringComparer.Ordinal).Count() != causes.Count ? "it holds one cause's wait twice"
             : Attempts is { Count: > 0 } && Totals is null ? "it holds attempts and no totals"
+            : Attempts is { Count: > 0 } && !double.IsFinite(Entries().Totals.Usd ?? 0) ? "its attempts' dollars sum past the largest number a record holds"
             : WaitingSince is null != (WaitingOn is null || WaitingOn.Count == 0) ? "an open wait without its time, or a time without its wait"
             : Ran is < 0 ? $"it ran {Ran?.ToString("0.0", CultureInfo.InvariantCulture)} seconds"
             : Paused is < 0 ? $"it stood paused {Paused?.ToString("0.0", CultureInfo.InvariantCulture)} seconds"
             : Advice?.Problem() is { } advice ? $"its advice: {advice}"
             : null;
 
-    /// <summary>The spend this measure holds - its attempts' and its advice's - as the run's total counts it.</summary>
+    /// <summary>
+    /// The spend this measure holds - its attempts' and its advice's - as the run's total counts it: the attempts' as their
+    /// entries sum them (<see cref="FlowStepEntries"/>), exactly, the one rule its totals are read by too, so the run's
+    /// dollars - a session's charges and a resume's sum alike - are the sum of its steps' to the bit.
+    /// </summary>
     [JsonIgnore]
     public (FlowDollars Dollars, long Tokens) Spent
     {
         get
         {
-            var dollars = new FlowDollars(0);
-            var tokens = 0L;
-
-            foreach (var attempt in Attempts ?? [])
-            {
-                dollars = dollars.Plus(new FlowDollars(attempt.Usd ?? 0, attempt.Uncounted));
-                tokens += attempt.Tokens?.AllTokens ?? 0;
-            }
+            var attempts = Entries();
+            var totals = attempts.Totals;
+            var dollars = new FlowDollars(attempts.Usd, totals.Uncounted);
+            var tokens = totals.Tokens?.AllTokens ?? 0;
 
             if (Advice is { } advice)
             {
@@ -113,6 +124,30 @@ public sealed record FlowStepMeasure(
     /// <param name="at">Now, as the engine's clock says it.</param>
     /// <param name="ahead">Who stands ahead in the machine's queue, where the wait is on it; null where it is not said.</param>
     public FlowStepMeasure Waiting(IReadOnlyList<string> on, DateTimeOffset at, IReadOnlyList<QueueAhead>? ahead = null)
+        => WaitingClosed(on, at, ahead, Closing(on, at));
+
+    /// <summary>
+    /// The seconds of the open wait that bringing it to <paramref name="on"/> at <paramref name="at"/> closes
+    /// (<see cref="Waiting"/>), exact as the clock gave
+    /// them; null where it closes none - the causes are the same, none is open, or no time passed.
+    /// </summary>
+    /// <param name="on">What the instance waits on now.</param>
+    /// <param name="at">Now, as the engine's clock says it.</param>
+    internal double? Closing(IReadOnlyList<string> on, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(on);
+
+        return WaitingOn is { Count: > 0 } causes && !causes.SequenceEqual(on, StringComparer.Ordinal) && WaitingSince is { } since && at > since
+            ? (at - since).TotalSeconds
+            : null;
+    }
+
+    /// <summary>
+    /// As <see cref="Waiting"/>, the period that closes
+    /// <paramref name="closed"/> seconds long (<see cref="Closing"/>): what a reader of a hold the run's log says alone folds by
+    /// (<see cref="FlowStepHold"/>), whose record says the open period's start to the second only.
+    /// </summary>
+    internal FlowStepMeasure WaitingClosed(IReadOnlyList<string> on, DateTimeOffset at, IReadOnlyList<QueueAhead>? ahead, double? closed)
     {
         ArgumentNullException.ThrowIfNull(on);
 
@@ -124,12 +159,10 @@ public sealed record FlowStepMeasure(
         var waited = Waited;
         var paused = Paused;
 
-        if (WaitingOn is { Count: > 0 } causes && WaitingSince is { } since && at > since)
+        if (WaitingOn is { Count: > 0 } causes && closed is { } seconds)
         {
             // The closed period's seconds folded into its causes - each merged with its own earlier periods, so a cause
             // that waited twice is one entry - and the machine's queue's entry with who the period waited behind.
-            var seconds = (at - since).TotalSeconds;
-
             foreach (var cause in causes)
             {
                 if (cause == FlowWaits.Resume)
@@ -158,9 +191,34 @@ public sealed record FlowStepMeasure(
         };
     }
 
-    /// <summary>Two standings in the machine's queue as one, each class once; null where neither stands anywhere.</summary>
+    /// <summary>
+    /// This measure with every wait <paramref name="other"/> says in the place of its own - when the instance was ready, what
+    /// it waited on and how long, how long it stood paused, and the wait open now - its attempts and what was spent as they are.
+    /// </summary>
+    /// <param name="other">The same instance's measure, whose waits are the newer.</param>
+    public FlowStepMeasure WaitedAs(FlowStepMeasure other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+
+        return this with
+        {
+            ReadyAt = other.ReadyAt,
+            Waited = other.Waited,
+            Paused = other.Paused,
+            WaitingOn = other.WaitingOn,
+            WaitingSince = other.WaitingSince,
+            WaitingAhead = other.WaitingAhead,
+        };
+    }
+
+    /// <summary>
+    /// Two standings in the machine's queue as one, each class once; null where neither stands anywhere. What was kept itself
+    /// where nothing told adds to it, so a wait that did not change leaves the measure equal to what it was.
+    /// </summary>
     private static IReadOnlyList<QueueAhead>? Joined(IReadOnlyList<QueueAhead>? kept, IReadOnlyList<QueueAhead>? told)
-        => QueueAhead.Joined([.. kept ?? [], .. told ?? []]) is { Count: > 0 } joined ? joined : null;
+        => QueueAhead.Joined([.. kept ?? [], .. told ?? []]) is not { Count: > 0 } joined ? null
+            : kept is not null && joined.SequenceEqual(kept) ? kept
+            : joined;
 
     /// <summary>
     /// This measure with attempt <paramref name="attempt"/> running from <paramref name="at"/>: its entry opened, or -
@@ -180,7 +238,7 @@ public sealed record FlowStepMeasure(
             Error = null,
             Cause = null,
             Exception = null,
-            Runs = entry.Runs is { Count: > 0 } runs && runs[^1].FinishedAt is null ? runs : [.. entry.Runs ?? [], new FlowStepSpan(at)],
+            Runs = entry.IsRunning ? entry.Runs : FlowStepRuns.Of(entry.Runs, entry.Ran).Opened(at),
         });
 
     /// <summary>
@@ -190,11 +248,23 @@ public sealed record FlowStepMeasure(
     /// </summary>
     /// <param name="attempt">The attempt the turn belongs to.</param>
     /// <param name="turn">The turn's spend.</param>
+    /// <remarks>
+    /// A turn is charged for what it costs alone, never for how many attempts the step made: its entry is found by its
+    /// number and replaced where the entries are held, the others shared as they stand, and the totals move by what that
+    /// one entry changed (<see cref="FlowStepEntries"/>) - so a step's charging is linear in its turns, as every other change
+    /// of its measure is in what it changes.
+    /// </remarks>
+    /// <exception cref="Results.HarnessException">
+    /// Where the turn's dollars, the attempt's, its model's part or the step's totals with it pass the largest double
+    /// (<see cref="AgentPrices.Counted"/>): refused naming the prices the turn was counted at, nothing charged.
+    /// </exception>
     public FlowStepMeasure Charged(int attempt, FlowTurnSpend turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        return With(attempt, entry => entry.Charged(turn));
+        var charged = With(attempt, entry => entry.Charged(turn));
+        _ = AgentPrices.Counted(charged.Totals?.Usd ?? 0, "what the step's attempts spent", turn.PricedAt);
+        return charged;
     }
 
     /// <summary>
@@ -218,6 +288,32 @@ public sealed record FlowStepMeasure(
     }
 
     /// <summary>
+    /// This measure with every attempt before <paramref name="attempt"/> that says no outcome ended, stopped; this one where
+    /// each says its own. Such an attempt is over, for the step went on to a later one, and its record never said how: an
+    /// earlier release ended the entry of no attempt a handoff stopped. Nor did it say when, so its open run ends where it
+    /// began - a time nobody took is never made up - and its entry says so. What each spent stands as it was charged.
+    /// </summary>
+    /// <param name="attempt">The attempt the step is on.</param>
+    public FlowStepMeasure EndedBefore(int attempt)
+    {
+        return Attempts?.Any(LeftOpen) == true ? Holding(FlowStepEntries.Of(Attempts.Select(entry => LeftOpen(entry) ? Closed(entry) : entry))) : this;
+
+        bool LeftOpen(FlowStepAttempt entry) => entry.N < attempt && entry.Outcome is null;
+
+        static FlowStepAttempt Closed(FlowStepAttempt entry)
+        {
+            var at = entry.Runs is { Count: > 0 } runs ? runs[^1].FinishedAt ?? runs[^1].StartedAt : entry.StartedAt;
+
+            return (at is { } ended ? entry.Stopped(ended) : entry) with
+            {
+                FinishedAt = at,
+                Outcome = nameof(FlowInstanceState.Stopped),
+                Error = "it is over, and neither how nor when it ended was recorded",
+            };
+        }
+    }
+
+    /// <summary>
     /// This measure with attempt <paramref name="attempt"/>'s open run closed at <paramref name="at"/> - while its
     /// machine holds its work back, which is a wait and not its run - or a run opened at <paramref name="at"/> where none
     /// is open, as its machine lets its work start again: the run time is the time its work ran, the wait the
@@ -226,10 +322,14 @@ public sealed record FlowStepMeasure(
     /// <param name="attempt">The attempt in flight.</param>
     /// <param name="held">Whether its machine holds its work back now.</param>
     /// <param name="at">Now, as the engine's clock says it.</param>
-    public FlowStepMeasure Held(int attempt, bool held, DateTimeOffset at)
+    /// <param name="ran">
+    /// The seconds the run it closes took, as the engine counted them as it closed it (<see cref="FlowStepHold.Ran"/>); null to
+    /// count them from the run's times.
+    /// </param>
+    public FlowStepMeasure Held(int attempt, bool held, DateTimeOffset at, double? ran = null)
         => With(attempt, entry => held
-            ? entry.Stopped(at)
-            : entry.Runs is { Count: > 0 } runs && runs[^1].FinishedAt is null ? entry : entry with { Runs = [.. entry.Runs ?? [], new FlowStepSpan(at)] });
+            ? entry.Stopped(at, ran)
+            : entry.IsRunning ? entry : entry with { Runs = FlowStepRuns.Of(entry.Runs, entry.Ran).Opened(at) });
 
     /// <summary>
     /// This measure with the question <paramref name="question"/> written onto attempt <paramref name="attempt"/>'s entry
@@ -242,6 +342,93 @@ public sealed record FlowStepMeasure(
         => With(attempt, entry => entry with { Question = question });
 
     /// <summary>
+    /// This measure with attempt <paramref name="attempt"/> ended by the question <paramref name="question"/> it asked, its
+    /// record saying it running still, for the process ended between the two: its run closed as it asked, its entry standing
+    /// paused on that question, and what it spent past its record owed still (<see cref="FlowStepAttempt.SpendOwed"/>); this
+    /// one where its entry says how it ended already.
+    /// </summary>
+    /// <param name="attempt">The attempt the step is on.</param>
+    /// <param name="question">The question's id.</param>
+    /// <param name="at">When it was asked.</param>
+    public FlowStepMeasure AskedUnsaid(int attempt, string question, DateTimeOffset at)
+        => EntryOf(attempt) is { Outcome: null, IsRunning: true }
+            ? Ended(attempt, at, entry => entry with { Outcome = nameof(FlowInstanceState.Paused), Question = question, SpendOwed = true })
+            : this;
+
+    /// <summary>
+    /// Whether the record this measure is of, which says attempt <paramref name="attempt"/> running, was written before the
+    /// question <paramref name="question"/> that attempt ended by asking, and never since: its entry stands paused on that
+    /// question - written just before it - or runs still, the question asked in its last run and named by no attempt, as a
+    /// record written since would name it.
+    /// </summary>
+    /// <param name="attempt">The attempt the record stands on.</param>
+    /// <param name="question">The question's id.</param>
+    /// <param name="raisedAt">When it was asked.</param>
+    public bool IsBeforeItAsked(int attempt, string question, DateTimeOffset raisedAt)
+        => EntryOf(attempt) is { } entry
+            && (entry.Outcome == nameof(FlowInstanceState.Paused)
+                ? entry.Question == question
+                : entry is { Outcome: null, IsRunning: true } && raisedAt >= entry.Runs![^1].StartedAt && !Attempts!.Any(each => each.Question == question));
+
+    /// <summary>This measure with attempt <paramref name="attempt"/>'s spend owed no more (<see cref="FlowStepAttempt.SpendOwed"/>), its entry given what its stream says of it.</summary>
+    /// <param name="attempt">The attempt.</param>
+    /// <param name="accounted">Gives the entry its account.</param>
+    public FlowStepMeasure SpendCharged(int attempt, Func<FlowStepAttempt, FlowStepAttempt> accounted)
+    {
+        ArgumentNullException.ThrowIfNull(accounted);
+        return With(attempt, entry => accounted(entry) with { SpendOwed = null });
+    }
+
+    /// <summary>
+    /// This measure with <paramref name="why"/> - what attempt <paramref name="attempt"/> answered that is kept nowhere,
+    /// or, where its runner did not end within the drain's bound of a stop or of its time limit, what its answer would
+    /// keep (<see cref="FlowStepRun.AnswerKeeps"/>), for no answer came, and why - written onto its entry
+    /// (<see cref="FlowStepAttempt.KeptNowhere"/>), after what an earlier answer of the same attempt said there: the
+    /// attempt's own, never another attempt's, so no retry says it in its place.
+    /// </summary>
+    /// <param name="attempt">The attempt whose answer it is, or would be.</param>
+    /// <param name="why">What is kept nowhere, and why.</param>
+    public FlowStepMeasure KeptNowhere(int attempt, string why)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+
+        return With(attempt, entry => entry with { KeptNowhere = entry.KeptNowhere is { } said ? $"{ReportText.Clause(said)}; {why}" : why });
+    }
+
+    /// <summary>
+    /// This measure with the first problem of each red entry of the output attempt <paramref name="attempt"/> gave its step
+    /// whose digest holds one, each with which entry it is of (<see cref="FlowStepAttempt.RedFirsts"/>); as it is where the
+    /// output holds no red entry.
+    /// </summary>
+    /// <param name="attempt">The attempt whose output the step took.</param>
+    /// <param name="digests">The digest of each red entry, null for one none was read of (<see cref="FlowStepResult.RedDigests"/>).</param>
+    public FlowStepMeasure Red(int attempt, IReadOnlyList<Results.ResultDigest?> digests)
+    {
+        ArgumentNullException.ThrowIfNull(digests);
+
+        return digests.Count == 0 ? this : With(attempt, entry => entry with
+        {
+            RedFirsts = [.. digests.SelectMany((digest, at) => digest?.FirstSaid() is { } said ? [new FlowStepRedFirst(at, said)] : Array.Empty<FlowStepRedFirst>())],
+        });
+    }
+
+    /// <summary>
+    /// The first problem of each red entry of the output its step holds that has one, in the output's order: those of the
+    /// last attempt that gave the step an output with a red entry (<see cref="FlowStepAttempt.RedFirsts"/>). Null where none did.
+    /// The entries keep which is that attempt (<see cref="FlowStepEntries.RedFirsts"/>), so it is read at the cost of one entry.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<FlowStepRedFirst>? RedFirsts => Attempts is null ? null : Entries().RedFirsts;
+
+    /// <summary>
+    /// How many of the attempts put right what kept the step from its verdict (<see cref="FlowStepAttempt.Again"/>), none of
+    /// the step's tries: the count its entries keep (<see cref="FlowStepEntries.PutRight"/>), read at each ending of the step
+    /// at no attempt's cost.
+    /// </summary>
+    [JsonIgnore]
+    public int PutRight => Attempts is null ? 0 : Entries().PutRight;
+
+    /// <summary>
     /// This measure with the backoff the engine waits before attempt <paramref name="attempt"/> runs again written onto
     /// its entry: the wait is the failed attempt's own, what its ending cost the run in time before the next began.
     /// </summary>
@@ -250,57 +437,425 @@ public sealed record FlowStepMeasure(
     public FlowStepMeasure RetryingIn(int attempt, double seconds)
         => With(attempt, entry => entry with { RetryAfter = seconds });
 
+    /// <summary>This measure with what the attempt after <paramref name="attempt"/> does (<see cref="FlowStepAttempt.Again"/>) written onto its entry.</summary>
+    /// <param name="attempt">The attempt that put right what kept the step from its verdict.</param>
+    /// <param name="writes">Whether the next one writes into config.json.</param>
+    public FlowStepMeasure Again(int attempt, bool writes)
+        => With(attempt, entry => entry with { Again = writes ? FlowStepAttempt.Writes : FlowStepAttempt.RunsAgain });
+
     /// <summary>
     /// This measure with <paramref name="advice"/>'s spend added to its advice: the advisor's tokens and dollars are
     /// the run's, charged with the attempt's own at the one place a token is counted, and kept here beside them.
     /// </summary>
     /// <param name="advice">What one asking of the advisor spent, as its answer carried it.</param>
-    public FlowStepMeasure Advised(FlowAdvice advice)
+    /// <param name="agent">The agent whose tree the asking worked in; null where it worked in none.</param>
+    /// <remarks>
+    /// An asking kept in a numbered directory is marked charged here (<see cref="FlowStepAdvice.Charged"/>), in the one record
+    /// that holds its spend, so whatever write holds the one holds the other; one marked already changes nothing.
+    /// The advice's dollars are the exact sum of every asking's, rounded once (<see cref="ExactCarry"/>), never a running sum
+    /// of doubles; a sum past the largest double is refused naming the advisor's model
+    /// (<see cref="AgentPrices.Counted"/>), nothing charged.
+    /// </remarks>
+    public FlowStepMeasure Advised(FlowAdvice advice, string? agent = null)
     {
         ArgumentNullException.ThrowIfNull(advice);
 
-        if (advice.Tokens is null && advice.Usd is null && advice.Uncounted is null)
+        var number = FlowAdvicesLeft.NumberOf(advice.Directory);
+
+        if (number is { } known
+            ? FlowAdvicesCharged.Hold(Advice?.Charged, known, agent)
+            : advice.Tokens is null && advice.Usd is null && advice.Uncounted is null)
         {
             return this;
         }
 
+        var charged = number is { } one ? FlowAdvicesCharged.With(Advice?.Charged, one, agent) : Advice?.Charged;
+
+        if (Advice is not { } held)
+        {
+            return this with { Advice = new FlowStepAdvice(advice.Model, advice.Tokens, advice.Usd, advice.Uncounted, charged) };
+        }
+
+        var sum = held.UsdCarried.Behind(held.Usd) + ExactSum.Of(advice.Usd);
+        double? usd = held.Usd is null && advice.Usd is null ? null : AgentPrices.Counted(sum.Rounded, "what the advisor spent on the step's questions", () => AgentPrices.PricedAt(null, advice.Model ?? held.Model, []));
+
         return this with
         {
-            Advice = Advice is { } held
-                ? held with { Tokens = (held.Tokens ?? 0) + (advice.Tokens ?? 0), Usd = (held.Usd ?? 0) + (advice.Usd ?? 0), Uncounted = held.Uncounted ?? advice.Uncounted }
-                : new FlowStepAdvice(advice.Model, advice.Tokens, advice.Usd, advice.Uncounted),
+            Advice = held with
+            {
+                Model = held.Model ?? advice.Model,
+                Tokens = held.Tokens is null && advice.Tokens is null ? null : (held.Tokens ?? 0) + (advice.Tokens ?? 0),
+                Usd = usd,
+                Uncounted = held.Uncounted ?? advice.Uncounted,
+                Charged = charged,
+                UsdCarried = ExactCarry.Of(sum),
+            },
         };
     }
 
     /// <summary>
+    /// This measure with its totals and run time those of its entries (<see cref="FlowStepEntries"/>), whatever the record it
+    /// was read from said of them - one an earlier release wrote summing its dollars as doubles among them - so a resumed
+    /// step's totals are always its entries', as every change this build makes keeps them; this one where it holds no attempt.
+    /// </summary>
+    internal FlowStepMeasure HeldByItsEntries() => Attempts is { Count: > 0 } ? Holding(Entries()) : this;
+
+    /// <summary>
+    /// The entry of attempt <paramref name="attempt"/>; null where this measure holds none: found by its number - the last
+    /// first, for the attempt a step is on is its last (<see cref="FlowStepEntries.IndexOf"/>) - never by a walk of the
+    /// entries, so a step on its n-th attempt finds its entry at the cost of one, and n retries are linear in n.
+    /// </summary>
+    /// <param name="attempt">The attempt, from 1.</param>
+    public FlowStepAttempt? EntryOf(int attempt)
+    {
+        if (Attempts is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var entries = Entries();
+        var at = entries.IndexOf(attempt);
+        return at >= 0 ? entries[at] : null;
+    }
+
+    /// <summary>
     /// This measure with attempt <paramref name="attempt"/>'s entry changed by <paramref name="change"/> - made where
-    /// it holds none yet - and its totals and run time summed again from every entry.
+    /// it holds none yet - and its totals and run time moved by what that entry changed.
     /// </summary>
     private FlowStepMeasure With(int attempt, Func<FlowStepAttempt, FlowStepAttempt> change)
     {
-        var attempts = new List<FlowStepAttempt>(Attempts ?? []);
-        var at = attempts.FindIndex(entry => entry.N == attempt);
+        var attempts = Entries();
+        var at = attempts.IndexOf(attempt);
 
-        if (at >= 0)
-        {
-            attempts[at] = change(attempts[at]);
-        }
-        else
-        {
-            attempts.Add(change(new FlowStepAttempt(attempt)));
-            attempts.Sort((one, other) => one.N.CompareTo(other.N));
-        }
+        return Holding(at >= 0 ? attempts.Replaced(at, change(attempts[at])) : attempts.Added(change(new FlowStepAttempt(attempt))));
+    }
 
-        var ran = attempts.Sum(entry => entry.RanSeconds);
+    /// <summary>
+    /// The entries as a change replaces one of them, the others shared as they stand: those this build's changes made, as
+    /// they are, and those a read gave, held so once.
+    /// </summary>
+    private FlowStepEntries Entries() => Attempts as FlowStepEntries ?? FlowStepEntries.Of(Attempts ?? []);
 
-        return this with
+    /// <summary>This measure with <paramref name="attempts"/> as its entries, and their totals and run time, which they keep.</summary>
+    /// <param name="attempts">The entries, in the order of their numbers.</param>
+    private FlowStepMeasure Holding(FlowStepEntries attempts)
+        => this with
         {
-            Attempts = [.. attempts],
-            Totals = FlowStepTotals.Of(attempts),
-            Ran = attempts.Any(entry => entry.Runs?.Any(run => run.FinishedAt is not null) == true) ? ran : null,
+            Attempts = attempts,
+            Totals = attempts.Totals,
+            Ran = attempts.Ran,
         };
+}
+
+/// <summary>
+/// A measure's entries as its changes hold them - the one owner of a step's totals and run time: in the order of their
+/// numbers, a change replacing one entry or adding one and sharing the others as they stand, and what they sum to kept with
+/// them and moved by what the one entry changed - every token, the dollars exactly (<see cref="ExactSum"/>), the attempts
+/// that give a reason for what they could not count, the turns, and the seconds their runs took exactly - so no change of a
+/// step's measure, a turn's charge or a run held or let go, reads the other entries, and its totals are always theirs. A
+/// list of attempts a record read gives is put in the order of their numbers and summed once, by the first change of its
+/// measure. Each entry summed is a step of the work counted (<see cref="Work.Step"/>), and so is each entry read, by its
+/// place or in turn, wherever it is read (<see cref="Work.Looked{T}"/>): a walk of the entries a change makes is counted as
+/// the work it is.
+/// </summary>
+internal sealed class FlowStepEntries : IReadOnlyList<FlowStepAttempt>
+{
+    /// <summary>The order of a measure's entries: by their numbers.</summary>
+    private static readonly IComparer<FlowStepAttempt> ByNumber = Comparer<FlowStepAttempt>.Create((one, other) => one.N.CompareTo(other.N));
+
+    private readonly ImmutableList<FlowStepAttempt> _entries;
+
+    private readonly Sums _sums;
+
+    /// <summary>The entries as a reader reads them: each read a step of the work counted.</summary>
+    private readonly IReadOnlyList<FlowStepAttempt> _looked;
+
+    private FlowStepEntries(ImmutableList<FlowStepAttempt> entries, Sums sums)
+    {
+        _entries = entries;
+        _sums = sums;
+        _looked = Work.Looked(entries);
+    }
+
+    /// <summary>The entries' dollars summed exactly: what <see cref="Totals"/> rounds once, and the run's spend adds exactly (<see cref="FlowStepMeasure.Spent"/>).</summary>
+    public ExactSum Usd => _sums.Usd;
+
+    /// <summary>
+    /// The entries summed: every token, every dollar - rounded once from their exact sum - the first reason an entry gives
+    /// for what it could not count, in the order of their numbers, and the turns; each member null where no entry holds any of it.
+    /// </summary>
+    public FlowStepTotals Totals
+        => new(
+            _sums.WithTokens > 0 ? _sums.Tokens : null,
+            _sums.WithUsd > 0 ? _sums.Usd.Rounded : null,
+            _sums.Uncounted.IsEmpty ? null : _entries[IndexOf(_sums.Uncounted.Min)].Uncounted,
+            _sums.Turns > 0 ? _sums.Turns : null);
+
+    /// <summary>The seconds the entries' runs took, summed exactly and rounded once; null where no run of any ended.</summary>
+    public double? Ran => _sums.WithRan > 0 ? _sums.Ran.Rounded : null;
+
+    /// <summary>
+    /// The first problems of the red entries of the highest attempt that holds them (<see cref="FlowStepAttempt.RedFirsts"/>),
+    /// read at the cost of that one entry - the sums keep which attempts hold them, as they keep those that give a reason for
+    /// what they could not count; null where none does.
+    /// </summary>
+    public IReadOnlyList<FlowStepRedFirst>? RedFirsts => _sums.RedFirsts.IsEmpty ? null : this[IndexOf(_sums.RedFirsts.Max)].RedFirsts;
+
+    /// <summary>How many entries put right what kept their step from its verdict (<see cref="FlowStepAttempt.Again"/>).</summary>
+    public int PutRight => _sums.PutRight;
+
+    /// <inheritdoc/>
+    public int Count => _entries.Count;
+
+    /// <inheritdoc/>
+    public FlowStepAttempt this[int index] => _looked[index];
+
+    /// <summary>
+    /// <paramref name="attempts"/> held as a measure's changes hold them: in the order of their numbers, and summed once;
+    /// the same entries where they are held so already.
+    /// </summary>
+    /// <param name="attempts">The entries, in any order.</param>
+    public static FlowStepEntries Of(IEnumerable<FlowStepAttempt> attempts)
+    {
+        ArgumentNullException.ThrowIfNull(attempts);
+
+        if (attempts is FlowStepEntries held)
+        {
+            return held;
+        }
+
+        var entries = ImmutableList.CreateRange(attempts.Select(Held).OrderBy(entry => entry.N));
+        return new(entries, entries.Aggregate(Sums.None, (sums, entry) => sums.With(entry)));
+    }
+
+    /// <summary>Where attempt <paramref name="attempt"/>'s entry stands; -1 where it has none: the last first, for the attempt a step is on is its last, then by its number.</summary>
+    /// <param name="attempt">The attempt, from 1.</param>
+    public int IndexOf(int attempt)
+    {
+        if (_entries.Count > 0 && _entries[^1].N == attempt)
+        {
+            return _entries.Count - 1;
+        }
+
+        var at = _entries.BinarySearch(new FlowStepAttempt(attempt), ByNumber);
+        return at >= 0 ? at : -1;
+    }
+
+    /// <summary>These entries with the one at <paramref name="at"/> replaced by <paramref name="entry"/>, the same attempt's, their sums moved by what it changed.</summary>
+    /// <param name="at">Where the entry stands.</param>
+    /// <param name="entry">What it is now.</param>
+    public FlowStepEntries Replaced(int at, FlowStepAttempt entry)
+    {
+        var held = Held(entry);
+        return new(_entries.SetItem(at, held), _sums.Without(_entries[at]).With(held));
+    }
+
+    /// <summary>These entries with <paramref name="entry"/>, an attempt they hold none of, placed by its number, their sums moved by it.</summary>
+    /// <param name="entry">The new entry.</param>
+    public FlowStepEntries Added(FlowStepAttempt entry)
+    {
+        var held = Held(entry);
+        var at = _entries.BinarySearch(held, ByNumber);
+        return new(_entries.Insert(at >= 0 ? at : ~at, held), _sums.With(held));
+    }
+
+    /// <inheritdoc/>
+    public IEnumerator<FlowStepAttempt> GetEnumerator() => _looked.GetEnumerator();
+
+    /// <inheritdoc/>
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+    /// <summary><paramref name="entry"/> with its runs held as a change holds them (<see cref="FlowStepRuns"/>), so its run time is read without its runs.</summary>
+    /// <param name="entry">The entry.</param>
+    private static FlowStepAttempt Held(FlowStepAttempt entry)
+        => entry.Runs is null or FlowStepRuns ? entry : entry with { Runs = FlowStepRuns.Of(entry.Runs, entry.Ran) };
+
+    /// <summary>
+    /// What a measure's entries sum to: every token and how many entries hold tokens, the dollars exactly and how many
+    /// entries hold dollars, the numbers of the entries that give a reason for what they could not count, the turns, the
+    /// seconds of their runs exactly with how many entries have a run that ended, the numbers of the entries that hold
+    /// the first problems of their output's red entries, and how many put right what kept their step from its verdict -
+    /// moved by one entry at a time.
+    /// </summary>
+    private readonly record struct Sums(
+        AgentUsage Tokens,
+        int WithTokens,
+        ExactSum Usd,
+        int WithUsd,
+        ImmutableSortedSet<int> Uncounted,
+        int Turns,
+        ExactSum Ran,
+        int WithRan,
+        ImmutableSortedSet<int> RedFirsts,
+        int PutRight)
+    {
+        /// <summary>The sums of no entry.</summary>
+        public static Sums None { get; } = new(AgentUsage.None, 0, default, 0, ImmutableSortedSet<int>.Empty, 0, default, 0, ImmutableSortedSet<int>.Empty, 0);
+
+        /// <summary>These sums with <paramref name="entry"/> added.</summary>
+        /// <param name="entry">An entry, its runs held (<see cref="Held"/>).</param>
+        public Sums With(FlowStepAttempt entry)
+        {
+            Work.Step();
+
+            var runs = FlowStepRuns.Of(entry.Runs, entry.Ran);
+
+            return new(
+                entry.Tokens is { } tokens ? Tokens.Plus(tokens) : Tokens,
+                WithTokens + (entry.Tokens is null ? 0 : 1),
+                Usd + ExactSum.Of(entry.Usd),
+                WithUsd + (entry.Usd is null ? 0 : 1),
+                entry.Uncounted is null ? Uncounted : Uncounted.Add(entry.N),
+                checked(Turns + (entry.Turns ?? 0)),
+                Ran + Seconds(runs),
+                WithRan + (runs.Ended > 0 ? 1 : 0),
+                entry.RedFirsts is null ? RedFirsts : RedFirsts.Add(entry.N),
+                PutRight + (entry.Again is null ? 0 : 1));
+        }
+
+        /// <summary>These sums with <paramref name="entry"/>, one they were made with, taken out.</summary>
+        /// <param name="entry">The entry, as they hold it.</param>
+        public Sums Without(FlowStepAttempt entry)
+        {
+            var runs = FlowStepRuns.Of(entry.Runs, entry.Ran);
+
+            return new(
+                entry.Tokens is { } tokens ? Tokens.Less(tokens) : Tokens,
+                WithTokens - (entry.Tokens is null ? 0 : 1),
+                Usd - ExactSum.Of(entry.Usd),
+                WithUsd - (entry.Usd is null ? 0 : 1),
+                entry.Uncounted is null ? Uncounted : Uncounted.Remove(entry.N),
+                checked(Turns - (entry.Turns ?? 0)),
+                Ran - Seconds(runs),
+                WithRan - (runs.Ended > 0 ? 1 : 0),
+                entry.RedFirsts is null ? RedFirsts : RedFirsts.Remove(entry.N),
+                PutRight - (entry.Again is null ? 0 : 1));
+        }
+
+        /// <summary>
+        /// The seconds <paramref name="runs"/>' entry says they took (<see cref="FlowStepAttempt.Ran"/>), as the entry rounds them
+        /// once: so the step's run time is the same sum of its entries' however each was read - held in this session, or a
+        /// record's - and a resume reads the engine's.
+        /// </summary>
+        private static ExactSum Seconds(FlowStepRuns runs) => runs.Ended > 0 ? ExactSum.Of(runs.Seconds.Rounded) : default;
     }
 }
+
+/// <summary>
+/// An attempt's runs as its changes hold them: a run opened at the end and the last one closed, the others shared as they
+/// stand, with the seconds of those that ended summed exactly (<see cref="ExactSum"/>) and how many ended kept with them -
+/// so neither a run opened or closed nor its attempt's run time reads the runs before it, however often its machine holds
+/// its work back and lets it go. A list of runs a record read gives is held so once, by the first change of its attempt's
+/// measure. Each run summed is a step of the work counted (<see cref="Work.Step"/>), and so is each run read, by its place
+/// or in turn, wherever it is read (<see cref="Work.Looked{T}"/>).
+/// </summary>
+internal sealed class FlowStepRuns : IReadOnlyList<FlowStepSpan>
+{
+    /// <summary>No run.</summary>
+    private static readonly FlowStepRuns None = new(ImmutableList<FlowStepSpan>.Empty, default, 0);
+
+    private readonly ImmutableList<FlowStepSpan> _runs;
+
+    /// <summary>The runs as a reader reads them: each read a step of the work counted.</summary>
+    private readonly IReadOnlyList<FlowStepSpan> _looked;
+
+    private FlowStepRuns(ImmutableList<FlowStepSpan> runs, ExactSum seconds, int ended)
+    {
+        _runs = runs;
+        _looked = Work.Looked(runs);
+        Seconds = seconds;
+        Ended = ended;
+    }
+
+    /// <summary>The seconds of the runs that ended, summed exactly; the open one counts nothing until it ends.</summary>
+    public ExactSum Seconds { get; }
+
+    /// <summary>How many of the runs ended.</summary>
+    public int Ended { get; }
+
+    /// <inheritdoc/>
+    public int Count => _runs.Count;
+
+    /// <inheritdoc/>
+    public FlowStepSpan this[int index] => _looked[index];
+
+    /// <summary>
+    /// <paramref name="runs"/> held as an attempt's changes hold them, their seconds the engine's: <paramref name="ran"/>, what
+    /// the attempt's entry says they took (<see cref="FlowStepAttempt.Ran"/>), where it says it - a record says the runs' times
+    /// to the second, so they are never summed again from those - and the runs' own seconds summed once where it does not, as
+    /// in a record made in memory, whose times are exact. The same runs where they are held so already, and none where there are none.
+    /// </summary>
+    /// <param name="runs">The runs, in order; null where the attempt holds none.</param>
+    /// <param name="ran">The seconds the entry says its runs that ended took; null where it says none.</param>
+    public static FlowStepRuns Of(IReadOnlyList<FlowStepSpan>? runs, double? ran)
+    {
+        if (runs is FlowStepRuns held)
+        {
+            return held;
+        }
+
+        if (runs is null or { Count: 0 })
+        {
+            return None;
+        }
+
+        var list = ImmutableList.CreateRange(runs);
+        var seconds = default(ExactSum);
+        var ended = 0;
+
+        foreach (var run in list)
+        {
+            Work.Step();
+            seconds += ran is null ? ExactSum.Of(run.Seconds) : default;
+            ended += run.FinishedAt is null ? 0 : 1;
+        }
+
+        return new(list, ran is { } said ? ExactSum.Of(said) : seconds, ended);
+    }
+
+    /// <summary>These runs with one more opened at <paramref name="at"/>, after the last, which has ended.</summary>
+    /// <param name="at">When it starts.</param>
+    public FlowStepRuns Opened(DateTimeOffset at)
+    {
+        Work.Step();
+        return new(_runs.Add(new FlowStepSpan(at)), Seconds, Ended);
+    }
+
+    /// <summary>
+    /// These runs with the last, which is open, closed at <paramref name="at"/> - or where it began, where that is later - its
+    /// seconds added: <paramref name="seconds"/> where the engine counted them already, else its own (<see cref="Closing"/>).
+    /// </summary>
+    /// <param name="at">When it stopped.</param>
+    /// <param name="seconds">The seconds the run took, as the engine counted them where it closed it; null to count them from its times.</param>
+    public FlowStepRuns ClosedAt(DateTimeOffset at, double? seconds = null)
+    {
+        Work.Step();
+
+        var open = _runs[^1];
+        var closed = open with { FinishedAt = at > open.StartedAt ? at : open.StartedAt };
+
+        return new(_runs.SetItem(_runs.Count - 1, closed), Seconds + ExactSum.Of(seconds ?? closed.Seconds), Ended + 1);
+    }
+
+    /// <summary>The seconds the last run, which is open, would take, closed at <paramref name="at"/>: none where that is not after it began.</summary>
+    /// <param name="at">When it would stop.</param>
+    public double Closing(DateTimeOffset at) => (_runs[^1] with { FinishedAt = at }).Seconds;
+
+    /// <inheritdoc/>
+    public IEnumerator<FlowStepSpan> GetEnumerator() => _looked.GetEnumerator();
+
+    /// <inheritdoc/>
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+/// <summary>
+/// The first problem of one red entry of the output an attempt gave its step, with which entry it is: an entry that has none
+/// is left out rather than kept as a null item, which no list of a record the harness reads back holds
+/// (<see cref="Configuration.NonNullLists"/>).
+/// </summary>
+/// <param name="Entry">The entry's place in the output's <c>red</c>; the first is 0.</param>
+/// <param name="Said">Its first problem, one line (<see cref="Results.ResultDigest.FirstSaid"/>).</param>
+public sealed record FlowStepRedFirst(int Entry, string Said);
 
 /// <summary>
 /// What one attempt of a step asked of the codebase graph in pages past the first: how many pages it asked for in
@@ -335,7 +890,11 @@ public sealed record FlowStepGraphPages(int Asked, FlowStepGraphAsk? Deepest = n
 
 /// <summary>The deepest page one answer of an attempt reached: the operation that asked it, how many pages past the first were asked of that answer, and the page.</summary>
 /// <param name="Op">The operation, as the call named it.</param>
-/// <param name="Asked">How many pages past the first were asked of that answer - its operation and its inputs less the page.</param>
+/// <param name="Asked">
+/// How many pages past the first were asked of that answer - by the key the graph tool kept the page's answer under, its
+/// ask as the tool resolved it (<see cref="Agents.Runtime.GraphToolAnswer.PageOf"/>, <see cref="GraphPageAsk.Answer"/>), so
+/// each spelling of one ask counts as one answer.
+/// </param>
 /// <param name="Page">The deepest page the answer reached.</param>
 public sealed record FlowStepGraphAsk(string Op, int Asked, int Page)
 {
@@ -354,13 +913,75 @@ public sealed record FlowStepGraphAsk(string Op, int Asked, int Page)
 /// <param name="Tokens">Every token its turns used, of every kind; null where none was reported.</param>
 /// <param name="Usd">What they cost, as far as each turn could be counted; null where none was reported.</param>
 /// <param name="Uncounted">Why a turn's cost could not be counted; null where every turn's was.</param>
-public sealed record FlowStepAdvice(string? Model = null, long? Tokens = null, double? Usd = null, string? Uncounted = null)
+/// <param name="Charged">Which of the step's advices the spend above holds; null where it says none, as a record of a release up to 0.7.2 does.</param>
+public sealed record FlowStepAdvice(string? Model = null, long? Tokens = null, double? Usd = null, string? Uncounted = null, IReadOnlyList<FlowAdvicesCharged>? Charged = null)
 {
+    /// <summary>Whether <paramref name="other"/> is the same spend of the same advices.</summary>
+    /// <param name="other">The spend, or <see langword="null"/>.</param>
+    public bool Equals(FlowStepAdvice? other)
+        => other is not null
+            && string.Equals(Model, other.Model, StringComparison.Ordinal)
+            && Tokens == other.Tokens
+            && Usd.Equals(other.Usd)
+            && string.Equals(Uncounted, other.Uncounted, StringComparison.Ordinal)
+            && (Charged ?? []).SequenceEqual(other.Charged ?? []);
+
+    /// <summary>The spend's hash, over what makes two of them equal.</summary>
+    public override int GetHashCode() => HashCode.Combine(Model, Tokens, Usd, Uncounted, Charged?.Count ?? 0);
+
+    /// <summary>The exact sum of the askings' dollars behind <see cref="Usd"/>, carried as each is kept (<see cref="FlowStepMeasure.Advised"/>).</summary>
+    [JsonIgnore]
+    internal ExactCarry UsdCarried { get; init; }
+
     /// <summary>What is wrong with this advice's spend; null when nothing is.</summary>
     public string? Problem()
         => Tokens is < 0 ? $"its advice used {Tokens?.ToString(CultureInfo.InvariantCulture)} tokens"
-            : Usd is < 0 ? $"its advice cost {Usd?.ToString("0.0000", CultureInfo.InvariantCulture)} USD"
+            : FlowStepTotals.CostProblem("its advice", Usd) is { } usd ? usd
+            : Charged?.FirstOrDefault(run => run.From < 1 || run.To < run.From) is { } wrong ? string.Create(CultureInfo.InvariantCulture, $"it says advices {wrong.From} to {wrong.To} are charged")
             : null;
+}
+
+/// <summary>
+/// Advices of one step charged to the run, by the numbers their directories are named by: every one from the first to the last.
+/// Runs and never a list of each, for a record that holds them is written whole at every change of it, and a step's advices
+/// are charged one after another.
+/// </summary>
+/// <param name="From">The first one's number.</param>
+/// <param name="To">The last one's.</param>
+/// <param name="Agent">The agent whose tree they worked in, whose step's directory numbers them; null for the run's own.</param>
+public sealed record FlowAdvicesCharged(int From, int To, string? Agent = null)
+{
+    /// <summary>Whether <paramref name="runs"/> hold the advice <paramref name="number"/> of <paramref name="agent"/>.</summary>
+    /// <param name="runs">The runs; null for none.</param>
+    /// <param name="number">The advice's number.</param>
+    /// <param name="agent">The agent it worked in the tree of; null where it worked in none.</param>
+    public static bool Hold(IReadOnlyList<FlowAdvicesCharged>? runs, int number, string? agent)
+        => runs?.Any(run => run.From <= number && number <= run.To && string.Equals(run.Agent, agent, StringComparison.Ordinal)) is true;
+
+    /// <summary><paramref name="runs"/> with the advice <paramref name="number"/> of <paramref name="agent"/>, which none of them holds: joined to the runs it touches.</summary>
+    /// <param name="runs">The runs; null for none.</param>
+    /// <param name="number">The advice's number.</param>
+    /// <param name="agent">The agent it worked in the tree of; null where it worked in none.</param>
+    public static IReadOnlyList<FlowAdvicesCharged> With(IReadOnlyList<FlowAdvicesCharged>? runs, int number, string? agent)
+    {
+        var joined = new FlowAdvicesCharged(number, number, agent);
+        List<FlowAdvicesCharged> kept = [];
+
+        foreach (var run in runs ?? [])
+        {
+            if (!string.Equals(run.Agent, agent, StringComparison.Ordinal) || (run.To != number - 1 && run.From != number + 1))
+            {
+                kept.Add(run);
+            }
+            else
+            {
+                joined = joined with { From = Math.Min(joined.From, run.From), To = Math.Max(joined.To, run.To) };
+            }
+        }
+
+        kept.Add(joined);
+        return kept;
+    }
 }
 
 /// <summary>One cause the instance waited on, and how long.</summary>
@@ -441,22 +1062,28 @@ public sealed record FlowStepSpan(
 /// <param name="Tools">The tool calls the attempt made, by tool name, with how many failed and how many were denied; null for a machine step or where the agent called none.</param>
 /// <param name="Compactions">How many times the agent's conversation was compacted; null where none.</param>
 /// <param name="RetryAfter">The backoff the engine waited before the attempt ran again; null for the last or the only attempt.</param>
-/// <param name="Exception">Where the attempt ended in an error the engine did not expect - an exception out of a step runner, not a verdict: its type, message, stack and causes; null otherwise.</param>
+/// <param name="Exception">
+/// Where the attempt ended in an error the engine did not expect - an exception out of a step runner, not a verdict - or
+/// in a refusal that carries what caused it (<see cref="FlowStepResult.Thrown"/>, <see cref="FlowStepResult.Refused"/>):
+/// its type, message, stack and causes, a refusal's cause a level below it (<see cref="Results.ExceptionRecord.Causes"/>);
+/// null otherwise, a refusal that carries no cause among them.
+/// </param>
 /// <param name="Runs">Each run the attempt took - one, or one more for each answer that let it go on and each time its machine let its work start again - in order, the last open while it runs.</param>
 /// <param name="Reports">
 /// How many of its turns' usage reports were charged into it: what a resume after a crash completes from, charging only
 /// the turns of its stored stream past these, so no turn is counted twice.
 /// </param>
 /// <param name="Parts">
-/// Its spend by the model that served it - one part per model, in the order they first served - each with the provider
-/// and the price it was costed at, copied as it was counted: an attempt a fallback moved holds a part for each model,
-/// and a price changed in the configuration later never changes what a past part cost.
+/// Its spend by the model that served it and the price its turns were costed at - one part per model and price, in the
+/// order they first served (<see cref="FlowStepPart"/>) - each with the provider and that price, copied as it was counted:
+/// an attempt a fallback moved holds a part for each model, one whose conversation crossed the large-prompt set's bound a
+/// part for each set, and a price changed in the configuration later never changes what a past part cost.
 /// </param>
 /// <param name="Legs">What a machine step's legs did in this attempt, each leg's phases with their times and its digest's counts; null for a step that runs no leg.</param>
 /// <param name="FirstError">
-/// The first error its digests read as it ended - the first red entry of its step's output that holds one, as a model
-/// reads it, with its stack and its causes (<see cref="FirstErrorOf"/>) - kept for this attempt whichever attempt ends
-/// the step; null where none was read.
+/// The first error its digests read as it ended - the first of its step's red entries whose digest holds one, as a model
+/// reads it, with its stack and its causes (<see cref="FirstErrorOf"/>), whatever the entry handed its reader - kept for
+/// this attempt whichever attempt ends the step; null where none was read.
 /// </param>
 /// <param name="Question">
 /// The id of the question raised of the step while this attempt was its own - its failure's, a bound's, its agent's
@@ -465,6 +1092,37 @@ public sealed record FlowStepSpan(
 /// <param name="GraphPages">
 /// What the attempt asked of the codebase graph in pages past the first: how many, and the deepest page one answer
 /// reached; null where it asked for none.
+/// </param>
+/// <param name="KeptNowhere">
+/// What the attempt answered for the run's record of affected tests that is kept nowhere, and why - its result, where the
+/// entry it kept its units in was taken out while it ran or the key holds another owner's units since; the units its
+/// check named, where a stop's drain, its time limit or a plan update ended it in the place of their refusal;
+/// or, where its runner did not end within the drain's bound of a stop or of its time limit, what its answer would keep
+/// (<see cref="FlowStepRun.AnswerKeeps"/>), for no answer came - said beside its output and never in it, kept for this
+/// attempt whichever attempt ends the step, each answer of it after the one before; null where everything it answered
+/// is kept.
+/// </param>
+/// <param name="RedFirsts">
+/// The first problem of each red entry of the output it gave its step, one line each in the output's order
+/// (<see cref="Results.ResultDigest.FirstSaid"/>), each with which entry it is of; none for an entry whose digest holds none
+/// or that has none, so it is empty where no entry has one: what the run's red lines say of each
+/// (<see cref="FlowChecks.Red"/>), beside the output and never in it, for a reader handed the whole log alone reads the
+/// first error there. Null where its output holds no red entry, or the step took none of it.
+/// </param>
+/// <param name="SpendOwed">
+/// True where its question was on the disk and its record never said what it spent, for the process ended between the two:
+/// what it spent past <paramref name="Reports"/> is charged from its stored stream at the next session's start, which takes
+/// this back - kept in the record until then, whatever the question is answered meanwhile. Null otherwise.
+/// </param>
+/// <param name="Ran">
+/// The seconds its runs that ended took, summed exactly as the engine counted each as it closed (<see cref="FlowStepRuns"/>)
+/// and rounded once: what its runs' times, which a record says to the second, cannot say, so a reader and a resume read the
+/// engine's run time from here, never from the times again. Null where no run of it ended.
+/// </param>
+/// <param name="Again">
+/// Of an attempt that put right what kept its step from its verdict (<see cref="FlowStepResult.Again"/>), what the next one
+/// does: <see cref="FlowStepAttempt.RunsAgain"/>, or <see cref="FlowStepAttempt.Writes"/>. Such an attempt is none of the
+/// step's retries. Null for every other.
 /// </param>
 public sealed record FlowStepAttempt(
     int N,
@@ -493,50 +1151,81 @@ public sealed record FlowStepAttempt(
     IReadOnlyList<FlowStepLeg>? Legs = null,
     JsonObject? FirstError = null,
     string? Question = null,
-    FlowStepGraphPages? GraphPages = null)
+    FlowStepGraphPages? GraphPages = null,
+    string? KeptNowhere = null,
+    IReadOnlyList<FlowStepRedFirst>? RedFirsts = null,
+    bool? SpendOwed = null,
+    double? Ran = null,
+    string? Again = null)
 {
-    /// <summary>The seconds its runs took, summed - the open one counted from nothing until it ends.</summary>
+    /// <summary>What <see cref="Again"/> says where the next attempt works as any does.</summary>
+    internal const string RunsAgain = "runs";
+
+    /// <summary>What <see cref="Again"/> says where the next attempt writes into config.json, holding the main tree whole.</summary>
+    internal const string Writes = "writes";
+
+    /// <summary>The exact sum of the turns' dollars behind <see cref="Usd"/>, carried as they are charged (<see cref="Charged"/>).</summary>
     [JsonIgnore]
-    public double RanSeconds => Runs?.Sum(run => run.Seconds) ?? 0;
+    internal ExactCarry UsdCarried { get; init; }
 
     /// <summary>Whether a run of it is open: it runs now, or ran when the engine's process ended.</summary>
     [JsonIgnore]
     public bool IsRunning => Runs is { Count: > 0 } runs && runs[^1].FinishedAt is null;
 
+    /// <summary>
+    /// Whether it has ended, as its outcome says - done, failed or stopped: how it ended is its own from there on, whatever
+    /// then ends its step. One that says no outcome runs or was cut off, and one that stands paused asked and may go on.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasEnded => Outcome is not (null or nameof(FlowInstanceState.Paused));
+
     /// <summary>What is wrong with this attempt; null when nothing is.</summary>
     public string? Problem()
         => N < 1 ? $"its number is {N.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
-            : Usd is < 0 ? $"it cost {Usd?.ToString("0.0000", CultureInfo.InvariantCulture)} USD"
+            : FlowStepTotals.CostProblem("it", Usd) is { } usd ? usd
             : RetryAfter is < 0 ? $"it waited {RetryAfter?.ToString("0.0", CultureInfo.InvariantCulture)} seconds to run again"
             : Reports is < 0 ? $"it was charged {Reports?.ToString(CultureInfo.InvariantCulture)} usage reports"
             : Runs is { } runs && runs.Take(runs.Count - 1).Any(run => run.FinishedAt is null) ? "a run of it before its last never ended"
             : Runs?.Any(run => run.FinishedAt is { } ended && ended < run.StartedAt) == true ? "a run of it ended before it began"
+            : Ran is { } ran && !(ran >= 0 && double.IsFinite(ran)) ? $"its runs took {ran.ToString(CultureInfo.InvariantCulture)} seconds"
             : Tools?.Select(tool => tool.Problem()).FirstOrDefault(problem => problem is not null) is { } tool ? tool
             : Parts?.Select(part => part.Problem()).FirstOrDefault(problem => problem is not null) is { } part ? part
             : Legs?.Select(leg => leg.Problem()).FirstOrDefault(problem => problem is not null) is { } leg ? leg
             : GraphPages?.Problem() is { } pages ? pages
+            : RedFirsts is { } firsts && firsts.Where((first, at) => first.Entry <= (at == 0 ? -1 : firsts[at - 1].Entry)).FirstOrDefault() is { } first
+                ? $"the first error of its red entry {first.Entry.ToString(CultureInfo.InvariantCulture)} is out of the entries' order, which begins at 0"
             : null;
 
     /// <summary>
     /// This attempt with one turn's spend added - its tokens, its dollars and its uncounted reason folded into the
-    /// attempt and into the part of the model that served it, the price the turn was costed at copied onto that part, and
-    /// one more of its usage reports counted.
+    /// attempt and into the part of the model that served it at the price the turn was costed at
+    /// (<see cref="FlowStepPart"/>), and one more of its usage reports counted.
     /// </summary>
     /// <param name="turn">The turn's spend.</param>
+    /// <remarks>
+    /// The attempt's dollars and its part's are each the exact sum of their turns', rounded once (<see cref="ExactCarry"/>),
+    /// never a running sum of doubles; one past the largest double is refused naming the prices the turn
+    /// was counted at (<see cref="AgentPrices.Counted"/>), nothing charged.
+    /// </remarks>
+    /// <exception cref="Results.HarnessException">Where the attempt's dollars or its part's pass the largest double.</exception>
     public FlowStepAttempt Charged(FlowTurnSpend turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
         var parts = new List<FlowStepPart>(Parts ?? []);
-        var at = parts.FindIndex(part => string.Equals(part.Model, turn.Serving, StringComparison.Ordinal));
-        var part = at >= 0 ? parts[at] : new FlowStepPart(turn.Serving);
+        var at = parts.FindIndex(part => string.Equals(part.Model, turn.Serving, StringComparison.Ordinal) && part.Price == turn.Price);
+        var part = at >= 0 ? parts[at] : new FlowStepPart(turn.Serving, turn.Price?.Provider, Price: turn.Price);
+        var turnUsd = ExactSum.Of(turn.Usd);
+        var partSum = part.UsdCarried.Behind(part.Usd) + turnUsd;
+        var sum = UsdCarried.Behind(Usd) + turnUsd;
+        var number = N.ToString(CultureInfo.InvariantCulture);
+
         part = part with
         {
-            Provider = turn.Price?.Provider ?? part.Provider,
             Tokens = (part.Tokens ?? AgentUsage.None).Plus(turn.Usage),
-            Usd = (part.Usd ?? 0) + (turn.Usd ?? 0),
+            Usd = AgentPrices.Counted(partSum.Rounded, $"what the part of '{part.Model ?? "no model"}' of attempt {number} spent", turn.PricedAt),
             Uncounted = part.Uncounted ?? turn.Uncounted,
-            Price = turn.Price ?? part.Price,
+            UsdCarried = ExactCarry.Of(partSum),
         };
 
         if (at >= 0)
@@ -551,7 +1240,8 @@ public sealed record FlowStepAttempt(
         return this with
         {
             Tokens = (Tokens ?? AgentUsage.None).Plus(turn.Usage),
-            Usd = (Usd ?? 0) + (turn.Usd ?? 0),
+            Usd = AgentPrices.Counted(sum.Rounded, $"what attempt {number} spent", turn.PricedAt),
+            UsdCarried = ExactCarry.Of(sum),
             Uncounted = Uncounted ?? turn.Uncounted,
             Model = turn.Serving ?? Model,
             Provider = turn.Price?.Provider ?? Provider,
@@ -592,23 +1282,44 @@ public sealed record FlowStepAttempt(
     }
 
     /// <summary>
-    /// The first error a step's output says its digests read: the <c>first</c> of the first entry of its <c>red</c> list -
-    /// a red leg's, a red check's - whose digest holds one, copied whole; null where none does. The one reading of it, which
-    /// an attempt's ending keeps (<see cref="FirstError"/>).
+    /// The first error a step's red entries' digests read: the first problem of the first of them that holds one - a red
+    /// leg's, a red check's - said whole as a model reads it (<see cref="Results.ResultDigest.FirstForAModel"/>); null where
+    /// none does. Read from the typed digests, never from what an entry hands its reader, which may be the whole log alone.
+    /// The one reading of it, which an attempt's ending keeps (<see cref="FirstError"/>).
     /// </summary>
-    /// <param name="output">The step's output as its runner answered it; null where it answered none.</param>
-    public static JsonObject? FirstErrorOf(JsonNode? output)
-        => output?["red"] is JsonArray red
-            && red.OfType<JsonObject>().Select(entry => entry["digest"]?["first"]).OfType<JsonObject>().FirstOrDefault() is { } first
-                ? (JsonObject)first.DeepClone()
-                : null;
+    /// <param name="digests">The digest of each red entry, as its runner answered them (<see cref="FlowStepResult.RedDigests"/>).</param>
+    public static JsonObject? FirstErrorOf(IReadOnlyList<Results.ResultDigest?> digests)
+    {
+        ArgumentNullException.ThrowIfNull(digests);
 
-    /// <summary>This attempt with its open run, where one is, closed at <paramref name="at"/>.</summary>
+        return digests.Select(digest => digest?.FirstForAModel()).FirstOrDefault(first => first is not null);
+    }
+
+    /// <summary>
+    /// This attempt with its open run, where one is, closed at <paramref name="at"/>, and the seconds its runs took with it
+    /// (<see cref="Ran"/>): the one place a run of an attempt closes.
+    /// </summary>
     /// <param name="at">When it stopped.</param>
-    internal FlowStepAttempt Stopped(DateTimeOffset at)
-        => IsRunning
-            ? this with { Runs = [.. Runs!.Take(Runs!.Count - 1), Runs![^1] with { FinishedAt = at > Runs![^1].StartedAt ? at : Runs![^1].StartedAt }] }
-            : this;
+    /// <param name="seconds">
+    /// The seconds the run took, as the engine counted them where it closed it - what a hold the run's log says alone carries,
+    /// for the record it is folded onto says the run's start to the second; null to count them from the run's times, exact
+    /// in a record held in memory.
+    /// </param>
+    internal FlowStepAttempt Stopped(DateTimeOffset at, double? seconds = null)
+    {
+        if (!IsRunning)
+        {
+            return this;
+        }
+
+        var runs = FlowStepRuns.Of(Runs, Ran).ClosedAt(at, seconds);
+        return this with { Runs = runs, Ran = runs.Ended > 0 ? runs.Seconds.Rounded : null };
+    }
+
+    /// <summary>The seconds its open run would take, closed at <paramref name="at"/>; null where none is open.</summary>
+    /// <param name="at">When it would stop.</param>
+    internal double? Closing(DateTimeOffset at)
+        => IsRunning ? FlowStepRuns.Of(Runs, Ran).Closing(at) : null;
 }
 
 /// <summary>
@@ -621,8 +1332,40 @@ public sealed record FlowStepAttempt(
 /// <param name="Usd">What the turn cost, where it could be counted; null where it could not.</param>
 /// <param name="Uncounted">Why it could not be counted, where it could not; null otherwise.</param>
 /// <param name="Serving">The model that served the turn - the last after any fallback; null where the caller does not know it.</param>
-/// <param name="Price">The price it was costed at - the serving model's entry as the configuration gave it, with its provider; null where no provider lists the model.</param>
-public sealed record FlowTurnSpend(AgentUsage Usage, double? Usd, string? Uncounted = null, string? Serving = null, FlowStepPrice? Price = null);
+/// <param name="Price">The price it was costed at - the set of the serving model's prices that priced it, the large-prompt set's where that set did, as the configuration gave it, with its provider; null where no provider lists the model.</param>
+/// <param name="Keys">
+/// The keys of the model's entry that priced each kind it used, as the one choice of a price made them
+/// (<see cref="AgentPrices.KeysOf(Configuration.AgentProviderConfig, Configuration.AgentModelConfig, AgentUsage)"/>) - a
+/// large-prompt set's where the prompt was over its bound: part of the priced copy, given wherever <paramref name="Price"/>
+/// is (<see cref="Priced"/>); null where it was priced by no entry.
+/// </param>
+/// <exception cref="ArgumentException"><paramref name="Price"/> is given without <paramref name="Keys"/>.</exception>
+public sealed record FlowTurnSpend(AgentUsage Usage, double? Usd, string? Uncounted = null, string? Serving = null, FlowStepPrice? Price = null, IReadOnlyList<string>? Keys = null)
+{
+    /// <summary>The keys that priced the turn, given wherever its price is: a price copied without them is refused, so no refusal names keys that priced nothing of it.</summary>
+    public IReadOnlyList<string>? Keys { get; init; } = Price is null || Keys is not null ? Keys : throw new ArgumentException("A turn's price is copied with the keys that priced it.", nameof(Keys));
+
+    /// <summary>
+    /// One turn priced by <paramref name="model"/> under <paramref name="provider"/>: its price copied as the configuration
+    /// stands now, with the keys that priced each kind it used, both from the one choice of a price
+    /// (<see cref="AgentPrices.KeysOf(Configuration.AgentProviderConfig, Configuration.AgentModelConfig, AgentUsage)"/>).
+    /// </summary>
+    /// <param name="usage">The turn's tokens, by kind.</param>
+    /// <param name="usd">What it cost, where it could be counted.</param>
+    /// <param name="uncounted">Why it could not be counted, where it could not.</param>
+    /// <param name="serving">The model that served it.</param>
+    /// <param name="provider">The model's provider.</param>
+    /// <param name="model">The model's entry.</param>
+    internal static FlowTurnSpend Priced(AgentUsage usage, double? usd, string? uncounted, string? serving, Configuration.AgentProviderConfig provider, Configuration.AgentModelConfig model)
+        => new(usage, usd, uncounted, serving, FlowStepPrice.Of(provider, model, usage), AgentPrices.KeysOf(provider, model, usage));
+
+    /// <summary>
+    /// The prices the turn was counted at, as a refusal of a sum it passed names them
+    /// (<see cref="AgentPrices.PricedAt(string?, string?, IReadOnlyList{string})"/>): its provider and model, and the key
+    /// that priced each kind it used, as it kept them when it was priced - none where no entry priced it.
+    /// </summary>
+    internal string PricedAt() => AgentPrices.PricedAt(Price?.Provider, Serving ?? Price?.Model, Keys ?? []);
+}
 
 /// <summary>
 /// The account a resume reads of an attempt a crash cut off before the engine read its answer: what its runner would have
@@ -636,21 +1379,38 @@ public sealed record FlowTurnSpend(AgentUsage Usage, double? Usd, string? Uncoun
 /// <param name="Unread">Why its stream could not be read whole or priced; null where it was.</param>
 public sealed record FlowCutAttempt(FlowStepAttempt Account, IReadOnlyList<FlowTurnSpend> Turns, DateTimeOffset? EndedAt, string? Unread = null)
 {
+    /// <summary>
+    /// When the newest launch of the attempt that began opened its session, by the one rule of which did
+    /// (<see cref="AgentRunSpend.BeganAt"/>): its prompt, and the handoff in it, was given then - a launch passed over after
+    /// it never moves it. Null where none began, or the stream was not read.
+    /// </summary>
+    public DateTimeOffset? LaunchBeganAt { get; init; }
+
+    /// <summary>
+    /// Whether the record it was read from names the attempt it is of, so when that record was written has nothing to tell
+    /// of whose it is (<see cref="FlowStepLedgers.IsOf"/>).
+    /// </summary>
+    public bool NamesItsAttempt { get; init; }
+
     /// <summary>The account of a stream that could not be read whole or priced, saying why.</summary>
     /// <param name="why">Why, said whole.</param>
     public static FlowCutAttempt NotRead(string why) => new(new FlowStepAttempt(0), [], null, why);
 }
 
 /// <summary>
-/// One model's part of an attempt's spend: the model, the provider that listed it, its turns' tokens and dollars, why a
-/// part of its cost could not be counted, and the price it was costed at, copied as it was counted.
+/// The part of an attempt's spend of one model at one price: the model, the provider that listed it, its turns' tokens and
+/// dollars, why a part of its cost could not be counted, and the price every turn of it was costed at, copied as it was
+/// counted. A model whose turns two prices priced - a conversation that crosses the large-prompt set's bound, either way, a
+/// price edited in the configuration while the attempt ran, a turn that searched the web beside one that did not - has a
+/// part for each, and the turns of it no entry priced one of their own, so a part's tokens are never said at a price that
+/// did not price them; what sums a model's spend sums its parts (<see cref="FlowRunReport"/>).
 /// </summary>
 /// <param name="Model">The model; null where the turns that spent it named none.</param>
 /// <param name="Provider">The provider that listed it; null where none did.</param>
 /// <param name="Tokens">Its turns' tokens, by kind.</param>
 /// <param name="Usd">What they cost, as far as each could be counted.</param>
 /// <param name="Uncounted">Why a turn's cost could not be counted; null where every one's was.</param>
-/// <param name="Price">The price its turns were costed at; null where no provider lists the model.</param>
+/// <param name="Price">The price each of its turns was costed at; null where no provider lists the model.</param>
 public sealed record FlowStepPart(
     string? Model = null,
     string? Provider = null,
@@ -659,9 +1419,13 @@ public sealed record FlowStepPart(
     string? Uncounted = null,
     FlowStepPrice? Price = null)
 {
+    /// <summary>The exact sum of the turns' dollars behind <see cref="Usd"/>, carried as they are charged (<see cref="FlowStepAttempt.Charged"/>).</summary>
+    [JsonIgnore]
+    internal ExactCarry UsdCarried { get; init; }
+
     /// <summary>What is wrong with this part; null when nothing is.</summary>
     public string? Problem()
-        => Usd is < 0 ? $"the part of '{Model ?? "no model"}' cost {Usd?.ToString("0.0000", CultureInfo.InvariantCulture)} USD"
+        => FlowStepTotals.CostProblem($"the part of '{Model ?? "no model"}'", Usd) is { } usd ? usd
             : null;
 }
 
@@ -778,7 +1542,11 @@ public sealed record FlowStepShard(int Index, int Count, double Seconds, string 
 /// <param name="Seconds">Its time.</param>
 public sealed record FlowStepPhase(string Phase, double Seconds);
 
-/// <summary>The price an attempt's cost was counted at, as the configuration gave it when it was counted.</summary>
+/// <summary>
+/// The price a turn's cost was counted at, as the configuration gave it when it was counted: the set of the model's
+/// prices that priced it - the large-prompt set's where that set did - and its provider's price of a search where it made
+/// one (<see cref="Of"/>).
+/// </summary>
 /// <param name="Provider">The provider.</param>
 /// <param name="Model">The model.</param>
 /// <param name="Currency">The currency the prices are in.</param>
@@ -788,6 +1556,7 @@ public sealed record FlowStepPhase(string Phase, double Seconds);
 /// <param name="Output">Per million output tokens.</param>
 /// <param name="CacheWrite">Per million tokens written to the cache.</param>
 /// <param name="CacheWrite1h">Per million tokens written to the one-hour cache.</param>
+/// <param name="PerThousandSearches">Per thousand web searches; null where the turn made none, or its provider gives no price of one.</param>
 public sealed record FlowStepPrice(
     string Provider,
     string Model,
@@ -797,27 +1566,37 @@ public sealed record FlowStepPrice(
     double? InputHit = null,
     double? Output = null,
     double? CacheWrite = null,
-    double? CacheWrite1h = null)
+    double? CacheWrite1h = null,
+    double? PerThousandSearches = null)
 {
     /// <summary>
-    /// The price of <paramref name="model"/> under <paramref name="provider"/>, as the configuration gives it now; null
-    /// where the model is not listed, which the attempt records as its uncounted reason instead.
+    /// The price of <paramref name="model"/> under <paramref name="provider"/> that priced a turn of <paramref name="usage"/>,
+    /// as the configuration gives it now: the prices the one choice of a price chose (<see cref="AgentPrices.SetOf"/>) - the
+    /// large-prompt set where the turn's prompt was over its bound, the flat prices otherwise, and the provider's price of a
+    /// search where the turn made one - so the copy an attempt's part keeps is the prices each of its turns was counted at
+    /// (<see cref="FlowStepAttempt.Charged"/>).
     /// </summary>
-    public static FlowStepPrice? Of(Configuration.AgentProviderConfig provider, Configuration.AgentModelConfig model)
+    /// <param name="provider">The model's provider.</param>
+    /// <param name="model">The model's entry.</param>
+    /// <param name="usage">The turn's usage.</param>
+    public static FlowStepPrice Of(Configuration.AgentProviderConfig provider, Configuration.AgentModelConfig model, AgentUsage usage)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(model);
+
+        var set = AgentPrices.SetOf(provider, model, usage);
 
         return new FlowStepPrice(
             provider.Name,
             model.Code,
             provider.Currency is { Length: > 0 } currency ? currency : AgentPrices.BudgetCurrency,
             provider.ReadOn,
-            model.PriceInputMiss,
-            model.PriceInputHit,
-            model.PriceOutput,
-            model.PriceCacheWrite,
-            model.PriceCacheWrite1h);
+            set.InputMiss,
+            set.InputHit,
+            set.Output,
+            set.CacheWrite,
+            set.CacheWrite1h,
+            set.PerThousandSearches);
     }
 }
 
@@ -831,8 +1610,14 @@ public sealed record FlowStepToolUse(string Tool, int Calls, int Failed, int Den
     /// <summary>What is wrong with this use; null when nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Tool) ? "a tool use names no tool"
-            : Calls < 0 || Failed < 0 || Denied < 0 || Failed > Calls ? $"the tool '{Tool}' was called {Calls.ToString(CultureInfo.InvariantCulture)} time(s), {Failed.ToString(CultureInfo.InvariantCulture)} of them failing and {Denied.ToString(CultureInfo.InvariantCulture)} denied"
+            : Calls < 0 || Failed < 0 || Denied < 0 || Failed > Calls ? $"the tool '{Tool}' was called {CallsSaid}, {Failed.ToString(CultureInfo.InvariantCulture)} of them failing and {Denied.ToString(CultureInfo.InvariantCulture)} denied"
             : null;
+
+    /// <summary>
+    /// How many times the tool was called, as a message says it (<see cref="ReportText.Times"/>); a count below one, which
+    /// no call made, is said as the number the record holds, which no count's word says.
+    /// </summary>
+    private string CallsSaid => Calls < 1 ? $"{Calls.ToString(CultureInfo.InvariantCulture)} times" : ReportText.Times(Calls);
 
     /// <summary>Two lists of uses as one, each tool's counts summed, in the order of the tools' names; null where both are.</summary>
     /// <param name="held">The uses held.</param>
@@ -848,7 +1633,13 @@ public sealed record FlowStepToolUse(string Tool, int Calls, int Failed, int Den
 
 /// <summary>What the attempts of one instance used, summed: every token, every dollar, the turns and the uncounted reasons.</summary>
 /// <param name="Tokens">The tokens every attempt used, by kind; null where none was reported.</param>
-/// <param name="Usd">What they cost, as far as each part could be counted; null where nothing was counted.</param>
+/// <param name="Usd">
+/// What they cost, as far as each part could be counted; null where nothing was counted. Summed exactly and rounded once
+/// (<see cref="ExactSum"/>) by the entries that hold them (<see cref="FlowStepEntries"/>), so it is the same to the last bit
+/// however the turns were charged and whoever sums it - a session as it charges, a resume, a reader of the attempts. The
+/// run's spend is the exact sum of its steps' spends (<see cref="FlowStepMeasure.Spent"/>), never of these totals as each
+/// is rounded.
+/// </param>
 /// <param name="Uncounted">Why the rest could not be counted; null where every part was.</param>
 /// <param name="Turns">The turns every agent attempt made - the model's answers, one response each (<see cref="FlowStepAttempt.Turns"/>); null where the instance ran no agent.</param>
 public sealed record FlowStepTotals(
@@ -857,20 +1648,27 @@ public sealed record FlowStepTotals(
     string? Uncounted = null,
     int? Turns = null)
 {
-    /// <summary>The totals of <paramref name="attempts"/>, as the record holds them: each member null where no attempt holds any of it.</summary>
+    /// <summary>
+    /// The totals of <paramref name="attempts"/>, as the record holds them: each member null where no attempt holds any of
+    /// it - read from the entries that keep them (<see cref="FlowStepEntries.Totals"/>), the one owner of a step's totals.
+    /// </summary>
+    /// <param name="attempts">The attempts.</param>
     public static FlowStepTotals Of(IReadOnlyList<FlowStepAttempt> attempts)
     {
         ArgumentNullException.ThrowIfNull(attempts);
-
-        var tokens = attempts.Where(attempt => attempt.Tokens is not null).Select(attempt => attempt.Tokens!).Aggregate(AgentUsage.None, (sum, use) => sum.Plus(use));
-        var usd = attempts.Sum(attempt => attempt.Usd ?? 0);
-        var uncounted = attempts.Select(attempt => attempt.Uncounted).FirstOrDefault(reason => reason is not null);
-        var turns = attempts.Sum(attempt => attempt.Turns ?? 0);
-
-        return new FlowStepTotals(
-            attempts.Any(attempt => attempt.Tokens is not null) ? tokens : null,
-            attempts.Any(attempt => attempt.Usd is not null) ? usd : null,
-            uncounted,
-            turns > 0 ? turns : null);
+        return FlowStepEntries.Of(attempts).Totals;
     }
+
+    /// <summary>
+    /// What is wrong with the dollars <paramref name="usd"/> <paramref name="what"/> cost, as a record holds them; null where
+    /// nothing is: the one rule of an amount an attempt, a part of it or an advice cost. An amount is a finite number - it is
+    /// summed exactly (<see cref="ExactSum"/>), which only a finite number is - and never below zero.
+    /// </summary>
+    /// <param name="what">What cost it, as the problem names it: "it" for an attempt.</param>
+    /// <param name="usd">The amount, or null where none was counted.</param>
+    internal static string? CostProblem(string what, double? usd)
+        => usd is not { } amount ? null
+            : !double.IsFinite(amount) ? $"{what} cost {amount.ToString(CultureInfo.InvariantCulture)} USD, which is not a finite number"
+            : amount < 0 ? $"{what} cost {amount.ToString("0.0000", CultureInfo.InvariantCulture)} USD"
+            : null;
 }

@@ -189,14 +189,14 @@ public static class MutationWorkers
     /// </summary>
     public const string FormerFamily = ".mutation-";
 
-    /// <summary>What a line calls one worker, as the claims on workers say it (<see cref="ICopyClaims.Member"/>).</summary>
+    /// <summary>What a line calls one worker, in the singular (<see cref="Worktrees.KeptCopyLine.Called"/>).</summary>
     public const string Member = "mutation worker";
 
     /// <summary>
     /// How a line says a sweep still running holds a worker, as the claims on workers say it
     /// (<see cref="ICopyClaims.SaidHeld"/>).
     /// </summary>
-    /// <param name="holder">The sweep, as <see cref="ICopyClaims.HeldBy"/> names it.</param>
+    /// <param name="holder">The sweep, as <see cref="CopyHolder.Said"/> names it.</param>
     public static string SaidHeld(string holder) => $"a sweep still running holds it: {holder}";
 
     /// <summary>

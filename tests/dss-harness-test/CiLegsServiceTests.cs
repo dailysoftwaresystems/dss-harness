@@ -484,6 +484,37 @@ public sealed class CiLegsServiceTests
         Assert.Equal([TimeSpan.FromMinutes(9)], jobs.Limits);
     }
 
+    /// <summary>
+    /// On Linux and macOS a workflow <c>ci.workflows</c> names with a backslash is the file its check at load reads - either
+    /// slash parting the names of every configured path - and gives a leg its budget: never refused as not a file. Red where
+    /// it was joined to the tree as this machine spells a path, its backslash a character of one name.
+    /// </summary>
+    [Fact]
+    public async Task OnLinuxAndMacOs_AWorkflowNamedWithABackslash_IsReadAsItsCheckAtLoadReadsIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a backslash parts the names of every path.");
+
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(
+            temp,
+            workflow: "    - { leg: mac-arm, minutes: 3 }\n",
+            ci: new CiSettings
+            {
+                LegBudgetMinutes = 0,
+                LegJobPattern = LegJobPattern,
+                BuildStep = "Build",
+                TestStep = "Test",
+                WorkflowBudgetPattern = "leg: {leg}, minutes: (?<budget>[0-9]+)",
+                Workflows = [@".github\workflows\pipeline.yml"],
+            });
+        var run = Run(new CiJob("unit (mac-arm)", CiConclusions.Failure, [new CiStep("Test", CiConclusions.Failure, Moment(0), Moment(200))]));
+
+        var leg = Assert.Single((await Service(harness, run).CheckAsync(temp.Path, Request(), cancellationToken)).Legs);
+
+        Assert.Equal(("mac-arm", 180.0, "workflow"), (leg.Leg, leg.BudgetSeconds, leg.BudgetSource));
+    }
+
     /// <summary>A repository whose ci settings do not say which jobs are legs has none to classify: the run's jobs are all there is, and nothing is refused.</summary>
     [Fact]
     public async Task ARunOfARepositoryWithNoLegConventions_HasNoLegs()

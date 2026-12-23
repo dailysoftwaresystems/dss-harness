@@ -1,3 +1,4 @@
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
@@ -110,6 +111,27 @@ public sealed class HostAsksTests
             Assert.Equal((0, refusal), (granted.Count, granted.Refusal));
         }
 
+        Assert.Equal([(ShardsNote.Kind, ask.Write()), (ShardsNote.Kind, new ShardsNote(ask.Ask).Write())], kit.Noted());
+    }
+
+    /// <summary>
+    /// A place the walk could not see past that the machine that dispatched the leg met holding what it was asked for is
+    /// raised here as it met it - the same place, in the same words - never given as a refusal, and that none runs is told at
+    /// once. Red where the answer's place is read as a refusal, or not raised (ShardsLet.Read, ShardsNote.AskAsync).
+    /// </summary>
+    [Fact]
+    public async Task APlaceTheAnswerCarries_IsRaisedHere_AndThatNoneRunsIsToldAtOnce()
+    {
+        var kit = new Kit();
+        var untold = new UntoldPathException(Path.Combine(Path.GetTempPath(), "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var asking = ShardsNote.AskAsync(kit.Asks, 1, "build", atOnce: true, why: null, Token);
+        var ask = ShardsNote.Read(Assert.Single(kit.Noted()).Text)!;
+
+        kit.Answers.Take(ask.Ask, new ShardsLet(Untold: UntoldPlace.Of(untold)).Write());
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => asking.WaitAsync(ClockDrive.Within, Token));
+
+        Assert.Equal((untold.Path, untold.Place, untold.Why, untold.Message), (raised.Path, raised.Place, raised.Why, raised.Message));
         Assert.Equal([(ShardsNote.Kind, ask.Write()), (ShardsNote.Kind, new ShardsNote(ask.Ask).Write())], kit.Noted());
     }
 

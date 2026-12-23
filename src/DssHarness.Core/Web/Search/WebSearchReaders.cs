@@ -4,6 +4,7 @@ using System.Xml;
 using System.Xml.Linq;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Web.Search;
 
@@ -191,7 +192,7 @@ public sealed record JsonSearchItems(JsonPath Items, WebItemTemplate Title, IRea
 
             if (leftOut > 0 && results.Count == 0)
             {
-                return WebSearchAnswer.Changed($"none of its {leftOut} results gave a title by '{Title.Text}' and an address by {string.Join(" or ", Links.Select(link => $"'{link.Text}'"))}") with { Until = until };
+                return WebSearchAnswer.Changed($"none of its {leftOut} results gave a title by '{Title.Text}' and an address by {ReportText.Listed(Links.Select(link => $"'{link.Text}'"), "or")}") with { Until = until };
             }
 
             return WebSearchAnswer.Read(results) with { Total = Count(Total, root), Until = until, LeftOut = leftOut };

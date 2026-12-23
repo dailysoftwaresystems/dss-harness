@@ -19,7 +19,9 @@ internal sealed record ChildRunAnswer(int Exit, string Output, string Error);
 /// <remarks>
 /// The method takes nothing and returns a string, a <see cref="Task{TResult}"/> of one, a <see cref="Task"/> or nothing;
 /// what it returns is the child's output, and what it throws - a failed assertion among them - is the child's error and
-/// its exit 1. It runs on the child's main thread, with the stack the system gives that thread.
+/// its exit 1. It runs on the child's main thread, with the stack the system gives that thread, as the test under way
+/// there, ended as a test is once it returns (<see cref="SaidKeys.InAChild"/>): each engine it made read whole by what
+/// holds it, and what it said held to the spelling of steps, a failure of either its error and its exit 1.
 /// </remarks>
 internal static class ChildRun
 {
@@ -112,14 +114,13 @@ internal static class ChildRun
 
         try
         {
-            var returned = method.Invoke(null, null);
-            var said = returned switch
+            var said = (string?)SaidKeys.InAChild($"{type.FullName}.{method.Name}", () => method.Invoke(null, null) switch
             {
                 Task<string> text => text.GetAwaiter().GetResult(),
                 Task task => Awaited(task),
                 string text => text,
                 _ => null,
-            };
+            });
 
             if (said is not null)
             {

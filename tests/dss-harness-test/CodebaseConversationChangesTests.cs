@@ -249,6 +249,20 @@ public sealed class CodebaseConversationChangesTests
     }
 
     /// <summary>
+    /// A node line's hash is read as its owner spells a digest's first digits (<c>FileContentHash.PrefixPattern</c>): the line
+    /// the graph writes is read where it stands, with its hash or with none, and one whose hash is spelt otherwise - in
+    /// capitals, or holding a letter no digest holds - is no node's line, so no reader takes a hash the graph never wrote.
+    /// </summary>
+    [Fact]
+    public void ANodeLinesHash_IsReadAsItsOwnerSpellsADigestsFirstDigits_AndALineSpeltOtherwiseIsNoNodes()
+    {
+        Assert.Equal(new GraphPlace("07ba9a", "src/F.cs", 3, 4, "0123abcd"), GraphLines.Placed("07ba9a member public int F() | src/F.cs:3-4 #0123abcd"));
+        Assert.Equal(new GraphPlace("07ba9a", "src/F.cs", 3, 4, null), GraphLines.Placed("07ba9a member public int F() | src/F.cs:3-4"));
+        Assert.Null(GraphLines.Placed("07ba9a member public int F() | src/F.cs:3-4 #0123ABCD"));
+        Assert.Null(GraphLines.Placed("07ba9a member public int F() | src/F.cs:3-4 #0123abcg"));
+    }
+
+    /// <summary>
     /// A declaration whose signature holds the separator a node's line parts its parts with is still known where it
     /// stands, read by the one reader of a node's line, and told when it moves.
     /// </summary>
@@ -317,20 +331,8 @@ public sealed class CodebaseConversationChangesTests
     private static string Line(ContextPack pack, string symbol)
         => pack.Lines.Single(line => line.Id is not null && line.Text.Contains($"{symbol}(", StringComparison.Ordinal)).Text;
 
-    private static async Task<CodebaseGraphTree> TreeAsync(params (string Path, string Text)[] files)
-    {
-        var tree = await CodebaseGraphTree.CreateAsync();
-        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
-
-        foreach (var (path, text) in files)
-        {
-            tree.Write(path, text);
-        }
-
-        await tree.CommitAsync();
-        await tree.SyncAsync();
-        return tree;
-    }
+    /// <summary>The tree of <paramref name="files"/> as a repository holds them, its C# files compiled by its project (<see cref="CodebaseGraphTree.RepositoryAsync"/>).</summary>
+    private static Task<CodebaseGraphTree> TreeAsync(params (string Path, string Text)[] files) => CodebaseGraphTree.RepositoryAsync(files);
 
     private static async Task<CodebaseGraphQueries> QueriesAsync(CodebaseGraphTree tree) => new((await tree.CheckAsync(null, null)).Read);
 }

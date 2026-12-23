@@ -4,8 +4,8 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// This repository's own case of what a change of a file affects: its tests that read its documents, its workflows and
-/// what its tool embeds are reached by a change of each, through the real code and projects that lead there. A file that
-/// is only read is held by its own path, whatever is in it.
+/// what its tool embeds by a text - a path, the name one is embedded by - are chosen by a change of none, for a text may be a
+/// path or not, while what reads each is shown through the real code and projects that lead there. Such a test is named.
 /// </summary>
 public sealed class CodebaseAffectedRepositoryTests
 {
@@ -49,11 +49,11 @@ public sealed class CodebaseAffectedRepositoryTests
     ];
 
     /// <summary>
-    /// Each of the files reaches the test that reads it, changed and taken out, and none a test that reads nothing - which
-    /// is in the same class as one that does.
+    /// Each of the files, changed and taken out, chooses neither the test that reads it by a text nor one that reads nothing,
+    /// and has what reads it shown.
     /// </summary>
     [Fact]
-    public void AFileItsTestsRead_ReachesThem()
+    public void AFileItsTestsReadByAText_ChoosesNone_AndWhatReadsItIsShown()
     {
         var tree = AffectedTree.Of(
         [
@@ -65,47 +65,15 @@ public sealed class CodebaseAffectedRepositoryTests
         {
             Assert.True(File.Exists(Path.Combine(Prose.RepositoryRoot(), path)), path);
 
+            Assert.NotEmpty(tree.Queries.Steps(CodeGraphIds.FileId(path), GraphRelations.Edges(GraphRelations.Readers)));
+
             foreach (var affected in new[] { tree.Affected(path), tree.AffectedWithout(tree.Without(path), path) })
             {
                 var reached = affected.Tests.Select(one => one.Listed.Name).ToList();
 
-                Assert.Contains(test, reached);
+                Assert.DoesNotContain(test, reached);
                 Assert.DoesNotContain(nameof(SamplingLimitsTests.TheTwoThatAlwaysHold_AreTheRelativeToolAndTheHiddenCommandLine), reached);
             }
         }
-    }
-
-    /// <summary>
-    /// A change of the tool's program reaches, through the key this suite's project gives the path of what it builds
-    /// under and the code that reads that key, every test that runs the built program - and no test that does not, though
-    /// both are of the one project that builds the program to run it - with no doubt of which tests run it.
-    /// </summary>
-    [Fact]
-    public void AChangeOfTheProgram_ReachesTheTestsThatRunIt_ThroughTheKeyItsPathIsGivenUnder()
-    {
-        string[] files =
-        [
-            "src/DssHarness.Cli/DssHarness.Cli.csproj",
-            "src/DssHarness.Cli/Program.cs",
-            $"{Tests}/dss-harness-test.csproj",
-            $"{Tests}/CliRunner.cs",
-            $"{Tests}/WorkflowCacheCommandTests.cs",
-            $"{Tests}/SamplingLimitsTests.cs",
-        ];
-
-        var tree = AffectedTree.Of([.. files.Select(path => (path, File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), path)).ReplaceLineEndings("\n")))]);
-        var affected = tree.Affected("src/DssHarness.Cli/Program.cs");
-
-        Assert.Equal(
-            [
-                nameof(WorkflowCacheCommandTests.List_NamesTheCachesDirectory_InTextAndInJson),
-                nameof(WorkflowCacheCommandTests.PruneUnusedDaysOfAHundredThousand_PrunesEveryUnused),
-                nameof(WorkflowCacheCommandTests.Prune_WithDaysBelowNone_IsAUsageError_NamingTheCache_AndRemovesNothing),
-                nameof(WorkflowCacheCommandTests.Prune_WithoutItsDays_IsAUsageError),
-                nameof(WorkflowCacheCommandTests.TheCliATestStarts_KeepsItsStateInTheTestProcesssOwn_NeverTheMachineUsersOwn),
-            ],
-            affected.Tests.Select(test => string.Join('.', test.Types) is var type && type == nameof(WorkflowCacheCommandTests) ? test.Listed.Name ?? string.Empty : $"{type}.{test.Listed.Name}").Distinct().Order(StringComparer.Ordinal));
-        Assert.DoesNotContain(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Program);
-        Assert.Empty(affected.DoubtTests);
     }
 }

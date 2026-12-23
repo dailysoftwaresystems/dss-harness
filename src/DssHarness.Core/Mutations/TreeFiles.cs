@@ -24,9 +24,7 @@ internal sealed class TreeFiles
         ArgumentNullException.ThrowIfNull(names);
 
         Names = names;
-        Comparison = StringComparer.IsWellKnownOrdinalComparer(names, out var ignoreCase) && ignoreCase
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        Comparison = FileSystem.PathCase.ComparisonOf(names);
         _entries = new(names);
 
         foreach (var entry in reading.Entries.Values.OrderBy(entry => entry.Path, StringComparer.Ordinal))

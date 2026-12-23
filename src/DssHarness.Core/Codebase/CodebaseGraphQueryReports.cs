@@ -7,13 +7,13 @@ namespace DssHarness.Core.Codebase;
 /// <summary>
 /// Turns what <c>query-codebase-graph</c> read into what it prints: the answer an agent would be given, and under
 /// <c>--json</c> its one document, with the same members on every exit - the run, the view, the commit, the digest of the
-/// graph answered from, the operation, the answer and its pages - so a script reads one shape whatever happened.
+/// graph answered from, the directory it is kept in, the operation, the answer and its pages - so a script reads one shape whatever happened.
 /// </summary>
 public static class CodebaseGraphQueryReports
 {
     /// <summary>The outcome as the command answers with it: its document under <c>--json</c>, its answer otherwise.</summary>
     /// <param name="outcome">How the command ended.</param>
-    /// <param name="run">The run its graph is of.</param>
+    /// <param name="run">The run its graph is of; null for the checkout's own.</param>
     /// <param name="view">The view answered - <c>base</c> or an agent - where one was read; null otherwise.</param>
     /// <param name="head">The commit the tree's HEAD named, where one was read.</param>
     /// <param name="op">The operation asked, where one was chosen.</param>
@@ -25,19 +25,22 @@ public static class CodebaseGraphQueryReports
     /// verb keeps nothing between its calls, so a script that reads page after page compares it to know each page was
     /// counted on one graph.
     /// </param>
-    public static CommandOutcome Render(CommandOutcome outcome, string run, string? view, string? head, string? op, bool json, string? answer = null, GraphPageAnswer? pages = null, string? graph = null)
+    /// <param name="directory">The directory the graph is kept in, as it is shown, where the command found which it is; null otherwise.</param>
+    public static CommandOutcome Render(CommandOutcome outcome, string? run, string? view, string? head, string? op, bool json, string? answer = null, GraphPageAnswer? pages = null, string? graph = null, string? directory = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
 
         return json
-            ? outcome with { Data = [Document(outcome.ExitCode, outcome.Message, run, view, head, graph, op, answer, pages)], Quiet = true }
+            ? outcome with { Data = [Document(outcome.ExitCode, outcome.Message, run, view, head, graph, directory, op, answer, pages)], Quiet = true }
             : outcome;
     }
 
     /// <summary>The document the command answers with where it reads no graph: nothing of a view, no answer.</summary>
     /// <param name="exitCode">The code the command exits with.</param>
     /// <param name="summary">The line it ends on.</param>
-    public static string Stopped(int exitCode, string summary) => Document(exitCode, summary, run: null, view: null, head: null, graph: null, op: null, answer: null, pages: null);
+    /// <param name="directory">The directory the graph is kept in, as it is shown, where the command found which it is; null otherwise.</param>
+    /// <param name="op">The operation asked, where one was chosen.</param>
+    public static string Stopped(int exitCode, string summary, string? directory = null, string? op = null) => Document(exitCode, summary, run: null, view: null, head: null, graph: null, directory, op, answer: null, pages: null);
 
     /// <summary>
     /// The command's document. Each of a page's entries is said with what it counts toward the total - one for a result,
@@ -45,7 +48,7 @@ public static class CodebaseGraphQueryReports
     /// and the node it gave lines of or heads the block of, so the entries of every page summed by what they count are the
     /// total, and a node's edges are told apart by their group.
     /// </summary>
-    private static string Document(int exitCode, string summary, string? run, string? view, string? head, string? graph, string? op, string? answer, GraphPageAnswer? pages)
+    private static string Document(int exitCode, string summary, string? run, string? view, string? head, string? graph, string? directory, string? op, string? answer, GraphPageAnswer? pages)
         => ReportJson.Stopped(
             exitCode,
             summary,
@@ -55,6 +58,7 @@ public static class CodebaseGraphQueryReports
                 ["view"] = view,
                 ["head"] = head,
                 ["graph"] = graph,
+                ["graphDirectory"] = directory,
                 ["op"] = op,
                 ["answer"] = answer,
                 ["page"] = pages?.Page,

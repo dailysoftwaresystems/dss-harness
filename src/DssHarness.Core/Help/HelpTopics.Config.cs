@@ -17,6 +17,7 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -33,6 +34,20 @@ namespace DssHarness.Core.Help;
 
 public static partial class HelpTopics
 {
+    /// <summary>
+    /// What the config topic says of a .NET project's file that is a solution's only in another letter case: refused for each
+    /// leg that builds it on a system where MSBuild compares a path's letters exactly, each named from the one rule
+    /// (<see cref="SolutionFile.ComparisonOn"/>), and what init seeds of one.
+    /// </summary>
+    internal static string SolutionNameRule
+        => "A .NET project whose path is a solution's only in another letter case, as App.SLN, is refused when config.json "
+            + $"is read for each leg that builds it on {ReportText.Listed(PlatformNames.OperatingSystems.Where(os => SolutionFile.ComparisonOn(os) == StringComparison.Ordinal), "or")}: "
+            + "MSBuild there compares a path's letters exactly, reads the file as a project's and never builds it, and a test of "
+            + "it as the leg's build the same. The refusal names the leg and the name to give the file, its ending as MSBuild "
+            + $"spells it; on {ReportText.Listed(PlatformNames.OperatingSystems.Where(os => SolutionFile.ComparisonOn(os) != StringComparison.Ordinal), "and")} "
+            + "it is a solution. init seeds one only where MSBuild on the system its legs run on takes it for a solution, and "
+            + "says it where not.";
+
     private static string RenderConfig()
     {
         var builder = new StringBuilder();
@@ -101,9 +116,10 @@ public static partial class HelpTopics
         builder.AppendLine("                 or any, which allows a moving branch); offline, what stands in where the");
         builder.AppendLine("                 network keeps a ref from being resolved (refuse, the default, or");
         builder.AppendLine("                 last-resolved) ('help workflows')");
-        builder.AppendLine("  setUp          what a run brings up around its work and down after, by name: an up");
-        builder.AppendLine($"                 and a down command line for '{ToolPackage.Command} up' and '{ToolPackage.Command} down', which");
-        builder.AppendLine("                 take inputs; a test invocation's and a runner's setUp name them ('help setups')");
+        builder.AppendLine("  setUp          what a run brings up around its work and down after, by name: its up");
+        builder.AppendLine($"                 and down commands, lists of words, for '{ToolPackage.Command} up' and '{ToolPackage.Command} down',");
+        builder.AppendLine("                 which take inputs; a test invocation's and a runner's setUp name them");
+        builder.AppendLine("                 ('help setups')");
         builder.AppendLine("  commit         commit template and sign-off policy");
         builder.AppendLine("  sync           what the tree mirror carries, and what it must never carry; history,");
         builder.AppendLine("                 how much git history a copy is given: 'head' (the commit HEAD names,");
@@ -165,7 +181,7 @@ public static partial class HelpTopics
         builder.AppendLine("                 and maxCommandTimeoutSeconds are retired, and refused - a leg tool");
         builder.AppendLine("                 is bounded as a leg step is, by its legs' own bounds, the step's");
         builder.AppendLine("                 stallSeconds, timeoutMinutes and budget;");
-        builder.AppendLine($"                 isolation, {string.Join(" or ", Agents.Isolation.AgentIsolationMode.Modes)} ({Agents.Isolation.AgentIsolationMode.Required} where nothing is");
+        builder.AppendLine($"                 isolation, {ReportText.Listed(Agents.Isolation.AgentIsolationMode.Modes, "or")} ({Agents.Isolation.AgentIsolationMode.Required} where nothing is");
         builder.AppendLine("                 said), whether what the agents write is built, tested and run");
         builder.AppendLine("                 where this machine cannot isolate it; hiddenPlaces, more places the");
         builder.AppendLine("                 user keeps credentials in, each a whole path or one under ~/,");
@@ -173,8 +189,8 @@ public static partial class HelpTopics
         builder.AppendLine("                 agent-clients')");
         AppendWrapped(
             builder,
-            $"the harness's own web search: sources, each by its name - its {string.Join(", ", Web.Search.WebSearchSource.OwnKeys.Select(key => key.Name))} "
-            + "and its kind's own keys, laid over the built-in sources key by key, which init writes; defaults, the sources or "
+            $"the harness's own web search: sources, each by its name - its {ReportText.Listed([.. Web.Search.WebSearchSource.OwnKeys.Select(key => key.Name), "its kind's own keys"], "and")}, "
+            + "laid over the built-in sources key by key, which init writes; defaults, the sources or "
             + "tags a step that names none searches, those turned on; "
             + $"and maxPerStep ({Web.Search.WebSearchSources.DefaultMaxPerStep}), the requests a step makes, a later page of a source's results among them ('help web-search')",
             "  agentWebSearch ");
@@ -227,6 +243,17 @@ public static partial class HelpTopics
         builder.AppendLine("    variable the CMake or MSBuild files name, and for CMake any that it, a compiler");
         builder.AppendLine("    or a linker reads, such as CFLAGS, for .NET Configuration or Platform - but");
         builder.AppendLine("    PATH, and where temporary files go, only where the configuration sets them;");
+        builder.AppendLine("    for .NET every variable, where its files read them all or one by a name");
+        builder.AppendLine("    neither their properties nor the SDK's or a package's tell, or import one, or");
+        builder.AppendLine("    have a task's code in one (<Code Source=\"...\" />), that cannot be told, which");
+        builder.AppendLine("    the line says, and why where a file of the SDK's, of a package's or above the");
+        builder.AppendLine("    repository could not be read to tell it;");
+        builder.AppendLine("    for CMake each one a name its files make of their own variables can be, as");
+        builder.AppendLine("    $ENV{${X}_HOME} or find_package(${X}) do, by every value those files, the");
+        builder.AppendLine("    presets and cacheVars give them: where that does not tell it all, as of a");
+        builder.AppendLine("    variable CMake itself or a package sets, or of any where project() runs a file");
+        builder.AppendLine("    none of the tree's, as a toolchain's installed elsewhere, each build says which");
+        builder.AppendLine("    read of which file it does not track, and none starts from clean by it;");
         builder.AppendLine("    for .NET also the");
         builder.AppendLine($"    {MSBuildResponseFiles.AboveName} or {MSBuildResponseFiles.BesideName} it reads, with the files and the");
         builder.AppendLine("    variables those name, and any response file its command line names;");
@@ -236,10 +263,9 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "for .NET, a file that says what there is to build - "
-            + $"{string.Join(", ", BuildAdapters.For("dotnet").DefinitionKinds!.Entries)}, git tracking it or not - was added, changed "
+            + $"{ReportText.Listed([.. BuildAdapters.For("dotnet").DefinitionKinds!.Entries, "one of any other name that one of them imports or has a task's code in"], "or")}, git tracking it or not - was added, changed "
             + "or removed, whatever its date, as Visual Studio changes a .csproj.user: MSBuild compares the dates of what a "
-            + "step is made from alone, and what such a file says can reach any step. One that is imported by any other "
-            + "kind of name is not seen to",
+            + "step is made from alone, and what such a file says can reach any step",
             "  - ");
         builder.AppendLine("  - for CMake or .NET, a file of the tree is gone, and the directory holds one with");
         builder.AppendLine("    its name and a size it had, at any build since the directory was started: a step");
@@ -278,8 +304,11 @@ public static partial class HelpTopics
         builder.AppendLine("    nothing tells what its rules no longer make");
         builder.AppendLine("  - nothing can say: no record of what it was built from, or of what a CMake or");
         builder.AppendLine("    .NET build was given, as an earlier version made none; a CMake, MSBuild or");
-        builder.AppendLine("    response file that says some of it cannot be read; the files git tracks could");
-        builder.AppendLine("    not be listed; or an input, its date or the directory could not be read");
+        builder.AppendLine("    response file that says some of it cannot be read, names a response file read");
+        builder.AppendLine("    already, in any case, names none by a bare @, or stands in a folder whose name");
+        builder.AppendLine("    MSBuild cannot put for %MSBuildThisFileDirectory%, each of which ends an MSBuild");
+        builder.AppendLine("    build; the files git tracks could not be listed; or an input, its date or the");
+        builder.AppendLine("    directory could not be read");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -329,7 +358,11 @@ public static partial class HelpTopics
             + "comes with a date no later than that of what was made of it, as one that CMake copies or installs, or that is "
             + "unpacked, can have, nor one that comes with the date it had and another length or content, as an archive whose "
             + "entries keep theirs unpacks it: where any phase leaves such a file, what is made of it is removed likewise, in a "
-            + "project that ExternalProject builds too.");
+            + "project that ExternalProject builds too. Whatever decides this takes what stands at the name of what a build "
+            + "makes one way in one build: a file, or a link - to nothing too, or on Windows a junction - which goes as itself "
+            + "and is dated as itself; a directory there is none of it, left as it stands, and said once, where one is there still, as a build that went on from "
+            + "what it found ends - never in one that starts from clean at any point, which makes all again. So does what says a build's "
+            + "outputs are not its leg's alone.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -366,6 +399,28 @@ public static partial class HelpTopics
         builder.AppendLine("a leg whose build system names none refuses it. init seeds a .NET project's:");
         builder.AppendLine("each project of its solution, at its assembly, read from the project file and the");
         builder.AppendLine("Directory.Build.props MSBuild imports for it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A CMake project that declares no buildOutputs, as init writes one, is held to the files CMake itself names: of each target "
+            + "a build of what it asks for makes, its program or library, as this build's own configure answered CMake's file API and as "
+            + "ninja's build files say which targets those are. One of them not there leaves the leg unwitnessed, naming it. A leg stays "
+            + "unwitnessed, saying why, where that tells nothing: a generator other than Ninja, a CMake before 3.14, several "
+            + "configurations in one build directory, or targets that make no program or library. A .NET project that declares none is held "
+            + "to the assembly each project its build made put in place, for each framework, as the SDK says it while it builds; one is "
+            + "undeclared still where MSBuild said nothing of its build, as with a repository that sets CustomAfterDirectoryBuildTargets for "
+            + "itself, or no project put one in place. A Dart project's is the file its own command writes. A list that is declared is held to as "
+            + "it is, whatever the build tool names.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg left unwitnessed for one of three things says which in --json, as unwitnessed: undeclared, its project declares no "
+            + "buildOutputs and nothing told what the build makes; compiler, CMake identified no compiler for a language its toolchain's "
+            + "compilerId names; missing, a file the build was to make is not there. One left undeclared keeps the files its build directory "
+            + $"holds among its records, as {BuildOutputsList.Phase}{PhaseLogs.Extension}: a line each, numbered: written by this build or there before, what the build tool says of it - made, unsaid or its own - and its path. A run of a workflow "
+            + "fills the entry in ('dssharness help workflows').");
+        builder.AppendLine();
+        AppendWrapped(builder, SolutionNameRule);
         builder.AppendLine();
         builder.AppendLine("A host's env reaches every process a leg starts there - each build phase, the");
         builder.AppendLine("ninja that reads the build's dependency records, the test runner, each step of");
@@ -485,15 +540,16 @@ public static partial class HelpTopics
         builder.AppendLine("the last. One of several units Playwright would read as an expression between two '/'");
         builder.AppendLine("- one that begins with '/' - and one PHPUnit reads as no expression whole - one that");
         builder.AppendLine("does not begin with a letter or a digit, or holds '/', '@' or '#' - is refused, to be");
-        builder.AppendLine("given in a run of its own. A run whose command cmd.exe reads again - a batch file's,");
-        builder.AppendLine("or fvm's on Windows, which hands what it is given to cmd.exe - is refused where an");
-        builder.AppendLine("argument holds what cmd reads as its own, a '|' joining units among it.");
+        builder.AppendLine("given in a run of its own. A batch file's run is refused where an argument holds a '%',");
+        builder.AppendLine("a '\"' or a control character, which no line carries to it as it is; fvm's on Windows,");
+        builder.AppendLine("which hands what it is given to cmd.exe unquoted, where one holds what cmd reads as its");
+        builder.AppendLine("own, a '|' joining units among it.");
         builder.AppendLine("GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as");
         builder.AppendLine("one to leave out: its units are joined by ':', and one of several that holds a '-' is");
         builder.AppendLine("refused, to be given in a run of its own.");
         builder.AppendLine("Another runner is given each unit after a filterArg of its own where it declares no");
         builder.AppendLine("filterJoin, and an empty filterJoin does that over a join the shared section");
-        builder.AppendLine("declares. A workflow's test step gives its filter's units the same way.");
+        builder.AppendLine("declares. A workflow's test step gives a filter written out as a list the same way.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -513,7 +569,8 @@ public static partial class HelpTopics
             + "beside it kept, and a stop while the evidence crosses keeps what is already kept and names what it left. "
             + "The leg's line names the directory, how many files were kept and their size, and how many were refused "
             + "over the cap, could not be read, were left as links, named nothing or were left uncopied by a stop, and "
-            + "how many directories could not be read - a path naming nothing is said, not refused, for "
+            + "how many directories could not be read, how many paths a pattern met that no pattern reads, with why, and "
+            + "how many files left a part-copy that could not be removed - a path naming nothing is said, not refused, for "
             + "the failure may have been before it was written. A keepOnFailureCapBytes given where no keepOnFailure it "
             + "applies to names a path caps nothing, and is refused. On a "
             + "leg a WSL or ssh host runs, the copy is kept beside that host's own log and crosses back over the host's "
@@ -555,7 +612,7 @@ public static partial class HelpTopics
             + "init seeds the arguments the "
             + "shipped runners take for these files - ctest --output-junit, dotnet test --logger trx with --results-directory, "
             + $"dart test --file-reporter - each writing into {{{LegPathNames.ResultsDirectory}}}, and names the files under results "
-            + "to match; where the root's global.json puts dotnet test on Microsoft.Testing.Platform (test.runner), which "
+            + "to match; where the global.json dotnet reads - the nearest at the root or above it, which init names - puts dotnet test on Microsoft.Testing.Platform (test.runner), which "
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
             + "same arguments - a repository whose test projects share one adds it, with the files it writes. Where they write "
@@ -684,7 +741,7 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "init seeds dotnet test so, after test: "
-            + $"{string.Join(" ", DotnetTest.OnTheLegsBuild("App.slnx", testingPlatform: false))}, and on "
+            + $"{string.Join(" ", DotnetTest.OnTheLegsBuild("App.slnx", testingPlatform: false, PlatformNames.Linux))}, and on "
             + $"Microsoft.Testing.Platform {DotnetTest.SolutionOption} or {DotnetTest.ProjectOption} ahead of them, which the "
             + $".NET SDK 10 takes a solution by there, and a project on either, and {MSBuildWitness.NoLaunchProfile} after: "
             + "there dotnet test otherwise gives the tests what a project's first launch profile says, where one made to debug "
@@ -708,8 +765,8 @@ public static partial class HelpTopics
             + "asked for another file or other targets; and where a file that says which tests there are was added, changed "
             + "or removed since the project was built, or had been when another was last built there, for a test added since is in no "
             + "build, and ctest and dotnet test both pass it over. Those files are, git tracking them or not, for CMake "
-            + $"{string.Join(", ", BuildAdapters.For("cmake").DefinitionKinds!.Entries)}, and any other that its last configure, or the last there, read; for .NET "
-            + $"{string.Join(", ", BuildAdapters.For("dotnet").DefinitionKinds!.Entries)}. A change to anything else is not looked for: its tests are asked for as "
+            + $"{ReportText.Listed([.. BuildAdapters.For("cmake").DefinitionKinds!.Entries, "any other that its last configure, or the last there, read"], "and")}; for .NET "
+            + $"{ReportText.Listed([.. BuildAdapters.For("dotnet").DefinitionKinds!.Entries, "any other that one of those imports or has a task's code in"], "and")}. A change to anything else is not looked for: its tests are asked for as "
             + "they were built. dart test runs the tree's own sources, and is none of this.");
         builder.AppendLine();
         builder.AppendLine("A leg on a host reached through WSL or ssh runs in that host's copy of its tree:");
@@ -719,7 +776,9 @@ public static partial class HelpTopics
         builder.AppendLine("is answered there as it is here. What changed since is answered for the files the copy");
         builder.AppendLine("holds: one this tree tracks and the sync withholds reads as deleted, one it carries");
         builder.AppendLine("untracked as added, and one git stores converted here - line endings, a clean filter -");
-        builder.AppendLine("as changed, since the copy's index holds each file's bytes. The commit crosses as a");
+        builder.AppendLine("as changed, since the copy's index holds each file's bytes. A submodule crosses as its");
+        builder.AppendLine("files alone, with no repository of its own: git there shows it as removed and its files");
+        builder.AppendLine("as added, though none of them differs from here. The commit crosses as a");
         builder.AppendLine("pack of git's own, less what the copy holds, and nothing crosses while its HEAD names");
         builder.AppendLine("the commit and it holds what is asked. By default the commit alone crosses: a question");
         builder.AppendLine("about a commit behind it that the copy lacks fails there, in git's own words.");
@@ -732,7 +791,17 @@ public static partial class HelpTopics
         builder.AppendLine("there undoes. The copy's branches, remotes and stash are still its own, and a");
         builder.AppendLine("submodule's history is not carried. Each");
         builder.AppendLine("sync makes its index hold the files it carried, so a build there fingerprints its");
-        builder.AppendLine("inputs and keeps its directory as a build here does. A test that checks this");
+        builder.AppendLine("inputs and keeps its directory as a build here does.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A sync gives each file whether it can be run, as git has it here - by the file's execute bit, or, where git "
+            + "goes by its index (Windows, or core.filemode false), as the index records it, a submodule's by its own, "
+            + "a file in none being one that cannot - so a script a step starts by its path starts in the copy too. On Windows, 'git add --chmod=+x "
+            + "<path>' records one. A file whose execute bit alone differs is a change, which the next sync writes; a file "
+            + "system that keeps no execute bit is never found changed for it.");
+        builder.AppendLine();
+        builder.AppendLine("A test that checks this");
         builder.AppendLine("checkout's state has nothing to say about that copy, so an invocation's");
         builder.AppendLine("remoteExcludes are given to every leg that works in a copy - a host's, or its own in");
         builder.AppendLine("the tree's .legs - beside --exclude's, and to none that works in its tree itself:");
@@ -786,8 +855,12 @@ public static partial class HelpTopics
         builder.AppendLine("project, as a run starts, where a join but its own is refused too, and so is a filter");
         builder.AppendLine("beside the same option the script gives it.");
         builder.AppendLine();
-        builder.AppendLine("The file is checked when it is read: unknown keys, a key written twice, and");
-        builder.AppendLine("references to undeclared names are rejected, with every problem listed at once.");
+        builder.AppendLine("The file is checked when it is read: unknown keys, a key written twice - in any");
+        builder.AppendLine("case, a map's named in both spellings - and references to undeclared names are");
+        builder.AppendLine("rejected, with every problem listed at once. A value of the wrong form is said by what");
+        builder.AppendLine("stands there and what is wanted. A problem met as the file is read says");
+        builder.AppendLine("where it stands, ending (at <path>, line N) where its own words do not - a map's");
+        builder.AppendLine("null value among them, named by its key at its own place.");
         builder.AppendLine("Comments and trailing commas are accepted, since the file is meant to be edited.");
         builder.AppendLine("A section whose command is not implemented yet is still checked, but has no effect");
         builder.AppendLine("until that command arrives.");

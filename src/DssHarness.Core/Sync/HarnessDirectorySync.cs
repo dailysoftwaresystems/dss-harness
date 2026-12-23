@@ -53,6 +53,8 @@ public static class HarnessDirectorySync
 
     private const string BuildsSaid = HarnessLayout.BuildsSaidDirectoryRelative;
 
+    private const string CodebaseGraph = HarnessLayout.CodebaseGraphDirectoryRelative;
+
     /// <summary>
     /// Whether <paramref name="relativePath"/> is inside the harness's own directory and is never
     /// carried by an ordinary sync, nor deleted by one.
@@ -86,31 +88,37 @@ public static class HarnessDirectorySync
     /// Whether <paramref name="relativePath"/> is, or is inside, what the harness writes into its own directory as it
     /// works: each run's records, the record of the copies hosts keep, the record of each leg's mutation verdicts, the
     /// dependency sources a mutation worker is given, the pieces of a file a sync is bringing in, what each build of a leg said
-    /// as it ended, and each action's own <c>build</c> and <c>artifacts</c>, at whatever
+    /// as it ended, the checkout's own codebase graph, and each action's own <c>build</c> and <c>artifacts</c>, at whatever
     /// depth the action is grouped. The run state of whichever machine made it, which no sync carries, and which no one
     /// edits by hand.
     /// </summary>
     /// <param name="relativePath">A path relative to the tree root, with forward separators.</param>
-    public static bool IsRunState(string relativePath)
+    /// <param name="comparison">
+    /// How the path is compared with the directories: exactly, as a sync's two sides list their files, or as a machine
+    /// compares its paths, where a path that names a place by another spelling of it must name the same place.
+    /// </param>
+    public static bool IsRunState(string relativePath, StringComparison comparison = StringComparison.Ordinal)
     {
         ArgumentNullException.ThrowIfNull(relativePath);
 
-        return IsAt(relativePath, Runs)
-            || IsAt(relativePath, HostCopies)
-            || IsAt(relativePath, MutationRecord)
-            || IsAt(relativePath, DependencySources)
-            || IsAt(relativePath, SyncPieces)
-            || IsAt(relativePath, BuildsSaid)
-            || InAnActionsRunState(relativePath);
+        return IsAt(relativePath, Runs, comparison)
+            || IsAt(relativePath, HostCopies, comparison)
+            || IsAt(relativePath, MutationRecord, comparison)
+            || IsAt(relativePath, DependencySources, comparison)
+            || IsAt(relativePath, SyncPieces, comparison)
+            || IsAt(relativePath, BuildsSaid, comparison)
+            || IsAt(relativePath, CodebaseGraph, comparison)
+            || InAnActionsRunState(relativePath, comparison);
     }
 
-    private static bool InAnActionsRunState(string relativePath)
-        => relativePath.StartsWith(Actions + "/", StringComparison.Ordinal)
+    private static bool InAnActionsRunState(string relativePath, StringComparison comparison = StringComparison.Ordinal)
+        => relativePath.StartsWith(Actions + "/", comparison)
             && relativePath[(Actions.Length + 1)..].Split('/').Any(ActionPath.Reserved);
 
     /// <summary>Whether <paramref name="relativePath"/> is <paramref name="directory"/> or inside it, both relative with forward separators.</summary>
     /// <param name="relativePath">The path.</param>
     /// <param name="directory">The directory.</param>
-    internal static bool IsAt(string relativePath, string directory)
-        => relativePath == directory || relativePath.StartsWith(directory + "/", StringComparison.Ordinal);
+    /// <param name="comparison">How the two are compared.</param>
+    internal static bool IsAt(string relativePath, string directory, StringComparison comparison = StringComparison.Ordinal)
+        => string.Equals(relativePath, directory, comparison) || relativePath.StartsWith(directory + "/", comparison);
 }

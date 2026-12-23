@@ -42,7 +42,7 @@ public sealed class SideTaskPolicyTests
             },
         };
         var layout = new HarnessLayout(main.Path, main.Path);
-        var ground = SideTaskPolicy.Ground(layout, config, [claude.Path], []);
+        var ground = SideTaskPolicy.Ground(layout, config, new DssHarness.Core.Agents.Isolation.HiddenGround([claude.Path], [], []));
 
         return (new AgentPolicy(new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())), HostDoubles.Platform(platform), ground), main.Path, claude.Path);
     }
@@ -65,7 +65,7 @@ public sealed class SideTaskPolicyTests
         return new AgentPolicy(
             new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())),
             HostDoubles.Platform(platform),
-            AgentStepGround.Of(config, null, step, workspace, webSearchGiven: webDomains is null, [claude ?? new TempDirectory().Path], []));
+            AgentStepGround.Of(config, null, step, workspace, webSearchGiven: webDomains is null, new DssHarness.Core.Agents.Isolation.HiddenGround([claude ?? new TempDirectory().Path], [], [])));
     }
 
     /// <summary>
@@ -105,7 +105,7 @@ public sealed class SideTaskPolicyTests
         // The step writes its own worktree's files; the worktree rules keep it from these two.
         Assert.Equal(AgentPolicyAnswer.Allow, step.Write("src/Program.cs"));
         Assert.Equal(
-            ["Write(.harness-config/config.json)", "Write(.vscode/**)"],
+            ["Write(.harness-config/config.json)", "Write(.vscode)"],
             new[] { ".harness-config/config.json", ".vscode/settings.json" }.Select(path => Assert.IsType<AgentPolicyAnswer.Denied>(step.Write(path)).Rule));
     }
 
@@ -212,16 +212,16 @@ public sealed class SideTaskPolicyTests
     {
         const string Secret = "namespace Demo;\n\npublic static class Secret\n{\n    public static int Code()\n    {\n        return 7;\n    }\n}\n";
         using var tree = await CodebaseGraphToolTests.TreeAsync(("src/hidden/Secret.cs", Secret));
-        var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, SideTaskLayout.Of(tree.Layout, "one"), tree.WorktreesRoot);
+        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, SideTaskLayout.Of(tree.Layout, "one"), tree.WorktreesRoot);
         await graph.OpenAsync(TestContext.Current.CancellationToken);
         var hidden = Path.Combine(tree.Tree, "src", "hidden");
-        var ground = SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, [hidden], []);
+        var ground = SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, new DssHarness.Core.Agents.Isolation.HiddenGround([hidden], [], []));
         var tool = graph.Support(ground)!.Tool!;
         var operations = DssHarness.Core.Agents.Runtime.CodebaseGraphTool.Operations(write: true, narrow: false);
 
         var found = await tool.RunAsync(System.Text.Json.Nodes.JsonNode.Parse("""{"op":"find","query":"Code"}""")!.AsObject(), operations, TestContext.Current.CancellationToken);
 
-        Assert.Matches("^no node matched\\n1 node\\(s\\) left out: in files your reads do not reach\\ntext: no line holds 'Code'\\n\\[[0-9]+ file\\(s\\) you may not read were left out\\]$", found.Text);
+        Assert.Matches("^no node matched\\n1 node\\(s\\) left out: in files your reads do not reach\\ntext: no line holds 'Code' \\(whole word, same case\\)\\n\\[[0-9]+ file\\(s\\) you may not read were left out\\]$", found.Text);
 
         var edited = await tool.RunAsync(
             System.Text.Json.Nodes.JsonNode.Parse("""{"op":"edit","symbol":"Demo.Secret.Code","hash":"#00000000","text":"    public static int Code() => 8;"}""")!.AsObject(),
@@ -250,9 +250,9 @@ public sealed class SideTaskPolicyTests
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync();
         var layout = SideTaskLayout.Of(tree.Layout, "one");
-        var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, tree.WorktreesRoot);
+        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, tree.WorktreesRoot);
         await graph.OpenAsync(TestContext.Current.CancellationToken);
-        var support = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, [], []))!;
+        var support = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
         tree.Write("src/Added.cs", "namespace Demo;\n\npublic static class Added\n{\n    public static int One()\n    {\n        return 1;\n    }\n}\n");
 
         await support.AfterWriteAsync!(DssHarness.Core.Agents.Runtime.AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), TestContext.Current.CancellationToken);
@@ -277,9 +277,9 @@ public sealed class SideTaskPolicyTests
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Hub.cs", CodebaseGraphToolTests.HubFile(30)));
         var layout = SideTaskLayout.Of(tree.Layout, "one");
-        var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, tree.WorktreesRoot);
+        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, tree.WorktreesRoot);
         await graph.OpenAsync(TestContext.Current.CancellationToken);
-        var tool = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, [], []))!.Tool!;
+        var tool = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!.Tool!;
         var operations = DssHarness.Core.Agents.Runtime.CodebaseGraphTool.Operations(write: true, narrow: false);
 
         var first = await tool.RunAsync(System.Text.Json.Nodes.JsonNode.Parse("""{"op":"find","query":"M"}""")!.AsObject(), operations, TestContext.Current.CancellationToken);

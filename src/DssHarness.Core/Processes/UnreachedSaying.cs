@@ -1,3 +1,5 @@
+using DssHarness.Core.Results;
+
 namespace DssHarness.Core.Processes;
 
 /// <summary>
@@ -20,7 +22,10 @@ public static class UnreachedSaying
     /// <param name="run">The run: a child of the process runner, or a command a host ran through it.</param>
     /// <param name="what">What ran, as the line names it: a leg, <c>'vswhere.exe'</c>, <c>'git fetch origin'</c>.</param>
     /// <param name="say">Says the line through the output of the caller that owns the operation.</param>
-    /// <exception cref="ProcessStoppedException">The caller stopped the run; what the stop could not reach or end was said first.</exception>
+    /// <exception cref="ProcessStoppedException">
+    /// The caller stopped the run - raised alone, or first with what its line handlers raised beside it
+    /// (<see cref="KnownCauses.FirstEnd"/>); what the stop could not reach or end was said first.
+    /// </exception>
     public static async Task<ProcessResult> SayingUnreached(this Task<ProcessResult> run, string what, Action<string> say)
     {
         var result = await run.SayingStopUnreached(what, say).ConfigureAwait(false);
@@ -42,7 +47,10 @@ public static class UnreachedSaying
     /// <param name="run">The run.</param>
     /// <param name="what">What ran, as the line names it.</param>
     /// <param name="say">Says the line through the output of the caller that owns the operation.</param>
-    /// <exception cref="ProcessStoppedException">The caller stopped the run; what the stop could not reach or end was said first.</exception>
+    /// <exception cref="ProcessStoppedException">
+    /// The caller stopped the run - raised alone, or first with what its line handlers raised beside it
+    /// (<see cref="KnownCauses.FirstEnd"/>); what the stop could not reach or end was said first.
+    /// </exception>
     public static async Task<ProcessResult> SayingStopUnreached(this Task<ProcessResult> run, string what, Action<string> say)
     {
         ArgumentNullException.ThrowIfNull(run);
@@ -53,7 +61,7 @@ public static class UnreachedSaying
         {
             return await run.ConfigureAwait(false);
         }
-        catch (ProcessStoppedException ex) when (ex.Uncontained is { } unreached)
+        catch (Exception ex) when (KnownCauses.FirstEnd(ex) is ProcessStoppedException { Uncontained: { } unreached })
         {
             say($"{what}: {unreached}");
             throw;

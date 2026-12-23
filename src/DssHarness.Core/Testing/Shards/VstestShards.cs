@@ -60,14 +60,12 @@ public sealed class VstestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("a .NET runner reads a name as a filter expression - a test's name that holds it, its case folded - which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A class listed by a name its source gives it (<see cref="DotnetClasses.MayHold"/>).</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => DotnetClasses.MayHold(listing, ask);
 
     /// <inheritdoc/>
     /// <remarks>Its report's run information repeats what its adapter says, as <c>fixtures/results/trx/output.trx</c> does xUnit's line of each failed test.</remarks>
@@ -83,10 +81,6 @@ public sealed class VstestShards : ITestShardStrategy
 
         return tests.Invocation.RunsTestsOf(DotnetAdapter.ProgramName) && !DotnetTestPlatform.IsTestingPlatformFrom(tests.Files, tests.Start);
     }
-
-    /// <inheritdoc/>
-    /// <remarks>dotnet, whose test command runs VSTest.</remarks>
-    public bool Reads(string program) => BuildAdapters.Is(program, DotnetAdapter.ProgramName);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -280,7 +274,7 @@ public sealed class VstestShards : ITestShardStrategy
     {
         var answer = await AskAsync("--ListFullyQualifiedTests", $"--ListTestsTargetPath:{written}").ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(written))
+        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(written))
         {
             throw Unlisted($"dotnet vstest could not name the tests of '{assembly.File}': {answer.Said}");
         }

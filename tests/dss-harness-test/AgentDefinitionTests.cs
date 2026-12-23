@@ -1,5 +1,6 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Help;
 using DssHarness.Core.Orchestration.Flow;
 
 namespace DssHarness.Tests;
@@ -295,6 +296,34 @@ public sealed class AgentDefinitionTests
             Assert.Null(definition?.EffortByModel);
             Assert.Null(definition?.Client);
         }
+    }
+
+    /// <summary>
+    /// No shipped file writes a count of turns or minutes an agent may take, and each shipped agent's definition reads with
+    /// none: an agent cut at its work is all paid and nothing answered; and the help says why. Red where a shipped file
+    /// names either key.
+    /// </summary>
+    [Fact]
+    public void NoShippedFile_HoldsAnAgentToTurnsOrMinutes_AndTheHelpSaysWhy()
+    {
+        // What init writes, and what the tool keeps for itself - the report's analyst among it.
+        List<string> shipped = [.. WorkflowTemplates.Files.Concat(WorkflowTemplates.ToolOwnFiles).Distinct(StringComparer.Ordinal)];
+
+        Assert.All(shipped, file => Assert.DoesNotMatch("(?m)^\\s*(?:- )?max(?:Turns|Minutes)\\s*:", WorkflowTemplates.TextOf(file)!));
+
+        var agents = shipped.Where(file => $"/{file}".Contains("/agents/", StringComparison.Ordinal)).ToList();
+
+        Assert.Contains($"agents/{WorkflowTemplates.AnalystAgent}.md", agents);
+        Assert.All(agents, file =>
+        {
+            var definition = AgentDefinitionParser.Parse(WorkflowTemplates.TextOf(file)!, Path.GetFileNameWithoutExtension(file)).Definition!;
+
+            Assert.Equal((file, null, null), (file, definition.MaxTurns, definition.MaxMinutes));
+        });
+        Assert.Contains(
+            "The agents this tool ships name neither maxTurns nor maxMinutes: one that cuts an agent at its work leaves all it did paid for and nothing answered.",
+            Prose.Words(HelpTopics.Render("agent-definitions")),
+            StringComparison.Ordinal);
     }
 
     /// <summary>

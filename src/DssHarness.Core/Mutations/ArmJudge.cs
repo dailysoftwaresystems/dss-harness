@@ -7,7 +7,16 @@ namespace DssHarness.Core.Mutations;
 /// <param name="Text">The file holding the text, as the registry cites it.</param>
 /// <param name="Site">The site, as the registry names it.</param>
 /// <param name="Count">How many times it occurs there, overlapping occurrences counted.</param>
-public sealed record TextCount(string Text, string Site, int Count);
+public sealed record TextCount(string Text, string Site, int Count)
+{
+    /// <summary>
+    /// What is wrong with the text where it does not occur once, as the arm's judgement and its change alike say it: that it
+    /// stands nowhere, or how many times it stands, by the count's word (<see cref="ReportText.Times"/>).
+    /// </summary>
+    public string Said => Count == 0
+        ? $"the text in '{Text}' stands nowhere in '{Site}'"
+        : $"the text in '{Text}' stands {ReportText.Times(Count)} in '{Site}', not once";
+}
 
 /// <summary>A site a row spells otherwise than the tree spells the file it names.</summary>
 /// <param name="Site">The site, as the registry names it.</param>
@@ -188,13 +197,21 @@ public sealed record ArmRun
         return new(exitCode, null, null, report, diagnosticSaid);
     }
 
+    /// <summary>
+    /// What was met beside the stop at its bound as the run ended - a line of it that could not be told, its process slot not
+    /// given back - in the words of what an end says apart from its stop (<see cref="Results.KnownCauses.ApartFromTheStop"/>),
+    /// said after the stop's; <see langword="null"/> where nothing was, and on every run not stopped at its bound.
+    /// </summary>
+    public string? MetBesideTheStop { get; private init; }
+
     /// <summary>A run that ran past its bound, and was stopped.</summary>
     /// <param name="bound">The bound it had.</param>
-    public static ArmRun StoppedAt(RunBound bound)
+    /// <param name="metBesideTheStop">What was met beside the stop as the run ended, in its words; <see langword="null"/> for nothing.</param>
+    public static ArmRun StoppedAt(RunBound bound, string? metBesideTheStop = null)
     {
         ArgumentNullException.ThrowIfNull(bound);
 
-        return new(null, bound, null, RunReport.None, false);
+        return new(null, bound, null, RunReport.None, false) { MetBesideTheStop = metBesideTheStop };
     }
 
     /// <summary>A run stopped as hung.</summary>
@@ -280,9 +297,11 @@ public static class ArmJudge
     /// number left as it was; a change in how the sweep observes is caught by review alone. Raised to 2 when the key
     /// gained what a test binary reads at run time (<c>mutations.runReads</c>); raised to 3 when the no-limits work
     /// changed what the judges reach over the same table; raised to 4 when a case reported <c>disabled</c>, as CTest reports
-    /// one, came to be read as not run, and a neighbour that was skipped to be no neighbour that stayed green.
+    /// one, came to be read as not run, and a neighbour that was skipped to be no neighbour that stayed green; raised to 5 when
+    /// a text that does not stand once in its site came to be said by how many times it stands there, and a run stopped at its
+    /// bound by what was met beside the stop too.
     /// </remarks>
-    public const int Revision = 4;
+    public const int Revision = 5;
 
     /// <summary>
     /// The verdict <paramref name="observation"/> reaches for <paramref name="arm"/>, or <see langword="null"/> where it
@@ -391,9 +410,7 @@ public static class ArmJudge
 
         if (preflight.Counts.FirstOrDefault(count => count.Count != 1) is { } miscounted)
         {
-            return ReachedVerdict.Of(
-                LegVerdict.Violated,
-                $"the text in '{miscounted.Text}' occurs {ReportText.Counted(miscounted.Count, "time")} in '{miscounted.Site}', where it must occur exactly once");
+            return ReachedVerdict.Of(LegVerdict.Violated, miscounted.Said);
         }
 
         if (preflight.Unchanged.FirstOrDefault() is { } unchanged)
@@ -481,7 +498,10 @@ public static class ArmJudge
     {
         if (run.PastBound is { } bound)
         {
-            return ReachedVerdict.Of(LegVerdict.Unattributed, $"ran past {bound.SetBy}, {LedgerReport.FormatDuration(bound.Limit)}, and was stopped");
+            var stopped = $"ran past {bound.SetBy}, {LedgerReport.FormatDuration(bound.Limit)}, and was stopped";
+
+            // What was met beside the stop as the run ended is said after it, never dropped with it.
+            return ReachedVerdict.Of(LegVerdict.Unattributed, run.MetBesideTheStop is { } met ? Results.KnownCauses.Then(stopped, met) : stopped);
         }
 
         if (run.StalledAfterSeconds is { } quiet)

@@ -22,6 +22,8 @@ work now, not a log.
 
 {run.red}
 
+  An id there that `read_result` reads by is for your own reading, in this step alone: write none of them down.
+
 - What the review loops and the rounds' audit left:
 
 {run.leftover}
@@ -36,6 +38,9 @@ work now, not a log.
 - The mutation sweep of the last round. Passed: {rounds.mutations.passed}
 - What was put off, where the repository keeps a registry: {deferrals.summary}
 - The issues found that were there before the run, each with its id, what became of it, its title and where: {run.preExisting}
+
+  One said to be fixed, and closed when its fix's last steps end, is fixed: say so, by its commit. The run closes it
+  itself, so it is never left to do, and settling what became of it is no next step.
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
@@ -53,12 +58,12 @@ Say of each claim what it rests on - a result this run recorded, a file you read
 what was not run.
 
 Where the run named a backlog (`{input.backlog}`; an empty name means none), add what the review loops and the audit
-left to that file, in the form its entries take, leaving out what was filed as a row. Where it named none, put it in
+left to that file, in the form its entries take, leaving out what was filed as an issue. Where it named none, put it in
 the handoff.
 
 ## What to return
 
-What you wrote and where. You file no rows in this step.
+What you wrote and where. You file no issues in this step.
 
 ## Issues that were there before
 

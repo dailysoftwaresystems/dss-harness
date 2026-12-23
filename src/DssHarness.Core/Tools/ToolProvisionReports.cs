@@ -1,7 +1,8 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using System.Text.Json.Serialization;
+using System.Text.Json;
 
 namespace DssHarness.Core.Tools;
 
@@ -102,7 +103,7 @@ public static class ToolProvisionReports
     {
         if (report.Legs.Count == 0)
         {
-            return "no legs are declared; add them under \"legs\"";
+            return LegSelection.NoneDeclared;
         }
 
         var ready = report.Legs.Count(leg => leg.Provisioned);

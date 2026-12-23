@@ -123,10 +123,13 @@ internal sealed record GitRemoteChoice(IReadOnlyList<GitRemoteSource> Sources, I
 /// every level git reads - the system's, the user's, the repository's and the worktree's, each include git follows and the
 /// command line's settings - in git's order, each name as git spells it (its section and key lowered, a subsection as
 /// written). Read as git's <c>remote.c</c> and fetch read it: a remote by every <c>remote.&lt;name&gt;</c> setting whose
-/// name does not start with <c>/</c>; each address it fetches from - an empty one, which a newer git takes as clearing
+/// name does not start with <c>/</c> - one of an empty name (<c>[remote ""]</c>) a remote all the same, named as git's
+/// <c>make_remote</c> names it, by the rest of the setting's name: <c>remote..url</c> a remote <c>.url</c>, each key its
+/// own remote; each address it fetches from - an empty one, which a newer git takes as clearing
 /// those before it, cleared so, each before it still kept, as an older git keeps them - and each it pushes to; whether its
 /// skip settings leave it out of a fetch of every remote; the groups (<c>remotes.&lt;group&gt;</c>), each value parted at
-/// whitespace; each branch's remote and push remote and <c>remote.pushDefault</c>, the last one set winning; whether a
+/// whitespace; each branch's remote and push remote and <c>remote.pushDefault</c>, the last one set winning, an empty one
+/// among them; whether a
 /// group <c>default</c> is set; and <c>fetch.all</c>.
 /// </summary>
 internal sealed class GitRemoteSettings
@@ -185,6 +188,10 @@ internal sealed class GitRemoteSettings
             {
                 case "remote" when subsection is { Length: > 0 } remote && remote[0] != '/':
                     settings.Remoted(remote, key, value);
+                    break;
+                case "remote" when subsection is { Length: 0 }:
+                    // git's make_remote takes a name of no length to its end: the key, and the dot before it.
+                    settings.Remoted(name[(first + 1)..], key, value);
                     break;
                 case "remote" when subsection is null && key == "pushdefault" && value is not null:
                     settings.PushDefault = value;
@@ -436,7 +443,10 @@ public static partial class GitRemotes
     /// each in turn, every group once however many name it; every remote the skip settings leave for an option of every
     /// remote; and where no word names one, the default (<see cref="GitRemoteDefault"/>), by the branch HEAD names,
     /// <paramref name="branch"/> - a push's weighed as a word naming it is, a group's remotes among them, as a newer git
-    /// pushes to a group's. A remote's addresses are those its configuration gives it to fetch from, every one any git keeps,
+    /// pushes to a group's. A name of no length - a word, a branch's remote or push remote, <c>remote.pushDefault</c> - is
+    /// given all the same, as git's <c>remote.c</c> takes one (<c>git_config_string</c> refuses no value alone): no remote's,
+    /// it is the address it spells, which git reaches only by a rewrite of its own (<c>insteadOf</c>), weighed as any address
+    /// is. A remote's addresses are those its configuration gives it to fetch from, every one any git keeps,
     /// and for a push those it pushes to; and where no address to fetch from is left it - none given, or an empty one that
     /// clears those before it, as a newer git takes it - those a legacy file gives it, else, where the name was given, the
     /// address it spells. Linear in the words, the remotes and the groups' lists.
@@ -471,7 +481,7 @@ public static partial class GitRemotes
         switch (asked.Unnamed)
         {
             case GitRemoteDefault.Fetch:
-                if (branch is not null && settings.Tracked(branch) is { Length: > 0 } tracked)
+                if (branch is not null && settings.Tracked(branch) is { } tracked)
                 {
                     Remote($"it names no repository, and git reaches '{tracked}'", tracked, given: true);
                 }
@@ -489,7 +499,7 @@ public static partial class GitRemotes
             case GitRemoteDefault.Push:
                 var pushedTo = (branch is null ? null : settings.PushedTo(branch)) ?? settings.PushDefault ?? (branch is null ? null : settings.Tracked(branch));
 
-                if (pushedTo is { Length: > 0 })
+                if (pushedTo is not null)
                 {
                     Word($"it names no repository, and git pushes to '{pushedTo}'", pushedTo, GitWordLookup.RemoteOrGroup);
                 }
@@ -668,9 +678,8 @@ public static partial class GitRemotes
         var fetches = new string?[choice.Raws.Count];
         var pushes = choice.Raws.Select(_ => new List<string>()).ToArray();
 
-        foreach (var line in answered.Split('\n'))
+        foreach (var text in GitLines.Of(answered))
         {
-            var text = line.EndsWith('\r') ? line[..^1] : line;
 
             if (!text.StartsWith(choice.Prefix, StringComparison.Ordinal))
             {

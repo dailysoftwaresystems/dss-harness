@@ -47,7 +47,7 @@ internal sealed record TwoChangePolicy(string? ArmRegistry, IReadOnlySet<string>
 
         return new TwoChangePolicy(
             context.Config.Mutations.Registry is { Length: > 0 } registry ? PathPatterns.Normalize(registry) : null,
-            new[] { context.Config.Anchors.PendingAnchorsPath, context.Config.Anchors.DoneAnchorsPath }.Select(AnchorRegistryLocator.Normalize).ToHashSet(StringComparer.Ordinal),
+            new[] { context.Config.Anchors.PendingAnchorsPath, context.Config.Anchors.DoneAnchorsPath }.Select(PathPatterns.Normalize).ToHashSet(StringComparer.Ordinal),
             merge.Select(PathPatterns.Normalize).ToHashSet(StringComparer.Ordinal),
             context);
     }
@@ -374,7 +374,7 @@ internal sealed record TwoChangeOffer
 
     /// <summary>The line that refuses the path, ended with what a merge of it gives.</summary>
     /// <param name="reason">The line as it reads without a word of a merge.</param>
-    public string After(string reason) => Said.Length == 0 ? reason : $"{reason}; {Said}";
+    public string After(string reason) => Said.Length == 0 ? reason : $"{ReportText.Clause(reason)}; {Said}";
 
     /// <summary>This clean merge as a plan holds it until it is written over <paramref name="into"/>.</summary>
     /// <param name="into">The copies it is written over, in the order they are written.</param>
@@ -593,7 +593,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
             digest = await git.CheckedOutAsync(ask.Tree, ask.Path, merge.Blob!, executable, async file => (await FileContentHash.OfAsync(files, file, cancellationToken).ConfigureAwait(false)).Content, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             return TwoChangeOffer.Unoffered(ask.Path, rule, NoMerge.NotCheckedOut(ex.Message));
         }
@@ -705,7 +705,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                 ? await CommittedBytes.CheckedOutAsync(git, ask.Tree, ask.Path, blob.Id, cancellationToken).ConfigureAwait(false)
                 : await BytesAsync(ask.Tree, ask.Path, ask.Ours.Content, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             return TwoChangeOffer.Unoffered(ask.Path, TwoChangeRule.Arms, NoMerge.VersionNotCheckedOut(ex.Message));
         }
@@ -886,7 +886,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                     return (new GitContent.BlobAsFile(blob, CheckedOutIn: main), null);
                 }
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {
                 unread++;
                 why ??= ex.Message;

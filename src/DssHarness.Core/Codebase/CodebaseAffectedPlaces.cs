@@ -1,13 +1,17 @@
+using System.Collections.Frozen;
 using System.Globalization;
 
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
-/// The places the walk of what changes affect goes through (<see cref="CodebaseAffected"/>), and the steps of each. A
-/// place is a node and what of it the changes reach: what depends on a type is another matter where only what makes it
-/// changed than where all it declares did, what depends on a base's member another where an override of it changed than
-/// where it did itself, and what depends on a file another where its text changed than where what loading it does did.
-/// So each node is gone through once for each of those, and what each is gone on from by is one rule whatever led there.
+/// The places the walk of what changes affect goes through (<see cref="CodebaseAffected"/>), and the steps of each: from
+/// what changed to each member whose code holds a reference bound to it, and so on, to the tests. A place is a node and
+/// what of it the changes reach: what depends on a type is another matter where only what makes it changed than where all
+/// it declares did, what depends on a base's member another where an override of it changed than where it did itself, and
+/// what depends on a file another where its text changed than where what loading it does did. So each node is gone through
+/// once for each of those, and what each is gone on from by is one rule whatever led there. A step is a reference bound to
+/// one declaration, or what a test framework, a build or the language itself is known to run - never what a value may be, a
+/// name alone, nor one of several candidates (<see cref="CodebaseAffectedIndex.Sure"/>).
 /// A place of what changed has the steps it had before and has no more (<see cref="GraphBefore.Steps"/>), so what a
 /// change took out is gone through to another that one did, and to what is left.
 /// </summary>
@@ -21,17 +25,44 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     public const string Declaration = "declaration";
 
     /// <summary>
-    /// A field or a property of a value where what it holds changed, itself or by what its code calls, reads or finds:
-    /// whoever names it finds that, and so does what reads a value with no name of it - equality, a printer, a serializer -
-    /// so whoever makes a value may. Where only a type it names changed, it is a <see cref="Declaration"/>.
+    /// A field or a property its type's value is made with a value of, where only the rest of it changed - an attribute, an
+    /// accessor (<see cref="GraphAffecting.Own"/>): what its <see cref="Declaration"/> is but what makes its type, which runs its
+    /// initializer alone (<see cref="ExtractNode.Initialized"/>).
     /// </summary>
-    public const string Valued = "valued";
+    public const string Own = "own";
 
-    /// <summary>A member something that answers for it changed: whoever asks it may be answered otherwise, though it is as it was and so is everything else that answers for it.</summary>
-    public const string Raised = "raised";
+    /// <summary>
+    /// One definition of a function or a variable whose name several files each define, two programs' (<see cref="CodebaseAffectedDefinitions"/>),
+    /// by the file that holds it and its id (<see cref="KeyOfDefinition"/>): what names it in its own file, and what is bound
+    /// to any of them (<see cref="Either"/>). The node's <see cref="Declaration"/> is then all of them, which a change of
+    /// what only declares the name is of.
+    /// </summary>
+    public const string Defined = "defined";
+
+    /// <summary>
+    /// What is every definition's alike of a function or a variable several files each define, by the name: first of all what
+    /// names it from a file that defines none, for the program that file is built into says which it is bound to, and no file
+    /// does. It is no node's, and each definition steps to it, so this is gone through once however many they are.
+    /// </summary>
+    public const string Either = "either";
 
     /// <summary>A type as what makes it, names it, is built on it and runs its tests finds it.</summary>
     public const string Type = "type";
+
+    /// <summary>
+    /// A type as what makes a value of it says no constructor of: what a constructor of a file its compiler binds leads to
+    /// besides what that compiler binds to it - each <c>new</c> and each constructor that chains to it is bound to the one it
+    /// runs, so it is reached by that alone (<see cref="OfConstructed"/>).
+    /// </summary>
+    public const string Constructed = "constructed";
+
+    /// <summary>
+    /// A type as what makes a value of it, or of a type built on it, finds it: code that constructs it, or gives it as a type
+    /// argument or a <c>typeof</c>, and a test framework that makes it to run its tests - never code that only declares
+    /// something of it. What a call no reference of the repository says comes to is reached here: a member that answers another
+    /// in a type (<see cref="HalfOf"/>), and one that answers code outside the repository.
+    /// </summary>
+    public const string Making = "making";
 
     /// <summary>A type or a file with everything it declares.</summary>
     public const string Whole = "whole";
@@ -51,6 +82,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>The tests below a folder, by its path.</summary>
     public const string Under = "under";
 
+    /// <summary>
+    /// The tests below a folder of a language a kind of project builds by standing above its files, by the kind's name, a
+    /// space and the folder's path: a project's own there, where its items say nothing of which of its code is its own.
+    /// </summary>
+    public const string Tested = "tested";
+
     /// <summary>The files of a language below a folder, by the language's name, a space and the folder's path.</summary>
     public const string Below = "below";
 
@@ -60,44 +97,33 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>A test as a type runs it, or as none does, by its order among those met (<see cref="RunOf"/>).</summary>
     public const string Run = "run";
 
-    /// <summary>The code that finds declarations as it runs and holds a name, by that name.</summary>
-    public const string Named = "named";
-
-    /// <summary>The code that finds declarations as it runs and names what a type is built on, by that.</summary>
-    public const string Based = "based";
-
-    /// <summary>The generated files left out of the graph's links that hold a name, by that name.</summary>
-    public const string Holding = "holding";
-
-    /// <summary>The generated files left out of the graph's links that read a file, or a set of files it is in, by its id.</summary>
-    public const string Reading = "reading";
-
-    /// <summary>A generated file left out of the graph's links.</summary>
-    public const string Generated = "generated";
-
-    /// <summary>
-    /// A key a project gives a path to a program it builds to run it under (<see cref="ExtractRun.Key"/>), as what finds
-    /// the program by it: whoever names it.
-    /// </summary>
-    public const string Located = "located";
-
     /// <summary>
     /// What a function makes to run where it is called - a test, a group (<see cref="CodebaseAffectedIndex.CalledIn"/>) - and
     /// what each function it calls makes so, by the function's id: a place of its own, so a function is gone through once
-    /// however many groups, tests and files' tops call it, each of which steps to it alone. A set of candidates called that
-    /// one such function is a member of is such a place too, by the set's id, which steps to those members: so many that
-    /// call a set of many go through it once (<see cref="CodebaseAffectedIndex.MakingCalled"/>).
+    /// however many groups, tests and files' tops call it, each of which steps to it alone (<see cref="CodebaseAffectedIndex.MakingCalled"/>).
     /// </summary>
     public const string Made = "made";
 
     /// <summary>
-    /// What a set of candidates (<see cref="CodeNodeKinds.Candidates"/>) is to a walk that came to it: a place of its own, by
-    /// the way it was come to (<see cref="Way"/>), so a set is gone through once however many of its members, or of what
-    /// names it, the walk reaches - and on by that way alone, which follows the set's kind one way only, the way it came: to
-    /// what names it from a member, to each member from what names it. Its place is
-    /// <c>through:&lt;way&gt; &lt;set's id&gt;</c>.
+    /// A member a call of which may come to another that answers for it - overrides it, or is what a call of it dispatches
+    /// to: what calls, uses or names it, and the place of each member it answers for in turn and
+    /// of its other halves, a call of which may come to the same. A member that answers for it steps to it as one half of
+    /// its gate, the other its type's (<see cref="HalfOf"/>).
     /// </summary>
-    public const string Through = "through";
+    public const string Dispatched = "dispatched";
+
+    /// <summary>
+    /// What is past a gate (<see cref="HalfOf"/>), by the gate's place: each place a walk is asked of that reaches both of
+    /// its halves - a test that calls what its member answers for and makes a value of a type that declares it - as one walk
+    /// over every gate it meets finds them (<see cref="CodebaseAffectedWalk.Gated"/>). It is no node's.
+    /// </summary>
+    public const string Admits = "admits";
+
+    /// <summary>
+    /// The kinds of place that are of no node and that every view holds, whatever it holds: what a walk's own folders, tests
+    /// and languages are - the one list <see cref="NodeOf"/> and <see cref="IsHere"/> read.
+    /// </summary>
+    private static readonly FrozenSet<string> OfNoNode = new[] { Under, Tested, Below }.ToFrozenSet(StringComparer.Ordinal);
 
     // ---- How a step no edge is leads from one place to another: what the one reached does to the one before ----
 
@@ -113,23 +139,33 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>It is run by it.</summary>
     private const string RunBy = "runBy";
 
-    /// <summary>It may find it as it runs.</summary>
-    private const string Finds = "finds";
+    /// <summary>It is the member whose code writes it, a lambda (<see cref="ExtractNode.Anonymous"/>).</summary>
+    private const string Writes = "writes";
 
-    /// <summary>It is generated code that holds the name of it.</summary>
-    private const string Names = "names";
+    /// <summary>It is a project whose own code, which is no node of its own, reaches it (<see cref="FileExtract.SaidEdges"/>).</summary>
+    private const string Compiles = "compiles";
 
-    /// <summary>It is given a path to what the project of the program it begins builds.</summary>
-    private const string Locates = "locates";
+    /// <summary>It declares a member a call of what that member answers for comes to on a value of it: the value's half of the member's gate (<see cref="HalfOf"/>).</summary>
+    private const string Answers = "answers";
+
+    /// <summary>It is what a member answers for, a call of which comes to that member on a value of a type that declares it: the call's half of the member's gate (<see cref="HalfOf"/>).</summary>
+    private const string AnsweredBy = "answeredBy";
+
+    /// <summary>It is past a gate: it reaches both of its halves (<see cref="Admits"/>).</summary>
+    private const string PastGate = "pastGate";
 
     // ---- The edges each place is gone on from by ----
 
     private static readonly string[] Namers = [GraphRelations.Tests, GraphRelations.Callers, GraphRelations.Users, GraphRelations.References];
+    /// <summary>
+    /// What a member answers for: what it overrides, and what dispatches to it - a call of either comes to it only on a value
+    /// of a type that holds it, which something made (<see cref="OfDeclaration"/>).
+    /// </summary>
     private static readonly string[] Raisers = [GraphRelations.Overrides, GraphRelations.Dispatchers];
     private static readonly string[] OfFiles = [GraphRelations.Readers, GraphRelations.IncludedBy];
 
     /// <summary>What calls, uses, makes or names a node, its tests first.</summary>
-    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Naming = [.. Namers.SelectMany(GraphRelations.Edges)];
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Naming = [.. Namers.SelectMany(GraphRelations.Edges).Distinct()];
 
     /// <summary>What a member answers for.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Raising = [.. Raisers.SelectMany(GraphRelations.Edges)];
@@ -144,65 +180,18 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         .. Alike,
     ];
 
+    /// <summary>What a type only generated code declares makes a value of it by: each constructor.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Constructors = [(GraphSide.Out, CodeEdgeKinds.Instantiates)];
+
+    /// <summary>What calls a node.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Calling = [(GraphSide.In, CodeEdgeKinds.Calls)];
+
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Readers = GraphRelations.Edges(GraphRelations.Readers);
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Importing = [(GraphSide.In, CodeEdgeKinds.Imports)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Taking = [(GraphSide.In, CodeEdgeKinds.Includes)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Takes = [(GraphSide.Out, CodeEdgeKinds.Includes)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Building = [(GraphSide.In, CodeEdgeKinds.ProjectReference)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Built = [(GraphSide.Out, CodeEdgeKinds.ProjectReference)];
-    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Bases = GraphRelations.Edges(GraphRelations.Bases);
-
-    // ---- The ways a place goes on by edges a set of candidates may stand in ----
-
-    /// <summary>
-    /// One way a place is gone on from over edges a set of candidates may stand in: its name, the edges it follows, the place
-    /// each node reached is (<paramref name="At"/>; none where it leads nowhere), and the step it is made (<paramref name="Then"/>).
-    /// A set it reaches is a place of its own (<see cref="Through"/>), gone on from by the same way's edges: a way follows
-    /// each kind a set may stand in (<see cref="CodeCandidateSet.MayStandIn"/>) one way only, so from a set, whose edges are
-    /// all of its kind, it goes on the way it came - to what names the set where a member led to it, to each member where
-    /// what names the set did - and the set's place need say no side. A way that would follow such a kind both ways is
-    /// refused as it is made.
-    /// </summary>
-    internal sealed record Way(string Name, IReadOnlyList<(GraphSide Side, string Kind)> Edges, Func<CodebaseAffectedPlaces, GraphStep, string?> At, Func<GraphStep, GraphStep> Then)
-    {
-        /// <summary>The edges it follows, each kind a set of candidates may stand in one way only.</summary>
-        public IReadOnlyList<(GraphSide Side, string Kind)> Edges { get; } = OneWayEach(Name, Edges);
-
-        private static IReadOnlyList<(GraphSide Side, string Kind)> OneWayEach(string name, IReadOnlyList<(GraphSide Side, string Kind)> edges)
-            => edges.GroupBy(edge => edge.Kind, StringComparer.Ordinal).FirstOrDefault(kind => CodeCandidateSet.MayStandIn(kind.Key) && kind.Select(edge => edge.Side).Distinct().Skip(1).Any()) is { } both
-                ? throw new ArgumentException($"The way '{name}' follows '{both.Key}' both ways, which a set of candidates may stand in: from a set it could not tell which way it came.", nameof(edges))
-                : edges;
-    }
-
-    /// <summary>What calls, uses, makes or names a node, each where what it does is.</summary>
-    private static readonly Way ByNaming = new("naming", Naming, (places, step) => places.Namer(step), step => step);
-
-    /// <summary>What a member answers for, and the other parts and half of its declaration, as raised.</summary>
-    private static readonly Way ByRaisingAlike = new("raised", [.. Raising, .. Alike], (_, step) => Key(Raised, step.To), step => step);
-
-    /// <summary>What a member answers for, as raised.</summary>
-    private static readonly Way ByRaising = new("raising", Raising, (_, step) => Key(Raised, step.To), step => step);
-
-    /// <summary>What is built on a node or answers for it, each where it is.</summary>
-    private static readonly Way ByAnswering = new("answering", Answering, (places, step) => places.At(step.To), step => step);
-
-    /// <summary>What a type is built on, as what finds declarations as it runs by it.</summary>
-    private static readonly Way ByBases = new("based", Bases, (_, step) => Key(Based, step.To), step => step);
-
-    /// <summary>What names a node and finds declarations as it runs, each as what it does: it may find what it names.</summary>
-    private static readonly Way ByFinding = new("finding", Naming, (places, step) => places._index.Finds(step.To) ? places.Does(step.To) : null, step => Step(step.To, Finds, CodeConfidences.Candidates));
-
-    /// <summary>The projects a solution is built of, each where it is.</summary>
-    private static readonly Way ByBuilt = new("built", Built, (_, step) => Key(Project, step.To), step => step);
-
-    /// <summary>The projects built on a project, each where it is: a solution, which builds no code of its own, left out.</summary>
-    private static readonly Way ByBuilding = new("building", Building, (places, step) => places._index.IsSolution(step.To) ? null : Key(Project, step.To), step => step);
-
-    private static readonly IReadOnlyDictionary<string, Way> Ways = new[] { ByNaming, ByRaisingAlike, ByRaising, ByAnswering, ByBases, ByFinding, ByBuilt, ByBuilding }.ToDictionary(way => way.Name, StringComparer.Ordinal);
-
-    /// <summary>Whether <paramref name="place"/> is a set of candidates a walk goes through (<see cref="Through"/>).</summary>
-    /// <param name="place">A place, as a walk names it.</param>
-    public static bool IsThrough(string place) => Parsed(place).As.StartsWith(Through + ":", StringComparison.Ordinal);
 
     private readonly CodebaseAffectedIndex _index = queries.Affecting;
 
@@ -213,11 +202,10 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         .SelectMany(from => from.Value.Select(step => (Place: from.Key, Step: step)))
         .ToLookup(from => from.Place, from => from.Step, StringComparer.Ordinal);
 
-    private readonly ILookup<string, GraphAffectedDoubt> _doubts = before
-        .SelectMany(was => was.Doubts)
-        .ToLookup(at => at.Key, at => at.Value, StringComparer.Ordinal);
-
     private readonly Dictionary<string, IReadOnlyList<GraphStep>> _steps = new(StringComparer.Ordinal);
+
+    /// <summary>What names each function or variable whose definitions were asked of, by the name (<see cref="NamersOf"/>).</summary>
+    private readonly Dictionary<string, NamedBy> _namers = new(StringComparer.Ordinal);
     private readonly List<(string Test, string? Type)> _runs = [];
     private readonly Dictionary<(string Test, string? Type), int> _runOrders = [];
 
@@ -238,10 +226,20 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <param name="id">A node's id.</param>
     public IEnumerable<string> Of(string id)
     {
+        if (_index.Definitions.SeveralOf(id) is { } several)
+        {
+            return Work.Each(several.Of.Values.SelectMany(held => held).Where(one => one.Id == id))
+                .Select(one => KeyOfDefinition(one.Path, id))
+                .Append(Key(Either, several.Name))
+                .Append(Key(Declaration, id));
+        }
+
         string[] places = queries.KindOfNode(id) switch
         {
-            CodeNodeKinds.Type => [Type, Whole, Based, Runs],
-            CodeNodeKinds.Member or CodeNodeKinds.Section => [Declaration, Valued, Raised],
+            CodeNodeKinds.Type => [Type, Constructed, Making, Whole, Runs],
+            CodeNodeKinds.Member when IsInitialized(id) => [Declaration, Own],
+            CodeNodeKinds.Member or CodeNodeKinds.Section => [Declaration],
+            CodeNodeKinds.Generated => queries.GeneratedType(id) is not null ? [Declaration, Constructed, Making, Runs] : [Declaration],
             CodeNodeKinds.File => [Loaded, Whole, Content, Runs],
             CodeNodeKinds.Project => [Project, Taken],
             CodeNodeKinds.Files => [Content, Runs],
@@ -251,36 +249,63 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         return Work.Each(places).Select(place => Key(place, id));
     }
 
+    /// <summary>The place of the definition of the node <paramref name="id"/> in the file at <paramref name="path"/> (<see cref="Defined"/>).</summary>
+    /// <param name="path">The file, relative to the tree with forward separators.</param>
+    /// <param name="id">The definition's id.</param>
+    public static string KeyOfDefinition(string path, string id) => Key(Defined, $"{path}\0{id}");
+
+    /// <summary>What <paramref name="place"/> is of, by id, and the file that holds it where it is one definition of several (<see cref="Defined"/>); null of any other place, whose files the view tells by the id.</summary>
+    /// <param name="place">A place, as a walk names it.</param>
+    public static (string Id, string? Path) DefinitionAt(string place)
+        => Parsed(place) is (Defined, var of) && of.IndexOf('\0', StringComparison.Ordinal) is >= 0 and var at ? (of[(at + 1)..], of[..at]) : (Parsed(place).Of, null);
+
+    /// <summary>What <paramref name="place"/> is of, by id.</summary>
+    /// <param name="place">A place, as a walk names it.</param>
+    public static string IdOf(string place) => DefinitionAt(place).Id;
+
+    /// <summary>
+    /// <paramref name="place"/>, of the view <paramref name="then"/> is of, as this one names it: a function one file defined
+    /// is that file's where several do now, and one of several is the function's where its file alone does. Any other is itself.
+    /// </summary>
+    /// <param name="place">A place of the view before.</param>
+    /// <param name="then">The places of the view before.</param>
+    public string Named(string place, CodebaseAffectedPlaces then)
+    {
+        var (@as, _) = Parsed(place);
+        var (id, path) = DefinitionAt(place);
+
+        switch (@as)
+        {
+            case Defined:
+                return _index.Definitions.Of(id) is { } now && (now.Several || (now.Of.Count > 0 && !now.Of.ContainsKey(path!))) ? place : Key(Declaration, id);
+
+            case Declaration when _index.Definitions.SeveralOf(id) is { } several && then._index.Definitions.Of(id) is { Several: false, Of: var held }
+                && held.Keys.FirstOrDefault() is { } one && several.Holds(one, id):
+                return KeyOfDefinition(one, id);
+
+            default:
+                return place;
+        }
+    }
+
     /// <summary>The test a place of <see cref="Run"/> is of, and the type that runs it: null where none does.</summary>
     /// <param name="of">Its order, as the place says it.</param>
     public (string Test, string? Type) RunOf(string of) => _runs[int.Parse(of, NumberStyles.None, CultureInfo.InvariantCulture)];
 
     /// <summary>
-    /// The node <paramref name="place"/> is of, by id; null where it is of none, or of a set (<see cref="SetOf"/>), which no
+    /// The node <paramref name="place"/> is of, by id; null where it is of none, or of a set (<see cref="CodeFileSet.IsId"/>), which no
     /// answer lists - told by its id, so a set a change took a member from, which the view after it holds no more, is no
     /// node either.
     /// </summary>
     /// <param name="place">A place, as a walk names it.</param>
     public string? NodeOf(string place) => Parsed(place) switch
     {
-        (Under or Below or Named or Holding or Reading or Made, _) => null,
+        var (@as, _) when OfNoNode.Contains(@as) => null,
+        (Made or Admits or Either, _) => null,
         (Run, var of) => RunOf(of).Test,
-        var (_, of) => IsSet(of) ? null : of,
+        (Defined, _) => IdOf(place),
+        var (_, of) => CodeFileSet.IsId(of) ? null : of,
     };
-
-    /// <summary>
-    /// The set <paramref name="place"/> is of, by id - of files (<see cref="CodeFileSet"/>) or of candidates
-    /// (<see cref="CodeCandidateSet"/>) - told by its id, whether or not a view holds it; null where it is of none.
-    /// </summary>
-    /// <param name="place">A place, as a walk names it.</param>
-    public static string? SetOf(string place) => Parsed(place) switch
-    {
-        (Under or Below or Named or Holding or Reading or Made or Run, _) => null,
-        var (_, of) => IsSet(of) ? of : null,
-    };
-
-    /// <summary>Whether <paramref name="id"/>, a node's, is a set's: of files or of candidates, by its id alone.</summary>
-    private static bool IsSet(string id) => CodeFileSet.IsId(id) || CodeCandidateSet.IsId(id);
 
     /// <summary>
     /// Each step of <paramref name="place"/>, once: told the first time it is asked, each step told a counted one
@@ -294,18 +319,6 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <param name="change">A change.</param>
     public IEnumerable<GraphWas> Was(GraphAffecting change) => _was[change];
 
-    /// <summary>The doubts there were at <paramref name="place"/> before the changes, and are no more.</summary>
-    /// <param name="place">A place, as a walk names it.</param>
-    public IEnumerable<GraphAffectedDoubt> DoubtsBefore(string place) => _doubts[place];
-
-    /// <summary>
-    /// The steps kept for <paramref name="place"/> that lead to a place this view does not hold (<see cref="IsHere"/>
-    /// refuses them): what reached it before by them is not known, and is said where the view still holds the place
-    /// (<see cref="CodebaseAffected"/>), never dropped.
-    /// </summary>
-    /// <param name="place">A place, as a walk names it.</param>
-    public IEnumerable<GraphStep> LostBefore(string place) => _before[place].Where(step => !IsHere(step));
-
     /// <summary>
     /// How the place a step leads to stands to <paramref name="from"/>, as a clause that follows its name: what its edge
     /// says (<see cref="CodebaseContextPack.Phrase"/>), and what it does of a step no edge is.
@@ -318,9 +331,11 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         Held => $"is in {from}",
         RunsIt => $"runs {from} with it",
         RunBy => $"is run by {from}",
-        Finds => $"may find {from} as it runs",
-        Names => $"is generated code that names {from}",
-        Locates => $"is given where the program {from} begins is built",
+        Answers => $"declares {from}, which a call of what it answers for comes to on a value of it",
+        AnsweredBy => $"is answered by {from}, which a call of it comes to on a value of a type that declares {from}",
+        PastGate => $"calls what {from} answers for and makes a value of a type that declares {from}, itself or by what it runs",
+        Writes => $"writes {from}, a lambda of its code",
+        Compiles => $"compiles generated code that reaches {from}",
         _ => CodebaseContextPack.Phrase(step, from),
     };
 
@@ -331,27 +346,23 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         return @as switch
         {
             Declaration => OfDeclaration(of),
-            Valued => queries.PartsOf(of).Select(part => TypeOf(part.Node)).OfType<string>().Select(type => Step(Key(Type, type), Holds)).Prepend(Step(Key(Declaration, of), Holds)),
-            Raised => Follow(of, ByNaming)
-                .Concat(Follow(of, ByRaisingAlike))
-                .Concat(queries.PartsOf(of).Take(1).SelectMany(part => OfGenerated(OuterOf(part.Node)))),
+            Defined when DefinitionAt(place) is (var id, { } path) => OfDefinition(path, id),
+            Either => NamersOf(of) is { } either ? either.Free : [],
+            Own => OfDeclaration(of, own: true),
             Type => OfType(of),
+            Constructed => OfConstructed(of),
+            Making => OfMaking(of),
             Whole => OfWhole(of),
             Loaded => OfLoaded(of),
             Content => OfContent(of),
             Project => OfProject(of),
             Under => OfFolder(of),
-            Below => OfLanguage(Parsed(of).As, Parsed(of).Of),
+            Tested when Parsed(of) is var (what, by) => OfTested(what, by),
+            Below when Parsed(of) is var (what, by) => OfLanguage(what, by),
             Runs => OfRuns(of),
-            Named => _index.FindingByName(of).Select(Does).OfType<string>().Select(to => Step(to, Finds, CodeConfidences.Candidates)),
-            Based => Follow(of, ByFinding)
-                .Concat(Follow(of, ByBases)),
-            Holding => _index.GeneratedHolding(of).Select(path => Step(Key(Generated, CodeGraphIds.FileId(path)), Names, CodeConfidences.Candidates)),
-            Reading => _index.GeneratedReading(of).Select(path => Step(Key(Generated, CodeGraphIds.FileId(path)), CodeEdgeKinds.Reads, CodeConfidences.Candidates)),
-            Located => Follow(of, ByNaming),
-            Made => _index.MadeBy(of).Select(At).OfType<string>().Select(made => Step(made, Held))
+            Dispatched => OfDispatched(of),
+            Made => _index.MadeBy(of).Select(Does).OfType<string>().Select(made => Step(made, Held))
                 .Concat(_index.MakingCalled(of).Select(function => Step(Key(Made, function), Held))),
-            _ when @as.Split(':') is [Through, var way] => Follow(of, Ways[way]),
             _ => [],
         };
     }
@@ -362,18 +373,19 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <param name="change">A change.</param>
     public IReadOnlyList<GraphStep> Began(GraphAffecting change) => [.. Work.Each(OfChange(change)).Distinct()];
 
-    /// <summary>The step to the project <paramref name="id"/> names, as what a doubt is of.</summary>
-    /// <param name="id">A project's id, the view's.</param>
-    public static GraphStep OfDoubt(string id) => Step(Key(Project, id), Holds);
-
     /// <summary>The step to every test the tree holds: those below its root (<see cref="Under"/>), as each test's that is in no project.</summary>
     public static GraphStep OfEveryTest() => Step(Key(Under, string.Empty), Holds);
 
     /// <summary>
-    /// What a change begins at. A declaration changed or added is it - a type with all it declares, for its own lines say
-    /// what that is; a value's field or property as what it holds. A change that names none is one of what loading the
-    /// file does, for its other lines are its imports and what it does outside its declarations. The file's text is
-    /// changed by each, and a file the tree holds no more is in every set its path was. What it began at as it was before
+    /// What a change begins at. A declaration changed or added is it: a type by its own head alone, so what makes, names or is
+    /// built on it, and none of the members it declares, each a change of its own where it is one - only what makes it, where
+    /// only its primary constructor changed (<see cref="GraphAffecting.Making"/>), and what prints it, where only the order of a
+    /// record's values did (<see cref="GraphAffecting.Printed"/>); a member as what its own code does, which
+    /// of a value's field or property its type is made with is what makes that type too (<see cref="ExtractNode.Initialized"/>), unless only the rest of the member changed
+    /// (<see cref="GraphAffecting.Own"/>). A change that names none is one of what loading the
+    /// file does, for its other code is what it does outside its declarations. The file's text is
+    /// changed by each but one of what a reference binds to (<see cref="GraphAffecting.Rebound"/>), and a file the tree holds no
+    /// more is in every set its path was. What it began at as it was before
     /// and does no more, it begins at too.
     /// </summary>
     private IEnumerable<GraphStep> OfChange(GraphAffecting change)
@@ -389,14 +401,28 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         }
         else if (queries.KindOfNode(change.Id) == CodeNodeKinds.Type)
         {
-            yield return Step(Key(Whole, change.Id), Holds);
+            var made = Step(Key(Making, change.Id), Holds);
+
+            foreach (var step in change.Part switch
+            {
+                GraphAffecting.Making => [made],
+                GraphAffecting.Printed => OfPrinted(change.Id),
+                GraphAffecting.MakingAndPrinted => OfPrinted(change.Id).Prepend(made),
+                _ => [Step(Key(Type, change.Id), Holds)],
+            })
+            {
+                yield return step;
+            }
         }
-        else if (Does(change.Id) is { } changed)
+        else if ((change.Part == GraphAffecting.Own && IsInitialized(change.Id) ? Key(Own, change.Id) : DoesIn(change.Path, change.Id)) is { } changed)
         {
             yield return Step(changed, Holds);
         }
 
-        yield return Step(Key(Content, file), Holds);
+        if (!change.Rebound)
+        {
+            yield return Step(Key(Content, file), Holds);
+        }
 
         foreach (var step in _was[change].SelectMany(was => was.Began).Where(IsHere))
         {
@@ -404,33 +430,265 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         }
     }
 
-    /// <summary>Whether <paramref name="step"/>, of a view before, leads to a place of this one, or to one that still says something of what changed; one it refuses is a doubt said (<see cref="LostBefore"/>), never dropped.</summary>
+    /// <summary>What prints a value of the record <paramref name="id"/> in the order it declares its own in: the member its compiler makes that reads each (<see cref="CodeGraphGeneratedMember.IsPrinting"/>); none where code writes that.</summary>
+    private IEnumerable<GraphStep> OfPrinted(string id)
+        => Work.Each(_index.HeldBy(id)).SelectMany(held => _index.Sure(held, Calling)).Select(step => step.To).Where(CodeGraphGeneratedMember.IsPrinting).Distinct(StringComparer.Ordinal)
+            .Select(printing => Step(Key(Declaration, printing), Holds));
+
+    /// <summary>Whether <paramref name="step"/>, of a view before, leads to a place of this one, or to one that still says something of what changed.</summary>
     private bool IsHere(GraphStep step)
-        => Parsed(step.To) is var (@as, of)
-            && (@as is Under or Below or Named or Holding or Reading || _before.Contains(step.To) || _doubts.Contains(step.To) || queries.KindOfNode(of) is not null);
+    {
+        return OfNoNode.Contains(Parsed(step.To).As) || _before.Contains(step.To) || queries.KindOfNode(IdOf(step.To)) is not null;
+    }
 
-    private IEnumerable<GraphStep> OfDeclaration(string id)
-        => Follow(id, ByNaming)
-            .Concat(Follow(id, ByRaising))
-            .Concat(Follow(id, ByAnswering))
-            .Concat(queries.PartsOf(id).SelectMany(part => OfDeclared(id, part.Path, part.Node)));
+    /// <summary>
+    /// What a member or a section leads to where what its own code does changed: what calls, uses, makes or names it; what is
+    /// built on it or answers for it, with the rest of its declaration; and, where it answers for another - overrides it, or
+    /// is what a call of it dispatches to (<see cref="Raisers"/>) - its gate (<see cref="HalfOf"/>): what calls what it
+    /// answers for, and what makes a value of the type that declares it (<see cref="Making"/>). A call of what it answers for
+    /// comes to it only on a value of that type, or of one built on it, so what runs it is what does both: never every caller
+    /// of what it answers for, most of which are given another value, nor everything that makes a value, which may call none
+    /// of it. A lambda, and a function named as a value, run as far as is known where the member that writes
+    /// that does, whatever is done with the value. A type only generated code declares leads where any type does, and to each constructor it makes a value of it by.
+    /// Then what its marks and where it stands say. A key of a data file leads to no code that names it: code finds the file by a
+    /// text that may be its path and the key by its name, which an answer shows and which chooses no test; what imports the file,
+    /// and a project that reads its property, is reached.
+    /// </summary>
+    private IEnumerable<GraphStep> OfDeclaration(string id, bool own = false)
+    {
+        if (queries.GeneratedType(id) is not null)
+        {
+            return OfType(id).Concat(_index.Sure(id, Constructors).Select(step => Step(Key(Declaration, step.To), Held)));
+        }
 
-    /// <summary>What <paramref name="node"/>, a member or a section the file at <paramref name="path"/> declares, leads to by its marks and where it stands.</summary>
-    private IEnumerable<GraphStep> OfDeclared(string id, string path, ExtractNode node)
+        var key = queries.PartsOf(id).Any(part => part.Node.SubKind is CodeSubKinds.Key or CodeSubKinds.Element);
+
+        return Follow(id, Naming, step => (key && IsOfCode(step.To)) || RunsInitializer(id, step) ? null : MadeAs(id, step) ?? Does(step.To), OwnCodes)
+            .Concat(OfAnswering(id))
+            .Concat(Follow(id, Answering, step => Does(step.To)))
+            .Concat(queries.PartsOf(id).SelectMany(part => OfDeclared(id, part.Path, part.Node, own)));
+
+        bool IsOfCode(string to) => CodeGraphGeneratedMember.Is(to) || queries.PartsOf(to).Any(part => _index.IsCode(part.Path));
+    }
+
+    /// <summary>Whether a value of its type is made with a value of the member <paramref name="id"/> (<see cref="ExtractNode.Initialized"/>).</summary>
+    private bool IsInitialized(string id) => queries.PartsOf(id).Any(part => part.Node.Initialized);
+
+    /// <summary>
+    /// Whether <paramref name="step"/> only says that making a value of its type runs the initializer of <paramref name="id"/>
+    /// (<see cref="CodebaseAffectedIndex.OnlyInitializes"/>). What makes the type is reached as that (<see cref="Making"/>), where the
+    /// initializer changed, and never by what else changed of the member, nor by what only names the type; code that reads the
+    /// member or calls what it holds, a constructor's among it, is reached as any that names it.
+    /// </summary>
+    private bool RunsInitializer(string id, GraphStep step)
+        => step is { Side: GraphSide.In, Kind: CodeEdgeKinds.Calls } && IsInitialized(id) && _index.OnlyInitializes(step.To, id);
+
+    /// <summary>
+    /// What the definition of <paramref name="id"/> in the file at <paramref name="path"/> leads to, one of several files'
+    /// (<see cref="Defined"/>): what names it in that file, what is every definition's alike (<see cref="Either"/>), and what its own
+    /// marks say. Nothing where that file defines it no more.
+    /// </summary>
+    private IEnumerable<GraphStep> OfDefinition(string path, string id)
+    {
+        if (_index.Definitions.Of(id) is not { } named || !named.Holds(path, id))
+        {
+            return [];
+        }
+
+        var naming = NamersOf(id)!;
+
+        return naming.Own[(path, id)]
+            .Concat(naming.Free.Count == 0 ? [] : [Step(Key(Either, named.Name), Holds)])
+            .Concat(queries.PartIn(id, path) is { } part ? OfDeclared(id, part.Path, part.Node, own: false) : []);
+    }
+
+    /// <summary>
+    /// What names the function or the variable of <paramref name="id"/>'s name, told once a name: by the definition each is
+    /// bound to where its own file holds one, and those of no file that does; with these what is every definition's alike - what
+    /// it answers for and is built on it, but the other declarations of its name, whose own callers are those same, and what
+    /// the marks of what only declares it say - so none of it is gone through once for each definition.
+    /// </summary>
+    private NamedBy? NamersOf(string id)
+    {
+        if (_index.Definitions.Of(id) is not { } named)
+        {
+            return null;
+        }
+
+        if (_namers.TryGetValue(named.Name, out var known))
+        {
+            return known;
+        }
+
+        var own = new List<((string Path, string Id) Of, GraphStep Step)>();
+        var free = new List<GraphStep>();
+
+        foreach (var one in named.Ids)
+        {
+            foreach (var step in _index.SureAt(one, Naming))
+            {
+                foreach (var file in _index.Definitions.FilesMaking(step.To, step.Lines, SimpleNameOf(one)))
+                {
+                    Work.Step();
+
+                    if (DoesIn(file, step.To) is not { } place)
+                    {
+                        continue;
+                    }
+
+                    var leading = OwnCodes(one, step with { To = place, Order = 0, Lines = [] });
+
+                    if (named.Own(file, one) is { Count: > 0 } held)
+                    {
+                        own.AddRange(held.Select(definition => ((definition.Path, definition.Id), leading)));
+                    }
+                    else
+                    {
+                        free.Add(leading);
+                    }
+                }
+            }
+
+            free.AddRange(OfAnswering(one)
+                .Concat(Follow(one, Answering, step => named.Ids.Contains(step.To, StringComparer.Ordinal) ? null : Does(step.To)))
+                .Concat(Work.Each(queries.PartsOf(one)).Where(part => part.Node.Prototype).SelectMany(part => OfDeclared(one, part.Path, part.Node, own: false))));
+        }
+
+        return _namers[named.Name] = new NamedBy(own.ToLookup(one => one.Of, one => one.Step), [.. free.Distinct()]);
+    }
+
+    private string SimpleNameOf(string id) => queries.PartsOf(id) is [var part, ..] ? part.Node.Name : string.Empty;
+
+    /// <summary>
+    /// <see cref="Does"/> of the node <paramref name="id"/> as the file at <paramref name="path"/> holds it: that file's
+    /// definition where several files each hold one - of what declares it beside that one too - and all of them where it only
+    /// declares it; null where the file holds neither and another defines it, so what of it was there is no more.
+    /// </summary>
+    private string? DoesIn(string path, string id)
+    {
+        if (_index.Definitions.Of(id) is not { Of.Count: > 0 } named || (!named.Several && named.Holds(path, id)))
+        {
+            return Does(id);
+        }
+
+        return named.Holds(path, id) ? KeyOfDefinition(path, id)
+            : queries.PartIn(id, path) is null ? null
+            : named.Several && named.Of.TryGetValue(path, out var held) ? KeyOfDefinition(path, held[0].Id)
+            : Does(id);
+    }
+
+    /// <summary>
+    /// The type <paramref name="step"/> leads to from <paramref name="id"/>, a constructor only generated code declares, over that
+    /// type's edge to it (<see cref="CodeEdgeKinds.Instantiates"/>): as what may make one and names no constructor
+    /// (<see cref="Constructed"/>); null for any other step.
+    /// </summary>
+    private string? MadeAs(string id, GraphStep step)
+        => step.Kind == CodeEdgeKinds.Instantiates && CodeGraphGeneratedMember.Is(id) && IsType(step.To) ? Key(Constructed, step.To) : null;
+
+    /// <summary>Whether <paramref name="id"/> names a type: one a file declares, or only generated code.</summary>
+    private bool IsType(string id) => queries.KindOfNode(id) == CodeNodeKinds.Type || queries.GeneratedType(id) is not null;
+
+    /// <summary>How an answer names what <paramref name="place"/> is of (<see cref="NameOf(string)"/>): one definition of several files' with its own file.</summary>
+    /// <param name="place">A place of a node.</param>
+    internal string NameAt(string place) => DefinitionAt(place) is (var id, { } path) ? $"{NameOf(id)} in {path}" : NameOf(NodeOf(place)!);
+
+    /// <summary>
+    /// The files that each define what the place <paramref name="place"/> of <see cref="Either"/> names - a function's name with its
+    /// parameters, where its language has a program hold each of them -, in order: a program holds one of those definitions. None of
+    /// any other place.
+    /// </summary>
+    /// <param name="place">A place.</param>
+    internal IReadOnlyList<string> DefinedAt(string place)
+        => Parsed(place) is (Either, var of) && _index.Definitions.Of(of) is { } named ? [.. Work.Each(named.Of.Keys).Order(StringComparer.Ordinal)] : [];
+
+    /// <summary>How many files define the name the place <paramref name="place"/> of <see cref="Either"/> is of; null of any other place.</summary>
+    /// <param name="place">A place.</param>
+    internal int? DefinersOf(string place) => Parsed(place) is (Either, var of) ? _index.Definitions.Of(of)?.Of.Count : null;
+
+    /// <summary>How an answer names what <paramref name="change"/> is of, as <see cref="NameAt"/> names its place.</summary>
+    /// <param name="change">A change.</param>
+    internal string NameOf(GraphAffecting change)
+        => change.Id is { } id && _index.Definitions.SeveralOf(id)?.Holds(change.Path, id) == true ? NameAt(KeyOfDefinition(change.Path, id)) : NameOf(change.Id ?? CodeGraphIds.FileId(change.Path));
+
+    /// <summary>How an answer names <paramref name="id"/>: a file by its path, a declaration by its qualified name.</summary>
+    internal string NameOf(string id) => CodeGraphIds.PathOf(id) ?? (queries.PartsOf(id) is [var part, ..] ? part.Node.Qualified.Whole() : id);
+
+    /// <summary>
+    /// The two halves of the gate of <paramref name="id"/>, where it answers for another member in a type
+    /// (<see cref="OfDeclaration"/>): the place of each member it answers for, what calls it, and that of what makes a value of
+    /// the type that declares it (<see cref="Making"/>); none where it answers for none, or is in no type.
+    /// </summary>
+    private IEnumerable<GraphStep> OfAnswering(string id)
+    {
+        var raised = _index.Sure(id, Raising).Select(step => step.To).Distinct(StringComparer.Ordinal).ToList();
+        var types = raised.Count == 0 ? [] : queries.PartsOf(id).Select(part => TypeOf(part.Node)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+
+        return types.Count == 0 ? [] : raised.Select(member => Step(Key(Dispatched, member), AnsweredBy)).Concat(types.Select(type => Step(Key(Making, type), Answers)));
+    }
+
+    /// <summary>
+    /// What a call of <paramref name="id"/>, a member another answers for, leads to (<see cref="Dispatched"/>): what calls,
+    /// uses or names it, and the place of each member it answers for in turn and of its other halves, a call of which may
+    /// come to the same.
+    /// </summary>
+    private IEnumerable<GraphStep> OfDispatched(string id)
+        => Follow(id, Naming, step => Does(step.To), OwnCodes)
+            .Concat(_index.Sure(id, Raising).Concat(_index.Sure(id, Alike))
+                .Select(step => step.To)
+                .Where(other => other != id)
+                .Distinct(StringComparer.Ordinal)
+                .Select(other => Step(Key(Dispatched, other), AnsweredBy)));
+
+    /// <summary>
+    /// Which half of a gate <paramref name="step"/> is, where it is one. A member that answers for another - overrides it,
+    /// or is what a call of it dispatches to - runs only where a call of what it answers for is made on a value of a type
+    /// that declares it: its place steps to what calls what it answers for (<see cref="Dispatched"/>, the call's half) and
+    /// to its type as what makes a value of it (<see cref="Making"/>, the value's half), and what it leads to past them is what
+    /// reaches both (<see cref="CodebaseAffectedWalk.Gated"/>) - never what reaches one alone: a test that makes every
+    /// service a composition root holds runs a method of one only where it calls what that method answers for, and one that
+    /// calls what it answers for runs it only where it makes that value. A place with a step of the value's half is a gate;
+    /// a step of the call's half from a place that is none - from a member a call of which may come to one it answers for
+    /// in turn - is a step as any other.
+    /// </summary>
+    /// <param name="step">A step of a place.</param>
+    public static GateHalf HalfOf(GraphStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        return step.Kind switch
+        {
+            AnsweredBy => GateHalf.Call,
+            Answers => GateHalf.Value,
+            _ => GateHalf.None,
+        };
+    }
+
+    /// <summary>A step past a gate (<see cref="Admits"/>): from the gate to its place, or from there to a place past it.</summary>
+    /// <param name="to">The place it leads to.</param>
+    public static GraphStep Past(string to) => Step(to, PastGate);
+
+    /// <summary>What <paramref name="node"/>, a member or a section the file at <paramref name="path"/> declares, leads to by its marks and where it stands - where <paramref name="own"/>, but by its initializer (<see cref="Own"/>).</summary>
+    private IEnumerable<GraphStep> OfDeclared(string id, string path, ExtractNode node, bool own)
     {
         var file = CodeGraphIds.FileId(path);
         var holder = _index.Holder(node);
         var type = TypeOf(node);
 
-        if (node.WithHolder)
+        if (node.Initialized && !own && type is not null)
         {
-            // What a type's own code, and no value's, does is done before any of its members is reached.
-            yield return Step(type is not null ? Key(IsTypes(node) ? Whole : Type, type) : holder is not null ? Key(Declaration, holder) : Key(Loaded, file), RunsIt);
+            yield return Step(Key(Making, type), RunsIt);
         }
-        else if (type is not null && node is { Listed: null, Test: false } && (node.Found || (_index.IsHandedOn(type) && !IsTypes(node) && !IsKept(node))))
+
+        // A static constructor its compiler binds is run by what it says runs it: what it stores to, or its type.
+        if (node.WithHolder && !(IsBoundConstructor(path, node) && IsTypes(node)))
         {
-            // Code the graph does not link may call it: on a value of its type, which whoever makes one gave it, or by its type.
-            yield return Step(Key(Type, type), Holds);
+            // What a type's own code, and no value's, does is done before any of its members is reached. What answers code
+            // outside the repository, and what a test framework runs with its class, runs where a value of the type is made.
+            yield return Step(
+                type is null ? holder is not null ? Key(Declaration, holder) : Key(Loaded, file)
+                    : IsBoundConstructor(path, node) ? Key(Constructed, type)
+                    : Key(IsTypes(node) && !IsBoundFile(path) ? Whole : Making, type),
+                RunsIt);
         }
 
         if ((node.Top && !node.WithHolder) || node.Textual)
@@ -446,18 +704,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             }
         }
 
-        // A program is run as a process by what finds it, which no edge of code reaches: by each key a project that builds
-        // the program's to run it gives a path to it under, and what names that key. Where none does, it is a doubt.
-        if (node.Entry)
+        // A lambda runs, as far as is known, where the member that writes it does.
+        if (node is { SubKind: CodeSubKinds.Delegate, Anonymous: true, Parent: { } writer } && Does(writer.Whole()) is { } writes)
         {
-            foreach (var key in _index.ProjectsOf(path).SelectMany(_index.ProgramRunnersOf).SelectMany(runner => runner.Keys).Distinct(StringComparer.Ordinal))
-            {
-                yield return Step(Key(Located, key), Locates);
-            }
+            yield return Step(writes, Writes);
         }
 
         // A part of a document or of a data file is its file's text, which what loads a file of code too - a component
-        // that holds a style sheet - loads with the rest; and it is no name code finds a declaration by.
+        // that holds a style sheet - loads with the rest.
         if (node.Kind == CodeNodeKinds.Section || CodeSubKinds.IsData(node.SubKind))
         {
             yield return Step(Key(Content, file), Holds);
@@ -473,7 +727,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         // What runs around a group's tests changes each, and so does what a test runs of its own around those in it.
         if (node.Test || node.TestByType)
         {
-            foreach (var held in _index.HeldBy(id).Select(At).OfType<string>())
+            foreach (var held in _index.HeldBy(id).Select(Does).OfType<string>())
             {
                 yield return Step(held, Held);
             }
@@ -499,11 +753,6 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         else if (node.Listed is not null)
         {
             yield return Step(RunKey(id, null), RunBy);
-        }
-
-        foreach (var step in OfName(node.Name, OuterOf(node)))
-        {
-            yield return step;
         }
     }
 
@@ -534,37 +783,60 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
             if (!node.WithHolder && marked.WithHolder)
             {
-                yield return Step(Key(Type, type), RunsIt);
+                yield return Step(Key(Making, type), RunsIt);
             }
         }
     }
 
-    /// <summary>What a declaration named <paramref name="name"/> leads to by its name: what may find it by that, and the generated code that names <paramref name="outer"/> (<see cref="OuterOf"/>).</summary>
-    private IEnumerable<GraphStep> OfName(string name, string outer)
-        => _index.FindingByName(name).Any() ? OfGenerated(outer).Prepend(Step(Key(Named, name), Holds)) : OfGenerated(outer);
+    /// <summary>What a type leads to: what makes, uses or names it, and what is built on it; with the projects it is run with, and the tests it runs.</summary>
+    private IEnumerable<GraphStep> OfType(string id) => Follow(id, Naming, step => Does(step.To), OwnCodes).Concat(Follow(id, Answering, step => Does(step.To))).Concat(OfRunning(id));
 
-    /// <summary>What leads to the generated code that holds the name <paramref name="outer"/>.</summary>
-    private IEnumerable<GraphStep> OfGenerated(string outer) => _index.GeneratedHolding(outer).Any() ? [Step(Key(Holding, outer), Holds)] : [];
+    /// <summary>
+    /// What makes a value of the type <paramref name="id"/> with no constructor said (<see cref="Constructed"/>): all that makes
+    /// a value of it (<see cref="OfMaking"/>) but what its compiler binds to the constructor it runs - code whose every
+    /// <c>new</c> of it says which (<see cref="CodebaseAffectedIndex.SaysConstructor"/>), and a type built on it whose file a
+    /// compiler binds, or that only generated code declares, each of whose constructors is bound to the one it chains to. A
+    /// type argument - a container's registration - a <c>typeof</c>, a framework that makes it to run its tests and code no
+    /// compiler binds say none, so each may run any.
+    /// </summary>
+    private IEnumerable<GraphStep> OfConstructed(string id)
+        => Makers(id, step => step.Kind == CodeEdgeKinds.Instantiates && _index.SaysConstructor(step.To, id))
+            .Concat(BuiltOn(id, Constructed, built => CodeGraphGeneratedMember.Is(built) || _index.IsBound(built)))
+            .Concat(OfRunning(id));
 
-    /// <summary>The name code names <paramref name="node"/> by first: its type's, or its own where it is in none.</summary>
-    private string OuterOf(ExtractNode node)
-        => TypeOf(node) is { } type ? queries.PartsOf(type).Select(part => part.Node.Name).FirstOrDefault(node.Name) : node.Name;
+    /// <summary>What makes a value of the type <paramref name="id"/>, or of one built on it (<see cref="Making"/>): the code that does, each type built on it as that is made, and what runs its tests.</summary>
+    private IEnumerable<GraphStep> OfMaking(string id) => Makers(id, _ => false).Concat(BuiltOn(id, Making, _ => false)).Concat(OfRunning(id));
 
-    private IEnumerable<GraphStep> OfType(string id)
-    {
-        var parts = queries.PartsOf(id);
+    /// <summary>
+    /// The code that makes a value of the type <paramref name="id"/> or gives the type to code that may, each as what it does:
+    /// all that makes, uses or names it but what names it only as the type a declaration is of
+    /// (<see cref="CodebaseAffectedIndex.NamesOnlyAsDeclared"/>), which makes none, and what <paramref name="but"/> takes.
+    /// A type whose head names it - <c>Check : IEquatable&lt;Order&gt;</c> - does so only as it is made (<see cref="Making"/>), where a
+    /// compiler binds that head: code of a class's own that runs as its file is loaded is another language's.
+    /// </summary>
+    private IEnumerable<GraphStep> Makers(string id, Func<GraphStep, bool> but)
+        => Follow(id, Naming, step => (step.Kind == CodeEdgeKinds.References && _index.NamesOnlyAsDeclared(step.To, id)) || but(step) ? null
+            : IsType(step.To) && (CodeGraphGeneratedMember.Is(step.To) || _index.IsBound(step.To)) ? Key(Making, step.To)
+            : Does(step.To), OwnCodes);
 
-        return Follow(id, ByNaming)
-            .Concat(Follow(id, ByAnswering))
-            .Concat(Follow(id, ByBases))
-            .Concat(parts.Where(part => part.Node.WithProject).SelectMany(part => ProjectsOf(part.Path)).Select(project => Step(project, RunsIt)))
-            .Concat(parts.Take(1).SelectMany(part => OfName(part.Node.Name, part.Node.Name)))
+    /// <summary>Each type built on the type <paramref name="id"/>, and each other part of it, as <paramref name="as"/>, but one built on it that <paramref name="but"/> takes; any other declaration that answers for it, as what it does.</summary>
+    private IEnumerable<GraphStep> BuiltOn(string id, string @as, Func<string, bool> but)
+        => Follow(id, Answering, step => step.Kind == CodeEdgeKinds.Inherits && but(step.To) ? null : IsType(step.To) ? Key(@as, step.To) : Does(step.To));
+
+    /// <summary>The projects the type <paramref name="id"/> is run with, and the tests it runs.</summary>
+    private IEnumerable<GraphStep> OfRunning(string id)
+        => queries.PartsOf(id).Where(part => part.Node.WithProject).SelectMany(part => ProjectsOf(part.Path)).Select(project => Step(project, RunsIt))
             .Concat(OfRuns(id).Take(1).Select(_ => Step(Key(Runs, id), RunsIt)));
-    }
+
+    /// <summary>Whether <paramref name="node"/>, declared in the file at <paramref name="path"/>, is a constructor whose file its compiler binds, so each <c>new</c> and each chain that runs it is bound to it.</summary>
+    private bool IsBoundConstructor(string path, ExtractNode node) => node.SubKind == CodeSubKinds.Constructor && IsBoundFile(path);
+
+    /// <summary>Whether a compiler binds the file at <paramref name="path"/> (<see cref="FileExtract.Bound"/>).</summary>
+    private bool IsBoundFile(string path) => queries.ExtractOf(path) is { Bound: true };
 
     private IEnumerable<GraphStep> OfWhole(string id)
         => CodeGraphIds.PathOf(id) is { } path
-            ? queries.InFile(path).Where(held => held != id).Select(All).OfType<string>().Select(held => Step(held, Held)).Prepend(Step(Key(Content, id), Holds))
+            ? queries.InFile(path).Where(held => held != id).Select(held => queries.KindOfNode(held) == CodeNodeKinds.Member ? DoesIn(path, held) : All(held)).OfType<string>().Select(held => Step(held, Held)).Prepend(Step(Key(Content, id), Holds))
             : _index.HeldBy(id).Select(All).OfType<string>().Select(held => Step(held, Held)).Prepend(Step(Key(Type, id), Holds));
 
     /// <summary>
@@ -608,36 +880,60 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     }
 
     /// <summary>
-    /// What a file, or a set of files, leads to where its text changed: what reads it, and the sets it is in; what
-    /// generated code the graph does not link reads it by; each project that takes it in, and no further; what imports it -
-    /// but for code that imports code, which is reached by what that declares, and by what loading it does - the project
-    /// it declares; and, of a file every test below its directory runs with (<see cref="FileExtract.TestsBelow"/>), those
-    /// tests, whatever project holds them, or none.
+    /// What a file, or a set of files, leads to where its text changed: the file that is no code whose own
+    /// language names it by a path - a style sheet's address, a folder a project's file says - and the sets it is in; never code that names it by a text,
+    /// which may be a path or not and is a value (<see cref="CodeEdgeKinds.Reads"/>): an answer shows it, and it chooses no
+    /// test; each project that takes it in, and no further; what imports it -
+    /// but for code that imports code, which is reached by what that declares, and by what loading it does, and a file that
+    /// only links to it (<see cref="CodebaseAffectedIndex.LinksAlone"/>) - a document - whose readers read its own text
+    /// alone, what follows the link reading this file itself - the project it declares; and, of a file every test below its
+    /// directory runs with (<see cref="FileExtract.TestsBelow"/>), those tests, whatever project holds them, or none.
     /// </summary>
     private IEnumerable<GraphStep> OfContent(string id)
     {
         var path = CodeGraphIds.PathOf(id);
         var code = path is not null && _index.IsCode(path);
 
-        return Follow(id, Readers, to => Does(to.To))
-            .Concat((path is null ? [] : _index.ReadInGenerated(path)).Select(read => Step(Key(Reading, read), Holds)))
+        return Follow(id, Readers, to => NamesByItsLanguage(to.To) ? Key(Content, to.To) : null)
             .Concat(Follow(id, Taking, to => queries.IsSet(to.To) ? Key(Content, to.To) : Key(Taken, to.To)))
             .Concat(Follow(id, Importing, to => Importer(to.To)))
             .Concat((path is null ? [] : queries.InFile(path)).Where(held => queries.KindOfNode(held) == CodeNodeKinds.Project).Select(held => Step(Key(Project, held), Held)))
             .Concat(path is not null && queries.ExtractOf(path) is { TestsBelow: true } ? [Step(Key(Under, CodeGraphIds.DirectoryOf(path)), Holds)] : []);
 
+        // A path named by a file of no code is its language's word - but a document's link, which carries no change; one a declaration
+        // or code names is a text.
+        bool NamesByItsLanguage(string to) => queries.IsSet(to) || (CodeGraphIds.PathOf(to) is { } reader && !_index.IsCode(reader) && !_index.LinksAlone(reader));
+
         string? Importer(string to)
-            => CodeGraphIds.PathOf(to) is not { } importer || !_index.IsCode(importer) ? Key(Content, to)
+            => CodeGraphIds.PathOf(to) is { } linking && _index.LinksAlone(linking) ? null
+                : CodeGraphIds.PathOf(to) is not { } importer || !_index.IsCode(importer) ? Key(Content, to)
                 : code ? null
                 : Key(_index.HandsOn(importer) ? Loaded : Whole, to);
     }
 
+    /// <summary>
+    /// What a project as it is built leads to: a solution to each project it names; any other to each project built on it,
+    /// to its own tests by where they stand (<see cref="CodebaseAffectedIndex.TestsHeldBy"/>) - those below the folder of each
+    /// file that declares it of a language its kind builds, by the folder and the kind, or, where the file says which of the
+    /// code below it is its own, those its code holds, files below a project being no project's code by where they stand
+    /// alone - to the tests of each file it takes in, and to those each type only its own code declares runs.
+    /// </summary>
     private IEnumerable<GraphStep> OfProject(string id)
         => _index.IsSolution(id)
-            ? Follow(id, ByBuilt)
-            : Follow(id, ByBuilding)
-                .Concat(_index.FoldersOf(id).Select(folder => Step(Key(Under, folder), Held)))
-                .Concat(Follow(id, Takes, to => queries.IsSet(to.To) || _index.HasTests(CodeGraphIds.PathOf(to.To)!) ? Key(Runs, to.To) : null).Select(step => Step(step.To, Held)));
+            ? Follow(id, Built, step => Key(Project, step.To))
+            : Follow(id, Building, step => _index.IsSolution(step.To) ? null : Key(Project, step.To))
+                .Concat(_index.TestsHeldBy(id).SelectMany(own => own.Held is { } held
+                    ? held.Select(path => Step(Key(Runs, CodeGraphIds.FileId(path)), Held))
+                    : [Step(Key(Tested, $"{CodebaseAffectedIndex.LanguageOf(id)} {own.Folder}"), Held)]))
+                .Concat(Follow(id, Takes, to => queries.IsSet(to.To) || _index.HasTests(CodeGraphIds.PathOf(to.To)!) ? Key(Runs, to.To) : null).Select(step => Step(step.To, Held)))
+                .Concat(queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).SelectMany(_index.GeneratedRunnersOf).Select(type => Step(Key(Runs, type), Held)));
+
+    private IEnumerable<GraphStep> OfTested(string kind, string folder)
+    {
+        var (files, folders) = _index.TestsBuiltUnder(kind, folder);
+
+        return files.Select(path => Step(Key(Runs, CodeGraphIds.FileId(path)), Held)).Concat(folders.Select(inner => Step(Key(Tested, $"{kind} {inner}"), Held)));
+    }
 
     private IEnumerable<GraphStep> OfFolder(string folder)
     {
@@ -655,7 +951,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>
     /// The tests a set's files, a file or a type run: a set's are those of each file in it; a file's those it declares in
-    /// no type and those its types run; a type's those it declares or is given, and those of each type declared in it,
+    /// no type and those its types run - a project's, those of the types only its own code declares too; a type's those it declares or is given, and those of each type declared in it,
     /// which what a framework runs around its own tests may be run around too.
     /// </summary>
     private IEnumerable<GraphStep> OfRuns(string id)
@@ -664,6 +960,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             : CodeGraphIds.PathOf(id) is { } path
             ? _index.TestsIn(path).Select(test => Step(RunKey(test, null), Held))
                 .Concat(queries.InFile(path).Where(held => queries.KindOfNode(held) == CodeNodeKinds.Type && _index.RunsTests(held)).Select(type => Step(Key(Runs, type), Held)))
+                .Concat(_index.GeneratedRunnersOf(path).Select(type => Step(Key(Runs, type), Held)))
             : _index.TestsOf(id).Select(test => Step(RunKey(test, id), RunBy))
                 .Concat(_index.HeldBy(id).Where(held => queries.KindOfNode(held) == CodeNodeKinds.Type).Select(type => Step(Key(Runs, type), Held)));
 
@@ -671,47 +968,58 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>
     /// The place the node <paramref name="id"/> is, where what an edge leads to it from is something its code does: a type
-    /// as whatever makes or names it finds it, a file as what loading it does - its text, where it is no code. Null for a
-    /// namespace, which does nothing, and for what the view does not hold.
+    /// as whatever makes or names it finds it, a file as what loading it does - its text, where it is no code; a declaration only
+    /// generated code declares, a type too, as a member written is: what names it, or is built on it. Null for a namespace, which does nothing,
+    /// and for what the view does not hold.
     /// </summary>
-    private string? At(string id) => queries.KindOfNode(id) switch
+    private string? Does(string id) => queries.KindOfNode(id) switch
     {
         CodeNodeKinds.Type => Key(Type, id),
-        CodeNodeKinds.Member or CodeNodeKinds.Section => Key(Declaration, id),
+        CodeNodeKinds.Member or CodeNodeKinds.Section or CodeNodeKinds.Generated => Key(Declaration, id),
         CodeNodeKinds.Project => Key(Project, id),
         CodeNodeKinds.File => Key(_index.IsCode(CodeGraphIds.PathOf(id)!) ? Loaded : Content, id),
         CodeNodeKinds.Files => Key(Content, id),
         _ => null,
     };
 
-    /// <summary><see cref="At"/> of the node <paramref name="id"/> where all of it changed: a type with all it declares.</summary>
-    private string? All(string id) => queries.KindOfNode(id) == CodeNodeKinds.Type ? Key(Whole, id) : At(id);
-
-    /// <summary><see cref="At"/> of the node <paramref name="id"/> where what its own code does changed: a value's field or property as what it holds.</summary>
-    private string? Does(string id)
-        => queries.PartsOf(id).Any(part => part.Node is { Kind: CodeNodeKinds.Member, MinArity: null, Listed: null, Test: false } && !IsTypes(part.Node) && TypeOf(part.Node) is not null)
-            ? Key(Valued, id)
-            : At(id);
-
-    /// <summary>The place of what <paramref name="step"/> says calls, uses, makes or names a node: as what it does, but where it only names the node's type.</summary>
-    private string? Namer(GraphStep step) => step.Kind == CodeEdgeKinds.References ? At(step.To) : Does(step.To);
-
-    /// <summary>Each step over one of <paramref name="edges"/> from the node <paramref name="id"/>, to the place <paramref name="at"/> says of it; none where it says none.</summary>
-    private IEnumerable<GraphStep> Follow(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges, Func<GraphStep, string?> at)
-        => queries.StepsBySet(id, edges).Select(step => (Step: step, At: at(step))).Where(step => step.At is not null).Select(step => step.Step with { To = step.At!, Order = 0 });
+    /// <summary><see cref="Does"/> of the node <paramref name="id"/> where all of it changed: a type with all it declares.</summary>
+    private string? All(string id) => queries.KindOfNode(id) == CodeNodeKinds.Type ? Key(Whole, id) : Does(id);
 
     /// <summary>
-    /// Each step <paramref name="way"/> makes from the node <paramref name="id"/> - a set of candidates gone on from among
-    /// them, the way it came (<see cref="Way"/>) - each to the place the way says of what it reaches, and to the place of a
-    /// set of candidates it reaches (<see cref="Through"/>), which goes on by the way alone.
+    /// <paramref name="step"/>, which leads from the node <paramref name="id"/> to what names it, as the step it is
+    /// (<see cref="Compiles"/>) where that is a project its own code names it for - one only that code declares among them:
+    /// a project's file itself names nothing
+    /// declared in code, a key of a data file alone - a property it reads (<see cref="CodeSubKinds.IsData"/>).
     /// </summary>
-    private IEnumerable<GraphStep> Follow(string id, Way way)
-        => queries.StepsWalked(id, way.Edges)
-            .Select(step => (Step: step, At: queries.IsCandidates(step.To) ? Key($"{Through}:{way.Name}", step.To) : way.At(this, step)))
-            .Where(step => step.At is not null)
-            .Select(step => way.Then(step.Step with { To = step.At!, Order = 0 }));
+    private GraphStep OwnCodes(string id, GraphStep step)
+        => step.Kind == CodeEdgeKinds.Uses && Parsed(step.To).As == Project && (CodeGraphGeneratedMember.Is(id) || queries.PartsOf(id).Any(part => !CodeSubKinds.IsData(part.Node.SubKind)))
+            ? step with { Kind = Compiles }
+            : step;
 
-    private static GraphStep Step(string to, string kind, string confidence = CodeConfidences.Exact) => new(to, GraphSide.In, kind, confidence);
+    /// <summary>
+    /// Each step over an edge of <paramref name="edges"/> that is a reference bound to one declaration
+    /// (<see cref="CodebaseAffectedIndex.Sure"/>) from the node <paramref name="id"/>, to the place <paramref name="at"/> says of
+    /// it, none where it says none - as <paramref name="then"/> says it, where given. A step to a function several files each
+    /// define is one to each of them whose code makes the reference (<see cref="CodebaseAffectedDefinitions.FilesMaking"/>).
+    /// </summary>
+    private IEnumerable<GraphStep> Follow(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges, Func<GraphStep, string?> at, Func<string, GraphStep, GraphStep>? then = null)
+    {
+        // The lines of its edges, looked for once and only where a function several files define makes one of them.
+        var lines = new Lazy<ILookup<(string To, GraphSide Side, string Kind), int>>(() => _index.SureAt(id, edges).SelectMany(step => step.Lines.Select(line => (step, line))).ToLookup(one => (one.step.To, one.step.Side, one.step.Kind), one => one.line));
+
+        return _index.Sure(id, edges)
+            .Select(step => (Step: step, At: at(step)))
+            .Where(step => step.At is not null)
+            .SelectMany(step => Places(step.Step, step.At!).Select(place => step.Step with { To = place, Order = 0 }))
+            .Select(step => then is null ? step : then(id, step));
+
+        IEnumerable<string> Places(GraphStep step, string at)
+            => step.Side == GraphSide.In && _index.Definitions.SeveralOf(step.To) is not null && at == Key(Declaration, step.To)
+                ? _index.Definitions.FilesMaking(step.To, [.. lines.Value[(step.To, step.Side, step.Kind)]], SimpleNameOf(id)).Select(path => DoesIn(path, step.To)).OfType<string>()
+                : [at];
+    }
+
+    private static GraphStep Step(string to, string kind) => new(to, GraphSide.In, kind, CodeConfidences.Exact);
 
     /// <summary>The places of the projects the file at <paramref name="path"/> is built with; every test's where it is in none.</summary>
     private IEnumerable<string> ProjectsOf(string path)
@@ -735,8 +1043,23 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>Whether <paramref name="node"/>, a member, is its type's own, and no value's.</summary>
     private static bool IsTypes(ExtractNode node) => Is(node, CodeModifiers.Static) || Is(node, CodeModifiers.Constant);
 
-    /// <summary>Whether <paramref name="node"/>, a member, is kept to its type or its library, so nothing outside the tree calls it.</summary>
-    private static bool IsKept(ExtractNode node) => node.SeenIn is not null || Is(node, CodeModifiers.Private);
-
     private static bool Is(ExtractNode node, string modifier) => node.Modifiers.Contains(modifier, StringComparer.Ordinal);
+
+    /// <summary>What names one function or variable.</summary>
+    /// <param name="Own">The steps to what names it from a file that defines it, by the definition.</param>
+    /// <param name="Free">The steps to what names it from any other file, and to what else is every definition's alike.</param>
+    private sealed record NamedBy(ILookup<(string Path, string Id), GraphStep> Own, IReadOnlyList<GraphStep> Free);
+}
+
+/// <summary>Which half of a gate a step is (<see cref="CodebaseAffectedPlaces.HalfOf"/>).</summary>
+internal enum GateHalf
+{
+    /// <summary>None: a step as any other.</summary>
+    None,
+
+    /// <summary>The call's half: to what calls what the gate's member answers for.</summary>
+    Call,
+
+    /// <summary>The value's half: to what makes a value of a type that declares the gate's member.</summary>
+    Value,
 }

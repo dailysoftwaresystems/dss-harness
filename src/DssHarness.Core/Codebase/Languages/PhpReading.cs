@@ -36,9 +36,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <para>
 /// What it cannot bind is marked dynamic: a call of a method or a function the code names by a variable, of a value
 /// it computes, a <c>new</c> or a static call of a class the code computes, a property it names by a variable,
-/// <c>call_user_func</c> and <c>eval</c> - each that finds what it names while it runs, rather than calling a value it was
-/// handed, says so (<see cref="ExtractDynamic.Reflects"/>), as PHP's reflection and the functions that list or look for
-/// declarations do. What a text left open takes in is marked unread. A path the code makes is kept with the strings it is
+/// <c>call_user_func</c> and <c>eval</c>, PHP's reflection and the functions that list or look for
+/// declarations. What a text left open takes in is marked unread. A path the code makes is kept with the strings it is
 /// made of, as <see cref="PhpPaths"/> says PHP makes one; an inclusion whose file the reader finds is an import, and no
 /// string of it names a file again.
 /// </para>
@@ -58,8 +57,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <para>
 /// PHP runs with its type, and not by a call of its name alone, a constructor, a destructor, every other method whose name
 /// begins with <c>__</c>, and the methods of its own interfaces; PHPUnit, what stands around a class's tests; and Laravel,
-/// a trait's method named for the trait (<see cref="ExtractNode.WithHolder"/>). A mark that hands what it marks to code
-/// that does not name it - every one but those that only describe, and PHPUnit's - says so (<see cref="ExtractNode.Found"/>).
+/// a trait's method named for the trait (<see cref="ExtractNode.WithHolder"/>).
 /// </para>
 /// <para>
 /// Nothing it reads nests it past its stack, however deep the text nests: a block's statements and a type's members are
@@ -82,6 +80,14 @@ internal sealed class PhpReading
 
     /// <summary>The name of the node of what a file's top does outside its declarations.</summary>
     private const string Script = "(script)";
+
+    /// <summary>
+    /// How PHP compares the names it declares: a namespace's, a class's - an interface's, a trait's, an enum's - a function's, a
+    /// method's and a constructor's without regard to the case of the letters A to Z alone, as PHP lowers a name it looks up
+    /// (<see cref="NameCase.OfAsciiLetters"/>); a constant's, an enum case's, a property's and a test's as they are written.
+    /// </summary>
+    internal static NameCase NameCase { get; } = NameCase.OfAsciiLetters(
+        static (kind, subKind, _) => kind is CodeNodeKinds.Namespace or CodeNodeKinds.Type || (kind == CodeNodeKinds.Member && subKind is "function" or "method" or "constructor"));
 
     /// <summary>
     /// The words a parenthesis follows that call nothing: PHP's statements - a loop's <c>break</c> and <c>continue</c> among them, whose
@@ -211,11 +217,17 @@ internal sealed class PhpReading
     /// </summary>
     private static readonly QualifiedName AnonymousClass = QualifiedName.Of("class");
 
-    /// <summary>The classes, and the namespaces, the file's <c>use</c> declarations name, by the name each is reached by - PHP's names of them are alike whatever their case.</summary>
-    private readonly Dictionary<string, QualifiedName> _classes = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// The classes, and the namespaces, the file's <c>use</c> declarations name, by the name each is reached by - compared by PHP's
+    /// one rule of such names (<see cref="NameCase"/>), alike whatever the case of the letters A to Z alone.
+    /// </summary>
+    private readonly Dictionary<string, QualifiedName> _classes = new(NameCase.Comparer);
 
-    /// <summary>The functions the file's <c>use function</c> declarations name, by the name each is reached by.</summary>
-    private readonly Dictionary<string, QualifiedName> _functions = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// The functions the file's <c>use function</c> declarations name, by the name each is reached by - compared by PHP's one rule
+    /// of such names (<see cref="NameCase"/>), alike whatever the case of the letters A to Z alone.
+    /// </summary>
+    private readonly Dictionary<string, QualifiedName> _functions = new(NameCase.Comparer);
 
     /// <summary>
     /// The constants the file's <c>use const</c> declarations name, by the name each is reached by - matched by its case, as PHP
@@ -659,17 +671,26 @@ internal sealed class PhpReading
         if (path is null)
         {
             // What computes it is read as the code it is: what it loads may declare anything.
-            _extract.Dynamic(line, "an inclusion of a file whose path the code computes", UnfollowedInclude, reflects: true);
+            _extract.Dynamic(line, "an inclusion of a file whose path the code computes", UnfollowedInclude);
             return scan.Next(at);
         }
 
         if (path.Length > 0 && _included.Add((path, anchored)))
         {
-            _extract.Import(new ExtractImport(CodeImportForms.Relative, path, line));
-
-            if (!anchored)
+            // An absolute path is the machine's, read where the tree stands: PHP looks along no include_path for it (the manual's
+            // include: "the include_path will be ignored altogether").
+            if (!anchored && CodeGraphTreeRoot.IsAbsolute(path))
             {
-                _extract.Import(new ExtractImport(CodeImportForms.Ending, path, line) { Fallback = true });
+                _extract.Import(new ExtractImport(CodeImportForms.Machine, CodeGraphIds.Slashed(path), line));
+            }
+            else
+            {
+                _extract.Import(new ExtractImport(CodeImportForms.Relative, path, line));
+
+                if (!anchored)
+                {
+                    _extract.Import(new ExtractImport(CodeImportForms.Ending, path, line) { Fallback = true });
+                }
             }
         }
 
@@ -678,7 +699,8 @@ internal sealed class PhpReading
 
     /// <summary>
     /// The path the code from <paramref name="at"/> on names from the file's directory, where it writes it and nothing more
-    /// before the inclusion ends - <c>dirname(__DIR__, n)</c> climbing any n - empty where it is no file's;
+    /// before the inclusion ends - <c>dirname(__DIR__, n)</c> climbing any n - or the machine's, as written, where a text alone
+    /// is absolute (<see cref="CodeGraphTreeRoot.IsAbsolute"/>); empty where it is no file's;
     /// <see langword="null"/> where the code computes it, or where it climbs past the tree's root, with
     /// <paramref name="above"/> the levels it climbs. It reads no further than what it names, so inclusions one in another
     /// cost what each writes.
@@ -753,7 +775,9 @@ internal sealed class PhpReading
 
         var named = anchored ? written.TrimStart('/', '\\') : written;
 
-        return string.IsNullOrWhiteSpace(named) || named.Contains("://", StringComparison.Ordinal) || named.StartsWith('/') ? string.Empty
+        // A text alone that is absolute is the machine's path, which PHP reads whatever its include_path; one from a disk's own
+        // directory (C:x) no tree says.
+        return string.IsNullOrWhiteSpace(named) || named.Contains("://", StringComparison.Ordinal) || (!anchored && CodeGraphTreeRoot.IsRooted(named) && !CodeGraphTreeRoot.IsAbsolute(named)) ? string.Empty
             : anchored ? string.Concat(Enumerable.Repeat("../", climbs)) + named
             : named;
     }
@@ -884,7 +908,6 @@ internal sealed class PhpReading
         var (inner, close) = _scan.Bounds(open, end);
         var qualified = frame.Qualify(name);
         var said = MarksOf(start, head);
-        var unmade = subKind is "interface" or "trait" || modifiers.Contains("abstract", StringComparer.Ordinal);
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Type, name, qualified, _scan[start].Line, _scan[Math.Min(inner, _scan.Count - 1)].EndLine, _scan.Signature(head, open))
         {
             SubKind = subKind,
@@ -893,9 +916,7 @@ internal sealed class PhpReading
             BodyStart = _scan[open].Line,
             Summary = ScanComments.Summary(_scan, start),
             Modifiers = [.. modifiers, .. marks],
-            RunsNone = unmade,
-            Unmade = unmade,
-            Found = said.Found,
+            RunsNone = subKind is "interface" or "trait" || modifiers.Contains("abstract", StringComparer.Ordinal),
         });
 
         _extract.Scope(qualified, open: true, parent: frame.Scope);
@@ -1522,7 +1543,6 @@ internal sealed class PhpReading
             TestByType = runs && holder!.Testing == Testing.ByType,
             Listed = runs ? new ExtractTest([CodeTestFrameworks.PhpUnit]) { Name = name, Title = said.Title, Cases = said.Cases, ByType = true, Tags = holder!.Tags.With(said.Tags).Tags } : null,
             WithHolder = holder is not null && RunsWithType(name, holder, said),
-            Found = said.Found,
         });
 
         // A data provider, a test it depends on, what writes its title: each a method PHPUnit calls for it, by the name its mark gives;
@@ -1583,13 +1603,13 @@ internal sealed class PhpReading
     /// constructor, a destructor and every other whose name begins with <c>__</c>, which PHP keeps for those it calls, and, where
     /// the type is built on anything, the methods of PHP's own interfaces; what PHPUnit runs around tests; and a trait's method
     /// named for the trait, which Laravel calls where a class uses it (<c>setUpDatabase</c> of <c>Database</c>,
-    /// <c>bootHasSlug</c> of <c>HasSlug</c>).
+    /// <c>bootHasSlug</c> of <c>HasSlug</c>), its ending compared by PHP's one rule of such names (<see cref="NameCase"/>).
     /// </summary>
     private static bool RunsWithType(string name, Holder holder, PhpMarks said)
         => name.StartsWith("__", StringComparison.Ordinal)
             || ((holder.Built || holder.Testing == Testing.Mixed) && CalledByPhp.Contains(name))
             || (holder.Testing != Testing.None && (said.Around || AroundTests.Contains(name)))
-            || (holder.Testing == Testing.Mixed && name.Length > holder.Name.Length && name.EndsWith(holder.Name, StringComparison.OrdinalIgnoreCase));
+            || (holder.Testing == Testing.Mixed && name.Length > holder.Name.Length && NameCase.Same(name.AsSpan(name.Length - holder.Name.Length), holder.Name));
 
     /// <summary>A constructor's promoted parameter: a property of the type, named by its variable, its value's type the parameter's.</summary>
     private void Promoted(PromotedParameter parameter, ScanFrame frame)
@@ -1916,15 +1936,16 @@ internal sealed class PhpReading
                 return Math.Min(past, to) - 1;
             }
 
+            // What is called may be a text that names a function or a method, made anywhere: any of them.
             if (scan.Is(at, "(") && Computed(scan, at) is var (computed, named))
             {
-                _extract.Dynamic(token.Line, computed, VariableCall, reflects: named);
+                _extract.Dynamic(token.Line, computed, VariableCall);
             }
 
             // $o->{$n}: a property the code names in braces; a call of one is told at its parenthesis.
             if (scan.Is(at, "{") && IsAccessor(scan, previous: scan.Previous(at)) && scan.Match(at) is var braced and > 0 && !scan.Is(scan.Next(braced), "("))
             {
-                _extract.Dynamic(token.Line, "a property the code names in braces", VariableCall, reflects: true);
+                _extract.Dynamic(token.Line, "a property the code names in braces", VariableCall);
             }
 
             if (scan.Is(at, "(") && scan.Match(at) is var close and > 0 && OpensSignature(scan, at) && !IsWord(scan, scan.Previous(at), "use"))
@@ -2110,6 +2131,7 @@ internal sealed class PhpReading
             return at;
         }
 
+        // A value PHP calls may be a text that names a function or a method, made anywhere: any of them.
         if (IsVariable(scan, at))
         {
             _extract.Dynamic(line, $"a call through the function value {word}", VariableCall);
@@ -2119,7 +2141,7 @@ internal sealed class PhpReading
         // What its text calls and makes is found by name as it runs. The text is the code's own, so a change of it is one of this code.
         if (IsWord(scan, at, "eval"))
         {
-            _extract.Dynamic(line, "a call of eval", VariableCall, reflects: true);
+            _extract.Dynamic(line, "a call of eval", VariableCall);
             return at;
         }
 
@@ -2127,10 +2149,12 @@ internal sealed class PhpReading
         // name to another's, nor where a namespace is written before it.
         var global = WholeName(word, _functions)?.Whole() ?? word;
 
-        // Of a value the code holds, it calls what it was handed; of anything else, what a text names.
+        // Of a value the code holds, it calls what it was handed, which may be a text made anywhere; of anything else, what
+        // a text names - and, where texts alone do not name it, what the code computes: any function or method either way.
         if (global.Equals("call_user_func", StringComparison.OrdinalIgnoreCase) || global.Equals("call_user_func_array", StringComparison.OrdinalIgnoreCase))
         {
-            _extract.Dynamic(line, $"a call through {global.ToLowerInvariant()}", VariableCall, reflects: !IsHeld(scan, scan.Next(next), scan.CloseOf(next)));
+            var held = IsHeld(scan, scan.Next(next), scan.CloseOf(next));
+            _extract.Dynamic(line, $"a call through {global.ToLowerInvariant()}", VariableCall);
             return at;
         }
 
@@ -2157,7 +2181,7 @@ internal sealed class PhpReading
 
         if (Reflected(scan, global, call) is { } reflected)
         {
-            _extract.Dynamic(line, reflected, Reflection, reflects: true);
+            _extract.Dynamic(line, reflected, Reflection);
         }
 
         NonClassName(From(), CodeEdgeKinds.Calls, word, line, call.Arity, _functions);
@@ -2191,7 +2215,7 @@ internal sealed class PhpReading
 
             if (IsVariable(scan, at) && !scan.Is(accessor, "::"))
             {
-                _extract.Dynamic(line, $"a property the code names by the variable {word}", VariableCall, reflects: true);
+                _extract.Dynamic(line, $"a property the code names by the variable {word}", VariableCall);
                 return;
             }
 
@@ -2397,7 +2421,7 @@ internal sealed class PhpReading
 
         if (IsVariable(scan, at))
         {
-            _extract.Dynamic(line, $"a call of a method the code names by the variable {word}", VariableCall, reflects: true);
+            _extract.Dynamic(line, $"a call of a method the code names by the variable {word}", VariableCall);
             return;
         }
 
@@ -2415,7 +2439,9 @@ internal sealed class PhpReading
             }
             else if (IsVariable(scan, before) && !scan.Is(scan.Previous(before), "->") && !scan.Is(scan.Previous(before), "?->") && !scan.Is(scan.Previous(before), "::"))
             {
-                _extract.Dynamic(line, $"a static call on the class the code names by {scan.Text(before)}", VariableCall, reflects: true);
+                // Of whichever class it is, the member its name names: found by that name alone, as a value's is.
+                _extract.Dynamic(line, $"a static call on the class the code names by {scan.Text(before)}", VariableCall);
+                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, new ExtractQualifier(CodeQualifierKinds.Value));
             }
             else if (scan.IsName(before) && !IsVariable(scan, before) && ClassName(scan.Text(before)) is { } type)
             {
@@ -2543,7 +2569,7 @@ internal sealed class PhpReading
 
         if (IsVariable(scan, name) || scan.Is(name, "("))
         {
-            _extract.Dynamic(line, "a new of a class the code computes", VariableCall, reflects: true);
+            _extract.Dynamic(line, "a new of a class the code computes", VariableCall);
             return name + 1;
         }
 
@@ -2555,7 +2581,7 @@ internal sealed class PhpReading
         // ReflectionClass, ReflectionMethod and the rest: the global namespace's classes of that beginning.
         if (made.Whole() is var whole && whole.StartsWith("Reflection", StringComparison.OrdinalIgnoreCase) && !whole.Contains('.', StringComparison.Ordinal))
         {
-            _extract.Dynamic(line, $"a new {whole}, which looks into what is declared", Reflection, reflects: true);
+            _extract.Dynamic(line, $"a new {whole}, which looks into what is declared", Reflection);
         }
 
         Mention(key, CodeEdgeKinds.Instantiates, made, line);
@@ -2784,7 +2810,7 @@ internal sealed class PhpReading
 
         if (word == "arch")
         {
-            _extract.Dynamic(line, "an arch test, which looks into whatever is declared below the names it expects something of", Reflection, reflects: true);
+            _extract.Dynamic(line, "an arch test, which looks into whatever is declared below the names it expects something of", Reflection);
         }
 
         return (described, from, last + 1, key);

@@ -95,7 +95,7 @@ public sealed class TreeDirectories
             var listed = await git.ListDirectoriesAtCommitAsync(repository, commit, cancellationToken).ConfigureAwait(false);
             return new(commit, new HashSet<string>(listed.Where(name => name.IsUtf8).Select(name => name.Text), StringComparer.FromComparison(comparison)), null);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return new(commit, null, $"git could not list the directories of '{commit}': {ex.Message.TrimEnd('.')}");
         }

@@ -63,8 +63,20 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "a refusal's places compare in any case on every system, and a writable root lets a path through as its own volume compares names, "
-                + "exactly where it cannot say. On Windows each segment of a path is read as the name Windows reaches by it "
+            "A path is decided as asked and as resolved, a refusal holding it by both names macOS gives what is on its data volume as well; ",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a refusal's places, and the names its patterns match, compare on every system by a key no file system's matching is finer than - "
+                + "either normalization, case folded in full, each unit upper-cased - a rule whose pattern that key cannot match soundly (text "
+                + "beside a wildcard that begins or ends with a mark of a canonical class other than 0 once decomposed (an accented letter's), an iota or half of a surrogate pair) refused where it is read; and a "
+                + "writable root lets a path through as each directory that looks up "
+                + "a name of the root, and the root itself, compares names - its own name by the one above it - exactly where one cannot say. "
+                + "A path's names are parted as its system parts them - on Windows by either slash, elsewhere by / alone, a backslash there a "
+                + @"character of a name (a\b in the root lies under no directory a) - by a rule's patterns, the step's writes and each "
+                + "place it is read beneath alike; a pattern itself is read with either slash on every system. On "
+                + "Windows each segment of "
+                + "a path is read as the name Windows reaches by it "
                 + "before any refusal compares it, in every path a file tool is given - a read's, a write's, a move's and a removal's alike: its "
                 + "trailing dots and spaces dropped (.git., k. .), an NTFS stream's or attribute's suffix dropped (.git::$INDEX_ALLOCATION, k::$DATA), "
                 + "and a short name (GIT~1, harnes~1, in any case) read as its long name where the path is there - the system's own answer, whatever "
@@ -80,23 +92,34 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains("No agent starts while this tool itself runs elevated: its step is recorded never started, saying so, before any client is taken.", prose, StringComparison.Ordinal);
-        Assert.Contains("The worktree rules (agentPolicy.worktreeRules, true where nothing is said)", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "git's own files - a .git, file or directory, at any depth beneath a root and in any case, a nested repository's and a "
+            "Git's own files - a .git, file or directory, at any depth beneath a root and by any spelling a file system takes for it, a nested "
+                + "repository's and a "
                 + $"submodule's too ({AgentPolicy.GitsOwnRule}), beneath each tree the agent touches, the main checkout a worktree was made from "
-                + "among them - are not written by any tool of an agent's, whatever protectedPaths says",
+                + "among them - are not written by any tool of an agent's, whatever worktreeRules and protectedPaths say: a git of the tool's "
+                + "reads their configuration and runs their hooks with the user's rights. The worktree rules (agentPolicy.worktreeRules, true "
+                + "where nothing is said) keep an agent from editing its own policy or what the next launch loads: the rules refuse writing ",
             prose,
             StringComparison.Ordinal);
-        Assert.Contains("an agent does not edit its own policy or what the next launch loads", prose, StringComparison.Ordinal);
-        Assert.Contains("The protected paths (agentPolicy.protectedPaths, true where nothing is said)", prose, StringComparison.Ordinal);
-        Assert.Contains("written out once as rules, each said whole: Write(.git/**), Write(.config/git/**),", prose, StringComparison.Ordinal);
-        Assert.Contains("Write(Gemfile.lock), Write(composer.json), Write(composer.lock).", prose, StringComparison.Ordinal);
-        Assert.Contains("Claude Code's own guard stays Claude Code's", prose, StringComparison.Ordinal);
-        Assert.Contains("A step's writes is the one source that narrows", prose, StringComparison.Ordinal);
+        Assert.Contains(
+            "The protected paths (agentPolicy.protectedPaths, true where nothing is said) are the writes Claude Code guards, refused on "
+                + "every client so a role is not stopped on one where it passes on another, and this tool's own besides, the same for every "
+                + "version of Claude Code it takes. Those Claude Code guards - what 2.1.331 lists, and what 2.1.352 and 2.1.354 were seen "
+                + "to guard besides - each a name in any letter case, at any depth, with everything "
+                + $"beneath it: {string.Join(", ", AgentPolicy.ClaudeCodeGuardedPaths.Select(path => $"Write({path})"))} - a .claude refused "
+                + "whole, the worktrees Claude Code lets through beneath it too. This tool's own, a person's ssh keys, a shell's start and the "
+                + $"package managers' files: {string.Join(", ", AgentPolicy.OwnProtectedPaths.Select(path => $"Write({path})"))}. Turning them "
+                + "off takes this tool's refusal away; Claude Code's own guard stays Claude Code's. A step's writes is the one source that "
+                + "narrows: where a step has them, a write under its worktree that matches none of their patterns is denied",
+            prose,
+            StringComparison.Ordinal);
         Assert.Contains("the reporter's reads are narrowed to the run's directory alone", prose, StringComparison.Ordinal);
         Assert.Contains(
             @"an ask rule for every tool the launch has, and the restriction rules as deny rules, absolute once for each root in the POSIX "
-                + @"form Claude Code matches (//c/x for C:\x), a Write rule as the Edit rule Claude Code holds its file tools' writes to",
+                + @"form Claude Code matches (//c/x for C:\x), each name the name it is in Claude Code's gitignore patterns - a \, *, ?, "
+                + "[, ], ! or # and the white space a name ends with written after a backslash, and a line break, which no such pattern holds, "
+                + "as ? (any one character), a broader deny on the safe side - and a rule's pattern meaning there what it means to the engine "
+                + "(*.env as **/*.env, build/ as **/build/**), a Write rule as the Edit rule Claude Code holds its file tools' writes to",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -190,7 +213,11 @@ public sealed partial class HelpTests
         Assert.Contains(
             "Hidden - an empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every credential "
                 + "slot of the main checkout and every Claude Code directory - ~/.claude, the tool's own and the one the slot names for "
-                + "the claude-code client's logins, one list for a launch and for the tool's executions alike - with ~/.claude.json "
+                + "the claude-code client's logins, read with the places the user keeps credentials in once for a launch, the tool's "
+                + "executions, a pull out of a host reaching this machine's files and a host serving its copy alike, each read as a "
+                + "place the user keeps credentials in is, below "
+                + "(CLAUDE_CONFIG_DIR=C:\\x\\claude.. refusing every one of them, naming it, C:\\x\\claude. C:\\x\\claude), and one "
+                + "that is no whole path refused too - with ~/.claude.json "
                 + "beside each, each tree's place for its "
                 + $"mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, made first where it is not there - which "
                 + "holds the mirror of the tree, of its git directories and of every repository of its own below it - and the "
@@ -202,7 +229,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "leaves the launch or the execution with no isolation, saying which. Written by nobody, inside what is written, are "
+            "and what Windows' Credential Manager keeps. Written by nobody, inside what is written, are "
                 + "git's code-running files and its pointers to its own "
                 + "directories and to other content: the hooks git runs and the common directory's hooks/ beside them, which git runs "
                 + "again once core.hooksPath is gone; the common directory's config, config.worktree and info/; its refs/replace/ and "
@@ -215,10 +242,16 @@ public sealed partial class HelpTests
                 + "holds no path that is not there, leaving the ground with no isolation - and its "
                 + "worktrees/; each linked worktree's config.worktree, commondir and gitdir; every linked worktree's .git file, the "
                 + "agent's own and every other git lists; and every git directory's modules/ whole - the common one's and each linked "
-                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Written by "
+                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Each place git "
+                + "answers or lists for them is read as git spells it, never trimmed, made whole as every program joining a name to "
+                + "it reads it; one no reader can tell - no whole path, or one Windows reads as another wherever it is read whole, "
+                + "as core.hooksPath naming a directory whose last name ends in a space, to which git joins each hook's name while "
+                + "every reader handed it whole reads it without the space - keeps the launch from any isolation, naming the "
+                + "setting that moves it (the gitdir its .git file names, or GIT_DIR; the commondir its git directory holds, or "
+                + "GIT_COMMON_DIR; core.hooksPath; core.worktree, or GIT_WORK_TREE), git worktree move for a worktree. Written by "
                 + "nobody too are every "
                 + "configuration file git says it reads there (git "
-                + "config --show-origin), every file one includes whether its condition holds now or not - an onbranch: a later "
+                + "config --show-origin), each read the same way, every file one includes whether its condition holds now or not - an onbranch: a later "
                 + "checkout makes true among them -",
             prose,
             StringComparison.Ordinal);
@@ -230,24 +263,48 @@ public sealed partial class HelpTests
                 + "$KUBECONFIG, each it lists), Docker's registry logins (~/.docker/config.json, $DOCKER_CONFIG/config.json), the logins "
                 + "curl and git read (~/.netrc, ~/_netrc on Windows), git's credential store (~/.git-credentials, "
                 + "$XDG_CONFIG_HOME/git/credentials), GnuPG's private keys (~/.gnupg/private-keys-v1.d, ~/.gnupg/secring.gpg, "
-                + "$GNUPGHOME/private-keys-v1.d, $GNUPGHOME/secring.gpg, %APPDATA%/gnupg/private-keys-v1.d on Windows, "
+                + "$GNUPGHOME/private-keys-v1.d, $GNUPGHOME/secring.gpg, <HomeDir>/private-keys-v1.d on Windows, <HomeDir>/secring.gpg "
+                + "on Windows, %APPDATA%/gnupg/private-keys-v1.d on Windows, "
                 + "%APPDATA%/gnupg/secring.gpg on Windows), Google Cloud's credentials (~/.config/gcloud, $CLOUDSDK_CONFIG, "
                 + "%APPDATA%/gcloud on Windows), npm's tokens (~/.npmrc, $NPM_CONFIG_USERCONFIG, $npm_config_userconfig), PyPI's upload "
                 + "tokens (~/.pypirc), Cargo's registry tokens (~/.cargo/credentials.toml, ~/.cargo/credentials, "
                 + "$CARGO_HOME/credentials.toml, $CARGO_HOME/credentials), Maven's master password (~/.m2/settings-security.xml), "
                 + "Gradle's properties with their publishing and signing credentials (~/.gradle/gradle.properties, "
                 + "$GRADLE_USER_HOME/gradle.properties) - $NAME where this tool's own environment names one (on Windows a value by a "
-                + "device's prefix the place on a drive or a share it names, and one on a device that is no drive and no share, "
-                + "or one Windows reads as another place wherever it is read whole - a last name ending in a dot or a space, a "
-                + "directory's read as every program reading it reads it, before the separator that program adds (C:\\x\\gh.. one, "
-                + "C:\\x\\gh. C:\\x\\gh), or a name after \\\\?\\ that Windows reads otherwise without it - refusing every launch "
-                + "and execution that would hide "
-                + "it, naming the variable), $XDG_CONFIG_HOME "
-                + "~/.config where it names none, %APPDATA% AppData\\Roaming in the home where it names none. ssh's known_hosts and "
+                + "device's prefix the place on a drive or a share it names), $XDG_CONFIG_HOME ~/.config where it names none (git "
+                + "and gh read the place it names, a relative one from wherever each starts), %APPDATA% ~/AppData/Roaming where it "
+                + "names none (gh reads the place it names, a relative one from wherever it starts, as Google Cloud's CLI may, and "
+                + "GnuPG may take the folder the system keeps for it whatever it names, so that folder is hidden too). On every "
+                + "system a value that is no whole path, which each program reading it reads from wherever it starts - git and gh "
+                + "a relative $XDG_CONFIG_HOME so, gh a relative %APPDATA% too, and gh and Google Cloud's CLI one that is a drive's "
+                + "letter and colon alone (C:) from the directory current on that drive, adding no separator after the colon, "
+                + "whatever the XDG Base Directory Specification says "
+                + "- and on Windows one on a device that is no drive and no share, or one Windows reads as another place wherever "
+                + "it is read whole - a last name ending in a dot or a space, a directory's read as every program reading it reads "
+                + "it, before the separator that program adds (C:\\x\\gh.. one, C:\\x\\gh. C:\\x\\gh), or a name after \\\\?\\ that "
+                + "Windows reads otherwise without it - refuses every launch, execution, pull and serving host that would hide it, "
+                + "naming the variable and what to do as fits it and this system: set it before this tool starts, or unset it - "
+                + "each entry of a list set, or removed - to a whole path, on Windows on a drive or a share whose names Windows "
+                + "keeps as they are spelt. <HomeDir> the registry value HomeDir in "
+                + "HKEY_CURRENT_USER\\Software\\GNU\\GnuPG, else in HKEY_LOCAL_MACHINE\\Software\\GNU\\GnuPG and "
+                + "HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\GNU\\GnuPG, an empty one naming none (GnuPG reads it where GNUPGHOME "
+                + "names none, before the folder the system keeps for APPDATA): read as a variable's value is - refused, naming it "
+                + "and what to do, where it is no string, expandable string or 32-bit number or cannot be read - never taken for "
+                + "none, the machine's read after one the user's hive holds that cannot be read. On Windows GnuPG reads $GNUPGHOME and "
+                + "<HomeDir> through the system's ANSI code page, fixes their bytes up as its homedir.c does - C:x read as C:\\x, so "
+                + "not refused, trailing separators dropped, and every run of backslashes folded into one unless the value begins "
+                + "as a share (two backslashes, no third), which is left as it is - and opens the place they name as UTF-8: that "
+                + "place is hidden beside the one spelt where that one is whole, and one the code page cannot hold - a best fit or its default standing in for a "
+                + "character - refused, naming it and what to do in characters that code page holds. A value beginning ~/ is read in the home "
+                + "only for a variable whose every reader reads it so - $GNUPGHOME in the home, refused on Windows (GnuPG reads it "
+                + "in the home - HOME, else the account's - but on Windows only where HOME names one) - any other variable's "
+                + "refused as no whole path. ssh's known_hosts and "
                 + "config are read again, for ssh reads them itself to reach a host - but under MXC's container, which grants nothing "
                 + "beneath a denial, where ssh's directory is hidden whole. agentPolicy.hiddenPlaces adds more and takes none away: "
                 + "each a whole path or one under ~/, a directory where it ends with a separator, else a file, one Windows reads as "
-                + "another place refused as the configuration loads (~/.../, the home to every reader handed it whole): config.json is "
+                + "another place refused as the configuration loads (~/.../, the home to every reader handed it whole), one without the "
+                + "separator judged as a directory too, for its text cannot tell which it names (C:\\secrets\\vault.. refused, "
+                + "C:\\secrets\\token. C:\\secrets\\token): config.json is "
                 + "one file read on every system, so an entry any system it may run on reads as another place is refused, /srv/x / "
                 + "among them. The policy refuses a "
                 + "file tool's read and write in one, ssh's own files among them, and a search over one, as it refuses a slot. Left "
@@ -259,7 +316,18 @@ public sealed partial class HelpTests
                 + "so hand it the secret as a value instead: the runner's environment carries it, read by this tool. A place that is "
                 + "not there is made, empty, only where a command could make it, inside a place written: the home is read alone by "
                 + "every isolated child, so nothing is made there and the user's home is left as it is. One that holds a tree, or a "
-                + "place written, leaves the launch or the execution with no isolation, saying which.",
+                + "place written, leaves the launch or the execution with no isolation, saying which. In a WSL distribution the places of the same list, with what agentPolicy.hiddenPlaces adds, are read in "
+                + "the Windows machine's user's profile too - an entry under ~/ below that profile, a whole Windows path as "
+                + "it stands - and they and its .claude are kept from the agents' work under "
+                + "either mode and from a file tool too, wherever a mount reaches that profile - the one that machine names, asked "
+                + "through WSL's interop, else every one under Users this user may list; each is hidden by every mount that opens it, a letter subst put over it among them, and one that cannot "
+                + "be, for its mount holds what the work writes or is inside it, stays read alone: the work is isolated "
+                + "without that and says which it can read, as it starts and in its records (readable). Where a mount does "
+                + "not say what it mounts (virtiofs), it says that it may; and with no other mount no place is known, so none "
+                + "is named and a file tool is kept from none. Not covered: a place one of that user's own variables, or "
+                + "GnuPG's in the registry, moves; a place not there when the work started, once it is made in a directory "
+                + "the work reads, this user's own too - one a link of this user's leads to is hidden on a Windows drive all the same, "
+                + "and elsewhere said as the work starts; the credential slots of other checkouts; and what Windows' Credential Manager keeps.",
             prose,
             StringComparison.Ordinal);
         Assert.All(DssHarness.Core.Agents.Isolation.UserCredentials.Declared, place => Assert.Contains(place.Spelled, prose, StringComparison.Ordinal));
@@ -272,13 +340,23 @@ public sealed partial class HelpTests
                 + "git cannot say where a tree keeps its files (git 2.31 or "
                 + "newer answers) or list its repository's replacements, a main checkout's .git holds a "
                 + $"{DssHarness.Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile} leading anywhere but to itself - to another "
-                + "repository's own files - or holds one at all, or none and the mechanism holds no path that is not there, in a "
+                + "repository's own files, read as git reads it and made whole by the one reading, so on Windows one naming that "
+                + "directory with a space at its end leads elsewhere - or holds one at all, or none and the mechanism holds no path "
+                + "that is not there, in a "
                 + "repository that keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks "
                 + "every commit git makes on a branch, a file git's configuration includes is not there inside a place the agent "
                 + "writes, where a "
                 + "command could make it (an empty file includes nothing), a link stands where the agent writes on the way to a "
                 + "guarded place, or, under bubblewrap, a guarded place stands on a file system that finds a name in any case - a "
-                + "Windows drive under /mnt - where a mount holds one spelling alone. Once a launch or one of the tool's executions has "
+                + "Windows drive under /mnt - where a mount holds one spelling alone. A place a link leads there - ~/.aws or "
+                + "~/.azure, which Docker Desktop makes links to the Windows user's - is held under required all the same in WSL: the "
+                + "agents' work reads that drive without it, under no name of it, and the leg or the launch says so as it starts; "
+                + "everything else there that this user may read is read as before, and nothing there is written, so a tree, "
+                + "a place the work writes or a claude-code launch's own directory on that drive is still refused, as is a "
+                + "mount of it inside what the work writes that opens the place; a mount that opens nothing hidden stays as "
+                + "it is, and one the Windows machine does not tell - a share, a letter it says nothing of - is said, what stands there at the end of a hidden "
+                + "place's path hidden all the same. Under preferred such a home's work runs with no "
+                + "isolation, as it says. Once a launch or one of the tool's executions has "
                 + "run under a mechanism, however it ended, the tool looks at what no rule could hold before anything of its own goes "
                 + "on over the trees: the state of an operation under way - "
                 + $"{string.Join(", ", DssHarness.Core.Agents.Isolation.AgentIsolation.OperationState.Select(name => name + "/"))} - "
@@ -288,8 +366,9 @@ public sealed partial class HelpTests
                 + "every git started outside would read in an object's place. Either fails the step, the leg, the commit or the push, "
                 + "naming it and the remedy - remove the state, never continue or abort it, for an abort puts the branch where the "
                 + "state says - as does a git that cannot list the replacements, which is waited for to its end however many refs it lists. Every git "
-                + "of this tool's own runs with no file-system monitor, no object replaced "
-                + $"({DssHarness.Core.Git.GitOwnSettings.NoReplaceVariable}=1) and, in a tree an isolated agent or execution works "
+                + "of this tool's own runs with no file-system monitor, no bare repository it was not named "
+                + "(safe.bareRepository=explicit), so a directory with no .git whose files make one is no repository to it, "
+                + $"no object replaced ({DssHarness.Core.Git.GitOwnSettings.NoReplaceVariable}=1) and, in a tree an isolated agent or execution works "
                 + "over - a worktree or the main checkout - with the git directories git named before it ran (GIT_DIR, "
                 + "GIT_COMMON_DIR), whatever the tree's own files say later; otherwise it reads the repository's configuration as git "
                 + "does, its filters among it, which is why every configuration file is written by nobody. The user's own git, an "
@@ -335,9 +414,11 @@ public sealed partial class HelpTests
                 + "launch whose record cannot be kept starts no work. Each records the trees it pins too, so a git of every "
                 + "other process of the tool's - one that launches nothing, the user's own in another terminal among them - meets "
                 + "a tree a running launch works over as the launching process's gits do, over its mirror, never as it stands. "
-                + "No git of the tool's starts in, or names, a place a running launch's work writes that no pinned tree covers - a "
+                + "No git of the tool's starts in, or names, a place a running isolated launch's work writes that no pinned tree covers - a "
                 + "repository there is the work's own, as a script it wrote is, its configuration and hooks run only by its own "
-                + "commands inside the isolation - and one that would is refused, said, before every other rule. "
+                + "commands inside the isolation - and one that would is refused, said, before every other rule. A running launch whose "
+                + "work is not isolated refuses none: under preferred its commands have the user's whole rights, and under required "
+                + "nothing its agent writes is run, and no tool of an agent's writes a .git. "
                 + "Where the isolation seals the git directory, its "
                 + "configuration is the user's own, kept whole - the very file, or, where it includes another or includes one on a "
                 + "condition on the git directory (gitdir:, gitdir/i:), one the tool makes with each such condition weighed as git "
@@ -345,7 +426,8 @@ public sealed partial class HelpTests
                 + "left out, and each include naming the tool's copy of its file, made the same way, at every depth git follows - "
                 + "one deeper than git follows (ten) left naming the file, so git over the mirror refuses the configuration as git "
                 + "does, and one met through a configuration the tool made refusing it, as git counts the depth where it stands; "
-                + "one of a file in a place the work writes left out and said, as it is the work's; one the tool cannot read as git "
+                + "one of a file in a place the work writes, or where whether it does cannot be told, left out and said, as it may "
+                + "be the work's; one the tool cannot read as git "
                 + "does - none git reads, or no UTF-8 and naming a file to include - left out and said, never handed to git as it "
                 + "stands, as what it includes the tool could not weigh, though one no UTF-8 that names no file to include is kept "
                 + "as it stands; a ~ in a condition the home's "
@@ -362,10 +444,14 @@ public sealed partial class HelpTests
                 + "the work by the launch, whether its condition holds or not, read by the tool itself as git reads it, and one "
                 + "among them the tool cannot so read keeps the launch from any isolation, named. Whether the work writes a place is "
                 + "one answer, every running launch's of every process's, a place reached through a link weighed as where it "
-                + "leads. In a repository whose git directory the work "
+                + "leads, and spelt in any letter case or Unicode form on every system, as a directory may find names so where "
+                + "its system does not, and by both names macOS gives what is on its data volume, at every depth, a place at or above that volume's name included. In a repository whose "
+                + "git directory the work "
                 + "writes - an orchestrator's agent's, a main checkout a side-task works over, one the work made below the tree - "
                 + "the mirror's git directory holds a configuration made by the tool of the keys that run nothing and name no "
-                + "place and of its remotes as data, each address one git reaches by a transport it counts safe (http, https, ssh, "
+                + "place - never one that guards the tool's git, core.protectNTFS or core.protectHFS, which come from the "
+                + "person's own configuration alone - and of its remotes as data, each address one git reaches by a transport it "
+                + "counts safe (http, https, ssh, "
                 + "git), an include of a configuration the isolation seals - the person's own - carried whole as one is kept "
                 + "whole, its conditions on the remotes weighed against every address the repository's configuration sets, a "
                 + "conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
@@ -381,20 +467,29 @@ public sealed partial class HelpTests
                 + "and said; nothing it stages is an entry left out, and a stash, which names none, is refused; no housekeeping "
                 + "starts over a mirror. A file or a repository at a path a git's command line names - a tag's message, the packs "
                 + "a pack-objects writes - is met in the mirror's tree, synced first and carried back, and one that leads out of "
-                + "the tree - a file's name from where it is asked, a repository's path from the tree's top, where git reads one - "
-                + "or names whole a place the work writes, is refused. Which words name a "
+                + "the tree - a file's name from where git reads it, as git's own source does (where it is asked, or the tree's "
+                + "top for notes, pack-objects, maintenance, repack and gc, either for rev-parse's, and fast-import's marks from "
+                + "info/fast-import of its git directory with --relative-marks), a repository's path from the tree's top, where "
+                + "git reads one, weighed again where git works once the sync is done - or names whole a place the work writes, or "
+                + "one whose way passes through such a place, or leads to a FIFO, a device or a socket, told without opening it, "
+                + "is refused; a repository of the tree git would open over the mirror as the work's own files - a bare one, or a "
+                + "file it takes for a .git file - is refused too; where git meets the tree itself, on Windows a tree not mirrored, each is "
+                + "weighed so as it stands, wherever it is read from. Which words name a "
                 + "repository is git's own grammar: a refspec, a pattern, a remote subcommand's word and the remote's name get-url "
                 + "or set-url reads name none. Which repositories a command reaches is git's own answer, asked of git where the "
                 + "command runs: its configuration listed whole - every level, each include it follows, the command line's own "
                 + "settings - and its remotes, each address as git reaches it, its insteadOf and pushInsteadOf rewrites made. A "
                 + "word reaches the addresses of the remote or the group git has by it - any configured name, team/up too, or a "
-                + "legacy file's - and the path it spells only where git has none; no word, the remote git defaults to - the "
-                + "branch's, else the one remote it has where it has one alone, else origin, each a git may pick weighed; --all, "
+                + "legacy file's - and the path it spells only where git has none, an empty one among them; no word, the remote "
+                + "git defaults to - the branch's, else the one remote it has where it has one alone, else origin, each a git may pick weighed; --all, "
                 + "every remote its skip settings leave, and --multiple, --all and their --no- forms read as git reads them, the "
-                + "last winning - three questions of git at most, however many remotes. A path it reaches is placed as git places "
+                + "last winning - three questions of git at most, however many remotes, asked again where the command is weighed "
+                + "last, under the hold git runs in, as a sync may carry a configuration the work changed since. A path it "
+                + "reaches is placed as git places "
                 + "it: a file:// URL's %-escapes decoded and its host passed over - on Windows a share on a host, which the tool "
                 + "cannot place - a leading ~ read as git's home, and each place git's opening of a repository tries (<p>/.git, "
-                + "<p>, <p>.git/.git, <p>.git), where a .git file at one leads among them. One it reaches in "
+                + "<p>, <p>.git/.git, <p>.git), where a .git file at one leads among them; on Windows a path by a device's "
+                + "prefix, by either separator, as the place on the drive or the share it names. One it reaches in "
                 + "a place the work writes, or at one the tool cannot place - a user's home by name among them - is refused, said, as is a command whose repositories git cannot say - an include it "
                 + "cannot read - so a fetch origin, a remote get-url origin or an ls-remote origin meets the git directories alone "
                 + "where origin's address is not the tree's, however often it is asked. Each tree's mirror is held "
@@ -474,8 +569,9 @@ public sealed partial class HelpTests
                 + "MXC's container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, "
                 + "git's code-running files and the tool's state sealed as for the agents' work, and written but its writable roots, "
                 + "its own temporary directory - in the run's temp under .orchestrators/<run>/temp/, one directory a launch, held for "
-                + "the run's life and taken away with the run's directory, where the launch belongs to a run, in the launch's own "
-                + "records for a side-task's - named to it by TMPDIR and CLAUDE_CODE_TMPDIR, so its temp is put away with the run - "
+                + "the run's life and taken away with the run's directory, where the launch is a step's of a run, in the launch's "
+                + "own records for a side-task's, and in its call's own directory, taken away with the run's, for a reporter's or an analyst's - "
+                + "named to it by TMPDIR and CLAUDE_CODE_TMPDIR, so its temp is put away with its records - "
                 + "the declared caches, Claude Code's own directories and ~/.claude.json, without which it does not start; nothing of "
                 + "the agents' work runs inside, so nothing there plants what Claude Code runs later. Where Claude Code never ran, its "
                 + "directory and .claude.json (holding {}) are made first, for inside it can make neither. A launch's records name a "
@@ -493,7 +589,7 @@ public sealed partial class HelpTests
                 + "case of it, a place written by nobody unwritten by either, a place outside every open one unwritten, an open place "
                 + "written - on Windows after MXC's library says this Windows has the container (Windows 11 24H2 build 26100.9278 or "
                 + "later, or 26H2 build 26300.9550 or later), and followed by each of node, git and Git Bash's sh found on this machine "
-                + "started inside it and asked to answer, one that does not making none, said with how it ended. MXC 1.0.1 ends every "
+                + "started inside it and asked to answer, one that does not making none, said with how it ended. MXC 1.3.0 ends every "
                 + "program of Git Bash's with 0xC0000142, a library that would not start, so where Git Bash is installed Windows has "
                 + "none yet; from WSL 2, bubblewrap isolates.",
             prose,
@@ -512,12 +608,12 @@ public sealed partial class HelpTests
                 + "probed: it starts on any machine. Where a launch's models are on both, each attempt is what it starts: one on "
                 + "claude-code says the isolation as it starts and runs inside it, one an API client serves says none and runs "
                 + "under none. Each launch's records say what a process of the agent's ran under - isolation in result.json and "
-                + "in each turn of a side-task's task.json: the mode, with the mechanism and its version",
+                + "in each turn of a side-task's turns.jsonl: the mode, with the mechanism and its version",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "the mechanism and its version - macOS's own for its sandbox, MXC's library's for its container - what it leaves reached "
-                + "and what its anchors cost, or why there was none - and, where no attempt started one, that none was needed. "
+            "the mechanism and its version - macOS's own for its sandbox, MXC's library's for its container - what it leaves reached and what its anchors cost, or why there was none, and what of the Windows machine's "
+            + "files it hides could be read all the same - and, where no attempt started one, that none was needed. "
                 + "Where it ends: the machine stays readable as the user reads it but "
                 + "the hidden places - a credential kept anywhere else among it - and the system's own credential stores are services, "
                 + "not places: on macOS the login keychain is reached through the system's security service, which the sandbox lets "
@@ -540,8 +636,9 @@ public sealed partial class HelpTests
             "state or install are no agent's, a side-task's as well as a step's - "
                 + $"{DssHarness.Core.Agents.Runtime.AgentTools.HarnessRead} serves none of them, and a person runs them: "
                 + $"{string.Join(", ", DssHarness.Core.Agents.Runtime.HarnessReadVerbs.SlotOrStateVerbs)}; it serves those that read "
-                + $"local state alone. {WorkflowValidationService.CommandName}, which it serves, and {WorkflowExportService.CommandName} "
-                + "are two of the rest: where a person's run of either would fetch a remote workflow into the workflow cache, an agent's - "
+                + $"local state alone. {WorkflowValidationService.CommandName}, which it serves, and {WorkflowExportService.CommandName}, "
+                + "which it leaves out, fetch nothing under an agent: where a person's run of either would fetch a remote workflow into the "
+                + "workflow cache, an agent's - "
                 + $"told as {DssHarness.Core.Agents.SideTasks.SideTaskService.RunCommand} tells it, by {DssHarness.Core.Agents.AgentChildEnvironment.AgentMarker}, "
                 + "which its every child carries, or a process of this tool's above it in the process tree, one whose tree cannot be read "
                 + "taken as no person's - reads the cache alone and writes nothing to it, and one the cache does not hold is refused saying what "
@@ -571,19 +668,114 @@ public sealed partial class HelpTests
                 + "place's root",
             prose,
             StringComparison.Ordinal);
+        // Every reason a set-up's command is refused under required, in one wording: the help's, and the README's but its code marks.
+        const string SetUpRefusals = "A set-up's commands are the configuration's and bring up what outlives the leg, which no isolation outlives, so "
+            + "they run outside it: where the leg's work is held inside it under required, each runs from an empty directory "
+            + "outside every tree (outside/ under the isolation's own), so a program that looks for its project where it runs "
+            + "or above it - a compose file, a package's scripts, a makefile, a repository - finds none of the agents'. Each is "
+            + "a program and its words, handed to it as written with no shell between, and is read first by the tables alone, "
+            + "never by a grammar: it fails the leg (failed, a refusal of the run, never a skip) before any set-up comes up "
+            + "where its workingDirectory, its program or any of its words names a place in the tree the leg works in, the "
+            + "run's or the main checkout, or a directory holding one - each word read from the directory a wrapper's or a "
+            + "program's own words move it to (env -C, sudo -D, git -C, make -C, tar -C, vitest --root, jest --rootDir, dart pub -C, "
+            + "gradle -p, and the directory of the file mvn -f or jest's --config names, or, given neither, of the nearest "
+            + "jest.config.* or package.json jest finds above where it starts - a rootDir such a configuration sets, or a file its jest key names, "
+            + "is not read, --rootDir on the command is; daemonize in / where its -c names "
+            + "none) and from the home one gives it, a place it writes (firejail --private=dir), or the home of the account "
+            + "that starts it (run0 --empower), and one that runs its command where none of its words names (pkexec without "
+            + "--keep-cwd, find -execdir, chroot, firejail --overlay, firejail --join=, nsenter -w given no directory), or where "
+            + "a variable of its environment runs npm's, pnpm's or uv's elsewhere as an option of its would (npm_config_workspaces, "
+            + "PNPM_CONFIG_DIR, UV_WORKING_DIR, UV_WORKING_DIRECTORY) - one an environment no reading tells may hold, past a sudo, not refused for it -, or a settings file npm, yarn 1 or pnpm reads of its project does or may (workspaces=true in .npmrc, "
+            + "--cwd in .yarnrc, global: true in pnpm-workspace.yaml), refused, and one pnpm runs in each package of a workspace it finds above where it reads its words, none of them asking it "
+            + "to (pnpm install, ci, list and their kind, and the install pnpm's check of the project's dependencies may run first, "
+            + "given pnpm's words before its command, before its run, restart, exec or a script it runs by its name, where its "
+            + "verifyDepsBeforeRun may install - a command whose words do not tell which is its command refused where one that may "
+            + "be is such a command), which only a pnpm-workspace.yaml in the tree the leg works in tells "
+            + "and none of the places a set-up's command reads its words in lies in, refused unless given --ignore-workspace, pnpm's check's setting read in the environment the command's process starts with - this tool's own, the leg's and its own over it - and past a wrapper in the one that wrapper hands pnpm, as the heavy reading reads it, each refusal of the check's install saying why the check may install - its default, the value that sets it so and where it stands, or what cannot be told - and, each only where the line would be let run with it, to give pnpm --ignore-workspace before its command or to start it with PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN set to true, false, warn or error (both its spellings, where the other has it install; no variable past a sudo or an npx, whose environment no reading tells, nor beside a pnpmfile's hooks; none of pnpm's options for the install corepack use pnpm runs, which none reaches), and a wrapper of commands of its own (corepack) whose words do not tell which it runs refused; "
+            + "each move read too where a wrapper whose words the table does not read names its program, which it may run, "
+            + "by its package's spec too, its version after it (pnpm exec pnpm -r test, npx pnpm@9 install), and pnpm by every name "
+            + "its package installs it under (pn, and pnpx and pnx, its dlx) - "
+            + "or a value its own env or the leg's environment gives it names a place in one - a variable naming the files a "
+            + "program loads code from (PYTHONPATH, LD_PRELOAD, BASH_ENV) read as a word is, a directory holding a tree among "
+            + "them, and one of a program's options (NODE_OPTIONS, MAKEFLAGS) word by word; each path a word or a value names "
+            + "read whole, as an option's value after its = or :, and as each part of a source:target or a search path (but a "
+            + "word scp, sftp, rsync or git reads as a place on another machine by its host - [user@]host:path, host::module, "
+            + "scp://, sftp://, rsync://, git's ssh://, git:// and https:// - as none here, and one whose host is this machine "
+            + "- localhost, a loopback or the unspecified address, or a name or an address its system is configured with, no "
+            + "resolver asked: its name, its name in its configured DNS domain, an address of its interfaces - as the place its "
+            + "path names here, under the account's home where it is no whole path, a place a server there serves (an rsync "
+            + "daemon's module, a repository git's daemon or a web server serves), another account's home, a variable or a "
+            + "pattern there cannot be told; one whose host cannot be told from this machine, where a reading of its own that "
+            + "could name it could not be read, refused, saying which; and one whose host only ssh's own configuration, the "
+            + "hosts file or DNS points here read as another machine's, that configuration the user's own), a .. read both "
+            + "where the system takes it (after a link, from where the link leads on Linux and macOS) and by its text, as a "
+            + "program that cleans its path takes it (a relative one from its place as spelt and from where that place leads), "
+            + "and a home at a path's start both as spelt and as the one its environment gives (the leg's, the command's own "
+            + "env over it, its variable found in any case as a configured environment names one on every system, or else this "
+            + "machine's); where a path names a home the command's words give a value of their own (HOME=/x, -u HOME, the name "
+            + "as this machine's system names it), or its environment one that is no whole path; where its PATH - its own "
+            + "env's, the leg's environment's or this tool's, the machine's program directories around it, read by the walk of a "
+            + "PATH alone, never as a value - names a directory "
+            + "that is no whole path (an empty entry on Linux and macOS, the current directory there), which the command reads "
+            + "where it starts and each program it starts where that one stands, so where it leads cannot be told before it "
+            + "runs, or one in a tree, or its program - the file of its name this tool starts from that PATH, the first there "
+            + "that would run (on Linux and macOS, one with an execute bit) - leads into one; where the program a wrapper runs "
+            + "(env, nice, timeout, sudo among them), or a word of one whose words the table of programs does not read, which it "
+            + "may run, is such a file on the PATH that wrapper hands it, or env's -P names for it, or, on "
+            + "Windows, in the directory that wrapper starts in, where Windows looks before the PATH, or is named by its name where that PATH cannot be told "
+            + "- past sudo, which may hand its command one of its own, or past env's -i or lone -, which hands none: name that program by "
+            + "its whole path - or where a word may give such a wrapper's command a PATH of its own, env's -P behind it among them; where the way to a place "
+            + "it names, to a directory of that PATH or to its program found there cannot be told past a directory this tool "
+            + "cannot hold or look in, a place it failed to open, a link it may not or could not read or whose target it cannot "
+            + "follow - on Linux, one that is no UTF-8 - or a junction to a volume it cannot hold, where a name may be a "
+            + "link into a tree (links that lead round to each other, and a text that is no path, lead nowhere and are let "
+            + "through; a directory it may search and not list is walked through, as the system walks it; on Linux "
+            + "and macOS a directory of that PATH past one it may not search is passed over, as the system's own search for a "
+            + "program passes it over, unless its program, or one a wrapper runs, is found there by its own path; and on Windows, "
+            + "which passes a folder it "
+            + "may not open on the way to a place it may, such a directory and its program there are read where the system "
+            + "opens them by their own paths, a directory it is denied there passed over too, as is a file this tool would not "
+            + "start, and a program there that will not open, or a directory that will not open for another reason, refused, for "
+            + "where it opens cannot be told), naming that "
+            + "place; where a word names a place by a home or a variable a program may expand - one starting with ~, or whose "
+            + "value after its first = does, or one holding $ or a %NAME% - for whether its program expands it is the program's "
+            + "own; where its program, or one a wrapper runs or may, is named by a Windows short name whose long name is not found where it runs, "
+            + "on the PATH that wrapper hands it, or whose PATH no reading tells (name that program by its long name, or, where a word "
+            + "one may run names none, write it another way: a commit by its hash, HEAD~1 as HEAD^; one whose "
+            + "way there cannot be told past such a place ends the run refused instead, naming it, exit 13); and where its "
+            + "program, or the command a wrapper the table of programs reads runs (env, nice, timeout among them), runs code or "
+            + "a command its words hand it - a shell's -c, an interpreter's -c or -e, any word of a program whose code may "
+            + "stand anywhere among its words, awk, sed, PowerShell, cmd and cross-env among them, an option that hands one to "
+            + "a program that runs one only by its options, git's -c and rebase -x, make's SHELL=, tar's --to-command, rsync's "
+            + "-e, scp's -S and rg's --pre among them, and a wrapper's own, env's -S, flock's -c and sudo's -s among them, or "
+            + "one with which it rewrites its command's words, xargs's -I, and the words after wsl's options, which its "
+            + "distribution's shell reads but after its -e - or a wrapper whose words the table does not read names such a "
+            + "program among them, or one of the code options of a program named before it, which it may run, for what that "
+            + "code reads cannot be told before it runs; and where a wrapper runs its command on a WSL distribution, which "
+            + "reaches this machine's drives under names of its own - wsl's -e, or wsl given an option the table does not name "
+            + "- for what its words name there cannot be told; and where its own env, or a word of it - env's or sudo's "
+            + "NAME=value, make's assignment, a word of a wrapper whose words the table does not read - gives it a variable "
+            + "that chooses what runs and hands code, read as the program that reads it reads it (GIT_SSH_COMMAND naming ssh, "
+            + "NODE_OPTIONS importing a data: URL, MAKEFLAGS read as make's options, BASH_ENV expanded), for what it runs "
+            + "cannot be told - one the leg's environment gives is the machine's, as this tool's own environment is, and is "
+            + "read for the places it names alone. The refusal names the command and why, and what puts it right: a shell's "
+            + "line given as the set-up's own commands - its cd as their workingDirectory, its variables as their env - or a "
+            + "script of your own outside every tree in place of its code, for a script of the user's there, a shell's or an "
+            + "interpreter's file or a batch file, is the user's program, as npm is; what a command reads kept outside the "
+            + "trees and named by its whole path; or what it serves brought up by hand. One that fails says where it ran, where "
+            + "nothing of the tree is found. The reading trusts the environment this tool was started in, which every command "
+            + "inherits beneath the leg's, and each program's own configuration not to lead it into a tree: only what the "
+            + "configuration gives is read, and a package manager's settings files, as above.";
+
+        Assert.Contains(SetUpRefusals, prose, StringComparison.Ordinal);
         Assert.Contains(
-            "where the leg's work is held inside it under required, each runs from an empty directory outside every tree "
-                + "(outside/ under the isolation's own), so a program that looks for its project where it runs or above it - a "
-                + "compose file, a package's scripts, a makefile, a repository - finds none of the agents', and each is read first "
-                + "- its words, every command it runs, every path a word names, a "
-                + "source:target's and a search path's parts among them, and every value the leg's environment gives it. One that "
-                + "names a place in the tree the leg works in, the run's or the main checkout, or a directory holding one, that "
-                + "names a place by what its shell would expand, that moves to a directory that is no whole path, or that cannot "
-                + "be read whole skips the leg (skipped-unavailable) before any set-up comes up; one that fails says where it ran, "
-                + "where nothing of the tree is found - keep what a line reads outside the trees and name it by its whole path, or "
-                + "bring what it serves up by hand.",
-            prose,
+            "a `rootDir` that configuration sets, or a file its `jest` key names, is not read, and `--rootDir` on the command, which jest applies "
+                + "over it, is)",
+            Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
+        Assert.Contains(SetUpRefusals, Prose.Document("README.md").Replace("`", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.DoesNotContain("A move to a whole directory", prose, StringComparison.Ordinal);
+        Assert.DoesNotContain("startup files", prose, StringComparison.Ordinal);
         Assert.Contains(
             "an ssh host holds none of this machine's slots, state or git's files, which a sync never carries, for an ssh host "
                 + "is taken to be another machine that reaches none of this one's files - one that is this machine, or a WSL "
@@ -624,8 +816,9 @@ public sealed partial class HelpTests
             "agentPolicy.isolation decides each as it decides every run of the agents' work: where this machine has none, "
                 + $"{DssHarness.Core.Agents.Isolation.AgentIsolationMode.Required} fails the step ({HarnessExit.ToolMissing}) with nothing run - a leg whose own cannot "
                 + $"be had, its tree one git does not answer for, is skipped-unavailable - and {DssHarness.Core.Agents.Isolation.AgentIsolationMode.Preferred} runs it "
-                + "outside, each leg's line saying so. The step answers isolation: the mode, with the mechanism and its version, what "
-                + "it leaves reached and what its anchors cost, or why there was none.",
+                + "outside, each leg's line saying so. The step answers isolation: the mode, with the mechanism and its version, what it leaves reached and what "
+                + "its anchors cost, or why there was none, and what of the Windows machine's files it hides could be read all the "
+                + "same.",
             prose,
             StringComparison.Ordinal);
 
@@ -667,7 +860,8 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Agents.Isolation.ExecutionIsolation)}.{nameof(DssHarness.Core.Agents.Isolation.ExecutionIsolation.InDistribution)}",
             nameof(DssHarness.Core.Git.GitDirectoryPins),
             nameof(DssHarness.Core.Git.GitHooks),
-            $"{nameof(DssHarness.Core.Agents.Isolation.ClaudeCodeDirectories)}.{nameof(DssHarness.Core.Agents.Isolation.ClaudeCodeDirectories.Of)}",
+            $"{nameof(DssHarness.Core.Agents.Isolation.HiddenGroundReader)}.{nameof(DssHarness.Core.Agents.Isolation.HiddenGroundReader.OfAsync)}",
+            $"{nameof(DssHarness.Core.Agents.Isolation.HiddenGround)}.{nameof(DssHarness.Core.Agents.Isolation.HiddenGround.Refusing)}",
             $"{nameof(DssHarness.Core.Agents.Isolation.AgentIsolation)}.{nameof(DssHarness.Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile)}",
             $"{nameof(DssHarness.Core.Agents.Isolation.AgentIsolation)}.{nameof(DssHarness.Core.Agents.Isolation.AgentIsolation.ItsOwnDirectory)}",
             $"{nameof(DssHarness.Core.Agents.Isolation.AgentIsolation)}.{nameof(DssHarness.Core.Agents.Isolation.AgentIsolation.OperationState)}",
@@ -774,10 +968,42 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// What MXC writes of every start inside its container, which no setting turns off, is said to whoever runs the tool - in
+    /// the help and the README, in the same words - with what it holds, what it does not, where none is written, and where
+    /// MXC and Microsoft say theirs; and the architecture says where that is said, never a third copy of it.
+    /// </summary>
+    [Fact]
+    public void WhatMxcWritesOfEachStart_IsSaid()
+    {
+        const string Said =
+            "Where this Windows has the container, each start inside it - each of the probe's among them, whatever the probe then "
+                + "finds - writes MXC's Required diagnostic events to Windows event tracing, for Microsoft's telemetry: ExecutionStart "
+                + "and ExecutionEnd, ProcessExited for the exit MXC sees, and Error where MXC itself fails at it. No setting turns them "
+                + "off, neither MXC's nor Windows' nor this tool's: this tool asks MXC for no telemetry, which MXC heeds for its optional "
+                + "events alone, and agentPolicy.isolation starts the container where there is one in either mode. By MXC's own documents "
+                + "they hold the kind of container and its backend, whether what it denies is recorded, the exit code, the outcome, how "
+                + "long it took, an error's category, the process's id, an opaque identity of the container - this tool gives it no name "
+                + "- random session ids, MXC's version and release channel and whether it is a debug build, and never a command line, an "
+                + "environment value, a whole path, what the program wrote or an error's free text. None is written where no container is "
+                + "started: on Linux, macOS and WSL 2, on a Windows that has none, and by a command that neither runs the agents' work "
+                + "nor starts claude-code. MXC says it at https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md, and Microsoft's "
+                + "privacy statement is at https://privacy.microsoft.com/privacystatement.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("agent-clients").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(Said, Prose.Document("README.md").Replace("`", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains(
+            "What MXC writes to Windows event tracing of each start inside the container, for Microsoft's telemetry - its four Required diagnostic events, what they hold "
+                + "and never hold, and that no setting turns them off - the README says, where it says what isolates the agents' work, in the words help says it in. "
+                + "(`MxcProcessContainer.EventsWritten`, which help says;",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The README and the architecture say the agents' policy as the help does: one policy, default allow except the
     /// places no agent reaches and the restrictions, what a call names and nothing else, and the fail-closed rule - and
-    /// the architecture names its owners: <c>AgentPolicy</c>, and <c>CommandAnalysis</c>, the one reader of a command, the
-    /// heavy check's and a set-up's confinement's and never an agent's.
+    /// the architecture names its owners: <c>AgentPolicy</c>, and the readers of what the configuration runs, the heavy
+    /// check's <c>ProgramTable</c> and a set-up's confinement, <c>SetUpConfinement</c> - never an agent's command.
     /// </summary>
     [Fact]
     public async Task TheDocumentsSayTheAgentsPolicy()
@@ -806,15 +1032,13 @@ public sealed partial class HelpTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A command, a step or a line is read by the one reader of a command, `Agents\\Policy\\CommandAnalysis` - the heavy check's, a "
-                + "set-up's confinement's and a runner's start's alike",
+            "the builds, tests and runners the leg tools run are the configuration's, read by the heavy check (`ProgramTable`, "
+                + "above) and a set-up's confinement (`SetUpConfinement`, below) alone.",
             architecture,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("the one reader of a command", architecture, StringComparison.Ordinal);
+        Assert.DoesNotContain("CommandAnalysis", architecture, StringComparison.Ordinal);
         Assert.Contains("no agent starts while the tool itself runs elevated (`IHostPlatform.IsPrivilegedProcess`", architecture, StringComparison.Ordinal);
         Assert.Contains("Where the policy cannot decide a call it denies it, never allows", architecture, StringComparison.Ordinal);
-        Assert.Contains(
-            "expansion is read only where the shell would make it, for the reader keeps, per word, which of its parts were quoted",
-            architecture,
-            StringComparison.Ordinal);
     }
 }

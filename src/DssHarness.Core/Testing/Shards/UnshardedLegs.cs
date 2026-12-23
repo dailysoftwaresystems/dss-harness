@@ -7,6 +7,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -125,13 +126,34 @@ public static class UnshardedLegs
     private static LegsAlike Together(HarnessConfig config, string tree, IFileSystem files, IEnumerable<Tested> all, IReadOnlyList<Tested> asked)
     {
         var first = asked[0];
-        var systems = asked.Select(leg => leg.Leg.Leg.Os).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var systems = asked.Select(leg => leg.Leg.Leg.Os).ToHashSet(PlatformNames.Comparer);
 
         return new LegsAlike(
             [.. asked.Concat(all.Where(leg => leg.Wanted is null && systems.Contains(leg.Leg.Leg.Os))).Select(leg => leg.Leg)],
             first.Invocation,
             asked.Max(leg => leg.Wanted!.Shards),
             TestShardStrategies.Serving(TestShardStrategies.All, TestsOf(config, tree, files, first.Leg.Leg, first.Invocation)));
+    }
+
+    /// <summary>
+    /// The strategies of this build that serve the runner of <paramref name="leg"/>'s tests
+    /// (<see cref="TestShardStrategies.Serving"/>), as far as is known before it is placed and built;
+    /// <see langword="null"/> where it has no tests to run.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="tree">The tree the leg is read against.</param>
+    /// <param name="files">Reads the tree.</param>
+    /// <param name="leg">The leg.</param>
+    public static IReadOnlyList<ITestShardStrategy>? ServingOf(HarnessConfig config, string tree, IFileSystem files, LegConfig leg)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(leg);
+
+        return TestInvocationResolver.SettingsFor(config, leg, VariantKey.ProjectFor(config, leg)) is { } settings
+            && TestInvocationResolver.InvocationFor(settings, leg.Os) is { Runner.Length: > 0 } invocation
+            ? TestShardStrategies.Serving(TestShardStrategies.All, TestsOf(config, tree, files, leg, invocation))
+            : null;
     }
 
     /// <summary>The leg's tests, as far as they are known before it is placed and built.</summary>
@@ -146,7 +168,7 @@ public static class UnshardedLegs
             // Before the build nothing says where dotnet test starts the leg's test applications.
             ApplicationsStart = null,
             Tree = tree,
-            Platform = leg.Os.ToLowerInvariant(),
+            Platform = leg.Os,
             Files = files,
             Variable = name => invocation.Env.TryGetValue(name, out var set) ? set : null,
             Variables = () => invocation.Env.Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)),
@@ -161,7 +183,7 @@ public static class UnshardedLegs
         {
             return TestInvocationResolver.WorkingDirectoryFor(invocation, new LegPaths(tree, VariantKey.For(config, leg, leg.Os).DirectoryUnder(tree)));
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return null;
         }

@@ -36,7 +36,9 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return found;
         }
 
-        var layout = await LocatedAsync(startDirectory, cancellationToken).ConfigureAwait(false);
+        // An agent's tree the session told by its mark and its git directory, as a deletion does before it reads the tree's
+        // configuration, is located by those: git would answer its questions the same.
+        var layout = known?.AgentTreeOf(startDirectory, _fileSystem) ?? await LocatedAsync(startDirectory, cancellationToken).ConfigureAwait(false);
 
         if (layout is not null)
         {
@@ -61,9 +63,10 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // Asking git for the main worktree is what makes worktree handling correct
         // without parsing the ".git" file ourselves. A worktree created on Windows
         // records a drive-lettered gitdir path that a POSIX git cannot follow, and
-        // hand-rolled parsing of it is a defect this avoids entirely.
+        // hand-rolled parsing of it is a defect this avoids entirely. Told the tree's top, git is
+        // asked twice where the tree is a main checkout, as most are, and more only of the others.
         var main = await _gitClient
-            .GetMainWorktreeAsync(startDirectory, cancellationToken)
+            .GetMainWorktreeAsync(startDirectory, repositoryRoot, cancellationToken)
             .ConfigureAwait(false);
 
         // There is deliberately no fallback to the tree itself. Inside a linked

@@ -1,5 +1,8 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -21,8 +24,11 @@ namespace DssHarness.Core.Testing.Shards;
 /// sets one, over the verbosity (read in its source): a tree, or a count of each file, with no node id. A listing that ended
 /// well and named none is so asked again, with <c>--override-ini=verbosity_test_cases=-1</c> last, which pytest reads over
 /// the configuration's and every override before it; one that names none still is refused. A node id given as an argument selects exactly
-/// that test, in every form its id takes, read from where pytest starts: one whose file is not below there - a root directory
-/// above it - would be found by no shard, and the listing is refused; one pytest does not know is a usage error (4), and a
+/// that test, in every form its id takes, read from where pytest starts. A shard's are given after a lone <c>--</c>, which
+/// pytest's parser takes nothing after for an option, and one that begins with <c>-</c> or <c>@</c> from <c>./</c>, which
+/// names the same file: pytest from 8.2 reads the file of arguments a word that begins with <c>@</c> names after it too, and
+/// its plugin manager looks for <c>-p</c> among every word (read in its source). One whose file is not below where pytest
+/// starts - a root directory above it - would be found by no shard, and the listing is refused; one pytest does not know is a usage error (4), and a
 /// run or a listing that collects nothing ends 5 (<see cref="NoTests"/>). <c>-k</c>, <c>-m</c>, <c>--ignore</c> and
 /// <c>--deselect</c> narrow the collection, and the listing is made with them; the command's own positional arguments, where
 /// they are node ids, would narrow it in a way a shard's ids replace, and are refused. A nested class is not collected. The
@@ -87,6 +93,7 @@ public sealed class PytestShards : ITestShardStrategy
             + "--pyargs --noconftest --keep-duplicates --collect-in-virtualenv --continue-on-collection-errors --doctest-modules "
             + "--doctest-ignore-import-errors --doctest-continue-on-failure --disable-plugin-autoload --trace-config --setup-only "
             + "--setup-show --setup-plan --no-cov"),
+        Place = TargetPlace.PathAfterEnds,
     };
 
     private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
@@ -146,9 +153,6 @@ public sealed class PytestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pytest, Codebase.CodeTestFrameworks.Unittest];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
     /// <remarks>
     /// The options that have pytest read another configuration or root than the one above each file (<c>-c</c>,
     /// <c>--config-file</c>, <c>--rootdir</c>), load a plugin (<c>-p</c>), or name its tests by a rule of its own
@@ -174,9 +178,6 @@ public sealed class PytestShards : ITestShardStrategy
                 || (Overrides.Contains(option.Name, StringComparer.Ordinal) && option.Values.Any(value => OverriddenKey(value) is "python_files" or "python_classes" or "python_functions")))
             .Select(option => string.Join(' ', option.Arguments))];
     }
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("pytest reads a name as a node id, a path or a keyword expression, as its filter option says, which is not read here");
 
     /// <inheritdoc/>
     public int? NoTests => 5;
@@ -328,7 +329,7 @@ public sealed class PytestShards : ITestShardStrategy
             await ConftestsAsync(ended, root, places, configured, rules, why, cancellationToken).ConfigureAwait(false);
         }
 
-        return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else its run came to, and {string.Join("; ", why)}";
+        return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else its run came to, and {ReportText.Apart(why)}";
     }
 
     /// <summary>
@@ -509,7 +510,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <param name="name">The variable.</param>
     private static IEnumerable<(string Name, string Value)> Set(RedRunEnded ended, string name)
         => ended.Variables
-            .Where(variable => string.Equals(variable.Key, name, StringComparison.OrdinalIgnoreCase) && variable.Value is not null)
+            .Where(variable => EnvironmentVariables.ConfiguredNames.Equals(variable.Key, name) && variable.Value is not null)
             .Select(variable => (Name: variable.Key, Value: variable.Value!))
             .OrderBy(variable => variable.Name, StringComparer.Ordinal);
 
@@ -561,7 +562,7 @@ public sealed class PytestShards : ITestShardStrategy
         {
             text = tests.Files.ReadAllText(whole);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             why.Add($"its configuration file, '{file}', could not be read, so which plugins its {ConfiguredOptions} load is not read: {ex.Message.TrimEnd('.')}");
             return (places, new Configured(file, whole, [], [], null));
@@ -797,7 +798,7 @@ public sealed class PytestShards : ITestShardStrategy
             {
                 listed = await tests.Listed(cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 why.Add($"its tree's files could not be listed, so which {Conftest} files pytest loads below the directories it is given is not read: {ex.Message.TrimEnd('.')}");
                 return;
@@ -847,7 +848,7 @@ public sealed class PytestShards : ITestShardStrategy
                     {
                         why.Add($"'{entry.Quoted}', below a directory it is given, is not named in UTF-8, so whether pytest collects in it is not read");
                     }
-                    else if (tests.Files.DirectoryExists(Path.Combine(tests.Tree, path)))
+                    else if (tests.Files.IsDirectoryOrUnlooked(Path.Combine(tests.Tree, path)))
                     {
                         why.Add($"'{path}', below a directory it is given, is a directory its tree's listing names as one entry - a submodule, or a link - so which {Conftest} files pytest loads in it is not read");
                     }
@@ -901,7 +902,7 @@ public sealed class PytestShards : ITestShardStrategy
         {
             var at = Path.Combine(tests.Tree, path);
 
-            if (!tests.Files.FileExists(at))
+            if (!tests.Files.IsFileOrUnlooked(at))
             {
                 return null;
             }
@@ -912,7 +913,7 @@ public sealed class PytestShards : ITestShardStrategy
             {
                 text = tests.Files.ReadAllText(at);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 why.Add($"'{path}', {what}, could not be read, so {whether} is not read: {ex.Message.TrimEnd('.')}");
                 return null;
@@ -1213,10 +1214,6 @@ public sealed class PytestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    /// <remarks>pytest's own program, and Python, which starts it as a module (<see cref="PythonStart.Reads"/>).</remarks>
-    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase) || PythonStart.Reads(program);
-
-    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -1252,7 +1249,7 @@ public sealed class PytestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         var start = StartOf(tests.Command)!;
-        var environment = new Dictionary<string, string>(tests.Command.Environment, StringComparer.OrdinalIgnoreCase) { [OutputEncoding] = "utf-8" };
+        var environment = new EnvironmentVariables(tests.Command.Environment) { [OutputEncoding] = "utf-8" };
 
         // Which pytest runs, asked once where its own words name a file of arguments, which that version alone says it reads:
         // the listing and each shard's command are given its words as it reads them (Own), and the listing says it (Give).
@@ -1286,11 +1283,11 @@ public sealed class PytestShards : ITestShardStrategy
 
         if (ids.FirstOrDefault(id => !Nameable(id)) is { } unnameable)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"pytest lists '{unnameable}', and no argument can choose that node id alone: one that begins with '-' or holds '::' inside its brackets cannot be given. No test was run.");
+            throw new HarnessException(HarnessExit.CommandFailed, $"pytest lists '{unnameable}', and no argument can choose that node id alone: one that holds '::' inside its brackets cannot be given. No test was run.");
         }
 
         // A node id is from pytest's root directory, and a shard's is read from where it starts: each file must be there.
-        if (ids.Select(FileOf).Distinct(StringComparer.Ordinal).FirstOrDefault(file => !tests.Files.FileExists(Path.Combine(tests.Start, file))) is { } elsewhere)
+        if (ids.Select(FileOf).Distinct(StringComparer.Ordinal).FirstOrDefault(file => !tests.Files.IsFileOrRaise(Path.Combine(tests.Start, file))) is { } elsewhere)
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
@@ -1310,7 +1307,7 @@ public sealed class PytestShards : ITestShardStrategy
             var listing = start.Giving(tests.Command, own.With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
             var said = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
 
-            return (said, [.. said.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal))]);
+            return (said, [.. Processes.LineSplitter.LinesOf(said.Output).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal))]);
         }
     }
 
@@ -1349,7 +1346,7 @@ public sealed class PytestShards : ITestShardStrategy
         return GivenText.Runs(
             Runner,
             units,
-            unit => unit.Tests[0].Given,
+            unit => Options.Placed(unit.Tests[0].Given),
             GivenText.RoomOf(tests.Command),
             ids =>
             {
@@ -1403,6 +1400,18 @@ public sealed class PytestShards : ITestShardStrategy
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 
         return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// None but for a test whose class or name code makes, and where the command collects by what the graph does not read: an id is
+    /// its test's file, types and name, so a test named whole that no unit is of is not listed.
+    /// </remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+
+        return ask.Collects || ask.Unheld.Any(test => test.Name is null || test.Groups?.Contains(null) == true) ? ask.UnknownTo(this, listing) : [];
     }
 
     /// <summary>
@@ -1482,7 +1491,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <param name="environment">What its listing is started with.</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">It did not say which version it is: no test is run.</exception>
-    private static async Task<string> VersionAsync(SplitTests tests, RunnerStart start, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken)
+    private static async Task<string> VersionAsync(SplitTests tests, RunnerStart start, EnvironmentVariables environment, CancellationToken cancellationToken)
     {
         var answer = await tests.Ask(start.Giving(tests.Command, ["--version"]) with { Environment = environment }, cancellationToken).ConfigureAwait(false);
 
@@ -1525,7 +1534,7 @@ public sealed class PytestShards : ITestShardStrategy
         {
             text = tests.Files.ReadAllText(Path.Combine(tests.Start, program));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"'{program}', which started it, could not be read, so whether it is the script an installer writes for pytest's command is not read: {ex.Message.TrimEnd('.')}";
         }
@@ -1552,13 +1561,13 @@ public sealed class PytestShards : ITestShardStrategy
         {
             var package = Path.Combine(start, Program);
 
-            var shadow = files.DirectoryExists(package) && files.EnumerateFiles(package, recursive: false).Select(Path.GetFileName).OfType<string>().FirstOrDefault(name => Imported(name, "__init__")) is { } init
+            var shadow = files.IsDirectoryOrUnlooked(package) && files.EnumerateFiles(package, recursive: false).Select(Path.GetFileName).OfType<string>().FirstOrDefault(name => Imported(name, "__init__")) is { } init
                 ? $"{Program}/{init}"
                 : files.EnumerateFiles(start, recursive: false).Select(Path.GetFileName).OfType<string>().FirstOrDefault(name => Imported(name));
 
             return shadow is null ? null : $"where it starts holds '{shadow}', which Python given {Module} {Program} imports before the pytest it installed, so what it ran is not read";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"where it starts could not be listed, so whether it holds a module of pytest's name, which Python given {Module} {Program} imports before the pytest it installed, is not read: {ex.Message.TrimEnd('.')}";
         }
@@ -1648,14 +1657,14 @@ public sealed class PytestShards : ITestShardStrategy
         return ConsoleScripts.Any(written => script.SequenceEqual(written, StringComparer.Ordinal));
     }
 
-    /// <summary>Whether <paramref name="command"/> starts pytest: by its own program, or by Python given <c>-m pytest</c>.</summary>
+    /// <summary>
+    /// Whether <paramref name="command"/> starts pytest: by its own program, as the one reading of a program's name reads it
+    /// (<see cref="ProgramTable.IsNamed"/>), or by Python given <c>-m pytest</c>.
+    /// </summary>
     /// <param name="command">The command.</param>
     private static RunnerStart? StartOf(TestCommand command)
     {
-        var name = Path.GetFileName(command.Program.Replace('\\', '/'));
-        var stem = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
-
-        return string.Equals(stem, Program, StringComparison.OrdinalIgnoreCase)
+        return ProgramTable.IsNamed(command.Program, Program)
             ? new RunnerStart { Program = command.Program, Before = [], Own = command.Arguments }
             : PythonStart.Of(command, Program);
     }
@@ -1666,6 +1675,6 @@ public sealed class PytestShards : ITestShardStrategy
     {
         var bracket = id.IndexOf('[', StringComparison.Ordinal);
 
-        return id[0] != '-' && (bracket < 0 || id[(bracket + 1)..].IndexOf(Separator, StringComparison.Ordinal) < 0);
+        return bracket < 0 || id[(bracket + 1)..].IndexOf(Separator, StringComparison.Ordinal) < 0;
     }
 }

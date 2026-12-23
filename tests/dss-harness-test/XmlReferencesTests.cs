@@ -117,10 +117,10 @@ public sealed class XmlReferencesTests
                 new ExtractPath("bin", 3) { Beside = true, Within = "**/*.dll" },
                 new ExtractPath("../README.md", 4) { Beside = true },
                 new ExtractPath("content", 5) { Beside = true, Within = "**/*.json" },
-                new ExtractPath("Shop.dll", 9),
-                new ExtractPath("lib", 9) { Within = "*.xml" },
+                new ExtractPath("Shop.dll", 9) { Open = true },
+                new ExtractPath("lib", 9) { Open = true, Within = "*.xml" },
                 new ExtractPath("a.txt", 10) { Beside = true },
-                new ExtractPath("b.txt", 10),
+                new ExtractPath("b.txt", 10) { Open = true },
                 new ExtractPath("docs", 10) { Beside = true, Within = "**/*.md" },
             ],
             Read("src/shop.nuspec", Text).Paths);
@@ -222,7 +222,7 @@ public sealed class XmlReferencesTests
             """;
         IReadOnlyList<ExtractPath> named =
         [
-            new("Variables.wxi", 1), new("app.exe", 3), new("docs", 4) { Within = "**/guide.pdf" }, new("icons/app.ico", 5), new("merge.msm", 6),
+            new("Variables.wxi", 1), new("app.exe", 3) { Open = true }, new("docs", 4) { Within = "**/guide.pdf" }, new("icons/app.ico", 5), new("merge.msm", 6),
             new("img", 7) { Within = "**" },
         ];
 

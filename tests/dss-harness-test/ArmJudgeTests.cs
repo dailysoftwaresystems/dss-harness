@@ -70,10 +70,10 @@ public sealed class ArmJudgeTests
             "text 'texts/charge.after' is not a file in the worker's copy of the tree"),
         ["2 a text not there"] = (
             Ready with { Counts = [new TextCount("texts/charge.before", "src/fixture.cpp", 1), new TextCount("texts/m.before", "src/budget.hpp", 0)] },
-            "the text in 'texts/m.before' occurs 0 time(s) in 'src/budget.hpp', where it must occur exactly once"),
+            "the text in 'texts/m.before' stands nowhere in 'src/budget.hpp'"),
         ["2 a text there twice"] = (
             Ready with { Counts = [new TextCount("texts/charge.before", "src/fixture.cpp", 2)] },
-            "the text in 'texts/charge.before' occurs 2 time(s) in 'src/fixture.cpp', where it must occur exactly once"),
+            "the text in 'texts/charge.before' stands twice in 'src/fixture.cpp', not once"),
         ["2 a mutation that changes nothing"] = (
             Ready with { Unchanged = [new UnchangedSite("texts/charge.before", "texts/charge.after", "src/fixture.cpp")] },
             "the text in 'texts/charge.after' is the text in 'texts/charge.before', so replacing one with the other changes nothing in 'src/fixture.cpp'"),
@@ -95,6 +95,10 @@ public sealed class ArmJudgeTests
             ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run")),
             LegVerdict.Unattributed,
             "ran past 10x the unmutated run, 1m40s, and was stopped"),
+        ["11 past its bound, a failure met beside the stop"] = (
+            ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run"), "There is not enough space on the disk."),
+            LegVerdict.Unattributed,
+            "ran past 10x the unmutated run, 1m40s, and was stopped. Then, met beside it: There is not enough space on the disk."),
         ["11 past a bound the factor did not set"] = (
             ArmRun.StoppedAt(PristineJudge.Bound(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(6), 1.5)),
             LegVerdict.Unattributed,
@@ -225,7 +229,7 @@ public sealed class ArmJudgeTests
         Assert.Equal("site 'src/gone.cpp' is not a file in the worker's copy of the tree", Detail(TestRed, spelt));
         Assert.StartsWith("site 'src/made.cpp' is no file the sweep's reading", Detail(TestRed, held), StringComparison.Ordinal);
         Assert.EndsWith("holds nothing, and a text holding nothing occurs everywhere", Detail(TestRed, read), StringComparison.Ordinal);
-        Assert.EndsWith("where it must occur exactly once", Detail(TestRed, cited), StringComparison.Ordinal);
+        Assert.Equal("the text in 'texts/charge.before' stands nowhere in 'src/fixture.cpp'", Detail(TestRed, cited));
         Assert.EndsWith("changes nothing in 'src/budget.hpp'", Detail(TestRed, counted), StringComparison.Ordinal);
         Assert.StartsWith("target 'fixture'", Detail(TestRed, changed), StringComparison.Ordinal);
         Assert.StartsWith("runner", Detail(TestRed, changed with { TargetBuilt = true }), StringComparison.Ordinal);

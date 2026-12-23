@@ -1,6 +1,7 @@
 using DssHarness.Core.Application;
 using DssHarness.Core.Composition;
 using DssHarness.Core.Git;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -50,6 +51,20 @@ public sealed class TestRegistrationsTests
         Assert.Equal(
             (TestHost.AccountHome, GitWorkRecords.LocksIn(account)),
             (services.GetRequiredService<IHostPlatform>().AccountHome, services.GetRequiredService<GitDirectoryPins>().Locks));
+    }
+
+    /// <summary>
+    /// The run's service the registrations a test builds make holds each engine it makes as every service a test makes by
+    /// hand does (<see cref="TestAdvice.Looks"/>): a run a command drives in process - an answer, a resume - is held to its
+    /// records and its rules like any other, never left unheld for being made by the registrations.
+    /// </summary>
+    [Fact]
+    public async Task TheRunsServiceOfTheRegistrationsATestBuilds_HoldsEachEngineItMakes()
+    {
+        await using var services = TestRegistrations.Of(new SessionOptions { Command = "test", Prompting = false }, OperationId.New())
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+
+        Assert.Equal<Func<FlowLooks>?>(TestAdvice.Looks, Assert.IsType<FlowService>(services.GetRequiredService<IFlowService>()).Looks);
     }
 
     /// <summary>

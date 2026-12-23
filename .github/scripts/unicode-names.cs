@@ -68,6 +68,7 @@ var computed = new List<(string Prefix, List<(int First, int Last)> Ranges)> { (
 var stored = new HashSet<string>(StringComparer.Ordinal);
 string? opened = null;
 var first = 0;
+var before = -1;
 var dataLines = Read(dataFile);
 
 for (var at = 0; at < dataLines.Length; at++)
@@ -75,7 +76,7 @@ for (var at = 0; at < dataLines.Length; at++)
     var number = at + 1;
     var line = dataLines[at];
 
-    // The file ends with an empty line.
+    // An empty line holds nothing.
     if (line.Length == 0)
     {
         continue;
@@ -93,6 +94,13 @@ for (var at = 0; at < dataLines.Length; at++)
         return Fail($"{dataFile}:{number}: '{fields[0]}' is no code point: up to six hexadecimal digits, none greater than 10FFFF");
     }
 
+    // Each code point is given once, in order, as the names are written by their difference from the one before.
+    if (code <= before)
+    {
+        return Fail($"{dataFile}:{number}: {code:X} is given twice, or after {before:X}");
+    }
+
+    before = code;
     var field = fields[1];
 
     if (field.StartsWith('<'))

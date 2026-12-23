@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration;
@@ -6,8 +7,8 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
-using DssHarness.Core.Text;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Agents.Policy;
@@ -26,14 +27,17 @@ namespace DssHarness.Core.Agents.Policy;
 /// the client that waits for this answer holds every action behind it.
 /// </para>
 /// <para>
-/// A path is decided as asked and as resolved, each spelled whole first - a home (<c>~</c>,
-/// <c>$HOME</c>) expanded, and on Windows a device prefix (<c>\\?\</c>) dropped and a shell's
+/// A path is decided as asked and as resolved, each spelled whole first - a tilde or a home's
+/// variable read as written, for no shell stands between (a leading <c>~</c> refused before, by
+/// <see cref="Runtime.ConfinedPaths"/>), and on Windows a device prefix (<c>\\?\</c>) dropped and a shell's
 /// spelling of a drive (<c>/c/x</c>) read as the drive and as the directory it also names, a
-/// decision holding for both - and a refusal's places are
-/// compared without regard to case on every system, each spelled whole as the runtime spells a
+/// decision holding for both; a refusal holds it by both names macOS gives what is on its data
+/// volume as well (<see cref="RefusingPlaces"/>) - and a refusal's places, and the names its patterns match, are
+/// compared by the key no file system's matching is finer than, on every system
+/// (<see cref="PathCase.Refusing"/>, <see cref="GlobPattern.Refuses"/>), each spelled whole as the runtime spells a
 /// full path - on Windows each short name (<c>HARNES~1</c>) given as the long name it stands for -
 /// so no spelling a file system finds the place by reaches past one. What a refusal allows - a writable root, the step's <c>writes</c> -
-/// compares as the platform compares names.
+/// compares as the file system there compares names (<see cref="PathCase.Permitting"/>).
 /// </para>
 /// <para>
 /// Said in help, and true: this is policy, not a sandbox. It decides what a call names, never what
@@ -44,9 +48,10 @@ namespace DssHarness.Core.Agents.Policy;
 public sealed partial class AgentPolicy
 {
     /// <summary>
-    /// The rule git's own files are refused by as writes under the worktree rules, whatever
-    /// <c>protectedPaths</c> says: a <c>.git</c>, file or directory, at any depth beneath a root and
-    /// in any case - a nested repository's and a submodule's as well as the root's own.
+    /// The rule git's own files are refused by as writes, whatever any switch of the policy
+    /// says: a <c>.git</c>, file or directory, at any depth beneath a root and
+    /// by any spelling a file system takes for it (<see cref="PathCase.Refusing"/>) - a nested
+    /// repository's and a submodule's as well as the root's own.
     /// </summary>
     public const string GitsOwnRule = "Write(**/.git/**)";
 
@@ -60,29 +65,53 @@ public sealed partial class AgentPolicy
         [".harness-config/config.json", ".harness-config/orchestrators/**", ".harness-config/skills/**", ".harness-config/runner/**", ".claude/settings*.json", ".mcp.json"];
 
     /// <summary>
-    /// Claude Code's protected paths as its documentation gives them for the oldest version this
-    /// tool takes, written out once as rules: the directories and files it guards, refused on every
-    /// client, so a role is not stopped on one where it passes on another. Printed by
-    /// <c>help agent-clients</c> and pinned by a test, so a change in it is a change someone made.
-    /// <c>agentPolicy.protectedPaths: false</c> takes this tool's refusal away; Claude Code's own
-    /// guard stays Claude Code's.
+    /// The paths Claude Code guards - every directory and file the list of the oldest version this tool takes (2.1.331)
+    /// names, and after them the files 2.1.352 and 2.1.354 were seen to guard besides - each as the rule that refuses what it guards: a name, in any letter case, at any depth, the
+    /// path itself and everything beneath it. The one owner of that list here: refused on every client, so a role is not
+    /// stopped on one where it passes on another. The worktrees beneath a <c>.claude</c>, which Claude Code lets through, are
+    /// refused here with the rest of it. Printed by <c>help agent-clients</c> and pinned by a test, so a change
+    /// in it is a change someone made.
     /// </summary>
-    public static IReadOnlyList<string> ProtectedPathRules { get; } =
+    public static IReadOnlyList<string> ClaudeCodeGuardedPaths { get; } =
         [
-            ".git/**", ".config/git/**", ".claude/**", ".vscode/**", ".idea/**", ".husky/**", ".cargo/**",
-            ".devcontainer/**", ".yarn/**", ".mvn/**", ".ssh/**", ".mcp.json", ".claude.json",
-            ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv", ".config/fish/config.fish",
+            ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", "**/.config/git",
+            ".gitconfig", ".gitmodules",
+            ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".zshenv", ".zlogin", ".zlogout",
+            ".bash_login", ".bash_aliases", ".bash_logout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json",
+            ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnp.cjs", ".pnp.loader.mjs", ".pnp.js", ".pnp.data.json", ".pnpmfile.cjs",
+            "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
+            ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook.yaml", ".lefthook.yaml",
+            "gradle-wrapper.properties", "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
+            ".pre-commit-config.yml", "prek.toml", ".pnpmfile.mjs",
+            "lefthook.toml", "lefthook.json", "lefthook.jsonc", ".lefthook.toml", ".lefthook.json", ".lefthook.jsonc",
+            "lefthook-local.yml", "lefthook-local.yaml", "lefthook-local.toml", "lefthook-local.json", "lefthook-local.jsonc",
+            ".lefthook-local.yml", ".lefthook-local.yaml", ".lefthook-local.toml", ".lefthook-local.json", ".lefthook-local.jsonc",
+        ];
+
+    /// <summary>
+    /// The protected paths this tool adds to Claude Code's (<see cref="ClaudeCodeGuardedPaths"/>), which its list lacks:
+    /// what signs a person in over ssh, a shell's start, and the package managers' manifests and lock files.
+    /// </summary>
+    public static IReadOnlyList<string> OwnProtectedPaths { get; } =
+        [
+            ".ssh/**", ".config/fish/config.fish",
             "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
             "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "requirements.txt", "pyproject.toml",
             "Gemfile", "Gemfile.lock", "composer.json", "composer.lock",
         ];
 
     /// <summary>
-    /// How a refusal's places compare: without regard to case on every system, for a file system
-    /// that folds case - Windows', macOS's by default, a folded directory on Linux - finds the place
-    /// by any spelling, and a refusal that misses one is no refusal.
+    /// The protected paths, as rules: those Claude Code guards, then this tool's own, the same whatever version of Claude
+    /// Code runs, refused on every client. <c>agentPolicy.protectedPaths: false</c> takes this tool's refusal away;
+    /// Claude Code's own guard stays Claude Code's.
     /// </summary>
-    private const StringComparison Refusals = StringComparison.OrdinalIgnoreCase;
+    public static IReadOnlyList<string> ProtectedPathRules { get; } = [.. ClaudeCodeGuardedPaths, .. OwnProtectedPaths];
+
+    /// <summary>What a refusal says of a protected path Claude Code guards (<see cref="ClaudeCodeGuardedPaths"/>).</summary>
+    private const string ByClaudeCode = "one Claude Code guards, refused on every client, so a role is not stopped on one where it passes on another";
+
+    /// <summary>What a refusal says of a protected path only this tool guards (<see cref="OwnProtectedPaths"/>).</summary>
+    private const string ByThisTool = "one this tool guards besides those Claude Code does, refused on every client";
 
     private readonly IFileSystem _fileSystem;
     private readonly IHostPlatform _platform;
@@ -92,8 +121,11 @@ public sealed partial class AgentPolicy
     private readonly IReadOnlyList<string> _refusalReadRoots;
     private readonly IReadOnlyList<string> _allRoots;
     private readonly IReadOnlyList<Unreachable> _unreachable;
-    private readonly string? _unplaced;
+    private readonly Isolation.UnplacedPlace? _unplaced;
     private readonly IReadOnlyList<string> _state;
+
+    /// <summary>The tool's own state, weighed as a check that refuses weighs a path (<see cref="RefusingPlaces"/>).</summary>
+    private readonly RefusingPlaces _stateWeighed;
     private readonly IReadOnlyList<(AgentRule Rule, AgentRestriction Declared)> _rules;
     private readonly IReadOnlyList<string> _webDomains;
     private readonly IReadOnlyList<(GlobPattern Pattern, string Text)> _writes;
@@ -112,7 +144,16 @@ public sealed partial class AgentPolicy
     /// built, not the action that first met it, and so does a root or a place that cannot be
     /// resolved.
     /// </summary>
+    /// <param name="fileSystem">Resolves the links, and says how each root compares names.</param>
+    /// <param name="platform">The platform, whose spellings are refused.</param>
+    /// <param name="ground">The ground.</param>
     public AgentPolicy(IFileSystem fileSystem, IHostPlatform platform, AgentPolicyGround ground)
+        : this(fileSystem, platform, ground, new PathCase.Asking(fileSystem))
+    {
+    }
+
+    /// <summary>As the policy of the ground alone, asking how each root compares names through <paramref name="asking"/>, so a directory another part of one decision asked is not asked again.</summary>
+    internal AgentPolicy(IFileSystem fileSystem, IHostPlatform platform, AgentPolicyGround ground, PathCase.Asking asking)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(platform);
@@ -124,22 +165,24 @@ public sealed partial class AgentPolicy
         _readRoots = Resolve([ground.WorkingDirectory, .. ground.ReadRoots]);
         _writableRoots = Resolve(ground.WritableRoots);
 
-        // The places a refusal names, one by any case of its spelling, as every path asked is compared.
-        _refusalReadRoots = [.. _readRoots.Distinct(StringComparer.OrdinalIgnoreCase)];
-        // Every root by its own spelling: a refusal beneath one compares without case, and a check that lets something
+        // The places a refusal names, one of each key, as every path asked is compared (PathCase.Refusing).
+        _refusalReadRoots = [.. _readRoots.DistinctBy(PathCase.Refusing)];
+        // Every root by its own spelling: a refusal beneath one compares by the key, and a check that lets something
         // through compares as the root's volume does (Permits).
         _allRoots = Resolve(ground.Roots(StringComparison.Ordinal));
         _unreachable =
         [
-            new(Resolve(ground.SlotDirectories), "the credential slots", "is a credential slot of this tool"),
-            new(Resolve(ground.ClaudeCodeDirectories), "the Claude Code directories", "lies in a Claude Code directory this run reads"),
-            new(Resolve([.. ground.CredentialPlaces.Where(place => place.Unplaced is null).Select(place => place.Path)]), "the user's credentials", "lies in a place the user keeps credentials in"),
+            new(Resolve([.. ground.SlotDirectories, .. ground.TreeSlots]), "the credential slots", "is a credential slot of this tool"),
+            new(Resolve(ground.Hidden.ClaudeCodeDirectories), "the Claude Code directories", "lies in a Claude Code directory this run reads"),
+            new(Resolve([.. ground.Hidden.CredentialPlaces.Select(place => place.Path)]), "the user's credentials", "lies in a place the user keeps credentials in"),
+            new([.. ground.Hidden.WindowsUser.Places.Select(place => ResolvedOrSpelt(place.Path)).Distinct(StringComparer.Ordinal)], "the Windows user's credentials", "lies in a place the Windows machine's user keeps credentials in"),
         ];
 
-        // A place the user keeps credentials in that no reader can tell is never resolved: it holds back every path instead,
-        // as none could be told to lie outside it.
-        _unplaced = Isolation.UserCredentials.UnplacedOf(ground.CredentialPlaces);
+        // A place the user keeps credentials in, or a Claude Code directory, that no reader can tell is never resolved: it
+        // holds back every path instead, as none could be told to lie outside it.
+        _unplaced = ground.Hidden.Refusing;
         _state = Resolve(ground.StateDirectories);
+        _stateWeighed = RefusingPlaces.Of(_state);
         _rules = [.. ground.Restrictions.Select(declared => (AgentRule.Parse(declared.Text), declared))];
 
         // A domain is held as the configuration's check reads it: trimmed, its root dot gone, as a
@@ -157,37 +200,42 @@ public sealed partial class AgentPolicy
         _protectedPaths = [.. ProtectedPathRules.Select(pattern => (GlobPattern.Parse(pattern), pattern))];
         _workingRoot = Resolved(Whole(ground.WorkingDirectory));
 
-        // The record of the step's start names its paths relative to the worktree it was taken of, which is where the
-        // agent works: read against any other tree, its paths would name other places.
-        if (ground.StepStart is { } start && !PathContainment.AreSame(Resolved(Whole(start.Worktree)), _workingRoot, Refusals))
-        {
-            throw new ArgumentException($"the record of the step's start is of '{start.Worktree}', and the agent works in '{ground.WorkingDirectory}'", nameof(ground));
-        }
-
         // The reporter's root as it was given, and where it resolves: a path asked is asked by one of
         // its names, and lands where the other says.
         _reporterRoot = ground.ReporterRoot is { } root ? Whole(Plain(root, ground.WorkingDirectory)) : null;
         _resolvedReporterRoot = ground.ReporterRoot is { } given ? Resolved(Whole(given)) : null;
 
-        // How a check that lets a path through compares it beneath each root: as the root's own file system says, per
-        // volume - on a case-sensitive volume of macOS two spellings are two places, which the system's rule takes for one
-        // - and exactly where it cannot say, so no spelling of another place passes.
+        // How a check that lets a path through compares it beneath each root: as each directory that looks up a name of the
+        // root, and the root itself, says, per volume and per directory - on a case-sensitive volume of macOS two spellings
+        // are two places, which the system's rule takes for one - and exactly where one cannot say, so no spelling of another
+        // place passes.
         _permits = _allRoots.Concat(_writableRoots).Append(_workingRoot).Concat(new[] { _reporterRoot, _resolvedReporterRoot }.OfType<string>())
             .Distinct(StringComparer.Ordinal)
-            .ToDictionary(place => place, place => PathCase.Permitting(fileSystem, place), StringComparer.Ordinal);
+            .ToDictionary(place => place, asking.Permitting, StringComparer.Ordinal);
 
-        // Every tree whose git's own files no write reaches: the agent's roots, and the trees it touches beyond them.
-        _gitTrees = [.. _allRoots.Concat(Resolve(ground.Trees ?? [])).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // The record of the step's start names its paths relative to the worktree it was taken of, which is where the
+        // agent works: read against any other tree, its paths would name other places. What it holds lets a delete
+        // through, so the two are one place only as the worktree's file system takes them for one (Permits), never by the
+        // key a refusal compares by, under which a record of another tree would stand.
+        if (ground.StepStart is { } start && !PathContainment.AreSame(Resolved(Whole(start.Worktree)), _workingRoot, Permits(_workingRoot)))
+        {
+            throw new ArgumentException($"the record of the step's start is of '{start.Worktree}', and the agent works in '{ground.WorkingDirectory}'", nameof(ground));
+        }
+
+        // Every tree whose git's own files no write reaches: the agent's roots, and the trees it touches beyond them, each
+        // spelling once - its names are what a short name may stand for (_guardedNames).
+        _gitTrees = [.. _allRoots.Concat(Resolve(ground.Trees ?? [])).Distinct(StringComparer.Ordinal)];
 
         // Every name a guard holds - each segment of a place no agent reaches and of git's own directory of each tree,
-        // and each literal segment of a path rule - which a short name may stand for on Windows.
+        // and each literal segment of a path rule - which a short name may stand for on Windows: each spelling once, for a
+        // short name is made of a spelling, and two spellings of one key may shorten apart.
         _guardedNames = [.. _unreachable.SelectMany(kind => kind.Places).Concat(_state).Concat(_gitTrees.Select(tree => Path.Combine(tree, ".git")))
             .Concat(_rules.Where(pair => pair.Rule.Verb is AgentRuleVerb.Read or AgentRuleVerb.Write).Select(pair => pair.Rule.Pattern))
             .Concat(_protectedPaths.Select(pair => pair.Text))
             .Concat(_worktreePolicyWrites.Select(pair => pair.Text))
             .SelectMany(place => place.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
             .Where(name => !name.EndsWith(':') && name.IndexOfAny(['*', '?', '[']) < 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)];
+            .Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>
@@ -351,7 +399,8 @@ public sealed partial class AgentPolicy
     }
 
     /// <summary>
-    /// The path of <paramref name="path"/> beneath <paramref name="root"/>, with forward separators;
+    /// The path of <paramref name="path"/> beneath <paramref name="root"/>, each of this system's separators written
+    /// <c>/</c> (<see cref="PathContainment.Forward"/>) - a <c>\</c> on Linux and macOS the character of a name it is;
     /// null where it is not beneath it, and for the root itself, which no pattern of a path beneath
     /// it names.
     /// </summary>
@@ -368,45 +417,39 @@ public sealed partial class AgentPolicy
             return null;
         }
 
-        return candidate[whole.Length..].TrimStart('/', '\\').Replace('\\', '/');
+        return PathContainment.Forward(candidate[whole.Length..].TrimStart(PathContainment.Separators));
     }
 
     /// <summary>
-    /// <see cref="Beneath"/> as the policy reads it within a decision: each path's whole - made as the runtime makes one, on
-    /// Windows each short name along it given as its long name, a read of the disk - kept for the decision, so a path asked
-    /// of each rule and root is made whole once, however many ask.
+    /// <see cref="Beneath"/> as a check that refuses reads it within a decision: the path beneath the root where the key a
+    /// refusal compares by finds it there (<see cref="PathCase.RefusingBeneath"/>), as the path spells it, its separators
+    /// written <c>/</c> as <see cref="Beneath"/> writes them - by each name of the path, so by both names macOS gives what
+    /// is on its data volume (<see cref="RefusingPlaces.Names"/>), each found once: none where neither is beneath it, and
+    /// two where the root is at or above the volume's name and each is. Each path's whole is made as the runtime makes
+    /// one, on Windows each short name along it given as its long name, a read of the disk, kept for the decision, so a path
+    /// asked of each rule and root is made whole once, however many ask.
     /// </summary>
-    private string? BeneathOf(string root, string path, StringComparison comparison)
-    {
-        var whole = WholeOf(root);
-        var candidate = WholeOf(path);
-
-        if (!StrictlyInside(whole, candidate, comparison))
-        {
-            return null;
-        }
-
-        return candidate[whole.Length..].TrimStart('/', '\\').Replace('\\', '/');
-    }
+    private IEnumerable<string> RefusingBeneathOf(string root, string path)
+        => RefusingPlaces.Names(WholeOf(path))
+            .Select(name => PathCase.RefusingBeneath(WholeOf(root), name))
+            .OfType<string>()
+            .Select(beneath => PathContainment.Forward(beneath.TrimStart(PathContainment.Separators)))
+            .Distinct(StringComparer.Ordinal);
 
     /// <summary>
-    /// Whether <paramref name="candidate"/> lies strictly beneath <paramref name="whole"/>, as
-    /// <see cref="PathContainment.IsStrictlyInside"/> decides it, asked here of paths the decision already made whole
-    /// (<see cref="WholeOf"/>) so neither is read on the disk again: the containment of a path the policy asks at each
-    /// place, rule and root of a decision is decided once, on the wholes it holds.
+    /// Whether <paramref name="path"/> is <paramref name="place"/> itself or lies beneath it as a check that refuses finds
+    /// it (<see cref="PathCase.RefusingAtOrBelow"/>), asked of the wholes this decision made.
     /// </summary>
-    private static bool StrictlyInside(string whole, string candidate, StringComparison comparison)
-        => candidate.Length > whole.Length
-            && candidate.StartsWith(whole, comparison)
-            && (IsSeparator(whole[^1]) || IsSeparator(candidate[whole.Length]));
+    private bool RefusingAtOrBelowOf(string place, string path)
+        => PathCase.RefusingAtOrBelow(PathCase.Refusing(WholeOf(place)), PathCase.Refusing(WholeOf(path)));
 
     /// <summary>
-    /// Whether <paramref name="candidate"/> is <paramref name="root"/> itself or lies beneath it, as
-    /// <see cref="PathContainment.IsInsideOrSame"/> decides it (<see cref="StrictlyInside"/>'s question with the same
-    /// path), asked of the wholes this decision made.
+    /// Whether <paramref name="candidate"/> is <paramref name="root"/> itself or lies beneath it as a check that lets
+    /// something through compares them, as <see cref="PathContainment.IsInsideOrSame"/> decides it, asked of the wholes
+    /// this decision made (<see cref="WholeOf"/>) so neither is read on the disk again.
     /// </summary>
     private bool InsideOrSameOf(string root, string candidate, StringComparison comparison)
-        => string.Equals(WholeOf(root), WholeOf(candidate), comparison) || StrictlyInside(WholeOf(root), WholeOf(candidate), comparison);
+        => string.Equals(WholeOf(root), WholeOf(candidate), comparison) || PathContainment.IsBelow(WholeOf(root), WholeOf(candidate), comparison);
 
     /// <summary><paramref name="path"/> made whole (<see cref="Whole"/>), kept for the decision being made: one disk, read once a path.</summary>
     private string WholeOf(string path)
@@ -436,26 +479,13 @@ public sealed partial class AgentPolicy
     /// </summary>
     private bool SpelledWhole(string path)
     {
-        if (!Path.IsPathRooted(path) || path.EndsWith(Path.DirectorySeparatorChar) || path.EndsWith(Path.AltDirectorySeparatorChar))
+        if (NamesFromRoot(path) is not { } names)
         {
             return false;
         }
 
-        // Read from its root as this system reads it (PlatformPaths.Root); one its text cannot place is read no further.
-        if (PlatformPaths.Root(path) is not { } root)
+        foreach (var (at, end) in names)
         {
-            return false;
-        }
-
-        for (var at = root.Length; at < path.Length;)
-        {
-            var end = path.IndexOfAny(['/', '\\'], at);
-
-            if (end < 0)
-            {
-                end = path.Length;
-            }
-
             var segment = path[at..end];
 
             if (segment.Length == 0 || segment is "." or "..")
@@ -482,8 +512,6 @@ public sealed partial class AgentPolicy
             {
                 return true;
             }
-
-            at = end + 1;
         }
 
         // Every directory along it on the disk: the runtime may still expand a short name at any of them.
@@ -573,31 +601,29 @@ public sealed partial class AgentPolicy
         {
             foreach (var form in new[] { asked, resolved })
             {
-                if (BeneathOf(root, form, Refusals) is not { } relative)
+                foreach (var relative in RefusingBeneathOf(root, form))
                 {
-                    continue;
-                }
-
-                if (_ground.WorktreeRules)
-                {
-                    foreach (var (pattern, policyText) in _worktreePolicyWrites)
+                    if (_ground.WorktreeRules)
                     {
-                        if (pattern.Matches(relative, Refusals) && !SkillsException(relative, Permits(root)))
+                        foreach (var (pattern, policyText) in _worktreePolicyWrites)
                         {
-                            return new AgentPolicyAnswer.Denied(
-                                $"Write({policyText})",
-                                AgentPolicySource.Builtin,
-                                $"'{form}' is denied by Write({policyText}), a worktree rule of this tool: an agent does not edit its own policy or what the next launch loads");
+                            if (pattern.Refuses(relative) && !SkillsException(relative, Permits(root)))
+                            {
+                                return new AgentPolicyAnswer.Denied(
+                                    $"Write({policyText})",
+                                    AgentPolicySource.Builtin,
+                                    $"'{form}' is denied by Write({policyText}), a worktree rule of this tool: an agent does not edit its own policy or what the next launch loads");
+                            }
                         }
                     }
-                }
 
-                if (_ground.ProtectedPaths && _protectedPaths.FirstOrDefault(pair => pair.Pattern.Matches(relative, Refusals)) is { Text: { } text })
-                {
-                    return new AgentPolicyAnswer.Denied(
-                        $"Write({text})",
-                        AgentPolicySource.Builtin,
-                        $"'{form}' is denied by Write({text}), a protected path of this tool: the writes Claude Code guards, refused on every client, so a role is not stopped on one where it passes on another");
+                    if (_ground.ProtectedPaths && _protectedPaths.FirstOrDefault(pair => pair.Pattern.Refuses(relative)) is { Text: { } text })
+                    {
+                        return new AgentPolicyAnswer.Denied(
+                            $"Write({text})",
+                            AgentPolicySource.Builtin,
+                            $"'{form}' is denied by Write({text}), a protected path: {(ClaudeCodeGuardedPaths.Contains(text, StringComparer.Ordinal) ? ByClaudeCode : ByThisTool)}");
+                    }
                 }
             }
         }
@@ -606,32 +632,31 @@ public sealed partial class AgentPolicy
     }
 
     /// <summary>
-    /// The write refusals every ground keeps for a file tool's write:
+    /// The write refusals every ground keeps for a file tool's write, whatever the switches say:
     /// git's own files beneath every tree the agent touches - its roots and the main checkout (<see cref="AgentPolicyGround.Trees"/>)
-    /// - for a step's ground under the worktree rules, and for a side-task's, which holds them off; and the tool's own state
-    /// wherever the ground names it, whatever the switches say, a place of the agent's own within it excepted: a root of
+    /// - as a git of the tool's reads their configuration and runs their hooks with the user's rights; and the tool's own state
+    /// wherever the ground names it, a place of the agent's own within it excepted: a root of
     /// its own that stands inside the state, as its worktree does inside the worktrees root and its work directory inside
     /// the run's.
     /// </summary>
     private AgentPolicyAnswer.Denied? KeptWriteRefusal(string asked, string resolved)
     {
-        if (_ground.WorktreeRules || _ground.SideTask)
+        foreach (var root in _gitTrees)
         {
-            foreach (var root in _gitTrees)
+            foreach (var form in new[] { asked, resolved })
             {
-                foreach (var form in new[] { asked, resolved })
+                // Git's own at any depth, as Claude Code's own guard holds it: a nested repository's or a submodule's .git
+                // runs its hooks as surely as the root's. Whatever any switch says: an agent that runs without the isolation
+                // under `required` starts nothing it wrote, which holds only while no git of the tool's meets a repository
+                // of its making (GitMirrors.InTheWorks): this refusal keeps it from making one with a .git, and every git of
+                // the tool's takes a bare one, which needs none, only where its command names it
+                // (GitOwnSettings.NoBareDiscovery).
+                if (RefusingBeneathOf(root, form).Any(relative => relative.Split('/').Any(IsGit)))
                 {
-                    // Git's own at any depth, as Claude Code's own guard holds it: a nested repository's or a
-                    // submodule's .git runs its hooks as surely as the root's. Whatever protectedPaths says, and for a
-                    // step's ground under the worktree rules - which a side-task's ground holds off, keeping this one
-                    // alone of them, for git's own files are written by git's verbs and this tool's.
-                    if (BeneathOf(root, form, Refusals) is { } relative && relative.Split('/').Any(segment => segment.Equals(".git", Refusals)))
-                    {
-                        return new AgentPolicyAnswer.Denied(
-                            GitsOwnRule,
-                            AgentPolicySource.Builtin,
-                            $"'{form}' is git's own: written by git's verbs and this tool's, never by an agent's file tool, whatever protectedPaths says");
-                    }
+                    return new AgentPolicyAnswer.Denied(
+                        GitsOwnRule,
+                        AgentPolicySource.Builtin,
+                        $"'{form}' is git's own: written by git's verbs and this tool's, never by an agent's file tool, whatever worktreeRules and protectedPaths say");
                 }
             }
         }
@@ -640,10 +665,10 @@ public sealed partial class AgentPolicy
         // A root of the agent's that stands inside the state is its own place there - its worktree under the worktrees
         // root, its work directory under the run's - and is not refused; state that stands inside a root is, for the root
         // was given for the agent's work, not the tool's records. Asked of the path as it resolves, so no link inside a
-        // root reaches the state by its other name.
-        foreach (var state in _state)
+        // root reaches the state by its other name; by either name macOS gives what is on its data volume.
+        foreach (var form in new[] { asked, resolved })
         {
-            if (!new[] { asked, resolved }.Any(form => PathContainment.IsInsideOrSame(state, form, Refusals)))
+            if (_stateWeighed.Holding(WholeOf(form)) is not { } state)
             {
                 continue;
             }
@@ -687,7 +712,7 @@ public sealed partial class AgentPolicy
         {
             return _fileSystem.KindOf(path);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
             return PathKind.None;
         }
@@ -710,8 +735,9 @@ public sealed partial class AgentPolicy
     /// </summary>
     private bool SkillsException(string relative, StringComparison comparison)
         => _writes.Any(write
-            => write.Text.Replace('\\', '/').StartsWith(".harness-config/skills/", StringComparison.Ordinal)
-                && write.Text.Replace('\\', '/').Split('/') is { Length: > 2 } segments
+            => PathPatterns.Slashed(write.Text) is var written
+                && written.StartsWith(".harness-config/skills/", StringComparison.Ordinal)
+                && written.Split('/') is { Length: > 2 } segments
                 && segments[2].Length > 0
                 && !segments[2].Contains('*', StringComparison.Ordinal)
                 && !segments[2].Contains('?', StringComparison.Ordinal)
@@ -732,9 +758,9 @@ public sealed partial class AgentPolicy
     private bool Covers(string relative) => _writes.Any(write => write.Pattern.Matches(relative, Permits(_workingRoot)));
 
     /// <summary>
-    /// How a check that lets a path through compares it beneath <paramref name="root"/>, one of the ground's: as the root's
-    /// own file system says (<see cref="PathCase.Permitting"/>), exactly where it cannot say - and for a place the ground does
-    /// not hold.
+    /// How a check that lets a path through compares it beneath <paramref name="root"/>, one of the ground's: as each
+    /// directory that looks up a name of the root, and the root itself, finds it (<see cref="PathCase.Permitting"/>), exactly
+    /// where one cannot say - and for a place the ground does not hold.
     /// </summary>
     private StringComparison Permits(string root) => _permits.TryGetValue(root, out var names) ? names : StringComparison.Ordinal;
 
@@ -755,11 +781,12 @@ public sealed partial class AgentPolicy
             return null;
         }
 
-        foreach (var form in new[] { asked, resolved })
+        // Beneath the worktree by any spelling a file system takes for it - its key - and by either name of the data volume's:
+        // the narrowing holds for each, and a pattern allows only the spelling it names as the worktree's file system
+        // compares (Permits).
+        foreach (var relative in new[] { asked, resolved }.SelectMany(form => RefusingBeneathOf(_workingRoot, form)))
         {
-            // Beneath the worktree by any spelling its file system folds to it: the narrowing holds
-            // for each, and a pattern allows only the spelling it names as the platform compares.
-            if (BeneathOf(_workingRoot, form, Refusals) is not { } relative || Covers(relative))
+            if (Covers(relative))
             {
                 continue;
             }
@@ -773,8 +800,8 @@ public sealed partial class AgentPolicy
             }
 
             // A delete of what the step made itself passes, by every spelling of it: a path git does not track that the
-            // record of the step's start holds by none of them - which it holds in any case, so no spelling a file
-            // system folds to a path that was there makes it one the step made.
+            // record of the step's start holds by none of them - which it holds by its key, so no spelling a file
+            // system takes for a path that was there makes it one the step made.
             if (untracked is { } taken && _ground.StepStart is { } start)
             {
                 if (taken && !start.Holds(relative))
@@ -813,113 +840,12 @@ public sealed partial class AgentPolicy
         return new AgentPolicyAnswer.Denied(
             "the reporter's reads",
             AgentPolicySource.Builtin,
-            $"'{asked}' is outside what this agent may read: {root.Replace('\\', '/')}/**");
+            $"'{asked}' is outside what this agent may read: {PathContainment.Forward(root)}/**");
     }
 
-    /// <summary>
-    /// Whether the pattern's segment <paramref name="segment"/> may match <paramref name="name"/> for what each begins
-    /// with: a name beginning with a dot is matched only by a segment beginning with a dot itself - bash, zsh and sh never
-    /// match one by a star, a question mark or a bracket - but where <paramref name="dotNames"/> says the patterns match
-    /// dot-names too.
-    /// </summary>
-    private static bool DotNamed(string segment, string name, bool dotNames)
-        => dotNames || segment.StartsWith('.') || !name.StartsWith('.');
-
-    /// <summary>Whether <paramref name="word"/>'s last name is one a Windows may read as its device's, with any extension (<see cref="Runtime.ConfinedPaths.DeviceNames"/>).</summary>
+    /// <summary>Whether <paramref name="word"/>'s last name is one a Windows may read as its device's, with any extension (<see cref="Runtime.ConfinedPaths.DeviceStem"/>).</summary>
     private static bool IsDevice(string word)
-        => Runtime.ConfinedPaths.DeviceNames.Contains(
-            Path.GetFileName(word.TrimEnd(':', ' ', '.').Replace('\\', '/')).Split('.')[0].TrimEnd(' '),
-            StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// One segment of a shell pattern as the expression it matches a whole name by, in any case where
-    /// <paramref name="ignoreCase"/> says so: a bracket's members each the character it is, a range kept; one the shell
-    /// would not read as a bracket - a <c>]</c> right after its <c>[</c> or <c>[!</c> is a member, and one that does not
-    /// close or holds a reversed range is the characters it is - read as those characters.
-    /// </summary>
-    /// <remarks>
-    /// The expression a segment spells is a fact of its text: kept by the policy, so a segment - a name asked of each
-    /// reading it stands in, a pattern asked of each place it is held against - is compiled once, however often it is read.
-    /// </remarks>
-    private System.Text.RegularExpressions.Regex SegmentPattern(string segment, bool ignoreCase = true)
-        => _segments.TryGetValue((segment, ignoreCase), out var spelled) ? spelled : _segments[(segment, ignoreCase)] = Segmented(segment, ignoreCase);
-
-    /// <summary>The expression each segment spells, by its text and case (<see cref="SegmentPattern"/>): each compiled once.</summary>
-    private readonly Dictionary<(string Segment, bool IgnoreCase), System.Text.RegularExpressions.Regex> _segments = [];
-
-    /// <summary><see cref="SegmentPattern"/> asked of the segment's text itself.</summary>
-    private static System.Text.RegularExpressions.Regex Segmented(string segment, bool ignoreCase)
-    {
-        var expression = new System.Text.StringBuilder("^");
-
-        for (var at = 0; at < segment.Length; at++)
-        {
-            var character = segment[at];
-
-            if (character == '*')
-            {
-                expression.Append(".*");
-            }
-            else if (character == '?')
-            {
-                expression.Append('.');
-            }
-            else if (character == '[' && Bracket(segment, at) is var (closing, members) && closing > 0)
-            {
-                expression.Append(members);
-                at = closing;
-            }
-            else
-            {
-                expression.Append(System.Text.RegularExpressions.Regex.Escape(character.ToString()));
-            }
-        }
-
-        // Matched in time linear in the name, however its stars and classes nest (LinearRegex): no match is cut short.
-        return LinearRegex.Compile(expression.Append('$').ToString(), ignoreCase ? System.Text.RegularExpressions.RegexOptions.IgnoreCase : System.Text.RegularExpressions.RegexOptions.None);
-    }
-
-    /// <summary>
-    /// The bracket a pattern opens at <paramref name="at"/>, as the shell reads one: where it closes and the class it is,
-    /// each member escaped, a range kept where it runs forward - or -1 where it is no bracket, its '[' a character.
-    /// </summary>
-    private static (int Closing, string Members) Bracket(string segment, int at)
-    {
-        var negated = at + 1 < segment.Length && segment[at + 1] is '!' or '^';
-        var first = at + (negated ? 2 : 1);
-
-        // A ']' right after the opening is a member, never the close.
-        var closing = first < segment.Length ? segment.IndexOf(']', first + 1) : -1;
-
-        if (closing < 0)
-        {
-            return (-1, string.Empty);
-        }
-
-        var members = new System.Text.StringBuilder(negated ? "[^" : "[");
-
-        for (var member = first; member < closing; member++)
-        {
-            if (member + 2 < closing && segment[member + 1] == '-')
-            {
-                if (segment[member] > segment[member + 2])
-                {
-                    return (-1, string.Empty);
-                }
-
-                members.Append(Member(segment[member])).Append('-').Append(Member(segment[member + 2]));
-                member += 2;
-            }
-            else
-            {
-                members.Append(Member(segment[member]));
-            }
-        }
-
-        return (closing, members.Append(']').ToString());
-
-        static string Member(char character) => character is '\\' or ']' or '[' or '^' or '-' ? "\\" + character : character.ToString();
-    }
+        => Runtime.ConfinedPaths.DeviceStem(Path.GetFileName(SpeltPath.WindowsForward(word.TrimEnd(':', ' ', '.')))) is not null;
 
 
     /// <summary>One web request, decided: no web where the step has none, then the <c>Web</c> rules, then <c>webDomains</c> where <paramref name="domains"/>.</summary>
@@ -1042,7 +968,7 @@ public sealed partial class AgentPolicy
         {
             foreach (var kind in _unreachable)
             {
-                if (kind.Places.Any(place => InsideOrSameOf(place, form, Refusals)))
+                if (kind.Weighed.Holding(WholeOf(form)) is not null)
                 {
                     return new AgentPolicyAnswer.Denied(kind.Rule, AgentPolicySource.Builtin, $"'{form}' {kind.Is}: no file tool of an agent reads or writes one");
                 }
@@ -1060,23 +986,40 @@ public sealed partial class AgentPolicy
     /// <param name="Places">Its places, resolved.</param>
     /// <param name="Rule">The rule a refusal names.</param>
     /// <param name="Is">What a path inside one is, as a file tool's refusal says it.</param>
-    private sealed record Unreachable(IReadOnlyList<string> Places, string Rule, string Is);
+    private sealed record Unreachable(IReadOnlyList<string> Places, string Rule, string Is)
+    {
+        /// <summary>Its places, resolved: set by its making alone, so <see cref="Weighed"/>, made of them, is never another list's.</summary>
+        public IReadOnlyList<string> Places { get; } = Places;
+
+        /// <summary>
+        /// Its places, weighed as a check that refuses weighs a path (<see cref="RefusingPlaces"/>): in any letter case or
+        /// Unicode form, and by both names macOS gives what is on its data volume, at every depth.
+        /// </summary>
+        public RefusingPlaces Weighed { get; } = RefusingPlaces.Of(Places);
+    }
+
+    /// <summary>
+    /// The built-in rule every path is refused by while a place the user keeps credentials in, or a Claude Code directory,
+    /// is one no reader can tell: whichever it is, no path could be told to lie outside it.
+    /// </summary>
+    public const string UnplacedRule = "a place no reader can tell";
 
     /// <summary>
     /// One path decision, made on the path as asked and as resolved, each spelled whole: a
     /// restriction is tried on both, so no path reaches through a link past a rule that was written
     /// for where it lands - and on each place a spelling of it may reach, allowed only where every
     /// one of them is. A path this cannot read, or one blank, is undecided; and every path is refused where a place the user
-    /// keeps credentials in is one no reader can tell (<see cref="Isolation.HiddenPlace.Unplaced"/>), in its words.
+    /// keeps credentials in, or a Claude Code directory, is one no reader can tell (<see cref="Isolation.HiddenGround.Refusing"/>), in its words and its
+    /// remedy, by the rule <see cref="UnplacedRule"/>.
     /// </summary>
     /// <param name="path">The path as the tool asks it.</param>
     /// <param name="matchers">The patterns the decision matches a path by, which tell its readings apart (<see cref="ReadMatchers"/>, <see cref="WriteMatchers"/>).</param>
     /// <param name="decide">The decision of one spelling of the path, asked and resolved.</param>
-    private AgentPolicyAnswer Decide(string path, IReadOnlyList<(DssHarness.Core.Repository.GlobPattern Pattern, string Root, StringComparison Comparison)>? matchers, Func<string, string, AgentPolicyAnswer> decide)
+    private AgentPolicyAnswer Decide(string path, IReadOnlyList<Matcher>? matchers, Func<string, string, AgentPolicyAnswer> decide)
     {
         if (_unplaced is { } unplaced)
         {
-            return new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, unplaced);
+            return new AgentPolicyAnswer.Denied(UnplacedRule, AgentPolicySource.Builtin, unplaced.Said());
         }
 
         // What each path this decision asks resolves to, kept for the decision: one disk, read once a path.
@@ -1125,29 +1068,32 @@ public sealed partial class AgentPolicy
 
     /// <summary>
     /// Every place <paramref name="path"/> may reach, each spelled whole as the system would reach
-    /// it: a home expanded (<c>~</c>, <c>$HOME</c>, <c>$USERPROFILE</c>, <c>%USERPROFILE%</c>), made
-    /// absolute against <paramref name="directory"/> as <see cref="Plain"/> makes one. On Windows a
+    /// it: made absolute against <paramref name="directory"/> as <see cref="Plain"/> makes one - a
+    /// tilde or a home's variable at its start read as written, for no shell stands between to expand
+    /// one: a file tool's path that begins with a tilde is refused before the policy is asked
+    /// (<see cref="Runtime.ConfinedPaths"/>), and every other asker hands a whole path. On Windows a
     /// shell's spelling of a drive - <c>/c/x</c> as Git Bash spells <c>C:\x</c>, <c>/cygdrive/c/x</c>,
     /// <c>/mnt/c/x</c> - reaches the drive in the shell that spells it so and <c>\c\x</c> on the
     /// current drive in one that does not: both places are given, the drive's first, and a refusal
     /// holds where it holds for either. On Windows a segment spelled as a short name the system gave no
     /// long name - its path is not there when this reads it, and the place may be made after the path
     /// is read - is read as each name of a guarded place it could shorten as well
-    /// (<see cref="WindowsNames.Lengthened"/>).
+    /// (<see cref="WindowsNames.Lengthened"/>). The path is read as asked, never trimmed: a name may begin or end in white
+    /// space, which the system keeps - but a trailing space Windows reads away, as <see cref="Plain"/> reads it - so a path
+    /// trimmed would be decided as a place other than the one written.
     /// </summary>
     /// <param name="path">The path, as a file tool asks it.</param>
     /// <param name="directory">Where it is read from.</param>
     /// <param name="matchers">The patterns the decision asking matches a path by, each of which tells two readings apart (<see cref="Lengthenings"/>); null where none does.</param>
-    private IReadOnlyList<string> Spelled(string path, string directory, IReadOnlyList<(DssHarness.Core.Repository.GlobPattern Pattern, string Root, StringComparison Comparison)>? matchers = null)
+    private IReadOnlyList<string> Spelled(string path, string directory, IReadOnlyList<Matcher>? matchers = null)
     {
-        var text = HomeExpanded(path.Trim(), _platform.HomeDirectory);
-        IReadOnlyList<string> readings = OnWindows && DriveSpelled(text) is { } drive ? [drive, text] : [text];
+        IReadOnlyList<string> readings = OnWindows && DriveSpelled(path) is { } drive ? [drive, path] : [path];
 
         // A short name the system gave no long one - its path is not there yet - may be any guarded name it could shorten:
         // read one of each way its readings stand to the decisions (Lengthenings), never every one of them.
         return [.. readings.Select(reading => Plain(reading, directory))
             .SelectMany(whole => OnWindows ? Lengthenings(whole, matchers) : [whole])
-            .Distinct(StringComparer.OrdinalIgnoreCase)];
+            .Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>
@@ -1221,27 +1167,15 @@ public sealed partial class AgentPolicy
     /// stops on (<see cref="ResolvedOnce"/>), for a file system may refuse to resolve a name whose kind it reads fine -
     /// a refusal is the caller's to see, as the walk's own would be.
     /// </summary>
-    private bool ResolvesToItself(string path)    {
-        if (!Path.IsPathRooted(path) || path.EndsWith(Path.DirectorySeparatorChar) || path.EndsWith(Path.AltDirectorySeparatorChar))
+    private bool ResolvesToItself(string path)
+    {
+        if (NamesFromRoot(path) is not { } names)
         {
             return false;
         }
 
-        // Read from its root as this system reads it (PlatformPaths.Root); one its text cannot place is read no further.
-        if (PlatformPaths.Root(path) is not { } root)
+        foreach (var (at, end) in names)
         {
-            return false;
-        }
-
-        for (var at = root.Length; at < path.Length;)
-        {
-            var end = path.IndexOfAny(['/', '\\'], at);
-
-            if (end < 0)
-            {
-                end = path.Length;
-            }
-
             if (end == at)
             {
                 return false;
@@ -1257,18 +1191,49 @@ public sealed partial class AgentPolicy
                     // itself where the name is the path's last.
                     return ResolvedOnce(Boundary(path, end + 1)) == Boundary(path, end + 1);
             }
-
-            at = end + 1;
         }
 
         // Every directory along it is on the disk and none a link: the walk that follows them reads the path it is given.
         return true;
     }
 
+    /// <summary>
+    /// Where each name of <paramref name="path"/> starts and ends, in order, read from its root as this system reads it
+    /// (<see cref="PlatformPaths.Root"/>), parted by this system's separators (<see cref="PathContainment.Separators"/>) - an
+    /// empty name where two stand together: the one reading of a whole path's names that <see cref="SpelledWhole"/> and
+    /// <see cref="ResolvesToItself"/> each judge. Null where its names are not read so: a path not rooted, one that ends in a
+    /// separator, and one from a root its text cannot place, which is read no further.
+    /// </summary>
+    private static IEnumerable<(int Start, int End)>? NamesFromRoot(string path)
+    {
+        if (!Path.IsPathRooted(path) || PathContainment.IsSeparator(path[^1]) || PlatformPaths.Root(path) is not { } root)
+        {
+            return null;
+        }
+
+        return Names(path, root.Length);
+
+        static IEnumerable<(int Start, int End)> Names(string path, int from)
+        {
+            for (var at = from; at < path.Length;)
+            {
+                var end = path.IndexOfAny(PathContainment.Separators, at);
+
+                if (end < 0)
+                {
+                    end = path.Length;
+                }
+
+                yield return (at, end);
+                at = end + 1;
+            }
+        }
+    }
+
     /// <summary><paramref name="path"/> to its first separator past <paramref name="from"/> - the whole of it where the separator does not stand: the first name past a missing directory, as the walk that follows links stops at it.</summary>
     private static string Boundary(string path, int from)
     {
-        var end = from >= path.Length ? path.Length : path.IndexOfAny(['/', '\\'], from);
+        var end = from >= path.Length ? path.Length : path.IndexOfAny(PathContainment.Separators, from);
 
         return path[..(end < 0 ? path.Length : end)];
     }
@@ -1356,89 +1321,17 @@ public sealed partial class AgentPolicy
     /// <summary>Whether the platform is Windows, whose paths take a device prefix and a shell's spelling of a drive.</summary>
     private bool OnWindows => _platform.Current is PlatformId.Windows;
 
-    /// <summary>Whether <paramref name="character"/> separates a path on Windows, either way it is written.</summary>
-    private static bool IsSeparator(char character) => character is '\\' or '/';
-
-    /// <summary>
-    /// A tilde's prefix the shell expands, before a separator or the path's end: <c>~+</c>, <c>~-</c>, the directory
-    /// stack's <c>~N</c>, <c>~+N</c> and <c>~-N</c>, or <c>~name</c> - the separator after the name, where one stands,
-    /// matched too, so what follows the prefix is read from the name's end.
-    /// </summary>
-    private static readonly System.Text.RegularExpressions.Regex TildeName = LinearRegex.Compile(@"^~(?<name>[+-]?[0-9]+|[+-]|[A-Za-z0-9._][A-Za-z0-9._-]*)(?:$|[/\\])");
-
-    /// <summary>
-    /// <paramref name="path"/> with a home at its start expanded to <paramref name="home"/>: <c>~</c>, <c>$HOME</c>,
-    /// <c>${HOME}</c>, <c>$env:HOME</c>, <c>$USERPROFILE</c>, <c>${USERPROFILE}</c>, <c>$env:USERPROFILE</c> and
-    /// <c>%USERPROFILE%</c> - and the shell's other tildes: <c>~+</c> where it stands, <c>~name</c> that user's home beside
-    /// <paramref name="home"/>. The one reading of a home a path names: a file tool's, and a word of every line the tool
-    /// reads as a command (a set-up's).
-    /// </summary>
-    /// <param name="path">The path, as a file tool asks it or a word of a command spells it.</param>
-    /// <param name="home">The user's home.</param>
-    /// <param name="tildeExpands">
-    /// Whether the shell expands a tilde at the path's start (<see cref="NamedPath.TildeExpands"/>): where it does not - a
-    /// value a program reads out of its word (<c>git log @~1</c>), a quoted word - its tilde of a variable, <c>~+</c>,
-    /// <c>~-</c> or the stack's, is the text it spells, read where the path is; a home is read as one still, as a program
-    /// that reads one itself reads it.
-    /// </param>
-    /// <exception cref="NotSupportedException">
-    /// It begins with <c>~-</c>, where the shell stood before, or with the directory stack's <c>~N</c>, <c>~+N</c> or
-    /// <c>~-N</c>, which this does not know, and the shell expands it.
-    /// </exception>
-    internal static string HomeExpanded(string path, string home, bool tildeExpands = true)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-        ArgumentNullException.ThrowIfNull(home);
-
-        if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith(@"~\", StringComparison.Ordinal))
-        {
-            return home + path[1..];
-        }
-
-        if (!tildeExpands && CommandAnalysis.VariableTilde(path, quoted: null) > 0)
-        {
-            return path;
-        }
-
-        // bash's ~+ is where the shell stands, the path after it read there - and every value the string gives PWD, read
-        // beside it (CommandAnalysis.Substituted); its ~- is where the shell stood before, and ~N, ~+N and ~-N a directory of
-        // the stack pushd keeps, which this does not know; and ~name is that user's home, read beside the user's own, where
-        // homes stand together.
-        if (TildeName.Match(path) is { Success: true } tilde)
-        {
-            var named = tilde.Groups["name"];
-            var name = named.Value;
-            var rest = path[(named.Index + named.Length)..];
-
-            return name switch
-            {
-                "+" => rest.Length > 0 ? rest[1..] : ".",
-                "-" => throw new NotSupportedException($"'{path}' names where the shell stood before this command, which this does not know"),
-                _ when name.TrimStart('+', '-') is { Length: > 0 } stack && stack.All(char.IsAsciiDigit)
-                    => throw new NotSupportedException($"'{path}' names a directory of the stack pushd keeps, which this does not know"),
-                _ when Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(home)) is { } homes => Path.Join(homes, name) + rest,
-                _ => path,
-            };
-        }
-
-        foreach (var named in new[] { "${HOME}", "$HOME", "$env:HOME", "${USERPROFILE}", "$USERPROFILE", "$env:USERPROFILE", "%USERPROFILE%" })
-        {
-            if (path.StartsWith(named, StringComparison.OrdinalIgnoreCase)
-                && (path.Length == named.Length || path[named.Length] is '/' or '\\'))
-            {
-                return home + path[named.Length..];
-            }
-        }
-
-        return path;
-    }
-
     /// <summary>The rule a call is denied by where it cannot be decided: by this policy, or by the engine whose deciding of it failed.</summary>
     public const string UndecidedRule = "undecided";
 
-    /// <summary>Whether <paramref name="exception"/> is one a decision this cannot make throws: the path or the command is one it cannot read, or the file system would not answer.</summary>
+    /// <summary>
+    /// Whether <paramref name="exception"/> is one a decision this cannot make throws: the path or the command is one it
+    /// cannot read, the file system would not answer, or where a path leads cannot be told past a place
+    /// (<see cref="UntoldPathException"/>), named, for it is no file failure - each denied, never allowed, the place in why.
+    /// </summary>
     private static bool Undecidable(Exception exception)
-        => exception is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException;
+        => KnownCauses.FileFailureOrUntoldPlace(exception)
+            || exception is ArgumentException or NotSupportedException or System.Security.SecurityException;
 
     /// <summary>
     /// The answer where this tool cannot decide: denied, never allowed, for nothing runs while the
@@ -1465,7 +1358,7 @@ public sealed partial class AgentPolicy
             {
                 foreach (var form in new[] { asked, resolved })
                 {
-                    if (BeneathOf(root, form, Refusals) is { } relative && rule.Matches(relative, Refusals))
+                    if (RefusingBeneathOf(root, form).Any(rule.Refuses))
                     {
                         return DeniedBy(declared, form);
                     }
@@ -1489,6 +1382,27 @@ public sealed partial class AgentPolicy
 
     /// <summary>The path made absolute as the runtime makes it - on Windows each short name along it given as its long name, as far as it exists - its trailing separator gone.</summary>
     private static string Whole(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    /// <summary>
+    /// A place of the Windows machine's user as it resolves; as it is spelt where a link on its way cannot be followed, or a
+    /// directory there not passed: what no path can be followed to is refused by its own name, and no agent for it.
+    /// </summary>
+    private string ResolvedOrSpelt(string place)
+    {
+        var whole = Whole(place);
+
+        try
+        {
+            return Resolved(whole);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return AsSpelt(whole, ex);
+        }
+    }
+
+    /// <summary>The place as it is spelt, for one whose way could not be followed (<paramref name="unfollowed"/>): the one receiver of that, which keeps no agent from starting.</summary>
+    private static string AsSpelt(string place, Exception unfollowed) => place;
 
     /// <summary>
     /// Every directory of the ground, resolved once and spelled as every path asked is, its duplicates by spelling gone: two

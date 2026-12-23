@@ -1,8 +1,12 @@
+using DssHarness.Core.Platform;
+using DssHarness.Core.Waiting;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
 /// Whether a refusal of a file is another open's hold on it - a cause that passes once that open lets go, so the act it
-/// refused is tried again for as long as the hold lasts - rather than anything a retry would meet again.
+/// refused is tried again for as long as the hold lasts (<see cref="OnceFree"/>) - rather than anything a retry would meet
+/// again.
 /// </summary>
 /// <remarks>
 /// The one owner of the question: on Windows a sharing or a lock violation, the system refusing an open, a read or a
@@ -12,6 +16,49 @@ namespace DssHarness.Core.FileSystem;
 /// </remarks>
 public static class FileHolds
 {
+    /// <summary>How long a hold is first waited on, then twice as long each time (<see cref="OnceFree"/>, <see cref="Retrying.Doubled"/>).</summary>
+    internal static readonly TimeSpan FirstWait = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>The stop of the work of this flow of execution, as its command or its session set it (<see cref="StoppedBy"/>); none where nothing did.</summary>
+    private static readonly AsyncLocal<CancellationToken> WorkStop = new();
+
+    /// <summary>
+    /// Makes <paramref name="stop"/> the stop of every wait for a program that holds a file that the work of this flow of
+    /// execution, and every flow it starts, makes with no stop of its own (<see cref="StopOf"/>), until the answer is
+    /// disposed: the one owner of that stop. Every command's body runs under its command's token - one past a point of no
+    /// return under the hard stop alone, as the command line chose (<see cref="Execution.CommandInterrupts.WorkStopOf"/>) -
+    /// (<see cref="Application.CommandSession.RunAsync"/>), and a run's session under the stop that abandons it - its
+    /// terminal's cut-off (<see cref="Orchestration.Flow.FlowTerminal.RunAsync"/>) - never the one that asks it to end, so a
+    /// stopped session still writes what it ends with, a holder waited for until the session is abandoned. The one exception
+    /// is a put its caller hands no stop, which stands whatever stop came - a record of what already happened, put as it is
+    /// (<see cref="IFileSystem.WriteAtomic"/>) - and a wait whose caller chose the same (<see cref="GivenNone.Stands"/>):
+    /// neither is given this stop in its place.
+    /// </summary>
+    /// <param name="stop">The stop of the work: the command's, the session's cut-off.</param>
+    /// <returns>Puts back the stop before it, as it is disposed.</returns>
+    internal static IDisposable StoppedBy(CancellationToken stop)
+    {
+        var outer = WorkStop.Value;
+        WorkStop.Value = stop;
+        return new StopPutBack(outer);
+    }
+
+    /// <summary>
+    /// The stop of a wait for a holder: <paramref name="given"/> where it can stop - a section entered with a stop of its
+    /// own - and else the stop of the work it is made for (<see cref="StoppedBy"/>).
+    /// </summary>
+    /// <param name="given">The stop its caller gave.</param>
+    internal static CancellationToken StopOf(CancellationToken given) => given.CanBeCanceled ? given : WorkStop.Value;
+
+    /// <summary>
+    /// The stop of a wait for a holder, as its caller chose for one given none (<paramref name="givenNone"/>): the work's
+    /// (<see cref="StopOf"/>), or none at all where the wait stands whatever stop came.
+    /// </summary>
+    /// <param name="given">The stop its caller gave.</param>
+    /// <param name="givenNone">What a wait given no stop waits until.</param>
+    private static CancellationToken StopFor(CancellationToken given, GivenNone givenNone)
+        => givenNone == GivenNone.Stands ? given : StopOf(given);
+
     /// <summary>Whether <paramref name="refusal"/> says another open holds the file, and nothing else.</summary>
     /// <param name="refusal">What the act on the file raised.</param>
     public static bool HeldElsewhere(IOException refusal)
@@ -20,4 +67,135 @@ public static class FileHolds
 
         return OperatingSystem.IsWindows() ? WindowsHolds.HeldBy(refusal) : UnixFiles.WouldBlock(refusal.HResult);
     }
+
+    /// <summary>
+    /// Whether <paramref name="refusal"/>, raised making a file only where nothing stands (<see cref="IFileSystem.CreateNew"/>),
+    /// says something stands there already, and nothing else: on Windows ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS, elsewhere
+    /// EEXIST, which .NET raises with the system's own error number. Read by the number alone, of any failure a file call
+    /// raised (<see cref="Results.KnownCauses.FileFailure"/>), never by one of its types: a denial or the system's abort
+    /// carries no such number, so it is nothing standing, and no failure of the create goes by unasked.
+    /// </summary>
+    /// <param name="refusal">What the create raised.</param>
+    public static bool MadeAlready(Exception refusal)
+    {
+        ArgumentNullException.ThrowIfNull(refusal);
+
+        return OperatingSystem.IsWindows() ? WindowsHolds.Exists(refusal) : UnixFiles.Exists(refusal.HResult);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="failure"/> is a write there was no room for - the disk full, or this user's share of it: what
+    /// the write raised, or what says that failure in words of its own, read through the failure it carries. A denial, a
+    /// read-only file system, any other failure is no want of room. What frees room asks it of a write it can go on without.
+    /// </summary>
+    /// <param name="failure">What was met.</param>
+    public static bool NoRoom(Exception failure)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+
+        for (var met = failure; met is not null; met = met.InnerException)
+        {
+            if (met is IOException refusal && (OperatingSystem.IsWindows() ? WindowsHolds.NoRoom(refusal) : refusal.HResult == UnixErrors.NoRoom || refusal.HResult == UnixErrors.QuotaExceeded))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Why a read that <paramref name="failure"/> failed waits for a holder: what it raised, where it says another open holds
+    /// the file and nothing else (<see cref="HeldElsewhere"/>); null for every other failure, and for none. The one reading of
+    /// which failed read a door waits on, for a record's read and a value's alike.
+    /// </summary>
+    /// <param name="failure">What the read raised; null where it raised nothing.</param>
+    internal static string? HeldWhy(Exception? failure)
+        => failure is IOException refusal && HeldElsewhere(refusal) ? refusal.Message.TrimEnd('.') : null;
+
+    /// <summary>
+    /// What <paramref name="attempt"/> comes to, made again for as long as it says another open holds the file it acts on
+    /// (<see cref="Held"/>), each wait told: as a file written whole waits to be put over one that is held, and for the same
+    /// reason - what a record's writer reads and writes of it would otherwise be lost to whoever looks at the file. Blocking,
+    /// as that is: a record is written before the step that wrote it goes on.
+    /// </summary>
+    /// <typeparam name="T">What the act comes to.</typeparam>
+    /// <param name="subject">What is waited for, as a line says it after "waits for".</param>
+    /// <param name="attempt">The act: done, held, or raising any other refusal, which is raised as it came.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">
+    /// The stop of the work the act is made for - the session's, the command's: it ends a wait for a holder that never lets
+    /// go, raised as a stop that says what it left undone and the holder it waited on
+    /// (<see cref="Results.StoppedLeavingException.LeftUndone"/>); the first try is made whatever it says. None is read as
+    /// <paramref name="givenNone"/> says.
+    /// </param>
+    /// <param name="givenNone">
+    /// What a wait given no stop waits until: the stop of the work it is made for, else - for a record of what happened,
+    /// which no stop may lose - the holder's letting go, whatever stop came.
+    /// </param>
+    internal static T OnceFree<T>(string subject, Func<RetryTry<T>> attempt, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+        where T : class
+    {
+        var stop = StopFor(cancellationToken, givenNone);
+        var end = OnceFreeAsync(subject, attempt, told, FirstWait, clock, stop, givenNone).GetAwaiter().GetResult();
+
+        // A stop that ends the wait says what it left undone, and the holder it waited on, as a put's wait does: every caller
+        // carries it on, and whoever says the stop says the holder (Results.StoppedLeavingException.Said).
+        if (end.Kind == RetryEndKind.Cancelled)
+        {
+            throw Results.StoppedLeavingException.LeftUndone($"the wait for {subject} was stopped, so it was not done: {end.Failure ?? "another program holding it"}", stop);
+        }
+
+        return end.Value ?? throw new InvalidOperationException($"the wait for {subject} ended {end.Kind} with nothing come of it");
+    }
+
+    /// <summary>
+    /// <see cref="OnceFree"/> for an act whose other ends are its caller's to answer: made again for as long as another open
+    /// holds the file (<see cref="Held"/>), first after <paramref name="firstWait"/>, and ended where its stop - the one
+    /// given, else the work's (<see cref="StopOf"/>) where the caller did not choose that it stands (<see cref="GivenNone"/>) -
+    /// comes as it waits, or as the act says: done, or a failure of its own,
+    /// made again only while it is new (<see cref="RetryTry{T}.Failed"/>). The end is the caller's to answer - a stop among
+    /// them, which a clean-up says as it says a failure, and a read raises.
+    /// </summary>
+    /// <typeparam name="T">What the act comes to.</typeparam>
+    /// <param name="subject">What is waited for, as a line says it after "waits for".</param>
+    /// <param name="attempt">The act: done, held, failed, or raising what is raised as it came.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="firstWait">The caller's first wait for a holder.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the wait; none as <paramref name="givenNone"/> says. The first try is made whatever it says.</param>
+    /// <param name="givenNone">What a wait given no stop waits until: the stop of the work it is made for, else the holder's letting go, whatever stop came.</param>
+    internal static Task<RetryEnd<T>> OnceFreeAsync<T>(string subject, Func<RetryTry<T>> attempt, Action<WaitTold> told, TimeSpan firstWait, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+
+        return Retrying.RunAsync<T>((_, _) => Task.FromResult(attempt()), new RetryWatch(subject, told, firstWait, Bound: null, clock), StopFor(cancellationToken, givenNone));
+    }
+
+    /// <summary>A try another open's hold refused, as <paramref name="why"/> says it: made again once it lets go (<see cref="OnceFree"/>).</summary>
+    /// <typeparam name="T">What the act would have come to.</typeparam>
+    /// <param name="why">The refusal's own words.</param>
+    /// <param name="after">How long to wait before the next try; null for twice the wait before (<see cref="RetryTry{T}.Passing"/>).</param>
+    internal static RetryTry<T> Held<T>(string why, TimeSpan? after = null) => new RetryTry<T>.Passing($"another program holds it ({why.TrimEnd('.')})", after);
+
+    /// <summary>Puts <paramref name="outer"/> back as the stop of the work, as it is disposed.</summary>
+    private sealed class StopPutBack(CancellationToken outer) : IDisposable
+    {
+        public void Dispose() => WorkStop.Value = outer;
+    }
+}
+
+/// <summary>
+/// What a wait for another open's hold on a file, given no stop of its own, waits until (<see cref="FileHolds.OnceFree"/>):
+/// the caller's explicit choice, where none means two things - the work's stop for a wait like any other, and no stop for a
+/// record of what happened, as a put given none stands (<see cref="IFileSystem.WriteAtomic"/>).
+/// </summary>
+public enum GivenNone
+{
+    /// <summary>The stop of the work it is made for (<see cref="FileHolds.StopOf"/>): its command's, its session's cut-off.</summary>
+    TheWorksStop,
+
+    /// <summary>The holder's letting go, whatever stop came: the wait of a record of what happened, which no stop may lose.</summary>
+    Stands,
 }

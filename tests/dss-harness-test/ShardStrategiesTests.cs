@@ -52,6 +52,9 @@ public sealed class ShardStrategiesTests : IDisposable
     [InlineData("npx|jest", "-t", "jest")]
     [InlineData("npm.cmd|test|--|--ci", "-t", "jest")]
     [InlineData("pnpm|exec|vitest|run", "-t", "vitest")]
+    [InlineData("pnpm|t", "-t", "jest")]
+    [InlineData("pnpm|tst", "-t", "jest")]
+    [InlineData("pnpm|run-script|test", "-t", "jest")]
     [InlineData("yarn|vitest|run", "-t", "vitest")]
     [InlineData("npm|run|unit", "-t", "vitest")]
     [InlineData("npx|playwright|test", "-g", "Playwright")]
@@ -94,7 +97,9 @@ public sealed class ShardStrategiesTests : IDisposable
     [InlineData("php|vendor/bin/phpunit.bat|--filter", "--filter", "PHPUnit")]
     [InlineData("php|app/tests", null, null)]
     [InlineData("python|-m|unittest|app", "-k", "unittest")]
-    [InlineData("py|-m|unittest", null, null)]
+    [InlineData("py|-m|unittest", null, "unittest")]
+    [InlineData("py|-V:PythonCore/3.12|-m|pytest|tests", "-k", "pytest")]
+    [InlineData("pyw|-m|unittest", null, null)]
     public void Each_way_of_starting_a_runner_is_served_by_its_strategy_alone(string command, string? filter, string? runner)
     {
         _temp.WriteFile("package.json", """{ "scripts": { "test": "jest", "unit": "vitest run", "build": "tsc && vitest run" } }""");

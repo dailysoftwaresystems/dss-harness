@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Testing;
 
@@ -206,7 +207,7 @@ internal static class TestingPlatformConfiguration
         var key = name.Replace("__", ":", StringComparison.Ordinal);
         var section = OptionsSection + ":";
 
-        return key.StartsWith(section, StringComparison.OrdinalIgnoreCase)
+        return key.StartsWith(section, EnvironmentVariables.ConfiguredComparison)
             ? new Entry(OptionsSection, key[section.Length..].Split(':')[0], value is null || !(bool.TryParse(value, out var on) && !on), value)
             : null;
     }

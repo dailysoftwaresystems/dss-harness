@@ -100,10 +100,9 @@ public sealed class AffectedMatchTests
 
     /// <summary>
     /// A .NET class is the unit of its namespace's name and a dot, then its own after the names of the types around it, each
-    /// after a <c>+</c>; one of no namespace is its name alone; and one of a generic type is held by none, for the runner
-    /// prints its arguments and the graph does not. A class the listing also holds run with arguments - an NUnit fixture given
-    /// them - is held by none, whether as its name alone or with them: how NUnit names each instance is not read here, so
-    /// which units run the test is not told.
+    /// after a <c>+</c>; one of no namespace is its name alone. One the listing holds run with arguments - a generic class,
+    /// by the types it is given, an NUnit fixture, by its values - is every unit of it, whatever they hold, as NUnit prints
+    /// each and as reflection does; a class of another name, or of another count of types, is none.
     /// </summary>
     [Fact]
     public void ADotnetClass_IsTheUnitOfTheNameItsRunnerPrints()
@@ -116,38 +115,148 @@ public sealed class AffectedMatchTests
             Assert.Equal(["Alpha.Outer"], Held(strategy, listing, test with { Scope = "Alpha", Types = ["Outer"] }));
             Assert.Equal(["Alpha.Outer+Inner"], Held(strategy, listing, test with { Scope = "Alpha", Types = ["Outer", "Inner"] }));
             Assert.Equal(["Global"], Held(strategy, listing, test with { Types = ["Global"] }));
-            Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha", Types = ["Based`1"] }));
-            Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha", Types = ["Based<T>"] }));
+            Assert.Equal(["Alpha.Based`1"], Held(strategy, listing, test with { Scope = "Alpha", Types = ["Based`1"] }));
+            Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha", Types = ["Based`2"] }));
             Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha" }));
 
             var fixture = test with { Scope = "Ns", Types = ["Cart"] };
             var given = new TestListing([new TestUnit("Ns.Cart", []), new TestUnit("Ns.Cart(\"eu\")", []), new TestUnit("Ns.Carts(1)", [])]);
 
-            Assert.Empty(Held(strategy, given, fixture));
-            Assert.Equal(["Ns.Cart"], Held(strategy, new TestListing([new TestUnit("Ns.Cart", []), new TestUnit("Ns.Carts(1)", [])]), fixture));
+            Assert.Equal(["Ns.Cart", "Ns.Cart(\"eu\")"], Held(strategy, given, fixture));
+
+            string[] generic =
+            [
+                "Ns.Cart<Int32>", "Ns.Cart<List<Int32>>(\"a<b, c.d+e\")", "Ns.Cart`1[[System.Int32, System.Private.CoreLib]]", "Ns.Cart<Int32,String>",
+                "Ns.Cart<Int32[,]>", "Ns.Cart<Dictionary<Int32,String>,Int32>(1,2)", "Ns.Outer<Int32>+Cart<String>(null)", "Ns.Outer<Int32>+Line",
+            ];
+            var made = new TestListing([.. generic.Select(name => new TestUnit(name, []))]);
+
+            Assert.Empty(Held(strategy, made, fixture));
+            Assert.Equal(["Ns.Cart<Int32>", "Ns.Cart<Int32[,]>", "Ns.Cart<List<Int32>>(\"a<b, c.d+e\")", "Ns.Cart`1[[System.Int32, System.Private.CoreLib]]"], Held(strategy, made, fixture with { Types = ["Cart`1"] }));
+            Assert.Equal(["Ns.Cart<Dictionary<Int32,String>,Int32>(1,2)", "Ns.Cart<Int32,String>"], Held(strategy, made, fixture with { Types = ["Cart`2"] }));
+            Assert.Equal(["Ns.Outer<Int32>+Cart<String>(null)"], Held(strategy, made, fixture with { Types = ["Outer`1", "Cart`1"] }));
+            Assert.Equal(["Ns.Outer<Int32>+Line"], Held(strategy, made, fixture with { Types = ["Outer`1", "Line"] }));
         }
     }
 
     /// <summary>
-    /// ctest's entries run programs, and nothing says which entry runs which test: a program the changes reach leaves its
-    /// leg whole, and so does each test they reach, whatever its name.
+    /// A fixture NUnit runs under a name its source gives it is listed by that name in the class's place, so it is held by no
+    /// class: a change that reaches an NUnit test of its namespace runs it beside what it chose, and a case whose own name
+    /// holds a dot where it reaches its class; never a unit of a class the graph knows, of another namespace, or for a test
+    /// of a framework that lists a class by its own name alone.
     /// </summary>
     [Fact]
-    public void ACtestLeg_RunsWhole_ForAProgramOrATestTheChangesReach()
+    public void AnNUnitFixtureOfANameOfItsOwn_MayHoldATestOfItsNamespace()
+    {
+        var names = new[] { "Ns.Cart(\"eu\")", "Ns.the 1.5 rounds", "Ns.Cart.1", "Ns.Order", "Ns.Order.2", "Other.the last" };
+        var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))]);
+        var cart = Test("T/Cart.cs", [CodeTestFrameworks.NUnit]) with { Scope = "Ns", Types = ["Cart"] };
+        var order = cart with { Types = ["Order"] };
+
+        foreach (var strategy in new ITestShardStrategy[] { new VstestShards(), new TestingPlatformShards(), new XunitShards() })
+        {
+            IReadOnlyList<string> MayHold(AffectedTest reached) => [.. strategy.MayHold(listing, new UntoldAsk([reached], [], [cart, order])).Select(one => one.Unit.Name)];
+
+            Assert.Equal(["Ns.the 1.5 rounds", "Ns.Cart.1"], MayHold(cart));
+            Assert.Equal(["Ns.the 1.5 rounds", "Ns.Order.2"], MayHold(order));
+            Assert.Empty(MayHold(cart with { Frameworks = [CodeTestFrameworks.XUnit] }));
+            Assert.Empty(MayHold(cart with { Frameworks = [CodeTestFrameworks.MSTest] }));
+        }
+    }
+
+    /// <summary>
+    /// A test named whole that no unit is of is in none a strategy lists by names the graph says whole - a file, a class, a
+    /// node id - so nothing runs for it; one whose class or name code makes may be in each unit no known test is in.
+    /// </summary>
+    [Fact]
+    public void ATestNamedWholeThatIsNotListed_RunsNothing_AndOneCodeNamesRunsTheUnitsNoKnownTestIsIn()
+    {
+        var files = new TestListing([new TestUnit("a.test.js", []) { Source = "a.test.js" }]) { StartsIn = string.Empty };
+        var gone = Test("gone.test.js", [CodeTestFrameworks.Jest]);
+
+        Assert.Empty(new JestShards().MayHold(files, new UntoldAsk([gone], [gone], [])));
+
+        var ids = new TestListing([.. new[] { "t.py::test_a", "t.py::Made::test_x" }.Select(name => new TestUnit(name, []) { Source = "t.py" })]) { StartsIn = string.Empty };
+        var known = Test("t.py", [CodeTestFrameworks.Pytest]) with { Name = "test_a" };
+        var made = known with { Name = "test_x", Types = ["Inner"], Groups = [null] };
+        var pytest = new PytestShards();
+
+        Assert.Empty(pytest.MayHold(ids, new UntoldAsk([known], [known with { Name = "test_gone" }], [])));
+        Assert.Equal(["t.py::Made::test_x"], pytest.MayHold(ids, new UntoldAsk([made], [made], [known])).Select(one => one.Unit.Name));
+        Assert.Equal(["t.py::Made::test_x"], pytest.MayHold(ids, new UntoldAsk([known], [], [], Collects: true)).Select(one => one.Unit.Name));
+
+        var dotted = new TestListing([.. new[] { "t.Cases.test_a", "t.make.<locals>.Made.test_x" }.Select(name => new TestUnit(name, []))]) { StartsIn = string.Empty };
+        var held = known with { Types = ["Cases"], Frameworks = [CodeTestFrameworks.Unittest] };
+        var unittest = new UnittestShards();
+
+        Assert.Empty(unittest.MayHold(dotted, new UntoldAsk([held], [held with { Name = "test_gone" }], [])));
+        Assert.Equal(["t.make.<locals>.Made.test_x"], unittest.MayHold(dotted, new UntoldAsk([made], [made], [held])).Select(one => one.Unit.Name));
+
+        var classes = new TestListing([.. new[] { "Shop\\CartTest", "Shop\\MadeTest" }.Select(name => new TestUnit(name, []))]);
+        var php = Test("CartTest.php", [CodeTestFrameworks.PhpUnit]) with { Types = ["CartTest"] };
+        var phpunit = new PhpUnitShards();
+
+        Assert.Empty(phpunit.MayHold(classes, new UntoldAsk([php], [php with { Types = ["GoneTest"] }], [])));
+        Assert.Equal(["Shop\\MadeTest"], phpunit.MayHold(classes, new UntoldAsk([php], [php with { Types = [] }], [])).Select(one => one.Unit.Name));
+    }
+
+    /// <summary>Asking which units may hold a test none is told to hold is linear in the units, their names and the tests the graph knows.</summary>
+    /// <param name="kind">The strategy, and what grows.</param>
+    [Theory]
+    [InlineData("jasmine")]
+    [InlineData("nunit")]
+    [InlineData("nunit, one name")]
+    [InlineData("files")]
+    public void AskingWhichUnitsMayHoldATest_IsLinear(string kind)
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var many = Many("jasmine", size);
+                var titled = Test("a.js", []) with { Name = null };
+                var nunit = Test("Cart.cs", [CodeTestFrameworks.NUnit]) with { Scope = "Ns", Types = ["Cart"] };
+                var numbers = Enumerable.Range(0, size);
+                var (strategy, listing, ask, expected) = kind switch
+                {
+                    "jasmine" => (many.Strategy, many.Listing, new UntoldAsk([titled], [titled], [.. many.Tests.Skip(1)]), 1),
+                    "nunit" => (
+                        (ITestShardStrategy)new VstestShards(),
+                        new TestListing([.. numbers.Select(at => new TestUnit($"Ns.named {Suite(at)}", []))]),
+                        new UntoldAsk([nunit], [], [.. numbers.Select(at => nunit with { Types = [Suite(at)] })]),
+                        size),
+                    "nunit, one name" => (
+                        (ITestShardStrategy)new VstestShards(),
+                        new TestListing([new TestUnit($"Ns{string.Concat(Enumerable.Repeat(".ab", size))}", [])]),
+                        new UntoldAsk([nunit], [], []),
+                        1),
+                    _ => ((ITestShardStrategy)new ConfiguredShardStrategy(), new TestListing([.. numbers.Select(at => new TestUnit(Suite(at), []))]), new UntoldAsk([titled], [], []), size),
+                };
+
+                return () => Assert.Equal(expected, strategy.MayHold(listing, ask).Count());
+            },
+            100,
+            kind);
+    }
+
+    /// <summary>
+    /// ctest's entries run programs, and nothing says which test an entry whose program no strategy lists runs, whatever its
+    /// name: none is chosen for a test the changes reach, which is said, and the leg is not run whole for it.
+    /// </summary>
+    [Fact]
+    public void ACtestLeg_ChoosesNoEntryWhoseProgramNoStrategyLists_AndSaysTheTest()
     {
         var strategy = new CtestShards();
         var listing = new TestListing([new TestUnit("Math.Adds", []), new TestUnit("size", [])]);
-        var program = new AffectedProgram("cpp:tests/size_main.cpp:main()", []);
         var test = Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["Math"], Name = "Adds" };
 
-        var programs = AffectedTests.Units("unit", new AffectedAsk("item-1", "size", [], AffectedAnswer.None with { Programs = [program] }), strategy, listing);
-        var tests = AffectedTests.Units("unit", new AffectedAsk("item-1", "size", [], AffectedAnswer.None with { Tests = [new AffectedReach(test, [], [])] }), strategy, listing);
+        var chose = AffectedTests.Units("unit", new AffectedAsk("item-1", "size", [], AffectedAnswer.None with { ProgramsAsked = true, Tests = [new AffectedReach(test, [], [])] }), strategy, listing);
 
-        Assert.Equal(
-            (true, $"program: the changes reach the program 'cpp:tests/size_main.cpp:main()', and nothing says which unit {strategy.Runner} listed runs it"),
-            (programs.Whole, programs.WholeBecause));
-        Assert.Equal((true, $"match at 'units.cpp': no unit {strategy.Runner} listed holds the test 'test'"), (tests.Whole, tests.WholeBecause));
-        Assert.Empty(tests.Elsewhere);
+        Assert.False(chose.Whole);
+        Assert.Empty(chose.Units);
+        Assert.Contains(
+            (AffectedDoubtKinds.Match, "units.cpp", $"no unit {strategy.Runner} listed holds the test 'test'"),
+            chose.Doubts.Select(doubt => (doubt.Kind, doubt.Path, doubt.Why)));
+        Assert.Empty(chose.Elsewhere);
     }
 
     /// <summary>
@@ -238,24 +347,6 @@ public sealed class AffectedMatchTests
         var steps = DssHarness.Core.Work.Counted(() => found = [.. ListingIndex.Keyed(listing, "first", unit => [unit.Name[..1]], "a").Select(unit => unit.Name)]);
 
         Assert.Equal((8L, "ab ac"), (steps, string.Join(' ', found)));
-    }
-
-    /// <summary>
-    /// Every strategy says what a name given after its runner's filter option chose of a listing of names given together, or
-    /// why that is not read here: only GoogleTest, doctest, Catch2 and Boost.Test read it, as the help says - the last three as they read a
-    /// ctest entry's own filter (<see cref="NamedByFilter"/>, held in their own tests).
-    /// </summary>
-    [Fact]
-    public void EveryStrategy_SaysWhatANameChose_OrWhyThatIsNotRead()
-    {
-        var listing = new TestListing([new TestUnit("Math.Adds", [])]);
-
-        foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy is not (GoogleTestShards or DoctestShards or Catch2Shards or BoostTestShards)).Append(new ConfiguredShardStrategy()))
-        {
-            var choice = strategy.Named(null!, listing, "Math.Adds");
-
-            Assert.True(choice.Units is null && choice.Untold is { Length: > 0 }, $"{strategy.Runner} reads a name it says nothing of");
-        }
     }
 
     /// <summary>

@@ -1,3 +1,5 @@
+using DssHarness.Core.FileSystem;
+
 namespace DssHarness.Core.Platform;
 
 /// <summary>
@@ -74,7 +76,7 @@ public sealed class PathBudget(IHostPlatform platform) : IPathBudget
     private static int GetParentLength(string directory)
     {
         var trimmed = Path.TrimEndingDirectorySeparator(directory);
-        var separator = trimmed.LastIndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        var separator = trimmed.LastIndexOfAny(PathContainment.Separators);
         return separator < 0 ? 0 : separator + 1;
     }
 }

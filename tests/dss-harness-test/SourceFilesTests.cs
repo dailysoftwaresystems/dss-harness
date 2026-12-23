@@ -53,6 +53,23 @@ public sealed class SourceFilesTests : IDisposable
         Assert.Equal("../real/a.test.js", unread.Name(Path.Combine(real, "a.test.js")));
     }
 
+    /// <summary>
+    /// Where the way to where the tests start cannot be told past a place the walk could not see past, a file named only
+    /// by where it really is raises, naming that place - named as written from there, it would be another unit's - while one
+    /// named from where the tests start, as written, is named so still.
+    /// </summary>
+    [Fact]
+    public void A_file_named_where_it_really_is_raises_where_the_way_to_the_start_is_untold()
+    {
+        var untold = new UntoldPast(_harness.FileSystem, _temp.Combine("linked"));
+        var sources = new SourceFiles(untold, _temp.Combine("linked"));
+
+        Assert.Equal("a.test.js", sources.Name(_temp.Combine("linked", "a.test.js")));
+        Assert.Equal(
+            untold.Message(_temp.Combine("linked")),
+            Assert.Throws<UntoldPathException>(() => sources.Name(_temp.Combine("real", "a.test.js"))).Message);
+    }
+
     /// <summary>Each file is a unit once, by its name and its source, and given as its runner first wrote it.</summary>
     [Fact]
     public void Each_file_is_one_unit_given_as_it_was_written()

@@ -6,6 +6,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.ClaudeCode;
 
@@ -114,7 +115,7 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
         var package = PackageDirectory(root);
         var manifest = Path.Combine(package, "package.json");
 
-        if (!_fileSystem.FileExists(manifest))
+        if (!_fileSystem.IsFileOrUnlooked(manifest))
         {
             return ClaudeCodePackage.None;
         }
@@ -125,7 +126,7 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
         {
             document = JsonDepth.ParseDocument(_fileSystem.ReadAllText(manifest));
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException)
         {
             // A package.json that cannot be read says nothing certain of the program, and an installation this tool
             // cannot tell one of is refused as one it cannot start - with what stopped the reading.
@@ -225,13 +226,18 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
     /// macOS node writes it over the process's name and its command line, so the script it runs is no longer named
     /// anywhere - and a claude node runs is npm's;</item>
     /// <item>a process called <c>claude</c> whose program could not be read - another user's on Linux, or one that
-    /// ended -: it cannot be told apart from a session, and a change beside one takes its program from under it.</item>
+    /// ended -: it cannot be told apart from a session, and a change beside one takes its program from under it;</item>
+    /// <item>a process called <c>claude</c> or <c>node</c> whose text does not say, where its links are followed and where
+    /// one of its paths leads, or where the package's directory leads, cannot be told past a place the walk could not see
+    /// past (<see cref="UntoldPathException"/>): it cannot be told apart from a session either, and is counted naming
+    /// that place.</item>
     /// </list>
     /// A <c>claude</c> of any other installation whose program is read is none of these, whatever it is called.
     /// </summary>
     /// <param name="processes">The machine's processes, as one reading of its table holds them.</param>
     /// <param name="root">npm's global packages, as npm says it.</param>
     /// <param name="comparison">How this platform compares paths.</param>
+    /// <param name="windows">Whether this machine, whose table it is, is Windows: how the programs it gives are spelt.</param>
     /// <param name="tell">Told each line of the wait on the links being followed; nothing is told where none is given.</param>
     /// <param name="cancellationToken">Stops the wait on the links being followed.</param>
     /// <remarks>
@@ -245,6 +251,7 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
         IReadOnlyList<SampledProcess> processes,
         string root,
         StringComparison comparison,
+        bool windows,
         Action<Waiting.WaitTold>? tell = null,
         CancellationToken cancellationToken = default)
     {
@@ -262,15 +269,15 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
             {
                 counted[process] = null;
             }
-            else if (Called(process, [Claude]) && process.Executable is { } program && IsNode(program))
+            else if (Called(process, [Claude], windows) && process.Executable is { } program && IsNode(program, windows))
             {
                 counted[process] = $"run by node '{program}'";
             }
-            else if (Called(process, [Claude]) && process.Executable is null)
+            else if (Called(process, [Claude], windows) && process.Executable is null)
             {
                 counted[process] = "whose program could not be read";
             }
-            else if (Called(process, [Claude, .. Node]))
+            else if (Called(process, [Claude, .. Node], windows))
             {
                 unsettled.Add((process, paths));
             }
@@ -287,9 +294,13 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
 
         foreach (var (process, paths) in unsettled)
         {
-            if (reached is not null && paths.Any(path => followed.GetValueOrDefault(path) is { } at && Inside(reached, at, comparison)))
+            if (reached?.To is { } installed && paths.Any(path => followed.GetValueOrDefault(path)?.To is { } at && Inside(installed, at, comparison)))
             {
                 counted[process] = null;
+            }
+            else if ((reached?.Untold ?? paths.Select(path => followed.GetValueOrDefault(path)?.Untold).FirstOrDefault(untold => untold is not null)) is { } untold)
+            {
+                counted[process] = $"which cannot be told apart from a session: {untold.Message.TrimEnd('.')}";
             }
         }
 
@@ -298,13 +309,13 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
 
     /// <summary>
     /// <paramref name="paths"/> each made whole with every link along it followed, once each and in order, off the
-    /// caller's thread, and waited for to the end (<see cref="ProgramWait"/>): each path with where it leads - null
-    /// where it names no path this machine reads. A following the caller's stop left behind is left to end on its own,
-    /// for a call into the file system cannot be cut.
+    /// caller's thread, and waited for to the end (<see cref="ProgramWait"/>): each path with where it leads, as
+    /// <see cref="Followed"/> tells it. A following the caller's stop left behind is left to end on its own, for a call
+    /// into the file system cannot be cut.
     /// </summary>
-    private async Task<IReadOnlyDictionary<string, string?>> FollowAsync(IReadOnlyList<string> paths, Action<Waiting.WaitTold>? tell, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<string, Reach>> FollowAsync(IReadOnlyList<string> paths, Action<Waiting.WaitTold>? tell, CancellationToken cancellationToken)
     {
-        var followed = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        var followed = new ConcurrentDictionary<string, Reach>(StringComparer.Ordinal);
         var following = Task.Run(
             () =>
             {
@@ -319,15 +330,18 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
 
         await ProgramWait.ToItsEndAsync(token => following.WaitAsync(token), FollowingSubject, tell ?? (_ => { }), _time, cancellationToken).ConfigureAwait(false);
 
-        return new Dictionary<string, string?>(followed, StringComparer.Ordinal);
+        return new Dictionary<string, Reach>(followed, StringComparer.Ordinal);
     }
 
-    /// <summary>Whether a process is called one of <paramref name="names"/>, by the name it goes by or by its program's.</summary>
-    private static bool Called(SampledProcess process, IReadOnlyList<string> names)
-        => names.Any(name => HostProbes.ListsProcess(process.Name, name) || (process.Executable is { } program && HostProbes.ListsProcess(program, name)));
+    /// <summary>
+    /// Whether a process is called one of <paramref name="names"/>, by the name it goes by or by its program's, each read
+    /// as the system that gave it spells it (<see cref="HostProbes.IsProgram"/>).
+    /// </summary>
+    private static bool Called(SampledProcess process, IReadOnlyList<string> names, bool windows)
+        => names.Any(name => HostProbes.IsProgram(process.Name, windows, name) || (process.Executable is { } program && HostProbes.IsProgram(program, windows, name)));
 
-    /// <summary>Whether <paramref name="program"/> is node, by any name its file goes by.</summary>
-    private static bool IsNode(string program) => Node.Any(name => HostProbes.ListsProcess(program, name));
+    /// <summary>Whether <paramref name="program"/>, as the system that gave it spells it, is node, by any name its file goes by.</summary>
+    private static bool IsNode(string program, bool windows) => Node.Any(name => HostProbes.IsProgram(program, windows, name));
 
     /// <summary>
     /// Whether <paramref name="path"/>, as spelled, lies under <paramref name="root"/>; no, where it is no path this
@@ -369,18 +383,31 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
         return paths;
     }
 
-    /// <summary><paramref name="path"/> made whole with every link along it followed, or null where it names no path this machine reads.</summary>
-    private string? Followed(string path)
+    /// <summary>
+    /// <paramref name="path"/> made whole with every link along it followed; nowhere where it names no path this machine
+    /// reads; and where that cannot be told past a place the walk could not see past, that, which is never taken for a path
+    /// that is not there.
+    /// </summary>
+    private Reach Followed(string path)
     {
         try
         {
-            return _fileSystem.ResolveLinks(path);
+            return new(_fileSystem.ResolveLinks(path), null);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (UntoldPathException ex)
         {
-            return null;
+            return new(null, ex);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException or NotSupportedException)
+        {
+            return new(null, null);
         }
     }
+
+    /// <summary>Where a path leads, as <see cref="Followed"/> tells it.</summary>
+    /// <param name="To">Where it leads; <see langword="null"/> where it names no path this machine reads, or that cannot be told.</param>
+    /// <param name="Untold">Why where it leads cannot be told, naming the place; <see langword="null"/> where it can.</param>
+    private sealed record Reach(string? To, UntoldPathException? Untold);
 
     /// <summary>The first word of <paramref name="output"/> that is a version, or null where none is.</summary>
     private static SemanticVersion? VersionIn(string output)

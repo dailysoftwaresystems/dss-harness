@@ -1,6 +1,6 @@
-using System.Text;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Build;
 
@@ -37,7 +37,8 @@ internal sealed record BuildProof(string Project, IReadOnlyDictionary<string, st
 
     /// <summary>
     /// The content hash, by path, of each file that said which tests there were to build
-    /// (<see cref="IBuildAdapter.DefinitionKinds"/>), as the build began; <see langword="null"/> where they could not be told.
+    /// (<see cref="IBuildAdapter.DefinitionKinds"/>), what one of them brought in (<see cref="MadeImports"/>) among them, as
+    /// the build began; <see langword="null"/> where they could not be told.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Defined { get; init; }
 
@@ -85,7 +86,7 @@ internal sealed record BuildProof(string Project, IReadOnlyDictionary<string, st
     {
         var directory = Path.Combine(buildDirectory, DirectoryName);
 
-        foreach (var file in fileSystem.DirectoryExists(directory) ? fileSystem.EnumerateFiles(directory, recursive: false).ToList() : [])
+        foreach (var file in fileSystem.IsDirectoryOrUnlooked(directory) ? fileSystem.EnumerateFiles(directory, recursive: false).ToList() : [])
         {
             if (Path.GetExtension(file) != Kind)
             {
@@ -104,7 +105,7 @@ internal sealed record BuildProof(string Project, IReadOnlyDictionary<string, st
     }
 
     private static string FileOf(string buildDirectory, string project)
-        => Path.Combine(buildDirectory, DirectoryName, FileContentHash.Of(Encoding.UTF8.GetBytes(project.ToUpperInvariant()))[..16] + Kind);
+        => Path.Combine(buildDirectory, DirectoryName, FileContentHash.OfText(project.ToUpperInvariant())[..16] + Kind);
 
     private static BuildProof? Read(IFileSystem fileSystem, string treeRoot, string file)
     {
@@ -114,7 +115,7 @@ internal sealed record BuildProof(string Project, IReadOnlyDictionary<string, st
 
             return JsonSerializer.Deserialize<BuildProof>(stream, JsonStateFile.Options);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException)
         {
             return null;
         }

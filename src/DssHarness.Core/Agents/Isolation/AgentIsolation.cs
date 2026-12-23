@@ -3,6 +3,7 @@ using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -72,6 +73,10 @@ public sealed record AgentIsolationRecord(string Mode)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? None { get; init; }
 
+    /// <summary>What of the Windows machine's files that the isolation hides it could read all the same, each said with why, in a WSL distribution; null where nothing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Readable { get; init; }
+
     /// <summary>The record as a step's output holds it: each key the record file holds, each left out where it holds none.</summary>
     public System.Text.Json.Nodes.JsonObject ToOutput()
     {
@@ -83,6 +88,11 @@ public sealed record AgentIsolationRecord(string Mode)
             {
                 output[key] = value;
             }
+        }
+
+        if (Readable is { } readable)
+        {
+            output["readable"] = new System.Text.Json.Nodes.JsonArray([.. readable.Select(said => System.Text.Json.Nodes.JsonValue.Create(said))]);
         }
 
         return output;
@@ -119,12 +129,44 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
     protected bool Unheld => Mechanism is null && Remedy is not null;
 
     /// <summary>
-    /// Whether what it would hold may not run under either mode, where it has no mechanism: a place the user keeps
-    /// credentials in that no reader can tell (<see cref="HiddenPlace.Unplaced"/>) can be hidden by none, so no execution
-    /// of the agents' work runs, whatever <see cref="AgentIsolationMode.Preferred"/> lets, and no launch of an agent begins
-    /// (<see cref="AgentRunner"/> refuses its step first).
+    /// The place the user keeps credentials in, or the Claude Code directory, that no reader can tell, or the place it hides
+    /// whose spellings cannot all be told (<see cref="HiddenSpelt.Untold"/>), which leaves it no mechanism under either mode
+    /// (<see cref="EveryMode"/>): said by its one owner (<see cref="UnplacedPlace.Said"/>) where what it would hold is
+    /// refused. Null where no such place stands in its way.
     /// </summary>
-    public bool EveryMode { get; init; }
+    public UnplacedPlace? Unplaced { get; init; }
+
+    /// <summary>
+    /// Whether what it would hold may not run under either mode, where it has no mechanism: a place the user keeps
+    /// credentials in, or a Claude Code directory, that no reader can tell, or a place whose spellings cannot all be told
+    /// (<see cref="Unplaced"/>) can be hidden by none, so no execution of the agents' work runs, whatever
+    /// <see cref="AgentIsolationMode.Preferred"/> lets, and no launch of an agent begins (<see cref="AgentRunner"/> refuses
+    /// its step).
+    /// </summary>
+    public bool EveryMode => Unplaced is not null;
+
+    /// <summary>
+    /// What of the Windows machine's files that it hides what runs can read all the same, each said with why (<see cref="HollowedMounts"/>):
+    /// in every record of it, whoever writes it. Empty where nothing, and off a WSL distribution.
+    /// </summary>
+    public IReadOnlyList<string> Readable { get; init; } = [];
+
+    /// <summary>What one of its children could read because its own command line could not hold every mount made anew, each once (<see cref="Said"/>).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _readable = new(StringComparer.Ordinal);
+
+    /// <summary>Told each thing a child of it could read that was not said as it started (<see cref="Readable"/>), once, as that child starts; null where its record alone says it.</summary>
+    public Action<string>? Told { get; set; }
+
+    /// <summary>What says such a thing for a child inside <paramref name="profile"/>; null where the profile makes no mount anew.</summary>
+    /// <param name="profile">The child's profile.</param>
+    protected Action<string>? Said(IsolationProfile profile)
+        => profile.Hollowed.Count == 0 ? null : said =>
+        {
+            if (_readable.TryAdd(said, true))
+            {
+                Told?.Invoke(said);
+            }
+        };
 
     /// <summary>What its records say of it.</summary>
     public AgentIsolationRecord Record => new(Mode)
@@ -134,6 +176,7 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
         Leaves = Mechanism?.Leaves,
         AnchorCost = Mechanism?.AnchorCost,
         None = Mechanism is null ? Without : null,
+        Readable = Readable.Concat(_readable.Keys.Order(StringComparer.Ordinal)).ToList() is { Count: > 0 } readable ? readable : null,
     };
 
     /// <summary>
@@ -205,18 +248,22 @@ public sealed record LaunchIsolation(
 
     /// <summary>
     /// The one profile a Claude Code launch's whole process is started with, on every mechanism: the launch's own, with
-    /// Claude Code's own places and a temporary directory of its own in the run's temp written. Given wherever there is a
+    /// Claude Code's own places and a temporary directory of its own written - in the run's temp for a step's of a run, in
+    /// the launch's own records else (<see cref="AgentIsolation.ClaudeCodeTempDirectory"/>). Given wherever there is a
     /// mechanism and null where there is none, so the launch's record names a mechanism only for a process that ran inside
     /// it.
     /// </summary>
     public IsolationProfile? ClaudeCode { get; init; }
+
+    /// <summary>What is said as it starts of each place hidden on a drive of the Windows machine (<see cref="ExecutionIsolation.HiddenOnADrive"/>).</summary>
+    public IReadOnlyList<string> HiddenOnADrive { get; init; } = [];
 
     /// <summary>
     /// The isolation a Claude Code launch's whole process is started with, which its client is handed in its run
     /// (<see cref="AgentRun.Isolation"/>): the decision stays with the one who asked it, who releases it once the launch has
     /// run, so a client is handed nothing it could end. Null where there is none.
     /// </summary>
-    public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) : null;
+    public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) { Says = Said(ClaudeCode) } : null;
 
     /// <summary>
     /// What every launch whose ground writes a linked worktree - an agent an earlier version of this tool made - says as it
@@ -404,12 +451,12 @@ public sealed record ExecutionIsolation(
     string? Remedy) : IsolationDecision(Mode, Mechanism, Without, Remedy)
 {
     /// <summary>The isolation its processes are started with; null where there is none.</summary>
-    public ProcessIsolation? ForProcess => Mechanism is not null && Profile is not null ? new ProcessIsolation(Mechanism, Profile) : null;
+    public ProcessIsolation? ForProcess => Mechanism is not null && Profile is not null ? new ProcessIsolation(Mechanism, Profile) { Says = Said(Profile) } : null;
 
     /// <summary>
     /// An empty directory of the execution's own under the isolation's own (<see cref="IsolationCaches.OutsideDirectory"/>),
     /// with no tree above it and no place any isolated child writes: where what the tool runs outside the isolation for a
-    /// leg's work starts - a set-up's lines - so nothing it finds where it runs, or above it, is the agents'. Taken away
+    /// leg's work starts - a set-up's commands - so nothing it finds where it runs, or above it, is the agents'. Taken away
     /// with the decision; null where there is no mechanism, and for a commit's or a push's hooks, which start nothing
     /// outside.
     /// </summary>
@@ -423,6 +470,13 @@ public sealed record ExecutionIsolation(
     /// where it runs under no mechanism, whose denial nothing fails.
     /// </summary>
     public IReadOnlyList<string> LegacyWorktrees { get; init; } = [];
+
+    /// <summary>
+    /// What is said as its work starts of each place it hides that a link leads onto a drive of the Windows machine, in a WSL
+    /// distribution under a mechanism whose rules hold one spelling: what is not seen there, and why; and there, which of the
+    /// Windows machine's user's own places its work can still read, and why. Empty everywhere else.
+    /// </summary>
+    public IReadOnlyList<string> HiddenOnADrive { get; init; } = [];
 
     /// <summary>
     /// Whether it may not run: it needs the isolation, there is no mechanism to hold it, and the mode is anything but
@@ -448,7 +502,7 @@ public sealed record ExecutionIsolation(
     /// <param name="what">What is refused, as the refusal names it: <c>'step'</c>.</param>
     public string? Refusal(string what)
         => !Refused ? null
-            : EveryMode ? $"{what} is refused: {Without}, and under either mode of agentPolicy.isolation {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}"
+            : Unplaced is { } unplaced ? $"{what} is refused: {unplaced.Said($"and under either mode of agentPolicy.isolation {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}")}"
             : $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}";
 
     /// <summary>
@@ -490,19 +544,17 @@ public sealed record ExecutionIsolation(
 /// <param name="WritableRoots">The places written - and, for a tree among them, its git directories but their code-running files.</param>
 /// <param name="ReadRoots">The places read as they stand, wherever the mechanism gives the child a place of its own in their stead.</param>
 /// <param name="SlotDirectories">The credential slots, neither read nor written.</param>
-/// <param name="ClaudeCodeDirectories">The Claude Code directories, neither read nor written.</param>
-/// <param name="CredentialPlaces">The places the user keeps credentials in, neither read nor written - but the files each leaves read.</param>
+/// <param name="Hidden">The Claude Code directories and the places the user keeps credentials in, neither read nor written - but the files each leaves read - and any of either no reader can tell, which refuses the ground (<see cref="HiddenGround.Refusing"/>).</param>
 /// <param name="StateDirectories">The tool's own state under each tree, written by nobody but where a writable root stands in it.</param>
 /// <param name="LaunchDirectory">The launch's own directory, which holds its settings and records; null for an execution with none.</param>
-/// <param name="RunDirectory">The run's directory the launch works for, whose temp keeps the temporary directory of each of the run's Claude Code launches, held for the run's life; null for a launch outside every run and for an execution.</param>
+/// <param name="RunDirectory">The run's directory the launch works for, whose temp keeps the temporary directory of each of the run's Claude Code launches, held for the run's life; null for a launch outside every run, for a reporter's or an analyst's, which keeps it in its own held directory (<see cref="AgentPolicyGround.RunDirectory"/>), and for an execution.</param>
 /// <param name="AgentSocket">The user's SSH agent's socket, which the child reaches outside alone and is named at its real spelling; null for an agent's launch, and for an execution that signs and pushes through none.</param>
 internal sealed record IsolationGround(
     IReadOnlyList<string> Trees,
     IReadOnlyList<string> WritableRoots,
     IReadOnlyList<string> ReadRoots,
     IReadOnlyList<string> SlotDirectories,
-    IReadOnlyList<string> ClaudeCodeDirectories,
-    IReadOnlyList<HiddenPlace> CredentialPlaces,
+    HiddenGround Hidden,
     IReadOnlyList<string> StateDirectories,
     string? LaunchDirectory,
     string? RunDirectory,
@@ -521,8 +573,7 @@ internal sealed record IsolationGround(
             ground.WritableRoots,
             ground.Roots(StringComparison.Ordinal),
             ground.SlotDirectories,
-            ground.ClaudeCodeDirectories,
-            ground.CredentialPlaces,
+            ground.Hidden,
             ground.StateDirectories,
             launchDirectory,
             ground.RunDirectory,
@@ -535,22 +586,19 @@ internal sealed record IsolationGround(
     /// and, where git's own work signs or pushes through it, the user's SSH agent's socket.
     /// </summary>
     /// <param name="ground">The execution's ground.</param>
-    /// <param name="claudeCode">Every Claude Code directory on this machine (<see cref="ClaudeCodeDirectories"/>).</param>
-    /// <param name="credentials">Every place the user keeps credentials in on this machine (<see cref="UserCredentials.Of"/>).</param>
+    /// <param name="hidden">Every Claude Code directory and every place the user keeps credentials in on this machine, as their one owner reads them (<see cref="HiddenGroundReader.OfAsync"/>).</param>
     /// <param name="agentSocket">The user's SSH agent's socket, whole; null where there is none.</param>
-    public static IsolationGround Of(ExecutionGround ground, IReadOnlyList<string> claudeCode, IReadOnlyList<HiddenPlace> credentials, string? agentSocket)
+    public static IsolationGround Of(ExecutionGround ground, HiddenGround hidden, string? agentSocket)
     {
         ArgumentNullException.ThrowIfNull(ground);
-        ArgumentNullException.ThrowIfNull(claudeCode);
-        ArgumentNullException.ThrowIfNull(credentials);
+        ArgumentNullException.ThrowIfNull(hidden);
 
         return new(
             ground.Trees,
             ground.WritableRoots,
             [.. ground.Trees.Concat(ground.WritableRoots)],
             ground.SlotDirectories,
-            claudeCode,
-            credentials,
+            hidden,
             ground.StateDirectories,
             null,
             null,
@@ -588,12 +636,29 @@ public interface IAgentIsolation
     /// <summary>
     /// The places the isolation hides from every isolated child over the repository whose main checkout is
     /// <paramref name="mainCheckout"/> (<see cref="IsolationHidden.Places"/>): its credential slots, every Claude Code
-    /// directory there is for <paramref name="config"/>, and the file Claude Code keeps beside one - what a read of the
-    /// tool's that follows a link never reaches.
+    /// directory there is for <paramref name="config"/> and the file Claude Code keeps beside one, and every place the user
+    /// keeps credentials in on this machine, as their one owner reads them (<see cref="HiddenGroundReader.OfAsync"/>) - each by
+    /// every spelling it judged it by (<see cref="PlaceSpellings.All"/>), told here once, so whoever reads them spells none
+    /// again: what a read of the tool's that follows a link never reaches - a pull out of a copy isolated work wrote, on a
+    /// host its own and, where that host reaches this machine's files, this machine's, the host's mounts judged against
+    /// these spellings (<see cref="Sync.ISyncTransport.HiddenAsync"/>).
     /// </summary>
-    /// <param name="config">The configuration, whose providers name the Claude Code directory a slot sets.</param>
+    /// <param name="config">The configuration, whose providers name the Claude Code directory a slot sets and whose <c>agentPolicy.hiddenPlaces</c> adds places.</param>
     /// <param name="mainCheckout">The main checkout, whose slots are hidden.</param>
+    /// <exception cref="Results.HarnessException">
+    /// <see cref="Results.HarnessExit.Refused"/>: a place among them no reader can tell (<see cref="HiddenGround.Refusing"/>),
+    /// or whose spellings cannot all be told (<see cref="HiddenSpelt.Untold"/>), which no read could be kept from - so no
+    /// such read is made, in its words and its remedy.
+    /// </exception>
     IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout);
+
+    /// <summary>
+    /// The one reader of every Claude Code directory and every place the user keeps credentials in on this machine, with the
+    /// one environment the isolation reads (<see cref="HiddenGroundReader.Variables"/>): what a launch of an agent reads the
+    /// places it keeps each action from through (<see cref="Orchestration.Flow.ReasonLaunch"/>), so the launch and the
+    /// isolation it runs under read them alike, from one environment.
+    /// </summary>
+    HiddenGroundReader GroundReader { get; }
 }
 
 /// <summary>
@@ -601,10 +666,11 @@ public interface IAgentIsolation
 /// configuration's mode, this machine's mechanism as its platform proved it once, and each profile built from its ground -
 /// the machine read-only; written only the ground's writable roots, what git writes of a tree that is itself written -
 /// its own git directory (<see cref="GitWritten"/>) - an execution's own temporary directory under the isolation's own,
-/// taken away at its end, a Claude Code launch's own in the run's temp (<see cref="ClaudeCodeTempDirectory"/>), and the
+/// taken away at its end, a Claude Code launch's own - in the run's temp for a step's of a run, in the launch's own
+/// records for a side-task's, a reporter's or an analyst's (<see cref="ClaudeCodeTempDirectory"/>) - and the
 /// declared tool caches of its write scope's own (<see cref="IsolationCaches"/>), which no child of another reach shares; neither read nor written the
-/// credential slots, every Claude Code directory (<see cref="ClaudeCodeDirectories"/>) and every place the user keeps
-/// credentials in (<see cref="UserCredentials"/>), but the files each leaves read; reached outside no Unix socket but the
+/// credential slots, every Claude Code directory and every place the user keeps credentials in, as their one owner reads
+/// them (<see cref="HiddenGroundReader"/>), but the files each leaves read; reached outside no Unix socket but the
 /// one the ground names - the user's SSH
 /// agent's, for a push over ssh or a commit signed with an ssh key, named to the child at its real spelling, which no
 /// hidden place stands on the way to; and inside what is written, written by nobody git's
@@ -634,18 +700,18 @@ public interface IAgentIsolation
 /// <param name="git">Asks git where each tree keeps its own files, its worktrees and its replacements.</param>
 /// <param name="fileSystem">Finds what each place is and where it leads, and makes one that is not there.</param>
 /// <param name="host">This machine: its home, and how it compares paths.</param>
-/// <param name="environment">Reads this process's environment, for where the isolation's own directory (<see cref="UserState.IsolationDirectory"/>), the places the user keeps credentials in and the user's SSH agent are; this process's own where left out.</param>
+/// <param name="windows">What Windows says of where a place is: which machine a path names, and what a place of this machine really opens.</param>
 /// <param name="pins">Keeps each tree's git directories, as git named them, for every later git of this tool's in it; none where left out.</param>
-/// <param name="claudeCode">Every Claude Code directory on this machine, which an execution hides as a launch does; this machine's own alone, the slot unread, where left out.</param>
+/// <param name="hidden">The one owner of every Claude Code directory and every place the user keeps credentials in on this machine, which an execution and a pull hide as a launch does: always given, never made here, for one made here could not read the slot, whose Claude Code directory would then be left reached. It carries the one environment the isolation reads (<see cref="HiddenGroundReader.Variables"/>) - for where the isolation's own directory (<see cref="UserState.IsolationDirectory"/>), the places the user keeps credentials in and the user's SSH agent are - the only way an isolation is given one, so the two never differ.</param>
 /// <param name="clock">What a wait of the look once the work has run is measured and told on; the system's where left out.</param>
 public sealed class AgentIsolation(
     IIsolationPlatform platform,
     IGitClient git,
     IFileSystem fileSystem,
     IHostPlatform host,
-    Func<string, string?>? environment = null,
+    IWindowsPlaces windows,
+    HiddenGroundReader hidden,
     GitDirectoryPins? pins = null,
-    ClaudeCodeDirectories? claudeCode = null,
     TimeProvider? clock = null) : IAgentIsolation
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -665,9 +731,11 @@ public sealed class AgentIsolation(
 
     /// <summary>
     /// The directory that is Claude Code's own temporary directory inside its profile: in the run's temp, named for the
-    /// launch, where the launch belongs to a run, in the launch's own records else - written there alone, named to it by
-    /// <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, and its <c>/tmp</c> under bubblewrap, so its temp is put away with the
-    /// run.
+    /// launch, where the launch is a step's of a run (its ground names the run), in the launch's own records for a
+    /// side-task's, and in its call's own directory, taken away with the run's, for a reporter's or an analyst's - written
+    /// there alone, named to it by
+    /// <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, and its <c>/tmp</c> under bubblewrap, so its temp is put away with its
+    /// records.
     /// </summary>
     public const string ClaudeCodeTempDirectory = "claude-tmp";
 
@@ -698,8 +766,14 @@ public sealed class AgentIsolation(
     /// </summary>
     public static IReadOnlyList<string> OperationState { get; } = ["rebase-merge", "rebase-apply", "sequencer"];
 
-    private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
-    private readonly ClaudeCodeDirectories _claudeCode = claudeCode ?? new ClaudeCodeDirectories(fileSystem, host, keys: null, environment);
+    /// <summary>
+    /// The reader of the hidden places, whose environment is the one this machine's is read with (<see cref="HiddenGroundReader.Variables"/>),
+    /// so where they are and every other place the isolation reads are read alike.
+    /// </summary>
+    private readonly HiddenGroundReader _hidden = hidden ?? throw new ArgumentNullException(nameof(hidden));
+
+    /// <inheritdoc/>
+    public HiddenGroundReader GroundReader => _hidden;
 
     /// <inheritdoc/>
     public IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout)
@@ -707,7 +781,37 @@ public sealed class AgentIsolation(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
-        return IsolationHidden.Places(HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout), _claudeCode.Of(config, mainCheckout), UserCredentials.Of(config, host.HomeDirectory, host.Current, _environment));
+        var judged = Judged(HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout), _hidden.OwnOf(config, mainCheckout));
+
+        // A place no reader can tell, or one whose spellings cannot all be told, can be kept from no read: none is made, said
+        // in its words, never dropped.
+        if (judged.Unplaced is { } unplaced)
+        {
+            throw new HarnessException(HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {unplaced.Said("and no read may reach a place the isolation hides")}.");
+        }
+
+        return judged.Spelt;
+    }
+
+    /// <summary>
+    /// What the isolation hides among the slots <paramref name="slots"/> and <paramref name="hidden"/>, judged by the one
+    /// owner of it, which its start and every pull ask: each place by every spelling told of it
+    /// (<see cref="PlaceSpellings.All"/>), spelt once, which a pull hands on as it is; and the place among them the isolation
+    /// can hide from nothing - the first place the user keeps credentials in, or Claude Code directory, that no reader can
+    /// tell (<see cref="HiddenGround.Refusing"/>), which leaves none spelt; else the first place whose spellings cannot all be
+    /// told (<see cref="HiddenSpelt.Untold"/>), for a read by one untold reaches it unheld - null where every one is placed
+    /// and told.
+    /// </summary>
+    private (IReadOnlyList<IsolatedPath> Spelt, UnplacedPlace? Unplaced) Judged(IReadOnlyList<string> slots, HiddenGround hidden)
+    {
+        if (hidden.Refusing is { } refusing)
+        {
+            return ([], refusing);
+        }
+
+        var spelt = new PlaceSpellings(fileSystem, windows).All(IsolationHidden.Places(slots, hidden));
+
+        return (spelt.Places, spelt.Untold);
     }
 
     /// <inheritdoc/>
@@ -720,11 +824,13 @@ public sealed class AgentIsolation(
 
         return new LaunchIsolation(held.Mode, held.Mechanism, held.Without, held.Remedy)
         {
-            EveryMode = held.EveryMode,
+            Unplaced = held.Unplaced,
             ClaudeCode = held.ClaudeCode,
             Release = held.Release,
             After = held.After,
             LegacyWorktrees = held.Legacy,
+            HiddenOnADrive = held.HiddenOnADrive,
+            Readable = held.Readable,
         };
     }
 
@@ -744,14 +850,13 @@ public sealed class AgentIsolation(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(ground);
 
-        var socket = _environment(SshAgentSocketVariable) is { Length: > 0 } named && Path.IsPathFullyQualified(named) && fileSystem.KindOf(named) != PathKind.None ? Real(named) : null;
-        var credentials = UserCredentials.Of(config, host.HomeDirectory, host.Current, _environment);
-        var held = await HeldAsync(config, IsolationGround.Of(ground, _claudeCode.Of(config, mainCheckout), credentials, socket), mainCheckout, "make sure git 2.31 or newer answers in the trees the run works over", cancellationToken).ConfigureAwait(false);
+        var socket = _hidden.Variables(SshAgentSocketVariable) is { Length: > 0 } named && Path.IsPathFullyQualified(named) && fileSystem.KindOf(named) != PathKind.None ? Real(named) : null;
+        var held = await HeldAsync(config, IsolationGround.Of(ground, await _hidden.OfAsync(config, mainCheckout, cancellationToken).ConfigureAwait(false), socket), mainCheckout, "make sure git 2.31 or newer answers in the trees the run works over", cancellationToken).ConfigureAwait(false);
 
         // A leg's set-ups start outside the isolation, in a directory of the execution's own beside its caches and temporary
         // directories, which no child writes.
         var outside = ground.Kind == IsolatedExecution.Legs && held.Mechanism is not null
-            ? Path.Combine(UserState.IsolationDirectory(host.HomeDirectory, host.Current, _environment), IsolationCaches.OutsideDirectory, Guid.NewGuid().ToString("N")[..12])
+            ? Path.Combine(UserState.IsolationDirectory(host.HomeDirectory, host.Current, _hidden.Variables), IsolationCaches.OutsideDirectory, Guid.NewGuid().ToString("N")[..12])
             : null;
 
         if (outside is not null)
@@ -763,7 +868,7 @@ public sealed class AgentIsolation(
 
         return new ExecutionIsolation(ground.Kind, held.Mode, held.Mechanism, held.Profile, held.Without, held.Remedy)
         {
-            EveryMode = held.EveryMode,
+            Unplaced = held.Unplaced,
             Release = outside is null ? release : () =>
             {
                 release?.Invoke();
@@ -772,6 +877,8 @@ public sealed class AgentIsolation(
             After = held.After,
             Outside = outside,
             LegacyWorktrees = held.Legacy,
+            HiddenOnADrive = held.HiddenOnADrive,
+            Readable = held.Readable,
         };
     }
 
@@ -780,7 +887,8 @@ public sealed class AgentIsolation(
     /// ground, with what takes its temporary directory away; or why there is none and the remedy. Work that starts without
     /// the isolation - a launch's under either mode, an execution's where the mode lets it - writes every place, and is
     /// recorded so for every process (<see cref="GitWorkRecords"/>) before it starts: no git directory is sealed while it
-    /// may run.
+    /// may run, and no object store or include trusted. It refuses no git of the tool's a place to start in
+    /// (<see cref="GitMirrors.InTheWorks"/>): what isolated work writes alone does.
     /// </summary>
     private async Task<Held> HeldAsync(HarnessConfig config, IsolationGround ground, string mainCheckout, string unreadRemedy, CancellationToken cancellationToken)
     {
@@ -802,11 +910,12 @@ public sealed class AgentIsolation(
 
         var mode = AgentIsolationMode.Of(config);
 
-        // A place the user keeps credentials in that no reader can tell can be hidden nowhere, by any mechanism: what would
-        // need it hidden is refused under either mode, before anything is probed.
-        if (UserCredentials.UnplacedOf(ground.CredentialPlaces) is { } unplaced)
+        // A place the user keeps credentials in, or a Claude Code directory, that no reader can tell, or a place hidden whose
+        // spellings cannot all be told, can be hidden nowhere, by any mechanism: what would need it hidden is refused under
+        // either mode, before anything is probed.
+        if (Judged(ground.SlotDirectories, ground.Hidden).Unplaced is { } unplaced)
         {
-            return Held.None(mode, unplaced, UserCredentials.UnplacedRemedy) with { EveryMode = true };
+            return Held.None(mode, unplaced.Why, unplaced.Remedy) with { Unplaced = unplaced };
         }
 
         var availability = await platform.ProbeAsync(mainCheckout, cancellationToken).ConfigureAwait(false);
@@ -820,7 +929,7 @@ public sealed class AgentIsolation(
 
         try
         {
-            root = UserState.IsolationDirectory(host.HomeDirectory, host.Current, _environment);
+            root = UserState.IsolationDirectory(host.HomeDirectory, host.Current, _hidden.Variables);
         }
         catch (VariableNamesNoDirectoryException ex)
         {
@@ -894,7 +1003,7 @@ public sealed class AgentIsolation(
             fileSystem.CreateDirectory(temp);
         }
 
-        var built = Built(ground, gitPlaces, [.. written, Real(caches)], caches, temp, mechanism, locks);
+        var built = Built(ground, gitPlaces, [.. written, Real(caches)], caches, temp, mechanism, locks, mode);
 
         if (built.Unheld is { } unheld)
         {
@@ -946,14 +1055,27 @@ public sealed class AgentIsolation(
             pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
 
-        return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)));
+        return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
+        {
+            HiddenOnADrive = built.HiddenOnADrive,
+            Readable = built.Readable,
+        };
     }
 
     /// <summary>A decision as the builder makes it, before it is a launch's or an execution's.</summary>
     private sealed record Held(string Mode, IIsolationMechanism? Mechanism, IsolationProfile? Profile, IsolationProfile? ClaudeCode, string? Without, string? Remedy, IReadOnlyList<string> Legacy, Action? Release, Func<Action<WaitTold>?, CancellationToken, Task<string?>>? After = null)
     {
+        /// <summary>The place no reader can tell that leaves it no mechanism under either mode (<see cref="IsolationDecision.Unplaced"/>).</summary>
+        public UnplacedPlace? Unplaced { get; init; }
+
+        /// <summary>What is said of each place hidden on a drive of the Windows machine (<see cref="ExecutionIsolation.HiddenOnADrive"/>).</summary>
+        public IReadOnlyList<string> HiddenOnADrive { get; init; } = [];
+
+        /// <summary>What of them can be read all the same (<see cref="IsolationDecision.Readable"/>).</summary>
+        public IReadOnlyList<string> Readable { get; init; } = [];
+
         /// <summary>Whether what has no mechanism by it may not run under either mode (<see cref="IsolationDecision.EveryMode"/>).</summary>
-        public bool EveryMode { get; init; }
+        public bool EveryMode => Unplaced is not null;
 
         public static Held None(string mode, string? why, string? remedy) => new(mode, null, null, null, why, remedy, [], null);
     }
@@ -1007,9 +1129,6 @@ public sealed class AgentIsolation(
         // The repositories whose refs the work writes are those whose git directory it writes whole - a main checkout's, an
         // agent repository's own. A linked worktree's work writes no ref of its repository's: its common directory is
         // read-only to it, so its replacements are not the work's to make or move.
-        // The repositories whose refs the work writes are those whose git directory it writes whole - a main checkout's, an
-        // agent repository's own. A linked worktree's work writes no ref of its repository's: its common directory is
-        // read-only to it, so its replacements are not the work's to make or move.
         foreach (var (tree, _, common, _) in written
                      .Where(directory => comparer.Equals(Real(directory.GitDirectory), Real(directory.CommonDirectory)))
                      .DistinctBy(directory => directory.CommonDirectory, comparer))
@@ -1020,7 +1139,10 @@ public sealed class AgentIsolation(
                 cancellationToken).ConfigureAwait(false);
 
             // Only the caller's stop ends the wait short of git's answer: no bound of the tool's own stands on it.
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw listing.Stopped(cancellationToken);
+            }
 
             if (listing.Value is not { } listed || !listed.Succeeded)
             {
@@ -1066,25 +1188,25 @@ public sealed class AgentIsolation(
                 return null;
             }
 
-            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            using var hash = FileContentHash.Running();
             var buffer = new byte[81920];
 
             foreach (var file in files)
             {
-                hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{Path.GetRelativePath(gitDirectory, file)}\0"));
+                hash.Append(System.Text.Encoding.UTF8.GetBytes($"{Path.GetRelativePath(gitDirectory, file)}\0"));
                 using var stream = UnfollowedFiles.OpenRead(fileSystem, gitDirectory, file);
 
                 while (stream.Read(buffer) is var count and > 0)
                 {
-                    hash.AppendData(buffer, 0, count);
+                    hash.Append(buffer.AsSpan(0, count));
                 }
 
-                hash.AppendData([0]);
+                hash.Append([0]);
             }
 
-            return $"{kind} {Convert.ToHexStringLower(hash.GetHashAndReset())}";
+            return $"{kind} {hash.Content()}";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"unread {Guid.NewGuid():N}";
         }
@@ -1137,15 +1259,21 @@ public sealed class AgentIsolation(
     /// - read by the tool itself as git reads it, a file it cannot read so refusing the isolation naming it; and
     /// whether the tree's own git directory holds a reftable, the repository keeping its refs there. Or why git could not
     /// say - an answer that is no whole path among it, which git before 2.31 gives - or why what it says cannot be
-    /// trusted: a main checkout's <c>.git</c> holding a <c>commondir</c> that leads anywhere but to itself.
+    /// trusted: a main checkout's <c>.git</c> holding a <c>commondir</c> that leads anywhere but to itself. Each directory
+    /// git answers or lists is made whole as every program joining a name to it reads it, git among them
+    /// (<see cref="PlatformPaths.MadeWhole"/>), never trimmed; one no reader can tell - <c>core.hooksPath</c> naming
+    /// <c>C:\x\hooks </c>, which git joins <c>pre-commit</c> to as <c>C:\x\hooks \pre-commit</c> while every reader handed
+    /// it whole reads <c>C:\x\hooks</c> - is refused, naming the setting that moves it (<see cref="GitAnswer"/>).
     /// </summary>
     /// <param name="trees">The trees the agent touches.</param>
     /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="UntoldPathException">Where a main checkout's <c>commondir</c> leads cannot be told past a place, which is named.</exception>
     public async Task<GitPlaces> GitPlacesAsync(IReadOnlyList<string> trees, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(trees);
 
         var comparer = PathCase.Comparer;
+        var windows = OperatingSystem.IsWindows();
         var places = new List<IsolatedPath>();
         var directories = new List<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)>();
         var listed = new HashSet<string>(comparer);
@@ -1159,7 +1287,7 @@ public sealed class AgentIsolation(
 
             // A main checkout's .git holding a commondir that leads anywhere but to itself leads git - this tool's own
             // unpinned among it - to another repository's own files: git's answers here would be that one's.
-            if (fileSystem.DirectoryExists(dotGit) && !LeadsToItself(dotGit))
+            if (fileSystem.IsDirectoryOrUnlooked(dotGit) && !LeadsToItselfAsRead(dotGit))
             {
                 var pointer = Path.Combine(dotGit, CommonDirectoryFile);
 
@@ -1168,21 +1296,40 @@ public sealed class AgentIsolation(
                     $"look at where '{pointer}' leads, and remove it");
             }
 
-            var answer = await git.RunAsync(tree, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--git-path", "hooks", "--git-path", "reftable", "--show-toplevel"], cancellationToken: cancellationToken).ConfigureAwait(false);
+            // Each place asked for, one line of git's answer each, in the order asked: the words that ask git for it and what
+            // its line is read as come from one list (GitAnswer.All), so no reorder pairs a line with another's words.
+            var answer = await git.RunAsync(tree, ["rev-parse", "--path-format=absolute", .. GitAnswer.All.SelectMany(asked => asked.Asked)], cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            if (!answer.Succeeded || answer.OutputLines is not [var gitLine, var commonLine, var hooksLine, var reftableLine, var topLine, ..])
+            if (!answer.Succeeded || answer.OutputLines.Count < GitAnswer.All.Count)
             {
                 return GitPlaces.Not($"git could not say where '{tree}' keeps its own files ({answer.FailureMessage})");
             }
 
-            if (Unwhole([gitLine, commonLine, hooksLine, reftableLine, topLine]) is { } partial)
+            var whole = new Dictionary<GitAnswer, string>();
+
+            // One reading of each line, which says why it is none: git before 2.31 knows no --path-format=absolute and answers
+            // it back as a line of its own, every place after it a line late and relative - no whole path, which says git's
+            // age; any other no reader can tell names the setting that moves it.
+            foreach (var (asked, line) in GitAnswer.All.Zip(answer.OutputLines))
             {
-                return GitPlaces.Not($"git answered '{partial}' for where '{tree}' keeps its own files, which is no whole path");
+                if (!PlatformPaths.TryMadeWhole(line, windows, directory: true, out var made, out var why))
+                {
+                    return Path.IsPathFullyQualified(line)
+                        ? GitPlaces.Not(
+                            PlatformPaths.Untold($"git answered '{line}' for {asked.What} of '{tree}'", why, "what git runs and reads there could not be held from the work"),
+                            asked.SetTo(PlatformPaths.WholePlace(windows, directory: true)))
+                        : GitPlaces.Not($"git answered '{line}' for where '{tree}' keeps its own files, which is no whole path");
+                }
+
+                whole[asked] = made;
             }
 
-            var gitDirectory = Path.GetFullPath(gitLine.Trim());
-            var common = Path.GetFullPath(commonLine.Trim());
-            var top = Path.GetFullPath(topLine.Trim());
+            var (gitDirectory, common, hooks, reftable, top) = (
+                whole[GitAnswer.GitDirectory],
+                whole[GitAnswer.CommonDirectory],
+                whole[GitAnswer.Hooks],
+                whole[GitAnswer.Reftable],
+                whole[GitAnswer.WorkTree]);
 
             // A tree's git directories are its own only where it is its repository's top: a directory inside another's work
             // tree - a leg's copy that is no repository of its own - is answered by that one, whose git it never writes.
@@ -1191,10 +1338,10 @@ public sealed class AgentIsolation(
             // the common directory.
             if (comparer.Equals(Real(top), Real(tree)))
             {
-                directories.Add((tree, gitDirectory, common, fileSystem.DirectoryExists(Path.GetFullPath(reftableLine.Trim()))));
+                directories.Add((tree, gitDirectory, common, fileSystem.IsDirectoryOrUnlooked(reftable)));
             }
 
-            places.Add(new IsolatedPath(Path.GetFullPath(hooksLine.Trim()), Directory: true));
+            places.Add(new IsolatedPath(hooks, Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "hooks"), Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "config"), Directory: false));
             places.Add(new IsolatedPath(Path.Combine(common, "config.worktree"), Directory: false));
@@ -1209,14 +1356,14 @@ public sealed class AgentIsolation(
             places.Add(new IsolatedPath(Path.Combine(common, CommonDirectoryFile), Directory: false));
             places.Add(new IsolatedPath(Path.Combine(common, "worktrees"), Directory: true));
 
-            if (fileSystem.FileExists(dotGit))
+            if (fileSystem.IsFileOrUnlooked(dotGit))
             {
                 places.Add(new IsolatedPath(dotGit, Directory: false));
             }
 
             var worktrees = Path.Combine(common, "worktrees");
 
-            if (fileSystem.DirectoryExists(worktrees))
+            if (fileSystem.IsDirectoryOrUnlooked(worktrees))
             {
                 foreach (var linked in fileSystem.EnumerateDirectories(worktrees))
                 {
@@ -1231,20 +1378,31 @@ public sealed class AgentIsolation(
             // or another tool made inside the main checkout - would otherwise let a command point at a repository of its own.
             if (listed.Add(common))
             {
-                IReadOnlyList<GitWorktree> linkedTrees;
+                GitWorktreeList linkedTrees;
 
                 try
                 {
                     linkedTrees = await git.ListWorktreesAsync(tree, cancellationToken).ConfigureAwait(false);
                 }
-                catch (HarnessException ex)
+                catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
                     return GitPlaces.Not($"git could not list the worktrees of '{tree}' ({ex.Message})");
                 }
 
-                places.AddRange(linkedTrees
-                    .Where(worktree => !worktree.IsMain && !worktree.IsBare && fileSystem.FileExists(Path.Combine(worktree.Path, ".git")))
-                    .Select(worktree => new IsolatedPath(Path.GetFullPath(Path.Combine(worktree.Path, ".git")), Directory: false)));
+                // Each as git printed it, its place made whole by the one reading (GitClient): one no reader can tell is
+                // refused, never trimmed into another place.
+                if (linkedTrees.Unplaced is [var untold, ..])
+                {
+                    return GitPlaces.Not(untold.Untold(tree, "its .git file, which says where its git directory is, could not be held from the work"), untold.Remedy);
+                }
+
+                foreach (var linked in linkedTrees.Placed.Where(worktree => !worktree.IsMain && !worktree.IsBare))
+                {
+                    if (fileSystem.IsFileOrUnlooked(Path.Combine(linked.Path, ".git")))
+                    {
+                        places.Add(new IsolatedPath(Path.Combine(linked.Path, ".git"), Directory: false));
+                    }
+                }
 
                 // Every configuration a git of a submodule or of a linked worktree reads, which no git asked here lists: what
                 // each includes is the work's to write unless it is held too, and such a git - one recursing into a submodule,
@@ -1253,7 +1411,7 @@ public sealed class AgentIsolation(
                 {
                     configurations.AddRange(ConfigurationsBelow(common, Path.Combine(common, "modules")));
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     return GitPlaces.Not($"the git directories of the submodules and worktrees of '{tree}' could not be listed ({ex.Message.TrimEnd('.')})");
                 }
@@ -1266,10 +1424,25 @@ public sealed class AgentIsolation(
                 return GitPlaces.Not($"git could not say which configuration files it reads in '{tree}' ({configuration.FailureMessage})");
             }
 
-            // git moves to the top of the work tree before it reads, so a file it names relatively is named from there.
-            var files = ConfigurationFiles(configuration.StandardOutput, top);
-            read.UnionWith(files);
-            places.AddRange(files.Select(file => new IsolatedPath(file, Directory: false)));
+            // git moves to the top of the work tree before it reads, so a file it names relatively is named from there: each
+            // read as git printed it, never trimmed, and made whole by the one reading of a file - one no reader can tell is
+            // refused, never trimmed into another place. Each is held once by the one set of what is read and the places' one
+            // pass below, never by a scan of its own.
+            foreach (var origin in ConfigurationOrigins(configuration.StandardOutput))
+            {
+                var spelled = OriginPlace(origin, top);
+
+                if (!PlatformPaths.TryMadeWhole(spelled, windows, directory: false, out var file, out var why))
+                {
+                    return GitPlaces.Not(
+                        PlatformPaths.Untold($"git answered '{origin}' for a configuration file it reads in '{tree}'", why, "what it says could not be held from the work"),
+                        GitPlaceRemedy.Moving("that configuration file").For(spelled));
+                }
+
+                read.Add(file);
+                places.Add(new IsolatedPath(file, Directory: false));
+            }
+
             includes.AddRange(IncludeTargets(configuration.StandardOutput, top, host.HomeDirectory));
         }
 
@@ -1309,50 +1482,88 @@ public sealed class AgentIsolation(
     }
 
     /// <summary>
-    /// Whether the <see cref="CommonDirectoryFile"/> in <paramref name="gitDirectory"/> leads git nowhere but to that
-    /// directory itself - none there, or one naming it (<see cref="ItsOwnDirectory"/>) - read as git reads it: whole,
-    /// however long, its line ends at its end taken off and a relative path against the directory; never through a link,
-    /// and not where it is a link, a pipe or a device, or could not be read, which leads nowhere it can be told.
+    /// Whether the <see cref="CommonDirectoryFile"/> in a main checkout's <paramref name="gitDirectory"/> leads git nowhere
+    /// but to that directory itself, by the one reading of it (<see cref="LeadsToItself(IFileSystem, string)"/>); one that
+    /// could not be looked at or read leads nowhere it can be told, which the launch refuses.
     /// </summary>
-    private bool LeadsToItself(string gitDirectory)
+    /// <exception cref="UntoldPathException">Where it leads cannot be told past a place, which is named.</exception>
+    private bool LeadsToItselfAsRead(string gitDirectory)
     {
-        var file = Path.Combine(gitDirectory, CommonDirectoryFile);
-
         try
         {
-            if (fileSystem.KindOf(file) == PathKind.None)
-            {
-                return true;
-            }
-
-            // git reads the whole file and takes the line ends at its end off: what is left, any length, is the path.
-            using var stream = UnfollowedFiles.OpenRead(fileSystem, gitDirectory, file);
-            using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), detectEncodingFromByteOrderMarks: false);
-            var named = reader.ReadToEnd().TrimEnd('\r', '\n');
-
-            return named.Length > 0
-                && PathCase.Comparer.Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
+            return LeadsToItself(fileSystem, gitDirectory);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return false;
         }
     }
 
     /// <summary>
-    /// The first of <paramref name="lines"/> - git's answer of where a tree keeps its files - that is no whole path, trimmed:
-    /// git before 2.31 knows no <c>--path-format=absolute</c> and answers it back as a line of its own, so every place after
-    /// it would be read a line late, and relative. Null where every line is whole.
+    /// Whether the <see cref="CommonDirectoryFile"/> in <paramref name="gitDirectory"/> leads git nowhere but to that
+    /// directory itself - none there, or one naming it (<see cref="ItsOwnDirectory"/>), as the isolation makes it - read as
+    /// git reads it: whole, however long, its line ends at its end taken off and a relative path against the directory,
+    /// made whole by the one reading of a directory (<see cref="PlatformPaths.MadeWhole"/>), as git joining <c>objects</c>
+    /// and <c>refs</c> to it reads it; never through a link, and not where it is a link, a directory, a pipe or a device, or
+    /// names a place that reading makes none of - on Windows the git directory itself with a space at its end, whose
+    /// objects git reads in the directory of that name - or a path that is the asker's to put right
+    /// (<see cref="KnownCauses.TheAskersPath"/>: a link cycle, text no system takes as a path, a name it takes no file by), at
+    /// which nothing is for any process. The one reading of it: a
+    /// launch's isolation asks it of a main checkout's git directory (<see cref="GitPlacesAsync"/>), and a sync of a copy's
+    /// (<see cref="Sync.LocalSyncTransport"/>, its door to git), each reading a look the machine could not make as its own.
     /// </summary>
-    /// <param name="lines">git's lines.</param>
-    public static string? Unwhole(IReadOnlyList<string> lines)
-        => (lines ?? throw new ArgumentNullException(nameof(lines))).Select(line => line.Trim()).FirstOrDefault(line => !Path.IsPathFullyQualified(line));
+    /// <param name="fileSystem">The file system the git directory is on.</param>
+    /// <param name="gitDirectory">A git directory, whole.</param>
+    /// <exception cref="UntoldPathException">
+    /// Where it leads past a place the walk could not see past, which says nothing of where it leads: the place is named.
+    /// </exception>
+    /// <exception cref="IOException">What is there, or what it holds, could not be looked at or read: the machine's failure.</exception>
+    /// <exception cref="UnauthorizedAccessException">The system refused the look or the read.</exception>
+    internal static bool LeadsToItself(IFileSystem fileSystem, string gitDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var file = Path.Combine(gitDirectory, CommonDirectoryFile);
+
+        switch (fileSystem.KindOf(file))
+        {
+            case PathKind.None:
+                return true;
+            case not PathKind.File:
+                return false;
+        }
+
+        // git reads the whole file and takes the line ends at its end off: what is left, any length, is the path.
+        string named;
+
+        using (var stream = UnfollowedFiles.OpenRead(fileSystem, gitDirectory, file))
+        using (var reader = new StreamReader(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), detectEncodingFromByteOrderMarks: false))
+        {
+            named = reader.ReadToEnd().TrimEnd('\r', '\n');
+        }
+
+        try
+        {
+            return named.Length > 0
+                && PlatformPaths.MadeWhole(Path.Combine(gitDirectory, named), OperatingSystem.IsWindows(), directory: true) is { } whole
+                && PathCase.Comparer.Equals(Real(fileSystem, whole), Real(fileSystem, gitDirectory));
+        }
+        catch (Exception ex) when (KnownCauses.TheAskersPath(ex))
+        {
+            // A path no system takes, one that leads nowhere for any process - a link cycle - or a name the system takes no
+            // file by, as the one rule of the asker's path tells it: never the directory itself, and never the machine's
+            // failure to look.
+            return false;
+        }
+    }
 
     /// <summary>
     /// Every file an <c>include.path</c> or <c>includeIf.&lt;condition&gt;.path</c> of <c>git config --list --show-origin -z</c>
     /// names, whole, as git takes it whether its condition holds or not: <c>~/</c> in the user's home, a relative path
-    /// against the directory of the file that names it - itself against <paramref name="top"/> where git names it
-    /// relatively. One under another user's home, under git's own install, or named relatively by no file is none of them.
+    /// against the directory of the file that names it - itself read as git printed it, against <paramref name="top"/> where
+    /// git names it relatively, made whole by the one reading of a file. One under another user's home, under git's own
+    /// install, or named relatively by no file is none of them; nor is one named relatively by a file no reader can tell,
+    /// which the launch refuses (<see cref="GitPlacesAsync"/>).
     /// </summary>
     /// <param name="answered">What git answered.</param>
     /// <param name="top">
@@ -1364,7 +1575,6 @@ public sealed class AgentIsolation(
     {
         ArgumentNullException.ThrowIfNull(answered);
 
-        const string FileOrigin = "file:";
         var fields = answered.Split('\0');
         var targets = new List<string>();
 
@@ -1377,7 +1587,9 @@ public sealed class AgentIsolation(
                 && (key == "include.path" || (key.StartsWith("includeif.", StringComparison.Ordinal) && key.EndsWith(".path", StringComparison.Ordinal)))
                 && entry[(split + 1)..] is { Length: > 0 } value)
             {
-                var from = origin.StartsWith(FileOrigin, StringComparison.Ordinal) && origin.Length > FileOrigin.Length ? Path.GetFullPath(origin[FileOrigin.Length..], top) : null;
+                var from = OriginFile(origin) is { } file
+                    ? PlatformPaths.MadeWhole(OriginPlace(file, top), OperatingSystem.IsWindows(), directory: false)
+                    : null;
 
                 if (IncludeTarget(value, from, home) is { } target)
                 {
@@ -1418,7 +1630,7 @@ public sealed class AgentIsolation(
 
         try
         {
-            using var reach = new HiddenPlaces(fileSystem, []).Reach(file, itself: false);
+            using var reach = new HiddenPlaces(fileSystem, windows, []).Reach(file, itself: false);
 
             if (reach.Kind is PathKind.None or PathKind.Directory)
             {
@@ -1435,7 +1647,7 @@ public sealed class AgentIsolation(
             opened.CopyTo(whole);
             bytes = whole.ToArray();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return ([], ex.Message.TrimEnd('.'));
         }
@@ -1532,34 +1744,53 @@ public sealed class AgentIsolation(
     }
 
     /// <summary>
-    /// Every file <c>git config --list --show-origin -z</c> names as a source, whole: each entry's origin before its key,
-    /// <c>file:</c> and the path - against <paramref name="top"/> where git names it relatively.
+    /// Every file <c>git config --list --show-origin -z</c> names as a source, as git printed it, never trimmed: each entry's
+    /// origin before its key, <c>file:</c> and the path, each once - relative to the top of the work tree where git names
+    /// it so, and read from there (<see cref="OriginPlace"/>).
     /// </summary>
     /// <param name="answered">What git answered.</param>
-    /// <param name="top">
-    /// The top of the work tree git was asked in, which it moves to before it reads anything: a directory below it is
-    /// answered with the repository's own configuration named from there, as <c>.git/config</c>.
-    /// </param>
-    public static IReadOnlyList<string> ConfigurationFiles(string answered, string top)
+    public static IReadOnlyList<string> ConfigurationOrigins(string answered)
     {
         ArgumentNullException.ThrowIfNull(answered);
 
-        const string FileOrigin = "file:";
         var fields = answered.Split('\0');
 
         return [.. fields
             .Where((_, at) => at % 2 == 0)
-            .Where(origin => origin.StartsWith(FileOrigin, StringComparison.Ordinal) && origin.Length > FileOrigin.Length)
-            .Select(origin => Path.GetFullPath(origin[FileOrigin.Length..], top))
+            .Select(OriginFile)
+            .OfType<string>()
             .Distinct(StringComparer.Ordinal)];
     }
+
+    /// <summary>What git prints before a configuration file's path where it names one as an entry's origin.</summary>
+    private const string FileOrigin = "file:";
+
+    /// <summary>
+    /// The file an entry's <paramref name="origin"/> names, as git printed it after <c>file:</c>; none for an origin that
+    /// is no file - the command line, a blob, standard input - or names no path. The one reading of an origin, for every
+    /// reader of <c>git config --show-origin</c>'s answer.
+    /// </summary>
+    /// <param name="origin">An entry's origin, as git printed it.</param>
+    private static string? OriginFile(string origin)
+        => origin.StartsWith(FileOrigin, StringComparison.Ordinal) && origin.Length > FileOrigin.Length ? origin[FileOrigin.Length..] : null;
+
+    /// <summary>
+    /// The place a configuration file git names as a source is read at, before it is made whole: <paramref name="origin"/>
+    /// as git printed it, against <paramref name="top"/> where git names it relatively.
+    /// </summary>
+    /// <param name="origin">The file as git printed it, after <c>file:</c>.</param>
+    /// <param name="top">
+    /// The top of the work tree git was asked in, which it moves to before it reads anything: a directory below it is
+    /// answered with the repository's own configuration named from there, as <c>.git/config</c>.
+    /// </param>
+    private static string OriginPlace(string origin, string top) => Path.Combine(top, origin);
 
     /// <summary>
     /// The profile of <paramref name="ground"/> as this machine's mechanism holds it - an execution's, and a Claude Code
     /// launch's whole process's where the mechanism holds one (<see cref="ClaudeCodeOf"/>) - or why it cannot be held:
     /// <paramref name="written"/> written, its write scope's <paramref name="caches"/> among them.
     /// </summary>
-    private (IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism, string locks)
+    private BuiltProfile Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism, string locks, string mode)
     {
         var comparer = PathCase.Comparer;
         var open = new IsolationProfile([], [.. written.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]) { Temp = temp is null ? null : Real(temp) };
@@ -1583,7 +1814,7 @@ public sealed class AgentIsolation(
 
             var pointer = Path.Combine(directory.GitDirectory, CommonDirectoryFile);
 
-            if (fileSystem.FileExists(pointer))
+            if (fileSystem.IsFileOrRaise(pointer))
             {
                 return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
                     $"'{pointer}' is there, and the repository keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks every commit git makes on a branch, whatever it holds - something made it",
@@ -1601,7 +1832,7 @@ public sealed class AgentIsolation(
         }
 
         // A place the user keeps credentials in that holds a tree or a place written would hide it with them.
-        foreach (var credential in ground.CredentialPlaces)
+        foreach (var credential in ground.Hidden.CredentialPlaces)
         {
             var real = Real(credential.Path);
 
@@ -1624,7 +1855,7 @@ public sealed class AgentIsolation(
             fileSystem.CreateDirectory(place);
         }
 
-        var hidden = IsolationHidden.Places(ground.SlotDirectories, ground.ClaudeCodeDirectories, ground.CredentialPlaces)
+        var hidden = IsolationHidden.Places(ground.SlotDirectories, ground.Hidden)
             .Select(place => (place: place.Path, directory: place.Directory))
             .Concat(mirrorPlaces.Select(place => (place, directory: true)))
             .ToList();
@@ -1656,8 +1887,21 @@ public sealed class AgentIsolation(
         // A place outside every written place is read-only already, and one beneath another guarded place is held by it.
         var keptHidden = new List<IsolatedPath>();
 
-        foreach (var (place, directory) in hidden.DistinctBy(entry => entry.place, comparer))
+        // A place hidden is kept in each spelling a list of places to guard keeps apart; every other in one.
+        var hiddenOnce = PathCase.Guarded(host.Current);
+
+        // One a link leads from to where nothing is, under a mechanism whose rule finds nothing there to lie on: it starts
+        // nothing. What comes to be there while the work runs is hidden where it can be, and else said.
+        var gone = new List<(string Place, string Real)>();
+
+        foreach (var (place, directory) in hidden.DistinctBy(entry => entry.place, hiddenOnce))
         {
+            if (!mechanism.HoldsAnAbsentFile && LedToNothing(place) is { } nothing)
+            {
+                gone.Add((place, nothing));
+                continue;
+            }
+
             if (Kept(place, directory, open, stateFile: false, absent: false) is { } kept)
             {
                 keptHidden.Add(kept);
@@ -1692,19 +1936,85 @@ public sealed class AgentIsolation(
             }
         }
 
-        if (!mechanism.HoldsEveryCase && keptSealed.Concat(keptHidden).FirstOrDefault(FoldsCase) is { } folded)
+        // A hidden place on the Windows machine's files, in a WSL distribution, is held by each mount that opens it made anew
+        // without it. One a link of this user's leads to - ~/.aws, as Docker Desktop makes it - is held by that alone, for a rule
+        // at it holds one name of many: under required, and only where every path to it is held; under preferred the work runs there
+        // as it did before, with no isolation and saying so. One whose own rule holds it keeps that rule where its mount cannot be
+        // made anew. The Windows machine's user's own are hidden by the same means and under either mode, whether or not a link
+        // leads to one; each that cannot be is said, and no home that worked is refused, or loses its isolation, for it.
+        var table = mechanism.HoldsEveryCase ? null : WindowsDriveMounts.Table(fileSystem);
+        var there = table is null ? [] : keptHidden.Where(place => table.OnWindows(place.Path) is not null).ToList();
+        var folding = there.Where(FoldsCase).ToList();
+        var namedThere = folding.Count == 0 ? [] : hidden.Where(entry => table!.OnWindows(entry.place) is not null).Select(entry => Real(entry.place)).ToHashSet(comparer);
+        var linked = mode != AgentIsolationMode.Preferred && table is { Untold: null } && !folding.Any(place => namedThere.Contains(place.Path)) ? folding : [];
+
+        if (!mechanism.HoldsEveryCase && keptSealed.Concat(keptHidden.Except(linked)).FirstOrDefault(FoldsCase) is { } folded)
         {
+            return Folded(folded.Path);
+        }
+
+        BuiltProfile Folded(string path)
+        {
+            var link = hidden.Select(entry => entry.place).FirstOrDefault(place => !comparer.Equals(place, path) && comparer.Equals(Real(place), path));
+
             return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
-                $"'{folded.Path}' stands on a file system that ignores letter case, where {mechanism.Name}'s rules hold the one spelling they are made at",
+                $"{(link is null ? $"'{path}'" : $"'{link}' leads to '{path}', which")} stands on a file system that ignores letter case, where {mechanism.Name}'s rules hold the one spelling they are made at",
                 "keep the trees and every guarded place on a file system that tells letter case apart - WSL's own, not a Windows drive under /mnt"));
         }
+
+        var ownThere = there.Select(place => place.Path).ToHashSet(StringComparer.Ordinal);
+        var (users, readable) = WindowsUsers(ground.Hidden.WindowsUser, table);
+        IReadOnlyList<string> stands =
+        [
+            .. ground.Trees,
+            .. written,
+            .. open.Temp is { } childs ? [childs] : Array.Empty<string>(),
+            .. ground.LaunchDirectory is { } launching ? [launching, .. ground.Hidden.ClaudeCodeDirectories, .. hidden.Select(entry => entry.place).Where(IsolationHidden.IsClaudeFile)] : Array.Empty<string>(),
+        ];
+        HollowedMounts Made(IReadOnlyList<string> places) => table is null || places.Count == 0
+            ? new HollowedMounts([], [], [])
+            : HollowedMounts.Of(
+                fileSystem,
+                table,
+                places,
+                path => TreeMachines.PlaceOnWindows(fileSystem, table, path, () => ground.Hidden.WindowsUser.Told ?? new WindowsHostTold(null, null, null)),
+                [.. stands.Select(Real)],
+                [.. written.Select(Real), .. open.Temp is { } temporary ? [temporary] : Array.Empty<string>()],
+                point => mechanism.Replaced is { } replaced
+                    && IsolationProfile.Covers(replaced, point)
+                    && !ground.Trees.Concat(ground.ReadRoots).Concat(written).Select(Real).Any(root => IsolationProfile.Covers(root, point) || IsolationProfile.Covers(point, root)));
+
+        var goneThere = table is null ? [] : gone.Where(place => table.OnWindows(place.Real) is not null).ToList();
+        var made = Made([.. ownThere, .. goneThere.Select(place => place.Real), .. users]);
+
+        if (made.Openings.FirstOrDefault(opening => opening.Why is not null && linked.Any(place => place.Path == opening.Place)) is { } unheld)
+        {
+            return Folded(unheld.Place);
+        }
+
+        keptHidden =
+        [
+            .. keptHidden
+                .Concat(made.Openings.Where(opening => opening is { Why: null, Absent: false }).Select(opening => new IsolatedPath(opening.Path, fileSystem.DirectoryExists(opening.Path))))
+                .DistinctBy(place => place.Path, hiddenOnce),
+        ];
+
+        readable =
+        [
+            .. made.Openings.Where(opening => opening.Why is not null && !ownThere.Contains(opening.Place)).GroupBy(opening => opening.Why).SelectMany(reached => ReadOfTheirs([.. reached], reached.Key!)),
+            .. gone.Except(goneThere).Select(place => ReadOnceThere(place.Real, $"{mechanism.Name} holds no path that is not there")),
+            .. made.Openings.Where(opening => opening.Why is not null && ownThere.Contains(opening.Place)).Select(opening => ReadToo(opening, opening.Why!)),
+            .. made.Untold.Select(why => $"the agents' work may read what is hidden on the Windows machine's drives by another way: {why}"),
+            .. readable,
+        ];
 
         // What a program reads by itself inside a hidden directory of the user's credentials - ssh's known_hosts and config -
         // is read again there, at the hidden directory's real spelling, whatever the file itself leads to.
         var hiddenDirectories = keptHidden.Where(place => place.Directory).Select(place => place.Path).ToHashSet(comparer);
-        IReadOnlyList<string> readable =
+        IReadOnlyList<string> reopened =
         [
-            .. ground.CredentialPlaces
+            .. ground.Hidden.CredentialPlaces
+                .Concat(users.Count == 0 ? [] : ground.Hidden.WindowsUser.Places.Where(place => place.Readable.Count > 0))
                 .Select(credential => (credential, real: Real(credential.Path)))
                 .Where(pair => hiddenDirectories.Contains(pair.real))
                 .SelectMany(pair => pair.credential.Readable.Select(file => Path.Combine(pair.real, Path.GetRelativePath(pair.credential.Path, file))))
@@ -1713,7 +2023,7 @@ public sealed class AgentIsolation(
 
         // What every git of the launch reads as set on its own command line, after the person's own: a count git would refuse
         // leaves the launch with no isolation, as no git of it would run.
-        var (gitVariables, gitRefused) = ground.LaunchDirectory is null ? (Array.Empty<KeyValuePair<string, string>>(), (string?)null) : GitVariablesOver(_environment);
+        var (gitVariables, gitRefused) = ground.LaunchDirectory is null ? (Array.Empty<KeyValuePair<string, string>>(), (string?)null) : GitVariablesOver(_hidden.Variables);
 
         if (gitRefused is not null)
         {
@@ -1722,25 +2032,154 @@ public sealed class AgentIsolation(
 
         var socket = ground.AgentSocket is { } agent ? Real(agent) : null;
         var profile = new IsolationProfile(
-            [.. keptHidden.DistinctBy(place => place.Path, comparer)],
+            [.. keptHidden.DistinctBy(place => place.Path, hiddenOnce)],
             IsolationProfiles.Ordered(keptSealed, written, comparer))
         {
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
-            Reopened = readable,
+            Reopened = reopened,
+            Hollowed = Lessened(),
             Temp = open.Temp,
-            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
+            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _hidden.Variables, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
 
-        return (profile, ClaudeCodeOf(profile, ground, hidden, comparer), null);
+        var claudeCode = ClaudeCodeOf(profile, ground, hidden, comparer);
+
+        // Mounts of more names than one command line takes are given up here, before anything starts and said as it does, by the
+        // one owner of the count, which asks again with each program's own arguments. Where one alone holds a place, refused as
+        // a place it cannot hold.
+        if (made.Mounts.Count > 0)
+        {
+            var fitting = new ProcessIsolation(mechanism, profile).Fitting("program", [], claudeCode is null ? [profile] : [profile, claudeCode]);
+
+            if (!fitting.Fits && linked.Count > 0)
+            {
+                return Folded(linked[0].Path);
+            }
+
+            profile = fitting.Profiles[0];
+            claudeCode = claudeCode is null ? null : fitting.Profiles[1];
+            readable = [.. fitting.Said, .. readable];
+        }
+
+        // Each mount with what stands in its place where a command line cannot hold it: made anew for this user's places alone,
+        // the Windows machine's user's read; then left as it is, where the own rule of each place on it holds it.
+        IReadOnlyList<HollowedMount> Lessened()
+        {
+            var why = $"the directories on the way to them hold more names than {mechanism.Name} takes on one command line";
+            var held = made.Openings.Where(opening => opening is { Whole: false, Why: null }).ToLookup(opening => made.Mounts.First(mount => IsolationProfile.Covers(mount.Point, opening.Path)).Point);
+            var rest = held.Any(mount => mount.Any(opening => ownThere.Contains(opening.Place)) && mount.Any(opening => !ownThere.Contains(opening.Place))) ? Made([.. ownThere]).Mounts : [];
+
+            return [.. made.Mounts.Select(mount =>
+            {
+                var owned = held[mount.Point].Where(opening => ownThere.Contains(opening.Place)).ToList();
+                var theirs = held[mount.Point].Where(opening => !ownThere.Contains(opening.Place)).ToList();
+                var others = owned.Where(opening => opening.Path != opening.Place).ToList();
+                var last = owned.Any(opening => linked.Any(place => place.Path == opening.Place))
+                    ? null
+                    : new HollowedLess(null, [.. others.Select(opening => opening.Path)], [.. owned.Select(opening => ReadToo(opening, why))]);
+
+                var again = rest.FirstOrDefault(one => one.Point == mount.Point);
+
+                return mount with
+                {
+                    Less = theirs.Count == 0 ? last
+                        : owned.Count > 0 && again is null ? null
+                        : new HollowedLess(owned.Count == 0 ? null : again! with { Less = last }, [.. theirs.Select(opening => opening.Path)], [.. ReadOfTheirs(theirs, why)]),
+                };
+            })];
+        }
+
+        // What is said of the openings of a place no rule of its own holds: the Windows machine's user's in one line, and each
+        // where nothing is yet in its own.
+        IEnumerable<string> ReadOfTheirs(IReadOnlyList<HollowedOpening> theirs, string why)
+            => [.. theirs.Where(opening => !opening.Absent).Select(opening => opening.Path).ToList() is [_, ..] there ? [ReadOfUsers(there, why)] : Array.Empty<string>(),
+                .. theirs.Where(opening => opening.Absent).Select(opening => ReadOnceThere(opening.Path, why))];
+
+        string ReadOnceThere(string path, string why)
+        {
+            var link = gone.Where(place => place.Real == path).Select(place => $", where '{place.Place}' leads").FirstOrDefault() ?? ", where a hidden place is reached";
+
+            return $"nothing is at '{path}'{link}, and the agents' work can read what comes to be there while it runs: {why}";
+        }
+
+        return new BuiltProfile(profile, claudeCode, null)
+        {
+            HiddenOnADrive =
+            [
+                .. linked.Count == 0 ? [] : hidden.DistinctBy(entry => entry.place, comparer).Select(entry => (entry.place, real: Real(entry.place))).Where(entry => linked.Any(place => place.Path == entry.real)).Select(entry =>
+                    $"'{entry.place}' leads to '{entry.real}', on a Windows drive, which finds a name in any case: the agents' work reads the drive without it, under no name of it"),
+                .. readable,
+            ],
+            Readable = readable,
+        };
+    }
+
+    /// <summary>What is said of the paths the work reads what the Windows machine's user keeps credentials in at, and why.</summary>
+    private static string ReadOfUsers(IEnumerable<string> paths, string why)
+        => $"the agents' work can read what the Windows machine's user keeps credentials in at {string.Join(", ", paths.Select(path => $"'{path}'"))}: {why}";
+
+    /// <summary>What is said of how the work reads a hidden place of this user's, and why: at another mount's path, or, its own rule holding one spelling alone, by another of a name on its way.</summary>
+    private static string ReadToo(HollowedOpening opening, string why)
+        => $"the agents' work can read what is hidden at '{opening.Place}' {(opening.Path == opening.Place ? "by another spelling of a name on its way" : $"at '{opening.Path}' too")}: {why}";
+
+    /// <summary>A ground's profile as it is built (<see cref="Built"/>), or why it cannot be held.</summary>
+    /// <param name="Profile">The profile.</param>
+    /// <param name="ClaudeCode">A Claude Code launch's whole process's; null for an execution.</param>
+    /// <param name="Unheld">Why it cannot be held, with the remedy; null where it is.</param>
+    private readonly record struct BuiltProfile(IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld)
+    {
+        /// <summary>What is said of each place hidden on a drive of the Windows machine (<see cref="ExecutionIsolation.HiddenOnADrive"/>).</summary>
+        public IReadOnlyList<string> HiddenOnADrive { get; init; } = [];
+
+        /// <summary>What of them can be read all the same (<see cref="IsolationDecision.Readable"/>).</summary>
+        public IReadOnlyList<string> Readable { get; init; } = [];
+
+        public static implicit operator BuiltProfile((IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) built)
+            => new(built.Profile, built.ClaudeCode, built.Unheld);
+    }
+
+    /// <summary>
+    /// The places of the Windows machine's user that are there (<see cref="WindowsUserPlaces"/>), each at its own name, whatever
+    /// is there, and where it leads, where that is on that machine's files too; and what is said of those that cannot be told.
+    /// </summary>
+    /// <param name="user">The places, by each path that reaches one.</param>
+    /// <param name="table">What is mounted here; null where it is not read.</param>
+    private (IReadOnlyList<string> There, IReadOnlyList<string> Said) WindowsUsers(WindowsUserGround user, WindowsMountTable? table)
+    {
+        var there = new List<string>();
+        var said = new List<string>();
+        var standing = user.Places.Where(place => fileSystem.StandsAtNameOrUnlooked(place.Path)).Select(place => place.Path).ToList();
+
+        foreach (var place in standing)
+        {
+            try
+            {
+                there.AddRange(new[] { $"{Real(Path.GetDirectoryName(place)!)}/{Path.GetFileName(place)}", Real(place) }.Where(led => table?.OnWindows(led) is not null));
+            }
+            catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+            {
+                said.Add($"the agents' work can read what the Windows machine's user keeps credentials in at '{place}': where it leads could not be told: {ex.Message.TrimEnd('.')}");
+            }
+        }
+
+        if (user.Untold is { } untold)
+        {
+            said.Add(standing.Count == 0
+                ? $"the agents' work may read what the Windows machine's user keeps credentials in, wherever a mount here reaches it: {untold}"
+                : $"the agents' work may read more of what the Windows machine's user keeps credentials in than what is hidden from it: {untold}");
+        }
+
+        return ([.. there.Distinct(StringComparer.Ordinal)], said);
     }
 
     /// <summary>
     /// The one profile a Claude Code launch's whole process is started with, on every mechanism - bubblewrap's layer,
     /// macOS's sandbox, MXC's container: the launch's <paramref name="profile"/> with Claude Code's own places written -
     /// its directories and <c>~/.claude.json</c>, without which it does not start; nothing of the agent's runs inside, so
-    /// nothing there plants what Claude Code runs later - and a temporary directory of its own in the run's temp, named to
-    /// it by <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with the run; every other place as the
+    /// nothing there plants what Claude Code runs later - and a temporary directory of its own, in the run's temp for a
+    /// step's of a run and in the launch's own records else (<see cref="ClaudeCodeTempDirectory"/>), named to it by
+    /// <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with its records; every other place as the
     /// launch's profile holds it: the slots hidden, the machine read-only, git's code-running files and the tool's state
     /// sealed, the files a program reads by itself inside a hidden directory of the user's credentials still read. Null for
     /// an execution, which has no launch.
@@ -1752,12 +2191,14 @@ public sealed class AgentIsolation(
             return null;
         }
 
-        var own = hidden.Where(entry => ground.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
+        var own = hidden.Where(entry => ground.Hidden.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
         var slots = hidden.Except(own).Select(entry => Real(entry.place)).ToHashSet(comparer);
+        var owned = own.Select(entry => Real(entry.place)).ToHashSet(comparer);
 
-        // Claude Code's temporary directory is its own, in the run's temp, named for the launch, where the launch belongs
-        // to a run - in the launch's own records else: nothing else runs inside it, and what it leaves there is put away
-        // with the run. Made by the launch's client, as its settings are - the directory is the run's to make.
+        // Claude Code's temporary directory is its own, in the run's temp, named for the launch, where the launch's ground
+        // names a run - in the launch's own records else, a reporter's or an analyst's among them, whose directory is held
+        // made while it works: nothing else runs inside it, and what it leaves there is put away with its records. Made by the
+        // launch's client, as its settings are - the directory is its caller's to make.
         var temp = Real(ground.RunDirectory is { } run
             ? Orchestration.OrchestratorLayout.LaunchTemp(run, TempName(ground.LaunchDirectory) + "-" + ClaudeCodeTempDirectory)
             : Path.Combine(ground.LaunchDirectory, ClaudeCodeTempDirectory));
@@ -1771,7 +2212,7 @@ public sealed class AgentIsolation(
 
         return profile with
         {
-            Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path))],
+            Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path) || !owned.Contains(place.Path))],
             Writes = IsolationProfiles.Ordered(written, comparer),
             Temp = temp,
             Environment = [new(IsolationCaches.TempVariable, temp), new(ClaudeCodeTempVariable, temp), .. profile.Environment],
@@ -1930,11 +2371,34 @@ public sealed class AgentIsolation(
             else
             {
                 fileSystem.CreateDirectory(parent);
-                fileSystem.WriteAllTextAtomic(path, Path.GetFileName(path) == CommonDirectoryFile ? ItsOwnDirectory : string.Empty);
+                fileSystem.WriteAllTextAtomic(path, Path.GetFileName(path) == CommonDirectoryFile ? ItsOwnDirectory : string.Empty, CancellationToken.None);
             }
         }
 
         return new IsolatedPath(Real(path), directory);
+    }
+
+    /// <summary>
+    /// Where <paramref name="path"/> leads where a link, its own or one on its way, leads to where nothing is; null where
+    /// something is there, and where nothing is with no such link, for that is a place no one made yet.
+    /// </summary>
+    /// <param name="path">The place.</param>
+    private string? LedToNothing(string path)
+    {
+        for (var at = Path.TrimEndingDirectorySeparator(path); at is { Length: > 0 }; at = Path.GetDirectoryName(at))
+        {
+            switch (fileSystem.KindAtNameOrUnlooked(at))
+            {
+                case PathKind.None:
+                    continue;
+                case PathKind.Link when !fileSystem.StandsAtNameOrUnlooked(Real(at)):
+                    return Real(path);
+                default:
+                    return null;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -1992,10 +2456,13 @@ public sealed class AgentIsolation(
     /// it however often it is set up again, and short, for a Unix socket's path is.
     /// </summary>
     private static string TempName(string launchDirectory)
-        => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(launchDirectory))))[..12];
+        => FileContentHash.OfText(Path.GetFullPath(launchDirectory))[..12];
 
     /// <summary>A place's real spelling: every link along it followed, as the mechanism meets it.</summary>
-    private string Real(string path) => Path.TrimEndingDirectorySeparator(fileSystem.ResolveLinks(path));
+    private string Real(string path) => Real(fileSystem, path);
+
+    /// <summary>A place's real spelling on <paramref name="fileSystem"/>: every link along it followed.</summary>
+    private static string Real(IFileSystem fileSystem, string path) => Path.TrimEndingDirectorySeparator(fileSystem.ResolveLinks(path));
 
     /// <summary>
     /// Removes a directory of an execution's own under the isolation's own - its temporary directory, the one its set-ups
@@ -2005,12 +2472,12 @@ public sealed class AgentIsolation(
     {
         try
         {
-            if (fileSystem.DirectoryExists(directory))
+            if (fileSystem.StandsAtNameOrUnlooked(directory))
             {
                 fileSystem.DeleteDirectory(directory);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // A directory left under the isolation's own is harmless, and the next launch or execution makes its own.
         }
@@ -2039,6 +2506,48 @@ public sealed record GitPlaces(IReadOnlyList<IsolatedPath> Places, IReadOnlyList
     /// <param name="why">Why.</param>
     /// <param name="remedy">What would let them be read, where it is not the asker's own.</param>
     public static GitPlaces Not(string why, string? remedy = null) => new([], [], why) { Remedy = remedy };
+}
+
+/// <summary>
+/// One place git answers of where a tree keeps its own files (<see cref="AgentIsolation.GitPlacesAsync"/>): the words of
+/// <c>git rev-parse</c> that ask for it, what its line names and what moves it - a git setting, and the variable that
+/// stands in for it where there is one - which a refusal of one names (<see cref="SetTo"/>) and help lists
+/// (<see cref="Moves"/>). Each line git answers is read as the one asked in its place (<see cref="All"/>), never by a
+/// position kept apart.
+/// </summary>
+/// <param name="Asked">The words of <c>git rev-parse</c> that ask for it: <c>--git-path hooks</c>.</param>
+/// <param name="What">What its line names: <c>the hooks git runs</c>.</param>
+/// <param name="Setting">The git setting that moves it: <c>core.hooksPath</c>.</param>
+/// <param name="Variable">The variable that moves it in the setting's stead, where one does: <c>GIT_DIR</c>; none else.</param>
+public sealed record GitAnswer(IReadOnlyList<string> Asked, string What, string Setting, string? Variable = null)
+{
+    /// <summary>The tree's own git directory.</summary>
+    public static GitAnswer GitDirectory { get; } = new(["--git-dir"], "its git directory", "the gitdir its .git file names", "GIT_DIR");
+
+    /// <summary>The common directory the tree's git directory shares.</summary>
+    public static GitAnswer CommonDirectory { get; } = new(["--git-common-dir"], "its common directory", "the commondir its git directory holds", "GIT_COMMON_DIR");
+
+    /// <summary>The directory git runs hooks from.</summary>
+    public static GitAnswer Hooks { get; } = new(["--git-path", "hooks"], "the hooks git runs", "core.hooksPath");
+
+    /// <summary>Where the tree's own git directory keeps a reftable.</summary>
+    public static GitAnswer Reftable { get; } = new(["--git-path", "reftable"], "its reftable", "the gitdir its .git file names", "GIT_DIR");
+
+    /// <summary>The top of the tree's work tree.</summary>
+    public static GitAnswer WorkTree { get; } = new(["--show-toplevel"], "its work tree", "core.worktree", "GIT_WORK_TREE");
+
+    /// <summary>What moves it, as a list names it: <c>core.worktree, or GIT_WORK_TREE</c>.</summary>
+    public string Moves => Variable is null ? Setting : $"{Setting}, or {Variable}";
+
+    /// <summary>
+    /// What a refusal of it says to do: set what moves it to <paramref name="place"/>, in one sentence however many things
+    /// move it - <c>set core.worktree, or GIT_WORK_TREE, to ...</c>.
+    /// </summary>
+    /// <param name="place">Where it is to be: a directory every reader can tell (<see cref="PlatformPaths.WholePlace"/>).</param>
+    public string SetTo(string place) => Variable is null ? $"set {Setting} to {place}" : $"set {Moves}, to {place}";
+
+    /// <summary>Every place asked for, in the order git is asked and answers - one line each: the one list of them.</summary>
+    public static IReadOnlyList<GitAnswer> All { get; } = [GitDirectory, CommonDirectory, Hooks, Reftable, WorkTree];
 }
 
 /// <summary>The order a profile's write rules are laid in, the one rule of it.</summary>

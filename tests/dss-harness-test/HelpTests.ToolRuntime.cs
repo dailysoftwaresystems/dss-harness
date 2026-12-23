@@ -42,7 +42,7 @@ public sealed partial class HelpTests
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
                 + "alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
-                + "build_leg (run, alone in its turn); run_runner (run, alone in its turn); the run's graph wherever the run gives it,",
+                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); search_issues (read); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
             prose,
             StringComparison.Ordinal);
 
@@ -52,7 +52,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains("built for the API clients to give their agents in place of a client's own - the claude-api and glm clients below - and serving the claude-code client every one of them through the engine's tool server, each under the capability that gives it:", prose, StringComparison.Ordinal);
-        Assert.Contains("; the run's graph wherever the run gives it, whatever the step's capabilities. The run's reporter is given view_file, find_files, search_files, read_result, those that read inside its one root, and no other.", prose, StringComparison.Ordinal);
+        Assert.Contains("; the run's graph and search_issues wherever the run gives them, whatever the step's capabilities. Every step is given read_result, whatever its capabilities and whether it is given any other tool: it reads the step's own conversation's records alone - its calls' answers, the messages a compaction gave, the continuation record and a file the engine handed the conversation - each by its id, a page at a time. The run's reporter is given view_file, find_files, search_files, read_result, those that read inside its one root, and no other.", prose, StringComparison.Ordinal);
         Assert.Contains("A replace or an insert needs its file viewed first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a newline.", prose, StringComparison.Ordinal);
         Assert.Contains(
             "a write inside a writable one and through no link below it (a file is read through the file as it was opened, where the open file stands decided again before a byte "
@@ -63,9 +63,9 @@ public sealed partial class HelpTests
                 + "path, so a link put in place of one lists names, never a byte of a file)",
             prose,
             StringComparison.Ordinal);
-        Assert.Contains("its links followed (one whose links cannot be followed refused as undecided) and held to the agent's roots", prose, StringComparison.Ordinal);
+        Assert.Contains("its links followed as the system follows them, through a directory this process may pass and not list too (one whose links cannot be followed, whose way it cannot hold, or whose text on the way the system takes as no path, refused as undecided, and under an isolation so is one through a place that moved while it was judged, or by a name the system gives that leads elsewhere, and every path on a volume that cannot tell a file from every other - FAT, or a share that passes no file's number - so an isolated agent's reads on such a volume are refused, naming why) and held to the agent's roots", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "No tool runs a command: the leg tools - measure, build_leg and run_runner, under run, given where the repository declares legs "
+            "No tool runs a command: the leg tools - measure, list_tests, build_leg and run_runner, under run, given where the repository declares legs "
                 + "('help workflows') - build, test and run only what config.json declares, through the harness's own services as a leg step "
                 + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
                 + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
@@ -85,31 +85,43 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            DssHarness.Core.Repository.GlobPattern.Grammar,
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "A file of any size is viewed, a page at a time - its pages laid once by streaming it, any page read by seeking to its mark, a line wider than a "
                 + "page given in pieces - and edited, copied through a block at a time with the edit made on the way; search_files reads every file whatever its "
                 + "size, a line at a time, its pattern matched in time linear in each line, so one that needs backtracking - a backreference, a lookaround, an "
                 + "atomic group - is refused, naming what it holds. Every file find_files matches and every line search_files matches is given, with as many lines "
                 + "of context as are asked - each file beneath the directory searched decided as its own read, so one that holds a credential slot (the main "
                 + "checkout holds the tool's own) is searched with the slot's files left out and counted, never read; its "
-                + "max_results is refused, naming page.",
+                + $"max_results is refused, naming page. {DssHarness.Core.Agents.Runtime.AgentGlob.Grammar} One whose brace or bracket nothing closes is refused, "
+                + "and one that takes no file is answered so, never as files in which no line matches. Both leave the harness's own files below the "
+                + "directory out - .harness-config and what it keeps beside it - and say in one line how many and the path that reaches them; "
+                + "search_files given a file as its path searches that file.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             "git_history reads the history of the git repository the agent's working directory is in through the harness's own git - log, diff, show, "
-                + "file, grep, blame, status, each operation taking its own members alone - every commit a call names, a ref's name or a hash with steps to "
-                + "an ancestor and no other form of git's revision grammar, resolved to its id before git reads it, every file an answer would show decided "
+                + "file, grep, blame, status, refs, each operation taking its own members alone - every commit a call names an object, never a text: "
+                + $"{DssHarness.Core.Agents.Runtime.AgentCommit.Named}; the harness resolves it to one commit's whole id - an id by the repository's "
+                + "objects alone, never through a ref's name, none or several commits it begins refused - and walks the steps itself, so no word of "
+                + "git's revision grammar comes from the call - every file an answer would show decided "
                 + "as its own read, one the agent may not read left out and "
                 + "counted, never shown, and no filter the configuration names - whatever the tree's attributes ask of it - external diff, text "
-                + "conversion or hook run.",
+                + "conversion or hook run. Its grep leaves the harness's own files out as search_files does, and given a path searches that file or directory alone.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "harness_read runs one of this tool's own verbs that read local state alone - queue, read-orchestrator-report, read-anchor, read-anchors, "
+            "harness_read runs one of this tool's own verbs that read local state alone - queue, read-orchestrator-report, read-orchestrator-state, read-run-state, read-anchor, read-anchors, "
                 + "check-anchor-balance, check-anchor-arms, check-anchor-citations, validate-workflow, check-root-litter, list-worktree, list-orchestrator, "
                 + "list-side-tasks, verify-git, help - as a child of the tool in the agent's working directory, run as a phase is, with the environment every "
                 + "child of an agent has, and answers with what the verb answers, its JSON document where it has one; each of the verb's options is a member "
-                + "of its own, a text that begins with '-' or '@' is refused, a commit's name it hands git (check-anchor-balance's base) is held to a ref's "
-                + "name or a hash with steps to an ancestor as git_history's is, and so are every other verb and an option that reaches GitHub or a host "
+                + "of its own, given the verb as one word with its value (--opt=value) and its argument after --, so the verb reads no value as an option; "
+                + "a choice (read-orchestrator-report's by, read-orchestrator-state's and read-run-state's raw, read-anchors' band, help's topic) is one of those the schema lists, and a name (a run's, a step "
+                + "instance's, an anchor's, a leg's, a workflow's) is held to the rule of what it names, given as the verb that lists it gives it; "
+                + "a commit it hands git (check-anchor-balance's base) is named as git_history names "
+                + "one and resolved by the harness to its id before the verb runs, and every other verb and an option that reaches GitHub or a host "
                 + "with the person's own access refused, each with why; every git the verb runs meets a tree an isolated agent works over through its mirror, by the "
                 + "pins the launch recorded, and runs no filter the configuration names.",
             prose,
@@ -121,16 +133,19 @@ public sealed partial class HelpTests
             $"Calls that read run together, as many at once as one of every {DssHarness.Core.Codebase.CodebaseGraphService.ReadShare} of the machine's processors, one at the least - the share the graph's own "
                 + "reading keeps beside a build - a call that writes or runs alone, every call answered in the order of the calls; an answer longer than a page - "
                 + "32,768 characters, its header among them - is kept whole in the step's tool-results/, in a file named by the digest of its call's whole id, "
-                + "and given as its first page, whose header says how many pages it holds, how read_result gives the next and where the whole is - nothing of it cut.",
+                + "and given as its first page, whose header says how many pages it holds, how read_result gives the next and, to a step that reads files, where the whole is - nothing of it cut.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             "read_result reads a call's whole result there by the call's id - an answer kept so - a page at a time, "
                 + "page 1 where none is asked: each page of whole lines, a line wider than a page given in pieces marked …, and every page of a "
                 + "result of more than one page saying how to ask for the next with page, from 1; a page past the last is refused with its range, "
-                + "and an id no result is kept for is refused. It reads too a message of the agent's a compaction gave by reference, by the id the "
-                + "compaction names ('message-' and its text's digest), from the step's stored stream, and the continuation record the conversation "
-                + "began with by 'continuation-record'. Its pages are laid once from the file, kept in the step's graph-pages/ for the "
+                + "and an id no result is kept for is refused, as is a handed file gone since, as there no more. It reads too a message of the agent's a compaction gave by reference, by the id the "
+                + "compaction names ('message-' and its text's digest), kept whole among the step's results by the compaction that named it "
+                + "- or, where an earlier release's compaction named it and kept none, by the first ask of a message not kept, which reads the stream once and keeps every message of the agent's it holds - and never read from the stream again, the continuation record the conversation "
+                + "began with by 'continuation-record', and a file the engine handed the conversation by the id a record names it by ('handed-' and "
+                + "the digest of its path, of the red entry it was handed with, or of a red entry's digest handed with no log): a step that reads files - one given view_file - is told where each thing kept for it is by its path, any other "
+                + "by the id read_result reads it by, never a path it cannot open - a result a record replays from another conversation - a continuation's, an advisor's question's - longer than a page is given as this conversation's first page of its copy, never the page that conversation was given - save where that conversation's file of it was gone before the copy was made, nothing copied, when it is the page that conversation was given. Given an item - d, f or u and a whole number from 1, as a root's row names it - by the id a red entry gives - in read, or in log where the entry names its log by an id: a leg tool's answer's, a step's in a prompt - a red leg's or a red check of CI's - or a continuation record's - it gives that item of the entry's digest, kept whole for the id, on one line, then, where the item names them, the lines of the log it was read from, numbered as the log numbers them, the log read a line at a time up to the item's last line, never whole, and where it was not handed - the step's policy keeping it from it, or none here - is there no more, ends before that line or does not read, why after them - an answer longer than a page kept and paged by the call's own id; an item that is no item's id, and a page asked with an item, are refused before anything is read, one by an id that keeps no digest saying the id a red entry gives is the one, and one the digest does not hold naming the ids it holds. Without an item such an id gives the log itself, or the digest itself where it was handed with no log. A result that does not read is refused naming its file as the step is told where a file is - its path, the id it is asked by, the conversation's stored stream as that, or no place where its policy keeps it from the file - and why, with the line it stopped at where it reads a line at a time, a reader's refusal in words of its own said as refused by its reader, never in its words; where a whole line of the stored stream read for a message not kept is no event, the messages before it are kept, and every later ask of one not kept is told that line and why - or, where the stream's reader refused it in words of its own, that its reader refused it - the stream never read again. Its pages are laid once from the file, kept in the step's graph-pages/ for the "
                 + "conversation's life, and laid again, saying so, where the file changed since; a result whose lines head blocks - a search's "
                 + $"hits beneath their declaration's line - keeps them beside its file ({DssHarness.Core.Pages.TextBlocks.Extension}), written with it and read only "
                 + "while its bytes are the ones they were written beside, and a page that begins inside one begins with its head again, said as "
@@ -141,6 +156,16 @@ public sealed partial class HelpTests
         Assert.Contains("and the reads it makes already answer from the graph, so the step learns the structure in the calls it makes anyway: search_files gives each hit inside a declaration of a file the graph parsed under that declaration's line - handle, kind, signature and path:start-end #hash, as the graph names a node, the innermost that holds the hit - its hits and their context indented beneath it, a page of the answer that begins among them beginning with the declaration's line again, said as going on and counted as no result, a hit outside every declaration as it is, and a range of view_file is headed by the declarations its lines meet, the head held within the page with the lines - a head that passes it with the range's first line kept whole with that line and given a page at a time by read_result, never over a page - each declaration checked against the file as it stands - read again where one moved, every file of a call that moved in one check, one whose lines the file no longer holds left out.", prose, StringComparison.Ordinal);
         Assert.Contains($"Its graphReads narrow (the default) answers a whole view_file - one naming no page and no range - of a file the graph parsed over {DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NarrowLines} lines with the file's outline in its place - a line saying how to read its lines by range or by page, ask a body, or lift the narrowing, then every declaration with its span and its hash as the file stands, paged as every answer is - no view an edit may follow; a range, a page, a search and a write pass, a file the graph is not sure of is let by as an escape lowConfidence, and the graph's wholeFile lifts the narrowing for one file the graph parsed for the rest of the step, an escape stated with the lines the graph read it as, a path it holds no parsed file at refused as a misuse - each call, escape and outlined read a line of the step's graph.jsonl", prose, StringComparison.Ordinal);
         Assert.Contains("an edit it made is a write, alone in its turn and counted among the files written; a wholeFile is alone in its turn too, for the reads beside it are narrowed by what it lifts, the graph's other reads running with the other reads. The step's view is synced after each write - by the paths it wrote, a directory moved or deleted by every file beneath it - and whole after each runner that writes the tree, read as its last leg in the tree ends, still inside what its legs hold of the tree, on every client, and the graph tool answers from what each sync leaves.", prose, StringComparison.Ordinal);
+        Assert.Contains(
+            "A sync that cannot be made leaves the write standing and answered as written: it is a line of the graph's sync log naming what the view "
+                + "owes, and the run is told so - the agent is told nothing - and every ask of what a work item's changes affect over that view says "
+                + "each place owed, a change of all it declares, until a sync of it takes that place - by its path, or whole - or a check of it looks at the file "
+                + "there, and runs every test after a runner that may "
+                + "have written anywhere until a whole sync of it goes through; a sync "
+                + "that meets a place the walk cannot see past is raised once the write's call is answered, naming the place (exit "
+                + $"{HarnessExit.Refused}), never taken for a write that failed.",
+            prose,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -165,7 +190,7 @@ public sealed partial class HelpTests
             "built for the API clients to give their agents in place of a client's own - the `claude-api` and `glm` clients below - and serving the `claude-code` client every one of them through the engine's tool server:",
             readme,
             StringComparison.Ordinal);
-        Assert.Contains($"its links followed (one whose links cannot be followed refused as {DssHarness.Core.Agents.Policy.AgentPolicy.UndecidedRule}) and held to the agent's roots", readme, StringComparison.Ordinal);
+        Assert.Contains($"its links followed as the system follows them, through a directory this process may pass and not list too (one whose links cannot be followed, whose way it cannot hold, or whose text on the way the system takes as no path, refused as {DssHarness.Core.Agents.Policy.AgentPolicy.UndecidedRule}, and under an isolation so is one through a place that moved while it was judged, or by a name the system gives that leads elsewhere, and every path on a volume that cannot tell a file from every other - FAT, or a share that passes no file's number - so an isolated agent's reads on such a volume are refused, naming why) and held to the agent's roots", readme, StringComparison.Ordinal);
         Assert.Contains($"holds more than {DssHarness.Core.Agents.Runtime.AgentTools.MostDeletedEntries:N0} entries.", readme, StringComparison.Ordinal);
         Assert.Contains(
             "A file of any size is viewed, a page at a time - its pages laid once by streaming it, any page read by seeking to its mark, a line wider "
@@ -174,7 +199,14 @@ public sealed partial class HelpTests
                 + "backreference, a lookaround, an atomic group - is refused, naming what it holds. Every file `find_files` matches and every line "
                 + "`search_files` matches is given, with as many lines of context as are asked - each file beneath the directory searched decided as its own "
                 + "read, so one that holds a credential slot (the main checkout holds the tool's own) is searched with the slot's files left out and "
-                + "counted, never read; its `max_results` is refused, naming `page`.",
+                + $"counted, never read; its `max_results` is refused, naming `page`. {DssHarness.Core.Agents.Runtime.AgentGlob.Grammar} One whose brace or bracket "
+                + "nothing closes is refused, and one that takes no file is answered so, never as files in which no line matches. Both leave "
+                + "the harness's own files below the directory out - `.harness-config` and what it keeps beside it - and say in one line how many "
+                + "and the `path` that reaches them; `search_files` given a file as its `path` searches that file.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Its `grep` leaves the harness's own files out as `search_files` does, and given a `path` searches that file or directory alone.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -189,7 +221,7 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "No tool runs a command: the leg tools - `measure`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
+            "No tool runs a command: the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
                 + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
                 + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
                 + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "
@@ -212,16 +244,19 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"an answer longer than a page - {DssHarness.Core.Pages.PageRoom.ModelAnswer:N0} characters, its header among them - is kept whole in the step's "
                 + $"`{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/`, in a file named by the digest of its call's whole id, and given as its "
-                + $"first page, whose header says how many pages it holds, how `{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` gives the next and where the whole is - nothing of it cut.",
+                + $"first page, whose header says how many pages it holds, how `{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` gives the next and, to a step that reads files, where the whole is - nothing of it cut.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
             $"`{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` reads a call's whole result there by the call's id - an answer kept so - "
                 + "a page at a time, page 1 where none is asked: each page of whole lines, a line wider than a page given in pieces "
                 + "marked `…`, and every page of a result of more than one page saying how to ask for the next with `page`, from 1; a page past the last "
-                + "is refused with its range, and an id no result is kept for is refused. It reads too a message of the agent's a compaction gave by "
-                + $"reference, by the id the compaction names (`{DssHarness.Core.Agents.StoredStream.MessagePrefix}` and its text's digest), from the step's stored "
-                + $"stream, and the continuation record the conversation began with by `{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}`. Its pages are laid "
+                + "is refused with its range, and an id no result is kept for is refused, as is a handed file gone since, as there no more. It reads too a message of the agent's a compaction gave by "
+                + $"reference, by the id the compaction names (`{DssHarness.Core.Agents.StoredStream.MessagePrefix}` and its text's digest), kept whole among the "
+                + $"step's results by the compaction that named it - or, where an earlier release's compaction named it and kept none, by the first ask of a message not kept, which reads the stream once and keeps every message of the agent's it holds - and never read from the stream again, the continuation record the conversation began with by `{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}`, and a file the engine "
+                + $"handed the conversation by the id a record names it by (`{DssHarness.Core.Agents.Runtime.KeptResults.HandedPrefix}` and the digest of its path, of the red entry it was handed with, or of a red entry's digest handed with no log): a step that "
+                + $"reads files - one given `{DssHarness.Core.Agents.Runtime.AgentTools.ViewFile}` - is told where each thing kept for it is by its path, any other by the id "
+                + $"`{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` reads it by, never a path it cannot open - a result a record replays from another conversation - a continuation's, an advisor's question's - longer than a page is given as this conversation's first page of its copy, never the page that conversation was given - save where that conversation's file of it was gone before the copy was made, nothing copied, when it is the page that conversation was given. Given an item - `d`, `f` or `u` and a whole number from 1, as a root's row names it - by the id a red entry gives - in `read`, or in `log` where the entry names its log by an id: a leg tool's answer's, a step's in a prompt - a red leg's or a red check of CI's - or a continuation record's - it gives that item of the entry's digest, kept whole for the id, on one line, then, where the item names them, the lines of the log it was read from, numbered as the log numbers them, the log read a line at a time up to the item's last line, never whole, and where it was not handed - the step's policy keeping it from it, or none here - is there no more, ends before that line or does not read, why after them - an answer longer than a page kept and paged by the call's own id; an item that is no item's id, and a page asked with an item, are refused before anything is read, one by an id that keeps no digest saying the id a red entry gives is the one, and one the digest does not hold naming the ids it holds. Without an item such an id gives the log itself, or the digest itself where it was handed with no log. A result that does not read is refused naming its file as the step is told where a file is - its path, the id it is asked by, the conversation's stored stream as that, or no place where its policy keeps it from the file - and why, with the line it stopped at where it reads a line at a time, a reader's refusal in words of its own said as refused by its reader, never in its words; where a whole line of the stored stream read for a message not kept is no event, the messages before it are kept, and every later ask of one not kept is told that line and why - or, where the stream's reader refused it in words of its own, that its reader refused it - the stream never read again. Its pages are laid "
                 + $"once from the file, kept in the step's `{OrchestratorLayout.StepPagesDirectoryName}/` for the conversation's life, and laid again, saying so, where the file changed since; "
                 + "a result whose lines head blocks - a search's hits beneath their declaration's line - keeps them beside its file "
                 + $"(`{DssHarness.Core.Pages.TextBlocks.Extension}`), written with it and read only while its bytes are the ones they were written beside, and a page that "
@@ -231,6 +266,10 @@ public sealed partial class HelpTests
 
         var architecture = Prose.Document("docs", "architecture.md");
 
+        Assert.Contains(DssHarness.Core.Agents.Runtime.AgentGlob.Grammar, Prose.Document("docs", "tools.md"), StringComparison.Ordinal);
+        Assert.Contains(DssHarness.Core.Repository.GlobPattern.Grammar, readme, StringComparison.Ordinal);
+        Assert.Contains("A pattern written for this tool has one grammar, `GlobPattern.Grammar`: gitignore's, with a choice (`{a,b}`) and a class (`[ch]`) beside.", architecture, StringComparison.Ordinal);
+        Assert.Contains($"every tool's read by the one reader of an agent's, `{nameof(DssHarness.Core.Agents.Runtime.AgentGlob)}`", architecture, StringComparison.Ordinal);
         Assert.Contains($"`Agents\\Runtime\\{nameof(DssHarness.Core.Agents.Runtime.AgentToolRuntime)}`", architecture, StringComparison.Ordinal);
         Assert.Contains($"`Agents\\Runtime\\{nameof(DssHarness.Core.Agents.Runtime.AgentToolServer)}`", architecture, StringComparison.Ordinal);
         Assert.Contains($"`Web\\{nameof(DssHarness.Core.Web.HarnessFetch)}`", architecture, StringComparison.Ordinal);
@@ -258,7 +297,8 @@ public sealed partial class HelpTests
                 + $"`{nameof(DssHarness.Core.Agents.ResultLines)}.{nameof(DssHarness.Core.Agents.ResultLines.BlockLineAsync)}`), and an answer past a page keeps its blocks beside its file in "
                 + $"the same pass (`{nameof(DssHarness.Core.Pages.TextBlocks)}.{nameof(DssHarness.Core.Pages.TextBlocks.FileOf)}`, ended by the digest of the file's bytes), so every page of a "
                 + $"result - its first in the call's own answer and each `{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` gives - is laid with them by the one path a result's pages "
-                + $"are laid by (`{nameof(DssHarness.Core.Agents.Runtime.KeptResults)}.{nameof(DssHarness.Core.Agents.Runtime.KeptResults.ResultLaidAsync)}`), and a page that begins inside a "
+                + $"are laid by (`{nameof(DssHarness.Core.Agents.Runtime.KeptResults)}.{nameof(DssHarness.Core.Agents.Runtime.KeptResults.ResultLaidAsync)}`, over the file the id resolves to - a call's, a compacted message's, the continuation "
+                + $"record's, a handed file's), so the page `{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` gives after a call's first page goes on where it ended, and a page that begins inside a "
                 + "block gives its head again; a file viewed is never laid with blocks, whatever is beside it.",
             architecture,
             StringComparison.Ordinal);
@@ -280,16 +320,57 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
 
         // The orchestrators topic lists where a result's blocks are kept, beside its file.
-        Assert.Contains(
-            $"  <step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>.txt{DssHarness.Core.Pages.TextBlocks.Extension}  beside an answer whose lines head blocks",
-            HelpText.Of("orchestrators").StandardOutput,
-            StringComparison.Ordinal);
+        Assert.Matches(
+            "(?m)^  "
+                + System.Text.RegularExpressions.Regex.Escape($"<step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>.txt{DssHarness.Core.Pages.TextBlocks.Extension}")
+                + " +beside an answer whose lines head blocks",
+            HelpText.Of("orchestrators").StandardOutput);
 
         // And where a harness_read call's verb's run is kept, beside its answer.
         Assert.Matches(
             "(?m)^  "
                 + System.Text.RegularExpressions.Regex.Escape($"<step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>.log")
                 + " +a step whose agent ran one of this tool's verbs with harness_read",
+            HelpText.Of("orchestrators").StandardOutput);
+
+        // And where the path of a file handed a step is kept, under the id read_result reads it by.
+        Assert.Matches(
+            "(?m)^  "
+                + System.Text.RegularExpressions.Regex.Escape($"<step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>{DssHarness.Core.Agents.Runtime.KeptResults.HandedExtension}")
+                + " +a step handed a file it reads by an id - ",
+            HelpText.Of("orchestrators").StandardOutput);
+
+        // And the digest of a red entry handed the step, whole beside it.
+        Assert.Matches(
+            "(?m)^  "
+                + System.Text.RegularExpressions.Regex.Escape($"<step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>{DssHarness.Core.Agents.Runtime.KeptResults.HandedExtension}{DssHarness.Core.Results.DigestKept.Extension}")
+                + " +beside it, the digest of a red entry handed the step, whole",
+            HelpText.Of("orchestrators").StandardOutput);
+
+        // And what a step's call-<digest>.txt holds: each of the three things read_result reads by an id, whole.
+        Assert.Contains(
+            Prose.Words(
+                "a step whose agent's calls the engine decides, on every client: an answer longer than a page, a message of the agent's a compaction gave by reference, "
+                    + "or the continuation record the conversation began with, whole, named by the digest of the id read_result reads it by - the call's id, "
+                    + $"the message's ({DssHarness.Core.Agents.StoredStream.MessagePrefix}<digest>), {DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId} - "
+                    + $"which {DssHarness.Core.Agents.Runtime.AgentTools.ReadResult} gives a page at a time"),
+            Prose.Words(HelpText.Of("orchestrators").StandardOutput),
+            StringComparison.Ordinal);
+
+        // A leg tool's red log a step is told by its id, a file a refusal names and every red entry handed with a digest are
+        // files handed so, the file the log, or the digest's own where no log is handed.
+        Assert.Contains(
+            Prose.Words($"a red leg's log a leg tool's answer names by id - to a step that reads no file, or one its roots do not hold - and a file a {DssHarness.Core.Agents.Runtime.AgentTools.ReadResult} refusal names "
+                + "- and every red entry it is handed with a digest, a leg tool's, its prompt's or its continuation record's: the file's path from the step's directory - "
+                + $"the log the digest was read from, or, handed with none, the digest's own file - under the digest of the id ({DssHarness.Core.Agents.Runtime.KeptResults.HandedPrefix}<digest>) {DssHarness.Core.Agents.Runtime.AgentTools.ReadResult} reads it by"),
+            Prose.Words(HelpText.Of("orchestrators").StandardOutput),
+            StringComparison.Ordinal);
+
+        // And what says a stored stream was read once for the messages an earlier release's compaction named and kept none of.
+        Assert.Matches(
+            "(?m)^  "
+                + System.Text.RegularExpressions.Regex.Escape($"<step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Agents.Runtime.KeptResults.StreamKeptFileName}")
+                + " +a step whose stored stream was read, at the first ask of a well-formed message id not kept \\(message-<digest>\\), for the messages an earlier release's compaction named and kept none of: ",
             HelpText.Of("orchestrators").StandardOutput);
 
         foreach (var owner in new[]
@@ -315,6 +396,7 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Agents.AgentChildEnvironment)}.{nameof(DssHarness.Core.Agents.AgentChildEnvironment.Own)}",
             nameof(DssHarness.Core.Web.SystemWebNames),
             $"{nameof(DssHarness.Core.Web.HarnessFetch)}.{nameof(DssHarness.Core.Web.HarnessFetch.Connecting)}",
+            nameof(DssHarness.Core.Web.ConnectionLiveness),
             $"{nameof(IFilePermissions)}.{nameof(IFilePermissions.CopyMode)}",
         })
         {

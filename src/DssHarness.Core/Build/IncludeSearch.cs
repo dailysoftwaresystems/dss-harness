@@ -4,9 +4,100 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Build;
+
+/// <summary>What one compile of a build read (<see cref="IBuildService.CompiledAsync"/>).</summary>
+/// <param name="Source">The file it compiled, whole.</param>
+/// <param name="Read">Each file it read, whole, its source among them or not.</param>
+public sealed record CompiledSource(string Source, IReadOnlyList<string> Read)
+{
+    /// <summary>Whether <see cref="Read"/> is all it read; not where nothing says what it did, so it may have read any file.</summary>
+    public bool Told { get; init; } = true;
+
+    /// <summary>What it made, whole; <see langword="null"/> where that is not said.</summary>
+    public string? Made { get; init; }
+
+    /// <summary>What another compile made (<see cref="Made"/>) that this one read by, a precompiled header: it read what that one did.</summary>
+    public IReadOnlyList<string> Through { get; init; } = [];
+
+    /// <summary>
+    /// What each of <paramref name="compiles"/> that has a source read, each precompiled header it was made with by the compile that made
+    /// that one: as its record names it, or else its build line, as cl's record names neither the header nor what is in it. One whose
+    /// command uses a precompiled header that neither names does not say what it read. A step for each file read and each input.
+    /// </summary>
+    /// <param name="compiles">A build's compiles.</param>
+    /// <param name="steps">What the build's steps make from what, where its compiles do not say that of themselves.</param>
+    /// <param name="paths">How two paths of the build compare.</param>
+    internal static IReadOnlyList<CompiledSource> Of(IReadOnlyList<CompileRead> compiles, IReadOnlyList<BuildStep> steps, StringComparer paths)
+    {
+        var outputs = compiles.Select(compile => compile.Output).ToHashSet(paths);
+        var madeBy = new Dictionary<string, string>(paths);
+        var from = new Dictionary<string, List<string>>(paths);
+
+        foreach (var compile in compiles)
+        {
+            foreach (var made in Work.Each(compile.Makes.Prepend(compile.Output)).Where(IsPrecompiled))
+            {
+                madeBy.TryAdd(made, compile.Output);
+            }
+        }
+
+        // A makefile says that a header is made from the object that is made with it, and an object from each header it is made with.
+        foreach (var step in steps)
+        {
+            foreach (var made in Work.Each(step.Makes))
+            {
+                if (IsPrecompiled(made) && step.From.FirstOrDefault(outputs.Contains) is { } by)
+                {
+                    madeBy.TryAdd(made, by);
+                }
+                else if (outputs.Contains(made))
+                {
+                    if (!from.TryGetValue(made, out var held))
+                    {
+                        from[made] = held = [];
+                    }
+
+                    held.AddRange(Work.Each(step.From).Where(IsPrecompiled));
+                }
+            }
+        }
+
+        var making = madeBy.Values.ToHashSet(paths);
+
+        // The compiles of a target may share one text, which is read once.
+        var uses = new Dictionary<string, bool>(ReferenceEqualityComparer.Instance);
+
+        return
+        [
+            .. compiles.Where(compile => compile.Source is not null).Select(compile =>
+            {
+                IReadOnlyList<string> through =
+                [
+                    .. Work.Each((compile.Read ?? []).Concat(compile.From).Concat(from.GetValueOrDefault(compile.Output) ?? []))
+                        .Where(IsPrecompiled).Select(file => madeBy.GetValueOrDefault(file)).OfType<string>().Where(made => !paths.Equals(made, compile.Output)).Distinct(paths),
+                ];
+
+                return new CompiledSource(compile.Source!, compile.Read ?? [])
+                {
+                    Made = compile.Output,
+                    Through = through,
+                    Told = compile.Read is not null && (through.Count > 0 || making.Contains(compile.Output) || compile.Command is not { } command || !Uses(command)),
+                };
+            }),
+        ];
+
+        bool Uses(string command) => uses.TryGetValue(command, out var known) ? known : uses[command] = UsesPrecompiled.IsMatch(command);
+    }
+
+    private static bool IsPrecompiled(string path) => path.EndsWith(".pch", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".gch", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What a command uses a precompiled header by: cl's own option, and clang's.</summary>
+    private static readonly Regex UsesPrecompiled = LinearRegex.Compile(@"(?:^|[\s""])(?:[/-]Yu|-include-pch\b)");
+}
 
 /// <summary>One compile, or another step that records what it read, as the build tool that ran it says.</summary>
 /// <param name="Output">What it made, whole: where that is gone, the next build makes it again.</param>
@@ -26,6 +117,12 @@ internal sealed record CompileRead(string Output, string? Source, IReadOnlyList<
     /// </summary>
     public bool Scanned { get; init; }
 
+    /// <summary>What its build line says it makes beside <see cref="Output"/>, whole; none where nothing says.</summary>
+    public IEnumerable<string> Makes { get; init; } = [];
+
+    /// <summary>What its build line says it is made from, whole; none where nothing says.</summary>
+    public IEnumerable<string> From { get; init; } = [];
+
     /// <summary>Every file whose text it is known to have read, its source first.</summary>
     public IEnumerable<string> Texts => Source is null ? Read ?? [] : (Read ?? []).Prepend(Source);
 }
@@ -40,6 +137,7 @@ internal sealed record CompileRead(string Output, string? Source, IReadOnlyList<
 /// <param name="textOf">What a file holds: nothing, where it is not there or cannot be read, as no compile can read it then.</param>
 /// <param name="everywhere">What names directories that every compile looks in, as its environment and its compiler do.</param>
 /// <param name="systems">The directories of the headers that cl leaves out of what it prints.</param>
+/// <param name="windows">What Windows says of where a place is, which tells the machine a path names.</param>
 /// <remarks>
 /// <para>
 /// A compile looks for the files that the ones it reads name, in quotes or between angle brackets: beside each of those,
@@ -63,7 +161,8 @@ internal sealed class IncludeSearch(
     StringComparer paths,
     Func<string, string> textOf,
     IReadOnlyCollection<string> everywhere,
-    IReadOnlyCollection<string> systems)
+    IReadOnlyCollection<string> systems,
+    IWindowsPlaces windows)
 {
     /// <summary>A name in quotes, after what has a file of that name beside it come first.</summary>
     private static readonly Regex InQuotes = LinearRegex.Compile(
@@ -356,8 +455,8 @@ internal sealed class IncludeSearch(
     /// asked of that one, nor is the path made whole, which can ask too: what ends a word, or is in quotes, can start as
     /// such a name does and be none.
     /// </summary>
-    private static bool IsElsewhere(string path, string of)
-        => SpeltPath.Machine(path) is { } machine && !string.Equals(machine, SpeltPath.Machine(of), StringComparison.OrdinalIgnoreCase);
+    private bool IsElsewhere(string path, string of)
+        => SpeltPath.Machine(path, windows) is { } machine && !string.Equals(machine, SpeltPath.Machine(of, windows), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>How <paramref name="name"/>, as a text holds it, is looked for from directories.</summary>
     private Sought SoughtBy(string name)
@@ -524,14 +623,13 @@ internal sealed class IncludeSearch(
         {
             try
             {
-                names = fileSystem.DirectoryExists(directory)
-                    ? fileSystem.EnumerateFiles(directory, recursive: false)
-                        .Concat(fileSystem.EnumerateDirectories(directory))
-                        .Select(path => Path.GetFileName(path))
-                        .ToHashSet(paths)
-                    : [];
+                // Listed with no look at it before: the way to it was looked at once (RealPaths), and one that is not there lists none.
+                names = fileSystem.EnumerateFiles(directory, recursive: false)
+                    .Concat(fileSystem.EnumerateDirectories(directory))
+                    .Select(path => Path.GetFileName(path))
+                    .ToHashSet(paths);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 names = [];
             }

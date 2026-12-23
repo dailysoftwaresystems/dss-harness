@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DssHarness.Core.Execution;
 
 /// <summary>
@@ -78,12 +80,14 @@ public sealed record ArmEntry
 /// <summary>The recorded <c>passed</c> an arm <c>--pending</c> left out holds by: the run that reached it, and when.</summary>
 /// <param name="Run">The run's id.</param>
 /// <param name="At">When its arm ended, as the clock of the machine that swept it said.</param>
-public sealed record ArmHeld(string Run, DateTimeOffset At);
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="LedgerDocument"/>) - each member must be there, as every release that wrote one wrote each.</remarks>
+public sealed record ArmHeld([property: JsonRequired] string Run, [property: JsonRequired] DateTimeOffset At);
 
 /// <summary>Why <c>--pending</c> swept an arm: the first reason it was pending.</summary>
 /// <param name="Code">The reason, as data names it: <c>files-moved</c>.</param>
 /// <param name="Said">The reason, as a line says it.</param>
-public sealed record ArmPending(string Code, string Said)
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="LedgerDocument"/>) - <paramref name="Code"/> and <paramref name="Said"/> must be there, as every release that wrote one wrote both; <see cref="Paths"/> is left out where it is null, and by every release before 0.6.22, and read as null.</remarks>
+public sealed record ArmPending([property: JsonRequired] string Code, [property: JsonRequired] string Said)
 {
     /// <summary>
     /// Every path the reason names, where it names any - its line names as many as fit and counts the rest - or

@@ -34,7 +34,7 @@ internal sealed class ItemSteps(OrchestrationKit kit)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>The run's ledger of its folds, as it stands: one of none where it holds none yet.</summary>
-    public FlowFoldLedgerFile Ledger => kit.Harness.OrchestrationStore.ReadFolds(kit.Layout) ?? new FlowFoldLedgerFile(1, OrchestrationKit.Orchestrator, []);
+    public FlowFoldLedgerFile Ledger => kit.Harness.OrchestrationStore.ReadFolds(kit.Layout) ?? FlowFoldLedgerFile.Begun(OrchestrationKit.Orchestrator);
 
     /// <summary>
     /// The run's place with the commit <paramref name="start"/> it started from.
@@ -43,6 +43,12 @@ internal sealed class ItemSteps(OrchestrationKit kit)
     {
         StartTree = DssHarness.Core.Repository.TreeDirectories.Of("start", []),
     };
+
+    /// <summary>The run's work items as its record says them now, as the engine that wrote it hands them to a step.</summary>
+    public FlowItems Items => Held.Items;
+
+    /// <summary>What the run holds of its steps, as its records say it now.</summary>
+    public FlowRunHeld Held => SpeltRun.HeldOf(Place());
 
     /// <summary>The instance of an item of its group, named <paramref name="name"/>, as the group's own record holds it.</summary>
     public static FlowStepRecord Group(string item, string name, string? pieceOf = null, string? againOf = null, string? carriesOn = null)
@@ -165,9 +171,15 @@ internal sealed class ItemSteps(OrchestrationKit kit)
         Assert.True(rebased.Passed, Describe(rebased));
     }
 
+    /// <summary>
+    /// The store an item's changes are told through, the kit's unless a test gives its own: what it reads of the run's
+    /// records - its record of its steps, its ledger of its folds, a fold's record, an agent's - and nothing a step runs.
+    /// </summary>
+    public OrchestrationStore? Reading { get; set; }
+
     /// <summary>What tells an item's changes over the kit, its agents weighed through <paramref name="agents"/>.</summary>
     private ItemChanges ChangesOver(IAgentService agents)
-        => new(kit.Harness.OrchestrationStore, agents, kit.Harness.CodebaseGraph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Output);
+        => new(Reading ?? kit.Harness.OrchestrationStore, agents, kit.Harness.CodebaseGraph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Output);
 
     /// <summary>The fold step's runner over the kit, its verbs <paramref name="agents"/> where given.</summary>
     public FoldStepRunner Folding(IAgentService? agents = null)
@@ -193,17 +205,21 @@ internal sealed class ItemSteps(OrchestrationKit kit)
             new NoEvents(),
             Place: Place(),
             Read: new Dictionary<string, FlowValue>(),
-            WorksIn: agent);
+            WorksIn: agent)
+        {
+            Held = SpeltRun.HeldOf(Place()),
+        };
 
     /// <summary>
     /// What the item of <paramref name="instance"/> changed, its reach read too where <paramref name="reach"/> says so, and
     /// both sides of each file where <paramref name="sides"/> does, its agents weighed through <paramref name="agents"/>
-    /// where given; failing the test where the instance is of no item.
+    /// where given, of the run's work items as <paramref name="told"/> holds them - as the record says them now, where none
+    /// is given; failing the test where the instance is of no item.
     /// </summary>
-    public async Task<ItemOwnChanges> ChangesAsync(string instance, bool reach = false, bool sides = false, IAgentService? agents = null)
+    public async Task<ItemOwnChanges> ChangesAsync(string instance, bool reach = false, bool sides = false, IAgentService? agents = null, FlowItems? told = null)
     {
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
-        var changes = await ChangesOver(agents ?? kit.Harness.AgentService).OfAsync(Place(), context, instance, reach, sides, Token);
+        var changes = await ChangesOver(agents ?? kit.Harness.AgentService).OfAsync(Place(), context, instance, told ?? Items, reach, sides, Token);
 
         Assert.NotNull(changes);
         return changes;
@@ -245,5 +261,7 @@ internal sealed class ItemSteps(OrchestrationKit kit)
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 }

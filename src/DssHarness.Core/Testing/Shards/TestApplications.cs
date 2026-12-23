@@ -6,6 +6,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
@@ -25,7 +26,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// the names the platform's plain listing shows. xUnit v3's own listing ends on Linux (Ubuntu 24.04, .NET SDK 10.0.115)
 /// with the terminal's reset, <c>ESC [ 0 m</c>, on a line of its own - on Windows it goes through the console and reaches
 /// no pipe - so a listing is read as the one JSON value it begins with (<see cref="Read"/>). A file of arguments, named
-/// after <c>@</c>, takes any number of them, a line each.
+/// after <c>@</c>, takes any number of them, a line each; where they are ids, one the platform would read there as
+/// something else - an option, another file of arguments, a comment, two words - is refused as they are listed
+/// (<see cref="RefuseUnreadIds"/>).
 /// </para>
 /// <para>
 /// xUnit v3 takes the classes to run, or the methods, by name. Several of either run the tests of any, and beside any other
@@ -282,6 +285,7 @@ internal static class TestApplications
         {
             foreach (var (application, found) in listed)
             {
+                RefuseUnreadIds(application, found);
                 RefuseOtherIds(application, found, await FindAsync(tests, application, arguments, handed, cancellationToken).ConfigureAwait(false));
             }
         }
@@ -348,14 +352,15 @@ internal static class TestApplications
 
         tests.Files.WriteAllTextAtomic(
             run.Given,
-            string.Concat(units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).Prepend(listing.About[0]).Select(line => line + "\n")));
+            string.Concat(units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).Prepend(listing.About[0]).Select(line => line + "\n")),
+            CancellationToken.None);
 
         return run with
         {
             Command = run.Command with
             {
                 Arguments = [.. arguments, "@" + run.Given, .. listing.About.Skip(1)],
-                Environment = new Dictionary<string, string>(run.Command.Environment) { [IgnoredVariable] = Ignoring(tests, handed) },
+                Environment = new EnvironmentVariables(run.Command.Environment) { [IgnoredVariable] = Ignoring(tests, handed) },
             },
         };
     }
@@ -386,14 +391,16 @@ internal static class TestApplications
     /// <see cref="IgnoredVariable"/> is read, which a shard needs; one the arguments give too, or the variable, is not read
     /// there. A variable it sets (<see cref="TestingPlatformConfiguration.VariablesSection"/>), whatever its name: the
     /// platform sets each on the process that runs the tests, and no list of names is kept; the invocation's <c>env</c> is
-    /// where a variable goes. A file that cannot be read through no link is refused too, as one that is no JSON object is.
+    /// where a variable goes. A file that is no JSON object is refused too; one reached through a link, which a process of the
+    /// leg's tests may have put there, is the leg's own work, and one the disk would not give a file failure the harness met,
+    /// each in the code the one owner of a failure in a leg's place gives it (<see cref="KnownCauses.InALegsPlace"/>).
     /// </summary>
     private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> handed)
     {
         var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
 
         // As the application reads it: from where it starts, where that is known (SplitTests.StartOf).
-        if (SpeltPath.Whole(named, tests.StartOf(application.Path) ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
+        if (SpeltPath.Whole(named, tests.StartOf(application.Path) ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.IsFileOrUnlooked(file))
         {
             return;
         }
@@ -426,9 +433,16 @@ internal static class TestApplications
                     + "leg's command alone. Give it in the invocation instead");
             }
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw Unlisted($"'{file}', the configuration of '{application.Path}', could not be read: {ex.Message.TrimEnd('.')}");
+            // A link on the way is the leg's own work, a file the disk would not give a failure the harness met, each in the code
+            // the one owner of a failure in a leg's place gives it; one that is none the platform reads is the work's failing, as
+            // any other refusal here is.
+            throw KnownCauses.InALegsPlace(ex, why => UnlistedWords(ConfigurationUnread(file, application, why)));
+        }
+        catch (JsonException ex)
+        {
+            throw Unlisted(ConfigurationUnread(file, application, ex.Message));
         }
 
         bool IsGiven(string option)
@@ -508,6 +522,30 @@ internal static class TestApplications
             ByMethod => test.Full,
             _ => test.Id,
         };
+
+    /// <summary>
+    /// Refuses tests whose ids the file of arguments a shard is given them in would give as no id: the platform's parser
+    /// (<c>CommandLine/Parser.cs</c>, <c>ResponseFileHelper.cs</c>) trims each line of it and passes over one that is empty
+    /// or begins with <c>#</c>, divides a line at each blank outside a pair of <c>"</c> and takes off the quotes, takes a
+    /// word that begins with <c>-</c> for an option of its own wherever it stands, and reads the file a word that begins
+    /// with <c>@</c> names in its place - and it honours no <c>--</c>. An id is given in no other place.
+    /// </summary>
+    private static void RefuseUnreadIds(TestApplication application, IReadOnlyList<ApplicationTest> listed)
+    {
+        IReadOnlyList<string> unread = [.. listed.Select(test => test.Id).Where(id => !IsReadAsItself(id)).Distinct(StringComparer.Ordinal)];
+
+        if (unread.Count > 0)
+        {
+            throw Unlisted(
+                $"'{application.Path}' takes its tests by their ids, and lists some that the file of arguments a shard is given them in "
+                + "would give as no id - one that is empty, begins with '-', '@' or '#', or holds a blank or '\"', is read there as "
+                + $"something else: {string.Join(", ", unread.Select(ReportText.Quoted))}");
+        }
+    }
+
+    /// <summary>Whether the platform reads <paramref name="id"/> as itself on a line of a file of arguments (<see cref="RefuseUnreadIds"/>).</summary>
+    private static bool IsReadAsItself(string id)
+        => id.Length > 0 && id[0] is not ('-' or '@' or '#') && !id.Any(character => char.IsWhiteSpace(character) || character == '"');
 
     /// <summary>Refuses tests whose ids, listed again, are others, which no process given the first ones would run.</summary>
     private static void RefuseOtherIds(TestApplication application, IReadOnlyList<ApplicationTest> listed, IReadOnlyList<ApplicationTest> again)
@@ -764,7 +802,14 @@ internal static class TestApplications
             ? value.GetString()
             : null;
 
-    private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
+    private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, UnlistedWords(why));
+
+    /// <summary>What a refusal of the listing says, <paramref name="why"/> first: that no test was run.</summary>
+    private static string UnlistedWords(string why) => $"{why}. No test was run.";
+
+    /// <summary>Why <paramref name="file"/>, the configuration of <paramref name="application"/>, could not be read, <paramref name="why"/> said after it.</summary>
+    private static string ConfigurationUnread(string file, TestApplication application, string why)
+        => $"'{file}', the configuration of '{application.Path}', could not be read: {why.TrimEnd('.')}";
 }
 
 /// <summary>One application a leg's tests are in.</summary>

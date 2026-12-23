@@ -6,6 +6,7 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using Microsoft.Mxc.Sdk.V1;
+using NSubstitute;
 using MxcContainment = Microsoft.Mxc.Sdk.V1.Containment;
 
 namespace DssHarness.Tests;
@@ -25,6 +26,162 @@ public sealed class MxcProcessContainerTests
     private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// What the step hands on between the program and itself whole leaves the program its own exit code, with nothing said:
+    /// its input to the end of it, or as much as a program that reads no more took - which MXC's library says of a closed
+    /// input by a failure of its own, or by a write that took nothing - or as came before it ended; and all it wrote.
+    /// </summary>
+    [Theory]
+    [InlineData("whole")]
+    [InlineData("closed")]
+    [InlineData("refused")]
+    [InlineData("ended")]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task WhatTheStepHandsOn_LeavesTheProgramItsOwnCode_WhereNoneOfItWasCut(string how)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has the step.");
+
+        using var input = new RaisingStream(read: n => how == "ended" && n == 4 ? RaisingStream.Raised("aborted") : null, holds: "input");
+        using var taken = new RaisingStream(write: n => n != 3 ? null
+            : how == "closed" ? new IOException("the sandbox stdin stream accepted no bytes (pipe closed?)")
+            : how == "refused" ? new MxcException(ErrorCode.BackendError, "writing to the sandbox stream failed")
+            : null);
+        using var writes = new RaisingStream(holds: "output");
+        using var back = new RaisingStream();
+        var program = StepProgram(taken, writes, taken.Gone, ended: how == "ended");
+
+        Assert.Equal((StepProgramsCode, string.Empty), await HandedAsync(program, input, back));
+        Assert.Equal(("output", how switch { "whole" => "input", "ended" => "inp", _ => "in" }), (back.Written, taken.Written));
+        program.DidNotReceive().Kill();
+    }
+
+    /// <summary>
+    /// What a program wrote that was handed back only in part is no result, whatever the program ends with: the step says so
+    /// as it happens, with why, and ends with its own failure. Where this step's output took no more, the program's is
+    /// still read to its end, so it never waits on a pipe nobody reads; where the program's own can be read no more - as
+    /// the system ends a read, or as MXC's library says one failed - the program is ended, for nothing else would end its wait.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", "The device is not ready.")]
+    [InlineData("aborted", "the system ended the call.")]
+    [InlineData("denied", "Access to the path is denied.")]
+    [InlineData("library", "reading from the sandbox stream failed.")]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task WhatTheProgramWrites_HandedBackOnlyInPart_IsTheStepsOwnFailure_NeverTheProgramsResult(string how, string why)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has the step.");
+
+        var said = (ContainExec.Failed, $"isolate-exec handed back what '{StepProgramsPath}' wrote only in part: {why}{Environment.NewLine}");
+
+        if (how != "library")
+        {
+            using var writes = new RaisingStream(holds: "output");
+            using var refusing = new RaisingStream(write: n => n == 2 ? RaisingStream.Raised(how) : null);
+            var written = StepProgram(null, writes, Task.CompletedTask);
+
+            Assert.Equal(said, await HandedAsync(written, Stream.Null, refusing));
+            Assert.Equal(("o", true), (refusing.Written, writes.ReadToItsEnd));
+            written.DidNotReceive().Kill();
+        }
+
+        using var cut = new RaisingStream(
+            read: n => n != 4 ? null : how == "library" ? new MxcException(ErrorCode.BackendError, "reading from the sandbox stream failed") : RaisingStream.Raised(how),
+            holds: "output");
+        using var back = new RaisingStream();
+        var unread = StepProgram(null, cut, Task.CompletedTask);
+
+        Assert.Equal(said, await HandedAsync(unread, Stream.Null, back));
+        Assert.Equal("out", back.Written);
+        unread.Received(1).Kill();
+    }
+
+    /// <summary>
+    /// A program handed only part of its input - the system ended a read of this step's, the program still there - would take
+    /// the cut for the input's end, so what it would go on to do is no result either: the step says so, ends the program
+    /// before its input closes under it, and ends with its own failure.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", "The device is not ready.")]
+    [InlineData("aborted", "the system ended the call.")]
+    [InlineData("denied", "Access to the path is denied.")]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AProgramHandedOnlyPartOfItsInput_IsEnded_AndLeavesNoResult(string how, string why)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has the step.");
+
+        using var input = new RaisingStream(read: n => n == 4 ? RaisingStream.Raised(how) : null, holds: "input");
+        using var taken = new RaisingStream();
+        using var back = new RaisingStream();
+        var program = StepProgram(taken, null, taken.Gone);
+        var open = new List<bool>();
+
+        program.When(ended => ended.Kill()).Do(_ => open.Add(!taken.Closed));
+
+        Assert.Equal(
+            (ContainExec.Failed, $"isolate-exec handed '{StepProgramsPath}' only part of its input: {why}{Environment.NewLine}"),
+            await HandedAsync(program, input, back));
+        Assert.Equal("inp", taken.Written);
+        Assert.Equal([true], open);
+    }
+
+    /// <summary>
+    /// A program whose output can be read no more, and that MXC would not end, is no longer waited for: it may wait for ever
+    /// on a pipe nobody reads. The step says it goes on, and ends with its own failure.
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AProgramThatCannotBeReadNorEnded_IsNotWaitedFor()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has the step.");
+
+        using var cut = new RaisingStream(read: _ => RaisingStream.Raised("aborted"), holds: "output");
+        var program = StepProgram(null, cut, new TaskCompletionSource().Task);
+
+        program.When(ended => ended.Kill()).Do(_ => throw new MxcException(ErrorCode.BackendError, "killing the sandbox failed"));
+
+        Assert.Equal(
+            (ContainExec.Failed, $"isolate-exec handed back what '{StepProgramsPath}' wrote only in part: the system ended the call.{Environment.NewLine}"
+                + $"isolate-exec could not end '{StepProgramsPath}', which goes on: killing the sandbox failed.{Environment.NewLine}"),
+            await HandedAsync(program, Stream.Null, Stream.Null));
+    }
+
+    /// <summary>The program a row of the step's handing on starts, as it is said.</summary>
+    private const string StepProgramsPath = @"C:\tools\ctest.exe";
+
+    /// <summary>What that program ends with.</summary>
+    private const int StepProgramsCode = 3;
+
+    /// <summary>A program the step started: what it takes and writes, its end once <paramref name="ends"/> has come, and whether it has ended already as it is asked.</summary>
+    private static IMxcProcess StepProgram(Stream? taken, Stream? writes, Task ends, bool ended = false)
+    {
+        var program = Substitute.For<IMxcProcess>();
+
+        program.StandardInput.Returns(taken);
+        program.StandardOutput.Returns(writes);
+        program.StandardError.Returns((Stream?)null);
+        program.TryGetExitCode(out Arg.Any<int>()).Returns(ended);
+        program.WaitAsync(Arg.Any<CancellationToken>()).Returns(_ => EndingAsync());
+
+        return program;
+
+        async Task<WaitResult> EndingAsync()
+        {
+            await ends;
+
+            return new WaitResult { ExitCode = StepProgramsCode };
+        }
+    }
+
+    /// <summary>What the step ends with, and says of its own, once it handed everything on between itself and <paramref name="program"/>.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static async Task<(int Exit, string Said)> HandedAsync(IMxcProcess program, Stream input, Stream output)
+    {
+        var said = new StringWriter();
+        var exit = await new IsolateExec.Handing(program, StepProgramsPath, said).ToTheEndAsync(input, output, Stream.Null, Token);
+
+        return (exit, said.ToString());
+    }
 
     /// <summary>
     /// The contained step is handed this tool again, as <c>isolate-exec</c>, with each hidden place, each place written by
@@ -93,6 +250,10 @@ public sealed class MxcProcessContainerTests
         Assert.Equal("\"C:\\Program Files\\nodejs\\node.exe\" -e \"say \\\"hi\\\"\" \"a b\" C:\\dir\\", request.Command);
         Assert.Equal((@"C:\r\.worktrees\a1", false), (request.WorkingDirectory, request.InheritDefaultEnvironment));
         Assert.Equal(environment, request.Environment);
+
+        // The events MXC writes of a start name its container by an identity: none of ours, a path or a user's name in it.
+        Assert.Null(request.ContainerName);
+
         Assert.Equal(ProcessContainerUiIsolation.Container, Assert.IsType<MxcContainment.ProcessContainer>(request.Containment).Ui!.Isolation);
         Assert.Equal((false, ClipboardPolicy.None, false), (request.Ui!.Disable, request.Ui.Clipboard, request.Ui.AllowInputInjection));
         Assert.Equal(
@@ -256,7 +417,7 @@ public sealed class MxcProcessContainerTests
 
     /// <summary>
     /// On Windows a tool found here that does not answer inside the container - Git Bash's sh ending with the status
-    /// Windows gives a program whose libraries would not start, as MXC 1.0.1's container ends it - is no mechanism, naming
+    /// Windows gives a program whose libraries would not start, as MXC 1.3.0's container ends it - is no mechanism, naming
     /// the tool, where it is and how it ended; a tool not on the machine is not asked.
     /// </summary>
     [Fact]
@@ -405,6 +566,9 @@ public sealed class MxcProcessContainerTests
 
         var probed = await RealIsolation.Platform().ProbeAsync(temp.Path, Token);
 
+        // Which of the two this machine is, for whoever asks what the container runs on it.
+        TestContext.Current.TestOutputHelper?.WriteLine(probed.Unavailable ?? $"MXC {version}'s process container runs {string.Join(", ", found.Where(tool => tool.Program is not null).Select(tool => $"{tool.Name} ({tool.Program})"))}");
+
         if (failing is null)
         {
             Assert.Equal((MxcProcessContainer.MechanismName, version), (Assert.IsType<MxcProcessContainer>(probed.Mechanism).Name, probed.Mechanism.Version));
@@ -503,10 +667,10 @@ public sealed class MxcProcessContainerTests
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var container = new MxcProcessContainer(version, (CliRunner.CliProgram, []));
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(container)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(container)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Required } };
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
 
         // Claude Code's own temporary directory, made as the launch's client makes it before its process starts.
@@ -568,10 +732,10 @@ public sealed class MxcProcessContainerTests
         var container = new MxcProcessContainer(version, (CliRunner.CliProgram, []));
         var config = new HarnessConfig();
         var layout = new HarnessLayout(main, main);
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(container)), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(container)), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
         var pointer = Path.Combine(main, ".git", Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile);
 
-        var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), main, SideTaskLayout.Of(layout, "one").Directory, Token);
         var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
 
         // Claude Code's own temporary directory, made as the launch's client makes it before its process starts.
@@ -600,7 +764,8 @@ public sealed class MxcProcessContainerTests
             runner,
             path: () => path,
             windows: new WindowsContainerHost(() => new WindowsContainerSupport("1.0.1", null)),
-            self: Self);
+            self: Self,
+            isExecutable: File.Exists);
 
     /// <summary>
     /// node on a PATH of its own, and git in a Git for Windows layout - <c>cmd\git.exe</c>, its sh at <c>usr\bin\sh.exe</c>
@@ -701,7 +866,9 @@ public sealed class MxcProcessContainerTests
             return Task.FromResult(Ended(1, "Access is denied."));
         }
 
-        public string? FindExecutable(string command) => null;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.Nowhere);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         private static ProcessResult Ended(int code, string error) => new(code, string.Empty, error, TimeSpan.Zero, TimedOut: false);
     }

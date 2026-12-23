@@ -108,7 +108,7 @@ public sealed class HtmlAddressesTests
             new CodeGraphFile("site/page.html", "html", page),
             .. new[] { ("site/js/shop.js", "export {};\n"), ("site/js/lib/a.js", "export {};\n"), ("site/sub/b.js", "import \"shop\";\n"), ("other/c.js", "import \"shop\";\nimport \"lib/a.js\";\n") }
                 .Select(file => new CodeGraphFile(file.Item1, "javascript", new JavaScriptExtractor().Extract(new CodeFileInput(file.Item1, file.Item2)))),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [("file:site/page.html", "file:site/js/lib/a.js"), ("file:site/page.html", "file:site/js/shop.js"), ("file:site/sub/b.js", "file:site/js/shop.js")],
@@ -122,6 +122,96 @@ public sealed class HtmlAddressesTests
             Assert.Empty(none.Imports);
             Assert.Empty(none.AddressRoots);
         }
+    }
+
+    /// <summary>
+    /// Two pages of one folder that map one name to two files: each page's own script imports what its own map names, and a script
+    /// either may load what both do, each a candidate. Red where the first page's map answers for the other's code.
+    /// </summary>
+    [Fact]
+    public void ANameTwoPagesOfAFolderMapApart_IsEachPagesOwnToItsScript_AndEitherToTheFoldersScripts()
+    {
+        static CodeGraphFile Page(string name, string file) => new($"site/{name}.html", "html", Read($"site/{name}.html", $$"""
+            <script type="importmap">{ "imports": { "lit": "./{{file}}" } }</script>
+            <script type="module">import { a } from "lit";</script>
+            """));
+        static CodeGraphFile Script(string path, string text) => new(path, "javascript", new JavaScriptExtractor().Extract(new CodeFileInput(path, text)));
+
+        var linked = CodeGraphLinker.Link(
+            [Page("one", "lit-2.js"), Page("two", "lit-3.js"), Script("site/app.js", "import { a } from \"lit\";\n"), Script("site/lit-2.js", "export const a = 2;\n"), Script("site/lit-3.js", "export const a = 3;\n")],
+            TreeRoots.Any);
+
+        Assert.Equal(
+            [
+                ("file:site/app.js", "file:site/lit-2.js", CodeConfidences.Candidates), ("file:site/app.js", "file:site/lit-3.js", CodeConfidences.Candidates),
+                ("file:site/one.html", "file:site/lit-2.js", CodeConfidences.Exact), ("file:site/two.html", "file:site/lit-3.js", CodeConfidences.Exact),
+            ],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Confidence)).Distinct().Order());
+    }
+
+    /// <summary>
+    /// A name that begins with a <c>#</c> in a page's own code is asked of the page's import map, as it is written, then of the
+    /// page's package, and of no project's paths. Red where the page's map is not asked.
+    /// </summary>
+    [Fact]
+    public void ANameThatBeginsWithAHash_InAPagesOwnCode_IsItsImportMapsThenItsPackages()
+    {
+        var page = Read("site/page.html", """
+            <script type="importmap">{ "imports": { "#kit": "./vendor/kit.js" } }</script>
+            <script type="module">import "#kit";</script>
+            """);
+
+        Assert.Equal([(CodeImportForms.Address, "#kit", false), (CodeImportForms.Own, "#kit", true)], page.Imports.Where(import => import.Target == "#kit").Select(import => (import.Form, import.Target, import.Fallback)));
+        Assert.Contains(page.AddressRoots, root => root is { Prefix: "#kit", Directory: "vendor/kit.js", Whole: true, Local: true });
+    }
+
+    /// <summary>
+    /// A name an import map maps is the file it gives for every script of the page's folder and below, whatever the paths of a
+    /// project over them give it, for the browser loads that one; a name it does not map is what the project's paths make of
+    /// it. To a TypeScript file it is what the project's paths make of it, for TypeScript knows no import map, and the map's
+    /// where they give it no file. The page's own code - an inline script, a handler - is no project's: the import map maps its names, and no paths do,
+    /// so a name only they map, a URL among them, gives it nothing. Each file the map names is the page's own import, whether
+    /// its own code imports the name or not.
+    /// </summary>
+    [Fact]
+    public void AnImportMap_IsAskedBeforeAProjectsPaths_ButByTypeScript_AndTheyMapNothingOfThePagesOwnCode()
+    {
+        var page = Read("site/page.html", """
+            <script type="importmap">{ "imports": { "lit": "./vendor/lit.js", "kit/": "./vendor/kit/", "only": "./vendor/only.js" } }</script>
+            <script type="module">
+            import "lit";
+            import "kit/a.js";
+            import "mapped";
+            const { run } = await import("https://kept.invalid/mod.js");
+            </script>
+            <button onclick="import('mapped')">x</button>
+            """);
+
+        Assert.DoesNotContain(page.Imports, import => import.Form == CodeImportForms.Mapped);
+        Assert.DoesNotContain(page.References, reference => reference.Name == "run");
+
+        static CodeGraphFile Script(string path, string text) => new(path, "javascript", new JavaScriptExtractor().Extract(new CodeFileInput(path, text)));
+        static CodeGraphFile Typed(string path, string text) => new(path, "typescript", new TypeScriptExtractor().Extract(new CodeFileInput(path, text)));
+        const string Uses = "import \"lit\";\nimport \"kit/a.js\";\nimport \"mapped\";\n";
+
+        var linked = CodeGraphLinker.Link(
+        [
+            new CodeGraphFile("site/page.html", "html", page),
+            new CodeGraphFile("tsconfig.json", "tsconfig", new TsconfigExtractor().Extract(new CodeFileInput("tsconfig.json", """{ "compilerOptions": { "paths": { "*": ["types/*"], "https://kept.invalid/*": ["types/*"] } } }"""))),
+            Script("other/app.js", Uses), Script("site/app.js", Uses), Typed("site/in/app.ts", Uses + "import \"only\";\n"),
+            Typed("types/lit.d.ts", "export {};\n"), Script("types/kit/a.js", "export {};\n"), Script("types/mapped.js", "export {};\n"), Script("types/mod.js", "export const run = 1;\n"),
+            Script("site/vendor/lit.js", "export {};\n"), Script("site/vendor/kit/a.js", "export {};\n"), Script("site/vendor/only.js", "export {};\n"),
+        ], TreeRoots.Any);
+
+        Assert.Equal(
+            [
+                ("other/app.js", "types/kit/a.js"), ("other/app.js", "types/lit.d.ts"), ("other/app.js", "types/mapped.js"),
+                ("site/app.js", "site/vendor/kit/a.js"), ("site/app.js", "site/vendor/lit.js"), ("site/app.js", "types/mapped.js"),
+                ("site/in/app.ts", "site/vendor/only.js"), ("site/in/app.ts", "types/kit/a.js"), ("site/in/app.ts", "types/lit.d.ts"), ("site/in/app.ts", "types/mapped.js"),
+                ("site/page.html", "site/vendor/kit/a.js"), ("site/page.html", "site/vendor/lit.js"), ("site/page.html", "site/vendor/only.js"),
+            ],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From["file:".Length..], edge.To["file:".Length..])).Distinct()
+                .OrderBy(edge => edge.Item1, StringComparer.Ordinal).ThenBy(edge => edge.Item2, StringComparer.Ordinal));
     }
 
     /// <summary>

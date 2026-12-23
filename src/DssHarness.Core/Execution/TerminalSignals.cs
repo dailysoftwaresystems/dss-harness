@@ -42,28 +42,54 @@ public sealed class TerminalSignals : IDisposable
     /// Takes the process's interrupts for a command that does not count its own, until the answer is disposed: the first -
     /// Ctrl+C, and off Windows SIGTERM - cancels <paramref name="stop"/>, after telling <paramref name="stopping"/>, and the
     /// process goes on until the command's work has stopped, however long that takes; every one after it is the hard stop
-    /// the system gives any process, which ends this one where it stands. A hang-up is left to the system as well: the
-    /// terminal a line would be said to is gone.
+    /// the system gives any process, which ends this one where it stands, <paramref name="ending"/> told before the second
+    /// does. A hang-up is left to the system as well: the terminal a line would be said to is gone.
     /// </summary>
     /// <param name="stop">Cancelled at the first interrupt: the command's own token.</param>
     /// <param name="stopping">Told of the first interrupt, before <paramref name="stop"/> is cancelled.</param>
-    public static TerminalSignals StopAtTheFirst(CancellationTokenSource stop, Action stopping)
+    /// <param name="ending">Told of the second, before the system ends the process.</param>
+    public static TerminalSignals StopAtTheFirst(CancellationTokenSource stop, Action stopping, Action ending)
+    {
+        var interrupted = StoppingAtTheFirst(stop, stopping, ending);
+        var registrations = new List<PosixSignalRegistration> { PosixSignalRegistration.Create(PosixSignal.SIGINT, interrupted) };
+
+        if (!OperatingSystem.IsWindows())
+        {
+            registrations.Add(PosixSignalRegistration.Create(PosixSignal.SIGTERM, interrupted));
+        }
+
+        return new TerminalSignals(registrations);
+    }
+
+    /// <summary>How each signal <see cref="StopAtTheFirst"/> takes is answered, counted over all of them.</summary>
+    internal static Action<PosixSignalContext> StoppingAtTheFirst(CancellationTokenSource stop, Action stopping, Action ending)
     {
         ArgumentNullException.ThrowIfNull(stop);
         ArgumentNullException.ThrowIfNull(stopping);
+        ArgumentNullException.ThrowIfNull(ending);
 
         var interrupts = 0;
+        var said = false;
 
-        void Interrupted(PosixSignalContext signal)
+        return signal =>
         {
-            if (Interlocked.Increment(ref interrupts) > 1)
+            var interrupt = Interlocked.Increment(ref interrupts);
+
+            if (interrupt > 1)
             {
-                // Left to the system: the process ends as an interrupt ends any process.
+                // Left to the system: the process ends as an interrupt ends any process, at the second once it is told - but
+                // never while the first still is, its terminal taking no line: the hard stop waits behind none.
+                if (interrupt == 2 && Volatile.Read(ref said))
+                {
+                    ending();
+                }
+
                 return;
             }
 
             signal.Cancel = true;
             stopping();
+            Volatile.Write(ref said, true);
 
             try
             {
@@ -73,16 +99,7 @@ public sealed class TerminalSignals : IDisposable
             {
                 // The command ended as the interrupt came: there is nothing left to stop.
             }
-        }
-
-        var registrations = new List<PosixSignalRegistration> { PosixSignalRegistration.Create(PosixSignal.SIGINT, Interrupted) };
-
-        if (!OperatingSystem.IsWindows())
-        {
-            registrations.Add(PosixSignalRegistration.Create(PosixSignal.SIGTERM, Interrupted));
-        }
-
-        return new TerminalSignals(registrations);
+        };
     }
 
     /// <summary>Lets the process's interrupts go: from now on the process takes them as its own default.</summary>

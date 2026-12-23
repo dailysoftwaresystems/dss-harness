@@ -8,6 +8,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -25,6 +26,54 @@ namespace DssHarness.Tests;
 public sealed partial class RunnerLegsTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// A run given where to read its runner's action from - a leg tool's, the commit the tree's HEAD named as a leg tool's
+    /// call began, before its check (CommittedHarness), as its copy in the run's own place holds it - reads it there, never the tree's actions
+    /// directory: an action that commit holds none of refuses the run, naming the commit's file - never the call's records
+    /// copy - nothing placed. Red where the run plans by the tree's (RunnerLegs.StepsAsync), or names the copy
+    /// (CommittedHarness.Named).
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenHowToReadItsAction_ReadsItSo_NeverTheTreesFile()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        var committed = temp.Combine("committed");
+        var read = new JsonConfigStore(harness.FileSystem).Load(temp.Combine(".harness-config", "config.json"));
+        var held = CommittedHarness.Of(temp.Path, "c0", committed, read, read.Worktrees.Root, PathCase.Compared);
+        Directory.CreateDirectory(held.ActionsDirectory);
+
+        var refused = await RefusedAsync(harness, Sources(temp, 43) with { Committed = held }, inspector, record);
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, $"1 runner action(s) could not be read:{Environment.NewLine}  - predefined runner 'compile': 'c0:.harness-config/runner/actions/compile/compile.yml' does not exist."),
+            (refused.ExitCode, refused.Message));
+        NeverPlaced(temp, harness, inspector, record);
+    }
+
+    /// <summary>
+    /// A run given the commit its configuration is read from - a leg tool's, the commit the tree's HEAD named as a leg tool's
+    /// call began, before its check (CommittedHarness) - reads it as that commit holds it, never
+    /// the tree's file: a runner the tree's file declares, as a write after the check would, and the commit's does not, is
+    /// none, refused naming the runners the commit declares, nothing run.
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenHowToReadItsConfiguration_ReadsItSo_NeverTheTreesFile()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, Token, Config(harness));
+        var committed = Config(harness);
+        committed.PredefinedRunners.Remove("format");
+
+        var refused = await RefusedAsync(harness, new RunnerLegsRequest { Directory = temp.Path, Runner = "format", Committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), committed, committed.Worktrees.Root, PathCase.Compared) });
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal("'format' is not declared under predefinedRunners. Declared: probe.", refused.Message);
+        NothingWasRun(temp);
+    }
 
     /// <summary>
     /// A runner named blank is a runner nobody declared: a usage error naming what predefinedRunners declares, as any
@@ -161,7 +210,7 @@ public sealed partial class RunnerLegsTests
         Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
         Assert.Equal(
             $"'{await ActionPathAsync(temp, harness)}' declares what its inputs take, and this run's are not that: input 'sources', "
-                + "given with --input, holds 43 item(s) parted by ' ', and it takes at most 32. Nothing was run.",
+                + "given with --input, holds 43 item(s) parted by white space, and it takes at most 32. Nothing was run.",
             refused.Message);
         NeverPlaced(temp, harness, inspector, record);
     }
@@ -179,7 +228,7 @@ public sealed partial class RunnerLegsTests
         var (inspector, record) = await CompilingAsync(temp, harness);
         temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "a.env"), "sources=a.c\n");
 
-        var refused = await RefusedAsync(harness, Sources(temp, 2) with { InputsGivenBy = InputsGivenBy.Agent }, inspector, record);
+        var refused = await RefusedAsync(harness, GivenBy(Sources(temp, 2), InputsGivenBy.Agent), inspector, record);
 
         Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
         Assert.Equal(
@@ -193,6 +242,165 @@ public sealed partial class RunnerLegsTests
         var person = await services.GetRequiredService<IRunnerLegs>().RunAsync(Sources(temp, 2), RunId.New(), Token);
 
         Assert.Equal(LegExit.NotAdmitted, person.ExitCode);
+    }
+
+    /// <summary>
+    /// A workflow's run step's value read from what an agent produced is held as an agent's call's is, before any leg is
+    /// placed: one for an input this machine's .env supplies is refused in the step's words, nothing placed; the same value
+    /// the step read from the person's own configuration stands over the .env's, as a person's does, and goes on to wait for
+    /// its slot.
+    /// </summary>
+    [Fact]
+    public async Task ARunStepsValueAnAgentProduced_ForAnInputTheEnvSupplies_IsRefusedBeforeAnyLegIsPlaced_AConfiguredOneGoesOn()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "a.env"), "sources=a.c\n");
+
+        var refused = await RefusedAsync(harness, GivenBy(Sources(temp, 2), InputsGivenBy.Step, "sources"), inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            $"'{await ActionPathAsync(temp, harness)}' declares what its inputs take, and this run's are not that: input 'sources', "
+                + "read by the run step's inputs from what an agent produced, is one the runner's .env supplies, which a value an "
+                + "agent produced never overrides: give it none in the step's inputs. Nothing was run.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+
+        await using var services = Services(harness, inspector, record);
+        var configured = await services.GetRequiredService<IRunnerLegs>().RunAsync(GivenBy(Sources(temp, 2), InputsGivenBy.Step), RunId.New(), Token);
+
+        Assert.Equal(LegExit.NotAdmitted, configured.ExitCode);
+    }
+
+    /// <summary>
+    /// A commit an agent's call names by the start of its id - alone, and each of a list of them - is resolved once, in the
+    /// tree the run is started in, and every leg is handed that commit's full id (InputCommits.GivenAsync, which
+    /// RunnerLegs asks), so no leg - a host's shallow copy among them - reads the start against a history of its own; one
+    /// that begins the id of no commit there is refused before any leg is placed, naming the commit and the tree.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsCommitStart_IsResolvedOnceForTheRun_EveryLegHandedItsFullId_AndOneNoCommitBegins_IsRefusedBeforeAnyLegIsPlaced()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        await harness.CommitAllAsync(temp.Path, "base", Token);
+        var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
+        var root = (await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout.RepositoryRoot;
+        var vetted = new VettedRuns();
+
+        RunnerLegsRequest Given(string commit) => Sources(temp, 0) with
+        {
+            Runner = "compile-commits",
+            Inputs = ActionKit.ByAnAgent(new Dictionary<string, string> { ["base"] = commit, ["tips"] = $"{head![..8]} {head}" }),
+        };
+
+        var refused = await RefusedAsync(harness, Given("abcdef12"), inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            $"'{await ActionPathAsync(temp, harness, "commits")}' declares what its inputs take, and this run's are not that: input "
+                + $"'base' names the commit 'abcdef12' in the tree at '{root}', which begins the id of no commit the repository holds. "
+                + "Nothing was run.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+
+        await using var services = Services(harness, inspector, record, vetted);
+        var ran = await services.GetRequiredService<IRunnerLegs>().RunAsync(Given(head![..7]), RunId.New(), Token);
+
+        Assert.Equal(LegExit.NotAdmitted, ran.ExitCode);
+        Assert.Equal(
+            [("native", $"base={head} tips={head} {head}")],
+            vetted.Vetted.Select(request => (request.Leg, string.Join(' ', request.Inputs.Values.OrderBy(input => input.Key, StringComparer.Ordinal).Select(input => $"{input.Key}={input.Value}")))));
+    }
+
+    /// <summary>
+    /// A name one step of the action declares a commit and another a name keeps its value as given (InputCommits.GivenAsync):
+    /// every leg is handed the start of the id the call gave, each resolving it where it runs, since a full id would change
+    /// what the other step is given.
+    /// </summary>
+    [Fact]
+    public async Task ANameOneStepTakesAsACommitAndAnotherAsAName_IsHandedEveryLegAsGiven()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "commits", "commits.yml"),
+            """
+            steps:
+              - name: measure
+                heavy: true
+                inputs:
+                  base:
+                    kind: commit
+                run:
+                  - [tools/measure, '{base}']
+              - name: label
+                inputs:
+                  base:
+                    kind: name
+                run:
+                  - [tools/label, '{base}']
+            """);
+        await harness.CommitAllAsync(temp.Path, "base", Token);
+
+        var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
+        var vetted = new VettedRuns();
+
+        await using var services = Services(harness, inspector, record, vetted);
+        var ran = await services.GetRequiredService<IRunnerLegs>().RunAsync(
+            Sources(temp, 0) with
+            {
+                Runner = "compile-commits",
+                Inputs = ActionKit.ByAnAgent(new Dictionary<string, string> { ["base"] = head![..7] }),
+            },
+            RunId.New(),
+            Token);
+
+        Assert.Equal(LegExit.NotAdmitted, ran.ExitCode);
+        Assert.Equal([("native", $"base={head[..7]}")], vetted.Vetted.Select(request => (request.Leg, string.Join(' ', request.Inputs.Values.Select(input => $"{input.Key}={input.Value}")))));
+    }
+
+    /// <summary>
+    /// A path an agent's call gives is asked of the agent's own policy as its input declares it - here a write - before any
+    /// leg is placed, by the place tables the caller hands the run with its values (InputsGiven.Agent): one it refuses is refused naming the
+    /// path and why, nothing placed.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsPathItsPolicyRefuses_IsRefusedBeforeAnyLegIsPlaced()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        var asked = new List<(string, PathAccess)>();
+
+        string? Places(string path, PathAccess access)
+        {
+            asked.Add((path, access));
+            return "it is a place the policy keeps";
+        }
+
+        var refused = await RefusedAsync(
+            harness,
+            Sources(temp, 2) with
+            {
+                Runner = "compile-pathed",
+                Inputs = InputsGiven.Agent(new Dictionary<string, string> { ["report"] = "out/report.json" }, Places),
+            },
+            inspector,
+            record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            $"'{await ActionPathAsync(temp, harness, "pathed")}' declares what its inputs take, and this run's are not that: input 'report', "
+                + "given by an agent's call, names 'out/report.json', which the agent may not write: it is a place the policy keeps. Nothing was run.",
+            refused.Message);
+        Assert.Equal([("out/report.json", PathAccess.Write)], asked);
+        NeverPlaced(temp, harness, inspector, record);
     }
 
     /// <summary>
@@ -218,11 +426,13 @@ public sealed partial class RunnerLegsTests
 
     /// <summary>
     /// A value for an input no step of the run reads is refused before any leg is placed, in the words of who gave it:
-    /// --input, or an agent's run_runner call's inputs - never an option the call does not type.
+    /// --input, an agent's run_runner call's inputs, or a workflow's run step's - never an option the call or the step does
+    /// not type.
     /// </summary>
     [Theory]
     [InlineData(InputsGivenBy.Person, "--input names")]
     [InlineData(InputsGivenBy.Agent, "the run_runner call's inputs name")]
+    [InlineData(InputsGivenBy.Step, "the run step's inputs name")]
     public async Task AValueForAnInputNoStepReads_IsRefusedBeforeAnyLegIsPlaced_InItsGiversWords(InputsGivenBy givenBy, string naming)
     {
         using var temp = new TempDirectory();
@@ -231,7 +441,7 @@ public sealed partial class RunnerLegsTests
 
         var refused = await RefusedAsync(
             harness,
-            Sources(temp, 2) with { Inputs = new Dictionary<string, string> { ["depth"] = "3" }, InputsGivenBy = givenBy },
+            Sources(temp, 2) with { Inputs = ActionKit.GivenBy(givenBy, new Dictionary<string, string> { ["depth"] = "3" }) },
             inspector,
             record);
 
@@ -314,11 +524,64 @@ public sealed partial class RunnerLegsTests
         var harness = new HarnessFactory();
         var (inspector, record) = await CompilingAsync(temp, harness);
 
-        var refused = await RefusedAsync(harness, Sources(temp, 2) with { Runner = "compile-rooted", InputsGivenBy = givenBy }, inspector, record);
+        var refused = await RefusedAsync(harness, GivenBy(Sources(temp, 2), givenBy) with { Runner = "compile-rooted" }, inspector, record);
 
         Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
         Assert.Equal(
             $"'{await ActionPathAsync(temp, harness, "rooted")}' requires input(s) root, and none was given {way}, found in "
+                + $"{(await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout.RunnerEnvDirectory} or declared as a default, "
+                + "so its steps would run with nothing where a value belongs. Nothing was run.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+    }
+
+    /// <summary>
+    /// What the steps of every system a run reaches find is said once: a run of legs this machine runs and another machine
+    /// runs resolves the same steps for each - by this machine's .env for its own, by none for the other's - and each finds
+    /// the same required input with no value and the same value its input refuses, each named once in the one refusal,
+    /// before any leg is placed. Red where what each system's steps found is said again (RunnerLegs.RequireInputsAsync's
+    /// set of what was said, a missing name's and a refusal's kept apart).
+    /// </summary>
+    [Fact]
+    public async Task WhatTheStepsOfEverySystemReachedFind_IsSaidOnce()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        var path = await ActionPathAsync(temp, harness, "rooted");
+
+        var refused = await RefusedAsync(harness, Sources(temp, 33) with { Runner = "compile-rooted" }, inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            $"'{path}' requires input(s) root, and none was given with --input, found in "
+                + $"{(await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout.RunnerEnvDirectory} or declared as a default, "
+                + $"so its steps would run with nothing where a value belongs. '{path}' declares what its inputs take, and this run's "
+                + "are not that: input 'sources', given with --input, holds 33 item(s) parted by white space, and it takes at most 32. Nothing was run.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+    }
+
+    /// <summary>
+    /// Two legs of this machine whose operating systems differ only by case run one system, as every leg is placed by - a
+    /// leg's <c>os</c> compared by letter, whatever its case - so the steps of that system are resolved once, by this
+    /// machine's .env, and what they find said once: the required input with no value named once in the one refusal.
+    /// Red where the systems a run reaches tell two names of one system apart by case (RunnerLegs.RequireInputsAsync's
+    /// systems, by PlatformNames.Comparer).
+    /// </summary>
+    [Fact]
+    public async Task TwoLegsOfThisMachine_WhoseSystemsDifferOnlyByCase_AreOneSystem_WhatItsStepsFindSaidOnce()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        var path = await ActionPathAsync(temp, harness, "rooted");
+
+        var refused = await RefusedAsync(harness, Sources(temp, 2) with { Runner = "compile-rooted-shouting" }, inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            $"'{path}' requires input(s) root, and none was given with --input, found in "
                 + $"{(await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout.RunnerEnvDirectory} or declared as a default, "
                 + "so its steps would run with nothing where a value belongs. Nothing was run.",
             refused.Message);
@@ -396,8 +659,56 @@ public sealed partial class RunnerLegsTests
         Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
         Assert.Equal(
             $"'{await ActionPathAsync(temp, harness, "rooted")}' declares what its inputs take, and this run's are not that: input "
-                + "'sources', given with --input, holds 33 item(s) parted by ' ', and it takes at most 32. Nothing was run.",
+                + "'sources', given with --input, holds 33 item(s) parted by white space, and it takes at most 32. Nothing was run.",
             refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+    }
+
+    /// <summary>
+    /// A line's program word this machine's .env makes python, a kinded value among its words, is refused before any leg
+    /// is placed where a leg this machine runs would run it - judged on its words as the .env as it stands then fills them,
+    /// as the leg's run judges them again as it starts - naming the line, the word, the program and the input; a leg
+    /// another machine runs is filled by that machine's .env, never this one's, so a run of it alone is held only to what
+    /// --input gave. The step runs on this machine's system alone, so the .env fills it only as that system's. Red where the
+    /// run's plan judges the file's lines as written (RunnerLegs.RequireInputsAsync asking ActionFileParser.RefuseHandedKinds
+    /// by this machine's .env), by this machine's .env for a leg it does not run, or for a system its legs do not run.
+    /// </summary>
+    [Fact]
+    public async Task AProgramWordThisMachinesEnvMakesPython_RefusesAKindedValueAmongItsWords_BeforeAnyLegIsPlaced()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "a.env"), "PY=python\n");
+
+        RunnerLegsRequest Given(int count, IReadOnlyList<string> legs) => Sources(temp, count) with
+        {
+            Runner = "compile-python",
+            LegNames = legs,
+            Inputs = InputsGiven.Person(new Dictionary<string, string>
+            {
+                ["sources"] = string.Join(" ", Enumerable.Range(1, count).Select(index => $"s{index}.c")),
+                ["report"] = "out/report.json",
+            }),
+        };
+
+        var refused = await RefusedAsync(harness, Given(2, ["native"]), inspector, record);
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refused.ExitCode);
+        Assert.Equal(
+            $"'{await ActionPathAsync(temp, harness, "python")}' has 1 problem(s):{Environment.NewLine}  - line 13: [\"{{PY}}\", \"{{report}}\"] "
+                + $"places {{report}} among the words of '{{PY}}', which is python, which {ProgramTable.RowOf("python")!.Said}; input 'report' is a path, "
+                + "whose value stands only as a word of its own, whole, after the name of a program that runs none of its words as code or as a command.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+
+        var there = await RefusedAsync(harness, Given(33, ["there"]), inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, there.ExitCode);
+        Assert.Equal(
+            $"'{await ActionPathAsync(temp, harness, "python")}' declares what its inputs take, and this run's are not that: input "
+                + "'sources', given with --input, holds 33 item(s) parted by white space, and it takes at most 32. Nothing was run.",
+            there.Message);
         NeverPlaced(temp, harness, inspector, record);
     }
 
@@ -417,7 +728,7 @@ public sealed partial class RunnerLegsTests
         var harness = new HarnessFactory();
         var (inspector, record) = await CompilingAsync(temp, harness);
 
-        var refused = await RefusedAsync(harness, Sources(temp, 2) with { Runner = "compile-labelled", InputsGivenBy = givenBy }, inspector, record);
+        var refused = await RefusedAsync(harness, GivenBy(Sources(temp, 2), givenBy) with { Runner = "compile-labelled" }, inspector, record);
 
         Assert.Equal(HarnessExit.ConfigInvalid, refused.ExitCode);
         Assert.Equal(
@@ -445,7 +756,7 @@ public sealed partial class RunnerLegsTests
         Assert.Equal(HarnessExit.Refused, result.ExitCode);
         Assert.Equal(
             $"'{await ActionPathAsync(temp, harness, "undeclared")}' names 1 program(s) that may not run:{Environment.NewLine}"
-                + "  - line 9: 'make' is not declared under 'tools' and is not a path inside the repository (declared: 'dotnet').",
+                + "  - line 10: 'make' is not declared under 'tools' and is not a path inside the repository (declared: 'dotnet').",
             result.Message);
         WaitedForNothing(harness, inspector, record, result);
     }
@@ -513,7 +824,7 @@ public sealed partial class RunnerLegsTests
         var (inspector, record) = await CompilingAsync(temp, harness);
 
         await using var services = Services(harness, inspector, record);
-        var result = await services.GetRequiredService<IRunnerLegs>().RunAsync(Sources(temp, 2) with { Runner = "compile-checked", InputsGivenBy = givenBy }, RunId.New(), Token);
+        var result = await services.GetRequiredService<IRunnerLegs>().RunAsync(GivenBy(Sources(temp, 2), givenBy) with { Runner = "compile-checked" }, RunId.New(), Token);
 
         Assert.Equal(LegExit.NotAdmitted, result.ExitCode);
         Assert.Equal(LegVerdict.NotAdmitted, Assert.Single(result.Report.Lines).Verdict);
@@ -555,7 +866,7 @@ public sealed partial class RunnerLegsTests
             Runner = "compile-rooted",
             LegNames = ["there"],
             Here = HostId.Ssh("vps"),
-            Inputs = new Dictionary<string, string> { ["root"] = "/srv" },
+            Inputs = InputsGiven.Person(new Dictionary<string, string> { ["root"] = "/srv" }),
         };
 
         await using var services = Services(harness, inspector, record);
@@ -566,7 +877,7 @@ public sealed partial class RunnerLegsTests
         Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
         Assert.Equal(
             $"'{await ActionPathAsync(temp, harness, "rooted")}' declares what its inputs take, and this run's are not that: input "
-                + "'sources', from the runner's .env, holds 33 item(s) parted by ' ', and it takes at most 32. Nothing was run.",
+                + "'sources', from the runner's .env, holds 33 item(s) parted by white space, and it takes at most 32. Nothing was run.",
             refused.Message);
         NeverPlaced(temp, harness, inspector, record);
 
@@ -587,7 +898,7 @@ public sealed partial class RunnerLegsTests
         NothingWasRun(temp);
 
         var undeclared = await Assert.ThrowsAsync<HarnessException>(() => legs.CheckBeforeAdmissionAsync(
-            request with { Runner = "undeclared-anywhere", Inputs = new Dictionary<string, string>() },
+            request with { Runner = "undeclared-anywhere", Inputs = InputsGiven.None },
             Token));
 
         Assert.Equal(HarnessExit.Refused, undeclared.ExitCode);
@@ -597,9 +908,11 @@ public sealed partial class RunnerLegsTests
     }
 
     /// <summary>
-    /// A repository whose runners run an action of a heavy step bounding its sources at 32 - one of them requiring a root
-    /// besides, on this machine's leg and the ssh host's, another naming an input nothing need give a value, another
-    /// writing the tree - on a leg of this machine and one of an ssh host, this machine declaring one heavy-leg slot, which
+    /// A repository whose runners run an action of a heavy step bounding its sources at 32 - a list of names, which a person
+    /// and an agent's call alike may give - one of them requiring a root
+    /// besides, on this machine's leg and the ssh host's, or on two of this machine's whose systems differ only by case,
+    /// another naming an input nothing need give a value, another writing the tree - on a leg of this machine and one of an
+    /// ssh host, this machine declaring one heavy-leg slot, which
     /// another run holds; with the survey that measures this machine as it is, and the slots' record the test's own.
     /// </summary>
     private static async Task<(RecordingInspector Inspector, string Record)> CompilingAsync(TempDirectory temp, HarnessFactory harness)
@@ -617,17 +930,22 @@ public sealed partial class RunnerLegsTests
             {
                 ["native"] = HostDoubles.Leg(platform.PlatformKey, platform.Processor),
                 ["there"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Ssh = "vps" },
+                ["shouting"] = HostDoubles.Leg(platform.PlatformKey.ToUpperInvariant(), platform.Processor),
             },
             PredefinedRunners =
             {
                 ["compile"] = new RunnerConfig { Action = "compile/compile.yml", Legs = ["native"] },
                 ["compile-rooted"] = new RunnerConfig { Action = "rooted/rooted.yml", Legs = ["native", "there"] },
+                ["compile-rooted-shouting"] = new RunnerConfig { Action = "rooted/rooted.yml", Legs = ["native", "shouting"] },
                 ["compile-writing"] = new RunnerConfig { Action = "compile/compile.yml", Legs = ["native"], WritesTree = true },
                 ["compile-labelled"] = new RunnerConfig { Action = "labelled/labelled.yml", Legs = ["native"] },
                 ["compile-undeclared"] = new RunnerConfig { Action = "undeclared/undeclared.yml", Legs = ["native"] },
                 ["undeclared-anywhere"] = new RunnerConfig { Action = "undeclared/undeclared.yml", Legs = ["native", "there"] },
                 ["compile-unfilled"] = new RunnerConfig { Action = "unfilled/unfilled.yml", Legs = ["native"] },
                 ["compile-leaking"] = new RunnerConfig { Action = "leaking/leaking.yml", Legs = ["native"] },
+                ["compile-pathed"] = new RunnerConfig { Action = "pathed/pathed.yml", Legs = ["native"] },
+                ["compile-commits"] = new RunnerConfig { Action = "commits/commits.yml", Legs = ["native"] },
+                ["compile-python"] = new RunnerConfig { Action = "python/python.yml", Legs = ["native", "there"] },
                 ["compile-checked"] = new RunnerConfig
                 {
                     Action = "compile/compile.yml",
@@ -656,30 +974,46 @@ public sealed partial class RunnerLegsTests
             steps:
               - name: compile
                 heavy: true
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """;
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "compile", "compile.yml"),
-            "inputs:\n  sources:\n    separator: ' '\n    maxItems: 32\n" + Steps);
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n" + Steps);
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "rooted", "rooted.yml"),
-            "inputs:\n  sources:\n    separator: ' '\n    maxItems: 32\n  root:\n    required: true\n" + Steps);
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n  root:\n    required: true\n" + Steps);
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "labelled", "labelled.yml"),
-            "inputs:\n  sources:\n    separator: ' '\n    maxItems: 32\n  label:\n    description: what the build is called\n"
-                + Steps.Replace("dotnet --version", "dotnet --version {label}", StringComparison.Ordinal));
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n  label:\n    description: what the build is called\n"
+                + Steps.Replace("dotnet, --version", "dotnet, --version, '{label}'", StringComparison.Ordinal));
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "undeclared", "undeclared.yml"),
-            "inputs:\n  sources:\n    separator: ' '\n    maxItems: 32\n" + Steps.Replace("dotnet --version", "make --version", StringComparison.Ordinal));
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n" + Steps.Replace("dotnet, --version", "make, --version", StringComparison.Ordinal));
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "unfilled", "unfilled.yml"),
-            "inputs:\n  sources:\n    separator: ' '\n    maxItems: 32\n" + Steps.Replace("dotnet --version", "dotnet --version {nothing}", StringComparison.Ordinal));
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n" + Steps.Replace("dotnet, --version", "dotnet, --version, '{nothing}'", StringComparison.Ordinal));
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "leaking", "leaking.yml"),
-            "inputs:\n  sources:\n    separator: ' '\n    maxItems: 32\n" + Steps.Replace("dotnet --version", "dotnet --version {DB_URL}", StringComparison.Ordinal));
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n" + Steps.Replace("dotnet, --version", "dotnet, --version, '{DB_URL}'", StringComparison.Ordinal));
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "pathed", "pathed.yml"),
+            "inputs:\n  report:\n    kind: path\n    access: write\n" + Steps.Replace("dotnet, --version", "tools/report, '{report}'", StringComparison.Ordinal));
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "commits", "commits.yml"),
+            "inputs:\n  base:\n    kind: commit\n  tips:\n    kind: list\n    items: commit\n"
+                + Steps.Replace("dotnet, --version", "tools/measure, '{base}', '{tips}'", StringComparison.Ordinal));
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "python", "python.yml"),
+            "inputs:\n  sources:\n    kind: list\n    items: name\n    maxItems: 32\n  report:\n    kind: path\n"
+                + Steps
+                    .Replace("heavy: true\n", $"heavy: true\n    runOn: [{platform.PlatformKey}]\n", StringComparison.Ordinal)
+                    .Replace("dotnet, --version", "'{PY}', '{report}'", StringComparison.Ordinal));
 
         var record = temp.Combine("state", "admission.json");
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "other"));
@@ -693,11 +1027,15 @@ public sealed partial class RunnerLegsTests
         Directory = temp.Path,
         Runner = "compile",
         InPlace = true,
-        Inputs = new Dictionary<string, string>
+        Inputs = InputsGiven.Person(new Dictionary<string, string>
         {
             ["sources"] = string.Join(" ", Enumerable.Range(1, count).Select(index => $"s{index}.c")),
-        },
+        }),
     };
+
+    /// <summary><paramref name="request"/>, its values given by <paramref name="by"/>: a run step's those among <paramref name="agentMade"/> an agent produced.</summary>
+    private static RunnerLegsRequest GivenBy(RunnerLegsRequest request, InputsGivenBy by, params string[] agentMade)
+        => request with { Inputs = ActionKit.GivenBy(by, request.Inputs.Values, agentMade) };
 
     /// <summary>Where the action file of <paramref name="action"/> is read from, every link followed, as a refusal names it.</summary>
     private static async Task<string> ActionPathAsync(TempDirectory temp, HarnessFactory harness, string action = "compile")
@@ -732,14 +1070,20 @@ public sealed partial class RunnerLegsTests
     /// run's use case as the tool's own registrations build it in a test (<see cref="TestRegistrations"/>), save that this
     /// machine is measured by <paramref name="inspector"/> and its heavy-leg slots are kept at <paramref name="record"/>
     /// under a clock every wait moves: a run that goes on reaches only what the test holds, and a leg admitted by mistake
-    /// runs its step through the built CLI and fails the test's assertion rather than hanging it.
+    /// runs its step through the built CLI and fails the test's assertion rather than hanging it; and each leg's runner
+    /// <paramref name="runners"/>, where given.
     /// </summary>
-    private static ServiceProvider Services(HarnessFactory harness, RecordingInspector inspector, string record)
+    private static ServiceProvider Services(HarnessFactory harness, RecordingInspector inspector, string record, IRunnerRunService? runners = null)
     {
         var services = TestRegistrations.Of(new SessionOptions { Command = RunnerRunService.CommandName, Prompting = false }, OperationId.New(), output: _ => harness.Output);
 
         services.AddSingleton<IHostInspector>(inspector);
         services.AddSingleton(AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock()));
+
+        if (runners is not null)
+        {
+            services.AddSingleton(runners);
+        }
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
     }
@@ -753,8 +1097,10 @@ public sealed partial class RunnerLegsTests
 
     /// <summary>
     /// A run check's runner that carries checks of its own runs them at the leg, to any depth - three deep here, each
-    /// check's runner run inside the one before it, on the leg, as built as the leg's own run left it - and a chain that
-    /// leads back to a runner it is confirming for is refused, naming the chain, before that runner runs again.
+    /// check's runner run inside the one before it, on the leg, as built as the leg's own run left it, each given the
+    /// commit and what of the leg's environment its host's env declares, which a run given the commit hands through it -
+    /// and a chain that leads back to a runner it is confirming for is refused, naming the chain, before that runner runs
+    /// again. Red where a run is given none of its host's env as declared (RunnerLegs.RequestFor).
     /// </summary>
     [Fact]
     public async Task ARunChecksOwnChecks_RunAtTheLegToAnyDepth_AndAChainBackToOneItConfirmsFor_IsRefused()
@@ -772,24 +1118,44 @@ public sealed partial class RunnerLegsTests
         var variant = VariantKey.For(config, leg, harness.Platform.PlatformKey);
         var host = new HostReport { Host = HostId.Local, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor };
         var work = new LegWork(
-            new PlacedLeg("native", leg, host, null, variant, temp.Path, temp.Path, variant.DirectoryUnder(temp.Path), new LocalHostConfig(), Emulated: false),
+            new PlacedLeg(
+                "native",
+                leg,
+                host,
+                null,
+                variant,
+                temp.Path,
+                temp.Path,
+                variant.DirectoryUnder(temp.Path),
+                new LocalHostConfig { Env = new EnvironmentVariables { ["HOOK"] = ".harness-config/tools/hook.sh" } },
+                Emulated: false),
             new HarnessContext(new HarnessLayout(temp.Path, temp.Path), config),
             RunId.New(),
             temp.Combine("runs", "r1"),
             Time: false);
         var runs = new ChainedRuns(new Dictionary<string, string>(StringComparer.Ordinal) { ["a"] = "b", ["b"] = "c", ["d"] = "e", ["e"] = "d" });
-        var toolchains = new CMakeToolchainReader(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        var toolchains = new CMakeToolchainReader(new PhysicalFileSystem(FilePermissionsFactory.Create()), new HostPlatform());
 
-        var confirmed = await RunnerLegs.ConfirmAsync(runs, toolchains, config, work, "a", built: true, ["probe"], InputsGivenBy.Agent, Token);
+        // Where a leg tool's run reads each action from, the commit the tree's HEAD named as a leg tool's call began, before
+        // its check (CommittedHarness): handed to every check's run alike.
+        var read = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared);
+        var started = ActionKit.ByAnAgent(new Dictionary<string, string> { ["size"] = "3" });
+
+        work = work with { Context = work.Context with { Committed = read } };
+
+        var confirmed = await RunnerLegs.ConfirmAsync(runs, toolchains, config, work, new RunCheckCall("a", "a"), built: true, [new RunCheckCall("probe", "probe")], started, Token);
 
         Assert.True(confirmed.Success);
         Assert.Equal(["a", "b", "c"], runs.Ran.Select(request => request.RunnerName));
+        Assert.All(runs.Ran, request => Assert.Same(read, request.Committed));
+        Assert.Equal(["a", "a > b (1/2)", "a > b (1/2) > c (1/2)"], runs.Ran.Select(request => string.Join(" > ", request.Checks)));
+        Assert.All(runs.Ran, request => Assert.Equal([("HOOK", ".harness-config/tools/hook.sh")], request.LegEnvironment.HeldAsConfigured.Select(variable => (variable.Key, variable.Value))));
 
         // Each started by the run its giver started, given none of its values: what each refuses says so in that giver's words.
-        Assert.All(runs.Ran, request => Assert.Equal(("native", true, temp.Path, InputsGivenBy.Agent, 0), (request.Leg, request.Built, request.TreeRoot, request.InputsGivenBy, request.Inputs.Count)));
+        Assert.All(runs.Ran, request => Assert.Equal(("native", true, temp.Path, InputsGivenBy.Agent, 0), (request.Leg, request.Built, request.TreeRoot, request.Inputs.By, request.Inputs.Values.Count)));
 
         runs.Ran.Clear();
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => RunnerLegs.ConfirmAsync(runs, toolchains, config, work, "d", built: true, ["probe"], InputsGivenBy.Person, Token));
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => RunnerLegs.ConfirmAsync(runs, toolchains, config, work, new RunCheckCall("d", "d"), built: true, [new RunCheckCall("probe", "probe")], InputsGiven.None, Token));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Equal(
@@ -811,7 +1177,7 @@ public sealed partial class RunnerLegsTests
             Ran.Add(request);
 
             var outcome = checks.TryGetValue(request.RunnerName, out var check)
-                ? await request.InvokeRunner!(check, cancellationToken)
+                ? await request.InvokeRunner!(new RunCheckCall(check, $"{check} (1/2)"), cancellationToken)
                 : RunOutcome.Ok($"{request.RunnerName} ran");
 
             return new RunnerLegResult(
@@ -827,6 +1193,25 @@ public sealed partial class RunnerLegsTests
 
         public Task VetAsync(HarnessConfig config, RunnerRunRequest request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException("a check's run is never vetted before admission");
+    }
+
+    /// <summary>
+    /// Keeps what each leg's runner is asked to vet before the leg waits for its slot, refusing nothing; a leg never admitted
+    /// runs nothing.
+    /// </summary>
+    private sealed class VettedRuns : IRunnerRunService
+    {
+        public List<RunnerRunRequest> Vetted { get; } = [];
+
+        public Task<RunnerLegResult> RunAsync(HarnessConfig config, RunnerRunRequest request, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("a leg never admitted runs nothing");
+
+        public Task VetAsync(HarnessConfig config, RunnerRunRequest request, CancellationToken cancellationToken = default)
+        {
+            Vetted.Add(request);
+
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>

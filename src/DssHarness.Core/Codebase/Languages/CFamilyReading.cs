@@ -506,7 +506,7 @@ internal sealed class CFamilyReading
             return null;
         }
 
-        var target = ExtractText.Whole(text.Slice(at + 1, close).Trim().Replace('\\', '/'));
+        var target = ExtractText.Whole(CodeGraphIds.Slashed(text.Slice(at + 1, close).Trim()));
         return target.Length > 0 ? (quoted, target) : null;
     }
 
@@ -1578,7 +1578,7 @@ internal sealed class CFamilyReading
     /// file's own whose text writes a framework's test - given arguments and, where its brace is at <paramref name="past"/>, a
     /// body: a node over them, named as written, its body its code - its arguments are the macro's to read, which no name of
     /// them says - with a call of the macro. A test of names code makes where the link finds the macro's text writes a
-    /// framework's test (<see cref="ExtractNode.TestByMacro"/>), and else the code it is, and a doubt where it is reached, for
+    /// framework's test (<see cref="ExtractNode.TestByMacro"/>), and else the code it is, its own change alone said to be not read, for
     /// what its macro declares is not read. Marked, for the macro is not expanded. Answers the index past it.
     /// </summary>
     private int MacroUse(int at, int end, int past, ScanFrame frame)
@@ -2121,13 +2121,6 @@ internal sealed class CFamilyReading
             && _scan.Previous(assigns) is var before && !(_scan.Is(before, "=") || _scan.Is(before, "!") || _scan.Is(before, "<") || _scan.Is(before, ">")))
         {
             modifiers.Add("pure");
-
-            // What says it is virtual says it is a function, and no field a macro names: int FIELD(count) = 0;
-            if (frame is { Owner: not null, Parent: { } type } && head.Written is null && !_conditional[start] && !_conditional[zero]
-                && (specifiers.Contains("virtual", StringComparer.Ordinal) || tail.Any(index => _scan.Is(index, "override"))))
-            {
-                _extract.Change(type, node => node with { Unmade = true });
-            }
         }
 
         if (templated)
@@ -4780,6 +4773,25 @@ internal sealed class CFamilyReading
     /// <summary>The modifiers of the declaration at <paramref name="at"/>: <paramref name="modifiers"/>, and <c>conditional</c> where it lies under a conditional.</summary>
     private IReadOnlyList<string> Marks(int at, IReadOnlyList<string> modifiers)
         => at < _conditional.Length && _conditional[at] ? [.. modifiers, "conditional"] : modifiers;
+
+    /// <summary>Whether <paramref name="node"/> is a function or a variable its file defines, which a program holds one of: no prototype, no <c>extern</c>, no macro, no field.</summary>
+    internal static bool IsDefinition(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node is { Kind: CodeNodeKinds.Member, Prototype: false, Textual: false, SubKind: "function" or "method" or "operator" or "constructor" or "destructor" or "variable" };
+    }
+
+    /// <summary>Whether the definition <paramref name="node"/> may not be the one its own file's code is bound to: written under a condition, or weak by its attribute.</summary>
+    internal static bool GivesWay(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.Modifiers.Contains("conditional", StringComparer.Ordinal) || Words(node.Signature).Any(WeakMarks.Contains);
+
+        static IEnumerable<string> Words(string text) => new string([.. text.Select(character => char.IsAsciiLetterOrDigit(character) || character == '_' ? character : ' ')]).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>What marks a definition weak: GNU's attribute, C++'s, and the macro compilers of small machines give it by.</summary>
+    private static readonly HashSet<string> WeakMarks = new(StringComparer.Ordinal) { "weak", "__weak__", "__weak" };
 
     /// <summary>The line the token before <paramref name="past"/> ends on: a body's closing brace.</summary>
     private int LastLine(int past) => _scan[Math.Clamp(past - 1, 0, _scan.Count - 1)].EndLine;

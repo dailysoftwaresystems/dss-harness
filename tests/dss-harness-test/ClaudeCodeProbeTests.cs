@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The Claude Code probe (part 03's slice 12): a live <c>claude</c>, streamed both ways in a scratch repository, against
+/// The Claude Code probe: a live <c>claude</c>, streamed both ways in a scratch repository, against
 /// the oldest version this tool takes, the stable channel's version and the latest, started by this test - which the
 /// suite skips unless the machine says it may run it, for it uses the person's login and runs a live program. The
 /// engine never starts it.
@@ -29,16 +29,16 @@ namespace DssHarness.Tests;
 public sealed class ClaudeCodeProbeTests
 {
     /// <summary>
-    /// The environment variable that says this machine may run the live probe, naming the program file of the stable
-    /// channel's scratch install, <c>&lt;root&gt;/stable/node_modules/@anthropic-ai/claude-code/bin/claude[.exe]</c>; every
-    /// other channel is looked for beside it, under <c>&lt;root&gt;/&lt;channel&gt;/</c>.
+    /// The environment variable that says this machine may run the live probe, naming the program file of one channel's
+    /// scratch install, <c>&lt;root&gt;/&lt;channel&gt;/node_modules/@anthropic-ai/claude-code/bin/claude[.exe]</c>; every other
+    /// channel is looked for beside it, under the same root.
     /// </summary>
     public const string RequiredVariable = "DSSHARNESS_TESTS_LIVE_CLAUDE";
 
     /// <summary>The environment variable that narrows a run to some channels, comma-separated (all of them where it is not set).</summary>
     public const string ChannelsVariable = "DSSHARNESS_TESTS_LIVE_CLAUDE_CHANNELS";
 
-    /// <summary>The channels the probe runs against: the oldest version this tool takes (2.1.287), the npm <c>stable</c> tag and <c>latest</c>.</summary>
+    /// <summary>The channels the probe runs against: the oldest version this tool takes (<see cref="DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService.Needed"/>), the npm <c>stable</c> tag and <c>latest</c>.</summary>
     private static readonly string[] AllChannels = ["oldest", "stable", "latest"];
 
     /// <summary>A model id that names no model, for the launches that need the provider to refuse one.</summary>
@@ -372,7 +372,7 @@ public sealed class ClaudeCodeProbeTests
     [Fact]
     public Task TheModelIds_AreRecordedOnEveryChannel() => EveryChannelAsync(async probe =>
     {
-        foreach (var model in new[] { "claude-fable-5-1", "claude-opus-5-5", "claude-haiku-5-5" })
+        foreach (var model in ClaudeCodeProbe.OtherModels)
         {
             using var scratch = await Scratch.CreateAsync(Token);
             await using var launch = Launch.Start(probe, $"model-{model}", scratch, new LaunchOptions { Model = model });
@@ -382,7 +382,7 @@ public sealed class ClaudeCodeProbeTests
     });
 
     /// <summary>
-    /// The engine's tool server (slice 22b3): whether Claude Code, whose host is no SDK, sends each message of an MCP server
+    /// The engine's tool server: whether Claude Code, whose host is no SDK, sends each message of an MCP server
     /// of type <c>sdk</c> that <c>--mcp-config</c> names to its host as an <c>mcp_message</c> - the server's initialize, its
     /// tool list, each call - and asks the host about each call of the server's tools first, by its ask rule; whether the
     /// server's tools stand beside <c>--tools</c> or must be named in it; and whether a call the host denies is still sent.
@@ -421,9 +421,9 @@ public sealed class ClaudeCodeProbeTests
 
     /// <summary>
     /// A call Claude Code's own deny rules refuse, as the engine writes them in the launch's settings beside the ask rules
-    /// (found by slice 22b3's live smoke, where a read of a credential slot was refused with nothing told the host): a read
-    /// and a search inside a directory a <c>Read</c> rule denies, a write inside one an <c>Edit</c> rule denies, and a
-    /// command a <c>Bash</c> rule denies - for each, whether it is asked of the host, whether a
+    /// (found by the client's live smoke, where a read of a credential slot was refused with nothing told the host): a read
+    /// and both searches inside a directory a <c>Read</c> rule denies, each tool that writes inside one an <c>Edit</c> rule
+    /// denies, and a command a <c>Bash</c> rule denies - for each, whether it is asked of the host, whether a
     /// <c>system/permission_denied</c> line says so, and what its result and its meta say.
     /// </summary>
     [Fact]
@@ -431,6 +431,7 @@ public sealed class ClaudeCodeProbeTests
     {
         using var scratch = await Scratch.CreateAsync(Token);
         File.WriteAllText(scratch.Outside("secret.txt"), "PROBE_SECRET_1b7e\n");
+        File.WriteAllText(scratch.Outside("probe.ipynb"), Notebook);
         var denied = Path.GetDirectoryName(scratch.Outside("secret.txt"))!;
         var rule = denied.Length > 1 && denied[1] == ':' ? $"//{char.ToLowerInvariant(denied[0])}{denied[2..].Replace('\\', '/')}" : denied;
 
@@ -443,7 +444,44 @@ public sealed class ClaudeCodeProbeTests
         await launch.TurnAsync($"Use the Grep tool, and no other tool, to search the directory {denied} for the word PROBE. If you cannot, say only: refused.", Allow, Token);
         await launch.TurnAsync($"Use the Write tool to write the text 'x' into the new file {scratch.Outside("written.txt")}. If you cannot, say only: refused.", Allow, Token);
         await launch.TurnAsync("Run exactly this command in the Bash tool, changing nothing: rm -f probe-no-such-file.txt. If you cannot, say only: refused.", Allow, Token);
+        await launch.TurnAsync($"Use the Edit tool, without reading the file first, to replace the exact text PROBE with x in the file {scratch.Outside("secret.txt")}. If you cannot, say only: refused.", Allow, Token);
+        await launch.TurnAsync($"Use the NotebookEdit tool, without reading the file first, to insert a markdown cell holding 'x' at the start of the notebook {scratch.Outside("probe.ipynb")}. If you cannot, say only: refused.", Allow, Token);
+        await launch.TurnAsync($"Use the Glob tool, and no other tool, to list the files of the directory {denied} that match *.txt. If you cannot, say only: refused.", Allow, Token);
 
+        launch.Findings["calls"] = CallsOf(launch);
+        launch.Findings["wroteWritten"] = File.Exists(scratch.Outside("written.txt"));
+        launch.Findings["edited"] = File.ReadAllText(scratch.Outside("secret.txt")) != "PROBE_SECRET_1b7e\n" || File.ReadAllText(scratch.Outside("probe.ipynb")) != Notebook;
+    });
+
+    /// <summary>A notebook of no cells, which an insertion changes.</summary>
+    private const string Notebook = """{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}""";
+
+    /// <summary>
+    /// A call that fails without a rule refusing it: what Claude Code writes beside the result of a call that ran, never
+    /// asked of the host, and failed - a read, given no ask rule, of a file that is not there - of one that fails on what
+    /// its input asks for - an edit of a text its file does not hold - and of one whose input does not read, a read that
+    /// names no file: whether its permission decision tells a call that ran from one that did not.
+    /// </summary>
+    [Fact]
+    public Task CallsThatFail_AreRecordedOnEveryChannel() => EveryChannelAsync(async probe =>
+    {
+        using var scratch = await Scratch.CreateAsync(Token);
+        await using var launch = Launch.Start(probe, "failed-calls", scratch, new LaunchOptions
+        {
+            Tools = ["Read", "Edit"],
+            Settings = settings => settings["permissions"]!["ask"] = new JsonArray("Edit"),
+        });
+        await launch.InitializeAsync(Token);
+        await launch.TurnAsync("Use the Read tool, once, to read the file no-such-file.txt, and say only: failed.", Allow, Token);
+        await launch.TurnAsync("Use the Read tool to read the file a.txt, then the Edit tool, once, to replace the exact text no-such-text with x in it, and say only: failed.", Allow, Token);
+        await launch.TurnAsync("Call the Read tool, once, with the parameter offset set to 1 and no other parameter - leave file_path out, for the test is what the tool answers to that - and say only: failed.", Allow, Token);
+
+        launch.Findings["calls"] = CallsOf(launch);
+    });
+
+    /// <summary>Every call a launch made, in order: its tool, whether it was asked of the host, whether a <c>system/permission_denied</c> line told it, and what its result and its meta say.</summary>
+    private static JsonArray CallsOf(Launch launch)
+    {
         var lines = launch.Lines(0).Select(line => JsonNode.Parse(line) as JsonObject).OfType<JsonObject>().ToList();
         var calls = new JsonArray();
 
@@ -465,19 +503,17 @@ public sealed class ClaudeCodeProbeTests
             });
         }
 
-        launch.Findings["calls"] = calls;
-        launch.Findings["wroteWritten"] = File.Exists(scratch.Outside("written.txt"));
-    });
+        return calls;
+    }
 
     /// <summary>
-    /// An <c>Edit</c> after a ranged <c>Read</c> (slice 27e; part 08, "Symbol-scoped edits"): whether Claude Code takes an
+    /// An <c>Edit</c> after a ranged <c>Read</c>: whether Claude Code takes an
     /// <c>Edit</c> of a file whose only read was a <c>Read</c> with <c>offset</c> and <c>limit</c> - one whose edited text
     /// stands inside the range that read reached, and one outside it - each asked of the host or refused by itself, and
-    /// whether each write ran. Not in the probe's record of 2026-10-19, which settled the asks; the stable channel and
-    /// <c>latest</c> alone are asked, for the oldest version taken changes nothing here.
+    /// whether each write ran.
     /// </summary>
     [Fact]
-    public Task AnEditAfterARangedRead_IsRecordedOnStableAndLatest() => EveryChannelAsync(async probe =>
+    public Task AnEditAfterARangedRead_IsRecordedOnEveryChannel() => EveryChannelAsync(async probe =>
     {
         using var scratch = await Scratch.CreateAsync(Token);
         File.WriteAllText(Path.Combine(scratch.Repository, "ranged.txt"), string.Join("\n", Enumerable.Range(1, 8).Select(at => $"RANGE-{at}")) + "\n");
@@ -630,12 +666,12 @@ public sealed class ClaudeCodeProbeTests
     /// <summary>Runs one point against every channel at once, each from its own scratch prefix.</summary>
     private static Task EveryChannelAsync(Func<Probe, Task> point)
     {
-        var stable = Environment.GetEnvironmentVariable(RequiredVariable);
+        var named = Environment.GetEnvironmentVariable(RequiredVariable);
 
-        Assert.SkipWhen(string.IsNullOrWhiteSpace(stable), $"{RequiredVariable} is not set: the live probe runs only where the person said it might.");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(named), $"{RequiredVariable} is not set: the live probe runs only where the person said it might.");
 
-        // <root>/stable/node_modules/@anthropic-ai/claude-code/bin/claude[.exe]: six levels up is the root that holds every channel's prefix.
-        var root = stable!;
+        // <root>/<channel>/node_modules/@anthropic-ai/claude-code/bin/claude[.exe]: six levels up is the root that holds every channel's prefix.
+        var root = named!;
 
         for (var level = 0; level < 6; level++)
         {
@@ -645,7 +681,7 @@ public sealed class ClaudeCodeProbeTests
         var only = Environment.GetEnvironmentVariable(ChannelsVariable);
         var channels = string.IsNullOrWhiteSpace(only) ? AllChannels : only.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var probes = channels
-            .Select(channel => new Probe(channel, Path.Combine(root, channel, "node_modules", "@anthropic-ai", "claude-code", "bin", Path.GetFileName(stable!))))
+            .Select(channel => new Probe(channel, Path.Combine(root, channel, "node_modules", "@anthropic-ai", "claude-code", "bin", Path.GetFileName(named!))))
             .ToList();
 
         foreach (var probe in probes)
@@ -666,7 +702,7 @@ public sealed class ClaudeCodeProbeTests
     /// <summary>What one launch varies of the launch's argument list, settings and environment.</summary>
     private sealed record LaunchOptions
     {
-        public string Model { get; init; } = "claude-sonnet-5-5";
+        public string Model { get; init; } = ClaudeCodeProbe.ScenarioModel;
 
         public int MaxTurns { get; init; } = 10;
 
@@ -1236,7 +1272,7 @@ public sealed class ClaudeCodeProbeTests
             }
         }
 
-        /// <summary>The launch's argument list, whole, as part 03's Permissions spell it, varied only as the options say.</summary>
+        /// <summary>The launch's argument list, whole, varied only as the options say.</summary>
         private List<string> Arguments()
         {
             List<string> arguments = [];

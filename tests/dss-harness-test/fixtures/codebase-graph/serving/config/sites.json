@@ -26,8 +26,7 @@
     "data": "freeOverCents",
     "sites": [
       { "place": "config/shipping.yaml:2", "how": "holds the key" },
-      { "place": "src/OptionsReader.cs:10", "how": "holds the literal" },
-      { "place": "src/PaymentsOptions.cs:16", "how": "uses" }
+      { "place": "src/OptionsReader.cs:10", "how": "holds the literal" }
     ]
   },
   {

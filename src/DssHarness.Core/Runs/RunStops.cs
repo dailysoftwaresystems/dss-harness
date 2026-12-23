@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
@@ -18,15 +19,26 @@ namespace DssHarness.Core.Runs;
 /// <param name="ProcessId">The process that asked.</param>
 /// <param name="ProcessStamp">What tells the process that asked from a later one given its id, where its platform says; left out where it says none.</param>
 public sealed record RunStopRequest(int Schema, DateTimeOffset AskedUtc, string Machine, int ProcessId, string? ProcessStamp = null)
+    : IRecordedProcess
 {
+    /// <summary>
+    /// The system the process that asked runs on (<see cref="Execution.IProcessIdentity.CurrentSystem"/>), which tells
+    /// whether this system's process table can say it still runs where Windows and its WSL - one name, two systems - both
+    /// read the request. Kept beside the request, never in it (<see cref="RecordedSystems"/>), which a build before this one
+    /// reads strictly; untold where the file beside it names none - a request a build before systems were recorded wrote,
+    /// told by its machine's name - and in the run's record of a stop taken, which names the request as it was asked.
+    /// </summary>
+    [JsonIgnore]
+    public string? System { get; init; }
+
     /// <summary>The version this build writes and reads.</summary>
     public const int Version = 1;
 
     /// <summary>What is wrong with this record; null when nothing is.</summary>
     public string? Problem()
-        => Schema != Version ? string.Create(CultureInfo.InvariantCulture, $"its schema is {Schema}, and this build reads {Version}")
-            : ProcessId < 1 || string.IsNullOrWhiteSpace(Machine) ? "it names no process as the one that asked"
-            : null;
+        => new SchemaAlone(Schema).Problem(Version)
+            ?? (ProcessId < 1 || string.IsNullOrWhiteSpace(Machine) ? "it names no process as the one that asked"
+            : null);
 }
 
 /// <summary>
@@ -44,9 +56,9 @@ public sealed record RunStopTaken(int Schema, DateTimeOffset TakenUtc, RunStopRe
 
     /// <summary>What is wrong with this record; null when nothing is.</summary>
     public string? Problem()
-        => Schema != Version ? string.Create(CultureInfo.InvariantCulture, $"its schema is {Schema}, and this build reads {Version}")
-            : Asked.Problem() is { } asked ? $"the request it took does not read as one: {asked}"
-            : null;
+        => new SchemaAlone(Schema).Problem(Version)
+            ?? (Asked.Problem() is { } asked ? $"the request it took does not read as one: {asked}"
+            : null);
 }
 
 /// <summary>
@@ -117,12 +129,17 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
     /// <summary>Asks the run kept at <paramref name="runDirectory"/> to stop, by this process: the request written whole.</summary>
     /// <param name="runDirectory">The run's directory of records.</param>
     /// <returns>The request written.</returns>
-    /// <exception cref="HarnessException">It could not be written: refused, naming the file.</exception>
+    /// <exception cref="HarnessException">
+    /// It could not be written, a file failure the harness met (<see cref="HarnessExit.FileFailed"/>), naming the file.
+    /// </exception>
     public RunStopRequest Ask(string runDirectory)
     {
-        var request = new RunStopRequest(RunStopRequest.Version, _clock.GetUtcNow(), _identity.CurrentMachine, _identity.CurrentId, _identity.Current);
+        var request = new RunStopRequest(RunStopRequest.Version, _clock.GetUtcNow(), _identity.CurrentMachine, _identity.CurrentId, _identity.Current)
+        {
+            System = _identity.CurrentSystem,
+        };
 
-        Write($"The stop request '{FileOf(runDirectory)}'", FileOf(runDirectory), request, request.Problem(), "Until it can be, the run cannot be asked to stop.");
+        Write($"The stop request '{FileOf(runDirectory)}'", FileOf(runDirectory), request, request.Problem(), "Until it can be, the run cannot be asked to stop.", request);
 
         return request;
     }
@@ -165,14 +182,15 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
     }
 
     /// <summary>
-    /// Takes back the run's record of a stop its legs never saw - each had ended as it was taken - so nothing was
-    /// stopped, and every process that asked reads so: said, and a record that cannot be removed said too.
+    /// Takes back the run's record of a stop the run did not end by - its legs had ended as it was taken, or whatever ended it
+    /// before any began was no stop, a refusal, a file failure or a defect alike - so nothing was stopped, and every process that asked reads so: said, and a record that
+    /// cannot be removed said too.
     /// </summary>
     /// <param name="runDirectory">The run's directory of records.</param>
     /// <param name="command">The command taking it back, which its lines name.</param>
     public void TakeBackUnseen(string runDirectory, string command)
     {
-        _output.Warn(command, "Every leg had ended as the stop was taken: nothing was stopped, and the run's record of the stop is taken back.");
+        _output.Warn(command, "The run ended on its own as the stop was taken: nothing was stopped, and the run's record of the stop is taken back.");
         Remove(TakenFileOf(runDirectory), command);
     }
 
@@ -202,7 +220,7 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
 
         if (!MachineWideFile.TryRead<RunStopTaken>(_fileSystem, file, out var taken, out var unread))
         {
-            _output.Warn(command, $"'{file}' is {TakenKind}, and could not be read as one: {unread.Message.TrimEnd('.')}. It is no stop taken.");
+            _output.Warn(command, $"'{file}' is {TakenKind}, and could not be read as one: {ReportText.Sentence(unread.Message)} It is no stop taken.");
 
             return false;
         }
@@ -291,14 +309,17 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return _identity.Name(request.Machine, request.ProcessId);
+        return _identity.Name(request);
     }
 
     /// <summary>
     /// The request in <paramref name="file"/>; <see langword="null"/> where none is there, and where one does not read as a
     /// request, which is said and removed.
     /// </summary>
-    /// <exception cref="HarnessException">The file could not be read just then: it stays, for the next look.</exception>
+    /// <exception cref="HarnessException">
+    /// The file could not be read just then, a file failure the harness met (<see cref="KnownCauses.UnplacedInOtherWords"/>):
+    /// it stays, for the next look.
+    /// </exception>
     private RunStopRequest? Read(string file, string command)
     {
         if (!MachineWideFile.TryRead<RunStopRequest>(_fileSystem, file, out var request, out var unread))
@@ -307,13 +328,10 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
             // - is no request that does not read as one, and is never removed for it.
             if (unread is not JsonException)
             {
-                throw new HarnessException(
-                    HarnessExit.Refused,
-                    $"'{file}', {RecordKind}, could not be read: {unread.Message.TrimEnd('.')}. It stays asked, untaken, and is read again at a later look.",
-                    unread);
+                throw KnownCauses.UnplacedInOtherWords(unread, why => $"'{file}', {RecordKind}, could not be read: {why} It stays asked, untaken, and is read again at a later look.");
             }
 
-            _output.Warn(command, $"'{file}' is {RecordKind}, and does not read as one: {unread.Message.TrimEnd('.')}. It was removed, and stops nothing.");
+            _output.Warn(command, $"'{file}' is {RecordKind}, and does not read as one: {ReportText.Sentence(unread.Message)} It was removed, and stops nothing.");
             Remove(file, command);
 
             return null;
@@ -327,33 +345,102 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
             return null;
         }
 
-        return request;
+        return request is null ? null : Told(request, file, command);
     }
 
     /// <summary>
-    /// Writes <paramref name="record"/> whole to <paramref name="file"/>; refused, naming it as <paramref name="named"/>
-    /// says, where it cannot be, and never written where it would not read back.
+    /// <paramref name="request"/>, read from <paramref name="file"/>, told the system of the process that asked where the
+    /// file beside it says one (<see cref="RecordedSystems"/>): one that does not read as this build writes it is said and
+    /// removed, the request's asker then untold, as a request a build before systems were recorded wrote.
     /// </summary>
-    private void Write<T>(string named, string file, T record, string? problem, string until)
+    /// <exception cref="HarnessException">
+    /// The file beside it could not be read just then, a file failure the harness met
+    /// (<see cref="KnownCauses.UnplacedInOtherWords"/>): the request stays, for the next look.
+    /// </exception>
+    private RunStopRequest Told(RunStopRequest request, string file, string command)
+    {
+        var beside = RecordedSystems.FileOf(file);
+
+        try
+        {
+            return RecordedSystems.Read(_fileSystem, file).Of(request) is { } system ? request with { System = system } : request;
+        }
+        catch (BesideRecordUnreadException ex)
+        {
+            _output.Warn(command, $"'{beside}', beside {RecordKind}, does not read as the systems of its askers: {ex.Why} It was removed, and the asker is told by its machine's name.");
+            RemoveBeside(file, command);
+
+            return request;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"'{beside}', beside {RecordKind}, could not be read: {why} It stays asked, untaken, and is read again at a later look.");
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="record"/> whole to <paramref name="file"/>; ended in the code of a file failure the harness
+    /// met (<see cref="HarnessExit.FileFailed"/>), naming it as <paramref name="named"/> says, where it cannot be, and
+    /// never written where it would not read back.
+    /// </summary>
+    /// <param name="named">The file, as the refusal names it.</param>
+    /// <param name="file">The file.</param>
+    /// <param name="record">What it holds.</param>
+    /// <param name="problem">What is wrong with the record; null where nothing is.</param>
+    /// <param name="until">What waits until it can be written, said after the refusal.</param>
+    /// <param name="asker">The process the record names as the one that asked, its system kept beside it (<see cref="RecordedSystems"/>); null for none.</param>
+    private void Write<T>(string named, string file, T record, string? problem, string until, IRecordedProcess? asker = null)
     {
         if (problem is not null)
         {
             throw new InvalidOperationException($"Refusing to write '{file}', which would not read back: {problem}.");
         }
 
-        MachineWideFile.Written(named, until, () => JsonStateFile.Write(_fileSystem, file, record));
+        MachineWideFile.Written(named, until, () =>
+        {
+            // Its asker's system beside it first, never in it: a build before this one reads a request strictly.
+            if (asker is not null)
+            {
+                RecordedSystems.Write(_fileSystem, file, [asker], Record, CancellationToken.None);
+            }
+            else
+            {
+                Record();
+            }
+        });
+
+        void Record() => JsonStateFile.Write(_fileSystem, file, record, CancellationToken.None);
     }
 
-    /// <summary>Removes a request, where one is there; one that cannot be removed is said, and left for the next to find it.</summary>
+    /// <summary>
+    /// Removes a request, where one is there, and then the file beside it that tells its asker's system; one that cannot be
+    /// removed is said, and left for the next to find it.
+    /// </summary>
     private void Remove(string file, string command)
     {
         try
         {
             _fileSystem.DeleteFile(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            _output.Warn(command, $"'{file}', {RecordKind}, could not be removed: {ex.Message.TrimEnd('.')}.");
+            _output.Warn(command, $"'{file}', {RecordKind}, could not be removed: {ReportText.Sentence(ex.Message)}");
+            return;
+        }
+
+        RemoveBeside(file, command);
+    }
+
+    /// <summary>Removes the file beside <paramref name="file"/> that tells its asker's system, where one is there; one that cannot be removed is said.</summary>
+    private void RemoveBeside(string file, string command)
+    {
+        try
+        {
+            RecordedSystems.Remove(_fileSystem, file);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            _output.Warn(command, $"'{RecordedSystems.FileOf(file)}', beside {RecordKind}, could not be removed: {ReportText.Sentence(ex.Message)}");
         }
     }
 }
@@ -449,12 +536,24 @@ public sealed class RunStopWatch
     }
 
     /// <summary>
-    /// Takes back a stop the watch took that the run's legs never saw (<see cref="RunStops.TakeBackUnseen"/>): each had
-    /// ended as it was taken, so the run reports what they reached and whoever asked hears nothing was stopped. Asked
-    /// once the watch has ended (<see cref="EndAsync"/>), so nothing is taken after; nothing is done where none was taken.
+    /// Ends the watch as the run's work ends, before its report is made, and takes back a request it never took
+    /// (<see cref="RunStops.Forget"/>), the directory still the run's: a stop asked while the run reports is never taken,
+    /// nor said to have stopped a run whose work was done. A stop it took that the run did not end by - taken as the last
+    /// leg ended, each having seen its token for the last time - is taken back too (<see cref="RunStops.TakeBackUnseen"/>),
+    /// so the run reports what its legs reached and whoever asked hears that nothing was stopped. Ended twice, it ends once,
+    /// as it was ended first.
     /// </summary>
-    public void TakeBackUnseen()
+    /// <param name="stopped">
+    /// Whether the run ended by a stop, as the end of its work says: the one answer to it, the watch's own token never asked,
+    /// for that is cancelled after the last leg saw it too.
+    /// </param>
+    public async Task EndAsync(bool stopped)
     {
+        if (!await EndedNowAsync().ConfigureAwait(false) || stopped)
+        {
+            return;
+        }
+
         lock (_gate)
         {
             if (_taken is null)
@@ -467,13 +566,6 @@ public sealed class RunStopWatch
 
         _stops.TakeBackUnseen(_runDirectory, _command);
     }
-
-    /// <summary>
-    /// Ends the watch as the run's work ends, before its report is made, and takes back a request it never took
-    /// (<see cref="RunStops.Forget"/>), the directory still the run's: a stop asked while the run reports is never taken,
-    /// nor said to have stopped a run whose work was done. Ended twice, it ends once.
-    /// </summary>
-    public Task EndAsync() => EndedNowAsync();
 
     /// <summary>Ends the watch where it has not ended, taking back a request it never took; whether this call ended it.</summary>
     private async Task<bool> EndedNowAsync()
@@ -536,7 +628,7 @@ public sealed class RunStopWatch
             {
                 taken = _stops.Take(_runDirectory, _command);
             }
-            catch (HarnessException passing)
+            catch (HarnessException passing) when (KnownCauses.Answerable(passing))
             {
                 // Nothing was taken, and the request stays asked: said once, however many looks meet it.
                 if (_said.Add(passing.Message))

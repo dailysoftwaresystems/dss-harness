@@ -302,7 +302,7 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
                 new("javascript:src/shapes.mjs.Shape.describe", "javascript:src/shapes.mjs.Shape.#log", CodeEdgeKinds.Calls, 24, CodeConfidences.Exact),
                 new("javascript:src/shapes.mjs.Square.constructor", "javascript:src/shapes.mjs.Shape.constructor", CodeEdgeKinds.Calls, 32, CodeConfidences.Exact),
                 new("javascript:src/shapes.mjs.Square.scale", "javascript:src/shapes.mjs.Square", CodeEdgeKinds.Instantiates, 40, CodeConfidences.Exact),
-                new("javascript:src/shapes.mjs.totalArea", "javascript:src/shapes.mjs.Shape.describe", CodeEdgeKinds.Calls, 52, CodeConfidences.Unique),
+                new("javascript:src/shapes.mjs.totalArea", "javascript:src/shapes.mjs.Shape.describe", CodeEdgeKinds.Calls, 52, CodeConfidences.Doubted),
                 new("javascript:src/shapes.mjs.totalArea", "javascript:src/shapes.mjs.Square.unit", CodeEdgeKinds.Calls, 54, CodeConfidences.Exact),
                 new("javascript:src/shapes.mjs.helper", "javascript:src/shapes.mjs.double", CodeEdgeKinds.Calls, 60, CodeConfidences.Exact),
             ],
@@ -556,7 +556,10 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
     /// <summary>
     /// A specifier with no extension is tried as Node tries it - as written, with each of JavaScript's extensions, then
     /// the directory's index with each - each standing in for the one before, the first the tree holds taken; one with an
-    /// extension, or naming no script, as written; an absolute one or a URL is no import of the tree.
+    /// extension, or naming no script, as written; one that is no path from the file is first what a project's path mappings
+    /// make of it, as it is written (<see cref="CodeImportForms.Mapped"/>); a URL, or one with no scheme, is that alone; an absolute one
+    /// the machine's path, its separators forward ones, its line a doubt of any file of its projects, once however many it
+    /// holds - the tree's file there reached, where the tree's root begins it.
     /// </summary>
     [Fact]
     public void ASpecifier_IsTriedAsNodeTriesIt()
@@ -568,24 +571,138 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             import { c } from 'pkg/sub';
             import { d } from 'https://example.com/d.js';
             import { e } from '/abs/e.js';
+            import { f } from '//cdn.example/f.js';
+            import { g } from 'C:\\abs\\g.js'; import { h } from '/abs/h.js';
             """);
 
         Assert.Equal(
             [
-                "./a", "./a.js", "./a.jsx", "./a.mjs", "./a.cjs", "./a.ts", "./a.tsx", "./a.json", "./a/index.js", "./a/index.jsx", "./a/index.mjs",
+                "./a", "./a.js", "./a.jsx", "./a.mjs", "./a.cjs", "./a.ts", "./a.tsx", "./a.json", "./a/package.json by code", "./a/index.js", "./a/index.jsx", "./a/index.mjs",
                 "./a/index.cjs", "./a/index.ts", "./a/index.tsx", "./a/index.json",
             ],
-            extract.Imports.Where(import => import.Show?.Contains("a") == true).Select(import => import.Target));
-        Assert.Equal([false, .. Enumerable.Repeat(true, 14)], extract.Imports.Where(import => import.Show?.Contains("a") == true).Select(import => import.Fallback));
+            extract.Imports.Where(import => import.Show?.Contains("a") == true).Select(import => ProjectExtracts.Target(import.Target, import.Through)));
+        Assert.Equal([false, .. Enumerable.Repeat(true, 15)], extract.Imports.Where(import => import.Show?.Contains("a") == true).Select(import => import.Fallback));
         Assert.Equal(["./b.js"], extract.Imports.Where(import => import.Show?.Contains("b") == true).Select(import => import.Target));
         Assert.Equal(["./s.css"], extract.Imports.Where(import => import.Prefix == "styles").Select(import => import.Target));
-        Assert.All(extract.Imports.Where(import => import.Show?.Contains("c") == true), import => Assert.Equal(CodeImportForms.Address, import.Form));
-        Assert.DoesNotContain(extract.Imports, import => import.Show?.Contains("d") == true || import.Show?.Contains("e") == true);
+        Assert.Equal(
+            [
+                "pkg/sub", "pkg/sub", "pkg/sub.js", "pkg/sub.jsx", "pkg/sub.mjs", "pkg/sub.cjs", "pkg/sub.ts", "pkg/sub.tsx", "pkg/sub.json", "pkg/sub/package.json by code", "pkg/sub/index.js", "pkg/sub/index.jsx",
+                "pkg/sub/index.mjs", "pkg/sub/index.cjs", "pkg/sub/index.ts", "pkg/sub/index.tsx", "pkg/sub/index.json", "exports:pkg/sub",
+            ],
+            extract.Imports.Where(import => import.Show?.Contains("c") == true).Select(import => ProjectExtracts.Target(import.Target, import.Through)));
+        Assert.Equal([(CodeImportForms.Mapped, false), .. Enumerable.Repeat((CodeImportForms.Address, true), 17)], extract.Imports.Where(import => import.Show?.Contains("c") == true).Select(import => (import.Form, import.Fallback)));
+        Assert.Equal(
+            [("pkg/sub", 4), ("https://example.com/d.js", 5), ("/abs/e.js", 6), ("//cdn.example/f.js", 7), ("C:\\abs\\g.js", 8), ("/abs/h.js", 8)],
+            extract.Imports.Where(import => import.Form == CodeImportForms.Mapped).Select(import => (import.Target, import.Line)));
+        Assert.Equal(["https://example.com/d.js", "//cdn.example/f.js"], extract.Imports.Where(import => import.Show?.Contains("d") == true || import.Show?.Contains("f") == true).Select(import => import.Target));
+        Assert.Equal(
+            [("/abs/e.js", 6), ("C:/abs/g.js", 8), ("/abs/h.js", 8)],
+            extract.Imports.Where(import => import.Form == CodeImportForms.Machine).Select(import => (import.Target, import.Line)));
+        Assert.Equal([(6, JsReading.RootedImport), (8, JsReading.RootedImport)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind)));
+        Assert.Equal(
+            [("file:src/s.js", "file:src/e.js", 1)],
+            Link(("src/s.js", "import { e } from '/tree/src/e.js';\nimport { o } from '/elsewhere/src/e.js';"), ("src/e.js", "export function e() {}"))
+                .Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)));
 
         var linked = Link(("src/s.js", "import { a } from './a';\nexport function go() { a(); }"), ("src/a/index.js", "export function a() {}"));
 
-        Assert.Contains(new CodeEdge("file:src/s.js", "file:src/a/index.js", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("javascript:src/s.js.go", "javascript:src/a/index.js.a", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:src/s.js", "file:src/a/index.js", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("javascript:src/s.js.go", "javascript:src/a/index.js.a", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked);
+    }
+
+    /// <summary>
+    /// A specifier that names a directory is the file the directory's <c>package.json</c> says it is loaded as - each of its
+    /// entry's fields that is a file of the tree, a source and what is built of it each a candidate - and its names are those files'; its
+    /// index where the manifest names none the tree holds, or there is none; a file of the name before either; and alike for a
+    /// path a <c>/</c> ends, <c>..</c>, and a name under a package with no <c>exports</c>. A <c>main</c> that begins with a <c>/</c> is
+    /// one file to an import of the directory and to one of the package by its name. Red where a directory is read by its index
+    /// alone, or where the two read the field by two rules.
+    /// </summary>
+    [Fact]
+    public void ADirectory_IsWhatItsPackageSaysItIsLoadedAs_ThenItsIndex()
+    {
+        static string[] Reached(string path, string specifier, params (string Path, string Text)[] held)
+            => [.. NpmExtractorTests.Link([(path, $"import {{ a }} from '{specifier}';\nexport function go() {{ a(); }}"), .. held]).Edges.Where(edge => edge.From == $"file:{path}" && edge.Kind == CodeEdgeKinds.Imports).Select(edge => edge.To)];
+
+        const string Text = "export function a() {}";
+        var index = ("src/lib/index.js", Text);
+        (string, string)[] entries = [("src/lib/out/main.js", Text), ("src/lib/code/a.ts", Text)];
+
+        Assert.Equal(["file:src/lib/out/main.js"], Reached("src/s.js", "./lib", [("src/lib/package.json", """{ "main": "./out/main.js" }"""), index, .. entries]));
+        Assert.Equal(["file:src/lib/out/main.js"], Reached("src/s.js", "./lib/", [("src/lib/package.json", """{ "main": "out/main" }"""), index, .. entries]));
+        Assert.Equal(["file:src/lib/code/a.ts", "file:src/lib/out/main.js"], Reached("src/s.js", "./lib", [("src/lib/package.json", """{ "main": "./out/main.js", "source": "code/a.ts" }"""), index, .. entries]).Order(StringComparer.Ordinal));
+        Assert.Equal(["file:src/lib/out/main.js"], Reached("src/lib/in/s.js", "..", [("src/lib/package.json", """{ "main": "./out/main.js" }"""), index, .. entries]));
+        Assert.Equal(["file:src/lib/index.js"], Reached("src/s.js", "./lib", ("src/lib/package.json", """{ "main": "./dist/gone.js" }"""), index));
+        Assert.Equal(["file:src/lib/index.js"], Reached("src/s.js", "./lib", ("src/lib/package.json", "{}"), index));
+        Assert.Equal(["file:src/lib.js"], Reached("src/s.js", "./lib", [("src/lib/package.json", """{ "main": "./out/main.js" }"""), ("src/lib.js", Text), .. entries]));
+        foreach (var specifier in new[] { "./lib", "a" })
+        {
+            Assert.Equal(["file:src/lib/out/main.js"], Reached("src/s.js", specifier, [("src/lib/package.json", """{ "name": "a", "main": "/out/main.js" }"""), .. entries]));
+        }
+
+        Assert.Equal(["file:pkg/sub/out.js"], Reached("src/s.js", "@acme/p/sub", ("pkg/package.json", """{ "name": "@acme/p" }"""), ("pkg/sub/package.json", """{ "main": "out.js" }"""), ("pkg/sub/out.js", Text), ("pkg/sub/index.js", Text)));
+
+        EdgeAssert.Held(new CodeEdge("javascript:src/s.js.go", "javascript:src/lib/out/main.js.a", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), NpmExtractorTests.Link([("src/s.js", "import { a } from './lib';\nexport function go() { a(); }"), ("src/lib/package.json", """{ "main": "./out/main.js" }"""), ("src/lib/index.js", "export function b() {}"), entries[0]]));
+    }
+
+    /// <summary>
+    /// A specifier that begins with a <c>#</c> is a name of the file's own package and no other's, after what maps it: what the
+    /// nearest <c>package.json</c> over the file gives it, whatever one above gives - a file of that package, by the one key the
+    /// name picks, or what an import of another package there reaches, by its entry, by its directory or by what it exports;
+    /// nothing where the nearest gives it none, or there is none; and a package by its name is asked of it no more. A whole link
+    /// and one made again for a manifest come, changed or gone give one answer. Red where it is looked for as a package's name,
+    /// or where a manifest above the nearest is asked.
+    /// </summary>
+    [Fact]
+    public void ANameOfThePackagesOwn_IsWhatTheNearestManifestGivesIt()
+    {
+        static (string, string)[] Imports(string file, string text) => [.. Read(file, text).Imports.Select(import => (import.Form, import.Target))];
+
+        Assert.Equal([(CodeImportForms.Mapped, "#db"), (CodeImportForms.Own, "#db")], Imports("a/s.js", "import { run } from '#db';"));
+        Assert.Equal([(CodeImportForms.Mapped, "#/db"), (CodeImportForms.Own, "#/db")], Imports("a/s.js", "const { run } = require('#/db');"));
+
+        const string Use = "import { run } from '#db';\nexport function go() { run(); }";
+        const string Text = "export function run() {}";
+        const string Outer = """{ "name": "outer", "imports": { "#db": "./db.js", "#lib/*": "./lib/*.js" } }""";
+        (string Path, string Text) outer = ("package.json", Outer), db = ("db.js", Text), use = ("a/src/s.js", Use);
+
+        static string[] Reached(CodeGraphLinked linked, string from = "a/src/s.js") => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == $"file:{from}").Select(edge => edge.To)];
+
+        Assert.Equal(["file:db.js"], Reached(NpmExtractorTests.Link(outer, db, use)));
+        EdgeAssert.Held(new CodeEdge("javascript:a/src/s.js.go", "javascript:db.js.run", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), NpmExtractorTests.Link(outer, db, use));
+        Assert.Equal(["file:lib/x/y.js"], Reached(NpmExtractorTests.Link(outer, ("lib/x/y.js", Text), ("a/src/s.js", "import { run } from '#lib/x/y';"))));
+        Assert.Equal(["file:a/mapped.js"], Reached(NpmExtractorTests.Link(outer, db, use, ("a/tsconfig.json", """{ "compilerOptions": { "paths": { "#db": ["mapped.js"] } } }"""), ("a/mapped.js", Text))));
+        Assert.Empty(Reached(NpmExtractorTests.Link(db, use)));
+
+        // Another package's, as an import of it in the manifest's directory: by its entry, its directory's file and what it exports -
+        // beside the file of its own it may give instead, which of the two a run takes no file saying.
+        foreach (var (given, manifest, file) in new[]
+        {
+            ("@acme/db", """{ "name": "@acme/db", "main": "out/run.js" }""", "pkg/out/run.js"),
+            ("@acme/db/sub", """{ "name": "@acme/db" }""", "pkg/sub/index.js"),
+            ("@acme/db/sub", """{ "name": "@acme/db", "exports": { "./sub": "./dist/sub.js" } }""", "pkg/dist/sub.js"),
+        })
+        {
+            Assert.Equal(["file:db.js", $"file:{file}"], Reached(NpmExtractorTests.Link(("package.json", $$"""{ "imports": { "#db": ["{{given}}", "./db.js"] } }"""), db, use, ("pkg/package.json", manifest), (file, Text))));
+        }
+
+        Assert.Equal(
+            ["file:pkg/sub/in.js"],
+            Reached(NpmExtractorTests.Link(("package.json", """{ "imports": { "#db": "@acme/db/sub" } }"""), use, ("pkg/package.json", """{ "name": "@acme/db" }"""), ("pkg/sub/package.json", """{ "main": "in.js" }"""), ("pkg/sub/in.js", Text))));
+
+        // The nearest manifest decides, its names among what the link read: come giving none, then giving the name, then gone.
+        CodeGraphFile[] files = [.. new[] { outer, db, use, ("a/own.js", Text) }.Select(file => NpmExtractorTests.Extracted(file.Item1, file.Item2))];
+        var first = CodeGraphLinker.Link(files, TreeRoots.Any);
+        var none = NpmExtractorTests.Extracted("a/package.json", """{ "name": "a" }""");
+        var gives = NpmExtractorTests.Extracted("a/package.json", """{ "name": "a", "imports": { "#db": "./own.js" } }""");
+        var come = CodeGraphLinker.RelinkChange(first, [none], [], TreeRoots.Any);
+        var changed = CodeGraphLinker.RelinkChange(come, [gives], [], TreeRoots.Any);
+        var gone = CodeGraphLinker.RelinkChange(changed, [], ["a/package.json"], TreeRoots.Any);
+
+        Assert.Equal((string[][])[["file:db.js"], [], ["file:a/own.js"], ["file:db.js"]], new[] { first, come, changed, gone }.Select(linked => Reached(linked)));
+        Assert.Equal(CodeGraphLinker.Link([.. files, none], TreeRoots.Any).Edges, come.Edges);
+        Assert.Equal(CodeGraphLinker.Link([.. files, gives], TreeRoots.Any).Edges, changed.Edges);
+        Assert.Equal(first.Edges, gone.Edges);
     }
 
     /// <summary>
@@ -696,8 +813,8 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Prefix && reference.Kind == CodeEdgeKinds.Uses)
                 .Select(reference => (reference.Name, extract.Written(reference.Qualifier))));
         Assert.Equal(
-            Enumerable.Repeat((JsReading.ComputedImport, true), 3),
-            extract.Dynamic.Where(dynamic => dynamic.Why.EndsWith("of a module the code computes", StringComparison.Ordinal)).Select(dynamic => (dynamic.Kind, dynamic.Reflects)));
+            Enumerable.Repeat(JsReading.ComputedImport, 3),
+            extract.Dynamic.Where(dynamic => dynamic.Why.EndsWith("of a module the code computes", StringComparison.Ordinal)).Select(dynamic => dynamic.Kind));
 
         var typed = new TypeScriptExtractor().Extract(new CodeFileInput("src/p.ts", "const pkg: PackageJson = require('../package.json');\npkg.version();"));
 
@@ -721,18 +838,18 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
     }
 
     /// <summary>
-    /// An export * re-exports every name of the file it names but its default, an export * as ns imports the file and
-    /// makes none of its names this one's: a default imported from a file of several export *s is that file's own.
+    /// An export * re-exports every name of the file it names but its default, an export * as ns gives this one's importers
+    /// the file's namespace by that name alone: a default imported from a file of several export *s is that file's own.
     /// </summary>
     [Fact]
-    public void AnExportStar_ReExportsAllButTheDefault_AndAnExportStarAsANamespaceImportsTheFile()
+    public void AnExportStar_ReExportsAllButTheDefault_AndAnExportStarAsANamespacePassesTheFileOnByItsName()
     {
         var extract = Read("ui/index.js", "export * from './Button';\nexport * as icons from './icons';");
 
         Assert.Equal(
-            [("./Button", true, "default", null), ("./icons", false, null, "")],
+            [("./Button", true, false, "default", null, null), ("./icons", false, true, null, null, "icons")],
             extract.Imports.Where(import => !import.Fallback)
-                .Select(import => (import.Target, import.Export, import.Hide is null ? null : string.Join(',', import.Hide), import.Show is null ? null : string.Join(',', import.Show))));
+                .Select(import => (import.Target, import.Export, import.Reexports, import.Hide is null ? null : string.Join(',', import.Hide), import.Show is null ? null : string.Join(',', import.Show), import.Prefix)));
 
         var linked = Link(
             ("ui/index.js", "export * from './Button';\nexport * from './Card';\nexport default function Library() {}"),
@@ -814,8 +931,8 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             ("src/own.js", "import { c, d } from './m.js';\nexport function mine() { c(); d(); }"),
             ("public/page.js", "function page() { c(); d(); }"));
 
-        Assert.Contains(new CodeEdge("javascript:src/use.js.go", "javascript:src/m.js.d", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("javascript:src/use.js.go", "javascript:src/m.js.c", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("javascript:src/use.js.go", "javascript:src/m.js.d", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("javascript:src/use.js.go", "javascript:src/m.js.c", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Calls, To: "javascript:src/m.js.hidden" });
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Calls && edge.From is "javascript:src/own.js.mine" or "javascript:page");
     }
@@ -1388,9 +1505,9 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
         // the type reaches the prototype member, its member.
         var linked = Link(("lib/invoice.js", Text));
 
-        Assert.Contains(new CodeEdge(type, $"{type}.save", CodeEdgeKinds.Calls, 7, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge($"{type}.template", $"{type}.render", CodeEdgeKinds.Calls, 11, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("javascript:lib/invoice.js.(module)", $"{type}.template", CodeEdgeKinds.Calls, 13, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge(type, $"{type}.save", CodeEdgeKinds.Calls, 7, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge($"{type}.template", $"{type}.render", CodeEdgeKinds.Calls, 11, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("javascript:lib/invoice.js.(module)", $"{type}.template", CodeEdgeKinds.Calls, 13, CodeConfidences.Exact), linked);
     }
 
     /// <summary>A Backbone router's routes: each handler a string names a call of the method it names, and the functions it is given its methods.</summary>
@@ -1505,8 +1622,8 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
 
         var linked = Link(("lib/cart.js", Text));
 
-        Assert.Contains(new CodeEdge($"{cart}.add", $"{cart}.total", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge($"{cart}.clear", $"{cart}.total", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge($"{cart}.add", $"{cart}.total", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge($"{cart}.clear", $"{cart}.total", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
         Assert.Equal(
             [new CodeEdge("javascript:lib/cart.js.Widget.paint", "javascript:lib/cart.js.draw", CodeEdgeKinds.Calls, 5, CodeConfidences.Exact)],
             linked.Edges.Where(edge => edge.From == "javascript:lib/cart.js.Widget.paint" && edge.Kind == CodeEdgeKinds.Calls));
@@ -1741,7 +1858,7 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
 
         Assert.Equal(("$.default", true), (Node(plugin, "javascript:lib/plugin.js.$.plugin").Extends, Node(plugin, "javascript:lib/plugin.js.$.plugin").Joined));
         Assert.Equal(
-            [new CodeEdge("javascript:lib/main.js.go", "javascript:lib/plugin.js.$.plugin", CodeEdgeKinds.Calls, 3, CodeConfidences.Unique)],
+            [new CodeEdge("javascript:lib/main.js.go", "javascript:lib/plugin.js.$.plugin", CodeEdgeKinds.Calls, 3, CodeConfidences.Doubted)],
             CallsOf(Link(("lib/plugin.js", Plugin), ("lib/main.js", "require('./plugin');\nvar $ = require('jquery');\nfunction go() { $('#x').plugin(); }"))));
     }
 
@@ -1801,7 +1918,7 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
 
         Assert.Equal(
             [
-                new CodeEdge($"{view}.render", "javascript:lib/cart.js.Cart.total", CodeEdgeKinds.Calls, 7, CodeConfidences.Unique),
+                new CodeEdge($"{view}.render", "javascript:lib/cart.js.Cart.total", CodeEdgeKinds.Calls, 7, CodeConfidences.Doubted),
                 new CodeEdge($"{view}.render", $"{view}.cart", CodeEdgeKinds.Uses, 7, CodeConfidences.Exact),
                 new CodeEdge($"{view}.render", $"{view}.shown", CodeEdgeKinds.Uses, 7, CodeConfidences.Exact),
             ],
@@ -1831,17 +1948,17 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
     /// <summary>
     /// A chain on <c>this</c> through a member its type declares nowhere - one a base the repository does not hold gives, as React's
     /// <c>Component</c> gives <c>props</c>, or one the code adds at run time - says no type of what it reaches, so what is called on
-    /// it is bound by its name alone, never by nothing.
+    /// it may be any declaration of its name: a doubt at the call, never a link and never nothing.
     /// </summary>
     [Fact]
-    public void AChainOnThis_ThroughAMemberItsTypeDeclaresNowhere_IsBoundByItsNameAlone()
+    public void AChainOnThis_ThroughAMemberItsTypeDeclaresNowhere_IsADoubtOfEachDeclarationOfItsName()
     {
         var linked = Link(
             ("src/panel.js", "export class Panel extends Component {\n  save() { return this.props.onSave(); }\n}"),
             ("src/actions.js", "export function onSave() { return 1; }"));
 
         Assert.Equal(
-            [new CodeEdge("javascript:src/panel.js.Panel.save", "javascript:src/actions.js.onSave", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique)],
+            [new CodeEdge("javascript:src/panel.js.Panel.save", "javascript:src/actions.js.onSave", CodeEdgeKinds.Calls, 2, CodeConfidences.Doubted)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls));
     }
 
@@ -1892,7 +2009,8 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
     /// A wrapper's body is a closed scope of its own, under the file's, and its code outside its declarations the calls of a node
     /// of its own, named by where its function begins: its code sees what it declares and what the file does, and the file's
     /// other code - a script's top among it - does not see what it declares, so a script's global of one name is what the top's
-    /// call reaches; nor does the reader name it from outside the wrapper - an export, a prototype's member written there.
+    /// call may reach, a doubt, as a global another script declares is; nor does the reader name it from outside the wrapper -
+    /// an export, a prototype's member written there.
     /// </summary>
     [Fact]
     public void AWrappersDeclarations_AreSeenFromItsOwnCodeAlone()
@@ -1910,10 +2028,10 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
         var linked = Link(("lib/a.js", "function format(x) { return x; }"), ("lib/b.js", Wrapped));
         var wrapper = "javascript:lib/b.js.(wrapper 1:2)";
 
-        // The top's call is a script's global's - found by its name, as any global of another script is - and the wrapper's own a local's.
+        // The top's call may be a script's global's - a doubt, as any global of another script is - and the wrapper's own a local's.
         Assert.Equal(
             [
-                new CodeEdge("javascript:lib/b.js.(module)", "javascript:format", CodeEdgeKinds.Calls, 8, CodeConfidences.Unique),
+                new CodeEdge("javascript:lib/b.js.(module)", "javascript:format", CodeEdgeKinds.Calls, 8, CodeConfidences.Doubted),
                 new CodeEdge(wrapper, "javascript:lib/b.js.format", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact),
                 new CodeEdge(wrapper, "javascript:lib/b.js.format", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact),
                 new CodeEdge("javascript:lib/b.js.Cart.add", "javascript:lib/b.js.format", CodeEdgeKinds.Calls, 6, CodeConfidences.Exact),
@@ -2061,5 +2179,5 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
 
     /// <summary>The files linked together, each read by JavaScript's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "javascript", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "javascript", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.ClaudeCode;
 
@@ -43,7 +45,7 @@ public static class ClaudeUserSettings
 
         var file = Path.Combine(directory, FileName);
 
-        if (!files.FileExists(file))
+        if (!files.IsFileOrUnlooked(file))
         {
             return new Reading(null, null, null);
         }
@@ -54,7 +56,7 @@ public static class ClaudeUserSettings
         {
             bytes = files.ReadAllBytes(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return new Reading(file, null, $"'{file}', the user's Claude Code settings this launch reads, could not be read ({ex.Message}); the engine reads it before a launch for a credential it would give");
         }
@@ -77,7 +79,7 @@ public static class ClaudeUserSettings
         }
 
         // Any case: on Windows a name set in another case is the same variable to the program that reads it.
-        var given = (root["env"] as JsonObject)?.Select(entry => entry.Key).FirstOrDefault(name => ClaudeLaunch.IdentityNames.Contains(name, StringComparer.OrdinalIgnoreCase)) is { } name
+        var given = (root["env"] as JsonObject)?.Select(entry => entry.Key).FirstOrDefault(name => ClaudeLaunch.IdentityNames.Contains(name, EnvironmentVariables.ConfiguredNames)) is { } name
             ? $"{name} in its env"
             : root.ContainsKey(KeyHelper)
                 ? KeyHelper

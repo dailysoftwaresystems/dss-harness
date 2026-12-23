@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
@@ -105,7 +104,7 @@ public sealed partial class AgentToolRuntime
             }
         })).ConfigureAwait(false);
 
-        return Answer.Kept(ok: true, await _results.FirstPageAsync(callId, cancellationToken).ConfigureAwait(false), lines.File!);
+        return await FirstPageAsync(callId, lines.File!, ok: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>How many characters of a page kept in its call's file are put inside its block at a time.</summary>
@@ -114,7 +113,8 @@ public sealed partial class AgentToolRuntime
     /// <summary>
     /// <c>web_search</c>: the query asked of the step's sources - those it names, else every one - by the harness's own
     /// search, every rule of which is <see cref="Web.Search.HarnessWebSearch"/>'s; each source's part in turn, and a
-    /// search none of whose sources answered failed, each part's cause said. A side-task's search asks one more beside
+    /// search none of whose sources answered failed, each part's cause said - its page 1 to the most an int holds, as its
+    /// schema holds it. A side-task's search asks one more beside
     /// them: the provider's own, its <c>native</c> part, where the run carries one - asked through the client's loop, as
     /// the run stands when the agent asks.
     /// </summary>
@@ -124,14 +124,8 @@ public sealed partial class AgentToolRuntime
         var search = _host.Search!;
         var query = Text(input, "query")!;
         IReadOnlyList<string>? names = input["sources"] is JsonArray given ? [.. given.Select(name => name!.GetValue<string>())] : null;
-        var page = Number(input, "page") ?? 1;
-
-        if (page is < 1 or > int.MaxValue)
-        {
-            return Answer.Failed($"page is {page.ToString(CultureInfo.InvariantCulture)}, and is 1 to {int.MaxValue.ToString("N0", CultureInfo.InvariantCulture)}");
-        }
-
-        var searched = await search.SearchAsync(step, query, names, (int)page, cancellationToken).ConfigureAwait(false);
+        var page = (int)(Number(input, "page") ?? 1);
+        var searched = await search.SearchAsync(step, query, names, page, cancellationToken).ConfigureAwait(false);
 
         if (searched.Refusal is { } refusal)
         {

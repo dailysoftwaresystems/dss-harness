@@ -2,11 +2,13 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -18,7 +20,7 @@ namespace DssHarness.Tests;
 /// given by name only where it names what the question showed; the apply held to what the dry run named, a fold's written
 /// ahead to the run's ledger of its folds; and what each wrote answered as its output.
 /// </summary>
-public sealed class FoldStepTests
+public sealed class FoldStepTests : AsTheEngineRuns
 {
     private const string Agent = "ag";
 
@@ -270,7 +272,8 @@ public sealed class FoldStepTests
 
     /// <summary>
     /// What a fold changed that the graph did not take - its sync failed - stays owed in the run's ledger and is said; the
-    /// next sync of the folds takes it, this step's next attempt's among them, and the ledger says the graph took it.
+    /// next sync of the folds takes it, this step's next attempt's among them, and the ledger says the graph took it - and
+    /// the base owes it no more, the sync by paths that took it naming it in its line.
     /// </summary>
     [Fact]
     public async Task WhatAFoldChanged_ThatTheGraphDidNotTake_IsOwed_UntilASyncTakesIt()
@@ -293,14 +296,17 @@ public sealed class FoldStepTests
         Assert.True(folded.Passed, folded.Error);
         Assert.Null(store.ReadFolds(kit.Layout)!.Folds.Single().Graphed);
         Assert.NotEqual(blob, store.ReadGraphManifest(kit.Layout)!.Files["b.txt"].Blob);
-        output.Received(1).Warn("fold", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (fold:fold): git did not answer. The step goes on; the paths it owes are synced again by the next fold or deletion, and by this step's next attempt.");
+        output.Received(1).Warn("fold", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (fold:fold): git did not answer. The step goes on; the paths it owes are synced again by the next fold or deletion, and by this step's next attempt.{EachPlaceInDoubt}");
+
+        // The base owes them meanwhile, held in doubt by every answer of the tests changes affect over it.
+        Assert.Contains("b.txt", DssHarness.Core.Codebase.CodeGraphSyncLine.OwedOf(store.ReadGraphSyncs(kit.Layout), "base").Select(owed => owed.Path));
 
         // A sync by paths that takes nothing - the graph's manifest does not read - leaves what it was given owed, the
         // first fold's and the next's alike, and says why; an attempt that ends before it applies anything - its allow
         // filled wrong - takes every fold owed where it starts.
         var nothing = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
         nothing.SyncPathsAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced?>(new HarnessException(HarnessExit.Refused, "'graph.json' does not read as one: its schema is 99.")));
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced?>(new HarnessException(HarnessExit.Refused, "'graph.json' does not read as one: its schema is 99.") { Unreadable = true }));
         var taking = new FlowGraphSyncs(nothing, store, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
         OrchestrationKit.Write(worktree, "c.txt", "three\n");
         var lines = File.ReadAllLines(kit.Layout.GraphSyncFile).Length;
@@ -309,8 +315,10 @@ public sealed class FoldStepTests
 
         Assert.True(next.Passed, next.Error);
         Assert.Equal([null, null], store.ReadFolds(kit.Layout)!.Folds.Select(fold => fold.Graphed));
-        output.Received().Warn("fold", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (fold:fold): 'graph.json' does not read as one: its schema is 99. The step goes on; the paths the run's folds changed stay owed until a whole sync builds the graph again.");
-        Assert.Equal("'graph.json' does not read as one: its schema is 99.", (string?)System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllLines(kit.Layout.GraphSyncFile)[lines])!["failed"]);
+        output.Received().Warn("fold", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (fold:fold): 'graph.json' does not read as one: its schema is 99. The step goes on; the paths the run's folds changed stay owed until a whole sync builds the graph again.{EachPlaceInDoubt}");
+        var untaken = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllLines(kit.Layout.GraphSyncFile)[lines])!;
+        Assert.Equal("'graph.json' does not read as one: its schema is 99.", (string?)untaken["failed"]);
+        Assert.Contains("b.txt", untaken["owed"]!.AsArray().Select(path => (string?)path));
         Assert.DoesNotContain("c.txt", store.ReadGraphManifest(kit.Layout)!.Files.Keys);
 
         var typo = Fold() with { Allow = new FlowAllow([], new FlowList([], "steps.find.output.ids"), [], null, []) };
@@ -320,7 +328,63 @@ public sealed class FoldStepTests
         Assert.Equal([true, true], store.ReadFolds(kit.Layout)!.Folds.Select(fold => fold.Graphed));
         Assert.Equal(blob, store.ReadGraphManifest(kit.Layout)!.Files["b.txt"].Blob);
         Assert.Contains("c.txt", store.ReadGraphManifest(kit.Layout)!.Files.Keys);
+        Assert.Empty(DssHarness.Core.Codebase.CodeGraphSyncLine.OwedOf(store.ReadGraphSyncs(kit.Layout), "base"));
     }
+
+    /// <summary>
+    /// A sync of what the folds changed that a lock of the graph's journal refuses - one another user on this machine
+    /// holds, refused with the exit code a manifest that does not read refuses with - is no manifest that does not read:
+    /// it is said as a sync that failed, in the lock's own words, which the next fold or this step's next attempt takes up,
+    /// never as one that waits for a whole sync to build the graph again. Red where the refusal is told by its exit code.
+    /// </summary>
+    [Fact]
+    public async Task WhatAFoldChanged_WhoseSyncALockRefuses_IsSaidAsASyncThatFailed_NeverAsAManifestThatDoesNotRead()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var store = kit.Harness.OrchestrationStore;
+        var worktree = await kit.CreateAgentAsync(Agent);
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        await kit.Harness.CodebaseGraph.SyncAsync(GraphRequest(kit), Token);
+        var locked = ReasonStepRunnerTests.LockOfAnotherUser();
+        var graph = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
+        graph.SyncPathsAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced?>(locked));
+        var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
+        var refused = new FlowGraphSyncs(graph, store, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
+
+        var folded = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), refused, kit.Harness.ItemChanges).RunAsync(Run(kit, Fold()), Token);
+
+        Assert.True(folded.Passed, folded.Error);
+        Assert.Equal(HarnessExit.Refused, locked.ExitCode);
+        Assert.Null(store.ReadFolds(kit.Layout)!.Folds.Single().Graphed);
+        output.Received().Warn("fold", $"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (fold:fold): {locked.Message} The step goes on; the paths it owes are synced again by the next fold or deletion, and by this step's next attempt.{EachPlaceInDoubt}");
+        output.DidNotReceive().Warn("fold", Arg.Is<string>(said => said.Contains("stay owed until a whole sync builds the graph again", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A ledger of the run's folds that does not read leaves untold what the folds owe the base: the base owes its whole
+    /// tree, held in doubt by every answer of the tests changes affect over it until a whole sync of it goes through.
+    /// </summary>
+    [Fact]
+    public async Task AFoldLedgerThatDoesNotRead_LeavesTheBaseOwingItsWholeTree()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.CodebaseGraph.SyncAsync(GraphRequest(kit), Token);
+        File.WriteAllText(kit.Layout.FoldsFile, "{ not a ledger");
+        var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
+        var syncs = new FlowGraphSyncs(kit.Harness.CodebaseGraph, kit.Harness.OrchestrationStore, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
+
+        await syncs.AfterFoldAsync(Run(kit, Fold()), new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Definition), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), Token);
+
+        Assert.Null(Assert.Single(DssHarness.Core.Codebase.CodeGraphSyncLine.OwedOf(kit.Harness.OrchestrationStore.ReadGraphSyncs(kit.Layout), "base")).Path);
+        output.Received(1).Warn("fold", Arg.Is<string>(text => text.StartsWith($"the codebase graph's view 'base' of run '{OrchestrationKit.Orchestrator}' was not synced (fold:fold): ", StringComparison.Ordinal)
+            && text.EndsWith("The step goes on; the paths it owes are synced again by the next fold or deletion, and by this step's next attempt. Until a whole sync of it goes through, every answer of the tests changes affect over it runs every test.", StringComparison.Ordinal)));
+    }
+
+    /// <summary>What the warning of a failed sync of a view by paths says is held in doubt meanwhile.</summary>
+    private const string EachPlaceInDoubt = " Every answer of the tests changes affect over it takes each place it was to take as changed until a sync of it takes that place - by its path, or whole - or a check of it looks at the file there.";
 
     /// <summary>
     /// The view a drop that failed left of a deleted agent is dropped by the engine's next sync of the run's graph, which
@@ -477,8 +541,9 @@ public sealed class FoldStepTests
     /// <summary>
     /// The step reads its dry run's standing, typed, never its code: a dry run that could not be weighed ends it with its
     /// own code; refused or lacking a consent, it asks - whatever the code; sound with a run holding its tree, it ends 13
-    /// with the cause of a held lock where that run is the one thing in the way; holding only a copy, 21; sound and free,
-    /// it applies - its dry run and its apply each asked as a run's.
+    /// with the cause of a held lock where that run is the one thing in the way; holding only a copy, or another program its
+    /// files, 21 where the deletion writes before its removal and 13 with the cause that ends by itself where it does not, each
+    /// tried again by the retry table; sound and free, it applies - its dry run and its apply each asked as a run's.
     /// </summary>
     [Theory]
     [InlineData("unweighed", HarnessExit.CommandFailed, "ends", HarnessExit.CommandFailed, OutcomeCause.None)]
@@ -487,6 +552,8 @@ public sealed class FoldStepTests
     [InlineData("consent", HarnessExit.Refused, "asks", HarnessExit.Refused, OutcomeCause.None)]
     [InlineData("heldTree", HarnessExit.Refused, "ends", HarnessExit.Refused, OutcomeCause.LockHeld)]
     [InlineData("heldCopy", HarnessExit.Incomplete, "ends", HarnessExit.Incomplete, OutcomeCause.None)]
+    [InlineData("heldCopyFirst", HarnessExit.Refused, "ends", HarnessExit.Refused, OutcomeCause.LockHeld)]
+    [InlineData("heldFilesFirst", HarnessExit.Refused, "ends", HarnessExit.Refused, OutcomeCause.FilesHeld)]
     [InlineData("unreadLock", HarnessExit.Refused, "ends", HarnessExit.Refused, OutcomeCause.None)]
     [InlineData("sound", HarnessExit.Success, "applies", HarnessExit.Success, OutcomeCause.None)]
     public async Task TheDryRunsStanding_DecidesTheStep_NeverItsCode(string row, int dryCode, string does, int stepCode, OutcomeCause cause)
@@ -499,7 +566,8 @@ public sealed class FoldStepTests
             "conflict" => (RequestStanding.Refused, [RefusalKind.Conflict], [], OutcomeCause.None),
             "other" => (RequestStanding.Refused, [RefusalKind.Other], [], OutcomeCause.None),
             "consent" => (RequestStanding.NeedsConsent, [], [ConsentKind.FoldNewRows], OutcomeCause.None),
-            "heldTree" => (RequestStanding.Sound, [], [], OutcomeCause.LockHeld),
+            "heldTree" or "heldCopyFirst" => (RequestStanding.Sound, [], [], OutcomeCause.LockHeld),
+            "heldFilesFirst" => (RequestStanding.Sound, [], [], OutcomeCause.FilesHeld),
             _ => (RequestStanding.Sound, Array.Empty<RefusalKind>(), Array.Empty<ConsentKind>(), OutcomeCause.None),
         };
         var dry = Answer(dryCode, "the dry run", standing, needs, refusals, dryCause);
@@ -518,6 +586,7 @@ public sealed class FoldStepTests
                 Assert.Null(result.DryRun);
                 Assert.False(result.Passed);
                 Assert.Equal((stepCode, cause), (result.Exit, result.Cause));
+                Assert.Equal(row.StartsWith("held", StringComparison.Ordinal), FlowRetry.RunsAgain(stepCode, result.Cause));
                 break;
             default:
                 Assert.True(result.Passed, result.Error);
@@ -531,19 +600,48 @@ public sealed class FoldStepTests
     }
 
     /// <summary>
-    /// An apply refused under its hold for what its dry run never named - its trees moved between the two - is weighed
-    /// again, and the apply is held to exactly what the dry run named; one a run holds the tree of is waited out by the
-    /// retry table, never weighed again here.
+    /// A deletion whose copies kept in the worktree the disk would not give ends its step in that failure's code, asking
+    /// nobody, as its apply would end; one over a copy that cannot be told asks, for a person can put that right. Each
+    /// dry run is the answer of the one rule (<see cref="DryRuns.Answer"/>). Red where what keeps a removal leaves the request
+    /// refused whatever it is, so a disk that fails is asked about as a refusal.
     /// </summary>
-    [Fact]
-    public async Task AnApplyItsTreesMovedUnder_IsWeighedAgain_AndOneARunHolds_IsLeftToTheRetries()
+    [Theory]
+    [InlineData(HarnessExit.FileFailed, true)]
+    [InlineData(HarnessExit.Refused, false)]
+    public async Task ADeletionWhoseKeptCopiesCannotBeTaken_EndsItsStepOverAFileFailure_AndAsksOverOneNobodyCanTell(int code, bool ends)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var dry = DryRuns.Answer(CommandOutcome.Ok("would delete"), RequestStanding.Sound, new TreeHeld([], null, null, KeptCopiesAsked.Of([KeptCopyLine.Stopping("a copy kept in it", code)], [], KeptCopiesEnd.Coded(code))), begins: false);
+        var agents = Substitute.For<IAgentService>();
+        agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Answer(dry.Outcome.ExitCode, dry.Outcome.Message, dry.Standing, [], dry.Standing is RequestStanding.Refused ? [RefusalKind.Other] : [])));
+
+        var result = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree)
+            .RunAsync(Run(kit, Delete()), Token);
+
+        Assert.Equal((code, ends), (result.Exit, result.DryRun is null));
+        Assert.False(result.Passed);
+        _ = await agents.DidNotReceive().DeleteAsync(Arg.Is<DeleteAgentRequest>(request => request.Apply), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// An apply refused under its hold for what its dry run never named - its trees moved between the two - is weighed
+    /// again, and the apply is held to exactly what the dry run named; one a run holds the tree of, or whose files another
+    /// program holds, is waited out by the retry table, never weighed again here.
+    /// </summary>
+    /// <param name="cause">What ends by itself.</param>
+    [Theory]
+    [InlineData(OutcomeCause.LockHeld)]
+    [InlineData(OutcomeCause.FilesHeld)]
+    public async Task AnApplyItsTreesMovedUnder_IsWeighedAgain_AndOneARunHolds_IsLeftToTheRetries(OutcomeCause cause)
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var named = new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] };
         var sound = Answer(HarnessExit.Success, "would fold", RequestStanding.Sound, [], [], planned: named);
         var moved = Answer(HarnessExit.Refused, "the trees moved", RequestStanding.Refused, [], [RefusalKind.Other]);
-        var held = Answer(HarnessExit.Refused, "held", RequestStanding.Sound, [], [], OutcomeCause.LockHeld);
+        var held = Answer(HarnessExit.Refused, "held", RequestStanding.Sound, [], [], cause);
 
         var once = Scripted(sound, moved, Answer(HarnessExit.Success, "folded", RequestStanding.Sound, [], []));
         var waiting = Scripted(sound, held);
@@ -553,7 +651,7 @@ public sealed class FoldStepTests
 
         Assert.True(passed.Passed, passed.Error);
         _ = await once.Received(2).FoldAsync(Arg.Is<FoldAgentRequest>(request => request.Apply && ReferenceEquals(request.Expected, named)), Arg.Any<CancellationToken>());
-        Assert.Equal((HarnessExit.Refused, OutcomeCause.LockHeld), (lockHeld.Exit, lockHeld.Cause));
+        Assert.Equal((HarnessExit.Refused, cause), (lockHeld.Exit, lockHeld.Cause));
         _ = await waiting.Received(1).FoldAsync(Arg.Is<FoldAgentRequest>(request => request.Apply), Arg.Any<CancellationToken>());
     }
 
@@ -602,7 +700,7 @@ public sealed class FoldStepTests
             (cycled.Exit, cycled.Error));
         _ = await cycling.Received(3).FoldAsync(Arg.Is<FoldAgentRequest>(request => request.Apply), Arg.Any<CancellationToken>());
         Assert.Equal(
-            (HarnessExit.Refused, "the trees moved. Weighed 2 times, its trees held what the pass before weighed: weighed again, the apply would be refused the same."),
+            (HarnessExit.Refused, "the trees moved. Weighed twice, its trees held what the pass before weighed: weighed again, the apply would be refused the same."),
             (stood.Exit, stood.Error));
         _ = await standing.Received(2).FoldAsync(Arg.Is<FoldAgentRequest>(request => request.Apply), Arg.Any<CancellationToken>());
     }
@@ -639,7 +737,7 @@ public sealed class FoldStepTests
         // Settled before the exception went on, not left for the next attempt.
         Assert.Equal(FlowFoldEntry.Interrupted, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Of("f2")!.State);
 
-        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 3, "fold", Agent, named, FlowOwnChanges.None, Token);
+        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 3, "fold", Agent, named, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
         var after = await Folding(Scripted(sound, Answer(HarnessExit.Success, "folded", RequestStanding.Sound, [], []))).RunAsync(Run(kit, Fold(), attempt: 4), Token);
         var folds = kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Folds;
 
@@ -707,7 +805,7 @@ public sealed class FoldStepTests
         var agents = Substitute.For<IAgentService>();
         agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(sound));
         var step = Delete() with { Within = new FlowList(["b.txt"], null), Allow = new FlowAllow([], new FlowList(["not an id"], null), [], null, []) };
-        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "delete", 1, "delete-agent", Agent, new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, FlowOwnChanges.None, Token);
+        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "delete", 1, "delete-agent", Agent, new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
 
         // The run has a graph, and what the crashed fold wrote reaches its base where the ledger settles it.
         await kit.Harness.CodebaseGraph.SyncAsync(new DssHarness.Core.Codebase.CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, DssHarness.Core.Codebase.CodebaseGraphShape.Default, OrchestrationKit.Settings.Root, Rebuild: false, "test"), Token);
@@ -947,6 +1045,21 @@ public sealed class FoldStepTests
         Assert.Empty(FoldWithin.Outside(["Src/A.cs", "src/b.cs"], ["src/**"], NoDirectories, StringComparison.OrdinalIgnoreCase));
         Assert.Equal(["Src/A.cs"], FoldWithin.Outside(["Src/A.cs", "src/b.cs"], ["src/**"], NoDirectories, StringComparison.Ordinal));
         Assert.Empty(FoldWithin.Outside(["anything.txt"], null, NoDirectories, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A path no pattern reads - a name of white space alone in it - is outside a fold's within, which cannot vouch for it,
+    /// and the fold asks of it as of any path outside, saying why; never a failure of the step.
+    /// </summary>
+    [Fact]
+    public void APathNoPatternReads_IsOutsideAFoldsWithin_SayingWhy()
+    {
+        var outside = FoldWithin.Outside(["src/\u00A0/a.cs", "src/b.cs"], ["src/**"], NoDirectories, StringComparison.Ordinal);
+
+        Assert.Equal(["src/\u00A0/a.cs"], outside);
+        Assert.Equal(
+            "'src/\u00A0/a.cs' is no path a pattern reads (it holds a name of white space alone), so no entry can take it in",
+            FoldWithin.Said(outside, ["src/**"], NoDirectories, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -1349,7 +1462,7 @@ public sealed class FoldStepTests
         var ledger = Ledger(kit);
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] };
         var (runner, step) = type == "fold" ? ((IFlowStepTypeRunner)Runner(kit), Fold()) : (Deleting(kit), Delete());
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, step.Name, 1, type, Agent, planned, FlowOwnChanges.None, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, step.Name, 1, type, Agent, planned, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
         var intent = new FoldIntent(ledger, kit.Layout, id);
         var head = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
 
@@ -1488,7 +1601,10 @@ public sealed class FoldStepTests
             Place: new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Definition),
             Read: read ?? new Dictionary<string, FlowValue>(),
             WorksIn: worksIn,
-            Target: target);
+            Target: target)
+        {
+            Held = SpeltRun.HeldOf(new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Definition)),
+        };
 
     /// <summary>What the engine read where the step started: the names <paramref name="names"/> under <paramref name="key"/>.</summary>
     private static Dictionary<string, FlowValue> Names(string key, params string[] names)
@@ -1573,6 +1689,8 @@ public sealed class FoldStepTests
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 
     /// <summary>

@@ -31,12 +31,6 @@ namespace DssHarness.Core.Help;
 
 public static partial class HelpTopics
 {
-    /// <summary>
-    /// The topic that says each language the codebase graph reads in full: what a <c>sites</c> answer names a limit by points to
-    /// it, and finds each limit under its short name (<see cref="CodeGraphLimit.Name"/>).
-    /// </summary>
-    public const string CodebaseGraphLanguages = "codebase-graph-languages";
-
     /// <summary>Renders the codebase-graph-languages topic: each implementation this build holds (<see cref="AppendLanguageReading"/>).</summary>
     private static string RenderCodebaseGraphLanguages()
     {

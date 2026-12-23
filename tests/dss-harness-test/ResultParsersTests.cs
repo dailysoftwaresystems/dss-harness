@@ -225,11 +225,11 @@ public sealed class ResultParsersTests
             digest.Failures.Select(failure => (failure.Framework, failure.Outcome, failure.Id, failure.Frames.Count, failure.Log!.Value)));
         Assert.Empty(digest.Unparsed ?? []);
 
-        var cause = Assert.Single(digest.Failures[1].Exception!.CausedBy);
+        var cause = Assert.Single(digest.Failures[1].Exception!.Causes);
 
         Assert.Equal(
-            ("SyntaxError", "Unexpected end of JSON input", 9, "/home/runner/work/app/app/cause.js", 2, 0),
-            (cause.Type, cause.Message, cause.Stack.Count, cause.Stack[1].File!, cause.Stack[1].Line!.Value, cause.CausedBy.Count));
+            ("SyntaxError", "Unexpected end of JSON input", 9, "/home/runner/work/app/app/cause.js", 2, 1),
+            (cause.Type, cause.Message, cause.Stack.Count, cause.Stack[1].File!, cause.Stack[1].Line!.Value, cause.Level));
     }
 
     /// <summary>
@@ -341,9 +341,12 @@ public sealed class ResultParsersTests
 
         var failure = Assert.Single(digest.Failures);
         var chain = new List<(string, string, int, string?)>();
+        var level = 0;
 
-        for (var thrown = failure.Exception; thrown is not null; thrown = thrown.CausedBy.SingleOrDefault())
+        foreach (var thrown in failure.Exception!.Levels())
         {
+            // One cause a level, each the cause of the row before it: a run of causes, never two side by side.
+            Assert.Equal(level++, thrown is ExceptionCause cause ? cause.Level : 0);
             chain.Add((thrown.Type, thrown.Message, thrown.Stack.Count, thrown.Stack[0].Symbol));
         }
 
@@ -361,15 +364,14 @@ public sealed class ResultParsersTests
     /// <summary>
     /// A phase's log is digested as it streams, through to the digest: each line is offered to the readings before the
     /// next is read from the log - never the whole log read first and parsed after - and every line no reading took that
-    /// looks like an error is counted as the pass meets it, the last fifty held - the nearest the failure - and the rest
-    /// said as left out, for the one bound of those lines is the digest's own.
+    /// looks like an error is held and counted as the pass meets it, every one, none left out.
     /// </summary>
     [Fact]
     public void APhasesLog_IsDigestedAsItStreams_EveryLineNoReadingTookCounted()
     {
         using var temp = new TempDirectory();
         var trace = new List<string>();
-        string[] lines = [.. Enumerable.Range(1, ResultDigest.Bound + 3).Select(at => $"c{at.ToString(CultureInfo.InvariantCulture)} error: lost")];
+        string[] lines = [.. Enumerable.Range(1, 53).Select(at => $"c{at.ToString(CultureInfo.InvariantCulture)} error: lost")];
 
         var digest = PhaseDigest.Of(
             new Streaming(trace, lines),
@@ -380,8 +382,8 @@ public sealed class ResultParsersTests
         Assert.Equal(
             ["read c1 error: lost", "A c1 error: lost", "B c1 error: lost", "read c2 error: lost", "A c2 error: lost", "B c2 error: lost"],
             trace.Take(6));
-        Assert.Equal((ResultDigest.Bound + 3, 3), (digest.UnparsedCount, digest.UnparsedLeftOut));
-        Assert.Equal(lines.TakeLast(ResultDigest.Bound), digest.Unparsed);
+        Assert.Equal((53, 0), (digest.UnparsedCount, digest.UnparsedLeftOut));
+        Assert.Equal(lines, digest.Unparsed);
     }
 
     /// <summary>
@@ -504,16 +506,50 @@ public sealed class ResultParsersTests
     }
 
     /// <summary>
-    /// A test phase's parsers are chosen by the runner it starts, as its program's name - the last part of its path, a
-    /// launcher's extension and a Python's version off - and a runner none names is read by GoogleTest's console and every
-    /// runtime's stack form.
+    /// A test phase's parsers are chosen by the row of the table of programs its runner's name is read by, once - the last
+    /// part of its path, a Windows program's end and its version off - and a runner no such row reads is read by
+    /// GoogleTest's console and every runtime's stack form. A runner is known by every name of its row, its version after
+    /// it too, and by the batch file that launches it (pn, pnpx, pnx, pn.cmd and pnpm@9 as pnpm, yarnpkg and yarnpkg.cmd as
+    /// yarn, npx.cmd as npm, tsx.cmd as node, pypy as Python, javaw as java, flutter.bat as flutter, py.test as pytest,
+    /// jest.cmd as jest, mvnDebug and mvnw.cmd as Maven, gradlew.bat as Gradle); a program of a row no plan is kept for as
+    /// a runner none of these is (pip, a package runner). Red where a name of a runner's row, or its batch file, is read as
+    /// no runner (PhaseParsers.RunnersPlans, ProgramTable.RowOfProgram), or a row's program as another's.
     /// </summary>
     [Theory]
     [InlineData("ctest", "ctest gtest sanitizer backtrace cmake")]
     [InlineData(@"C:\Program Files\dotnet\dotnet.exe", "dotnet-test dotnet-stack msbuild")]
     [InlineData("flutter", "dart-test dart-stack dart")]
+    [InlineData(@"C:\flutter\bin\flutter.bat", "dart-test dart-stack dart")]
+    [InlineData("dart.bat", "dart-test dart-stack dart")]
+    [InlineData("pytest", "python-stack")]
+    [InlineData("py.test", "python-stack")]
+    [InlineData("jest", "jest vitest v8-stack tsc eslint")]
+    [InlineData("jest.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData("vitest", "jest vitest v8-stack tsc eslint")]
+    [InlineData("mvn", "jvm-stack")]
+    [InlineData("mvnDebug", "jvm-stack")]
+    [InlineData("mvnw.cmd", "jvm-stack")]
+    [InlineData("mvnwDebug", "jvm-stack")]
+    [InlineData("gradle", "jvm-stack")]
+    [InlineData("gradlew.bat", "jvm-stack")]
     [InlineData("/usr/bin/python3.12", "python-stack")]
     [InlineData("npx", "jest vitest v8-stack tsc eslint")]
+    [InlineData("pn", "jest vitest v8-stack tsc eslint")]
+    [InlineData("pnpx", "jest vitest v8-stack tsc eslint")]
+    [InlineData("pnx", "jest vitest v8-stack tsc eslint")]
+    [InlineData("pnpm@9", "jest vitest v8-stack tsc eslint")]
+    [InlineData("yarnpkg", "jest vitest v8-stack tsc eslint")]
+    [InlineData("tsx", "jest vitest v8-stack tsc eslint")]
+    [InlineData("npx.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData(@"C:\nodejs\npx.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData("pn.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData("pnpx.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData("yarnpkg.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData("tsx.cmd", "jest vitest v8-stack tsc eslint")]
+    [InlineData("ctest.bat", "ctest gtest sanitizer backtrace cmake")]
+    [InlineData("pypy", "python-stack")]
+    [InlineData("javaw", "jvm-stack")]
+    [InlineData("pip", "gtest dotnet-stack jvm-stack python-stack v8-stack dart-stack go-panic rust-panic sanitizer backtrace")]
     [InlineData("go", "go-panic")]
     [InlineData("cargo", "rust-panic")]
     [InlineData("./gradlew", "jvm-stack")]
@@ -2563,16 +2599,7 @@ public sealed class ResultParsersTests
         return;
 
         static List<(string Type, string Message, int Frames)> CausesOf(ExceptionRecord thrown)
-        {
-            var causes = new List<(string, string, int)>();
-
-            for (var cause = thrown; cause is not null; cause = cause.CausedBy.FirstOrDefault())
-            {
-                causes.Add((cause.Type, cause.Message, cause.Stack.Count));
-            }
-
-            return causes;
-        }
+            => [.. thrown.Levels().Select(cause => (cause.Type, cause.Message, cause.Stack.Count))];
     }
 
     /// <summary>
@@ -2707,7 +2734,7 @@ public sealed class ResultParsersTests
             answers);
         Assert.Equal(
             [("python", "ValueError: 'store'", "KeyError", "errored")],
-            digest.Failures.Select(failure => (failure.Framework, failure.Id, failure.Exception!.CausedBy[0].Type, failure.Outcome)));
+            digest.Failures.Select(failure => (failure.Framework, failure.Id, failure.Exception!.Causes[0].Type, failure.Outcome)));
 
         var endedAnswers = new List<string>();
 

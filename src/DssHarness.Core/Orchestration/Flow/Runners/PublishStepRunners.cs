@@ -9,7 +9,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// A <c>push</c> step (part 04): pushes the commit the run's commit steps recorded last in its ledger
+/// A <c>push</c> step: pushes the commit the run's commit steps recorded last in its ledger
 /// (<see cref="FlowCommitEntry.Committed"/>), else the one the run started on (<see cref="FlowRunPlace.StartCommit"/>) -
 /// never whatever the branch names now, which a hook or a build working in the main checkout could have moved - to the
 /// branch the main checkout is on, on the remote - the one the step names, else the one the run's branch goes to
@@ -48,14 +48,14 @@ public sealed class PushStepRunner(
 
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var tree = place.Repository;
-        var checkout = await FlowCheckout.ReadAsync(git, tree, place.Definition, cancellationToken).ConfigureAwait(false);
+        var checkout = await FlowCheckout.ReadAsync(git, tree, place.Definition, platform, cancellationToken).ConfigureAwait(false);
 
         if (checkout.Branch is not { } branch)
         {
-            return Refused($"'{run.Instance}' pushes the branch the main checkout is on, and its HEAD is detached: check out the run's branch, then resume. Nothing was pushed.");
+            return Refused($"'{run.Spelling}' pushes the branch the main checkout is on, and its HEAD is detached: check out the run's branch, then resume. Nothing was pushed.");
         }
 
-        if (place.OffItsBranch(run.Instance, branch, "pushed") is { } off)
+        if (place.OffItsBranch(run.Spelling, branch, "pushed") is { } off)
         {
             return Refused(off);
         }
@@ -64,26 +64,26 @@ public sealed class PushStepRunner(
         // HEAD names now, which anything that wrote the main checkout's git directory since could have moved.
         if ((LastCommitted(OrchestratorLayout.Of(context.Layout, place.Run)) ?? place.StartCommit) is not { } commit)
         {
-            return Refused($"'{run.Instance}' pushes the commit the run made on '{branch}', and it has made none there and started on none. Nothing was pushed.");
+            return Refused($"'{run.Spelling}' pushes the commit the run made on '{branch}', and it has made none there and started on none. Nothing was pushed.");
         }
 
         if ((run.Step.Remote ?? checkout.Remote) is not { } remote)
         {
-            return Refused($"'{run.Instance}' pushes to the remote the run's branch goes to, and {checkout.NoRemote}: name one on the step. Nothing was pushed.");
+            return Refused($"'{run.Spelling}' pushes to the remote the run's branch goes to, and {checkout.NoRemote}: name one on the step. Nothing was pushed.");
         }
 
         if (checkout.NotARemote(remote) is { } unknown)
         {
-            return Refused($"'{run.Instance}' pushes to {unknown}: name one of them, or add it. Nothing was pushed.");
+            return Refused($"'{run.Spelling}' pushes to {unknown}: name one of them, or add it. Nothing was pushed.");
         }
 
         // The push runs the repository's hooks, the agents' work among what they read: inside the isolation, decided before
         // anything is pushed - the user's SSH agent reached where the push goes over ssh.
-        var overSsh = await GitSsh.PushesOverSshAsync(git, tree, remote, cancellationToken).ConfigureAwait(false);
+        var overSsh = await GitSsh.PushesOverSshAsync(git, tree, remote, platform, cancellationToken).ConfigureAwait(false);
         using var hooks = await isolation.ForExecutionAsync(context.Config, ExecutionGrounds.OfHooks(context.Config, context.Layout.MainCheckoutRoot, tree, overSsh), context.Layout.MainCheckoutRoot, cancellationToken)
             .ConfigureAwait(false);
 
-        if (hooks.Refusal($"'{run.Instance}'") is { } refused)
+        if (hooks.Refusal($"'{run.Spelling}'") is { } refused)
         {
             return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, $"{refused}. Nothing was pushed.");
         }
@@ -95,7 +95,7 @@ public sealed class PushStepRunner(
         {
             var done = pushed ? $"pushed {commit} to" : $"found {commit} already on";
 
-            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Instance}' {done} {remote}'s '{branch}', and {made}.", new JsonObject { ["isolation"] = hooks.Record.ToOutput() });
+            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Spelling}' {done} {remote}'s '{branch}', and {made}.", new JsonObject { ["isolation"] = hooks.Record.ToOutput() });
         }
 
         return FlowStepResult.Ended(
@@ -106,13 +106,13 @@ public sealed class PushStepRunner(
 
     /// <summary>The commit the run's commit steps recorded last in its ledger; null where they recorded none.</summary>
     private string? LastCommitted(OrchestratorLayout layout)
-        => store.ReadFolds(layout)?.Commits.LastOrDefault(entry => entry.State == FlowCommitEntry.Committed)?.Sha;
+        => store.ReadFolds(layout)?.NewestCommits().FirstOrDefault()?.Sha;
 
     private static FlowStepResult Refused(string why) => FlowStepResult.Ended(passed: false, HarnessExit.Refused, why);
 }
 
 /// <summary>
-/// A <c>pull-request</c> step (part 04): opens the pull request of the branch the main checkout is on, against the base
+/// A <c>pull-request</c> step: opens the pull request of the branch the main checkout is on, against the base
 /// its step names - filled from the run's inputs - else the branch the remote names its default
 /// (<see cref="FlowCheckout.BaseBranch"/>), on the repository the address of the remote the run's branch goes to names
 /// (<see cref="FlowCheckout.Forge"/>) - on the host ssh's configuration gives an address over ssh, an alias for one
@@ -158,51 +158,51 @@ public sealed class PullRequestStepRunner(
 
         if (run.Step.Title?.Trim() is not { Length: > 0 } title)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' has a title that is blank once filled, and a pull request takes one: give the step a title, or values that fill it. Nothing was opened.");
+            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' has a title that is blank once filled, and a pull request takes one: give the step a title, or values that fill it. Nothing was opened.");
         }
 
-        var checkout = await FlowCheckout.ReadAsync(git, tree, place.Definition, cancellationToken).ConfigureAwait(false);
+        var checkout = await FlowCheckout.ReadAsync(git, tree, place.Definition, platform, cancellationToken).ConfigureAwait(false);
 
         if (checkout.Branch is not { } head)
         {
-            return Refused($"'{run.Instance}' opens the pull request of the branch the main checkout is on, and its HEAD is detached: check out the run's branch, then resume. Nothing was opened.");
+            return Refused($"'{run.Spelling}' opens the pull request of the branch the main checkout is on, and its HEAD is detached: check out the run's branch, then resume. Nothing was opened.");
         }
 
-        if (place.OffItsBranch(run.Instance, head, "opened") is { } off)
+        if (place.OffItsBranch(run.Spelling, head, "opened") is { } off)
         {
             return Refused(off);
         }
 
         if (checkout.Remote is not { } remote)
         {
-            return Refused($"'{run.Instance}' opens its pull request on the remote the run's branch goes to, and {checkout.NoRemote}: name one on the push step. Nothing was opened.");
+            return Refused($"'{run.Spelling}' opens its pull request on the remote the run's branch goes to, and {checkout.NoRemote}: name one on the push step. Nothing was opened.");
         }
 
         if (checkout.NotARemote(remote) is { } unknown)
         {
-            return Refused($"'{run.Instance}' opens its pull request on the remote the push step names, {unknown}: name one of them on the push step, or add it. Nothing was opened.");
+            return Refused($"'{run.Spelling}' opens its pull request on the remote the push step names, {unknown}: name one of them on the push step, or add it. Nothing was opened.");
         }
 
         if (checkout.BaseBranch(run.Step.Base is { Length: > 0 } named ? named : null) is not { } target)
         {
-            return Refused($"'{run.Instance}' cannot tell the branch its pull request goes to: it names no base, and remote '{remote}' names no default branch here. Name the base on the step, or read the remote's own with git remote set-head {remote} --auto. Nothing was opened.");
+            return Refused($"'{run.Spelling}' cannot tell the branch its pull request goes to: it names no base, and remote '{remote}' names no default branch here. Name the base on the step, or read the remote's own with git remote set-head {remote} --auto. Nothing was opened.");
         }
 
         if (string.Equals(target, head, StringComparison.Ordinal))
         {
-            return Refused($"'{run.Instance}' would open a pull request from '{head}' to itself: the run's work is on a branch of its own, and its base is another. Nothing was opened.");
+            return Refused($"'{run.Spelling}' would open a pull request from '{head}' to itself: the run's work is on a branch of its own, and its base is another. Nothing was opened.");
         }
 
         if (checkout.Forge is not { } forge)
         {
-            return Refused($"'{run.Instance}' opens its pull request on a forge, and {checkout.NotOnForge}: push to a remote on a forge, or leave the step out of a run whose remote has no pull requests (the shipped flow runs it only where orient.onForge). Nothing was opened.");
+            return Refused($"'{run.Spelling}' opens its pull request on a forge, and {checkout.NotOnForge}: push to a remote on a forge, or leave the step out of a run whose remote has no pull requests (the shipped flow runs it only where orient.onForge). Nothing was opened.");
         }
 
         var address = forge;
 
-        // Over ssh, the host ssh's configuration dials; where it names none, the host as the address names it, as the forge's
-        // tool takes it then.
-        if (address is { OverSsh: true } && await sshHosts.HostNameAsync(address.Host, cancellationToken).ConfigureAwait(false) is { } dialed)
+        // Over ssh, the host ssh's configuration dials - ssh asked where git's push starts it, the checkout; where it names
+        // none, the host as the address names it, as the forge's tool takes it then.
+        if (address is { OverSsh: true } && await sshHosts.HostNameAsync(address.Host, tree, cancellationToken).ConfigureAwait(false) is { } dialed)
         {
             address = address with { Host = dialed };
         }
@@ -211,7 +211,7 @@ public sealed class PullRequestStepRunner(
         var limit = WorkflowStepTypes.CommandLimitOf(run.Step);
 
         // The forge's tool starts in the step's own directory, the tool's state, which no work writes: never the main checkout.
-        var file = layout.InstancePullRequestBodyFile(run.Instance);
+        var file = layout.InstancePullRequestBodyFile(fileSystem, run.Instance);
         var own = Path.GetDirectoryName(file)!;
         fileSystem.CreateDirectory(own);
 
@@ -220,7 +220,7 @@ public sealed class PullRequestStepRunner(
             return Answered(open, created: false);
         }
 
-        fileSystem.WriteAllTextAtomic(file, body);
+        fileSystem.WriteAllTextAtomic(file, body, cancellationToken);
 
         return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken).ConfigureAwait(false), created: true);
     }

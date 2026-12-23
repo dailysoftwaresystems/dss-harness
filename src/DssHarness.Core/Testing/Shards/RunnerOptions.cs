@@ -40,6 +40,37 @@ internal sealed record RunnerOptions
     /// <summary>How an option is named, of every way the runner reads it spelled.</summary>
     public Func<string, string> Named { get; init; } = option => option;
 
+    /// <summary>
+    /// Where the runner reads a name it is given in place of its command's own targets - a file's path, a test's id - as that
+    /// name, and never as an option or a file of its arguments (<see cref="Placed(string)"/>): said by every runner's
+    /// options, <see cref="TargetPlace.Unsaid"/> by one that is handed no such name, so none is left to a default.
+    /// </summary>
+    public required TargetPlace Place { get; init; }
+
+    /// <summary>
+    /// <paramref name="target"/> as the runner is given it to read it as that name (<see cref="Place"/>): a relative path that
+    /// begins as an option or a file of arguments does, from <c>./</c> where it is read as a path, which names the same file.
+    /// The one rule of it, as a shard's command is made and as its line is measured.
+    /// </summary>
+    /// <param name="target">The name.</param>
+    /// <exception cref="InvalidOperationException">The runner says nowhere it reads such a name as itself.</exception>
+    public PlacedTarget Placed(string target) => PlacedTarget.At(Place, target);
+
+    /// <summary>
+    /// A relative path as a runner that reads it as a path is given it: from <c>./</c> where it begins with <c>-</c>, which an
+    /// option does, or <c>@</c>, which a file of arguments does; as it is otherwise.
+    /// </summary>
+    /// <param name="path">The path, as it is given from where the runner starts.</param>
+    public static string FromHere(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return Unread(path) ? "./" + path : path;
+    }
+
+    /// <summary>Whether a name begins as an option or a file of arguments does.</summary>
+    internal static bool Unread(string target) => target.StartsWith('-') || target.StartsWith('@');
+
     /// <summary>A set of options.</summary>
     /// <param name="options">Their names, with a blank between.</param>
     public static IReadOnlySet<string> Set(string options) => options.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
@@ -97,14 +128,14 @@ internal sealed record RunnerOptions
 
             if (argument == Ends)
             {
-                return new RunnerWords(options, [.. targets, .. arguments.Skip(at + 1)], unclear) { Ended = true };
+                return new RunnerWords(options, [.. targets, .. arguments.Skip(at + 1)], unclear) { Ended = true, Place = Place };
             }
 
             if (!IsOption(argument))
             {
                 if (EndsAtTarget)
                 {
-                    return new RunnerWords(options, [.. targets, .. arguments.Skip(at)], unclear);
+                    return new RunnerWords(options, [.. targets, .. arguments.Skip(at)], unclear) { Place = Place };
                 }
 
                 targets.Add(argument);
@@ -163,7 +194,7 @@ internal sealed record RunnerOptions
             }
         }
 
-        return new RunnerWords(options, targets, unclear);
+        return new RunnerWords(options, targets, unclear) { Place = Place };
     }
 
     private static bool IsOption(string argument) => argument.Length > 1 && argument[0] == '-';
@@ -207,6 +238,9 @@ internal sealed record RunnerWords(IReadOnlyList<RunnerWord> Options, IReadOnlyL
     /// <summary>Whether a lone <c>--</c> ends its options.</summary>
     public bool Ended { get; init; }
 
+    /// <summary>Where its runner reads a name it is given as that name (<see cref="RunnerOptions.Place"/>), as its options say it.</summary>
+    public required TargetPlace Place { get; init; }
+
     /// <summary>Why a command that <see cref="Unclear"/> says something of cannot be read, to end a sentence that names the leg's tests.</summary>
     public string? UnclearProblem
         => Unclear is null ? null : $"its args give {Unclear}, and nothing says whether that is an option and its value or a test beside it: join the two with '=', or give the test first";
@@ -235,23 +269,90 @@ internal sealed record RunnerWords(IReadOnlyList<RunnerWord> Options, IReadOnlyL
 
     /// <summary>
     /// The command line with <paramref name="added"/> after its own options and before what it is told to test, which
-    /// <paramref name="targets"/> stands in place of where it is given.
+    /// <paramref name="targets"/> stands in place of where it is given - after a lone <c>--</c> where its runner reads such a
+    /// name there (<see cref="Place"/>), so that none is read as an option, or as a file of arguments whose words it would
+    /// read in its place. Its own targets stand where its command gives them.
     /// </summary>
     /// <param name="added">What is added: at least one argument, the last of them an option that takes nothing after it.</param>
-    /// <param name="targets">What it is told to test instead.</param>
+    /// <param name="targets">
+    /// What it is told to test instead, each placed as its runner reads it (<see cref="PlacedTarget"/>, made only by
+    /// <see cref="RunnerOptions.Placed(string)"/>), as the line it makes was counted: given as they are, never placed again.
+    /// </param>
     /// <param name="without">The options left out: none of one letter, which may share its argument with another.</param>
-    public IReadOnlyList<string> With(IReadOnlyList<string> added, IReadOnlyList<string>? targets = null, params IReadOnlyList<string> without)
+    public IReadOnlyList<string> With(IReadOnlyList<string> added, IReadOnlyList<PlacedTarget>? targets = null, params IReadOnlyList<string> without)
     {
         ArgumentNullException.ThrowIfNull(added);
 
-        var tested = targets ?? Targets;
+        var ended = targets is null ? Ended : Place is TargetPlace.AfterEnds or TargetPlace.PathAfterEnds;
 
         return
         [
             .. Options.Where(option => !without.Contains(option.Name, StringComparer.Ordinal)).SelectMany(option => option.Arguments),
             .. added,
-            .. Ended && targets is null ? [RunnerOptions.Ends] : Array.Empty<string>(),
-            .. tested,
+            .. ended ? [RunnerOptions.Ends] : Array.Empty<string>(),
+            .. targets?.Select(target => target.Text) ?? Targets,
         ];
     }
+}
+
+/// <summary>
+/// A name a runner is told to test in place of its command's own targets - a file's path, a test's id - placed as the
+/// runner reads it as that name (<see cref="TargetPlace"/>), and never as an option or a file of arguments whose words it
+/// would read in its place. Made only by the one rule of it (<see cref="RunnerOptions.Placed(string)"/>), so a command is
+/// never handed a name unplaced (<see cref="RunnerWords.With"/>), and a run's line is counted by the text it is given as
+/// (<see cref="GivenText.Runs(string, IReadOnlyList{TestUnit}, Func{TestUnit, PlacedTarget}, int, Func{IReadOnlyList{PlacedTarget}, ShardRun})"/>).
+/// </summary>
+internal sealed class PlacedTarget
+{
+    private PlacedTarget(string text) => Text = text;
+
+    /// <summary>The name as the runner is given it.</summary>
+    public string Text { get; }
+
+    /// <summary>
+    /// <paramref name="target"/> as a runner that reads it at <paramref name="place"/> is given it: a relative path that begins
+    /// as an option or a file of arguments does, from <c>./</c> where it is read as a path, which names the same file.
+    /// </summary>
+    /// <param name="place">Where the runner reads it.</param>
+    /// <param name="target">The name.</param>
+    /// <exception cref="InvalidOperationException">The runner says nowhere it reads such a name as itself.</exception>
+    internal static PlacedTarget At(TargetPlace place, string target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+
+        return new(place switch
+        {
+            TargetPlace.Path or TargetPlace.PathAfterEnds => RunnerOptions.FromHere(target),
+            TargetPlace.AfterEnds => target,
+            _ => RunnerOptions.Unread(target)
+                ? throw new InvalidOperationException($"'{target}' would be read as an option or a file of arguments, and the runner given it says nowhere it is read as itself.")
+                : target,
+        });
+    }
+
+    /// <inheritdoc />
+    public override string ToString() => Text;
+}
+
+/// <summary>
+/// Where a runner reads a name it is given in place of its command's own targets as that name, and never as an option or
+/// a file of arguments whose words it reads in its place (<see cref="RunnerOptions.Place"/>). A runner that reads such a
+/// name nowhere as itself is given it inside an option's value, or in a file, and never by this.
+/// </summary>
+internal enum TargetPlace
+{
+    /// <summary>Said nowhere: a name that begins with <c>-</c> or <c>@</c> is given to none, the harness's own fault.</summary>
+    Unsaid,
+
+    /// <summary>Among its options, as the path of a file below where it starts (<see cref="RunnerOptions.FromHere"/>).</summary>
+    Path,
+
+    /// <summary>After a lone <c>--</c>, as it is: the runner's parser takes nothing after it for an option, and reads no file of arguments.</summary>
+    AfterEnds,
+
+    /// <summary>
+    /// After a lone <c>--</c>, as the path of a file below where it starts: the runner's parser takes no option after it, but
+    /// reads a file of arguments there all the same, and its plugins may look for an option among every word.
+    /// </summary>
+    PathAfterEnds,
 }

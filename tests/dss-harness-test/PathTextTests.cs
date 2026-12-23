@@ -105,6 +105,25 @@ public sealed class PathTextTests
         => Assert.Equal((names, within), Said(text));
 
     /// <summary>
+    /// A text that begins at a value not seen - before its first name, in it, or past one it climbs out of - is open: the
+    /// tree's file at its names is what it reads only where that value is the tree. One that begins where the code runs,
+    /// below a name it says, or at its file's own directory, is not.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="open">Whether it begins at a value not seen.</param>
+    [Theory]
+    [InlineData("#/data/a.json", true)]
+    [InlineData("#data/a.json", true)]
+    [InlineData("x#/a.json", true)]
+    [InlineData("data/#/../a.json", true)]
+    [InlineData("@/#/../../a.json", true)]
+    [InlineData("data/#/a.json", false)]
+    [InlineData("data/a.json", false)]
+    [InlineData("@/data/a.json", false)]
+    public void AText_ThatBeginsAtAValueNotSeen_IsOpen(string text, bool open)
+        => Assert.Equal(open, PathText.Of(Marked(text), 1, node: null)!.Open);
+
+    /// <summary>
     /// A directory the code lists is what it lists of it, below whatever is not seen of it: one no name is seen of too
     /// where the code runs or the file stands, and never one that is not seen. What no glob says is everything.
     /// </summary>

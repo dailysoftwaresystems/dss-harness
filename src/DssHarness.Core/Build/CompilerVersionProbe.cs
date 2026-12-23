@@ -119,7 +119,7 @@ public sealed class CompilerVersionProbe(IProcessRunner processRunner, IFileSyst
         }
 
         // CMake records a whole path, and one that is not there is a compiler that is gone.
-        if (Path.IsPathRooted(compiler.Program) && !_fileSystem.FileExists(compiler.Program))
+        if (Path.IsPathRooted(compiler.Program) && !_fileSystem.IsFileOrUnlooked(compiler.Program))
         {
             return CompilerVersionAnswer.Unlike("it is not there now");
         }
@@ -127,7 +127,7 @@ public sealed class CompilerVersionProbe(IProcessRunner processRunner, IFileSyst
         var source = Path.Combine(scratchDirectory, $"compiler-version-{compiler.Language}{(compiler.Language == "C" ? ".c" : ".cpp")}");
 
         _fileSystem.CreateDirectory(scratchDirectory);
-        _fileSystem.WriteAllTextAtomic(source, $"{Marker} {string.Join(' ', Macros)}\n");
+        _fileSystem.WriteAllTextAtomic(source, $"{Marker} {string.Join(' ', Macros)}\n", cancellationToken);
 
         // The options for preprocessing alone, as the compiler's kind takes them, after whatever CMake runs it with.
         string[] preprocess = compiler.MsvcOptions ? ["/nologo", "/EP", source] : ["-E", "-P", source];
@@ -174,8 +174,7 @@ public sealed class CompilerVersionProbe(IProcessRunner processRunner, IFileSyst
     /// <param name="output">What the compiler printed, preprocessing the line.</param>
     internal static CompilerVersionAnswer Read(string id, string output)
     {
-        var line = output
-            .Split('\n')
+        var line = LineSplitter.LinesOf(output)
             .Select(text => text.Trim())
             .FirstOrDefault(text => text.StartsWith(Marker + " ", StringComparison.Ordinal));
 
@@ -264,7 +263,7 @@ public sealed class CompilerVersionProbe(IProcessRunner processRunner, IFileSyst
     /// </remarks>
     private static string Said(ProcessResult result, string source)
         => new[] { result.StandardError, result.StandardOutput }
-            .SelectMany(text => text.Split('\n'))
+            .SelectMany(LineSplitter.LinesOf)
             .Select(line => line.Trim())
             .FirstOrDefault(line => line.Length > 0 && !string.Equals(line, source, StringComparison.OrdinalIgnoreCase))
             ?? "it said nothing";

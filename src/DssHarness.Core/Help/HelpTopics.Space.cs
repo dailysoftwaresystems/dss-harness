@@ -41,14 +41,29 @@ public static partial class HelpTopics
         builder.AppendLine("machine's tree, or in a WSL distribution's or an ssh host's copy of the tree it is");
         builder.AppendLine("typed in. The mutation workers a sweep of the leg keeps in that tree go with");
         builder.AppendLine("it - its self-test's too, and those of a variant no leg there builds any more -");
-        builder.AppendLine("under the lock a sweep takes: one a live sweep claims is kept, one that cannot be");
-        builder.AppendLine("removed fails the leg, which still says what went, and a directory under a worker's");
-        builder.AppendLine("name that no sync made is said and left ('help mutations'). The copies of the tree");
+        builder.AppendLine("under the lock a sweep takes: one a live sweep claims is kept, one whose claim does");
+        builder.AppendLine($"not read is left saying why, failed in that refusal's code ({HarnessExit.Refused}) - file-failed,");
+        builder.AppendLine($"{HarnessExit.FileFailed}, where the disk would not give it - never a wait, the rest still going, one that cannot be");
+        builder.AppendLine("removed ends the leg file-failed, which still says what went, and a directory under");
+        builder.AppendLine("a worker's name that no sync made is said and left ('help mutations'). The copies of");
+        builder.AppendLine("the tree");
         builder.AppendLine($"its legs work in, in the tree's {HarnessLayout.LegsDirectoryName} slot, go the same way - the leg's own variant's and");
         builder.AppendLine("those of a variant no leg builds any more, whatever the configuration says now -");
         builder.AppendLine("each under the lock a run takes on it: one a run is building in, or replacing, is");
         builder.AppendLine("kept and said - on a host, the copy a sweep works in there among them, with its");
-        builder.AppendLine("workers. A host holding no copy of the tree holds nothing of it to remove.");
+        builder.AppendLine("workers - and one whose lock does not read is left saying why, failed in that");
+        builder.AppendLine($"refusal's code ({HarnessExit.Refused}) - file-failed, {HarnessExit.FileFailed}, where the disk would not give it - the");
+        builder.AppendLine("rest still going. A worker or a copy whose files cannot be counted is left so too, alone.");
+        builder.AppendLine("A host holding no copy of the tree holds nothing of it to remove. A build");
+        builder.AppendLine("directory, workers or copies that cannot be listed, measured or removed - a full disk,");
+        builder.AppendLine("a denied path - end the leg file-failed and clean exits 16, never failed (20), which");
+        builder.AppendLine($"is a wrapped command's. A place that could not be told ends the whole clean, refused ({HarnessExit.Refused}),");
+        builder.AppendLine("naming it - as a lock file that does not read does - and where something of the leg had");
+        builder.AppendLine("gone by then, its line, stopped, says what went; but where another leg's line is");
+        builder.AppendLine($"poisoned the clean exits {HarnessExit.InternalError}, the refusal said beside it. A clean interrupted then");
+        builder.AppendLine($"says it so too, and exits {HarnessExit.Cancelled} - of a leg on a host, where the host had answered by then; one it had not");
+        builder.AppendLine("has no line, and is named as left without a verdict. A refusal met beside the");
+        builder.AppendLine($"interruption is said after it, the exit still {HarnessExit.Cancelled}.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -68,8 +83,11 @@ public static partial class HelpTopics
             + "worktree's copy beside it, and beside each removed since, whatever copy the host holds - and in the copies "
             + $"each of those trees keeps in its {HarnessLayout.LegsDirectoryName}. With --dry-run it lists each with its size. "
             + "One a sweep of that version still claims, by the claim file beside it, is kept, refused-locked; one no sync "
-            + "made is said and left. Where the worktrees, or those deleted since, cannot be listed, the leg fails, saying "
-            + "so, once the workers of the trees it knows are dealt with.");
+            + "made is said and left; one whose marker does not hold what the harness writes is left failed, and ends the "
+            + $"clean in that refusal's code ({HarnessExit.Refused}), never the failed verdict's own ({HarnessExit.CommandFailed}). "
+            + "Where the worktrees, or those deleted since, cannot be listed, the leg ends saying so - "
+            + "failed where git could not list them, file-failed where the disk could not say - once the workers of the "
+            + "trees it knows are dealt with.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -82,11 +100,17 @@ public static partial class HelpTopics
             + "its path is whole on this machine, nothing is at it, and the directory it was in - for an orchestrator's "
             + "agent, the one its orchestrator's was in, once that is gone too - is there to look in. One that cannot be "
             + "looked at - a path spelt for another system, a drive or a share that is not mounted, a directory this user "
-            + "may not look in - is never taken for gone: its copies stay recorded, each kept, refused-locked "
-            + $"({HarnessExit.Refused}), its line saying why. Each copy goes as deleting its worktree would remove it, at the "
-            + "path the record names, under the same lock: a copy the harness took over, or one nothing marks as its own, is "
-            + "forgotten and left where it is, one the host no longer keeps is forgotten, and one a run or a sweep holds is "
-            + $"kept, refused-locked ({HarnessExit.Refused}), as is one whose marker cannot be read. A host that cannot be "
+            + "may not look in - is never taken for gone: its copies stay recorded, each kept, failed "
+            + $"({HarnessExit.Refused}) - no run holds it, so waiting never ends it - its line saying why. Each copy goes as deleting its worktree would remove it, at the "
+            + "path the record names, under the same lock: a copy the harness took over, or one nothing marks as its own that "
+            + "holds something, is forgotten and left where it is, one nothing marks that holds nothing at all goes, and one "
+            + $"nothing marks that cannot be looked in is kept file-failed ({HarnessExit.FileFailed}), since whether it holds "
+            + "anything cannot be told; one the host no longer keeps is forgotten - never one it could not look at, "
+            + $"kept file-failed ({HarnessExit.FileFailed}) - and one a run or a sweep holds is "
+            + $"kept, refused-locked ({HarnessExit.Refused}); one whose marker cannot be read is kept failed "
+            + $"({HarnessExit.Refused}) where it does not hold what the harness writes - waiting never ends it - or file-failed "
+            + $"({HarnessExit.FileFailed}) where the disk would not give it, said and weighed alike by the clean and its dry run, "
+            + "a host answering why. A host that cannot be "
             + "reached is said on its line, unavailable, its copies kept recorded for a later clean, and the next host is "
             + $"asked all the same ({HarnessExit.Incomplete}); one no configuration here declares any more can never be "
             + "asked, so its copies are forgotten and left on it for you to remove, as deleting a worktree forgets them. "
@@ -94,6 +118,9 @@ public static partial class HelpTopics
             + "the repositoryPath it was kept beside, whatever the host's item or config.json name now - and removes and "
             + "forgets nothing. Every "
             + "line names the record, and so does the line the clean ends on - one saying it records none where it does. "
+            + "The clean ends in the code of the copy its verdict ranks first among every host's, the highest code among them - "
+            + $"{HarnessExit.Refused} for a copy kept failed for a refusal, or refused-locked; {HarnessExit.CommandFailed} only where a "
+            + $"program failed there; where nothing failed, an unreachable host ends it {HarnessExit.Incomplete}. "
             + $"It cannot be given with {CleanService.FormerWorkersOption} ({HarnessExit.UsageError}).");
         builder.AppendLine();
         builder.AppendLine($"  {ToolPackage.Command} clean --legs linux-arm64-debug,linux-arm64-release");
@@ -111,9 +138,15 @@ public static partial class HelpTopics
         builder.AppendLine($"refused-locked in the dry run too ({HarnessExit.Refused}), with what each holds still said. --json carries");
         builder.AppendLine("all of it as each leg's 'space', with its mutation workers' as 'workerBytes' and its");
         builder.AppendLine("copies' as 'copyBytes': what was removed of them - 0 where every one there was kept -");
-        builder.AppendLine("or, in a dry run, what is there. A leg whose build directory was not measured - a");
-        builder.AppendLine("link, locked or not removable - carries a space saying its workers and copies alone,");
-        builder.AppendLine("where any is there.");
+        builder.AppendLine("or, in a dry run, what is there. Where a dry run could not count them all, what an");
+        builder.AppendLine("earlier removal left aside among them, it gives no such number: 'workersUncounted' or");
+        builder.AppendLine("'copiesUncounted' says how many it could not, each named on the leg's line with why, or");
+        builder.AppendLine("neither is given where they could not be listed, which the line says;");
+        builder.AppendLine($"{CleanService.FormerWorkersOption} says its workers, here and on a host, by the same rule. Its 'removed'");
+        builder.AppendLine("is true only where the build directory itself went, whole; its 'buildBytes' counts what");
+        builder.AppendLine("earlier removals of it had left aside too. A leg whose build directory was left or not measured - a link, locked or");
+        builder.AppendLine("not removable - carries a space saying, with 'removed' false, what went of what was");
+        builder.AppendLine("left aside, its workers and its copies alone, where any is there.");
         builder.AppendLine();
         builder.AppendLine("A host whose DssHarness is older than this machine's is updated first, as for any");
         builder.AppendLine("command, and the update needs room: a host that is both full and behind has to be");
@@ -154,7 +187,9 @@ public static partial class HelpTopics
         builder.AppendLine($"'{ToolPackage.Command} legs -v' says the room on each host it measured - where its copies are");
         builder.AppendLine("kept, and the main checkout for this machine, with the drive a WSL distribution's");
         builder.AppendLine("disk grows on - so a host that is nearly full shows before a run fills it; --json");
-        builder.AppendLine("always carries it, as each host's 'space' and a WSL distribution's 'diskImageSpace'.");
+        builder.AppendLine("always carries it, as each host's 'space' and a WSL distribution's");
+        builder.AppendLine("'diskImageSpace' - or why it could not be measured, as 'spaceUnmeasured' and");
+        builder.AppendLine("'diskImageUnmeasured' in their place.");
 
         return builder.ToString();
     }

@@ -91,7 +91,7 @@ public sealed class TextRunEvents(TextWriter standardOutput, TextWriter standard
     private void Write(TextForm form)
     {
         // A line of the harness's own is prefixed and told as its reader is told it - except a row quoting what a
-        // program printed, which is written as the program printed it. A child's line and a command's answer are
+        // program printed, whose home is left as the program printed it. A child's line and a command's answer are
         // written as they came, with nothing added.
         switch (form.Kind)
         {
@@ -136,10 +136,12 @@ public sealed class TextRunEvents(TextWriter standardOutput, TextWriter standard
     }
 
     /// <summary>
-    /// A line of the harness's own, as its reader is told it - except a row quoting what a program printed, which is
-    /// written as the program printed it.
+    /// A line of the harness's own, as its reader is told it, whoever's words it holds - an agent's question, a summary, why
+    /// something failed - never a control character of them (<see cref="ReportText.Visible"/>). A row quoting what a program
+    /// printed (<see cref="QuotedLine"/>) keeps the home as the program printed it, and nothing else apart: it is told by how
+    /// it begins, which others' words may begin with too.
     /// </summary>
-    private string Own(string message) => QuotedLine.Is(message) ? message : _home.Shown(message);
+    private string Own(string message) => ReportText.Visible(QuotedLine.Is(message) ? message : _home.Shown(message));
 
     private void WriteLine(TextWriter writer, string? line)
     {

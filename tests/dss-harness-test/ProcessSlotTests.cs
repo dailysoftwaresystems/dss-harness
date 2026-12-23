@@ -225,6 +225,7 @@ public sealed class ProcessSlotTests : IDisposable
         {
             waits++;
             other.Dispose();
+            AdmissionKit.Dated(MachineDispatchQueue.ProcessPathFor(record));
         });
         var tests = new Tests(this, () => [.. AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(record)).Select(entry => entry.Leg)]);
 
@@ -295,17 +296,24 @@ public sealed class ProcessSlotTests : IDisposable
 
     /// <summary>
     /// A leg's process on another machine asks for a heavy program's slot by a note of the shards' kind naming the program -
-    /// one slot, never more - and the note says the ask has ended as a shards' ask's does; any other shape is no note.
+    /// one slot, never more, saying why the program is heavy where it says - and the note says the ask has ended as a shards'
+    /// ask's does; any other shape is no note. Red where why is not written or not read (ShardsNote).
     /// </summary>
     [Fact]
     public void AProgramsAsk_IsANoteOfOneSlotNamingIt()
     {
         var asking = new ShardsNote("ask", 1, new HostProcess(7), "build");
         var atOnce = asking with { AtOnce = true };
+        var saying = atOnce with { Why = "'npm' is heavy by its name, for its package.json does not read" };
 
         Assert.Equal(asking, ShardsNote.Read(asking.Write()));
         Assert.Equal(atOnce, ShardsNote.Read(atOnce.Write()));
+        Assert.Equal(saying, ShardsNote.Read(saying.Write()));
         Assert.DoesNotContain("atOnce", asking.Write(), StringComparison.Ordinal);
+        Assert.DoesNotContain("why", atOnce.Write(), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(ShardsNote.Read((asking with { Why = string.Empty }).Write()));
+        Assert.Null(ShardsNote.Read(new ShardsNote("ask", 1, new HostProcess(7)) { Why = "why" }.Write()));
+        Assert.Null(ShardsNote.Read(new ShardsNote("ask") { Why = "why" }.Write()));
         Assert.Null(ShardsNote.Read(new ShardsNote("ask", 1, new HostProcess(7)) { AtOnce = true }.Write()));
         Assert.Null(ShardsNote.Read((asking with { AtOnce = false }).Write()));
         Assert.Equal(new ShardsNote("ask"), ShardsNote.Read(new ShardsNote("ask").Write()));
@@ -316,8 +324,9 @@ public sealed class ProcessSlotTests : IDisposable
 
     /// <summary>
     /// A heavy program's ask of a leg a WSL distribution runs is served by what holds this machine's process slot for it -
-    /// named for the program, waited for, or taken free at once or not at all where the ask says so - answered with the one
-    /// slot; and the slot is held until the ask ends, then given back once.
+    /// named for the program, waited for, or taken free at once or not at all where the ask says so, saying why the program
+    /// is heavy where the ask says - answered with the one slot; and the slot is held until the ask ends, then given back
+    /// once. Red where the ask's why is not handed on (DispatchedShards).
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -340,7 +349,7 @@ public sealed class ProcessSlotTests : IDisposable
             },
         };
 
-        var asking = new ShardsNote("ask", 1, new HostProcess(7), "build", atOnce ? true : null).Write();
+        var asking = new ShardsNote("ask", 1, new HostProcess(7), "build", atOnce ? true : null, "'npm' is heavy by its name").Write();
 
         // A note taken as an ask is answered whatever comes of it - with what was held, or why nothing was - so its answer
         // is waited for only once the note is known to be one.
@@ -348,7 +357,8 @@ public sealed class ProcessSlotTests : IDisposable
         shards.Told(asking, (_, said) => answered.TrySetResult(said));
 
         Assert.Equal(new ShardsLet(1).Write(), await answered.Task);
-        Assert.Equal([UnitAdmission.HeavyProgram("build", waits: !atOnce)], asked);
+        Assert.Equal([UnitAdmission.HeavyProgram("build", waits: !atOnce, why: "'npm' is heavy by its name")], asked);
+        Assert.Equal(["'npm' is heavy by its name"], asked.Select(unit => unit.Why));
         Assert.Equal(0, given);
 
         shards.Told(new ShardsNote("ask").Write(), (_, _) => { });
@@ -401,7 +411,9 @@ public sealed class ProcessSlotTests : IDisposable
     {
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default) => start(request);
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -453,7 +465,7 @@ public sealed class ProcessSlotTests : IDisposable
                         },
                         PlatformKey = PlatformNames.Windows,
                         Inputs = [Fixture],
-                        HostEnvironment = new Dictionary<string, string>(StringComparer.Ordinal),
+                        LegEnvironment = LegEnvironment.None,
                         AdmitUnit = admit,
                     },
                     Token);
@@ -468,6 +480,8 @@ public sealed class ProcessSlotTests : IDisposable
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.FromSeconds(4), TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

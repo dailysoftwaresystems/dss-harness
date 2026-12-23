@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
@@ -95,7 +96,15 @@ public sealed class ConfigStoreTests
             LegSets = { ["gate"] = ["vps-debug", "arm64-debug"] },
             SetUp =
             {
-                ["e2e"] = new SetUpConfig { Up = "docker compose up -d", Down = SetUpLine.Keyed([new("windows", @"scripts\down.cmd"), new("all", "./scripts/down.sh")]) },
+                ["e2e"] = new SetUpConfig
+                {
+                    Up = SetUpLine.Of("docker", "compose", "up", "-d"),
+                    Down = SetUpLine.Keyed(
+                    [
+                        new("windows", SetUpSequence.Of(@"scripts\down.cmd")),
+                        new("all", SetUpSequence.InOrder([SetUpCommand.Of("./scripts/stop.sh"), new SetUpCommand { Command = ["./scripts/down.sh"], WorkingDirectory = "e2e", Env = { ["PROFILE"] = "ci" } }])),
+                    ]),
+                },
             },
             Worktrees = new WorktreeSettings { MaxNameLength = 16, PathLimit = 1024 },
         };
@@ -123,8 +132,8 @@ public sealed class ConfigStoreTests
         Assert.Equal("qemu-arm64", loaded.Legs["arm64-debug"].Emulator);
         Assert.Equal("Ubuntu", loaded.Legs["arm64-debug"].Wsl);
         Assert.Equal(["vps-debug", "arm64-debug"], loaded.LegSets["gate"]);
-        Assert.Equal("docker compose up -d", loaded.SetUp["e2e"].Up.Plain);
-        Assert.Equal(SetUpLine.Keyed([new("windows", @"scripts\down.cmd"), new("all", "./scripts/down.sh")]), loaded.SetUp["e2e"].Down);
+        Assert.Equal(SetUpSequence.Of("docker", "compose", "up", "-d"), loaded.SetUp["e2e"].Up.Plain);
+        Assert.Equal(original.SetUp["e2e"].Down, loaded.SetUp["e2e"].Down);
         Assert.Null(loaded.SetUp["e2e"].Down.Plain);
         Assert.Equal(16, loaded.Worktrees.MaxNameLength);
         Assert.Equal(1024, loaded.Worktrees.PathLimit);
@@ -181,7 +190,7 @@ public sealed class ConfigStoreTests
               "emulators": { "qemu-arm64": {{QemuArm64}} },
               "legs": { "local-debug": { "os": "linux", "processor": "x86_64", "config": "debug" } },
               "legSets": { "gate": ["local-debug"] },
-              "setUp": { "e2e": { "up": "docker compose up -d", "down": "docker compose down" } }
+              "setUp": { "e2e": { "up": ["docker", "compose", "up", "-d"], "down": ["docker", "compose", "down"] } }
             }
             """);
 
@@ -230,10 +239,13 @@ public sealed class ConfigStoreTests
         Assert.Contains(setting, exception.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A map's key written twice in another case is refused naming both spellings, at the second key's own place and
+    /// line: looked up ignoring case, the two would be one entry, silently discarding one.
+    /// </summary>
     [Fact]
     public void Load_RejectsAKeyDeclaredTwice_InDifferentCase()
     {
-        // Looked up ignoring case, the two would be one entry, silently discarding one.
         var exception = LoadInvalid("""
             {
               "buildConfigs": { "debug": {} },
@@ -244,7 +256,10 @@ public sealed class ConfigStoreTests
             }
             """);
 
-        Assert.Contains("more than once", exception.Message, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "config.json' could not be read: 'local' is written twice, once as 'LOCAL': a key is the same in any case; write it once. (at $.legs.LOCAL, line 5)",
+            exception.Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -280,10 +295,24 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
+    /// Every options the harness reads a file of its own with but a saved ledger's, whose reader holds them to itself
+    /// (<c>OutageLedgerTests</c> holds those): the configuration's, the state files' whole and a line at a time, the host
+    /// agent's and a frozen definition's.
+    /// </summary>
+    private static readonly JsonSerializerOptions[] ReadingOptions =
+        [
+            JsonConfigOptions.Default,
+            JsonStateFile.Options,
+            JsonStateFile.LineOptions,
+            Core.Hosts.HostAgentProtocol.JsonOptions,
+            Core.Orchestration.Flow.FrozenDefinition.ReadOptions,
+        ];
+
+    /// <summary>
     /// A null item is refused in a list of every shape the serializer reads into a list - the concrete one and each
-    /// interface it answers to - by the configuration's options and the state files' alike, and a list without one is
-    /// read whole: a record declares its lists read-only, and a refusal that reached the concrete list alone would read
-    /// a null into a list every reader trusts holds none.
+    /// interface it answers to - by every options the harness reads its own files with alike, named at the item's own
+    /// place, and a list without one is read whole: a record declares its lists read-only, and a refusal that reached the
+    /// concrete list alone would read a null into a list every reader trusts holds none.
     /// </summary>
     [Theory]
     [InlineData(typeof(List<string>))]
@@ -294,21 +323,200 @@ public sealed class ConfigStoreTests
     [InlineData(typeof(IEnumerable<string>))]
     public void ANullItem_IsRefused_InAListOfEveryShape(Type shape)
     {
-        foreach (var options in new[] { JsonConfigOptions.Default, JsonStateFile.Options })
+        foreach (var options in ReadingOptions)
         {
             var refused = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize("""["a", null]""", shape, options));
 
-            Assert.Equal("Item 1 of a list is null; a list in this file cannot contain null.", refused.Message);
+            Assert.Equal(("Item 1 of a list is null; a list in this file cannot contain null.", "$[1]"), (refused.Message, refused.Path));
             Assert.Equal(["a", "b"], Assert.IsAssignableFrom<IEnumerable<string>>(JsonSerializer.Deserialize("""["a", "b"]""", shape, options)));
         }
     }
 
+    /// <summary>
+    /// What a list's item that is refused holds is named at the item's own place - the list's item, then its member - at
+    /// the line and the byte after the value refused, by every options the harness reads its own files with: the
+    /// serializer reads each list itself, never handing an item to a reader of the harness's own that would name the
+    /// list's place for all of it.
+    /// </summary>
+    [Fact]
+    public void ARefusalInsideAListsItem_IsNamedAtTheItemsOwnPlace()
+    {
+        foreach (var options in ReadingOptions)
+        {
+            var refused = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ListedItems>("""{"items":[{"name":"a"},{"name":5}]}""", options));
+
+            Assert.Equal(
+                ("The JSON value could not be converted to System.String. Path: $.items[1].name | LineNumber: 0 | BytePositionInLine: 32.",
+                    "$.items[1].name",
+                    (long?)0,
+                    (long?)32),
+                (refused.Message, refused.Path, refused.LineNumber, refused.BytePositionInLine));
+        }
+    }
+
+    /// <summary>
+    /// A list's null item is refused at the item's own place as its list ends, at the line and the byte after the list's
+    /// end, before the record that holds the list is made - by every options the harness reads its own files with.
+    /// </summary>
+    [Fact]
+    public void ANullItem_IsRefusedWhereItStands()
+    {
+        foreach (var options in ReadingOptions)
+        {
+            var refused = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ListedItems>("""{"items":[{"name":"a"},null]}""", options));
+
+            Assert.Equal(
+                ("Item 1 of a list is null; a list in this file cannot contain null.", "$.items[1]", (long?)0, (long?)28),
+                (refused.Message, refused.Path, refused.LineNumber, refused.BytePositionInLine));
+        }
+    }
+
+    /// <summary>A list's item the rows above read: a record that must name itself.</summary>
+    public sealed record ListedItem
+    {
+        /// <summary>Its name.</summary>
+        public required string Name { get; init; }
+    }
+
+    /// <summary>A record holding a list of <see cref="ListedItem"/>.</summary>
+    public sealed record ListedItems
+    {
+        /// <summary>The items.</summary>
+        public required IReadOnlyList<ListedItem> Items { get; init; }
+    }
+
+    /// <summary>
+    /// What a map's value that is refused holds is named at the value's own place - the map's key, then the value's
+    /// member - at the line and the byte after the value refused, by every options the harness reads its own files with:
+    /// the serializer reads each map itself, never handing a value to a reader of the harness's own that would name the
+    /// map's place for all of it. A list's null item inside a map's value is named where it stands too.
+    /// </summary>
+    [Fact]
+    public void ARefusalInsideAMapsValue_IsNamedAtTheValuesOwnPlace()
+    {
+        foreach (var options in ReadingOptions)
+        {
+            var mistyped = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<MappedItems>("""{"maps":{"a":{"items":[{"name":5}]}}}""", options));
+            var nullItem = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<MappedItems>("""{"maps":{"a":{"items":[{"name":"a"},null]}}}""", options));
+
+            Assert.Equal(
+                ("The JSON value could not be converted to System.String. Path: $.maps.a.items[0].name | LineNumber: 0 | BytePositionInLine: 32.",
+                    "$.maps.a.items[0].name",
+                    (long?)0,
+                    (long?)32),
+                (mistyped.Message, mistyped.Path, mistyped.LineNumber, mistyped.BytePositionInLine));
+            Assert.Equal(
+                ("Item 1 of a list is null; a list in this file cannot contain null.", "$.maps.a.items[1]", (long?)0, (long?)41),
+                (nullItem.Message, nullItem.Path, nullItem.LineNumber, nullItem.BytePositionInLine));
+        }
+    }
+
+    /// <summary>
+    /// A map read by every options set that holds maps - the configuration's, on one line as written whole, and the host
+    /// agent's - is read by both of their rules (<see cref="CaseInsensitiveDictionaries.Apply"/>): comparing its keys
+    /// ignoring case, a look-up in another case finding its key once it is read; a key written twice refused in the
+    /// harness's own words, naming both spellings where they differ, at the second key's own place, after its value; and a
+    /// null value refused by its key at its own place, after the null - never at the map's end, nor at the place of the
+    /// last key read, which is another value's.
+    /// </summary>
+    [Fact]
+    public void AMap_IsReadIgnoringCase_AKeyWrittenTwiceRefusedWhereItStands_AndANullValueByItsKey()
+    {
+        foreach (var options in new[] { JsonConfigOptions.Default, JsonConfigOptions.OnOneLine, Core.Hosts.HostAgentProtocol.JsonOptions })
+        {
+            var read = JsonSerializer.Deserialize<MappedItems>("""{"maps":{"a":{"items":[]}}}""", options)!;
+            var twice = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<MappedItems>("""{"maps":{"a":{"items":[]},"A":{"items":[]}}}""", options));
+            var again = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<MappedItems>("""{"maps":{"a":{"items":[]},"a":{"items":[]}}}""", options));
+            var nullValue = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<MappedItems>("""{"maps":{"a":null,"b":{"items":[]}}}""", options));
+
+            Assert.Empty(read.Maps["A"].Items);
+            Assert.True(read.Maps.TryAdd("b", new ListedItems { Items = [] }));
+            Assert.False(read.Maps.TryAdd("B", new ListedItems { Items = [] }));
+            Assert.Equal(
+                ("'a' is written twice, once as 'A': a key is the same in any case; write it once.", "$.maps.A", (long?)0, (long?)42),
+                (twice.Message, twice.Path, twice.LineNumber, twice.BytePositionInLine));
+            Assert.Equal(
+                ("'a' is written twice; write it once.", "$.maps.a", (long?)0, (long?)42),
+                (again.Message, again.Path, again.LineNumber, again.BytePositionInLine));
+            Assert.Equal(
+                ("'a' is null; give it a value or remove it.", "$.maps.a", (long?)0, (long?)17),
+                (nullValue.Message, nullValue.Path, nullValue.LineNumber, nullValue.BytePositionInLine));
+        }
+    }
+
+    /// <summary>
+    /// An environment read by every options set that holds maps is read as the environment type, by its own rule
+    /// (<see cref="EnvironmentVariables"/>): a name found in any case once it is read, and one set over it in another case
+    /// standing in its place; a name written twice in any case refused in the harness's own words where the second
+    /// stands, after its value; and a null value refused by its name at its own place.
+    /// </summary>
+    [Fact]
+    public void AnEnvironment_IsReadAsTheEnvironmentType_ANameWrittenTwiceInAnyCaseRefused_AndANullValueByItsName()
+    {
+        foreach (var options in new[] { JsonConfigOptions.Default, JsonConfigOptions.OnOneLine, Core.Hosts.HostAgentProtocol.JsonOptions })
+        {
+            var read = JsonSerializer.Deserialize<Environmented>("""{"env":{"HOME":"a"}}""", options)!;
+            var twice = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<Environmented>("""{"env":{"HOME":"a","home":"b"}}""", options));
+            var nullValue = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<Environmented>("""{"env":{"HOME":null,"b":"x"}}""", options));
+
+            Assert.Equal("a", read.Env["home"]);
+            read.Env.Set("Home", "b");
+            Assert.Equal(new KeyValuePair<string, string>("Home", "b"), Assert.Single(read.Env));
+            Assert.Equal(
+                ("'HOME' is written twice, once as 'home': a key is the same in any case; write it once.", "$.env.home", (long?)0, (long?)29),
+                (twice.Message, twice.Path, twice.LineNumber, twice.BytePositionInLine));
+            Assert.Equal(
+                ("'HOME' is null; give it a value or remove it.", "$.env.HOME", (long?)0, (long?)19),
+                (nullValue.Message, nullValue.Path, nullValue.LineNumber, nullValue.BytePositionInLine));
+        }
+    }
+
+    /// <summary>A record holding an environment.</summary>
+    public sealed record Environmented
+    {
+        /// <summary>The environment.</summary>
+        public required EnvironmentVariables Env { get; init; }
+    }
+
+    /// <summary>A record holding a map of <see cref="ListedItems"/>.</summary>
+    public sealed record MappedItems
+    {
+        /// <summary>The map.</summary>
+        public required Dictionary<string, ListedItems> Maps { get; init; }
+    }
+
+    /// <summary>
+    /// A record's key written twice is refused by the host agent's options as by the configuration's, at the second key's
+    /// own place, after its value - where a map's key written twice is refused: read, a request would keep the last copy's
+    /// value and drop the first's without a word.
+    /// </summary>
+    [Fact]
+    public void ARecordsKeyWrittenTwice_IsRefused_ByTheHostAgentsOptionsAsByTheConfigurations()
+    {
+        foreach (var options in new[] { JsonConfigOptions.Default, Core.Hosts.HostAgentProtocol.JsonOptions })
+        {
+            var twice = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<MappedItems>("""{"maps":{},"maps":{}}""", options));
+
+            // The byte after the second '{}': the serializer says a member written twice once it has read its value.
+            Assert.Equal(
+                ("Duplicate property 'maps' encountered during deserialization of type 'DssHarness.Tests.ConfigStoreTests+MappedItems'.",
+                    "$.maps",
+                    (long?)0,
+                    (long?)20),
+                (twice.Message, twice.Path, twice.LineNumber, twice.BytePositionInLine));
+        }
+    }
+
+    /// <summary>A map's null value is refused by its key, at its own place and line.</summary>
     [Fact]
     public void Load_RejectsANullMapValue()
     {
         var exception = LoadInvalid("""{ "toolchains": { "msvc": null } }""");
 
-        Assert.Contains("'msvc' is null", exception.Message, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "config.json' could not be read: 'msvc' is null; give it a value or remove it. (at $.toolchains.msvc, line 1)",
+            exception.Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -723,6 +931,12 @@ public sealed class ConfigStoreTests
         "sync.exclude entry '../cache/*' must be a relative path inside the tree, without '..'",
         "sync.exclude names '../cache/*', which holds '*', which is only understood as a leading '**/' meaning that name at any depth")]
     [InlineData(
+        """{ "sync": { "neverTransfer": ["../{.env,secrets}"], "exclude": ["{a,b}"] }, "lineEndings": { "exclude": ["docs/{x,y}"] } }""",
+        "sync.neverTransfer entry '../{.env,secrets}' must be a relative path inside the tree, without '..'",
+        "sync.neverTransfer names '../{.env,secrets}', which holds a choice '{a,b}', which a list of paths does not read: write one entry each",
+        "sync.exclude names '{a,b}', which holds a choice '{a,b}', which a list of paths does not read: write one entry each",
+        "lineEndings.exclude names 'docs/{x,y}', which holds a choice '{a,b}', which a list of paths does not read: write one entry each")]
+    [InlineData(
         """{ "worktrees": { "root": "../a//b" } }""",
         "worktrees.root entry '../a//b' must be a relative path inside the tree, without '..'",
         "worktrees.root names '../a//b', which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write '../a/b'")]
@@ -857,6 +1071,12 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["out//report.json"] } } } ] }""", "test.all.keepOnFailure names 'out//report.json', which holds a '.' segment or a doubled separator")]
     [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["out/**x"] } } } ] }""", "which holds '**' inside a segment")]
     [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["out"], "keepOnFailureCapBytes": 0 } } } ] }""", "test.all.keepOnFailureCapBytes must be at least 1 byte, found 0")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["out/*.{log,xml"] } } } ] }""", "test.all.keepOnFailure names 'out/*.{log,xml', which holds a '{' no '}' closes")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["!out"] } } } ] }""", "test.all.keepOnFailure names '!out', which begins with '!'")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["out/{a,{b,c}}"] } } } ] }""", "test.all.keepOnFailure names 'out/{a,{b,c}}', which holds a '{' no '}' closes: write a choice '{a,b}', or '?' where the character is part of a name - a brace written twice is one here")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x" }, "inputs": ["fixtures/*.[jx"] } } ] }""", "test.inputs names 'fixtures/*.[jx', which holds a '[' no ']' of the same name closes")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x", "keepOnFailure": ["{buildDir}/{a,}"] } } } ] }""", "test.all.keepOnFailure names '{buildDir}/{a,}', which holds nothing with one of its alternatives written in its place")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "x" }, "inputs": ["!gen/*.json"] } } ] }""", "test.inputs names '!gen/*.json', which begins with '!'")]
     public void Load_RejectsKeepOnFailureThatCouldNameNoEvidence(string json, string fragment)
     {
         var exception = LoadInvalid(json);
@@ -1519,8 +1739,9 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "anchors": { "doneAnchorsPath": "/abs/done.md" } }""", "anchors.doneAnchorsPath entry '/abs/done.md'")]
     [InlineData("""{ "anchors": { "pendingAnchorsPath": "notes/pending.txt" } }""", "must be a markdown (.md) file")]
     [InlineData("""{ "anchors": { "pendingAnchorsPath": "a.md", "doneAnchorsPath": "./A.md" } }""", "name the same file")]
-    [InlineData("""{ "anchors": { "pendingAnchorsPath": "plans/work.md", "doneAnchorsPath": "plans/./work.md" } }""", "name the same file")]
-    [InlineData("""{ "anchors": { "pendingAnchorsPath": "plans/work.md", "doneAnchorsPath": "plans//work.md" } }""", "name the same file")]
+    [InlineData("""{ "anchors": { "pendingAnchorsPath": "plans/work.md", "doneAnchorsPath": "plans/./work.md" } }""", "anchors.doneAnchorsPath names 'plans/./work.md', which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'plans/work.md'")]
+    [InlineData("""{ "anchors": { "pendingAnchorsPath": "docs//pending.md" } }""", "anchors.pendingAnchorsPath names 'docs//pending.md', which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'docs/pending.md'")]
+    [InlineData("""{ "anchors": { "citationRoots": ["src/./lib"] } }""", "anchors.citationRoots names 'src/./lib', which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'src/lib'")]
     [InlineData("""{ "anchors": { "idPrefix": "D-" } }""", "anchors.idPrefix")]
     [InlineData("""{ "anchors": { "minimumIdSegments": 0 } }""", "anchors.minimumIdSegments")]
     [InlineData("""{ "anchors": { "passWords": [] } }""", "anchors.passWords names none; leave it out to check for the word 'passed'")]
@@ -1776,6 +1997,47 @@ public sealed class ConfigStoreTests
         Assert.Contains("leg 'nix'", exception.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A .NET project whose file is a solution's only in another letter case is refused when the file is read, for each leg
+    /// that builds it on a system where MSBuild compares a path's letters exactly - Linux, and not Windows or macOS
+    /// (SolutionFile.ComparisonOn): MSBuild there reads it as a project's and never builds it, and a test of it as the leg's
+    /// build the same. Named with the leg and the name to give it; nothing is said of a leg building another project, of a
+    /// solution spelt as MSBuild spells one, of a project of another type, or of a leg whose system is none known - refused
+    /// by its own check alone - whatever system this test runs on.
+    /// </summary>
+    [Fact]
+    public void ADotnetProjectWhoseSolutionIsSpeltInAnotherCase_IsRefusedForEachLegOnASystemThatComparesLettersExactly()
+    {
+        var problems = HarnessConfigValidator.Validate(new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects =
+            [
+                new ProjectConfig { Name = "app", Type = "dotnet", Path = "src/App.SLN" },
+                new ProjectConfig { Name = "spelt", Type = "dotnet", Path = "Spelt.slnx" },
+                new ProjectConfig { Name = "native", Type = "cmake", Path = "App.SLN" },
+            ],
+            Legs =
+            {
+                ["win"] = new LegConfig { Os = "windows", Processor = "x86_64", Config = "debug", Project = "app" },
+                ["mac"] = new LegConfig { Os = "macos", Processor = "arm64", Config = "debug", Project = "app" },
+                ["nix"] = new LegConfig { Os = "Linux", Processor = "x86_64", Config = "debug", Project = "app" },
+                ["nix-spelt"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "spelt" },
+                ["nix-native"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "native" },
+                ["odd"] = new LegConfig { Os = "plan9", Processor = "x86_64", Config = "debug", Project = "app" },
+            },
+        });
+
+        Assert.Equal(
+            [
+                "project 'app' path 'src/App.SLN' is a solution's name only in another letter case, and MSBuild on Linux, where "
+                + "leg 'nix' builds it, compares a path's letters exactly: it reads the file as a project's and never builds it; "
+                + "rename it 'App.sln'",
+                "leg 'odd' os is 'plan9'; expected one of windows, linux, macos",
+            ],
+            problems);
+    }
+
     [Fact]
     public void Load_AcceptsAKeyedBuildOutputThatCoversEveryLeg()
     {
@@ -1957,6 +2219,49 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
+    /// Each workflow name a configuration declares is looked up among those before it by its key, case ignored: 1,000,
+    /// 2,000 and 3,000 names, each declared once, are checked in work linear in them. Red where a name is looked up by going
+    /// through the names before it (HarnessConfigValidator.ValidateWorkflows).
+    /// </summary>
+    [Fact]
+    public void ManyWorkflowNames_AreEachLookedUpByKey_InWorkLinearInThem()
+        => LinearWork.Holds(
+            size =>
+            {
+                var config = new HarnessConfig { Workflows = [.. Enumerable.Range(1, size).Select(at => $"w{at}")] };
+
+                return () => Assert.Empty(HarnessConfigValidator.Validate(config));
+            },
+            1_000,
+            "workflow names looked up");
+
+    /// <summary>
+    /// Each ssh host and each WSL distribution a configuration reaches is looked up among the names its connection data
+    /// declares by its key, case ignored: 1,000, 2,000 and 3,000 of each, each with its entry, are checked in work linear in
+    /// them. Red where a host is looked up by going through the names declared (HarnessConfigValidator.ValidateSecretItems).
+    /// </summary>
+    [Fact]
+    public void ManyHostsAndTheirEntries_AreEachLookedUpByKey_InWorkLinearInThem()
+        => LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(1, size).Select(at => $"h{at}").ToList();
+                var hosts = new HostsConfig();
+
+                foreach (var name in names)
+                {
+                    hosts.Ssh[name] = new SshHostConfig { RepositoryPath = "/home/dev/repo" };
+                    hosts.Wsl[name] = new WslHostConfig { RepositoryPath = "~/src/repo" };
+                }
+
+                var config = new HarnessConfig { Hosts = hosts, SshItems = names, WslDistros = [.. names] };
+
+                return () => Assert.Empty(HarnessConfigValidator.Validate(config));
+            },
+            1_000,
+            "hosts looked up among their entries");
+
+    /// <summary>
     /// A test section's <c>configs</c> was written by init and checked against buildConfigs, and nothing read
     /// it: a file naming release there tested only the config each leg names. Refused as the key nothing reads it is, saying what
     /// decides the config a leg tests.
@@ -2000,6 +2305,19 @@ public sealed class ConfigStoreTests
 
         Assert.Contains("leg 'nix'", exception.Message, StringComparison.Ordinal);
         Assert.Contains("does not exist on 'linux'", exception.Message, StringComparison.Ordinal);
+
+        // Its platforms said as one list.
+        var two = LoadInvalid("""
+            {
+              "buildConfigs": { "debug": {} },
+              "toolchains": { "apple": { "platforms": ["windows", "macos"], "env": { "CC": "clang" } } },
+              "legs": {
+                "nix": { "os": "linux", "processor": "x86_64", "config": "debug", "toolchain": "apple" }
+              }
+            }
+            """);
+
+        Assert.Contains("names toolchain 'apple', which declares platforms windows and macos, and so does not exist on 'linux'", two.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -2423,7 +2741,7 @@ public sealed class ConfigStoreTests
         "toolchain 'msvc' names developer environment 'vs', which is not declared under developerEnvironments")]
     [InlineData(
         """{ "developerEnvironments": { "vs": { "kind": "visualStudio" } }, "toolchains": { "msvc": { "platforms": ["windows", "linux"], "env": { "CC": "cl" }, "developerEnvironment": "vs" } } }""",
-        "toolchain 'msvc' names developer environment 'vs', which Visual Studio sets up on windows alone, and declares platforms windows, linux; declare \"platforms\": [\"windows\"] for it")]
+        "toolchain 'msvc' names developer environment 'vs', which Visual Studio sets up on windows alone, and declares platforms windows and linux; declare \"platforms\": [\"windows\"] for it")]
     [InlineData(
         """{ "developerEnvironments": { "vs": { "kind": "visualStudio" } }, "toolchains": { "msvc": { "env": { "CC": "cl" }, "developerEnvironment": "vs" } } }""",
         "toolchain 'msvc' names developer environment 'vs', which Visual Studio sets up on windows alone, and declares platforms all; declare \"platforms\": [\"windows\"] for it")]
@@ -2458,11 +2776,11 @@ public sealed class ConfigStoreTests
         var local = AdmissionSettings.RuleFor(config.Hosts.Local.Admission, config.Defaults.Admission);
         var vps = AdmissionSettings.RuleFor(config.Hosts.Ssh["vps"].Admission, config.Defaults.Admission);
 
-        Assert.Equal(new AdmissionRule(1, 80, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), 0) { Processes = null, Agents = AdmissionSettings.DefaultAgents }, local);
-        Assert.Equal(new AdmissionRule(3, 80, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(60), 9L << 29) { Processes = null, Agents = AdmissionSettings.DefaultAgents }, vps);
+        Assert.Equal(new AdmissionRule(1, 80, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), 0) { Processes = null, Agents = AdmissionSettings.DefaultAgents }, local);
+        Assert.Equal(new AdmissionRule(3, 80, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(60), 9L << 29) { Processes = null, Agents = AdmissionSettings.DefaultAgents }, vps);
         Assert.Null(AdmissionSettings.RuleFor(null, null));
         Assert.Equal(
-            new AdmissionRule(2, 76, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(60), 2L << 30) { Processes = null, Agents = AdmissionSettings.DefaultAgents },
+            new AdmissionRule(2, 76, TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(60), 2L << 30) { Processes = null, Agents = AdmissionSettings.DefaultAgents },
             AdmissionSettings.RuleFor(new AdmissionSettings(), null));
     }
 
@@ -2498,10 +2816,10 @@ public sealed class ConfigStoreTests
         var least = LoadValid("""{ "defaults": { "admission": { "maxMemoryPercent": 0.5, "settleSeconds": [5, 5], "pollSeconds": 1, "maxWaitMinutes": 0.1, "minFreeGiB": 0 } } }""");
 
         Assert.Equal(
-            new AdmissionRule(1, 100, TimeSpan.Zero, TimeSpan.FromSeconds(3600), TimeSpan.FromSeconds(3600), TimeSpan.FromMinutes(10080), 1L << 40) { Processes = null, Agents = AdmissionSettings.DefaultAgents },
+            new AdmissionRule(1, 100, TimeSpan.FromSeconds(3600), TimeSpan.FromSeconds(3600), TimeSpan.FromMinutes(10080), 1L << 40) { Processes = null, Agents = AdmissionSettings.DefaultAgents },
             AdmissionSettings.RuleFor(null, most.Defaults.Admission));
         Assert.Equal(
-            new AdmissionRule(2, 0.5, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(0.1), 0) { Processes = null, Agents = AdmissionSettings.DefaultAgents },
+            new AdmissionRule(2, 0.5, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(0.1), 0) { Processes = null, Agents = AdmissionSettings.DefaultAgents },
             AdmissionSettings.RuleFor(null, least.Defaults.Admission));
     }
 
@@ -2632,18 +2950,18 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: self-test
-                run: python3 self_test.py
+                run: [[python3, self_test.py]]
               - name: recompile
                 manual: true
                 heavy: true
                 successPattern: '^built'
-                run: cmake --build build
+                run: [[cmake, --build, build]]
               - name: profile
                 manual: true
                 heavy: true
                 runOn: [linux]
                 successPattern: '^profiled'
-                run: perf record ./app
+                run: [[perf, record, ./app]]
             """);
 
         Assert.True(action.Steps[1].Heavy);
@@ -2682,30 +3000,30 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: self-test
-                run: python3 self_test.py --app={{product}} ${buildDir}
+                run: [[python3, self_test.py, '--app={{product}}', '${buildDir}']]
               - name: recompile
                 manual: true
                 successPattern: '^built'
-                run: python3 recompile.py --app="{product}" --out={buildDir}/recompile
+                run: [[python3, recompile.py, '--app={product}', '--out={buildDir}/recompile']]
               - name: report
                 manual: true
                 needs: [recompile]
                 successPattern: '^reported'
-                run: python3 report.py
+                run: [[python3, report.py]]
               - name: deps
                 manual: true
                 successPattern: '^deps'
                 workingDirectory: '{buildDir}'
-                run: python3 deps.py
+                run: [[python3, deps.py]]
               - name: bench
                 manual: true
                 successPattern: '^benched'
-                run: '{buildDir}/bin/app --bench'
+                run: [['{buildDir}/bin/app', --bench]]
               - name: profile
                 manual: true
                 runOn: [linux]
                 successPattern: '^profiled'
-                run: perf record {buildDir}/bin/app
+                run: [[perf, record, '{buildDir}/bin/app']]
             """);
 
         Assert.Equal([false, true, false, true, true, true], action.Steps.Select(step => step.NeedsBuild));
@@ -2740,7 +3058,7 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: corpus
-                run: python3 corpus.py --app="{product}"
+                run: [[python3, corpus.py, '--app={product}']]
             """);
 
         Assert.True(Core.Legs.LegWorkload.ForRunner(new RunnerConfig { Action = "corpus" }, Core.Runners.StepSelection.Default.Apply("corpus", corpus).File).Build);
@@ -2769,16 +3087,16 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: self-test
-                run: python3 self_test.py
+                run: [[python3, self_test.py]]
               - name: recompile
                 manual: true
                 successPattern: '^built'
-                run: python3 recompile.py --app="{product}"
+                run: [[python3, recompile.py, '--app={product}']]
               - name: profile
                 manual: true
                 runOn: [linux]
                 successPattern: '^profiled'
-                run: perf record {product}
+                run: [[perf, record, '{product}']]
             """);
 
         var light = new RunnerConfig { Action = "a/a.yml" };
@@ -2857,16 +3175,16 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: version
-                run: python3 version.py
+                run: [[python3, version.py]]
               - name: measure
                 manual: true
                 successPattern: '^measured'
-                run: python3 measure.py --app="{product}"
+                run: [[python3, measure.py, '--app={product}']]
               - name: winbench
                 manual: true
                 runOn: [windows]
                 successPattern: '^benched'
-                run: python3 bench.py --out={buildDir}
+                run: [[python3, bench.py, '--out={buildDir}']]
             """);
 
         var light = new RunnerConfig { Action = "probe" };
@@ -2996,20 +3314,20 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: version
-                run: python3 version.py
+                run: [[python3, version.py]]
               - name: census
                 manual: true
                 successPattern: '^counted'
-                run: python3 census.py --cc "{compiler_C}" --cxx "{compiler_CXX}" --into {buildDir}
+                run: [[python3, census.py, --cc, '{compiler_C}', --cxx, '{compiler_CXX}', --into, '{buildDir}']]
               - name: probe
                 manual: true
                 runOn: [linux]
                 successPattern: 'Free Software'
-                run: '{compiler_CXX} --version'
+                run: [['{compiler_CXX}', --version]]
               - name: literal
                 manual: true
                 successPattern: '^said'
-                run: python3 say.py {{compiler_C}} ${compiler_CXX}
+                run: [[python3, say.py, '{{compiler_C}}', '${compiler_CXX}']]
             """);
 
         Assert.Equal([false, true, true, false], action.Steps.Select(step => step.NeedsBuild));
@@ -3029,7 +3347,7 @@ public sealed class ConfigStoreTests
         Assert.True(Run("census").Heavy);
         Assert.True(Run("probe").On("linux").Build);
         Assert.False(Run("probe").On("windows").Build);
-        Assert.Equal("step 'census' names {compiler_C} and {compiler_CXX} and {buildDir}", Assert.Single(Run("census").BuiltBy).Reason);
+        Assert.Equal("step 'census' names {compiler_C}, {compiler_CXX} and {buildDir}", Assert.Single(Run("census").BuiltBy).Reason);
 
         var phased = new RunnerConfig { Phases = [new RunnerPhase { Name = "probe", Command = ["{compiler_C}", "-dumpversion"] }] };
         var inside = new RunnerConfig { Phases = [new RunnerPhase { Name = "probe", Command = ["python3", "probe.py"], WorkingDirectory = "{compiler_CXX}" }] };
@@ -3109,21 +3427,21 @@ public sealed class ConfigStoreTests
             """
             steps:
               - name: version
-                run: python3 version.py
+                run: [[python3, version.py]]
               - name: measure
                 manual: true
                 successPattern: '^measured'
-                run: python3 measure.py --app="{product}"
+                run: [[python3, measure.py, '--app={product}']]
               - name: winbench
                 manual: true
                 runOn: [windows]
                 successPattern: '^benched'
-                run: python3 bench.py --out={buildDir}
+                run: [[python3, bench.py, '--out={buildDir}']]
               - name: linbench
                 manual: true
                 runOn: [linux]
                 successPattern: '^benched'
-                run: python3 bench.py --out={buildDir}
+                run: [[python3, bench.py, '--out={buildDir}']]
             """);
 
         var runner = new RunnerConfig { Action = "probe" };
@@ -3312,7 +3630,7 @@ public sealed class ConfigStoreTests
 
     /// <summary>
     /// exec, whose named commands no command ever ran, is refused wherever the file still says it - given empty, holding
-    /// entries, in any case - saying that each is a set-up's line now and how to run one: a file that still declares it
+    /// entries, in any case - saying that each is a set-up's command now and how to run one: a file that still declares it
     /// reads as declaring something the tool does.
     /// </summary>
     [Theory]
@@ -3324,24 +3642,32 @@ public sealed class ConfigStoreTests
         var exception = LoadInvalid(json);
 
         Assert.Contains("exec is no longer read, and no command ever ran what it named.", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("\"setUp\": { \"<name>\": { \"up\": \"<command line>\", \"down\": \"<command line>\" } }", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("\"setUp\": { \"<name>\": { \"up\": [\"<program>\", \"<argument>\"], \"down\": [\"<program>\", \"<argument>\"] } }", exception.Message, StringComparison.Ordinal);
         Assert.Contains("'dssharness up <name>' and 'dssharness down <name>'", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A set-up line written in a shape that is no line - a number, an empty line or spaces alone, a map naming nothing, a platform's
-    /// entry that is not a line or is empty, a platform named twice - is refused where the file is read, in the words a
-    /// buildOutputs entry is refused in, naming what a line is.
+    /// A set-up's commands written in a shape that is no list of commands - a number, an empty list, a map naming nothing, a
+    /// platform's entry that is no list, a platform named twice, a list mixing words and commands, a word or a command's word
+    /// that is no string, a command in a phase's shape with a key it does not take, without its command, or naming a
+    /// variable twice in any case - are refused where the file is read, naming what a command is.
     /// </summary>
     [Theory]
-    [InlineData("""{ "setUp": { "e2e": { "up": 3, "down": "x" } } }""", "A setUp command is a command line, or a mapping of platform to command line, found Number.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": "" } } }""", "A setUp command is an empty command line, which names no program.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "   ", "down": "x" } } }""", "A setUp command is an empty command line, which names no program.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": {}, "down": "x" } } }""", "A setUp command names no command line at all; a set-up that runs nothing brings nothing up and nothing down.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": { "windows": ["a"] }, "down": "x" } } }""", "A setUp command for 'windows' is not a command line.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": { "linux": "" }, "down": "x" } } }""", "A setUp command for 'linux' is an empty command line, which names no program.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": { "windows": "a", "WINDOWS": "b" }, "down": "x" } } }""", "A setUp command names platform 'WINDOWS' twice; nothing could say which command line it meant.")]
-    public void Load_RefusesASetUpLineThatIsNoLine(string json, string expected)
+    [InlineData("""{ "setUp": { "e2e": { "up": 3, "down": ["x"] } } }""", "A setUp command is a list of words, a list of commands, or a mapping of platform to either, found Number.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": [] } } }""", "A setUp command is an empty list, which names no program; a set-up that runs nothing brings nothing up and nothing down.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": {}, "down": ["x"] } } }""", "A setUp command names no platform's commands at all; a set-up that runs nothing brings nothing up and nothing down.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": { "windows": 3 }, "down": ["x"] } } }""", "A setUp command for 'windows' is a list of words or a list of commands, found Number.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": { "linux": [] }, "down": ["x"] } } }""", "A setUp command for 'linux' is an empty list, which names no program; a set-up that runs nothing brings nothing up and nothing down.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": { "windows": ["a"], "WINDOWS": ["b"] }, "down": ["x"] } } }""", "A setUp command names platform 'WINDOWS' twice; nothing could say which commands it meant.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["a", ["b"]], "down": ["x"] } } }""", "A setUp command mixes words and commands in one list: a list of strings is one command, its program and then its arguments, and a list of lists or objects runs each command in turn.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [["a"], "b"], "down": ["x"] } } }""", "A setUp command mixes words and commands in one list: a list of strings is one command, its program and then its arguments, and a list of lists or objects runs each command in turn.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "command": ["a"] }, "b"], "down": ["x"] } } }""", "A setUp command mixes words and commands in one list:")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["a", 3], "down": ["x"] } } }""", "A setUp command holds a Number in its list; a word is a string, and a command a list of words or an object.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [["a", 3]], "down": ["x"] } } }""", "A setUp command holds a command with a Number among its words; each word is a string.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "command": ["a"], "shell": true }], "down": ["x"] } } }""", "'shell'")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "workingDirectory": "a" }], "down": ["x"] } } }""", "'command'")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "command": ["a"], "env": { "A": "1", "a": "2" } }], "down": ["x"] } } }""", "'A' is written twice, once as 'a': a key is the same in any case; write it once.")]
+    public void Load_RefusesSetUpCommandsInAShapeThatIsNoList(string json, string expected)
     {
         var exception = LoadInvalid(json);
 
@@ -3353,8 +3679,8 @@ public sealed class ConfigStoreTests
     /// would bring down what nothing brought up.
     /// </summary>
     [Theory]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x" } } }""", "down")]
-    [InlineData("""{ "setUp": { "e2e": { "down": "x" } } }""", "up")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"] } } }""", "down")]
+    [InlineData("""{ "setUp": { "e2e": { "down": ["x"] } } }""", "up")]
     public void Load_RefusesASetUpWithoutBothLines(string json, string missing)
     {
         var exception = LoadInvalid(json);
@@ -3363,18 +3689,17 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// A set-up line the run could not start as written is refused when the file is read, each problem named with the
-    /// set-up, the direction and the line: a quote left open, which the splitter would drop the rest of the line after;
-    /// quotes around nothing, which name no program; a platform no machine is; and a name the command line could not
-    /// select.
+    /// A set-up's command the run could not start as written is refused when the file is read, each problem named with the
+    /// set-up, the direction and the command's words: a first word that is blank, which names no program; a working
+    /// directory given blank; a platform no machine is; and a name the command line could not select.
     /// </summary>
     [Theory]
-    [InlineData("""{ "setUp": { "e2e": { "up": "docker \"compose up", "down": "x" } } }""", "setUp 'e2e' up 'docker \"compose up' has an unbalanced double quote.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": { "linux": "a \"b" } } } }""", "setUp 'e2e' down 'a \"b' has an unbalanced double quote.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "\"\"", "down": "x" } } }""", "setUp 'e2e' up '\"\"' names no program.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": { "plan9": "x" }, "down": "x" } } }""", "setUp 'e2e' up has an entry for 'plan9'; expected one of")]
-    [InlineData("""{ "setUp": { "e 2e": { "up": "x", "down": "x" } } }""", "setUp 'e 2e' cannot be selected with up and down; use a name with no commas or spaces")]
-    public void Load_RefusesASetUpLineTheRunCouldNotStart(string json, string expected)
+    [InlineData("""{ "setUp": { "e2e": { "up": [""], "down": ["x"] } } }""", "setUp 'e2e' up [\"\"] names no program: a command's first word is its program")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": { "linux": [["a"], [" ", "b"]] } } } }""", "setUp 'e2e' down [\" \", \"b\"] names no program: a command's first word is its program")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "command": ["x"], "workingDirectory": " " }], "down": ["x"] } } }""", "setUp 'e2e' up [\"x\"] has a blank workingDirectory; leave it out to run where a set-up's commands run by default ('help setups')")]
+    [InlineData("""{ "setUp": { "e2e": { "up": { "plan9": ["x"] }, "down": ["x"] } } }""", "setUp 'e2e' up has an entry for 'plan9'; expected one of")]
+    [InlineData("""{ "setUp": { "e 2e": { "up": ["x"], "down": ["x"] } } }""", "setUp 'e 2e' cannot be selected with up and down; use a name with no commas or spaces")]
+    public void Load_RefusesASetUpCommandTheRunCouldNotStart(string json, string expected)
     {
         var exception = LoadInvalid(json);
 
@@ -3389,7 +3714,7 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": ["db"] } } }""", "predefined runner 'r' setUp names set-up 'db', which is not declared under setUp")]
     [InlineData("""{ "projects": [ { "name": "a", "type": "cmake", "test": { "all": { "setUp": ["db"] } } } ] }""", "project 'a' test.all.setUp names set-up 'db', which is not declared under setUp")]
     [InlineData("""{ "buildConfigs": { "debug": {} }, "legs": { "l": { "os": "linux", "processor": "x86_64", "config": "debug", "test": { "linux": { "setUp": ["db"] } } } } }""", "leg 'l' test.linux.setUp names set-up 'db', which is not declared under setUp")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": "y" } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": ["e2e", "E2E"] } } }""", "predefined runner 'r' setUp names set-up 'e2e' twice")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y"] } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": ["e2e", "E2E"] } } }""", "predefined runner 'r' setUp names set-up 'e2e' twice")]
     public void Load_RefusesASetUpNameNothingDeclares_OrOneNamedTwice(string json, string expected)
     {
         var exception = LoadInvalid(json);
@@ -3398,16 +3723,21 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// A set-up a runner or a test invocation names is matched ignoring case, as every declared name is, and its lines
-    /// are read in the shape they were written: one line for every platform, or a map.
+    /// A set-up a runner or a test invocation names is matched ignoring case, as every declared name is, and its commands
+    /// are read in the shape they were written - one command's words, or a list of commands, each its words or a phase's
+    /// shape, for every platform or in a map - and written back in that shape.
     /// </summary>
     [Fact]
-    public void Load_AcceptsSetUpsNamedInAnyCase_TheirLinesInEitherShape()
+    public void Load_AcceptsSetUpsNamedInAnyCase_TheirCommandsInEveryShape()
     {
         var config = LoadValid("""
             {
               "setUp": {
-                "E2E": { "up": "docker compose up -d", "down": { "windows": "scripts/down.cmd", "all": "./scripts/down.sh" } }
+                "E2E": {
+                  "up": ["docker", "compose", "up", "-d"],
+                  "down": { "windows": ["scripts/down.cmd"], "all": [["./scripts/stop.sh"], { "command": ["./scripts/wait.sh"] }, { "command": ["./scripts/down.sh", "{profile}"], "workingDirectory": "e2e", "env": { "PROFILE": "{profile}" } }] },
+                  "inputs": { "profile": { "default": "ci" } }
+                }
               },
               "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": ["e2e"] } },
               "projects": [ { "name": "a", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "tests passed", "setUp": ["E2e"] } } } ]
@@ -3416,11 +3746,21 @@ public sealed class ConfigStoreTests
 
         var setUp = config.SetUp["e2e"];
 
-        Assert.Equal("docker compose up -d", setUp.Up.Plain);
-        Assert.Equal("docker compose up -d", setUp.Up.For("macos"));
+        Assert.Equal(SetUpSequence.Of("docker", "compose", "up", "-d"), setUp.Up.Plain);
+        Assert.True(setUp.Up.Plain!.Words);
+        Assert.Equal(setUp.Up.Plain, setUp.Up.For("macos"));
         Assert.Null(setUp.Down.Plain);
-        Assert.Equal("scripts/down.cmd", setUp.Down.For("windows"));
-        Assert.Equal("./scripts/down.sh", setUp.Down.For("linux"));
+        Assert.Equal(SetUpSequence.Of("scripts/down.cmd"), setUp.Down.For("windows"));
+
+        var linux = setUp.Down.For("linux")!;
+
+        Assert.False(linux.Words);
+        Assert.Equal([["./scripts/stop.sh"], ["./scripts/wait.sh"], ["./scripts/down.sh", "{profile}"]], linux.Commands.Select(command => command.Command.ToArray()));
+        Assert.Equal(("e2e", "{profile}"), (linux.Commands[2].WorkingDirectory, linux.Commands[2].Env["profile"]));
+        Assert.Equal("""["docker","compose","up","-d"]""", JsonSerializer.Serialize(setUp.Up, JsonConfigOptions.OnOneLine));
+        Assert.Equal(
+            """{"windows":["scripts/down.cmd"],"all":[["./scripts/stop.sh"],{"command":["./scripts/wait.sh"]},{"command":["./scripts/down.sh","{profile}"],"workingDirectory":"e2e","env":{"PROFILE":"{profile}"}}]}""",
+            JsonSerializer.Serialize(setUp.Down, JsonConfigOptions.OnOneLine));
         Assert.Equal<SetUpUse>(["e2e"], config.PredefinedRunners["r"].SetUp!);
     }
 
@@ -3430,17 +3770,111 @@ public sealed class ConfigStoreTests
     /// is read, never by the run that would bring the set-up up.
     /// </summary>
     [Theory]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x {profile}", "down": "y" } } }""", "setUp 'e2e' up 'x {profile}' names '{profile}', which nothing fills in: it can hold no name in braces, and a brace it means is written twice.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": "y {profile}", "inputs": { "port": { "default": "1" } } } } }""", "setUp 'e2e' down 'y {profile}' names '{profile}', which nothing fills in: it can hold only {port}.")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": "y", "inputs": { "1st": { "default": "1" } } } } }""", "setUp 'e2e' input '1st' cannot be named in braces: a name starts with a letter or '_'")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": "y" } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": [ { "name": "e2e", "with": { "nope": "1" } } ] } } }""", "predefined runner 'r' setUp gives 'nope' a value, and set-up 'e2e' declares no such input: it declares none")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x {region}", "down": "y", "inputs": { "region": { "description": "where it runs" } } } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": ["e2e"] } } }""", "predefined runner 'r' setUp gives input 'region' of set-up 'e2e' no value, and it has no default (where it runs)")]
-    [InlineData("""{ "setUp": { "e2e": { "up": "x", "down": "y" } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": [ { "name": "e2e", "using": { } } ] } } }""", "using")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x", "{profile}"], "down": ["y"] } } }""", "setUp 'e2e' up [\"x\", \"{profile}\"] names '{profile}', which nothing fills in: it can hold no name in braces, and a brace it means is written twice.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y", "{profile}"], "inputs": { "port": { "default": "1" } } } } }""", "setUp 'e2e' down [\"y\", \"{profile}\"] names '{profile}', which nothing fills in: it can hold only {port}.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "command": ["x"], "workingDirectory": "{where}" }], "down": ["y"] } } }""", "setUp 'e2e' up [\"x\"] names '{where}', which nothing fills in: it can hold no name in braces, and a brace it means is written twice.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": [{ "command": ["x"], "env": { "A": "{value}" } }], "down": ["y"] } } }""", "setUp 'e2e' up [\"x\"] names '{value}', which nothing fills in: it can hold no name in braces, and a brace it means is written twice.")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y"], "inputs": { "1st": { "default": "1" } } } } }""", "setUp 'e2e' input '1st' cannot be named in braces: a name starts with a letter or '_'")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y"] } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": [ { "name": "e2e", "with": { "nope": "1" } } ] } } }""", "predefined runner 'r' setUp gives 'nope' a value, and set-up 'e2e' declares no such input: it declares none")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x", "{region}"], "down": ["y"], "inputs": { "region": { "description": "where it runs" } } } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": ["e2e"] } } }""", "predefined runner 'r' setUp gives input 'region' of set-up 'e2e' no value, and it has no default (where it runs)")]
+    [InlineData("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y"] } }, "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": [ { "name": "e2e", "using": { } } ] } } }""", "using")]
     public void Load_RefusesSetUpInputsALineOrAUseCouldNotHave(string json, string expected)
     {
         var exception = LoadInvalid(json);
 
         Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A set-up's command written as one string, the form read up to 0.7.2 - for every platform or as a platform's entry -
+    /// is refused before the file is read, naming the set-up, the way it runs and the list of words the string was read
+    /// as, so the list written in its place runs exactly what the string did; one no split can read - a quote left open,
+    /// nothing but quotes - is told the list's general form. Every string the file holds is said, one after another.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        """{ "setUp": { "e2e": { "up": "docker compose -f \"my file.yml\" up", "down": ["x"] } } }""",
+        "setUp 'e2e' up is one string, 'docker compose -f \"my file.yml\" up', which is no longer read: a command is a list of words, its program "
+            + "and then its arguments, handed to it with no shell between - write it as [\"docker\", \"compose\", \"-f\", \"my file.yml\", \"up\"], "
+            + "the words it was read as; a list of such lists runs each in turn.")]
+    [InlineData(
+        """{ "setUp": { "e2e": { "up": ["x"], "down": { "windows": ["a"], "linux": "./down.sh $HOME" } } } }""",
+        "setUp 'e2e' down for 'linux' is one string, './down.sh $HOME', which is no longer read: a command is a list of words, its program "
+            + "and then its arguments, handed to it with no shell between - write it as [\"./down.sh\", \"$HOME\"], the words it was read as; a list "
+            + "of such lists runs each in turn.")]
+    [InlineData(
+        """{ "setUp": { "e2e": { "up": "docker \"compose up", "down": ["x"] } } }""",
+        "setUp 'e2e' up is one string, 'docker \"compose up', which is no longer read: a command is a list of words, its program and then its "
+            + "arguments, handed to it with no shell between - write it as [\"<program>\", \"<argument>\", ...], one string for each word; a list of "
+            + "such lists runs each in turn.")]
+    [InlineData(
+        """{ "setUp": { "e2e": { "up": "\"\"", "down": "y z" } } }""",
+        "setUp 'e2e' up is one string, '\"\"', which is no longer read: a command is a list of words, its program and then its arguments, handed to it "
+            + "with no shell between - write it as [\"<program>\", \"<argument>\", ...], one string for each word; a list of such lists runs each in turn.\n"
+            + "setUp 'e2e' down is one string, 'y z', which is no longer read: a command is a list of words, its program and then its arguments, handed "
+            + "to it with no shell between - write it as [\"y\", \"z\"], the words it was read as; a list of such lists runs each in turn.")]
+    public void Load_RefusesASetUpCommandWrittenAsOneString_NamingTheListItWasReadAs(string json, string expected)
+    {
+        var exception = LoadInvalid(json);
+
+        // One on the line that says the file was not read; several each on a line of its own.
+        var problems = expected.Split('\n');
+        var said = problems is [var alone] ? $": {alone}" : $", for it has 2 problem(s):{string.Concat(problems.Select(problem => $"{Environment.NewLine}  - {problem}"))}";
+
+        Assert.EndsWith($"' could not be read{said}", exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The reader of a set-up's commands refuses one string as the scan before it does, naming the list it was read as, so
+    /// nothing that reads a set-up without the scan - a document read alone - loads one.
+    /// </summary>
+    [Theory]
+    [InlineData("\"docker up\"", "A setUp command is one string, 'docker up', which is no longer read: a command is a list of words, its program and then its arguments, handed to it with no shell between - write it as [\"docker\", \"up\"], the words it was read as; a list of such lists runs each in turn.")]
+    [InlineData("""{ "all": "a" }""", "A setUp command for 'all' is one string, 'a', which is no longer read: a command is a list of words, its program and then its arguments, handed to it with no shell between - write it as [\"a\"], the words it was read as; a list of such lists runs each in turn.")]
+    public void TheReaderOfSetUpCommands_RefusesOneString_AsTheScanDoes(string json, string expected)
+    {
+        var refused = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<SetUpLine>(json, JsonConfigOptions.Default));
+
+        Assert.Equal(expected, refused.Message);
+    }
+
+    /// <summary>
+    /// A set-up's models say nothing of their own: a command's words are shown by the one form of a command shown
+    /// (CommandList.Said), and a command written as one string is refused by the one refusal of that form
+    /// (CommandLineText.Retired), which the scan and the reader both call - neither SetUpLine nor SetUpCommand declares a
+    /// static wording beside them, which would be a second place for either rule. Red where one is put back (SetUpLine,
+    /// SetUpCommand).
+    /// </summary>
+    [Fact]
+    public void ASetUpsModels_DeclareNoWordingOfTheirOwn_TheOwnersSayIt()
+    {
+        foreach (var model in new[] { typeof(SetUpLine), typeof(SetUpCommand) })
+        {
+            Assert.Equal(
+                (model.Name, string.Empty),
+                (model.Name, string.Join(", ", model.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                    .Where(method => method.ReturnType == typeof(string))
+                    .Select(method => method.Name))));
+        }
+
+        Assert.Equal("[\"docker\", \"compose up\"]", SetUpCommand.Of("docker", "compose up").ToString());
+    }
+
+    /// <summary>
+    /// A test invocation's runner is one word, its program, which no shell splits: one holding a space is refused naming the
+    /// key, where its arguments go and how a program whose path holds a space is named.
+    /// </summary>
+    [Fact]
+    public void Load_RefusesATestRunnerOfMoreThanOneWord()
+    {
+        var exception = LoadInvalid("""{ "projects": [ { "name": "a", "type": "cmake", "test": { "all": { "runner": "ctest --output-on-failure", "successPattern": "x" } } } ] }""");
+
+        Assert.Contains(
+            "project 'a' test.all.runner 'ctest --output-on-failure' is more than one word, and names one program, by its name or its path: its arguments go "
+            + "under project 'a' test.all.args, each one string, and a program whose path holds a space is named by its name, found on the PATH or in "
+            + "toolSearchDirectories",
+            exception.Message,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -3450,14 +3884,14 @@ public sealed class ConfigStoreTests
     [Fact]
     public void Load_ReadsWhoSharesASetUp_AndRefusesAnythingElse()
     {
-        var exception = LoadInvalid("""{ "setUp": { "e2e": { "up": "x", "down": "y", "shared": "everywhere" } } }""");
+        var exception = LoadInvalid("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y"], "shared": "everywhere" } } }""");
 
         Assert.Contains(
             "setUp 'e2e' shared must be 'tree' (the legs working in one tree of a machine share it) or 'machine' (every leg of the repository on the machine shares it), found 'everywhere'",
             exception.Message,
             StringComparison.Ordinal);
 
-        var config = LoadValid("""{ "setUp": { "e2e": { "up": "x", "down": "y", "shared": "machine" }, "db": { "up": "x", "down": "y" } } }""");
+        var config = LoadValid("""{ "setUp": { "e2e": { "up": ["x"], "down": ["y"], "shared": "machine" }, "db": { "up": ["x"], "down": ["y"] } } }""");
 
         Assert.True(config.SetUp["e2e"].MachineWide);
         Assert.False(config.SetUp["db"].MachineWide);
@@ -3472,7 +3906,7 @@ public sealed class ConfigStoreTests
     {
         var config = LoadValid("""
             {
-              "setUp": { "e2e": { "up": "x {profile} {{literal}}", "down": "y", "inputs": { "profile": { "default": "dev", "description": "which services" } } } },
+              "setUp": { "e2e": { "up": ["x", "{profile}", "{{literal}}"], "down": ["y"], "inputs": { "profile": { "default": "dev", "description": "which services" } } } },
               "predefinedRunners": { "r": { "phases": [ { "name": "p", "command": ["x"] } ], "setUp": [ { "name": "E2E", "with": { "PROFILE": "ci" } } ] } }
             }
             """);
@@ -3546,9 +3980,9 @@ public sealed class ConfigStoreTests
         var exception = Assert.Throws<ConfigException>(() => CreateStore().Load(path));
 
         Assert.Equal(
-            $"'{path}' could not be read: "
-                + "agentProviders is no longer read: a provider and its models are declared under providers, and a step names none of it - a model's code is listed by one provider, which it names "
-                + "agentTiers is no longer read: which models a tier runs on, in the order they are tried, is declared under tierConfig",
+            $"'{path}' could not be read, for it has 2 problem(s):"
+                + $"{Environment.NewLine}  - agentProviders is no longer read: a provider and its models are declared under providers, and a step names none of it - a model's code is listed by one provider, which it names"
+                + $"{Environment.NewLine}  - agentTiers is no longer read: which models a tier runs on, in the order they are tried, is declared under tierConfig",
             exception.Message);
     }
 
@@ -3565,10 +3999,10 @@ public sealed class ConfigStoreTests
         var exception = Assert.Throws<ConfigException>(() => CreateStore().Load(path));
 
         Assert.Equal(
-            $"'{path}' could not be read: "
-                + "agentClients 'claude-api': 'contextTokens' is no key of a client: what a model's context holds is its own entry's contextTokens, under its provider "
-                + "agentClients 'claude-api': 'maxOutputTokens' is no key of a client: the most a model's reply holds is its own entry's maxOutputTokens, under its provider "
-                + "agentClients 'glm': 'maxOutputTokens' is no key of a client: the most a model's reply holds is its own entry's maxOutputTokens, under its provider",
+            $"'{path}' could not be read, for it has 3 problem(s):"
+                + $"{Environment.NewLine}  - agentClients 'claude-api': 'contextTokens' is no key of a client: what a model's context holds is its own entry's contextTokens, under its provider"
+                + $"{Environment.NewLine}  - agentClients 'claude-api': 'maxOutputTokens' is no key of a client: the most a model's reply holds is its own entry's maxOutputTokens, under its provider"
+                + $"{Environment.NewLine}  - agentClients 'glm': 'maxOutputTokens' is no key of a client: the most a model's reply holds is its own entry's maxOutputTokens, under its provider",
             exception.Message);
     }
 
@@ -3664,8 +4098,8 @@ public sealed class ConfigStoreTests
         var exception = Assert.Throws<ConfigException>(() => CreateStore().Load(path));
 
         Assert.Equal(
-            $"'{path}' could not be read: providers[0] 'zai' api 'api.z.ai' is no absolute https address; an address is the company's own or a gateway's, and http only for localhost "
-                + "agentPolicy.restrictions[0] 'Fly(a*b)' is no rule this tool reads: the verbs are Write, Read and Web",
+            $"'{path}' could not be read, for it has 2 problem(s):{Environment.NewLine}  - providers[0] 'zai' api 'api.z.ai' is no absolute https address; an address is the company's own or a gateway's, and http only for localhost"
+                + $"{Environment.NewLine}  - agentPolicy.restrictions[0] 'Fly(a*b)' is no rule this tool reads: the verbs are Write, Read and Web",
             exception.Message);
     }
 
@@ -3786,7 +4220,7 @@ public sealed class ConfigStoreTests
     {
         var exception = LoadInvalid(json);
 
-        Assert.Contains("Duplicate property", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("is written twice; write it once", exception.Message, StringComparison.Ordinal);
         Assert.Contains(key, exception.Message, StringComparison.Ordinal);
     }
 
@@ -3871,7 +4305,7 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "agentWebSearch": { "sources": { "stackoverflow": { "perDay": -1 } } } }""", "agentWebSearch.sources.stackoverflow (json-api): 'perDay' is a whole number from 1 to 2,147,483,647, and is -1")]
     [InlineData("""{ "agentWebSearch": { "defaults": ["nowhere"] } }""", "agentWebSearch.defaults names 'nowhere', which is no source or tag of agentWebSearch; sources: stackoverflow, github-repos, github-issues, nuget, npm, pub-dev, learn, mdn, wikipedia, hackernews, readthedocs; tags: qa, code, packages, dotnet, js, dart, docs, docs-web, reference, blogs, docs-rtd")]
     [InlineData("""{ "agentWebSearch": { "maxPerStep": 0 } }""", "agentWebSearch.maxPerStep is 0; it is the most requests of sources one step makes, a later page of a source's results among them, from 1 to 1,000")]
-    [InlineData("""{ "agentWebSearch": { "engines": {} } }""", "The JSON property 'engines' could not be mapped to any .NET member contained in type 'DssHarness.Core.Configuration.AgentWebSearchConfig'. (line 1)")]
+    [InlineData("""{ "agentWebSearch": { "engines": {} } }""", "'engines' is a key nothing reads there; the keys read are 'sources', 'defaults', 'maxPerStep' (at $.agentWebSearch.engines, line 1)")]
     public void AWebSearchThatCannotBeUsed_IsRefusedAsTheFile(string json, string expected)
         => Assert.EndsWith($"config.json' could not be read: {expected}", LoadInvalid(json).Message, StringComparison.Ordinal);
 
@@ -3973,6 +4407,50 @@ public sealed class ConfigStoreTests
 
         // A pattern a backtracking matcher takes exponential time over is one the linear matcher reads like any other.
         Assert.Equal(@"^unit (?<leg>(a|aa)+)$", LoadValid("""{ "ci": { "legJobPattern": "^unit (?<leg>(a|aa)+)$" } }""").Ci.LegJobPattern);
+    }
+
+    /// <summary>
+    /// A value of the wrong form, a key nothing reads, a key left out, a null and a key written twice are said in the file's
+    /// own words - what stands there and what is wanted, by the key's path and line - and never by a .NET type's name. Red
+    /// where the serializer's own message is said.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "tools": { "node": {} } }""", "an object stands where this is wanted: a list, each item an object of the keys 'name', 'probe', ", "(at $.tools, line 1)")]
+    [InlineData("{\n  \"tools\": [\"node\"] }", "a text stands where this is wanted: an object of the keys 'name', 'probe', ", "(at $.tools[0], line 2)")]
+    [InlineData("""{ "defaults": { "stallSeconds": "ten" } }""", "a text stands where this is wanted: a whole number ", "(at $.defaults.stallSeconds, line 1)")]
+    [InlineData("""{ "defaults": { "stallSeconds": 1.5 } }""", "a number stands where this is wanted: a whole number from -2147483648 to 2147483647 ", "(at $.defaults.stallSeconds, line 1)")]
+    [InlineData("""{ "tools": [{ "name": 5 }] }""", "a number stands where this is wanted: a text ", "(at $.tools[0].name, line 1)")]
+    [InlineData("""{ "balanceKeyUsage": "yes" }""", "a text stands where this is wanted: true or false ", "(at $.balanceKeyUsage, line 1)")]
+    [InlineData("""{ "legs": [] }""", "a list stands where this is wanted: an object of names, each with an object of the keys ", "(at $.legs, line 1)")]
+    [InlineData("""{ "tools": [{ "naem": "node" }] }""", "'naem' is a key nothing reads there; the keys read are 'name', 'probe', ", "(at $.tools[0].naem, line 1)")]
+    [InlineData("""{ "tools": [{ "minVersion": "1.0.0" }] }""", "what must be given is missing: 'name' ", "(at $.tools[0], line 1)")]
+    [InlineData("""{ "tools": [{ "name": null }] }""", "'name' is null; give it a value or remove it ", "(at $.tools[0].name, line 1)")]
+    [InlineData("""{ "tools": [{ "name": "node", "name": "npm" }] }""", "'name' is written twice; write it once ", "(at $.tools[0].name, line 1)")]
+    public void AMistakeOfForm_IsSaidInTheFilesOwnWords(string json, string said, string where)
+    {
+        var message = LoadInvalid(json).Message;
+
+        Assert.Contains($"config.json' could not be read: {said}", message, StringComparison.Ordinal);
+        Assert.EndsWith(where, message, StringComparison.Ordinal);
+        Assert.DoesNotContain("System.", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("DssHarness.", message, StringComparison.Ordinal);
+        Assert.DoesNotContain(".NET", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Several problems of the agent sections, or several misplaced keys, stand each on a line of its own, for none need end
+    /// as a sentence; one alone stays on the line that says the file could not be read. Red where they are run together.
+    /// </summary>
+    [Fact]
+    public void SeveralProblems_StandEachOnItsLine()
+    {
+        var one = LoadInvalid("""{ "agentClients": { "nobody": {} } }""").Message;
+        var two = LoadInvalid("""{ "agentClients": { "nobody": {}, "noone": {} } }""").Message.Split(Environment.NewLine);
+
+        Assert.Contains("config.json' could not be read: agentClients 'nobody' is not a client this tool builds in: ", one, StringComparison.Ordinal);
+        Assert.DoesNotContain(Environment.NewLine, one, StringComparison.Ordinal);
+        Assert.EndsWith("config.json' could not be read, for it has 2 problem(s):", two[0], StringComparison.Ordinal);
+        Assert.Equal(["  - agentClients 'nobody' is", "  - agentClients 'noone' is"], two[1..].Select(line => line.Split(" not a client")[0]));
     }
 
     /// <summary>

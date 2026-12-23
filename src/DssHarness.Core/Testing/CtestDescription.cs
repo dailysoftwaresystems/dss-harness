@@ -149,7 +149,7 @@ internal sealed class CtestDescription(IProcessRunner processes, IFileSystem fil
                 ? CtestAsked.Said(CtestEntries.For(tests, question.Program, question.RedCases, start, StringComparer.FromComparison(_platform.PathComparison)))
                 : CtestAsked.Refused(read.Why!);
         }
-        catch (Exception ex) when (ex is HarnessException or ProgramStartException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
             return CtestAsked.Refused(ex.Message.TrimEnd('.'));
         }

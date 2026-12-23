@@ -65,14 +65,12 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.XUnit];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("a .NET runner reads a name as a filter expression - a test's name that holds it, its case folded - which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A class listed by a name its source gives it (<see cref="DotnetClasses.MayHold"/>).</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => DotnetClasses.MayHold(listing, ask);
 
     /// <inheritdoc/>
     public string Reports => "*.trx";
@@ -87,10 +85,6 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument) => DotnetOptions.Is(argument, OwnOptions) || DotnetOptions.Is(argument, PlatformOptions);
-
-    /// <inheritdoc/>
-    /// <remarks>None: xUnit's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
-    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -287,7 +281,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
         IEnumerable<string> ids = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).SelectMany(id => new[] { ById, id });
         IReadOnlyList<string> report = listing.About is [var option] ? [option, Path.Combine(run.Results, ReportName)] : [];
 
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(own.Concat(ids).Concat(report).Select(line => line + "\n")));
+        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(own.Concat(ids).Concat(report).Select(line => line + "\n")), CancellationToken.None);
 
         return [run with { Command = run.Command with { Arguments = [.. before, File, run.Given] } }];
     }
@@ -306,10 +300,13 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     /// <summary>Whether it reads the platform's command line, as an option only it adds there says.</summary>
     private static bool OnPlatform(SplitTests tests) => OwnProgram.Given(tests, argument => DotnetOptions.Is(argument, PlatformOptions));
 
-    /// <summary>What starts the executable before its own arguments - the assembly, where it is started through <c>dotnet</c> - and those.</summary>
+    /// <summary>
+    /// What starts the executable before its own arguments - the assembly, where it is started through <c>dotnet</c>, by the
+    /// one reading of a program's name (<see cref="Processes.ProgramTable.IsNamed"/>) - and those.
+    /// </summary>
     private static (IReadOnlyList<string> Before, IReadOnlyList<string> Own) Parts(TestCommand command)
     {
-        var assembly = string.Equals(Path.GetFileNameWithoutExtension(command.Program), DotnetAdapter.ProgramName, StringComparison.OrdinalIgnoreCase)
+        var assembly = Processes.ProgramTable.IsNamed(command.Program, DotnetAdapter.ProgramName)
             ? command.Arguments.TakeWhile(argument => !argument.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).Count() + 1
             : 0;
 

@@ -26,7 +26,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// How many of the <paramref name="Units"/> a work item's changes chose, which alone were dealt
 /// (<see cref="Affected.AffectedTests.Units"/>); <see langword="null"/> where every unit was.
 /// </param>
-public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<LegShard> Ran, string Listing, string? OneAtATime = null, LegWhole? Whole = null, int? Chosen = null)
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - <paramref name="Asked"/>, <paramref name="Units"/>, <paramref name="Ran"/> and <paramref name="Listing"/> must be there, as every writer of one writes each; each other member is left out where it is null, and read so.</remarks>
+public sealed record LegShards([property: JsonRequired] int Asked, int? Shard, [property: JsonRequired] int Units, [property: JsonRequired] IReadOnlyList<LegShard> Ran, [property: JsonRequired] string Listing, string? OneAtATime = null, LegWhole? Whole = null, int? Chosen = null)
 {
     /// <summary>
     /// The split as the leg's line says it: how many shards of how many units - of how many a work item's changes chose,
@@ -78,10 +79,11 @@ public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<L
 /// <param name="Added">Every test the shards reported that it did not, so too.</param>
 /// <param name="Phase">Its phase, where it did not pass; <see langword="null"/> where it did, or was not started.</param>
 /// <param name="LogBroughtBack">That phase's log, brought back to this machine from the one that ran the leg, where another did.</param>
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - <paramref name="Tests"/>, <paramref name="Seconds"/> and <paramref name="Verdict"/> must be there, as every writer of one writes each; each other member is left out where it is null, and read so.</remarks>
 public sealed record LegWhole(
-    int Tests,
-    double Seconds,
-    string Verdict,
+    [property: JsonRequired] int Tests,
+    [property: JsonRequired] double Seconds,
+    [property: JsonRequired] string Verdict,
     string? Detail = null,
     IReadOnlyList<string>? Missed = null,
     IReadOnlyList<string>? Added = null,
@@ -119,7 +121,8 @@ public sealed record LegWhole(
 /// <summary>A test a shard reported that it was not dealt.</summary>
 /// <param name="Name">The test, as its report or, where it was listed, its listing names it.</param>
 /// <param name="Shard">The shard it was dealt to; <see langword="null"/> where it was dealt to none - never listed, or not chosen.</param>
-public sealed record UndealtTest(string Name, string? Shard = null)
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - <paramref name="Name"/> must be there, as every writer of one writes it; <paramref name="Shard"/> is left out where it is null, and read so.</remarks>
+public sealed record UndealtTest([property: JsonRequired] string Name, string? Shard = null)
 {
     /// <summary>
     /// Whether it is of a unit the leg's runner listed and a work item's changes did not choose (<see cref="ShardedLeg.Chosen"/>),
@@ -147,13 +150,14 @@ public sealed record UndealtTest(string Name, string? Shard = null)
 /// </param>
 /// <param name="LogBroughtBack">That phase's log, brought back to this machine from the one that ran the leg, where another did.</param>
 /// <param name="Undealt">Every test it reported and was not dealt, by name, in order: it ran more than it was given.</param>
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - <paramref name="Index"/>, <paramref name="Count"/>, <paramref name="Units"/>, <paramref name="Seconds"/> and <paramref name="Verdict"/> must be there, as every writer of one writes each; each other member is left out where it is null, and read so.</remarks>
 public sealed record LegShard(
-    int Index,
-    int Count,
-    int Units,
+    [property: JsonRequired] int Index,
+    [property: JsonRequired] int Count,
+    [property: JsonRequired] int Units,
     int? Tests,
-    double Seconds,
-    string Verdict,
+    [property: JsonRequired] double Seconds,
+    [property: JsonRequired] string Verdict,
     string? Detail = null,
     IReadOnlyList<string>? Unreported = null,
     string? Phase = null,

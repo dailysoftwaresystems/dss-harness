@@ -177,6 +177,12 @@ promoted. A run a person starts publishes its release branch as it stands, with 
 against it there: start one for a commit Deploy promoted, as when finishing a publish that
 stopped.
 
+## Release notes
+
+- Deprecated: an action step's `run` written as one plain line (one command, no quote and no shell
+  character) is read as its words split by white space, and warns on every read; it goes in a coming
+  release. Write it as a list of commands, each a list of words - the official form.
+
 ## Refusals worth knowing
 
 The pipelines fail loudly rather than reporting a green run that shipped nothing, or a
@@ -247,12 +253,14 @@ Every release stands on this check: neither Deploy nor Package Pipeline runs a s
 | Workflow | Fires on | Does |
 |---|---|---|
 | `pipeline-pr.yml` | pull request, push to `main` | Runs `test.yml`; packs, installs and runs the tool; uploads the package, kept for the repository's artifact retention period; posts the `Pipeline / ci-check result` status |
-| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the suite split into shards of whole test classes on the runners too slow to run it in one job, dealt once for the run by its `deal` job before any shard starts - each class to the lightest shard by the seconds it took when that runner last ran it, a class the runner never timed by the tests it holds at the seconds a timed test took on average, and by counts alone where it timed none - so every class of a runner runs in exactly one of its shards, a class the deal would leave out or deal twice fails the run, and a failed shard run again runs the classes it was dealt; the `times` job after the shards keeps each runner's times, one file a runner, in the Actions cache for the next run's deal |
+| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the suite split into shards of whole test classes on the runners too slow to run it in one job, dealt once for the run by its `deal` job before any shard starts - each class to the lightest shard by the seconds it took when that runner last ran it, or, where the cache holds no run's times, as `.github/test-times` gives them, a class timed in neither by the tests it holds at the seconds a timed test took on average, and by counts alone where it has no times at all - so every class of a runner runs in exactly one of its shards, a class the deal would leave out or deal twice fails the run, and a failed shard run again runs the classes it was dealt; the `times` job after the shards keeps each runner's times, one file a runner, in the Actions cache for the next run's deal, and hands the same files on as the run's `test-times` artifact: `gh run download <run> --name test-times --dir .github/test-times`, committed, makes the repository's own again |
 | `deploy.yml` | manual | Checks, bumps the version, promotes with the deploy app's token, starts `pipeline-pkg.yml`; runs no suite |
 | `pipeline-pkg.yml` | dispatched by `deploy.yml`, or manual | Checks, builds, packs, verifies and tags; publishes stable to nuget.org; releases on GitHub, as a prerelease for beta; resumes a run that stopped part way |
 | `cleanup-cache.yml` | pull request closed | Evicts that pull request's caches |
 
 Both pipelines verify a package through one composite action,
 `.github/actions/verify-tool-package`, so a pull request and a release check a package
-in exactly the same way. Packages are written to `build/package`, inside the `build/`
+in exactly the same way: installed from that package alone, the tool must report the version it was
+packed as, list the exit codes (`help exit-codes`) and list the C# language (`help graph-languages`),
+whose assembly (`DssHarness.CSharp`) sits beside the core's. Packages are written to `build/package`, inside the `build/`
 directory every build writes to and git ignores.

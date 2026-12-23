@@ -55,7 +55,7 @@ public sealed partial class LegRunServiceTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var sync = SyncKit.ServiceDouble();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
 
         await using var held = await runLock.AcquireAsync(
             new HarnessLayout(temp.Path, temp.Path),
@@ -89,7 +89,7 @@ public sealed partial class LegRunServiceTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var sync = SyncKit.ServiceDouble();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
         var config = TwoLegs(harness);
         var variant = VariantKey.For(config, config.Legs["arm"], "linux");
         var copy = LegCopies.PathOf(HostTree, variant);
@@ -152,7 +152,7 @@ public sealed partial class LegRunServiceTests
         var hosts = new ScriptedHostCommands((_, command) =>
         {
             var arguments = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!.Arguments;
-            var leg = arguments.Any(argument => argument.Text == "arm-release") ? "arm-release" : "arm";
+            var leg = HostRunRequested.LegOf([.. arguments.Select(argument => argument.Text)]);
 
             ScriptedHostCommands.Answer(command, $$"""{"legs": [{"leg": "{{leg}}", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
 
@@ -218,7 +218,7 @@ public sealed partial class LegRunServiceTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var sync = SyncKit.ServiceDouble();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
 
         await using var held = await runLock.AcquireAsync(
             new HarnessLayout(temp.Path, temp.Path),
@@ -249,6 +249,66 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A leg's locks - the host's copy its legs keep their copies in, and the lock a leg builds under - held by a run on another
+    /// machine, which this process cannot ask after, refuse those legs naming the way out the asking command has, carried
+    /// with each lock it takes (<see cref="LegRunRequest.ForceLock"/>, <see cref="RunLock.TryAcquireAsync(HarnessLayout, LockRequest, LockForcing, CancellationToken)"/>): <c>--force-lock</c>
+    /// to a build, which has the option, never the lock file to remove; and that file to a flow's leg step or an agent's
+    /// <c>build_leg</c>, whose leg runs ask with nothing offered, never an option they lack. The host's tree is the one its
+    /// copy is synced into, or the copy the legs keep theirs in where they each have one.
+    /// </summary>
+    /// <param name="copyOnHosts">Whether the legs keep a copy of their own on their host.</param>
+    /// <param name="offered">Whether the asking command has <c>--force-lock</c>, as a build does and a flow's leg step does not.</param>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task ALegsLocksHeldByAnotherMachinesRun_RefuseItsLegs_NamingTheWayOutTheAskingCommandHas(bool copyOnHosts, bool offered)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var sync = SyncKit.ServiceDouble();
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
+        var elsewhere = Substitute.For<IProcessIdentity>();
+
+        elsewhere.CurrentMachine.Returns("another-machine");
+        elsewhere.CurrentSystem.Returns("another-machine");
+        elsewhere.CurrentId.Returns(7);
+        elsewhere.Current.Returns("seven");
+
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var other = new RunLock(harness.FileSystem, harness.Output, elsewhere, harness.HostCopyRecord);
+        await using var hostCopy = await other.AcquireAsync(
+            layout,
+            new LockRequest { Host = HostId.Ssh(HostName).ToString(), Tree = HostTree, Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = SyncService.CommandName },
+            TestContext.Current.CancellationToken);
+        LockRequest Built(RunId runId, string command) => new() { Host = HostId.Local.ToString(), Tree = temp.Path, Scope = LockScope.TreeExclusive, RunId = runId, Command = command };
+        await using var tree = await other.AcquireAsync(layout, Built(RunId.New(), "build"), TestContext.Current.CancellationToken);
+
+        var verdicts = await RunAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, offered ? LockForcing.Offered : LockForcing.Unoffered, Json: true)
+            {
+                Workload = LegWorkload.Copy with { CopyOnHosts = copyOnHosts },
+                Lock = (_, runId, command) => Built(runId, command),
+            },
+            runLock,
+            sync,
+            transports: SyncKit.CopiesSyncedBy(sync));
+        var removal = "may be removed: removing it forgets every hold it records, so remove it only once no run of either system is using it)";
+
+        foreach (var leg in new[] { "arm", "native" })
+        {
+            Assert.Equal("refused-locked", verdicts[leg].Verdict);
+            Assert.Equal(offered, verdicts[leg].Detail!.Contains("; --force-lock takes it)", StringComparison.Ordinal));
+            Assert.Equal(!offered, verdicts[leg].Detail!.Contains(removal, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
     /// The host's copy legs keep their own copies in, not there yet while another run holds it, is taken with
     /// --force-lock, as any lock of a tree is, and synced.
     /// </summary>
@@ -258,7 +318,7 @@ public sealed partial class LegRunServiceTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var sync = SyncKit.ServiceDouble();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
 
         await using var held = await runLock.AcquireAsync(
             new HarnessLayout(temp.Path, temp.Path),
@@ -283,7 +343,7 @@ public sealed partial class LegRunServiceTests
             harness,
             TwoLegs(harness),
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, ["arm"], Json: true, ForceLock: true) { Workload = LegWorkload.Copy with { CopyOnHosts = true } },
+            new LegRunRequest(temp.Path, ["arm"], Json: true, ForceLock: LockForceKit.Now(LockForce.Given, runLock, new HarnessLayout(temp.Path, temp.Path))) { Workload = LegWorkload.Copy with { CopyOnHosts = true } },
             runLock,
             sync,
             hosts: hosts,
@@ -333,6 +393,404 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A sync whose ssh host was lost under it, with no report, is made again whole on the schedule - from the run's one
+    /// reading of the tree, through the one transport, so each try waits for the request the one before it lost to end on
+    /// the host - each wait said for the legs on that copy, and the leg runs once its copy is made. Each try is on the leg's
+    /// line in the data, and in its records as the data has it, which the data names.
+    /// </summary>
+    [Fact]
+    public async Task ASyncThatLostItsHost_IsMadeAgainOnTheSchedule_ThroughOneTransport()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var run = RunId.New();
+        var tries = 0;
+
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++tries == 1 ? Task.FromException<SyncResult>(LostHost(SyncServe.WriteMany)) : Task.FromResult<SyncResult>(null!));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            sync: sync,
+            hosts: Passing("arm", _ => Task.CompletedTask),
+            transports: FreshCopiesHolding(new CopyReading(run.Value, null, 0)),
+            runId: run,
+            clock: clock);
+
+        var verdicts = Verdicts(outcome);
+
+        Assert.Equal((HarnessExit.Success, "passed", "passed"), (outcome.ExitCode, verdicts["native"].Verdict, verdicts["arm"].Verdict));
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+
+        var synced = sync.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(ISyncService.SyncAsync)).ToList();
+
+        Assert.Equal(2, synced.Count);
+        Assert.Single(synced.Select(call => call.GetArguments()[1]).Distinct());
+        Assert.Single(synced.Select(call => call.GetArguments()[0]).Distinct());
+        Assert.Equal(
+            [
+                $"test: WARN - arm: waits for the sync of '{HostTree}' to ssh {HostName}: {LostCause}; tries again in 5s",
+                $"test: WARN - arm: the sync of '{HostTree}' to ssh {HostName} is made again from its start, once the request lost before has ended on the host",
+            ],
+            Said(harness, $"the sync of '{HostTree}' to ssh {HostName}"));
+
+        var record = new LegRecords(RunDirectoryOf(outcome, json: true), "arm").Outages;
+        HostOutage[] tried =
+        [
+            new(HostOutageStage.Sync, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.Sync, 2, 5, null, HostOutageCame.StartedAgain),
+        ];
+
+        Assert.Equal(tried, Outages(outcome, "arm"));
+        Assert.Empty(Outages(outcome, "native"));
+        Assert.Equal(tried.Select(LedgerReport.OutageJson), File.ReadAllLines(record));
+        Assert.Equal([$"arm: {record}"], OutagesKept(outcome));
+    }
+
+    /// <summary>
+    /// A sync whose ssh host was lost under it is recorded on every leg that works in that copy - each its own record of
+    /// every try, the one wait said once for them all - and each runs once the copy is made.
+    /// </summary>
+    [Fact]
+    public async Task ASyncThatLostItsHost_IsRecordedForEveryLegOnItsCopy()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var run = RunId.New();
+        var config = TwoLegs(harness);
+        var tries = 0;
+
+        config.BuildConfigs["release"] = new BuildConfiguration();
+        config.Legs["arm-release"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "release", Ssh = HostName };
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++tries == 1 ? Task.FromException<SyncResult>(LostHost(SyncServe.WriteMany)) : Task.FromResult<SyncResult>(null!));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            sync: sync,
+            hosts: PassingAsAsked(_ => Task.CompletedTask),
+            transports: FreshCopiesHolding(new CopyReading(run.Value, null, 0)),
+            runId: run,
+            clock: clock);
+
+        var verdicts = Verdicts(outcome);
+        var runDirectory = RunDirectoryOf(outcome, json: true);
+        HostOutage[] tried =
+        [
+            new(HostOutageStage.Sync, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.Sync, 2, 5, null, HostOutageCame.StartedAgain),
+        ];
+
+        Assert.Equal((HarnessExit.Success, "passed", "passed"), (outcome.ExitCode, verdicts["arm"].Verdict, verdicts["arm-release"].Verdict));
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+        await sync.Received(2).SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>());
+        foreach (var leg in new[] { "arm", "arm-release" })
+        {
+            Assert.Equal(tried, Outages(outcome, leg));
+            Assert.Equal(tried.Select(LedgerReport.OutageJson), File.ReadAllLines(new LegRecords(runDirectory, leg).Outages));
+        }
+
+        Assert.Equal(
+            [$"arm: {new LegRecords(runDirectory, "arm").Outages}", $"arm-release: {new LegRecords(runDirectory, "arm-release").Outages}"],
+            OutagesKept(outcome));
+        Assert.Equal(
+            [$"test: WARN - arm, arm-release: waits for the sync of '{HostTree}' to ssh {HostName}: {LostCause}; tries again in 5s"],
+            Said(harness, "waits for the sync of"));
+    }
+
+    /// <summary>
+    /// A leg whose work lost its host says so in the text a person reads: as it ends, and on its row - how many times, what
+    /// each stage came to, and where every try is kept - and the run's closing lines name that file beside the leg's logs.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhoseWorkLostItsHost_SaysItsTriesAndWhereTheyAreKept_InText()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var run = RunId.New();
+        var tries = 0;
+
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++tries == 1 ? Task.FromException<SyncResult>(LostHost(SyncServe.WriteMany)) : Task.FromResult<SyncResult>(null!));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy },
+            sync: sync,
+            hosts: Passing("arm", _ => Task.CompletedTask),
+            transports: FreshCopiesHolding(new CopyReading(run.Value, null, 0)),
+            runId: run,
+            clock: clock);
+
+        var record = new LegRecords(RunDirectoryOf(outcome, json: false), "arm").Outages;
+        var lost = $"lost the host once (sync started-again), its tries in '{record}'";
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Single(outcome.Details ?? [], line => line.EndsWith(lost, StringComparison.Ordinal));
+        Assert.Contains($"outages of arm: {record}", outcome.Details ?? []);
+        Assert.Single(Said(harness, "test: arm: passed ("), line => line.EndsWith($"{lost})", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A run stopped while a leg waits to try its lost host again ends with no line for that leg, and still tells where the
+    /// tries it made are kept - in the text and in the data - and they are there, the stop last: the try it ended, its wait
+    /// as far as it went.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunStoppedWhileALegWaitsForItsHost_TellsWhereItsTriesAreKept(bool json)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var config = TwoLegs(harness);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        config.Legs.Remove("native");
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Stopped as the host is lost: the wait before the next try is where the stop is met.
+                stop.Cancel();
+                return Task.FromException<SyncResult>(LostHost(SyncServe.WriteMany));
+            });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: json) { Workload = LegWorkload.Copy },
+            sync: sync,
+            cancellationToken: stop.Token,
+            clock: clock);
+
+        var record = new LegRecords(RunDirectoryOf(outcome, json), "arm").Outages;
+
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.Equal(
+            [
+                LedgerReport.OutageJson(new HostOutage(HostOutageStage.Sync, 1, null, LostCause, HostOutageCame.Lost)),
+                LedgerReport.OutageJson(new HostOutage(HostOutageStage.Sync, 2, 0, null, HostOutageCame.Stopped)),
+            ],
+            File.ReadAllLines(record));
+
+        if (json)
+        {
+            Assert.Empty(Verdicts(outcome));
+            Assert.Equal([$"arm: {record}"], OutagesKept(outcome));
+        }
+        else
+        {
+            Assert.Contains($"outages of arm: {record}", outcome.Details ?? []);
+        }
+    }
+
+    /// <summary>
+    /// A sync whose ssh host is lost on every try the schedule gives leaves the legs on its copy unavailable, every try said,
+    /// and the run incomplete; the leg on this machine still runs.
+    /// </summary>
+    [Fact]
+    public async Task ASyncThatLostItsHostOnEveryTry_LeavesItsLegsUnavailable_EveryTrySaid()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<SyncResult>(LostHost(SyncServe.WriteMany)));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            sync: sync,
+            clock: clock);
+
+        var verdicts = Verdicts(outcome);
+
+        Assert.Equal(HarnessExit.Incomplete, outcome.ExitCode);
+        Assert.Equal("passed", verdicts["native"].Verdict);
+        Assert.Equal(
+            ("skipped-unavailable",
+                $"ssh {HostName}: the host was lost 4 times - {LostCause}; tried again after 5s: {LostCause}; tried again after 10s: "
+                + $"{LostCause}; tried again after 30s: {LostCause}"),
+            verdicts["arm"]);
+        Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)], clock.Waits);
+        await sync.Received(4).SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>());
+
+        HostOutage[] tried =
+        [
+            new(HostOutageStage.Sync, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.Sync, 2, 5, LostCause, HostOutageCame.LostAgain),
+            new(HostOutageStage.Sync, 3, 10, LostCause, HostOutageCame.LostAgain),
+            new(HostOutageStage.Sync, 4, 30, LostCause, HostOutageCame.LostAgain),
+            new(HostOutageStage.Sync, 4, null, null, HostOutageCame.Spent),
+        ];
+
+        Assert.Equal(tried, Outages(outcome, "arm"));
+        Assert.Equal(tried.Select(LedgerReport.OutageJson), File.ReadAllLines(new LegRecords(RunDirectoryOf(outcome, json: true), "arm").Outages));
+    }
+
+    /// <summary>
+    /// A sync whose later try's request met an end no waiting changes - ssh refused the host's key - ends its legs as that end
+    /// always did, unavailable in its words, the try recorded final with what ended it, never as a sync made again nor a
+    /// time the host was lost.
+    /// </summary>
+    [Fact]
+    public async Task ASyncWhoseLaterTryMetAnEndNoWaitingChanges_IsRecordedFinal_WithWhatEndedIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var tries = 0;
+
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<SyncResult>(++tries == 1 ? LostHost(SyncServe.WriteMany) : EndedHost(SyncServe.WriteMany)));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            sync: sync,
+            clock: clock);
+
+        var verdicts = Verdicts(outcome);
+        HostOutage[] tried =
+        [
+            new(HostOutageStage.Sync, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.Sync, 2, 5, EndedCause, HostOutageCame.Final),
+        ];
+
+        Assert.Equal(HarnessExit.Incomplete, outcome.ExitCode);
+        Assert.Equal("passed", verdicts["native"].Verdict);
+        Assert.Equal(("skipped-unavailable", EndedSaid(SyncServe.WriteMany)), verdicts["arm"]);
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+        await sync.Received(2).SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>());
+        Assert.Equal(tried, Outages(outcome, "arm"));
+        Assert.Equal(tried.Select(LedgerReport.OutageJson), File.ReadAllLines(new LegRecords(RunDirectoryOf(outcome, json: true), "arm").Outages));
+    }
+
+    /// <summary>
+    /// A sync of the host's copy legs keep their own copies in, whose ssh host was lost under it, is looked at and made again
+    /// whole on the schedule under the hold of that copy it took once - never taken again by the run that holds it - and
+    /// the leg's own copy is made in it once it is there.
+    /// </summary>
+    [Fact]
+    public async Task TheHostsCopyLegsKeepTheirCopiesIn_ThatLostItsHost_IsMadeAgainUnderOneHold()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var tries = 0;
+
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++tries == 1 ? Task.FromException<SyncResult>(LostHost(SyncServe.WriteMany)) : Task.FromResult<SyncResult>(null!));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy with { CopyOnHosts = true } },
+            sync: sync,
+            hosts: Passing("arm", _ => Task.CompletedTask),
+            transports: SyncKit.CopiesSyncedBy(sync, finished: root => root != HostTree || tries > 1),
+            clock: clock);
+
+        var verdicts = Verdicts(outcome);
+
+        Assert.Equal((HarnessExit.Success, "passed"), (outcome.ExitCode, verdicts["arm"].Verdict));
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+        await sync.Received(2).SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>());
+        await sync.Received(1).SyncAsync(
+            Arg.Any<SyncSource>(),
+            Arg.Any<ISyncTransport>(),
+            Arg.Is<string>(root => root.StartsWith(HostTree + "/.legs/", StringComparison.Ordinal)),
+            Arg.Any<SyncOptions>(),
+            Arg.Any<CancellationToken>());
+        Assert.Equal(
+            [
+                $"test: WARN - arm: waits for the sync of '{HostTree}' to ssh {HostName}: {LostCause}; tries again in 5s",
+                $"test: WARN - arm: the sync of '{HostTree}' to ssh {HostName} is made again from its start, once the request lost before has ended on the host",
+            ],
+            Said(harness, $"the sync of '{HostTree}' to ssh {HostName}"));
+    }
+
+    /// <summary>
+    /// A sync of the host's copy legs keep their own copies in, whose later try's request met an end no waiting changes,
+    /// ends the leg as that end always did, unavailable in its words, the try recorded final with what ended it - and no
+    /// copy of the leg's own is made in it.
+    /// </summary>
+    [Fact]
+    public async Task TheHostsCopyLegsKeepTheirCopiesIn_WhoseLaterTryMetAnEndNoWaitingChanges_IsRecordedFinal()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var sync = SyncKit.ServiceDouble();
+        var tries = 0;
+
+        sync.SyncAsync(Arg.Any<SyncSource>(), Arg.Any<ISyncTransport>(), HostTree, Arg.Any<SyncOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<SyncResult>(++tries == 1 ? LostHost(SyncServe.WriteMany) : EndedHost(SyncServe.WriteMany)));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy with { CopyOnHosts = true } },
+            sync: sync,
+            hosts: Passing("arm", _ => Task.CompletedTask),
+            transports: SyncKit.CopiesSyncedBy(sync, finished: root => root != HostTree),
+            clock: clock);
+
+        var verdicts = Verdicts(outcome);
+
+        Assert.Equal((HarnessExit.Incomplete, "passed"), (outcome.ExitCode, verdicts["native"].Verdict));
+        Assert.Equal(("skipped-unavailable", EndedSaid(SyncServe.WriteMany)), verdicts["arm"]);
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+        Assert.Equal(
+            [
+                new HostOutage(HostOutageStage.HolderSync, 1, null, LostCause, HostOutageCame.Lost),
+                new HostOutage(HostOutageStage.HolderSync, 2, 5, EndedCause, HostOutageCame.Final),
+            ],
+            Outages(outcome, "arm"));
+        await sync.DidNotReceive().SyncAsync(
+            Arg.Any<SyncSource>(),
+            Arg.Any<ISyncTransport>(),
+            Arg.Is<string>(root => root.StartsWith(HostTree + "/.legs/", StringComparison.Ordinal)),
+            Arg.Any<SyncOptions>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
     /// A second run of a variant whose leg works in a copy of its own on a host, while the first holds that copy - a
     /// sweep still running - is refused-locked before its sync rewrites the copy, naming the run holding it.
     /// </summary>
@@ -342,7 +800,7 @@ public sealed partial class LegRunServiceTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var sync = SyncKit.ServiceDouble();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
         var config = TwoLegs(harness);
         var copy = LegCopies.PathOf(HostTree, VariantKey.For(config, config.Legs["arm"], "linux"));
 
@@ -400,7 +858,7 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal("passed", verdicts["native"].Verdict);
         Assert.Equal("skipped-unavailable", verdicts["arm"].Verdict);
-        Assert.Equal($"ssh {HostName} could not be reached: 'ssh' could not be started: No such file or directory", verdicts["arm"].Detail);
+        Assert.Equal($"ssh {HostName} could not be reached: 'ssh' could not be started: No such file or directory.", verdicts["arm"].Detail);
     }
 
     /// <summary>
@@ -452,9 +910,10 @@ public sealed partial class LegRunServiceTests
     /// legs, outside them, its failure ended the whole run, with no ledger and no records named.
     /// </summary>
     [Theory]
-    [InlineData(HarnessExit.CommandFailed, "failed", "git could not list what the tree ignores")]
-    [InlineData(LegExit.InputsMoved, "inputs-moved", "'/src/repo' changed while it was read: 'src/a.c' was written. Let it settle, then run again.")]
-    public async Task ATreeThatCouldNotBeRead_GivesItsOwnLegsTheirVerdict_AndTheOtherLegsStillRun(int exit, string verdict, string why)
+    [InlineData(HarnessExit.CommandFailed, false, "failed", "git could not list what the tree ignores")]
+    [InlineData(LegExit.InputsMoved, false, "inputs-moved", "'/src/repo' changed while it was read: 'src/a.c' was written. Let it settle, then run again.")]
+    [InlineData(LegExit.InputsMoved, true, "unmeasured", "'src/a.c' could not be read in '/src/repo': Access to the path is denied. Run again once it can be read.")]
+    public async Task ATreeThatCouldNotBeRead_GivesItsOwnLegsTheirVerdict_AndTheOtherLegsStillRun(int exit, bool unmeasured, string verdict, string why)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -462,7 +921,7 @@ public sealed partial class LegRunServiceTests
         var ran = new List<string>();
 
         sync.ReadSourceAsync(default!, TestContext.Current.CancellationToken)
-            .ThrowsAsyncForAnyArgs(new HarnessException(exit, why));
+            .ThrowsAsyncForAnyArgs(new HarnessException(exit, why) { Unmeasured = unmeasured });
 
         var outcome = await OutcomeAsync(
             temp,
@@ -855,6 +1314,287 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A lock file the disk would not write - a full disk, a directory left to root - stops every run on every tree alike:
+    /// it ends this one in the code of a file failure the harness met (16), naming the file, as the end of the run it is -
+    /// never each leg recorded failed, which would exit as the wrapped command failing (20), nor turned away as locked.
+    /// </summary>
+    [Fact]
+    public async Task ALockFileTheDiskWouldNotWrite_EndsTheRunInTheCodeOfAFileFailure_NoLegRecordedFailed()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var lockFile = Path.GetFullPath(temp.Combine(".harness-config", "lock.json"));
+        var full = new FullDiskFileSystem(harness.FileSystem) { Full = true, Only = lockFile };
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            runLock: new RunLock(full, harness.Output, harness.Identity, harness.HostCopyRecord));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"The run lock '{lockFile}' could not be written: {FullDiskFileSystem.Why} Until it can be, one run cannot be told from another."),
+            (outcome.ExitCode, outcome.Message));
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+
+        // One fact for every leg: no leg's line says it failed, or was locked out, for it.
+        Assert.DoesNotContain(
+            document.RootElement.GetProperty("legs").EnumerateArray(),
+            leg => leg.GetProperty("verdict").GetString() is "failed" or "refused-locked");
+    }
+
+    /// <summary>
+    /// A leg whose lock, as it is given back, leaves the claim its change was made under keeps the line it finished with -
+    /// its verdict, its words and its digest - recorded first, and the claim then ends the run (16), in text and as a document
+    /// alike. Red where the claim is raised over the line: the run ended 16 with nothing said of a leg that had passed, or of
+    /// why one had failed.
+    /// </summary>
+    /// <param name="verdict">What the leg's work came to.</param>
+    /// <param name="json">Whether the run is asked for as a document.</param>
+    [Theory]
+    [InlineData(LegVerdict.Passed, false)]
+    [InlineData(LegVerdict.Passed, true)]
+    [InlineData(LegVerdict.Failed, false)]
+    [InlineData(LegVerdict.Failed, true)]
+    public async Task ALegWhoseLockLeavesAClaim_KeepsItsLine_ThenTheClaimEndsTheRun(LegVerdict verdict, bool json)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var claims = new SystemsClaimTests.Unremoved(harness.FileSystem) { LeavesFrom = int.MaxValue };
+        var config = TwoLegs(harness);
+        config.Legs.Remove("arm");
+        LegRunResult? reached = null;
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: json) { Workload = LegWorkload.Copy },
+            runLock: new RunLock(claims, harness.Output, harness.Identity, harness.HostCopyRecord),
+            work: leg =>
+            {
+                // Its lock is held by now: the next claim is its give-back's.
+                claims.LeavesFrom = 1;
+                return new LegEntry { Leg = leg.Leg.Name, Verdict = verdict, Detail = "what the leg came to" };
+            },
+            reached: result => reached = result);
+
+        var left = SystemsClaimTests.LeftSaid(Path.GetFullPath(temp.Combine(".harness-config", "lock.json")));
+        var line = Assert.Single(reached!.Report.Lines);
+
+        Assert.Equal((HarnessExit.FileFailed, left), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(("native", verdict, "what the leg came to"), (line.Leg, line.Verdict, line.Detail));
+
+        if (json)
+        {
+            using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+            var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+            Assert.Equal(HarnessExit.FileFailed, document.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal((Core.Execution.Verdicts.Describe(verdict).Display, "what the leg came to"), (leg.GetProperty("verdict").GetString(), leg.GetProperty("detail").GetString()));
+        }
+        else
+        {
+            Assert.Contains(outcome.Details!, said => said.Contains("native", StringComparison.Ordinal) && said.Contains("what the leg came to", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// A leg whose lock cannot be given back - the lock file not written - and whose line saying so cannot be told keeps its
+    /// verdict and says on its line what kept that from being told: it ends no run, so nothing else would. Red where a leg's
+    /// line takes only what ends the run (RunLockHandle.Beside): the leg passed, and its lock still recorded was said by
+    /// nothing.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhoseLockCannotBeGivenBack_AndWhoseLineSayingSoCannotBeTold_SaysOnItsLineWhatKeptIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var lockFile = new HarnessLayout(temp.Path, temp.Path).LockFile;
+        var told = new UntellableOutput(
+            harness.Output, line => line.Contains(" could not be released: ", StringComparison.Ordinal), new IOException("The pipe is being closed."));
+        var config = TwoLegs(harness);
+        config.Legs.Remove("arm");
+        LegRunResult? reached = null;
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy },
+            runLock: new RunLock(new SystemsClaimTests.UnwrittenAt(harness.FileSystem, lockFile) { From = 2 }, told, harness.Identity, harness.HostCopyRecord),
+            work: leg => new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed, Detail = "what the leg came to" },
+            reached: result => reached = result);
+
+        var line = Assert.Single(reached!.Report.Lines);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(
+            ("native", LegVerdict.Passed, "what the leg came to. Then, met beside it: The pipe is being closed."),
+            (line.Leg, line.Verdict, line.Detail));
+        Assert.Single(told.Untold);
+    }
+
+    /// <summary>
+    /// A leg whose lock another run holds - its own, its host's tree's, or the host's copy its own is kept in - and whose
+    /// refused take leaves the claim it was decided under is recorded refused-locked naming that run, and the claim then ends
+    /// the run (16), in text and as a document alike. Red where what is met once the lock file is let go is raised over a take
+    /// a run refused (RunLock.Take), the run then ending with nothing said of the leg; or where the leg's line drops it
+    /// (LegRunService), the claim left and nothing naming it.
+    /// </summary>
+    /// <param name="held">What the other run holds.</param>
+    /// <param name="json">Whether the run is asked for as a document.</param>
+    [Theory]
+    [InlineData("its own lock", false)]
+    [InlineData("its own lock", true)]
+    [InlineData("its host's tree", false)]
+    [InlineData("the copy its own is kept in", false)]
+    public async Task ALegRefusedForALock_WhoseTakeLeavesItsClaim_IsRecordedRefusedLocked_ThenTheClaimEndsTheRun(string held, bool json)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var sync = SyncKit.ServiceDouble();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var here = held == "its own lock";
+        var claims = 0;
+        var files = new SystemsClaimTests.Unremoved(harness.FileSystem) { Leaves = () => ++claims == 1 };
+        var config = TwoLegs(harness);
+        config.Legs.Remove(here ? "arm" : "native");
+        LockRequest Built(RunId runId, string command) => new() { Host = HostId.Local.ToString(), Tree = temp.Path, Scope = LockScope.TreeExclusive, RunId = runId, Command = command };
+        var asked = here ? Built(RunId.New(), "build") : LegCopies.Whole(HostTree, SyncService.CommandName, HostId.Ssh(HostName));
+        await using var other = await harness.RunLock.AcquireAsync(layout, asked with { RunId = RunId.New() }, TestContext.Current.CancellationToken);
+        var holder = harness.RunLock.HeldBy(layout, asked);
+        LegRunResult? reached = null;
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: json)
+            {
+                Workload = LegWorkload.Copy with { CopyOnHosts = held == "the copy its own is kept in" },
+                Lock = (_, runId, command) => Built(runId, command),
+            },
+            runLock: new RunLock(files, harness.Output, harness.Identity, harness.HostCopyRecord),
+            sync: sync,
+            transports: SyncKit.CopiesSyncedBy(sync),
+            reached: result => reached = result);
+
+        var left = SystemsClaimTests.LeftSaid(layout.LockFile);
+        var line = Assert.Single(reached!.Report.Lines);
+
+        Assert.NotNull(holder);
+        Assert.Equal((HarnessExit.FileFailed, left), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((here ? "native" : "arm", LegVerdict.RefusedLocked, holder), (line.Leg, line.Verdict, line.Detail));
+
+        // One take: a hold on a host is decided in this machine's record of them, and in the lock file inside its change, whose
+        // claim is the first let go (RunLock.KeptFor).
+        Assert.Equal(here ? 1 : 2, claims);
+        await sync.DidNotReceiveWithAnyArgs().SyncAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken);
+
+        if (json)
+        {
+            using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+            var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+            Assert.Equal(HarnessExit.FileFailed, document.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal(("refused-locked", holder), (leg.GetProperty("verdict").GetString(), leg.GetProperty("detail").GetString()));
+        }
+        else
+        {
+            Assert.Contains(outcome.Details!, said => said.Contains(holder, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// A lock file the disk would not give - another process holds it - stops every run on every tree alike, as one it would
+    /// not write does: it ends this run in the code of a file failure the harness met (16), naming the file, as the end of the
+    /// run it is (KnownCauses.InAFileEveryRunDecidesBy) - never each leg recorded failed, nor turned away as locked.
+    /// </summary>
+    [Fact]
+    public async Task ALockFileTheDiskWouldNotGive_EndsTheRunInTheCodeOfAFileFailure_NoLegRecordedFailed()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var lockFile = Path.GetFullPath(temp.Combine(".harness-config", "lock.json"));
+        temp.WriteFile(Path.Combine(".harness-config", "lock.json"), "[]\n");
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            runLock: new RunLock(new Held(harness.FileSystem, lockFile), harness.Output, harness.Identity, harness.HostCopyRecord));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"The run lock '{lockFile}' could not be read: {Held.Why}. Until it can be, one run cannot be told from another."),
+            (outcome.ExitCode, outcome.Message));
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+
+        // One fact for every leg: no leg's line says it failed, or was locked out, for it.
+        Assert.DoesNotContain(
+            document.RootElement.GetProperty("legs").EnumerateArray(),
+            leg => leg.GetProperty("verdict").GetString() is "failed" or "refused-locked");
+    }
+
+    /// <summary>
+    /// A tree the lock holds on this machine whose walk the disk would not give - a link on its way it would not read - leaves
+    /// the lock unable to tell whether a leg's tree here is that one by another spelling, for every run alike: it ends this run
+    /// in the code of a file failure the harness met (16), naming the tree, as the end of the run it is
+    /// (KnownCauses.InAFileEveryRunDecidesBy, through KnownCauses.Unwalked) - never the leg recorded failed. The leg on a host,
+    /// whose copy no tree of this machine can be, runs and keeps its line.
+    /// </summary>
+    [Fact]
+    public async Task ALockedTreeWhoseWalkTheDiskWouldNotGive_EndsTheRunInTheCodeOfAFileFailure_NoLegRecordedFailed()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var elsewhere = temp.Combine("elsewhere");
+        Directory.CreateDirectory(elsewhere);
+
+        await using var held = await new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord).AcquireAsync(
+            new HarnessLayout(temp.Path, temp.Path),
+            new LockRequest
+            {
+                Host = HostId.Local.ToString(),
+                Tree = elsewhere,
+                Variant = "other-release",
+                Scope = LockScope.TreeShared,
+                RunId = RunId.New(),
+                Command = "build",
+            },
+            TestContext.Current.CancellationToken);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            runLock: new RunLock(new RunLockTests.WalkFails(harness.FileSystem, elsewhere), harness.Output, harness.Identity, harness.HostCopyRecord),
+            hosts: PassingAsAsked(_ => Task.CompletedTask));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"The run lock keys '{elsewhere}' by where it leads, and that cannot be told: {RunLockTests.WalkFails.Why} Until it can "
+                + "be, a run holding it by another spelling cannot be told from none."),
+            (outcome.ExitCode, outcome.Message));
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var legs = document.RootElement.GetProperty("legs").EnumerateArray().ToDictionary(leg => leg.GetProperty("leg").GetString()!, leg => leg.GetProperty("verdict").GetString());
+
+        Assert.Equal("passed", legs["arm"]);
+        Assert.DoesNotContain(legs.Values, verdict => verdict is "failed" or "refused-locked");
+    }
+
+    /// <summary>
     /// A host running a leg another machine dispatched to it runs it with the settings that machine's
     /// configuration gives it - its cores and its environment - and under its name wherever a reader
     /// sees one. Read as 'local', it ran with those of the machine that dispatched it.
@@ -906,7 +1646,7 @@ public sealed partial class LegRunServiceTests
         var build = ran.BuildRequestFor(config, temp.Path);
 
         Assert.Equal(3, build.Cores);
-        Assert.Equal("pi", build.HostEnvironment["RH_HOST"]);
+        Assert.Equal("pi", build.LegEnvironment.Whole["RH_HOST"]);
     }
 
     /// <summary>
@@ -1455,6 +2195,87 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A run a refusal raised by a leg's work ended keeps that refusal as it was raised beside its code and its words, for
+    /// whoever composes the run into an answer of its own to read what it carries - a place, what a stop left - never off
+    /// its words alone. Red where the run keeps its words alone, or a refusal made again from them (LegRunResult.EndedBy):
+    /// the very object raised is kept.
+    /// </summary>
+    [Fact]
+    public async Task ARunARefusalEnded_KeepsTheRefusalAsItWasRaised()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        LegRunResult? reached = null;
+        var raised = new HarnessException(HarnessExit.Refused, "the leg's configuration cannot be satisfied");
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: false) { Workload = LegWorkload.Copy },
+            work: _ => throw raised,
+            reached: result => reached = result);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+
+        // The very refusal the leg's work raised, never one made again from its code and its words: what it carries beside
+        // them - its cause, a place, what a stop left - is read off it by whoever composes the run.
+        Assert.Same(raised, reached!.EndedBy);
+    }
+
+    /// <summary>
+    /// A run one leg of which ended in a defect - poisoned - while another leg's refusal ended the run, nothing stopping it,
+    /// ends as its ledger does, 70: a defect is never hidden behind another leg's refusal, which is said beside the ledger's
+    /// summary, and no refusal is what ended the run. Red where the run ends in the refusal's 13, the poisoned line read
+    /// past (LegRunService.ExecuteAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunWithAPoisonedLeg_ThatAnotherLegsRefusalEnded_Ends70_TheRefusalSaidBeside()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration(), ["release"] = new BuildConfiguration() },
+            Legs =
+            {
+                ["native"] = HostDoubles.Leg(harness.Platform.PlatformKey, harness.Platform.Processor),
+                ["other"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "release" },
+            },
+        };
+        var refused = new HarnessException(HarnessExit.Refused, "the leg's configuration cannot be satisfied");
+        var poisoned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LegRunResult? reached = null;
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy },
+            workAsync: async (work, token) =>
+            {
+                if (work.Leg.Name == "native")
+                {
+                    poisoned.TrySetResult();
+                    throw new InvalidOperationException("the leg's holds were disposed.");
+                }
+
+                // The refusal comes once the other leg's work has met its defect, so its line is in the ledger either way.
+                await poisoned.Task.WaitAsync(token);
+                throw refused;
+            },
+            reached: result => reached = result);
+
+        Assert.Equal(LegVerdict.Poisoned, reached!.Report.Lines.Single(line => line.Leg == "native").Verdict);
+        Assert.Equal(
+            (HarnessExit.InternalError, KnownCauses.Then(reached.Report.Summarize(cancelled: false, unfinished: []), refused.Message)),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Null(reached.EndedBy);
+    }
+
+    /// <summary>
     /// What a work item's changes chose of a leg's tests, kept by its work as it is chosen, is on the leg's line however that
     /// line is made - here from the exception its work threw after the choice - in the ledger the run answers with.
     /// </summary>
@@ -1463,7 +2284,7 @@ public sealed partial class LegRunServiceTests
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var chosen = new AffectedLeg("native", 2, [new AffectedUnit("Shop.CartTests", AffectedSources.Named, [], [], [])], [], false, []);
+        var chosen = new AffectedLeg("native", 2, [new AffectedUnit("Shop.CartTests", AffectedSources.Named, [], [], [])], [], false);
 
         var outcome = await OutcomeAsync(
             temp,
@@ -1625,16 +2446,40 @@ public sealed partial class LegRunServiceTests
                 (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Split('\n').Select(line => line.TrimEnd('\r')),
                 StringComparer.Ordinal);
         }
+
+        // However it was asked for, the line the host answered is kept in this run's records - the tree the run was issued
+        // in - as a ledger of the one leg, naming where its records and logs are on the host as the host spelled them; the
+        // leg's line names it in JSON, and the closing lines in the text.
+        var kept = Assert.Single(Directory.GetFiles(temp.Path, LegRecords.HostLedgerFile, SearchOption.AllDirectories));
+        var line = Assert.Single(LedgerDocument.Read(File.ReadAllText(kept))!.Legs!).Entry(text => text);
+
+        Assert.Equal(new LegRecords(Path.GetDirectoryName(Path.GetDirectoryName(kept))!, "arm").HostLedger, kept);
+        Assert.Equal(("arm", LegVerdict.Passed, There, Records), (line.Leg, line.Verdict, line.RunDirectory, line.Records));
+        Assert.Equal([new PhaseLogFile("build", Records + "/build.log"), new PhaseLogFile("test", Records + "/test.log")], line.Logs!);
+
+        if (json)
+        {
+            using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+
+            Assert.Equal(kept, document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm").GetProperty("hostLedger").GetString());
+        }
+        else
+        {
+            Assert.Contains($"ledger of arm from ssh {HostName}: {kept}", outcome.Details ?? [], StringComparer.Ordinal);
+        }
     }
 
     /// <summary>
     /// The log of the phase a leg another host ran did not pass is brought back to this machine as the leg ends - read
     /// through the host's copy of the tree, where the host's run keeps its records - and kept in this run's records as a
     /// local leg's own log is, its line naming it: the whole of what the phase printed, which its last lines and its digest
-    /// stand for, one read away here.
+    /// stand for, one read away here. The stamps of its lines come back beside it; where the host kept none, none stand there,
+    /// an earlier log's among them.
     /// </summary>
-    [Fact]
-    public async Task ARedLegAnotherHostRan_HasItsFailingLogBroughtBack_IntoThisRunsRecords()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARedLegAnotherHostRan_HasItsFailingLogBroughtBack_IntoThisRunsRecords(bool stamped)
     {
         using var temp = new TempDirectory();
         using var there = new TempDirectory();
@@ -1644,6 +2489,12 @@ public sealed partial class LegRunServiceTests
         const string Assertion = "check.c:9: expected 2 records, found 3";
         var whole = $"    Start 3: folds_duplicates\n3/3 Test #3: folds_duplicates ***Failed\n{Assertion}\n";
         there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.log", whole);
+        temp.WriteFile($".harness-config/runs/{run.Value}/arm/test.clock", "an earlier log's");
+
+        if (stamped)
+        {
+            there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.clock", "its stamps");
+        }
 
         var outcome = await OutcomeAsync(
             temp,
@@ -1664,9 +2515,54 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(kept, arm.GetProperty("logBroughtBack").GetString());
         Assert.Equal(whole, File.ReadAllText(kept));
+        Assert.Equal(stamped ? "its stamps" : null, File.Exists(PhaseLogs.ClockOf(kept)) ? File.ReadAllText(PhaseLogs.ClockOf(kept)) : null);
 
         // The host's own records are named as the host spelled them, beside the copy kept here.
         Assert.Equal($"{HostTree}/.harness-config/runs/{hostRun.Value}/arm/test.log", arm.GetProperty("logs")[0].GetProperty("file").GetString());
+    }
+
+    /// <summary>
+    /// The list of what a host's build directory holds, where its build is unwitnessed for outputs nobody declared, comes back
+    /// into this run's records as a failed phase's log does, and the line says what it lacks as the host's said it.
+    /// </summary>
+    [Fact]
+    public async Task ABuildAnotherHostLeftUndeclared_HasItsListBroughtBack_AndSaysWhatItLacks()
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        var records = $"{HostTree}/.harness-config/runs/{hostRun.Value}/arm";
+        const string List = "1\twritten\tbin/app\n";
+        there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/outputs.log", List);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            hosts: new ScriptedHostCommands((_, command) =>
+            {
+                ScriptedHostCommands.Answer(
+                    command,
+                    $$"""
+                    {"verdict": "unwitnessed", "runDirectory": "{{HostTree}}/.harness-config/runs/{{hostRun.Value}}", "runId": "{{hostRun.Value}}", "legs": [{"leg": "arm",
+                    "verdict": "unwitnessed", "detail": "it declares no buildOutputs", "unwitnessed": "undeclared", "durationSeconds": 1, "commandSeconds": 1, "records": "{{records}}",
+                    "logs": [{"phase": "outputs", "file": "{{records}}/outputs.log"}]}]}
+                    """.ReplaceLineEndings(" "));
+                return HostResults.Finished(command, LegExit.Unwitnessed);
+            }),
+            sync: BringingBack(harness),
+            transports: HostCopyAt(harness, there.Path, run),
+            runId: run);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var arm = document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm");
+
+        Assert.Equal(("unwitnessed", "undeclared"), (arm.GetProperty("verdict").GetString(), arm.GetProperty("unwitnessed").GetString()));
+        Assert.Equal(List, File.ReadAllText(new LegRecords(document.RootElement.GetProperty("runDirectory").GetString()!, "arm").PhaseLog("outputs")));
     }
 
     /// <summary>
@@ -1705,7 +2601,7 @@ public sealed partial class LegRunServiceTests
                     {"verdict": "failed", "runDirectory": "{{HostTree}}/.harness-config/runs/{{hostRun.Value}}", "runId": "{{hostRun.Value}}", "legs": [{"leg": "arm",
                     "verdict": "failed", "detail": "1 test failed", "durationSeconds": 1, "commandSeconds": 1, "records": "{{records}}", "tailPhase": "test.s2of4", "logTail": ["boom"],
                     "logs": [{"phase": "test.s1of4", "file": "{{records}}/test.s1of4.log"}, {"phase": "test.s2of4", "file": "{{records}}/test.s2of4.log"}, {"phase": "test.s3of4", "file": "{{records}}/test.s3of4.log"}],
-                    "shards": {"asked": 4, "units": 4, "ran": [{{Shard(1, "failed", ", \"phase\": \"test.s1of4\"")}}, {{Shard(2, "failed", ", \"phase\": \"test.s2of4\"")}}, {{Shard(3, "failed", ", \"phase\": \"test.s3of4\"")}}, {{Shard(4, "not-admitted", string.Empty)}}]} }]}
+                    "shards": {"asked": 4, "units": 4, "listing": "94631fb7167375ad", "ran": [{{Shard(1, "failed", ", \"phase\": \"test.s1of4\"")}}, {{Shard(2, "failed", ", \"phase\": \"test.s2of4\"")}}, {{Shard(3, "failed", ", \"phase\": \"test.s3of4\"")}}, {{Shard(4, "not-admitted", string.Empty)}}]} }]}
                     """.ReplaceLineEndings(" "));
 
                 return HostResults.Finished(command, HarnessExit.CommandFailed);
@@ -1761,7 +2657,7 @@ public sealed partial class LegRunServiceTests
                     {"verdict": "failed", "runDirectory": "{{HostTree}}/.harness-config/runs/{{hostRun.Value}}", "runId": "{{hostRun.Value}}", "legs": [{"leg": "arm",
                     "verdict": "{{verdict}}", "detail": "why", "durationSeconds": 1, "commandSeconds": 1, "records": "{{records}}", {{tail}}"logTail": [],
                     "logs": [{"phase": "test.whole", "file": "{{records}}/test.whole.log"}],
-                    "shards": {"asked": 2, "units": 2, "ran": [{"index": 1, "count": 2, "units": 1, "seconds": 1, "verdict": "passed"}, {"index": 2, "count": 2, "units": 1, "seconds": 1, "verdict": "passed"}],
+                    "shards": {"asked": 2, "units": 2, "listing": "94631fb7167375ad", "ran": [{"index": 1, "count": 2, "units": 1, "seconds": 1, "verdict": "passed"}, {"index": 2, "count": 2, "units": 1, "seconds": 1, "verdict": "passed"}],
                     "whole": {"tests": 3, "seconds": 1, "verdict": "failed", "detail": "why", "missed": ["Late"], "phase": "test.whole"} } }]}
                     """.ReplaceLineEndings(" "));
 
@@ -1781,8 +2677,8 @@ public sealed partial class LegRunServiceTests
 
     /// <summary>
     /// A host's log that cannot be brought back - not at its path in the host's copy, or the host stopped answering - is
-    /// said on the leg's progress, why and from which host, and its line names none: the leg's verdict stands, and its last
-    /// lines stay the first thing a reader has.
+    /// said on the leg's progress, why, from which host, and where it stays there, and its line names none: the leg's
+    /// verdict stands, and its last lines stay the first thing a reader has.
     /// </summary>
     [Fact]
     public async Task AHostsLogThatCannotBeBroughtBack_IsSaid_AndNamedOnNoLine()
@@ -1815,7 +2711,183 @@ public sealed partial class LegRunServiceTests
         var said = (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Split('\n').Select(line => line.TrimEnd('\r'));
 
         Assert.Single(said, line => line.StartsWith($"test: arm: its log of test could not be brought back from ssh {HostName}: ", StringComparison.Ordinal)
-            && line.EndsWith("; its last lines stay on its line", StringComparison.Ordinal));
+            && line.EndsWith(
+                $"; it stays on ssh {HostName} as '{HostTree}/.harness-config/runs/{hostRun.Value}/arm/test.log', and its last lines on its line",
+                StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A leg whose host's agent ends in a defect's code (70) as its log is read back keeps the verdict its host gave it, its
+    /// last lines and the host's line kept in this run's records: the leg's progress says why the log is not here, in the
+    /// host's words, and where it stays, and the run ends in the leg's code. Red where a host's 70 is read as a defect of this
+    /// process's own: the leg was poisoned, its verdict and its host's line lost.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhoseHostsAgentMeetsADefectAsItsLogIsRead_KeepsItsVerdict_AndItsHostsLine()
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        const string Assertion = "check.c:9: expected 2 records, found 3";
+        var host = HostId.Ssh(HostName);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            hosts: RedOnTheHost(hostRun, Assertion),
+            sync: BringingBack(harness),
+            transports: HostCopyAt(harness, there.Path, run, OneHostsAgentMeetsADefect.To(host)),
+            runId: run);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var arm = document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm");
+
+        Assert.Equal((HarnessExit.CommandFailed, "failed"), (outcome.ExitCode, arm.GetProperty("verdict").GetString()));
+        Assert.False(arm.TryGetProperty("logBroughtBack", out var brought) && brought.ValueKind != JsonValueKind.Null);
+        Assert.Equal([Assertion], arm.GetProperty("logTail").EnumerateArray().Select(line => line.GetString()));
+        Assert.Equal(Assert.Single(Directory.GetFiles(temp.Path, LegRecords.HostLedgerFile, SearchOption.AllDirectories)), arm.GetProperty("hostLedger").GetString());
+        Assert.Contains(
+            $"test: arm: its log of test could not be brought back from {host}: {OneHostsAgentMeetsADefect.Said(host, SyncServe.Read).TrimEnd('.')}; "
+            + $"it stays on {host} as '{HostTree}/.harness-config/runs/{hostRun.Value}/arm/test.log', and its last lines on its line",
+            Said(harness, "its log of test"));
+    }
+
+    /// <summary>
+    /// A host's log whose ssh host was lost while it was brought back is read again whole on the schedule, each wait said;
+    /// lost on every try, it is said on the leg's progress, every try with it, and where it stays on the host - and the leg's
+    /// verdict, its host's, stands either way.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHostsLogLostWithItsHost_IsBroughtBackAgain_AndTheVerdictStandsEitherWay(bool spent)
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        var real = SyncKit.Service(harness);
+        var sync = SyncKit.ServiceDouble();
+        var tries = 0;
+
+        there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.log", "check.c:9: expected 2 records, found 3\n");
+        sync.BringBackAsync(Arg.Any<ISyncTransport>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => ++tries == 1 || spent
+                ? Task.FromException(LostHost(SyncServe.Read))
+                : real.BringBackAsync(call.ArgAt<ISyncTransport>(0), call.ArgAt<string>(1), call.ArgAt<string>(2), call.ArgAt<string>(3), call.ArgAt<CancellationToken>(4)));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            hosts: RedOnTheHost(hostRun, "check.c:9: expected 2 records, found 3"),
+            sync: sync,
+            transports: HostCopyAt(harness, there.Path, run),
+            runId: run,
+            clock: clock);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var arm = document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm");
+        var kept = new LegRecords(document.RootElement.GetProperty("runDirectory").GetString()!, "arm").PhaseLog("test");
+        var waited = $"test: WARN - arm: waits for the read of its log of test from ssh {HostName}: {LostCause}; tries again in 5s";
+
+        HostOutage[] spentTries =
+        [
+            new(HostOutageStage.BringBack, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.BringBack, 2, 5, LostCause, HostOutageCame.LostAgain),
+            new(HostOutageStage.BringBack, 3, 10, LostCause, HostOutageCame.LostAgain),
+            new(HostOutageStage.BringBack, 4, 30, LostCause, HostOutageCame.LostAgain),
+            new(HostOutageStage.BringBack, 4, null, null, HostOutageCame.Spent),
+        ];
+        HostOutage[] broughtBack =
+        [
+            new(HostOutageStage.BringBack, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.BringBack, 2, 5, null, HostOutageCame.StartedAgain),
+        ];
+
+        Assert.Equal((HarnessExit.CommandFailed, "failed"), (outcome.ExitCode, arm.GetProperty("verdict").GetString()));
+        Assert.Equal(spent ? spentTries : broughtBack, Outages(outcome, "arm"));
+
+        if (spent)
+        {
+            Assert.False(arm.TryGetProperty("logBroughtBack", out var brought) && brought.ValueKind != JsonValueKind.Null);
+            Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)], clock.Waits);
+            Assert.Contains(
+                $"test: arm: its log of test could not be brought back from ssh {HostName}: ssh {HostName}: the host was lost 4 times - "
+                + $"{LostCause}; tried again after 5s: {LostCause}; tried again after 10s: {LostCause}; tried again after 30s: {LostCause}; "
+                + $"it stays on ssh {HostName} as '{HostTree}/.harness-config/runs/{hostRun.Value}/arm/test.log', and its last lines on its line",
+                Said(harness, "its log of test"));
+            Assert.Contains(waited, Said(harness, "its log of test"));
+        }
+        else
+        {
+            Assert.Equal(kept, arm.GetProperty("logBroughtBack").GetString());
+            Assert.Equal("check.c:9: expected 2 records, found 3\n", File.ReadAllText(kept));
+            Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+            Assert.Equal(
+                [waited, $"test: WARN - arm: the read of its log of test from ssh {HostName} is made again from its start, once the request lost before has ended on the host"],
+                Said(harness, "its log of test"));
+        }
+    }
+
+    /// <summary>
+    /// A host's log whose later read met an end no waiting changes is not brought back, said on the leg's progress in that
+    /// end's words with where it stays on the host, the try recorded final with what ended it - and the leg's verdict, its
+    /// host's, stands.
+    /// </summary>
+    [Fact]
+    public async Task AHostsLogWhoseLaterReadMetAnEndNoWaitingChanges_IsRecordedFinal_AndTheVerdictStands()
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        var sync = SyncKit.ServiceDouble();
+        var tries = 0;
+
+        there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.log", "check.c:9: expected 2 records, found 3\n");
+        sync.BringBackAsync(Arg.Any<ISyncTransport>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(++tries == 1 ? LostHost(SyncServe.Read) : EndedHost(SyncServe.Read)));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            hosts: RedOnTheHost(hostRun, "check.c:9: expected 2 records, found 3"),
+            sync: sync,
+            transports: HostCopyAt(harness, there.Path, run),
+            runId: run,
+            clock: clock);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var arm = document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm");
+
+        Assert.Equal((HarnessExit.CommandFailed, "failed"), (outcome.ExitCode, arm.GetProperty("verdict").GetString()));
+        Assert.False(arm.TryGetProperty("logBroughtBack", out var brought) && brought.ValueKind != JsonValueKind.Null);
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+        Assert.Equal(
+            [
+                new HostOutage(HostOutageStage.BringBack, 1, null, LostCause, HostOutageCame.Lost),
+                new HostOutage(HostOutageStage.BringBack, 2, 5, EndedCause, HostOutageCame.Final),
+            ],
+            Outages(outcome, "arm"));
+        Assert.Contains(
+            $"test: arm: its log of test could not be brought back from ssh {HostName}: {EndedSaid(SyncServe.Read).TrimEnd('.')}; "
+            + $"it stays on ssh {HostName} as '{HostTree}/.harness-config/runs/{hostRun.Value}/arm/test.log', and its last lines on its line",
+            Said(harness, "its log of test"));
     }
 
     /// <summary>A host that runs leg 'arm' under run <paramref name="hostRun"/> and fails its tests, its log of them listed among its records.</summary>
@@ -1833,6 +2905,76 @@ public sealed partial class LegRunServiceTests
         });
     }
 
+    /// <summary>What lost the host under a request to ssh pi, in ssh's words: the cause the tries say.</summary>
+    private const string LostCause = $"the connection to ssh {HostName} ended while the work ran (exit 255): Connection to 192.0.2.10 closed by remote host";
+
+    /// <summary>
+    /// What a request of the sync named <paramref name="operation"/> ends with where its ssh host was lost after its agent
+    /// said it serves it, with no report: the host unavailable, carrying the loss and what lost it.
+    /// </summary>
+    private static HarnessException LostHost(string operation) => HostOutages.Unreported(
+        $"ssh {HostName}: '{operation}' never reported how it finished, so it may not have run, or run only in part; the connection "
+            + "ended with exit 255: Connection to 192.0.2.10 closed by remote host.",
+        HostAgentProtocol.NewNonce(),
+        new HostCallEnd.Lost(LostCause, Unreached: false));
+
+    /// <summary>What ended a request to ssh pi some way no waiting changes, in ssh's words: its key refused.</summary>
+    private const string EndedCause = $"the key ssh {HostName} showed is not the one known for it, so ssh refused it (exit 255): Host key verification failed";
+
+    /// <summary>How a request of the sync named <paramref name="operation"/> whose ssh host's key was refused is said.</summary>
+    private static string EndedSaid(string operation)
+        => $"ssh {HostName}: '{operation}' never reported how it finished, so it may not have run, or run only in part; the connection "
+            + "ended with exit 255: Host key verification failed.";
+
+    /// <summary>
+    /// What a request of the sync named <paramref name="operation"/> ends with where ssh refused its host's key - an end no
+    /// waiting changes: the host unavailable, carrying that end and what ended it.
+    /// </summary>
+    private static HarnessException EndedHost(string operation)
+        => HostOutages.Unreported(EndedSaid(operation), HostAgentProtocol.NewNonce(), new HostCallEnd.Ended(EndedCause));
+
+    /// <summary>Each try <paramref name="leg"/>'s work made of a host lost under it, as the ledger a script reads gives them.</summary>
+    private static IReadOnlyList<HostOutage> Outages(CommandOutcome outcome, string leg)
+        => Assert.Single(LedgerDocument.Read(Assert.Single(outcome.Data))!.Legs!, line => line.Leg == leg).Entry(said => said).Outages;
+
+    /// <summary>Where each leg's tries of a lost host are kept, as the ledger a script reads names them: <c>leg: file</c>.</summary>
+    private static List<string> OutagesKept(CommandOutcome outcome)
+    {
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+
+        return document.RootElement.TryGetProperty("outageRecords", out var kept)
+            ? [.. kept.EnumerateArray().Select(one => $"{one.GetProperty("leg").GetString()}: {one.GetProperty("record").GetString()}")]
+            : [];
+    }
+
+    /// <summary>Each line the run said, on either stream, that names <paramref name="subject"/>, in order.</summary>
+    private static List<string> Said(HarnessFactory harness, string subject)
+        => [.. (harness.StandardOutput.ToString() + harness.StandardError.ToString())
+            .Split('\n')
+            .Select(line => line.TrimEnd('\r'))
+            .Where(line => line.Contains(subject, StringComparison.Ordinal))];
+
+    /// <summary>
+    /// Hosts' copies that each hold <paramref name="reading"/>, finished, through a transport of its own for each that is
+    /// asked for - so a test tells which requests one transport carried.
+    /// </summary>
+    private static ISyncTransportFactory FreshCopiesHolding(CopyReading reading)
+    {
+        var transports = Substitute.For<ISyncTransportFactory>();
+
+        transports.For(Arg.Any<HostReport>()).Returns(_ =>
+        {
+            var copy = Substitute.For<ISyncTransport>();
+
+            copy.InspectAsync(Arg.Any<string>(), Arg.Any<GitHistoryWanted?>(), Arg.Any<CancellationToken>())
+                .Returns(new SyncInspectAnswer(true, CopyMark.Complete) { Reading = reading });
+
+            return copy;
+        });
+
+        return transports;
+    }
+
     /// <summary>A sync that reads any tree as a reading that packs nothing, and brings a file back as the sync service does.</summary>
     private static ISyncService BringingBack(HarnessFactory harness)
     {
@@ -1847,11 +2989,12 @@ public sealed partial class LegRunServiceTests
 
     /// <summary>
     /// Every host's copy as this run's sync leaves it, holding <paramref name="run"/>'s reading, its files read from
-    /// <paramref name="there"/> on this machine wherever the host keeps the copy: what reading a file of a host's copy reaches.
+    /// <paramref name="there"/> on this machine wherever the host keeps the copy: what reading a file of a host's copy reaches -
+    /// through <paramref name="reads"/>, where one is given.
     /// </summary>
-    private static ISyncTransportFactory HostCopyAt(HarnessFactory harness, string there, RunId run)
+    private static ISyncTransportFactory HostCopyAt(HarnessFactory harness, string there, RunId run, ISyncTransport? reads = null)
     {
-        var local = SyncKit.Transport(harness);
+        var local = reads ?? SyncKit.Transport(harness);
         var copy = Substitute.For<ISyncTransport>();
 
         copy.Host.Returns(HostId.Ssh(HostName));
@@ -2001,6 +3144,189 @@ public sealed partial class LegRunServiceTests
         Assert.True(File.Exists(RunStops.FileOf(runDirectory!)), "a stop asked as the run gave its directory up was removed after the giving up");
         Assert.False(stops.TakenBack(runDirectory!, "test"), "a stop asked as the run gave its directory up was taken by the run that ended");
         Assert.False(File.Exists(RunStops.FileOf(runDirectory!)), "the process that asked left its untaken stop behind the run");
+    }
+
+    /// <summary>
+    /// A stop the run's watch takes once every leg has ended and the run's end is raised - a leg's refusal, the run's token
+    /// seen for the last time before it - stopped nothing: the run ends in the refusal's own code and words, or 70 where
+    /// another leg is poisoned, the refusal said beside it; its records name no stop taken, and the stop-run that asked is
+    /// told nothing was stopped, 13. Red where the record of the stop stays, stop-run then saying the run stopped, and where
+    /// the defect is asked of the watch's own token, the poisoned leg hidden behind the refusal.
+    /// </summary>
+    /// <param name="poisoned">Whether another leg of the run ends poisoned before the refusal comes.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStopTakenAsALegsRefusalIsRaised_StopsNothing_AndWhoeverAskedHearsSo(bool poisoned)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = OneLeg(harness);
+        var clock = new TimerClock();
+        var claims = new LogOwnership(harness.FileSystem, harness.Output, harness.Identity);
+        var stops = new RunStops(harness.FileSystem, harness.Identity, harness.Output, claims, clock);
+        var stopRun = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, harness.FileSystem);
+        var refused = new HarnessException(HarnessExit.Refused, "the leg's configuration cannot be satisfied");
+        var othersEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = RunId.New();
+        Task<CommandOutcome>? asked = null;
+        string? directory = null;
+        LegRunResult? reached = null;
+
+        if (poisoned)
+        {
+            config.BuildConfigs["release"] = new BuildConfiguration();
+            config.Legs["other"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "release" };
+        }
+        else
+        {
+            othersEnded.SetResult();
+        }
+
+        CommandOutcome outcome;
+
+        using (new AsTheExecutorRaises(refused, () =>
+        {
+            asked = Task.Run(() => stopRun.StopAsync(temp.Path, run.Value, now: false, json: false, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
+            TakenByTheWatch(clock, directory!);
+        }))
+        {
+            outcome = await OutcomeAsync(
+                temp,
+                harness,
+                config,
+                SshAndLocal(harness),
+                new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy },
+                logs: claims,
+                stops: stops,
+                runId: run,
+                workAsync: async (work, token) =>
+                {
+                    directory = work.RunDirectory;
+
+                    if (work.Leg.Name == "other")
+                    {
+                        othersEnded.TrySetResult();
+                        throw new InvalidOperationException("the leg's holds were disposed.");
+                    }
+
+                    await othersEnded.Task.WaitAsync(token);
+                    throw refused;
+                },
+                reached: result => reached = result);
+        }
+
+        Assert.True(asked is not null, "the stop was never asked: the executor raised no end");
+
+        var told = await asked;
+
+        Assert.Equal(
+            poisoned
+                ? (HarnessExit.InternalError, KnownCauses.Then(reached!.Report.Summarize(cancelled: false, unfinished: []), refused.Message))
+                : (HarnessExit.Refused, refused.Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Same(poisoned ? null : refused, reached!.EndedBy);
+        Assert.False(File.Exists(RunStops.TakenFileOf(directory!)), "the record of a stop no leg saw was left among the run's records");
+        Assert.Equal(HarnessExit.Refused, told.ExitCode);
+        Assert.EndsWith(") stopped nothing; the stop was taken back", told.Message, StringComparison.Ordinal);
+        Assert.Contains(" ended on its own, so the stop asked of its dispatcher (", told.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "test: WARN - The run ended on its own as the stop was taken: nothing was stopped, and the run's record of the stop is taken back.",
+            harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run refused before any leg began - what it holds of its tree could not be taken - with a stop its watch had taken by
+    /// then ends in that refusal, and the stop is taken back: it stopped nothing. Red where the record stays because no leg's
+    /// end was raised.
+    /// </summary>
+    [Fact]
+    public async Task ARunRefusedBeforeAnyLegBegan_TakesBackTheStopItHadTaken()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new TimerClock();
+        var claims = new LogOwnership(harness.FileSystem, harness.Output, harness.Identity);
+        var stops = new RunStops(harness.FileSystem, harness.Identity, harness.Output, claims, clock);
+        var refused = new HarnessException(HarnessExit.Refused, "the tree's lock does not read");
+        var run = RunId.New();
+        var directory = temp.Combine(".harness-config", "runs", run.Value);
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Hosts = new HostsConfig { Ssh = { [HostName] = new SshHostConfig { RepositoryPath = HostTree } } },
+            Legs = { ["arm"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "debug", Ssh = HostName } },
+        };
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null)
+            {
+                Workload = LegWorkload.Copy,
+                TreeHold = _ =>
+                {
+                    stops.Ask(directory);
+                    TakenByTheWatch(clock, directory);
+                    return Task.FromException<IDisposable?>(refused);
+                },
+            },
+            logs: claims,
+            stops: stops,
+            runId: run));
+
+        Assert.Same(refused, raised);
+        Assert.False(File.Exists(RunStops.TakenFileOf(directory)), "the record of a stop that stopped nothing was left among the run's records");
+        Assert.Contains("The run ended on its own as the stop was taken: nothing was stopped", harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Moves the watch's clock to its next look once the run at <paramref name="directory"/> has been asked to stop, and
+    /// returns once the watch has recorded the stop taken and removed the request. It waits where it stands, for the end the
+    /// run meets must not go on before that.
+    /// </summary>
+    private static void TakenByTheWatch(TimerClock clock, string directory)
+    {
+        SpinWait.SpinUntil(() => File.Exists(RunStops.FileOf(directory)), TimeSpan.FromSeconds(30));
+        clock.Advance(StopCadence.PollEvery);
+        SpinWait.SpinUntil(() => File.Exists(RunStops.TakenFileOf(directory)) && !File.Exists(RunStops.FileOf(directory)), TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>
+    /// Runs what it is given once, as the legs' executor raises the end it is given - each leg ended, and the run's
+    /// token seen for the last time - before anything above it meets the end: the one moment a stop can be taken that no leg
+    /// saw. Told apart from the leg's own raising of the same end by the executor's method that raises it.
+    /// </summary>
+    private sealed class AsTheExecutorRaises : IDisposable
+    {
+        private readonly EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> _seen;
+
+        private int _ran;
+
+        public AsTheExecutorRaises(Exception end, Action then)
+        {
+            _seen = (_, raised) =>
+            {
+                if (ReferenceEquals(raised.Exception, end) && ByTheExecutor() && Interlocked.Exchange(ref _ran, 1) == 0)
+                {
+                    then();
+                }
+            };
+
+            AppDomain.CurrentDomain.FirstChanceException += _seen;
+        }
+
+        /// <summary>Whether what raises here is the executor's own run of every leg, and no one leg's work.</summary>
+        private static bool ByTheExecutor()
+            => new System.Diagnostics.StackTrace().GetFrames()
+                .Select(frame => frame.GetMethod()?.DeclaringType?.FullName)
+                .FirstOrDefault(type => type?.StartsWith(typeof(LegExecutor).FullName!, StringComparison.Ordinal) == true)
+                ?.StartsWith($"{typeof(LegExecutor).FullName}+<{nameof(LegExecutor.RunAsync)}>", StringComparison.Ordinal) == true;
+
+        public void Dispose() => AppDomain.CurrentDomain.FirstChanceException -= _seen;
     }
 
     /// <summary>The file system, but that it runs <paramref name="then"/> just before a file <paramref name="owner"/> picks out is removed.</summary>
@@ -2170,19 +3496,99 @@ public sealed partial class LegRunServiceTests
         {
         }
 
+        public void OutagesKept(string leg, string record)
+        {
+        }
+
         public void Admitting(string leg, string asking, AdmissionTold told)
         {
         }
     }
 
     /// <summary>
-    /// A step's ledger written as its legs' run goes is a record of the run's progress, never a reason to lose the run:
-    /// where the file system refuses each of those writes - as the run claims its directory and as each leg ends - the
-    /// legs work on, every leg's verdict is kept, the claim on the run's directory is given up, the refusal is said once on
-    /// the run's output however many writes met it, and the run's end writes the ledger whole.
+    /// A step's ledger is written as its legs' run begins, naming the run and its directory with no leg, and whole at its end,
+    /// and never between: what a leg reached and where its tries of a lost host are kept are the run's own record's, a line
+    /// each, so many legs cost their lines and never the ledger again at each.
     /// </summary>
     [Fact]
-    public async Task AStepsLedgerRefusedAsItsLegsRun_LosesNothingOfTheRun_AndIsSaidOnce()
+    public async Task TheStepsLedger_IsWrittenAtItsRunsBeginAndEnd_Only()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration(), ["release"] = new BuildConfiguration() },
+            Legs =
+            {
+                ["native"] = HostDoubles.Leg(harness.Platform.PlatformKey, harness.Platform.Processor),
+                ["other"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "release" },
+            },
+        };
+        var step = temp.Combine("step");
+        var files = new LedgerWrites(harness.FileSystem, Path.Combine(step, OrchestratorLayout.StepLedgerFileName));
+        var kept = temp.Combine("runs", "r1", "pi", "outages.jsonl");
+
+        var ran = await new FlowStepLegs(files, harness.Output, harness.ChildSessions, new TestIsolation()).RunAsync(
+            new FlowStepLegsRequest(config, temp.Path, temp.Path, step, step, RedLogs: false, "'checks'", "test") { Attempt = 2 },
+            watch: null,
+            async (_, watch) =>
+            {
+                watch.OutagesKept("pi", kept);
+                LegRunResult? reached = null;
+
+                await OutcomeAsync(
+                    temp,
+                    harness,
+                    config,
+                    SshAndLocal(harness),
+                    new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy, Watch = watch },
+                    work: leg => new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed },
+                    reached: result => reached = result);
+
+                return reached!;
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, files.Written.Count);
+        Assert.All(files.Written, written => Assert.Equal(2, LedgerDocument.Read(written)!.Attempt));
+
+        var begun = LedgerDocument.Read(files.Written[0])!;
+
+        Assert.Empty(begun.Legs!);
+        Assert.Null(begun.Verdict);
+        PathAssert.Same(ran.Result!.RunDirectory!, begun.RunDirectory!);
+        Assert.Equal(["native", "other"], LedgerDocument.Read(files.Written[1])!.Legs!.Select(leg => leg.Leg).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["native", "other"],
+            RunLog.Read(harness.FileSystem, begun.RunDirectory!).Lines.Where(line => line.Kind == RunLogKind.Ended).Select(line => line.Leg!).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>The file system, keeping what each write of <paramref name="ledger"/> held.</summary>
+    private sealed class LedgerWrites(IFileSystem inner, string ledger) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What each write held, in order.</summary>
+        public List<string> Written { get; } = [];
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            var (text, again) = WrittenText(write);
+
+            if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(ledger), StringComparison.Ordinal))
+            {
+                Written.Add(text);
+            }
+
+            base.WriteAtomic(path, again, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A step's ledger written as its legs' run begins is never a reason to lose the run: where the file system refuses it,
+    /// the legs work on, every leg's verdict is kept, the claim on the run's directory is given up, the refusal is said on the
+    /// run's output, and the run's end writes the ledger whole.
+    /// </summary>
+    [Fact]
+    public async Task AStepsLedgerRefusedAsItsLegsRunBegins_LosesNothingOfTheRun_AndIsSaid()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -2225,8 +3631,8 @@ public sealed partial class LegRunServiceTests
             [("native", LegVerdict.Passed), ("other", LegVerdict.Failed)],
             result.Report.Lines.Select(line => (line.Leg, line.Verdict)).OrderBy(line => line.Leg, StringComparer.Ordinal));
 
-        // Every write as the run went was made, and refused: as the run claimed its directory, and as each leg ended.
-        Assert.Equal(3, refusing.Refused);
+        // As the run claimed its directory.
+        Assert.Equal(1, refusing.Refused);
 
         var whole = LedgerDocument.Read(File.ReadAllText(ledger))!;
 
@@ -2234,13 +3640,13 @@ public sealed partial class LegRunServiceTests
         Assert.Equal("failed", whole.Verdict);
         Assert.False(File.Exists(LogOwnership.OwnerFile(result.RunDirectory!)), "the run's claim was left behind it");
         Assert.Equal(
-            [$"test: WARN - the ledger '{ledger}' was not written as the legs' run went: {LedgerRefusedAsTheRunGoes.Why.TrimEnd('.')}. The legs work on; a crash before their run ends finds it as it last stood, and their run's end writes it whole."],
-            harness.StandardError.ToString().Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Contains("was not written as the legs' run went", StringComparison.Ordinal)));
+            [$"test: WARN - the ledger '{ledger}' was not written as the legs' run began: {LedgerRefusedAsTheRunGoes.Why.TrimEnd('.')}. The legs work on; a crash before their run ends leaves no account of them, and their run's end writes it whole."],
+            harness.StandardError.ToString().Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Contains("was not written as the legs' run began", StringComparison.Ordinal)));
     }
 
     /// <summary>
-    /// The file system, save that it refuses, as a full disk refuses it, each write of <paramref name="ledger"/> made as the
-    /// legs' run goes - the ledger saying its legs were still running - counting them; the write at the run's end passes.
+    /// The file system, save that it refuses, as a full disk refuses it, each write of <paramref name="ledger"/> made before
+    /// the legs' run ends - the ledger saying its legs were still running - counting them; the write at the run's end passes.
     /// </summary>
     private sealed class LedgerRefusedAsTheRunGoes(IFileSystem inner, string ledger) : PassThroughFileSystem(inner)
     {
@@ -2250,7 +3656,7 @@ public sealed partial class LegRunServiceTests
         /// <summary>How many writes were refused.</summary>
         public int Refused { get; private set; }
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             var (text, again) = WrittenText(write);
 
@@ -2260,7 +3666,7 @@ public sealed partial class LegRunServiceTests
                 throw new IOException(Why);
             }
 
-            base.WriteAtomic(path, again);
+            base.WriteAtomic(path, again, cancellationToken);
         }
     }
 
@@ -2323,12 +3729,12 @@ public sealed partial class LegRunServiceTests
         // The work is handed what was set up, as a sweep's key holds it.
         Assert.Equal(("vs", visualStudio.InstallationPath, ScriptedVisualStudio.ToolsVersion, "amd64"), (handed?.Name, handed?.InstallationPath, handed?.ToolsVersion, handed?.Architecture));
         Assert.NotNull(given);
-        Assert.Equal(visualStudio.BinFor("x64") + Path.PathSeparator + @"D:\tools", given["PATH"]);
+        Assert.Equal(visualStudio.BinFor("x64") + Path.PathSeparator + HostTools, given["PATH"]);
         Assert.Equal(visualStudio.Include, given["INCLUDE"]);
         Assert.Equal(@"D:\cache", given["CCACHE_DIR"]);
-        Assert.Equal(given, built!.HostEnvironment);
+        Assert.Equal(given, built!.LegEnvironment.Whole);
         Assert.Equal(handed, built.DeveloperEnvironment);
-        Assert.Equal([("CCACHE_DIR", @"D:\cache"), ("Path", @"D:\tools")], built.HostDeclares.Select(set => (set.Key, set.Value)).Order());
+        Assert.Equal([("CCACHE_DIR", @"D:\cache"), ("Path", HostTools)], built.LegEnvironment.Configured.Select(set => (set.Key, set.Value)).Order());
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var environment = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("developerEnvironment");
@@ -2607,6 +4013,280 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A leg whose request says it waits for a held lock - a run's step's, an agent's tool's - waits for the run that holds
+    /// what it builds in, saying whose it is, and passes once that run lets go; one whose request says nothing is refused at
+    /// once, whoever watches it, as a typed <c>test --affected</c> is.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegWhoseBuildAnotherRunHolds_WaitsForIt_WhereItsRequestSaysSo_AndPasses(bool waits)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = OneLeg(harness);
+        var said = new SaidWatch();
+        var held = await harness.RunLock.AcquireAsync(new HarnessLayout(temp.Path, temp.Path), BuildOf(harness, config, temp), TestContext.Current.CancellationToken);
+        var running = OutcomeAsync(temp, harness, config, SshAndLocal(harness), new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Watch = said, WaitsForLocks = waits });
+
+        if (!waits)
+        {
+            Assert.Equal("refused-locked", Verdicts(await running)["native"].Verdict);
+            await held.DisposeAsync();
+            return;
+        }
+
+        try
+        {
+            await SaidAsync(said, "native of native: Lock");
+            Assert.False(running.IsCompleted);
+        }
+        finally
+        {
+            await held.DisposeAsync();
+        }
+
+        Assert.Equal("passed", Verdicts(await running)["native"].Verdict);
+        Assert.Contains("native of native: Ended", said.Said);
+        Assert.Contains($"native: waits for what the leg builds in: '{temp.Path}' variant", $"{harness.StandardOutput}{harness.StandardError}", StringComparison.Ordinal);
+        Assert.Contains(held.Entry.Holder.RunId, $"{harness.StandardOutput}{harness.StandardError}", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A host that runs a leg of an orchestrator run for another machine is told so, and waits for the run that holds the leg's
+    /// lock there, telling that machine the wait and its end by the notes its admission is told by; told nothing, as a typed
+    /// command's leg is, it refuses it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegAHostRuns_WaitsForTheRunThatHoldsItThere_WhereItIsTold(bool told)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = OneLeg(harness);
+        var watch = new SaidWatch();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var held = (await harness.RunLock.TryAcquireAsync(layout, BuildOf(harness, config, temp), TestContext.Current.CancellationToken)).Handle!;
+        config.Hosts.Wsl["Ubuntu"] = new WslHostConfig { RepositoryPath = "/home/dev/repo" };
+
+        var origin = CommandOrigin.Served(Dispatch.Of(new HostAgentRequest { Kind = HostAgentRequestKind.Run, Nonce = "nonce", WaitsForLocks = told }));
+        var running = OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true, Here: HostId.Wsl("Ubuntu")) { Workload = LegWorkload.Copy, Watch = watch },
+            origin: origin);
+
+        if (told)
+        {
+            await SaidAsync(watch, "native of native: Lock");
+            Assert.False(running.IsCompleted);
+            RunLockHandle.ReleaseTogether([held]);
+        }
+
+        Assert.Equal(told ? "passed" : "refused-locked", Verdicts(await running)["native"].Verdict);
+        Assert.Equal(told, watch.Said.Contains("native of native: Ended"));
+        RunLockHandle.ReleaseTogether([held]);
+    }
+
+    /// <summary>A leg sent to a host is said to wait for a lock there where its run is an orchestrator's, and never for a typed command.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHost_IsToldItsLegWaitsForALock_ForARunAlone(bool ofARun)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var sent = new List<bool>();
+        var (config, inspector) = InWsl(harness, admission: null);
+
+        _ = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Watch = new SaidWatch(), WaitsForLocks = ofARun },
+            hosts: Passing("remote", command =>
+            {
+                sent.Add(new AskingHost(command).Request.WaitsForLocks);
+                return Task.CompletedTask;
+            }));
+
+        Assert.Equal([ofARun], sent);
+    }
+
+    /// <summary>
+    /// A WSL leg this machine holds a slot for never waits in its distribution for a lock another run holds there: told of no
+    /// wait, the distribution refuses it, and the leg gives its slot back, waits here, and is asked again - passed once that
+    /// run let go, its line saying so and nothing of the refusal.
+    /// </summary>
+    [Fact]
+    public async Task AWslLegWhoseBuildAnotherRunHoldsThere_GivesItsSlotBack_AndIsAskedAgain()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (config, inspector) = InWsl(harness, new AdmissionSettings { HeavyLegs = 1, PollSeconds = 2 });
+        var record = AdmissionRecord(temp);
+        var sent = new List<bool>();
+        var said = new SaidWatch();
+
+        var running = OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Watch = said, WaitsForLocks = true },
+            hosts: new ScriptedHostCommands((_, command) =>
+            {
+                sent.Add(new AskingHost(command).Request.WaitsForLocks);
+                ScriptedHostCommands.Answer(command, sent.Count == 1
+                    ? """{"legs": [{"leg": "remote", "verdict": "refused-locked", "detail": "held there by another run", "durationSeconds": 0, "commandSeconds": 0}]}"""
+                    : """{"legs": [{"leg": "remote", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+
+                return HostResults.Finished(command, 0);
+            }));
+
+        await SaidAsync(said, "remote of remote: Lock");
+
+        Assert.Empty(AdmissionKit.ReadWhileAsked(record).Slots);
+        Assert.Equal("passed", Verdicts(await running)["remote"].Verdict);
+        Assert.Equal([false, false], sent);
+        Assert.Contains("waits for what the leg builds in on ", $"{harness.StandardOutput}{harness.StandardError}", StringComparison.Ordinal);
+        Assert.Contains("held there by another run", $"{harness.StandardOutput}{harness.StandardError}", StringComparison.Ordinal);
+        Assert.Empty(AdmissionKit.Read(record));
+    }
+
+    /// <summary>What a leg takes of the memory is counted for its next run, and nothing of a leg asked for its listing.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatALegTakes_IsCounted_WhereItsRunSaysSo(bool counts)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        bool? counted = null;
+
+        var verdicts = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 1 }),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, CountsMemory = counts },
+            ran: _ => counted = DssHarness.Core.Processes.ChildrenMemory.Current is not null));
+
+        Assert.Equal("passed", verdicts["native"].Verdict);
+        Assert.Equal(counts, counted);
+    }
+
+    /// <summary>
+    /// A tree removed while its leg, which held nothing of it, waited to be let start ends the leg inputs-moved, nothing of it
+    /// run: the worktree the leg names, for the run keeps its own ledger open in the tree it was started in, which Windows
+    /// removes from under no run.
+    /// </summary>
+    [Fact]
+    public async Task ATreeRemovedWhileItsLegWaitsToBeLetStart_EndsTheLegInputsMoved()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug", Worktree = "rel" } },
+        };
+        var tree = new HarnessLayout(temp.Path, temp.Path).WorktreePathUnder(config.Worktrees.Root, "rel");
+        var ran = false;
+
+        Directory.CreateDirectory(tree);
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "other"));
+
+        var verdicts = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            Admitting(config, local: new AdmissionSettings { HeavyLegs = 1 }),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy },
+            ran: _ => ran = true,
+            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock(), onWait: () =>
+            {
+                if (Directory.Exists(tree))
+                {
+                    Directory.Delete(tree, recursive: true);
+                    AdmissionKit.Write(record);
+                }
+            })));
+
+        Assert.Equal(("inputs-moved", $"'{tree}' was removed while the leg waited to be let start: nothing of it ran"), (verdicts["native"].Verdict, verdicts["native"].Detail));
+        Assert.False(ran);
+    }
+
+    /// <summary>
+    /// A leg in its tree itself holds no lock while it waits for a slot: another run takes its build directory meanwhile, and
+    /// the leg, let start then, gives its slot back, waits for that run and starts once it has let go. Red where the lock is kept through the wait, or the slot through the
+    /// run's, and where <c>--force-lock</c>, given before that run began, takes its hold.
+    /// </summary>
+    [Theory]
+    [InlineData(LockForce.Offered)]
+    [InlineData(LockForce.Given)]
+    public async Task ALegThatOnlyWaitsForItsSlot_HoldsNoLock_AndNoSlotWhileAnotherRunHasItsBuild(LockForce force)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var config = Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 1 });
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var building = BuildOf(harness, config, temp);
+        Task<LoneLockAttempt>? taken = null;
+        var said = new SaidWatch();
+
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "other"));
+
+        var running = OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, LockForceKit.Now(force, harness.RunLock, layout), Json: true) { Workload = Heavy, Watch = said },
+            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock(), onWait: () =>
+            {
+                if (taken is null)
+                {
+                    taken = harness.RunLock.TryAcquireAsync(layout, building, LockForce.Offered, TestContext.Current.CancellationToken);
+                    AdmissionKit.Write(record);
+                }
+            }));
+
+        await SaidAsync(said, "native of native: Lock");
+
+        Assert.NotNull(taken);
+        Assert.True((await taken).Taken);
+        Assert.False(running.IsCompleted);
+        Assert.Empty(AdmissionKit.Read(record));
+        Assert.NotNull(harness.RunLock.HeldBy(layout, building));
+
+        RunLockHandle.ReleaseTogether([(await taken).Handle!]);
+
+        Assert.Equal("passed", Verdicts(await running)["native"].Verdict);
+        Assert.Empty(AdmissionKit.Read(record));
+        Assert.Null(harness.RunLock.HeldBy(layout, building));
+    }
+
+    /// <summary>The lock another run's build of the one leg of <paramref name="config"/> takes, in <paramref name="temp"/> itself.</summary>
+    private static LockRequest BuildOf(HarnessFactory harness, HarnessConfig config, TempDirectory temp)
+        => PlacedLeg.BuildLock(HostId.Local, temp.Path, VariantKey.For(config, config.Legs["native"], harness.Platform.PlatformKey), RunId.New(), "test");
+
+    /// <summary>Waits until <paramref name="watch"/> was told <paramref name="word"/>.</summary>
+    private static async Task SaidAsync(SaidWatch watch, string word)
+    {
+        while (!watch.Said.Contains(word))
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>
     /// What a run holds of its tree - a side-task's leg tool call's hold of the main tree's write lock - is taken once its
     /// leg that works in the tree is admitted, and never while the leg waits for its slot: a fold that takes the lock while
     /// the leg waits behind a busy slot takes it at once, and one that tries while the leg works is held off until the work
@@ -2772,8 +4452,9 @@ public sealed partial class LegRunServiceTests
                     new ActionValuesReader(harness.FileSystem, harness.Output),
                     runners,
                     builds,
-                    new CMakeToolchainReader(harness.FileSystem),
-                    runs)
+                    new CMakeToolchainReader(harness.FileSystem, harness.Platform),
+                    runs,
+                    harness.GitClient)
                 .RunAsync(
                     new DssHarness.Core.Application.Legs.RunnerLegsRequest
                     {
@@ -2900,7 +4581,7 @@ public sealed partial class LegRunServiceTests
                     new DssHarness.Core.Application.Legs.BuildLegsRequest { Directory = temp.Path, Json = true, TreeHold = Refused },
                     run,
                     stop),
-                DssHarness.Core.Testing.TestService.CommandName => new DssHarness.Core.Application.Legs.TestLegs(builds, tests, new CMakeToolchainReader(harness.FileSystem), runs).RunAsync(
+                DssHarness.Core.Testing.TestService.CommandName => new DssHarness.Core.Application.Legs.TestLegs(builds, tests, new CMakeToolchainReader(harness.FileSystem, harness.Platform), runs, new DssHarness.Core.Application.Legs.AffectedByLeg(loader, Substitute.For<DssHarness.Core.Testing.Affected.ICheckoutAffected>(), harness.FileSystem, harness.Platform, harness.Output)).RunAsync(
                     new DssHarness.Core.Application.Legs.TestLegsRequest { Directory = temp.Path, Json = true, TreeHold = Refused },
                     run,
                     stop),
@@ -2913,8 +4594,9 @@ public sealed partial class LegRunServiceTests
                         new ActionValuesReader(harness.FileSystem, harness.Output),
                         runners,
                         builds,
-                        new CMakeToolchainReader(harness.FileSystem),
-                        runs)
+                        new CMakeToolchainReader(harness.FileSystem, harness.Platform),
+                        runs,
+                        harness.GitClient)
                     .RunAsync(
                         new DssHarness.Core.Application.Legs.RunnerLegsRequest { Directory = temp.Path, Json = true, Runner = "look", TreeHold = Refused },
                         run,
@@ -3038,7 +4720,7 @@ public sealed partial class LegRunServiceTests
 
         var inspector = new RecordingInspector(host => new HostReport { Host = host, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor })
         {
-            BuildRooms = (_, path) => new BuildDirectoryRoom(path, Exists: false, RecordedBytes: null, new DiskSpace(30L << 30, 100L << 30, "/data"), Unmeasured: null),
+            BuildRooms = (_, path) => new ReportedBuildRoom(path, Exists: false, RecordedBytes: null, new RoomReading.Measured(new DiskSpace(30L << 30, 100L << 30, "/data"))),
         };
 
         var outcome = await OutcomeAsync(
@@ -3507,6 +5189,61 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A line of the wait for what served a WSL leg there that cannot be told ends neither the wait nor the hold: the leg's
+    /// slots are held until that process is known to have ended, looked at after the line as before it, then given back, and
+    /// what was met is said beside the connection lost that ended the leg (DispatchedShards.EndedAsync, its keeper given to
+    /// RemoteLegRunner.UntilAgentEndsAsync's lines in LegRunService). Red where the line's failure ends the wait, its slots
+    /// given back while the process still runs, or is said nowhere.
+    /// </summary>
+    [Fact]
+    public async Task AWslLegsWaitWhoseLineCannotBeTold_HoldsItsSlotsAllTheSame_UntilWhatServedItHasEnded()
+    {
+        const string Boot = "0f3c5a1e-7d2b-4c6f-9a8e-1b2d3c4e5f60";
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var processes = MachineDispatchQueue.ProcessPathFor(AdmissionRecord(temp));
+        var held = new List<(string Program, int Slots)>();
+        var unwritable = new IOException("There is not enough space on the disk.");
+        var output = new UntellableOutput(harness.Output, line => line.Contains("to end, since nothing said that it has", StringComparison.Ordinal), unwritable);
+        var (config, inspector) = InWsl(harness, new AdmissionSettings { HeavyLegs = 1, Processes = 8 });
+        var looks = new Queue<ProcessResult>([HostResults.Failed(1, "it is busy"), HostResults.Ok($"{Boot}\ngone\n")]);
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            held.Add((command.Program, AdmissionKit.Read(processes).Count));
+
+            return command.Program == "sh" ? looks.Dequeue() : HostResults.Failed(1, "the connection was lost");
+        })
+        {
+            RunningWslDistributions = () => HostResults.Failed(1, "none could be listed"),
+            AtWork = async command =>
+            {
+                if (command.Program != "sh")
+                {
+                    await new AskingHost(command).AskAsync(3, token);
+                }
+            },
+        };
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = new ShardSplit(4) },
+            hosts: hosts,
+            output: output).WaitAsync(TimeSpan.FromMinutes(1), token);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+        Assert.Equal([(".dotnet/tools/dssharness", 3), ("sh", 3), ("sh", 3)], held);
+        Assert.Single(output.Untold);
+        Assert.Contains(KnownCauses.ThenMet(KnownCauses.Meaning(unwritable).Message), leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
+        Assert.Empty(AdmissionKit.Read(processes));
+    }
+
+    /// <summary>
     /// What fails here as a dispatched leg's shards are to be let run lets none run, which its host is told, and is what the
     /// leg ends with, whatever its host made of it: nothing is held for it any more.
     /// </summary>
@@ -3541,6 +5278,56 @@ public sealed partial class LegRunServiceTests
         Assert.StartsWith("InvalidOperationException: the gauge failed", leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
         Assert.Equal(new ShardsLet(Refused: "the gauge failed"), let);
         Assert.Empty(AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(AdmissionRecord(temp))));
+    }
+
+    /// <summary>
+    /// What ends the taking of a WSL leg's slots is what its process is told, and what the leg ends with, with what giving back
+    /// the slots taken by then met said after it: the memory's count failed before the second was asked, and the first could not
+    /// be given back - its record's disk full - nor its line saying so told (HoldForShardsAsync in LegRunService, EachPart.Met).
+    /// Red where only what the giving back met is said, what ended the taking lost.
+    /// </summary>
+    [Fact]
+    public async Task WhatEndsTheTakingOfADispatchedLegsSlots_IsSaid_WithWhatGivingThemBackMetAfterIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var record = AdmissionRecord(temp);
+        var processes = MachineDispatchQueue.ProcessPathFor(record);
+        var disk = new FullDiskFileSystem(harness.FileSystem) { Only = processes };
+        var unwritable = new IOException(FullDiskFileSystem.Why);
+        var output = new UntellableOutput(harness.Output, line => line.Contains("could not give its process slot back", StringComparison.Ordinal), unwritable);
+        var asked = false;
+        ShardsLet? let = null;
+        var (config, inspector) = InWsl(harness, new AdmissionSettings { HeavyLegs = 1, Processes = 8, MaxMemoryPercent = 76 });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = new ShardSplit(4) },
+            hosts: Passing("remote", async command =>
+            {
+                asked = true;
+                let = await new AskingHost(command).AskAsync(4, token);
+            }),
+            admission: AdmissionKit.Admission(
+                new MachineDispatchQueue(disk, output, harness.Identity, record),
+                new FailingGauge(() => asked && (disk.Full = true)),
+                new ManualClock()))
+            .WaitAsync(TimeSpan.FromMinutes(1), token);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+        Assert.Single(output.Untold);
+        Assert.Equal(new ShardsLet(Refused: "the gauge failed"), let);
+        Assert.Equal("poisoned", leg.GetProperty("verdict").GetString());
+        Assert.StartsWith(
+            KnownCauses.Then("InvalidOperationException: the gauge failed", KnownCauses.Meaning(unwritable).Message),
+            leg.GetProperty("detail").GetString(),
+            StringComparison.Ordinal);
     }
 
     /// <summary>Reads that little of the memory is in use, until <paramref name="fails"/> says that it fails.</summary>
@@ -3676,9 +5463,9 @@ public sealed partial class LegRunServiceTests
 
     /// <summary>
     /// A run's legs take turns of all it lets run at once. A leg on an ssh host is sent the most it may take of them, an
-    /// equal share, and told to ask for them, its input held for the answers; where the run says no count, it is sent none
-    /// and asks for nothing. A host runs no more than it was sent, and a leg whose tests are not split neither takes a turn
-    /// nor is sent anything, before or after its request.
+    /// equal share, and told to ask for them; where the run says no count, it is sent none and asks for nothing. Its input
+    /// is held either way, for its run held there is stopped and acknowledged on it. A host runs no more than it was sent,
+    /// and a leg whose tests are not split neither takes a turn nor asks for one.
     /// </summary>
     [Theory]
     [InlineData(5, 2)]
@@ -3717,10 +5504,10 @@ public sealed partial class LegRunServiceTests
         var request = new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy, ShardsAtOnce = atOnce };
 
         await RunAsync(request with { Split = new ShardSplit(4) });
-        Assert.Equal((sentThere, atOnce is not null, (bool?)(atOnce is not null), atOnce), (sent!.ShardsAtOnce, sent.AsksForShards, answered, Assert.Single(turns)));
+        Assert.Equal((sentThere, atOnce is not null, (bool?)true, atOnce), (sent!.ShardsAtOnce, sent.AsksForShards, answered, Assert.Single(turns)));
 
         await RunAsync(request);
-        Assert.Equal((null, false, (bool?)false, null), (sent!.ShardsAtOnce, sent.AsksForShards, answered, turns[^1]));
+        Assert.Equal((null, false, (bool?)true, null), (sent!.ShardsAtOnce, sent.AsksForShards, answered, turns[^1]));
 
         var served = CommandOrigin.Served(Dispatch.Of(new HostAgentRequest { Kind = HostAgentRequestKind.Run, ShardsAtOnce = sentThere }));
 
@@ -3952,6 +5739,23 @@ public sealed partial class LegRunServiceTests
         Assert.Equal(["outer/s1of1"], AdmissionKit.Read(processes).Select(entry => entry.Leg));
     }
 
+    /// <summary>Hosts that each run the leg their request names, which passes once <paramref name="atWork"/> has ended.</summary>
+    private static ScriptedHostCommands PassingAsAsked(Func<HostCommand, Task> atWork)
+        => new((_, command) =>
+        {
+            var arguments = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!
+                .Arguments.Select(argument => argument.Text).ToList();
+
+            ScriptedHostCommands.Answer(
+                command,
+                $$"""{"legs": [{"leg": "{{HostRunRequested.LegOf(arguments)}}", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+
+            return HostResults.Finished(command, 0);
+        })
+        {
+            AtWork = atWork,
+        };
+
     /// <summary>Hosts that each run <paramref name="leg"/>, which passes once <paramref name="atWork"/> has ended.</summary>
     private static ScriptedHostCommands Passing(string leg, Func<HostCommand, Task> atWork)
         => new((_, command) =>
@@ -4142,7 +5946,7 @@ public sealed partial class LegRunServiceTests
 
         // The check alone was sent - once, or once more where the distribution's DssHarness failed as it started.
         Assert.Equal(checks == "fails" ? 2 : 1, sent.Count);
-        Assert.All(sent, check => Assert.Equal(["test", "--legs", "remote", RemoteLegRunner.HereOption, "wsl Ubuntu", "corpus", "--check-there"], check));
+        Assert.All(sent, check => Assert.Equal(["test", "--legs=remote", $"{RemoteLegRunner.HereOption}=wsl Ubuntu", "corpus", "--check-there"], check));
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
 
@@ -4595,6 +6399,146 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A WSL leg's end leaves WSL's page cache where it is while another leg this machine admitted still holds its slot in
+    /// WSL - by the admission's own record of the legs it admitted - and its line names that leg: the cache is the one
+    /// virtual machine's, and that leg's build would read on what the drop took. A leg holding a slot on this machine's own
+    /// host is no reason to keep it, and the cache is dropped as the leg ends.
+    /// </summary>
+    [Theory]
+    [InlineData("wsl Ubuntu", "as the leg ended, WSL's page cache was not dropped: leg 'other' still runs there, in wsl Ubuntu")]
+    [InlineData("local", "as the leg ended, WSL's page cache was dropped as root in wsl Ubuntu, 1 GiB of it")]
+    public async Task AWslLegsEnd_LeavesWslsPageCache_WhileAnotherAdmittedLegStillRunsInWsl(string otherHost, string said)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var cache = new ScriptedPageCache(PageCacheDrop.Dropped(HostId.Wsl("Ubuntu"), AdmissionKit.Gibibyte));
+
+        // Another command's leg, holding one of the two slots for as long as the test runs.
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "other", slots: 2) with { Host = otherHost });
+
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Hosts = new HostsConfig
+            {
+                Local = new LocalHostConfig { Admission = new AdmissionSettings { HeavyLegs = 2 } },
+                Wsl = { ["Ubuntu"] = new WslHostConfig { RepositoryPath = "/home/dev/repo" } },
+            },
+            Legs = { ["remote"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Wsl = "Ubuntu" } },
+        };
+
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            ScriptedHostCommands.Answer(command, """{"legs": [{"leg": "remote", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+
+            return HostResults.Finished(command, 0);
+        });
+
+        var inspector = new RecordingInspector(host => new HostReport
+        {
+            Host = host,
+            Os = host.Kind == HostKind.Local ? harness.Platform.PlatformKey : "linux",
+            Processor = host.Kind == HostKind.Local ? harness.Platform.Processor : "x86_64",
+            Session = host.Kind == HostKind.Local ? null : Session(host),
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy },
+            hosts: hosts,
+            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock()),
+            pageCache: cache);
+
+        var printed = harness.StandardOutput.ToString() + harness.StandardError.ToString();
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+
+        // Nothing asked of WSL while the other leg works there: the drop is never made, not made and then said otherwise.
+        Assert.Equal(otherHost == "local" ? [config] : [], cache.Asked.Select(context => context.Config));
+        Assert.Equal(
+            [true],
+            printed.Split('\n').Where(line => line.Contains("as the leg ended", StringComparison.Ordinal)).Select(line => line.Contains($"remote: {said}", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A run whose legs reach a host says, before anything syncs and with no leg named, each leg and where it works - the
+    /// WSL leg the tree here and the copy on its distribution it syncs to, as the copy's place says it, the leg here its
+    /// tree - and --json carries them as copies beside the legs; a run whose legs all stay on this machine says none.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunWhoseLegsReachAHost_SaysEachLegsTreeAndHostCopy_BeforeItSyncs(bool remote)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Hosts = new HostsConfig { Wsl = { ["Ubuntu"] = new WslHostConfig { RepositoryPath = "/home/dev/repo" } } },
+            Legs = { ["native"] = HostDoubles.Leg(harness.Platform.PlatformKey, harness.Platform.Processor) },
+        };
+
+        if (remote)
+        {
+            config.Legs["remote"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Wsl = "Ubuntu" };
+        }
+
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            ScriptedHostCommands.Answer(command, """{"legs": [{"leg": "remote", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+
+            return HostResults.Finished(command, 0);
+        });
+
+        var inspector = new RecordingInspector(host => new HostReport
+        {
+            Host = host,
+            Os = host.Kind == HostKind.Local ? harness.Platform.PlatformKey : "linux",
+            Processor = host.Kind == HostKind.Local ? harness.Platform.Processor : "x86_64",
+            Session = host.Kind == HostKind.Local ? null : Session(host),
+        });
+
+        var outcome = await OutcomeAsync(temp, harness, config, inspector, new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy }, hosts: hosts);
+
+        var printed = harness.StandardOutput.ToString() + harness.StandardError.ToString();
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var said = new[]
+        {
+            $"remote: runs on wsl Ubuntu, which keeps the copy of '{temp.Path}' at '/home/dev/repo', as repositoryPath in "
+                + $"'{HarnessLayout.ConfigFileRelative}' sets: this run syncs that copy from it",
+            $"native: runs here, in '{temp.Path}'",
+        };
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(remote ? [true, true] : [false, false], said.Select(line => printed.Contains(line, StringComparison.Ordinal)));
+
+        if (!remote)
+        {
+            Assert.False(document.RootElement.TryGetProperty("copies", out _));
+
+            return;
+        }
+
+        Assert.Equal(
+            [
+                ("native", "local", temp.Path, temp.Path, said[1]["native: ".Length..]),
+                ("remote", "wsl Ubuntu", temp.Path, "/home/dev/repo", said[0]["remote: ".Length..]),
+            ],
+            document.RootElement.GetProperty("copies").EnumerateArray().Select(copy => (
+                copy.GetProperty("leg").GetString(),
+                copy.GetProperty("host").GetString(),
+                copy.GetProperty("tree").GetString(),
+                copy.GetProperty("copy").GetString(),
+                copy.GetProperty("said").GetString())));
+    }
+
+    /// <summary>
     /// A stop asked for while a WSL leg's end drops WSL's page cache loses nothing of the leg: its verdict, in hand by then,
     /// is reported and recorded as any leg's is, and its line says the cache was not dropped, and why.
     /// </summary>
@@ -4776,7 +6720,7 @@ public sealed partial class LegRunServiceTests
 
         var inspector = new RecordingInspector(host => new HostReport { Host = host, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor })
         {
-            BuildRooms = (_, path) => new BuildDirectoryRoom(path, Exists: false, RecordedBytes: null, new DiskSpace(40L << 30, 100L << 30, "/data"), Unmeasured: null),
+            BuildRooms = (_, path) => new ReportedBuildRoom(path, Exists: false, RecordedBytes: null, new RoomReading.Measured(new DiskSpace(40L << 30, 100L << 30, "/data"))),
         };
 
         var outcome = await OutcomeAsync(
@@ -4809,26 +6753,88 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A place that cannot be told, met as room is made for a heavy leg from other trees' idle builds, refuses the run, 13,
+    /// naming it, once the leg has said what went by then: the first build whole, and the second, moved aside, with where what
+    /// is left of it lies. Red where what making room came to loses the place on its way to the leg's admission: the leg goes
+    /// on past it, and waits.
+    /// </summary>
+    [Fact]
+    public async Task APlaceMetMakingRoomForALeg_RefusesTheRun_OnceTheLegHasSaidWhatWent()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        string[] trees = [temp.Combine("trees", "first"), temp.Combine("trees", "second")];
+        string[] builds = [.. trees.Select(tree => Path.Combine(tree, "build", "x86_64-gcc-debug"))];
+
+        for (var at = 0; at < builds.Length; at++)
+        {
+            var record = Path.Combine(builds[at], Core.Build.BuildRecord.FileName);
+
+            Directory.CreateDirectory(builds[at]);
+            await File.WriteAllTextAsync(record, "clean\nx86_64-gcc-debug\n", TestContext.Current.CancellationToken);
+            File.SetLastWriteTimeUtc(record, new DateTime(2026, 11, 1, 8 + at, 0, 0, DateTimeKind.Utc));
+        }
+
+        // Short of more than the first build holds, and of no more than the two do.
+        var free = (8 * AdmissionKit.Gibibyte) - 40;
+        var aside = RemovalAside.Of(builds[1], harness.Identity.CurrentId, harness.Identity.Current, harness.Identity.CurrentSystem);
+        var untold = new UntoldOn(harness.FileSystem, nameof(IFileSystem.Hold), aside);
+        var room = new ScriptedRoom(untold, free);
+        var config = Admitting(
+            new HarnessConfig
+            {
+                BuildConfigs = { ["debug"] = new BuildConfiguration() },
+                Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug", BuildSpaceGiB = 8 } },
+            },
+            local: new AdmissionSettings { MaxWaitMinutes = 1, SettleSeconds = [0, 0], ReclaimIdleBuilds = true });
+        var inspector = new RecordingInspector(host => new HostReport { Host = host, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor })
+        {
+            BuildRooms = (_, path) => new ReportedBuildRoom(path, Exists: false, RecordedBytes: null, new RoomReading.Measured(new DiskSpace(40L << 30, 100L << 30, "/data"))),
+        };
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.BuildAndTest },
+            admission: AdmissionKit.Admission(harness, AdmissionRecord(temp), new ScriptedGauge(10), new ManualClock(), fileSystem: room),
+            fileSystem: room,
+            trees: new KnownTrees { Beside = _ => [.. trees.Select(tree => new RepositoryTree(tree, $"worktree o1/{Path.GetFileName(tree)}"))] });
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.Refusal(Assert.Single(untold.Raised)).Message),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal((false, false, true), (Directory.Exists(builds[0]), Directory.Exists(builds[1]), Directory.Exists(aside)));
+        Assert.Contains(
+            $"native: removed ~{DiskSpace.Size(23)} of other trees' idle builds on '/data' to make room: worktree o1/first's at '{builds[0]}', last built "
+                + $"2026-11-01 08:00 UTC; {DiskSpace.Size(free)} free before, {DiskSpace.Size(free)} after; worktree o1/second's build at '{builds[1]}' could not be "
+                + $"removed whole, as a place there could not be told; what is left of it is at '{aside}', which the next removal of that build tries again to remove",
+            harness.StandardError.ToString() + harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A WSL distribution's leg holds its builds to the floor on the drive its disk grows on as well, through that drive's
     /// mount in the distribution, as the machine that sent it named the drive: the distribution's own room is its virtual
     /// disk's, which a full drive does not shrink. Where that machine named none, or the drive is mounted nowhere there,
     /// the build is told why only the distribution's own room is held.
     /// </summary>
     [Theory]
-    [InlineData("C:\\", "C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000 0 0", "/mnt/c", null)]
-    [InlineData("c:", "none /mnt/wsl tmpfs rw 0 0\nC:\\134 /mnt/my\\040c 9p rw 0 0", "/mnt/my c", null)]
+    [InlineData("C:\\", "50 25 0:50 / /mnt/c rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000", "/mnt/c", null)]
+    [InlineData("c:", "30 25 0:27 / /mnt/wsl rw - tmpfs none rw\n50 25 0:50 / /mnt/my\\040c rw - 9p C:\\134 rw", "/mnt/my c", null)]
     [InlineData(
         null,
-        "C:\\134 /mnt/c 9p rw 0 0",
+        "50 25 0:50 / /mnt/c rw - 9p C:\\134 rw",
         null,
         "the machine that sent this leg named no drive where WSL keeps this distribution's disk, so only the distribution's own room is "
         + "held to admission.minFreeGiB")]
     [InlineData(
         "D:\\",
-        "C:\\134 /mnt/c 9p rw 0 0",
+        "50 25 0:50 / /mnt/c rw - 9p C:\\134 rw",
         null,
         "the drive where WSL keeps this distribution's disk, D:\\, could not be found here, so only the distribution's own room is held to "
-        + "admission.minFreeGiB: '/proc/mounts' lists no mount of it")]
+        + "admission.minFreeGiB: '/proc/self/mountinfo' lists no mount of it")]
     public async Task AWslLegsBuilds_AreHeldToTheFloorOnTheDriveItsDiskGrowsOn_ThroughItsMountThere(
         string? drive,
         string mounts,
@@ -5156,7 +7162,7 @@ public sealed partial class LegRunServiceTests
             Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 2, SettleSeconds = [90, 90] }),
             SshAndLocal(harness),
             new LegRunRequest(temp.Path, null, Json: true) { Workload = Sweep },
-            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), clock, settle: TimeSpan.FromSeconds(90)),
+            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), clock),
             workAsync: async (work, token) =>
             {
                 beforeAnyUnit = AdmissionKit.Read(record);
@@ -5413,7 +7419,7 @@ public sealed partial class LegRunServiceTests
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity);
+        var runLock = new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
         var layout = new HarnessLayout(temp.Path, temp.Path);
         var config = OneLeg(harness);
         var variant = VariantKey.For(config, config.Legs["native"], harness.Platform.PlatformKey);
@@ -5697,6 +7703,13 @@ public sealed partial class LegRunServiceTests
     };
 
     /// <summary>
+    /// The PATH <see cref="MsvcLeg"/>'s machine's own env sets: a whole path on the system the suite runs on, so a walk of the
+    /// PATH the environment is set up over looks in it there (ScriptedVisualStudio.ShellPath), holding none of the programs a
+    /// row asks for.
+    /// </summary>
+    private static readonly string HostTools = OperatingSystem.IsWindows() ? @"D:\tools" : "/absent/tools";
+
+    /// <summary>
     /// A Windows leg built with msvc, whose toolchain names the Visual Studio environment, on a
     /// machine whose own env declares a compiler cache - and a PATH, unless <paramref name="hostSetsPath"/>
     /// says it declares none.
@@ -5715,8 +7728,8 @@ public sealed partial class LegRunServiceTests
             Local = new LocalHostConfig
             {
                 Env = hostSetsPath
-                    ? new(StringComparer.OrdinalIgnoreCase) { ["Path"] = @"D:\tools", ["CCACHE_DIR"] = @"D:\cache" }
-                    : new(StringComparer.OrdinalIgnoreCase) { ["CCACHE_DIR"] = @"D:\cache" },
+                    ? new() { ["Path"] = HostTools, ["CCACHE_DIR"] = @"D:\cache" }
+                    : new() { ["CCACHE_DIR"] = @"D:\cache" },
             },
         },
         Legs = { ["native"] = new LegConfig { Os = "windows", Processor = "x86_64", Config = "debug", Toolchain = "msvc" } },
@@ -5743,6 +7756,205 @@ public sealed partial class LegRunServiceTests
 
         return new DeveloperEnvironmentProvider(harness.Platform, processes, harness.FileSystem, harness.Output);
     }
+
+    /// <summary>
+    /// A leg sent here again after the host restarted under its run before - mid-build, as the machine that sent it found -
+    /// has its build directory cleared before its build begins again: an object a build cut short was writing may look
+    /// newer than its source. Its line of progress says so, with what was removed, or that nothing was there to clear. A
+    /// leg sent again with no restart - its run's keeper ended on the same boot - keeps the directory as a stopped build
+    /// leaves it, and says nothing of it.
+    /// </summary>
+    [Fact]
+    public async Task ALegSentAgainAfterItsHostRestarted_HasItsBuildDirectoryClearedFirst_AndSaysSo()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var found = new List<bool>();
+        string? built = null;
+
+        foreach (var clears in (bool[])[true, false, true])
+        {
+            await SentAgainAsync(temp, harness, clears, directory =>
+            {
+                var stale = Path.Combine(directory, "stale.o");
+
+                built = directory;
+                found.Add(File.Exists(stale));
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(stale, "stale");
+            });
+        }
+
+        Assert.Equal([false, true, false], found);
+        Assert.Equal(
+            [
+                $"{RestartedUnder}, and its build directory '{built}' is not there: nothing is cleared",
+                $"{RestartedUnder}, so its build directory '{built}' is cleared before the build begins again: 5 bytes removed",
+            ],
+            SaidOfARestart(harness));
+    }
+
+    /// <summary>
+    /// A leg's build directory that is a link is never cleared after its host restarted - what it holds is wherever it points,
+    /// which no clear of this leg's is to reach - and its line of progress says so.
+    /// </summary>
+    [Fact]
+    public async Task ALinkedBuildDirectory_IsKeptAfterItsHostRestarted_AndSaysSo()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var harness = new HarnessFactory();
+        var kept = Path.Combine(elsewhere.Path, "kept.o");
+        string? built = null;
+
+        // The first run says where the leg builds; the build directory is then a link to what is elsewhere.
+        await SentAgainAsync(temp, harness, clears: false, directory => built = directory);
+        File.WriteAllText(kept, "kept");
+        Directory.CreateDirectory(Path.GetDirectoryName(built!)!);
+        TestLinks.DirectoryLink(built!, elsewhere.Path);
+
+        await SentAgainAsync(temp, harness, clears: true, _ => { });
+
+        Assert.True(File.Exists(kept));
+        Assert.Equal(
+            [$"{RestartedUnder}, and its build directory '{built}' is a link, so nothing of it is cleared: what it holds is wherever it points"],
+            SaidOfARestart(harness));
+    }
+
+    /// <summary>
+    /// A build directory that cannot be cleared after its host restarted ends the leg before its build, in the system's words:
+    /// nothing is built on what a build cut short may have left there. A file failure the harness met in the leg's own
+    /// place (KnownCauses.InALegsPlace), it ends the leg file-failed, whose code is 16, read through the one reading of a
+    /// leg's end (Verdicts.ForFailure) - never failed, which is a wrapped command's, nor poisoned as a defect of this tool's.
+    /// </summary>
+    [Fact]
+    public async Task ABuildDirectoryThatCannotBeCleared_EndsTheLegFileFailedBeforeItsBuild_NeverPoisoned()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        string? built = null;
+        var worked = false;
+
+        await SentAgainAsync(temp, harness, clears: false, directory =>
+        {
+            built = directory;
+            Directory.CreateDirectory(directory);
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            SentHere(temp),
+            origin: SentAfterARestart(restarted: true),
+            fileSystem: new HeldOpen(harness.FileSystem, built!),
+            work: work =>
+            {
+                worked = true;
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        Assert.False(worked);
+        Assert.Equal(
+            (
+                "file-failed",
+                $"the host restarted under the run of this leg before this one, and its build directory '{built}' could not be cleared "
+                + "before the build began again, so nothing was built on what a build cut short may have left: it is held open."),
+            Verdicts(outcome)["native"]);
+        Assert.Equal(HarnessExit.FileFailed, outcome.ExitCode);
+    }
+
+    /// <summary>
+    /// A build directory that cannot be looked at after its host restarted ends the leg before its build as one that cannot
+    /// be cleared does, in the system's words: never said not to be there, its build going on over what a build cut short
+    /// may have left.
+    /// </summary>
+    [Fact]
+    public async Task ABuildDirectoryThatCannotBeLookedAt_AfterItsHostRestarted_EndsTheLegBeforeItsBuild()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        string? built = null;
+        var worked = false;
+
+        await SentAgainAsync(temp, harness, clears: false, directory =>
+        {
+            built = directory;
+            Directory.CreateDirectory(directory);
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            SentHere(temp),
+            origin: SentAfterARestart(restarted: true),
+            fileSystem: new UnlookedAt(harness.FileSystem, built!),
+            work: work =>
+            {
+                worked = true;
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        Assert.False(worked);
+        Assert.Equal(
+            (
+                "file-failed",
+                $"the host restarted under the run of this leg before this one, and its build directory '{built}' could not be cleared "
+                + $"before the build began again, so nothing was built on what a build cut short may have left: {UnlookedAt.Why}."),
+            Verdicts(outcome)["native"]);
+        Assert.Equal(HarnessExit.FileFailed, outcome.ExitCode);
+    }
+
+    /// <summary>The real file system, except that <paramref name="directory"/> cannot be measured, let alone removed: something holds it open.</summary>
+    private sealed class HeldOpen(IFileSystem inner, string directory) : PassThroughFileSystem(inner)
+    {
+        public override long DirectorySize(string path)
+            => string.Equals(path, directory, StringComparison.Ordinal) ? throw new IOException("it is held open.") : base.DirectorySize(path);
+    }
+
+    /// <summary>How a leg's line of progress begins where the host restarted under its run before.</summary>
+    private const string RestartedUnder = "test: native: the host restarted under the run of this leg before this one";
+
+    /// <summary>
+    /// Runs <see cref="OneLeg"/> here, in its tree, as an ssh host's leg its machine sent - after the host restarted under
+    /// its run before where <paramref name="clears"/> - handing <paramref name="atWork"/> its build directory as its work
+    /// begins; the leg passes.
+    /// </summary>
+    private static async Task SentAgainAsync(TempDirectory temp, HarnessFactory harness, bool clears, Action<string> atWork)
+    {
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            SentHere(temp),
+            origin: SentAfterARestart(clears),
+            work: work =>
+            {
+                atWork(work.Leg.BuildDirectory);
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+    }
+
+    /// <summary>A leg's run here as the ssh host a machine sent it to.</summary>
+    private static LegRunRequest SentHere(TempDirectory temp)
+        => new(temp.Path, null, Json: true, Here: HostId.Ssh(HostName)) { Workload = LegWorkload.BuildOnly };
+
+    /// <summary>What a run here was sent by: a machine that found its run before gone, after the host restarted where <paramref name="restarted"/>.</summary>
+    private static CommandOrigin SentAfterARestart(bool restarted)
+        => CommandOrigin.Served(Dispatch.Of(new HostAgentRequest { Kind = HostAgentRequestKind.Run, ClearBuildDirectory = restarted }));
+
+    /// <summary>Every line <paramref name="harness"/> printed of a leg's build directory after its host restarted, in order.</summary>
+    private static string[] SaidOfARestart(HarnessFactory harness)
+        => [.. (harness.StandardOutput.ToString() + harness.StandardError.ToString())
+            .Split('\n')
+            .Select(line => line.TrimEnd('\r'))
+            .Where(line => line.StartsWith(RestartedUnder, StringComparison.Ordinal))];
 
     /// <summary>A leg on this machine.</summary>
     private static HarnessConfig OneLeg(HarnessFactory harness) => new()
@@ -5823,12 +8035,12 @@ public sealed partial class LegRunServiceTests
             [("a", "brought-up", "brought-down"), ("b", "brought-up", "brought-down")],
             SetUpFacts(outcome));
         Assert.Contains("test: native: bringing set-up 'a' up", harness.StandardOutput.ToString() + harness.StandardError.ToString(), StringComparison.Ordinal);
-        Assert.Single(Directory.EnumerateFiles(Path.Combine(temp.Path, ".harness-config"), "set-up b down.*", SearchOption.AllDirectories));
+        Assert.Single(Directory.EnumerateFiles(Path.Combine(temp.Path, ".harness-config"), "set-up b down.log", SearchOption.AllDirectories));
     }
 
     /// <summary>
-    /// A set-up's up line is left running on purpose - what it brings up is shared, held across runs, and ended by its
-    /// down line - so it is not bound to the process running the leg; its down line is, as every other phase is.
+    /// A set-up's up command is left running on purpose - what it brings up is shared, held across runs, and ended by its
+    /// down commands - so it is not bound to the process running the leg; its down command is, as every other phase is.
     /// </summary>
     [Fact]
     public async Task ASetUpsUpLine_IsLeftRunning_AndItsDownLineIsBound()
@@ -5856,13 +8068,14 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
-    /// Where a leg's work is held inside the isolation under required, a set-up's lines - run outside it - read nothing the
-    /// agents wrote: one that names a place in the tree skips the leg before any set-up comes up, nothing of it run, saying
-    /// what a line that needs the tree does instead; one of a declared program that names none runs from the empty
-    /// directory the leg's isolation made outside every tree - never in the tree, nor in the leg's records, which lie in it.
+    /// Where a leg's work is held inside the isolation under required, a set-up's commands - run outside it - read nothing the
+    /// agents wrote: one that names a place in the tree fails the leg - a refusal, never a skip - before any set-up comes up, nothing of it run, saying
+    /// what a command that needs the tree does instead; one of a declared program the user keeps outside every tree, found
+    /// where the machine's survey searches for programs, that names none runs from the empty directory the leg's isolation
+    /// made outside every tree - never in the tree, nor in the leg's records, which lie in it, nor where its program is.
     /// </summary>
     [Fact]
-    public async Task UnderRequired_ASetUpLineReadingTheTree_SkipsTheLeg_AndOneThatReadsNoneRunsOutsideEveryTree()
+    public async Task UnderRequired_ASetUpLineReadingTheTree_FailsTheLeg_AndOneThatReadsNoneRunsOutsideEveryTree()
     {
         using var temp = new TempDirectory();
         using var state = new TempDirectory();
@@ -5891,38 +8104,213 @@ public sealed partial class LegRunServiceTests
         Assert.False(ran);
         Assert.Empty(SetUpScripts.Logged(temp.Path));
         Assert.Equal(
-            ("skipped-unavailable", $"set-up 'a' up line '{script} up-a 0' names '{Path.GetFullPath(script, temp.Path)}', a place in '{temp.Path}', which the agents "
-                + "wrote, and a set-up's lines run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work in - each from "
-                + "an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the line reads outside the trees and "
+            ("failed", $"set-up 'a' up command [\"{script}\", \"up-a\", \"0\"] names '{Path.GetFullPath(script, temp.Path)}', a place in '{temp.Path}', which the agents "
+                + "wrote, and a set-up's commands run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work in - each from "
+                + "an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the command reads outside the trees and "
                 + "name it by its whole path, or bring what it serves up by hand"),
             skipped["native"]);
 
-        var config = SetUpConfig(
-            harness,
-            ("b", new SetUpConfig
-            {
-                Up = SetUpLine.Keyed([new("windows", "cmd /c \"echo up-b>>marks.log\""), new("all", "sh -c \"echo up-b >> marks.log\"")]),
-                Down = SetUpLine.Keyed([new("windows", "cmd /c \"echo down-b>>marks.log\""), new("all", "sh -c \"echo down-b >> marks.log\"")]),
-            }));
-        config.Tools.Add(new ToolConfig { Name = "cmd" });
-        config.Tools.Add(new ToolConfig { Name = "sh" });
+        // The user's own script, in a directory of its own outside every tree - never the confinement's, which starts empty -
+        // declared as a tool and found by its name where the machine's survey searches for programs.
+        using var programs = new TempDirectory();
+        SetUpScripts.Write(programs.Path);
+        var found = new RecordingInspector(host => host.Kind == HostKind.Local
+            ? new HostReport { Host = host, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, ProgramDirectories = new ProgramDirectories([], [programs.Combine("scripts")]) }
+            : new HostReport { Host = host, Os = "linux", Processor = "arm64", Session = Session(host) });
+        var config = SetUpConfig(harness, ("b", new SetUpConfig { Up = MarkByName("up-b"), Down = MarkByName("down-b") }));
+        config.Tools.Add(new ToolConfig { Name = MarkTool });
 
         var outcome = await OutcomeAsync(
             temp,
             harness,
             config,
-            SshAndLocal(harness),
+            found,
             new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("b") with { SetUp = true }, Isolation = isolation },
             setUps: SetUpsFor(harness, state).SetUps);
 
         Assert.True(HarnessExit.Success == outcome.ExitCode, $"the run ended {outcome.ExitCode}: {outcome.Message}");
-        Assert.Equal(["up-b", "down-b"], File.ReadAllLines(Path.Combine(outside.Path, "marks.log")).Select(line => line.Trim()));
-        Assert.False(File.Exists(Path.Combine(temp.Path, "marks.log")));
-        Assert.False(File.Exists(Path.Combine(RunDirectoryOf(outcome, json: true), "native", "marks.log")));
+        Assert.Equal([("b", "brought-up", "brought-down")], SetUpFacts(outcome));
+        Assert.Equal<string>(["up-b", "down-b"], SetUpScripts.Logged(outside.Path));
+        Assert.Empty(SetUpScripts.Logged(temp.Path));
+        Assert.Empty(SetUpScripts.Logged(programs.Path));
+        Assert.Empty(SetUpScripts.Logged(programs.Combine("scripts")));
+        Assert.Empty(SetUpScripts.Logged(Path.Combine(RunDirectoryOf(outcome, json: true), "native")));
     }
 
     /// <summary>
-    /// Under required, a set-up's line whose program finds its project where it runs or above it - git's repository, as
+    /// Under required, a set-up's command is read in the environment its process starts with, as the runner the set-ups'
+    /// commands start by reads it (IProcessRunner.Sees, LegSetUps.Sees): a pnpm run whose process inherits
+    /// pnpm_config_verify_deps_before_run set to install is read as the install pnpm's check may run first for that, which
+    /// seeks a workspace above the empty directory outside every tree no commit tells, and fails the leg before any set-up
+    /// comes up, nothing of it run. Red where the confinement reads the environment otherwise than that runner, which then
+    /// says the check installs by default.
+    /// </summary>
+    [Fact]
+    public async Task UnderRequired_ASetUpLine_IsReadInTheEnvironmentTheRunnerItStartsByGivesIt()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        using var outside = new TempDirectory();
+        var harness = new HarnessFactory();
+        var isolation = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { Outside = outside.Path });
+        var pnpm = SetUpLine.Of("pnpm", "run", "up");
+        var config = SetUpConfig(harness, ("a", new SetUpConfig { Up = pnpm, Down = pnpm }));
+        config.Tools.Add(new ToolConfig { Name = "pnpm" });
+        var ran = false;
+
+        var verdicts = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true }, Isolation = isolation },
+            work: leg =>
+            {
+                ran = true;
+                return new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed };
+            },
+            setUps: SetUpsFor(harness, state, phases: new Inheriting(harness.ProcessRunner, "pnpm_config_verify_deps_before_run", "install")).SetUps));
+
+        // The variable said as the environment spells it (the one it inherits); both spellings to set, where the system tells
+        // the two apart, and where it does not they are one, said by the first pnpm asks.
+        const string Held = "pnpm_config_verify_deps_before_run";
+        var quieting = EnvironmentVariables.NamesOnNamed(harness.Platform.PlatformKey) == StringComparison.Ordinal
+            ? "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN and pnpm_config_verify_deps_before_run each"
+            : "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN";
+
+        Assert.False(ran);
+        Assert.Equal(
+            ("failed", "set-up 'a' up command [\"pnpm\", \"run\", \"up\"] runs 'pnpm', whose check of the project's dependencies before 'run' may install them "
+                + $"first (its {Held} is 'install'), as a command that runs 'pnpm', which runs its command in each package of the "
+                + "workspace its nearest pnpm-workspace.yaml above the "
+                + $"directory it reads its words in makes, given 'install', and it reads them in '{outside.Path}', outside the tree '{temp.Path}', where no "
+                + "commit tells what it finds, so what its words name cannot be told before it runs - give pnpm --ignore-workspace before its command, or "
+                + $"start it with {quieting} set to true, false, warn or error, under which pnpm 11.29.0's check installs nothing, "
+                + "and a set-up's commands run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work in - "
+                + "each from an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the command "
+                + "reads outside the trees and name it by its whole path, or bring what it serves up by hand"),
+            verdicts["native"]);
+    }
+
+    /// <summary>
+    /// Under required, a set-up's command whose program is a shell handed its script as a word - sh -c, cmd /c on Windows -
+    /// fails the leg before any set-up comes up, nothing of it run: no grammar here reads that script, so what it reads cannot
+    /// be told, and it could name any place in the tree the agents wrote. Its marks are written nowhere.
+    /// </summary>
+    [Fact]
+    public async Task UnderRequired_ASetUpCommandWhoseShellIsHandedItsScript_FailsTheLeg_ForWhatTheScriptReadsCannotBeTold()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        using var outside = new TempDirectory();
+        var harness = new HarnessFactory();
+        var isolation = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { Outside = outside.Path });
+        var config = SetUpConfig(
+            harness,
+            ("c", new SetUpConfig
+            {
+                Up = SetUpLine.Keyed([new("windows", SetUpSequence.Of("cmd", "/c", "echo up-c>>marks.log")), new("all", SetUpSequence.Of("sh", "-c", "echo up-c >> marks.log"))]),
+                Down = SetUpLine.Keyed([new("windows", SetUpSequence.Of("cmd", "/c", "echo down-c>>marks.log")), new("all", SetUpSequence.Of("sh", "-c", "echo down-c >> marks.log"))]),
+            }));
+        config.Tools.Add(new ToolConfig { Name = "cmd" });
+        config.Tools.Add(new ToolConfig { Name = "sh" });
+
+        var leg = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("c") with { SetUp = true }, Isolation = isolation },
+            work: _ => throw new InvalidOperationException("the leg's work started after its set-up was refused"),
+            setUps: SetUpsFor(harness, state).SetUps))["native"];
+        var (command, shell) = OperatingSystem.IsWindows()
+            ? ("[\"cmd\", \"/c\", \"echo up-c>>marks.log\"]", $"runs 'cmd', which {ProgramTable.RowOf("cmd")!.Said}")
+            : ("[\"sh\", \"-c\", \"echo up-c >> marks.log\"]", $"runs 'sh', which {ProgramTable.RowOf("sh")!.Said}, given '-c'");
+
+        Assert.Equal(
+            ("failed", $"set-up 'c' up command {command} {shell}, so what that code reads cannot be told before it runs - give each command it runs as one of "
+                + "the set-up's own, its cd as their workingDirectory and its variables as their env, or run a script of your own outside every tree in its "
+                + "place, and a set-up's commands run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work "
+                + "in - each from an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the command "
+                + "reads outside the trees and name it by its whole path, or bring what it serves up by hand"),
+            leg);
+        Assert.False(File.Exists(outside.Combine("marks.log")));
+        Assert.False(File.Exists(temp.Combine("marks.log")));
+    }
+
+    /// <summary>
+    /// Under required, every command of a set-up is read both ways before any set-up is held or comes up: a later command of
+    /// an up list, or a down command, that names a place in the tree fails the leg - a refusal, never a skip - naming that
+    /// command, nothing of the leg run, the commands before it never started. Red where the walk reads only a list's first
+    /// command, or only the up commands (LegSetUps.Confined).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnderRequired_ALaterOrADownCommandReadingTheTree_FailsTheLeg_BeforeAnythingComesUp(bool down)
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        using var outside = new TempDirectory();
+        using var programs = new TempDirectory();
+        var harness = new HarnessFactory();
+        var isolation = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { Outside = outside.Path });
+        var found = new RecordingInspector(host => host.Kind == HostKind.Local
+            ? new HostReport { Host = host, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, ProgramDirectories = new ProgramDirectories([], [programs.Combine("scripts")]) }
+            : new HostReport { Host = host, Os = "linux", Processor = "arm64", Session = Session(host) });
+        var (direction, second) = down ? ("down", "down-d2") : ("up", "up-d2");
+
+        // The user's own script, found by its name outside every tree, then the tree's.
+        SetUpLine ThenTheTrees(string first) => SetUpLine.Keyed(
+        [
+            new("windows", SetUpSequence.InOrder([SetUpCommand.Of("mark.cmd", first, "0"), SetUpCommand.Of("scripts/mark.cmd", second, "0")])),
+            new("all", SetUpSequence.InOrder([SetUpCommand.Of("mark.sh", first, "0"), SetUpCommand.Of("scripts/mark.sh", second, "0")])),
+        ]);
+
+        var config = SetUpConfig(
+            harness,
+            ("d", down ? new SetUpConfig { Up = MarkByName("up-d"), Down = ThenTheTrees("down-d1") } : new SetUpConfig { Up = ThenTheTrees("up-d1"), Down = MarkByName("down-d") }));
+        config.Tools.Add(new ToolConfig { Name = MarkTool });
+        SetUpScripts.Write(temp.Path);
+        SetUpScripts.Write(programs.Path);
+
+        var leg = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            found,
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("d") with { SetUp = true }, Isolation = isolation },
+            work: _ => throw new InvalidOperationException("the leg's work started after its set-up was refused"),
+            setUps: SetUpsFor(harness, state).SetUps))["native"];
+        var script = OperatingSystem.IsWindows() ? "scripts/mark.cmd" : "scripts/mark.sh";
+
+        Assert.Equal(
+            ("failed", $"set-up 'd' {direction} command [\"{script}\", \"{second}\", \"0\"] names '{Path.GetFullPath(script, temp.Path)}', a place in '{temp.Path}', which the agents "
+                + "wrote, and a set-up's commands run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work in - each from "
+                + "an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the command reads outside the trees and "
+                + "name it by its whole path, or bring what it serves up by hand"),
+            leg);
+        Assert.Empty(SetUpScripts.Logged(outside.Path));
+        Assert.Empty(SetUpScripts.Logged(temp.Path));
+        Assert.Empty(SetUpScripts.Logged(programs.Combine("scripts")));
+    }
+
+    /// <summary>
+    /// The commands that run the user's own copy of the script with <paramref name="logged"/> and exit 0, its program named
+    /// by its name alone, as a declared tool is: the batch file on Windows, the shell script elsewhere.
+    /// </summary>
+    private static SetUpLine MarkByName(string logged)
+        => SetUpLine.Keyed([new("windows", SetUpSequence.Of("mark.cmd", logged, "0")), new("all", SetUpSequence.Of("mark.sh", logged, "0"))]);
+
+    /// <summary>
+    /// The name a declared tool gives the script <see cref="MarkByName"/> starts, as the one reading of a program's name
+    /// reads the name it is started by (ProgramTable.IsNamed): mark on Windows, whose end .cmd it folds away; mark.sh
+    /// elsewhere, an ending that is a name of its own.
+    /// </summary>
+    private static string MarkTool => OperatingSystem.IsWindows() ? "mark" : "mark.sh";
+
+    /// <summary>
+    /// Under required, a set-up's command whose program finds its project where it runs or above it - git's repository, as
     /// Compose's file and npm's package are found - finds none of the agents' from the empty directory outside every tree it
     /// runs from, and the leg's line says where it ran and what a line that needs the tree does instead.
     /// </summary>
@@ -5935,7 +8323,7 @@ public sealed partial class LegRunServiceTests
         var harness = new HarnessFactory();
         await harness.InitializeGitRepositoryAsync(temp.Path, TestContext.Current.CancellationToken);
         var isolation = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { Outside = outside.Path });
-        var config = SetUpConfig(harness, ("repo", new SetUpConfig { Up = "git rev-parse --show-toplevel", Down = "git --version" }));
+        var config = SetUpConfig(harness, ("repo", new SetUpConfig { Up = SetUpLine.Of("git", "rev-parse", "--show-toplevel"), Down = SetUpLine.Of("git", "--version") }));
         config.Tools.Add(new ToolConfig { Name = "git" });
 
         var leg = Verdicts(await OutcomeAsync(
@@ -5948,27 +8336,27 @@ public sealed partial class LegRunServiceTests
             setUps: SetUpsFor(harness, state).SetUps))["native"];
 
         Assert.Equal(
-            ("failed", $"set-up 'repo' did not come up: 'git rev-parse --show-toplevel' exited 128; its log is 'set-up repo up.log' among the leg's records; it ran from "
-                + $"'{outside.Path}', an empty directory outside every tree, as agentPolicy.isolation \"required\" runs a set-up's lines, where nothing of the tree is "
-                + "found - a file the line names relatively, the project a program looks for where it runs, a compose file, a package's scripts: keep what the line reads "
+            ("failed", $"set-up 'repo' did not come up: [\"git\", \"rev-parse\", \"--show-toplevel\"] exited 128; its log is 'set-up repo up.log' among the leg's records; it ran from "
+                + $"'{outside.Path}', an empty directory outside every tree, as agentPolicy.isolation \"required\" runs a set-up's commands, where nothing of the tree is "
+                + "found - a file the command names relatively, the project a program looks for where it runs, a compose file, a package's scripts: keep what the command reads "
                 + "outside the trees and name it by its whole path, or bring what it serves up by hand"),
             leg);
     }
 
     /// <summary>
-    /// Under required, a set-up's line whose program is a relative script - one the tree holds, which the policy allows
-    /// as the repository's own - is refused before the leg runs, for it reads a place in the tree the agents wrote: the
-    /// skipped-unavailable the finding asked for, never a set-up line that fails to start without a word.
+    /// Under required, a set-up's command whose program is a relative script - one the tree holds, which the policy allows
+    /// as the repository's own - is refused before the leg runs, for it reads a place in the tree the agents wrote: the leg
+    /// failed, a refusal of the run, never a skip nor a set-up command that fails to start without a word.
     /// </summary>
     [Fact]
-    public async Task UnderRequired_ASetUpLineWhoseProgramIsARelativeScript_SkipsTheLeg_SayingWhatItNames()
+    public async Task UnderRequired_ASetUpLineWhoseProgramIsARelativeScript_FailsTheLeg_SayingWhatItNames()
     {
         using var temp = new TempDirectory();
         using var state = new TempDirectory();
         using var outside = new TempDirectory();
         var harness = new HarnessFactory();
         var isolation = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { Outside = outside.Path });
-        var config = SetUpConfig(harness, ("rel", new SetUpConfig { Up = "./scripts/db.sh up", Down = "./scripts/db.sh down" }));
+        var config = SetUpConfig(harness, ("rel", new SetUpConfig { Up = SetUpLine.Of("./scripts/db.sh", "up"), Down = SetUpLine.Of("./scripts/db.sh", "down") }));
 
         var leg = Verdicts(await OutcomeAsync(
             temp,
@@ -5980,11 +8368,57 @@ public sealed partial class LegRunServiceTests
             setUps: SetUpsFor(harness, state).SetUps))["native"];
 
         Assert.Equal(
-            ("skipped-unavailable", $"set-up 'rel' up line './scripts/db.sh up' names '{Path.GetFullPath("./scripts/db.sh", temp.Path)}', a place in '{temp.Path}', which the agents "
-                + "wrote, and a set-up's lines run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work in - each from "
-                + "an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the line reads outside the trees and "
+            ("failed", $"set-up 'rel' up command [\"./scripts/db.sh\", \"up\"] names '{Path.GetFullPath("./scripts/db.sh", temp.Path)}', a place in '{temp.Path}', which the agents "
+                + "wrote, and a set-up's commands run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the leg's work in - each from "
+                + "an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what the command reads outside the trees and "
                 + "name it by its whole path, or bring what it serves up by hand"),
             leg);
+    }
+
+    /// <summary>
+    /// Under required, the PATH a set-up's command finds programs on is read with its host's program directories around it,
+    /// as the command is given them: a directory the host's survey raised ahead of the PATH that lies in the tree fails the
+    /// leg - a refusal, never a skip - before any set-up comes up, naming it, nothing of the leg run.
+    /// </summary>
+    [Fact]
+    public async Task UnderRequired_AHostsProgramDirectoryInTheTree_FailsTheLeg_NamingIt()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        using var outside = new TempDirectory();
+        var harness = new HarnessFactory();
+        var isolation = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { Outside = outside.Path });
+        var bin = Directory.CreateDirectory(temp.Combine("bin")).FullName;
+        var inspector = new RecordingInspector(host => host.Kind == HostKind.Local
+            ? new HostReport { Host = host, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, ProgramDirectories = new ProgramDirectories([bin], []) }
+            : new HostReport { Host = host, Os = "linux", Processor = "arm64", Session = Session(host) });
+        var config = SetUpConfig(
+            harness,
+            ("b", new SetUpConfig
+            {
+                Up = SetUpLine.Keyed([new("windows", SetUpSequence.Of("cmd", "/c", "echo up-b>>marks.log")), new("all", SetUpSequence.Of("sh", "-c", "echo up-b >> marks.log"))]),
+                Down = SetUpLine.Keyed([new("windows", SetUpSequence.Of("cmd", "/c", "echo down-b>>marks.log")), new("all", SetUpSequence.Of("sh", "-c", "echo down-b >> marks.log"))]),
+            }));
+        config.Tools.Add(new ToolConfig { Name = "cmd" });
+        config.Tools.Add(new ToolConfig { Name = "sh" });
+
+        var leg = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("b") with { SetUp = true }, Isolation = isolation },
+            work: _ => throw new InvalidOperationException("the leg's work started after its set-up was refused"),
+            setUps: SetUpsFor(harness, state).SetUps))["native"];
+        var command = OperatingSystem.IsWindows() ? "[\"cmd\", \"/c\", \"echo up-b>>marks.log\"]" : "[\"sh\", \"-c\", \"echo up-b >> marks.log\"]";
+
+        Assert.Equal(
+            ("failed", $"set-up 'b' up command {command} finds programs by their names on a PATH that names '{bin}', a place in '{temp.Path}', which "
+                + "the agents wrote, and a set-up's commands run outside the operating system's isolation, which agentPolicy.isolation \"required\" holds the "
+                + "leg's work in - each from an empty directory outside every tree, reading nothing the agents wrote; nothing of the leg was run: keep what "
+                + "the command reads outside the trees and name it by its whole path, or bring what it serves up by hand"),
+            leg);
+        Assert.False(File.Exists(temp.Combine("marks.log")));
     }
 
     /// <summary>Naming set-ups changes no run that is not asked to set up: nothing is brought up or down.</summary>
@@ -6037,10 +8471,73 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
         Assert.Equal("failed", leg.Verdict);
-        Assert.StartsWith("set-up 'b' did not come up: 'scripts/mark.", leg.Detail, StringComparison.Ordinal);
-        Assert.EndsWith(" up-b 5' exited 5; its log is 'set-up b up.log' among the leg's records", leg.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("set-up 'b' did not come up: [\"scripts/mark.", leg.Detail, StringComparison.Ordinal);
+        Assert.EndsWith("\", \"up-b\", \"5\"] exited 5; its log is 'set-up b up.log' among the leg's records", leg.Detail, StringComparison.Ordinal);
         Assert.Equal<string>(["up-a", "up-b", "down-b", "down-a"], SetUpScripts.Logged(temp.Path));
         Assert.Equal([("a", "brought-up", "brought-down"), ("b", "failed", "brought-down")], SetUpFacts(outcome));
+    }
+
+    /// <summary>
+    /// A set-up's list of commands runs each in turn as a phase of its own, numbered as a runner's step of several lines is,
+    /// and stops at the first that fails: the leg fails before its work, saying which failed and which were not run, and
+    /// the set-up is brought down - each down command in turn - since its first up command started. A command in a phase's
+    /// shape runs in its workingDirectory, read from the tree's root, given its env over the leg's environment.
+    /// </summary>
+    [Fact]
+    public async Task ASetUpsListOfCommands_RunsEachInTurnAsAPhase_StoppingAtTheFirstThatFails()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var sub = Directory.CreateDirectory(Path.Combine(temp.Path, "sub")).FullName;
+
+        static SetUpSequence Down(string script, params string[] shell) => SetUpSequence.InOrder(
+        [
+            SetUpCommand.Of(script, "down-a1", "0"),
+            new SetUpCommand { Command = [.. shell], WorkingDirectory = "sub", Env = { ["MARK"] = "down-a2" } },
+        ]);
+
+        var config = SetUpConfig(
+            harness,
+            ("a", new SetUpConfig
+            {
+                Up = SetUpScripts.Lines(["up-a1", "0"], ["up-a2", "7"], ["up-a3", "0"]),
+                Down = SetUpLine.Keyed(
+                [
+                    new("windows", Down("scripts/mark.cmd", "cmd", "/c", $"echo %MARK%>>{SetUpScripts.LogName}")),
+                    new("all", Down("scripts/mark.sh", "sh", "-c", $"echo \"$MARK\" >> {SetUpScripts.LogName}")),
+                ]),
+            }));
+        var script = OperatingSystem.IsWindows() ? "scripts/mark.cmd" : "scripts/mark.sh";
+
+        config.Tools.Add(new ToolConfig { Name = "cmd" });
+        config.Tools.Add(new ToolConfig { Name = "sh" });
+        SetUpScripts.Write(temp.Path);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } },
+            work: _ => throw new InvalidOperationException("the leg's work started after a set-up did not come up"),
+            setUps: SetUpsFor(harness, state).SetUps);
+
+        var leg = Verdicts(outcome)["native"];
+
+        Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
+        Assert.Equal(
+            $"set-up 'a' did not come up: [\"{script}\", \"up-a2\", \"7\"] exited 7; its log is 'set-up a up (2-3).log' among the leg's records; "
+                + $"[\"{script}\", \"up-a3\", \"0\"] was not run",
+            leg.Detail);
+        Assert.Equal<string>(["up-a1", "up-a2", "down-a1"], SetUpScripts.Logged(temp.Path));
+        Assert.Equal<string>(["down-a2"], SetUpScripts.Logged(sub));
+        Assert.Equal([("a", "failed", "brought-down")], SetUpFacts(outcome));
+        Assert.Equal(
+            ["set-up a down (1-2).log", "set-up a down (2-2).log", "set-up a up (1-3).log", "set-up a up (2-3).log"],
+            Directory.EnumerateFiles(Path.Combine(temp.Path, ".harness-config"), "set-up a *.log", SearchOption.AllDirectories)
+                .Select(file => Path.GetFileName(file))
+                .Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -6248,6 +8745,284 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A run's set-ups are read as the tree's HEAD holds them: asked to set up over a tree whose .harness-config differs
+    /// from HEAD - its configuration changed, an action file added - the run is refused before any host is measured,
+    /// nothing brought up, naming each file to commit or revert; the tool's own state there and a credential slot's file,
+    /// which no commit holds - each listed by git here, where no ignore rule keeps it out - named never
+    /// (HarnessLayout.StatePaths, HarnessLayout.SecretSlots). Committed, the same run brings its set-up up.
+    /// </summary>
+    [Fact]
+    public async Task ARunAskedToSetUp_OverATreeWhoseHarnessConfigDiffersFromHead_IsRefusedNamingEachFile_AndRunsOnceCommitted()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var inspector = SshAndLocal(harness);
+        var config = SetUpConfig(harness, ("a", SetUpScripts.SetUp("a")));
+        var request = new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } };
+
+        SetUpScripts.Write(temp.Path);
+        temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.ConfigFileName), "{}\n");
+        await harness.InitializeGitRepositoryAsync(temp.Path, TestContext.Current.CancellationToken);
+        temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.ConfigFileName), "{ \"setUp\": {} }\n");
+        temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, "runner", "actions", "planted", "planted.yml"), "name: planted\n");
+        temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.HostCopiesDirectoryName, "record.json"), "{}\n");
+        temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.RunnerDirectoryName, HarnessLayout.RunnerEnvDirectoryName, "a.env"), "label=kept\n");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            request,
+            work: _ => throw new InvalidOperationException("a leg ran for a run refused before anything ran"),
+            setUps: SetUpsFor(harness, state).SetUps));
+
+        Assert.Equal(
+            (HarnessExit.Refused, "--set-up reads .harness-config as the tree's HEAD holds it, and the tree's working copy differs from HEAD in "
+                + "'.harness-config/config.json', '.harness-config/runner/actions/planted/planted.yml': commit or revert them. Nothing was run."),
+            (refused.ExitCode, refused.Message));
+        Assert.Empty(inspector.Inspected);
+        Assert.Empty(SetUpScripts.Logged(temp.Path));
+
+        await harness.CommitAllAsync(temp.Path, "set up", TestContext.Current.CancellationToken);
+
+        var ran = await OutcomeAsync(temp, harness, config, SshAndLocal(harness), request, setUps: SetUpsFor(harness, state).SetUps);
+
+        Assert.True(HarnessExit.Success == ran.ExitCode, $"the run ended {ran.ExitCode}: {ran.Message}");
+        Assert.Equal<string>(["up-a", "down-a"], SetUpScripts.Logged(temp.Path));
+    }
+
+    /// <summary>
+    /// A host asked to set up over the copy a real sync made of a committed tree brings the set-up up: the files of
+    /// .harness-config every sync leaves behind - a workflow's, what sync.exclude names below the actions - are in the copy's
+    /// HEAD and not in the copy, deleted by nobody. What the copy holds is still held to HEAD: its config.json changed, though
+    /// a sync carries it by a step of its own; an action's file gone, which a sync carries; and a file a sync leaves behind
+    /// that stands in the copy and differs, each refused naming it alone, nothing brought up - the last to be removed from the
+    /// copy, which no commit and no sync mends, and once it is the set-up comes up again. Red where every file missing was
+    /// taken for a deletion nobody committed (each host refused the run), and where any of the three was passed over.
+    /// </summary>
+    [Fact]
+    public async Task AHostAskedToSetUp_OverTheCopyASyncMade_IsHeldToWhatTheCopyHolds_NeverToWhatASyncLeavesBehind()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = new HarnessFactory();
+        var config = SetUpConfig(harness, ("a", SetUpScripts.SetUp("a")));
+        var copy = SyncKit.CopyPath(temp);
+        var request = new LegRunRequest(copy, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } };
+        string[] workflow = [HarnessLayout.DirectoryName, HarnessLayout.WorkflowsDirectoryName, "implementation", "plan.md"];
+        string[] action = [HarnessLayout.DirectoryName, "runner", "actions", "check", "check.yml"];
+        string[] excluded = [HarnessLayout.DirectoryName, "runner", "actions", "check", "notes.md"];
+
+        config.Sync.Exclude.Add(string.Join('/', excluded));
+
+        try
+        {
+            SetUpScripts.Write(temp.Path);
+            temp.WriteFile(Path.Combine(workflow), "plan\n");
+            temp.WriteFile(Path.Combine(action), "name: check\n");
+            temp.WriteFile(Path.Combine(excluded), "notes\n");
+            harness.WriteConfig(temp.Path, config);
+            await harness.InitializeGitRepositoryAsync(temp.Path, token);
+            await harness.CommitAllAsync(temp.Path, "set up", token);
+            await SyncKit.Service(harness).SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), token);
+
+            Assert.Equal(
+                (false, false, true),
+                (File.Exists(In(workflow)), File.Exists(In(excluded)), File.Exists(In(action))));
+
+            var ran = await RunAsync();
+
+            Assert.True(HarnessExit.Success == ran.ExitCode, $"the run ended {ran.ExitCode}: {ran.Message} {string.Join("; ", Verdicts(ran))}");
+            Assert.Equal<string>(["up-a", "down-a"], SetUpScripts.Logged(copy));
+
+            File.Delete(Path.Combine(copy, SetUpScripts.LogName));
+
+            var held = await File.ReadAllBytesAsync(HarnessFactory.ConfigPath(copy), token);
+
+            config.SetUp["a"] = SetUpScripts.SetUp("b");
+            harness.WriteConfig(copy, config);
+            await RefusedAsync(HarnessLayout.ConfigFileRelative);
+            await File.WriteAllBytesAsync(HarnessFactory.ConfigPath(copy), held, token);
+
+            File.Delete(In(action));
+            await RefusedAsync(string.Join('/', action));
+            await File.WriteAllTextAsync(In(action), "name: check\n", token);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(In(workflow))!);
+            await File.WriteAllTextAsync(In(workflow), "another plan\n", token);
+            await RefusedAsync(string.Join('/', workflow), $", which no sync carries: remove them from the host's copy, '{harness.FileSystem.FinalPathAt(copy)}'");
+
+            Assert.Empty(SetUpScripts.Logged(copy));
+
+            File.Delete(In(workflow));
+            ran = await RunAsync();
+
+            Assert.True(HarnessExit.Success == ran.ExitCode, $"the run ended {ran.ExitCode}: {ran.Message} {string.Join("; ", Verdicts(ran))}");
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+
+        string In(string[] path) => Path.Combine([copy, .. path]);
+
+        // The repository read as a host reads its copy - its configuration, and that it is a copy - never as a test says it is.
+        Task<CommandOutcome> RunAsync() => OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            request,
+            loader: harness.ContextLoader,
+            setUps: SetUpsFor(harness, state).SetUps);
+
+        async Task RefusedAsync(string named, string remedy = ": commit or revert them")
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(RunAsync);
+
+            Assert.Equal(
+                (HarnessExit.Refused, "--set-up reads .harness-config as the tree's HEAD holds it, and the tree's working copy differs from HEAD in "
+                    + $"'{named}'{remedy}. Nothing was run."),
+                (refused.ExitCode, refused.Message));
+        }
+    }
+
+    /// <summary>
+    /// A run given the commit a leg tool's call's HEAD named before its check (LegRunRequest.Committed) checks, places and sets up its legs as
+    /// that commit's configuration declares them - the tree's declaring neither the leg nor the set-up - and asks the
+    /// set-up check no second time: the tree's .harness-config differing from HEAD since, the run brings up what the
+    /// commit declares. Red where the run reads the tree's configuration (LegRunService.PlaceAsync's IHarnessContextLoader.LoadAtAsync, or
+    /// LegsService.CheckAsync's) or asks the check again (LegRunService.PlaceAsync's HarnessConfigAtHead.RequireAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenTheCheckedCommit_ChecksPlacesAndSetsUpByItsConfiguration_AskingTheSetUpCheckNoSecondTime()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = SetUpConfig(harness, ("a", SetUpScripts.SetUp("a")));
+        var request = new LegRunRequest(temp.Path, ["native"], Json: true)
+        {
+            Workload = SetUpWorkload("a") with { SetUp = true },
+            Committed = CommittedHarness.Of(temp.Path, "c0", state.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared),
+        };
+
+        SetUpScripts.Write(temp.Path);
+        await harness.InitializeGitRepositoryAsync(temp.Path, TestContext.Current.CancellationToken);
+        temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, "runner", "actions", "planted", "planted.yml"), "name: planted\n");
+
+        var ran = await OutcomeAsync(temp, harness, new HarnessConfig(), SshAndLocal(harness), request, setUps: SetUpsFor(harness, state).SetUps);
+
+        Assert.True(HarnessExit.Success == ran.ExitCode, $"the run ended {ran.ExitCode}: {ran.Message}");
+        Assert.Equal<string>(["up-a", "down-a"], SetUpScripts.Logged(temp.Path));
+    }
+
+    /// <summary>
+    /// A run given the commit a leg tool's call's HEAD named before its check that selects several legs its configuration
+    /// has act on other trees - each naming a worktree - beside one that names none is refused once, naming each of them
+    /// with its worktree and not the other, before any host is measured or anything run, so the caller drops them all in
+    /// one call. Red where the refusal names the first such leg alone (LegRunService.PlaceAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenTheCheckedCommit_RefusesEveryLegActingOnAnotherTree_InOneRefusal()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var inspector = SshAndLocal(harness);
+        var config = new HarnessConfig { BuildConfigs = { ["debug"] = new BuildConfiguration() } };
+
+        foreach (var (name, worktree) in new[] { ("alpha", "rel"), ("beta", (string?)null), ("gamma", "other") })
+        {
+            config.Legs[name] = new LegConfig
+            {
+                Os = harness.Platform.PlatformKey,
+                Processor = harness.Platform.Processor,
+                Config = "debug",
+                Worktree = worktree,
+                LocalCopy = true,
+            };
+        }
+
+        var request = new LegRunRequest(temp.Path, ["alpha", "beta", "gamma"], Json: true)
+        {
+            Workload = LegWorkload.BuildAndTest,
+            Committed = CommittedHarness.Of(temp.Path, "c0", state.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared),
+        };
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => OutcomeAsync(
+            temp,
+            harness,
+            new HarnessConfig(),
+            inspector,
+            request,
+            work: _ => throw new InvalidOperationException("a leg ran for a run refused before anything ran")));
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"The legs 'alpha' (the worktree '{layout.WorktreePathUnder(config.Worktrees.Root, "rel")}'), 'gamma' (the worktree "
+                + $"'{layout.WorktreePathUnder(config.Worktrees.Root, "other")}') act on worktrees other than '{temp.Path}', whose commit c0 a leg "
+                + "tool's call runs: each holds what was written there since, which no check looked at. Select legs that name no worktree. "
+                + "Nothing was run."),
+            (refused.ExitCode, refused.Message));
+        Assert.Empty(inspector.Inspected);
+    }
+
+    /// <summary>
+    /// A run given the commit a leg tool's call's HEAD named before its check refuses a leg that commit's configuration has
+    /// act on another tree - one naming a worktree, here in a copy of its own - in words, before any host is measured or
+    /// anything run: that tree holds what was written there since, which no check looked at. Red where the leg is placed
+    /// (LegRunService.PlaceAsync): its copy made from a tree the commit is not of, a defect.
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenTheCheckedCommit_RefusesALegActingOnAnotherTree_InWords_BeforeAnyHostIsMeasured()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var inspector = SshAndLocal(harness);
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Legs =
+            {
+                ["native"] = new LegConfig
+                {
+                    Os = harness.Platform.PlatformKey,
+                    Processor = harness.Platform.Processor,
+                    Config = "debug",
+                    Worktree = "rel",
+                    LocalCopy = true,
+                },
+            },
+        };
+        var request = new LegRunRequest(temp.Path, ["native"], Json: true)
+        {
+            Workload = LegWorkload.BuildAndTest,
+            Committed = CommittedHarness.Of(temp.Path, "c0", state.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared),
+        };
+        var other = new HarnessLayout(temp.Path, temp.Path).WorktreePathUnder(config.Worktrees.Root, "rel");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => OutcomeAsync(
+            temp,
+            harness,
+            new HarnessConfig(),
+            inspector,
+            request,
+            work: _ => throw new InvalidOperationException("a leg ran for a run refused before anything ran")));
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"The leg 'native' acts on the worktree '{other}', not on '{temp.Path}', whose commit c0 a leg tool's call "
+                + "runs: that worktree holds what was written there since, which no check looked at. Select a leg that names no "
+                + "worktree. Nothing was run."),
+            (refused.ExitCode, refused.Message));
+        Assert.Empty(inspector.Inspected);
+    }
+
+    /// <summary>
     /// A leg another machine runs brings its set-ups up there, never here: the run hands --set-up to the host with the
     /// rest of its command line, and brings nothing up on this machine for that leg.
     /// </summary>
@@ -6369,8 +9144,8 @@ public sealed partial class LegRunServiceTests
         var harness = new HarnessFactory();
         var setUp = new SetUpConfig
         {
-            Up = SetUpScripts.Line("up-{profile}-{port} 0"),
-            Down = SetUpScripts.Line("down-{profile}-{port} 0"),
+            Up = SetUpScripts.Line("up-{profile}-{port}", "0"),
+            Down = SetUpScripts.Line("down-{profile}-{port}", "0"),
             Inputs = { ["profile"] = new SetUpInput { Default = "dev" }, ["port"] = new SetUpInput { Default = "1" } },
         };
 
@@ -6410,33 +9185,44 @@ public sealed partial class LegRunServiceTests
 
         // Interrupted once the up line has started - its log begun - whatever the machine's pace: a timer from the test's
         // start, run late on a busy machine, once landed after the up line had finished. Watched from a thread of its
-        // own, as an interrupt comes, so no busy pool holds it back.
+        // own, as an interrupt comes, so no busy pool holds it back. It ends with the run, joined before the interrupt it
+        // gives is let go, so it never interrupts one let go.
         var run = RunId.New();
         var upLog = new LegRecords(new HarnessLayout(temp.Path, temp.Path).RunDirectory(run.Value), "native").PhaseLog(PhaseLogs.NameFor("set-up a up"));
-        var watching = new Thread(() =>
-        {
-            var since = Stopwatch.GetTimestamp();
-
-            while (!File.Exists(upLog) && Stopwatch.GetElapsedTime(since) < TimeSpan.FromMinutes(1))
+        using var ended = new ManualResetEventSlim();
+        var watching = TestThread.Start(
+            () =>
             {
-                Thread.Sleep(10);
-            }
+                var since = Stopwatch.GetTimestamp();
 
-            stop.Cancel();
-        }) { IsBackground = true };
+                while (!File.Exists(upLog) && !ended.IsSet && Stopwatch.GetElapsedTime(since) < TimeSpan.FromMinutes(1))
+                {
+                    _ = ended.Wait(10);
+                }
 
-        watching.Start();
+                stop.Cancel();
+            },
+            background: true);
+        CommandOutcome outcome;
 
-        var outcome = await OutcomeAsync(
-            temp,
-            harness,
-            SetUpConfig(harness, ("a", SetUpScripts.SetUp("a", upSeconds: 4))),
-            SshAndLocal(harness),
-            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } },
-            work: _ => throw new InvalidOperationException("the leg's work started while its set-up came up"),
-            setUps: SetUpsFor(harness, state).SetUps,
-            cancellationToken: stop.Token,
-            runId: run);
+        try
+        {
+            outcome = await OutcomeAsync(
+                temp,
+                harness,
+                SetUpConfig(harness, ("a", SetUpScripts.SetUp("a", upSeconds: 4))),
+                SshAndLocal(harness),
+                new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } },
+                work: _ => throw new InvalidOperationException("the leg's work started while its set-up came up"),
+                setUps: SetUpsFor(harness, state).SetUps,
+                cancellationToken: stop.Token,
+                runId: run);
+        }
+        finally
+        {
+            ended.Set();
+            watching.Join();
+        }
 
         Assert.True(HarnessExit.Cancelled == outcome.ExitCode, $"{outcome.ExitCode}: {outcome.Message} | {harness.StandardOutput}{harness.StandardError}");
         Assert.Equal<string>(["down-a"], SetUpScripts.Logged(temp.Path));
@@ -6516,8 +9302,8 @@ public sealed partial class LegRunServiceTests
         Assert.Empty(SetUpScripts.Logged(temp.Path));
         Assert.Empty(holds.HeldOn("b", temp.Path));
 
-        Assert.True(holds.Leave("a", temp.Path, "another-run", "other"));
-        holds.Gone("a", temp.Path, "another-run", "other");
+        Assert.True(holds.Leave("a", temp.Path, "another-run", "other", _ => { }));
+        holds.Gone("a", temp.Path, "another-run", "other", _ => { });
 
         var outcome = await running;
 
@@ -6567,8 +9353,8 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
-    /// A set-up whose down line takes a while after an interruption is waited for to its end, never stopped part way -
-    /// its down line given no token the interruption cancels - and the leg lets go of every set-up it held: none of its
+    /// A set-up whose down command takes a while after an interruption is waited for to its end, never stopped part way -
+    /// its down command given no token the interruption cancels - and the leg lets go of every set-up it held: none of its
     /// holds is left to keep another leg from bringing one up, or a person from bringing one down.
     /// </summary>
     [Fact]
@@ -6605,7 +9391,7 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
-    /// A set-up whose up line could not start brought nothing up, so nothing is brought down: the leg fails saying why,
+    /// A set-up whose up command could not start brought nothing up, so nothing is brought down: the leg fails saying why,
     /// and the set-ups before it are brought down.
     /// </summary>
     [Fact]
@@ -6614,7 +9400,7 @@ public sealed partial class LegRunServiceTests
         using var temp = new TempDirectory();
         using var state = new TempDirectory();
         var harness = new HarnessFactory();
-        var missing = new SetUpConfig { Up = "scripts/missing-up", Down = SetUpScripts.Line("down-b 0") };
+        var missing = new SetUpConfig { Up = SetUpLine.Of("scripts/missing-up"), Down = SetUpScripts.Line("down-b", "0") };
 
         SetUpScripts.Write(temp.Path);
 
@@ -6628,9 +9414,92 @@ public sealed partial class LegRunServiceTests
             setUps: SetUpsFor(harness, state).SetUps);
 
         Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
-        Assert.StartsWith("set-up 'b' did not come up: 'scripts/missing-up' could not start: ", Verdicts(outcome)["native"].Detail, StringComparison.Ordinal);
+        Assert.StartsWith("set-up 'b' did not come up: [\"scripts/missing-up\"] could not start: ", Verdicts(outcome)["native"].Detail, StringComparison.Ordinal);
         Assert.Equal<string>(["up-a", "down-a"], SetUpScripts.Logged(temp.Path));
         Assert.Equal([("a", "brought-up", "brought-down"), ("b", "failed", null)], SetUpFacts(outcome));
+    }
+
+    /// <summary>
+    /// A set-up whose later up command could not start had the commands before it run, so what they brought up is brought
+    /// down: the leg fails saying which could not start, and the set-up's down commands run. Red where any up command that
+    /// cannot start is taken for one that brought nothing up (LegSetUps.RunAsync's catch of a start failure).
+    /// </summary>
+    [Fact]
+    public async Task ASetUpWhoseLaterUpCommandCouldNotStart_IsBroughtDown()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var later = new SetUpConfig
+        {
+            Up = SetUpLine.Keyed(
+            [
+                new("windows", SetUpSequence.InOrder([SetUpCommand.Of("scripts/mark.cmd", "up-a1", "0"), SetUpCommand.Of("scripts/missing-up")])),
+                new("all", SetUpSequence.InOrder([SetUpCommand.Of("scripts/mark.sh", "up-a1", "0"), SetUpCommand.Of("scripts/missing-up")])),
+            ]),
+            Down = SetUpScripts.Line("down-a", "0"),
+        };
+
+        SetUpScripts.Write(temp.Path);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            SetUpConfig(harness, ("a", later)),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } },
+            work: _ => throw new InvalidOperationException("the leg's work started after a set-up did not come up"),
+            setUps: SetUpsFor(harness, state).SetUps);
+
+        Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
+        Assert.StartsWith("set-up 'a' did not come up: [\"scripts/missing-up\"] could not start: ", Verdicts(outcome)["native"].Detail, StringComparison.Ordinal);
+        Assert.Equal<string>(["up-a1", "down-a"], SetUpScripts.Logged(temp.Path));
+        Assert.Equal([("a", "failed", "brought-down")], SetUpFacts(outcome));
+    }
+
+    /// <summary>
+    /// A set-up whose up line meets a place the walk could not see past as it is run refuses the run, naming that place
+    /// (13) - never a line that could not run, the leg failed as though its set-up had. The set-up started, so it is let go,
+    /// which meets nothing: the place is said once - never beside itself. Red where the place an up command met is read
+    /// again as what letting its set-up go met (LegSetUps.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASetUpWhoseUpLineMeetsAnUntoldPlace_RefusesTheRunNamingIt()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var untold = new UntoldPathException(temp.Combine("scripts", "up-b"), temp.Combine("scripts"), UntoldPast.Why);
+
+        SetUpScripts.Write(temp.Path);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            SetUpConfig(harness, ("b", SetUpScripts.SetUp("b"))),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("b") with { SetUp = true } },
+            work: _ => throw new InvalidOperationException("the leg's work started after a set-up did not come up"),
+            setUps: SetUpsFor(harness, state, phases: new MeetsUntold(harness.ProcessRunner, "up-b", untold)).SetUps);
+
+        var said = KnownCauses.Refusal(untold).Message;
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Equal(1, (outcome.Message.Length - outcome.Message.Replace(said, string.Empty, StringComparison.Ordinal).Length) / said.Length);
+        Assert.DoesNotContain("met beside it", outcome.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A process runner through which a request naming <paramref name="word"/> meets a place the walk could not see past.</summary>
+    private sealed class MeetsUntold(IProcessRunner inner, string word, UntoldPathException untold) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+            => request.Arguments.Prepend(request.FileName).Any(part => part.Contains(word, StringComparison.Ordinal))
+                ? throw untold
+                : inner.RunAsync(request, cancellationToken);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>
@@ -6788,14 +9657,24 @@ public sealed partial class LegRunServiceTests
     /// <summary>A command that starts nothing of its own and names <paramref name="setUps"/>, as a runner's do.</summary>
     private static LegWorkload SetUpWorkload(params SetUpUse[] setUps) => new(Build: false, Test: false, []) { SetUps = setUps };
 
-    /// <summary>What brings a leg's set-ups up and down, its record of who holds which kept in <paramref name="state"/>.</summary>
+    /// <summary>
+    /// What brings a leg's set-ups up and down, its record of who holds which kept in <paramref name="state"/> - read through
+    /// <paramref name="holdsFiles"/>, the harness's file system where none is given - the wait for them to come down
+    /// measured on <paramref name="clock"/> - the system's, where none is given - and each command's phase said to
+    /// <paramref name="phasesOutput"/>, the harness's output where none is given, its log written through
+    /// <paramref name="phasesFiles"/>, the harness's file system where none is given.
+    /// </summary>
     private static (LegSetUps SetUps, SetUpHolds Holds) SetUpsFor(
         HarnessFactory harness,
         TempDirectory state,
         Func<TimeSpan, CancellationToken, Task>? wait = null,
-        IProcessRunner? phases = null)
+        IProcessRunner? phases = null,
+        TimeProvider? clock = null,
+        IFileSystem? holdsFiles = null,
+        IHarnessOutput? phasesOutput = null,
+        IFileSystem? phasesFiles = null)
     {
-        var holds = new SetUpHolds(harness.FileSystem, harness.Output, harness.Identity, harness.Platform, () => state.Combine("setups.json"), wait: wait);
+        var holds = new SetUpHolds(holdsFiles ?? harness.FileSystem, harness.Output, harness.Identity, harness.Platform, () => state.Combine("setups.json"), wait: wait);
         var service = new SetUpService(
             harness.ContextLoader,
             harness.ProcessRunner,
@@ -6807,8 +9686,37 @@ public sealed partial class LegRunServiceTests
             AdmissionKit.ForCommands(harness, state.Combine("admission.json")));
 
         return (
-            new LegSetUps(service, holds, new PhaseRunner(phases ?? harness.ProcessRunner, harness.FileSystem, harness.Output), harness.FileSystem),
+            new LegSetUps(service, holds, new PhaseRunner(phases ?? harness.ProcessRunner, phasesFiles ?? harness.FileSystem, phasesOutput ?? harness.Output), harness.FileSystem, harness.Platform)
+            {
+                Clock = clock ?? TimeProvider.System,
+            },
             holds);
+    }
+
+    /// <summary>
+    /// A process runner that runs each request through <paramref name="inner"/>, each process it starts inheriting
+    /// <paramref name="name"/> set to <paramref name="value"/> beneath what it is started with, names told apart as this
+    /// machine tells them.
+    /// </summary>
+    private sealed class Inheriting(IProcessRunner inner, string name, string value) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default) => inner.RunAsync(request, cancellationToken);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+
+        public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment)
+        {
+            var seen = new Dictionary<string, string?>(StringComparer.FromComparison(EnvironmentVariables.NamesOnNamed(new HostPlatform().PlatformKey))) { [name] = value };
+
+            foreach (var (key, held) in environment)
+            {
+                seen[key] = held;
+            }
+
+            return seen;
+        }
     }
 
     /// <summary>A process runner that runs each request through <paramref name="inner"/>, noting the request first.</summary>
@@ -6825,7 +9733,9 @@ public sealed partial class LegRunServiceTests
             return inner.RunAsync(request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>What the one leg of <paramref name="outcome"/> did with each set-up, as its document says.</summary>
@@ -7126,6 +10036,8 @@ public sealed partial class LegRunServiceTests
             Add($"{line.Leg} ended");
         }
 
+        public void OutagesKept(string leg, string record) => Add($"tries of {leg} kept in {record}");
+
         public void Admitting(string leg, string asking, AdmissionTold told) => Add($"{asking} of {leg}: {told.Stage}");
 
         public void Add(string said)
@@ -7241,7 +10153,7 @@ public sealed partial class LegRunServiceTests
 
         var layout = new HarnessLayout(temp.Path, temp.Path);
 
-        await using (await new RunLock(harness.FileSystem, harness.Output, harness.Identity).AcquireAsync(
+        await using (await new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord).AcquireAsync(
             layout,
             new LockRequest { Host = HostId.Local.ToString(), Tree = temp.Path, Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "fold-agent" },
             token))
@@ -7486,7 +10398,7 @@ public sealed partial class LegRunServiceTests
         var config = OneLeg(harness);
         var layout = new HarnessLayout(temp.Path, temp.Path);
 
-        await using (await new RunLock(harness.FileSystem, harness.Output, harness.Identity).AcquireAsync(
+        await using (await new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord).AcquireAsync(
             layout,
             new LockRequest { Host = HostId.Local.ToString(), Tree = temp.Path, Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "fold-agent" },
             TestContext.Current.CancellationToken))
@@ -7539,7 +10451,7 @@ public sealed partial class LegRunServiceTests
         var config = OneLeg(harness);
         var layout = new HarnessLayout(temp.Path, temp.Path);
 
-        await using (await new RunLock(harness.FileSystem, harness.Output, harness.Identity).AcquireAsync(
+        await using (await new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord).AcquireAsync(
             layout,
             new LockRequest { Host = HostId.Local.ToString(), Tree = temp.Path, Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "fold-agent" },
             TestContext.Current.CancellationToken))
@@ -7657,7 +10569,8 @@ public sealed partial class LegRunServiceTests
     /// <paramref name="work"/> says otherwise, and returns how it ended - handing <paramref name="reached"/>, where one is
     /// given, what the run reached as a use case answers it. The tree is the repository's root unless
     /// <paramref name="tree"/> names a worktree of it, and the run is <paramref name="runId"/> where one is given; a use
-    /// case <paramref name="through"/> names runs it over the leg run, with its own work, in place of the test's.
+    /// case <paramref name="through"/> names runs it over the leg run, with its own work, in place of the test's. The waits
+    /// between the tries a stage on a lost host is given are timed by <paramref name="clock"/>, where one is given.
     /// </summary>
     private static async Task<CommandOutcome> OutcomeAsync(
         TempDirectory temp,
@@ -7691,7 +10604,8 @@ public sealed partial class LegRunServiceTests
         MachineSettingsFile? machineSettings = null,
         Action<LegRunResult>? reached = null,
         HostAsks? asks = null,
-        Func<LegRunService, IHarnessContextLoader, RunId, CancellationToken, Task<LegRunResult>>? through = null)
+        Func<LegRunService, IHarnessContextLoader, RunId, CancellationToken, Task<LegRunResult>>? through = null,
+        TimeProvider? clock = null)
     {
         var loading = loader ?? HostDoubles.Loader(config, tree ?? temp.Path, temp.Path);
         var run = runId ?? RunId.New();
@@ -7701,7 +10615,7 @@ public sealed partial class LegRunServiceTests
             loading,
             new LegsService(loading, inspector, new KnownTrees(), harness.Platform, harness.Output),
             new LegExecutor(harness.Platform, harness.Output),
-            runLock ?? new RunLock(harness.FileSystem, harness.Output, harness.Identity),
+            runLock ?? new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             claims,
             sync ?? SyncKit.ServiceDouble(),
 
@@ -7720,6 +10634,8 @@ public sealed partial class LegRunServiceTests
             harness.PathBudget,
             fileSystem ?? harness.FileSystem,
             harness.Platform,
+            harness.FilePermissions,
+            harness.Windows,
             output ?? harness.Output,
             stops ?? new RunStops(harness.FileSystem, harness.Identity, harness.Output, claims),
 
@@ -7727,7 +10643,8 @@ public sealed partial class LegRunServiceTests
             machineSettings ?? HostDoubles.MachineSettings(harness.FileSystem),
             origin,
             setUps,
-            asks: asks);
+            asks: asks,
+            clock: clock);
 
         // What the run reached, as a use case answers it - the one the test runs it through, where it names one - and the
         // outcome the command makes of it.

@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -7,7 +9,12 @@ using System.Security.Principal;
 using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -23,8 +30,76 @@ public sealed class PhysicalFileSystemTests
     /// <summary>ERROR_SHARING_VIOLATION, which Windows answers an entry another program holds with.</summary>
     private const int SharingViolation = 32;
 
+    /// <summary>The HRESULT the runtime gives ERROR_SHARING_VIOLATION: its code in the Win32 facility, marked a failure.</summary>
+    private const int SharingViolationResult = unchecked((int)0x80070020);
+
     /// <summary>DELETE, which a look opens an entry with, as a deletion does.</summary>
     private const uint DeleteAccess = 0x00010000;
+
+    /// <summary>
+    /// The identifier a file system gives itself is read from the system on 64-bit Linux - sixteen lower-case hexadecimal
+    /// digits, the same however often it is asked, apart from another file system's, and the very <c>f_fsid</c> coreutils'
+    /// <c>stat --file-system --format=%i</c> prints, asked in the row: its two words, read as the system lays them, are that
+    /// number, whichever word order the tool was built to print them in - read from any other field of the answer, a word
+    /// such as the count of files two default disks share, two distributions read one identity - and a path that is not
+    /// there is the system's refusal in its own words, as every file call's; asked elsewhere, it is refused, naming the place.
+    /// </summary>
+    [Fact]
+    public void TheIdentifierOfAFileSystem_IsTheSystemsOwn_OnLinux_AndRefusedElsewhere()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+
+        if (!OperatingSystem.IsLinux())
+        {
+            Assert.Equal(
+                $"What file system '{temp.Path}' lies on is told by its identifier on 64-bit Linux alone.",
+                Assert.Throws<PlatformNotSupportedException>(() => files.FileSystemIdOf(temp.Path)).Message);
+            return;
+        }
+
+        var missing = temp.Combine("gone");
+        var id = files.FileSystemIdOf(temp.Path);
+
+        Assert.Equal(16, id.Length);
+        Assert.All(id, digit => Assert.True(char.IsAsciiHexDigitLower(digit), id));
+        Assert.Equal(id, files.FileSystemIdOf(temp.Path));
+        Assert.NotEqual(id, files.FileSystemIdOf("/proc"));
+
+        var bytes = Convert.FromHexString(id);
+        ulong first = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
+        ulong second = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4, 4));
+
+        Assert.Contains(StatSaysTheIdentifierOf(temp.Path), new[] { (first << 32) | second, (second << 32) | first });
+        Assert.Equal(
+            $"Could not find '{missing}': {UnixErrors.Said(UnixErrors.NoSuchEntry)}.",
+            Assert.Throws<FileNotFoundException>(() => files.FileSystemIdOf(missing)).Message);
+    }
+
+    /// <summary>What coreutils' <c>stat</c> says the identifier of the file system <paramref name="path"/> lies on is.</summary>
+    private static ulong StatSaysTheIdentifierOf(string path)
+    {
+        using var stat = Process.Start(new ProcessStartInfo("stat", ["--file-system", "--format=%i", path]) { RedirectStandardOutput = true })!;
+        var said = stat.StandardOutput.ReadToEnd();
+
+        stat.WaitForExit();
+        Assert.Equal(0, stat.ExitCode);
+        return ulong.Parse(said.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// A rename asked to replace nothing is had nowhere where the system says it takes no such flag - EINVAL, Linux's answer
+    /// for a file system without it; ENOSYS, a kernel without the call; ENOTSUP, macOS's answer for a file system without
+    /// it, 45 there and 95 on Linux - and never where it says anything of the rename itself: EEXIST, something stands
+    /// there; EPERM, EACCES. Read as anything else, macOS's ENOTSUP ended the rename as a failure, never trying the next way.
+    /// </summary>
+    [Fact]
+    public void ARenameThatNeverReplaces_IsHadNowhere_OnlyWhereTheSystemSaysItTakesNoSuchFlag()
+    {
+        int[] answered = [UnixErrors.Invalid, OperatingSystem.IsMacOS() ? 78 : 38, OperatingSystem.IsMacOS() ? 45 : 95, UnixErrors.Exists, 1, 13];
+
+        Assert.Equal([true, true, true, false, false, false], answered.Select(UnixErrors.RenameFlagRefused));
+    }
 
     /// <summary>
     /// A directory's size is what its files hold, below it at any depth, walking no directory link:
@@ -78,10 +153,14 @@ public sealed class PhysicalFileSystemTests
         }
 
         string? begun = null;
-        files.WriteAtomic(temp.Combine("target", "c.txt"), stream => begun = files.FinalPathOf(stream));
+        files.WriteAtomic(temp.Combine("target", "c.txt"), stream => begun = files.FinalPathOf(stream), TestContext.Current.CancellationToken);
 
         Assert.Equal(Path.Combine(real, "target"), Path.GetDirectoryName(begun));
         Assert.StartsWith("c.txt.tmp-", Path.GetFileName(begun), StringComparison.Ordinal);
+
+        // The temporary's name is told as one by whoever lists its directory; no other name is.
+        Assert.True(TemporaryBeside.Is(begun!));
+        Assert.All(new[] { "c.txt", "c.tmp-0a1b2c3", "c.tmp-0a1b2c3d4", "c.tmp-0a1b2c3G", "c-tmp-0a1b2c3d", ".tmp-0a1b2c3d" }, name => Assert.False(TemporaryBeside.Is(name)));
 
         using var memory = new MemoryStream();
         Assert.Equal(
@@ -144,6 +223,262 @@ public sealed class PhysicalFileSystemTests
         var wide = temp.Combine("wide.jsonl");
         File.WriteAllBytes(wide, [.. Encoding.Unicode.Preamble, .. Encoding.Unicode.GetBytes("a\u00E7\nb")]);
         Assert.Equal([new FileLine("a\u00E7", true), new FileLine("b", false)], FileLines.Read(Create(), wide));
+    }
+
+    /// <summary>
+    /// Whether a log's whole lines end with given bytes is answered alike where its stream cannot be placed, read through
+    /// once, as where it is read back from its end: a torn line a killed writer left set aside, no whole line where it
+    /// holds none, an end longer than its whole lines never matched, and the bytes before its last line feed kept whole
+    /// across the edge of a block read. Red where the read through once loses what came before the block that holds its
+    /// last line feed.
+    /// </summary>
+    [Fact]
+    public void WholeLinesEndWith_ReadThroughOnce_AnswersAsReadBackFromItsEnd()
+    {
+        using var temp = new TempDirectory();
+
+        // A last line feed 4 bytes into the second block read, the 9 bytes before it in the first.
+        var spanning = "a\n" + new string('y', (16 << 10) + 2) + "\nzz";
+        (string Text, string End, bool Ends)[] cases =
+        [
+            ("a\nb\n", "b\n", true),
+            ("a\nb\nc", "b\n", true),
+            ("a\nb\nc", "c", false),
+            ("a\nb\n", "", false),
+            ("abc", "", true),
+            ("abc", "c", false),
+            ("", "", true),
+            ("", "x", false),
+            ("a\nzz", "xa\n", false),
+            (spanning, new string('y', 9) + "\n", true),
+            (spanning, "a\n", false),
+        ];
+
+        for (var at = 0; at < cases.Length; at++)
+        {
+            var (text, end, ends) = cases[at];
+            var path = temp.WriteFile($"log{at}.jsonl", text);
+            var bytes = Encoding.UTF8.GetBytes(end);
+
+            Assert.Equal(
+                (at, ends, ends),
+                (at, FileLines.WholeLinesEndWith(Create(), path, bytes), FileLines.WholeLinesEndWith(new Onward(Create()), path, bytes)));
+        }
+    }
+
+    /// <summary>
+    /// A log shortened while its bytes are read back from its end - its torn line taken back by its next writer between
+    /// the look at its length and the read - is answered as one that no longer ends so: no, never a failure of the read.
+    /// Red where the read past its new end is raised.
+    /// </summary>
+    [Fact]
+    public void WholeLinesEndWith_OfALogShortenedWhileReadBack_AnswersNo()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("log.jsonl", "a\nb\n");
+        var end = Encoding.UTF8.GetBytes("b\n");
+
+        Assert.True(FileLines.WholeLinesEndWith(Create(), path, end));
+        Assert.False(FileLines.WholeLinesEndWith(new Overstated(Create()), path, end));
+    }
+
+    /// <summary>
+    /// A file made new (CreateNew) beneath a place held made once that is removed as it is put in place - its second name
+    /// failing as the place goes, and its temporary's removal failing there too - is refused as that place removed (13),
+    /// naming the place and the file, never raised as the two failures the removal caused. Raised together, the file
+    /// failures were taken for one the harness met (16), and the place's removal was never said.
+    /// </summary>
+    [Fact]
+    public void AFileMadeNewBeneathAPlaceRemovedAsItIsPutInPlace_IsRefusedAsThatPlaceRemoved()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows puts a file made new in place by a rename, and removes its temporary as it closes it.");
+        using var temp = new TempDirectory();
+        var run = temp.Combine("r1");
+        var place = Path.Combine(run, "asks");
+        var claim = Path.Combine(place, "records.json.lock");
+        Directory.CreateDirectory(place);
+        var files = new PhysicalFileSystem(
+            FilePermissionsFactory.Create(),
+            (_, name) =>
+            {
+                Directory.Delete(run, recursive: true);
+                throw new IOException($"'{name}' could not be made a second name: No such file or directory", 2);
+            });
+
+        using (files.MadeOnce(place))
+        {
+            var removed = Assert.Throws<PlaceRemovedException>(() => files.CreateNew(claim, [1], Path.Combine(place, ".records.json.lock.making")));
+
+            Assert.Equal($"'{place}' was removed, and is not made again, so '{claim}' at or beneath it was not made", removed.Message);
+        }
+
+        Assert.False(Directory.Exists(run));
+    }
+
+    /// <summary>
+    /// A place held made once is made by no writer again, nor anything above it: beneath it a directory and a whole file are
+    /// made while it stands; once it is removed no directory, no whole write and no write of bytes beneath it makes it
+    /// again - each refused naming the place and what it was to make, a whole write's file never its directory, nothing
+    /// made - and only once the hold is let go is it made as any directory is. Red where a whole write's removal names the
+    /// directory it was to make (PhysicalFileSystem.Beside, through Made's making).
+    /// </summary>
+    [Fact]
+    public async Task APlaceHeldMadeOnce_IsMadeAgainByNoWriteBeneathIt_OnceRemoved()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var run = temp.Combine("r1");
+        var place = Path.Combine(run, "asks", "s1");
+        Directory.CreateDirectory(place);
+
+        using (files.MadeOnce(place))
+        {
+            files.CreateDirectory(Path.Combine(place, "sessions", "a"));
+            files.WriteAllTextAtomic(Path.Combine(place, "work", "notes.md"), "kept", TestContext.Current.CancellationToken);
+
+            Assert.True(Directory.Exists(Path.Combine(place, "sessions", "a")));
+            Assert.Equal("kept", File.ReadAllText(Path.Combine(place, "work", "notes.md")));
+
+            Directory.Delete(run, recursive: true);
+
+            var made = Assert.Throws<PlaceRemovedException>(() => files.CreateDirectory(Path.Combine(place, "sessions", "b")));
+            var written = Assert.Throws<PlaceRemovedException>(() => files.WriteAllTextAtomic(Path.Combine(place, "result.json"), "{}", TestContext.Current.CancellationToken));
+            var bytes = await Assert.ThrowsAsync<PlaceRemovedException>(() => files.WriteAllBytesAtomicAsync(Path.Combine(place, "user.md"), [1], TestContext.Current.CancellationToken));
+
+            Assert.Equal(
+                [
+                    $"'{place}' was removed, and is not made again, so '{Path.Combine(place, "sessions", "b")}' at or beneath it was not made",
+                    $"'{place}' was removed, and is not made again, so '{Path.Combine(place, "result.json")}' at or beneath it was not made",
+                    $"'{place}' was removed, and is not made again, so '{Path.Combine(place, "user.md")}' at or beneath it was not made",
+                ],
+                [made.Message, written.Message, bytes.Message]);
+            Assert.False(Directory.Exists(run));
+        }
+
+        files.CreateDirectory(place);
+
+        Assert.True(Directory.Exists(place));
+    }
+
+    /// <summary>
+    /// Whatever failure a write beneath a place held made once meets once the place is gone - a whole write into the
+    /// directory it found standing or of bytes, a file opened to append - made or only where it is there - or to write, a copy - is the place's removal, the failure kept as
+    /// its cause, wherever in the write it was met; where the place stands, a failure beneath it is raised as it came. Red
+    /// where only a directory's make reads the removal (PhysicalFileSystem.RaiseWhereRemoved).
+    /// </summary>
+    [Fact]
+    public async Task AWriteBeneathAPlaceHeldMadeOnce_ThatFailsOnceItIsGone_IsItsRemoval_WhereverItFails()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var run = temp.Combine("r1");
+        var place = Path.Combine(run, "asks", "s1");
+        var source = temp.WriteFile("source.txt", "copied");
+        Directory.CreateDirectory(place);
+
+        using (files.MadeOnce(place))
+        {
+            Assert.Throws<DirectoryNotFoundException>(() => files.WriteAtomicIntoExisting(Path.Combine(place, "missing", "x.json"), stream => stream.WriteByte(1), TestContext.Current.CancellationToken));
+
+            Directory.Delete(run, recursive: true);
+
+            PlaceRemovedException[] met =
+            [
+                Assert.Throws<PlaceRemovedException>(() => files.WriteAtomicIntoExisting(Path.Combine(place, "result.json"), stream => stream.WriteByte(1), TestContext.Current.CancellationToken)),
+                Assert.Throws<PlaceRemovedException>(() => files.OpenForAppend(Path.Combine(place, "stream.jsonl")).Dispose()),
+                Assert.Throws<PlaceRemovedException>(() => files.OpenExistingForAppend(Path.Combine(place, "turns.jsonl")).Dispose()),
+                Assert.Throws<PlaceRemovedException>(() => files.OpenToWrite(Path.Combine(place, "log.txt")).Dispose()),
+                Assert.Throws<PlaceRemovedException>(() => files.CopyFile(source, Path.Combine(place, "copy.txt"))),
+                await Assert.ThrowsAsync<PlaceRemovedException>(() => files.WriteAllBytesAtomicAsync(Path.Combine(place, "bytes.json"), [1], TestContext.Current.CancellationToken)),
+            ];
+
+            Assert.Equal(
+                new[] { "result.json", "stream.jsonl", "turns.jsonl", "log.txt", "copy.txt", "bytes.json" }.Select(name => $"'{place}' was removed, and is not made again, so '{Path.Combine(place, name)}' at or beneath it was not made"),
+                met.Select(removed => removed.Message));
+            Assert.All(met, removed => Assert.True(removed.InnerException is { } failed && KnownCauses.FileFailure(failed), removed.InnerException?.ToString()));
+            Assert.False(Directory.Exists(run));
+        }
+    }
+
+    /// <summary>
+    /// A put in place beneath a place held made once that fails once the place is gone - a directory moved there whole, a
+    /// file renamed over one there - is the place's removal, the failure kept as its cause, as every other write's is, what
+    /// was to be put left where it stood: the seam's one sentence true of every write member. Red where the put in place's
+    /// failure is raised as it came (PhysicalFileSystem.PutInPlaceAsync).
+    /// </summary>
+    [Fact]
+    public async Task APutInPlaceBeneathAPlaceHeldMadeOnce_ThatFailsOnceItIsGone_IsItsRemoval()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var run = temp.Combine("r1");
+        var place = Path.Combine(run, "asks", "s1");
+        var file = temp.WriteFile("source.txt", "renamed");
+        var directory = temp.Combine("moved");
+        Directory.CreateDirectory(directory);
+        Directory.CreateDirectory(place);
+
+        using (files.MadeOnce(place))
+        {
+            Directory.Delete(run, recursive: true);
+
+            PlaceRemovedException[] met =
+            [
+                await Assert.ThrowsAsync<PlaceRemovedException>(() => files.MoveDirectoryAsync(directory, Path.Combine(place, "moved"), TestContext.Current.CancellationToken)),
+                await Assert.ThrowsAsync<PlaceRemovedException>(() => files.ReplaceFileAsync(file, Path.Combine(place, "result.json"), TestContext.Current.CancellationToken)),
+            ];
+
+            Assert.Equal(
+                new[] { "moved", "result.json" }.Select(name => $"'{place}' was removed, and is not made again, so '{Path.Combine(place, name)}' at or beneath it was not made"),
+                met.Select(removed => removed.Message));
+            Assert.All(met, removed => Assert.True(removed.InnerException is { } failed && KnownCauses.FileFailure(failed), removed.InnerException?.ToString()));
+            Assert.Equal((true, true, false), (Directory.Exists(directory), File.Exists(file), Directory.Exists(run)));
+        }
+    }
+
+    /// <summary>
+    /// A whole write beneath a place held made once whose place is removed as it writes - its directory made, its temporary
+    /// open, the place gone before the put in place - is the place's removal, nothing of it left: Linux and macOS let a
+    /// directory go with a file open in it; and the next whole write there, of a stream or of bytes, the one body of both,
+    /// meets the same removal at its directory's make, naming the file it was to write. Red where the put in place's failure
+    /// is raised as it came, and where the make's removal names the directory or the byte write is a body of its own
+    /// (PhysicalFileSystem.WholeAsync).
+    /// </summary>
+    [Fact]
+    public async Task AWholeWriteWhosePlaceIsRemovedAsItWrites_IsThePlacesRemoval()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows removes no directory a file open in it holds.");
+
+        using var temp = new TempDirectory();
+        var files = Create();
+        var run = temp.Combine("r1");
+        var place = Path.Combine(run, "asks", "s1");
+        var result = Path.Combine(place, "result.json");
+        Directory.CreateDirectory(place);
+
+        using (files.MadeOnce(place))
+        {
+            var removed = Assert.Throws<PlaceRemovedException>(() => files.WriteAtomic(
+                result,
+                stream =>
+                {
+                    stream.WriteByte(1);
+                    Directory.Delete(run, recursive: true);
+                },
+                TestContext.Current.CancellationToken));
+
+            Assert.Equal($"'{place}' was removed, and is not made again, so '{result}' at or beneath it was not made", removed.Message);
+            Assert.False(Directory.Exists(run));
+
+            PlaceRemovedException[] after =
+            [
+                Assert.Throws<PlaceRemovedException>(() => files.WriteAtomic(result, stream => stream.WriteByte(1), TestContext.Current.CancellationToken)),
+                await Assert.ThrowsAsync<PlaceRemovedException>(() => files.WriteAllBytesAtomicAsync(result, [1], TestContext.Current.CancellationToken)),
+            ];
+
+            Assert.All(after, met => Assert.Equal(removed.Message, met.Message));
+            Assert.False(Directory.Exists(run));
+        }
     }
 
     /// <summary>A whole read of a file's bytes stops when asked, rather than reading the rest of the file.</summary>
@@ -232,6 +567,79 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// A directory removed as it is measured holds nothing, and ends no measure: one listed in the directory above it and gone
+    /// before its own listing - the files beside it, and what the directories after it hold, still counted - and the directory
+    /// asked of itself, gone since it was looked at. Red where the measure raises that the directory is not there.
+    /// </summary>
+    [Fact]
+    public void DirectorySize_OfADirectoryGoneAsItIsListed_IsNothing_TheRestStillCounted()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+
+        temp.WriteFile(Path.Combine("tree", "a.bin"), new string('a', 1000));
+
+        foreach (var name in new[] { "first", "second" })
+        {
+            temp.WriteFile(Path.Combine("tree", name, "below", "b.bin"), new string('b', 24));
+        }
+
+        var went = new List<string>();
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create())
+        {
+            Measuring = directory =>
+            {
+                // The first directory below the tree, whichever of the two the system lists first.
+                if (went.Count == 0 && Path.GetDirectoryName(directory) == tree)
+                {
+                    went.Add(directory);
+                    Directory.Delete(directory, recursive: true);
+                }
+            },
+        };
+
+        Assert.Equal(1024, files.DirectorySize(tree));
+        Assert.False(Directory.Exists(Assert.Single(went)));
+
+        var gone = new PhysicalFileSystem(FilePermissionsFactory.Create()) { Measuring = directory => Directory.Delete(directory, recursive: true) };
+
+        Assert.Equal(0, gone.DirectorySize(tree));
+        Assert.Contains(
+            Prose.Words("while one gone by the time it is listed - the directory, or one below it, removed as it is measured - holds nothing, and ends no measure"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A directory whose own listing this user is refused is never measured as holding nothing: the refusal is raised, as
+    /// every listing raises it, for its caller to answer in its own shape - a clean says the directory could not be measured,
+    /// never that it held nothing - while a directory below it this user cannot read still counts as nothing
+    /// (<see cref="DirectorySize_CountsADirectoryItCannotRead_AsNothing"/>). Red where the measure takes a listing that
+    /// failed for an empty one.
+    /// </summary>
+    [Fact]
+    public void DirectorySize_OfADirectoryThatCannotBeListed_RaisesWhy_NeverAMeasureOfNothing()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("tree", "a.bin"), new string('a', 1000));
+        var tree = temp.Combine("tree");
+        using var closed = TestLinks.Unlisted(tree);
+
+        Assert.SkipWhen(closed is null, "This user lists every directory, as root reads past a mode.");
+
+        var listing = Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(tree));
+
+        Assert.Equal(listing.Message, Assert.Throws<UnauthorizedAccessException>(() => Create().DirectorySize(tree)).Message);
+        Assert.Contains(
+            Prose.Words(
+                "a directory's size is never measured as nothing where the look at it or its own listing failed, nor past a place "
+                + $"whose way cannot be told, on either file system (`{nameof(IFileSystem)}.{nameof(IFileSystem.DirectorySize)}`, "
+                + "raised for each caller to answer in its own shape)"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The room on a filesystem is measured where the path is, or - for a directory not made yet - where the
     /// nearest directory above it is, which is the filesystem it will be made on; and named by where that
     /// filesystem is mounted, above the path.
@@ -273,15 +681,119 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>A directory moves whole, and what it held is where it went.</summary>
     [Fact]
-    public void MoveDirectory_MovesItWhole()
+    public async Task MoveDirectory_MovesItWhole()
     {
         using var temp = new TempDirectory();
         temp.WriteFile(Path.Combine("from", "sub", "file.txt"), "x");
 
-        Create().MoveDirectory(temp.Combine("from"), temp.Combine("to"));
+        await Create().MoveDirectoryAsync(temp.Combine("from"), temp.Combine("to"), TestContext.Current.CancellationToken);
 
         Assert.False(Directory.Exists(temp.Combine("from")));
         Assert.True(File.Exists(temp.Combine(Path.Combine("to", "sub", "file.txt"))));
+    }
+
+    /// <summary>
+    /// A directory whose move another program refuses by holding a file in it - on Windows, a file open sharing no
+    /// deletion - is moved once the holder lets go, the wait told and naming the held file; elsewhere, where no hold
+    /// refuses a rename, it moves at once, nothing told. Red where a directory's move is not waited out for a hold
+    /// (PhysicalFileSystem.MoveDirectoryAsync, by ReplaceWithAsync and HolderOf).
+    /// </summary>
+    [Fact]
+    public async Task MoveDirectory_RefusedForAHeldFileInIt_IsWaitedOut_AndMovesOnceItIsLetGo()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("from", "sub", "file.txt"), "x");
+
+        var told = new List<string>();
+        var holder = new FileStream(temp.Combine(Path.Combine("from", "sub", "file.txt")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        try
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
+            {
+                told.Add(wait.Line());
+                holder.Dispose();
+            });
+
+            await files.MoveDirectoryAsync(temp.Combine("from"), temp.Combine("to"), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+        }
+
+        Assert.Equal(
+            (false, true, OperatingSystem.IsWindows() ? 1 : 0),
+            (Directory.Exists(temp.Combine("from")), File.Exists(temp.Combine(Path.Combine("to", "sub", "file.txt"))), told.Count));
+        Assert.All(told, line => Assert.Contains(Path.Combine("from", "sub", "file.txt"), line, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A directory moved to where a directory stands is refused at once, nothing waited or told, both left as they were.
+    /// Red where a destination that stands is waited on (PhysicalFileSystem.ReplaceWithAsync, as MoveDirectoryAsync takes it).
+    /// </summary>
+    [Fact]
+    public async Task MoveDirectory_ToWhereADirectoryStands_IsRefusedAtOnce()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("from", "file.txt"), "x");
+        temp.WriteFile(Path.Combine("to", "other.txt"), "y");
+
+        var told = new List<string>();
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait => told.Add(wait.Line()));
+
+        await Assert.ThrowsAsync<IOException>(() => files.MoveDirectoryAsync(temp.Combine("from"), temp.Combine("to"), TestContext.Current.CancellationToken));
+        Assert.Equal(
+            (true, true, 0),
+            (File.Exists(temp.Combine(Path.Combine("from", "file.txt"))), File.Exists(temp.Combine(Path.Combine("to", "other.txt"))), told.Count));
+    }
+
+    /// <summary>
+    /// On Windows, a directory moved whole while another program holds a file in it, sharing no deletion, whose caller asks
+    /// it to stop as the wait for the holder begins, stops: the wait ends as asked, raised as a stop that says what it left
+    /// undone - nothing put at the destination, and what the move waited on (StoppedLeavingException.Undone) - the directory
+    /// where it was with what it held - never waiting on until the holder lets go, which it does at the third wait told, so a
+    /// wait the stop never reaches ends in a move that went through, never in a row that waits for ever. Driven from the
+    /// wait being told, so no time of the machine's is waited. Red where the stop asked is not handed to the wait
+    /// (PhysicalFileSystem.MoveDirectoryAsync), or the stop says nothing of the move it left undone (PhysicalFileSystem.ReplaceWithAsync).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AMoveOfADirectoryWaitingOnAHolder_EndsWhenItsCallerAsksItToStop_TheDirectoryWhereItWas()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to move a directory while a file in it is held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("from", "sub", "file.txt"), "x");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var told = new List<string>();
+        var holder = new FileStream(temp.Combine(Path.Combine("from", "sub", "file.txt")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        Exception? ended;
+
+        try
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
+            {
+                told.Add(wait.Line());
+                LetGoAtTheThird(told.Count, stop, [holder]);
+            });
+
+            ended = await Record.ExceptionAsync(() => files.MoveDirectoryAsync(temp.Combine("from"), temp.Combine("to"), stop.Token));
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+        }
+
+        var leaving = Assert.IsType<StoppedLeavingException>(ended);
+        var to = temp.Combine("to");
+
+        Assert.Equal(
+            $"nothing was put at '{to}', which stands as it stood: the stop came as the put waited to try again - {CauseTold(Assert.Single(told), to)}",
+            leaving.Undone);
+        Assert.Equal(
+            (true, false),
+            (File.Exists(temp.Combine(Path.Combine("from", "sub", "file.txt"))), Directory.Exists(to)));
     }
 
     /// <summary>
@@ -473,8 +985,15 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// On Windows, a volume or a Windows that cannot rename as POSIX does - each error it answers so with - and a file to go
-    /// to another volume are handed back to Windows' own rename, nothing renamed meanwhile; and a rename Windows refuses is raised as the runtime's own file
-    /// calls raise it, naming where the file was to go.
+    /// to another volume are handed back to Windows' own rename, nothing renamed meanwhile; and a rename Windows refuses is
+    /// raised of the type the runtime's own file calls raise, naming where the file was to go: a file not there a
+    /// <see cref="FileNotFoundException"/>, a folder on the way not there - or an entry on it that is no directory - a
+    /// <see cref="DirectoryNotFoundException"/> - a source gone, or its folder, so too -, a path too long a <see cref="PathTooLongException"/>, an aborted call the
+    /// caller's stop - an <see cref="OperationCanceledException"/> on its token - only where the stop it hands is given, any
+    /// other - the abort while that stop stands among them - an <see cref="IOException"/> whose HRESULT is the runtime's for
+    /// the error, one already an HRESULT as it is, of any facility - so a caller tells a file gone from a refusal by its
+    /// type, and a hold by its HRESULT. Red where any other carries the bare error as its HRESULT, or one already an HRESULT
+    /// is made the Win32 facility's, or where an abort is a stop whatever the caller's stop says.
     /// </summary>
     [Fact]
     [SupportedOSPlatform("windows")]
@@ -490,15 +1009,128 @@ public sealed class PhysicalFileSystemTests
 
         foreach (var unsupported in new[] { 1, 17, 50, 87 })
         {
-            Assert.False(Win32Files.TryReplace(source, destination, (_, _) => unsupported), $"error {unsupported} was not handed back to Windows' own rename");
+            Assert.False(Win32Files.TryReplace(source, destination, (_, _) => unsupported, TestContext.Current.CancellationToken), $"error {unsupported} was not handed back to Windows' own rename");
         }
 
         Assert.Equal(("new", "old"), (File.ReadAllText(source), File.ReadAllText(destination)));
 
-        var refused = Assert.Throws<UnauthorizedAccessException>(() => Win32Files.TryReplace(source, destination, (_, _) => 5));
+        var refused = Assert.Throws<UnauthorizedAccessException>(() => Win32Files.TryReplace(source, destination, (_, _) => 5, TestContext.Current.CancellationToken));
 
         Assert.Equal($"{new Win32Exception(5).Message} : '{destination}'", refused.Message);
-        Assert.Equal(32, Assert.Throws<IOException>(() => Win32Files.TryReplace(source, destination, (_, _) => 32)).HResult);
+        Assert.Equal(
+            [
+                (SharingViolationResult, $"{new Win32Exception(SharingViolation).Message} : '{destination}'"),
+                (unchecked((int)0x80070021), $"{new Win32Exception(33).Message} : '{destination}'"),
+                (unchecked((int)0x80070050), $"{new Win32Exception(80).Message} : '{destination}'"),
+                (SharingViolationResult, $"{new Win32Exception(SharingViolationResult).Message} : '{destination}'"),
+                (unchecked((int)0x80004005), $"{new Win32Exception(unchecked((int)0x80004005)).Message} : '{destination}'"),
+                (unchecked((int)0x800703E3), $"{new Win32Exception(995).Message} : '{destination}'"),
+            ],
+            new[] { SharingViolation, 33, 80, SharingViolationResult, unchecked((int)0x80004005), 995 }.Select(error =>
+                Assert.Throws<IOException>(() => Win32Files.TryReplace(source, destination, (_, _) => error, TestContext.Current.CancellationToken)) is var raised ? (raised.HResult, raised.Message) : default));
+        Assert.Equal($"{new Win32Exception(206).Message} : '{destination}'", Assert.Throws<PathTooLongException>(() => Win32Files.TryReplace(source, destination, (_, _) => 206, TestContext.Current.CancellationToken)).Message);
+
+        using (var stopped = new CancellationTokenSource())
+        {
+            // The abort met once the caller's own stop is given is that stop, on its token.
+            stopped.Cancel();
+            var stop = Assert.Throws<OperationCanceledException>(() => Win32Files.TryReplace(source, destination, (_, _) => 995, stopped.Token));
+
+            Assert.Equal(($"{new Win32Exception(995).Message} : '{destination}'", stopped.Token), (stop.Message, stop.CancellationToken));
+        }
+
+        var gone = Assert.Throws<FileNotFoundException>(() => Win32Files.TryReplace(source, destination, (_, _) => 2, TestContext.Current.CancellationToken));
+
+        Assert.Equal(($"{new Win32Exception(2).Message} : '{destination}'", destination), (gone.Message, gone.FileName));
+        Assert.Equal($"{new Win32Exception(3).Message} : '{destination}'", Assert.Throws<DirectoryNotFoundException>(() => Win32Files.TryReplace(source, destination, (_, _) => 3, TestContext.Current.CancellationToken)).Message);
+        Assert.Equal($"{new Win32Exception(267).Message} : '{destination}'", Assert.Throws<DirectoryNotFoundException>(() => Win32Files.TryReplace(source, destination, (_, _) => 267, TestContext.Current.CancellationToken)).Message);
+
+        var none = temp.Combine("none.json");
+        var nowhere = temp.Combine("none", "new.json");
+
+        Assert.Equal(none, Assert.Throws<FileNotFoundException>(() => Win32Files.TryReplace(none, destination, TestContext.Current.CancellationToken)).FileName);
+        Assert.Throws<DirectoryNotFoundException>(() => Win32Files.TryReplace(nowhere, destination, TestContext.Current.CancellationToken));
+        Assert.Equal(("new", "old"), (File.ReadAllText(source), File.ReadAllText(destination)));
+    }
+
+    /// <summary>
+    /// On Windows, the system's abort of a file call (ERROR_OPERATION_ABORTED), which the runtime raises as a stop whoever
+    /// asked for one, is read by the one reading of a failed Windows file call
+    /// (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>) as the caller's stop only where the caller's own token
+    /// is cancelled - an <see cref="OperationCanceledException"/> on that token, in Windows' words naming the path - and
+    /// otherwise as a failure like any other: an <see cref="IOException"/> in Windows' words with the runtime's HRESULT,
+    /// naming the path refused - a call that takes no token, as a held directory's and the open of what a path names, always
+    /// so - which every catch of a file failure takes as one, so no command ends as interrupted for a stop nobody gave. Red
+    /// where an abort is a stop whatever the caller's token says, or never one.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void TheSystemsAbortOfAWindowsFileCall_IsTheCallersStopOnlyWhereItsOwnTokenIsCancelled()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only a Windows file call is read by Windows' words and HRESULTs.");
+
+        using var temp = new TempDirectory();
+        using var stopped = new CancellationTokenSource();
+        var path = temp.Combine("file.txt");
+        var said = $"{new Win32Exception(Win32Files.OperationAborted).Message} : '{path}'";
+        stopped.Cancel();
+
+        foreach (var failed in new[] { Win32Files.Failed(Win32Files.OperationAborted, path, CancellationToken.None), Win32Files.Failed(Win32Files.OperationAborted, path, TestContext.Current.CancellationToken) })
+        {
+            var refused = Assert.IsType<IOException>(failed);
+
+            Assert.Equal((said, unchecked((int)0x800703E3), path, true), (refused.Message, refused.HResult, Win32Files.RefusedPath(refused), KnownCauses.FileFailure(refused)));
+        }
+
+        var stop = Assert.IsType<OperationCanceledException>(Win32Files.Failed(Win32Files.OperationAborted, path, stopped.Token));
+
+        Assert.Equal((said, stopped.Token), (stop.Message, stop.CancellationToken));
+    }
+
+    /// <summary>
+    /// On Windows, a file a held directory cannot open because another program holds it - a sharing violation - is raised
+    /// as the runtime's own file calls raise it, by the one reading of a failed Windows call
+    /// (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>): Windows' words naming the file, and the runtime's HRESULT, so it is read as a
+    /// hold (<see cref="WindowsHolds.HeldBy"/>) as one the runtime raises is. Red where a held directory's failure has a
+    /// reading of its own - other words, or the bare error as its HRESULT.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AFileAHeldDirectoryCannotOpenForAnotherProgramsHold_IsRaisedAsTheRuntimeRaisesIt_AndReadAsAHold()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses an open for another program's hold.");
+
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile("held.txt", "x");
+
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+        using (var held = HeldDirectory.Hold(temp.Path, temp.Path, make: false))
+        {
+            var refused = Assert.Throws<IOException>(() => held.OpenRead("held.txt"));
+
+            Assert.Equal(($"{new Win32Exception(SharingViolation).Message} : '{file}'", true), (refused.Message, WindowsHolds.HeldBy(refused)));
+        }
+    }
+
+    /// <summary>
+    /// A file put in place by a caller already asked to stop is put there all the same, on every system: a stop ends only a
+    /// wait after a refused rename, never the first try. Red where the stop is asked before the first rename
+    /// (Retrying.RunAsync, or PhysicalFileSystem.ReplaceFileAsync of its own).
+    /// </summary>
+    [Fact]
+    public async Task ReplaceFile_AskedAfterItsCallerStopped_IsMadeStill()
+    {
+        using var temp = new TempDirectory();
+        using var stop = new CancellationTokenSource();
+        var source = temp.Combine("new.json");
+        var destination = temp.Combine("record.json");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        stop.Cancel();
+
+        await Create().ReplaceFileAsync(source, destination, stop.Token);
+
+        Assert.Equal((false, "new"), (File.Exists(source), File.ReadAllText(destination)));
     }
 
     /// <summary>
@@ -520,19 +1152,19 @@ public sealed class PhysicalFileSystemTests
 
         using (new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         {
-            Assert.Equal(SharingViolation, Assert.Throws<IOException>(() => Win32Files.TryReplace(source, destination)).HResult);
+            Assert.Equal(SharingViolationResult, Assert.Throws<IOException>(() => Win32Files.TryReplace(source, destination, TestContext.Current.CancellationToken)).HResult);
         }
 
-        Assert.True(Win32Files.TryReplace(source, destination));
+        Assert.True(Win32Files.TryReplace(source, destination, TestContext.Current.CancellationToken));
         Assert.Equal("new", File.ReadAllText(destination));
     }
 
     /// <summary>
     /// On Windows, a rename refused by a holder - a sharing violation, which Windows reports while another program holds
     /// the file there or the one just written - is tried again for as long as the holder holds, past any count of tries:
-    /// forty refusals and then a rename that lands. Each wait is told as it begins, naming the file held and the system's
-    /// words, how long the rename has waited, and when it tries again - the waits doubling from ten milliseconds to five
-    /// minutes.
+    /// forty refusals and then a rename that lands. Each wait is told as it begins, naming the files held - either of the
+    /// two, where the refusal, as the runtime's own move's, names none - and the system's words, how long the rename has
+    /// waited, and when it tries again - the waits doubling from ten milliseconds to five minutes.
     /// </summary>
     [Fact]
     public async Task AHeldRename_IsRetriedWhileHeld_Naming()
@@ -540,12 +1172,13 @@ public sealed class PhysicalFileSystemTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename for another program's hold.");
 
         using var temp = new TempDirectory();
+        var source = temp.Combine("new.json");
         var destination = temp.Combine("record.json");
         File.WriteAllText(destination, "old");
         const string Held = "The process cannot access the file because it is being used by another process.";
         var calls = 0;
 
-        var (refused, told) = await RenamedAsync(temp.Combine("new.json"), destination, (_, _) =>
+        var (refused, told) = await RenamedAsync(source, destination, (_, _) =>
         {
             if (++calls <= 40)
             {
@@ -563,10 +1196,156 @@ public sealed class PhysicalFileSystemTests
                     var next = LedgerReport.FormatDuration(wait < 15 ? TimeSpan.FromMilliseconds(10 << wait) : Waits.SaidEvery);
 
                     return $"{(waited.Length == 0 ? "waits for" : $"has waited {waited} for")} the rename over '{destination}': "
-                        + $"another program holds '{destination}' ({Held.TrimEnd('.')}); {(next is "" or "0s" ? "tries again now" : $"tries again in {next}")}";
+                        + $"another program holds '{source}' or '{destination}' ({Held.TrimEnd('.')}); {(next is "" or "0s" ? "tries again now" : $"tries again in {next}")}";
                 }),
             ],
             told);
+    }
+
+    /// <summary>
+    /// On Windows, a sharing violation the rename itself raises (<see cref="Win32Files.TryReplace(string, string, CancellationToken)"/>) whose
+    /// holder has let go before the look is read as a hold, as one the runtime raises is - waited out for as long as it
+    /// comes back, each wait told naming the file and Windows' words, never raised after one more try - and the rename
+    /// lands once it lets go. Red where the rename's refusal carries the bare error as its HRESULT.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task ASharingViolationTheRenameItselfRaises_IsWaitedOutAsAHold()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows renames through a handle's information.");
+
+        using var temp = new TempDirectory();
+        var source = temp.Combine("new.json");
+        var destination = temp.Combine("record.json");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        var calls = 0;
+
+        var (refused, told) = await RenamedAsync(source, destination, (from, to) =>
+        {
+            if (++calls <= 3)
+            {
+                Win32Files.TryReplace(from, to, (_, _) => SharingViolation, TestContext.Current.CancellationToken);
+            }
+
+            PhysicalFileSystem.Replace(from, to, TestContext.Current.CancellationToken);
+        });
+
+        var said = $"{new Win32Exception(SharingViolation).Message} : '{destination}'";
+
+        Assert.Null(refused);
+        Assert.Equal(4, calls);
+        Assert.Equal(
+            [
+                $"waits for the rename over '{destination}': another program holds '{destination}' ({said}); tries again now",
+                $"has waited 5m00s for the rename over '{destination}': another program holds '{destination}' ({said}); tries again now",
+                $"has waited 10m00s for the rename over '{destination}': another program holds '{destination}' ({said}); tries again now",
+            ],
+            told);
+        Assert.Equal((false, "new"), (File.Exists(source), File.ReadAllText(destination)));
+    }
+
+    /// <summary>
+    /// On Windows, a rename whose open of the file just written is refused for a sharing violation, its holder gone before
+    /// the look, is waited out naming the file Windows refused - that file, never the one it goes over - and lands once it
+    /// is let go. Red where the wait names the destination whatever Windows refused.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task ARenameWhoseOpenOfTheFileWrittenIsRefusedForAHold_IsWaitedOutNamingThatFile()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename's open for another program's hold.");
+
+        using var temp = new TempDirectory();
+        var source = temp.Combine("new.json");
+        var destination = temp.Combine("record.json");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        var calls = 0;
+
+        var (refused, told) = await RenamedAsync(source, destination, (from, to) =>
+        {
+            if (++calls == 1)
+            {
+                // Held while the rename opens it, let go as its refusal leaves: the look after it finds no holder.
+                using var holder = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.None);
+                Win32Files.TryReplace(from, to, TestContext.Current.CancellationToken);
+            }
+
+            PhysicalFileSystem.Replace(from, to, TestContext.Current.CancellationToken);
+        });
+
+        Assert.Null(refused);
+        Assert.Equal(2, calls);
+        Assert.Equal(
+            [$"waits for the rename over '{destination}': another program holds '{source}' ({new Win32Exception(SharingViolation).Message} : '{source}'); tries again now"],
+            told);
+        Assert.Equal((false, "new"), (File.Exists(source), File.ReadAllText(destination)));
+    }
+
+    /// <summary>
+    /// A stop given while a rename waits out a hold - the wait begun and told - ends the wait at once, raised as a stop that
+    /// says what it left undone and what the rename waited on, nothing renamed: the wait is the caller's to end, however
+    /// long the hold would last. A put given no stop of its own stands whatever stop came: the stop of the work it is made
+    /// for (<see cref="FileHolds.StoppedBy"/>), given as it waits, never ends its wait, and it lands once the holder lets go
+    /// - a record of what already happened, an archive asked for, an index swapped in. Each row ends by a counted drive of
+    /// the clock, never by hanging. Red where the wait the rename takes is not on the caller's token, or, given none, ends
+    /// at its work's.
+    /// </summary>
+    [Theory]
+    [SupportedOSPlatform("windows")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStopGivenWhileARenameWaitsOutAHold_EndsTheWaitItWasGiven_NeverOneOfAPutGivenNone(bool byTheWork)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename for another program's hold.");
+
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var clock = new TimerClock();
+        var source = temp.Combine("new.json");
+        var destination = temp.Combine("record.json");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        var (calls, told) = (0, new List<string>());
+        using var work = byTheWork ? FileHolds.StoppedBy(stop.Token) : null;
+
+        async Task<bool> Renamed()
+        {
+            await PhysicalFileSystem.ReplaceWithAsync(
+                source,
+                destination,
+                (from, to, given) =>
+                {
+                    // Held at the first try alone: the try after the wait finds the holder gone.
+                    if (++calls == 1)
+                    {
+                        Win32Files.TryReplace(from, to, (_, _) => SharingViolation, given);
+                    }
+
+                    PhysicalFileSystem.Replace(from, to, given);
+                },
+                wait =>
+                {
+                    told.Add(wait.Line());
+                    stop.Cancel();
+                },
+                clock,
+                byTheWork ? CancellationToken.None : stop.Token);
+
+            return true;
+        }
+
+        var ended = await Record.ExceptionAsync(() => ClockDrive.UntilEndedAsync(clock, Renamed(), Waits.SaidEvery, mostSteps: 100, TestContext.Current.CancellationToken));
+        var held = $"another program holds '{destination}' ({new Win32Exception(SharingViolation).Message} : '{destination}')";
+
+        Assert.Equal([$"waits for the rename over '{destination}': {held}; tries again now"], told);
+        Assert.Equal(
+            byTheWork
+                ? (2, (Type?)null, (string?)null, (string?)null, false, "new")
+                : (1, (Type?)typeof(StoppedLeavingException), (string?)$"nothing was put at '{destination}', which stands as it stood: the stop came as the put waited to try again - {held}", (string?)"new", true, "old"),
+            (calls, ended?.GetType(), (ended as StoppedLeavingException)?.Undone, File.Exists(source) ? File.ReadAllText(source) : null, File.Exists(source), File.ReadAllText(destination)));
+        Assert.Equal(byTheWork ? default : stop.Token, (ended as StoppedLeavingException)?.CancellationToken ?? default);
     }
 
     /// <summary>
@@ -589,7 +1368,98 @@ public sealed class PhysicalFileSystemTests
 
         Assert.Equal($"Access to the path '{destination}' is denied.", Assert.IsType<UnauthorizedAccessException>(refused).Message);
         Assert.Equal(2, calls);
-        Assert.Equal([$"waits for the rename over '{destination}': Access to the path '{destination}' is denied.; tries again now"], told);
+        Assert.Equal([$"waits for the rename over '{destination}': Access to the path '{destination}' is denied; tries again now"], told);
+    }
+
+    /// <summary>
+    /// On Windows, a rename the system ends as aborted (ERROR_OPERATION_ABORTED, which the runtime raises as a stop) while the
+    /// caller's own stop still stands - the rename's own (<see cref="Win32Files.TryReplace(string, string, CancellationToken)"/>) or Windows'
+    /// own move's, whose runtime raises a stop in its own words - is no stop anyone asked for: a refusal like any other,
+    /// tried once more and raised as an <see cref="IOException"/> in Windows' words naming where the file was to go, with the
+    /// runtime's HRESULT, nothing renamed - so a reader of the rename's failure reads a failure, and no command ends as
+    /// interrupted for it. Red where the abort leaves the rename's tries as a stop.
+    /// </summary>
+    [Theory]
+    [SupportedOSPlatform("windows")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARenameTheSystemEndsAsAborted_WhileTheCallersStopStands_IsARefusalInWindowsWords(bool windowsOwnMove)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows ends a rename as aborted.");
+
+        using var temp = new TempDirectory();
+        var source = temp.WriteFile("new.json", "new");
+        var destination = temp.WriteFile("record.json", "old");
+        var calls = 0;
+
+        var (refused, told) = await RenamedAsync(source, destination, (from, to) =>
+        {
+            calls++;
+
+            if (windowsOwnMove)
+            {
+                throw new OperationCanceledException();
+            }
+
+            Win32Files.TryReplace(from, to, (_, _) => Win32Files.OperationAborted, TestContext.Current.CancellationToken);
+        });
+
+        var said = $"{new Win32Exception(995).Message} : '{destination}'";
+
+        Assert.NotNull(refused);
+        Assert.Equal((typeof(IOException), said, unchecked((int)0x800703E3)), (refused.GetType(), refused.Message, refused.HResult));
+        Assert.Equal(2, calls);
+        Assert.Equal([$"waits for the rename over '{destination}': {said}; tries again now"], told);
+        Assert.Equal(("new", "old"), (File.ReadAllText(source), File.ReadAllText(destination)));
+    }
+
+    /// <summary>
+    /// On Windows, a rename the system ends as aborted once the caller's own stop is given - the rename's own, handed that
+    /// stop (<see cref="Win32Files.TryReplace(string, string, CancellationToken)"/>), or Windows' own move's, whose runtime
+    /// raises a stop whoever asked for one - is that stop, read as every failed Windows file call's abort is
+    /// (<see cref="Win32Files.Failed(int, string, CancellationToken)"/>): raised as the stop at once, saying what it left
+    /// undone and why, the rename tried once, no wait told as for a refusal, nothing renamed. Red where the rename is not handed the caller's stop, or the abort is
+    /// read without it.
+    /// </summary>
+    [Theory]
+    [SupportedOSPlatform("windows")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARenameTheSystemEndsAsAborted_OnceTheCallersStopIsGiven_IsThatStop_NoWaitTold(bool windowsOwnMove)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows ends a rename as aborted.");
+
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var source = temp.WriteFile("new.json", "new");
+        var destination = temp.WriteFile("record.json", "old");
+        var (calls, told) = (0, new List<string>());
+
+        var stopped = await Assert.ThrowsAsync<StoppedLeavingException>(() => PhysicalFileSystem.ReplaceWithAsync(
+            source,
+            destination,
+            (from, to, given) =>
+            {
+                calls++;
+                stop.Cancel();
+
+                if (windowsOwnMove)
+                {
+                    throw new OperationCanceledException();
+                }
+
+                Win32Files.TryReplace(from, to, (_, _) => Win32Files.OperationAborted, given);
+            },
+            wait => told.Add(wait.Line()),
+            new TimerClock(),
+            stop.Token));
+
+        Assert.Equal((stop.Token, 1), (stopped.CancellationToken, calls));
+        Assert.Equal(
+            $"nothing was put at '{destination}', which stands as it stood: the stop came as the system ended the rename - {new Win32Exception(Win32Files.OperationAborted).Message} : '{destination}'",
+            stopped.Undone);
+        Assert.Empty(told);
+        Assert.Equal(("new", "old"), (File.ReadAllText(source), File.ReadAllText(destination)));
     }
 
     /// <summary>
@@ -661,7 +1531,7 @@ public sealed class PhysicalFileSystemTests
         try
         {
             // The holder lets go as the second wait is told: the rename was refused twice while it stood.
-            renamed = await RenamedAsync(source, destination, PhysicalFileSystem.Replace, told =>
+            renamed = await RenamedAsync(source, destination, (from, to) => PhysicalFileSystem.Replace(from, to, TestContext.Current.CancellationToken), told =>
             {
                 if (told.Count == 2)
                 {
@@ -679,6 +1549,448 @@ public sealed class PhysicalFileSystemTests
         Assert.All(renamed.Told, line => Assert.Contains($"the rename over '{destination}': another program holds '{destination}' (", line, StringComparison.Ordinal));
         Assert.False(File.Exists(source));
         Assert.Equal("new", File.ReadAllText(destination));
+    }
+
+    /// <summary>
+    /// On Windows, a file put in place over one a holder shares no deletion with, whose caller asks it to stop as the wait
+    /// for the holder begins, stops: the wait ends as asked, raised as a stop that says the record was left unwritten -
+    /// nothing put at the destination, and what the put waited on (StoppedLeavingException.Undone), having left nothing of
+    /// its own making - the destination as it was and the file it was to put there where it was - never waiting on until the
+    /// holder lets go, which it does at the third wait told, so a wait the stop never reaches ends in a put that went
+    /// through, never in a row that waits for ever. Driven from the wait being told, as a directory's move is
+    /// (<see cref="AMoveOfADirectoryWaitingOnAHolder_EndsWhenItsCallerAsksItToStop_TheDirectoryWhereItWas"/>), so no time of
+    /// the machine's is waited. Red where the stop asked is not handed to the wait (PhysicalFileSystem.ReplaceFileAsync), or
+    /// the stop says nothing of the put it left undone (PhysicalFileSystem.ReplaceWithAsync).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AReplaceWaitingOnAHolder_EndsWhenItsCallerAsksItToStop_TheFilesAsTheyWere()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to rename over a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        var source = temp.Combine("new.json");
+        var destination = temp.Combine("record.json");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var told = new List<string>();
+        var holder = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        Exception? ended;
+
+        try
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
+            {
+                told.Add(wait.Line());
+                LetGoAtTheThird(told.Count, stop, [holder]);
+            });
+
+            ended = await Record.ExceptionAsync(() => files.ReplaceFileAsync(source, destination, stop.Token));
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+        }
+
+        var leaving = Assert.IsType<StoppedLeavingException>(ended);
+
+        Assert.Equal(
+            ($"nothing was put at '{destination}', which stands as it stood: the stop came as the put waited to try again - {CauseTold(Assert.Single(told), destination)}", (string?)null, stop.Token),
+            (leaving.Undone, leaving.Left, leaving.CancellationToken));
+        Assert.Equal(("old", "new"), (File.ReadAllText(destination), File.ReadAllText(source)));
+    }
+
+    /// <summary>
+    /// A whole write whose caller's stop was asked before it - a record of what already happened, written as its work
+    /// ends - is made all the same, on every system: the file written and put in place, since a stop ends only a wait
+    /// between two tries of the put, never its first; so a record a command names is there at a stop. Red where the retry
+    /// asks the stop before its first try (Retrying.RunAsync), or the write of bytes hands the stop to the write of its
+    /// temporary (PhysicalFileSystem.WriteAllBytesAtomicAsync).
+    /// </summary>
+    [Fact]
+    public async Task AWholeWriteAskedAfterItsCallerStopped_IsMadeStill_TheRecordInPlace()
+    {
+        using var temp = new TempDirectory();
+        var streamed = temp.WriteFile("streamed.json", "old");
+        var bytes = temp.WriteFile("bytes.json", "old");
+        var into = temp.WriteFile("into.json", "old");
+        var stopped = new CancellationToken(canceled: true);
+        var files = Create();
+
+        files.WriteAtomic(streamed, stream => stream.Write("streamed"u8), stopped);
+        await files.WriteAllBytesAtomicAsync(bytes, "bytes"u8.ToArray(), stopped);
+        files.WriteAtomicIntoExisting(into, stream => stream.Write("into"u8), stopped);
+
+        Assert.Equal(
+            ("streamed", "bytes", "into", 3),
+            (File.ReadAllText(streamed), File.ReadAllText(bytes), File.ReadAllText(into), Directory.GetFiles(temp.Path).Length));
+    }
+
+    /// <summary>
+    /// The cause the wait a row's line tells was for, as the line says it: what follows the rename it is told for, up to
+    /// when it tries again - so a row asserts the stop's words whole, whatever words Windows gives the hold.
+    /// </summary>
+    /// <param name="line">The wait's line.</param>
+    /// <param name="destination">Where the rename puts its file.</param>
+    private static string CauseTold(string line, string destination)
+    {
+        var said = $"waits for the rename over '{destination}': ";
+        var again = line.LastIndexOf("; tries again ", StringComparison.Ordinal);
+
+        Assert.StartsWith(said, line, StringComparison.Ordinal);
+        Assert.True(again > said.Length, $"'{line}' says no try again");
+
+        return line[said.Length..again];
+    }
+
+    /// <summary>
+    /// An atomic write whose put in place fails, its temporary file held so it cannot be removed, says that file beside the
+    /// failure, by the one rule every whole write keeps (TemporaryBeside.TakeBack): a file failure in the failure's own words
+    /// with the file left after them, the failure within as it came (TemporaryLeftException) - never the file left unsaid. The file written stays as it was. Red where the
+    /// temporary is taken back as before, its removal's failure dropped (PhysicalFileSystem.WriteAtomic).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AnAtomicWriteThatFails_ItsTemporaryHeld_SaysItBesideTheFailure()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to remove a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("record.json", "old");
+        FileStream? holder = null;
+
+        try
+        {
+            var full = new IOException("There is not enough space on the disk.");
+            var raised = Assert.Throws<TemporaryLeftException>(() => Create().WriteAtomic(path, stream =>
+            {
+                stream.Write("half of the new"u8);
+                holder = new FileStream(((FileStream)stream).Name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                throw full;
+            }, TestContext.Current.CancellationToken));
+            var begun = Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*"));
+
+            Assert.Equal(
+                $"There is not enough space on the disk. Then, met beside it: '{begun}', the temporary copy made for '{path}', could not be removed: "
+                + $"The process cannot access the file '{begun}' because it is being used by another process.",
+                raised.Message);
+            Assert.Same(full, raised.Ended);
+            Assert.Equal("old", File.ReadAllText(path));
+        }
+        finally
+        {
+            holder?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A put within another, both ended by one file failure and neither able to take its temporary back, raises that failure
+    /// as it came - the first ending, kept - in its own words once, then both temporaries left, the inner put's first
+    /// (TemporaryLeftException): never the inner put's raising taken for the ending, which would say the inner put's
+    /// temporary twice and answer no reader of the ending by its type. Red where a put carries on what the put within it
+    /// raised as its ending (TemporaryLeftException).
+    /// </summary>
+    [Fact]
+    public void APutWithinAnother_NeitherTemporaryRemoved_KeepsTheFirstEnding_EachTemporarySaidOnce()
+    {
+        var full = new IOException("There is not enough space on the disk.");
+        var inner = Assert.Throws<TemporaryLeftException>(() => TemporaryBeside.TakeBack(full, "inner.tmp", "inner.txt", () => throw new IOException("it is held")));
+        var raised = Assert.Throws<TemporaryLeftException>(() => TemporaryBeside.TakeBack(inner, "outer.tmp", "outer.txt", () => throw new IOException("it is held")));
+
+        Assert.Same(full, TemporaryBeside.Ending(raised));
+        Assert.Equal(
+            "There is not enough space on the disk. Then, met beside it: 'inner.tmp', the temporary copy made for 'inner.txt', could not be removed: it is held; "
+                + "and 'outer.tmp', the temporary copy made for 'outer.txt', could not be removed: it is held.",
+            raised.Message);
+    }
+
+    /// <summary>
+    /// A copy to the temporary directory that fails part way - the disk it reads from failing - whose part copied then
+    /// cannot be removed - read-only, which Windows refuses to remove - raises the failure as the file failure it is, in its
+    /// words, then the part copied left (TemporaryBeside.TakeBack): never the part dropped unsaid. Red where a part copied
+    /// that cannot be removed is passed over (PhysicalFileSystem.CopyToTemporaryFile).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ACopyToTheTemporaryDirectoryThatFailsPartWay_WhosePartCannotBeRemoved_SaysItLeft()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to remove a file kept read-only.");
+
+        using var temp = new TempDirectory();
+        using var opened = new FailingAsCopied(temp.WriteFile("source.txt", "the source"));
+
+        try
+        {
+            var raised = Assert.Throws<TemporaryLeftException>(() => Create().CopyToTemporaryFile(opened));
+
+            Assert.Equal(
+                $"The disk could not be read. Then, met beside it: '{opened.Copy}', the part copied of a copy made in the temporary directory, could not be removed: Access to the path '{opened.Copy}' is denied.",
+                raised.Message);
+            Assert.Equal("part", File.ReadAllText(opened.Copy!));
+        }
+        finally
+        {
+            if (opened.Copy is { } copy && File.Exists(copy))
+            {
+                File.SetAttributes(copy, FileAttributes.Normal);
+                File.Delete(copy);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A copy to the temporary directory its read ends - the disk it reads from failing, with bytes still waiting in the
+    /// copy's buffer - whose close then fails as it flushes them - at a place past the largest file the volume holds, as a
+    /// full disk refuses - raises what ended the copy, never the close's failure in its place, by the one rule of a close
+    /// after an ending (TemporaryBeside.Written); the part copied goes all the same. Red where the copy's stream is closed
+    /// around the copy, its flush's failure raised in the ending's place (PhysicalFileSystem.CopyFile).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ACopyToTheTemporaryDirectoryItsReadEnds_WhoseCloseThenFails_RaisesWhatEndedIt_ThePartGone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows' volumes are known to refuse every write past the largest file they hold; a sparse file elsewhere may take it.");
+
+        using var temp = new TempDirectory();
+        using var opened = new EndedWithBytesBuffered(temp.WriteFile("source.txt", "the source"));
+
+        var raised = Record.Exception(() => Create().CopyToTemporaryFile(opened));
+
+        Assert.Same(opened.Ended, raised);
+        Assert.False(File.Exists(opened.Copy));
+    }
+
+    /// <summary>
+    /// An atomic write of bytes ended by what is neither a file failure nor a stop - a defect, met as the file's mode is
+    /// copied to its temporary - takes its temporary back all the same, by the one rule every whole write keeps
+    /// (TemporaryBeside.TakeBack): the defect raised as it came, the file written as it was, nothing beside it. Red where
+    /// only a file failure or a stop takes the temporary back (PhysicalFileSystem.WriteAllBytesAtomicAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAtomicWriteOfBytesEndedByADefect_TakesItsTemporaryBack_TheDefectRaised()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("record.json", "old");
+        var defect = new InvalidOperationException("a defect of the mode's copy");
+        var files = new PhysicalFileSystem(new ModeCopyFaulting(FilePermissionsFactory.Create(), defect));
+
+        Assert.Same(defect, await Record.ExceptionAsync(() => files.WriteAllBytesAtomicAsync(path, "new"u8.ToArray(), TestContext.Current.CancellationToken)));
+        Assert.Equal("old", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(temp.Path));
+    }
+
+    /// <summary>
+    /// An atomic write its writer ends - a failure of its own, raised with bytes still waiting in the stream's buffer -
+    /// whose close then fails as it flushes them - a range of the temporary another handle locked, as a full disk refuses -
+    /// raises what the writer ended it with, never the close's failure in its place, by the one rule of a close after an
+    /// ending (TemporaryBeside.Closed); the temporary goes all the same, and the file written stays as it was. Red where
+    /// the temporary's stream is closed around the writer, its flush's failure raised in the ending's place
+    /// (PhysicalFileSystem.WriteAtomic).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AnAtomicWriteItsWriterEnds_WhoseCloseThenFails_RaisesWhatEndedIt_TheTemporaryGone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a write to a range another handle locked.");
+
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("record.json", "old");
+        var ended = new IOException("the copy could not be read");
+        FileStream? holder = null;
+        Exception? raised;
+
+        try
+        {
+            raised = Record.Exception(() => Create().WriteAtomic(path, stream =>
+            {
+                stream.Write("still in the buffer"u8);
+                holder = new FileStream(((FileStream)stream).Name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                holder.Lock(0, 1024);
+                throw ended;
+            }, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            holder?.Dispose();
+        }
+
+        Assert.Same(ended, raised);
+        Assert.Equal("old", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(temp.Path));
+    }
+
+    /// <summary>
+    /// An atomic write its writer refuses - a refusal of its own, of the code it ends with - whose temporary file is held so
+    /// it cannot be removed, is that refusal still: its code kept and its words first, the file left named after them by the
+    /// one owner of a second failure beside the first (KnownCauses.BesideFailure). The file written stays as it was. Red
+    /// where what is neither a file failure nor a stop ends the write with its temporary dropped unsaid
+    /// (PhysicalFileSystem.WriteAtomic).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AnAtomicWriteItsWriterRefuses_ItsTemporaryHeld_IsTheRefusalStill_TheFileNamedAfterIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to remove a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("record.json", "old");
+        FileStream? holder = null;
+
+        try
+        {
+            var raised = Assert.Throws<HarnessException>(() => Create().WriteAtomic(path, stream =>
+            {
+                stream.Write("half of the new"u8);
+                holder = new FileStream(((FileStream)stream).Name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                throw new HarnessException(HarnessExit.CommandFailed, "the record is refused.");
+            }, TestContext.Current.CancellationToken));
+            var begun = Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*"));
+
+            Assert.Equal(
+                (HarnessExit.CommandFailed, $"the record is refused. Then, met beside it: '{begun}', the temporary copy made for '{path}', could not be removed: "
+                    + $"The process cannot access the file '{begun}' because it is being used by another process."),
+                (raised.ExitCode, raised.Message));
+            Assert.Equal("old", File.ReadAllText(path));
+        }
+        finally
+        {
+            holder?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// An atomic write of bytes stopped while its put in place waits on a holder, its temporary file held so it cannot be
+    /// removed, is raised as the stop it is, carrying the file it left and why (StoppedLeavingException) - never a stop that
+    /// drops it, nor a file failure in the stop's place. The file written stays as it was, the temporary with the bytes
+    /// meant for it. Driven from the wait being told, the holders let go at the third (<see cref="LetGoAtTheThird"/>), so no
+    /// time of the machine's is waited and no wait is waited out for ever. Red where the temporary is taken back as before,
+    /// its removal's failure dropped (PhysicalFileSystem.WriteAllBytesAtomicAsync).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AnAtomicWriteOfBytesStoppedWhileItWaits_ItsTemporaryHeld_IsTheStopCarryingWhatItLeft()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to rename over, or remove, a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("record.json", "old");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var told = new List<string>();
+        List<FileStream> holders = [new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)];
+        Exception? ended;
+
+        try
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
+            {
+                told.Add(wait.Line());
+
+                if (told.Count == 1)
+                {
+                    holders.Add(new FileStream(Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                }
+
+                LetGoAtTheThird(told.Count, stop, holders);
+            });
+
+            ended = await Record.ExceptionAsync(() => files.WriteAllBytesAtomicAsync(path, "new"u8.ToArray(), stop.Token));
+        }
+        finally
+        {
+            foreach (var holder in holders)
+            {
+                await holder.DisposeAsync();
+            }
+        }
+
+        var begun = Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*"));
+        var leaving = Assert.IsType<StoppedLeavingException>(ended);
+
+        Assert.Equal(
+            ($"'{begun}', the temporary copy made for '{path}', could not be removed: The process cannot access the file '{begun}' because it is being used by another process",
+                $"nothing was put at '{path}', which stands as it stood: the stop came as the put waited to try again - {CauseTold(Assert.Single(told), path)}"),
+            (leaving.Left, leaving.Undone));
+        Assert.Equal(("old", "new"), (File.ReadAllText(path), File.ReadAllText(begun)));
+    }
+
+    /// <summary>
+    /// An atomic write streamed through its writer, stopped while its put in place waits on a holder, its temporary file held
+    /// so it cannot be removed, is raised as the stop it is, carrying the file it left and why (StoppedLeavingException), as
+    /// the write of bytes is: the caller's stop - which every caller hands it - ends the synchronous replace's wait, never
+    /// waited out for as long as the holder holds. The file written stays as it was, the temporary with the bytes meant for
+    /// it. Driven from the wait being told, the holders let go at the third (<see cref="LetGoAtTheThird"/>), so no wait is
+    /// waited out for ever. Red where the synchronous replace is handed no stop (PhysicalFileSystem.WriteAtomic).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AnAtomicWriteStoppedWhileItWaits_ItsTemporaryHeld_IsTheStopCarryingWhatItLeft()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to rename over, or remove, a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("record.json", "old");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var told = new List<string>();
+        List<FileStream> holders = [new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)];
+        Exception? ended;
+
+        try
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
+            {
+                told.Add(wait.Line());
+
+                if (told.Count == 1)
+                {
+                    holders.Add(new FileStream(Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                }
+
+                LetGoAtTheThird(told.Count, stop, holders);
+            });
+
+            ended = Record.Exception(() => files.WriteAtomic(path, stream => stream.Write("new"u8), stop.Token));
+        }
+        finally
+        {
+            foreach (var holder in holders)
+            {
+                holder.Dispose();
+            }
+        }
+
+        var begun = Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*"));
+        var leaving = Assert.IsType<StoppedLeavingException>(ended);
+
+        Assert.Equal(
+            ($"'{begun}', the temporary copy made for '{path}', could not be removed: The process cannot access the file '{begun}' because it is being used by another process",
+                $"nothing was put at '{path}', which stands as it stood: the stop came as the put waited to try again - {CauseTold(Assert.Single(told), path)}"),
+            (leaving.Left, leaving.Undone));
+        Assert.Equal(("old", "new", stop.Token), (File.ReadAllText(path), File.ReadAllText(begun), leaving.CancellationToken));
+    }
+
+    /// <summary>
+    /// What a row whose caller stops a wait for a holder does as each wait is told: the stop asked at the first; and the
+    /// holders let go at the third, which only a wait the stop never reached is told - so that wait ends in a rename that
+    /// went through, which the row reads as red, never in one waited out for ever.
+    /// </summary>
+    /// <param name="told">How many waits were told so far, this one among them.</param>
+    /// <param name="stop">The stop the caller asks.</param>
+    /// <param name="holders">What holds the files the rename is refused for.</param>
+    internal static void LetGoAtTheThird(int told, CancellationTokenSource stop, IEnumerable<FileStream> holders)
+    {
+        if (told == 1)
+        {
+            stop.Cancel();
+        }
+
+        if (told == 3)
+        {
+            foreach (var holder in holders)
+            {
+                holder.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -704,7 +2016,7 @@ public sealed class PhysicalFileSystemTests
             await PhysicalFileSystem.ReplaceWithAsync(
                 source,
                 destination,
-                replace,
+                (from, to, _) => replace(from, to),
                 wait =>
                 {
                     told.Add(wait.Line());
@@ -729,19 +2041,19 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>How deep the deep tree a removal is tried on nests: one directory in the next, a file at the bottom.</summary>
-    private const int DeepTree = 10_000;
+    private const int DeepTree = 2_500;
 
     /// <summary>How many links the long chain a measure of room follows is made of: more than any system follows itself.</summary>
     private const int LongChain = 70;
 
     /// <summary>
-    /// A tree ten thousand directories deep is removed whole from the directory it is in, holding the directories of two
-    /// levels at most while it goes - the one being emptied, and the next one down or back up - however deep it is: three
-    /// handles with the anchor's. Made and removed in a child on a small stack, so a removal that recursed once a level
-    /// would end that child, never this run.
+    /// A tree 2,500 directories deep, a path longer than Linux or macOS takes whole, is removed whole from the directory it
+    /// is in, holding the directories of two levels at most while it goes - the one being emptied, and the next one down or
+    /// back up - however deep it is: three handles with the anchor's. Made and removed in a child on a stack of 256 KiB,
+    /// about a hundred bytes a level, so a removal that recursed once a level would end that child, never this run.
     /// </summary>
     /// <remarks>
-    /// Seconds on Linux, minutes on macOS and Windows - the systems' own, measured by
+    /// Its time is the systems' own, and grows faster than the depth on macOS and Windows, measured by
     /// <see cref="ADeepTree_HowLongItsMakingAndRemovalTake_IsMeasured"/>: the held directories make the same calls of the
     /// system at every depth (a listing, an identity, a check for a mount, a directory made, one opened above and one removed
     /// a level) and take as long as those calls made alone, which there take longer than the depth grows. Made, then removed,
@@ -750,7 +2062,7 @@ public sealed class PhysicalFileSystemTests
     /// 171 + 148 by the calls alone. So no time bounds it.
     /// </remarks>
     [Fact]
-    public async Task ATenThousandDeepTree_IsDeletedOneHandleAtATime()
+    public async Task ADeepTree_IsDeletedOneHandleAtATime()
     {
         var answer = await ChildRun.MethodAsync(typeof(PhysicalFileSystemTests), nameof(DeleteDeepTree), TestContext.Current.CancellationToken);
 
@@ -758,10 +2070,10 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
-    /// <see cref="ATenThousandDeepTree_IsDeletedOneHandleAtATime"/>'s child: the tree made one directory at a time below a
+    /// <see cref="ADeepTree_IsDeletedOneHandleAtATime"/>'s child: the tree made one directory at a time below a
     /// held anchor, then removed, every directory handle the removal holds counted.
     /// </summary>
-    private static string DeleteDeepTree() => SmallStack.Run(() =>
+    private static string DeleteDeepTree() => TestThread.Run(() =>
     {
         using var temp = new TempDirectory();
         var native = new CountingHandles(HeldDirectory.SystemNative);
@@ -782,12 +2094,12 @@ public sealed class PhysicalFileSystemTests
         anchor.DeleteDirectory("tree");
 
         return $"removed: {anchor.KindOf("tree") == PathKind.None}; the most directories held at once: {native.Most}\n";
-    });
+    }, 256 * 1024);
 
     /// <summary>
     /// A measurement, never an assertion, run only when asked for by name (<c>--explicit on</c>): how long making and then
     /// removing a tree 2,500, 5,000 and 10,000 directories deep takes on this machine - through the held directories, as
-    /// <see cref="ATenThousandDeepTree_IsDeletedOneHandleAtATime"/> makes and removes one, and through the system's own calls
+    /// <see cref="ADeepTree_IsDeletedOneHandleAtATime"/> makes and removes one, and through the system's own calls
     /// alone, made as the held directories make them (each directory made, opened and listed below the one held, the one
     /// above it opened by <c>..</c>, and each removed by its name from it) with no path spelt - and how many calls of each
     /// the held directories make of the system a level. Told as the reason it is skipped, so the log of any run shows it:
@@ -865,13 +2177,13 @@ public sealed class PhysicalFileSystemTests
         held.Dispose();
         var made = clock.Elapsed;
         clock.Restart();
-        var above = new List<byte[]> { native.IdentityOf(anchor, Said)! };
+        var above = new List<byte[]> { native.IdentityOf(anchor, WalkedPath.Whole(Said))! };
         held = native.OpenDirectory(anchor, "tree", Said).Handle!;
 
         for (var below = 1; below < depth; below++)
         {
             _ = native.Entries(held, Said);
-            above.Add(native.IdentityOf(held, Said)!);
+            above.Add(native.IdentityOf(held, WalkedPath.Whole(Said))!);
             var next = native.OpenDirectory(held, "d", Said).Handle!;
             held.Dispose();
             held = next;
@@ -917,6 +2229,41 @@ public sealed class PhysicalFileSystemTests
         Assert.Equal(Path.Combine(real, "target"), PhysicalFileSystem.MeasuredAt(temp.Combine("link0")));
         Assert.Equal(Path.Combine(real, "target"), PhysicalFileSystem.MeasuredAt(temp.Combine("link0", "build", "not-made")));
         Assert.True(Create().SpaceAt(temp.Combine("link0", "build")).TotalBytes > 0);
+    }
+
+    /// <summary>
+    /// Room asked of a path whose walk meets a place it cannot see past - a link in a directory this user may not look in,
+    /// which may lead onto any disk - is never measured where the path is written, nor left unmeasured: where it is taken
+    /// at is raised, naming the place, by the measure too. Linux and macOS, where a directory's mode keeps this user out;
+    /// one who looks past it, as root does, skips the test.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void RoomAskedPastAPlaceTheWalkCannotSeePast_IsNeverMeasuredWhereThePathIsWritten()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user out on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var locked = temp.Combine("locked");
+        var asked = Path.Combine(locked, "way", "build");
+
+        Directory.CreateSymbolicLink(Path.Combine(Directory.CreateDirectory(locked).FullName, "way"), Directory.CreateDirectory(temp.Combine("target")).FullName);
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(Directory.Exists(Path.Combine(locked, "way")), "This user reads past a directory's permissions.");
+
+            var why = $"Where '{asked}' leads cannot be told past '{Path.Combine(real, "locked")}', which is a directory this process may not look up 'way' in, so whether a link is there cannot be told";
+
+            Assert.Equal(why + ".", Assert.Throws<UntoldPathException>(() => PhysicalFileSystem.MeasuredAt(asked)).Message);
+            Assert.Equal(why + ".", Assert.Throws<UntoldPathException>(() => DiskSpace.Measure(Create(), asked)).Message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     /// <summary>On Windows, an interruption stops the looking between one entry and the next, rather than after the walk.</summary>
@@ -1079,6 +2426,119 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// A junction this process may not remove - the one reading of a failed Windows call raises the denial as an
+    /// <see cref="UnauthorizedAccessException"/> (<see cref="Win32Files.Failed"/>) - stops the removal of a tree's junctions
+    /// as any refusal does: naming it, with what was removed before it, never a denial passing the removal by.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AJunctionThisProcessMayNotRemove_StopsTheRemovalNamingIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows removes a junction this way.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("held"));
+        Directory.CreateDirectory(temp.Combine("tree"));
+        TestLinks.Junction(temp.Combine("tree", "junction"), temp.Combine("held"));
+
+        JunctionRemovalException refused;
+
+        using (TestLinks.Undeletable(temp.Combine("tree"), "junction"))
+        {
+            refused = Assert.Throws<JunctionRemovalException>(() => Create().RemoveJunctions(temp.Combine("tree")));
+        }
+
+        Assert.Contains(temp.Combine("tree", "junction"), refused.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(temp.Combine("tree", "junction")), "the junction it may not remove was removed");
+    }
+
+    /// <summary>
+    /// What is open is there, whatever Windows' words where it will not name it - ERROR_PATH_NOT_FOUND on a volume with no
+    /// drive letter: refused in those words, a denial apart, and never of a type that says nothing is there. So each reader
+    /// that takes such a type for nothing there says the file could not be read, or goes the safe way: a git directory's
+    /// file is raised and not answered as missing, a tree whose alternates it reads is taken to borrow what the work writes,
+    /// a pull says the file could not be read, and a place is told as one that could not be named.
+    /// </summary>
+    /// <param name="error">The error Windows gives as it is asked the name.</param>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    [InlineData(267)]
+    [SupportedOSPlatform("windows")]
+    public async Task WhatIsOpen_AndWindowsWillNotName_IsNeverReadAsNothingThere(int error)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows names what is open this way.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var files = new PhysicalFileSystem(harness.FilePermissions) { Native = new Unnameable(error) };
+        var git = temp.Combine("git");
+        var alternates = temp.WriteFile(Path.Combine("git", "objects", "info", "alternates"), temp.Combine("elsewhere", "objects") + "\n");
+        var pins = new GitDirectoryPins();
+        var words = new Win32Exception(error).Message;
+        var type = error == 5 ? typeof(UnauthorizedAccessException) : typeof(IOException);
+
+        temp.WriteFile(Path.Combine("tree", "log.txt"), "a line\n");
+        pins.Pin(temp.Combine("tree"), git, git, written: [temp.Combine("tree")]);
+
+        var named = Record.Exception(() => files.FinalPathAt(git));
+        var read = Record.Exception(() => GitDirectoryFiles.Read(files, git, alternates, _ => false));
+        var pulled = await Assert.ThrowsAsync<HarnessException>(() => SyncKit.Transport(harness, files).PullFileAsync(
+            temp.Combine("tree"), "log.txt", 0, 16, [new IsolatedPath(temp.Combine("secrets"), Directory: true)], TestContext.Current.CancellationToken));
+        var told = WindowsMountReach.Opened(git, files, WindowsDouble.Disks());
+
+        Assert.Equal((type, $"{words} : '{git}'"), (named?.GetType(), named?.Message));
+        Assert.Equal((type, $"{words} : '{Path.GetDirectoryName(alternates)}'"), (read?.GetType(), read?.Message));
+        Assert.True(pins.BorrowsWritten(pins.Of(temp.Combine("tree"))!, files), "a tree whose alternates could not be read was taken to borrow nothing the work writes");
+        Assert.Equal((HarnessExit.FileFailed, $"'log.txt' could not be read in '{temp.Combine("tree")}': {ReportText.Sentence($"{words} : '{temp.Combine("tree", "log.txt")}'")}"), (pulled.ExitCode, pulled.Message));
+        Assert.Equal((null, $"'{git}' could not be opened and named: {words} : '{git}'"), (told.Place, told.Why));
+    }
+
+    /// <summary>
+    /// The end of a held directory's listing is the two errors Windows ends one by - no more entries, and nothing found at
+    /// all, its answer of a volume's root that holds nothing - and no other.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AHeldDirectorysListing_EndsWhereWindowsSaysNoMore_AndWhereAVolumesRootHoldsNothing()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows ends a listing by an error.");
+
+        Assert.Equal([2, 18], Enumerable.Range(0, 1000).Where(WindowsHeld.ListsNoMore));
+    }
+
+    /// <summary>This system's way of acting on held directories, but that Windows gives <paramref name="error"/> wherever it is asked the name of what is open.</summary>
+    [SupportedOSPlatform("windows")]
+    private sealed class Unnameable(int error) : PassThroughNative
+    {
+        public override string FinalPathOf(SafeFileHandle handle, WalkedPath path) => OpenedFiles.NamedByWindows(path.Text, _ => (0, error));
+    }
+
+    /// <summary>
+    /// A junction's look and removal raise a failed Windows call as the one reading of one raises it
+    /// (<see cref="Win32Files.Failed"/>), naming the path: an entry gone between a walk's listing and the look is a
+    /// <see cref="FileNotFoundException"/>, a file gone told from a refusal by its type alone; and a handle Windows will not
+    /// name is refused naming the path it was opened by (<see cref="Win32Files.FailedHeld"/>).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AJunctionsLookAndRemoval_AndAHandlesNaming_RaiseAsTheOneReadingOfAFailedWindowsCall()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows looks at a junction this way.");
+
+        using var temp = new TempDirectory();
+        var gone = temp.Combine("gone");
+        using var nothing = new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
+
+        var looked = Assert.IsType<FileNotFoundException>(Record.Exception(() => WindowsJunctions.KindOf(gone)));
+        var removed = Assert.IsType<FileNotFoundException>(Record.Exception(() => WindowsJunctions.Remove(gone)));
+        var named = Assert.IsType<IOException>(Record.Exception(() => OpenedFiles.FinalPath(nothing, gone)));
+
+        Assert.All(new[] { looked.Message, removed.Message, named.Message }, message => Assert.EndsWith($"'{gone}'", message, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// A volume mounted on a directory has a junction's tag, and is told apart by what it says it leads to: that volume, by
     /// its number, where a junction says a path, whatever that is called. Each is a link, and a directory is neither.
     /// </summary>
@@ -1227,7 +2687,8 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// What is at a path is named as a file opened there is, a directory too, through each link on the way. What is not there
-    /// is raised by the systems that open it to name it, and is where its links lead on Linux, which takes a name as it is.
+    /// is raised by the systems that open it to name it as the runtime raises a file not found - so it is told apart from
+    /// what is there and will not open - and is where its links lead on Linux, which takes a name as it is.
     /// </summary>
     [Fact]
     public void FinalPathAt_NamesWhatIsThere_AsFinalPathOfDoes()
@@ -1252,8 +2713,129 @@ public sealed class PhysicalFileSystemTests
             }
             else
             {
-                Assert.ThrowsAny<IOException>(() => files.FinalPathAt(temp.Combine("way", "none")));
+                Assert.Throws<FileNotFoundException>(() => files.FinalPathAt(temp.Combine("way", "none")));
             }
+        }
+    }
+
+    /// <summary>
+    /// What is at a path, opened as the system opens it to start a program there, is named as a file opened there is - a
+    /// directory too, through each link on the way - and is nothing where the system opens nothing: nothing there, or a
+    /// directory on its way that is none (<see cref="IFileSystem.OpensAt"/>). One this process may not open - on Windows one
+    /// whose attributes it is denied in a directory it may not list, on Linux and macOS one past a directory it may not
+    /// search - is there, so it is raised, never answered as nothing. Red where what is not there is raised, where a link is
+    /// named as itself, or where what may not be opened reads as nothing there.
+    /// </summary>
+    [Fact]
+    public void OpensAt_NamesWhatTheSystemOpens_AndNothingWhereItOpensNothing()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var file = temp.WriteFile(Path.Combine("target", "a.txt"), "a");
+
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("target"));
+
+        using (var opened = files.OpenRead(file))
+        {
+            var named = files.FinalPathOf(opened);
+
+            Assert.Equal(named, files.OpensAt(temp.Combine("way", "a.txt")));
+            Assert.Equal(Path.GetDirectoryName(named), files.OpensAt(temp.Combine("way")));
+        }
+
+        Assert.Null(files.OpensAt(temp.Combine("way", "none")));
+        Assert.Null(files.OpensAt(temp.Combine("none", "a.txt")));
+
+        var target = temp.Combine("target");
+
+        if (OperatingSystem.IsWindows())
+        {
+            using var closed = TestLinks.Unlisted(target, "a.txt");
+
+            Assert.SkipWhen(closed is null, "This user lists a directory past its permissions.");
+            Assert.Throws<UnauthorizedAccessException>(() => files.OpensAt(file));
+            return;
+        }
+
+        File.SetUnixFileMode(target, UnixFileMode.None);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(file), "This user searches past a directory's permissions.");
+            Assert.Throws<UnauthorizedAccessException>(() => files.OpensAt(file));
+        }
+        finally
+        {
+            File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// The name the system gives an open file, or what is at a path, is taken only once it is walked by name to that very
+    /// file: one that names another - here a file beside it - or only the last names of its path, as macOS gives for a path
+    /// deeper than it keeps, is refused, naming why; the true one is taken. Linux names what is at a path where its links
+    /// lead, opening nothing, so there the open file's name alone is asked of the system.
+    /// </summary>
+    [Fact]
+    public void TheNameTheSystemGivesAnOpenFile_IsTakenOnlyWhereItLeadsToThatFile()
+    {
+        using var temp = new TempDirectory();
+        var top = Create().ResolveLinks(temp.Path);
+        var named = Path.Join(top, "a", "held.txt");
+        var other = Path.Join(top, "other.txt");
+        var tail = Path.Join("a", "held.txt");
+
+        Directory.CreateDirectory(Path.Join(top, "a"));
+        File.WriteAllText(named, "held");
+        File.WriteAllText(other, "other");
+
+        foreach (var (told, why) in new[] { (other, "another is there"), (tail, "it is no whole path") })
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create()) { Native = new Telling(told) };
+            var refused = $"'{told}', the name the system gives, is not taken: {why}.";
+
+            using (var opened = files.OpenRead(named))
+            {
+                Assert.Equal(refused, Assert.Throws<IOException>(() => files.FinalPathOf(opened)).Message);
+            }
+
+            if (!OperatingSystem.IsLinux())
+            {
+                Assert.Equal(refused, Assert.Throws<IOException>(() => files.FinalPathAt(named)).Message);
+            }
+        }
+
+        var truly = new PhysicalFileSystem(FilePermissionsFactory.Create()) { Native = new Telling(named) };
+
+        using (var opened = truly.OpenRead(named))
+        {
+            Assert.Equal(named, truly.FinalPathOf(opened));
+        }
+
+        Assert.Equal(named, truly.FinalPathAt(named));
+    }
+
+    /// <summary>
+    /// A path that is no whole one on this system - which the system reads against whatever directory is current, on
+    /// Windows a drive's letter and colon alone as the directory current on that drive - is never opened to be named: it is
+    /// refused as an argument no caller may give, naming it, so no place is ever judged at a directory that only happened
+    /// to be current.
+    /// </summary>
+    [Fact]
+    public void FinalPathAt_RefusesAPathThatIsNoWholeOne_NamingIt()
+    {
+        var files = Create();
+        string[] asked = OperatingSystem.IsWindows() ? ["x", "X:", "X:x", @"\x", "/x"] : ["x", @"C:\x"];
+
+        Assert.Equal(
+            [.. asked.Select(path => ((string?)"path", $"'{path}' is no whole path, which is read against whatever directory is current, so it is never opened (Parameter 'path')"))],
+            asked.Select(Refused));
+
+        (string?, string) Refused(string path)
+        {
+            var refused = Assert.Throws<ArgumentException>(() => files.FinalPathAt(path));
+
+            return (refused.ParamName, refused.Message);
         }
     }
 
@@ -1363,12 +2945,28 @@ public sealed class PhysicalFileSystemTests
         using var temp = new TempDirectory();
         var path = temp.Combine("nested", "deeper", "config.json");
 
-        Create().WriteAllTextAtomic(path, "ação");
+        Create().WriteAllTextAtomic(path, "ação", TestContext.Current.CancellationToken);
 
         Assert.Equal(Encoding.UTF8.GetBytes("ação"), File.ReadAllBytes(path));
 
         // What compares what it would write with what a tree holds is told the same bytes, with nothing written.
         Assert.Equal(File.ReadAllBytes(path), WholeFiles.BytesOf(File.ReadAllText(path)));
+    }
+
+    /// <summary>
+    /// A text written whole whose writing meets a full disk raises what the write met, as it came: its writer's close after
+    /// it, flushing to the same full disk, is no end of its own (TemporaryBeside.Written). Red where the writer is closed
+    /// around the writing, its flush's failure raised in the write's place (WholeFiles.WriteAllTextAtomic).
+    /// </summary>
+    [Fact]
+    public void WriteAllTextAtomic_WhoseWriteMeetsAFullDisk_RaisesTheWritesFailure_NeverItsWritersClose()
+    {
+        using var temp = new TempDirectory();
+        var full = new FullAsItWritesFileSystem(Create()) { Full = true };
+
+        var raised = Assert.Throws<IOException>(() => full.WriteAllTextAtomic(temp.Combine("config.json"), new string('x', 10_000), TestContext.Current.CancellationToken));
+
+        Assert.Equal(FullAsItWritesFileSystem.WriteFailed, raised.Message);
     }
 
     [Fact]
@@ -1377,7 +2975,7 @@ public sealed class PhysicalFileSystemTests
         using var temp = new TempDirectory();
         var path = temp.WriteFile("config.json", "old");
 
-        Create().WriteAllTextAtomic(path, "new");
+        Create().WriteAllTextAtomic(path, "new", TestContext.Current.CancellationToken);
 
         Assert.Equal("new", File.ReadAllText(path));
         Assert.Equal([path], Directory.GetFiles(temp.Path));
@@ -1397,11 +2995,62 @@ public sealed class PhysicalFileSystemTests
         {
             stream.Write("half of the new"u8);
             throw new IOException("There is not enough space on the disk.");
-        }));
+        }, TestContext.Current.CancellationToken));
 
         Assert.Equal("There is not enough space on the disk.", raised.Message);
         Assert.Equal("old", File.ReadAllText(path));
         Assert.Equal([path], Directory.GetFiles(temp.Path));
+    }
+
+    /// <summary>
+    /// What a whole write's writer wrote is put on the disk where it asks it, before the file is in its place; a stream open
+    /// on no file this file system opened is refused, naming what it is.
+    /// </summary>
+    [Fact]
+    public void PutOnDisk_IsAskedByAWholeWritesWriter_AndRefusesAStreamOnNoFile()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("log.jsonl");
+        var files = Create();
+
+        files.WriteAtomic(
+            path,
+            stream =>
+            {
+                stream.Write("one\n"u8);
+                files.PutOnDisk(stream);
+                Assert.False(File.Exists(path));
+                stream.Write("two\n"u8);
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("one\ntwo\n", File.ReadAllText(path));
+
+        using var memory = new MemoryStream();
+
+        Assert.Equal(
+            "a MemoryStream is open on no file this file system opened, so what it holds cannot be put on the disk",
+            Assert.Throws<NotSupportedException>(() => files.PutOnDisk(memory)).Message);
+    }
+
+    /// <summary>
+    /// A write into its directory as it stands never makes that directory: where it is not there - removed by another
+    /// process, which owns its end - the write fails, and nothing is made in its place; into one that is there, the file is
+    /// written whole, as by any atomic write, and no temporary file is left beside it.
+    /// </summary>
+    [Fact]
+    public void WriteAtomicIntoExisting_NeverMakesItsDirectory()
+    {
+        using var temp = new TempDirectory();
+        var gone = temp.Combine("gone", "record.json");
+        var there = temp.Combine("record.json");
+
+        Assert.Throws<DirectoryNotFoundException>(() => Create().WriteAtomicIntoExisting(gone, stream => stream.Write("{}"u8), TestContext.Current.CancellationToken));
+        Create().WriteAtomicIntoExisting(there, stream => stream.Write("{}"u8), TestContext.Current.CancellationToken);
+
+        Assert.False(Directory.Exists(temp.Combine("gone")));
+        Assert.Equal("{}", File.ReadAllText(there));
+        Assert.Equal([there], Directory.GetFiles(temp.Path));
     }
 
     /// <summary>
@@ -1422,8 +3071,8 @@ public sealed class PhysicalFileSystemTests
         fileSystem.ProtectSecretFile(secret);
 
         await fileSystem.WriteAllBytesAtomicAsync(script, "#!/bin/sh\necho again\n"u8.ToArray(), TestContext.Current.CancellationToken);
-        fileSystem.WriteAtomic(secret, stream => stream.Write("KEY=2\n"u8));
-        fileSystem.WriteAllTextAtomic(temp.Combine("new.txt"), "new");
+        fileSystem.WriteAtomic(secret, stream => stream.Write("KEY=2\n"u8), TestContext.Current.CancellationToken);
+        fileSystem.WriteAllTextAtomic(temp.Combine("new.txt"), "new", TestContext.Current.CancellationToken);
 
         Assert.True(permissions.IsExecutable(script), "a write took the script's execute bit");
         Assert.True(permissions.IsPrivate(secret), "a write opened a file of its owner's alone to others");
@@ -1453,6 +3102,23 @@ public sealed class PhysicalFileSystemTests
 
         Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(refused).Message);
         Assert.Equal("text", fileSystem.ReadAllText(temp.WriteFile("plain.txt", "text")));
+    }
+
+    /// <summary>
+    /// A socket, whose open each system refuses in its own words - ENXIO on Linux, EOPNOTSUPP on macOS - is refused said
+    /// for what it is, as a stat would say it, never as the open's failure.
+    /// </summary>
+    [Fact]
+    public void OpenRead_RefusesASocket_SayingWhatItIs()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A read on Windows opens no socket by its path.");
+
+        using var temp = new TempDirectory();
+        var socketPath = temp.Combine("s");
+        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        socket.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(socketPath));
+
+        Assert.Equal($"'{socketPath}' is a socket, which is no file to read", Assert.Throws<IOException>(() => Create().OpenRead(socketPath).Dispose()).Message);
     }
 
     /// <summary>
@@ -1609,7 +3275,7 @@ public sealed class PhysicalFileSystemTests
 
         using (var reader = new StreamReader(fileSystem.OpenRead(path)))
         {
-            fileSystem.WriteAllTextAtomic(path, "new");
+            fileSystem.WriteAllTextAtomic(path, "new", TestContext.Current.CancellationToken);
 
             Assert.Equal("old", reader.ReadToEnd());
             Assert.Equal("new", fileSystem.ReadAllText(path));
@@ -1629,10 +3295,10 @@ public sealed class PhysicalFileSystemTests
         var path = temp.Combine("large.txt");
         var text = new string('a', 8 << 20);
         var fileSystem = Create();
-        fileSystem.WriteAllTextAtomic(temp.Combine("warm.txt"), "warm");
+        fileSystem.WriteAllTextAtomic(temp.Combine("warm.txt"), "warm", TestContext.Current.CancellationToken);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        fileSystem.WriteAllTextAtomic(path, text);
+        fileSystem.WriteAllTextAtomic(path, text, TestContext.Current.CancellationToken);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(text.Length, new FileInfo(path).Length);
@@ -1654,7 +3320,7 @@ public sealed class PhysicalFileSystemTests
             {
                 for (var round = 0; round < 5; round++)
                 {
-                    fileSystem.WriteAllTextAtomic(path, content);
+                    fileSystem.WriteAllTextAtomic(path, content, TestContext.Current.CancellationToken);
                 }
             },
             TestContext.Current.CancellationToken)));
@@ -1685,6 +3351,102 @@ public sealed class PhysicalFileSystemTests
         Create().DeleteDirectory(temp.Combine("absent"));
 
         Assert.True(Directory.Exists(temp.Path));
+    }
+
+    /// <summary>
+    /// A link is removed as itself by either removal wherever it leads - to a directory, whose content stays, and to one gone
+    /// since, as a junction on Windows whose target is gone - and emptying refuses it, for the directory it leaves standing is
+    /// none, and leaves the link. Red where a removal asks where the link leads: one to nothing is then left, and said gone.
+    /// </summary>
+    /// <param name="removal">The member that removes.</param>
+    /// <param name="toNothing">Whether what the link leads to is gone.</param>
+    [Theory]
+    [InlineData(nameof(IFileSystem.DeleteFile), true)]
+    [InlineData(nameof(IFileSystem.DeleteFile), false)]
+    [InlineData(nameof(IFileSystem.DeleteDirectory), true)]
+    [InlineData(nameof(IFileSystem.DeleteDirectory), false)]
+    [InlineData(nameof(IFileSystem.EmptyDirectory), true)]
+    [InlineData(nameof(IFileSystem.EmptyDirectory), false)]
+    public void ALinkToADirectory_IsRemovedAsItself_WhereverItLeads(string removal, bool toNothing)
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var files = Create();
+        var kept = outside.WriteFile(Path.Combine("target", "kept.txt"), "kept");
+        var link = temp.Combine("link");
+        TestLinks.DirectoryLink(link, Path.GetDirectoryName(kept)!);
+
+        if (toNothing)
+        {
+            File.Delete(kept);
+            Directory.Delete(Path.GetDirectoryName(kept)!);
+        }
+
+        switch (removal)
+        {
+            case nameof(IFileSystem.DeleteFile):
+                files.DeleteFile(link);
+                break;
+            case nameof(IFileSystem.DeleteDirectory):
+                files.DeleteDirectory(link);
+                break;
+            default:
+                Assert.Throws<LinkOnTheWayException>(() => files.EmptyDirectory(link, [], TestContext.Current.CancellationToken));
+                break;
+        }
+
+        Assert.Equal(removal == nameof(IFileSystem.EmptyDirectory) ? PathKind.Link : PathKind.None, files.KindOf(link));
+        Assert.Equal(!toNothing, File.Exists(kept));
+    }
+
+    /// <summary>
+    /// Each removal of a place the file system would not look at - its directory one this process may list but not search -
+    /// raises what kept it, and the place stays: never taken for one already gone, which only a look that found none says.
+    /// Red where a removal asks whether the place exists alone.
+    /// </summary>
+    /// <param name="removal">The member that removes.</param>
+    [Theory]
+    [InlineData(nameof(IFileSystem.DeleteFile))]
+    [InlineData(nameof(IFileSystem.DeleteDirectory))]
+    [InlineData(nameof(IFileSystem.EmptyDirectory))]
+    [UnsupportedOSPlatform("windows")]
+    public void ARemovalOfAPlaceThatCannotBeLookedAt_RaisesWhatKeptIt_NeverTakingItForGone(string removal)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user out on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var files = Create();
+        var file = temp.WriteFile(Path.Combine("closed", "kept.txt"), "kept");
+        var inside = temp.WriteFile(Path.Combine("closed", "tree", "kept.txt"), "kept");
+        var closed = temp.Combine("closed");
+
+        File.SetUnixFileMode(closed, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(file), "This user reads past a directory's permissions.");
+
+            Assert.Throws<UnauthorizedAccessException>(removal switch
+            {
+                nameof(IFileSystem.DeleteFile) => () => files.DeleteFile(file),
+                nameof(IFileSystem.DeleteDirectory) => () => files.DeleteDirectory(Path.Combine(closed, "tree")),
+                _ => () => files.EmptyDirectory(Path.Combine(closed, "tree"), [], TestContext.Current.CancellationToken),
+            });
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        Assert.Equal((true, true), (File.Exists(file), File.Exists(inside)));
+        Assert.Contains(
+            Prose.Words(
+                "A removal asks what stands at the name too (`IFileSystem.DeleteFile`, `DeleteDirectory`, `EmptyDirectory`), and so does "
+                + "the look whether what it removed is gone: a link is removed as itself wherever it leads, to nothing too - "
+                + "`EmptyDirectory`, which leaves the directory standing, refuses one - it does nothing only where the file system looked "
+                + "and found none, and where the look failed it raises what kept it, so what still stands is never said to be gone."),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1749,7 +3511,8 @@ public sealed class PhysicalFileSystemTests
     /// <summary>
     /// On Linux and macOS a removal tells a directory a volume is mounted on - which it never goes into, so a mount in a tree
     /// it deletes or empties keeps everything on it - from one of the volume it is in: the system's own mounts are such
-    /// directories, /proc on Linux and /dev on macOS, and a directory just made beside a file is none. Windows has its own
+    /// directories, /proc on Linux and /dev on macOS, and a directory just made beside a file is none. Told alike without
+    /// opening it to read, as one this user may not open is (HeldDirectory.IsMountedUnopened). Windows has its own
     /// test: a mounted volume there is a reparse point, refused as itself by its removal.
     /// </summary>
     [Fact]
@@ -1764,6 +3527,11 @@ public sealed class PhysicalFileSystemTests
 
         Assert.True(system.IsMountedOn(OperatingSystem.IsLinux() ? "proc" : "dev"));
         Assert.False(tree.IsMountedOn("child"));
+
+        Assert.All(
+            OperatingSystem.IsLinux() ? new[] { "proc", "dev" } : ["dev"],
+            name => Assert.True(system.IsMountedUnopened(Assert.Single(system.Entries(), entry => entry.Name == name)), name));
+        Assert.False(tree.IsMountedUnopened(Assert.Single(tree.Entries())));
     }
 
     /// <summary>
@@ -1824,6 +3592,60 @@ public sealed class PhysicalFileSystemTests
         Assert.Equal((mounted, HeldDirectory.MountedThere, 0), (refused.Path, refused.Reason, refused.Removed.Count));
         Assert.Equal([precious], Directory.EnumerateFileSystemEntries(temp.Combine("tree"), "*", SearchOption.AllDirectories).Where(File.Exists));
         Assert.Equal("the volume's", File.ReadAllText(precious));
+    }
+
+    /// <summary>
+    /// Two removals of one tree at once - as two agents forgetting one earlier run - each end with it removed: an entry the
+    /// other removed first is taken as removed, a file or a directory, and so is the directory the other finished removing.
+    /// Every entry here is removed by another just before this removal reaches it (<see cref="RemovedFirst"/>), deleting the
+    /// tree or emptying the directory it is in, and every removal it asked was made.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATreeAnotherRemovesAtOnce_IsRemoved_AnEntryGoneFirstTakenAsRemoved(bool emptying)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("tree", "a.txt"), "a");
+        temp.WriteFile(Path.Combine("tree", "sub", "deeper", "b.txt"), "b");
+        var native = new RemovedFirst(HeldDirectory.SystemNative);
+        using var held = HeldDirectory.Hold(native, temp.Path, emptying ? temp.Combine("tree") : temp.Path, make: false);
+
+        if (emptying)
+        {
+            held.Empty([], TestContext.Current.CancellationToken);
+        }
+        else
+        {
+            held.DeleteDirectory("tree", TestContext.Current.CancellationToken);
+        }
+
+        string[] left = emptying ? [temp.Combine("tree")] : [];
+        Assert.Equal(emptying ? 4 : 5, native.Removed);
+        Assert.Equal(left, Directory.EnumerateFileSystemEntries(temp.Path, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// A removal whose walk comes back to a directory another removal of the same tree took away meanwhile, with all it
+    /// held, walks what is left of the tree again and ends with the tree removed: the other is ahead in one branch alone,
+    /// and the branch it had not reached is removed by this one. The directory gone is taken as gone whether the system
+    /// says a file not found or a part of the path not found (<see cref="AboveRemovedFirst"/>).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATreeWhoseWalkComesBackToADirectoryAnotherRemoved_IsWalkedAgain_AndRemovedWhole(bool asAPath)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("tree", "a", "b", "c.txt"), "c");
+        temp.WriteFile(Path.Combine("tree", "z", "y", "d.txt"), "d");
+        var native = new AboveRemovedFirst(HeldDirectory.SystemNative, asAPath);
+        using var held = HeldDirectory.Hold(native, temp.Path, temp.Path, make: false);
+
+        held.DeleteDirectory("tree", TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, native.Gone);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(temp.Path, "*", SearchOption.AllDirectories));
     }
 
     /// <summary>
@@ -2163,6 +3985,43 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// A file that must be there and goes between the look at it and its opening is raised as not there, and the claim this
+    /// opening made for it goes with it, so nothing is left made; a claim that stood before is its writers', and stays. Red
+    /// where the opening leaves the claim it made beside no file (PhysicalAppendFile.Open).
+    /// </summary>
+    /// <param name="claimed">Whether the file's claim stood before, left by an earlier writer.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileThatMustBeThere_GoneBetweenTheLookAndItsOpening_LeavesNoClaimMadeForIt(bool claimed)
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("stream.jsonl", "{}\n");
+        var claim = path + PhysicalAppendFile.ClaimSuffix;
+
+        if (claimed)
+        {
+            File.WriteAllText(claim, string.Empty);
+        }
+
+        Assert.Throws<FileNotFoundException>(() => PhysicalAppendFile.Open(
+            path,
+            (opened, options) =>
+            {
+                if (opened == path)
+                {
+                    Assert.True(File.Exists(claim), "the claim is taken before the file is opened");
+                    File.Delete(path);
+                }
+
+                return new FileStream(opened, options);
+            },
+            existing: true));
+
+        Assert.Equal(claimed ? [claim] : [], Directory.EnumerateFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
     /// An append is the system's at once: the file is opened with no buffer of its own, so what was written is in the file
     /// before any flush - and a write the disk refuses is refused by that write, never held to be written, and refused
     /// again, when the file is closed.
@@ -2208,6 +4067,79 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// What was written of an append is taken back whatever the system ended it by - its abort of the call, which the runtime
+    /// raises as a cancellation nobody gave, and a denial, as its failure: the append's end is raised as it came, and where
+    /// the taking back is ended too, the append's end is still the one raised.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", true)]
+    [InlineData("denied", true)]
+    [InlineData("aborted", true)]
+    [InlineData("failed", false)]
+    [InlineData("denied", false)]
+    [InlineData("aborted", false)]
+    public void OpenForAppend_TakesBackAnAppendTheSystemEnds_HoweverItEndsIt(string how, bool flushed)
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("stream.jsonl");
+        Exception? ends = null;
+        Exception? keeps = null;
+
+        using (var file = PhysicalAppendFile.Open(path, (opened, options) => new Ended(opened, options, () => ends, () => keeps)))
+        {
+            void Append(string line)
+            {
+                if (flushed)
+                {
+                    file.AppendFlushed(Encoding.UTF8.GetBytes(line));
+                }
+                else
+                {
+                    file.Append(Encoding.UTF8.GetBytes(line));
+                }
+            }
+
+            Append("{\"a\":1}\n");
+            ends = RaisingStream.Raised(how);
+
+            Assert.Same(ends, Record.Exception(() => Append("{\"b\":2}\n")));
+
+            ends = null;
+            Append("{\"c\":3}\n");
+            ends = RaisingStream.Raised(how);
+            keeps = RaisingStream.Raised(how);
+
+            Assert.Same(ends, Record.Exception(() => Append("{\"d\":4}\n")));
+        }
+
+        Assert.Equal("{\"a\":1}\n{\"c\":3}\n{\"d\":4}\n", File.ReadAllText(path));
+    }
+
+    /// <summary>
+    /// A claim whose open the system ends is no hold, however it ends it - its failure, a denial, its abort: said as the
+    /// claim that could not be taken, naming it and what the system said, the file itself never opened.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", "The device is not ready.")]
+    [InlineData("denied", "Access to the path is denied.")]
+    [InlineData("aborted", "the system ended the call.")]
+    public void OpenForAppend_SaysAClaimTheSystemEndsTheOpenOf_AsNoHold_HoweverItEndsIt(string how, string said)
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("stream.jsonl");
+        var opened = new List<string>();
+
+        var refused = Assert.Throws<IOException>(() => PhysicalAppendFile.Open(path, (asked, _) =>
+        {
+            opened.Add(asked);
+            throw RaisingStream.Raised(how);
+        }));
+
+        Assert.Equal($"'{path}' is not opened for writing: its claim '{path}.lock' could not be taken ({said}). Nothing was read or written.", refused.Message);
+        Assert.Equal([path + ".lock"], opened);
+    }
+
+    /// <summary>
     /// What is held under <paramref name="tree"/> once what held it has ended, looked at until nothing is: what a
     /// process lets go of as it ends is waited for rather than guessed at.
     /// </summary>
@@ -2228,6 +4160,57 @@ public sealed class PhysicalFileSystemTests
     {
         public override bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path)
             => string.Equals(path, mounted, StringComparison.Ordinal) || base.IsMountedOn(parent, child, path);
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that another removes each entry first: every removal asked of
+    /// it is made, then asked again as the one that came second, which finds nothing there.
+    /// </summary>
+    private sealed class RemovedFirst(IHeldNative system) : PassThroughNative(system)
+    {
+        /// <summary>The entries removed by the other, one for each removal asked.</summary>
+        public int Removed { get; private set; }
+
+        public override void Remove(SafeFileHandle parent, string name, bool directory, string path)
+        {
+            base.Remove(parent, name, directory, path);
+            Removed++;
+            base.Remove(parent, name, directory, path);
+        }
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that another removal of the same tree is ahead in the branch
+    /// walked first: as the walk comes back to that branch's directory below the tree, the other has just removed it with
+    /// all it held, and the system finds it gone - a file not found, or a part of the path where <c>asAPath</c> - while the
+    /// other branch stands, not yet reached by that other.
+    /// </summary>
+    private sealed class AboveRemovedFirst(IHeldNative system, bool asAPath) : PassThroughNative(system)
+    {
+        /// <summary>The directories found gone: one at most.</summary>
+        public int Gone { get; private set; }
+
+        public override SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path)
+        {
+            if (Gone > 0 || Path.GetFileName(path) is not ("a" or "z"))
+            {
+                return base.OpenAbove(child, identity, path);
+            }
+
+            Gone++;
+
+            using (var above = base.OpenAbove(child, identity, path))
+            {
+                foreach (var entry in base.Entries(above, path))
+                {
+                    base.Remove(above, entry.Name, directory: true, Path.Combine(path, entry.Name));
+                }
+            }
+
+            Directory.Delete(path);
+
+            throw asAPath ? new DirectoryNotFoundException($"Could not find a part of the path '{path}'.") : new FileNotFoundException($"Could not find '{path}'.", path);
+        }
     }
 
     /// <summary>
@@ -2262,7 +4245,7 @@ public sealed class PhysicalFileSystemTests
 
         public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Counted(base.OpenDirectory(parent, name, path));
 
-        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Counted(base.OpenToPass(parent, name, path));
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path) => Counted(base.OpenToPass(parent, name, path));
 
         public override SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => Counted(base.MakeDirectory(parent, name, path));
 
@@ -2290,6 +4273,64 @@ public sealed class PhysicalFileSystemTests
         }
     }
 
+    /// <summary>The file system, giving each file it opens to be read as a stream that cannot be placed, as a pipe's.</summary>
+    private sealed class Onward(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path) => new Held(base.OpenRead(path), placed: false);
+    }
+
+    /// <summary>
+    /// The file system, giving each file it opens to be read as a stream that says a length 4 bytes longer than it holds:
+    /// a log shortened by that much between the look at its length and the read of its bytes.
+    /// </summary>
+    private sealed class Overstated(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path) => new Held(base.OpenRead(path), placed: true);
+    }
+
+    /// <summary>
+    /// A stream read as the one it holds is: placed where <paramref name="placed"/> says, its length then said 4 bytes
+    /// longer than it holds; forward only otherwise.
+    /// </summary>
+    private sealed class Held(Stream inner, bool placed) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => placed;
+
+        public override bool CanWrite => false;
+
+        public override long Length => placed ? inner.Length + 4 : throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => placed ? inner.Position : throw new NotSupportedException();
+            set => inner.Position = placed ? value : throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => placed ? inner.Seek(offset, origin) : throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
     /// <summary>
     /// A file whose flush to the disk fails while <paramref name="fails"/> says so, as a full disk's does, and does nothing
     /// where <paramref name="flushes"/> says not, so that only what the write itself put in the file is there.
@@ -2310,6 +4351,33 @@ public sealed class PhysicalFileSystemTests
             {
                 base.Flush(flushToDisk);
             }
+        }
+    }
+
+    /// <summary>
+    /// A file whose write, once it is in the file, ends as <paramref name="ends"/> says, and whose cutting back ends as
+    /// <paramref name="keeps"/> says; each as any file's where it says nothing.
+    /// </summary>
+    private sealed class Ended(string path, FileStreamOptions options, Func<Exception?> ends, Func<Exception?> keeps) : FileStream(path, options)
+    {
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            base.Write(buffer);
+
+            if (ends() is { } ended)
+            {
+                throw ended;
+            }
+        }
+
+        public override void SetLength(long value)
+        {
+            if (keeps() is { } kept)
+            {
+                throw kept;
+            }
+
+            base.SetLength(value);
         }
     }
 
@@ -2372,5 +4440,73 @@ public sealed class PhysicalFileSystemTests
             _process.WaitForExit();
             _process.Dispose();
         }
+    }
+
+    /// <summary>
+    /// A file opened to read whose copy fails part way - the disk it is read from failing - once it has written a part and
+    /// made the part read-only, which Windows refuses to remove: the copy named.
+    /// </summary>
+    private sealed class FailingAsCopied(string path) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+    {
+        /// <summary>The copy the part was written to, once it is begun.</summary>
+        public string? Copy { get; private set; }
+
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            var copy = (FileStream)destination;
+
+            Copy = copy.Name;
+            copy.Write("part"u8);
+            copy.Flush();
+            File.SetAttributes(copy.SafeFileHandle, FileAttributes.ReadOnly);
+
+            throw new IOException("The disk could not be read.");
+        }
+    }
+
+    /// <summary>
+    /// A file opened to read whose copy ends by a failure of its read (<see cref="Ended"/>) once bytes wait in the copy's
+    /// buffer at a place past the largest file a volume holds, so the copy's close, flushing them, fails too.
+    /// </summary>
+    private sealed class EndedWithBytesBuffered(string path) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+    {
+        /// <summary>The copy the bytes were written to, once it is begun.</summary>
+        public string? Copy { get; private set; }
+
+        /// <summary>What ended the copy.</summary>
+        public IOException Ended { get; } = new("The disk could not be read.");
+
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            var copy = (FileStream)destination;
+
+            Copy = copy.Name;
+            copy.Position = long.MaxValue / 2;
+            copy.Write("still in the buffer"u8);
+
+            throw Ended;
+        }
+    }
+
+    /// <summary>This system's file permissions, but that the copy of a file's mode onto another meets <paramref name="fault"/>, as a defect would.</summary>
+    private sealed class ModeCopyFaulting(IFilePermissions real, Exception fault) : IFilePermissions
+    {
+        public bool KeepsExecutable => real.KeepsExecutable;
+
+        public bool IsRecordedExecutable(string path) => real.IsRecordedExecutable(path);
+
+        public void ProtectSecret(string path) => real.ProtectSecret(path);
+
+        public bool IsExecutable(string path) => real.IsExecutable(path);
+
+        public void SetExecutable(string path, bool executable) => real.SetExecutable(path, executable);
+
+        public void SetReadOnly(string path) => real.SetReadOnly(path);
+
+        public void CopyMode(string from, string to) => throw fault;
+
+        public bool IsPrivate(string path) => real.IsPrivate(path);
+
+        public bool IsWritableByOthers(string path) => real.IsWritableByOthers(path);
     }
 }

@@ -24,23 +24,65 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// <summary>The instance that asks it, by its id.</summary>
     public string Instance { get; } = Instance;
 
-    /// <summary>What the question says: the problem, in the engine's own words.</summary>
-    public string Problem { get; } = Problem;
+    /// <summary>What the question says: the problem, in the engine's own words, begun by what it blocks where it does (<see cref="Blocks"/>).</summary>
+    public string Problem { get; private set => Set(ref field, value); } = Problem;
+
+    /// <summary>What the problem of an older issue says of one that stops no step, ending where it is.</summary>
+    internal const string StopsNothing = ", and stops nothing of it.";
+
+    /// <summary>What the issue it asks about blocks, or that it is critical, where it is fixed at once after all; null otherwise.</summary>
+    public FlowBlocker? Blocks { get; private set => Set(ref field, value); }
+
+    /// <summary>Why it was withdrawn, where what it asked was settled another way: a sentence that stays true; null otherwise.</summary>
+    public string? Withdrawn { get; private set => Set(ref field, value); }
+
+    /// <summary>Keeps why it is withdrawn, as it is.</summary>
+    internal void WithdrawnFor(string why) => Withdrawn = why;
+
+    /// <summary>
+    /// Has the question say, before anything else, that what it asks about blocks the work, or is critical, and is fixed at
+    /// once - and no more that it stops nothing, where it does; nothing where it says so already.
+    /// </summary>
+    /// <param name="blocks">What it blocks, or that it is critical.</param>
+    internal void SayItIsFixedNow(FlowBlocker blocks)
+    {
+        if (Blocks is null)
+        {
+            Problem = $"{blocks.Said()}\n{(blocks.Step is null ? Problem : Problem.Replace(StopsNothing, ".", StringComparison.Ordinal))}";
+            Blocks = blocks;
+        }
+    }
 
     /// <summary>The answers it takes, spelled as the kind spells them.</summary>
     public IReadOnlyList<string> Options { get; } = Options;
 
+    /// <summary>The questions as the run's records are told them, told as this one changes; null until the run holds it.</summary>
+    internal FlowQuestionsSaid? Said { get; set; }
+
+    /// <summary>Sets a member the question's record says, and tells of it where the value is another.</summary>
+    /// <typeparam name="T">The member's type.</typeparam>
+    /// <param name="held">The member as it stands.</param>
+    /// <param name="value">The member as it is to be.</param>
+    private void Set<T>(ref T held, T value)
+    {
+        if (!EqualityComparer<T>.Default.Equals(held, value))
+        {
+            held = value;
+            Said?.Told(this);
+        }
+    }
+
     /// <summary>Whether the question waits: <c>open</c>, <c>answered</c> where an answer settled it, or <c>withdrawn</c> where a redirect ran its step again before anybody answered.</summary>
-    public string State { get; internal set; } = "open";
+    public string State { get; internal set => Set(ref field, value); } = "open";
 
     /// <summary>When the question was raised.</summary>
-    public DateTimeOffset RaisedAt { get; internal set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset RaisedAt { get; internal set => Set(ref field, value); } = DateTimeOffset.UtcNow;
 
     /// <summary>What the run tried about it before it asked; null where nothing had been tried.</summary>
-    public string? Tried { get; internal set; }
+    public string? Tried { get; internal set => Set(ref field, value); }
 
     /// <summary>What the answer changes, as the run's person reads it; null where the run has not said.</summary>
-    public string? Means { get; internal set; }
+    public string? Means { get; internal set => Set(ref field, value); }
 
     /// <summary>
     /// Every answer it was given, in the order they were given, and who gave each: each list it hands out is the answers as
@@ -53,30 +95,121 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// The answers it takes as its record holds them: each with what it does and whether it takes a text - the one owner
     /// of which answer needs a text, which the engine and <c>answer-orchestrator</c> both read.
     /// </summary>
-    public IReadOnlyList<FlowQuestionOption> Held { get; internal set; } = FlowQuestions.HeldOptionsOf(Kind, null, Options);
+    public IReadOnlyList<FlowQuestionOption> Held { get; internal set => Set(ref field, value); } = FlowQuestions.HeldOptionsOf(Kind, null, Options);
 
     /// <summary>
     /// The handler a <c>visitBound</c> question is about, by its name: what its <c>more</c> grants one more visit, and
     /// what a configured answer of it is counted for; null for every other kind.
     /// </summary>
-    public string? Handler { get; internal set; }
+    public string? Handler { get; internal set => Set(ref field, value); }
+
+    /// <summary>The name of the file, among the run's own plans, that holds the plan it was answered with (<see cref="OrchestratorLayout.FixPlanFile"/>); null until one is made.</summary>
+    public string? Plan { get; internal set => Set(ref field, value); }
 
     /// <summary>Who raised it: a step, about the instance it names, or the engine, about the run itself.</summary>
-    public FlowQuestionRaisedBy RaisedBy { get; internal set; } = Instance == FlowQuestions.RunsOwn ? new("engine") : new("step", Instance);
+    public FlowQuestionRaisedBy RaisedBy { get; internal set => Set(ref field, value); } = Instance == FlowQuestions.RunsOwn ? new("engine") : new("step", Instance);
 
     /// <summary>The questions an agent or a step's output wrote, where there are any; empty for the engine's own.</summary>
-    public IReadOnlyList<Agents.AgentQuestion> AgentQuestions { get; internal set; } = [];
+    public IReadOnlyList<Agents.AgentQuestion> AgentQuestions { get; internal set => Set(ref field, value); } = [];
 
-    /// <summary>The recommendation the question carries, and who wrote it - or the plain statement that none was sought.</summary>
-    public FlowRecommendation Recommendation { get; internal set; } = FlowRecommendation.NotSought;
+    /// <summary>
+    /// The recommendation the question carries, and who wrote it - or the plain statement that none was sought. The quick win
+    /// it gives beside it (<see cref="FlowRecommendation.Workaround"/>) is an answer of the question's own from then on.
+    /// </summary>
+    public FlowRecommendation Recommendation
+    {
+        get;
+        internal set
+        {
+            var held = value is { State: "given", Answer: FlowQuestions.Fix, Text: not null } && Plan is null ? FlowQuestions.WithTheSolution(Kind, Held, "recommended", value.Days) : Held;
+            Held = FlowQuestions.WithTheWorkaround(held, value.Workaround);
+            Set(ref field, value);
+        }
+    } = FlowRecommendation.NotSought;
+
+    /// <summary>The question's type, one of <see cref="FlowQuestions.Types"/>.</summary>
+    public string Type { get; internal set => Set(ref field, value); } = FlowQuestions.TypeOf(Kind, null, Options);
+
+    /// <summary>Every idea a person typed to it, in the order given, each with what was said of it.</summary>
+    public IReadOnlyList<FlowIdea> Ideas { get; internal set => Set(ref field, value); } = [];
+
+    /// <summary>What each asking of the advisor for it was charged to the run.</summary>
+    public IReadOnlyList<FlowAsking> Askings { get; internal set => Set(ref field, value); } = [];
+
+    /// <summary>The place of the first of its ideas that waits to be weighed, from 1; null where none does.</summary>
+    internal int? IdeaOwed
+        => Ideas.Index().Where(idea => idea.Item.State == FlowIdea.Waiting).Select(idea => (int?)(idea.Index + 1)).FirstOrDefault();
+
+    /// <summary>Puts <paramref name="idea"/> in the place <paramref name="place"/>, from 1, of the question's ideas.</summary>
+    /// <param name="place">The place.</param>
+    /// <param name="idea">The idea as it now stands.</param>
+    internal void Weighed(int place, FlowIdea idea) => Ideas = [.. Ideas.Select((held, at) => at == place - 1 ? idea : held)];
+
+    /// <summary>Every idea that waits still is overtaken: the question was settled without it.</summary>
+    internal void OvertakeTheIdeas()
+    {
+        if (IdeaOwed is not null)
+        {
+            Ideas = [.. Ideas.Select(idea => idea.State == FlowIdea.Waiting ? idea with { State = FlowIdea.Overtaken } : idea)];
+        }
+    }
+
+    /// <summary>
+    /// What a change of its answer leaves of the ideas that wait: the one the change was made of is taken - where a session was
+    /// ended after the update was written and before this record said so - and every other is overtaken.
+    /// </summary>
+    /// <param name="answer">The answer it was changed to.</param>
+    /// <param name="text">The text with it.</param>
+    /// <param name="idea">The person's idea the change was made of, as it was weighed or as its update kept it; null where they gave an answer.</param>
+    internal void SettleTheIdeas(string answer, string? text, FlowIdea? idea)
+    {
+        if (idea is { Words: var words }
+            && !Ideas.Any(held => held.State == FlowIdea.Taken && held.Changes is not null && held.Words == words)
+            && Ideas.Index().Where(held => held.Item.State == FlowIdea.Waiting && held.Item.Words == words).Select(held => (int?)(held.Index + 1)).FirstOrDefault() is { } place)
+        {
+            var held = Ideas[place - 1];
+            Weighed(place, held with { State = FlowIdea.Taken, Answer = answer, Text = text, Why = idea.Why, Shown = idea.Shown ?? held.Shown, Advice = idea.Advice ?? held.Advice, Model = idea.Model ?? held.Model });
+        }
+
+        OvertakeTheIdeas();
+    }
+
+    /// <summary>
+    /// The solution <c>fix</c> alone takes: the one a person gave with the plan they asked for, once that is made, else the one recommended, else the
+    /// one the plan itself found. Null where there is none, so a text has to be given.
+    /// </summary>
+    internal string? Solution
+        => !FlowQuestions.CarriesASolution(Kind) ? null
+            : Plan is not null && Given.LastOrDefault(given => given.Answer == FlowQuestions.Plan)?.Text is { Length: > 0 } planned ? planned
+            : Recommendation is { State: "given", Answer: FlowQuestions.Fix, Text: { } recommended } ? recommended
+            : Plan is { } file ? $"the one planned in {file}"
+            : null;
+
+    /// <summary>
+    /// How the run carries out <paramref name="answer"/>, one the question offers: as itself, or - for the quick win, a no that
+    /// stops the run and a yes or a no to an agent - as another, with the text it takes and what a workaround leaves unsolved.
+    /// </summary>
+    /// <param name="answer">The answer, as the question offers it.</param>
+    /// <param name="text">The text given with it.</param>
+    internal (string Answer, string? Text, string? Leaves) Carried(string answer, string? text)
+        => Recommendation.Workaround is { } quick && (answer == FlowQuestions.Workaround || (answer == quick.Answer && text == quick.Told())) ? (quick.Answer, quick.Told(), quick.Leaves)
+            : answer == FlowQuestions.Fix && text is null && Solution is { } solution ? (answer, solution, null)
+            : Kind == "runBudget" && answer == FlowQuestions.No ? ("abort", null, null)
+            : Kind == "ask" && answer is FlowQuestions.Yes or FlowQuestions.No ? (FlowQuestions.Answer, Held.First(option => option.Answer == answer).Does, null)
+            : (answer, text, Held.FirstOrDefault(option => option.Answer == answer)?.Leaves);
 
     /// <summary>The answers given, as <see cref="Given"/> hands them out: replaced whole by each change, never changed in place.</summary>
     private FlowAnswerEntry[] _given = [];
 
     /// <summary>Records one more answer given to the question, after every one it was given before.</summary>
     /// <param name="entry">The answer, and who gave it through what.</param>
-    internal void Give(FlowAnswerEntry entry)
-        => Volatile.Write(ref _given, [.. _given, entry]);
+    internal void Give(FlowAnswerEntry entry) => Answered([.. _given, entry]);
+
+    private void Answered(FlowAnswerEntry[] given)
+    {
+        Volatile.Write(ref _given, given);
+        Said?.Told(this);
+    }
 
     /// <summary>
     /// Changes this question's standing answer: both are kept, each with when it was given and by whom - the standing
@@ -91,7 +224,8 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// <param name="update">The id of the plan update that changed it.</param>
     /// <param name="inbox">The id of the inbox entry the change was handed over under, where one was.</param>
     /// <param name="order">Where the new answer stands among every answer the run recorded (<see cref="FlowAnswerEntry.Order"/>).</param>
-    internal void Change(FlowAnswerEntry standing, string answer, string? text, string? through, DateTimeOffset moment, string update, string? inbox, int order)
+    /// <param name="idea">The person's idea the new answer is what became of, taken; null where they gave an answer.</param>
+    internal void Change(FlowAnswerEntry standing, string answer, string? text, string? through, DateTimeOffset moment, string update, string? inbox, int order, FlowIdea? idea = null)
     {
         var given = new List<FlowAnswerEntry>(_given);
         var at = given.IndexOf(standing);
@@ -101,12 +235,15 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             given[at] = standing with { ReplacedAt = moment };
         }
 
-        given.Add(new FlowAnswerEntry(answer, text, "person", Where: null, Through: through, At: moment, Did: $"changed by update {update}", ReplacedAt: null, Inbox: inbox, Update: update, Order: order));
-        Volatile.Write(ref _given, [.. given]);
+        var taken = FlowAnswerTaken.Of(this, answer, text, idea);
+
+        SettleTheIdeas(answer, text, idea);
+        given.Add(new FlowAnswerEntry(taken.Answer, taken.Text, "person", Where: null, Through: through, At: moment, Did: $"changed by update {update}", ReplacedAt: null, Inbox: inbox, Update: update, Order: order, Chosen: taken.Chosen, Idea: taken.Idea?.Words, Because: taken.Idea?.Why, Leaves: taken.Leaves));
+        Answered([.. given]);
     }
 
     /// <summary>
-    /// The question as <c>questions.json</c> holds it: one half of the one pair of conversions between the question the
+    /// The question as <c>questions.jsonl</c> holds it: one half of the one pair of conversions between the question the
     /// engine holds and its record, which together lose nothing - <see cref="FromEntry"/> of what this writes is this
     /// question again, and its every answer with it.
     /// </summary>
@@ -126,14 +263,24 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
                 entry.Did,
                 entry.ReplacedAt,
                 entry.Update,
-                entry.Order))],
+                entry.Order,
+                entry.Chosen,
+                entry.Idea,
+                entry.Because,
+                entry.Leaves))],
             RaisedBy,
             new FlowQuestionProblem(Problem, Tried, Means),
             Recommendation,
-            Handler);
+            Handler,
+            Type,
+            Ideas.Count == 0 ? null : Ideas,
+            Askings.Count == 0 ? null : Askings,
+            Plan,
+            Blocks,
+            Withdrawn);
 
     /// <summary>
-    /// The question a record of <c>questions.json</c> holds, whole - its state, every answer it was given with who gave
+    /// The question a record of <c>questions.jsonl</c> holds, whole - its state, every answer it was given with who gave
     /// it and through what, the answers it takes as they were shown, the handler it is about: the other half of the
     /// pair, so a resume goes on with every question as the run left it, answered, withdrawn and open alike.
     /// </summary>
@@ -148,14 +295,22 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             entry.Kind,
             raisedBy.Step ?? FlowQuestions.RunsOwn,
             entry.ProblemShown?.Happened ?? string.Empty,
-            [.. entry.Options.Select(option => option.Answer)])
+
+            // A workaround no recommendation gave is the question's own, raised with it: a configuration may answer it.
+            [.. entry.Options.Select(option => option.Answer).Where(answer => FlowQuestions.OfTheKind(answer) || (answer == FlowQuestions.Workaround && entry.Recommendation?.Workaround is null))])
         {
             State = entry.State,
             RaisedAt = entry.RaisedAt,
             Tried = entry.ProblemShown?.Tried,
             Means = entry.ProblemShown?.Means,
             Held = entry.Options,
+            Type = entry.Type ?? FlowQuestions.TypeOf(entry.Kind, null, [.. entry.Options.Select(option => option.Answer)]),
+            Ideas = entry.Ideas ?? [],
+            Askings = entry.Askings ?? [],
             Handler = entry.Handler,
+            Plan = entry.Plan,
+            Blocks = entry.Blocks,
+            Withdrawn = entry.Withdrawn,
             RaisedBy = raisedBy,
             AgentQuestions = entry.Questions,
             Recommendation = entry.Recommendation ?? FlowRecommendation.NotSought,
@@ -173,7 +328,11 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             answer.ReplacedAt,
             answer.By?.Inbox,
             answer.Update,
-            answer.Order))];
+            answer.Order,
+            answer.Chosen,
+            answer.Idea,
+            answer.Because,
+            answer.Leaves))];
 
         return question;
     }
@@ -206,6 +365,10 @@ public sealed record FlowFoldQuestion(string Kind, IReadOnlyList<string> Named);
 /// <param name="Inbox">The id of the <c>inbox.json</c> entry a person's answer was handed over under; null for every answer no inbox handed over.</param>
 /// <param name="Update">The id of the plan update that changed this answer, where one did; null for every answer a person gave as its first.</param>
 /// <param name="Order">Where the answer stands among every answer the run recorded, from 1, in the order it recorded them; null where its record does not say.</param>
+/// <param name="Chosen">The answer the person chose, where the run carries it out as <paramref name="Answer"/>, another; null where the two are one.</param>
+/// <param name="Idea">The person's own words, where the answer is what their idea became; null otherwise.</param>
+/// <param name="Because">Why their idea became this answer; null where it is none.</param>
+/// <param name="Leaves">What it leaves unsolved, where a workaround was chosen; null otherwise.</param>
 public sealed record FlowAnswerEntry(
     string Answer,
     string? Text,
@@ -218,7 +381,54 @@ public sealed record FlowAnswerEntry(
     DateTimeOffset? ReplacedAt = null,
     string? Inbox = null,
     string? Update = null,
-    int? Order = null);
+    int? Order = null,
+    string? Chosen = null,
+    string? Idea = null,
+    string? Because = null,
+    string? Leaves = null)
+{
+    /// <summary>The answer as the person saw it.</summary>
+    public string Shown => Chosen ?? Answer;
+}
+
+/// <summary>One answer as the run carries it out, with what the person chose where that is another (<see cref="FlowQuestion.Carried"/>).</summary>
+/// <param name="Answer">The answer carried out.</param>
+/// <param name="Text">The text it is carried out with.</param>
+/// <param name="Chosen">The answer the person chose, where it is another.</param>
+/// <param name="Leaves">What it leaves unsolved, where a workaround was chosen.</param>
+/// <param name="Idea">The person's idea it became, where it did.</param>
+internal sealed record FlowAnswerTaken(string Answer, string? Text, string? Chosen, string? Leaves, FlowIdea? Idea)
+{
+    /// <summary>How the run carries out <paramref name="answer"/> to <paramref name="asked"/>.</summary>
+    /// <param name="asked">The question.</param>
+    /// <param name="answer">The answer, as the question offers it.</param>
+    /// <param name="text">The text given with it.</param>
+    /// <param name="idea">The person's idea it became; null where it was given as an answer.</param>
+    public static FlowAnswerTaken Of(FlowQuestion asked, string answer, string? text, FlowIdea? idea = null)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+
+        var carried = asked.Carried(answer, text);
+
+        return new(carried.Answer, carried.Text, idea is not null ? FlowQuestions.Idea
+            : carried.Answer != answer ? answer
+            : carried.Leaves is not null && answer != FlowQuestions.Workaround ? FlowQuestions.Workaround
+            : null, carried.Leaves, idea);
+    }
+}
+
+/// <summary>Whether a recommendation says how many of a person's working days its answer takes (<see cref="FlowQuestions.EstimateOf"/>).</summary>
+public enum FlowEstimate
+{
+    /// <summary>It says none: the answer makes no work.</summary>
+    None,
+
+    /// <summary>It says them where the answer makes work, which the run does not know.</summary>
+    MayBeGiven,
+
+    /// <summary>It says them: the answer makes work.</summary>
+    Given,
+}
 
 /// <summary>
 /// The question kinds' own rules, beside the coordinator that raises and answers them: which answers a kind offers a
@@ -228,28 +438,334 @@ public sealed record FlowAnswerEntry(
 /// </summary>
 public static class FlowQuestions
 {
-    /// <summary>The kinds only a person answers, whatever a configuration says: a lost row and a cell both changed.</summary>
-    public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells"];
+    /// <summary>The kinds only a person answers, whatever a configuration says: a lost row, a cell both changed, a build output the repository does not show, a compiler other than the one declared, and a way for a work item they disagree with.</summary>
+    public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells", BuildOutputs, CompilerId, Disagreement];
 
-    /// <summary>What a question the run raises of itself - its budget's, which no step asks - names as the instance it is about.</summary>
+    /// <summary>
+    /// The question a step that builds raises where the run could not tell from the repository which file witnesses a
+    /// project's build (<see cref="BuildOutputsFill"/>): a person names one.
+    /// </summary>
+    public const string BuildOutputs = "buildOutputs";
+
+    /// <summary>The question a step that builds raises where CMake configured it with another compiler than its toolchain declares (<see cref="CompilerIdFill"/>).</summary>
+    public const string CompilerId = "compilerId";
+
+    /// <summary>The type of a question whether one thing is done: answered <see cref="Yes"/> or <see cref="No"/>, which has one plain meaning.</summary>
+    public const string YesNo = "yesNo";
+
+    /// <summary>The type of a question how to go on: answered by one of its ways.</summary>
+    public const string How = "how";
+
+    /// <summary>The types a question has.</summary>
+    public static readonly IReadOnlyList<string> Types = [YesNo, How];
+
+    /// <summary>The answer that has the one thing a <see cref="YesNo"/> question asks of done.</summary>
+    public const string Yes = "yes";
+
+    /// <summary>The answer that leaves the one thing a <see cref="YesNo"/> question asks of undone.</summary>
+    public const string No = "no";
+
+    /// <summary>The answer every question takes last: the person's own words, in its text, weighed by the run's advisor.</summary>
+    public const string Idea = "idea";
+
+    /// <summary>The answer that takes the quick win a recommendation gives beside the solution (<see cref="FlowWorkaround"/>).</summary>
+    public const string Workaround = "workaround";
+
+    /// <summary>
+    /// The answer that carries a solution out: its text the solution, or none for the one recommended. Offered only where
+    /// something in the run can carry it out (<see cref="FlowCoordinator.WhyNoFix"/>).
+    /// </summary>
+    public const string Fix = "fix";
+
+    /// <summary>What the run hands an agent that asked: the person's words, as their idea or their yes or no became them. Offered as no answer.</summary>
+    public const string Answer = "answer";
+
+    /// <summary>The words that mean one thing on every question, which no <c>pause</c> step's option may be spelled as.</summary>
+    public static readonly IReadOnlyList<string> Reserved = [Idea, Workaround, Plan];
+
+    /// <summary>Whether <paramref name="answer"/> is one of a kind's own words, and none every question or its recommendation adds.</summary>
+    /// <param name="answer">The answer.</param>
+    internal static bool OfTheKind(string answer) => answer is not (Idea or Workaround);
+
+    /// <summary>
+    /// The type of a question: <see cref="YesNo"/> where its two answers are a yes and a no - a <c>pause</c> step's only where
+    /// it says so (<see cref="WorkflowStep.QuestionType"/>) - else <see cref="How"/>.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="step">The step it asks of, where one does.</param>
+    /// <param name="options">The answers it takes.</param>
+    public static string TypeOf(string kind, WorkflowStep? step, IReadOnlyList<string> options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        return kind == "pause" ? step?.QuestionType ?? How
+            : options.Contains(Yes, StringComparer.Ordinal) && options.Contains(No, StringComparer.Ordinal) ? YesNo : How;
+    }
+
+    /// <summary>Each answer a release up to 0.7.2 said in another word than this one does, with the word it is now.</summary>
+    private static readonly IReadOnlyDictionary<(string Kind, string Answer), string> Renamed = new Dictionary<(string Kind, string Answer), string>
+    {
+        [("runBudget", "more")] = Yes,
+        [("openAgents", "retry")] = Yes,
+        [("openAgents", "stay")] = No,
+        [("recoveryBound", "direct")] = Fix,
+    };
+
+    /// <summary>The word this release says <paramref name="answer"/> to a question of <paramref name="kind"/> as, where an earlier one said another.</summary>
+    /// <param name="kind">The question's kind; null where it is not known, whose answers stand as they are.</param>
+    /// <param name="answer">The answer, as a record of an earlier release holds it.</param>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(answer))]
+    internal static string? NowSaid(string? kind, string? answer)
+        => kind is not null && answer is not null ? Renamed.GetValueOrDefault((kind, answer), answer) : answer;
+
+    /// <summary>Whether an earlier release said some kind's answer as <paramref name="answer"/> and this one says it otherwise, so its kind is to be asked for (<see cref="NowSaid"/>).</summary>
+    /// <param name="answer">The answer, as a record holds it.</param>
+    internal static bool MayBeRenamed(string? answer) => Renamed.Keys.Any(renamed => renamed.Answer == answer);
+
+    /// <summary>
+    /// A question a release up to 0.7.2 recorded, as this one says it: its answers, the one recommended and each it was given
+    /// in this release's words, a budget's <c>no</c> in the place of its <c>abort</c>, the person's own idea last - in the place
+    /// of the text that release handed an agent - and its type. The one turning of such a question, made where its record is read.
+    /// </summary>
+    /// <param name="entry">The question, as that release's document holds it.</param>
+    internal static FlowQuestionEntry OfAnEarlierRelease(FlowQuestionEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        // The budget's own no is the abort it was: both stop the run there, and one of the two is offered.
+        string Offered(string answer) => (entry.Kind, answer) is ("runBudget", "abort") ? No : NowSaid(entry.Kind, answer);
+
+        IReadOnlyList<FlowQuestionOption> options =
+        [
+            .. entry.Options
+                .Where(option => option.Answer != Idea && (entry.Kind, option.Answer) is not ("ask", Answer))
+                .Select(option => Offered(option.Answer) is var now && now == option.Answer ? option : option with { Answer = now, Does = FlowAnswerDoes.Of(entry.Kind, now) }),
+            IdeaOption,
+        ];
+
+        return entry with
+        {
+            Options = options,
+            Type = TypeOf(entry.Kind, null, [.. options.Select(option => option.Answer)]),
+            Recommendation = entry.Recommendation is { Answer: { } recommended } given ? given with { Answer = Offered(recommended) } : entry.Recommendation,
+            Answers = [.. entry.Answers.Select(answer => answer with { Answer = NowSaid(entry.Kind, answer.Answer) })],
+        };
+    }
+
+    /// <summary>The person's own idea, as every question the advisor weighs one of offers it, last.</summary>
+    private static readonly FlowQuestionOption IdeaOption = IdeaOptionOf(string.Empty);
+
+    /// <summary>The person's own idea, as a question of <paramref name="kind"/> offers it: with who weighs it (<see cref="FlowAnswerDoes.WhoWeighs"/>).</summary>
+    private static FlowQuestionOption IdeaOptionOf(string kind) => new(Idea, FlowAnswerDoes.Of(kind, Idea), Text: true);
+
+    /// <summary>The answers <paramref name="held"/>, with the person's own idea last.</summary>
+    /// <param name="held">The answers an asker gives a question.</param>
+    internal static IReadOnlyList<FlowQuestionOption> WithAnIdea(IReadOnlyList<FlowQuestionOption> held)
+        => [.. held.Where(option => option.Answer != Idea), IdeaOption];
+
+    /// <summary>The answers <paramref name="held"/> with the quick win <paramref name="quick"/> among them, before the person's own idea; without one where there is none, save a workaround the question itself was raised with.</summary>
+    /// <param name="held">The answers the question takes.</param>
+    /// <param name="quick">The quick win its recommendation gives; null where it gives none.</param>
+    internal static IReadOnlyList<FlowQuestionOption> WithTheWorkaround(IReadOnlyList<FlowQuestionOption> held, FlowWorkaround? quick)
+    {
+        if (quick is null)
+        {
+            return held;
+        }
+
+        // Straight after the solution it stands beside, where the question holds that as an answer of its own.
+        List<FlowQuestionOption> taken = [.. held.Where(option => OfTheKind(option.Answer))];
+        var solution = taken.FindIndex(option => option.Answer == Fix);
+        taken.Insert(solution < 0 ? taken.Count : solution + 1, new FlowQuestionOption(Workaround, quick.Does, Days: quick.Days, Leaves: quick.Leaves));
+
+        return [.. taken, IdeaOption];
+    }
+
+    /// <summary>
+    /// Whether <c>fix</c> of a question of <paramref name="kind"/> carries a solution out that the answer gives: not a pause step's
+    /// own option of that name, nor an older issue's, whose solution is its triage's.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    internal static bool CarriesASolution(string kind) => kind is not ("pause" or OlderIssue);
+
+    /// <summary>
+    /// The answers <paramref name="held"/> of a question of <paramref name="kind"/> with a solution said on <c>fix</c>: the answer
+    /// alone then takes that solution, and a text another. Those same answers where they hold no <c>fix</c> that takes a text.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="held">The answers the question takes.</param>
+    /// <param name="which">Which solution it is, in a word: the one recommended, or planned.</param>
+    /// <param name="days">Its estimate; null keeps the one the answer has.</param>
+    internal static IReadOnlyList<FlowQuestionOption> WithTheSolution(string kind, IReadOnlyList<FlowQuestionOption> held, string which, decimal? days)
+        => [.. held.Select(option => CarriesASolution(kind) && option.Answer == Fix
+            ? option with { Text = false, TextOptional = true, Days = days ?? option.Days, Does = $"{FlowAnswerDoes.Of(kind, Fix)}: the one {which}, or yours where you give a text" }
+            : option)];
+
+    /// <summary>
+    /// The kinds whose question a fix plan answers beside its own ways, where the workflow has a step that makes one: those
+    /// that ask how something is put right or decided. An older issue's offers it itself.
+    /// </summary>
+    private static readonly HashSet<string> Planned = new(
+        ["failure", "loopBound", "visitBound", "recoveryBound", "foldConflicts", "foldTwoChanges", "foldOutside", "foldNewRows", "foldLostRows", "foldOverCells", "ask", "pause"],
+        StringComparer.Ordinal);
+
+    /// <summary>Whether a question of <paramref name="kind"/> may be answered <see cref="Plan"/>, asked how to go on.</summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="type">Its type.</param>
+    internal static bool TakesAPlan(string kind, string type) => type == How && Planned.Contains(kind);
+
+    /// <summary>The answers <paramref name="held"/> with a fix plan among them, straight before the first that leaves what is asked of as it is.</summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="held">The answers the question takes.</param>
+    internal static IReadOnlyList<FlowQuestionOption> WithAPlan(string kind, IReadOnlyList<FlowQuestionOption> held)
+    {
+        // A pause step's own options say what they say, whatever they are spelled as: only its last two are every question's.
+        var at = held.TakeWhile(option => option.Answer is not ("abort" or Idea) && (kind == "pause" || option.Answer is not ("skip" or "accept" or "fail"))).Count();
+        return [.. held.Take(at), new FlowQuestionOption(Plan, FlowAnswerDoes.Of(kind, Plan), TextOptional: true), .. held.Skip(at)];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="answer"/> leaves a question of <paramref name="kind"/> open, to be answered still: an
+    /// <c>abort</c>, which settles nothing, and a fix plan, which a person has made to decide by - save an older issue's,
+    /// which its plan settles.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="answer">The answer.</param>
+    internal static bool LeavesItOpen(string kind, string answer) => answer == "abort" || (answer == Plan && kind != OlderIssue);
+
+    /// <summary>
+    /// The answers of <paramref name="held"/> that can carry a quick win out: those that take a text and make work, on a
+    /// question that was raised with no workaround of its own. None on a <see cref="YesNo"/> question.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="type">Its type.</param>
+    /// <param name="held">The answers it takes.</param>
+    public static IReadOnlyList<string> CarriesAWorkaround(string kind, string type, IReadOnlyList<FlowQuestionOption> held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+
+        return type != How || held.Any(option => option.Leaves is not null)
+            ? []
+            : [.. held.Where(option => option.Text && OfTheKind(option.Answer) && EstimateOf(kind, option) != FlowEstimate.None).Select(option => option.Answer)];
+    }
+
+    /// <summary>Whether an answer recommended says how many of a person's working days it takes.</summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="option">The answer.</param>
+    public static FlowEstimate EstimateOf(string kind, FlowQuestionOption option)
+    {
+        ArgumentNullException.ThrowIfNull(option);
+
+        return (kind, option.Answer) switch
+        {
+            (_, "abort" or Idea) => FlowEstimate.None,
+
+            // The question was raised with an estimate of this answer: another is given only for another solution.
+            _ when option.Days is not null => FlowEstimate.MayBeGiven,
+            (_, Fix) or (OlderIssue, "plan") => FlowEstimate.Given,
+
+            // What a repository's own option sets going is its workflow's to know.
+            ("pause", _) => FlowEstimate.MayBeGiven,
+            _ => FlowEstimate.None,
+        };
+    }
+
+    /// <summary>The answer to <see cref="BuildOutputs"/> that names the file, in its text.</summary>
+    public const string Choose = "choose";
+
+    /// <summary>
+    /// The question a triage of an issue that was there before the run raises where the issue stops no step and is not
+    /// critical: fix it in this run, build a workaround of it, plan the fix, or ignore it. The configuration may answer it (<see cref="WorkflowValidator.AnswersOf"/>).
+    /// </summary>
+    public const string OlderIssue = "olderIssue";
+
+    /// <summary>
+    /// The question a person whose way for a work item was judged not to hold, or not clear, is asked
+    /// (<see cref="FlowDisagreement"/>): whether the item stays as it is. The run's own, a person's alone to answer.
+    /// </summary>
+    public const string Disagreement = "disagreement";
+
+    /// <summary>The answer to <see cref="Disagreement"/> that leaves the work item as it is.</summary>
+    public const string Keep = "keep";
+
+    /// <summary>The answer to <see cref="Disagreement"/> that has the person's own way carried out all the same.</summary>
+    public const string Mine = "mine";
+
+    /// <summary>The answer that has a plan of the fix made and given to the person, no code changed.</summary>
+    public const string Plan = "plan";
+
+    /// <summary>What a question the run raises of itself - its budget's, and a person's disagreement's, which no step asks - names as the instance it is about.</summary>
     public const string RunsOwn = "run";
 
     /// <summary>
     /// The answers a question of <paramref name="kind"/> takes, as its record holds them: each with what it does, and
-    /// whether it takes a text - a <c>pause</c> step's option its <c>text</c> names, and <c>direct</c>, whose text is the
-    /// fix a person gives the recovery's next visit.
+    /// whether it takes a text - a <c>pause</c> step's option its <c>text</c> names, and <c>fix</c>, whose text is the
+    /// solution carried out - an older issue's alone takes none, its solution being its triage's.
     /// </summary>
     /// <param name="kind">The question's kind.</param>
     /// <param name="step">The step it asks of, where one does; null for the run's own.</param>
     /// <param name="options">The answers it takes, spelled as the kind spells them.</param>
     public static IReadOnlyList<FlowQuestionOption> HeldOptionsOf(string kind, WorkflowStep? step, IReadOnlyList<string> options)
-        => [.. options.Select(option => new FlowQuestionOption(option, FlowAnswerDoes.Of(option), TakesText(kind, step, option)))];
+        => [
+            .. options.Where(OfTheKind).Select(option =>
+            {
+                var text = TakesText(kind, step, option);
+                return new FlowQuestionOption(option, FlowAnswerDoes.Of(kind, option, text), text, TextOptional: option == Plan || (kind == OlderIssue && option == "fix"));
+            }),
+            IdeaOptionOf(kind),
+        ];
+
+    /// <summary>
+    /// The answers an agent's own question takes, as its record holds them: for one question of whether one thing is done, its
+    /// two choices as the agent wrote them; else to go on with what the agent recommended, its days the sum of what its
+    /// questions estimate, and - where one of them gives a quick win - those, each question that gives none as recommended.
+    /// </summary>
+    /// <param name="questions">The questions the agent asked.</param>
+    /// <param name="workaround">The quick win its questions give together; null where none gives one.</param>
+    internal static IReadOnlyList<FlowQuestionOption> HeldOptionsOfAnAgent(IReadOnlyList<Agents.AgentQuestion> questions, out FlowWorkaround? workaround)
+    {
+        workaround = null;
+
+        if (questions is [{ Type: YesNo } only])
+        {
+            return
+            [
+                new(Yes, only.Options[0], Days: only.Estimated),
+                new(No, only.Options[1]),
+                new("abort", FlowAnswerDoes.Of("ask", "abort")),
+                IdeaOption,
+            ];
+        }
+
+        // One made of several: what each gives, or what is recommended where it gives none.
+        if (questions.Any(asked => asked.Workaround is not null))
+        {
+            var each = questions.Select(asked => asked.Workaround is { } quick
+                ? (asked.Question, quick.Does, quick.Days, Leaves: (string?)quick.Leaves)
+                : (asked.Question, Does: asked.Recommended, Days: asked.RecommendedTakes ?? 0, Leaves: null)).ToList();
+
+            workaround = new FlowWorkaround(
+                Answer,
+                each.Count == 1 ? each[0].Does : string.Join(" ", each.Select(one => $"For \"{one.Question}\": {ReportText.Sentence(one.Does)}")),
+                each.Sum(one => one.Days),
+                string.Join(" ", each.Where(one => one.Leaves is not null).Select(one => ReportText.Sentence(one.Leaves!))));
+        }
+
+        var days = questions.Sum(asked => asked.RecommendedTakes ?? 0);
+
+        return
+        [
+            new("decide", FlowAnswerDoes.Of("ask", "decide"), Days: days > 0 ? days : null),
+            new("abort", FlowAnswerDoes.Of("ask", "abort")),
+            IdeaOption,
+        ];
+    }
 
     /// <summary>Whether <paramref name="option"/> of a question of <paramref name="kind"/> on <paramref name="step"/> is answered with a text.</summary>
     private static bool TakesText(string kind, WorkflowStep? step, string option)
         => (kind == "pause" && (step?.Text.Contains(option, StringComparer.Ordinal) ?? false))
-            || (kind == "recoveryBound" && option == "direct")
-            || (kind == "ask" && option == "answer");
+            || (CarriesASolution(kind) && option == Fix)
+            || (kind == BuildOutputs && option == Choose);
 
     /// <summary>
     /// The answers <paramref name="kind"/> offers <paramref name="step"/>: the kind's own from
@@ -264,19 +780,25 @@ public static class FlowQuestions
             switch (kind)
             {
                 case "failure":
-                    return step?.Skippable == true ? ["retry", "abort", "skip"] : ["retry", "abort"];
+                    return step?.Skippable == true ? [Fix, "retry", "abort", "skip"] : [Fix, "retry", "abort"];
                 case "pause":
                     // The step's own options, and abort with them: a first answer is always allowed to end the run
                     // instead, as every question's is, so even a pause of one option holds two.
                     return [.. (step?.Options ?? []).Where(option => option != "abort"), "abort"];
                 case "ask":
-                    // An agent's questions are answered with a text or left to the agent, which goes on with what it
-                    // recommended; abort is every question's.
-                    return ["answer", "decide", "abort"];
+                    // An agent's questions are left to the agent, which goes on with what it recommended, or answered in the
+                    // person's own words, their idea; abort is every question's.
+                    return ["decide", "abort"];
                 case "foldLostRows" or "foldOverCells":
                     // A person's alone: no configuration answers it, so the kind's answers live here and not among the
                     // ones a configuration may give.
-                    return ["allow", "retry", "abort"];
+                    return [Fix, "allow", "retry", "abort"];
+                case BuildOutputs:
+                    return [Choose, "retry", "abort"];
+                case CompilerId:
+                    return [Yes, No, "abort"];
+                case Disagreement:
+                    return [Keep, Mine, "abort"];
                 default:
                     return [.. WorkflowValidator.AnswersOf[kind]];
             }
@@ -311,22 +833,6 @@ public static class FlowQuestions
             "checksPending" or "checksUnsettled" => DssHarness.Core.Results.HarnessExit.Incomplete,
             _ => DssHarness.Core.Results.HarnessExit.CommandFailed,
         };
-
-    /// <summary>
-    /// Where a counted answer of <paramref name="kind"/> on <paramref name="instance"/> is counted: one instance of a
-    /// repeat for a loop's bound, one step instance for the kinds its own work raises - an answer that lets the same
-    /// thing go on is counted across the attempts it itself creates, for nothing a configuration answers would
-    /// otherwise ever stop - one handler in its scope for a handler's bound, the run alone for its budget, the one
-    /// question no step asks, and for the recovery's bound what its visits are counted for, given as
-    /// <paramref name="instance"/> by the coordinator: a step that failed again, or an issue met again after its fix, asks
-    /// on a new instance each time, and a count kept by instance would never run out. The engine counts by it as it answers, and a resume counts the answers
-    /// <c>questions.json</c> holds by it again, so a count a configuration spent stays spent across sessions.
-    /// </summary>
-    /// <param name="kind">The question's kind.</param>
-    /// <param name="instance">The instance the question is about, by its id; null for the run's own.</param>
-    /// <param name="handler">The handler a handler's bound is about; null for every other kind.</param>
-    public static string CountedAt(string kind, string? instance, string? handler)
-        => $"{kind}|{(kind == "runBudget" || instance is null ? RunsOwn : instance)}{(handler is null ? string.Empty : $":{handler}")}";
 
     /// <summary>The question a fold's dry run raises where it would write a path its <c>within</c> leaves out.</summary>
     public const string FoldOutside = "foldOutside";
@@ -398,7 +904,7 @@ public static class FlowQuestions
     /// What the question <paramref name="question"/> a fold family step's dry run raised says, in the engine's words: the
     /// step, its target where it is a step of targets, and what the question is about.
     /// </summary>
-    /// <param name="instance">The step instance that asks.</param>
+    /// <param name="instance">The spelling of the step instance that asks, as every line a person reads names it.</param>
     /// <param name="dry">What its dry run stood.</param>
     /// <param name="question">The question it raises (<see cref="FoldQuestionOf"/>).</param>
     public static string FoldProblemOf(string instance, FlowDryRun dry, FlowFoldQuestion question)
@@ -438,6 +944,24 @@ public static class FlowQuestions
 
         return persons ?? consents[0];
     }
+
+    /// <summary>
+    /// The recommendation the engine gives a question itself, so no advisor is paid for one: of a question about what the
+    /// configuration lacks, whose own words say what to declare and where; null for every other.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="cause">What the step it asks of failed for.</param>
+    /// <param name="options">The answers it takes.</param>
+    public static FlowRecommendation? OwnRecommendation(string kind, Results.OutcomeCause cause, IReadOnlyList<string> options)
+        => kind == BuildOutputs
+            ? options.Contains(Choose, StringComparer.Ordinal)
+                ? new FlowRecommendation("given", Choose, Why: "nothing the run could read shows the file, and you know what your build makes", By: "engine")
+                : new FlowRecommendation("given", "retry", Why: "what the question names keeps the run from writing config.json, and the step goes on once it is put right", By: "engine")
+            : kind == CompilerId
+                ? new FlowRecommendation("given", options.Contains(No, StringComparer.Ordinal) ? No : "retry", Why: "naming the declared compiler under the toolchain's env or cacheVars keeps the guard; taking what CMake found is right where the declaration is what is wrong", By: "engine")
+            : kind == "failure" && cause == Results.OutcomeCause.Configuration
+                ? new FlowRecommendation("given", "retry", Why: "the leg's line says what config.json is to say: put it right, commit it, and the step runs again", By: "engine")
+                : null;
 
     /// <summary>The question kind a reason step's limit is, by the limit a runner reports.</summary>
     public static string LimitKindOf(string limit)

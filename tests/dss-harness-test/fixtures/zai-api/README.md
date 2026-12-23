@@ -4,7 +4,7 @@ The answers the glm client's tests replay: each file one streamed answer of `POS
 chunks as server-sent events, `data: [DONE]` last - or one refusal's body. The tests play them through an
 `HttpMessageHandler` that stands in for the network (`ApiEndpoint`), cut into chunks of a few bytes.
 
-Z.AI's reference leaves the streamed chunk out, so these are what slice 25's probe (`ZaiApiProbeTests`) met live on
+Z.AI's reference leaves the streamed chunk out, so these are what the probe (`ZaiApiProbeTests`) met live on
 2026-10-26, on `glm-5.3` - but for the ones a request cannot ask for (marked written), which are written in the probe's
 shape from the reference's finish reasons and error codes. They are curated the way the Claude Code recordings are
 (`../claude-code/README.md`): each chunk's `id` is its date and 22 counting digits, each call's `call_` and 24 counting

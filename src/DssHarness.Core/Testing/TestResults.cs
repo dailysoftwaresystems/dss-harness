@@ -58,7 +58,7 @@ public static class TestResults
     /// <summary>
     /// Reads what <paramref name="declared"/> names under <paramref name="resultsDirectory"/> into
     /// <paramref name="into"/>: every file that reads - each file's findings gathered with every other's before the
-    /// digest's bounds apply, so its counts are over all of them, a case's own output read by <paramref name="parsers"/>
+    /// digest is made, so its counts are over all of them, a case's own output read by <paramref name="parsers"/>
     /// (<see cref="ResultFiles.Read"/>) - and what every path could not give said beside them, all of it masked through
     /// <paramref name="mask"/> as it is gathered; and so each of <paramref name="own"/> beside them, the run's own report,
     /// each file once. Answers whether anything was read or said; false where nothing was declared and the run has no
@@ -131,6 +131,11 @@ public static class TestResults
             Say($"results: the directory '{directory}' could not be read");
         }
 
+        foreach (var name in found.Unnamed)
+        {
+            Say($"results: '{name.Path}' is no path a pattern reads ({name.Cause}), so whether an entry names it cannot be asked");
+        }
+
         var read = 0;
         var files = new List<string>(found.Files);
         var named = new HashSet<string>(found.Files, StringComparer.Ordinal);
@@ -138,9 +143,9 @@ public static class TestResults
         // The run's own report, where the declared paths did not name it already, and where it wrote one.
         foreach (var report in own ?? [])
         {
-            var relative = Path.GetRelativePath(resultsDirectory, report).Replace('\\', '/');
+            var relative = PathContainment.Forward(Path.GetRelativePath(resultsDirectory, report));
 
-            if (fileSystem.FileExists(report) && named.Add(relative))
+            if (fileSystem.IsFileOrUnlooked(report) && named.Add(relative))
             {
                 files.Add(relative);
             }
@@ -165,7 +170,7 @@ public static class TestResults
             {
                 Say($"results: '{relative}' is a link, never read through");
             }
-            catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException or NotSupportedException)
+            catch (Exception unreadable) when (KnownCauses.FileFailure(unreadable) || unreadable is NotSupportedException)
             {
                 Say($"results: '{relative}' could not be read");
             }

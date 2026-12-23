@@ -121,4 +121,8 @@ public static class LineEnds
 /// <param name="Number">The number of the line's first line in its file.</param>
 /// <param name="Last">The number of its last; <paramref name="Number"/> where it is one line of the file.</param>
 /// <param name="Text">The line.</param>
-public readonly record struct NumberedLine(int Number, int Last, string Text);
+public readonly record struct NumberedLine(int Number, int Last, string Text)
+{
+    /// <summary>Where in its file the line begins, in bytes, for a reader that knows it; <see langword="null"/> from every other.</summary>
+    public long? At { get; init; }
+}

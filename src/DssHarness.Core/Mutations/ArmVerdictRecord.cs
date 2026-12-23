@@ -2,11 +2,13 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using DssHarness.Core.Agents;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Json;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Mutations;
 
@@ -226,7 +228,10 @@ public sealed record RecordedTable
 /// log that cannot be read loses one leg. Each change appends its lines under the log's machine-wide mutex, after reading
 /// only what was appended since this record last read it, so two sweeps recording at once - of one leg, from two trees -
 /// lose neither's verdicts, whatever their order, and a year of nightly sweeps costs each change what it adds, never a
-/// rewrite of all that came before.
+/// rewrite of all that came before. The log is split by <see cref="LogLines"/> and appended to by <see cref="AppendLog"/>,
+/// as every log here is: a change's lines are written one after another and put on the disk together before it ends, and
+/// what a crash or a power loss left of one is set aside by every reader, by the one rule of which lines of a log are whole,
+/// and cut by the next change.
 /// </para>
 /// <para>
 /// Every entry is kept. Read back, an arm holds one entry to a key, in the order recorded: a later verdict on the same key
@@ -236,7 +241,8 @@ public sealed record RecordedTable
 /// </para>
 /// <para>
 /// The whole document an earlier build kept a leg's verdicts in (<see cref="DocumentOf"/>) is read once, where no log is
-/// there yet, and carried into the log whole; it is never written again.
+/// there yet, and carried into the log whole, on the disk before the log stands (<see cref="AppendLog.Make"/>): from then on
+/// the log alone is read. It is never written again.
 /// </para>
 /// <para>
 /// A record that cannot be read, or that a newer build wrote, is never written: it is said why, and its leg records
@@ -288,7 +294,7 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// </summary>
     /// <param name="leg">The leg.</param>
     public string ReadFrom(string leg)
-        => !_fileSystem.FileExists(FileOf(leg)) && _fileSystem.FileExists(DocumentOf(leg)) ? DocumentOf(leg) : FileOf(leg);
+        => !_fileSystem.IsFileOrUnlooked(FileOf(leg)) && _fileSystem.IsFileOrUnlooked(DocumentOf(leg)) ? DocumentOf(leg) : FileOf(leg);
 
     /// <summary>Where the tables <paramref name="leg"/>'s entries name are kept.</summary>
     /// <param name="leg">The leg.</param>
@@ -301,7 +307,10 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
 
     /// <summary>What the record holds of <paramref name="leg"/>, or why it cannot be read.</summary>
     /// <param name="leg">The leg.</param>
-    /// <exception cref="Results.HarnessException">Another process held the leg's record past the window.</exception>
+    /// <exception cref="Results.HarnessException">
+    /// The mutex the leg's record is changed under belongs to another user, or could not be opened; another process's change
+    /// of the record is waited for as long as that process holds it, and never raised.
+    /// </exception>
     public LegVerdictRecord Read(string leg) => Held(leg, () => ReadHeld(leg));
 
     /// <summary>
@@ -337,7 +346,10 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// </summary>
     /// <param name="leg">The leg.</param>
     /// <param name="arms">The arms the sweep would drive on it, as the registry names them.</param>
-    /// <exception cref="Results.HarnessException">Another process held the leg's record past the window.</exception>
+    /// <exception cref="Results.HarnessException">
+    /// The mutex the leg's record is changed under belongs to another user, or could not be opened; another process's change
+    /// of the record is waited for as long as that process holds it, and never raised.
+    /// </exception>
     public RecordedArms ArmsOf(string leg, IEnumerable<string> arms)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
@@ -399,7 +411,10 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// <returns>Why the record could not be read, and nothing was written; <see langword="null"/> otherwise.</returns>
     /// <exception cref="IOException">The record could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">The record could not be written.</exception>
-    /// <exception cref="Results.HarnessException">Another process held the leg's record past the window.</exception>
+    /// <exception cref="Results.HarnessException">
+    /// The mutex the leg's record is changed under belongs to another user, or could not be opened; another process's change
+    /// of the record is waited for as long as that process holds it, and never raised.
+    /// </exception>
     public RecordUnread? Verified(string leg, IReadOnlyDictionary<string, string> keys, RecordedRun by)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
@@ -413,7 +428,7 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
                 return unread;
             }
 
-            Append(leg, log, [.. keys.Select(pair => new LogLine { Arm = pair.Key, Key = pair.Value, Verified = by })]);
+            Append(leg, log, [.. keys.Select(pair => new Change { Arm = pair.Key, Key = pair.Value, Verified = by })]);
 
             return null;
         });
@@ -432,7 +447,10 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// <returns>Why the record could not be read, and nothing was written; <see langword="null"/> once the verdict is recorded.</returns>
     /// <exception cref="IOException">The record could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">The record could not be written.</exception>
-    /// <exception cref="Results.HarnessException">Another process held the leg's record past the window.</exception>
+    /// <exception cref="Results.HarnessException">
+    /// The mutex the leg's record is changed under belongs to another user, or could not be opened; another process's change
+    /// of the record is waited for as long as that process holds it, and never raised.
+    /// </exception>
     public RecordUnread? Merge(string leg, string arm, RecordedVerdict verdict, IReadOnlyList<BuiltFromTable> tables)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
@@ -466,24 +484,27 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
                 if (!_fileSystem.FileExists(file))
                 {
                     _fileSystem.CreateDirectory(TablesOf(leg));
-                    JsonStateFile.Write(_fileSystem, file, table);
+                    JsonStateFile.Write(_fileSystem, file, table, CancellationToken.None);
                 }
             }
 
-            List<LogLine> lines =
-            [
-                .. given.Where(pair => !log.Tables.Contains(pair.Key)).Select(pair => new LogLine { Table = pair.Key, Index = pair.Value.Index() }),
-                new LogLine { Arm = arm, Entry = verdict },
-            ];
-
-            Append(leg, log, lines);
+            Append(
+                leg,
+                log,
+                [
+                    .. given.Where(pair => !log.Tables.Contains(pair.Key)).Select(pair => new Change { Table = pair.Key, Index = pair.Value.Index() }),
+                    new Change { Arm = arm, Entry = verdict },
+                ]);
 
             return null;
         });
     }
 
-    /// <summary>Runs <paramref name="work"/> with no other process inside a change of <paramref name="leg"/>'s record.</summary>
-    private T Held<T>(string leg, Func<T> work) => MachineWideFile.Update(Path.GetFullPath(FileOf(leg)), MachineWideFile.Window, work);
+    /// <summary>
+    /// Runs <paramref name="work"/> with no other process inside a change of <paramref name="leg"/>'s record, waiting for one
+    /// for as long as it lasts (<see cref="MachineWideFile.Window"/>).
+    /// </summary>
+    private T Held<T>(string leg, Func<T> work) => MachineWideFile.Update(_fileSystem, Path.GetFullPath(FileOf(leg)), MachineWideFile.Window, work);
 
     /// <summary>
     /// <paramref name="leg"/>'s log, made ready for a line, while its mutex is held: made where neither form of the record
@@ -501,10 +522,10 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
 
         if (!_fileSystem.FileExists(_layout.MutationRecordIgnoreFile))
         {
-            _fileSystem.WriteAllTextAtomic(_layout.MutationRecordIgnoreFile, HarnessLayout.SelfIgnoreRule);
+            _fileSystem.WriteAllTextAtomic(_layout.MutationRecordIgnoreFile, HarnessLayout.SelfIgnoreRule, CancellationToken.None);
         }
 
-        if (!_fileSystem.FileExists(file))
+        if (!_fileSystem.IsFileOrUnlooked(file))
         {
             // The retired whole document, where one is there, read once and carried into the log whole: never written again.
             var document = ReadDocument(leg);
@@ -515,19 +536,18 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
                 return unread;
             }
 
-            var lines = new List<LogLine> { new() { Format = Format, Leg = leg } };
+            var lines = new List<Change> { new() { Format = Format, Leg = leg } };
 
-            lines.AddRange(document.Tables.Select(pair => new LogLine { Table = pair.Key, Index = pair.Value }));
-            lines.AddRange(document.Arms.SelectMany(pair => pair.Value.Select(entry => new LogLine { Arm = pair.Key, Entry = entry })));
-            _fileSystem.WriteAllTextAtomic(file, string.Concat(lines.Select(Line)));
+            lines.AddRange(document.Tables.Select(pair => new Change { Table = pair.Key, Index = pair.Value }));
+            lines.AddRange(document.Arms.SelectMany(pair => pair.Value.Select(entry => new Change { Arm = pair.Key, Entry = entry })));
+            _ = AppendLog.Make(_fileSystem, file, lines.Select(Line), CancellationToken.None);
             _logs.Remove(leg);
         }
 
-        var known = _logs.GetValueOrDefault(leg);
-        var length = _fileSystem.StandingOf(file)?.Length ?? 0;
-
-        // A log shorter than this record last read it was replaced - deleted and begun again - and is read whole.
-        log = known is not null && known.ReadTo <= length ? known : new LogState();
+        if (_logs.GetValueOrDefault(leg) is { } known && Stands(file, known))
+        {
+            log = known;
+        }
 
         if (Fold(leg, file, log, folded: null) is { } problem)
         {
@@ -540,49 +560,62 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     }
 
     /// <summary>
-    /// Appends <paramref name="lines"/> to <paramref name="leg"/>'s log, made ready by <see cref="Appendable"/>, each on the
-    /// disk before the change ends; a line a writer that stopped part way left torn at the end is cut back first, so it
-    /// never runs into the next.
+    /// Whether <paramref name="file"/> is the log <paramref name="known"/> was read of, still holding the last line read of
+    /// it where it stood: one shorter, or holding another line there, was deleted and begun again since, by another process,
+    /// and is read from its start. That one line is read, however long the log: each change's last says which run made it
+    /// and when, so no other log's stands for it.
     /// </summary>
-    private void Append(string leg, LogState log, IReadOnlyList<LogLine> lines)
+    private bool Stands(string file, LogState known)
     {
-        using var appended = _fileSystem.OpenForAppend(FileOf(leg));
-        var end = appended.Length;
-
-        if (end > 0)
+        try
         {
-            Span<byte> last = stackalloc byte[1];
-            appended.ReadExactlyAt(end - 1, last);
+            return LogLines.Read(_fileSystem, file, known.Before, known.ReadTo.Bytes).Select(line => line.Text).SequenceEqual([known.Last]);
+        }
+        catch (LogCutException)
+        {
+            return false;
+        }
+    }
 
-            if (last[0] != (byte)'\n')
+    /// <summary>
+    /// Appends <paramref name="lines"/> to <paramref name="leg"/>'s log, made ready by <see cref="Appendable"/>, all on the
+    /// disk before the change ends; what a writer that stopped part way left after the last line read is cut first, so it
+    /// never runs into the next. The log is opened for each change, so another program that holds it then - one that looks
+    /// at it - is waited for as the record's whole writes wait, whatever stop came (<see cref="GivenNone.Stands"/>), and no
+    /// verdict is lost to it, nor to an interrupt that comes as it waits: a verdict judged is a record of what happened.
+    /// </summary>
+    private void Append(string leg, LogState log, IReadOnlyList<Change> lines)
+    {
+        using var appended = AppendLog.OpenOnceFree(_fileSystem, FileOf(leg), log.ReadTo.Bytes, Waits.Told, TimeProvider.System, CancellationToken.None, GivenNone.Stands);
+
+        foreach (var line in lines)
+        {
+            var text = Line(line);
+
+            appended.Write(text);
+            log.Took(text, new LogPlace(appended.Length, log.ReadTo.Lines + 1));
+
+            if (line.Table is { } digest)
             {
-                end = log.ReadTo;
-                appended.TruncateTo(end);
+                log.Tables.Add(digest);
             }
         }
 
-        appended.AppendFlushed(System.Text.Encoding.UTF8.GetBytes(string.Concat(lines.Select(Line))));
-
-        log.ReadTo = appended.Length;
-
-        foreach (var line in lines.Where(line => line.Table is not null))
-        {
-            log.Tables.Add(line.Table!);
-        }
+        appended.Flush();
     }
 
     /// <summary>The digests of the tables <paramref name="verdict"/> names.</summary>
     private static IEnumerable<string> Names(RecordedVerdict verdict) => verdict.JudgedOn?.Built.Values ?? [];
 
-    /// <summary>A line of the log as it is written: one object, then a line feed.</summary>
-    private static string Line(LogLine line) => JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n";
+    /// <summary>A line of the log as it is written: one object, without the line feed that ends it.</summary>
+    private static string Line(Change line) => JsonSerializer.Serialize(line, JsonStateFile.LineOptions);
 
     /// <summary>What <paramref name="leg"/>'s record holds, read while its mutex is held, or why it cannot be read.</summary>
     private LegVerdictRecord ReadHeld(string leg)
     {
         var file = FileOf(leg);
 
-        if (!_fileSystem.FileExists(file))
+        if (!_fileSystem.IsFileOrUnlooked(file))
         {
             return ReadDocument(leg);
         }
@@ -594,70 +627,40 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
             ? LegVerdictRecord.Unreadable(file, unread)
             : LegVerdictRecord.Read(
                 file,
-                folded.Arms.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<RecordedVerdict>)pair.Value, StringComparer.OrdinalIgnoreCase),
+                folded.Arms.ToDictionary(pair => pair.Key, pair => pair.Value.InOrder(), StringComparer.OrdinalIgnoreCase),
                 folded.Tables);
     }
 
     /// <summary>
-    /// Reads <paramref name="leg"/>'s log from where <paramref name="log"/> last read it to its end - a line torn at the
-    /// end, by a writer that stopped part way, not yet read - noting each table index it holds in <paramref name="log"/>,
-    /// and, where <paramref name="folded"/> is given, folding each line into it: an entry replacing its arm's entry on the
-    /// same key, newest last, a verification marking the entry it names. Why it cannot be read, or <see langword="null"/>.
+    /// Reads <paramref name="leg"/>'s log from where <paramref name="log"/> last read it to its last whole line - what a writer
+    /// that stopped part way left after it not yet read (<see cref="LogLines"/>) - noting each
+    /// table index it holds in <paramref name="log"/>, and, where <paramref name="folded"/> is given, folding each line into
+    /// it: an entry replacing its arm's entry on the same key, newest last, a verification marking the entry it names. Why it
+    /// cannot be read, or <see langword="null"/>.
     /// </summary>
     private RecordUnread? Fold(string leg, string file, LogState log, Folded? folded)
     {
-        using var stream = _fileSystem.OpenRead(file);
-
-        // Read on from where this record last read it only while a line still ends there: a log deleted and begun again
-        // since, by another process, is read whole.
-        if (log.ReadTo > 0)
+        foreach (var line in LogLines.Read(_fileSystem, file, log.ReadTo, batched: true).TakeWhile(line => line.Kind == LogLineKind.Whole))
         {
-            stream.Seek(log.ReadTo - 1, SeekOrigin.Begin);
-
-            if (stream.ReadByte() != '\n')
-            {
-                log.ReadTo = 0;
-                log.Tables.Clear();
-                stream.Seek(0, SeekOrigin.Begin);
-            }
-        }
-
-        var position = log.ReadTo;
-        var line = new List<byte>();
-        int read;
-
-        while ((read = stream.ReadByte()) >= 0)
-        {
-            if (read != '\n')
-            {
-                line.Add((byte)read);
-                continue;
-            }
-
-            var problem = Took(leg, log, folded, System.Text.Encoding.UTF8.GetString([.. line]), first: position == 0);
-
-            if (problem is not null)
+            if (Took(leg, log, folded, line.Text, first: line.Whole.Lines == 1) is { } problem)
             {
                 return problem;
             }
 
-            position += line.Count + 1;
-            line.Clear();
+            log.Took(line.Text, line.Whole);
         }
 
-        log.ReadTo = position;
-
-        return position == 0 ? RecordUnread.Because("it holds no whole line saying its format") : null;
+        return log.ReadTo == default ? RecordUnread.Because("it holds no whole line saying its format") : null;
     }
 
     /// <summary>One line of the log, read: its kind refused where no build of this one's writes it, or taken.</summary>
     private RecordUnread? Took(string leg, LogState log, Folded? folded, string text, bool first)
     {
-        LogLine line;
+        Change line;
 
         try
         {
-            line = JsonSerializer.Deserialize<LogLine>(text, LineReading) ?? throw new JsonException("it holds null");
+            line = JsonSerializer.Deserialize<Change>(text, LineReading) ?? throw new JsonException("it holds null");
         }
         catch (JsonException)
         {
@@ -691,10 +694,9 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
                 if (folded is not null)
                 {
                     // Kept under the spelling it was last recorded by.
-                    var kept = folded.Arms.Remove(arm, out var entries) ? entries : [];
+                    var kept = folded.Arms.Remove(arm, out var entries) ? entries : new ArmEntries();
 
-                    kept.RemoveAll(other => string.Equals(other.Key, entry.Key, StringComparison.Ordinal));
-                    kept.Add(entry);
+                    kept.Put(entry);
                     folded.Arms[arm] = kept;
                 }
 
@@ -711,15 +713,7 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
                 return null;
 
             case { Arm: { } marked, Key: { } key, Verified: { } by, Entry: null, Table: null, Index: null, Format: null, Leg: null }:
-                if (folded?.Arms.GetValueOrDefault(marked) is { } named)
-                {
-                    var at = named.FindIndex(entry => string.Equals(entry.Key, key, StringComparison.Ordinal));
-
-                    if (at >= 0)
-                    {
-                        named[at] = named[at] with { Verified = by };
-                    }
-                }
+                folded?.Arms.GetValueOrDefault(marked)?.Mark(key, by);
 
                 return null;
 
@@ -858,22 +852,72 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
         }
     }
 
-    /// <summary>How far this record has read a leg's log, and the table indexes it holds so far.</summary>
+    /// <summary>How far this record has read a leg's log, the last line it read of it, and the table indexes it holds so far.</summary>
     private sealed class LogState
     {
-        /// <summary>The byte the next unread line begins at.</summary>
-        public long ReadTo { get; set; }
+        /// <summary>Where the next unread line begins.</summary>
+        public LogPlace ReadTo { get; private set; }
+
+        /// <summary>Where <see cref="Last"/> begins.</summary>
+        public LogPlace Before { get; private set; }
+
+        /// <summary>The last line read, which says the log is still the one it was read of; empty where none was.</summary>
+        public string Last { get; private set; } = string.Empty;
 
         /// <summary>The digests of the tables the log holds an index of.</summary>
         public HashSet<string> Tables { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Goes past <paramref name="line"/>, the next of the log, read or written, which ends at <paramref name="ends"/>.</summary>
+        public void Took(string line, LogPlace ends) => (Before, ReadTo, Last) = (ReadTo, ends, line);
     }
 
     /// <summary>A log read whole: each arm's entries, one to a key, newest last, and each table's index.</summary>
     private sealed class Folded
     {
-        public Dictionary<string, List<RecordedVerdict>> Arms { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, ArmEntries> Arms { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public Dictionary<string, TableIndex> Tables { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// An arm's entries as the lines of its log come to them, one to a key and one with none: each line at one step, however
+    /// many the arm holds.
+    /// </summary>
+    private sealed class ArmEntries
+    {
+        /// <summary>Each entry in the order recorded; nothing where a later one on its key replaced it.</summary>
+        private readonly List<RecordedVerdict?> _recorded = [];
+
+        /// <summary>Where the entry on each key stands in <see cref="_recorded"/>; the one with no key under none.</summary>
+        private readonly Dictionary<ValueTuple<string?>, int> _standing = [];
+
+        /// <summary>Keeps <paramref name="entry"/>, the newest, in place of the one on its key.</summary>
+        public void Put(RecordedVerdict entry)
+        {
+            Work.Step();
+
+            if (_standing.TryGetValue(new(entry.Key), out var replaced))
+            {
+                _recorded[replaced] = null;
+            }
+
+            _standing[new(entry.Key)] = _recorded.Count;
+            _recorded.Add(entry);
+        }
+
+        /// <summary>Marks the entry on <paramref name="key"/>, where it stands, as verified by <paramref name="by"/>; nothing where there is none.</summary>
+        public void Mark(string key, RecordedRun by)
+        {
+            Work.Step();
+
+            if (_standing.TryGetValue(new(key), out var at))
+            {
+                _recorded[at] = _recorded[at]! with { Verified = by };
+            }
+        }
+
+        /// <summary>The entries that stand, in the order recorded, the newest last.</summary>
+        public IReadOnlyList<RecordedVerdict> InOrder() => [.. Work.Each(_recorded).OfType<RecordedVerdict>()];
     }
 
     /// <summary>
@@ -881,7 +925,7 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// entry (<see cref="Arm"/>, <see cref="Entry"/>); a table's index (<see cref="Table"/>, <see cref="Index"/>); or a
     /// verification (<see cref="Arm"/>, <see cref="Key"/>, <see cref="Verified"/>).
     /// </summary>
-    private sealed record LogLine
+    private sealed record Change
     {
         public int? Format { get; init; }
 

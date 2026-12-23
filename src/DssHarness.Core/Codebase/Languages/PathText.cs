@@ -32,7 +32,7 @@ internal static class PathText
     /// <param name="levels">How many directories up: never more than the path has characters and its file has directories, past which nothing is in the tree.</param>
     public static string Up(string path, int levels = 1)
     {
-        var trimmed = path.Replace('\\', '/').TrimEnd('/');
+        var trimmed = CodeGraphIds.Slashed(path).TrimEnd('/');
         List<string> names = trimmed.Length == 0 ? [] : [.. trimmed.Split('/')];
 
         for (; levels > 0 && !(names.Count > 0 && names[^1].Contains(Unseen, StringComparison.Ordinal)); levels--)
@@ -74,8 +74,8 @@ internal static class PathText
             return null;
         }
 
-        text = ExtractText.Whole(pattern ? Glob(text.Replace('\\', '/')) : text.Replace('\\', '/'));
-        below = below is null ? null : ExtractText.Whole(Glob(below.Replace('\\', '/')));
+        text = ExtractText.Whole(pattern ? Glob(CodeGraphIds.Slashed(text)) : CodeGraphIds.Slashed(text));
+        below = below is null ? null : ExtractText.Whole(Glob(CodeGraphIds.Slashed(below)));
 
         var beside = text.StartsWith(Here, StringComparison.Ordinal);
         var names = beside ? text[Here.Length..] : text;
@@ -139,7 +139,7 @@ internal static class PathText
             return null;
         }
 
-        return new ExtractPath(said, line) { Node = node, Beside = beside, Within = within is null || GlobPattern.Problem(within) is null ? within : "**" };
+        return new ExtractPath(said, line) { Node = node, Beside = beside, Open = open, Within = within is null || GlobPattern.ProblemOfFiles(within) is null ? within : "**" };
     }
 
     /// <summary>

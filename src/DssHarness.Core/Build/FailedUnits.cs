@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
@@ -11,7 +12,8 @@ namespace DssHarness.Core.Build;
 /// or one make names by its target alone.
 /// </param>
 /// <param name="Step">The step that failed, by its first output as the build names it, relative to the build directory.</param>
-public sealed record FailedUnit(string? Source, string Step)
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - <paramref name="Step"/> must be there, as every release that wrote one wrote it; <paramref name="Source"/> is left out where it is null, and read so.</remarks>
+public sealed record FailedUnit(string? Source, [property: JsonRequired] string Step)
 {
     /// <summary>The unit as a line names it: by its source, else by its step.</summary>
     public string Named => Source ?? Step;
@@ -47,14 +49,18 @@ public sealed record FailedUnit(string? Source, string Step)
 /// So a line of such a build says how far it got and names <see cref="KeepGoing.Option"/>, and where which units failed
 /// cannot be read it says so, never that none did: a build its own tool failed failed somewhere, and a reading that found
 /// no unit in its lines found none it could read, as GNU make in another language, or a make line written for a signal,
-/// was not read before its lines were read for their structure alone.
+/// was not read before its lines were read for their structure alone. Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) -
+/// <paramref name="Tool"/>, <paramref name="Units"/>, <paramref name="KeptGoing"/> and <paramref name="StopsAtFirst"/> must
+/// be there, as every release that wrote one wrote each; <paramref name="Unread"/>, <paramref name="StepsRun"/> and
+/// <paramref name="StepsPlanned"/> are left out where they are null, and read so, and <paramref name="Unattributed"/> where it
+/// is 0, and read as 0.
 /// </remarks>
 public sealed record FailedUnits(
-    string Tool,
-    IReadOnlyList<FailedUnit> Units,
+    [property: JsonRequired] string Tool,
+    [property: JsonRequired] IReadOnlyList<FailedUnit> Units,
     string? Unread,
-    bool KeptGoing,
-    bool StopsAtFirst,
+    [property: JsonRequired] bool KeptGoing,
+    [property: JsonRequired] bool StopsAtFirst,
     int? StepsRun = null,
     int? StepsPlanned = null,
     int Unattributed = 0)
@@ -99,7 +105,7 @@ public sealed record FailedUnits(
             return $"which units failed to build was not read: {unread}";
         }
 
-        return Unattributed > 0 ? $"{Counted()}; and {Unattributedly}, each perhaps a unit of its own - its log names each" : Counted();
+        return ReportText.ClauseAfter(Counted(), Unattributed > 0 ? $"{Unattributedly}, each perhaps a unit of its own - its log names each" : null);
     }
 
     /// <summary>What the line says of the units read: how many, and how far a tool that stops at its first failures got.</summary>
@@ -150,7 +156,7 @@ public sealed record FailedUnits(
         var tree = Path.TrimEndingDirectorySeparator(Path.GetFullPath(treeRoot));
 
         return SpeltPath.Whole(source, Path.GetFullPath(buildDirectory)) is { } whole && SpeltPath.Holds(tree, whole, comparison)
-            ? SpeltPath.Relative(tree, whole, comparison).Replace('\\', '/')
+            ? PathContainment.Forward(SpeltPath.Relative(tree, whole, comparison))
             : source;
     }
 
@@ -221,10 +227,12 @@ public sealed record FailedUnitDocument(string? Source, string Step);
 /// <param name="BuildDirectory">Where it built.</param>
 /// <param name="Configured">What CMake's cache says the directory was configured with; <see langword="null"/> where it holds none.</param>
 /// <param name="FileSystem">Reads the build's own records.</param>
+/// <param name="System">The system the build ran on, as the platform seam says it, which its records are read for.</param>
 public sealed record FailedBuild(
     PhaseResult Phase,
     IReadOnlyList<string> Arguments,
     BuildRequest Request,
     string BuildDirectory,
     BuildDirectoryRecord? Configured,
-    IFileSystem FileSystem);
+    IFileSystem FileSystem,
+    Platform.PlatformId System);

@@ -57,7 +57,8 @@ internal sealed record AgentOwnPath(string Path, TwoChangeAncestor? Before, File
 /// </summary>
 /// <param name="Instance">The step's instance.</param>
 /// <param name="TakenIn">The paths its dry run takes in (<see cref="AgentPlanned.TakenIn"/>).</param>
-internal sealed record AgentOwnTold(string Instance, IReadOnlyList<string> TakenIn)
+/// <param name="Ids">The run's instances, as the engine holds them: what was told is kept as one of the work item it names among them.</param>
+internal sealed record AgentOwnTold(string Instance, IReadOnlyList<string> TakenIn, Flow.FlowInstanceTree Ids)
 {
     /// <summary>The agent's own change of those paths, as a fold weighs it, with the sides it was told from; null where it could not be weighed.</summary>
     public IReadOnlyList<AgentOwnPath>? Own { get; init; } = [];

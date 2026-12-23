@@ -1,8 +1,11 @@
 using NSubstitute;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Legs;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -17,6 +20,23 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class LegAdmissionTests
 {
+    /// <summary>
+    /// The record of the slot a process runs under is the harness's own, set over its environment as the last layer: spelt as
+    /// this tool reads it over one the environment holds in another case, which a system that tells spellings apart would
+    /// give the command instead - and the environment is otherwise as it was.
+    /// </summary>
+    [Fact]
+    public void TheProcessSlotsRecord_StandsOverAConfiguredTwin_SpeltAsThisToolReadsIt()
+    {
+        var environment = LegAdmission.UnderSlot(
+            PhaseEnvironment.Layered(new Dictionary<string, string> { ["dssharness_process_slot"] = "configured", ["RH_HOST"] = "host" }),
+            "slot-record");
+
+        Assert.Equal(
+            [new KeyValuePair<string, string?>(LegAdmission.ProcessSlotVariable, "slot-record"), new KeyValuePair<string, string?>("RH_HOST", "host")],
+            environment.OrderBy(pair => pair.Key, StringComparer.Ordinal));
+    }
+
     /// <summary>A machine nothing else builds on takes the leg at once, and its line names the memory it started at.</summary>
     [Fact]
     public async Task AnIdleMachine_TakesALegAtOnce_NamingTheMemoryItStartedAt()
@@ -60,21 +80,22 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, first, second);
 
-        // The first holder gives its slot back while this leg waits its second poll.
+        // The first holder gives its slot back while this leg waits, seen within the second.
         var waits = 0;
         var admission = AdmissionKit.Admission(harness, record, new ScriptedGauge(30), clock, onWait: () =>
         {
             if (++waits == 2)
             {
                 AdmissionKit.Write(record, [.. AdmissionKit.Read(record).Where(entry => entry.Leg != "first")]);
+                AdmissionKit.Dated(record);
             }
         });
 
         // No settle: what the settle is for is WhereAnotherLegHoldsASlot_ALegStartsOnlyIfTheMemoryIsStillBelowAfterASettle's.
-        using var admitted = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 2, settleLeast: 0, settleMost: 0), said), TestContext.Current.CancellationToken);
+        using var admitted = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 2, settleMost: 0), said), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(60, admitted.Fact.WaitedSeconds);
+        Assert.Equal(2, admitted.Fact.WaitedSeconds);
 
         var waiting = Assert.Single(said, line => line.StartsWith("waits for", StringComparison.Ordinal));
 
@@ -189,7 +210,7 @@ public sealed class LegAdmissionTests
 
         // The wide holder ends at the first wait - the leg's own rule, allowing one at once, still holds it back behind
         // the narrow - and the narrow at the second: the leg looks after each.
-        var admitted = await AdmissionKit.Admission(slots, new ScriptedGauge(30), clock, settle: TimeSpan.Zero, onWait: () =>
+        var admitted = await AdmissionKit.Admission(slots, new ScriptedGauge(30), clock, onWait: () =>
         {
             switch (++waits)
             {
@@ -200,12 +221,14 @@ public sealed class LegAdmissionTests
                     narrow.Dispose();
                     break;
             }
+
+            AdmissionKit.Dated(record);
         }).AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleLeast: 0, settleMost: 0), []) with { Told = stages.Add },
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0), []) with { Told = stages.Add },
             TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(2 * AdmissionSettings.DefaultPollSeconds, admitted.Fact.WaitedSeconds);
+        Assert.Equal(2, admitted.Fact.WaitedSeconds);
 
         // The queue's telling says who stands ahead, each tenant once, and says so again as the line ahead shortens.
         Assert.Equal(
@@ -243,7 +266,7 @@ public sealed class LegAdmissionTests
                 AdmissionKit.WriteClaims(record);
             }
         }).AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30), [], room: AdmissionKit.Room(10)) with { Told = stages.Add },
+            AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, pollSeconds: 30), [], room: AdmissionKit.Room(10)) with { Told = stages.Add },
             TestContext.Current.CancellationToken);
         using (admitted)
         {
@@ -461,7 +484,7 @@ public sealed class LegAdmissionTests
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 2, settleLeast: 0, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), said),
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 2, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), said),
             TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted, admitted.Refusal);
@@ -556,7 +579,7 @@ public sealed class LegAdmissionTests
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleLeast: 0, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), []) with
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), []) with
             {
                 DropPageCache = _ =>
                 {
@@ -595,7 +618,7 @@ public sealed class LegAdmissionTests
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleLeast: 0, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), said),
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), said),
             TestContext.Current.CancellationToken);
 
         Assert.False(admitted.Fact.Admitted);
@@ -619,18 +642,21 @@ public sealed class LegAdmissionTests
         var record = temp.Combine("admission.json");
         var clock = new ManualClock();
         var said = new List<string>();
-        var pauses = new List<TimeSpan>();
+        var looked = new List<TimeSpan>();
+        var slots = new MachineDispatchQueue(harness.FileSystem, harness.Output, harness.Identity, record, () =>
+        {
+            looked.Add(clock.Moved);
+            return null;
+        });
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "theirs"));
 
         var admission = new LegAdmission(
-            AdmissionKit.Slots(harness, record),
+            slots,
             new ScriptedGauge(30),
             clock,
             (delay, _) =>
             {
-                pauses.Add(delay);
-
                 if (delay <= TimeSpan.Zero)
                 {
                     throw new InvalidOperationException($"a pause of {delay} between looks, after {clock.Moved}");
@@ -650,16 +676,17 @@ public sealed class LegAdmissionTests
                 }
 
                 return Task.CompletedTask;
-            },
-            (least, _) => least);
+            });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleLeast: 0, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), said),
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0, pollSeconds: 60, maxWaitMinutes: 60), said),
             TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted, admitted.Refusal);
         Assert.Equal(75 * 60, admitted.Fact.WaitedSeconds);
-        Assert.All(pauses.Skip(60), pause => Assert.Equal(TimeSpan.FromMinutes(1), pause));
+
+        // One look a minute, and one more within the second of a change of the record.
+        Assert.InRange(looked.Count(at => at >= TimeSpan.FromMinutes(60)), 16, 18);
     }
 
     /// <summary>
@@ -701,7 +728,7 @@ public sealed class LegAdmissionTests
             "room, the memory unread" => new ScriptedGauge([null]),
             _ => new ScriptedGauge(30),
         };
-        var rule = AdmissionKit.Rule(heavyLegs: waitingFor == "a slot" ? 1 : 2, settleLeast: 0, settleMost: 0, pollSeconds: 3600, maxWaitMinutes: 22);
+        var rule = AdmissionKit.Rule(heavyLegs: waitingFor == "a slot" ? 1 : 2, settleMost: 0, pollSeconds: 3600, maxWaitMinutes: 22);
         var request = AdmissionKit.Request(rule, [], room: forRoom ? AdmissionKit.Room(10) : null) with { Progress = line => said.Add((clock.Moved, line)) };
 
         using var refused = await AdmissionKit.Admission(harness, record, gauge, clock, fileSystem: room).AdmitAsync(request, TestContext.Current.CancellationToken);
@@ -756,23 +783,29 @@ public sealed class LegAdmissionTests
         var clock = new ManualClock();
         var said = new List<TimeSpan>();
         var looked = new List<TimeSpan>();
+        var slots = new MachineDispatchQueue(harness.FileSystem, harness.Output, harness.Identity, record, () =>
+        {
+            looked.Add(clock.Moved);
+            return null;
+        });
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first"));
 
         var rule = AdmissionKit.Rule(heavyLegs: 1, pollSeconds: 240, maxWaitMinutes: 12);
         var request = AdmissionKit.Request(rule, []) with { Progress = _ => said.Add(clock.Moved) };
 
-        using var refused = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), clock, onWait: () => looked.Add(clock.Moved))
+        using var refused = await AdmissionKit.Admission(slots, new ScriptedGauge(30), clock)
             .AdmitAsync(request, TestContext.Current.CancellationToken);
 
         Assert.False(refused.Fact.Admitted);
-        Assert.Equal([.. new[] { 4, 5, 9, 10, 12 }.Select(minute => TimeSpan.FromMinutes(minute))], looked);
+        Assert.Equal([.. new[] { 0, 4, 5, 9, 10, 12 }.Select(minute => TimeSpan.FromMinutes(minute))], looked);
         Assert.Equal([.. new[] { 0, 5, 10 }.Select(minute => TimeSpan.FromMinutes(minute))], said);
     }
 
     /// <summary>
-    /// A settle longer than five minutes is waited whole - the memory is read again only once all of it has passed - and
-    /// in pieces of at most five, the leg saying between them that it still waits to look, and how long it has waited.
+    /// A settle longer than five minutes is waited whole - the memory is read again only once all of it has passed - the leg
+    /// saying every five that it still waits for the start it stands behind, how long it has waited, and how much more. The
+    /// neighbour's start is kept nowhere, as a build before this one leaves it: it is waited for from when it is first seen.
     /// </summary>
     [Fact]
     public async Task ASettleLongerThanFiveMinutes_IsWaitedWhole_SayingSoEveryFiveMinutes()
@@ -786,7 +819,8 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "neighbour"));
 
-        var rule = AdmissionKit.Rule(settleLeast: 720, settleMost: 720, pollSeconds: 3600, maxWaitMinutes: 120);
+        var neighbour = $"{AdmissionKit.Holder(harness, "neighbour").Describe()}, admitted by a dssharness that does not say when it started";
+        var rule = AdmissionKit.Rule(settleMost: 720, pollSeconds: 3600, maxWaitMinutes: 120);
         var request = AdmissionKit.Request(rule, []) with { Progress = line => said.Add((clock.Moved, line)) };
 
         using var admitted = await AdmissionKit.Admission(harness, record, gauge, clock).AdmitAsync(request, TestContext.Current.CancellationToken);
@@ -795,18 +829,18 @@ public sealed class LegAdmissionTests
         Assert.Equal(2, gauge.Reads);
         Assert.Equal(
             [
-                (TimeSpan.Zero, "memory 60.0% in use (60 of 100 by the test); another leg holds a slot, so it looks again in 12m00s"),
-                (TimeSpan.FromMinutes(5), "another leg holds a slot, so it still looks again in 7m00s, after 5m00s of the 2h00m it may wait"),
-                (TimeSpan.FromMinutes(10), "another leg holds a slot, so it still looks again in 2m00s, after 10m00s of the 2h00m it may wait"),
+                (TimeSpan.Zero, $"memory 60.0% in use (60 of 100 by the test); waits for what was let start before it to show in the memory: {neighbour}, 12m00s more at most"),
+                (TimeSpan.FromMinutes(5), $"still waits for what was let start before it to show in the memory, after 5m00s of the 2h00m it may wait: {neighbour}, 7m00s more at most"),
+                (TimeSpan.FromMinutes(10), $"still waits for what was let start before it to show in the memory, after 10m00s of the 2h00m it may wait: {neighbour}, 2m00s more at most"),
                 (TimeSpan.FromMinutes(12), "admitted after 12m00s, memory 70.0% in use (70 of 100 by the test)"),
             ],
             said);
     }
 
     /// <summary>
-    /// Where another leg holds a slot, a reading below the limit is read again after a settle, and the leg starts only
-    /// if it still is: two legs taking their slots together would otherwise both start on one reading. One whose
-    /// reading rose during the settle goes on waiting.
+    /// Where a leg was let start before it, a reading below the limit is read again after a settle, and the leg starts only
+    /// if it still is: two legs taking their slots together would otherwise both start on one reading. One whose reading
+    /// rose during the settle goes on waiting, and starts on the first below it: what the neighbour took shows by then.
     /// </summary>
     [Fact]
     public async Task WhereAnotherLegHoldsASlot_ALegStartsOnlyIfTheMemoryIsStillBelowAfterASettle()
@@ -819,20 +853,697 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "neighbour"));
 
-        // Below, then above once the neighbour's build has grown, then below twice.
-        var gauge = new ScriptedGauge(60, 79, 70, 71);
+        // Below, then above once the neighbour's build has grown, then below.
+        var gauge = new ScriptedGauge(60, 79, 70);
 
-        using var admitted = await AdmissionKit.Admission(harness, record, gauge, clock, settle: TimeSpan.FromSeconds(20))
-            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(pollSeconds: 30), said), TestContext.Current.CancellationToken);
+        using var admitted = await AdmissionKit.Admission(harness, record, gauge, clock)
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(settleMost: 20, pollSeconds: 30), said), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(71, admitted.Fact.MemoryPercent);
-        Assert.Equal(4, gauge.Reads);
+        Assert.Equal(70, admitted.Fact.MemoryPercent);
+        Assert.Equal(3, gauge.Reads);
 
-        // Settled twice, and polled once between: the first settle's second reading was above the limit.
-        Assert.Equal(TimeSpan.FromSeconds(20 + 30 + 20), clock.Moved);
-        Assert.Equal(2, said.Count(line => line.Contains("another leg holds a slot, so it looks again in 20s", StringComparison.Ordinal)));
+        // Settled once, and polled once: the neighbour had run longer than a settle by then.
+        Assert.Equal(TimeSpan.FromSeconds(20 + 30), clock.Moved);
+        Assert.Single(said, line => line.Contains("waits for what was let start before it to show in the memory", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// Two legs that ask together never both start on one reading, and neither waits for one that has not started: the first
+    /// is let start at once, and the second, which holds its slot too, waits for that start alone - and starts as that leg
+    /// ends, never once a settle has passed. Red where a slot held is waited for as a start is.
+    /// </summary>
+    [Fact]
+    public async Task OfTwoLegsAskingTogether_OneStartsAtOnce_AndTheOtherAsItEnds()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var said = new List<string>();
+        var first = await AdmissionKit.Admission(Starts(harness, record, clock), new ScriptedGauge(60), clock)
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), [], "first"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, first.Fact.WaitedSeconds);
+
+        using var second = await AdmissionKit.Admission(Starts(harness, record, clock), new ScriptedGauge(60), clock, onWait: () =>
+            {
+                if (clock.Moved == TimeSpan.FromSeconds(6))
+                {
+                    first.Dispose();
+                }
+            })
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), said, "second"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(6, second.Fact.WaitedSeconds);
+        Assert.EndsWith(", let start, 1m30s more at most", said[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A leg waits for no leg that only holds a slot - it waits itself, for the memory or for room, and took nothing - and,
+    /// where a leg came to stand before it and has not started, for that one's start alone, which it then waits to see: of
+    /// one that came to stand after it, whatever it starts, it waits for nothing.
+    /// </summary>
+    [Fact]
+    public async Task ALeg_WaitsForTheStartsItStandsBehind_NeverForASlotHeldNorForALaterStart()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var slots = Starts(harness, record, clock);
+        using var idle = Place("idle");
+        using var before = Place("before");
+        using var after = Place("after");
+        var said = new List<string>();
+
+        Assert.Empty(slots.StandToStart(before, slots.Look(before).Holders));
+
+        using var mine = await AdmissionKit.Admission(slots, new ScriptedGauge(60), clock, onWait: () =>
+            {
+                switch (clock.Moved.TotalSeconds)
+                {
+                    case 1:
+                        // It stands behind this leg, which is about to start: so does its start.
+                        Assert.Equal(["before", "mine"], slots.StandToStart(after, slots.Look(after).Holders).Select(start => start.Holder.Leg).Order(StringComparer.Ordinal));
+
+                        // Whatever the look it holds found: one that came to hold its slot since stands before it all the same.
+                        Assert.Equal(["before", "mine"], slots.StandToStart(after, []).Select(start => start.Holder.Leg).Order(StringComparer.Ordinal));
+                        slots.Start(after);
+                        break;
+                    case 3:
+                        slots.Start(before);
+                        break;
+                    default:
+                        break;
+                }
+            })
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 4, settleMost: 10), said), TestContext.Current.CancellationToken);
+
+        Assert.Equal(13, mine.Fact.WaitedSeconds);
+        Assert.Collection(
+            said,
+            line => Assert.EndsWith($": {before.Entry.Describe()}, about to start", line, StringComparison.Ordinal),
+            line => Assert.EndsWith($": {before.Entry.Describe()}, let start, 10s more at most", line, StringComparison.Ordinal),
+            line => Assert.StartsWith("admitted after 13s", line, StringComparison.Ordinal));
+
+        SlotPlace Place(string leg)
+        {
+            var place = slots.Ask($"run-{leg}", "build", leg, "local", $"/src/{leg}", null, 4, repository: $"/src/{leg}");
+            Assert.True(slots.Look(place).Holding);
+            return place;
+        }
+    }
+
+    /// <summary>
+    /// A start dated ahead of this process's time of day - which a machine steps back - is waited for a settle from when it
+    /// is first seen, never for as long as the clock was stepped; one longer ago than a settle, for nothing.
+    /// </summary>
+    /// <param name="ago">How many seconds ago the start is dated.</param>
+    /// <param name="waited">How many it is waited for.</param>
+    [Theory]
+    [InlineData(-3600, 90)]
+    [InlineData(0, 90)]
+    [InlineData(60, 30)]
+    [InlineData(90, 0)]
+    [InlineData(3600, 0)]
+    public async Task AStart_IsWaitedForWhatIsLeftOfItsSettle_WhateverTheTimeOfDayWasSetTo(int ago, int waited)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var earlier = new ManualClock(clock.GetUtcNow() - TimeSpan.FromSeconds(ago));
+
+        using var first = await AdmissionKit.Admission(Starts(harness, record, earlier), new ScriptedGauge(60), earlier)
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), [], "first"), TestContext.Current.CancellationToken);
+        using var second = await AdmissionKit.Admission(Starts(harness, record, clock), new ScriptedGauge(60), clock)
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), [], "second"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(waited, second.Fact.WaitedSeconds);
+    }
+
+    /// <summary>
+    /// A leg in line sees a slot given back within a second, however long its machine's poll is. Red where it looks only once
+    /// the poll has passed (LegAdmission's PauseInLineAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASlotGivenBack_IsTakenWithinASecond_WhateverThePoll()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first", slots: 1));
+
+        using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(10), clock, onWait: () =>
+            {
+                if (clock.Moved == TimeSpan.FromSeconds(4))
+                {
+                    AdmissionKit.Write(record, [.. AdmissionKit.Read(record).Skip(1)]);
+                    File.SetLastWriteTimeUtc(record, DateTime.UtcNow.AddSeconds(5));
+                }
+            })
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, pollSeconds: 3600), []), TestContext.Current.CancellationToken);
+
+        Assert.True(admitted.Fact.Admitted);
+        Assert.Equal(4, admitted.Fact.WaitedSeconds);
+    }
+
+    /// <summary>
+    /// What is kept of the legs' starts is a file of its own: the slots' record holds what a build before this one reads,
+    /// and nothing more, and one that cannot be read refuses the leg, naming it.
+    /// </summary>
+    [Fact]
+    public async Task WhatIsKeptOfTheStarts_IsAFileOfItsOwn_WhichRefusesALegWhereItCannotBeRead()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var admission = AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock());
+
+        using (await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), []), TestContext.Current.CancellationToken))
+        {
+            Assert.DoesNotContain("started", await File.ReadAllTextAsync(record, TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("\"startedUtc\"", await File.ReadAllTextAsync(MachineDispatchQueue.StartsPathFor(record), TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        }
+
+        await File.WriteAllTextAsync(MachineDispatchQueue.StartsPathFor(record), "{", TestContext.Current.CancellationToken);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), []), TestContext.Current.CancellationToken));
+
+        Assert.Contains(MachineDispatchQueue.StartsPathFor(record), refused.Message, StringComparison.Ordinal);
+        Assert.Empty(AdmissionKit.Read(record));
+    }
+
+    /// <summary>
+    /// A leg whose runs before say what it takes is waited for by that, never by a settle: the next starts at once where the
+    /// reading, what the legs let start are still to take and its own peak come below the limit, its line saying what it
+    /// takes - and where they do not it waits, for that leg to take its memory and the reading to show it, or to end.
+    /// </summary>
+    /// <param name="takes">What the leg takes by its runs before, in GiB of a machine that gives 100.</param>
+    /// <param name="waits">Whether it waits.</param>
+    [Theory]
+    [InlineData(10, false)]
+    [InlineData(20, true)]
+    public async Task ALegWithRunsKept_StartsByWhatItAndTheLegsLetStartTake_NeverByASettle(int takes, bool waits)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var slots = Starts(harness, record, clock);
+        var said = new List<string>();
+        var request = AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 4, maxMemoryPercent: 76), said);
+
+        using var before = slots.Ask("run-before", "build", "before", "local", "/src/before", null, 4, repository: "/src/before");
+        Assert.True(slots.Look(before).Holding);
+        slots.Start(before, 30 * AdmissionKit.Gibibyte);
+
+        using (var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 4, repository: request.Repository))
+        {
+            slots.KeepPeak(kept, takes * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        var took = false;
+
+        // It takes its memory as the reading is made, which does not show it yet: its claim holds for that reading still.
+        var gauge = new ScriptedGauge(35, 55)
+        {
+            Whole = 100 * AdmissionKit.Gibibyte,
+            OnRead = () =>
+            {
+                if (waits && !took)
+                {
+                    slots.Took(before, 30 * AdmissionKit.Gibibyte);
+                    took = true;
+                }
+            },
+        };
+
+        using var mine = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(waits ? AdmissionSettings.DefaultPollSeconds : 0, mine.Fact.WaitedSeconds);
+        Assert.EndsWith($", and it takes ~{DiskSpace.Size(takes * AdmissionKit.Gibibyte)} by its runs before", mine.Fact.Memory, StringComparison.Ordinal);
+        Assert.Equal(waits, said.Exists(line => line.Contains($"~{DiskSpace.Size(30 * AdmissionKit.Gibibyte)} still to be taken by {before.Entry.Describe()}", StringComparison.Ordinal)));
+        Assert.DoesNotContain(said, line => line.Contains("to show in the memory", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A leg whose own peak does not fit beside the legs that run waits until they end, and alone starts whatever it took
+    /// before: waiting then would free nothing.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhosePeakFitsBesideNoOther_StartsAsTheyEnd()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var request = AdmissionKit.Request(AdmissionKit.Rule(maxMemoryPercent: 76), []);
+        var before = slots.Ask("run-before", "build", "before", "local", "/src/before", null, 2, repository: "/src/before");
+
+        Assert.True(slots.Look(before).Holding);
+        slots.Start(before, AdmissionKit.Gibibyte);
+
+        using (var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 2, repository: request.Repository))
+        {
+            slots.KeepPeak(kept, 90 * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        using var mine = await AdmissionKit.Admission(slots, new ScriptedGauge(20) { Whole = 100 * AdmissionKit.Gibibyte }, clock, onWait: () =>
+            {
+                if (clock.Moved == TimeSpan.FromSeconds(4))
+                {
+                    before.Dispose();
+                }
+            })
+            .AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.InRange(mine.Fact.WaitedSeconds, 4, AdmissionSettings.DefaultPollSeconds);
+    }
+
+    /// <summary>
+    /// A leg held back for the memory it takes itself keeps its number while it waits: a leg that comes later, however small,
+    /// waits behind it, and so does a unit asking not to settle, each to the end of its own wait - or a stream of small ones
+    /// would pass it for ever. One of a command that runs within a leg let start before does not, for that leg would wait for it.
+    /// </summary>
+    /// <param name="settles">Whether the later leg asks to settle.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegHeldBackForItsOwnMemory_IsPassedByNoneThatComesLater_ButOneItWaitsFor(bool settles)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(20) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 9, maxMemoryPercent: 76);
+        var said = new List<string>();
+        var request = AdmissionKit.Request(rule, said, "large");
+        var before = slots.Ask("run-before", "build", "before", "local", "/src/before", null, 9, repository: "/src/before");
+
+        Assert.True(slots.Look(before).Holding);
+        slots.Start(before, AdmissionKit.Gibibyte);
+
+        using (var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 9, repository: request.Repository))
+        {
+            slots.KeepPeak(kept, 60 * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        Admission? passed = null;
+        Admission? inner = null;
+        Task? asked = null;
+
+        using var large = await AdmissionKit.Admission(slots, gauge, clock, onWait: () =>
+            {
+                asked ??= AskLaterAsync();
+            })
+            .AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(asked);
+        await asked;
+        Assert.NotNull(passed);
+        Assert.NotNull(inner);
+        Assert.False(passed.Fact.Admitted);
+        Assert.Contains("run run-large, ", passed.Refusal, StringComparison.Ordinal);
+        Assert.EndsWith(", which waits for the memory it takes itself", passed.Refusal, StringComparison.Ordinal);
+        Assert.True(inner.Fact.Admitted, inner.Refusal);
+        Assert.Equal(0, inner.Fact.WaitedSeconds);
+        Assert.True(large.Fact.Admitted, large.Refusal);
+        Assert.Contains(said, line => line.StartsWith("holds a heavy-leg slot, and waits for the memory", StringComparison.Ordinal));
+
+        // While the large one waits, a small one and one within the leg it waits for ask; then that one and its own end.
+        async Task AskLaterAsync()
+        {
+            var small = AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 9, maxMemoryPercent: 76, maxWaitMinutes: 2), [], "small") with { Settle = settles };
+
+            passed = await AdmissionKit.Admission(slots, gauge, new ManualClock()).AdmitAsync(small, TestContext.Current.CancellationToken);
+            inner = await AdmissionKit.Admission(slots, gauge, new ManualClock(), within: HeavyLegTold.Of(slots.Location, before.Entry))
+                .AdmitAsync(AdmissionKit.Request(rule, [], "within") with { Settle = settles }, TestContext.Current.CancellationToken);
+            inner.Dispose();
+            before.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A command of this tool that a heavy leg's work starts never waits for that leg, which waits for it: one of its legs at a
+    /// time runs under that leg's slot, the next as it ends, though the machine takes one heavy leg at once, and neither the
+    /// leg's start nor what it is still to take of the memory holds them back. A leg of any other command waits for the slot
+    /// till the leg gives it back.
+    /// </summary>
+    [Fact]
+    public async Task ACommandWithinALeg_RunsItsLegsUnderThatLegsSlot_OneAtATime_AndWaitsForNothingOfIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(20) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 1, maxMemoryPercent: 76, maxWaitMinutes: 5);
+        var token = TestContext.Current.CancellationToken;
+        var asked = AdmissionKit.Request(rule, [], "outer");
+
+        using (var kept = slots.Ask("run-kept", asked.Command, asked.Leg, "local", asked.Tree, asked.Variant, 1, repository: asked.Repository))
+        {
+            slots.KeepPeak(kept, 70 * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        var outer = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(asked, token);
+        string told;
+
+        using (outer.Tells())
+        {
+            Assert.Equal(LegAdmission.HeavyLegVariable, ChildrenTold.Current?.Key);
+            told = ChildrenTold.Current!.Value.Value;
+        }
+
+        Assert.Null(ChildrenTold.Current);
+
+        var first = await AdmissionKit.Admission(slots, gauge, clock, within: told).AdmitAsync(AdmissionKit.Request(rule, [], "first"), token);
+
+        Assert.True(first.Fact.Admitted, first.Refusal);
+        Assert.Equal(0, first.Fact.WaitedSeconds);
+        Assert.Equal([("outer", true), ("first", true)], slots.Line().Select(standing => (standing.Entry.Leg, standing.HoldsSlot)));
+
+        var from = clock.Moved;
+
+        using var second = await AdmissionKit.Admission(slots, gauge, clock, within: told, onWait: () =>
+            {
+                if (clock.Moved - from == TimeSpan.FromSeconds(4))
+                {
+                    first.Dispose();
+                }
+            })
+            .AdmitAsync(AdmissionKit.Request(rule, [], "second"), token);
+
+        Assert.True(second.Fact.Admitted, second.Refusal);
+        Assert.InRange(second.Fact.WaitedSeconds, 4, AdmissionSettings.DefaultPollSeconds);
+
+        using var other = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(AdmissionKit.Request(rule, [], "other"), token);
+
+        Assert.False(other.Fact.Admitted);
+
+        outer.Dispose();
+    }
+
+    /// <summary>
+    /// The variable is text from outside: one that holds what this tool did not write - no JSON, JSON of another shape, a member
+    /// left out, a string that is no text, a nesting deeper than the framework reads - is no leg and ends nothing. The leg
+    /// waits as any other, and says so once as it asks, never the value.
+    /// </summary>
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{\"Record\":7}")]
+    [InlineData("{\"ProcessId\":7,\"RunId\":\"r\",\"Leg\":\"l\"}")]
+    [InlineData("{\"Record\":\"\\ud800\",\"ProcessId\":7,\"RunId\":\"r\",\"Leg\":\"l\"}")]
+    [InlineData("deep")]
+    public async Task AVariableThisToolDidNotWrite_IsNoLeg_AndTheLegSaysSoOnce(string told)
+    {
+        using var temp = new TempDirectory();
+        var slots = AdmissionKit.Slots(new HarnessFactory(), temp.Combine("admission.json"));
+        var value = told == "deep" ? new string('[', 200) + new string(']', 200) : told;
+        var rule = AdmissionKit.Rule(heavyLegs: 1, maxWaitMinutes: 1);
+        var token = TestContext.Current.CancellationToken;
+        List<string> said = [];
+
+        using var holder = await AdmissionKit.Admission(slots, new ScriptedGauge(20), new ManualClock()).AdmitAsync(AdmissionKit.Request(rule, [], "holder"), token);
+        using var asked = await AdmissionKit.Admission(slots, new ScriptedGauge(20), new ManualClock(), within: value).AdmitAsync(AdmissionKit.Request(rule, said, "asked"), token);
+
+        Assert.True(holder.Fact.Admitted, holder.Refusal);
+        Assert.False(asked.Fact.Admitted);
+        Assert.Single(said, line => line.Contains($"runs within no leg: what {LegAdmission.HeavyLegVariable} holds is nothing this tool wrote", StringComparison.Ordinal));
+        Assert.DoesNotContain(said, line => line.Contains(value, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Two legs that each run this tool never have their inner legs wait for each other's outer one, which waits for its own:
+    /// an inner leg starts whatever the memory in use, what the other outer leg is still to take and what it takes itself, and
+    /// whatever room is claimed. The room it needs is claimed all the same.
+    /// </summary>
+    [Fact]
+    public async Task TheLegsWithinTwoLegs_NeverWaitForEachOthersOuterOne()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var room = new ScriptedRoom(harness.FileSystem, 50 * AdmissionKit.Gibibyte);
+        var slots = new MachineDispatchQueue(room, harness.Output, harness.Identity, record, clock: clock);
+        var gauge = new ScriptedGauge(99) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 2, maxMemoryPercent: 76);
+        var token = TestContext.Current.CancellationToken;
+        using var one = Outer("one");
+        using var two = Outer("two");
+        using var withinOne = await WithinAsync(one, "within-one");
+        using var withinTwo = await WithinAsync(two, "within-two");
+
+        Assert.Equal((true, 0), (withinOne.Fact.Admitted, withinOne.Fact.WaitedSeconds));
+        Assert.Equal((true, 0), (withinTwo.Fact.Admitted, withinTwo.Fact.WaitedSeconds));
+        Assert.Equal(TimeSpan.Zero, clock.Moved);
+        Assert.Equal(["one", "two", "within-one", "within-two"], AdmissionKit.ReadClaims(record).Select(claim => claim.Holder.Leg));
+
+        // Each outer leg's place, let start with what it takes known and its room claimed.
+        SlotPlace Outer(string leg)
+        {
+            var place = slots.Ask($"run-{leg}", "run", leg, "local", $"/src/{leg}", null, 2, repository: $"/src/{leg}");
+
+            Assert.True(slots.Look(place).Holding);
+            slots.Start(place, 30 * AdmissionKit.Gibibyte);
+            Assert.True(slots.Claim(place, AdmissionKit.Room(40, leg), takeUnread: true, whatever: true).Fits);
+            return place;
+        }
+
+        async Task<Admission> WithinAsync(SlotPlace outer, string leg)
+        {
+            var request = AdmissionKit.Request(rule, [], leg, AdmissionKit.Room(40, leg));
+
+            using (var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 2, repository: request.Repository))
+            {
+                slots.KeepPeak(kept, 50 * AdmissionKit.Gibibyte, whole: true, expected: null);
+            }
+
+            return await AdmissionKit.Admission(slots, gauge, clock, within: HeavyLegTold.Of(slots.Location, outer.Entry)).AdmitAsync(request, token);
+        }
+    }
+
+    /// <summary>
+    /// A leg within another waits for no start: not for a small leg that stands behind a large one held back until the outer
+    /// leg ends, which each would else wait for in turn, the outer leg for this one.
+    /// </summary>
+    [Fact]
+    public async Task ALegWithinAnother_NeverWaitsForALegThatStandsBehindOneHeldBackForTheOuter()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        using var outer = Place("outer");
+        using var large = Place("large");
+        using var small = Place("small");
+
+        slots.Start(outer);
+        Assert.Equal(["outer"], slots.StandToStart(large, []).Select(start => start.Holder.Leg));
+        slots.HoldBack(large);
+        Assert.Equal(["outer", "large"], slots.StandToStart(small, []).Select(start => start.Holder.Leg));
+
+        using var within = await AdmissionKit.Admission(slots, new ScriptedGauge(20) { Whole = 100 * AdmissionKit.Gibibyte }, clock, within: HeavyLegTold.Of(slots.Location, outer.Entry))
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 3), [], "within"), TestContext.Current.CancellationToken);
+
+        Assert.True(within.Fact.Admitted, within.Refusal);
+        Assert.Equal(0, within.Fact.WaitedSeconds);
+
+        SlotPlace Place(string leg)
+        {
+            var place = slots.Ask($"run-{leg}", "build", leg, "local", $"/src/{leg}", null, 3, repository: $"/src/{leg}");
+
+            Assert.True(slots.Look(place).Holding);
+            return place;
+        }
+    }
+
+    /// <summary>
+    /// The legs within another take that leg's slot in turn and none of the machine's, though one is free, for as long as that
+    /// leg stands: once it has gone, one that waits is a leg like any other.
+    /// </summary>
+    [Fact]
+    public void ALegWithinAnother_TakesThatLegsSlotAlone_WhileThatLegStands()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var slots = Starts(harness, temp.Combine("admission.json"), new ManualClock());
+        var outer = Place("outer", null);
+
+        Assert.True(slots.Look(outer).Holding);
+
+        using var first = Place("first", outer);
+        using var second = Place("second", outer);
+
+        Assert.True(slots.Look(first).Holding);
+
+        var waits = slots.Look(second);
+
+        Assert.Equal((false, outer.Entry), (waits.Holding, waits.Lender));
+        Assert.Equal([first.Entry], waits.InLineAhead);
+        Assert.Equal([("outer", true), ("first", true), ("second", false)], slots.Line().Select(standing => (standing.Entry.Leg, standing.HoldsSlot)));
+
+        outer.Dispose();
+
+        var alone = slots.Look(second);
+
+        Assert.Equal((true, null), (alone.Holding, alone.Lender));
+
+        SlotPlace Place(string leg, SlotPlace? within)
+            => slots.Ask(
+                $"run-{leg}", "build", leg, "local", $"/src/{leg}", null, 9, repository: $"/src/{leg}",
+                under: within is null ? null : HeavyLegTold.Read(HeavyLegTold.Of(slots.Location, within.Entry)));
+    }
+
+    /// <summary>
+    /// What a leg takes that runs within another is in what that one takes, all it starts counted: a third leg is held to it
+    /// once, never twice, where the outer leg's is known, and to the inner one's where it is not.
+    /// </summary>
+    /// <param name="known">Whether what the outer leg takes is known.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhatALegWithinAnotherTakes_IsCountedOnce(bool known)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var slots = Starts(harness, temp.Combine("admission.json"), new ManualClock());
+        using var outer = Place("outer", null);
+        using var inner = Place("inner", outer);
+        using var third = Place("third", null);
+
+        slots.Start(outer, known ? 50 * AdmissionKit.Gibibyte : null);
+        slots.Start(inner, 40 * AdmissionKit.Gibibyte);
+
+        Assert.Equal(known ? ["outer"] : ["inner", "outer"], slots.LetStart(third).Select(start => start.Holder.Leg).Order(StringComparer.Ordinal));
+
+        SlotPlace Place(string leg, SlotPlace? within)
+            => slots.Ask(
+                $"run-{leg}", "build", leg, "local", $"/src/{leg}", null, 9, repository: $"/src/{leg}",
+                under: within is null ? null : HeavyLegTold.Read(HeavyLegTold.Of(slots.Location, within.Entry)));
+    }
+
+    /// <summary>A leg is weighed by its runs of the work it runs now alone: one of its runs of another says nothing of it.</summary>
+    /// <param name="work">What it ran before.</param>
+    /// <param name="weighed">Whether it is weighed by that.</param>
+    [Theory]
+    [InlineData("filtered", true)]
+    [InlineData("whole", false)]
+    public async Task ALeg_IsWeighedByItsRunsOfTheWorkItRuns(string work, bool weighed)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var request = AdmissionKit.Request(AdmissionKit.Rule(), []) with { Work = "filtered" };
+
+        using (var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 2, repository: request.Repository, work: work))
+        {
+            slots.KeepPeak(kept, AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        using var mine = await AdmissionKit.Admission(slots, new ScriptedGauge(20) { Whole = 100 * AdmissionKit.Gibibyte }, clock).AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(weighed, mine.Fact.Memory!.Contains("by its runs before", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A leg that asks its machine again, its slot given back while another run held what it builds in, goes on from what it
+    /// waited: its line says the whole, and the time it may wait is over the whole.
+    /// </summary>
+    [Fact]
+    public async Task ALegThatAsksAgain_GoesOnFromWhatItWaited()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var waited = new AdmissionWaited();
+        var request = AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, maxWaitMinutes: 1), []) with { Waited = waited };
+
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first", slots: 1));
+
+        using (await AdmissionKit.Admission(harness, record, new ScriptedGauge(10), clock, onWait: () =>
+            {
+                if (clock.Moved == TimeSpan.FromSeconds(40))
+                {
+                    AdmissionKit.Write(record, [.. AdmissionKit.Read(record).Skip(1)]);
+                    File.SetLastWriteTimeUtc(record, DateTime.UtcNow.AddSeconds(5));
+                }
+            }).AdmitAsync(request, TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(40, waited.Whole.TotalSeconds);
+        }
+
+        clock.Advance(TimeSpan.FromHours(1));
+
+        using (var again = await AdmissionKit.Admission(harness, record, new ScriptedGauge(10), clock).AdmitAsync(request, TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(40, again.Fact.WaitedSeconds);
+        }
+
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first", slots: 1));
+
+        var from = clock.Moved;
+        using var refused = await AdmissionKit.Admission(harness, record, new ScriptedGauge(10), clock).AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.False(refused.Fact.Admitted);
+        Assert.Equal(20, (clock.Moved - from).TotalSeconds);
+        Assert.Equal(60, refused.Fact.WaitedSeconds);
+    }
+
+    /// <summary>
+    /// What a leg takes is the most of its newest runs in its own tree, and of its repository's other trees only where it
+    /// never ran in its own; never another repository's, nor another variant's. A run that did not pass is kept only
+    /// where it took more, and never first.
+    /// </summary>
+    [Fact]
+    public void WhatALegTakes_IsTheMostOfItsRunsKept_InItsTreeFirst_AndNeverLessForARunThatFailed()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var peaks = new UnitPeaks(harness.FileSystem, harness.Output, temp.Combine("admission.peaks"));
+        var name = new PeakName("/src/one", "build", "gcc", "x86_64-gcc-debug");
+        var tree = temp.Path;
+        var other = temp.Combine("other");
+        var at = new DateTimeOffset(2026, 12, 22, 8, 0, 0, TimeSpan.Zero);
+
+        Directory.CreateDirectory(other);
+        peaks.Record(name, tree, 5, whole: false, at);
+        Assert.Null(peaks.Expected(name, tree));
+
+        peaks.Record(name, tree, 40, whole: true, at);
+        peaks.Record(name, tree, 20, whole: false, at.AddMinutes(1));
+        peaks.Record(name, other, 90, whole: true, at.AddMinutes(2));
+        Assert.Equal(40, peaks.Expected(name, tree));
+        Assert.Equal(90, peaks.Expected(name, temp.Combine("new")));
+        Assert.Null(peaks.Expected(name with { Repository = "/src/two" }, tree));
+        Assert.Null(peaks.Expected(name with { Variant = "x86_64-gcc-release" }, tree));
+        Assert.Null(peaks.Expected(name with { Work = "filtered" }, tree));
+
+        peaks.Record(name, tree, 60, whole: false, at.AddMinutes(3));
+        Assert.Equal(60, peaks.Expected(name, tree));
+
+        for (var run = 0; run < UnitPeaks.Kept; run++)
+        {
+            peaks.Record(name, tree, 30, whole: true, at.AddMinutes(4 + run));
+        }
+
+        Assert.Equal(30, peaks.Expected(name, tree));
+        Assert.Equal(90, peaks.Expected(name, other));
+    }
+
+    /// <summary>The slots kept at <paramref name="record"/>, whose starts are dated by <paramref name="clock"/>, the test's own.</summary>
+    private static MachineDispatchQueue Starts(HarnessFactory harness, string record, TimeProvider clock)
+        => new(harness.FileSystem, harness.Output, harness.Identity, record, clock: clock);
 
     /// <summary>
     /// A unit asking not to settle - an arm of a sweep its machine already took once - starts on its first reading below
@@ -852,14 +1563,14 @@ public sealed class LegAdmissionTests
 
         var gauge = new ScriptedGauge(79, 60);
 
-        using var admitted = await AdmissionKit.Admission(harness, record, gauge, clock, settle: TimeSpan.FromSeconds(20))
+        using var admitted = await AdmissionKit.Admission(harness, record, gauge, clock)
             .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 2, pollSeconds: 30), said) with { Settle = false }, TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
         Assert.Equal(60, admitted.Fact.MemoryPercent);
         Assert.Equal(2, gauge.Reads);
         Assert.Equal(TimeSpan.FromSeconds(30), clock.Moved);
-        Assert.DoesNotContain(said, line => line.Contains("looks again in", StringComparison.Ordinal));
+        Assert.DoesNotContain(said, line => line.Contains("was let start before it", StringComparison.Ordinal));
     }
 
     /// <summary>A leg whose memory never falls below the limit is not taken, naming the reading and the limit.</summary>
@@ -1053,6 +1764,77 @@ public sealed class LegAdmissionTests
     }
 
     /// <summary>
+    /// The room a leg claimed is given back, and how long it held its slot kept, whatever came of the slot: one that could not
+    /// be given back - its record's disk full - whose line saying so could not be told either. What was met is raised once
+    /// both are done (MachineDispatchQueue.Leave, EachPart.Done), and that the admission has ended is told all the same
+    /// (Admission.Dispose). Red where the line's failure leaves the room claimed by a leg that has ended, or that end untold.
+    /// </summary>
+    [Fact]
+    public async Task ASlotWhoseLineCannotBeTold_KeepsNoRoomClaimed()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var room = new ScriptedRoom(harness.FileSystem, 40 * AdmissionKit.Gibibyte);
+        var disk = new FullDiskFileSystem(room) { Only = record };
+        var unwritable = new IOException(FullDiskFileSystem.Why);
+        var output = new UntellableOutput(harness.Output, line => line.Contains("could not give its heavy-leg slot back", StringComparison.Ordinal), unwritable);
+        var slots = new MachineDispatchQueue(disk, output, harness.Identity, record);
+        var stages = new List<AdmissionTold>();
+        var admitted = await AdmissionKit.Admission(slots, new ScriptedGauge(30), new ManualClock())
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), [], room: AdmissionKit.Room(10)) with { Told = stages.Add }, TestContext.Current.CancellationToken);
+
+        Assert.Single(AdmissionKit.ReadClaims(record));
+
+        disk.Full = true;
+
+        Assert.Same(unwritable, Assert.Throws<IOException>(admitted.Dispose));
+        Assert.Single(output.Untold);
+        Assert.Equal("mine", Assert.Single(AdmissionKit.Read(record)).Leg);
+        Assert.Empty(AdmissionKit.ReadClaims(record));
+        Assert.Single(Directory.GetFiles(MachineDispatchQueue.DurationsPathFor(record)));
+        Assert.Equal(AdmissionStage.Ended, stages[^1].Stage);
+    }
+
+    /// <summary>
+    /// A wait for a slot that a stop ended is a stop still where giving its place back meets something - its record's disk full,
+    /// and the line saying so not told: what was met is said beside the stop, never in its place, and its caller is told all the
+    /// same that its admission has ended (LegAdmission.AdmitAsync, EachPart.Met). Red where the giving back's failure alone is
+    /// raised, the stop lost to it, or that end is left untold.
+    /// </summary>
+    [Fact]
+    public async Task AWaitAStopEnded_IsAStop_WithWhatGivingItsPlaceBackMetBesideIt()
+    {
+        using var temp = new TempDirectory();
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var disk = new FullDiskFileSystem(harness.FileSystem) { Only = record };
+        var unwritable = new IOException(FullDiskFileSystem.Why);
+        var output = new UntellableOutput(harness.Output, line => line.Contains("could not give its heavy-leg slot back", StringComparison.Ordinal), unwritable);
+        var slots = new MachineDispatchQueue(disk, output, harness.Identity, record);
+        var stages = new List<AdmissionTold>();
+
+        void StopAsItWaits()
+        {
+            disk.Full = true;
+            stopping.Cancel();
+            stopping.Token.ThrowIfCancellationRequested();
+        }
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(
+            () => AdmissionKit.Admission(slots, new ScriptedGauge(90), new ManualClock(), onWait: StopAsItWaits)
+                .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), []) with { Told = stages.Add }, stopping.Token));
+        var kept = KnownCauses.KeptBeside(raised);
+
+        Assert.True(KnownCauses.Stopped(raised));
+        Assert.NotNull(kept);
+        Assert.Same(unwritable, kept.Met);
+        Assert.Single(output.Untold);
+        Assert.Equal([new AdmissionTold(AdmissionStage.Memory), new AdmissionTold(AdmissionStage.Ended)], stages);
+    }
+
+    /// <summary>
     /// A count that fails once it has been read decides nothing: a leg waiting for the memory to fall is not let start the
     /// moment the count fails, but reads it again next time round, and starts once it reads below the limit.
     /// </summary>
@@ -1125,8 +1907,8 @@ public sealed class LegAdmissionTests
     }
 
     /// <summary>
-    /// A leg stopped while it settles stops at the piece of the settle it was waiting out, and gives its slot back: it
-    /// does not wait the rest of it first.
+    /// A leg stopped while it waits for another's start to show stops at its next look, and gives its slot back: it does not
+    /// wait the rest of it first.
     /// </summary>
     [Fact]
     public async Task ALegStoppedWhileItSettles_StopsThere_AndGivesItsSlotBack()
@@ -1139,8 +1921,8 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "neighbour"));
 
-        // A settle of twelve minutes, waited in pieces of five: stopped as the first of them has passed.
-        var rule = AdmissionKit.Rule(settleLeast: 720, settleMost: 720, pollSeconds: 3600, maxWaitMinutes: 120);
+        // A settle of twelve minutes, stopped as its first look has passed.
+        var rule = AdmissionKit.Rule(settleMost: 720, pollSeconds: 3600, maxWaitMinutes: 120);
         var admission = AdmissionKit.Admission(harness, record, new ScriptedGauge(60), clock, onWait: stop.Cancel);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
@@ -1148,7 +1930,7 @@ public sealed class LegAdmissionTests
             using var admitted = await admission.AdmitAsync(AdmissionKit.Request(rule, []), stop.Token);
         });
 
-        Assert.Equal(TimeSpan.FromMinutes(5), clock.Moved);
+        Assert.Equal(LegAdmission.LooksEvery, clock.Moved);
         Assert.Equal(["neighbour"], AdmissionKit.Read(record).Select(entry => entry.Leg));
     }
 
@@ -1261,7 +2043,7 @@ public sealed class LegAdmissionTests
         var record = temp.Combine("admission.json");
         var identity = new EndingProcesses(harness.Identity, 1001, 1002);
         var said = new List<string>();
-        var waits = 0;
+        var clock = new ManualClock();
 
         AdmissionKit.Write(
             record,
@@ -1271,13 +2053,25 @@ public sealed class LegAdmissionTests
         var admission = AdmissionKit.Admission(
             new MachineDispatchQueue(harness.FileSystem, harness.Output, identity, record),
             new ScriptedGauge(10),
-            new ManualClock(),
-            onWait: () => identity.End(++waits == 1 ? 1001 : 1002));
+            clock,
+
+            // A process that ends changes no record: each is seen gone as a poll passes.
+            onWait: () =>
+            {
+                identity.End(1001);
+
+                if (clock.Moved.TotalSeconds >= 2 * AdmissionSettings.DefaultPollSeconds)
+                {
+                    identity.End(1002);
+                }
+            });
 
         using var admitted = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1), said), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(2 * AdmissionSettings.DefaultPollSeconds, admitted.Fact.WaitedSeconds);
+
+        // Two polls, and the second it looks again in once it took the first out of the record itself.
+        Assert.InRange(admitted.Fact.WaitedSeconds, 2 * AdmissionSettings.DefaultPollSeconds, (2 * AdmissionSettings.DefaultPollSeconds) + 1);
         Assert.StartsWith("waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 2 leg(s) ahead; held by '/src/holding'", said[0], StringComparison.Ordinal);
         Assert.StartsWith("waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 1 leg(s) ahead; held by '/src/waiting'", said[1], StringComparison.Ordinal);
     }
@@ -1333,7 +2127,7 @@ public sealed class LegAdmissionTests
         var waits = 0;
 
         // The holder ends at the first wait, and the unit ahead of the leg at the second: the leg looks after each.
-        var admission = AdmissionKit.Admission(slots, new ScriptedGauge(10), clock, settle: TimeSpan.Zero, onWait: () =>
+        var admission = AdmissionKit.Admission(slots, new ScriptedGauge(10), clock, onWait: () =>
         {
             switch (++waits)
             {
@@ -1344,14 +2138,16 @@ public sealed class LegAdmissionTests
                     ahead.Dispose();
                     break;
             }
+
+            AdmissionKit.Dated(record);
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleLeast: 0, settleMost: 0), said),
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0), said),
             TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(2 * AdmissionSettings.DefaultPollSeconds, admitted.Fact.WaitedSeconds);
+        Assert.Equal(2, admitted.Fact.WaitedSeconds);
         Assert.StartsWith(
             $"waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 2 leg(s) ahead; held by {holding.Entry.Describe()}",
             said[0],
@@ -1373,7 +2169,7 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first", slots: 3), AdmissionKit.Holder(harness, "second", slots: 3));
 
-        using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock(), settle: TimeSpan.Zero)
+        using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock())
             .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 3), []), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
@@ -1394,9 +2190,8 @@ public sealed class LegAdmissionTests
             AdmissionKit.Slots(harness, record),
             new ScriptedGauge(10),
             TimeProvider.System,
-            (_, token) => Task.Delay(TimeSpan.FromMilliseconds(5), token),
-            (least, _) => least);
-        var rule = AdmissionKit.Rule(heavyLegs: 2, settleLeast: 0, settleMost: 0);
+            (_, token) => Task.Delay(TimeSpan.FromMilliseconds(5), token));
+        var rule = AdmissionKit.Rule(heavyLegs: 2, settleMost: 0);
         var running = 0;
         var most = 0;
 
@@ -1475,8 +2270,8 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "neighbour"));
 
-        using var refused = await AdmissionKit.Admission(harness, record, new ScriptedGauge(70, 80), new ManualClock(), settle: TimeSpan.FromSeconds(20))
-            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(maxWaitMinutes: 1), []), TestContext.Current.CancellationToken);
+        using var refused = await AdmissionKit.Admission(harness, record, new ScriptedGauge(70, 80), new ManualClock())
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(settleMost: 20, maxWaitMinutes: 1), []), TestContext.Current.CancellationToken);
 
         Assert.False(refused.Fact.Admitted);
         Assert.Equal(
@@ -1578,7 +2373,7 @@ public sealed class LegAdmissionTests
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30), said, room: AdmissionKit.Room(10)),
+            AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, pollSeconds: 30), said, room: AdmissionKit.Room(10)),
             TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
@@ -1609,7 +2404,7 @@ public sealed class LegAdmissionTests
 
         using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: room)
             .AdmitAsync(
-                AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)),
+                AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)),
                 TestContext.Current.CancellationToken);
 
         Assert.False(admitted.Fact.Admitted);
@@ -1660,6 +2455,41 @@ public sealed class LegAdmissionTests
     }
 
     /// <summary>
+    /// A leg placed where the room its build fills could not be measured is let start as one whose room cannot be read in
+    /// its wait is, its line saying why it could not be measured as it was placed - never a reason nobody gave - its need
+    /// claimed against every filesystem here; and a need names where its room is read again or why that could not be
+    /// measured, one of the two, never both, never neither - checked where it is made, and set nowhere else: neither has
+    /// a setter, so no copy made with another sets one past the check.
+    /// </summary>
+    [Fact]
+    public async Task ALegPlacedWhereItsRoomWasUnmeasured_IsLetStart_SayingWhyAsItWasPlaced()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var said = new List<string>();
+        var placed = new RoomNeed(35 * AdmissionKit.Gibibyte, "as the test says", null, ", where WSL keeps its disk", "wsl.exe did not say where the disk is");
+
+        using (var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock())
+            .AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), said, room: placed), TestContext.Current.CancellationToken))
+        {
+            Assert.True(admitted.Fact.Admitted);
+            Assert.Equal("its room is unread, so ~35 GiB is claimed against every filesystem here: wsl.exe did not say where the disk is", admitted.Fact.Room);
+            Assert.Null(Assert.Single(AdmissionKit.ReadClaims(record)).Filesystem);
+        }
+
+        Assert.Equal(
+            "A room need names where its room is read again as its leg is admitted, or why that could not be measured as the leg was placed - one of the two; this one names neither. (Parameter 'At')",
+            Assert.Throws<ArgumentException>(() => new RoomNeed(AdmissionKit.Gibibyte, "as the test says", null, string.Empty)).Message);
+        Assert.Equal(
+            "A room need names where its room is read again as its leg is admitted, or why that could not be measured as the leg was placed - one of the two; this one names both. (Parameter 'At')",
+            Assert.Throws<ArgumentException>(() => new RoomNeed(AdmissionKit.Gibibyte, "as the test says", "/src/mine/build", string.Empty, "the volume is gone")).Message);
+        Assert.Equal(
+            [(nameof(RoomNeed.At), false), (nameof(RoomNeed.Unmeasured), false)],
+            new[] { nameof(RoomNeed.At), nameof(RoomNeed.Unmeasured) }.Select(name => (name, typeof(RoomNeed).GetProperty(name)!.SetMethod is not null)));
+    }
+
+    /// <summary>
     /// A leg whose room cannot be read in its wait is let start, its line saying why, as a leg placed where its room was
     /// unmeasured is - its need claimed against every filesystem of the machine, since nothing says which one it fills, so
     /// a leg on any of them counts it - and a leg whose build needs nothing anyone said is never asked.
@@ -1686,7 +2516,7 @@ public sealed class LegAdmissionTests
             // A leg on another filesystem counts it, and does not fit beside it.
             using var beside = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: elsewhere)
                 .AdmitAsync(
-                    AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 1), said, "other", AdmissionKit.Room(10, "other")),
+                    AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, pollSeconds: 30, maxWaitMinutes: 1), said, "other", AdmissionKit.Room(10, "other")),
                     TestContext.Current.CancellationToken);
 
             Assert.False(beside.Fact.Admitted);
@@ -1723,7 +2553,7 @@ public sealed class LegAdmissionTests
 
         using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: room)
             .AdmitAsync(
-                AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)),
+                AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)),
                 TestContext.Current.CancellationToken);
 
         Assert.False(admitted.Fact.Admitted);
@@ -1749,25 +2579,28 @@ public sealed class LegAdmissionTests
         var room = new ScriptedRoom(harness.FileSystem, 40 * AdmissionKit.Gibibyte);
         var said = new List<string>();
         var clock = new ManualClock();
-        var waits = 0;
 
-        // Another leg holds a slot, so every reading below the limit is settled; and claims the room until the first poll.
-        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first"));
-        AdmissionKit.WriteClaims(record, new RoomClaim(AdmissionKit.Holder(harness, "first"), 35 * AdmissionKit.Gibibyte, "/data"));
+        // Another leg was let start before it, so its first reading is settled; and claims the room until the first poll, as
+        // which a third takes a slot.
+        var first = AdmissionKit.Holder(harness, "first", slots: 3);
 
-        var admission = AdmissionKit.Admission(harness, record, new ScriptedGauge(30), clock, settle: TimeSpan.FromSeconds(5), fileSystem: room, onWait: () =>
+        AdmissionKit.Write(record, first);
+        AdmissionKit.WriteClaims(record, new RoomClaim(first, 35 * AdmissionKit.Gibibyte, "/data"));
+
+        var admission = AdmissionKit.Admission(harness, record, new ScriptedGauge(30), clock, fileSystem: room, onWait: () =>
         {
-            if (++waits == 2)
+            if (clock.Moved == TimeSpan.FromSeconds(35))
             {
                 AdmissionKit.WriteClaims(record);
+                AdmissionKit.Write(record, [.. AdmissionKit.Read(record), AdmissionKit.Holder(harness, "third", slots: 3)]);
             }
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 2, settleLeast: 5, settleMost: 5, pollSeconds: 30), said, room: AdmissionKit.Room(10)),
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 3, settleMost: 5, pollSeconds: 30), said, room: AdmissionKit.Room(10)),
             TestContext.Current.CancellationToken);
 
-        // A settle, a poll for room, and a settle again: 40 seconds, where starting on the first settle would be 35.
+        // A settle, a poll for room, and the third's start waited for: 40 seconds, where starting on the first settle would be 35.
         Assert.True(admitted.Fact.Admitted);
         Assert.Equal(40, admitted.Fact.WaitedSeconds);
     }
@@ -1783,7 +2616,7 @@ public sealed class LegAdmissionTests
         var harness = new HarnessFactory();
         var record = temp.Combine("admission.json");
         var room = new ScriptedRoom(harness.FileSystem, 15 * AdmissionKit.Gibibyte);
-        var rule = AdmissionKit.Rule(heavyLegs: 2, settleLeast: 0, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 1);
+        var rule = AdmissionKit.Rule(heavyLegs: 2, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 1);
 
         var admissions = await Task.WhenAll(
             Task.Run(() => AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: room)
@@ -1848,6 +2681,35 @@ public sealed class LegAdmissionTests
     }
 
     /// <summary>
+    /// A place that ended the making of a leg's room part way refuses the run, once the leg has said what went by then. Red
+    /// where the place is raised alone, or passed over and the leg let start.
+    /// </summary>
+    [Fact]
+    public async Task APlaceThatEndedTheMakingOfRoom_IsRaised_OnceWhatWentIsSaid()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var room = new ScriptedRoom(harness.FileSystem, 4 * AdmissionKit.Gibibyte);
+        var said = new List<string>();
+        var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => AdmissionKit.Admission(harness, temp.Combine("admission.json"), new ScriptedGauge(30), new ManualClock(), fileSystem: room)
+            .AdmitAsync(
+                AdmissionKit.Request(AdmissionKit.Rule(maxWaitMinutes: 1), said, room: AdmissionKit.Room(10)) with
+                {
+                    MakeRoom = (_, _, _) =>
+                    {
+                        room.FreeBytes += 6 * AdmissionKit.Gibibyte;
+                        return Task.FromResult<MadeRoom?>(new MadeRoom(6 * AdmissionKit.Gibibyte, "removed ~6 GiB") { Untold = untold });
+                    },
+                },
+                TestContext.Current.CancellationToken));
+
+        Assert.Same(untold, raised);
+        Assert.Equal(["removed ~6 GiB"], said);
+    }
+
+    /// <summary>
     /// Room is made only for what the disk itself lacks of the leg's need, never for what the other admitted legs claim: a
     /// claim is a leg's whole need while the disk already shows gone what its build has written, and ends with its work,
     /// leaving that build behind. A leg short only of what another leg claims removes nothing and waits; one the disk lacks 2
@@ -1869,7 +2731,7 @@ public sealed class LegAdmissionTests
 
         using var refused = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: room)
             .AdmitAsync(
-                AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, maxWaitMinutes: 1), said, room: AdmissionKit.Room(10)) with
+                AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, maxWaitMinutes: 1), said, room: AdmissionKit.Room(10)) with
                 {
                     MakeRoom = (shortfall, _, _) =>
                     {
@@ -1903,7 +2765,7 @@ public sealed class LegAdmissionTests
 
         using var refused = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: room)
             .AdmitAsync(
-                AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, maxWaitMinutes: 1), said, room: AdmissionKit.Room(10)) with
+                AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, maxWaitMinutes: 1), said, room: AdmissionKit.Room(10)) with
                 {
                     MakeRoom = (_, _, _) =>
                     {
@@ -1933,7 +2795,7 @@ public sealed class LegAdmissionTests
 
         using var asked = await AdmissionKit.Admission(harness, temp.Combine("admission.json"), new ScriptedGauge(30), new ManualClock(), fileSystem: room)
             .AdmitAsync(
-                AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)) with
+                AdmissionKit.Request(AdmissionKit.Rule(settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)) with
                 {
                     MakeRoom = (_, _, _) => Task.FromResult<MadeRoom?>(new MadeRoom(6 * AdmissionKit.Gibibyte, "removed ~6 GiB")),
                 },
@@ -1956,6 +2818,8 @@ public sealed class LegAdmissionTests
         public int CurrentId => real.CurrentId;
 
         public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
 
         public string? Current => real.Current;
 

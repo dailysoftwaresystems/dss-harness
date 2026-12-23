@@ -2,6 +2,7 @@ using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 
 namespace DssHarness.Core.Build;
@@ -146,6 +147,28 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
+    /// Whether no project said anything of the run of <paramref name="phase"/>, nor was entered for it: <c>dotnet test</c>
+    /// ended before it came to run a test project of the leg's, so why it did is its own to say and none of what its tests
+    /// were given. False where what they said cannot be read, which <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?})"/> says.
+    /// </summary>
+    /// <param name="phase">The leg's test phase, its tests run whole.</param>
+    public bool NoneCameToRun(string phase)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(phase);
+
+        var record = Path.Combine(_directory, TestedBelow(_project, phase));
+
+        try
+        {
+            return Read(record).Count == 0 && Entered(record).Count == 0;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// What asked the test applications of the leg's tests for xUnit v3's own report where nothing read it before they started,
     /// of each record a process was started into with its applications side by side (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>):
     /// what each project said asks for it (<see cref="ReportsAsked"/>) - each as a message names it, and whether the targets
@@ -182,7 +205,7 @@ internal sealed partial class MSBuildWitness
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException)
         {
             return [];
         }
@@ -247,7 +270,7 @@ internal sealed partial class MSBuildWitness
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException)
         {
             return [];
         }
@@ -277,7 +300,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            if (!_fileSystem.DirectoryExists(Saved))
+            if (!_fileSystem.IsDirectoryOrUnlooked(Saved))
             {
                 return $"no build of '{_project}' that finished here says what it made, so nothing says what its tests are of; build the leg";
             }
@@ -300,7 +323,7 @@ internal sealed partial class MSBuildWitness
                 }),
             ];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException)
         {
             return Unread(ex);
         }
@@ -446,7 +469,7 @@ internal sealed partial class MSBuildWitness
 
         return unread.Count > 0
             ? $"what {Names.All([.. unread])} gives its tests could not be read through no link as it was when dotnet test "
-                + $"began{(undigested.Count == 0 ? string.Empty : $" ({string.Join("; ", undigested)})")}, so nothing says it leaves "
+                + $"began{(undigested.Count == 0 ? string.Empty : $" ({ReportText.Apart(undigested)})")}, so nothing says it leaves "
                 + "no test out; remove it there, or give it with the leg's args"
             : null;
     }

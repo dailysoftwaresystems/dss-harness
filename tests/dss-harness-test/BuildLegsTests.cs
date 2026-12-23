@@ -55,13 +55,37 @@ public sealed class BuildLegsTests
     /// <summary>
     /// A build's request carries nothing its use case would let pass without a word: a build's work names no set-up to
     /// bring up, so its request has no member for one, and none can be given; the run's priority it carries is the one
-    /// its legs ask the dispatch queue at, and what its caller holds of the tree is what its legs hold once admitted.
+    /// its legs ask the dispatch queue at, what its caller holds of the tree is what its legs hold once admitted, and the
+    /// commit a leg tool's call reads the configuration at is the one its legs read it at.
     /// </summary>
     [Fact]
     public void ABuildsRequest_CarriesNothingItsUseCaseWouldIgnore()
     {
         Assert.Equal(
-            ["Directory", "ForceLock", "Here", "InPlace", "Isolation", "Json", "KeepGoing", "LegNames", "LocalCopy", "Priority", "Time", "TreeHold", "UseStaged", "Watch"],
+            ["Committed", "Directory", "ForceLock", "Here", "InPlace", "Isolation", "Json", "KeepGoing", "LegNames", "LocalCopy", "Priority", "Time", "TreeHold", "UseStaged", "WaitsForLocks", "Watch"],
             typeof(BuildLegsRequest).GetProperties().Select(property => property.Name).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Every request for legs a step of an orchestrator run or an agent's leg tool makes says it waits for a held lock, and no
+    /// command line's does: read from the sources, for one left out would be refused where nobody can run it again, and one
+    /// too many would hold a person's command for as long as another run stands.
+    /// </summary>
+    [Fact]
+    public void WhoWaitsForAHeldLock_IsARunsStepAndAnAgentsTool_AndNoCommandLine()
+    {
+        var asked = ArchitectureTests.SourcesUnderSrc()
+            .Select(source => (source.Relative, Text: string.Join('\n', source.Lines)))
+            .Select(source => (
+                Runners: source.Relative.StartsWith(@"DssHarness.Core\Orchestration\Flow\Runners\", StringComparison.Ordinal),
+                Made: Count(source.Text, "new BuildLegsRequest") + Count(source.Text, "new TestLegsRequest") + Count(source.Text, "new RunnerLegsRequest") + Count(source.Text, "new MutationLegsRequest"),
+                Waits: Count(source.Text, "WaitsForLocks = true")))
+            .ToList();
+
+        Assert.True(asked.Where(source => source.Runners).Sum(source => source.Made) > 0);
+        Assert.All(asked.Where(source => source.Runners), source => Assert.Equal(source.Made, source.Waits));
+        Assert.Equal(0, asked.Where(source => !source.Runners).Sum(source => source.Waits));
+
+        static int Count(string text, string word) => text.Split(word).Length - 1;
     }
 }

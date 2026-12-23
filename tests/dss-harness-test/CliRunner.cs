@@ -62,7 +62,7 @@ public static class CliRunner
     /// <summary>Runs the CLI and returns its result.</summary>
     /// <param name="arguments">The command line after <c>DssHarness</c>.</param>
     /// <param name="cancellationToken">Stops the run.</param>
-    /// <param name="workingDirectory">The directory the CLI starts in, or the test's own.</param>
+    /// <param name="workingDirectory">The directory the CLI starts in, or one in no repository (<see cref="Request"/>).</param>
     /// <param name="standardInput">Text the CLI reads on standard input, as a host's DssHarness reads a request.</param>
     /// <param name="environment">
     /// Variables to set for the CLI, or to remove where the value is null, over the environment it inherits - the tool's
@@ -87,6 +87,9 @@ public static class CliRunner
             result.TimedOut,
             $"'{ToolPackage.Command} {string.Join(' ', arguments)}' did not finish within {Budget}.");
 
+        SaidKeys.Hold("the command's standard output", result.StandardOutput);
+        SaidKeys.Hold("the command's standard error", result.StandardError);
+
         return result;
     }
 
@@ -96,7 +99,10 @@ public static class CliRunner
     /// other program a test starts inherits - under the variables <paramref name="environment"/> sets or removes.
     /// </summary>
     /// <param name="arguments">The command line after <c>DssHarness</c>.</param>
-    /// <param name="workingDirectory">The directory the CLI starts in, or the test's own.</param>
+    /// <param name="workingDirectory">
+    /// The directory the CLI starts in; where none is given, one in no repository (<see cref="TestHost.TemporaryRoot"/>), never
+    /// the test's own: that stands in this checkout, whose configuration and whose slot of keys are its developer's.
+    /// </param>
     /// <param name="standardInput">Text the CLI reads on standard input.</param>
     /// <param name="environment">Variables to set for the CLI, or to remove where the value is null.</param>
     internal static ProcessRequest Request(
@@ -116,7 +122,7 @@ public static class CliRunner
         {
             FileName = TestHost.DotnetExecutable,
             Arguments = ["exec", CliAssembly.Value, .. arguments],
-            WorkingDirectory = workingDirectory,
+            WorkingDirectory = workingDirectory ?? TestHost.TemporaryRoot,
             StandardInput = standardInput,
             Environment = given,
 

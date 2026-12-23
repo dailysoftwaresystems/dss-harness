@@ -38,7 +38,7 @@ internal sealed class TestCosts(IFileSystem fileSystem, IHarnessOutput output, s
             return kept?.GetValueOrDefault(leg) ?? [];
         }
 
-        _output.Warn(TestService.CommandName, $"{leg}: how long its tests' units took, '{_path}', could not be read: {unread.Message.TrimEnd('.')}. Its shards are dealt by their tests' counts.");
+        _output.Warn(TestService.CommandName, $"{leg}: how long its tests' units took, '{_path}', could not be read: {ReportText.Sentence(unread.Message)} Its shards are dealt by their tests' counts.");
 
         return new Dictionary<string, double>();
     }
@@ -59,7 +59,7 @@ internal sealed class TestCosts(IFileSystem fileSystem, IHarnessOutput output, s
 
         try
         {
-            MachineWideFile.Update(_path, MachineWideFile.Window, () =>
+            MachineWideFile.Update(_fileSystem, _path, MachineWideFile.Window, () =>
             {
                 // A record that cannot be read is written again: what it held was said to be lost as it was read.
                 _ = MachineWideFile.TryRead<Dictionary<string, Dictionary<string, double>>>(_fileSystem, _path, out var kept, out _);
@@ -84,15 +84,16 @@ internal sealed class TestCosts(IFileSystem fileSystem, IHarnessOutput output, s
                         _path,
                         kept.OrderBy(entry => entry.Key, StringComparer.Ordinal).ToDictionary(
                             entry => entry.Key,
-                            entry => entry.Value.OrderBy(unit => unit.Key, StringComparer.Ordinal).ToDictionary(unit => unit.Key, unit => unit.Value)));
+                            entry => entry.Value.OrderBy(unit => unit.Key, StringComparer.Ordinal).ToDictionary(unit => unit.Key, unit => unit.Value)),
+                        CancellationToken.None);
                 });
 
                 return 0;
             });
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
-            _output.Warn(TestService.CommandName, $"{leg}: {ex.Message}");
+            _output.Warn(TestService.CommandName, $"{leg}: {ReportText.Sentence(ex.Message)}");
         }
     }
 }

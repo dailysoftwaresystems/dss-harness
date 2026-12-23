@@ -70,7 +70,7 @@ public sealed class CMakeGlobCheck(IProcessRunner processRunner, IFileSystem fil
 
         var script = Path.Combine(buildDirectory, CMakeBuilds.OwnDirectoryName, ScriptFileName);
 
-        if (!_fileSystem.FileExists(script))
+        if (!_fileSystem.IsFileOrUnlooked(script))
         {
             return null;
         }

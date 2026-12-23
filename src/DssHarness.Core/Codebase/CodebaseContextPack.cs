@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Text;
 
@@ -32,12 +33,13 @@ public sealed record ContextPackWorked(string Id, bool Edited)
 }
 
 /// <summary>
-/// One site or home of a class of the work item a step's prompt reads the classes of: the path it stands at, the
-/// declaration it is - empty where the site is a whole file, a configuration entry or a literal - and whether it is
+/// One site or home of a class of the work item a step's prompt shows the classes of: the path it stands at, the
+/// declaration it is - a configuration entry by its key path, a literal by its text in its quotes; empty only where the
+/// site is a whole file - and whether it is
 /// the class's one home.
 /// </summary>
 /// <param name="Path">The path the site stands at, relative to the tree.</param>
-/// <param name="Symbol">The declaration at the site; null or empty where the site names a file, an entry or a literal.</param>
+/// <param name="Symbol">The declaration at the site, as the source writes it; null or empty where the site is its whole file.</param>
 /// <param name="Home">Whether the site is the class's one home.</param>
 public sealed record ContextPackClosure(string Path, string? Symbol, bool Home);
 
@@ -74,10 +76,10 @@ public sealed record ContextPackRequest(string Prompt, Func<string, bool> MayRea
     public IReadOnlyList<ContextPackWorked> Worked { get; init; } = [];
 
     /// <summary>
-    /// Every site and home of the classes of the work item the step goes on with, where its prompt reads them: each
+    /// Every site and home of the classes of the work item the step goes on with, where its prompt shows them: each
     /// site's declaration a seed of the weight of a named symbol - its file's declarations at a named file's, where it
     /// names no symbol or its file carries none by that name - so a fresh agent's pack holds every site's declaration,
-    /// not only those near the defect. Empty for a step whose prompt reads no classes.
+    /// not only those near the defect. Empty for a step whose prompt shows no class.
     /// </summary>
     public IReadOnlyList<ContextPackClosure> Closure { get; init; } = [];
 
@@ -158,7 +160,7 @@ public static class EstimatedTokens
 /// start from the view and what the step says alone - so the same step on the same tree is given the same pack - and
 /// given in pages of the step's tokens, best first, page 1 pushed into its first message where its step pushes it and
 /// every other page asked of the graph tool. Its seeds are what the prompt names exactly (a symbol or a path in backquotes, a qualified name, a handle, a
-/// <c>path:line</c>), every site and home of the classes of the work item its prompt reads the classes of
+/// <c>path:line</c>), every site and home of the classes of the work item its prompt shows the classes of
 /// (<see cref="ContextPackRequest.Closure"/>, each site's declaration at the weight of a named symbol, its file's at a
 /// named file's where it names none the file carries), the working sets it is given, the declarations of the files its
 /// <c>writes</c> covers and every node its words match, each weighed by how well it matches. From all of them at once a
@@ -224,11 +226,11 @@ public static partial class CodebaseContextPack
 
     /// <summary>
     /// The edges a change's impact set is walked over from the declarations it changed - those of
-    /// <see cref="GraphRelations.Impact"/>, in its order: their tests, their callers, the members they override and that
-    /// override them, their implementations and what dispatches to them, their derived types, and - of a file - what reads
+    /// <see cref="GraphRelations.Impact"/>, in its order: their tests, what calls or makes them, what reads, writes or names them, the members
+    /// they override and that override them, their implementations and what dispatches to them, their derived types, and - of a file - what reads
     /// it and what imports it or takes it in - each from the node reached, to the end of the walk.
     /// </summary>
-    public static IReadOnlyList<(GraphSide Side, string Kind)> Impacted { get; } = [.. GraphRelations.Impact.SelectMany(GraphRelations.Edges)];
+    public static IReadOnlyList<(GraphSide Side, string Kind)> Impacted { get; } = [.. GraphRelations.Impact.SelectMany(GraphRelations.Edges).Distinct()];
 
     /// <summary>
     /// What a change of <paramref name="changed"/> reaches: the one walk of a change's impact, which the change-first pack
@@ -236,9 +238,9 @@ public static partial class CodebaseContextPack
     /// of them at once, each node settled once at its best score, a change's tests carried whole and every other edge half,
     /// weighed by the edge's confidence and shared among the nodes of that edge's kind the node it was reached from reaches
     /// (<see cref="BestFirst"/>), so a hub is gone through and its many neighbours ranked down, never cut. The sources come
-    /// first, then every node reached, each with the edge and the node its best path reached it by - a set of files or of
-    /// candidates among them (<see cref="CodebaseGraphQueries.IsSet"/>), which a file's readers and a reference's candidates
-    /// are reached through and no answer lists.
+    /// first, then every node reached, each with the edge and the node its best path reached it by - a set of files and each
+    /// node an answer passes over among them, which others are reached through and no answer lists
+    /// (<see cref="CodebaseGraphQueries.IsListed"/>).
     /// </summary>
     /// <param name="queries">The view walked.</param>
     /// <param name="changed">The declarations changed, each with its weight and its order.</param>
@@ -254,11 +256,12 @@ public static partial class CodebaseContextPack
 
     /// <summary>
     /// The walk over <paramref name="edges"/> of <paramref name="queries"/>' view (<see cref="Walk"/>):
-    /// a node whose card <paramref name="goesThrough"/> refuses is neither settled nor gone through; a set of files or of
-    /// candidates, which has nothing to read, is never asked of, and a set of candidates is no hop of its own.
+    /// a node whose card <paramref name="goesThrough"/> refuses is neither settled nor gone through; one no answer lists
+    /// (<see cref="CodebaseGraphQueries.IsListed"/>), which has nothing to read, is never asked of, and one an answer passes
+    /// over (<see cref="CodebaseGraphQueries.IsPassed"/>) is no hop of its own.
     /// </summary>
     internal static IEnumerable<GraphWalked> BestFirst(CodebaseGraphQueries queries, IEnumerable<GraphWalked> sources, IReadOnlyList<(GraphSide Side, string Kind)> edges, bool impact, Func<GraphCard, bool> goesThrough)
-        => Walk(sources, id => queries.StepsWalked(id, edges), impact, id => queries.IsSet(id) || goesThrough(queries.Card(id)), queries.IsCandidates);
+        => Walk(sources, id => queries.StepsPassing(id, edges), impact, id => !queries.IsListed(id) || goesThrough(queries.Card(id)), queries.IsPassed);
 
     /// <summary>
     /// The one walk: from <paramref name="sources"/> by the <paramref name="steps"/> of each place reached, best first, as
@@ -271,30 +274,31 @@ public static partial class CodebaseContextPack
     /// names the step and the place its best path reached it by,
     /// settled before it, as its score never rises along a path. A place is a node of the graph, or - where what a walk
     /// goes on by depends on how it came - a node and that (<see cref="CodebaseAffected"/>). A node
-    /// <paramref name="isCandidates"/> says is a set of candidates is a place on each side it is come to by, and no hop of its
-    /// own: it goes on by that side alone - from a member to what names the set, from what names it to each member - each
-    /// step carrying the score on whole, weighed by its confidence and shared among those it reaches, and each place it
-    /// reaches is reached from the place before the set, as sure as the less sure of the two steps - so a reference that
-    /// may be any of several declarations reaches each as it would had it an edge to each, and one member reaches another
-    /// through what names them both, never through the set alone.
+    /// <paramref name="isPassed"/> says is passed over - a set of candidates, a type's initialization - is a place on each side
+    /// and for each kind of step it is come to by, and no hop of its own: it goes on by that side and that kind alone - from
+    /// what it names to what names it, from what names it to each it names - each step carrying the score on whole, weighed by
+    /// its confidence and shared among those it reaches, and each place it reaches is reached from the place before it, as sure
+    /// as the less sure of the two steps - so a reference that may be any of several declarations reaches each as it would had
+    /// it an edge to each, a constructor each member its type's initialization runs so too, and one member reaches another
+    /// through what names them both, never through the node passed over alone.
     /// </summary>
     /// <param name="sources">Where it begins, each with its weight and its order.</param>
     /// <param name="steps">The steps of a place, by its id.</param>
     /// <param name="impact">Whether it walks a change's impact, whose tests lead.</param>
     /// <param name="goesThrough">Whether a place reached is settled and gone through, by its id.</param>
-    /// <param name="isCandidates">Whether a place is a set of candidates, by its id.</param>
-    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough, Func<string, bool> isCandidates)
+    /// <param name="isPassed">Whether a place is passed over, by its id.</param>
+    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough, Func<string, bool> isPassed)
     {
         var queue = new PriorityQueue<GraphWalked, GraphWalked>(ReachOrder.Instance);
         var best = new Dictionary<string, GraphWalked>(StringComparer.Ordinal);
         var settled = new HashSet<string>(StringComparer.Ordinal);
 
-        // The place a node is when come to by a step on a side: a set of candidates one on each side, every other node one.
-        string PlaceOf(string id, GraphSide? side) => side is { } on && isCandidates(id) ? $"{id}\n{(on == GraphSide.In ? "in" : "out")}" : id;
+        // The place a node is when come to by a step: one passed over one on each side and for each kind, every other node one.
+        string PlaceOf(string id, GraphStep? by) => by is not null && isPassed(id) ? $"{id}\n{(by.Side == GraphSide.In ? "in" : "out")}\n{by.Kind}" : id;
 
         void Offer(GraphWalked reach)
         {
-            var place = PlaceOf(reach.Id, reach.By?.Side);
+            var place = PlaceOf(reach.Id, reach.By);
 
             if (settled.Contains(place) || (best.TryGetValue(place, out var had) && ReachOrder.Instance.Compare(reach, had) >= 0))
             {
@@ -313,7 +317,7 @@ public static partial class CodebaseContextPack
         while (queue.TryDequeue(out var reach, out _))
         {
             // A reach a better one came after is passed over: a place is settled once, at its best.
-            if (!settled.Add(PlaceOf(reach.Id, reach.By?.Side)))
+            if (!settled.Add(PlaceOf(reach.Id, reach.By)))
             {
                 continue;
             }
@@ -323,16 +327,16 @@ public static partial class CodebaseContextPack
 
             var onward = steps(reach.Id);
             var degrees = onward.GroupBy(step => (step.Side, step.Kind)).ToDictionary(kind => kind.Key, kind => kind.Select(step => step.To).Distinct(StringComparer.Ordinal).Count());
-            var set = reach is { By: { } entered, From: { } before } && isCandidates(reach.Id) ? (Entered: entered, Before: before) : default((GraphStep Entered, string Before)?);
+            var passed = reach is { By: { } entered, From: { } before } && isPassed(reach.Id) ? (Entered: entered, Before: before) : default((GraphStep Entered, string Before)?);
 
             foreach (var step in onward)
             {
                 Work.Step();
 
-                // A set of candidates goes on by the side it was come to by alone.
-                var through = set is { } came && came.Entered.Side == step.Side;
+                // A node passed over goes on by the side and the kind it was come to by alone.
+                var through = passed is { } came && came.Entered.Side == step.Side && string.Equals(came.Entered.Kind, step.Kind, StringComparison.Ordinal);
 
-                if ((set is not null && !through) || settled.Contains(PlaceOf(step.To, step.Side)) || !goesThrough(step.To))
+                if ((passed is not null && !through) || settled.Contains(PlaceOf(step.To, step)) || !goesThrough(step.To))
                 {
                     continue;
                 }
@@ -340,7 +344,7 @@ public static partial class CodebaseContextPack
                 var score = reach.Score * (through ? 1 : Carried(step.Kind, impact)) * Confidence(step.Confidence) / degrees[(step.Side, step.Kind)];
 
                 Offer(through
-                    ? new GraphWalked(step.To, score, reach.Order, reach.Hop) { By = step with { Confidence = CodeConfidences.Weaker(set!.Value.Entered.Confidence, step.Confidence) }, From = set.Value.Before }
+                    ? new GraphWalked(step.To, score, reach.Order, reach.Hop) { By = step with { Confidence = CodeConfidences.Weaker(passed!.Value.Entered.Confidence, step.Confidence) }, From = passed.Value.Before }
                     : new GraphWalked(step.To, score, reach.Order, reach.Hop + 1) { By = step, From = reach.Id });
             }
         }
@@ -361,7 +365,7 @@ public static partial class CodebaseContextPack
         return new Packing(queries, request).Make();
     }
 
-    /// <summary>The weight an edge of <paramref name="confidence"/> carries a score by: <c>exact</c> 1, <c>unique</c> 0.7, <c>candidates</c> 0.3.</summary>
+    /// <summary>The weight an edge of <paramref name="confidence"/> carries a score by: <c>exact</c> 1, <c>unique</c> 0.7, <c>candidates</c> and <c>doubted</c> 0.3.</summary>
     /// <param name="confidence">One of <see cref="CodeConfidences.All"/>.</param>
     public static double Confidence(string confidence) => confidence switch
     {
@@ -402,6 +406,8 @@ public static partial class CodebaseContextPack
         {
             (CodeEdgeKinds.Calls, GraphSide.In) => "calls",
             (CodeEdgeKinds.Calls, GraphSide.Out) => "called by",
+            (CodeEdgeKinds.Instantiates, GraphSide.In) => "makes",
+            (CodeEdgeKinds.References, GraphSide.In) => "names",
             (CodeEdgeKinds.Inherits, GraphSide.Out) => "base of",
             (CodeEdgeKinds.Inherits, GraphSide.In) => "derives from",
             (CodeEdgeKinds.MixesIn, GraphSide.Out) => "mixed into",
@@ -442,6 +448,9 @@ public static partial class CodebaseContextPack
 
         /// <summary>The nodes a line of the pack lists already: a later walk goes through each and never lists it again.</summary>
         private readonly HashSet<string> _listed = new(StringComparer.Ordinal);
+
+        /// <summary>What each file a seed is told by declares, read once a path however many sites, homes and names ask of it; null where the view holds no such file.</summary>
+        private readonly Dictionary<string, CodebaseGraphQueries.FileDeclarations?> _declarations = new(StringComparer.Ordinal);
 
         /// <summary>The caption the task's lines are under: none where the pack holds no change.</summary>
         private string? _taskCaption;
@@ -504,15 +513,15 @@ public static partial class CodebaseContextPack
                 }
 
                 // Their impact set is walked twice, the same walk each time: the tests it reaches first, under a section of
-                // their own, then every other node it reaches.
+                // their own, however each came to be reached - one that makes a changed type stands there too -, then every other node it reaches.
                 IEnumerable<GraphWalked> Impacts() => Impact(queries, change.Held.Select((card, order) => new GraphWalked(card.Id, EditedWeight, order, 0) { Why = "changed" }), Reads);
 
-                foreach (var line in Section("their tests:", Impacts().Where(reach => reach.By?.Kind == CodeEdgeKinds.Tests)))
+                foreach (var line in Section("their tests:", Impacts().Where(reach => reach.By is not null && queries.IsTest(reach.Id))))
                 {
                     yield return line;
                 }
 
-                foreach (var line in Section("their impact:", Impacts().Where(reach => reach.By is { } by && by.Kind != CodeEdgeKinds.Tests)))
+                foreach (var line in Section("their impact:", Impacts().Where(reach => reach.By is not null && !queries.IsTest(reach.Id))))
                 {
                     yield return line;
                 }
@@ -528,8 +537,8 @@ public static partial class CodebaseContextPack
 
         /// <summary>
         /// One section's lines from a walk best first: each node it reaches that no line listed yet, in the order the walk
-        /// reaches it, generated code after every other - held back until the walk has given the rest - and never a set of
-        /// files, which names no line to read.
+        /// reaches it, generated code after every other - held back until the walk has given the rest - and never one that stands in no file, for
+        /// a pack says what to read (<see cref="CodebaseGraphQueries.IsWritten"/>).
         /// </summary>
         private IEnumerable<GraphTextLine> Section(string? caption, IEnumerable<GraphWalked> walk)
         {
@@ -537,14 +546,15 @@ public static partial class CodebaseContextPack
 
             foreach (var reach in walk)
             {
-                if (queries.IsSet(reach.Id) || !_listed.Add(reach.Id))
+                if (!queries.IsWritten(reach.Id) || !_listed.Add(reach.Id))
                 {
                     continue;
                 }
 
                 var card = queries.Card(reach.Id);
-                var relation = reach.By is { } by ? Related(Phrase(by, queries.Card(reach.From!).Name), by.Confidence) : reach.Why!;
-                var line = new GraphTextLine(caption, $"{GraphLines.Of(card)} | {relation}", card.Id);
+                var from = reach.By is null ? null : queries.Card(reach.From!);
+                var relation = reach.By is { } by ? Related(Phrase(by, from!.Name), by.Confidence) : reach.Why!;
+                var line = new GraphTextLine(caption, $"{GraphLines.Of(CountedBy(card, reach.By, from))} | {relation}", card.Id);
 
                 if (card.Generated)
                 {
@@ -560,6 +570,24 @@ public static partial class CodebaseContextPack
                 yield return line;
             }
         }
+
+        /// <summary>
+        /// <paramref name="card"/> as its line says it. A member reached from one it answers, whose own line the pack lists, is
+        /// said without its callers where they are that member's and it calls nothing: its line says it answers it, and the line
+        /// of the nearest member up that chain of answers whose line says its callers counts them - the member one it answers
+        /// answers in turn, and so on up; one with a caller of its own says its callers, those of the one it answers among them -
+        /// so an interface of many implementations, or a member overridden again and again, has its callers counted once, never
+        /// on the line of each. Every caller of a member is one of each that answers it, so as many are the same ones. A caller
+        /// of its own, or a callee, has both said.
+        /// </summary>
+        /// <param name="card">The node.</param>
+        /// <param name="by">The edge the walk reached it by; null for a seed.</param>
+        /// <param name="from">The node the walk reached it from; null for a seed.</param>
+        private GraphCard CountedBy(GraphCard card, GraphStep? by, GraphCard? from)
+            => by is not null && from is not null && GraphRelations.ReachesAnswering((by.Side, by.Kind)) && _listed.Contains(from.Id)
+                && card.Callees == 0 && card.Callers == from.Callers
+                ? card with { Callers = 0 }
+                : card;
 
         /// <summary>
         /// Every seed, in the order the walk takes them: what the prompt names, the classes' sites and homes, the working sets,
@@ -693,7 +721,7 @@ public static partial class CodebaseContextPack
                 return queries.Resolve(text) is GraphResolve.Found found ? [(found.Card, NamedWeight, "named", SeedKind.Named)] : [];
             }
 
-            var name = SymbolNamed(text);
+            var name = CodebaseGraphQueries.SymbolNamed(text);
 
             if (Relative(name) is { } file)
             {
@@ -715,10 +743,11 @@ public static partial class CodebaseContextPack
         /// site's file, at the weight of a named symbol - each of them, where the name is one several of the file's
         /// declarations carry - and, where the site names no symbol or nothing in the file carries it, the file's
         /// declarations as a file the prompt names, at a named file's weight. The site's path and its symbol are read by
-        /// the pack's own rules of what a prompt names - the path the view holds it at, with either separator, a leading
-        /// <c>./</c> or an ending of it (<see cref="Relative"/>), and the symbol without its parameters
-        /// (<see cref="SymbolNamed"/>) - so a site the plan check accepts seeds what the prompt's own name of it would.
-        /// Nothing where the view holds no such file.
+        /// the rules of what a prompt names - the path the view holds it at, with either separator, a leading
+        /// <c>./</c> or an ending of it (<see cref="Relative"/>), and the symbol by the one owner of which declarations of a
+        /// file a written symbol names (<see cref="CodebaseGraphQueries.FileDeclarations.Named"/>) - so a site the plan check
+        /// accepts seeds what the prompt's own name of it would. The file's declarations are read once a path, however many
+        /// sites and homes name it (<see cref="DeclarationsAt"/>). Nothing where the view holds no such file.
         /// </summary>
         private IEnumerable<(GraphCard Card, double Weight, string Why)> AtSite(ContextPackClosure closure)
         {
@@ -727,35 +756,12 @@ public static partial class CodebaseContextPack
                 return [];
             }
 
-            var declared = Declarations(path).ToList();
             var why = closure.Home ? "the home of a class the item closes" : "a site of a class the item closes";
-            List<GraphCard> named = [];
 
-            if (closure.Symbol is { Length: > 0 } written && SymbolNamed(written.Trim()) is { Length: > 0 } symbol)
-            {
-                // The site's symbol as the writer writes a path, read once: a site written with a quoted place in single quotes
-                // names what the double quotes name, and one written with some of its scopes ends the declaration's name
-                // where one of its places begins.
-                var whole = CodeKeyPaths.Canonical(symbol);
-
-                named = declared.Where(card => string.Equals(card.Name, symbol, StringComparison.Ordinal)
-                    || string.Equals(card.Qualified, whole, StringComparison.Ordinal)
-                    || CodeKeyPaths.EndsWithPlaces(card.Qualified, symbol)).ToList();
-            }
-
-            return named.Count > 0
-                ? named.Select(card => (card, NamedWeight, why))
-                : declared.Select(card => (card, FileWeight, "in a file a class of the item names"));
+            return DeclarationsAt(path) is not { } declared ? []
+                : declared.Named(closure.Symbol ?? string.Empty) is { Count: > 0 } named ? named.Select(card => (card, NamedWeight, why))
+                : declared.Cards.Select(card => (card, FileWeight, "in a file a class of the item names"));
         }
-
-        /// <summary>
-        /// What a written name names, as the pack reads a prompt's names: a symbol written with its parameters names the
-        /// symbol - <c>TokenOf(string)</c> names <c>TokenOf</c> - and anything that names a file, or holds no parameters,
-        /// stands as written.
-        /// </summary>
-        /// <param name="text">The name, as the prompt or a class's site wrote it.</param>
-        private static string SymbolNamed(string text)
-            => text.IndexOf('(', StringComparison.Ordinal) is > 0 and var paren && !CodebaseGraphQueries.NamesAFile(text) ? text[..paren].TrimEnd() : text;
 
         /// <summary>
         /// The path the view holds that <paramref name="written"/> names, with either separator: relative to the tree, the
@@ -770,7 +776,7 @@ public static partial class CodebaseContextPack
                 return held;
             }
 
-            var parts = written.Split('/', '\\');
+            var parts = CodeGraphIds.Slashed(written).Split('/');
 
             if (Enumerable.Range(1, Math.Max(0, parts.Length - 1)).Select(at => queries.HeldPath(string.Join('/', parts[at..]))).FirstOrDefault(found => found is not null) is { } ending)
             {
@@ -782,7 +788,18 @@ public static partial class CodebaseContextPack
         }
 
         /// <summary>The declarations of the file at <paramref name="path"/> a seed is told by: its types, members and sections.</summary>
-        private IEnumerable<GraphCard> Declarations(string path) => (queries.OutlineFile(path) ?? []).Where(Declares);
+        private IReadOnlyList<GraphCard> Declarations(string path) => DeclarationsAt(path)?.Cards ?? [];
+
+        /// <summary>What the file at <paramref name="path"/> declares, asked of the view once a path (<see cref="CodebaseGraphQueries.DeclarationsOf"/>); null where it holds no such file.</summary>
+        private CodebaseGraphQueries.FileDeclarations? DeclarationsAt(string path)
+        {
+            if (!_declarations.TryGetValue(path, out var declared))
+            {
+                _declarations[path] = declared = queries.DeclarationsOf(path);
+            }
+
+            return declared;
+        }
 
         private static bool Declares(GraphCard card) => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal);
 
@@ -913,7 +930,7 @@ public static partial class CodebaseContextPack
                     .. doubts > 0 ? [$"{ReportText.Counted(doubts, "doubt")} of what it changed"] : Array.Empty<string>(),
                 ];
 
-                line.Append(CultureInfo.InvariantCulture, $"{string.Join(" and ", untold)}, each listed under '{NotCompared}'");
+                line.Append(CultureInfo.InvariantCulture, $"{ReportText.Listed(untold, "and")}, each listed under '{NotCompared}'");
                 line.Append(request.From == ContextPackFrom.Changes && changesLead == 0 && restUntold ? ", " : "; ");
             }
 
@@ -1041,8 +1058,10 @@ public static partial class CodebaseContextPack
     }
 
     /// <summary>
-    /// Each handle <paramref name="prompt"/> holds, with where it begins: a run of six to sixty-four lowercase hexadecimal
-    /// digits, whole - no word character or dash beside it.
+    /// Each handle <paramref name="prompt"/> holds, with where it begins: the first <see cref="CodeGraphIds.HandleLength"/>
+    /// or more characters of a digest, as its owner's pattern finds them (<see cref="FileContentHash.PrefixPattern"/>, at
+    /// most a whole digest), whole - no word character or dash beside it, so a longer run of the digest's digits is no
+    /// handle.
     /// </summary>
     private static IEnumerable<(int At, string Handle)> Handles(string prompt)
     {
@@ -1050,7 +1069,7 @@ public static partial class CodebaseContextPack
         {
             var end = match.Index + match.Length;
 
-            if (match.Length is >= CodeGraphIds.HandleLength and <= 64
+            if (match.Length >= CodeGraphIds.HandleLength
                 && (match.Index == 0 || !(char.IsLetterOrDigit(prompt[match.Index - 1]) || prompt[match.Index - 1] is '_' or '-'))
                 && (end == prompt.Length || !(char.IsLetterOrDigit(prompt[end]) || prompt[end] is '_' or '-')))
             {
@@ -1122,7 +1141,7 @@ public static partial class CodebaseContextPack
 
     private static readonly Lazy<Regex> QualifiedPattern = new(() => LinearRegex.Compile(@"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+"));
 
-    private static readonly Lazy<Regex> HexPattern = new(() => LinearRegex.Compile("[0-9a-f]+"));
+    private static readonly Lazy<Regex> HexPattern = new(() => LinearRegex.Compile(FileContentHash.PrefixPattern));
 
     private static readonly Lazy<Regex> IdentifierPattern = new(() => LinearRegex.Compile(@"[A-Za-z_]\w*"));
 }

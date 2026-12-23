@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Schemas;
 
@@ -61,7 +62,10 @@ public sealed class FlowExpressionTests
         Assert.Equal("!=", coalesced.Operator);
     }
 
-    /// <summary><c>any(list, test)</c> holds both of its sides, and <c>it</c> inside the test is read as of the member.</summary>
+    /// <summary>
+    /// <c>any(list, test)</c> holds both of its sides, and a read inside its test alone is told so, where <c>it</c> is the
+    /// member: its list is read where the call stands.
+    /// </summary>
     [Fact]
     public void AnyHoldsItsListAndItsTest_BindingItToTheMember()
     {
@@ -71,11 +75,14 @@ public sealed class FlowExpressionTests
 
         var reads = any.Reads();
 
-        Assert.Contains(reads, read => read.Root == "review" && read.InsideAny);
+        Assert.Contains(reads, read => read.Root == "review" && !read.InsideAny);
         Assert.Contains(reads, read => read.Root == "it" && read.InsideAny);
     }
 
-    /// <summary>Where an expression parses, its reads here are the reads the scanner finds: the two cannot drift.</summary>
+    /// <summary>
+    /// Where an expression parses, its reads here are the reads the scanner finds: the two cannot drift - a name read inside an
+    /// any(...) test and outside every one among them, which both keep as two reads.
+    /// </summary>
     [Fact]
     public void TheTreesReads_AreTheReadsTheScannerFinds()
     {
@@ -96,6 +103,14 @@ public sealed class FlowExpressionTests
             "source.code == 0",
             "findings[0].severity == 'high'",
             "any(review.findings[2].notes, it.ok) && plan.items[0][1]",
+
+            // One name inside an any(...) test and outside every one is two reads, in both accounts alike.
+            "any(plan.items, it.ok) && it.ok",
+
+            // An any's list is read outside its test - unless the call sits in another's - in both accounts alike.
+            "any(it.items, it.ok)",
+            "any(plan.items, any(it.notes, it.ok) && it.ok) || it.ok",
+            "any(union(plan.items, plan.more), {it.ok} == 'x' && empty(it.notes))",
         ];
 
         foreach (var expression in expressions)
@@ -108,7 +123,8 @@ public sealed class FlowExpressionTests
 
     /// <summary>
     /// A path with an index is one read, in the tree and in the scanner alike: its whole name keeps the index, its
-    /// root is its first name, and its names - what a lookup walks - leave the index out.
+    /// root is its first name, and its names - what a lookup walks - are those before the index, in both alike: what
+    /// follows an index is inside the value they read.
     /// </summary>
     [Fact]
     public void AnIndexedPath_IsOneRead_WhoseRootIsAName()
@@ -118,7 +134,14 @@ public sealed class FlowExpressionTests
 
         Assert.Equal(new WorkflowExpressions.Read("findings", "findings[0].severity", Template: false, InsideAny: false), tree);
         Assert.Equal(tree, scanned);
-        Assert.Equal(["findings", "severity"], scanned.Names);
+        Assert.Equal(["findings"], scanned.Names);
+
+        foreach (var written in new[] { "findings[0].severity", "plan.items[0].ok", "input[0].target", "plan.items.ok", "previous[1]", "plan" })
+        {
+            Assert.Equal(((FlowExpression.Path)FlowExpression.Parse(written)).Names, Assert.Single(WorkflowExpressions.ReadsOf(written)).Names);
+        }
+
+        Assert.Equal(["plan", "items"], ((FlowExpression.Path)FlowExpression.Parse("plan.items[0].ok")).Names);
     }
 
     /// <summary>
@@ -169,7 +192,8 @@ public sealed class FlowExpressionTests
     /// thousand deep, a hundred thousand '!', a group, an empty(...) and an any(...) inside each other that deep, and a
     /// path of a hundred thousand names are each parsed, read for their names, written back, typed and evaluated. They
     /// are read in a child on a small stack, so a reader, a writer, a typing or an evaluation that recursed once a level
-    /// would end that child, never this run - and a bound on the nesting would refuse them.
+    /// would end that child, never this run - and a bound on the nesting would refuse them. The list an any(...) looks into is
+    /// read once outside every one and once inside one's test, two reads (<see cref="FlowExpression.Reads"/>).
     /// </summary>
     [Fact]
     public async Task ATenThousandTermCondition_Parses()
@@ -183,7 +207,7 @@ public sealed class FlowExpressionTests
                 + "not: 0 reads, written back as read, 0 misuses, yields true\n"
                 + "group: 0 reads, written back as true, 0 misuses, yields true\n"
                 + "empty: 1 reads, written back as read, 0 misuses, yields false\n"
-                + "any: 2 reads, written back as read, 0 misuses, yields true\n"
+                + "any: 3 reads, written back as read, 0 misuses, yields true\n"
                 + "path: 1 reads, written back as read, 0 misuses, yields missing\n",
                 string.Empty),
             answer);
@@ -274,7 +298,7 @@ public sealed class FlowExpressionTests
     }
 
     /// <summary>
-    /// Each operator is held to what it takes when the definition is loaded, as part 04's table says: '!', '&amp;&amp;'
+    /// Each operator is held to what it takes when the definition is loaded: '!', '&amp;&amp;'
     /// and '||' a boolean, '==' and '!=' no list and no object - two scalars of different kinds are unequal, never an
     /// error - and any a list and a test that yields a boolean for each item, whose 'it' is an item of that list. '??'
     /// and empty(...) take anything. A value that may be what the operator takes - one that may be null, or whose kind
@@ -392,6 +416,133 @@ public sealed class FlowExpressionTests
             "'text' is a text, and union joins lists",
             Assert.Throws<UnresolvedReadException>(() => _ = Evaluate("union(planned, text)", values)).Message);
     }
+
+    /// <summary>
+    /// <c>union</c> keeps each value once at work linear in what it joins, values alike whatever the order of their members:
+    /// each is found among those it holds in one step (<see cref="JsonWalk.BySaid"/>), every node it hashes or compares
+    /// counted. Red where a value is looked for among every value joined so far, compared through the same likeness. Counted
+    /// at 20, 40 and 60 values a list, where two of them hashed alike would be one chance in some millions: past that a set's
+    /// look meets values hashed alike that are not, whose comparing grows faster than the count.
+    /// </summary>
+    [Fact]
+    public void AUnion_KeepsEachValueOnce_AtWorkLinearInWhatItJoins()
+        => LinearWork.Holds(
+            size =>
+            {
+                var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["planned"] = new JsonArray([.. Enumerable.Range(0, size).Select(at => (JsonNode?)new JsonObject { ["name"] = $"n{at}", ["at"] = at })]),
+                    ["added"] = new JsonArray([.. Enumerable.Range(0, size).Select(at => (JsonNode?)new JsonObject { ["at"] = at, ["name"] = $"n{at}" })]),
+                };
+
+                return () => Assert.Equal(size, Evaluate("union(planned, added)", values).ToNode()!.AsArray().Count);
+            },
+            20,
+            "what union joins");
+
+    /// <summary>
+    /// Two values are compared by the one likeness of values (<see cref="JsonWalk.Same"/>, which <see cref="JsonWalk.BySaid"/>
+    /// and so <c>union</c> compare by) a counted step a pair of nodes, however deep, an object's members alike whatever their
+    /// order and a value that differs in its deepest member told apart: a value of 2n + 2 nodes compared with one alike and
+    /// with one apart at the bottom, 4n + 4 steps - so a look through values by their likeness is counted as their hashing is,
+    /// and on a stack of its own at any depth. Red where comparing counts nothing, or a comparison a step (JsonWalk.Same), which
+    /// a union that looks through every value joined so far would then hide, or where it recurses.
+    /// </summary>
+    [Fact]
+    public void TwoValues_AreComparedAlike_ACountedStepANode()
+    {
+        static Func<int, Action> Compared() => size =>
+        {
+            JsonNode Deep(bool reversed, int deepest)
+            {
+                JsonNode node = new JsonArray(JsonValue.Create(deepest));
+
+                for (var level = 0; level < size; level++)
+                {
+                    node = reversed ? new JsonObject { ["at"] = level, ["down"] = node } : new JsonObject { ["down"] = node, ["at"] = level };
+                }
+
+                return node;
+            }
+
+            var (one, alike, apart) = (Deep(reversed: false, 0), Deep(reversed: true, 0), Deep(reversed: true, 1));
+
+            return () =>
+            {
+                Assert.True(JsonWalk.BySaid.Equals(one, alike));
+                Assert.False(JsonWalk.BySaid.Equals(one, apart));
+            };
+        };
+
+        Assert.Equal([84L, 164L, 244L], LinearWork.Holds(Compared(), 20));
+
+        // At any depth, on lists one inside the next: a comparison that recursed would spend the stack.
+        LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                JsonNode Deep(int deepest)
+                {
+                    JsonNode node = JsonValue.Create(deepest);
+
+                    for (var level = 0; level < size; level++)
+                    {
+                        node = new JsonArray(node);
+                    }
+
+                    return node;
+                }
+
+                var (one, alike, apart) = (Deep(0), Deep(0), Deep(1));
+
+                return () =>
+                {
+                    Assert.True(JsonWalk.BySaid.Equals(one, alike));
+                    Assert.False(JsonWalk.BySaid.Equals(one, apart));
+                };
+            },
+            "a comparison of values at any depth");
+    }
+
+    /// <summary>
+    /// Values that hold the same objects in another order are hashed apart by their structure (<see cref="JsonWalk.BySaid"/>),
+    /// so values of a list grouped by their likeness - a union's, a flow's places' - are each found in one look: a list's
+    /// orderings of six objects, [{"x":0},{"x":1},..] and on, kept once each at work linear in how many there are. Red where a
+    /// value's hash adds up what stands at each place whatever holds it (JsonWalk.HashOf), which hashes every ordering alike
+    /// and makes each look compare it with every one kept before.
+    /// </summary>
+    [Fact]
+    public void ValuesHoldingTheSameObjectsInAnotherOrder_AreHashedApart_AndGroupedAtLinearWork()
+        => LinearWork.Holds(
+            size =>
+            {
+                var orders = new List<JsonNode?>();
+                int[] order = [0, 1, 2, 3, 4, 5];
+
+                while (orders.Count < size)
+                {
+                    orders.Add(new JsonArray([.. order.Select(value => (JsonNode?)new JsonObject { ["x"] = value })]));
+                    var turn = order.Length - 2;
+
+                    while (order[turn] > order[turn + 1])
+                    {
+                        turn--;
+                    }
+
+                    var swap = order.Length - 1;
+
+                    while (order[swap] < order[turn])
+                    {
+                        swap--;
+                    }
+
+                    (order[turn], order[swap]) = (order[swap], order[turn]);
+                    Array.Reverse(order, turn + 1, order.Length - turn - 1);
+                }
+
+                return () => Assert.Equal(size, orders.Distinct(JsonWalk.BySaid).Count());
+            },
+            20,
+            "values grouped by their likeness");
 
     /// <summary>
     /// The scanner reads a path of a hundred thousand names in one pass, as one read: it never recurses once for each
@@ -554,6 +705,39 @@ public sealed class FlowExpressionTests
         Assert.True(Evaluate("plan.nothere ?? 'none' == 'none'", values).AsBoolean("x"));
     }
 
+    /// <summary>
+    /// A path is read in work linear in its steps however deep it goes - a <c>when</c> over a value 1,000 deep, and 2,000 and
+    /// 3,000 - each step looking down the value as the run holds it (<see cref="FlowDown.Through"/>), and only the end made the
+    /// run's own; a step that finds nothing ends it Missing. Red where each step copies all that stands below it (each step
+    /// through FlowValue.Member or FlowValue.At, the value taken whole as each is reached), so a path's work grows as the
+    /// square of its depth.
+    /// </summary>
+    [Fact]
+    public void ADeepPath_IsReadAtWorkLinearInItsSteps()
+        => LinearWork.Holds(
+            size =>
+            {
+                JsonNode deep = JsonValue.Create(1);
+
+                for (var level = 0; level < size; level++)
+                {
+                    deep = new JsonObject { ["k"] = deep };
+                }
+
+                var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["a"] = deep };
+                var found = FlowExpression.Parse("a" + string.Concat(Enumerable.Repeat(".k", size)) + " == 1");
+                var missed = FlowExpression.Parse("a" + string.Concat(Enumerable.Repeat(".k", size)) + ".k ?? 'none' == 'none'");
+
+                return () =>
+                {
+                    Assert.True(found.Evaluate(path => values.TryGetValue(path.Root, out var value) ? FlowValue.Of(value) : FlowValue.Missing).AsBoolean("when"));
+                    Assert.True(missed.Evaluate(path => values.TryGetValue(path.Root, out var value) ? FlowValue.Of(value) : FlowValue.Missing).AsBoolean("when"));
+                };
+            },
+            1000,
+            "the steps of a path",
+            copies: true);
+
     /// <summary>A placeholder is filled as a template fills it: the value it names, written as text.</summary>
     [Fact]
     public void APlaceholder_IsFilledAsATemplateFillsIt()
@@ -565,6 +749,28 @@ public sealed class FlowExpressionTests
 
         Assert.True(Evaluate("{os} == 'linux'", values).AsBoolean("x"));
         Assert.Throws<UnresolvedReadException>(() => _ = Evaluate("{nowhere}", values).AsBoolean("x"));
+    }
+
+    /// <summary>
+    /// A placeholder inside an expression is read as the one path it names (<see cref="FlowExpression.Placeholder.PathIn"/>):
+    /// one that parses as no single path - a ?? of two - is refused where the run reads it, saying so, never read as either
+    /// side; and one that names a path is among the paths the expression reads. Red where the run reads such a placeholder
+    /// as an expression of its own, or the paths an expression reads take what the placeholder holds another way.
+    /// </summary>
+    [Fact]
+    public void APlaceholderNamingNoSinglePath_IsRefusedWhereTheRunReadsIt()
+    {
+        var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+        {
+            ["run"] = new JsonObject { ["name"] = "a", ["failed"] = false },
+        };
+
+        var refused = Assert.Throws<UnresolvedReadException>(() => Evaluate("{run.name ?? run.failed} == 'a'", values));
+
+        Assert.Equal("{run.name ?? run.failed} names no path", refused.Message);
+        Assert.True(Evaluate("{run.name} == 'a'", values).AsBoolean("x"));
+        Assert.Equal(["run.failed", "run.name"], FlowExpression.Parse("{run.name} == 'a' || run.failed").Paths().Select(path => path.Whole).Order(StringComparer.Ordinal));
+        Assert.Empty(FlowExpression.Parse("{run.name ?? run.failed} == 'a'").Paths());
     }
 
     /// <summary>
@@ -621,7 +827,8 @@ public sealed class FlowExpressionTests
 
     /// <summary>
     /// A reader may walk the first keys of a path itself - a group's member, which only it can find - and says how many:
-    /// the tree walks only the names after them, never the ones the reader consumed again.
+    /// the tree walks only the steps after them, never the ones the reader consumed again, an index as well as a name. One
+    /// that says it walked more than the path holds is a defect.
     /// </summary>
     [Fact]
     public void AReaderThatWalkedAPathsFirstKeys_LeavesTheTreeTheRest()
@@ -632,6 +839,9 @@ public sealed class FlowExpressionTests
             .Evaluate(path => new FlowExpression.PathRead(member, path.Root == "review" ? 1 : 0));
 
         Assert.True(read.AsBoolean("x"));
-        Assert.Throws<InvalidOperationException>(() => FlowExpression.Parse("plan[0].x").Evaluate(path => new FlowExpression.PathRead(member, 1)));
+        Assert.True(FlowExpression.Parse("plan[0].verdict == 'ok'").Evaluate(path => new FlowExpression.PathRead(member, path.Root == "plan" ? 1 : 0)).AsBoolean("x"));
+        Assert.Equal(
+            "The reader of 'plan[0].x' says it walked 3 of its 2 steps.",
+            Assert.Throws<InvalidOperationException>(() => FlowExpression.Parse("plan[0].x").Evaluate(path => new FlowExpression.PathRead(member, 3))).Message);
     }
 }

@@ -192,6 +192,28 @@ public sealed class ToolProvisionServiceTests
     }
 
     /// <summary>
+    /// A tool the local walk could not establish, for a PATH entry that is no whole path, stops install-missing-tools with
+    /// the walk's own reason - the entry named as the PATH holds it, and what to do: make it a whole path or remove it - and
+    /// nothing is installed. Red where the stop drops the reason, or the reason says nothing to do
+    /// (ToolProvisionService.ProvisionToolAsync, ProcessRunner.PassedBy).
+    /// </summary>
+    [Fact]
+    public async Task AToolAPathEntryKeptFromTheWalk_StopsInstallMissingTools_WithTheWalksReason_SayingWhatToDo()
+    {
+        var walked = new LocalProgramResolver(HostDoubles.Platform(PlatformId.Linux, "x86_64"), Substitute.For<IFilePermissions>(), () => "bin").Find("ninja", []);
+        using var fixture = new Fixture(tools: [Apt("ninja")]);
+        fixture.Survey.Scripted = (_, program) => program == "ninja" ? walked : null;
+
+        var ninja = Assert.Single(Assert.Single((await fixture.ProvisionAsync()).Legs).Tools, tool => tool.Tool == "ninja");
+
+        Assert.Equal(
+            (ToolState.Unknown, "the PATH's entry 'bin' is no whole path, which a command reads from the directory it starts in, not known here: make it "
+                + "a whole path or remove it from the PATH"),
+            (ninja.State, ninja.Detail));
+        Assert.DoesNotContain(fixture.Host.Calls, call => call.Program == "sudo");
+    }
+
+    /// <summary>
     /// A tool the host's survey could not establish is not known either way - it could not look everywhere it was told to,
     /// or the survey itself could not be run there - and is reported with the survey's own reason, and nothing is
     /// installed: a second copy of a tool a leg there can already start is the one outcome this must never produce.
@@ -215,6 +237,26 @@ public sealed class ToolProvisionServiceTests
 
         Assert.Equal((ToolState.Unknown, "the host's survey could not be run there: its global .NET tools could not be listed"), (unasked.State, unasked.Detail));
         Assert.DoesNotContain(fixture.Host.Calls.Concat(unsurveyed.Host.Calls), call => call.Program == "sudo");
+    }
+
+    /// <summary>
+    /// A tool whose install reported success, that the look after it still finds nowhere, has failed, saying so - the look's
+    /// none there in the provisioning's own words (ProgramLocation.Unstarted) - never installed on the install's word, nor
+    /// unknown. Red where the look after an install is read otherwise than as every look that started nothing.
+    /// </summary>
+    [Fact]
+    public async Task AToolItsInstallReportedDone_ThatTheLookAfterStillFindsNowhere_HasFailed_SayingSo()
+    {
+        using var fixture = new Fixture(tools: [Apt("ninja")]);
+        fixture.Survey.Scripted = (_, program) => program == "ninja" ? new ProgramLocation(program, ProgramFound.Nowhere) : null;
+
+        var ninja = Assert.Single(Assert.Single((await fixture.ProvisionAsync()).Legs).Tools, tool => tool.Tool == "ninja");
+
+        Assert.Equal(
+            (ToolState.Failed, "its install reported success, and 'ninja' is still neither on the PATH of a command run without a login shell "
+                + "nor in any of the directories an installer uses"),
+            (ninja.State, ninja.Detail));
+        Assert.Single(fixture.Host.Calls, call => call.Program == "sudo");
     }
 
     /// <summary>
@@ -645,7 +687,7 @@ public sealed class ToolProvisionServiceTests
             credential: null,
             prompting: PromptAvailability.Available,
             typed: host => host.Name == Distro
-                ? throw new OperationCanceledException()
+                ? throw new OperationCanceledException(new CancellationToken(canceled: true))
                 : "never-asked-for",
             secondDistro: true);
 
@@ -1305,7 +1347,9 @@ public sealed class ToolProvisionServiceTests
             + "'vs' sets up, where the legs that need it start it, could not be set up: ",
             tool.Detail,
             StringComparison.Ordinal);
-        Assert.EndsWith(Full, tool.Detail, StringComparison.Ordinal);
+        // The developer environment's failure is a fragment of the tool's detail, so the disk's words end it with their
+        // stop taken off.
+        Assert.EndsWith($" could not be written or read: {Full.TrimEnd('.')}", tool.Detail, StringComparison.Ordinal);
         Assert.Equal(1, here.Installs);
         Assert.Equal(2, visualStudio.Captures.Count);
     }
@@ -1536,7 +1580,7 @@ public sealed class ToolProvisionServiceTests
                 // install puts on the one is on the other too, behind Visual Studio's own directories.
                 Hosts = new HostsConfig
                 {
-                    Local = new LocalHostConfig { Env = new(StringComparer.OrdinalIgnoreCase) { ["PATH"] = _path.Path } },
+                    Local = new LocalHostConfig { Env = new() { ["PATH"] = _path.Path } },
                 },
                 Legs = { ["native"] = new LegConfig { Os = "windows", Processor = "x86_64", Config = "debug", Toolchain = "msvc" } },
             };
@@ -2116,10 +2160,10 @@ public sealed class ToolProvisionServiceTests
             // test about a distribution. A test that provisions the local host itself says so with
             // localPlatform, and then the lookup has to answer from what that host has, so that a tool
             // is missing until this run installs it.
-            processRunner.FindExecutable(Arg.Any<string>()).Returns(call =>
+            processRunner.Locate(Arg.Any<string>()).Returns(call =>
                 localPlatform == PlatformId.Windows || Host.Has(HostId.Local, call.Arg<string>())
-                    ? "/usr/bin/" + call.Arg<string>()
-                    : null);
+                    ? HostDoubles.Found(call.Arg<string>(), "/usr/bin/" + call.Arg<string>())
+                    : HostDoubles.Missing(call.Arg<string>()));
 
             var permissions = Substitute.For<IFilePermissions>();
             permissions.IsPrivate(Arg.Any<string>()).Returns(true);

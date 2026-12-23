@@ -103,7 +103,7 @@ public static class ContentionWarnings
         var consequence = (owner, othersUnlisted) switch
         {
             ({ } other, _) => $", so this leg and {other.Describe()} load one host and contend for it",
-            (null, { } why) => $"; the repository's other trees here could not be listed, so it may be working in one of theirs: {why.TrimEnd('.')}",
+            (null, { } why) => $"; not every other tree of the repository here could be listed, so it may be working in one unlisted: {why.TrimEnd('.')}",
             _ => string.Empty,
         };
 

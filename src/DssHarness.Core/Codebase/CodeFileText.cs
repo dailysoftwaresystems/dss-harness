@@ -44,19 +44,43 @@ public static class CodeFileText
     /// <param name="path">The file, absolute.</param>
     /// <param name="length">Its size, as it stood before it was read.</param>
     /// <param name="cancellationToken">Stops the read.</param>
-    public static async Task<CodeFileDecoding> DecodeAsync(IFileSystem fileSystem, string path, long length, CancellationToken cancellationToken)
+    public static Task<CodeFileDecoding> DecodeAsync(IFileSystem fileSystem, string path, long length, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
+        return DecodeAsync(() => fileSystem.OpenRead(path), path, length, cancellationToken);
+    }
+
+    /// <summary>
+    /// What the file <paramref name="open"/> opens is to the graph, as <see cref="DecodeAsync(IFileSystem, string, long, CancellationToken)"/>
+    /// reads it: every read of its bytes - the read of a short one whole, the reading through, each block read again - through
+    /// a stream <paramref name="open"/> opens, for a reader that opens a file only as it decided it may be read.
+    /// </summary>
+    /// <param name="open">Opens the file to read, each time it is read: what it throws, the read throws.</param>
+    /// <param name="path">The file, absolute, as a refusal names it.</param>
+    /// <param name="length">Its size, as it stood before it was read.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    internal static async Task<CodeFileDecoding> DecodeAsync(Func<Stream> open, string path, long length, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
         if (length < LfsPointerUnder)
         {
-            return Decode(await fileSystem.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
+            var stream = open();
+
+            await using (stream.ConfigureAwait(false))
+            {
+                using var copy = new MemoryStream();
+                await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+                return Decode(copy.ToArray());
+            }
         }
 
         try
         {
-            return CodeFileDecoding.Read(await CodeText.OpenAsync(() => fileSystem.OpenRead(path), path, cancellationToken).ConfigureAwait(false));
+            return CodeFileDecoding.Read(await CodeText.OpenAsync(open, path, cancellationToken).ConfigureAwait(false));
         }
         catch (InvalidDataException ex) when (Pages.TextPages.ReadingOf(ex) is { } reading)
         {

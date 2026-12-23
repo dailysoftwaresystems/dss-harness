@@ -1,10 +1,11 @@
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Worktrees;
 
 /// <summary>
 /// Which worktree a directory is, as opposed to where it is: told by a file in the worktree's own git directory that is
-/// written once, when the worktree is made - a linked worktree's <c>commondir</c>, which git writes, and an agent's
+/// written once, when the worktree is made - a linked worktree's <see cref="AgentIsolation.CommonDirectoryFile"/>, which git writes, and an agent's
 /// repository's <c>objects/info/alternates</c>, which its making writes and nothing writes again. A new worktree made at the
 /// same path gets a new one; repairing a linked worktree, moving it, or rewriting its .git file leaves it as it is.
 /// </summary>
@@ -15,15 +16,12 @@ namespace DssHarness.Core.Worktrees;
 /// </remarks>
 public static class WorktreeStamp
 {
-    /// <summary>The file in a linked worktree's git directory the stamp is taken from.</summary>
-    public const string FileName = "commondir";
-
     /// <summary>The file in an agent's repository's git directory the stamp is taken from, relative to it.</summary>
     public static readonly string RepositoryFileName = Path.Combine("objects", "info", "alternates");
 
     /// <summary>The file the stamp of a worktree of the kind given is taken from, relative to its git directory.</summary>
     /// <param name="ownRepository">Whether the worktree is an agent's repository of its own rather than a linked worktree.</param>
-    public static string FileOf(bool ownRepository) => ownRepository ? RepositoryFileName : FileName;
+    public static string FileOf(bool ownRepository) => ownRepository ? RepositoryFileName : AgentIsolation.CommonDirectoryFile;
 
     /// <summary>
     /// The stamp of the worktree whose own git directory is <paramref name="administrativeDirectory"/>; null where the

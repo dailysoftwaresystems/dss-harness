@@ -3,6 +3,7 @@ using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -205,19 +206,54 @@ public sealed class ConfinedPathsTests : IDisposable
         }
     }
 
-    /// <summary>A root is told by its path as given and as it resolves; a path under it is no root.</summary>
+    /// <summary>
+    /// A root is told by its path as given and as it resolves, and no tool deletes or moves one, saying so; a path under it
+    /// is no root.
+    /// </summary>
     [Fact]
     public void ARoot_IsToldAsGivenAndAsItResolves()
     {
         TestLinks.DirectoryLink(Path.Combine(_outside, "to-main"), _main);
         var paths = Paths();
 
-        Assert.True(paths.IsRoot(_worktree));
-        Assert.True(paths.IsRoot(_main + Path.DirectorySeparatorChar));
-        Assert.True(paths.IsRoot(Path.Combine(_outside, "to-main")));
-        Assert.False(paths.IsRoot(Path.Combine(_worktree, "src")));
-        Assert.False(paths.IsRoot(_outside));
+        Assert.Equal(
+            (ConfinedPaths.RootsRule, AgentPolicySource.Builtin, $"'{_worktree}' is one of this agent's roots, which no tool deletes"),
+            Said(paths.RefusedAsARoot(_worktree, "deletes")));
+        Assert.Equal(
+            (ConfinedPaths.RootsRule, AgentPolicySource.Builtin, $"'{_main + Path.DirectorySeparatorChar}' is one of this agent's roots, which no tool moves"),
+            Said(paths.RefusedAsARoot(_main + Path.DirectorySeparatorChar, "moves")));
+        Assert.Equal(ConfinedPaths.RootsRule, paths.RefusedAsARoot(Path.Combine(_outside, "to-main"), "deletes")?.Rule);
+        Assert.Null(paths.RefusedAsARoot(Path.Combine(_worktree, "src"), "deletes"));
+        Assert.Null(paths.RefusedAsARoot(_outside, "moves"));
     }
+
+    /// <summary>
+    /// A path whose destination cannot be told past a place the walk could not see past is undecided, naming that place -
+    /// read, written, and asked whether it is a root before a tool deletes or moves it - never let through, nor told no
+    /// root.
+    /// </summary>
+    [Fact]
+    public void APathUntoldPastAPlace_IsUndecided_NamingThePlace_AsARootToo()
+    {
+        var locked = Path.Combine(_worktree, "locked");
+        var untold = new UntoldPast(new PhysicalFileSystem(FilePermissionsFactory.Create()), locked);
+        var paths = Paths(fileSystem: untold);
+        var asked = Path.Combine(locked, "x");
+
+        Assert.Equal(
+            (AgentPolicy.UndecidedRule, $"'{asked}' could not be followed to where it leads: {untold.Message(asked).TrimEnd('.')}"),
+            (paths.Read(asked).Denied?.Rule, paths.Read(asked).Denied?.Reason));
+        Assert.Equal(
+            (AgentPolicy.UndecidedRule, $"'{asked}' could not be followed to where it leads: {untold.Message(asked).TrimEnd('.')}"),
+            (paths.Write(asked).Denied?.Rule, paths.Write(asked).Denied?.Reason));
+        Assert.Equal(
+            (AgentPolicy.UndecidedRule, AgentPolicySource.Builtin, $"'{asked}' could not be followed to where it leads: {untold.Message(asked).TrimEnd('.')}"),
+            Said(paths.RefusedAsARoot(asked, "deletes")));
+    }
+
+    /// <summary>A refusal as a row compares it: its rule, its source and its reason.</summary>
+    private static (string? Rule, AgentPolicySource? Source, string? Reason) Said(AgentPolicyAnswer.Denied? denied)
+        => (denied?.Rule, denied?.Source, denied?.Reason);
 
     /// <summary>
     /// The place an open file stands at is held to the roots by each root's name as the system names one opened - a drive
@@ -239,6 +275,56 @@ public sealed class ConfinedPathsTests : IDisposable
 
         Assert.Equal(ConfinedPaths.RootsRule, away?.Rule);
         Assert.StartsWith($"'{Path.Combine(_outside, "c.cs")}' is where the open file stands, outside the roots of this agent: ", away!.Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The roots are told apart, made writable and compared as a check that lets a path through compares them: two spelt
+    /// in two cases on a volume that tells them apart are two roots, the one given writable alone written, whatever the
+    /// platform's own rule; a path is held to a root as each directory that looks up the root's names, and the root, find
+    /// it - never by the root's own rule alone - and to a root not there yet as the directory it is to be made in finds it;
+    /// where all of them find a name in any case, the root spelt in another case is the root, and a place whose links spell it
+    /// so is said from the root as it is held. Names compare under a
+    /// directory not there yet as the nearest one that is says, never by the platform's rule.
+    /// </summary>
+    [Fact]
+    public void TheRoots_AreToldApartMadeWritableAndCompared_AsACheckThatPermitsComparesThem()
+    {
+        var top = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath()))!;
+        var v = Path.Combine(top, "v");
+        var lower = Path.Combine(v, "shared");
+        var upper = Path.Combine(v, "Shared");
+        var w = Path.Combine(v, "w");
+        var f = Path.Combine(top, "f");
+
+        // Every directory tells names apart but the roots, each of which finds what it holds in any case.
+        var paths = Over(
+            PathCaseTests.Volume((top, "v", false), (v, "w", false), (lower, "a", true), (upper, "a", true), (w, "a", true)),
+            HostDoubles.Platform(PlatformId.MacOs),
+            PolicyGrounds.Of(w, [upper], [lower, Path.Combine(v, "missing", "deeper")], [], [], []));
+        var folding = Over(PathCaseTests.Volume((top, "f", true), (f, "a", true)), HostDoubles.Platform(PlatformId.Linux), PolicyGrounds.Of(f, [], [f], [], [], []));
+
+        Assert.Equal(Path.Combine(lower, "x"), paths.Write(Path.Combine(lower, "x")).Full);
+        Assert.Equal(Path.Combine(upper, "x"), paths.Read(Path.Combine(upper, "x")).Full);
+        Assert.Equal(ConfinedPaths.RootsRule, paths.Write(Path.Combine(upper, "x")).Denied?.Rule);
+        Assert.Equal(ConfinedPaths.RootsRule, paths.Write(Path.Combine(v, "SHARED", "x")).Denied?.Rule);
+        Assert.Equal(ConfinedPaths.RootsRule, paths.Write(Path.Combine(v, "MISSING", "deeper", "x")).Denied?.Rule);
+        Assert.Equal(StringComparison.Ordinal, paths.ComparisonIn(Path.Combine(v, "gone")));
+        Assert.Equal(Path.Combine(top, "F", "x"), folding.Write(Path.Combine(top, "F", "x")).Full);
+
+        // A link whose target spells the root in another case, which all of them find it by: the place is spelt from the root,
+        // so it is walked from there by its names.
+        var spelt = PathCaseTests.Volume((top, "f", true), (f, "a", true));
+        spelt.ResolveLinks(Arg.Any<string>()).Returns(call => call.Arg<string>() is var asked && asked == Path.Combine(f, "link") ? Path.Combine(top, "F", "a", "X") : asked);
+        var led = new ConfinedPaths(spelt, HostDoubles.Platform(PlatformId.Linux), PolicyGrounds.Of(f, [], [f], [], [], [])).Read(Path.Combine(f, "link"));
+
+        Assert.Equal((Path.Combine(f, "link"), f, Path.Combine(f, "a", "X")), (led.Full, led.Root, led.Real));
+
+        // The runtime's roots over a file system whose every link leads where it is spelt.
+        static ConfinedPaths Over(IFileSystem files, IHostPlatform platform, AgentPolicyGround ground)
+        {
+            files.ResolveLinks(Arg.Any<string>()).Returns(call => call.Arg<string>());
+            return new ConfinedPaths(files, platform, ground);
+        }
     }
 
     /// <summary>A file system that names one directory, opened, by another name - as a substituted drive is named on Windows.</summary>

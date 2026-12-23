@@ -21,6 +21,7 @@ internal sealed class ScanExtract
     private readonly List<ExtractDynamic> _dynamic = [];
     private readonly ExtractLiterals _literals = new();
     private readonly List<ExtractPath> _paths = [];
+    private readonly HashSet<ExtractBuiltInCall> _builtIn = [];
 
     /// <summary>The key of the node of what the file's top does outside its declarations, where the reader made one.</summary>
     private QualifiedName? _top;
@@ -40,8 +41,8 @@ internal sealed class ScanExtract
     /// <summary>Whether what the file publishes holds what its own imports that take a file's published names take (<see cref="FileExtract.PublishesTaken"/>).</summary>
     public bool PublishesTaken { get; set; }
 
-    /// <summary>The roots a test runner's configuration gives that the reader reads (<see cref="FileExtract.LoadRoots"/>); <see langword="null"/> where it gives none.</summary>
-    public IReadOnlyList<string>? LoadRoots { get; set; }
+    /// <summary>The roots a test runner's configuration gives (<see cref="FileExtract.LoadRoots"/>); <see langword="null"/> where they are not all told.</summary>
+    public IReadOnlyList<ExtractRoot>? LoadRoots { get; set; }
 
     /// <summary>
     /// Whether the references added now are made around their node rather than in its body (<see cref="ExtractReference.Around"/>):
@@ -61,6 +62,9 @@ internal sealed class ScanExtract
 
     /// <summary>Adds a path the file's code makes, by the node of the key it names, as <see cref="Literal"/> takes one.</summary>
     public void Path(ExtractPath path) => _paths.Add(path);
+
+    /// <summary>Adds a call of a function the language gives, by the node of the key it names, as <see cref="Literal"/> takes one; once a line.</summary>
+    public void BuiltIn(ExtractBuiltInCall call) => _builtIn.Add(call);
 
     /// <summary>
     /// Says the node of the key <paramref name="key"/> is what the file's top does outside its declarations - a module's,
@@ -151,13 +155,10 @@ internal sealed class ScanExtract
     /// <summary>
     /// Marks <paramref name="line"/> dynamic, with why, of the <paramref name="kind"/> its implementation's help tells the limit that
     /// says it by (<see cref="CodeGraphLimit.Signs"/>), so an answer says of the file that limit in full:
-    /// <paramref name="reflects"/> where the code there finds or makes declarations while it runs
-    /// (<see cref="ExtractDynamic.Reflects"/>), <paramref name="unread"/> where code there is no part of the extract
-    /// (<see cref="ExtractDynamic.Unread"/>), <paramref name="projectWide"/> where what it loads or runs may be any file of
-    /// its file's projects (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// <paramref name="unread"/> where code there is no part of the extract (<see cref="ExtractDynamic.Unread"/>).
     /// </summary>
-    public void Dynamic(int line, string why, string kind, bool reflects = false, bool unread = false, bool projectWide = false)
-        => _dynamic.Add(new ExtractDynamic(line, why, kind) { Reflects = reflects, Unread = unread, ProjectWide = projectWide });
+    public void Dynamic(int line, string why, string kind, bool unread = false)
+        => _dynamic.Add(new ExtractDynamic(line, why, kind) { Unread = unread });
 
     /// <summary>The extract, every node given its id: those with a body first, in the order they were added, then those without.</summary>
     public FileExtract Build()
@@ -185,6 +186,7 @@ internal sealed class ScanExtract
             Dynamic = _dynamic,
             Literals = _literals.Kept(from => from ?? _top),
             Paths = _paths.Count > 0 ? [.. _paths.Select(path => path with { Node = path.Node ?? _top })] : null,
+            BuiltInCalls = _builtIn.Count > 0 ? [.. _builtIn.Select(call => call with { Node = call.Node ?? _top }).OrderBy(call => call.Line).ThenBy(call => call.Name, StringComparer.Ordinal)] : null,
             Published = Published,
             BoundWithin = BoundWithin,
             FolderUnit = FolderUnit,

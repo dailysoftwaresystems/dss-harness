@@ -16,7 +16,10 @@ The engine's own, computed from the run's records at the moment they name:
 2. Where they do not, look in the run's records, which you may read under `{status.records}` and nowhere else. Each
    step has a directory with what it was asked, what it answered, its notes and what it ran; one file holds every
    question the run raised and every answer it was given; one holds every change a person made to the plan; and the
-   last report is there.
+   last report is there. These records keep each step in a directory of its own, and the `step.json` in it names the
+   step by its link - the key of what it stands in (`parent`) and its own mark (`mark`) - or, in a run an earlier
+   release began, by its name: the facts' `keys` row gives the path, from the run's own directory, of the directory
+   each step's records are kept in, with the step's own name after it. Name a step by its own name, never by its key.
 3. Say what you found and where: name the step or the file, so that the person can open it.
 4. Where the records do not hold the answer, say so. Do not answer from what such a run usually does. Of the code,
    which you have not read, say only what a step's record says, naming the step: it is that step's claim.

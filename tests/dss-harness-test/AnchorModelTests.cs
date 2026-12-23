@@ -1,5 +1,8 @@
+using NSubstitute;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Git;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -417,6 +420,31 @@ public sealed class AnchorRegistryTests
             StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A registry the disk would not read ends in the code of a file failure the harness met (16), in the registry's words,
+    /// the failure kept as its cause - never as a program's failing (20) - while a directory where the registry goes stays
+    /// the work's failing (20), naming the setting.
+    /// </summary>
+    [Fact]
+    public void ARegistryTheDiskWouldNotRead_FailsInTheCodeOfAFileFailure_ADirectoryThereAsTheWorksFailing()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile("pending.md", "# Pending\n");
+        var real = new HarnessFactory().FileSystem;
+        var registry = new AnchorRegistry(AnchorRegistryKind.Pending, "pending.md", file, IsIgnored: false);
+
+        var unread = Assert.Throws<HarnessException>(() => registry.ReadText(new UnreadableFileSystem(real, file)));
+        var directory = Assert.Throws<HarnessException>(() => (registry with { FullPath = temp.Path }).ReadText(real));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"The pending registry, 'pending.md', could not be read: The process cannot access the file '{file}' because it is being used by another process."),
+            (unread.ExitCode, unread.Message));
+        Assert.IsType<IOException>(unread.InnerException);
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "'pending.md', where anchors.pendingAnchorsPath puts the pending registry, is a directory. Move it aside, or set anchors.pendingAnchorsPath to a file."),
+            (directory.ExitCode, directory.Message));
+    }
+
     private static AnchorRow Row(string line)
         => AnchorRegistryDocument.Parse(
             $"{AnchorRegistryDocument.TableHeader}\n{AnchorRegistryDocument.SeparatorRow}\n{line}\n",
@@ -425,15 +453,29 @@ public sealed class AnchorRegistryTests
 
 public sealed class AnchorRegistryLocatorTests
 {
+    /// <summary>
+    /// A registry's path is read as the configuration reads every path it writes (<see cref="PathPatterns.Normalize"/>):
+    /// every way of writing one path that loads is spelt the one way the validator compares and git is handed; a spelling
+    /// the file system reads past - a <c>.</c> segment, a doubled separator - is refused at load with the one to write
+    /// (<see cref="ConfigStoreTests.Load_RejectsAnchorSettingsThatCannotWork"/>).
+    /// </summary>
+    /// <param name="configured">The path as configured.</param>
+    /// <param name="expected">The path the registry is.</param>
     [Theory]
     [InlineData(".plans/pending.md", ".plans/pending.md")]
     [InlineData("./.plans/pending.md", ".plans/pending.md")]
     [InlineData(@".plans\pending.md", ".plans/pending.md")]
-    [InlineData(".plans//./pending.md", ".plans/pending.md")]
-    [InlineData("././pending.md", "pending.md")]
-    public void Normalize_SpellsEveryWayOfWritingOnePath_TheSameWay(string configured, string expected)
+    [InlineData(@".\.plans\pending.md", ".plans/pending.md")]
+    public async Task ARegistrysPath_IsReadAsTheConfigurationReadsEveryPath(string configured, string expected)
     {
-        // The validator compares these spellings and git is handed them, so they must agree.
-        Assert.Equal(expected, AnchorRegistryLocator.Normalize(configured));
+        using var temp = new TempDirectory();
+        var git = Substitute.For<IGitClient>();
+        var context = new HarnessContext(new HarnessLayout(temp.Path, temp.Path), new HarnessConfig { Anchors = new AnchorSettings { PendingAnchorsPath = configured } });
+
+        var registries = await new AnchorRegistryLocator(git).LocateAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (expected, Path.Combine(temp.Path, ".plans", "pending.md")),
+            (registries.Pending.RelativePath, registries.Pending.FullPath));
     }
 }

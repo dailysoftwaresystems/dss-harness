@@ -39,7 +39,7 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 
     /// <summary>
     /// Pest is known by how it is started: PHP given Pest's file, by either of its paths, or its own program; either of them its
-    /// batch file, which is refused. Not by PHPUnit's.
+    /// batch file, which is refused only given to PHP. Not by PHPUnit's.
     /// </summary>
     [Theory]
     [InlineData("php|vendor/bin/pest", true)]
@@ -129,15 +129,13 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
     /// <summary>
-    /// Pest's batch file is refused outright, before anything is built: started, cmd.exe would read each shard's filter again;
-    /// given to PHP, it is text PHP prints, and no test runs.
+    /// Pest's batch file given to PHP is refused before anything is built: it is text PHP prints, and no test runs. Started
+    /// itself, it is handed each shard's filter as it was passed (<see cref="DssHarness.Core.Processes.BatchFiles.Line"/>).
     /// </summary>
     [Fact]
-    public void A_batch_file_is_refused()
+    public void A_batch_file_given_to_php_is_refused_and_one_started_is_not()
     {
-        Assert.Equal(
-            "'vendor/bin/pest.bat' is a batch file, whose arguments cmd.exe reads again, and each shard's filter holds what cmd reads as its own: start PHP, and give it the path of Pest",
-            _strategy.Problem(Tests("vendor/bin/pest.bat|--compact")));
+        Assert.Null(_strategy.Problem(Tests("vendor/bin/pest.bat|--compact")));
         Assert.Equal(
             "'vendor/bin/pest.bat' is a batch file, which PHP prints as text and runs no test of: give PHP the path of Pest",
             _strategy.Problem(Tests("php|-n|vendor/bin/pest.bat|--compact")));

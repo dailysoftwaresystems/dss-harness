@@ -5,6 +5,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
@@ -27,7 +28,36 @@ namespace DssHarness.Core.Legs;
 /// its command; then held, as it is admitted, against what every other admitted leg on that machine claims - this one,
 /// for a leg here or of a WSL distribution, and the host itself for one an ssh host runs, which places it again there.
 /// </remarks>
-public sealed record RoomNeed(long Bytes, string Source, string? At, string Where, string? Unmeasured = null);
+/// <exception cref="ArgumentException">It names both where its room is read again and why that could not be measured, or neither.</exception>
+public sealed record RoomNeed(long Bytes, string Source, string? At, string Where, string? Unmeasured = null)
+{
+    /// <summary>
+    /// A path of the admitting machine on the filesystem the build fills, read again as the leg is admitted;
+    /// <see langword="null"/> where that drive could not be measured as the leg was placed, and <see cref="Unmeasured"/>
+    /// says why - one of the two, never both, never neither: checked where the need is made, the one way to set either,
+    /// for both are get-only and no copy made <see langword="with"/> another sets one past it.
+    /// </summary>
+    public string? At { get; } = (At is null) == (Unmeasured is null)
+        ? throw new ArgumentException(
+            $"A room need names where its room is read again as its leg is admitted, or why that could not be measured as the leg was placed - one of the two; this one names {(At is null ? "neither" : "both")}.",
+            nameof(At))
+        : At;
+
+    /// <summary>
+    /// Why that drive could not be measured as the leg was placed, where <see cref="At"/> is unknown - set where the need
+    /// is made alone, with it, and held to it there.
+    /// </summary>
+    public string? Unmeasured { get; } = Unmeasured;
+
+    /// <summary>
+    /// The room this need is held against as its leg is admitted: read again at <see cref="At"/>, or why it could not be
+    /// measured as the leg was placed (<see cref="Unmeasured"/>).
+    /// </summary>
+    /// <param name="fileSystem">Measures it.</param>
+    /// <exception cref="UntoldPathException">Where <see cref="At"/> leads cannot be told past a place, which is named.</exception>
+    public RoomReading.Told Reading(IFileSystem fileSystem)
+        => At is { } at ? DiskSpace.Measure(fileSystem, at) : new RoomReading.Unmeasured(Unmeasured!);
+}
 
 /// <summary>
 /// Whether a leg's host has the room its build still needs: what is asked of each host before placing, and
@@ -163,9 +193,9 @@ public static class LegRoom
             // the drive of this machine its disk grows on, which this machine's own legs fill too.
             var rooms = new List<(HostId Machine, DiskSpace Disk, string Where)>();
 
-            foreach (var (machine, disk, why, where) in Rooms(host, need))
+            foreach (var (machine, room, where) in Rooms(host, need))
             {
-                if (disk is null)
+                if (!room.IsMeasured(out var disk, out var why))
                 {
                     unmeasured.Add(where.Length == 0
                         ? $"leg '{placement.Leg.Name}' was placed on {host.Host} without its room checked, which could not be measured there: {why}"
@@ -186,7 +216,7 @@ public static class LegRoom
                 var before = lacking.Before;
                 var beside = before.Legs.Count == 0
                     ? string.Empty
-                    : $", beside the ~{DiskSpace.Size(before.Bytes)} {string.Join(" and ", before.Legs.Select(name => $"'{name}'"))} need there";
+                    : $", beside the ~{DiskSpace.Size(before.Bytes)} {ReportText.Listed(before.Legs.Select(name => $"'{name}'"), "and")} need there";
 
                 placed[index] = new LegPlacement(
                     placement.Leg,
@@ -212,9 +242,9 @@ public static class LegRoom
             // ssh host places and admits its own - and only where the build needs more than its directory holds.
             if (need.Bytes > 0 && Rooms(host, need).FirstOrDefault(room => room.Machine.Kind == HostKind.Local) is { Machine: not null } mine)
             {
-                var at = mine.Where.Length == 0 ? need.Directory : mine.Disk?.Filesystem;
+                var at = mine.Where.Length == 0 ? need.Directory : mine.Room.Space?.Filesystem;
 
-                placed[index] = placement with { Need = new RoomNeed(need.Bytes, need.Source, at, mine.Where, at is null ? mine.Why : null) };
+                placed[index] = placement with { Need = new RoomNeed(need.Bytes, need.Source, at, mine.Where, at is null ? mine.Room.Unread : null) };
             }
         }
 
@@ -224,27 +254,25 @@ public static class LegRoom
     /// <summary>
     /// Each room <paramref name="need"/> takes on <paramref name="host"/>: the filesystem of its build directory,
     /// and for a WSL distribution this machine's drive holding its disk - keyed by this machine, since this
-    /// machine's own legs fill it too - each with why it could not be measured where it could not, and how a
-    /// reason names it.
+    /// machine's own legs fill it too - each as it was read, and how a reason names it.
     /// </summary>
-    private static IEnumerable<(HostId Machine, DiskSpace? Disk, string? Why, string Where)> Rooms(HostReport host, Needed need)
+    private static IEnumerable<(HostId Machine, RoomReading.Told Room, string Where)> Rooms(HostReport host, Needed need)
     {
-        yield return (host.Host, need.Disk, need.Unmeasured, string.Empty);
+        yield return (host.Host, need.Room, string.Empty);
 
-        if (host.Host.Kind == HostKind.Wsl && (host.DiskImageSpace is not null || host.DiskImageUnmeasured is not null))
+        if (host.Host.Kind == HostKind.Wsl && host.DiskImage is { } image)
         {
-            yield return (HostId.Local, host.DiskImageSpace, host.DiskImageUnmeasured, ", where WSL keeps its disk");
+            yield return (HostId.Local, image, ", where WSL keeps its disk");
         }
     }
 
     /// <summary>What a leg's build still needs on its host, and what is known of the room there.</summary>
     /// <remarks>Counted against the room of one command's legs; <see cref="RoomNeed"/> is what reaches its admission.</remarks>
     /// <param name="Bytes">What it still needs.</param>
-    /// <param name="Disk">The room where its build directory is, or <see langword="null"/> where it could not be measured.</param>
+    /// <param name="Room">The room where its build directory is, as the host read it.</param>
     /// <param name="Source">What said how much it needs.</param>
     /// <param name="Directory">Its build directory there.</param>
-    /// <param name="Unmeasured">Why the room could not be measured, where it could not.</param>
-    private sealed record Needed(long Bytes, DiskSpace? Disk, string Source, string Directory, string? Unmeasured);
+    private sealed record Needed(long Bytes, RoomReading.Told Room, string Source, string Directory);
 
     /// <summary>
     /// What <paramref name="leg"/>'s build still needs on <paramref name="host"/>, where something says, with
@@ -275,7 +303,7 @@ public static class LegRoom
         long? present = !fills.Exists ? 0 : fills.RecordedBytes;
 
         return present is { } held
-            ? new Needed(Math.Max(0, bytes - held), fills.Disk, source, paths.Fills, fills.Unmeasured ?? "no reason was given")
+            ? new Needed(Math.Max(0, bytes - held), fills.Room, source, paths.Fills)
             : null;
     }
 
@@ -327,7 +355,7 @@ public static class LegRoom
     }
 
     /// <summary>What <paramref name="host"/> answered about the build directory at <paramref name="path"/>, as it was asked.</summary>
-    private static BuildDirectoryRoom? Answered(HostReport host, string path)
+    private static ReportedBuildRoom? Answered(HostReport host, string path)
         => host.Builds.FirstOrDefault(build => string.Equals(build.Path, path, StringComparison.Ordinal));
 
     /// <summary>
@@ -371,7 +399,7 @@ public static class LegRoom
 
             return (main, built, sweeps ? MutationWorkers.Of(own, variant).BuildDirectoryOf(1) : built, siblings);
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return null;
         }

@@ -135,8 +135,9 @@ public static class CodebaseConversationChanges
 
     /// <summary>
     /// Whether the codebase parts a conversation holds name any declaration it still stands told of - none where it holds
-    /// no part, or only parts that name none (the sentence of a graph never built, a page of nothing): a step that pushes
-    /// no pack is told no changes of such a conversation, for nothing it was told can have moved.
+    /// no part, or only parts that name none (the sentence of a graph never built or of one whose records do not read, a
+    /// page of nothing): a step that pushes no pack is told no changes of such a conversation, for nothing it was told can
+    /// have moved.
     /// </summary>
     /// <param name="told">The codebase parts the conversation holds, in the order it was given them.</param>
     public static bool HoldsAny(IReadOnlyList<string> told)

@@ -22,46 +22,13 @@ namespace DssHarness.Core.Agents;
 /// nothing, ran; a call refused, or whose input did not read, did nothing. A stream written before its client said so
 /// tells it by <paramref name="Ok"/>.
 /// </param>
-public sealed record AgentStreamCall(string Id, string Tool, JsonObject Input, string Result, bool Ok, bool Ran)
-{
-    /// <summary>
-    /// Every text its input holds - each string value, at any depth, in the order written - unescaped, as the model meant
-    /// it: a query is looked for in these, never in the input's JSON text, where a client escapes a quote, a backslash or,
-    /// as Claude Code's does, a character such as <c>&lt;</c> or <c>&amp;</c>.
-    /// </summary>
-    public IReadOnlyList<string> Texts()
-    {
-        var texts = new List<string>();
-        Gather(Input, texts);
-        return texts;
-    }
+public sealed record AgentStreamCall(string Id, string Tool, JsonObject Input, string Result, bool Ok, bool Ran);
 
-    private static void Gather(JsonNode? node, List<string> texts)
-    {
-        switch (node)
-        {
-            case JsonObject members:
-                foreach (var (_, member) in members)
-                {
-                    Gather(member, texts);
-                }
-
-                break;
-
-            case JsonArray items:
-                foreach (var item in items)
-                {
-                    Gather(item, texts);
-                }
-
-                break;
-
-            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
-                texts.Add(value.GetValue<string>());
-                break;
-        }
-    }
-}
+/// <summary>One tool call of an attempt that has not been answered yet.</summary>
+/// <param name="Id">The call's id, as the stream holds it.</param>
+/// <param name="Tool">The tool, as the runtime names it (<see cref="AgentStreamCalls.ToolOf"/>).</param>
+/// <param name="Since">When it started - or, where the stream does not say it started, when the message that made it ended.</param>
+public sealed record AgentOpenCall(string Id, string Tool, DateTimeOffset Since);
 
 /// <summary>
 /// The one reading of the tool calls a stored stream holds, every client's form of them alike: a call paired with its
@@ -103,31 +70,108 @@ public static class AgentStreamCalls
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        return Read(stream);
+        return Read(stream).Select(call => call.Answered).OfType<AgentStreamCall>();
     }
 
-    private static IEnumerable<AgentStreamCall> Read(IEnumerable<AgentEvent> stream)
+    /// <summary>
+    /// Every call of <paramref name="stream"/> as it began and as it was answered, in the stream's order: one that began and has
+    /// no answer after it was cut off, whatever ended the launch that made it. Each is one of the two.
+    /// </summary>
+    /// <param name="stream">A stored stream's events in order.</param>
+    /// <param name="tools">The tool of each call the events before these made, which these go on from and add to; null for a stream's start.</param>
+    internal static IEnumerable<(string Id, string Tool, AgentStreamCall? Answered, DateTimeOffset At)> Each(IEnumerable<AgentEvent> stream, Dictionary<string, string>? tools = null) => Read(stream, tools);
+
+    /// <summary>
+    /// The calls of <paramref name="attempt"/> in flight, in the order they were made: each its start or the model's message
+    /// named that no answer came for yet - several where the model made several at once. A run or a launch that ended, one
+    /// that began after it and a turn thrown away leave none: whatever ran a call of theirs has gone. Linear in the events.
+    /// </summary>
+    /// <param name="attempt">One attempt's events (<see cref="AgentAttempt.Newest"/>), in order.</param>
+    public static IReadOnlyList<AgentOpenCall> Open(IEnumerable<AgentEvent> attempt)
     {
-        var tools = new Dictionary<string, string>(StringComparer.Ordinal);
+        ArgumentNullException.ThrowIfNull(attempt);
+
+        var made = new List<AgentOpenCall>();
+        var places = new Dictionary<string, int>(StringComparer.Ordinal);
+        var answered = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var @event in attempt)
+        {
+            Work.Step();
+
+            switch (@event)
+            {
+                case ToolCallStarted started when places.TryGetValue(started.Id, out var at):
+                    made[at] = made[at] with { Since = started.At };
+                    break;
+
+                case ToolCallStarted started:
+                    Made(started.Id, started.Tool, started.At);
+                    break;
+
+                case AssistantMessage message:
+                    foreach (var call in message.Calls.Where(call => !places.ContainsKey(call.Id)))
+                    {
+                        Made(call.Id, call.Name, message.At);
+                    }
+
+                    break;
+
+                case ToolCallFinished finished:
+                    _ = answered.Add(finished.Id);
+                    break;
+
+                case RunStarted or RunFinished or SessionStarted or LaunchLeft or TurnRestarted:
+                    // Begun anew, never emptied: emptying a table costs what it once held, each time.
+                    (made, places, answered) = ([], new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+                    break;
+            }
+        }
+
+        return [.. made.Where(call => !answered.Contains(call.Id))];
+
+        void Made(string id, string tool, DateTimeOffset since)
+        {
+            places[id] = made.Count;
+            made.Add(new AgentOpenCall(id, ToolOf(tool), since));
+        }
+    }
+
+    private static IEnumerable<(string Id, string Tool, AgentStreamCall? Answered, DateTimeOffset At)> Read(IEnumerable<AgentEvent> stream, Dictionary<string, string>? tools = null)
+    {
+        tools ??= new(StringComparer.Ordinal);
 
         foreach (var @event in stream)
         {
             switch (@event)
             {
                 case ToolCallStarted started:
+                    var began = !tools.ContainsKey(started.Id);
                     tools[started.Id] = ToolOf(started.Tool);
+
+                    if (began)
+                    {
+                        yield return (started.Id, tools[started.Id], null, started.At);
+                    }
+
                     break;
 
                 case AssistantMessage message:
                     foreach (var made in message.Calls)
                     {
+                        var makes = !tools.ContainsKey(made.Id);
                         tools[made.Id] = ToolOf(made.Name);
+
+                        if (makes)
+                        {
+                            yield return (made.Id, tools[made.Id], null, message.At);
+                        }
                     }
 
                     break;
 
                 case ToolCallFinished finished when tools.TryGetValue(finished.Id, out var tool) && InputOf(finished.Input) is { } input:
-                    yield return new AgentStreamCall(finished.Id, tool, input, finished.Result, finished.Ok, finished.Ran ?? finished.Ok);
+                    yield return (finished.Id, tool, new AgentStreamCall(finished.Id, tool, input, finished.Result, finished.Ok, finished.Ran ?? finished.Ok), finished.At);
                     break;
             }
         }

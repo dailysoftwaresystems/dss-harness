@@ -83,7 +83,7 @@ public sealed class GhCiJobSourceTests
             () => Gh([], Exited(1, stderr: "HTTP 404: Not Found\n")).RunAsync("/repo", ["api", "x"], "so CI was NOT read", null, Token));
 
         var runner = Substitute.For<IProcessRunner>();
-        runner.FindExecutable(GhProcess.Executable).Returns((string?)null);
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Missing(GhProcess.Executable));
         var missing = await Assert.ThrowsAsync<HarnessException>(
             () => new GhProcess(runner, GitLocalVariables.Fixed([]), NoVariables).RunAsync("/repo", ["api", "x"], "so CI was NOT read", null, Token));
 
@@ -91,13 +91,83 @@ public sealed class GhCiJobSourceTests
             (HarnessExit.Incomplete, "gh api x did not answer within 5 minutes, so CI was NOT read. Asked again, it may answer: a forge that is slow, or a network that dropped, refused nothing."),
             (late.ExitCode, late.Message));
         Assert.Equal((HarnessExit.CommandFailed, "gh api x failed, so CI was NOT read: HTTP 404: Not Found"), (failed.ExitCode, failed.Message));
-        Assert.Equal(HarnessExit.ToolMissing, missing.ExitCode);
+        Assert.Equal(
+            (HarnessExit.ToolMissing, "'gh' is not installed or not on PATH, so CI was NOT read: an instrument that could not look must never read as one."),
+            (missing.ExitCode, missing.Message));
         Assert.StartsWith(
             "gh api x did not answer within 90 s, so CI was NOT read.",
             (await Assert.ThrowsAsync<HarnessException>(
                 () => Gh([], new ProcessResult(-1, string.Empty, string.Empty, TimeSpan.FromSeconds(90), TimedOut: true)).RunAsync("/repo", ["api", "x"], "so CI was NOT read", TimeSpan.FromSeconds(90), Token))).Message,
             StringComparison.Ordinal);
         await runner.DidNotReceiveWithAnyArgs().RunAsync(default!, Token);
+    }
+
+    /// <summary>
+    /// gh a look could not place is left to its start, never refused as missing; a start that then finds none is 14 in
+    /// the words of gh a look found nowhere, what the call left undone said, with whether it was there could not be
+    /// established before it started and the start's words beside (UnplacedStarts.Said) - so a login read for a web search
+    /// goes on without it, as for gh known missing. Red where the look's not-established verdict is refused as missing
+    /// (GhProcess.RunAsync's precheck), where the start's failure leaves the call in words that drop what it left undone
+    /// and past every caller's catch (UnplacedStarts), or where gh missing so is said otherwise than gh known missing.
+    /// </summary>
+    [Fact]
+    public async Task AGhALookCannotPlace_IsLeftToItsStart_WhichFindingNoneSaysWhatItLeftUndone()
+    {
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Unplaced(GhProcess.Executable));
+        runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<ProcessResult>(new ExecutableNotFoundException(GhProcess.Executable)));
+        var gh = new GhProcess(runner, GitLocalVariables.Fixed([]), NoVariables);
+
+        var missing = await Assert.ThrowsAsync<HarnessException>(() => gh.RunAsync("/repo", ["api", "x"], "so CI was NOT read", null, Token));
+        var login = await new GhLogins(gh).ReadAsync("/repo", "github.com", Token);
+
+        Assert.Equal(
+            (HarnessExit.ToolMissing, "'gh' is not installed or not on PATH, so CI was NOT read: whether it is there could not be established before it "
+                + "started, and its start found none (Executable 'gh' was not found on PATH): an instrument that could not look must never read as one."),
+            (missing.ExitCode, missing.Message));
+        Assert.Equal(
+            new GhLogins.Login(
+                null,
+                "'gh' is not installed or not on PATH, so the source is asked without the machine's gh login: whether it is there could not be "
+                    + "established before it started, and its start found none (Executable 'gh' was not found on PATH): an instrument that could not "
+                    + "look must never read as one."),
+            login);
+        await runner.Received(2).RunAsync(Arg.Is<ProcessRequest>(request => request.FileName == GhProcess.Executable), Token);
+    }
+
+    /// <summary>
+    /// A gh run asks git first, of the variables it clears (GitLocalVariables): git that question's start finds none of
+    /// ends the run 14 in git's words for it missing, what the run left undone said, with whether it was there could not be
+    /// established said beside where no look could establish its place - never the start's own words past the run's
+    /// contract - so a login read for a web search goes on without it, as for gh missing; gh is never started. Red where
+    /// the question's start is let through as it came (GitClient.StartedAsync), or where the run says it outside its
+    /// contract (GhProcess.RunAsync, UnplacedStarts.OrSaidMissingAsync).
+    /// </summary>
+    [Fact]
+    public async Task AGitTheRunsQuestionFindsNone_EndsTheRunInGitsWords_SayingWhatItLeftUndone()
+    {
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
+        runner.Locate(GitClient.GitExecutable).Returns(HostDoubles.Unplaced(GitClient.GitExecutable));
+        runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromException<ProcessResult>(new ExecutableNotFoundException(call.Arg<ProcessRequest>().FileName)));
+        var gh = new GhProcess(runner, new GitLocalVariables(runner), NoVariables);
+
+        var missing = await Assert.ThrowsAsync<HarnessException>(() => gh.RunAsync("/repo", ["api", "x"], "so CI was NOT read", null, Token));
+        var login = await new GhLogins(gh).ReadAsync("/repo", "github.com", Token);
+
+        Assert.Equal(
+            (HarnessExit.ToolMissing, "git is not installed or not on PATH, so CI was NOT read: whether it is there could not be established before it "
+                + "started, and its start found none (Executable 'git' was not found on PATH)."),
+            (missing.ExitCode, missing.Message));
+        Assert.Equal(
+            new GhLogins.Login(
+                null,
+                "git is not installed or not on PATH, so the source is asked without the machine's gh login: whether it is there could not be "
+                    + "established before it started, and its start found none (Executable 'git' was not found on PATH)."),
+            login);
+        await runner.DidNotReceive().RunAsync(Arg.Is<ProcessRequest>(request => request.FileName == GhProcess.Executable), Token);
+        await runner.Received(2).RunAsync(Arg.Is<ProcessRequest>(request => request.FileName == GitClient.GitExecutable), Token);
     }
 
     /// <summary>
@@ -115,7 +185,7 @@ public sealed class GhCiJobSourceTests
         Assert.Equal(
             (HarnessExit.Refused, "GH_REPO is set (other/repo), so gh would answer for THAT repository, not the tree it was pointed at, so CI was NOT read. Unset it for this call."),
             (refused.ExitCode, refused.Message));
-        _ = runner.DidNotReceiveWithAnyArgs().FindExecutable(default!);
+        _ = runner.DidNotReceiveWithAnyArgs().Locate(default!);
         await runner.DidNotReceiveWithAnyArgs().RunAsync(default!, Token);
     }
 
@@ -314,7 +384,7 @@ public sealed class GhCiJobSourceTests
         var runner = Substitute.For<IProcessRunner>();
         var next = 0;
 
-        runner.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(answers[Math.Min(next++, answers.Length - 1)]));
 

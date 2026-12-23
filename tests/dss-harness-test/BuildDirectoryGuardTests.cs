@@ -37,6 +37,31 @@ public sealed class BuildDirectoryGuardTests
     }
 
     /// <summary>
+    /// A tree a build directory recorded, where a link on the way to it leads past a place the walk could not see past, is
+    /// never compared as written - which would take the tree for another's, or another's for this one, by what cannot be
+    /// told: the guard raises it, naming the place, for the build that asked to refuse the run.
+    /// </summary>
+    [Fact]
+    public void ARecordedTreeUntoldPastAPlace_IsRaised_NeverComparedAsWritten()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var tree = Directory.CreateDirectory(temp.Combine("real", "app")).FullName;
+        var build = Directory.CreateDirectory(Path.Combine(tree, "build", "x")).FullName;
+        var linked = temp.Combine("linked");
+        var untold = new UntoldPast(harness.FileSystem, linked);
+        var guard = new BuildDirectoryGuard(untold, harness.Platform, harness.FilePermissions);
+
+        TestLinks.DirectoryLink(linked, temp.Combine("real"));
+        File.WriteAllText(Path.Combine(build, BuildDirectoryGuard.CMakeCacheFileName), $"CMAKE_HOME_DIRECTORY:INTERNAL={Path.Combine(linked, "app").Replace('\\', '/')}\n");
+
+        var raised = Assert.Throws<UntoldPathException>(() => guard.Check(build, tree, null, null, null, new PathSearch(null, ProgramDirectories.None)));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+    }
+
+    /// <summary>
     /// CMake records the tree it configured whole, so what is recorded otherwise is no tree's record: not this process's
     /// directory by a path from it, nor what can be no path.
     /// </summary>

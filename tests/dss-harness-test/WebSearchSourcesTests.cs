@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Web.Search;
 using static DssHarness.Tests.WebSearchFixtures;
 
@@ -188,15 +189,15 @@ public sealed class WebSearchSourcesTests
     [Fact]
     public void TheSectionsKeys_NameEverySourcesOwnKey()
         => Assert.Equal(
-            $"each source by its name: its {string.Join(", ", WebSearchSource.OwnKeys.Select(key => key.Name))}, and its kind's own keys; a built-in's name changes it key by key, a new name adds a source",
+            "each source by its name: its kind, tags, description, terms, enabled, perMinute, perDay, pageSize, credential and its kind's own keys; a built-in's name changes it key by key, a new name adds a source",
             WebSearchSources.Keys.Single(key => key.Name == "sources").Meaning);
 
     /// <summary>A name given twice is refused whatever the configuration holds: the part a definition checked under no configuration is held to.</summary>
     [Fact]
     public void ANameGivenTwice_IsRefusedWithNoConfiguration()
     {
-        Assert.Equal(["the search of step 'x' names 'a' more than once"], WebSearchSources.TwiceProblems(["a", "b", "a", "a"], "the search of step 'x'"));
-        Assert.Empty(WebSearchSources.TwiceProblems(["a", "b", "A"], "the search of step 'x'"));
+        Assert.Equal(["the search of step 'x' names 'a' more than once"], WebSearchSources.TwiceProblems(["a", "b", "a", "a"], Said.Of("the search of step 'x'")));
+        Assert.Empty(WebSearchSources.TwiceProblems(["a", "b", "A"], Said.Of("the search of step 'x'")));
     }
 
     /// <summary>The configuration's web search, its section <paramref name="section"/> as JSON; the built-in one where none.</summary>

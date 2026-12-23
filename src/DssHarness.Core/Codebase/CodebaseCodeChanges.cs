@@ -1,0 +1,517 @@
+using DssHarness.Core.Walks;
+
+namespace DssHarness.Core.Codebase;
+
+/// <summary>One file a change is compared in, as the change found it and as it left it.</summary>
+/// <param name="Path">The file's path, relative to the tree with forward separators.</param>
+/// <param name="Then">Its extract before the change, read to be compared (<see cref="CodeFileInput.Compared"/>); null where there was none.</param>
+/// <param name="Now">Its extract after it; null where there is none.</param>
+internal sealed record CodeComparedSides(string Path, FileExtract? Then, FileExtract? Now)
+{
+    /// <summary>Its language; null where none reads it.</summary>
+    public string? Language { get; init; }
+
+    /// <summary>Whether a compiler binds its language, so all that a file of it says is what it declares: that it is there, or where, is nothing.</summary>
+    public bool Compiled { get; init; }
+
+    /// <summary>Whether it is code a project builds (<see cref="ICodeGraphExtractor.BuiltBy"/>): moved as it was, it is the same code.</summary>
+    public bool Built { get; init; }
+
+    /// <summary>Whether what it declares is named by where it stands (<see cref="ICodeGraphExtractor.NamesByPath"/>).</summary>
+    public bool Named { get; init; }
+
+    /// <summary>Whether an import of a module runs it (<see cref="ICodeGraphExtractor.ImportsRun"/>).</summary>
+    public bool ImportsRun { get; init; }
+
+    /// <summary>Whether the file itself changed, whatever its code says: it is no text, or what changed is not what it holds.</summary>
+    public bool Itself { get; init; }
+
+    /// <summary>Whether all its code together is alike on both sides, whichever lines it stands on: the tokens of no declaration of it changed.</summary>
+    public bool Alike => Then?.CodeWhole is { } was && was == Now?.CodeWhole;
+}
+
+/// <summary>
+/// What of the code of a tree a change changed, in the graph's words (<see cref="GraphAffecting"/>): each declaration by its
+/// symbol, with its own tokens before the change and after it (<see cref="CodeOwnCode"/>), wherever its code stands - never by
+/// lines and never by file. So a comment, white space, a line broken elsewhere, a <c>#region</c>, a <c>#pragma</c>, a
+/// <c>#nullable</c>, a member moved within its type or to another part of it, a type moved to another file, a file renamed and
+/// a namespace written another way are no change; a member's code or signature, an attribute, an initializer and a type's head
+/// are. A <c>using</c>, an import and a namespace change each declaration a reference of whose code binds to another
+/// declaration by it, in whichever file, and no other. What a condition leaves to a build is told build by build
+/// (<see cref="FileExtract.Builds"/>), and the order of the members of a type given a value by those whose value may be
+/// another by it (<see cref="CodeOrder"/>). The work is linear in what the compared files declare, and in the references of
+/// the files whose binding the change moved.
+/// </summary>
+internal static class CodebaseCodeChanges
+{
+    /// <summary>The kinds an edge to what a declaration's code names is of.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Named = [.. CodeEdgeKinds.Referenced.Where(kind => kind != CodeEdgeKinds.ProjectReference).Select(kind => (GraphSide.Out, kind))];
+
+    /// <summary>What a change of <paramref name="files"/> changed, those of each file together, in their order.</summary>
+    /// <param name="files">Each file it is compared in.</param>
+    /// <param name="then">The view of the tree before it.</param>
+    /// <param name="now">The view of the tree after it.</param>
+    /// <param name="bound">Each file whose extract the two views hold otherwise, with both, whether or not the change touched it.</param>
+    /// <param name="relinked">Each node whose edges either view was linked otherwise for than the tree both are made of; null where that is not known, so any may be.</param>
+    /// <param name="standing">Reads a file the change did not touch, to be compared: where a type it changed a part of has another.</param>
+    public static async Task<IReadOnlyList<GraphAffecting>> OfAsync(
+        IReadOnlyList<CodeComparedSides> files,
+        CodebaseGraphQueries then,
+        CodebaseGraphQueries now,
+        IEnumerable<(string Path, FileExtract? Then, FileExtract? Now)> bound,
+        IReadOnlyCollection<string>? relinked,
+        Func<string, Task<FileExtract?>> standing)
+    {
+        var (was, made) = (Codes(files, file => file.Then), Codes(files, file => file.Now));
+        var moved = Moved(files, was, made);
+        var compared = files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+        var parts = new Dictionary<string, FileExtract?>(StringComparer.Ordinal);
+        var changes = new List<GraphAffecting>();
+
+        // Where each change stands among them, by its file and its declaration, and each declaration's first by itself.
+        var told = new HashSet<(string Path, string? Id)>();
+        var placed = new Dictionary<string, int>(StringComparer.Ordinal);
+        var changed = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (id, own) in made)
+        {
+            Work.Step();
+            await CompareAsync(id, was.GetValueOrDefault(moved.Was(id)), own).ConfigureAwait(false);
+        }
+
+        foreach (var (id, own) in was)
+        {
+            Work.Step();
+
+            if (moved.Now(id) == id && !made.ContainsKey(id))
+            {
+                await CompareAsync(id, own, null).ConfigureAwait(false);
+            }
+        }
+
+        Reordered();
+
+        foreach (var file in files)
+        {
+            Work.Step();
+
+            if (file.Itself || OutsideChanged(file, moved) || (!file.Compiled && EdgesDiffer(CodeGraphIds.FileId(file.Path), CodeGraphIds.FileId(file.Path))) || RunsOtherwise(file))
+            {
+                Tell(new GraphAffecting(file.Path));
+            }
+        }
+
+        Rebound();
+
+        var order = files.Select((file, at) => (file.Path, at)).ToDictionary(file => file.Path, file => file.at, StringComparer.Ordinal);
+        return [.. changes.OrderBy(change => order.GetValueOrDefault(change.Path, files.Count)).ThenBy(change => change.Path, StringComparer.Ordinal).ThenBy(change => change.Id, StringComparer.Ordinal)];
+
+        // The declaration's own code compared, with that of its parts in files the change did not touch where what it touched
+        // says otherwise: a head restated on a part added or taken out says nothing new.
+        async Task CompareAsync(string id, OwnCode? before, OwnCode? after)
+        {
+            var (one, other) = (before?.Pieces ?? [], after?.Pieces ?? []);
+
+            if (one.SetEquals(other))
+            {
+                return;
+            }
+
+            var rest = then.PartsOf(moved.Was(id)).Concat(now.PartsOf(id)).Select(part => part.Path).Where(path => !compared.Contains(path)).Distinct(StringComparer.Ordinal).ToList();
+
+            if (rest.Count > 0)
+            {
+                var kept = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var path in rest)
+                {
+                    kept.UnionWith(CodeOwnCode.Pieces((await StandingAsync(path).ConfigureAwait(false))?.Codes?.GetValueOrDefault(QualifiedName.Of(id)) ?? string.Empty));
+                }
+
+                (one, other) = ([.. one, .. kept], [.. other, .. kept]);
+            }
+
+            if (one.SetEquals(other) || !Held(id, (after ?? before)!))
+            {
+                return;
+            }
+
+            one.SymmetricExceptWith(other);
+            var own = (after ?? before)!;
+            changed.Add(id);
+            var part = PartOf(own.Kind ?? now.KindOfNode(id) ?? then.KindOfNode(moved.Was(id)), one);
+            Tell(new GraphAffecting(own.Path) { Id = id, Part = part == GraphAffecting.Own && InitializesOtherwise(id) ? null : part });
+        }
+
+        void Tell(GraphAffecting change)
+        {
+            Work.Step();
+            told.Add((change.Path, change.Id));
+
+            if (change.Id is { } id)
+            {
+                placed.TryAdd(id, changes.Count);
+            }
+
+            changes.Add(change);
+        }
+
+        // Whether the initializer of a member, its tokens the same, runs another constructor, conversion or method than it did:
+        // one its member's type says.
+        bool InitializesOtherwise(string id) => !Binds(then, moved.Was(id), moved.Now).SetEquals(Binds(now, id, one => one));
+
+        static HashSet<string> Binds(CodebaseGraphQueries view, string id, Func<string, string> named)
+            => Work.Each(view.PartsOf(id)).SelectMany(part => Work.Each(part.Node.InitializedBy ?? [])).Select(named).ToHashSet(StringComparer.Ordinal);
+
+        async Task<FileExtract?> StandingAsync(string path) => parts.TryGetValue(path, out var part) ? part : parts[path] = await standing(path).ConfigureAwait(false);
+
+        // Of each part of a type both sides hold, the members whose value may be another by the order they stand in now: a static
+        // one's own, and what makes the type, its layout, or what prints it, for a value's.
+        void Reordered()
+        {
+            var before = files.Where(file => !file.Alike).SelectMany(file => (file.Then?.CodeOrders ?? []).Select(order => (file.Path, Order: order)))
+                .ToLookup(one => (moved.Now(one.Order.Type.Whole()), one.Order.Build, one.Order.Part));
+
+            foreach (var (path, order) in files.Where(file => !file.Alike).SelectMany(file => (file.Now?.CodeOrders ?? []).Select(order => (file.Path, Order: order))))
+            {
+                Work.Step();
+                var type = order.Type.Whole();
+                var sides = before[(type, order.Build, order.Part)].ToList();
+
+                if ((sides.Count == 1 ? sides[0].Order : sides.FirstOrDefault(side => side.Path == path).Order) is not { } then)
+                {
+                    continue;
+                }
+
+                var otherwise = CodeOrder.Otherwise(then.Members.Select(member => moved.Now(member.Id)), order.Members).ToList();
+
+                foreach (var member in order.Part == CodeOrder.Static ? otherwise : otherwise.Take(1).Select(_ => type))
+                {
+                    var part = order.Part switch { CodeOrder.Static => GraphAffecting.Own, CodeOrder.Making => GraphAffecting.Making, CodeOrder.Printed => GraphAffecting.Printed, _ => null };
+                    Work.Step();
+
+                    if (!placed.TryGetValue(member, out var at))
+                    {
+                        changed.Add(member);
+                        Tell(new GraphAffecting(path) { Id = member, Part = part });
+                    }
+                    else
+                    {
+                        changes[at] = changes[at] with { Part = Together(changes[at].Part, part) };
+                    }
+                }
+            }
+        }
+
+        // What two parts of one declaration changed are: a value's making and what prints it both, never more than the two; its whole where either is.
+        static string? Together(string? one, string? other)
+            => one == other ? one
+                : one is GraphAffecting.Making or GraphAffecting.Printed or GraphAffecting.MakingAndPrinted && other is GraphAffecting.Making or GraphAffecting.Printed ? GraphAffecting.MakingAndPrinted
+                : null;
+
+        // Whether the modules the file imports to run them are others.
+        bool RunsOtherwise(CodeComparedSides file)
+            => file is { ImportsRun: true, Then: { } was, Now: { } made }
+                && !new CodeImportedNames(was, then, file.Path).Run().Select(moved.Now).ToHashSet(StringComparer.Ordinal).SetEquals(new CodeImportedNames(made, now, file.Path).Run());
+
+        // Whether a build compiles it: one neither view holds, of a file its compiler reads, is under a condition no build meets.
+        bool Held(string id, OwnCode own) => Holds(then, moved.Was(id)) || Holds(now, id) || !(Read(then, own.Path) || Read(now, own.Path));
+
+        static bool Read(CodebaseGraphQueries view, string path) => view.ExtractOf(path) is { Bound: true, Nodes.Count: > 0 };
+
+        static bool Holds(CodebaseGraphQueries view, string id) => view.KindOfNode(id) is not null;
+
+        // What of a declaration the pieces that differ are.
+        static string? PartOf(string? kind, IReadOnlySet<string> differing)
+        {
+            var makes = differing.Any(piece => piece[0] == CodeOwnCode.Makes);
+            return kind == CodeNodeKinds.Type ? (makes && differing.All(piece => piece[0] == CodeOwnCode.Makes) ? GraphAffecting.Making : null)
+                : makes ? null
+                : GraphAffecting.Own;
+        }
+
+        // Each declaration whose code stands as it was and a reference of whose binds otherwise.
+        void Rebound()
+        {
+            var counted = new Dictionary<string, (string Path, bool Named, Dictionary<string, int> Counts)>(StringComparer.Ordinal);
+
+            foreach (var (path, before, after) in bound)
+            {
+                Count(path, before, moved.Now, 1);
+                Count(path, after, id => id, -1);
+            }
+
+            foreach (var (id, (path, _, counts)) in counted)
+            {
+                Work.Step();
+
+                if (changed.Contains(id) || counts.Where(count => count.Value != 0).Select(count => count.Key[0]).ToHashSet() is not { Count: > 0 } differing)
+                {
+                    continue;
+                }
+
+                var kind = now.KindOfNode(id);
+
+                if (kind is CodeNodeKinds.Type or CodeNodeKinds.Member or CodeNodeKinds.Section && Holds(then, moved.Was(id)))
+                {
+                    Tell(new GraphAffecting(path)
+                    {
+                        Id = id,
+                        Rebound = true,
+                        Part = kind == CodeNodeKinds.Type ? (differing.SetEquals([Implied]) ? GraphAffecting.Making : null)
+                            : now.PartsOf(id).Any(part => part.Node.Initialized) ? null
+                            : GraphAffecting.Own,
+                    });
+                }
+            }
+
+            // Of code no compiler binds, what each declaration's names lead to, as the graph links them: whichever file it is in,
+            // for what a name reaches through another file's imports moves with them.
+            var compiled = files.Where(file => file.Compiled).Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var id in Work.Each(relinked ?? now.Nodes))
+            {
+                if (Unbound(id) is { } path && EdgesDiffer(moved.Was(id), id))
+                {
+                    Rebinds(id, path);
+                }
+            }
+
+            // And what its files' imports bind each name it uses to, as a set: code outside the repository, which no link says, and
+            // each of the repository's where several imports bind one name, whose link is to candidates or to the first. In each
+            // file compared, and in each that takes a name from one whose imports pass others on than they did.
+            var sides = files.Where(file => !file.Compiled).ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var boundThen = new CodeBoundNames(then, path => sides.TryGetValue(path, out var side) ? side.Then : then.ExtractOf(path), moved.Now);
+            var boundNow = new CodeBoundNames(now, path => sides.TryGetValue(path, out var side) ? side.Now : now.ExtractOf(path), id => id);
+            var taking = new HashSet<string>(StringComparer.Ordinal);
+
+            _ = Walks.Walk.Visit(sides.Keys.Where(PassesOtherwise), path => path, path => ImportersOf(path).Where(importer => PassesOtherwise(importer) || boundNow.PassesWhole(importer, path)), comparer: StringComparer.Ordinal).Count();
+
+            bool PassesOtherwise(string path) => !boundThen.PassedBy(path).SetEquals(boundNow.PassedBy(path));
+
+            // What imports it, each a file whose own names are asked too, whether or not it passes them on.
+            List<string> ImportersOf(string path)
+            {
+                List<string> importers = [.. new[] { then, now }
+                    .SelectMany(view => view.Steps(CodeGraphIds.FileId(path), [(GraphSide.In, CodeEdgeKinds.Imports)]))
+                    .Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>()
+                    .Where(importer => !compiled.Contains(importer))
+                    .Distinct(StringComparer.Ordinal)];
+                taking.UnionWith(importers);
+                return importers;
+            }
+
+            foreach (var path in sides.Where(side => side.Value is { Then: not null, Now: not null }).Select(side => side.Key).Union(taking, StringComparer.Ordinal))
+            {
+                var (before, after) = (boundThen.Of(path), boundNow.Of(path));
+                var was = before.ToDictionary(one => moved.Now(one.Key), one => one.Value, StringComparer.Ordinal);
+
+                foreach (var id in was.Keys.Union(after.Keys, StringComparer.Ordinal))
+                {
+                    Work.Step();
+
+                    if (Holds(then, moved.Was(id)) && Holds(now, id) && !(was.GetValueOrDefault(id) ?? []).SetEquals(after.GetValueOrDefault(id) ?? []))
+                    {
+                        Rebinds(id, path);
+                    }
+                }
+            }
+
+            // The file that holds a node of no compiler's binding; null for any other, and for one whose own code changed.
+            string? Unbound(string id)
+                => !changed.Contains(id) && now.KindOfNode(id) is not null && (CodeGraphIds.PathOf(id) ?? now.PartsOf(id).Select(part => part.Path).FirstOrDefault()) is { } path
+                    && !compiled.Contains(path) && now.ExtractOf(path) is { Bound: false } ? path : null;
+
+            // What a file's top does, by its own node or its module's, is the file's.
+            void Rebinds(string id, string path)
+            {
+                var own = now.KindOfNode(id) is CodeNodeKinds.File or CodeNodeKinds.Namespace ? null : id;
+
+                Work.Step();
+
+                if (!told.Contains((path, own)))
+                {
+                    Tell(new GraphAffecting(path) { Id = own, Rebound = true });
+                }
+            }
+
+            void Count(string path, FileExtract? extract, Func<string, string> named, int by)
+            {
+                if (extract is not { Bound: true })
+                {
+                    return;
+                }
+
+                foreach (var reference in extract.References)
+                {
+                    Work.Step();
+                    var from = named(reference.From.Whole());
+
+                    if (!counted.TryGetValue(from, out var its) || (by < 0 && !its.Named))
+                    {
+                        counted[from] = its = (path, by < 0, its.Counts ?? new Dictionary<string, int>(StringComparer.Ordinal));
+                    }
+
+                    var said = $"{(reference.Implied ? Implied : ' ')}{reference.Kind} {Of(reference.Constructor, named)} {Of(reference.Targets is null ? null : reference.SureTargets(), named)}";
+                    its.Counts[said] = its.Counts.GetValueOrDefault(said) + by;
+                }
+            }
+        }
+
+        bool EdgesDiffer(string before, string after)
+            => Holds(then, before) && Holds(now, after)
+                && !Edges(then, before).Select(edge => (edge.Kind, moved.Now(edge.To))).ToHashSet().SetEquals(Edges(now, after).Select(edge => (edge.Kind, edge.To)));
+
+        static IEnumerable<GraphStep> Edges(CodebaseGraphQueries view, string id) => Work.Each(view.StepsBySet(id, Named)).Where(step => !CodeConfidences.Unsure(step.Confidence));
+
+        static string Of(IEnumerable<string>? ids, Func<string, string> named) => ids is null ? "-" : string.Join('\u0001', ids.Select(named).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>What a reference no code writes, made for a type, begins what it is counted by with: its base's constructor, run as a value is made.</summary>
+    private const char Implied = 'i';
+
+    /// <summary>Whether the code of <paramref name="file"/> no declaration holds, or that a file with none of it is there, is otherwise than it was.</summary>
+    private static bool OutsideChanged(CodeComparedSides file, Moves moved) => file switch
+    {
+        { Then: null, Now: null } or { Alike: true } => false,
+        { Then: { } then, Now: { } now } => !string.Equals(then.CodeOutside, now.CodeOutside, StringComparison.Ordinal),
+        { Compiled: true } => (file.Then ?? file.Now)!.CodeOutside is { Length: > 0 },
+        _ => !moved.Files.Contains(file.Path),
+    };
+
+    /// <summary>The own code of each declaration of one side of <paramref name="files"/>, that of all its parts together, by its id.</summary>
+    private static Dictionary<string, OwnCode> Codes(IReadOnlyList<CodeComparedSides> files, Func<CodeComparedSides, FileExtract?> side)
+    {
+        var codes = new Dictionary<string, OwnCode>(StringComparer.Ordinal);
+
+        foreach (var file in files)
+        {
+            if (file.Alike || side(file) is not { Codes: { } own } extract)
+            {
+                continue;
+            }
+
+            var kinds = extract.Nodes.DistinctBy(node => node.Id).ToDictionary(node => node.Id, node => node.Kind);
+
+            foreach (var (id, code) in own)
+            {
+                Work.Step();
+                var kind = kinds.GetValueOrDefault(id);
+
+                if (kind is not null && !CodeNodeKinds.Declarations.Contains(kind, StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!codes.TryGetValue(id.Whole(), out var held))
+                {
+                    codes[id.Whole()] = held = new OwnCode(file.Path, kind, new HashSet<string>(StringComparer.Ordinal));
+                }
+
+                held.Pieces.UnionWith(CodeOwnCode.Pieces(code));
+            }
+        }
+
+        return codes;
+    }
+
+    /// <summary>
+    /// What moved as it was, of code named by where it stands: each declaration at a file's top that one side alone holds by its
+    /// id, with all it declares, and that the other holds by another - of the same language, name and code - and each file one
+    /// side alone holds whose code outside its declarations the other holds at another path.
+    /// </summary>
+    private static Moves Moved(IReadOnlyList<CodeComparedSides> files, Dictionary<string, OwnCode> was, Dictionary<string, OwnCode> made)
+    {
+        var moves = new Moves();
+        var gone = new Dictionary<string, Queue<Whole>>(StringComparer.Ordinal);
+        var outside = new Dictionary<(string?, string?), Queue<string>>();
+
+        foreach (var file in files.Where(file => file is { Built: true, Alike: false, Then: not null }))
+        {
+            foreach (var top in Tops(file, file.Then!, made))
+            {
+                (gone.TryGetValue(top.Key, out var alike) ? alike : gone[top.Key] = new()).Enqueue(top);
+            }
+
+            if (file.Now is null)
+            {
+                (outside.TryGetValue((file.Language, file.Then!.CodeOutside), out var alike) ? alike : outside[(file.Language, file.Then.CodeOutside)] = new()).Enqueue(file.Path);
+            }
+        }
+
+        foreach (var file in files.Where(file => file is { Built: true, Alike: false, Now: not null }))
+        {
+            foreach (var top in Tops(file, file.Now!, was))
+            {
+                if (gone.TryGetValue(top.Key, out var alike) && alike.TryDequeue(out var from))
+                {
+                    foreach (var (old, id) in from.Ids.Zip(top.Ids))
+                    {
+                        Work.Step();
+                        moves.Pair(old, id);
+                    }
+                }
+            }
+
+            if (file.Then is null && outside.TryGetValue((file.Language, file.Now!.CodeOutside), out var same) && same.TryDequeue(out var path))
+            {
+                moves.Files.Add(path);
+                moves.Files.Add(file.Path);
+                moves.Pair(CodeGraphIds.FileId(path), CodeGraphIds.FileId(file.Path));
+            }
+        }
+
+        return moves;
+    }
+
+    /// <summary>Each declaration at the top of <paramref name="file"/>'s side <paramref name="extract"/> that <paramref name="other"/>, the other side's, does not hold, whole.</summary>
+    private static IEnumerable<Whole> Tops(CodeComparedSides file, FileExtract extract, Dictionary<string, OwnCode> other)
+    {
+        var nodes = CodebaseGraphChanges.Declared(extract).DistinctBy(node => node.Id).ToList();
+        var ids = nodes.Select(node => node.Id).ToHashSet();
+        var held = nodes.Where(node => node.Parent is { } parent && ids.Contains(parent)).ToLookup(node => node.Parent!);
+        var made = new Dictionary<QualifiedName, Whole>();
+
+        foreach (var top in nodes.Where(node => !(node.Parent is { } parent && ids.Contains(parent)) && !other.ContainsKey(node.Id.Whole())))
+        {
+            // Each after all it declares.
+            foreach (var node in Walk.Visit([top], node => node.Id, node => held[node.Id]).Reverse().ToList())
+            {
+                Work.Step();
+                var inner = held[node.Id].Where(one => made.ContainsKey(one.Id)).Select(one => made[one.Id]).OrderBy(one => one.Key, StringComparer.Ordinal).ToList();
+                var name = file.Named ? node.Name : node.Id.Whole().Replace(file.Path, string.Empty, StringComparison.Ordinal);
+                var key = CodeOwnCode.Piece(CodeOwnCode.Says, [file.Language ?? string.Empty, node.Kind, name, extract.Codes?.GetValueOrDefault(node.Id) ?? string.Empty, .. inner.Select(one => one.Key)]);
+                made[node.Id] = new Whole(key, node.Id.Whole(), inner);
+            }
+
+            yield return made[top.Id];
+        }
+    }
+
+    /// <summary>One declaration of one side: the file a change of it is said at, its kind - null where only a condition no build is known to meet holds it - and the pieces of its own code.</summary>
+    private sealed record OwnCode(string Path, string? Kind, HashSet<string> Pieces);
+
+    /// <summary>A declaration with all it declares: what it is told alike by, and the ids of all of it, the outer first.</summary>
+    private sealed record Whole(string Key, string Id, IReadOnlyList<Whole> Inner)
+    {
+        public IEnumerable<string> Ids => Walk.Visit([this], one => one.Id, one => one.Inner, comparer: StringComparer.Ordinal).Select(one => one.Id);
+    }
+
+    /// <summary>What moved as it was, each by both its ids.</summary>
+    private sealed class Moves
+    {
+        private readonly Dictionary<string, string> _now = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _was = new(StringComparer.Ordinal);
+
+        /// <summary>The files whose code moved whole: where it stood, and where it stands.</summary>
+        public HashSet<string> Files { get; } = new(StringComparer.Ordinal);
+
+        public void Pair(string was, string now) => (_now[was], _was[now]) = (now, was);
+
+        /// <summary>The id now of what had the id <paramref name="was"/>.</summary>
+        public string Now(string was) => _now.GetValueOrDefault(was, was);
+
+        /// <summary>The id then of what has the id <paramref name="now"/>.</summary>
+        public string Was(string now) => _was.GetValueOrDefault(now, now);
+    }
+}

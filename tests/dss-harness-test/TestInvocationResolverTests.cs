@@ -15,6 +15,23 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class TestInvocationResolverTests
 {
+    /// <summary>
+    /// An invocation runs a program's tests where its runner is that program by its name as a program's is read - by its
+    /// path or its name, Windows' end and trailing dots gone, in any case - and the first of its args that is no option is
+    /// <c>test</c>; a script named after the program is another program.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", "test", true)]
+    [InlineData("C:\\dotnet\\DOTNET.EXE.", "test", true)]
+    [InlineData("/usr/share/dotnet/dotnet", "--nologo|test", true)]
+    [InlineData("dotnet.sh", "test", false)]
+    [InlineData("dotnet", "build|test", false)]
+    public void AnInvocation_RunsTheTestsOfTheProgramItsRunnerIsNamed(string runner, string args, bool runs)
+        => Assert.Equal(
+            runs,
+            new ResolvedTestInvocation(runner, args.Split('|'), null, null, null, null, null, [], [], new EnvironmentVariables(), string.Empty, null)
+                .RunsTestsOf("dotnet"));
+
     [Fact]
     public void AMergedInvocationWithNoSuccessPattern_IsRefused()
     {
@@ -254,7 +271,7 @@ public sealed class TestInvocationResolverTests
     {
         var command = TestInvocationResolver.CommandFor(
             Invocation(
-                env: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["CTEST_OUTPUT_ON_FAILURE"] = "1" },
+                env: new EnvironmentVariables { ["CTEST_OUTPUT_ON_FAILURE"] = "1" },
                 coresEnv: ["CTEST_PARALLEL_LEVEL"]),
             cores: 3,
             filters: null,
@@ -1339,15 +1356,19 @@ public sealed class TestInvocationResolverTests
 
     /// <summary>
     /// A host running one of a test run's legs is given every option that decides which tests run -
-    /// each unit of the filter, each exclusion and each label - so it runs the suite this machine was asked for; an
-    /// empty one among them, for the host to refuse as this machine does rather than run every test.
+    /// each unit of the filter, each exclusion and each label, one word with its option, so one that begins with '-' is
+    /// that unit there and never an option - so it runs the suite this machine was asked for; an empty one among them, as
+    /// the option and an empty word, for the host to refuse as this machine does rather than run every test.
     /// </summary>
     [Fact]
     public void AHostRunningALeg_IsGivenTheFilterTheExclusionsAndTheLabels()
     {
         Assert.Equal(
-            ["--filter", "auth", "--filter", "billing", "--exclude", "slow", "--label", "git-state", "--label", "fast", "--no-build"],
+            ["--filter=auth", "--filter=billing", "--exclude=slow", "--label=git-state", "--label=fast", "--no-build"],
             TestService.RemoteArguments(["auth", "billing"], ["slow"], ["git-state", "fast"], skipBuild: true, time: false));
+        Assert.Equal(
+            ["--filter=--force-lock", "--exclude=@options.rsp", "--label=-x"],
+            TestService.RemoteArguments(["--force-lock"], ["@options.rsp"], ["-x"], skipBuild: false, time: false));
         Assert.Equal(
             ["--filter", "", "--exclude", "", "--label", ""],
             TestService.RemoteArguments([""], [""], [""], skipBuild: false, time: false));
@@ -1522,7 +1543,7 @@ public sealed class TestInvocationResolverTests
         string? excludeArg = null,
         IReadOnlyList<string>? coresArgs = null,
         IReadOnlyList<string>? coresEnv = null,
-        IReadOnlyDictionary<string, string>? env = null,
+        EnvironmentVariables? env = null,
         string? workingDirectory = null,
         string? labelArg = null,
         string? excludeJoin = null,
@@ -1538,7 +1559,7 @@ public sealed class TestInvocationResolverTests
             Cores: null,
             coresArgs ?? [],
             coresEnv ?? [],
-            env ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            env ?? new EnvironmentVariables(),
             "tests passed",
             CountPattern: null,
             workingDirectory,

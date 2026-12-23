@@ -88,6 +88,8 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set(
             "auto_start_dbg break_exec_path detect_memory_leaks list_content list_labels log_format log_level log_sink logger "
             + "output_format random report_format report_level report_memory_leaks_to report_sink run_test save_pattern "
@@ -156,16 +158,6 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Read as an entry's own <c>--run_test</c> is (<see cref="NamedByFilter"/>), of its program's whole tree
-    /// (<see cref="IReadsItsFilter.ProgramAsync"/>), which a leg's units named for a work item are read of.
-    /// </remarks>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
-
-    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -175,10 +167,6 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
 
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
-
-    /// <inheritdoc/>
-    /// <remarks>None: Boost.Test's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
-    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -236,7 +224,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var units = Units(await ContentAsync(tests, "--list_content", ListName, cancellationToken).ConfigureAwait(false), tests.Platform == PlatformNames.Windows);
+        var units = Units(await ContentAsync(tests, "--list_content", ListName, cancellationToken).ConfigureAwait(false), PlatformNames.Same(tests.Platform, PlatformNames.Windows));
 
         return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)]) { AboutEachUnit = true };
     }
@@ -253,7 +241,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
             tests.Command with { Arguments = words.With([option, $"--report_sink={list}"], null, Filter, "report_sink") },
             cancellationToken).ConfigureAwait(false);
 
-        return answer.ExitCode != 0 || !tests.Files.FileExists(list)
+        return answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list)
             ? throw Unlisted($"did not list its tests as {option} writes them: {answer.Said}")
             : tests.Files.ReadAllText(list);
     }
@@ -278,11 +266,15 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// By its path, which its own XML report's reader names it by; its JUnit report writes the suites of the path apart from
+    /// the name, a dot between them.
+    /// </remarks>
     public IEnumerable<string> ListedAs(ReportedTest test)
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return [test.Name];
+        return [test.Class is { } suites ? $"{suites.Replace('.', '/')}/{test.Name}" : test.Name];
     }
 
     /// <inheritdoc/>
@@ -319,7 +311,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
                 }
             });
         }
-        catch (Exception ex) when (ex is LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is LinkOnTheWayException or NotSupportedException)
         {
             // The reading of its reports, which every shard's are held to, says that it could not be read.
             return null;
@@ -617,7 +609,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
 
     /// <summary>The lines of a listing <c>--list_content</c> writes, each a unit: its depth under the master suite, its name, and whether it is enabled by default.</summary>
     private static List<(int Depth, string Name, bool Enabled)> Lines(string text)
-        => [.. text.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).Select(Line)];
+        => [.. Processes.LineSplitter.LinesOf(text).Where(line => line.Length > 0).Select(Line)];
 
     private static (int Depth, string Name, bool Enabled) Line(string line)
     {
@@ -792,7 +784,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
             var open = new Stack<int>();
             int? last = null;
 
-            foreach (var line in drawn.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0))
+            foreach (var line in Processes.LineSplitter.LinesOf(drawn).Where(line => line.Length > 0))
             {
                 Work.Step();
 

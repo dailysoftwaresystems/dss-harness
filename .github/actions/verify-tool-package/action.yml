@@ -68,3 +68,12 @@ runs:
           echo "::error::'dssharness help exit-codes' did not list the exit codes."
           exit 1
         fi
+
+        # The C# language is an assembly of its own beside the core (DssHarness.CSharp): a package
+        # that lost it would run every other command, its codebase graph refused naming the part
+        # (CoreParts.Unloaded) and its languages listed without C#. Listing them loads it.
+        languages=$("$tool" help graph-languages)
+        if ! grep -qE '^  csharp \(version [0-9]+; ' <<< "$languages"; then
+          echo "::error::'dssharness help graph-languages' did not list the C# language."
+          exit 1
+        fi

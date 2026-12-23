@@ -143,6 +143,46 @@ public sealed class ToolsDocumentTests
         Assert.All(AgentTools.RetiredTools, tool => Assert.DoesNotContain(tool.Name, rest, StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// run_runner's list of what it refuses says each refusal its input's rules make of an agent's value - one for an input
+    /// that declares no kind, one its kind refuses, a path the agent's policy does not let it reach - and the directory
+    /// filled in out of its step's root, whoever gave the value; and nothing of a line read again for the value.
+    /// </summary>
+    [Fact]
+    public void RunRunnersRefusals_SayEachRefusalOfAValue()
+    {
+        var words = Sections().Single(section => section.Name == "run_runner").Words;
+        var refuses = words[words.IndexOf("**Refuses:**", StringComparison.Ordinal)..];
+
+        Assert.Contains(
+            "a value for an input that declares no `kind`, one its kind refuses, or a path the agent's own policy does not "
+                + "let it reach as its input's `access` says; a step whose `workingDirectory` its values fill in to an "
+                + "absolute path or one climbing out with `..`; a runner that writes the tree",
+            refuses,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("splices", refuses, StringComparison.Ordinal);
+        Assert.DoesNotContain("pattern", refuses, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The rule every tool's paths share says what reads and writes the harness's own state: harness_read serves verbs that
+    /// read it, and the file tools read it too; none writes it but in an agent's own place inside it - never "no tool reads
+    /// it".
+    /// </summary>
+    [Fact]
+    public void ThePathsRule_SaysTheHarnessStateIsWrittenByNoTool_NotThatNoneReadsIt()
+    {
+        var page = Prose.Words(Page);
+
+        Assert.NotEmpty(HarnessReadVerbs.Served);
+        Assert.Contains(
+            "No tool reads or writes a credential slot; none writes the harness's own state, which only its verbs write (an agent's own "
+                + "place inside it excepted).",
+            page,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("reads or writes a credential slot or the harness's own state", page, StringComparison.Ordinal);
+    }
+
     /// <summary>The README's list of documents links the page, its line read whole.</summary>
     [Fact]
     public void TheReadme_LinksThePage()

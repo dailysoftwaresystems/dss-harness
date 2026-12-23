@@ -467,8 +467,8 @@ public sealed class ProcessSamplerTests
 
         Assert.Equal(
             "win-msvc-release: toolcc (pid 6003), which no declared leg's build directory accounts for, ran beside this leg, seen "
-            + "throughout; it shares the compiler cache; the repository's other trees here could not be listed, so it may be working in "
-            + "one of theirs: git worktree list exited 128.",
+            + "throughout; it shares the compiler cache; not every other tree of the repository here could be listed, so it may be working "
+            + "in one unlisted: git worktree list exited 128.",
             Assert.Single(ContentionWarnings.SharedLines("win-msvc-release", report, Described)));
     }
 

@@ -1,8 +1,6 @@
 ---
 name: triage
 description: Reads a request and says what kind of work it is, what it touches, whether it brings a plan, and what it leaves open
-maxTurns: 60
-maxMinutes: 30
 capabilities: [read, run, web]
 writes: false
 ---
@@ -40,8 +38,9 @@ answer decides how the rest of the run goes, so it has to be true of the request
 Your task says whether you may ask the person. Where you may, ask only what changes what gets built, and ask
 everything at once. The person who answers was not there, so write each question for them to decide from it alone:
 what you ask; what is open; where you looked for the answer before you asked; what depends on it; the choices there
-are, with what each leads to; the one you recommend; and why. Recommend by the bar your task gives for
-recommendations: it is the repository's own.
+are, with what each leads to; the one you recommend, with how many of a person's working days it takes; and why. Ask a
+yes or no question only where you propose one thing and ask whether to do it; every other question asks how to go on.
+Recommend by the bar your task gives for recommendations: it is the repository's own.
 
 Where you may not ask, or the person says to decide, take what you would have recommended and record each assumption:
 what was open, what you took, and why. An assumption nobody can see is the one that goes wrong.
@@ -56,10 +55,9 @@ into your summary, it is taken as the person's.
 
 ## Before you answer
 
-Each path you list is one you saw. The plan you report is where you say it is, word for word where it is in the
-request. A sentence you report as approving the plan beforehand stands in the request exactly as you copied it. Each
+Each path you list is one you saw. The plan you report is where you say it is. A sentence you report as approving the plan beforehand stands in the request exactly as you copied it. Each
 stop is something you checked no work of the run would settle: the run halts on it and waits for a person. Each
-question and each stop names a choice you recommend, and that choice is one of those you listed.
+question and each stop names a choice you recommend, one of those you listed.
 
 ## What you read
 

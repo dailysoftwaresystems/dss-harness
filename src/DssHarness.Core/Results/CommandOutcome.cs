@@ -1,3 +1,5 @@
+using DssHarness.Core.FileSystem;
+
 namespace DssHarness.Core.Results;
 
 /// <summary>
@@ -37,11 +39,73 @@ public sealed record CommandOutcome(int ExitCode, string Message, IReadOnlyList<
     public object? Facts { get; init; }
 
     /// <summary>
-    /// Why the outcome ended as it did, where its exit code and its lines cannot say: <see cref="OutcomeCause.LockHeld"/>
-    /// marks the one kind of refusal a caller waits on rather than puts right - a lock another run holds, and nothing
-    /// else in the way - set by each place that refuses so, which <see cref="OutcomeCause.LockHeld"/> lists.
+    /// Why the outcome ended as it did, where its exit code and its lines cannot say: a refusal a caller waits on rather than
+    /// puts right (<see cref="OutcomeCauses.IsWaited"/>) - a lock another run holds, or files another program holds open, and
+    /// nothing else in the way - set by each place that refuses so, which each cause lists.
     /// </summary>
     public OutcomeCause Cause { get; init; }
+
+    /// <summary>
+    /// The stop part way this answer was made from, where a place the walk could not see past made it: its code - the
+    /// answer's own, read off it (<see cref="ExitCode"/>), the one source of it, so an answer given another code after it
+    /// was made carries its stop at that code, never the one it was made with - the words of the end that stopped the work
+    /// (<see cref="KnownCauses.PartWayOf.Why"/>) and the place - set by the one maker of such an answer alone
+    /// (<see cref="KnownCauses.PartWayOf.Outcome"/>), so work composed of the answer says the end's own words beside the
+    /// place (<see cref="KnownCauses.PartWay(CommandOutcome, int)"/>), never the place's alone, which would say a stop of
+    /// another code - an interruption beside the place, say - in words that are not its own - and what a stop beside the
+    /// place left (<see cref="StopLeft"/>). <see langword="null"/> where no place stopped the work.
+    /// </summary>
+    /// <exception cref="ArgumentException">Set to a stop no place made.</exception>
+    internal KnownCauses.PartWayOf? StoppedPartWay
+    {
+        get => _stopped is { } stop ? KnownCauses.PartWayOf.Carried(ExitCode, stop.Why, stop.Untold, stop.Left) : null;
+        init => _stopped = value is null ? null : (value.Why, value.Untold ?? throw new ArgumentException("the stop part way an answer carries is one a place the walk could not see past made", nameof(value)), value.Left);
+    }
+
+    /// <summary>
+    /// The stop part way (<see cref="StoppedPartWay"/>) as the answer keeps it: its words, its place and what a stop beside
+    /// the place left, never the code its maker gave it, which is the answer's own - so two answers of one code carrying one
+    /// stop are equal, however each came by its code, and two whose stops left different things are not.
+    /// </summary>
+    private readonly (string Why, UntoldPathException Untold, string? Left)? _stopped;
+
+    /// <summary>
+    /// What a stop beside the place that stopped the work part way left (<see cref="KnownCauses.PartWayOf.Left"/>), carried
+    /// on with the place by each answer composed from one, as a typed part beside it and never only in the answer's words:
+    /// so an end that replaces those words - an engine's step a stop drained, or its time limit stopped, that answered in
+    /// the stop's own code (<see cref="HarnessExit.Cancelled"/>) - says it after its own (<c>FlowStepResult.StopLeft</c>);
+    /// an answer in words of its own, whatever its code, says it in them, once, for the stop's words its maker gave it say
+    /// it. <see langword="null"/> where no place stopped the work, or no stop beside it left anything.
+    /// </summary>
+    public string? StopLeft => _stopped?.Left;
+
+    /// <summary>
+    /// The place the walk could not see past (<see cref="UntoldPathException"/>) that stopped the work part way, where one
+    /// did - a worktree's removal, an agent's deletion, any step that ends 13 for it: the place of the stop the answer was
+    /// made from (<see cref="StoppedPartWay"/>), which the one maker of such an answer sets from the stop that made its code
+    /// - an untold place, or an end raised that names one (<see cref="HarnessException.Untold"/>), read by
+    /// <see cref="KnownCauses.Meaning"/> - so the code and the place never disagree, and carried on by each answer composed
+    /// from one, so whoever composes the work into work of its own hands the place to the owner its rule names -
+    /// <see cref="KnownCauses.PartWay(CommandOutcome, int)"/> for work stopped part way, <see cref="KnownCauses.AfterTheEnd"/>
+    /// for work that ended first, raised in the answer's own words where nothing answers (<see cref="RaiseUntold"/>) - never reading the message alone,
+    /// whose code a caller that composes it would lose. <see langword="null"/> where none was met.
+    /// </summary>
+    public UntoldPathException? Untold => _stopped?.Untold;
+
+    /// <summary>
+    /// Raises this answer where a place the walk could not see past stopped the work it answers (<see cref="Untold"/>), for
+    /// work that composes it and cannot answer it in an answer of its own: in its own words - what the work did not do, the
+    /// place, and how to finish it - its code and its place carried on (<see cref="KnownCauses.RefusalOf"/>), never the bare
+    /// place. Nothing where no place stopped it.
+    /// </summary>
+    /// <exception cref="HarnessException">A place stopped the work: this answer, its place carried on.</exception>
+    public void RaiseUntold()
+    {
+        if (Untold is not null)
+        {
+            throw KnownCauses.RefusalOf(this, Message);
+        }
+    }
 
     /// <summary>A successful outcome.</summary>
     public static CommandOutcome Ok(string message, IReadOnlyList<string>? details = null)

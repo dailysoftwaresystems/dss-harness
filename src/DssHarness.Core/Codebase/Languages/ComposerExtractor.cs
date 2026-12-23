@@ -39,7 +39,7 @@ public sealed class ComposerExtractor : ICodeGraphExtractor
     public string Language => "composer";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([new("composer.json")], []);
@@ -58,6 +58,13 @@ public sealed class ComposerExtractor : ICodeGraphExtractor
             ("other-links", "what repositories, replace, provide, conflict and suggest name: not read as references"),
             JsonOutline.Unread,
         ]);
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Json(input.Text);
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
@@ -80,7 +87,7 @@ public sealed class ComposerExtractor : ICodeGraphExtractor
 
             foreach (var place in Classes.SelectMany(name => PackageManifest.Strings(autoload[name])))
             {
-                files.TakeOutside(ProjectFiles.WithContents(PathText.Glob(place.Text!.Replace('\\', '/'))), place.Line);
+                files.TakeOutside(ProjectFiles.WithContents(PathText.Glob(CodeGraphIds.Slashed(place.Text!))), place.Line);
             }
         }
     }

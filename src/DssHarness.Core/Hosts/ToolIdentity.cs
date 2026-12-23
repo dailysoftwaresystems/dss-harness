@@ -1,5 +1,5 @@
 using System.Reflection;
-using System.Security.Cryptography;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Hosts;
 
@@ -77,13 +77,15 @@ public static class ToolPackage
     private static string[] Kept(string? toolPath) => toolPath is null ? ["--global"] : ["--tool-path", toolPath];
 
     /// <summary>
-    /// Whether <paramref name="program"/>, a path or a bare name, is the tool's own command (<see cref="Command"/>), as
-    /// a process listing names a program: what tells a running process of the tool's from the rest by its program's
-    /// name alone, which a launcher of the same name - a script, another program's shim - shares.
+    /// Whether <paramref name="program"/>, a path or a bare name as the system that gave it spells it, is the tool's own
+    /// command (<see cref="Command"/>), by its last name there (<see cref="HostProbes.IsProgram"/>): what tells a running
+    /// process of the tool's from the rest by its program's name alone, which a launcher of the same name - a script,
+    /// another program's shim - shares.
     /// </summary>
-    /// <param name="program">The program a process runs, a path or a bare name; null where the listing gave none.</param>
-    public static bool IsCommand(string? program)
-        => program is not null && HostProbes.ListsProcess(program, Command);
+    /// <param name="program">The program a process runs, a path or a bare name; null where the table gave none.</param>
+    /// <param name="windows">Whether the system that gave it is Windows, where either slash parts a path's names.</param>
+    public static bool IsCommand(string? program, bool windows)
+        => program is not null && HostProbes.IsProgram(program, windows, Command);
 
     /// <summary>The file of the tool's own assembly, as the CLI project declares it (<c>AssemblyName</c>): what a runtime runs, or a host of the package loads.</summary>
     public const string Assembly = Command + ".dll";
@@ -97,14 +99,15 @@ public static class ToolPackage
     /// puts it, or beside the store a dotnet tool install keeps the package in, as the shim that install writes is. A
     /// launcher of the same name anywhere else - another program's shim, which starts the tool as a child - is none.
     /// </summary>
-    /// <param name="program">The whole path of the file a process runs.</param>
+    /// <param name="program">The whole path of the file a process runs, as this machine spells it.</param>
+    /// <param name="windows">Whether this machine is Windows.</param>
     /// <param name="files">The file system the file is on.</param>
-    public static bool HostsPackage(string program, FileSystem.IFileSystem files)
+    public static bool HostsPackage(string program, bool windows, FileSystem.IFileSystem files)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
         ArgumentNullException.ThrowIfNull(files);
 
-        return IsCommand(program)
+        return IsCommand(program, windows)
             && Path.GetDirectoryName(program) is { Length: > 0 } directory
             && (files.FileExists(Path.Combine(directory, Assembly)) || files.DirectoryExists(Path.Combine([directory, .. Store])));
     }
@@ -114,11 +117,17 @@ public static class ToolPackage
     /// the host's operating system needs and the separator its shell needs.
     /// </summary>
     public static string PathFromHome(bool windowsHost, RemoteShell shell)
-    {
-        var program = windowsHost ? Command + ".exe" : Command;
+        => string.Join(shell == RemoteShell.Cmd ? '\\' : '/', [.. GlobalTools, ProgramOn(windowsHost)]);
 
-        return string.Join(shell == RemoteShell.Cmd ? '\\' : '/', [.. GlobalTools, program]);
-    }
+    /// <summary>
+    /// Where a global install of the tool is, as a reader is shown it whatever shell the host runs: <c>~/</c>, then its
+    /// names parted by <c>/</c>, with the extension the host's operating system needs.
+    /// </summary>
+    /// <param name="windowsHost">Whether the host runs Windows.</param>
+    public static string ShownFromHome(bool windowsHost) => "~/" + string.Join('/', [.. GlobalTools, ProgramOn(windowsHost)]);
+
+    /// <summary>The file of the tool's command on a host, with the extension the host's operating system needs.</summary>
+    private static string ProgramOn(bool windowsHost) => windowsHost ? Command + ".exe" : Command;
 }
 
 /// <summary>Which build of DssHarness a process is.</summary>
@@ -128,7 +137,23 @@ public static class ToolPackage
 /// source apart from the published package of the same number, and the assembly installed from one
 /// package is the same bytes on every operating system.
 /// </param>
-public sealed record ToolIdentity(string Version, string AssemblySha256);
+public sealed record ToolIdentity(string Version, string AssemblySha256)
+{
+    /// <summary>
+    /// The informational version <paramref name="assembly"/> was built with - the commit it was built from after a '+',
+    /// where its build names one - or its version where it declares none: the one reading of which build an assembly is.
+    /// </summary>
+    /// <param name="assembly">The assembly.</param>
+    /// <exception cref="InvalidOperationException">It declares no version at all.</exception>
+    internal static string InformationalVersionOf(Assembly assembly)
+    {
+        ArgumentNullException.ThrowIfNull(assembly);
+
+        return assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? assembly.GetName().Version?.ToString(3)
+            ?? throw new InvalidOperationException($"'{assembly.Location}' declares no version.");
+    }
+}
 
 /// <summary>Identifies the build of DssHarness that is running.</summary>
 public interface IToolIdentityProvider
@@ -150,14 +175,12 @@ public sealed class EntryAssemblyToolIdentityProvider : IToolIdentityProvider
         var assembly = Assembly.GetEntryAssembly()
             ?? throw new InvalidOperationException("The process has no entry assembly to identify.");
 
-        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? assembly.GetName().Version?.ToString(3)
-            ?? throw new InvalidOperationException($"'{assembly.Location}' declares no version.");
+        var informational = ToolIdentity.InformationalVersionOf(assembly);
 
         using var stream = File.OpenRead(assembly.Location);
 
         // Anything after '+' names the commit a build came from; the version a package is published
         // under never carries it.
-        return new ToolIdentity(informational.Split('+', 2)[0], Convert.ToHexStringLower(SHA256.HashData(stream)));
+        return new ToolIdentity(informational.Split('+', 2)[0], FileContentHash.OfStream(stream));
     }
 }

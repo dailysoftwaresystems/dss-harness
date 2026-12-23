@@ -1,5 +1,7 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -19,6 +21,578 @@ public sealed partial class RunnerRunServiceTests
     private const string RunId = "20260916-100000-0a1b2c3d";
     private const string Secret = "not-a-real-credential-9f3a";
 
+    /// <summary>
+    /// A run given the commit its runner's action is read from - a leg tool's run, the commit the tree's HEAD named as a leg
+    /// tool's call began, before its check (CommittedHarness) - runs what
+    /// that reads, never the file the tree's actions directory holds now: the committed action's step naming a program no
+    /// tool declares is refused, nothing run, though the tree's file, written since the check, names only one declared.
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenHowToReadItsAction_RunsWhatThatReads_NeverTheTreesFileWrittenSince()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        await WriteActionAsync(factory, temp, """
+            name: corpus
+            steps:
+              - name: first
+                run:
+                  - [dotnet, --version]
+            """);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = "dotnet" });
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared);
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), "name: corpus\nsteps:\n  - name: second\n    run:\n      - [curl, 'https://example.invalid']\n");
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(factory).RunAsync(
+            config,
+            Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
+            {
+                Committed = committed,
+            },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Contains("curl", refusal.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
+    }
+
+    /// <summary>
+    /// A run in the tree given the commit of its .harness-config starts a step in the action's own directory in the call's
+    /// own copy of the commit's directory, never the tree's: its line reads the file beside the action as the commit holds
+    /// it, whatever the tree holds since. Red where the step starts in the tree's (RunnerRunService.Starting), or in the
+    /// copy every call reads (CommittedHarness.StartsIn).
+    /// </summary>
+    [Fact]
+    public async Task ARunGivenTheCommitWrittenOut_StartsAStepInTheActionsDirectoryThere_ReadingTheFileBesideItAsCommitted()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var action = $$"""
+            name: corpus
+            steps:
+              - name: read
+                workingDirectoryRoot: action
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', tool.txt]
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+        File.WriteAllText(temp.Combine(".harness-config", "runner", "actions", "corpus", "tool.txt"), "written since");
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var own = temp.Combine("own");
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: own);
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "tool.txt"), "the copy every call reads");
+        temp.WriteFile("own/.harness-config/runner/actions/corpus/tool.txt", "committed");
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-file" },
+        };
+
+        var phases = new PhasesAsked();
+        using var watching = PhaseWatch.Enter(phases);
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(["committed"], result.Phases[0].Output.Lines());
+
+        // Its phase says the parsers its log is read by, and that it runs none of its leg's tests.
+        Assert.Equal(PhaseParsers.ForRun(config, runner).Select(parser => parser.Name), Assert.Single(phases.Begun).Reads!.Select(parser => parser.Name));
+        Assert.Null(phases.Begun[0].Tests);
+    }
+
+    /// <summary>
+    /// A word of a step's line naming a path in the tree's .harness-config - whole, as {harnessDir} or {treeDir} fill it in,
+    /// or relative to where a step started in the tree starts - is handed, in a run given the commit of that directory, as
+    /// the same place in the call's own copy of it: the program opens the file beside the action, or one elsewhere in
+    /// the directory, as the commit holds it, whatever the tree holds since, and never the copy every call reads; a word
+    /// naming a path anywhere else in the tree is handed as that place, the tree's. Red where the line's words are handed as
+    /// the tree's (RunnerRunService.Starting, by CommittedHarness.Handed), at the copy every call reads
+    /// (CommittedHarness.Refusing), or a relative word as it is (CommittedHarness.Handed).
+    /// </summary>
+    [Theory]
+    [InlineData("{harnessDir}/runner/actions/corpus/tool.txt", "committed")]
+    [InlineData("{treeDir}/.harness-config/runner/actions/corpus/tool.txt", "committed")]
+    [InlineData("{treeDir}/tool.txt", "the tree's own")]
+    [InlineData(".harness-config/runner/actions/corpus/tool.txt", "committed")]
+    [InlineData("{harnessDir}/tools/tool.txt", "committed beside")]
+    [InlineData(".harness-config/tools/tool.txt", "committed beside")]
+    public async Task AWordNamingAPathInTheTreesHarnessConfig_IsHandedAsTheCommitWrittenOutHoldsIt(string word, string read)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var action = $$"""
+            name: corpus
+            steps:
+              - name: read
+                workingDirectoryRoot: tree
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{{word}}']
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+        File.WriteAllText(temp.Combine(".harness-config", "runner", "actions", "corpus", "tool.txt"), "written since");
+        temp.WriteFile(".harness-config/tools/tool.txt", "written since");
+        File.WriteAllText(temp.Combine("tool.txt"), "the tree's own");
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: temp.Combine("own"));
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        Directory.CreateDirectory(Path.Combine(committed.Root, ".harness-config", "tools"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "tool.txt"), "the copy every call reads");
+        File.WriteAllText(Path.Combine(committed.Root, ".harness-config", "tools", "tool.txt"), "the copy every call reads");
+        temp.WriteFile("own/.harness-config/runner/actions/corpus/tool.txt", "committed");
+        temp.WriteFile("own/.harness-config/tools/tool.txt", "committed beside");
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-file" },
+        };
+
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, read), (result.Verdict.Verdict, Assert.Single(result.Phases[0].Output.Lines())));
+    }
+
+    /// <summary>
+    /// A value of a step's own env, of its runner's, or of its host's - one the leg holds as its host declares it - naming a
+    /// path in the tree's .harness-config - relative to where the step starts in the tree, or whole - is handed, in a run
+    /// given the commit of that directory, as the same place in the call's own copy of it, as a word of the step's line is:
+    /// a program that runs the script the variable names runs the commit's, never the tree's written since, nor the copy
+    /// every call reads; a value naming no place there - the child's mode - exactly as written; and the variable
+    /// harness/read-inputs fills for an input, an input's value, as given. Red where a step's, its runner's or its host's
+    /// env reaches it as configured (RunnerRunService.Starting, by CommittedHarness.HandedVariables; the host's laid over
+    /// the leg's environment, RunnerRunService.EnvironmentFor), or an input's variable is read as a configured value.
+    /// </summary>
+    /// <param name="from">Whose env names the place: the step's own, its runner's or its host's.</param>
+    [Theory]
+    [InlineData("step")]
+    [InlineData("runner")]
+    [InlineData("host")]
+    public async Task AnEnvValueNamingAPathInTheTreesHarnessConfig_IsHandedAsTheCommitWrittenOutHoldsIt(string from)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var hook = Path.Combine(".harness-config", "tools", "hook.sh");
+        var own = from == "step" ? "\n    env:\n      HOOK: .harness-config/tools/hook.sh" : string.Empty;
+        var action = $$"""
+            name: corpus
+            inputs:
+              hook:
+                default: .harness-config/tools/hook.sh
+            steps:
+              - name: read
+                uses: harness/read-inputs
+              - name: hook
+                workingDirectoryRoot: tree{{own}}
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', HOOK]
+              - name: input
+                workingDirectoryRoot: tree
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', INPUT_HOOK]
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: temp.Combine("own"));
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = from == "runner"
+                ? new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-env", ["HOOK"] = temp.Combine(hook) }
+                : new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-env" },
+        };
+        var hosts = new Dictionary<string, string>();
+
+        if (from == "host")
+        {
+            hosts["HOOK"] = ".harness-config/tools/hook.sh";
+        }
+
+        var result = await Service(factory).RunAsync(
+            config,
+            Request(temp, runner) with { Committed = committed, LegEnvironment = new LegEnvironment(hosts, []) },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (LegVerdict.Passed, temp.Combine("own", hook), ".harness-config/tools/hook.sh"),
+            (result.Verdict.Verdict, Assert.Single(result.Phases[0].Output.Lines()), Assert.Single(result.Phases[1].Output.Lines())));
+    }
+
+    /// <summary>
+    /// A word of a step's line naming no place in the tree's .harness-config - an option and an address ending in a
+    /// separator, a directory of the tree ending in one - is handed, in a run given the commit of that directory, exactly
+    /// as written; one naming a place there with a separator at its end - a directory begun by {harnessDir}, a file named
+    /// from where the step starts - as the commit's place in the call's own copy, the separator kept, so the program reads
+    /// the commit's directory, and fails on the file as it would on the tree's. Red where a word ending in a separator is
+    /// read as a path of the tree (CommittedHarness.Handed, by the walk's CommittedHarness.Reach), or a separator at its end
+    /// is dropped (CommittedHarness.Spelt).
+    /// </summary>
+    [Fact]
+    public async Task AWordNamingNoPlaceInTheTreesHarnessConfig_IsHandedExactlyAsWritten_ASeparatorAtItsEndKept()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var action = $$"""
+            name: corpus
+            steps:
+              - name: echo
+                workingDirectoryRoot: tree
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', --output=out/, 'http://localhost:5000/', src/, '{harnessDir}/tools/', .harness-config/tools/tool.txt/]
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var own = temp.Combine("own");
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: own);
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "echo-args" },
+        };
+
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
+        var tools = Path.Combine(own, ".harness-config", "tools");
+        string[] handed =
+        [
+            "[--output=out/]", "[http://localhost:5000/]", "[src/]", $"[{tools}{Path.DirectorySeparatorChar}]",
+            $"[{Path.Combine(tools, "tool.txt")}{Path.DirectorySeparatorChar}]",
+        ];
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(handed, result.Phases[0].Output.Lines());
+    }
+
+    /// <summary>
+    /// A step started in a directory of the tree written with a separator at its end starts there, in the tree, and a word
+    /// of its line climbing from there into the tree's .harness-config is handed, in a run given the commit of that
+    /// directory, as the commit's place in the call's own copy: the program reads the file as the commit holds it, whatever
+    /// the tree holds since. Red where a start written so is taken as one in the commit's copy, its relative words handed
+    /// as written (CommittedHarness.Handed, by the walk's CommittedHarness.Reach).
+    /// </summary>
+    [Fact]
+    public async Task AStepStartedInATreesDirectoryEndingInASeparator_ReadsTheCommitsPlaceAWordClimbsTo()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var action = $$"""
+            name: corpus
+            steps:
+              - name: read
+                workingDirectoryRoot: tree
+                workingDirectory: scripts/
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', ../.harness-config/tools/tool.txt]
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+        temp.WriteFile(".harness-config/tools/tool.txt", "written since");
+        Directory.CreateDirectory(temp.Combine("scripts"));
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: temp.Combine("own"));
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+        temp.WriteFile("own/.harness-config/tools/tool.txt", "committed beside");
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-file" },
+        };
+
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, "committed beside"), (result.Verdict.Verdict, Assert.Single(result.Phases[0].Output.Lines())));
+    }
+
+    /// <summary>
+    /// A run given the commit of the tree's .harness-config hands a step started in the commit's
+    /// copy of its action's directory every word a person's run hands it: an input's value - a choice's word, a list's
+    /// items, a path's whole path in the tree, as its kind gives it - the giver's, never read as a path from the copy,
+    /// and a word of the line as configured, relative, as written, which the program reads there by itself - a file beside
+    /// the action, 'build', the name of the action's own build directory in the tree, and a word climbing out of the
+    /// directory alike. Red where a relative word is read as a path from a start in the commit's copy
+    /// (CommittedHarness.Handed), or an input's value is read as a path (LineWord.Given, by RunnerRunService.Starting).
+    /// The program is a plain one, as a list's or a path's value stands only after one: what each run starts it with is
+    /// what it is handed.
+    /// </summary>
+    [Fact]
+    public async Task AStepStartedInTheCommitsCopy_IsHandedEveryWordAPersonsRunHandsIt()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        const string Action = """
+            name: corpus
+            inputs:
+              mode:
+                kind: choice
+                values: [build, test]
+              names:
+                kind: list
+                items: name
+              report:
+                kind: path
+            steps:
+              - name: echo
+                workingDirectoryRoot: action
+                run:
+                  - [measure, build, '{mode}', '{names}', '--mode={mode}', '{report}', tool.txt, '../../../../tool.txt']
+            """;
+
+        await WriteActionAsync(factory, temp, Action);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = "measure" });
+        var own = temp.Combine("own");
+        var committed = CommittedHarness.Of(
+            temp.Path,
+            "c0",
+            temp.Combine("committed"),
+            config,
+            config.Worktrees.Root,
+            PathCase.Compared,
+            directories: CommittedHarness.DirectoriesOf([".harness-config/runner/actions/corpus/corpus.yml"]),
+            own: own);
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        Directory.CreateDirectory(Path.Combine(own, ".harness-config", "runner", "actions", "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), Action);
+
+        var runner = new RunnerConfig { Action = "corpus/corpus.yml" };
+        var steps = new ArgumentsSeen();
+
+        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["mode"] = "build",
+            ["names"] = "artifacts build",
+            ["report"] = "tools/tool.txt",
+        };
+        var persons = await Service(factory, steps).RunAsync(config, Request(temp, runner) with { Inputs = InputsGiven.Person(values) }, TestContext.Current.CancellationToken);
+        var agents = await Service(factory, steps).RunAsync(
+            config,
+            Request(temp, runner) with
+            {
+                Committed = committed,
+                Inputs = ActionKit.ByAnAgent(values),
+                RunId = "20260916-100001-0a1b2c3d",
+                RunDirectory = new HarnessLayout(temp.Path, temp.Path).RunDirectory("20260916-100001-0a1b2c3d"),
+            },
+            TestContext.Current.CancellationToken);
+
+        string[] handed =
+        [
+            "build", "build", "artifacts", "build", "--mode=build", temp.Combine("tools", "tool.txt"), "tool.txt",
+            "../../../../tool.txt",
+        ];
+
+        Assert.Equal((LegVerdict.Passed, LegVerdict.Passed), (persons.Verdict.Verdict, agents.Verdict.Verdict));
+        Assert.Equal<IReadOnlyList<string>>([handed, handed], steps.Seen);
+    }
+
+    /// <summary>
+    /// A run given the commit of the tree's .harness-config, a step of which names a place reached through a name of the
+    /// commit that is refused - a link the commit holds outside the action's directory, never followed, at which nothing was
+    /// written - is refused in that name's own words before its first step runs, as an action reaching one is, never
+    /// started on a path that is not there, whichever way the step names it: a word {harnessDir} begins, its program, the
+    /// directory it starts in, a configured word naming it from where the step starts or whole, or a value of its own env
+    /// or its runner's - the refusal naming the step, and which of them reached it: a word as its line writes it, a
+    /// variable by its name. Red where the refusal is dropped (CommittedHarness.Refusing, by CommittedHarness.Started - its
+    /// program's, its start's StartsIn - CommittedHarness.Handed and CommittedHarness.HandedVariables), or names the name
+    /// alone (CommittedHarness.Refusing, by RunnerRunService.Starting's step and env).
+    /// </summary>
+    /// <param name="way">How the second step names the place.</param>
+    [Theory]
+    [InlineData("harnessDir")]
+    [InlineData("program")]
+    [InlineData("start")]
+    [InlineData("relative")]
+    [InlineData("whole")]
+    [InlineData("env")]
+    [InlineData("runnerEnv")]
+    public async Task AStepNamingAPlaceThroughARefusedNameOfTheCommit_IsRefusedInItsWords_BeforeTheFirstStepRuns(string way)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        const string Refusal = "the link '.harness-config/tools/out' leads out of the commit's .harness-config, and is never followed";
+        var whole = temp.Combine(".harness-config", "tools", "out", "second.txt");
+        string[] second = way switch
+        {
+            "harnessDir" => ["    run:", $"      - ['{Child}', '{Exec}', '{Assembly}', '{{harnessDir}}/tools/out/second.txt', ran]"],
+            "program" => ["    run:", "      - ['.harness-config/tools/out/run']"],
+            "start" => ["    workingDirectoryRoot: harness", "    workingDirectory: tools/out", "    run:", $"      - ['{Child}', '{Exec}', '{Assembly}', '{{treeDir}}/second.txt', ran]"],
+            "relative" => ["    run:", $"      - ['{Child}', '{Exec}', '{Assembly}', .harness-config/tools/out/second.txt, ran]"],
+            "env" => ["    env:", "      DATA: .harness-config/tools/out/data.txt", "    run:", $"      - ['{Child}', '{Exec}', '{Assembly}', '{{treeDir}}/second.txt', ran]"],
+            "runnerEnv" => ["    run:", $"      - ['{Child}', '{Exec}', '{Assembly}', '{{treeDir}}/second.txt', ran]"],
+            _ => ["    run:", $"      - ['{Child}', '{Exec}', '{Assembly}', '{whole}', ran]"],
+        };
+        var by = way switch
+        {
+            "harnessDir" => "Step 'second' of runner 'corpus' reaches a refused name of the commit by its word '{harnessDir}/tools/out/second.txt'",
+            "program" => "Step 'second' of runner 'corpus' reaches a refused name of the commit by its program",
+            "start" => "Step 'second' of runner 'corpus' reaches a refused name of the commit by the directory it starts in",
+            "relative" => "Step 'second' of runner 'corpus' reaches a refused name of the commit by its word '.harness-config/tools/out/second.txt'",
+            "env" => "Step 'second' of runner 'corpus' reaches a refused name of the commit by the variable 'DATA' of its own env",
+            "runnerEnv" => "Step 'first' of runner 'corpus' reaches a refused name of the commit by the variable 'DATA' of its runner's env",
+            _ => $"Step 'second' of runner 'corpus' reaches a refused name of the commit by its word '{whole}'",
+        };
+        string[] lines =
+        [
+            "name: corpus",
+            "steps:",
+            "  - name: first",
+            "    run:",
+            $"      - ['{Child}', '{Exec}', '{Assembly}', '{{treeDir}}/first.txt', ran]",
+            "  - name: second",
+            .. second,
+        ];
+        var action = string.Join('\n', lines) + "\n";
+
+        await WriteActionAsync(factory, temp, action);
+        Directory.CreateDirectory(temp.Combine(".harness-config", "tools", "out"));
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var committed = CommittedHarness.Of(
+            temp.Path,
+            "c0",
+            temp.Combine("committed"),
+            config,
+            config.Worktrees.Root,
+            PathCase.Compared,
+            refused: new Dictionary<string, string>(StringComparer.Ordinal) { [".harness-config/tools/out"] = Refusal });
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = way == "runnerEnv"
+                ? new EnvironmentVariables { [TestHost.ChildModeVariable] = "write-file", ["DATA"] = ".harness-config/tools/out/data.txt" }
+                : new EnvironmentVariables { [TestHost.ChildModeVariable] = "write-file" },
+        };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refused.ExitCode);
+        Assert.Equal($"{by}: {Refusal}", refused.Message);
+        Assert.False(File.Exists(temp.Combine("first.txt")));
+    }
+
+    /// <summary>
+    /// A path a directory's name begins inside a word of a step's line - after an option's name and its '=' - is handed, in
+    /// a run given the commit of the tree's .harness-config, as that place in the call's own copy where it lies in
+    /// the directory, the text before it as written; one a step writes in ({stepBuild}) and one elsewhere in the tree as
+    /// filled in, the tree's. Red where such a path is handed as the tree's (CommittedHarness.Handed, by the places
+    /// LegPathNames.ExpandWord records), or at the copy every call reads (CommittedHarness.Refusing).
+    /// </summary>
+    [Fact]
+    public async Task APathADirectorysNameBeginsInsideAWord_IsHandedAsTheCommitWrittenOutHoldsIt_TheTextBeforeItAsWritten()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var action = $$"""
+            name: corpus
+            steps:
+              - name: echo
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '--file={harnessDir}/runner/actions/corpus/tool.txt', '--file={treeDir}/.harness-config/runner/actions/corpus/tool.txt', '--keep={stepBuild}/x', '--file={treeDir}/tool.txt']
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var own = temp.Combine("own");
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: own);
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "echo-args" },
+        };
+
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
+        var tool = "--file=" + Path.Combine(own, ".harness-config", "runner", "actions", "corpus", "tool.txt");
+        var stepBuild = Path.Combine(temp.Path, ".harness-config", "runner", "actions", "corpus", "build", RunId, Leg, "echo");
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(
+            [$"[{tool}]", $"[{tool}]", $"[--keep={stepBuild}/x]", $"[--file={temp.Path}/tool.txt]"],
+            result.Phases[0].Output.Lines());
+    }
+
+    /// <summary>
+    /// A step of a run given the commit of the tree's .harness-config writes in its own directory
+    /// ({stepBuild}) in the tree, where the tool made it, and what it declares it keeps is kept in the tree's artifacts:
+    /// a place the tool writes or keeps is never read at the commit's copy, whichever word names it. Red where the word is
+    /// handed as the commit's copy (CommittedHarness.Refusing, by CommittedHarness.Kept).
+    /// </summary>
+    [Fact]
+    public async Task AStepOfACommittedRun_WritesInItsOwnDirectoryInTheTree_AndWhatItKeepsIsKeptThere()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var action = $$"""
+            name: corpus
+            steps:
+              - name: pack
+                outputs:
+                  - payload.txt
+                persist: true
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/payload.txt', carried]
+            """;
+
+        await WriteActionAsync(factory, temp, action);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared);
+        Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+        File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "write-file" },
+        };
+
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
+        var kept = temp.Combine(".harness-config", "runner", "actions", "corpus", "artifacts", RunId, Leg, "pack", "payload.txt");
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal("carried", await File.ReadAllTextAsync(kept, TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(Path.Combine(committed.ActionsDirectory, "corpus", "build")));
+    }
+
     [Fact]
     public async Task AnActionFileNamingAnUndeclaredProgram_IsRefusedWithNothingRun()
     {
@@ -29,11 +603,11 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: first
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: second
-                run: |
-                  curl https://example.invalid
+                run:
+                  - [curl, 'https://example.invalid']
             """);
 
         var config = Config();
@@ -78,8 +652,8 @@ public sealed partial class RunnerRunServiceTests
                 uses: harness/read-inputs
               - name: measure
                 watchContention: true
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -109,8 +683,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: measure
                 watchContention: true
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -138,8 +712,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: measure
-                run: |
-                  dotnet --version ${HOME}
+                run:
+                  - [dotnet, --version, '${HOME}']
             """);
 
         var config = Config();
@@ -174,11 +748,11 @@ public sealed partial class RunnerRunServiceTests
                 outputs:
                   - payload.txt
                 persist: true
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{stepBuild}/payload.txt" carried
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/payload.txt', carried]
               - name: consume
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{actionBuild}/pack/copied.txt" seen
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{actionBuild}/pack/copied.txt', seen]
             """);
 
         var config = Config();
@@ -187,7 +761,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "write-file" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "write-file" },
         };
 
         var result = await Service(factory).RunAsync(
@@ -209,11 +783,81 @@ public sealed partial class RunnerRunServiceTests
             [$".harness-config/runner/actions/corpus/artifacts/{RunId}/{Leg}/pack/payload.txt"],
             result.Entry.KeptOutputs);
 
+        // A run check of the same action keeps its own below it, never over the leg's: each names its own by {actionArtifacts},
+        // and the leg's by {runArtifacts}.
+        WriteActionFile(temp, $$"""
+            name: corpus
+            steps:
+              - name: pack
+                outputs:
+                  - payload.txt
+                persist: true
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/payload.txt', checked]
+              - name: beside
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{actionArtifacts}/own.txt', own]
+              - name: across
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{runArtifacts}/across.txt', across]
+            """);
+
+        var check = await Service(factory).RunAsync(
+            config,
+            Request(temp, runner) with { SegmentId = "s2", Checks = ["quiet (1/2)"] },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, check.Verdict.Verdict);
+        Assert.Equal("carried", await File.ReadAllTextAsync(kept, TestContext.Current.CancellationToken));
+
+        var own = Path.Combine(action, "artifacts", RunId, Leg, "checks", "quiet (1-2)");
+
+        Assert.Equal("checked", await File.ReadAllTextAsync(Path.Combine(own, "pack", "payload.txt"), TestContext.Current.CancellationToken));
+        Assert.True(File.Exists(Path.Combine(own, "own.txt")));
+        Assert.True(File.Exists(Path.Combine(action, "artifacts", RunId, "across.txt")));
+
         // And the working space is gone, including what the second step wrote there and never
         // asked to keep.
         Assert.False(
             Directory.Exists(Path.Combine(action, "build", RunId, Leg)),
             "this run's working directory should have been removed");
+    }
+
+    /// <summary>
+    /// An output a step declares that is there and cannot be looked at is not one the step did not produce: the run ends in the
+    /// failure the look met. Red where the look that failed is read as nothing there.
+    /// </summary>
+    [Fact]
+    public async Task AStepsOutputThatCannotBeLookedAt_IsNeverSaidNotToBeProduced()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        await WriteActionAsync(factory, temp, $$"""
+            name: corpus
+            steps:
+              - name: pack
+                outputs:
+                  - payload.txt
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/payload.txt', carried]
+            """);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = Child });
+
+        var runner = new RunnerConfig
+        {
+            Action = "corpus/corpus.yml",
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "write-file" },
+        };
+        var payload = temp.Combine(".harness-config", "runner", "actions", "corpus", "build", RunId, Leg, "pack", "payload.txt");
+
+        var denied = await Assert.ThrowsAsync<UnauthorizedAccessException>(
+            () => Service(factory, files: new UnlookedAt(factory.FileSystem, payload, () => File.Exists(payload)))
+                .RunAsync(config, Request(temp, runner), TestContext.Current.CancellationToken));
+
+        Assert.Equal($"{UnlookedAt.Why}.", denied.Message);
     }
 
     /// <summary>
@@ -257,19 +901,19 @@ public sealed partial class RunnerRunServiceTests
                 outputs:
                   - payload.txt
                 persist: true
-                run: |
-                  {{(OperatingSystem.IsWindows() ? @"cmd /d /c echo carried>{stepBuild}\payload.txt" : "sh -c \"printf carried > '{stepBuild}/payload.txt'\"")}}
+                run:
+                  - {{(OperatingSystem.IsWindows() ? @"[cmd, /d, /c, echo, 'carried>{stepBuild}\payload.txt']" : "[sh, -c, 'printf carried > ''{stepBuild}/payload.txt''']")}}
             """);
 
         var config = Config();
         config.Tools.Add(new ToolConfig { Name = shell });
         var workload = Core.Legs.LegWorkload.Copy with { Actions = ["corpus"] };
         var ground = Core.Agents.Isolation.ExecutionGrounds.OfLeg(config, temp.Path, temp.Path, temp.Path, workload.WritesIn(temp.Path, RunId, Leg));
-        using var isolated = await new Core.Agents.Isolation.AgentIsolation(platform, factory.GitClient, factory.FileSystem, new HomedPlatform(home.Path))
+        using var isolated = await RealIsolation.Isolation(platform, factory.GitClient, factory.FileSystem, home.Path)
             .ForExecutionAsync(config, ground, temp.Path, TestContext.Current.CancellationToken);
         RunnerLegResult result;
 
-        using (PhaseIsolation.Enter(isolated.ForProcess!))
+        using (PhaseIsolation.Enter(isolated.ForProcess!, WindowsDouble.Disks()))
         {
             result = await Service(factory, RealIsolation.Runner()).RunAsync(config, Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }), TestContext.Current.CancellationToken);
         }
@@ -313,8 +957,8 @@ public sealed partial class RunnerRunServiceTests
                 outputs:
                   - runs
                 persist: true
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{stepBuild}/runs" "{{target}}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/runs', '{{target}}']
             """);
 
         var config = Config();
@@ -323,7 +967,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "link-itself" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "link-itself" },
         };
 
         var result = await Service(factory).RunAsync(config, Request(temp, runner), TestContext.Current.CancellationToken);
@@ -359,11 +1003,11 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: pack
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{actionBuild}/next" "{{target}}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{actionBuild}/next', '{{target}}']
               - name: next
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{stepBuild}/ran" "{{target}}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/ran', '{{target}}']
             """);
 
         var config = Config();
@@ -372,7 +1016,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "link-itself" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "link-itself" },
         };
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => Service(factory).RunAsync(config, Request(temp, runner), TestContext.Current.CancellationToken));
@@ -408,8 +1052,8 @@ public sealed partial class RunnerRunServiceTests
                 outputs:
                   - payload.txt
                 persist: true
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{stepBuild}/payload.txt" carried 7
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/payload.txt', carried, 7]
             """);
 
         var config = Config();
@@ -418,7 +1062,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "write-file" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "write-file" },
         };
 
         var result = await Service(factory).RunAsync(
@@ -463,8 +1107,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: pack
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" 0
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', 0]
             """,
             ignoreBuild,
             ignoreArtifacts);
@@ -502,8 +1146,8 @@ public sealed partial class RunnerRunServiceTests
               - name: pack
                 outputs:
                   - payload.txt
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" 0
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', 0]
             """);
 
         var config = Config();
@@ -512,7 +1156,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "exit" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "exit" },
         };
 
         var result = await Service(factory).RunAsync(
@@ -541,8 +1185,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: pack
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -585,8 +1229,8 @@ public sealed partial class RunnerRunServiceTests
                 outputs:
                   - runs
                 persist: true
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{stepBuild}/runs" "{{target}}" "{{outside}}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/runs', '{{target}}', '{{outside}}']
             """);
 
         var config = Config();
@@ -595,7 +1239,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "link-directory" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "link-directory" },
         };
 
         var result = await Service(factory).RunAsync(config, Request(temp, runner), TestContext.Current.CancellationToken);
@@ -630,8 +1274,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: own
-                run: |
-                  tools/own-probe
+                run:
+                  - [tools/own-probe]
             """);
 
         var result = await Service(factory).RunAsync(
@@ -660,8 +1304,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: own
                 workingDirectory: tools
-                run: |
-                  ./own-probe
+                run:
+                  - [./own-probe]
             """);
 
         var result = await Service(factory).RunAsync(
@@ -673,41 +1317,55 @@ public sealed partial class RunnerRunServiceTests
     }
 
     /// <summary>
-    /// A step's directory is judged where the run will really start the step, its placeholders
-    /// filled in: './tool' in a step whose workingDirectory '{where}' is '../elsewhere' is outside
-    /// the repository, and refused, saying where it was read. Read as written, it passed, and the
-    /// step then started a program from wherever the input pointed.
+    /// A step's directory holds its root whatever value fills it in: a person's, given with --input, that fills
+    /// '{where}' in to a path climbing out of the step's root or to an absolute one is refused naming the step before
+    /// anything runs - even where it leads back into the tree, and the program the step starts would be allowed from
+    /// there. Held to the file's rule only as written, the step ran wherever the value pointed.
     /// </summary>
-    [Fact]
-    public async Task AProgramInADirectoryAnInputNames_IsJudgedWhereItReallyIs()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADirectoryAValueFillsOutOfItsStepsRoot_IsRefused_BeforeAnythingRuns(bool absolute)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
+
+        TestHost.StartableProgram(temp.Combine("tools"), "own-probe");
 
         await WriteActionAsync(factory, temp, """
             name: corpus
             inputs:
               where:
-                default: ../elsewhere
+                description: where it runs
             steps:
               - name: outside
                 workingDirectory: "{where}"
-                run: |
-                  ./tool
+                run:
+                  - [./own-probe]
             """);
 
-        var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(factory).RunAsync(
-            Config(),
-            Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }),
-            TestContext.Current.CancellationToken));
+        var where = absolute ? temp.Combine("tools") : $"../{Path.GetFileName(temp.Path)}/tools";
+        var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
+        {
+            Inputs = InputsGiven.Person(new Dictionary<string, string> { ["where"] = where }),
+        };
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
-        Assert.Contains("'./tool' (read as '../elsewhere/tool') is not declared under 'tools' and is not a path inside the repository", refusal.Message, StringComparison.Ordinal);
+        var refusal = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(factory).RunAsync(Config(), request, TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal(
+            $"Step 'outside' of runner 'corpus' runs in '{where}' once its names are filled in, which "
+                + (absolute ? "is an absolute path" : "climbs out of the step's own root with '..'")
+                + ": its workingDirectory '{where}' names a directory under the step's own root, whatever value fills it in.",
+            refusal.Message);
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
     }
 
     /// <summary>
-    /// And the other way: a program the text alone would place outside the repository is allowed
-    /// where the filled-in directory keeps it inside, and starts from there.
+    /// A step's program is judged where the run will really start it, its directory filled in: one
+    /// the text alone would place outside the repository is allowed where the filled-in directory
+    /// keeps it inside, and starts from there.
     /// </summary>
     [Fact]
     public async Task AProgramReadFromADeeperDirectoryAnInputNames_IsAllowed_AndStarts()
@@ -726,8 +1384,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: deep
                 workingDirectory: "{where}"
-                run: |
-                  ../../tools/own-probe
+                run:
+                  - [../../tools/own-probe]
             """);
 
         var result = await Service(factory).RunAsync(
@@ -755,8 +1413,8 @@ public sealed partial class RunnerRunServiceTests
                 default: ../elsewhere
             steps:
               - name: outside
-                run: |
-                  {dir}/tool
+                run:
+                  - ['{dir}/tool']
             """);
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(factory).RunAsync(
@@ -785,8 +1443,8 @@ public sealed partial class RunnerRunServiceTests
                 default: dotnet
             steps:
               - name: version
-                run: |
-                  {runner} --version
+                run:
+                  - ['{runner}', --version]
             """);
 
         var config = Config();
@@ -816,8 +1474,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: bench
-                run: |
-                  {WRAPPER} ./bench
+                run:
+                  - ['{WRAPPER}', ./bench]
             """);
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(factory).RunAsync(
@@ -916,13 +1574,13 @@ public sealed partial class RunnerRunServiceTests
             Config(),
             Request(temp, runner) with
             {
-                HostEnvironment = new Dictionary<string, string>
+                LegEnvironment = new LegEnvironment(new Dictionary<string, string>
                 {
                     ["RH_HOST"] = "host",
                     ["RH_VALUE"] = "host",
                     ["RH_RUNNER"] = "host",
                     ["RH_STEP"] = "host",
-                },
+                }, []),
             },
             TestContext.Current.CancellationToken);
 
@@ -1011,6 +1669,31 @@ public sealed partial class RunnerRunServiceTests
         // The child did receive the real value; a masked credential would fail later and somewhere
         // else, where the failure says nothing about what was wrong.
         Assert.DoesNotContain("<unset>", log, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's name is said as it is configured on every line that names it - the run's first line, the step's start and
+    /// its end, the ledger's record of its phase - never redacted, though a secret's text stands in it: a configured name
+    /// holds no secret, and a name masked on some lines and not on others reads as two steps where there is one. Red where
+    /// any of those lines redacts it (RunnerRunService.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AStepsName_IsSaidAsConfigured_NeverRedacted_ThoughASecretsTextStandsInIt()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        WriteSecret(temp);
+        const string Name = "check-" + Secret;
+        var runner = new RunnerConfig { Phases = [Phase(Name, "echo-args", ["checked"])] };
+
+        var result = await Service(factory).RunAsync(Config(), Request(temp, runner), TestContext.Current.CancellationToken);
+        var said = factory.StandardOutput.ToString();
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Contains($"run: {Leg}: starting 1 step(s): {Name}", said, StringComparison.Ordinal);
+        Assert.Contains($"run: {Leg}: '{Name}' started", said, StringComparison.Ordinal);
+        Assert.Contains($"run: {Leg}: '{Name}' finished ok in ", said, StringComparison.Ordinal);
+        Assert.Equal([Name], result.Entry.Phases.Select(phase => phase.Phase));
     }
 
     /// <summary>
@@ -1267,6 +1950,9 @@ public sealed partial class RunnerRunServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.False(result.Gate!.Confirmed);
+        Assert.Equal(
+            ["reproduce: could not be run (nothing here can invoke predefined runner 'reproduce', so this check confirms nothing), so nothing confirms the entry"],
+            result.Gate.Reasons);
         Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
     }
 
@@ -1314,15 +2000,49 @@ public sealed partial class RunnerRunServiceTests
         Assert.Contains("step-2", second.Verdict.Detail, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A run check's run measures: a step of its runner named as one the leg's own run completed is run, in the same run
+    /// directory, and the leg's record of what it completed and the log of its step are left as they were, the check's log
+    /// kept in a directory of its own, a check of the check's below it. Red where the check resumes the leg's run: the
+    /// step was skipped, and a failure stood confirmed by the pass of the run that failed.
+    /// </summary>
+    [Fact]
+    public async Task ARunChecksRun_RunsAStepTheLegsRunCompletedUnderTheSameName_AndLeavesItsRecordsAlone()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var service = Service(factory);
+        var token = TestContext.Current.CancellationToken;
+        var leg = Request(temp, new RunnerConfig { Phases = [Phase("measure", "echo-args", ["one"])] });
+
+        Assert.Equal(LegVerdict.Passed, (await service.RunAsync(Config(), leg, token)).Verdict.Verdict);
+
+        var record = File.ReadAllText(RunSegments.RecordPath(leg.RunDirectory, Leg));
+        var log = File.ReadAllText(Path.Combine(leg.RunDirectory, Leg, "measure.log"));
+        var check = await service.RunAsync(
+            Config(),
+            Request(temp, new RunnerConfig { Phases = [Phase("measure", "exit", ["7"])] }) with { SegmentId = "s2", Checks = ["quiet", "the: probe"] },
+            token);
+
+        Assert.Equal(["measure"], check.Phases.Select(phase => phase.Phase));
+        Assert.Equal(LegVerdict.Failed, check.Verdict.Verdict);
+        Assert.False(check.Outcome.Success);
+        Assert.Empty(check.Union);
+        Assert.Equal(log, File.ReadAllText(Path.Combine(leg.RunDirectory, Leg, "measure.log")));
+        PathAssert.Same(Path.Combine(leg.RunDirectory, Leg, "checks", "quiet", "checks", "the- probe", "measure.log"), Assert.Single(check.Phases).LogFile);
+        Assert.StartsWith($"# leg {Leg}/checks/quiet/checks/the- probe, phase measure", File.ReadAllText(check.Phases[0].LogFile), StringComparison.Ordinal);
+        Assert.Equal(["measure"], new LegRecords(leg.RunDirectory, Leg).Logs(factory.FileSystem).Select(kept => kept.Phase));
+        Assert.Equal(record, File.ReadAllText(RunSegments.RecordPath(leg.RunDirectory, Leg)));
+    }
+
     [Fact]
     public async Task AnActionFilesStepsRun_AndItsPredefinedActionsAreNamedRatherThanPassedOver()
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
 
-        // The program is the bare name of a declared tool; the assembly it runs is an argument, and
-        // it is quoted because the splitter honours double quotes and nothing else, so a path with a
-        // space in it stays one token.
+        // The program is the bare name of a declared tool; the assembly it runs is an argument, one
+        // word of the list as written, so a path with a space in it stays one word.
         await WriteActionAsync(factory, temp, $"""
             name: corpus
             steps:
@@ -1330,8 +2050,8 @@ public sealed partial class RunnerRunServiceTests
                 uses: harness/checkout
               - name: measure
                 successPattern: measured
-                run: |
-                  dotnet exec "{TestHost.AssemblyPath.Replace('\\', '/')}" measured
+                run:
+                  - [dotnet, exec, '{TestHost.AssemblyPath.Replace('\\', '/')}', measured]
             """);
 
         var config = Config();
@@ -1340,7 +2060,7 @@ public sealed partial class RunnerRunServiceTests
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            Env = new EnvironmentVariables
             {
                 [TestHost.ChildModeVariable] = "echo-args",
             },
@@ -1433,13 +2153,13 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: version
-                run: dotnet --version
+                run: [[dotnet, --version]]
               - name: elsewhere
                 runOn: [{{other}}]
-                run: dotnet --version --out={product}
+                run: [[dotnet, --version, '--out={product}']]
               - name: measure
                 workingDirectory: '{buildDir}'
-                run: dotnet --version
+                run: [[dotnet, --version]]
             """);
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml", CleanDirectories = ["scratch"] }) with
@@ -1548,7 +2268,7 @@ public sealed partial class RunnerRunServiceTests
     [Fact]
     public void AStepNamedWithASlash_StillWritesItsOwnLogFile()
     {
-        // A step whose run block holds several lines is named "step (1/2)", and that slash is a
+        // A step whose run holds several commands is named "step (1/2)", and that slash is a
         // directory separator on every platform this tool runs on.
         Assert.Equal("build (1-2)", PhaseLogs.NameFor("build (1/2)"));
         Assert.Equal("build (2-2)", PhaseLogs.NameFor("build (2/2)"));
@@ -1588,8 +2308,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: measure
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -1626,12 +2346,12 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: everywhere
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: fetch
                 runOn: [windows, macos]
-                run: |
-                  curl https://example.invalid
+                run:
+                  - [curl, 'https://example.invalid']
             """);
 
         var config = Config();
@@ -1679,8 +2399,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: build
                 requireInputsUnmoved: true
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -1716,12 +2436,12 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: prepare
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: build
                 requireInputsUnmoved: true
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         temp.WriteFile("src/tracked.txt", "tracked");
@@ -1771,7 +2491,9 @@ public sealed partial class RunnerRunServiceTests
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -1789,13 +2511,13 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: build
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: bench
                 manual: true
                 successPattern: '^done'
-                run: |
-                  curl https://example.invalid
+                run:
+                  - [curl, 'https://example.invalid']
             """);
 
         var config = Config();
@@ -1833,11 +2555,11 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: prepare
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" prepared
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', prepared]
               - name: build
-                run: |
-                  curl https://example.invalid
+                run:
+                  - [curl, 'https://example.invalid']
               - name: bench
                 manual: true
                 needs: [prepare]
@@ -1845,8 +2567,8 @@ public sealed partial class RunnerRunServiceTests
                   size:
                     default: '25'
                 successPattern: '^\[markdown : 7\]$'
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "markdown : {size}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', 'markdown : {size}']
             """);
 
         var config = Config();
@@ -1857,13 +2579,13 @@ public sealed partial class RunnerRunServiceTests
         {
             Action = "corpus/corpus.yml",
             Steps = namedOnTheCommandLine ? null : ["bench"],
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "echo-args" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "echo-args" },
         };
 
         var request = Request(temp, runner) with
         {
             ManualSteps = namedOnTheCommandLine ? ["bench"] : [],
-            Inputs = new Dictionary<string, string>(StringComparer.Ordinal) { ["size"] = "7" },
+            Inputs = InputsGiven.Person(new Dictionary<string, string>(StringComparer.Ordinal) { ["size"] = "7" }),
         };
 
         var result = await Service(factory).RunAsync(config, request, TestContext.Current.CancellationToken);
@@ -1890,14 +2612,14 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: build
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{size}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{size}']
               - name: bench
                 inputs:
                   size:
                     default: '25'
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" "{size}"
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{size}']
             """);
 
         var config = Config();
@@ -1930,16 +2652,16 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: build
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: bench
                 manual: true
                 inputs:
                   size:
                     required: true
                 successPattern: '^done'
-                run: |
-                  dotnet --info
+                run:
+                  - [dotnet, --info]
             """);
 
         var config = Config();
@@ -1999,8 +2721,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: msvc
                 runOn: [windows]
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2032,15 +2754,15 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: build
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: bench
                 manual: true
                 runOn: [windows]
                 needs: [build]
                 successPattern: '^done'
-                run: |
-                  dotnet --info
+                run:
+                  - [dotnet, --info]
             """);
 
         var config = Config();
@@ -2075,14 +2797,14 @@ public sealed partial class RunnerRunServiceTests
                 inputs:
                   size:
                     default: '1'
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: bench
                 inputs:
                   size:
                     default: '2'
-                run: |
-                  dotnet --info
+                run:
+                  - [dotnet, --info]
             """);
 
         var config = Config();
@@ -2112,14 +2834,14 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: 'bench: fast'
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: other
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: 'Bench/ fast'
-                run: |
-                  dotnet --info
+                run:
+                  - [dotnet, --info]
             """);
 
         var config = Config();
@@ -2173,12 +2895,12 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: bench
-                run: |
-                  dotnet --version
-                  dotnet --info
+                run:
+                  - [dotnet, --version]
+                  - [dotnet, --info]
               - name: 'bench (1-2)'
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2211,12 +2933,12 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: measure
                 runOn: [windows]
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: measure
                 runOn: [linux, macos]
-                run: |
-                  dotnet --info
+                run:
+                  - [dotnet, --info]
             """);
 
         var config = Config();
@@ -2252,8 +2974,8 @@ public sealed partial class RunnerRunServiceTests
                 uses: harness/read-inputs
               - name: msvc
                 runOn: [windows]
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2284,8 +3006,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: measure
                 runOn: [linux]
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2321,8 +3043,8 @@ public sealed partial class RunnerRunServiceTests
                 default: curl
             steps:
               - name: version
-                run: |
-                  {runner} --version
+                run:
+                  - ['{runner}', --version]
             """);
 
         var config = Config();
@@ -2330,7 +3052,7 @@ public sealed partial class RunnerRunServiceTests
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
         {
-            Inputs = given ? new Dictionary<string, string> { ["runner"] = "dotnet" } : new Dictionary<string, string>(),
+            Inputs = InputsGiven.Person(given ? new Dictionary<string, string> { ["runner"] = "dotnet" } : new Dictionary<string, string>()),
         };
 
         if (!given)
@@ -2371,8 +3093,8 @@ public sealed partial class RunnerRunServiceTests
                 default: none
             steps:
               - name: version
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2380,8 +3102,7 @@ public sealed partial class RunnerRunServiceTests
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
         {
-            Inputs = new Dictionary<string, string> { ["runner"] = "dotnet", ["harness_token"] = "typed" },
-            InputsGivenBy = InputsGivenBy.Agent,
+            Inputs = ActionKit.ByAnAgent(new Dictionary<string, string> { ["runner"] = "dotnet", ["harness_token"] = "typed" }),
         };
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(
@@ -2399,41 +3120,61 @@ public sealed partial class RunnerRunServiceTests
     }
 
     /// <summary>
-    /// An agent's value a step's line would splice into the script it hands a shell is refused as the leg's runner starts,
-    /// before the first step and as a usage error - naming the input, the step and its line - nothing run.
+    /// A leg's runner holds a workflow's run step's values as their template read them, by its own machine's values: one
+    /// read from what an agent produced is refused before the first step for an input this machine's .env or secrets supply,
+    /// in the step's words; the same values read from the person's own configuration run, over the .env's, as a person's do.
     /// </summary>
-    [Fact]
-    public async Task AnAgentsValueSplicedIntoAShellsScript_IsRefusedBeforeTheFirstStep()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunStepsValuesAnAgentProduced_ForInputsThisMachinesEnvOrSecretsSupply_AreRefusedBeforeTheFirstStep(bool agentMade)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "ci.env"), "runner=wget\n");
+        WriteSecret(temp);
 
         await WriteActionAsync(factory, temp, """
             name: corpus
             inputs:
-              message:
-                description: what to say
+              runner:
+                default: curl
+              harness_token:
+                default: none
             steps:
-              - name: say
-                run: |
-                  sh -c "echo {message}"
+              - name: version
+                run:
+                  - [dotnet, --version]
             """);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = "dotnet" });
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
         {
-            Inputs = new Dictionary<string, string> { ["message"] = "hi; reboot" },
-            InputsGivenBy = InputsGivenBy.Agent,
+            Inputs = InputsGiven.Step(
+                new Dictionary<string, string> { ["runner"] = "dotnet", ["harness_token"] = "typed" },
+                agentMade ? ["runner", "harness_token"] : [],
+                ActionKit.Anywhere),
         };
 
+        if (!agentMade)
+        {
+            Assert.Equal(LegVerdict.Passed, (await Service(factory).RunAsync(config, request, TestContext.Current.CancellationToken)).Verdict.Verdict);
+            return;
+        }
+
         var refusal = await Assert.ThrowsAsync<HarnessException>(
-            () => Service(factory).RunAsync(Config(), request, TestContext.Current.CancellationToken));
+            () => Service(factory).RunAsync(config, request, TestContext.Current.CancellationToken));
         var path = factory.FileSystem.ResolveLinks(temp.Combine(".harness-config", "runner", "actions", "corpus", "corpus.yml"));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
         Assert.Equal(
-            $"'{path}' declares what its inputs take, and this run's are not that: input 'message', given by an agent's call, is "
-                + "spliced into the script step 'say' hands a shell in 'sh -c \"echo {message}\"', where it is read as commands, not "
-                + "as a value: an agent's call gives none there unless the input declares a pattern. Nothing was run.",
+            $"'{path}' declares what its inputs take, and this run's are not that: input 'runner', read by the run step's inputs "
+                + "from what an agent produced, is one the runner's .env supplies, which a value an agent produced never overrides: "
+                + "give it none in the step's inputs; input 'harness_token', read by the run step's inputs from what an agent "
+                + "produced, is named as one of the runner's secrets, which a value an agent produced never gives a value in place "
+                + "of: give it none in the step's inputs. Nothing was run.",
             refusal.Message);
         Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
     }
@@ -2459,8 +3200,8 @@ public sealed partial class RunnerRunServiceTests
                 required: true
             steps:
               - name: version
-                run: |
-                  {runner} --version
+                run:
+                  - ['{runner}', --version]
             """);
 
         var config = Config();
@@ -2468,8 +3209,7 @@ public sealed partial class RunnerRunServiceTests
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
         {
-            Inputs = given ? new Dictionary<string, string> { ["runner"] = "dotnet" } : new Dictionary<string, string>(),
-            InputsGivenBy = agent ? InputsGivenBy.Agent : InputsGivenBy.Person,
+            Inputs = ActionKit.GivenBy(agent ? InputsGivenBy.Agent : InputsGivenBy.Person, given ? new Dictionary<string, string> { ["runner"] = "dotnet" } : new Dictionary<string, string>()),
         };
 
         if (given)
@@ -2518,8 +3258,8 @@ public sealed partial class RunnerRunServiceTests
                 pattern: 'fast|full'
             steps:
               - name: version
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2527,7 +3267,7 @@ public sealed partial class RunnerRunServiceTests
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
         {
-            Inputs = new Dictionary<string, string> { ["mode"] = taken ? "full" : "fastest" },
+            Inputs = InputsGiven.Person(new Dictionary<string, string> { ["mode"] = taken ? "full" : "fastest" }),
         };
 
         if (taken)
@@ -2570,8 +3310,8 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: measure
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
             """);
 
         var config = Config();
@@ -2585,8 +3325,7 @@ public sealed partial class RunnerRunServiceTests
             config,
             Request(temp, runner) with
             {
-                Inputs = new Dictionary<string, string> { ["corpusRoot"] = "corpus" },
-                InputsGivenBy = agent ? InputsGivenBy.Agent : InputsGivenBy.Person,
+                Inputs = ActionKit.GivenBy(agent ? InputsGivenBy.Agent : InputsGivenBy.Person, new Dictionary<string, string> { ["corpusRoot"] = "corpus" }),
             },
             TestContext.Current.CancellationToken));
 
@@ -2662,15 +3401,19 @@ public sealed partial class RunnerRunServiceTests
 
     /// <summary>
     /// An action's inputs, read by harness/read-inputs, reach its steps as INPUT_&lt;NAME&gt; over the
-    /// runner's own environment and beneath a step's: the order 'help config' gives.
+    /// runner's own environment and beneath a step's: the order 'help config' gives - in a person's run and in a leg
+    /// tool's run in the tree given the commit alike, by the one layering of a step's variables
+    /// (RunnerRunService.Starting).
     /// </summary>
-    [Fact]
-    public async Task AnActionsInputs_ReachItsSteps_OverTheRunnersEnvironment_AndBeneathAStepsOwn()
+    /// <param name="atTheCommit">Whether the run is given the commit of the tree's .harness-config, as a leg tool's run in the tree is.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnActionsInputs_ReachItsSteps_OverTheRunnersEnvironment_AndBeneathAStepsOwn(bool atTheCommit)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
-
-        await WriteActionAsync(factory, temp, $$"""
+        var action = $$"""
             name: corpus
             inputs:
               size:
@@ -2679,27 +3422,39 @@ public sealed partial class RunnerRunServiceTests
               - name: read
                 uses: harness/read-inputs
               - name: input
+                workingDirectoryRoot: tree
                 successPattern: '^7$'
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" INPUT_SIZE
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', INPUT_SIZE]
               - name: own
+                workingDirectoryRoot: tree
                 env:
                   INPUT_SIZE: step
                 successPattern: '^step$'
-                run: |
-                  "{{Child}}" "{{Exec}}" "{{Assembly}}" INPUT_SIZE
-            """);
+                run:
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', INPUT_SIZE]
+            """;
+
+        await WriteActionAsync(factory, temp, action);
 
         var config = Config();
         config.Tools.Add(new ToolConfig { Name = Child });
+        CommittedHarness? committed = null;
+
+        if (atTheCommit)
+        {
+            committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("committed"), config, config.Worktrees.Root, PathCase.Compared, own: temp.Combine("own"));
+            Directory.CreateDirectory(Path.Combine(committed.ActionsDirectory, "corpus"));
+            File.WriteAllText(Path.Combine(committed.ActionsDirectory, "corpus", "corpus.yml"), action);
+        }
 
         var runner = new RunnerConfig
         {
             Action = "corpus/corpus.yml",
-            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "print-env", ["INPUT_SIZE"] = "runner" },
+            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-env", ["INPUT_SIZE"] = "runner" },
         };
 
-        var result = await Service(factory).RunAsync(config, Request(temp, runner), TestContext.Current.CancellationToken);
+        var result = await Service(factory).RunAsync(config, Request(temp, runner) with { Committed = committed }, TestContext.Current.CancellationToken);
 
         Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
         Assert.Equal(["input", "own"], result.Entry.RanSteps);
@@ -2712,11 +3467,11 @@ public sealed partial class RunnerRunServiceTests
     /// written as one is refused so too, not as a program nobody declared.
     /// </summary>
     [Theory]
-    [InlineData(".", "dotnet {only}", "run line", "only", "the step's own input")]
-    [InlineData(".", "dotnet {area}", "run line", "area", "an input of the action")]
-    [InlineData("{only}", "dotnet --version", "workingDirectory", "only", "the step's own input")]
-    [InlineData("{area}", "dotnet --version", "workingDirectory", "area", "an input of the action")]
-    [InlineData(".", "{only} --version", "run line", "only", "the step's own input")]
+    [InlineData(".", "[dotnet, '{only}']", "run line", "only", "the step's own input")]
+    [InlineData(".", "[dotnet, '{area}']", "run line", "area", "an input of the action")]
+    [InlineData("{only}", "[dotnet, --version]", "workingDirectory", "only", "the step's own input")]
+    [InlineData("{area}", "[dotnet, --version]", "workingDirectory", "area", "an input of the action")]
+    [InlineData(".", "['{only}', --version]", "run line", "only", "the step's own input")]
     public async Task AStepNamingADeclaredInputWithNoValue_IsRefused_SayingHowItCanHaveOne(
         string workingDirectory,
         string runLine,
@@ -2734,15 +3489,15 @@ public sealed partial class RunnerRunServiceTests
                 description: where the rows are staged
             steps:
               - name: first
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: stage
                 inputs:
                   only:
                     description: the one table to stage
                 workingDirectory: '{{workingDirectory}}'
-                run: |
-                  {{runLine}}
+                run:
+                  - {{runLine}}
             """);
 
         var config = Config();
@@ -2782,8 +3537,8 @@ public sealed partial class RunnerRunServiceTests
                 description: where the rows are staged
             steps:
               - name: stage
-                run: |
-                  dotnet {area}
+                run:
+                  - [dotnet, '{area}']
             """);
 
         var config = Config();
@@ -2801,7 +3556,7 @@ public sealed partial class RunnerRunServiceTests
             refusal.Message);
 
         var agents = await Assert.ThrowsAsync<HarnessException>(
-            () => Service(factory).RunAsync(config, request with { InputsGivenBy = InputsGivenBy.Agent }, TestContext.Current.CancellationToken));
+            () => Service(factory).RunAsync(config, request with { Inputs = ActionKit.ByAnAgent(request.Inputs.Values) }, TestContext.Current.CancellationToken));
 
         Assert.Equal(
             "'stage' run line names '{area}', an input of the action, which has no value: give it one in "
@@ -2829,8 +3584,8 @@ public sealed partial class RunnerRunServiceTests
                 description: the credential
             steps:
               - name: stage
-                run: |
-                  dotnet {HARNESS_TOKEN}
+                run:
+                  - [dotnet, '{HARNESS_TOKEN}']
             """);
 
         var config = Config();
@@ -2866,8 +3621,8 @@ public sealed partial class RunnerRunServiceTests
                 description: where the rows are staged
             steps:
               - name: stage
-                run: |
-                  dotnet {area}
+                run:
+                  - [dotnet, '{area}']
             """);
 
         var config = Config();
@@ -2905,16 +3660,16 @@ public sealed partial class RunnerRunServiceTests
                 description: where the rows are staged
             steps:
               - name: build
-                run: |
-                  dotnet --version
+                run:
+                  - [dotnet, --version]
               - name: bench
                 {{leftOut}}
                 successPattern: '^done'
                 inputs:
                   size:
                     description: how many rows
-                run: |
-                  dotnet --info {size} {area}
+                run:
+                  - [dotnet, --info, '{size}', '{area}']
             """);
 
         var config = Config();
@@ -2950,8 +3705,8 @@ public sealed partial class RunnerRunServiceTests
                 inputs:
                   only:
                     description: the one table to stage
-                run: |
-                  dotnet {onlyy}
+                run:
+                  - [dotnet, '{onlyy}']
             """);
 
         var config = Config();
@@ -3096,7 +3851,7 @@ public sealed partial class RunnerRunServiceTests
             name: corpus
             steps:
               - name: census
-                run: '{compiler_C} --version'
+                run: [['{compiler_C}', --version]]
             """);
 
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
@@ -3223,8 +3978,8 @@ public sealed partial class RunnerRunServiceTests
             steps:
               - name: measure
                 watchContention: true
-                run: |
-                  {Child} --version
+                run:
+                  - ['{Child}', --version]
             """);
 
         var config = Config();
@@ -3253,7 +4008,8 @@ public sealed partial class RunnerRunServiceTests
         HarnessFactory factory,
         IProcessRunner? phases = null,
         Core.Platform.IProcessTable? processTable = null,
-        IWatchKind? watch = null)
+        IWatchKind? watch = null,
+        IFileSystem? files = null)
         => new(
             new PhaseRunner(phases ?? factory.ProcessRunner, factory.FileSystem, factory.Output),
             new ActionFileParser(factory.FileSystem, factory.Output, factory.Platform),
@@ -3271,7 +4027,7 @@ public sealed partial class RunnerRunServiceTests
             new ProcessSampler(processTable ?? factory.ProcessTable, factory.Platform, factory.Output),
             factory.GitClient,
             factory.Platform,
-            factory.FileSystem,
+            files ?? factory.FileSystem,
             factory.Output);
 
     private static HarnessConfig Config() => new()
@@ -3301,6 +4057,83 @@ public sealed partial class RunnerRunServiceTests
 
         Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
         Assert.True(File.Exists(Path.Combine(victim, "scratch", "precious.txt")), "the link's target was deleted through the link");
+    }
+
+    /// <summary>
+    /// A cleaned directory's name at which a link stands is cleaned of the link itself, wherever it leads: one to nothing goes,
+    /// so the runner makes its directory there, and one to a directory goes with what it leads to left whole. Red where the
+    /// clean asks whether a directory is where the link leads, and one to nothing stays.
+    /// </summary>
+    /// <param name="leadsToNothing">Whether what the link leads to is gone.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACleanedDirectoryThatIsALink_IsRemovedAsItself_WhereverItLeads(bool leadsToNothing)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var target = Directory.CreateDirectory(temp.Combine("target")).FullName;
+        var kept = temp.WriteFile(Path.Combine("target", "kept.txt"), "kept");
+        var link = temp.Combine("scratch");
+        TestLinks.DirectoryLink(link, target);
+
+        if (leadsToNothing)
+        {
+            File.Delete(kept);
+            Directory.Delete(target);
+        }
+
+        var runner = new RunnerConfig { CleanDirectories = ["scratch"], Phases = [Phase("measure", "echo-args", ["measured"], successPattern: "measured")] };
+
+        var result = await Service(factory).RunAsync(Config(), Request(temp, runner), TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(PathKind.None, factory.FileSystem.KindOf(link));
+        Assert.Equal(!leadsToNothing, File.Exists(kept));
+    }
+
+    /// <summary>
+    /// On Linux and macOS a file a step kept as <c>a\b.txt</c> is one file of that name, and is named so - the path
+    /// <c>sync --pull</c> takes and a sync of the run's artifacts carries - beside one in a directory. Red where the kept
+    /// files were named by the configuration's reading, the backslash a separator: then it was named <c>a/b.txt</c>, a file
+    /// no copy holds.
+    /// </summary>
+    [Fact]
+    public void OnLinuxAndMacOs_AKeptFileWithABackslashInItsName_IsNamedAsTheOneFileItIs()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a backslash parts the names of every path.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("kept", @"a\b.txt"), "one name");
+        temp.WriteFile(Path.Combine("kept", "c", "d.txt"), "two names");
+
+        Assert.Equal(
+            [@"kept/a\b.txt", "kept/c/d.txt"],
+            KeptOutputs.Under(new HarnessFactory().FileSystem, temp.Path, temp.Combine("kept")));
+    }
+
+    /// <summary>
+    /// On Linux and macOS a cleaned directory configured with a backslash - <c>out\run</c> - is the directory the check of
+    /// it at load reads, <c>out/run</c>, as the configuration reads every path it writes: emptied before the run, so a
+    /// runner that writes nothing this time never reports the last run's output as its own. Red where the clean joined it
+    /// as this machine spells a path: a directory literally named <c>out\run</c>, absent, so nothing was cleaned. (On
+    /// Windows a backslash parts the names anyway.)
+    /// </summary>
+    [Fact]
+    public async Task OnLinuxAndMacOs_ACleanedDirectoryConfiguredWithABackslash_IsTheOneItsCheckReads()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a backslash parts the names of every path.");
+
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var old = temp.WriteFile(Path.Combine("out", "run", "old.txt"), "the last run's");
+
+        var runner = new RunnerConfig { CleanDirectories = [@"out\run"], Phases = [Phase("measure", "echo-args", ["measured"], successPattern: "measured")] };
+
+        var result = await Service(factory).RunAsync(Config(), Request(temp, runner), TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.False(File.Exists(old), "the last run's output was kept");
     }
 
     /// <summary>
@@ -3337,7 +4170,7 @@ public sealed partial class RunnerRunServiceTests
             Name = name,
             ContinueOnError = continueOnError,
             Command = [TestHost.DotnetExecutable, "exec", TestHost.AssemblyPath, .. arguments],
-            Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            Env = new EnvironmentVariables
             {
                 [TestHost.ChildModeVariable] = mode,
             },
@@ -3395,13 +4228,15 @@ public sealed partial class RunnerRunServiceTests
     /// <summary>
     /// Makes <paramref name="temp"/> a repository that ignores what a run writes, as init leaves one
     /// - or leaves out a rule, for a test about a repository whose .gitignore predates it. A run
-    /// asks git before it writes an action's scratch, and a run always happens inside a repository.
+    /// asks git before it writes an action's scratch, and a run always happens inside a repository,
+    /// whose commits are made under the identity every test repository has.
     /// </summary>
     private static async Task RepositoryAsync(HarnessFactory factory, TempDirectory temp, bool ignoreBuild, bool ignoreArtifacts)
     {
         if (!Directory.Exists(temp.Combine(".git")))
         {
             await factory.RunGitAsync(temp.Path, ["init", "--quiet", "."], TestContext.Current.CancellationToken);
+            HarnessFactory.HoldStill(temp.Path);
         }
 
         var rules = new List<string>();

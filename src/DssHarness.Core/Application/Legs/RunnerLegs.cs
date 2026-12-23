@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
@@ -50,17 +51,16 @@ public sealed record RunnerLegsRequest : LegWorkWithSetUpsRequest
     public required string Runner { get; init; }
 
     /// <summary>
-    /// A value for each of the action's inputs this run gives: <c>--input name=value</c>, parsed. Over the runner's
-    /// <c>.env</c> values and the input's default; never a secret.
+    /// A value for each of the action's inputs this run gives - <c>--input name=value</c>, parsed; an agent's call's; a
+    /// workflow's run step's - over the runner's <c>.env</c> values and the input's default, never a secret; with who gave
+    /// them, which an agent produced and the place tables each path those name is judged by (<see cref="InputsGiven"/>):
+    /// an agent's value - an agent's call's, or one a run step read from what an agent produced - is held to more, only to
+    /// an input that declares a kind, never over one the runner's <c>.env</c> or secrets supply, each path it names to
+    /// those place tables (<see cref="Agents.Runtime.AgentValuePlaces"/>) before any leg is placed; by the one rule each
+    /// value is given by (<see cref="ActionInputs"/>), here and on the machine each leg runs on. None, by a person, where
+    /// left out.
     /// </summary>
-    public IReadOnlyDictionary<string, string> Inputs { get; init; } = new Dictionary<string, string>();
-
-    /// <summary>
-    /// Who gave <see cref="Inputs"/>: a person, or an agent's call, whose values are held to more - never over one the
-    /// runner's <c>.env</c> or secrets supply, never one that begins with <c>-</c> unless the input's pattern takes it - by
-    /// the one rule each value is given by (<see cref="ActionInputs"/>), here and on the machine each leg runs on.
-    /// </summary>
-    public InputsGivenBy InputsGivenBy { get; init; }
+    public InputsGiven Inputs { get; init; } = InputsGiven.None;
 
     /// <summary>
     /// What the caller says of a run whose runner writes the tree - the runner itself, or a run check of it - which this
@@ -88,6 +88,13 @@ public sealed record RunnerLegsRequest : LegWorkWithSetUpsRequest
     /// manual, or the steps the runner names.
     /// </summary>
     public IReadOnlyList<string> ManualSteps { get; init; } = [];
+
+    /// <summary>
+    /// What a host running one of the run's legs is given after the command's name, so it runs what this machine was
+    /// asked to run (<see cref="RunnerRunService.RemoteArguments"/>): the runner, <c>--time</c>, the inputs with who gave
+    /// them - each a run step read from what an agent produced named so - and the manual steps.
+    /// </summary>
+    public IReadOnlyList<string> RemoteArguments() => RunnerRunService.RemoteArguments(Runner, Time, Inputs, ManualSteps);
 }
 
 /// <summary>
@@ -104,7 +111,8 @@ public sealed class RunnerLegs(
     IRunnerRunService runners,
     IBuildService builds,
     CMakeToolchainReader toolchains,
-    LegRunService runs) : IRunnerLegs
+    LegRunService runs,
+    IGitClient git) : IRunnerLegs
 {
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly IFileSystem _fileSystem = fileSystem;
@@ -116,6 +124,7 @@ public sealed class RunnerLegs(
     private readonly IBuildService _builds = builds;
     private readonly CMakeToolchainReader _toolchains = toolchains;
     private readonly LegRunService _runs = runs;
+    private readonly IGitClient _git = git;
 
     /// <summary>
     /// The hidden option of <c>run</c> that has it check what a run would refuse of its legs before they wait for their
@@ -130,14 +139,15 @@ public sealed class RunnerLegs(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(run);
 
-        var (_, legRun, workload) = await PlanAsync(request, cancellationToken).ConfigureAwait(false);
-        var runnerName = request.Runner;
+        var forcing = await _runs.ForcingAsync(request.Directory, request.ForceLock, run, cancellationToken).ConfigureAwait(false);
+        var (_, legRun, workload, planned) = await PlanAsync(request, forcing, cancellationToken).ConfigureAwait(false);
+        var runnerName = planned.Runner;
 
         return await _runs.ExecuteAsync(
             RunnerRunService.CommandName,
             run,
             legRun,
-            (work, token) => RunLegAsync(_runners, _builds, _toolchains, runnerName, request.Inputs, request.InputsGivenBy, request.ManualSteps, workload, work, token),
+            (work, token) => RunLegAsync(_runners, _builds, _toolchains, runnerName, planned.Inputs, planned.ManualSteps, workload, work, token),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -146,34 +156,34 @@ public sealed class RunnerLegs(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var (harness, legRun, _) = await PlanAsync(request, cancellationToken).ConfigureAwait(false);
+        var (harness, legRun, _, _) = await PlanAsync(request, LockForcing.Unoffered, cancellationToken).ConfigureAwait(false);
         var legs = await _runs.CheckBeforeAdmissionAsync(legRun, cancellationToken).ConfigureAwait(false);
         var checkedLegs = legs.Count == 0 ? "no leg this machine runs" : $"leg(s) {string.Join(", ", legs)}";
 
-        return new LegRunResult(
+        // Ended before any leg ran, as every stopped result is made (LegRunResult.Ended).
+        return LegRunResult.Ended(
             RunnerRunService.CommandName,
-            Run: null,
-            RunDirectory: null,
+            run: null,
+            runDirectory: null,
             LedgerReport.From([], harness.Config.Defaults.DurationWarningFactor),
             HarnessExit.Success,
             $"runner '{request.Runner}': nothing a run of it would refuse before its legs wait for their slots was found, "
             + $"checking {checkedLegs}; nothing was run",
-            Cancelled: false,
-            Unfinished: [],
-            Details: [],
-            Stopped: true);
+            unfinished: [],
+            details: []);
     }
 
     /// <summary>
     /// The run of the legs <paramref name="request"/> asks for, with everything refused that can be before any leg is
     /// placed, and the check each leg is held to before it waits for its slot - and, where the run writes the tree, what
     /// follows its writes; and what the legs' work is: the one plan a run and a check before admission share, so the check
-    /// refuses exactly what the run would.
+    /// refuses exactly what the run would. Its legs, their checks and the hosts they run on are handed
+    /// <paramref name="request"/> as <see cref="PrepareAsync"/> held it - each commit it gives the full id resolved once.
     /// </summary>
-    private async Task<(HarnessContext Harness, LegRunRequest Run, LegWorkload Workload)> PlanAsync(RunnerLegsRequest request, CancellationToken cancellationToken)
+    private async Task<(HarnessContext Harness, LegRunRequest Run, LegWorkload Workload, RunnerLegsRequest Request)> PlanAsync(RunnerLegsRequest request, LockForcing forcing, CancellationToken cancellationToken)
     {
-        var (harness, runner, file, legs, selected) = await PrepareAsync(request, cancellationToken).ConfigureAwait(false);
-        var runnerName = request.Runner;
+        var (harness, runner, file, legs, selected, prepared) = await PrepareAsync(request, cancellationToken).ConfigureAwait(false);
+        var runnerName = prepared.Runner;
 
         // The runners its expected exceptions' run checks name, and theirs to any depth, which run within its legs, each with the steps a run of
         // it that names none runs: one among them that needs the build builds the legs first, since a check runs on the
@@ -190,12 +200,12 @@ public sealed class RunnerLegs(
             {
                 checks.Add((check, checkRunner, (await StepsAsync(check, checkRunner, [], harness, cancellationToken).ConfigureAwait(false))?.File, false));
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 _output.Warn(
                     RunnerRunService.CommandName,
                     $"run check '{check}' of runner '{runnerName}' could not be read to know how heavy it is or whether it "
-                    + $"needs the build, so the legs of '{runnerName}' count as heavy, and are not built for it: {ex.Message}");
+                    + $"needs the build, so the legs of '{runnerName}' count as heavy, and are not built for it: {ReportText.Sentence(ex.Message)}");
                 checks.Add((check, checkRunner, null, true));
             }
         }
@@ -204,7 +214,7 @@ public sealed class RunnerLegs(
         // phase naming what the build makes - {product}, {buildDir} or one of the leg's compilers - and never
         // tested: a host needs cmake for a runner that measures a build product, and not for one that only runs
         // a script. Decided once, here, for every leg: whether a leg builds is this workload read for its system.
-        var workload = LegWorkload.ForRunner(runner, file?.File, checks) with { SetUp = request.SetUp };
+        var workload = LegWorkload.ForRunner(runner, file?.File, checks) with { SetUp = prepared.SetUp };
 
         // A leg it would build that cannot be built, a {product} this runner's steps or phases name that no one
         // declared file fills in, and a compiler they name on a leg no build identifies one for, refused here as
@@ -217,15 +227,15 @@ public sealed class RunnerLegs(
         // would run nothing is refused: before a host is measured, naming the leg it refuses. A run check's runner
         // runs within the leg's own work, so it writes wherever the leg works and is held to the key's contract
         // the same way.
-        var where = LegTrees.Asked(request.LocalCopy, request.InPlace);
-        var here = request.Here is not null;
+        var where = LegTrees.Asked(prepared.LocalCopy, prepared.InPlace);
+        var here = prepared.Here is not null;
         var writing = harness.Config.WritingRunners(runnerName);
 
         // A caller that says what it lets a writer do is asked first, of each that writes as this declaration - the one the
         // legs run with - names it, and never decides it by a reading of its own: what it refuses refuses the run, and what
         // it lets works in the tree itself, as the leg's own work does, so the refusals below of where a writer would work
         // hold the copies a leg another machine runs would still make.
-        if (request.WritesTheTree is { } asked && writing.Count > 0)
+        if (prepared.WritesTheTree is { } asked && writing.Count > 0)
         {
             foreach (var (writer, isCheck) in writing)
             {
@@ -300,7 +310,7 @@ public sealed class RunnerLegs(
             // and a leg no host can run works nowhere, so the copy this refusal exists to keep the check's writes
             // out of is never made - the run says so its own way, not over its localCopy key.
             foreach (var leg in legs.Where(leg => RunsHere(_platform, harness.Config, leg.Leg, here)
-                    && LegTrees.InLocalCopy(harness, leg.Leg, request.Here, where)))
+                    && LegTrees.InLocalCopy(harness, leg.Leg, prepared.Here, where)))
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -314,46 +324,53 @@ public sealed class RunnerLegs(
         IReadOnlyList<string> vetted = [.. checks.Where(check => !check.Unread).Select(check => check.Name)];
 
         var legRun = new LegRunRequest(
-            request.Directory,
+            prepared.Directory,
             selected,
-            request.ForceLock,
-            request.Json,
-            request.UseStaged,
-            request.Time,
-            request.Here,
-            RunnerRunService.RemoteArguments(runnerName, request.Time, request.Inputs, request.ManualSteps, request.InputsGivenBy))
+            forcing,
+            prepared.Json,
+            prepared.UseStaged,
+            prepared.Time,
+            prepared.Here,
+            prepared.RemoteArguments())
         {
             Workload = workload,
             LocalTrees = where,
-            Watch = request.Watch,
-            Isolation = request.Isolation,
-            TreeHold = request.TreeHold,
-            TreeWritten = writing.Count > 0 ? request.TreeWritten : null,
-            KeepGoing = request.KeepGoing,
-            Priority = request.Priority,
+            Watch = prepared.Watch,
+            WaitsForLocks = prepared.WaitsForLocks,
+            WorkOf = string.Join(' ', prepared.ManualSteps.Prepend(runnerName).Append(workload.Build ? "built" : "unbuilt")),
+            Isolation = prepared.Isolation,
+            TreeHold = prepared.TreeHold,
+            TreeWritten = writing.Count > 0 ? prepared.TreeWritten : null,
+            KeepGoing = prepared.KeepGoing,
+            Priority = prepared.Priority,
+            Committed = prepared.Committed,
 
             // What each leg's runner would refuse as it starts that does not wait on the leg's build - its inputs, the
             // names its lines hold, the programs they start - asked before the leg waits for its slot: here, by this
             // machine's values, for a leg it runs; by the distribution, by its own, for a leg a WSL distribution runs.
             AdmissionCheck = new LegAdmissionCheck(
-                (work, token) => VetLegAsync(_runners, _toolchains, _output, runnerName, request.Inputs, request.InputsGivenBy, request.ManualSteps, vetted, work, token),
+                (work, token) => VetLegAsync(_runners, _toolchains, _output, runnerName, prepared.Inputs, prepared.ManualSteps, vetted, work, token),
                 [CheckBeforeAdmissionOption]),
         };
 
-        return (harness, legRun, workload);
+        return (harness, legRun, workload, prepared);
     }
 
     /// <summary>
     /// What a run of the runner <paramref name="request"/> names is made of, with everything refused that can be before any
     /// leg is placed or any host is measured - its action's inputs given their values and held to what each declares among
-    /// it: the first part of the plan a run and a check before admission share (<see cref="PlanAsync"/>).
+    /// it: the first part of the plan a run and a check before admission share (<see cref="PlanAsync"/>); with
+    /// <paramref name="request"/> as its legs are handed it, each commit its inputs give the full id of the one commit of the
+    /// tree the run is started in it begins (<see cref="RequireInputsAsync"/>).
     /// </summary>
-    private async Task<(HarnessContext Harness, RunnerConfig Runner, SelectedSteps? File, IReadOnlyList<SelectedLeg> Legs, IReadOnlyList<string>? Selected)> PrepareAsync(
+    private async Task<(HarnessContext Harness, RunnerConfig Runner, SelectedSteps? File, IReadOnlyList<SelectedLeg> Legs, IReadOnlyList<string>? Selected, RunnerLegsRequest Request)> PrepareAsync(
         RunnerLegsRequest request,
         CancellationToken cancellationToken)
     {
         var runnerName = request.Runner;
-        var harness = await _contextLoader.LoadAsync(request.Directory, cancellationToken).ConfigureAwait(false);
+        // As the commit the tree's HEAD named as a leg tool's call began, before its check, holds it, where a leg tool runs it
+        // (LegWorkRequest.Committed).
+        var harness = await _contextLoader.LoadAtAsync(request.Directory, request.Committed, cancellationToken).ConfigureAwait(false);
         var runner = RunnerSelection.Resolve(harness.Config, runnerName);
 
         // The steps a run of a runner runs, where it runs an action: before a leg is placed or a host is
@@ -370,7 +387,7 @@ public sealed class RunnerLegs(
 
         // And every value given goes to an input a step this run runs reads, asked here for the
         // same reason: once, before any leg's run has begun.
-        CommandLineInputs.RequireRead(runnerName, file, request.Inputs, request.InputsGivenBy);
+        CommandLineInputs.RequireRead(runnerName, file, request.Inputs);
 
         // The runner's own legs when --legs was left out. Resolved here rather than left to the
         // default of every declared leg, because running a benchmark on hosts nobody meant to
@@ -406,12 +423,19 @@ public sealed class RunnerLegs(
         // leg is placed, synced, locked or admitted. Left to each leg's runner, a value the action refuses, or a required
         // input with none, was refused only once its leg had waited for a heavy-leg slot of its machine - a consumer's run
         // 49 minutes, to be told it gave 43 sources where its action took 32.
-        if (file is not null)
-        {
-            await RequireInputsAsync(file, request.Inputs, request.InputsGivenBy, legs, harness, request.Here is not null, cancellationToken).ConfigureAwait(false);
-        }
+        var held = file is null
+            ? request.Inputs
+            : await RequireInputsAsync(
+                    file,
+                    runner.Env,
+                    request.Inputs,
+                    legs,
+                    harness,
+                    request.Here is not null,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
-        return (harness, runner, file, legs, selected);
+        return (harness, runner, file, legs, selected, request with { Inputs = held });
     }
 
     /// <summary>
@@ -431,33 +455,46 @@ public sealed class RunnerLegs(
             return null;
         }
 
+        // As the commit the context was read at holds it (HarnessContext.Committed) - the commit the tree's HEAD named as a
+        // leg tool's call began, before its check, where a leg tool runs it: read by the one reader of an action, from there.
+        var actions = ActionsAt.Of(harness.Layout.RunnerActionsDirectory, harness.Committed);
+
         ActionPath.RequireResolvable(
             [new KeyValuePair<string, string>(name, action)],
-            harness.Layout.RunnerActionsDirectory,
+            actions,
             _fileSystem,
             _platform.PathComparison);
 
-        return StepSelection.For(declared, manual).Apply(name, await _actionFiles
-            .LoadAsync(harness.Layout.RunnerActionsDirectory, action, cancellationToken)
-            .ConfigureAwait(false));
+        return StepSelection.For(declared, manual).Apply(name, await _actionFiles.LoadAsync(actions, action, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
-    /// Refuses a run in which an input a step of <paramref name="selected"/> reads is required and has no value, or has
+    /// Refuses a run in which a line of a step of <paramref name="selected"/> places a value of a kind where it will run as
+    /// code - judged on its words as the runner's env, <paramref name="env"/>, and, for the steps a system this machine's
+    /// legs run, this machine's <c>.env</c> as it stands now fill them (<see cref="ActionFileParser.RefuseHandedKinds"/>),
+    /// so a run is refused before any leg is placed where its leg's run would refuse it as it starts - then one in which an
+    /// input a step of it reads is required and has no value, or has
     /// one its declaration refuses, on any of <paramref name="legs"/> - by the one rule each leg's runner gives them their
-    /// values by (<see cref="ActionInputs"/>), over the steps that leg's system runs, every refused input named at once -
-    /// and then one in which a step a leg this machine runs names an input with no value.
+    /// values by (<see cref="ActionInputs"/>), over the steps that leg's system runs, every refused input named at once,
+    /// with each commit <paramref name="given"/> names that begins the id of no commit of the run's tree, or of several
+    /// (<see cref="InputCommits.GivenAsync"/>) - and then one in which a step a leg this machine runs names an input with no
+    /// value.
     /// </summary>
+    /// <returns>
+    /// <paramref name="given"/>, each commit the full id of the one commit of the run's tree it begins: resolved once here,
+    /// where the run is started, so every leg - a host's copy, a shallow one among them - is handed the same commit, never a
+    /// start of an id its own history could read otherwise.
+    /// </returns>
     /// <param name="selected">The steps the run runs.</param>
-    /// <param name="given">What <c>run --input</c> gave.</param>
-    /// <param name="givenBy">Who gave <paramref name="given"/>: a person, or an agent's call, held to more.</param>
+    /// <param name="env">The runner's own env, which every step's programs are handed.</param>
+    /// <param name="given">What the run was given, with who gave it (<see cref="RunnerLegsRequest.Inputs"/>).</param>
     /// <param name="legs">The legs the run reaches.</param>
     /// <param name="harness">The repository, whose runner values this machine reads.</param>
     /// <param name="here">Whether this process runs a leg the machine that reached it dispatched.</param>
     /// <param name="cancellationToken">Stops the read.</param>
     /// <exception cref="HarnessException">
-    /// An input is missing or refused (<see cref="HarnessExit.UsageError"/>), or a step names one with no value
-    /// (<see cref="HarnessExit.ConfigInvalid"/>).
+    /// An input is missing or refused (<see cref="HarnessExit.UsageError"/>), or a line places a kinded value where it runs
+    /// as code or a step names one with no value (<see cref="HarnessExit.ConfigInvalid"/>).
     /// </exception>
     /// <remarks>
     /// A leg this machine runs reads this machine's <c>.env</c>, so its inputs are resolved from it whole. A leg another
@@ -468,32 +505,50 @@ public sealed class RunnerLegs(
     /// (<see cref="CheckBeforeAdmissionOption"/>). The values are read only where a leg here needs them, so a run of another
     /// machine's legs alone is never refused over this machine's.
     /// </remarks>
-    private async Task RequireInputsAsync(
+    private async Task<InputsGiven> RequireInputsAsync(
         SelectedSteps selected,
-        IReadOnlyDictionary<string, string> given,
-        InputsGivenBy givenBy,
+        IReadOnlyDictionary<string, string> env,
+        InputsGiven given,
         IReadOnlyList<SelectedLeg> legs,
         HarnessContext harness,
         bool here,
         CancellationToken cancellationToken)
     {
-        var reached = legs.Select(leg => (leg.Leg.Os, Here: RunsHere(_platform, harness.Config, leg.Leg, here))).Distinct().ToList();
+        // Each system once, its name compared as every leg's is (PlatformNames.Comparer): two legs whose operating systems
+        // differ only by case are one system, its steps resolved once.
+        var reached = legs
+            .GroupBy(leg => leg.Leg.Os, PlatformNames.Comparer)
+            .SelectMany(system => system.Select(leg => RunsHere(_platform, harness.Config, leg.Leg, here)).Distinct().Select(mine => (Os: system.Key, Here: mine)))
+            .ToList();
 
         var values = reached.Any(leg => leg.Here)
             ? await _values.ReadAsync(harness.Layout.RunnerEnvDirectory, harness.Layout.RunnerSecretsDirectory, cancellationToken).ConfigureAwait(false)
             : null;
 
+        // The lines of the steps each system runs, judged on their words as its legs' runs will fill them - the runner's env
+        // on every machine, this machine's .env for the systems its own legs run - before any input is: the leg's run makes
+        // the same judgment first, as it starts, by the .env of the machine that runs it.
+        var stepsOn = reached.Select(each => (Steps: selected.File with { Steps = selected.File.StepsOn(each.Os) }, Mine: each.Here, each.Os)).ToList();
+
+        foreach (var (steps, mine, os) in stepsOn)
+        {
+            ActionFileParser.RefuseHandedKinds(steps, new ActionLineValues(env, mine ? values!.Supplied : new Dictionary<string, string>(StringComparer.Ordinal)), os);
+        }
+
         var missing = new List<string>();
         var refused = new List<string>();
+        var kept = new HashSet<string>(StringComparer.Ordinal);
         var resolvedHere = new List<(ActionFile Steps, ResolvedInputs Resolved)>();
 
-        foreach (var (os, mine) in reached)
+        foreach (var (steps, mine, _) in stepsOn)
         {
-            var steps = selected.File with { Steps = selected.File.StepsOn(os) };
-            var resolved = ActionInputs.Resolve(steps, given, mine ? values!.Supplied : null, givenBy, mine ? values!.SecretNames : null);
+            var resolved = ActionInputs.Resolve(steps, given, mine ? values!.Supplied : null, mine ? values!.SecretNames : null);
 
-            missing.AddRange(resolved.Missing.Where(name => !missing.Contains(name, StringComparer.Ordinal)));
-            refused.AddRange(resolved.Refused.Where(said => !refused.Contains(said, StringComparer.Ordinal)));
+            // Each said once, whichever systems' steps found it. A missing name is found only where this machine's values
+            // are read - by the steps of the one system this machine's legs run - and a refusal of a given value by the
+            // steps of each system that runs them, so it is the refusal that is kept from being said again.
+            missing.AddRange(resolved.Missing);
+            refused.AddRange(resolved.Refused.Where(kept.Add));
 
             if (mine)
             {
@@ -501,13 +556,21 @@ public sealed class RunnerLegs(
             }
         }
 
+        // Each commit given resolved once, in the tree the run is started in, where every value given is one its input takes
+        // on each leg it reaches: what is not was refused above, and is refused below with what this finds. The steps read
+        // are those some leg of the run runs, whichever system that is.
+        var reachedSteps = selected.File with { Steps = [.. selected.File.Steps.Where(step => reached.Any(leg => step.RunsOn(leg.Os)))] };
+        var (held, unheld) = refused.Count == 0
+            ? await InputCommits.GivenAsync(_git, harness.Layout.RepositoryRoot, reachedSteps, given.Values, cancellationToken).ConfigureAwait(false)
+            : (given.Values, []);
+
         ActionInputs.Require(
             selected.File.Path,
             harness.Layout.RunnerEnvDirectory,
             missing,
-            refused,
+            [.. refused, .. unheld],
             values is null ? (Func<string, string>)(said => said) : values.Redact,
-            givenBy);
+            given);
 
         // A step a leg here runs naming an input with no value, refused here as its runner would refuse it, in the same
         // order: once every input is known to have a value it takes, where it needs one.
@@ -519,8 +582,10 @@ public sealed class RunnerLegs(
                 values!,
                 harness.Layout.RunnerEnvDirectory,
                 namedOnCommandLine: true,
-                givenBy);
+                given);
         }
+
+        return given.With(held);
     }
 
     /// <summary>
@@ -537,7 +602,7 @@ public sealed class RunnerLegs(
         }
 
         return leg.Emulator is not null
-            ? string.Equals(leg.Os, platform.PlatformKey, StringComparison.OrdinalIgnoreCase)
+            ? PlatformNames.Same(leg.Os, platform.PlatformKey)
             : LegPlacement.PlatformObstacle(
                 leg,
                 new HostReport { Host = HostId.Local, Os = platform.PlatformKey, Processor = platform.Processor })
@@ -555,7 +620,8 @@ public sealed class RunnerLegs(
     /// <summary>
     /// Refuses what the runner <paramref name="runnerName"/> would refuse of <paramref name="work"/>'s leg as it starts that
     /// does not wait on the leg's build, as its runner would refuse it (<see cref="IRunnerRunService.VetAsync"/>), and says
-    /// what a run check among <paramref name="checks"/> would refuse were a failure to start it.
+    /// what a run check among <paramref name="checks"/> would refuse were a failure to start it - each action read as the
+    /// commit the leg's context holds it where it holds one (<see cref="HarnessContext.Committed"/>), the tree's otherwise.
     /// </summary>
     /// <remarks>
     /// A run check's runner is vetted alike, by its own values, and what refuses it is said rather than refusing the run:
@@ -568,8 +634,7 @@ public sealed class RunnerLegs(
         CMakeToolchainReader toolchains,
         IHarnessOutput output,
         string runnerName,
-        IReadOnlyDictionary<string, string> inputs,
-        InputsGivenBy givenBy,
+        InputsGiven inputs,
         IReadOnlyList<string> manualSteps,
         IReadOnlyList<string> checks,
         LegWork work,
@@ -583,7 +648,6 @@ public sealed class RunnerLegs(
                 RequestFor(work, runnerName, RunnerSelection.Resolve(config, runnerName), built: false, toolchains) with
                 {
                     Inputs = inputs,
-                    InputsGivenBy = givenBy,
                     ManualSteps = manualSteps,
                     NamedOnCommandLine = true,
                 },
@@ -599,16 +663,16 @@ public sealed class RunnerLegs(
                 await runners
                     .VetAsync(
                         config,
-                        RequestFor(work, check, RunnerSelection.Resolve(config, check), built: false, toolchains) with { InputsGivenBy = givenBy },
+                        RequestFor(work, check, RunnerSelection.Resolve(config, check), built: false, toolchains) with { Inputs = inputs.GivingNothing() },
                         cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 output.Warn(
                     RunnerRunService.CommandName,
                     $"{work.Leg.Name}: run check '{check}' of runner '{runnerName}' would be refused were a failure it "
-                    + $"confirms to start it, leaving that failure unexcused: {ex.Message}");
+                    + $"confirms to start it, leaving that failure unexcused: {ReportText.Sentence(ex.Message)}");
             }
         }
     }
@@ -618,8 +682,7 @@ public sealed class RunnerLegs(
         IBuildService builds,
         CMakeToolchainReader toolchains,
         string runnerName,
-        IReadOnlyDictionary<string, string> inputs,
-        InputsGivenBy givenBy,
+        InputsGiven inputs,
         IReadOnlyList<string> manualSteps,
         LegWorkload workload,
         LegWork work,
@@ -638,8 +701,8 @@ public sealed class RunnerLegs(
         // does not may never touch the build.
         IReadOnlyList<CompilerFact> compilers = [];
 
-        // What the build says beyond its verdict, which the leg's line carries as the build's own does.
-        IReadOnlyList<string> built = [];
+        // The leg's build, what it says beyond its verdict carried by the leg's line as the build's own does.
+        BuildResult? built = null;
 
         var building = workload.On(leg.Leg.Os).Build;
 
@@ -650,7 +713,7 @@ public sealed class RunnerLegs(
                 .ConfigureAwait(false);
 
             compilers = build.Compilers;
-            built = build.Notes;
+            built = build;
 
             if (build.Verdict.Verdict != LegVerdict.Passed)
             {
@@ -669,21 +732,20 @@ public sealed class RunnerLegs(
                     // action's inputs, and a runner a check starts reads its own. So were the manual
                     // steps, and a runner a check starts runs its own steps.
                     Inputs = inputs,
-                    InputsGivenBy = givenBy,
                     ManualSteps = manualSteps,
                     NamedOnCommandLine = true,
 
                     // A check's run is given the same way to run its own checks, to any depth, each knowing the runners
                     // it is confirming for: a chain that led back to one would confirm itself, and is refused.
-                    InvokeRunner = (name, token) => ConfirmAsync(runners, toolchains, config, work, name, building, [runnerName], givenBy, token),
+                    InvokeRunner = (check, token) => ConfirmAsync(runners, toolchains, config, work, check, building, [new RunCheckCall(runnerName, runnerName)], inputs, token),
                 },
                 cancellationToken)
             .ConfigureAwait(false);
 
-        return result.Entry with
+        return (built?.SaidOn(result.Entry) ?? result.Entry) with
         {
             Duration = Stopwatch.GetElapsedTime(started),
-            TimingNotes = [.. built, .. result.Entry.TimingNotes],
+            TimingNotes = [.. built?.Notes ?? [], .. result.Entry.TimingNotes],
             Compilers = compilers,
         };
     }
@@ -703,12 +765,12 @@ public sealed class RunnerLegs(
     /// <param name="toolchains">What reads a leg's CMake toolchain, for the run's request.</param>
     /// <param name="config">The configuration the runner is declared in.</param>
     /// <param name="work">The leg the check is confirming a failure on.</param>
-    /// <param name="runnerName">The runner the check names.</param>
+    /// <param name="asked">The runner the check names, and the check's own place.</param>
     /// <param name="built">Whether this run built the leg.</param>
     /// <param name="along">The runners whose checks led here, the leg's own runner first.</param>
-    /// <param name="givenBy">
-    /// Who gave the run that started the check its values: none reach the runner the check names, and what it refuses
-    /// says so in that giver's words.
+    /// <param name="startedBy">
+    /// What the run that started the check was given: none of its values reach the runner the check names
+    /// (<see cref="InputsGiven.GivingNothing"/>), and what it refuses says so in that giver's words.
     /// </param>
     /// <param name="cancellationToken">Stops the run.</param>
     internal static async Task<RunOutcome> ConfirmAsync(
@@ -716,28 +778,33 @@ public sealed class RunnerLegs(
         CMakeToolchainReader toolchains,
         HarnessConfig config,
         LegWork work,
-        string runnerName,
+        RunCheckCall asked,
         bool built,
-        IReadOnlyList<string> along,
-        InputsGivenBy givenBy,
+        IReadOnlyList<RunCheckCall> along,
+        InputsGiven startedBy,
         CancellationToken cancellationToken)
     {
-        if (along.FirstOrDefault(earlier => string.Equals(earlier, runnerName, StringComparison.OrdinalIgnoreCase)) is { } repeated)
+        var runnerName = asked.Runner;
+
+        if (along.FirstOrDefault(earlier => string.Equals(earlier.Runner, runnerName, StringComparison.OrdinalIgnoreCase)) is { } repeated)
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"a run check leads back to predefined runner '{repeated}' through {string.Join(" -> ", along.Select(name => $"'{name}'"))}, "
+                $"a run check leads back to predefined runner '{repeated.Runner}' through {string.Join(" -> ", along.Select(earlier => $"'{earlier.Runner}'"))}, "
                 + "so it would confirm itself; nothing it gates is excused");
         }
 
-        IReadOnlyList<string> further = [.. along, runnerName];
+        IReadOnlyList<RunCheckCall> further = [.. along, asked];
         var result = await runners
             .RunAsync(
                 config,
                 RequestFor(work, runnerName, RunnerSelection.Resolve(config, runnerName), built, toolchains) with
                 {
-                    InputsGivenBy = givenBy,
-                    InvokeRunner = (name, token) => ConfirmAsync(runners, toolchains, config, work, name, built, further, givenBy, token),
+                    Inputs = startedBy.GivingNothing(),
+                    
+                    // The first is the leg's own runner, whose records are the leg's.
+                    Checks = [.. further.Skip(1).Select(check => check.Place)],
+                    InvokeRunner = (check, token) => ConfirmAsync(runners, toolchains, config, work, check, built, further, startedBy, token),
                 },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -749,7 +816,11 @@ public sealed class RunnerLegs(
     /// A run of <paramref name="runner"/> on the leg <paramref name="work"/> carries, with what the
     /// leg's host declares for it and whether this run built the leg. Made once, for the runner a leg
     /// runs and for the one a check names, so what the host declares reaches both or neither, and so
-    /// does whether the leg was built: a step reading the build is refused on a leg that was not.
+    /// does whether the leg was built: a step reading the build is refused on a leg that was not. A leg that works in the
+    /// tree itself reads the runner's action, and each file beside it, as the commit its context holds does
+    /// (<see cref="HarnessContext.Committed"/>) - the commit the tree's HEAD named as a leg tool's call began, before its
+    /// check - so the leg's run reads what the run was planned by; a leg in a copy reads the copy's own, which its sync
+    /// gave the commit's, and whose context holds none (<see cref="IHarnessContextLoader.ForCopy"/>).
     /// </summary>
     private static RunnerRunRequest RequestFor(LegWork work, string runnerName, RunnerConfig runner, bool built, CMakeToolchainReader toolchains)
     {
@@ -768,7 +839,7 @@ public sealed class RunnerLegs(
 
             // Each heavy step holds one of its machine's process slots, asked as every unit of the leg's work is.
             AdmitUnit = work.AdmitUnit,
-            HostEnvironment = leg.Environment,
+            LegEnvironment = leg.LegEnvironment,
             RunnerName = runnerName,
             Runner = runner,
             Leg = leg.Name,
@@ -793,6 +864,7 @@ public sealed class RunnerLegs(
             Compilers = toolchains.NamedFor(leg.Project, buildDirectory),
             ResolvedLegs = [leg.Name],
             Emulated = leg.Emulated,
+            Committed = work.Context.Committed,
         };
     }
 }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Web.Search;
@@ -36,8 +37,8 @@ public sealed class WebSearchKinds
 
         foreach (var kind in all)
         {
-            var own = kind.Keys.FirstOrDefault(key => WebSearchSource.OwnKeys.Any(source => string.Equals(source.Name, key.Name, StringComparison.OrdinalIgnoreCase)));
-            var repeated = kind.Keys.GroupBy(key => key.Name, StringComparer.OrdinalIgnoreCase).FirstOrDefault(group => group.Count() > 1);
+            var own = kind.Keys.FirstOrDefault(key => WebSearchSource.OwnKeys.Any(source => EnvironmentVariables.ConfiguredNames.Equals(source.Name, key.Name)));
+            var repeated = kind.Keys.GroupBy(key => key.Name, EnvironmentVariables.ConfiguredNames).FirstOrDefault(group => group.Count() > 1);
 
             Refuse(!WebSearchSource.IsName(kind.Kind) ? $"'{kind.Kind}' ({kind.GetType().FullName}) is not a kind's name: {WebSearchSource.NameRule}"
                 : kind.Version < 1 ? $"'{kind.Kind}' is at version {kind.Version.ToString(CultureInfo.InvariantCulture)}; a version is a positive integer, raised whenever what the kind asks or reads changes"

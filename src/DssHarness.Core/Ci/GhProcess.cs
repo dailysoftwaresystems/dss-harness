@@ -237,8 +237,9 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     /// none is given.
     /// </param>
     /// <exception cref="HarnessException">
-    /// <c>GH_REPO</c> is set (13); <c>gh</c> is not there (14); it failed (20); or it passed its limit (21). Each says what
-    /// it left undone.
+    /// <c>GH_REPO</c> is set (13); <c>gh</c> is not there, or a look could not place it and its start found none, or git,
+    /// asked first of the variables cleared, found none by its start (14); it failed (20); or it passed its limit (21). Each
+    /// says what it left undone.
     /// </exception>
     public async Task<string> RunAsync(
         string repositoryRoot,
@@ -261,16 +262,27 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
                 + $"it was pointed at, {notDone}. Unset it for this call.");
         }
 
-        if (_processRunner.FindExecutable(Executable) is null)
+        // Refused only where it is known missing: one whose place a look cannot establish (a PATH entry that is no whole
+        // path) is left to its start, which reads that entry where it starts.
+        if (_processRunner.Locate(Executable).Found == Hosts.ProgramFound.Nowhere)
         {
-            throw new HarnessException(
-                HarnessExit.ToolMissing,
-                $"'{Executable}' is not installed or not on PATH, {notDone}: an instrument that could not look must never read as one.");
+            throw Missing(notDone, why: null);
         }
 
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
         Action<string> say = line => output?.Warn(Executable, line);
-        await _localVariables.ClearAsync(environment, say, cancellationToken).ConfigureAwait(false);
+
+        // git asked first, of the variables cleared: git its start finds none of ends the call as gh missing does, in git's
+        // words for it, what the call left undone said (UnplacedStarts) - so a login read for a web search goes on without it.
+        _ = await UnplacedStarts.OrSaidMissingAsync(
+                GitClient.GitExecutable,
+                async () =>
+                {
+                    await _localVariables.ClearAsync(environment, say, cancellationToken).ConfigureAwait(false);
+                    return environment;
+                },
+                why => throw new HarnessException(HarnessExit.ToolMissing, GitClient.Missing(why, notDone)))
+            .ConfigureAwait(false);
 
         UnattendedCommands.Apply(environment);
 
@@ -285,16 +297,23 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
         }
 
         var budget = limit ?? Limit;
-        var result = await _processRunner.RunAsync(
-            new ProcessRequest
-            {
-                FileName = Executable,
-                Arguments = arguments,
-                WorkingDirectory = repositoryRoot,
-                Environment = environment,
-                Timeout = budget,
-            },
-            cancellationToken).SayingUnreached($"'{Executable} {string.Join(' ', arguments)}'", say).ConfigureAwait(false);
+
+        // One a look could not place is left to its start (above), and one its start finds none of is refused as one known
+        // missing is, in this call's own words, what it left undone said (UnplacedStarts).
+        var result = await UnplacedStarts.OrMissingAsync(
+            _processRunner,
+            Executable,
+            () => _processRunner.RunAsync(
+                new ProcessRequest
+                {
+                    FileName = Executable,
+                    Arguments = arguments,
+                    WorkingDirectory = repositoryRoot,
+                    Environment = environment,
+                    Timeout = budget,
+                },
+                cancellationToken).SayingUnreached($"'{Executable} {string.Join(' ', arguments)}'", say),
+            why => throw Missing(notDone, why)).ConfigureAwait(false);
 
         if (result.TimedOut)
         {
@@ -316,4 +335,21 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
 
         return result.StandardOutput;
     }
+
+    /// <summary>
+    /// gh missing, in the one saying of a program missing either way (<see cref="UnplacedStarts.Said"/>): where a look
+    /// found it nowhere, or found it as the start failed, <paramref name="why"/> null; where only its start found none
+    /// and no look could establish its place, given the start's words - what the call left undone said either way, so
+    /// gh missing reads the same wherever it was found so.
+    /// </summary>
+    /// <param name="notDone">What the call leaves undone.</param>
+    /// <param name="why">
+    /// What its start said, where only that start found none and no look could establish its place; null where a look
+    /// found it nowhere, or found it as the start failed.
+    /// </param>
+    private static HarnessException Missing(string notDone, string? why)
+        => new(
+            HarnessExit.ToolMissing,
+            $"{UnplacedStarts.Said($"'{Executable}' is not installed or not on PATH, {notDone}", why)}: an instrument that could not look "
+            + "must never read as one.");
 }

@@ -1,5 +1,6 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Testing;
 
 namespace DssHarness.Core.Mutations;
@@ -89,7 +90,7 @@ public sealed record SweepSettings(string Build, string Run, string Judge)
             CanonicalJson.Digest(new
             {
                 invocation?.WorkingDirectory,
-                Env = CanonicalJson.Sorted(invocation?.Env ?? new Dictionary<string, string>()),
+                Env = CanonicalJson.Sorted(invocation?.Env ?? new EnvironmentVariables()),
                 ReportArgs = mutations.ReportArgs ?? [],
             }),
             CanonicalJson.Digest(new

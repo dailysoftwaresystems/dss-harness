@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -23,7 +25,11 @@ namespace DssHarness.Core.Testing.Shards;
 /// macOS leg the names with a wildcard in Node's pattern whatever the case of their letters, <c>test.js</c> and the directory
 /// <c>test</c> as written; and a <c>.ts</c>, <c>.mts</c> and <c>.cts</c> of those names too where it strips TypeScript's
 /// types (<see cref="Typed"/>). The files are found here by the same names; a file named on the command line is taken as it
-/// is, and a pattern is refused, for it would be guessed at. Each file runs in a process of its own, and a file that holds
+/// is, and a pattern is refused, for it would be guessed at. A shard's file whose path begins with <c>-</c> or <c>@</c> is
+/// given from <c>./</c>, which names the same file, so Node never reads one as an option of its own; and from Node 21.0.0,
+/// which reads each file it is given as a pattern of its glob, each character of the path that pattern reads as more than
+/// itself is given as the class of it alone (<see cref="GivenAs"/>), and a path no pattern names alone is refused as the
+/// files are listed (<see cref="UnnamedBecause"/>). Each file runs in a process of its own, and a file that holds
 /// no test is reported as one test named by the file, which is the file's.
 /// </para>
 /// <para>
@@ -92,6 +98,15 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <summary>What <c>node --version</c> says.</summary>
     private static readonly Regex VersionLine = LinearRegex.Compile(@"^v(?<version>\d+\.\d+\.\d+)$");
 
+    /// <summary>The first major version of Node whose runner reads each file it is given as a pattern of its glob.</summary>
+    private const int GlobsFrom = 21;
+
+    /// <summary>
+    /// What a pattern of Node's glob reads as more than the character it is: a wildcard, a class's start, and the <c>(</c>
+    /// an extglob begins with after <c>!</c>, <c>?</c>, <c>+</c>, <c>*</c> or <c>@</c> (<see cref="GivenAs"/>).
+    /// </summary>
+    private static readonly System.Buffers.SearchValues<char> Globbed = System.Buffers.SearchValues.Create("*?[(");
+
     private static readonly IReadOnlySet<string> NodeFlags = RunnerOptions.Set(
         "--test --no-warnings --warnings --enable-source-maps --source-maps --experimental-vm-modules --experimental-strip-types "
         + "--no-experimental-strip-types --experimental-transform-types --experimental-json-modules --trace-warnings --trace-uncaught "
@@ -108,6 +123,7 @@ public sealed class NodeTestShards : ITestShardStrategy
             + "--test-skip-pattern --test-shard --test-timeout --test-reporter --test-reporter-destination --experimental-test-isolation "
             + "--watch-path --test-coverage-branches --test-coverage-exclude --test-coverage-functions --test-coverage-include "
             + "--test-coverage-lines"),
+        Place = TargetPlace.Path,
     };
 
     private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
@@ -129,12 +145,6 @@ public sealed class NodeTestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Node];
-
-    /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("node's test runner reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)
@@ -179,10 +189,6 @@ public sealed class NodeTestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    /// <remarks>Node.js, whose <c>--test</c> runs its tests.</remarks>
-    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase);
-
-    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -201,9 +207,10 @@ public sealed class NodeTestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The Node that runs is asked its version once (<see cref="VersionAsync"/>), which says the reporter its whole run prints
-    /// with - kept in the listing's <see cref="TestListing.About"/> for each shard's console - and, where no option says, whether
-    /// TypeScript's files are tests.
+    /// The Node that runs is asked its version once (<see cref="VersionAsync"/>), on the leg's own machine beside its listing,
+    /// which says the reporter its whole run prints with and whether it reads each file it is given as a pattern - both kept
+    /// in the listing's <see cref="TestListing.About"/>, the reporter then the version, for each shard - and, where no option
+    /// says, whether TypeScript's files are tests. A file no pattern of that Node names alone is refused, naming why.
     /// </remarks>
     public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
@@ -215,14 +222,21 @@ public sealed class NodeTestShards : ITestShardStrategy
             ? Named(tests, words.Targets)
             : Found(tests, Typed(tests, words, version) ? [.. Endings, .. TypeScriptEndings] : Endings);
 
-        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files), ConsoleReporterOf(version));
+        if (files.Select(file => (File: file, Why: UnnamedBecause(file, version))).FirstOrDefault(unnamed => unnamed.Why is not null) is { Why: not null } unnamed)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"node --test would be given '{unnamed.File}', and Node {version.ToString(3)} reads each file it is given as a pattern, {unnamed.Why}: no argument names that file alone. No test was run.");
+        }
+
+        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files), ConsoleReporterOf(version), version.ToString(3));
 
         // The files the command names, each as it is given, where it is a file.
         static IReadOnlyList<string> Named(SplitTests tests, IReadOnlyList<string> targets)
         {
             foreach (var target in targets)
             {
-                if (!tests.Files.FileExists(Path.GetFullPath(target, tests.Start)))
+                if (!tests.Files.IsFileOrRaise(Path.GetFullPath(target, tests.Start)))
                 {
                     throw new HarnessException(HarnessExit.CommandFailed, $"node --test is told to test '{target}', which is no file below where the tests start. No test was run.");
                 }
@@ -251,7 +265,7 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <param name="endings">The endings of the files Node takes.</param>
     private static IReadOnlyList<string> Found(SplitTests tests, IReadOnlyList<string> endings)
     {
-        var folded = tests.Platform is PlatformNames.Windows or PlatformNames.MacOs;
+        var folded = PlatformNames.Same(tests.Platform, PlatformNames.Windows) || PlatformNames.Same(tests.Platform, PlatformNames.MacOs);
         var found = new List<string>();
         var directories = new Stack<(string Path, bool BelowTest)>([(tests.Start, false)]);
 
@@ -263,7 +277,7 @@ public sealed class NodeTestShards : ITestShardStrategy
 
                 if (IsTestFile(Path.GetFileName(file), directory.BelowTest, endings, folded))
                 {
-                    found.Add(Path.GetRelativePath(tests.Start, file).Replace('\\', '/'));
+                    found.Add(PathContainment.Forward(Path.GetRelativePath(tests.Start, file)));
                 }
             }
 
@@ -345,8 +359,8 @@ public sealed class NodeTestShards : ITestShardStrategy
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"node did not say which version it is - {answer.Said} - which says the reporter its whole run prints with, and whether it takes "
-                + "TypeScript's files as tests. No test was run.");
+                $"node did not say which version it is - {answer.Said} - which says the reporter its whole run prints with, whether it reads "
+                + "each file it is given as a pattern, and whether it takes TypeScript's files as tests. No test was run.");
         }
 
         return Version.Parse(line.Groups["version"].Value);
@@ -366,6 +380,69 @@ public sealed class NodeTestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(version);
 
         return version.Major >= SpecByDefault ? Spec : Tap;
+    }
+
+    /// <summary>
+    /// What Node <paramref name="version"/> is given the file at <paramref name="path"/> - from where the tests start, with
+    /// <c>/</c> between - as, so it takes that file alone: from 21.0.0 its runner hands each file it is given to its glob
+    /// (<c>createTestFileList</c>, <c>lib/internal/test_runner/runner.js</c>), whose matchers minimatch makes
+    /// (<c>lib/internal/fs/glob.js</c>, read in 22.12.0, which bundles minimatch 10.0.1), so each of <c>* ? [ (</c> is
+    /// written as the class of its one character, <c>[*]</c>: minimatch 10.0.1's <c>parseClass</c>
+    /// (<c>src/brace-expressions.ts</c>) reads a class of one character as that character alone, and no pattern of it as
+    /// magic, so no case is folded; its parser (<c>src/ast.ts</c>) begins an extglob only at one of <c>! ? + * @</c> right
+    /// before a <c>(</c>, and reads what a class holds as text. A <c>]</c> outside a class, and a <c>!</c> or a <c>#</c>
+    /// that begins it - Node's glob says <c>nonegate</c> and <c>nocomment</c> - are each themselves. Below 21.0.0 the path
+    /// is given as it is.
+    /// </summary>
+    /// <param name="path">The file, as the listing names it.</param>
+    /// <param name="version">The Node that runs, as it said.</param>
+    internal static string GivenAs(string path, Version version)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(version);
+
+        if (version.Major < GlobsFrom || path.AsSpan().IndexOfAny(Globbed) < 0)
+        {
+            return path;
+        }
+
+        var given = new StringBuilder(path.Length + 8);
+
+        foreach (var character in path)
+        {
+            if (Globbed.Contains(character))
+            {
+                given.Append('[').Append(character).Append(']');
+            }
+            else
+            {
+                given.Append(character);
+            }
+        }
+
+        return given.ToString();
+    }
+
+    /// <summary>
+    /// Why no pattern of Node <paramref name="version"/>'s glob names the file at <paramref name="path"/> alone; null where one
+    /// does (<see cref="GivenAs"/>): from 21.0.0 its glob gives minimatch <c>windowsPathsNoEscape</c>, which reads each
+    /// <c>\</c> as <c>/</c> before anything else, so no character is escaped by one, and minimatch hands the whole pattern
+    /// to brace-expansion wherever a <c>{</c> stands before a <c>}</c> (<c>braceExpand</c>, <c>src/index.ts</c>) before it
+    /// reads a class, so no class keeps a brace from it.
+    /// </summary>
+    /// <param name="path">The file, as the listing names it.</param>
+    /// <param name="version">The Node that runs, as it said.</param>
+    internal static string? UnnamedBecause(string path, Version version)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(version);
+
+        var open = path.IndexOf('{', StringComparison.Ordinal);
+
+        return version.Major < GlobsFrom ? null
+            : path.Contains('\\', StringComparison.Ordinal) ? "which reads each '\\' in it as '/' between names"
+            : open >= 0 && path.IndexOf('}', open + 1) > open ? "whose braces it expands before it reads anything else, which no class or escape keeps them from"
+            : null;
     }
 
     /// <summary>
@@ -444,14 +521,16 @@ public sealed class NodeTestShards : ITestShardStrategy
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
         ArgumentNullException.ThrowIfNull(listing);
 
-        // The reporter the whole run prints with, as the Node that listed the files said by its version.
-        var printed = listing.About is [var reporter] ? reporter : throw new ArgumentException("A listing of node --test's names the reporter its whole run prints with.", nameof(listing));
+        // The reporter the whole run prints with, and the version of the Node that listed the files, as it said.
+        var (printed, version) = listing.About is [var reporter, var said] && Version.TryParse(said, out var read)
+            ? (reporter, read)
+            : throw new ArgumentException("A listing of node --test's names the reporter its whole run prints with, then the version of the Node that listed it.", nameof(listing));
 
         // As many runs as hold the files, each with its own report, and Node's own report of the whole run on its console.
         return GivenText.Runs(
             Runner,
             units,
-            unit => unit.Given!,
+            unit => Options.Placed(GivenAs(unit.Given!, version)),
             GivenText.RoomOf(tests.Command),
             files =>
             {
@@ -478,6 +557,10 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <inheritdoc/>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
+
     /// <summary>
     /// The command's own arguments read as Node's, where it is <c>node</c> with options and files; null where its program is
     /// another or an argument no set names takes what follows it.
@@ -488,8 +571,6 @@ public sealed class NodeTestShards : ITestShardStrategy
             ? Options.Read([.. command.Arguments.Where(argument => argument != "--")])
             : null;
 
-    /// <summary>Whether <paramref name="program"/> is Node.js's, by its name or its path, its Windows program's end or none.</summary>
-    private static bool IsNode(string program)
-        => string.Equals(Path.GetFileName(program.Replace('\\', '/')), Program, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(Path.GetFileName(program.Replace('\\', '/')), $"{Program}.exe", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether <paramref name="program"/> is Node.js's, by its name or its path, as the one reading of a program's name reads it (<see cref="ProgramTable.IsNamed"/>).</summary>
+    private static bool IsNode(string program) => ProgramTable.IsNamed(program, Program);
 }

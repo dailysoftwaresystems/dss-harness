@@ -718,11 +718,11 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.False(Read("pkg/sub/mod.py", "import helper\n").FolderUnit);
 
         // In a package two deep: the package's own directories are passed over, the tree's root is the first tried.
-        Assert.Contains(new CodeEdge("file:pkg/sub/mod.py", "file:helper.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:pkg/sub/mod.py", "file:helper.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == "file:pkg/sub/mod.py" && edge.To is not ("file:helper.py" or "file:pkg/sub/__init__.py"));
 
         // In the package's top: likewise.
-        Assert.Contains(new CodeEdge("file:pkg/top.py", "file:helper.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:pkg/top.py", "file:helper.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
 
         // In no package: the file's own directory's module and the root's, candidates both; its own directory's alone, that one.
         Assert.Equal(
@@ -792,12 +792,12 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(
             [
-                (6, "an attribute reached by getattr: a name the code computes", true),
-                (7, "a dynamic import: a module the code names by a computed name", true),
-                (8, "a call of eval or exec: code a string holds", true),
-                (9, "a call through the function value make", false),
+                (6, "an attribute reached by getattr: a name the code computes"),
+                (7, "a dynamic import: a module the code names by a computed name"),
+                (8, "a call of eval or exec: code a string holds"),
+                (9, "a call through the function value make"),
             ],
-            extract.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Reflects)));
+            extract.Dynamic.Select(mark => (mark.Line, mark.Why)));
         Assert.DoesNotContain(extract.Dynamic, mark => mark.Unread);
 
         // Each mark is of the kind that tells the limit of the help it shows, so an answer says of the file that limit and no other.
@@ -849,7 +849,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         var conftest = Read("tests/conftest.py", Conftest);
 
         Assert.Equal((CodeSubKinds.Fixture, false), (Node(conftest, "python:tests.conftest.sample").SubKind, Node(conftest, "python:tests.conftest.sample").Test));
-        Assert.Contains(new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact), Link(("tests/test_cart.py", extract), ("tests/conftest.py", conftest)).Edges);
+        EdgeAssert.Held(new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact), Link(("tests/test_cart.py", extract), ("tests/conftest.py", conftest)));
 
         // Not a test file: nothing in it is a test.
         Assert.DoesNotContain(Read("pkg/cart.py", Cart).Nodes, node => node.Test);
@@ -898,9 +898,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         // A name a body nested any depth reads is looked for from its own scope outward - the functions around it, the module, never a
         // class around it - and never in a declaration of another module the file does not import.
         var linked = Link(("pkg/nested.py", extract));
-        Assert.Contains(new CodeEdge("python:pkg.nested.Outer.make.inner", "python:pkg.nested.helper", CodeEdgeKinds.Calls, 6, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("python:pkg.nested.Outer.Inner.go", "python:pkg.nested.Outer", CodeEdgeKinds.Instantiates, 11, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("python:pkg.nested.Outer.Inner.go", "python:pkg.nested.Outer.make", CodeEdgeKinds.Calls, 11, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:pkg.nested.Outer.make.inner", "python:pkg.nested.helper", CodeEdgeKinds.Calls, 6, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("python:pkg.nested.Outer.Inner.go", "python:pkg.nested.Outer", CodeEdgeKinds.Instantiates, 11, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("python:pkg.nested.Outer.Inner.go", "python:pkg.nested.Outer.make", CodeEdgeKinds.Calls, 11, CodeConfidences.Doubted), linked);
     }
 
     /// <summary>
@@ -1327,7 +1327,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             """");
 
         Assert.Equal([(5, "a bracket that never closes: what follows it is read as held in it")], bracket.Dynamic.Select(mark => (mark.Line, mark.Why)));
-        Assert.All(bracket.Dynamic.Concat(strings.Dynamic), mark => Assert.Equal((true, false), (mark.Unread, mark.Reflects)));
+        Assert.All(bracket.Dynamic.Concat(strings.Dynamic), mark => Assert.True(mark.Unread));
         Assert.Equal(
             [(1, "a string that never closes: what follows its quote is read as its text"), (2, "a string that never closes: what follows its quote is read as its text")],
             strings.Dynamic.Select(mark => (mark.Line, mark.Why)));
@@ -1418,10 +1418,10 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
                 second = CartLine
                 """)));
 
-        Assert.Contains(new CodeEdge("python:app.first", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("python:app.first", "python:pkg.lines.Line", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("python:app.second", "python:pkg.lines.Line", CodeEdgeKinds.Uses, 4, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("file:app.py", "file:pkg/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:app.first", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("python:app.first", "python:pkg.lines.Line", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("python:app.second", "python:pkg.lines.Line", CodeEdgeKinds.Uses, 4, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("file:app.py", "file:pkg/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == "file:app.py" && edge.To != "file:pkg/__init__.py");
     }
 
@@ -1455,7 +1455,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             """;
 
         IReadOnlyList<CodeEdge> Edges(params (string Path, FileExtract Extract)[] files)
-            => [.. CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))]).Edges
+            => [.. CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))], TreeRoots.Any).Edges
                 .Where(edge => edge.From.StartsWith("python:app.", StringComparison.Ordinal) && edge.Kind is CodeEdgeKinds.Instantiates or CodeEdgeKinds.Calls)];
 
         // __all__ names Cart and Line: unpacked is public and left out, _pack private; Line is only imported, and reached; the two
@@ -1467,9 +1467,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(
             [
-                ("python:app.packed", "instantiates", "Cart"), ("python:app.packed", "instantiates", "Line"),
                 ("python:app.loose", "instantiates", "Cart"), ("python:app.loose", "instantiates", "Line"),
                 ("python:app.made", "instantiates", "Cart"), ("python:app.made", "instantiates", "Line"),
+                ("python:app.packed", "instantiates", "Cart"), ("python:app.packed", "instantiates", "Line"),
             ],
             named.Select(edge => (edge.From, edge.Kind, edge.To.Split('.')[^1])));
 
@@ -1481,9 +1481,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(
             [
-                ("python:app.packed", "instantiates", "Cart"), ("python:app.packed", "instantiates", "Line"),
-                ("python:app.loose", "calls", "unpacked"), ("python:app.loose", "instantiates", "Cart"), ("python:app.loose", "instantiates", "Line"),
+                ("python:app.loose", "instantiates", "Cart"), ("python:app.loose", "calls", "unpacked"), ("python:app.loose", "instantiates", "Line"),
                 ("python:app.made", "instantiates", "Cart"), ("python:app.made", "instantiates", "Line"),
+                ("python:app.packed", "instantiates", "Cart"), ("python:app.packed", "instantiates", "Line"),
             ],
             publicNames.Select(edge => (edge.From, edge.Kind, edge.To.Split('.')[^1])));
 
@@ -1495,9 +1495,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(
             [
-                ("python:app.packed", "instantiates", "Cart"), ("python:app.packed", "instantiates", "Line"),
-                ("python:app.loose", "calls", "unpacked"), ("python:app.loose", "instantiates", "Cart"), ("python:app.loose", "instantiates", "Line"),
+                ("python:app.loose", "instantiates", "Cart"), ("python:app.loose", "calls", "unpacked"), ("python:app.loose", "instantiates", "Line"),
                 ("python:app.made", "instantiates", "Cart"), ("python:app.made", "instantiates", "Line"),
+                ("python:app.packed", "instantiates", "Cart"), ("python:app.packed", "instantiates", "Line"),
             ],
             computed.Select(edge => (edge.From, edge.Kind, edge.To.Split('.')[^1])));
     }
@@ -1550,7 +1550,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ("app.py", Read("app.py", "def load(path):\n    return CartError\n")));
 
         // Declared in the module: bound. Declared in another module and not imported: no edge, and no candidates.
-        Assert.Contains(new CodeEdge("python:pkg.cart.total", "python:pkg.cart.CartError", CodeEdgeKinds.References, 6, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:pkg.cart.total", "python:pkg.cart.CartError", CodeEdgeKinds.References, 6, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From.StartsWith("python:app.", StringComparison.Ordinal) && edge.To == "python:pkg.cart.CartError");
     }
 
@@ -1567,7 +1567,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal([("helper", CodeEdgeKinds.References, 39, CodeQualifierKinds.Fixture)], References(extract, test).Where(reference => reference.Kind == CodeEdgeKinds.References));
         Assert.DoesNotContain(linked.Edges, edge => edge.From == test && edge.Kind == CodeEdgeKinds.References);
-        Assert.Contains(new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -1607,9 +1607,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ("config/path.py", Read("config/path.py", "def join(a, b): ...\n")),
             ("app.py", Read("app.py", "from os import path\n\n\ndef where(a, b):\n    return path.join(a, b)\n")));
 
-        Assert.Contains(new CodeEdge("python:blog.urls.routes", "python:blog.views.index", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("python:blog/urls.py.(module)", "python:blog.views.index", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("python:pkg.main.run", "python:pkg.utils.parse", CodeEdgeKinds.Calls, 5, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:blog.urls.routes", "python:blog.views.index", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("python:blog/urls.py.(module)", "python:blog.views.index", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("python:pkg.main.run", "python:pkg.utils.parse", CodeEdgeKinds.Calls, 5, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind != CodeEdgeKinds.Contains && edge.To is "python:shop.views.index" or "python:utils.parse" or "python:config.path.join");
     }
 
@@ -1670,7 +1670,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ("pkg/c.py", Read("pkg/c.py", "from .a import *\n\n\ndef foo(): ...\n")),
             ("app.py", Read("app.py", "from pkg import Model\n\nmade = Model()\n")));
 
-        Assert.Contains(new CodeEdge("python:app.made", "python:pkg.models.Model", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:app.made", "python:pkg.models.Model", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked);
         Assert.Equal(
             [new CodeEdge("python:pkg.a.found", "python:pkg.c.foo", CodeEdgeKinds.Calls, 3, CodeConfidences.Unique)],
             linked.Edges.Where(edge => edge.From == "python:pkg.a.found"));
@@ -1697,8 +1697,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ("pkg/listed.py", Read("pkg/listed.py", "from .lines import Line as ListedLine\n\n__all__ = [\"ListedLine\"]\n")),
             ("app.py", Read("app.py", "from pkg.cart import *\nfrom pkg.listed import *\n\nfirst = CartLine()\nsecond = ListedLine()\n")));
 
-        Assert.Contains(new CodeEdge("python:app.first", "python:pkg.lines.Line", CodeEdgeKinds.Instantiates, 4, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("python:app.second", "python:pkg.lines.Line", CodeEdgeKinds.Instantiates, 5, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:app.first", "python:pkg.lines.Line", CodeEdgeKinds.Instantiates, 4, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("python:app.second", "python:pkg.lines.Line", CodeEdgeKinds.Instantiates, 5, CodeConfidences.Unique), linked);
     }
 
     /// <summary>
@@ -1752,13 +1752,13 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             Py("lib/util/__init__.py", string.Empty),
             Py("tests/test_util.py", "import util\n"),
             new CodeGraphFile("pyproject.toml", "pyproject", project),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(["lib"], project.LayoutRoots!);
-        Assert.Contains(new CodeEdge("file:tests/test_geometry.py", "file:src/shop/geometry.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("python:tests.test_geometry.test_largest", "python:src.shop.geometry.largest", CodeEdgeKinds.Tests, 5, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("file:tests/test_helpers.py", "file:lib/helpers.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("python:tests.test_helpers.test_pack", "python:lib.helpers.pack", CodeEdgeKinds.Tests, 5, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:tests/test_geometry.py", "file:src/shop/geometry.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("python:tests.test_geometry.test_largest", "python:src.shop.geometry.largest", CodeEdgeKinds.Tests, 5, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("file:tests/test_helpers.py", "file:lib/helpers.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("python:tests.test_helpers.test_pack", "python:lib.helpers.pack", CodeEdgeKinds.Tests, 5, CodeConfidences.Exact), linked);
         Assert.Equal(
             [new CodeEdge("file:tests/test_util.py", "file:lib/util/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates), new CodeEdge("file:tests/test_util.py", "file:src/util/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates)],
             linked.Edges.Where(edge => edge.From == "file:tests/test_util.py" && edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.To, StringComparer.Ordinal));
@@ -1808,8 +1808,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(["run", "Garage"], service.Published!);
         Assert.DoesNotContain(service.Imports, import => import.Reexports);
-        Assert.Contains(new CodeEdge("python:pkg.service.run", "python:pkg.heavy.Engine", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("python:pkg.service.Garage.kept", "python:pkg.heavy.Engine", CodeEdgeKinds.Instantiates, 8, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:pkg.service.run", "python:pkg.heavy.Engine", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("python:pkg.service.Garage.kept", "python:pkg.heavy.Engine", CodeEdgeKinds.Instantiates, 8, CodeConfidences.Exact), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From is "python:app.made" or "python:pkg.service.Garage.start" && edge.To == "python:pkg.heavy.Engine");
     }
 
@@ -1822,9 +1822,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     {
         CodeGraphFile[] before = [Py("pkg/sub/mod.py", "import helper\n\nhelper.pack()\n"), Py("pkg/sub/helper.py", "def pack(): ...\n"), Py("helper.py", "def pack(): ...\n")];
         CodeGraphFile[] after = [.. before, Py("pkg/__init__.py", string.Empty), Py("pkg/sub/__init__.py", string.Empty)];
-        var again = CodeGraphLinker.Relink(CodeGraphLinker.Link(before), after);
+        var again = CodeGraphLinker.Relink(CodeGraphLinker.Link(before, TreeRoots.Any), after, TreeRoots.Any);
 
-        Assert.Equal(CodeGraphLinker.Link(after).Edges, again.Edges);
+        Assert.Equal(CodeGraphLinker.Link(after, TreeRoots.Any).Edges, again.Edges);
         Assert.Equal(
             [new CodeEdge("python:pkg/sub/mod.py.(module)", "python:helper.pack", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact)],
             again.Edges.Where(edge => edge.From == "python:pkg/sub/mod.py.(module)" && edge.Kind == CodeEdgeKinds.Calls));
@@ -1866,7 +1866,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal(
             [(1, "a def whose head the reader cannot read: its lines read as the code around it", PythonReading.UnreadHead), (3, "a class whose head the reader cannot read: its lines read as the code around it", PythonReading.UnreadHead)],
             broken.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind)));
-        Assert.All(broken.Dynamic, mark => Assert.Equal((true, false), (mark.Unread, mark.Reflects)));
+        Assert.All(broken.Dynamic, mark => Assert.True(mark.Unread));
         CodeGraphContract.Signed(new PythonExtractor(), broken, "pkg/broken.py");
 
         // A soft keyword is a name wherever it heads no statement of its own: a function called match, and a field named case.
@@ -2544,11 +2544,37 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             Read("tests/test_x.py", helper, settings).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => (node.Name, node.Test, node.TestByType, node.Listed!.BuiltOn)));
 
         // A name a class binds to a value the reader does not read is marked wherever it is listed: one only another file's run
-        // names, listed for the classes built on it alone, as one its own run names - either may run any code of its projects.
+        // names, listed for the classes built on it alone, as one its own run names.
         const string unread = "class TestBase:\n    check_also = CASES[\"x\"]\n\n    test_also = CASES[\"y\"]\n";
         Assert.Equal(
             [(2, PythonReading.BoundTest), (4, PythonReading.BoundTest)],
-            Read("lib/test_base.py", unread, settings).Dynamic.Where(mark => mark.ProjectWide).Select(mark => (mark.Line, mark.Kind)));
+            Read("lib/test_base.py", unread, settings).Dynamic.Where(mark => mark.Kind == PythonReading.BoundTest).Select(mark => (mark.Line, mark.Kind)));
+    }
+
+    /// <summary>
+    /// A name bound to what is never a callable is no test, for pytest collects callables alone - a literal, strings written
+    /// one after another, a list, a dict, a tuple with parentheses or none, one value in parentheses that is one, and an
+    /// operator's result: neither listed nor marked. One bound to an element, an <c>or</c> or a conditional, which may give a
+    /// callable, is listed and marked still, and one bound to a call is listed.
+    /// </summary>
+    [Fact]
+    public void ANameBoundToWhatIsNeverACallable_IsNoTest()
+    {
+        const string text = "import os\n\n\nclass Limits:\n"
+            + "    test_timeout = 30\n    test_url = \"https://shop\"\n    test_parts = \"a\" f\"{x}\"\n    test_flags = [make(), 2]\n"
+            + "    test_map = {\"a\": make}\n    test_pair = make, 1\n    test_unit = ()\n    test_paren = (1)\n    test_none = None\n"
+            + "    testing = os.getenv(\"T\") == \"1\"\n    test_neg = -1\n    test_not = not ready\n    check_interval = 60\n"
+            + "    test_kept = CASES[\"x\"]\n    test_either = make or other\n    test_chosen = make if ready else other\n    check_also = CASES[\"y\"]\n"
+            + "    test_made = make()\n";
+        IReadOnlyList<FileSettings> settings = [new FileSettings(PytestNaming.Kind, [Values()]) { Anywhere = [Values(), Values((PytestNaming.Functions, ["check"]))] }];
+        var extract = Read("app/config.py", text, settings);
+
+        Assert.Equal(
+            [(18, PythonReading.BoundTest), (19, PythonReading.BoundTest), (20, PythonReading.BoundTest), (21, PythonReading.BoundTest)],
+            extract.Dynamic.Where(mark => mark.Kind == PythonReading.BoundTest).Select(mark => (mark.Line, mark.Kind)));
+        Assert.Equal(
+            ["check_also", "test_chosen", "test_either", "test_kept", "test_made"],
+            extract.Nodes.Where(node => node.Listed is not null).Select(node => node.Name).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -2692,7 +2718,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             test.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Fixture).Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
         Assert.Equal(
             [
-                ("python:tests.test_roles.test_admin", "python:tests.conftest.user"), ("python:tests.test_roles.test_admin", "python:tests.conftest.role"),
+                ("python:tests.test_roles.test_admin", "python:tests.conftest.role"), ("python:tests.test_roles.test_admin", "python:tests.conftest.user"),
                 ("python:tests.test_roles.test_listed", "python:tests.conftest.user"),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References && edge.To.StartsWith("python:tests.conftest.", StringComparison.Ordinal)).Select(edge => (edge.From, edge.To)));
@@ -2795,9 +2821,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             References(client, "python:pkg.client.fetch"));
         Assert.Equal(
             [
-                new CodeEdge("python:pkg.client.fetch", "python:pkg.config.MAX_RETRIES", CodeEdgeKinds.Uses, 5, CodeConfidences.Unique),
-                new CodeEdge("python:pkg.client.fetch", "python:pkg.config.CONFIG", CodeEdgeKinds.Uses, 6, CodeConfidences.Unique),
                 new CodeEdge("python:pkg.client.fetch", "python:pkg.client.Local", CodeEdgeKinds.References, 7, CodeConfidences.Exact),
+                new CodeEdge("python:pkg.client.fetch", "python:pkg.config.CONFIG", CodeEdgeKinds.Uses, 6, CodeConfidences.Unique),
+                new CodeEdge("python:pkg.client.fetch", "python:pkg.config.MAX_RETRIES", CodeEdgeKinds.Uses, 5, CodeConfidences.Unique),
             ],
             linked.Edges.Where(edge => edge.From == "python:pkg.client.fetch"));
     }
@@ -3011,7 +3037,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal([("match", CodeEdgeKinds.Calls, 10, CodeQualifierKinds.Value), ("group", CodeEdgeKinds.Calls, 11, CodeQualifierKinds.Value)], References(binds, "python:pkg.binds.find"));
         Assert.Equal([("add", CodeEdgeKinds.Uses, 21, (string?)null)], References(binds, "python:pkg.binds.counter"));
         Assert.Empty(References(binds, "python:pkg.binds.counter.add"));
-        Assert.Contains(new CodeEdge("python:pkg.binds.bump", "python:pkg.binds.COUNT", CodeEdgeKinds.Uses, 6, CodeConfidences.Exact), Link(("pkg/binds.py", binds)).Edges);
+        EdgeAssert.Held(new CodeEdge("python:pkg.binds.bump", "python:pkg.binds.COUNT", CodeEdgeKinds.Uses, 6, CodeConfidences.Exact), Link(("pkg/binds.py", binds)));
     }
 
     /// <summary>
@@ -3038,7 +3064,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(["json", "TYPE_CHECKING", "Cart"], fast.Published!);
         Assert.All(fast.Imports, import => Assert.Equal(import.Prefix != "(before)", import.Reexports));
-        Assert.Contains(new CodeEdge("python:pkg.app.made", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("python:pkg.app.made", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked);
     }
 
     /// <summary>
@@ -3241,7 +3267,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     private static CodeGraphFile Py(string path, string text) => new(path, "python", Read(path, text));
 
     private static CodeGraphLinked Link(params (string Path, FileExtract Extract)[] files)
-        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))]));
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))], TreeRoots.Any));
 
     private static ExtractNode Node(FileExtract extract, string id) => Assert.Single(extract.Nodes, node => node.Id == id);
 

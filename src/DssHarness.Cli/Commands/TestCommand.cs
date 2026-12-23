@@ -20,6 +20,13 @@ internal static class TestCommand
         AllowMultipleArgumentsPerToken = true,
     };
 
+    private static readonly Option<string?> AffectedOption = new(AffectedSince.Option)
+    {
+        Description = "Run only the tests what this checkout changed affects - what is committed since its branch left the commit named, the repository's default branch where none is, and what is not committed - as the codebase graph's references reach them; each leg chooses among what its own runner lists. See 'dssharness help affected'.",
+        Arity = ArgumentArity.ZeroOrOne,
+        HelpName = "ref",
+    };
+
     private static readonly Option<string[]> ExcludeOption = new("--exclude")
     {
         Description = "Skip tests the invocation's excludeArg excludes with these values.",
@@ -44,7 +51,7 @@ internal static class TestCommand
 
     private static readonly Option<bool> ForceLockOption = new("--force-lock")
     {
-        Description = "Take a lock another run holds, on this host or another. Always a human decision.",
+        Description = "Take a lock another run held as this command began, on this host or another; one taken since is met as without it. Always a human decision.",
     };
 
     private static readonly Option<bool> UseStagedOption = DispatchOptions.UseStaged("Test");
@@ -78,37 +85,6 @@ internal static class TestCommand
 
     private static readonly Option<bool> InPlaceOption = DispatchOptions.InPlace;
 
-    /// <summary>
-    /// The hidden option that carries a work item's ask, as the bytes it is kept as read as their base64 text: given to a
-    /// host running one leg of a test step by the machine that asked, and typed by nobody (<see cref="AffectedAsk.Option"/>).
-    /// </summary>
-    private static readonly Option<string?> AffectedOption = new(AffectedAsk.Option)
-    {
-        Hidden = true,
-    };
-
-    /// <summary>
-    /// The hidden option that carries the red tests of the leg a host runs to run again, as the bytes they are kept as read
-    /// as their base64 text: given by the machine that asked, and typed by nobody (<see cref="AgainAsk.Option"/>).
-    /// </summary>
-    private static readonly Option<string?> AgainOption = new(AgainAsk.Option)
-    {
-        Hidden = true,
-    };
-
-    /// <summary>
-    /// The hidden option that carries what the run's work items kept on a leg, as the bytes it is kept as read as their base64
-    /// text: given to a host running one leg of a step that runs them together by the machine that asked, and typed by nobody
-    /// (<see cref="AffectedTogether.Option"/>).
-    /// </summary>
-    private static readonly Option<string?> TogetherOption = new(AffectedTogether.Option)
-    {
-        Hidden = true,
-    };
-
-    /// <summary>What a host's one leg is given: <paramref name="given"/>, whatever leg it is asked of.</summary>
-    private static Func<string, T> EveryLeg<T>(T given) => _ => given;
-
     internal static Command Create()
     {
         var command = new Command(
@@ -117,6 +93,7 @@ internal static class TestCommand
 
         command.Options.Add(LegsOption);
         command.Options.Add(FilterOption);
+        command.Options.Add(AffectedOption);
         command.Options.Add(ExcludeOption);
         command.Options.Add(LabelOption);
         command.Options.Add(JsonOption);
@@ -130,12 +107,10 @@ internal static class TestCommand
         command.Options.Add(IsolatedShardsOption);
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
-        command.Options.Add(AffectedOption);
-        command.Options.Add(AgainOption);
-        command.Options.Add(TogetherOption);
         command.Options.Add(DispatchOptions.KeepGoing);
         command.Options.Add(DispatchOptions.Here);
         command.Options.Add(DispatchOptions.SetUp);
+        HostTestAsks.AddTo(command);
         GlobalOptions.AddTo(command);
 
         CommandRunner.Wire(command, async (context, run, cancellationToken) =>
@@ -144,13 +119,13 @@ internal static class TestCommand
 
             return (await context.Get<ITestLegs>()
                 .RunAsync(
-                    new TestLegsRequest
+                    HostTestAsks.Into(arguments, new TestLegsRequest
                     {
                         Directory = context.Directory,
                         LegNames = arguments.GetResult(LegsOption) is { Implicit: false }
                             ? arguments.GetValue(LegsOption) ?? []
                             : null,
-                        ForceLock = arguments.GetValue(ForceLockOption),
+                        ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                         Json = context.Json,
                         UseStaged = arguments.GetValue(UseStagedOption),
                         Time = arguments.GetValue(TimeOption),
@@ -163,6 +138,7 @@ internal static class TestCommand
                         // Read once, for the legs run here and the hosts given theirs alike: which tests run is one
                         // choice, and a host told something else would report another suite under the same leg.
                         Filters = arguments.GetValue(FilterOption) ?? [],
+                        Since = arguments.GetResult(AffectedOption) is { Implicit: false } ? new AffectedSince(arguments.GetValue(AffectedOption)) : null,
                         Excludes = arguments.GetValue(ExcludeOption) ?? [],
                         Labels = arguments.GetValue(LabelOption) ?? [],
                         SkipBuild = arguments.GetValue(SkipBuildOption),
@@ -171,12 +147,7 @@ internal static class TestCommand
                             arguments.GetValue(ShardOption),
                             arguments.GetValue(IsolatedShardsOption),
                             arguments.GetValue(ProveShardsOption)),
-                        Affected = arguments.GetValue(AffectedOption) is { } carried ? AffectedAsk.OfCarried(carried) : null,
-                        Together = arguments.GetValue(TogetherOption) is { } kept ? EveryLeg(AffectedTogether.OfCarried(kept)) : null,
-
-                        // A host runs the one leg it was given, so the red tests carried are that leg's.
-                        Again = arguments.GetValue(AgainOption) is { } again ? EveryLeg<AgainAsk?>(AgainAsk.OfCarried(again)) : null,
-                    },
+                    }),
                     run!,
                     cancellationToken)
                 .ConfigureAwait(false))

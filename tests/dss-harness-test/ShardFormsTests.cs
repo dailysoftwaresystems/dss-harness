@@ -98,6 +98,26 @@ public sealed class ShardFormsTests
         Assert.True(JsonNode.DeepEquals(expected, Parsed(again)), again);
     }
 
+    /// <summary>
+    /// A form is kept in each system's section under the key the configuration spells the system by and its reader reads,
+    /// whatever case a leg's os is written in, and the leg then has a way. Red where the key is the os as the leg writes it
+    /// (ShardForms.Kept).
+    /// </summary>
+    [Fact]
+    public void A_form_is_kept_under_the_systems_own_spelling_whatever_case_its_legs_os_is_written_in()
+    {
+        var configuration = Configuration.Replace("\"os\": \"macos\"", "\"os\": \"MacOS\"", StringComparison.Ordinal);
+        var legs = Assert.Single(Of(configuration, "mac"));
+
+        var kept = Encoding.UTF8.GetString(ShardForms.Kept(Encoding.UTF8.GetBytes(configuration), Read(configuration), legs, Form));
+
+        var expected = Parsed(configuration);
+        expected["projects"]![1]!["test"]!["macos"] = new JsonObject { ["shard"] = Written };
+
+        Assert.True(JsonNode.DeepEquals(expected, Parsed(kept)), kept);
+        Assert.Equal(["mac: the invocation's shard form"], Ways(kept, "mac"));
+    }
+
     private static JsonNode Written => JsonNode.Parse(ShardForms.Written(Form)!)!;
 
     private static JsonNode Parsed(string json)

@@ -8,6 +8,7 @@
     "departures",
     "items",
     "scope",
+    "disagreement",
     "preExisting"
   ],
   "properties": {
@@ -116,6 +117,55 @@
         }
       }
     },
+    "disagreement": {
+      "description": "Whether the way a person gives for one work item holds, where the task says they disagree with how it is being done; null everywhere else.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "verdict",
+            "why",
+            "shown",
+            "keepDays",
+            "mineDays"
+          ],
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "description": "holds: nothing you read contradicts their way, and it does what the item is for. doesNotHold: something in the code or the run's records contradicts it. unclear: you cannot tell what they mean, or whether it holds.",
+              "enum": [
+                "holds",
+                "doesNotHold",
+                "unclear"
+              ]
+            },
+            "why": {
+              "type": "string",
+              "description": "Why, in one or two plain sentences written to the person: what their way does better, what contradicts it, or what you cannot tell. Never empty."
+            },
+            "shown": {
+              "type": "array",
+              "description": "Each place that shows it: a file with its line, or a record of the run by its name. At least one for doesNotHold.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "keepDays": {
+              "type": "number",
+              "description": "What finishing the item its present way takes, in a person's working days: 0.5 for half a day. Always more than 0."
+            },
+            "mineDays": {
+              "type": "number",
+              "description": "What doing it the person's way takes from where it stands now, taking back what goes included, in the same. Always more than 0."
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "preExisting": {
       "type": "array",
       "description": "Issues you met that were there before this run - outside what it changed - each reported and never fixed by you. Empty where you met none.",
@@ -146,8 +196,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",
@@ -195,7 +256,7 @@
         },
         "ownedPaths": {
           "type": "array",
-          "description": "The paths this item may write, each from the repository's root - a name with no slash is the root's own file, never one at any depth: a file (calc.c, src/Orders/Order.cs), a directory and everything in it (src/Orders, or src/Orders/ where the tree the run started from does not hold it - made since the run began, or still to be made), or a glob, anchored at the root too, where * matches within one name and ** any depth (src/Orders/**, **/*.md). A path names what is beneath it only where it names a directory, so the root's Makefile and calc.c meet nothing but themselves. No path is matched by the entries of two items.",
+          "description": "The paths this item may write, each from the repository's root - a name with no slash is the root's own file, never one at any depth: a file (calc.c, src/Orders/Order.cs), a directory and everything in it (src/Orders, or src/Orders/ where the tree the run started from does not hold it - made since the run began, or still to be made), or a glob, anchored at the root too, where * matches within one name, {a,b} either and ** any depth (src/Orders/**, **/*.md, src/calc.{c,h}). A path names what is beneath it only where it names a directory, so the root's Makefile and calc.c meet nothing but themselves. No path is matched by the entries of two items.",
           "items": {
             "type": "string"
           }
@@ -250,8 +311,10 @@
                 "description": "Why nothing that exists serves, or can be extended to serve."
               },
               "searched": {
-                "type": "string",
-                "description": "What was searched for, and where, before it was decided that this has to be new."
+                "type": "array",
+                "minItems": 1,
+                "description": "The number of each search that found nothing to extend, before it was decided that this has to be new, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps what each asked and found.",
+                "items": { "type": "integer", "cites": "search" }
               }
             }
           }
@@ -280,7 +343,7 @@
         },
         "tests": {
           "type": "array",
-          "description": "The units that name the tests this item's change affects, one unit to an entry - the test classes that test what it changes, the tests it writes among them; for a runner that selects tests by name, their names - each written in what every leg's test runner takes after its filter option, as the task lists them; it names only tests that are there or that the item writes. The baseline runs those that are there before any item is built; the engine tests the item on them and those its builder adds under the run's affectedFrom named or both, and on what its changes affect under changes or both. Empty only where noTests says why the item affects no test.",
+          "description": "The units that name the tests this item's change affects, one unit to an entry - the test classes that test what it changes, the tests it writes among them; for a runner that selects tests by name, their names - each a unit's or a test's name exactly as a leg's runner lists it - never a pattern, which the engine finds as it is written; it names only tests that are there or that the item writes. The baseline runs those that are there before any item is built; the engine tests the item on them and those its builder adds under the run's affectedFrom named or both, and on what its changes affect under changes or both. Empty only where noTests says why the item affects no test.",
           "items": {
             "type": "string"
           }
@@ -307,10 +370,6 @@
           "type": "string",
           "description": "Where classes is empty, why the item decides nothing: what makes its work a document, a rename or a bump rather than a decision changed. Empty where classes is not."
         },
-        "settles": {
-          "type": "string",
-          "description": "The id of the issue of the run's next round this item settles (nx-<n>), exactly as the run names it; empty or absent where it settles none. A defect the run took from its own rounds is a work item like any other, built to the issue's size: it decides a class, or says in noClass why it decides none, and it is listed and started first, built beside the rest - no other item may need its result."
-        },
         "needs": {
           "type": "array",
           "description": "The ids of the issues the recovery is fixing or fixed - or that are joined to one still being triaged - whose fix this item builds on, each exactly as the run's list of the issues it has taken names it; empty or absent where it needs none.",
@@ -330,8 +389,7 @@
         "sites",
         "searches",
         "universe",
-        "action",
-        "notCovered"
+        "action"
       ],
       "properties": {
         "id": {
@@ -357,7 +415,7 @@
             },
             "symbol": {
               "type": "string",
-              "description": "The symbol there that decides it - a type, a function, a table; empty where the file as a whole is the home."
+              "description": "The symbol there that decides it, as the source writes it - a type, a function, a table, a configuration entry by its key path; empty, the file's own path or its file node's id only where the file as a whole is the home."
             },
             "exists": {
               "type": "boolean",
@@ -384,7 +442,7 @@
               },
               "symbol": {
                 "type": "string",
-                "description": "The symbol there that decides; empty where the file as a whole decides."
+                "description": "The symbol there that decides, as the source writes it - a name with its scopes, a configuration entry by its key path, a literal by its text in its quotes; empty, the file's own path or its file node's id only where the file as a whole decides."
               },
               "decides": {
                 "type": "string",
@@ -404,40 +462,13 @@
         },
         "searches": {
           "type": "array",
-          "description": "Each search made to find the sites, by the data that decides - a kind, a schema key, a diagnostic, a verb, a literal - so the list can be made again: the graph's sites first, which joins every place that decides the data and says by its coverage lines what it searched by text alone - its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline to know where a node stands before reading a file whole - and text search for what it does not see, each such search said in notCovered.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "data",
-              "via",
-              "query",
-              "hits"
-            ],
-            "properties": {
-              "data": {
-                "type": "string",
-                "description": "What was searched: a kind, a schema key, a diagnostic, a verb, a literal."
-              },
-              "via": {
-                "type": "string",
-                "description": "How it was searched: a graph operation, or text where the graph does not see the data."
-              },
-              "query": {
-                "type": "string",
-                "description": "The query as it was made, so it can be made again."
-              },
-              "hits": {
-                "type": "integer",
-                "description": "How many places it found."
-              }
-            }
-          }
+          "description": "The number of each search made to find the sites, by the data that decides - a kind, a schema key, a diagnostic, a verb, a literal - as its answer says it, 7 for the answer that begins 'call 7': the graph's sites first, which joins every place that decides the data and says by its coverage lines what it searched by text alone - its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline to know where a node stands before reading a file whole - and text search for what it does not see. The number alone: the engine keeps what each asked and found.",
+          "items": { "type": "integer", "cites": "search" }
         },
         "universe": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The universe the class's decision ranges over: an answer for every axis the repository's closure text lists, and for each further axis it names under its heading \"This repository\" - each in the one shape an axis is answered in, applying with its values and where the repository declares them, or not applying with why - and the count of its cells.",
+          "description": "The universe the class's decision ranges over: an answer for every axis the repository's closure text lists, and for each further axis it names under its heading \"This repository\" - each in the one shape an axis is answered in, applying with its values and where the repository declares them, or not applying with why. Its size is the counts of the values of the axes that apply, said as those factors - kinds 2 x tiers 3 - and never multiplied into a count of its cells, which it does not hold.",
           "required": [
             "kinds",
             "targets",
@@ -447,8 +478,7 @@
             "tiers",
             "forms",
             "directions",
-            "further",
-            "cells"
+            "further"
           ],
           "properties": {
             "kinds": {
@@ -505,10 +535,6 @@
                   }
                 }
               }
-            },
-            "cells": {
-              "type": "integer",
-              "description": "The cells the decision ranges over: the product of the counts of the values of the axes that apply, and 1 where none applies."
             }
           }
         },
@@ -520,10 +546,6 @@
             "create-home"
           ],
           "description": "What the item does: fix-at-home - the home decides and the fix is made there; consolidate - more than one site decides, and every other site will read the home; create-home - nothing decides it in one place today, and creating the home is the fix."
-        },
-        "notCovered": {
-          "type": "string",
-          "description": "What was searched by text because the graph does not see it, by file kind, said plainly; empty where the graph covered every search."
         }
       }
     },

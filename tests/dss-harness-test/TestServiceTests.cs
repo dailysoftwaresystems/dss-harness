@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -245,7 +246,9 @@ public sealed partial class TestServiceTests
             return Task.FromResult(new ProcessResult(exitCode, string.Join("\n", lines) + "\n", string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A pass keeps nothing: no directory, no line, for there is no evidence to keep.</summary>
@@ -303,12 +306,21 @@ public sealed partial class TestServiceTests
             () => File.WriteAllTextAsync(runner!.Started!.Arguments[1], JUnit("one", "the charge was wrong"), TestContext.Current.CancellationToken),
             1,
             "boom");
+
+        var phases = new PhasesAsked();
+        using var watching = PhaseWatch.Enter(phases);
         var failed = await Service(factory, runner).RunAsync(
             Config(),
             Request(temp, invocation, results: ["{resultsDir}/junit.xml"]),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(LegVerdict.Failed, failed.Verdict.Verdict);
+
+        // Its phase says that every test of the leg runs in it, how its log is read, and the results file it left.
+        var phase = Assert.Single(phases.Begun);
+
+        Assert.Equal(PhaseParsers.ForTests(Config(), "tools/run-tests", null).Select(parser => parser.Name), phase.Reads!.Select(parser => parser.Name));
+        Assert.EndsWith("; Whole; junit.xml", Assert.Single(phases.Said), StringComparison.Ordinal);
 
         // {resultsDir} reached the runner as the directory made for the run, inside the leg's records of it.
         Assert.Equal(["--output-junit", $"{ResultsDirectory(temp)}/junit.xml"], runner.Started!.Arguments);
@@ -396,9 +408,38 @@ public sealed partial class TestServiceTests
             Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
             TestContext.Current.CancellationToken);
 
-        Assert.True(names.Count > ResultDigest.Bound, "more red tests than the digest keeps");
-        Assert.Equal(ResultDigest.Bound, result.Entry.Digest!.Failures.Count);
+        Assert.Equal(names.Count, result.Entry.Digest!.Failures.Count);
         Assert.Equal(names.Select(name => new LegRedTest($"Suite.{name}") { Class = "Suite" }), result.Entry.Red!.Tests);
+    }
+
+    /// <summary>
+    /// A red test of a leg whose tests ran in one process is kept with its source file named from where its tests start,
+    /// as a listing names the unit that holds it - never the whole path its report wrote - so a run again finds it there;
+    /// one its report names no file of keeps none.
+    /// </summary>
+    [Fact]
+    public async Task ARedTestOfOneProcess_IsKeptWithItsSourceFileNamedFromWhereItsTestsStart()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var file = System.Security.SecurityElement.Escape(Path.Combine(temp.Path, "src", "one.test.js"));
+        var report = $"<testsuite><testcase classname=\"demo\" name=\"one\" file=\"{file}\"><failure message=\"no\"/></testcase>"
+            + "<testcase classname=\"demo\" name=\"two\"><failure message=\"no\"/></testcase></testsuite>";
+        var runner = new ScriptedRunner(
+            () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), report, TestContext.Current.CancellationToken),
+            1,
+            "boom");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Equal(
+            [new LegRedTest("demo.one") { Class = "demo", Source = "src/one.test.js" }, new LegRedTest("demo.two") { Class = "demo" }],
+            result.Entry.Red!.Tests);
     }
 
     /// <summary>
@@ -434,6 +475,184 @@ public sealed partial class TestServiceTests
         Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
         Assert.Equal(red.Split('|', StringSplitOptions.RemoveEmptyEntries), result.Entry.Red!.Tests.Select(test => test.Name));
         Assert.StartsWith(unknown, result.Entry.Red.Unknown, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A red leg run in one process whose report the disk would not give is no leg whose report could not be read whole:
+    /// the harness met a file failure, and the leg's tests end in its code through the one owner of every reader of a leg's
+    /// reports, naming the report.
+    /// </summary>
+    [Fact]
+    public async Task ARedLegWhoseReportTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NamingIt()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+        var report = Path.Combine(ResultsDirectory(temp), "junit.xml");
+
+        var runner = new ScriptedRunner(
+            () => File.WriteAllTextAsync(report, "<testsuite><testcase classname=\"demo\" name=\"one\"><failure/></testcase></testsuite>", TestContext.Current.CancellationToken),
+            1,
+            "boom");
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Service(factory, runner, fileSystem: new Held(factory.FileSystem, report)).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"What a run of the leg's tests wrote at '{report}' could not be read: {Held.Why}."),
+            (raised.ExitCode, raised.Message));
+    }
+
+    /// <summary>
+    /// A leg whose tests ran in one process under a filter given their runner as written keeps every test its reports
+    /// named, each once, whatever it came to - what that filter selected, known from its own run, for no listing says it:
+    /// every one where its reports were read whole and its run passed; and why they may not be where its run may have failed
+    /// beyond its red tests, came to neither a pass nor a failure - its output never matched its success pattern - or its
+    /// tests write no report the harness reads; and where a bound stopped its run - the silence bound, the one a phase of tests
+    /// is held to - that bound, ahead of any other reason, for its reports may lack what it had still to run. Those every report that named them says did not run are kept apart, as
+    /// skipped; a test one case of which ran is not. A leg run with no filter keeps none.
+    /// </summary>
+    /// <param name="report">
+    /// What its runner writes: <c>passed</c>, two tests that passed, one twice; <c>skipped</c>, one skipped, and one skipped
+    /// in one case of it and run in another; <c>unwitnessed</c>, those, though what it
+    /// prints never matches its success pattern; <c>red</c>, one red beside one that passed; <c>none</c>, nothing;
+    /// <c>stopped</c>, those that passed, and it then says nothing until the silence bound stops it; <c>stoppedRed</c>, the
+    /// red one and the one that passed, and it then says nothing until that bound stops it.
+    /// </param>
+    /// <param name="filtered">Whether it runs under a filter.</param>
+    /// <param name="tests">The tests its line keeps, by a <c>|</c>; null where it keeps none.</param>
+    /// <param name="unknown">Why they may not be every one; empty where they are.</param>
+    [Theory]
+    [InlineData("passed", true, "demo.a|demo.b", "")]
+    [InlineData("skipped", true, "demo.a|demo.b", "")]
+    [InlineData("unwitnessed", true, "demo.a|demo.b", "its run came to unwitnessed, so its reports may not name every test it was to run")]
+    [InlineData("red", true, "demo.one|demo.passing", "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
+    [InlineData("none", true, "", LegReported.NoReport)]
+    [InlineData("stopped", true, "demo.a|demo.b", "test hung: no output for 1s, so its reports may not name every test it was to run")]
+    [InlineData("stoppedRed", true, "demo.one|demo.passing", "test hung: no output for 1s, so its reports may not name every test it was to run")]
+    [InlineData("passed", false, null, "")]
+    public async Task ALegRunUnderAFilterAsWritten_KeepsEveryTestItsReportsNamed_AndWhyTheyMayNotBeAll(string report, bool filtered, string? tests, string unknown)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var written = report switch
+        {
+            "passed" or "unwitnessed" or "stopped" => """<testsuite name="demo"><testcase classname="demo" name="b"/><testcase classname="demo" name="a"/><testcase classname="demo" name="a"/></testsuite>""",
+            "skipped" => """<testsuite name="demo"><testcase classname="demo" name="b"><skipped/></testcase><testcase classname="demo" name="a"><skipped/></testcase><testcase classname="demo" name="a"/></testsuite>""",
+            "red" or "stoppedRed" => JUnit("one", "the charge was wrong"),
+            _ => null,
+        };
+        var runner = new ScriptedRunner(
+            () => written is null ? Task.CompletedTask : File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), written, TestContext.Current.CancellationToken),
+            report == "red" ? 1 : 0,
+            report switch
+            {
+                "red" => "boom",
+                "unwitnessed" => "its summary went unprinted",
+                _ => "tests passed",
+            })
+        {
+            Stalled = report is "stopped" or "stoppedRed",
+        };
+        var request = Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, filterArg: "--filter", results: ["{resultsDir}/junit.xml"]);
+        var result = await Service(factory, runner).RunAsync(Config(stallSeconds: runner.Stalled ? 1 : 0), filtered ? request with { Filters = ["demo"] } : request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            report switch
+            {
+                "red" or "stopped" or "stoppedRed" => LegVerdict.Failed,
+                "unwitnessed" => LegVerdict.Unwitnessed,
+                _ => LegVerdict.Passed,
+            },
+            result.Verdict.Verdict);
+        Assert.Equal(tests?.Split('|', StringSplitOptions.RemoveEmptyEntries), result.Entry.Reported?.Tests);
+        Assert.Equal(unknown.Length == 0 ? null : unknown, result.Entry.Reported?.Unknown);
+
+        string[]? skipped = !filtered ? null : report == "skipped" ? ["demo.b"] : [];
+        Assert.Equal(skipped, result.Entry.Reported?.Skipped);
+    }
+
+    /// <summary>
+    /// A leg whose tests ran whole in one process - nothing chose among them - for a work item's own run, which asks its line
+    /// to keep how each test came out (<see cref="TestRequest.EachTest"/>), keeps every test its reports named, each once,
+    /// those every report that named them says did not run apart: what the gate judges a test of the leg by, never the
+    /// leg's pass. Where its tests write no report the harness reads it says so, the one case the gate cannot tell how a test
+    /// of it came out. A whole run nobody asked it of keeps none.
+    /// </summary>
+    /// <param name="report">What its runner writes: <c>skipped</c>, one test skipped, and one skipped in one case of it and run in another; <c>none</c>, nothing.</param>
+    /// <param name="eachTest">Whether its run asks its line to keep how each test came out.</param>
+    /// <param name="tests">The tests its line keeps, by a <c>|</c>; null where it keeps none.</param>
+    /// <param name="skipped">Those it keeps apart as skipped, by a <c>|</c>; null where it keeps none.</param>
+    /// <param name="unknown">Why they may not be every one; empty where they are.</param>
+    [Theory]
+    [InlineData("skipped", true, "demo.a|demo.b", "demo.b", "")]
+    [InlineData("none", true, "", "", LegReported.NoReport)]
+    [InlineData("skipped", false, null, null, "")]
+    public async Task ALegRunWholeForAWorkItemsOwnRun_KeepsEveryTestItsReportsNamed_TheSkippedApart(string report, bool eachTest, string? tests, string? skipped, string unknown)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var written = report == "skipped"
+            ? """<testsuite name="demo"><testcase classname="demo" name="b"><skipped/></testcase><testcase classname="demo" name="a"><skipped/></testcase><testcase classname="demo" name="a"/></testsuite>"""
+            : null;
+        var runner = new ScriptedRunner(
+            () => written is null ? Task.CompletedTask : File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), written, TestContext.Current.CancellationToken),
+            0,
+            "tests passed");
+        var request = Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]);
+        var result = await Service(factory, runner).RunAsync(Config(), request with { EachTest = eachTest }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(tests?.Split('|', StringSplitOptions.RemoveEmptyEntries), result.Entry.Reported?.Tests);
+        Assert.Equal(skipped?.Split('|', StringSplitOptions.RemoveEmptyEntries), result.Entry.Reported?.Skipped);
+        Assert.Equal(unknown.Length == 0 ? null : unknown, result.Entry.Reported?.Unknown);
+    }
+
+    /// <summary>
+    /// A pytest leg whose tests ran in one process under a filter given their runner as written keeps every test its report
+    /// named, and where they are another number than pytest said it collected - each test counted once, however many cases
+    /// its report holds of it - says so: they may not be every test it ran. Where they are as many, and its run passed or
+    /// failed by its red tests alone, they are every one.
+    /// </summary>
+    /// <param name="output">What pytest prints, its root directory as <c>{root}</c> (<see cref="Shards.RootedIn"/>).</param>
+    /// <param name="exitCode">What it ends with.</param>
+    /// <param name="tests">The tests its line keeps, by a <c>|</c>.</param>
+    /// <param name="unknown">Why they may not be every one; empty where they are.</param>
+    [Theory]
+    [InlineData(Shards.PytestPassedOfThree, 0, "demo.a|demo.b", "its reports name 2 test(s), and its runner said it collected 3 test(s)")]
+    [InlineData(Shards.PytestPassed, 0, "demo.a|demo.b", "")]
+    [InlineData(Shards.PytestRan, 1, "demo.brokenNow|demo.passing", "")]
+    public async Task APytestLegRunUnderAFilterAsWritten_SaysItsReportsMayNotBeAll_WhereTheyNameAnotherNumberThanItCollected(string output, int exitCode, string tests, string unknown)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("tests/test_demo.py", "def test_broken():\n    assert False\n");
+
+        // The tree is a repository, whose own listing names the files below the directory its tests are given, none of them
+        // a conftest.py that binds a hook.
+        Assert.True((await factory.GitClient.RunAsync(temp.Path, ["init", "--quiet"], cancellationToken: TestContext.Current.CancellationToken)).Succeeded);
+
+        // A test its report holds two cases of is one test, as pytest counts it.
+        var written = exitCode == 0
+            ? """<testsuite name="demo"><testcase classname="demo" name="b"/><testcase classname="demo" name="a"/><testcase classname="demo" name="a"/></testsuite>"""
+            : JUnit("brokenNow", "this run's failure");
+        var runner = new ScriptedRunner(
+            () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), written, TestContext.Current.CancellationToken),
+            exitCode,
+            Shards.RootedIn(output, temp.Path).Split('\n'));
+        var request = Request(temp, new TestInvocation { Runner = "pytest", Args = ["tests"], SuccessPattern = "passed" }, filterArg: "-k", results: ["{resultsDir}/junit.xml"]);
+        var result = await Service(factory, runner).RunAsync(Config(), request with { Filters = ["demo"] }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(exitCode == 0 ? LegVerdict.Passed : LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Null(result.Entry.Red?.Beyond);
+        Assert.Equal(tests.Split('|'), result.Entry.Reported?.Tests);
+        Assert.Equal(unknown.Length == 0 ? null : unknown, result.Entry.Reported?.Unknown);
     }
 
     /// <summary>
@@ -863,6 +1082,65 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A file keepOnFailure names by its path, deep in the build directory, is kept in work linear in how deep it goes: the
+    /// look for a link on the way to it, asked as it is found and again as it is kept, is one walk down each time, a step a
+    /// level. Red where each level is asked by its whole path again.
+    /// </summary>
+    [Fact]
+    public async Task AFileKeptOnFailureDeepInTheBuild_IsKeptInWorkLinearInHowDeepItGoes()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var token = TestContext.Current.CancellationToken;
+
+        await LinearWork.HoldsAsync(
+            depth =>
+            {
+                var tree = Directory.CreateDirectory(temp.Combine($"t{depth}")).FullName;
+                var build = Path.Combine(tree, "build");
+                var names = Enumerable.Repeat("d", depth).ToList();
+                var file = Path.Combine([build, .. names, "f.log"]);
+                var entry = string.Join('/', [.. names, "f.log"]);
+
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "f");
+
+                return async () => Assert.Single(
+                    (await KeptOnFailure.KeepAsync(fileSystem, [entry], KeptOnFailure.DefaultCapBytes, new LegPaths(tree, build), build, Path.Combine(tree, "kept"), token))!.Kept);
+            },
+            10);
+    }
+
+    /// <summary>
+    /// A file a pattern of keepOnFailure meets whose name no pattern reads - one of white space alone - is not kept, and is
+    /// said with why: whether the pattern names it cannot be asked.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseNameNoPatternReads_IsNotKept_AndIsSaidWithWhy()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows takes the spaces off the end of a name.");
+
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var build = temp.Combine("build", "x86_64-gcc-release");
+        temp.WriteFile(Path.Combine("build", "x86_64-gcc-release", "out", "a.log"), "a");
+        temp.WriteFile(Path.Combine("build", "x86_64-gcc-release", "out", "   "), "blank");
+
+        var kept = await KeptOnFailure.KeepAsync(
+            factory.FileSystem,
+            ["out/**"],
+            KeptOnFailure.DefaultCapBytes,
+            new LegPaths(temp.Path, build),
+            build,
+            temp.Combine("kept"),
+            TestContext.Current.CancellationToken);
+
+        Assert.NotNull(kept);
+        Assert.Equal(["out/a.log"], kept.Kept);
+        Assert.Equal([new Core.Repository.UnreadName("out/   ", "it holds a name of white space alone")], kept.Unnamed);
+    }
+
+    /// <summary>
     /// A link is never kept through: a build tree holds them (libfoo.so leading to libfoo.so.1.2.3), and what one leads
     /// to may lie outside the build directory or be of any size. It is named as a link, and the file it leads to is kept
     /// where an entry names that.
@@ -926,6 +1204,109 @@ public sealed partial class TestServiceTests
         Assert.Equal(["growing.log"], kept.RefusedOverCap);
         Assert.Equal(2, kept.Bytes);
         Assert.Equal(["small.log"], Directory.EnumerateFiles(temp.Combine("kept")).Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A file that grows past the cap as it is copied, whose part-copy then cannot be removed - held, as on Windows - is
+    /// refused over the cap still, and named as having left its part-copy, which stays in the evidence directory: never
+    /// the part-copy unsaid, nor the refusal over the cap read as a file that could not be read. Red where the refusal over
+    /// the cap names no part-copy left, or is read past the part-copy left beside it, as a file that could not be read
+    /// (KeptOnFailure.KeepAsync).
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AFileGrownPastTheCapAsItIsCopied_WhosePartCopyCannotBeRemoved_IsRefusedOverTheCap_ThePartCopyNamed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to remove a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        var growing = temp.WriteFile("build/growing.log", "abc");
+        var grown = new GrownAsCopied(new HarnessFactory().FileSystem, growing, 10_000);
+
+        try
+        {
+            var kept = await Keep(grown, temp, ["growing.log"], capBytes: 100);
+
+            Assert.Empty(kept.Kept);
+            Assert.Empty(kept.Unreadable);
+            Assert.Equal(["growing.log"], kept.RefusedOverCap);
+            Assert.Equal(["growing.log"], kept.PartCopiesLeft);
+            Assert.Single(Directory.EnumerateFiles(temp.Combine("kept"), "growing.log.tmp-*"));
+        }
+        finally
+        {
+            grown.Holder?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A file whose copy fails part way - the disk it is read from failing - and whose part-copy then cannot be removed -
+    /// held, as on Windows - is named as unreadable, and as having left its part-copy, which stays in the evidence directory,
+    /// the files after it kept: never the part-copy unsaid. Red where a file that could not be read names no part-copy left
+    /// (KeptOnFailure.KeepAsync).
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AFileWhoseCopyFailsPartWay_WhosePartCopyCannotBeRemoved_IsUnreadable_ThePartCopyNamed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to remove a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/a.log", "abc");
+        temp.WriteFile("build/b.log", "b");
+        var held = new HeldAsCopied(new HarnessFactory().FileSystem, "a.log", () => new IOException("the disk could not be read"));
+
+        try
+        {
+            var kept = await Keep(held, temp, ["a.log", "b.log"], capBytes: 100);
+
+            Assert.Equal(["b.log"], kept.Kept);
+            Assert.Equal(["a.log"], kept.Unreadable);
+            Assert.Empty(kept.RefusedOverCap);
+            Assert.Equal(["a.log"], kept.PartCopiesLeft);
+            Assert.Single(Directory.EnumerateFiles(temp.Combine("kept"), "a.log.tmp-*"));
+        }
+        finally
+        {
+            held.Holder?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A stop that comes as a kept file is copied, whose part-copy then cannot be removed - held, as on Windows - ends the
+    /// keep naming that file and every one after it as left at the stop, and the file as having left its part-copy, which
+    /// stays in the evidence directory: never the part-copy unsaid. Red where the stop names no part-copy left
+    /// (KeptOnFailure.KeepAsync).
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AStopAsAKeptFileIsCopied_WhosePartCopyCannotBeRemoved_EndsTheKeep_ThePartCopyNamed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to remove a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/a.log", "abc");
+        temp.WriteFile("build/b.log", "b");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var held = new HeldAsCopied(new HarnessFactory().FileSystem, "a.log", () =>
+        {
+            stop.Cancel();
+            return null;
+        });
+
+        try
+        {
+            var kept = await Keep(held, temp, ["a.log", "b.log"], capBytes: 100, stop.Token);
+
+            Assert.Empty(kept.Kept);
+            Assert.Equal(["a.log", "b.log"], kept.LeftAtStop);
+            Assert.Equal(["a.log"], kept.PartCopiesLeft);
+            Assert.Single(Directory.EnumerateFiles(temp.Combine("kept"), "a.log.tmp-*"));
+        }
+        finally
+        {
+            held.Holder?.Dispose();
+        }
     }
 
     /// <summary>
@@ -1015,6 +1396,50 @@ public sealed partial class TestServiceTests
         Assert.Equal(["a.txt"], kept.Kept);
         Assert.Equal(["b.txt", "c.txt"], kept.LeftAtStop);
         Assert.Equal(["a.txt"], Directory.EnumerateFiles(temp.Combine("kept")).Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A stop that comes as a kept file's put in place waits on another program holding its place in the evidence directory
+    /// ends that wait - the keep's stop handed to the write - and names the file it left, as a stop that comes within its
+    /// copy does: never a keep that waits for as long as the holder holds, nor the file kept over the stop. The file held
+    /// stays as it was, and no part-copy is left. Driven from the wait being told, the holder let go at the third
+    /// (<see cref="PhysicalFileSystemTests.LetGoAtTheThird"/>), so no wait is waited out for ever. Red where the keep hands
+    /// the write no stop (KeptOnFailure.KeepAsync).
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AStopWhileAKeptFilesPutInPlaceWaitsOnAHolder_EndsTheKeep_NamingTheFileLeft()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to rename over a file held without its deletion shared.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/a.log", "new");
+        var held = temp.WriteFile("kept/a.log", "old");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var told = new List<string>();
+        var holder = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        KeptOnFailure kept;
+
+        try
+        {
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
+            {
+                told.Add(wait.Line());
+                PhysicalFileSystemTests.LetGoAtTheThird(told.Count, stop, [holder]);
+            });
+
+            kept = await Keep(files, temp, ["a.log"], capBytes: 1024, stop.Token);
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+        }
+
+        Assert.Empty(kept.Kept);
+        Assert.Equal(["a.log"], kept.LeftAtStop);
+        Assert.Empty(kept.PartCopiesLeft);
+        Assert.Equal(["a.log"], Directory.EnumerateFiles(temp.Combine("kept")).Select(Path.GetFileName));
+        Assert.Equal(("old", 1), (File.ReadAllText(held), told.Count));
     }
 
     /// <summary>
@@ -1109,6 +1534,56 @@ public sealed partial class TestServiceTests
 
             return base.Hold(anchor, directory, make, asked);
         }
+    }
+
+    /// <summary>
+    /// A file system whose whole write of <paramref name="growing"/>'s copy first has <paramref name="growing"/> grow by
+    /// <paramref name="bytes"/> - a log still written as it is copied, its size already measured - and holds the part-copy
+    /// open as it is written, as another program would on Windows, so it cannot be removed.
+    /// </summary>
+    private sealed class GrownAsCopied(IFileSystem inner, string growing, int bytes) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What holds the part-copy, once it is begun.</summary>
+        public FileStream? Holder { get; private set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+            => base.WriteAtomic(path, written =>
+            {
+                if (string.Equals(Path.GetFileName(path), Path.GetFileName(growing), StringComparison.Ordinal))
+                {
+                    File.AppendAllText(growing, new string('g', bytes));
+                    Holder = new FileStream(((FileStream)written).Name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                }
+
+                write(written);
+            }, cancellationToken);
+    }
+
+    /// <summary>
+    /// A file system whose whole write of the copy of the file named <paramref name="file"/> holds the part-copy open as it
+    /// is begun, as another program would on Windows, so it cannot be removed - then meets what <paramref name="ending"/>
+    /// gives, raised, or, where it gives nothing, copies on: a stop it asked for meanwhile met as the copy goes on.
+    /// </summary>
+    private sealed class HeldAsCopied(IFileSystem inner, string file, Func<Exception?> ending) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What holds the part-copy, once it is begun.</summary>
+        public FileStream? Holder { get; private set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+            => base.WriteAtomic(path, written =>
+            {
+                if (string.Equals(Path.GetFileName(path), file, StringComparison.Ordinal))
+                {
+                    Holder = new FileStream(((FileStream)written).Name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+                    if (ending() is { } ended)
+                    {
+                        throw ended;
+                    }
+                }
+
+                write(written);
+            }, cancellationToken);
     }
 
     /// <summary>
@@ -1267,6 +1742,137 @@ public sealed partial class TestServiceTests
         Assert.Equal(InputChange.Unmeasured, result.Inputs.Change);
         Assert.Equal(LegExit.InputsMoved, Verdicts.ExitCodeFor(result.Verdict.Verdict));
         Assert.True(result.Phase!.Passed, "the suite itself passed; it is the measurement that did not");
+    }
+
+    /// <summary>
+    /// A test.inputs pattern under a directory named by what the system takes no file by - a '*' in its directory on Windows -
+    /// leaves the leg unmeasured, saying the directory is none of the tree, as one that is not there does: no directory is
+    /// at such a path for any process, so it is never listed as one whose look failed, nor its listing's refusal raised as a
+    /// file failure the harness met. Windows' alone: Linux and macOS take '*' in a directory's name.
+    /// </summary>
+    [Fact]
+    public async Task AnInputPatternUnderADirectoryNamedByWhatTheSystemTakesNoFileBy_IsUnmeasured()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses '*' in a directory's name.");
+
+        using var temp = new TempDirectory();
+        var given = Request(temp, Child("All 1 tests passed"));
+        var request = given with
+        {
+            Inputs = null,
+            LegSettings = new LegConfig
+            {
+                Os = given.LegSettings.Os,
+                Processor = given.LegSettings.Processor,
+                Config = given.LegSettings.Config,
+                Test = new TestConfig { All = given.LegSettings.Test!.All, Inputs = ["fixtures/*/data.json"] },
+            },
+        };
+
+        var result = await Service(new HarnessFactory()).RunAsync(Config(), request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Unmeasured, result.Verdict.Verdict);
+        Assert.Equal(
+            (InputChange.Unmeasured, "test.inputs names 'fixtures/*/data.json', and 'fixtures/*' is not a directory of this tree"),
+            (result.Inputs!.Change, result.Inputs.Detail));
+    }
+
+    /// <summary>
+    /// A keepOnFailure entry takes choices and classes, a file whose own name holds brackets among what it names, and one that
+    /// matches nothing is said to name nothing.
+    /// </summary>
+    [Fact]
+    public async Task AnEntryWithAChoice_KeepsEachOfItsAlternatives()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/out/a.log", "a");
+        temp.WriteFile("build/out/a.xml", "b");
+        temp.WriteFile("build/out/a.txt", "c");
+        temp.WriteFile("build/out/[id].bin", "d");
+
+        var kept = await Keep(new HarnessFactory().FileSystem, temp, ["out/*.{log,xml}", "out/[id].bin", "out/*.[ch]"], capBytes: 1024);
+
+        Assert.Equal(["out/[id].bin", "out/a.log", "out/a.xml"], kept.Kept.Order(StringComparer.Ordinal));
+        Assert.Equal(["out/*.[ch]"], kept.NamedNothing);
+    }
+
+    /// <summary>
+    /// An entry is read from the directory it names, a <c>!</c> first there a character of a name; and one a name filled in
+    /// leaves no pattern names nothing, or the file of that very path, never a failure of the keep: the verdict is reached.
+    /// </summary>
+    [Fact]
+    public async Task AnEntryThatIsNoPatternOnceItsNamesAreFilledIn_NamesNothing_AndRaisesNothing()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/!a.log", "a");
+        temp.WriteFile("build/b.log", "b");
+        temp.WriteFile("build/app[1", "c");
+
+        var kept = await Keep(new HarnessFactory().FileSystem, temp, ["{buildDir}/!*.log", "./!*.log"], capBytes: 1024);
+
+        Assert.Equal(["!a.log"], kept.Kept);
+        Assert.Empty(kept.NamedNothing);
+
+        var fileSystem = new HarnessFactory().FileSystem;
+        var build = temp.Combine("build");
+        var paths = new LegPaths(temp.Path, build) { Product = Path.Combine(build, "app[1") };
+        var found = DeclaredFiles.Find(fileSystem, ["{product}*.log", "{product}"], paths, build, build, "test.keepOnFailure");
+
+        Assert.Equal(["app[1"], found.Files);
+        Assert.Equal(["{product}*.log"], found.NamedNothing);
+        Assert.False(DeclaredFiles.Names(PathCase.Nearest(fileSystem, build), ["{product}*.log"], paths, build, Path.Combine(build, "app[1.log"), "test.keepOnFailure"));
+    }
+
+    /// <summary>A test.inputs pattern watches the files of its directory in any case, a wildcard and a choice alike: one that moves while the suite runs is an input that moved.</summary>
+    [Theory]
+    [InlineData("data/*.json")]
+    [InlineData("data/*.{json,xml}")]
+    [InlineData("data/*.[j]son")]
+    public async Task AnInputPattern_WatchesNamesInAnyCase(string input)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("data/a.json", "a");
+        var moves = temp.WriteFile("data/Cases.JSON", "b");
+
+        var given = Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" });
+        var request = given with
+        {
+            Inputs = null,
+            LegSettings = new LegConfig
+            {
+                Os = given.LegSettings.Os,
+                Processor = given.LegSettings.Processor,
+                Config = given.LegSettings.Config,
+                Test = new TestConfig { All = given.LegSettings.Test!.All, Inputs = [input] },
+            },
+        };
+
+        var runner = new ScriptedRunner(() => File.WriteAllTextAsync(moves, "moved", TestContext.Current.CancellationToken), 0, "All 1 tests passed");
+        var result = await Service(new HarnessFactory(), runner).RunAsync(Config(), request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(InputChange.Moved, result.Inputs!.Change);
+        Assert.Equal(["data/Cases.JSON"], result.Inputs.Changed);
+    }
+
+    /// <summary>
+    /// A plain test.keepOnFailure entry named by what the system takes no file by - a '|' on Windows - names nothing, as one
+    /// that is not there does, beside what the other entries keep: never a look that failed taken for a directory whose
+    /// listing is said unreadable. Windows' alone: Linux and macOS take '|' in a name.
+    /// </summary>
+    [Fact]
+    public async Task APlainEntryNamedByWhatTheSystemTakesNoFileBy_NamesNothing()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses '|' in a name.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/out/a.txt", "a");
+
+        var kept = await Keep(new HarnessFactory().FileSystem, temp, ["out", "a|b"], capBytes: 1024);
+
+        Assert.Equal(["out/a.txt"], kept.Kept);
+        Assert.Equal(["a|b"], kept.NamedNothing);
+        Assert.Empty(kept.Unreadable);
+        Assert.Empty(kept.UnreadableDirectories);
     }
 
     [Fact]
@@ -1772,7 +2378,7 @@ public sealed partial class TestServiceTests
         {
             Runner = "dotnet",
             Args = [.. args],
-            Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Flavor"] = "its own" },
+            Env = new EnvironmentVariables { ["Flavor"] = "its own" },
             SuccessPattern = "tests passed",
         };
 
@@ -1967,7 +2573,7 @@ public sealed partial class TestServiceTests
             new TestInvocation { Runner = "dotnet", Args = ["test"], Env = from == "invocation" ? new() { [name] = value } : null, SuccessPattern = "tests passed" });
         var result = await Service(factory, runner).RunAsync(
             Config(),
-            from == "host" ? request with { HostEnvironment = new Dictionary<string, string> { [name] = value } } : request,
+            from == "host" ? request with { LegEnvironment = new LegEnvironment(new Dictionary<string, string> { [name] = value }, []) } : request,
             TestContext.Current.CancellationToken);
 
         Assert.Equal(oneAtATime ? ["test", "--max-parallel-test-modules", "1"] : ["test"], runner.Started!.Arguments);
@@ -2037,7 +2643,7 @@ public sealed partial class TestServiceTests
             Config(),
             Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test", "--max-parallel-test-modules", "4"], SuccessPattern = "ok" }) with
             {
-                HostEnvironment = new Dictionary<string, string> { ["commandLineOptions__report-xunit-trx"] = "true" },
+                LegEnvironment = new LegEnvironment(new Dictionary<string, string> { ["commandLineOptions__report-xunit-trx"] = "true" }, []),
             }));
 
         Assert.Equal(
@@ -2151,6 +2757,92 @@ public sealed partial class TestServiceTests
             TestContext.Current.CancellationToken));
 
         Assert.Equal((HarnessExit.CommandFailed, why.Replace("{file}", Output(temp, "U.testconfig.json"), StringComparison.Ordinal)), (refused.ExitCode, refused.Message));
+        Assert.Null(runner.Started);
+    }
+
+    /// <summary>
+    /// A configuration file of the leg's test applications the disk would not give - denied to this user - is a file failure
+    /// the harness met, never the work failing: the run ends before any test runs in a file failure's own code
+    /// (<see cref="HarnessExit.FileFailed"/>), naming the file and why; one that is none the platform reads stays the work's
+    /// failing (above). Red where the file's failure is refused in the code its caller gives every refusal.
+    /// </summary>
+    [Fact]
+    public async Task ADotnetTestWhoseApplicationsConfigurationTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        _ = Says(temp, factory, made: ["T.dll", "U.dll"]);
+        var file = Path.GetFullPath(Output(temp, "U.testconfig.json"));
+        File.WriteAllText(file, """{ "commandLineOptions": { } }""");
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Service(factory, runner, fileSystem: new RefusingReads(factory.FileSystem, file)).RunAsync(
+            Config(),
+            Request(
+                temp,
+                new TestInvocation
+                {
+                    Runner = "dotnet",
+                    Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", "--max-parallel-test-modules", "2"],
+                    SuccessPattern = "tests passed",
+                }) with
+            {
+                Build = Built,
+            },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{file}', the configuration of the leg's test applications, could not be read: '{file}' is held. No test was run: nothing could say what it has them write."),
+            (refused.ExitCode, refused.Message));
+        Assert.Null(runner.Started);
+    }
+
+    /// <summary>
+    /// A configuration file of the leg's test applications reached through a link in the leg's tree - one its own work may
+    /// have put there, which the harness never follows - is the leg's own work, never a file failure the harness met: the run
+    /// fails before any test runs (<see cref="HarnessExit.CommandFailed"/>), naming the file and the link, as a test
+    /// application's listing and a step's directory reached through one do (<see cref="KnownCauses.InALegsPlace"/>). Red where
+    /// the link is answered as any file the disk would not give.
+    /// </summary>
+    [Fact]
+    public async Task ADotnetTestWhoseApplicationsConfigurationIsReachedThroughALink_FailsAsTheLegsOwnWork()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        _ = Says(temp, factory, made: ["T.dll", "U.dll"]);
+        var elsewhere = temp.WriteFile(Path.Combine("elsewhere", "c.json"), """{ "commandLineOptions": { } }""");
+        var linked = temp.Combine("linked");
+        var file = Path.Combine(linked, "c.json");
+
+        TestLinks.DirectoryLink(linked, Path.GetDirectoryName(elsewhere)!);
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Service(factory, runner).RunAsync(
+            Config(),
+            Request(
+                temp,
+                new TestInvocation
+                {
+                    Runner = "dotnet",
+                    Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", "--max-parallel-test-modules", "2", "--", "--config-file", Path.Combine("linked", "c.json")],
+                    SuccessPattern = "tests passed",
+                }) with
+            {
+                Build = Built,
+            },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"'{file}', the configuration of the leg's test applications, could not be read: '{file}' is reached through the link '{linked}', which the tool "
+                + "never follows in a place an isolated process writes. No test was run: nothing could say what it has them write."),
+            (refused.ExitCode, refused.Message));
         Assert.Null(runner.Started);
     }
 
@@ -2520,6 +3212,133 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// On Linux and macOS a file a run wrote as <c>a\b.trx</c> is one file of that name, and whether the results would read
+    /// it is what they find once it is written: it, by a pattern of one name; not by an entry naming <c>b.trx</c> in a
+    /// directory <c>a</c>, written with either slash. Red where the file asked of was read by the configuration's reading,
+    /// its backslash a separator: then <c>a/b.trx</c> said it was named, and <c>*.trx</c> said it was not.
+    /// </summary>
+    /// <param name="entry">What the results name, below the results directory.</param>
+    /// <param name="found">Whether they find it, and so would read it.</param>
+    [Theory]
+    [InlineData("*.trx", true)]
+    [InlineData("**", true)]
+    [InlineData("a/b.trx", false)]
+    [InlineData(@"a\b.trx", false)]
+    public void OnLinuxAndMacOs_AFileWithABackslashInItsName_IsReadAsItIsFound(string entry, bool found)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a backslash parts the names of every path.");
+
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+        var file = temp.WriteFile(@"a\b.trx", "<TestRun />");
+
+        Assert.Equal(
+            (found, found),
+            (DeclaredFiles.Find(fileSystem, [entry], paths, temp.Path, temp.Path, "test.results").Files.Count > 0,
+                DeclaredFiles.Names(PathCase.Nearest(fileSystem, temp.Path), [entry], paths, temp.Path, file, "test.results")));
+    }
+
+    /// <summary>
+    /// On Windows a file on another root than the results directory - here the directory's own place by a device's prefix,
+    /// <c>\\?\</c>, as a share is another root too - is named by no entry of the results, as <see cref="DeclaredFiles.Find"/>
+    /// finds nothing there: a run whole that hands a report such a place is told its results never read it. Red where its
+    /// root was asked only after the path was put in the form a found file is named in, which drops the separators it
+    /// begins with and read <c>?/C:/.../r.trx</c> as a path below the directory, matched by <c>**/*.trx</c>.
+    /// </summary>
+    /// <param name="entry">What the results name, below the results directory.</param>
+    [Theory]
+    [InlineData("**/*.trx")]
+    [InlineData("**")]
+    public void OnWindows_AFileOnAnotherRoot_IsNamedByNoEntryOfTheResults(string entry)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells a place by a device's prefix.");
+
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+
+        Assert.False(DeclaredFiles.Names(PathCase.Nearest(fileSystem, temp.Path), [entry], paths, temp.Path, @"\\?\" + temp.Combine("r.trx"), "test.results"));
+    }
+
+    /// <summary>
+    /// What a walk of a declared directory finds is named as this system names a path: on Linux and macOS a file a run wrote
+    /// as <c>a\b.trx</c> is one file of that name, never <c>a/b.trx</c>, a file that is not there. Red where a found file was
+    /// named by the configuration's reading, either slash parting names.
+    /// </summary>
+    [Fact]
+    public void OnLinuxAndMacOs_AFileAWalkFindsWithABackslash_IsNamedAsTheOneFileItIs()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows reads a backslash as a separator, so no file there is named with one.");
+
+        using var temp = new TempDirectory();
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+
+        temp.WriteFile(Path.Combine("TestResults", "a\\b.trx"), "<TestRun />");
+
+        Assert.Equal(["TestResults/a\\b.trx"], DeclaredFiles.Find(new HarnessFactory().FileSystem, ["TestResults"], paths, temp.Path, temp.Path, "test.results").Files);
+    }
+
+    /// <summary>
+    /// The directory a pattern of test.inputs lists is the one it names, this system's separators written '/': on Linux
+    /// and macOS a backslash is a character of a name, so <c>a\b/*.c</c> lists the directory <c>a\b</c>, which a
+    /// backslash turned to '/' on every system refused as not a directory of the tree; on Windows it parts names.
+    /// </summary>
+    [Fact]
+    public void TheDirectoryAPatternOfTheInputsLists_IsTheOneItNames_AsThisSystemReadsIt()
+    {
+        Assert.Equal(PathContainment.IsSeparator('\\') ? "a/b" : "a\\b", TestService.PatternsDirectory("a\\b/*.c"));
+        Assert.Equal("src/deep", TestService.PatternsDirectory("src/deep/*.c"));
+        Assert.Equal(string.Empty, TestService.PatternsDirectory("*.c"));
+    }
+
+    /// <summary>
+    /// A file the results name by its path, and that is not there, is found in work linear in how deep its path goes: the
+    /// look for a link on the way to it, which no result is read through, is one walk down, a step a level. Red where each
+    /// level is asked by its whole path again.
+    /// </summary>
+    [Fact]
+    public void AFileTheResultsNameByItsPath_IsLookedForInWorkLinearInHowDeepItGoes()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var root = Directory.CreateDirectory(temp.Combine($"r{depth}")).FullName;
+                var names = Enumerable.Repeat("d", depth).ToList();
+                var paths = new LegPaths(root, Path.Combine(root, "build"));
+
+                Directory.CreateDirectory(Path.Combine([root, .. names]));
+
+                var entry = string.Join('/', [.. names, "report.trx"]);
+
+                return () => Assert.Empty(DeclaredFiles.Find(fileSystem, [entry], paths, root, root, "test.results").Files);
+            },
+            10);
+    }
+
+    /// <summary>
+    /// A file to be written by a path no pattern reads - a name of white space alone in it, a no-break space, which every
+    /// system keeps in a name - is named by no pattern of the results, as what they find of it once it is: never a failure
+    /// of the question.
+    /// </summary>
+    [Fact]
+    public void AFileByAPathNoPatternReads_IsNamedByNoPatternOfTheResults_AsTheyFindIt()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+        var file = temp.WriteFile(Path.Combine("TestResults", "\u00A0", "report.trx"), "<TestRun />");
+
+        Assert.Equal(
+            (0, false),
+            (DeclaredFiles.Find(fileSystem, ["TestResults/**"], paths, temp.Path, temp.Path, "test.results").Files.Count,
+                DeclaredFiles.Names(PathCase.Nearest(fileSystem, temp.Path), ["TestResults/**"], paths, temp.Path, file, "test.results")));
+    }
+
+    /// <summary>
     /// How names compare in a results directory that is not made yet - before a run whole, where a report file is judged -
     /// is how its file system compares them: asked of the nearest directory of it that is, so a file to be written there in
     /// another case than the results name is read by them where that file system finds names in any case.
@@ -2571,7 +3390,7 @@ public sealed partial class TestServiceTests
 
         Assert.Equal(
             directory == "-" ? null : new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
-            DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new Dictionary<string, string>()), new HarnessFactory().FileSystem, temp.Path, temp.Path));
+            DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new EnvironmentVariables()), new HarnessFactory().FileSystem, temp.Path, temp.Path));
     }
 
     /// <summary>
@@ -2604,7 +3423,7 @@ public sealed partial class TestServiceTests
         Assert.Equal(
             new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
             DotnetTest.ReportsOf(
-                new TestCommand("dotnet", arguments, new Dictionary<string, string>()),
+                new TestCommand("dotnet", arguments, new EnvironmentVariables()),
                 new HarnessFactory().FileSystem,
                 temp.Path,
                 applications is null ? null : temp.Combine(applications)));
@@ -2628,8 +3447,8 @@ public sealed partial class TestServiceTests
     /// </param>
     /// <param name="named">What the clause names; none where <see langword="null"/>.</param>
     [Theory]
-    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, null, "'@b.rsp', 'c.json'")]
-    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, null, "'@b.rsp', 'x', 's.runsettings'")]
+    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, null, "'@b.rsp' and 'c.json'")]
+    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, null, "'@b.rsp', 'x' and 's.runsettings'")]
     [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, null, null)]
     [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, false, null, null)]
     [InlineData(new[] { "test", "--", "@b.rsp" }, false, false, null, null)]
@@ -2644,7 +3463,7 @@ public sealed partial class TestServiceTests
 
         temp.WriteFile("global.json", platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
 
-        var invocation = new ResolvedTestInvocation("dotnet", arguments, null, null, null, null, null, [], [], new Dictionary<string, string>(), string.Empty, null, temp.Path);
+        var invocation = new ResolvedTestInvocation("dotnet", arguments, null, null, null, null, null, [], [], new EnvironmentVariables(), string.Empty, null, temp.Path);
         var where = ran is null or "-" ? null : temp.Combine(ran);
         IReadOnlyList<(string, string?)> elsewhere = ran is null ? [] : [(temp.Combine("A.dll"), where), (temp.Combine("B.dll"), where)];
         var why = !known
@@ -2657,6 +3476,40 @@ public sealed partial class TestServiceTests
                 : $"what its test applications are handed names {named}, which each reads from where dotnet test starts it - its "
                     + $"project's RunWorkingDirectory - and {why}, so what they read is not known",
             DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, known ? temp.Path : null, elsewhere));
+    }
+
+    /// <summary>
+    /// Where the run's records say its test applications started in more places than one, each place is named once, as one
+    /// list - its last apart behind "and", never a run of commas - with that a record does not say where one did its last
+    /// item where one does not.
+    /// </summary>
+    /// <param name="unsaid">Whether a third application's record does not say where it started.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhereTheApplicationsStartedInSeveralPlaces_EachIsNamedOnce_AsOneList(bool unsaid)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        string[] arguments = ["test", "--", "@b.rsp"];
+        var invocation = new ResolvedTestInvocation("dotnet", arguments, null, null, null, null, null, [], [], new EnvironmentVariables(), string.Empty, null, temp.Path);
+        var run = temp.Combine("run");
+        var other = temp.Combine("other");
+        List<(string, string?)> elsewhere = [(temp.Combine("A.dll"), run), (temp.Combine("B.dll"), other), (temp.Combine("C.dll"), run)];
+
+        if (unsaid)
+        {
+            elsewhere.Add((temp.Combine("D.dll"), null));
+        }
+
+        var where = unsaid ? $"in '{run}', '{other}' and where a record does not say" : $"in '{run}' and '{other}'";
+
+        Assert.Equal(
+            $"what its test applications are handed names '@b.rsp', which each reads from where dotnet test starts it - its project's "
+                + $"RunWorkingDirectory - and the run started them {where}, not where the leg's build said, so what they read is not known",
+            DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, temp.Path, elsewhere));
     }
 
     /// <summary>
@@ -2944,6 +3797,36 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A dotnet test that ended red before it came to any test project refused to run, and its leg says its own reason: the
+    /// first error of its log, else what the log opens with, to the first blank line. Only one that said nothing is told by
+    /// what the build made and it left out. Red where the leg blames options that left tests out.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "\nglobal.json defines test runner to be Microsoft.Testing.Platform. All projects must use that test runner.\nThe following test projects are using VSTest test runner:\nT.csproj\n\nSee https://aka.ms/dotnet-test/mtp for more information.",
+        "test exited 1; and dotnet test ran no test project, and its log says why: global.json defines test runner to be Microsoft.Testing.Platform. "
+            + "All projects must use that test runner. The following test projects are using VSTest test runner: T.csproj")]
+    [InlineData("  Determining projects to restore...\nMSBUILD : error MSB1009: Project file does not exist.\n", "test exited 1; and dotnet test ran no test project, and its log says why: msbuild MSB1009")]
+    [InlineData("", "test exited 1; and dotnet test ran nothing of ")]
+    public async Task ADotnetTestThatRefusedToRun_IsToldByItsOwnReason(string log, string detail)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        _ = Says(temp, factory, made: ["T.dll"]);
+
+        var result = await Service(factory, new ScriptedRunner(() => Task.CompletedTask, 1, log.Split('\n'))).RunAsync(
+            new HarnessConfig { Defaults = new HarnessDefaults { StallSeconds = 1, ProcessSampleSeconds = 0, TestCores = 6 } },
+            Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test", "{buildProject}", "--no-build", "{buildArgs}"], SuccessPattern = "tests passed" }) with { Build = Built },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.StartsWith(detail, result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.Equal(log.Length == 0, result.Verdict.Detail!.Contains("one of its options", StringComparison.Ordinal));
+        Assert.DoesNotContain("See https", result.Verdict.Detail, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// What MSBuild said dotnet test ran is held to the environment it was started in too, the leg's build's or the
     /// invocation's: a variable there that can have tests of Microsoft.Testing.Platform pass that failed leaves them
     /// unwitnessed, naming it and never what it holds.
@@ -2968,12 +3851,12 @@ public sealed partial class TestServiceTests
             },
             0,
             "tests passed");
-        var ignoring = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["TESTINGPLATFORM_EXITCODE_IGNORE"] = "2" };
+        var ignoring = new EnvironmentVariables { ["TESTINGPLATFORM_EXITCODE_IGNORE"] = "2" };
         var invocation = new TestInvocation
         {
             Runner = "dotnet",
             Args = ["test", "{buildProject}", "--no-build", "{buildArgs}"],
-            Env = ofTheBuild ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : ignoring,
+            Env = ofTheBuild ? new EnvironmentVariables() : ignoring,
             SuccessPattern = "tests passed",
         };
 
@@ -3075,6 +3958,198 @@ public sealed partial class TestServiceTests
         Assert.StartsWith($"test.args names '{filter}', which nothing", refused.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A leg tool's run of a leg's tests in the tree (TestRequest.Committed) starts its runner, in the directory it starts
+    /// in, with each word of its line and each value of its own env and of its host's beneath it, read from the commit the
+    /// tree's HEAD named as a leg tool's call began, before its check, as a runner's step is: a runner, a word begun by
+    /// {harnessDir} or naming the directory from where a runner started in the tree starts, an env value naming it so -
+    /// its own over its host's of the same name - and
+    /// a directory in it, each the commit's, in the call's own copy of it, never the copy every call reads; a word naming
+    /// nothing there, and a place the tool keeps there - the leg's results directory - as it is; a filter given as it is
+    /// given, whatever it names; and every relative word of a runner started in the commit's copy - in the call's own copy
+    /// of it - as written, which it reads there by itself, one climbing out of it among them. Red where
+    /// a filter is read as a path (LineWord.AsGiven, by TestInvocationResolver.CommandFor), where the commit is not carried
+    /// into the leg's paths
+    /// (TestService.Command), where the runner, its words, its env and its host's are not read by it
+    /// (TestInvocationResolver.CommandFor's CommittedHarness.Started, CommittedHarness.Handed and
+    /// CommittedHarness.HandedVariables), where its host's stands over its own, where they are read at the copy every call reads
+    /// (CommittedHarness.Refusing), where a word from the commit's copy is read as a path (CommittedHarness.Handed), or where
+    /// the directory it starts in is the tree's, or the copy every call reads (CommittedHarness.StartsIn).
+    /// </summary>
+    [Fact]
+    public async Task ALegToolsRunInTheTree_StartsItsTestsRunnerWhereAndWithWhatTheCommitHolds()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+        var root = temp.Combine("records", "committed");
+        var held = Path.Combine(root, ".harness-config");
+        var own = temp.Combine("records", "own");
+        var committed = CommittedHarness.Of(
+            temp.Path,
+            "c0",
+            root,
+            new HarnessConfig(),
+            new HarnessConfig().Worktrees.Root,
+            PathCase.Compared,
+            directories: CommittedHarness.DirectoriesOf([".harness-config/tools/run-tests", ".harness-config/data/b.txt"]),
+            own: own);
+        var results = TestResults.DirectoryFor(RunDirectory(temp), Leg, TestService.DefaultPhaseName) + "/r.xml";
+        var mine = Path.Combine(own, ".harness-config");
+        Directory.CreateDirectory(Path.Combine(held, "tools"));
+        Directory.CreateDirectory(Path.Combine(mine, "tools"));
+
+        var fromTheTop = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var hosts = new Dictionary<string, string> { ["HOSTS"] = ".harness-config/data/a.txt", ["DATA"] = "the host's" };
+        await Service(factory, fromTheTop).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation
+            {
+                Runner = ".harness-config/tools/run-tests",
+                Args = ["{harnessDir}/data/a.txt", ".harness-config/data/b.txt", "--x", "src/c.txt", "{resultsDir}/r.xml"],
+                Env = new EnvironmentVariables { ["DATA"] = ".harness-config/data/b.txt", ["PLAIN"] = "src/c.txt" },
+                SuccessPattern = "tests passed",
+            }, filterArg: "--filter") with { Committed = committed, Filters = [".harness-config/data/b.txt"], LegEnvironment = new LegEnvironment(hosts, []) },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (Path.Combine(mine, "tools", "run-tests"), temp.Path),
+            (fromTheTop.Started!.FileName, fromTheTop.Started.WorkingDirectory));
+        Assert.Equal(
+            [Path.Combine(mine, "data", "a.txt"), Path.Combine(mine, "data", "b.txt"), "--x", "src/c.txt", results, "--filter", ".harness-config/data/b.txt"],
+            fromTheTop.Started.Arguments);
+        Assert.Equal(
+            (Path.Combine(mine, "data", "b.txt"), "src/c.txt", Path.Combine(mine, "data", "a.txt")),
+            (fromTheTop.Started.Environment["DATA"], fromTheTop.Started.Environment["PLAIN"], fromTheTop.Started.Environment["HOSTS"]));
+
+        var inside = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        await Service(factory, inside).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "./run-tests", Args = ["../data/b.txt", "../../src/c.txt", "--x"], WorkingDirectory = ".harness-config/tools", SuccessPattern = "tests passed" }) with { Committed = committed },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (Path.Combine(mine, "tools", "run-tests"), Path.Combine(mine, "tools")),
+            (inside.Started!.FileName, inside.Started.WorkingDirectory));
+        Assert.Equal(["../data/b.txt", "../../src/c.txt", "--x"], inside.Started.Arguments);
+    }
+
+    /// <summary>
+    /// A leg tool's run of a leg's tests whose runner, a word of its line, the directory it starts in, or a value of its own
+    /// env or its host's, reaches a name of the commit that is refused - a link the commit holds outside the actions
+    /// directory, never followed, at which nothing was written - is refused in that name's own words before its runner
+    /// starts, never started on a path that is not there, the refusal naming the leg's test command and which of them
+    /// reached it: a word as its line writes it, a variable by its name. Red where the refusal of any is dropped
+    /// (TestInvocationResolver.CommandFor, by CommittedHarness.Started, CommittedHarness.StartsIn and
+    /// CommittedHarness.HandedVariables), or names the name alone (CommittedHarness.Refusing).
+    /// </summary>
+    /// <param name="way">What reaches the refused name: the runner, a word, its start, a value of its env or its host's.</param>
+    /// <param name="by">What the refusal names as reaching it.</param>
+    [Theory]
+    [InlineData("runner", "its program")]
+    [InlineData("word", "its word '{harnessDir}/tools/out/data.txt'")]
+    [InlineData("start", "the directory it starts in")]
+    [InlineData("env", "the variable 'DATA' of its own env")]
+    [InlineData("host", "the variable 'DATA' of its host's env")]
+    public async Task ALegToolsTestRunnerOrEnvReachingARefusedNameOfTheCommit_IsRefusedInItsWords_NothingStarted(string way, string by)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        const string Refusal = "the link '.harness-config/tools/out' leads out of the commit's .harness-config, and is never followed";
+        temp.WriteFile(Fixture, "fixture");
+        var committed = CommittedHarness.Of(
+            temp.Path,
+            "c0",
+            temp.Combine("records", "committed"),
+            new HarnessConfig(),
+            new HarnessConfig().Worktrees.Root,
+            PathCase.Compared,
+            refused: new Dictionary<string, string>(StringComparer.Ordinal) { [".harness-config/tools/out"] = Refusal },
+            own: temp.Combine("records", "own"));
+        var invocation = way switch
+        {
+            "runner" => new TestInvocation { Runner = ".harness-config/tools/out/run-tests", SuccessPattern = "tests passed" },
+            "word" => new TestInvocation { Runner = ".harness-config/tools/run-tests", Args = ["--data", "{harnessDir}/tools/out/data.txt"], SuccessPattern = "tests passed" },
+            "start" => new TestInvocation { Runner = ".harness-config/tools/run-tests", WorkingDirectory = ".harness-config/tools/out", SuccessPattern = "tests passed" },
+            "env" => new TestInvocation
+            {
+                Runner = ".harness-config/tools/run-tests",
+                Env = new EnvironmentVariables { ["DATA"] = ".harness-config/tools/out/data.txt" },
+                SuccessPattern = "tests passed",
+            },
+            _ => new TestInvocation { Runner = ".harness-config/tools/run-tests", SuccessPattern = "tests passed" },
+        };
+        var hosts = new Dictionary<string, string>();
+
+        if (way == "host")
+        {
+            hosts["DATA"] = ".harness-config/tools/out/data.txt";
+        }
+
+        Directory.CreateDirectory(temp.Combine(".harness-config", "tools", "out"));
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, invocation) with { Committed = committed, LegEnvironment = new LegEnvironment(hosts, []) },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, $"The leg's test command reaches a refused name of the commit by {by}: {Refusal}"),
+            (refused.ExitCode, refused.Message));
+        Assert.Null(runner.Started);
+    }
+
+    /// <summary>
+    /// A leg tool's run of a leg's tests in the tree hands each word of its runner's line and each value of its own env
+    /// naming no place in the tree's .harness-config exactly as written - an option and an address ending in a separator,
+    /// a directory of the tree ending in one - and a word naming a directory there with a separator at its end as the
+    /// commit's, in the call's own copy, the separator kept; and a runner whose start directory is written with a separator
+    /// at its end starts there, in the tree, a word climbing from there into the directory read from the commit, in the
+    /// call's own copy. Red where a word or a value ending
+    /// in a separator is read as a path of the tree (CommittedHarness.Handed, by the walk's CommittedHarness.Reach), where
+    /// the separator is dropped (CommittedHarness.Spelt), or where a start written so is taken as one in the commit's copy,
+    /// its relative words handed as written (CommittedHarness.Handed).
+    /// </summary>
+    [Fact]
+    public async Task ALegToolsRunInTheTree_HandsEveryWordNamingNoPlaceOfTheCommitExactlyAsWritten()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+        var own = temp.Combine("records", "own");
+        var held = Path.Combine(own, ".harness-config");
+        var committed = CommittedHarness.Of(temp.Path, "c0", temp.Combine("records", "committed"), new HarnessConfig(), new HarnessConfig().Worktrees.Root, PathCase.Compared, own: own);
+        Directory.CreateDirectory(temp.Combine("scripts"));
+
+        var fromTheTop = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        await Service(factory, fromTheTop).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation
+            {
+                Runner = "./run-tests",
+                Args = ["--output=out/", "http://localhost:5000/", "src/", ".harness-config/data/"],
+                Env = new EnvironmentVariables { ["BASE_URL"] = "http://localhost:5000/" },
+                SuccessPattern = "tests passed",
+            }) with { Committed = committed },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ["--output=out/", "http://localhost:5000/", "src/", Path.Combine(held, "data") + Path.DirectorySeparatorChar],
+            fromTheTop.Started!.Arguments);
+        Assert.Equal("http://localhost:5000/", fromTheTop.Started.Environment["BASE_URL"]);
+
+        var fromScripts = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        await Service(factory, fromScripts).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "./run-tests", Args = ["../.harness-config/data/b.txt"], WorkingDirectory = "scripts/", SuccessPattern = "tests passed" }) with { Committed = committed },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (temp.Combine("scripts") + Path.DirectorySeparatorChar, Path.Combine(held, "data", "b.txt")),
+            (fromScripts.Started!.WorkingDirectory, Assert.Single(fromScripts.Started.Arguments)));
+    }
+
     private static TestService Service(
         HarnessFactory factory,
         IProcessRunner? phaseRunner = null,
@@ -3100,9 +4175,11 @@ public sealed partial class TestServiceTests
             factory.Output,
             strategies);
 
-    private static HarnessConfig Config() => new()
+    /// <summary>The configuration a row runs under: no process sampled, and the silence bound given, none where 0.</summary>
+    /// <param name="stallSeconds">How long a phase may say nothing before it is stopped; 0 for no bound.</param>
+    private static HarnessConfig Config(int stallSeconds = 0) => new()
     {
-        Defaults = new HarnessDefaults { StallSeconds = 0, ProcessSampleSeconds = 0, TestCores = 6 },
+        Defaults = new HarnessDefaults { StallSeconds = stallSeconds, ProcessSampleSeconds = 0, TestCores = 6 },
     };
 
     private static string RunDirectory(TempDirectory temp)
@@ -3121,7 +4198,7 @@ public sealed partial class TestServiceTests
         {
             Runner = TestHost.DotnetExecutable,
             Args = quiet ? ["exec", TestHost.AssemblyPath, "0"] : ["exec", TestHost.AssemblyPath, .. printed],
-            Env = new Dictionary<string, string>(StringComparer.Ordinal)
+            Env = new EnvironmentVariables
             {
                 [TestHost.ChildModeVariable] = quiet ? "exit" : "echo-args",
             },
@@ -3187,7 +4264,12 @@ public sealed partial class TestServiceTests
         /// <summary>What the phase asked to start.</summary>
         public ProcessRequest? Started { get; private set; }
 
-        /// <summary>Whether it says nothing more once it has done what it does, until it is stopped.</summary>
+        /// <summary>
+        /// Whether it says nothing more once it has done what it does and said its first line, so the silence bound stops it:
+        /// it reports that stop at once - stopped, what it wrote kept - as a runner does once the bound's own source has
+        /// fired, so no row waits the bound out; the bound's own wait is
+        /// <see cref="PhaseRunnerTests.AStallBound_StopsAPhaseThatGoesQuiet"/>'s.
+        /// </summary>
         public bool Stalled { get; init; }
 
         /// <summary>
@@ -3198,6 +4280,9 @@ public sealed partial class TestServiceTests
 
         /// <summary>What it writes to stderr before what it prints, each a line.</summary>
         public IReadOnlyList<string> Errors { get; init; } = [];
+
+        /// <summary>What each process it starts ends with, asked as it ends; the one code of every process where <see langword="null"/>.</summary>
+        public Func<int>? Exits { get; init; }
 
         public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment)
         {
@@ -3220,9 +4305,9 @@ public sealed partial class TestServiceTests
 
             if (Stalled)
             {
-                // Told by the silence after its first line.
+                // Quiet after its first line until the silence bound, whose own source alone says it fired, stops it.
                 request.OnOutputLine?.Invoke("starting");
-                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
             }
 
             foreach (var line in Errors)
@@ -3235,9 +4320,11 @@ public sealed partial class TestServiceTests
                 request.OnOutputLine?.Invoke(line);
             }
 
-            return new ProcessResult(exitCode, string.Concat(lines.Select(line => line + "\n")), string.Concat(Errors.Select(line => line + "\n")), TimeSpan.FromMilliseconds(5), TimedOut: false);
+            return new ProcessResult(Exits?.Invoke() ?? exitCode, string.Concat(lines.Select(line => line + "\n")), string.Concat(Errors.Select(line => line + "\n")), TimeSpan.FromMilliseconds(5), TimedOut: false);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

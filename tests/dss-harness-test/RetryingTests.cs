@@ -238,6 +238,181 @@ public sealed class RetryingTests
     }
 
     /// <summary>
+    /// A run held to a schedule waits its waits in order, 5 s, 10 s, 30 s, for a cause that names none, and a try that
+    /// fails once the last was waited ends the run spent: the schedule is the bound, never a doubling that goes on.
+    /// </summary>
+    [Fact]
+    public async Task AScheduledRun_WaitsItsWaitsInOrder_ThenEndsSpent()
+    {
+        const string Lost = "the connection ended";
+        var clock = new TimerClock();
+        var told = new ConcurrentQueue<WaitTold>();
+        var tries = new ConcurrentQueue<(int Try, TimeSpan At)>();
+
+        var run = Retrying.RunAsync(
+            (attempt, _) =>
+            {
+                tries.Enqueue((attempt, clock.Moved));
+                return Task.FromResult<RetryTry<string>>(attempt <= 10 ? new RetryTry<string>.Passing(Lost, null) : new RetryTry<string>.Done("past the schedule"));
+            },
+            new RetryWatch(Checks, told.Enqueue, TimeSpan.FromSeconds(5), null, clock, [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)]),
+            Token);
+
+        var end = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromSeconds(1), 100, Token);
+
+        Assert.Equal(new RetryEnd<string>(RetryEndKind.Spent, null, 4, Lost), end);
+        Assert.Equal([(1, TimeSpan.Zero), (2, TimeSpan.FromSeconds(5)), (3, TimeSpan.FromSeconds(15)), (4, TimeSpan.FromSeconds(45))], tries);
+        Assert.Equal(
+            [
+                new WaitTold(Checks, TimeSpan.Zero, null, $"{Lost}; tries again in 5s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(5), null, $"{Lost}; tries again in 10s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(15), null, $"{Lost}; tries again in 30s"),
+            ],
+            told);
+    }
+
+    /// <summary>
+    /// A try that moved the work on before it met a new cause starts the schedule over - 5 s again, not the 10 s the run
+    /// had come to - while a failure and a cause that names its own wait take their places as before: a cause met after
+    /// the work went on is a new one, and a run that follows long work through many of them is bounded by the work.
+    /// </summary>
+    [Fact]
+    public async Task AMovedTry_StartsTheScheduleOver()
+    {
+        const string Lost = "the connection ended";
+        const string Again = "the connection ended again";
+        var clock = new TimerClock();
+        var told = new ConcurrentQueue<WaitTold>();
+        var tries = new ConcurrentQueue<(int Try, TimeSpan At)>();
+        RetryTry<string>[] came =
+        [
+            new RetryTry<string>.Passing(Lost, null),
+            new RetryTry<string>.Moved(Again),
+            new RetryTry<string>.Passing(Lost, null),
+            new RetryTry<string>.Passing(Lost, TimeSpan.FromSeconds(2)),
+            new RetryTry<string>.Passing(Lost, null),
+            new RetryTry<string>.Done("green"),
+        ];
+
+        var run = Retrying.RunAsync(
+            (attempt, _) =>
+            {
+                tries.Enqueue((attempt, clock.Moved));
+                return Task.FromResult(came[attempt - 1]);
+            },
+            new RetryWatch(Checks, told.Enqueue, TimeSpan.FromSeconds(5), null, clock, [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)]),
+            Token);
+
+        var end = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromSeconds(1), 100, Token);
+
+        Assert.Equal(new RetryEnd<string>(RetryEndKind.Done, "green", 6, Lost), end);
+        Assert.Equal(
+            [(1, TimeSpan.Zero), (2, TimeSpan.FromSeconds(5)), (3, TimeSpan.FromSeconds(10)), (4, TimeSpan.FromSeconds(20)), (5, TimeSpan.FromSeconds(22)), (6, TimeSpan.FromSeconds(52))],
+            tries);
+        Assert.Equal(
+            ["tries again in 5s", "tries again in 5s", "tries again in 10s", "tries again in 2s", "tries again in 30s"],
+            told.Select(wait => wait.Progress![(wait.Progress!.IndexOf("; ", StringComparison.Ordinal) + 2)..]));
+    }
+
+    /// <summary>
+    /// A failure is held to the schedule as a passing cause is: each new one waits the schedule's next wait, and one met once
+    /// the last was waited ends the run spent - never a doubling that goes on past the schedule.
+    /// </summary>
+    [Fact]
+    public async Task AFailedTryUnderASchedule_WaitsItsWaits_ThenEndsSpent()
+    {
+        var clock = new TimerClock();
+        var told = new ConcurrentQueue<WaitTold>();
+        var tries = new ConcurrentQueue<(int Try, TimeSpan At)>();
+
+        var run = Retrying.RunAsync(
+            (attempt, _) =>
+            {
+                tries.Enqueue((attempt, clock.Moved));
+                return Task.FromResult<RetryTry<string>>(
+                    attempt <= 4 ? new RetryTry<string>.Failed("lint failed", $"lint@{attempt}") : new RetryTry<string>.Done("past the schedule"));
+            },
+            new RetryWatch(Checks, told.Enqueue, TimeSpan.FromSeconds(5), null, clock, [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)]),
+            Token);
+
+        var end = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromSeconds(1), 100, Token);
+
+        Assert.Equal(new RetryEnd<string>(RetryEndKind.Spent, null, 4, "lint failed"), end);
+        Assert.Equal([(1, TimeSpan.Zero), (2, TimeSpan.FromSeconds(5)), (3, TimeSpan.FromSeconds(15)), (4, TimeSpan.FromSeconds(45))], tries);
+        Assert.Equal(
+            [
+                new WaitTold(Checks, TimeSpan.Zero, null, "lint failed; tries again in 5s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(5), null, "lint failed; tries again in 10s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(15), null, "lint failed; tries again in 30s"),
+            ],
+            told);
+    }
+
+    /// <summary>
+    /// A try that moved the work on starts the doubling wait over from the first where no schedule holds the run, as it starts
+    /// a schedule over: 2 s, 4 s, then 2 s again after the move, and 4 s - never the 8 s the run had come to.
+    /// </summary>
+    [Fact]
+    public async Task AMovedTryWithNoSchedule_StartsTheDoublingOver()
+    {
+        const string Lost = "the connection ended";
+        const string Again = "the connection ended again";
+        var clock = new TimerClock();
+        var told = new ConcurrentQueue<WaitTold>();
+        var tries = new ConcurrentQueue<(int Try, TimeSpan At)>();
+        RetryTry<string>[] came =
+        [
+            new RetryTry<string>.Passing(Lost, null),
+            new RetryTry<string>.Passing(Lost, null),
+            new RetryTry<string>.Moved(Again),
+            new RetryTry<string>.Passing(Lost, null),
+            new RetryTry<string>.Done("green"),
+        ];
+
+        var run = Retrying.RunAsync(
+            (attempt, _) =>
+            {
+                tries.Enqueue((attempt, clock.Moved));
+                return Task.FromResult(came[attempt - 1]);
+            },
+            new RetryWatch(Checks, told.Enqueue, TimeSpan.FromSeconds(2), null, clock),
+            Token);
+
+        var end = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromSeconds(1), 100, Token);
+
+        Assert.Equal(new RetryEnd<string>(RetryEndKind.Done, "green", 5, Lost), end);
+        Assert.Equal([(1, TimeSpan.Zero), (2, TimeSpan.FromSeconds(2)), (3, TimeSpan.FromSeconds(6)), (4, TimeSpan.FromSeconds(8)), (5, TimeSpan.FromSeconds(12))], tries);
+        Assert.Equal(
+            [
+                new WaitTold(Checks, TimeSpan.Zero, null, $"{Lost}; tries again in 2s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(2), null, $"{Lost}; tries again in 4s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(6), null, $"{Again}; tries again in 2s"),
+                new WaitTold(Checks, TimeSpan.FromSeconds(8), null, $"{Lost}; tries again in 4s"),
+            ],
+            told);
+    }
+
+    /// <summary>A schedule of no waits, or of a wait of no time, is refused before any try: it would try again without a pause, or never.</summary>
+    [Fact]
+    public async Task AScheduleOfNoWaitOrNoTime_IsRefused()
+    {
+        var clock = new TimerClock();
+        var tried = 0;
+
+        Func<int, CancellationToken, Task<RetryTry<string>>> attempt = (_, _) =>
+        {
+            tried++;
+            return Task.FromResult<RetryTry<string>>(new RetryTry<string>.Done("never"));
+        };
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => Retrying.RunAsync(attempt, new RetryWatch(Checks, _ => { }, TimeSpan.FromSeconds(5), null, clock, []), Token));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => Retrying.RunAsync(attempt, new RetryWatch(Checks, _ => { }, TimeSpan.FromSeconds(5), null, clock, [TimeSpan.FromSeconds(5), TimeSpan.Zero]), Token));
+        Assert.Equal(0, tried);
+    }
+
+    /// <summary>
     /// The caller's token ends a wait between tries at once, with no further try, leaving nothing on the clock: a wait of
     /// an hour that cannot be stopped holds its command for the hour.
     /// </summary>
@@ -273,5 +448,98 @@ public sealed class RetryingTests
                 new WaitTold(Checks, Waits.SaidEvery, null, "the forge is busy; tries again in 55m00s"),
             ],
             told);
+    }
+
+    /// <summary>
+    /// A stop asked before the run is no end of its first try, which is always made - so a write of what already happened
+    /// is made whatever stop came before it - and ends only the wait after it: a try that answers ends the run with its
+    /// answer; one that would wait ends it there, cancelled, no wait told for a try that would never follow. Red where the
+    /// run asks the stop before its first try, or tells a wait it is already stopped for (Retrying.RunAsync).
+    /// </summary>
+    /// <param name="answers">Whether the try answers, or meets a cause that passes.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStopAskedBeforeTheRun_TheFirstTryIsMadeStill_TheWaitAfterItNot(bool answers)
+    {
+        var told = new ConcurrentQueue<WaitTold>();
+        var tries = new ConcurrentQueue<int>();
+
+        var end = await Retrying.RunAsync(
+            (attempt, _) =>
+            {
+                tries.Enqueue(attempt);
+                return Task.FromResult<RetryTry<string>>(
+                    answers && attempt == 1 ? new RetryTry<string>.Done("written") : attempt == 1 ? new RetryTry<string>.Passing(Busy, TimeSpan.FromHours(1)) : new RetryTry<string>.Done("past the stop"));
+            },
+            new RetryWatch(Checks, told.Enqueue, TimeSpan.FromSeconds(2), null, new TimerClock()),
+            new CancellationToken(canceled: true));
+
+        Assert.Equal(
+            answers ? new RetryEnd<string>(RetryEndKind.Done, "written", 1, null) : new RetryEnd<string>(RetryEndKind.Cancelled, null, 1, Busy),
+            end);
+        Assert.Equal([1], tries);
+        Assert.Empty(told);
+    }
+
+    /// <summary>
+    /// A try that the stop ends having left something behind it could not take away - a stop that says so
+    /// (<see cref="DssHarness.Core.Results.StoppedLeavingException"/>) - ends the run by raising that stop as it came, what it
+    /// left with it: never an end of the run's as cancelled, which carries none of it, and no further try. Red where the
+    /// run answers every cancellation a try raised while its stop is asked as its own end (Retrying.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ATryStoppedHavingLeftSomething_RaisesThatStop_WhatItLeftWithIt()
+    {
+        var tries = new ConcurrentQueue<int>();
+        var stopped = new CancellationToken(canceled: true);
+        var leaving = new DssHarness.Core.Results.StoppedLeavingException("'a.tmp-1', the temporary copy made for 'a', could not be removed: it is held", stopped);
+
+        var raised = await Record.ExceptionAsync(() => Retrying.RunAsync<string>(
+            (attempt, _) =>
+            {
+                tries.Enqueue(attempt);
+                throw leaving;
+            },
+            new RetryWatch(Checks, _ => { }, TimeSpan.FromSeconds(2), null, new TimerClock()),
+            stopped));
+
+        Assert.Same(leaving, raised);
+        Assert.Equal([1], tries);
+    }
+
+    /// <summary>
+    /// A stop asked as a wait of no time is told - a cause that says to try again now - ends the run there, with no further
+    /// try: the wait ends at once, and the stop with it, never a try made past the stop because the wait had no time to be
+    /// stopped in. Red where the end of a wait does not ask the stop (Retrying.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AStopAskedAsAWaitOfNoTimeIsTold_EndsTheRun_NoFurtherTry()
+    {
+        var told = new ConcurrentQueue<WaitTold>();
+        var tries = new ConcurrentQueue<int>();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var end = await Retrying.RunAsync(
+            (attempt, _) =>
+            {
+                tries.Enqueue(attempt);
+                return Task.FromResult<RetryTry<string>>(attempt == 1 ? new RetryTry<string>.Passing(Busy, TimeSpan.Zero) : new RetryTry<string>.Done("past the stop"));
+            },
+            new RetryWatch(
+                Checks,
+                wait =>
+                {
+                    told.Enqueue(wait);
+                    stop.Cancel();
+                },
+                TimeSpan.FromSeconds(2),
+                null,
+                new TimerClock()),
+            stop.Token);
+
+        Assert.Equal(new RetryEnd<string>(RetryEndKind.Cancelled, null, 1, Busy), end);
+        Assert.Equal([1], tries);
+        Assert.Equal([new WaitTold(Checks, TimeSpan.Zero, null, "the forge is busy; tries again now")], told);
     }
 }

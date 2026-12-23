@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Agents.ClaudeCode;
 
@@ -36,7 +37,7 @@ public static class ClaudeLaunch
     /// <summary>What the launch wrote on its standard error, masked.</summary>
     public const string ErrorFileName = "claude-stderr.log";
 
-    /// <summary>The MCP servers <c>--mcp-config</c> names, as sent, in the step's directory: the engine's tool server alone, where the launch has its tools.</summary>
+    /// <summary>The MCP servers <c>--mcp-config</c> names, as sent, in the step's directory: the engine's tool server alone, which every launch takes its tools from.</summary>
     public const string McpFileName = "claude-mcp.json";
 
     /// <summary>
@@ -80,8 +81,9 @@ public static class ClaudeLaunch
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        return SessionNames.Contains(name, StringComparer.OrdinalIgnoreCase)
-            || (SessionPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) && !KeptNames.Contains(name, StringComparer.OrdinalIgnoreCase));
+        return SessionNames.Contains(name, EnvironmentVariables.ConfiguredNames)
+            || (SessionPrefixes.Any(prefix => name.StartsWith(prefix, EnvironmentVariables.ConfiguredComparison))
+                && !KeptNames.Contains(name, EnvironmentVariables.ConfiguredNames));
     }
 
     /// <summary>The variable a key a launch signs in with is given under.</summary>
@@ -129,7 +131,7 @@ public static class ClaudeLaunch
     /// <param name="otherRoots">Every root of the agent's other than its working directory, each an <c>--add-dir</c>.</param>
     /// <param name="settingsFile">The launch's settings file.</param>
     /// <param name="systemFile">The system prompt's file.</param>
-    /// <param name="mcpFile">The file naming the engine's tool server, where the launch takes its tools; null where it takes none.</param>
+    /// <param name="mcpFile">The file naming the engine's tool server, which every launch takes its tools from - read_result at the least.</param>
     public static IReadOnlyList<string> Arguments(
         AgentRun run,
         string model,
@@ -138,9 +140,10 @@ public static class ClaudeLaunch
         IReadOnlyList<string> otherRoots,
         string settingsFile,
         string systemFile,
-        string? mcpFile = null)
+        string mcpFile)
     {
         ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mcpFile);
 
         var arguments = new List<string>
         {
@@ -177,15 +180,7 @@ public static class ClaudeLaunch
             "--tools", string.Join(',', tools),
             "--setting-sources", "user",
             "--strict-mcp-config",
-        ]);
-
-        if (mcpFile is not null)
-        {
-            arguments.AddRange(["--mcp-config", mcpFile]);
-        }
-
-        arguments.AddRange(
-        [
+            "--mcp-config", mcpFile,
             "--settings", settingsFile,
             "--append-system-prompt-file", systemFile,
         ]);
@@ -225,7 +220,7 @@ public static class ClaudeLaunch
 
         // A host session's own names would outrank the launch's settings, the probe found: none of them is inherited but a
         // secret-shaped one agentPolicy.keepEnvironment gives back, as it gives it back to every child of an agent.
-        foreach (var name in known.Where(name => IsSessionName(name) && !run.Child.KeepEnvironment.Contains(name, StringComparer.OrdinalIgnoreCase)))
+        foreach (var name in known.Where(name => IsSessionName(name) && !run.Child.KeepEnvironment.Contains(name, EnvironmentVariables.ConfiguredNames)))
         {
             environment[name] = null;
         }

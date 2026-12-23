@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using NSubstitute;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
@@ -233,6 +234,44 @@ public sealed class InputFingerprintTests
         var withWatch = InputFingerprint.Compare(before, after, watch);
         Assert.Equal(InputChange.Moved, withWatch.Change);
         Assert.Contains("config/c.lang.json", withWatch.Changed);
+    }
+
+    /// <summary>
+    /// On Linux and macOS an input below a directory named <c>a\b</c> is one input of its own, named as the tree has it,
+    /// beside <c>a/b/x.c</c>, another file: its change is named alone, the watch hears a write to it by that name, and a link
+    /// input leading to it hears it too - never both keyed <c>a/b/x.c</c>, one taken for the other and the comparison of the
+    /// two ending raw. Red where a backslash was turned to '/' on every system, by the snapshot, the watch or the name of
+    /// where a link leads. Windows reads a backslash as a separator, so no tree there holds such a name.
+    /// </summary>
+    [Fact]
+    public async Task AnInputBelowADirectoryNamedWithABackslash_IsAnInputOfItsOwn()
+    {
+        Assert.SkipWhen(PathContainment.IsSeparator('\\'), "Only a system whose separator is '/' alone holds a backslash in a name.");
+
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string[] inputs = ["a\\b/x.c", "a/b/x.c"];
+        var fingerprint = Create();
+
+        temp.WriteFile(Path.Combine("a\\b", "x.c"), "one\n");
+        temp.WriteFile(Path.Combine("a", "b", "x.c"), "other\n");
+
+        var before = await fingerprint.TakeAsync(temp.Path, inputs, cancellationToken);
+
+        temp.WriteFile(Path.Combine("a\\b", "x.c"), "changed\n");
+
+        var after = await fingerprint.TakeAsync(temp.Path, inputs, cancellationToken);
+
+        Assert.Equal(["a\\b/x.c"], InputFingerprint.Compare(before, after).Changed);
+
+        File.CreateSymbolicLink(temp.Combine("l"), temp.Combine("a\\b", "x.c"));
+
+        var kind = new ScriptedWatchKind(wholeRoot: true);
+
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, [.. inputs, "l"], StringComparer.Ordinal, kind);
+
+        kind.Sink!.Written(temp.Combine("a\\b", "x.c"));
+        Assert.Equal(["a\\b/x.c", "l"], watch.Changed);
     }
 
     [Fact]
@@ -768,6 +807,111 @@ public sealed class InputFingerprintTests
 
         Assert.Equal(InputChange.Unchanged, InputFingerprint.Compare(before, after).Change);
         Assert.Equal(inputs, InputFingerprint.Compare(before, after, watch).Changed);
+    }
+
+    /// <summary>
+    /// An input that is a link whose walk meets a place it cannot see past is raised as its times are read, naming the
+    /// place: never read without its times, nor recorded as an input that could not be read.
+    /// </summary>
+    [Fact]
+    public async Task AnInputThatLeadsUntoldPastAPlace_IsRaisedAsItIsRead_NeverReadWithoutItsTimes()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var untold = new UntoldPast(new BecomesALink(factory.FileSystem, input) { Linked = true }, input);
+        var fingerprint = new InputFingerprint(untold, factory.Platform, factory.Output);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(Path.Combine(temp.Path, "corpus/sample.txt")), raised.Message);
+    }
+
+    /// <summary>
+    /// Where an input that is a link leads cannot be told past a place, the watch is not made, naming the place: never left
+    /// unwatched there while the work runs.
+    /// </summary>
+    [Fact]
+    public async Task AWatchOfALinkThatLeadsUntoldPastAPlace_IsNotMade_NamingThePlace()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var before = await Create().TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var untold = new UntoldPast(new BecomesALink(factory.FileSystem, input) { Linked = true }, input);
+        var kind = new ScriptedWatchKind();
+
+        var raised = Assert.Throws<UntoldPathException>(() => new InputFingerprint(untold, factory.Platform, kind).Watch(temp.Path, Inputs, before));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(0, kind.Starts);
+    }
+
+    /// <summary>
+    /// An input that becomes a link while the work runs, leading past a place the walk cannot see past, is kept as the
+    /// watch is told of it and looks at it again, and raised where what the watch saw is read, naming the place: never a
+    /// change alone.
+    /// </summary>
+    [Fact]
+    public async Task AnInputLookedAtAgainAsTheWatchIsToldOfIt_ThatLeadsUntoldPastAPlace_IsRaisedWhereTheWatchIsRead()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var before = await Create().TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var linked = new BecomesALink(factory.FileSystem, input);
+        var untold = new UntoldPast(linked, input);
+        using var watch = new InputWatch(untold, temp.Path, Inputs, StringComparer.Ordinal, new ScriptedWatchKind(), reportsEarlierWrites: true, before.Files);
+
+        linked.Linked = true;
+        watch.Record(input);
+
+        Assert.Same(Assert.Single(untold.Raised), watch.Untold);
+        Assert.Same(watch.Untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
+    }
+
+    /// <summary>
+    /// An input that becomes a link while the work runs, leading past a place the walk cannot see past, is kept as an
+    /// overflow has it looked at again, and raised where what the watch saw is read, naming the place: never a span left
+    /// unanswered for alone.
+    /// </summary>
+    [Fact]
+    public async Task AnInputLookedAtAgainAfterAnOverflow_ThatLeadsUntoldPastAPlace_IsRaisedWhereTheWatchIsRead()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var before = await Create().TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var linked = new BecomesALink(factory.FileSystem, input);
+        var untold = new UntoldPast(linked, input);
+        var kind = new ScriptedWatchKind(wholeRoot: true);
+        using var watch = new InputWatch(untold, temp.Path, Inputs, StringComparer.Ordinal, kind, found: before.Files);
+
+        linked.Linked = true;
+        kind.Sink!.Overflowed("Too many changes at once in directory.");
+
+        Assert.Same(Assert.Single(untold.Raised), watch.Untold);
+        Assert.Same(watch.Untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
+    }
+
+    /// <summary>A disk on which one file is said to be a link once <see cref="Linked"/> is set: by its standing and its kind.</summary>
+    private sealed class BecomesALink(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Whether the file is said to be a link now.</summary>
+        public bool Linked { get; set; }
+
+        public override FileStanding? StandingOf(string path)
+            => Is(path) && base.StandingOf(path) is { } standing ? standing with { Link = true } : base.StandingOf(path);
+
+        public override PathKind KindOf(string path) => Is(path) ? PathKind.Link : base.KindOf(path);
+
+        private bool Is(string path) => Linked && string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The runtime's own watcher, which the tests of a real watch run under.</summary>

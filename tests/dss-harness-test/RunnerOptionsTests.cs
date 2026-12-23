@@ -10,6 +10,7 @@ public sealed class RunnerOptionsTests
         Valued = RunnerOptions.Set("--config -c --name"),
         Flags = RunnerOptions.Set("--quiet -q -b"),
         Lists = RunnerOptions.Set("--project"),
+        Place = TargetPlace.Unsaid,
     };
 
     /// <summary>
@@ -122,8 +123,49 @@ public sealed class RunnerOptionsTests
         var words = Options.Read(["one", "--config", "a", "-qb", "--name=n", "--", "-two"]);
 
         Assert.Equal(["--config", "a", "-qb", "--name=n", "--add=1", "--", "one", "-two"], words.With(["--add=1"]));
-        Assert.Equal(["-qb", "--add=1", "three"], words.With(["--add=1"], ["three"], "--config", "--name"));
+        Assert.Equal(["-qb", "--add=1", "three"], words.With(["--add=1"], [Options.Placed("three")], "--config", "--name"));
         Assert.Equal(["--config", "a", "-qb", "--name=n", "--add=1"], words.With(["--add=1"], []));
+    }
+
+    /// <summary>
+    /// What is given in place of a command's own targets stands where its runner reads each as that name: a path that begins
+    /// as an option or a file of arguments does from <c>./</c>, which names the same file (RunnerOptions.Placed, asked once as
+    /// a line is measured, the one maker of a PlacedTarget); after a lone <c>--</c> where its parser honours one
+    /// (RunnerWords.With, which takes each placed - never a name unplaced - and never places it again); both where it reads
+    /// a file of arguments after one too. The command's own targets
+    /// stand where it gives them.
+    /// </summary>
+    [Theory]
+    [InlineData("Path", "--add=1 ./-x ./@y z /w ./-v")]
+    [InlineData("AfterEnds", "--add=1 -- -x @y z /w ./-v")]
+    [InlineData("PathAfterEnds", "--add=1 -- ./-x ./@y z /w ./-v")]
+    public void What_is_given_for_the_targets_stands_where_its_runner_reads_it_as_itself(string place, string line)
+    {
+        var options = Options with { Place = Enum.Parse<TargetPlace>(place) };
+        var words = options.Read(["one", "--", "-own"]);
+        string[] given = ["-x", "@y", "z", "/w", "./-v"];
+
+        Assert.Equal(line, string.Join(' ', words.With(["--add=1"], [.. given.Select(options.Placed)])));
+        Assert.Equal(line.Split(' ').Where(word => word is not ("--add=1" or "--")), given.Select(options.Placed).Select(target => target.Text));
+        Assert.Equal(["--add=1", "--", "one", "-own"], words.With(["--add=1"]));
+    }
+
+    /// <summary>
+    /// A runner that says nowhere it reads a name as itself is given none that begins as an option or a file of arguments
+    /// does: that would be the harness's own fault, never a reading of the runner's.
+    /// </summary>
+    [Fact]
+    public void A_runner_that_says_no_place_is_given_no_name_it_would_read_as_another()
+    {
+        var words = Options.Read(["one"]);
+
+        Assert.Equal(["--add=1", "*", "x/-y", "x@y"], words.With(["--add=1"], [.. new[] { "*", "x/-y", "x@y" }.Select(Options.Placed)]));
+        Assert.Equal(
+            "'-x' would be read as an option or a file of arguments, and the runner given it says nowhere it is read as itself.",
+            Assert.Throws<InvalidOperationException>(() => Options.Placed("-x")).Message);
+        Assert.Equal(
+            "'@x' would be read as an option or a file of arguments, and the runner given it says nowhere it is read as itself.",
+            Assert.Throws<InvalidOperationException>(() => Options.Placed("@x")).Message);
     }
 
     /// <summary>The first option of a command that cannot be split is said by its name, with what it does; one that has none says nothing.</summary>

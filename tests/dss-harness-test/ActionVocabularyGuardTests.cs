@@ -246,8 +246,8 @@ public sealed class ActionVocabularyGuardTests
                 default: something
             steps:
               - name: measure
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
             """));
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
@@ -268,8 +268,8 @@ public sealed class ActionVocabularyGuardTests
                 inputs:
                   product:
                     default: something
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
             """));
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
@@ -300,8 +300,8 @@ public sealed class ActionVocabularyGuardTests
                     inputs:
                       {name}:
                         default: something
-                    run: |
-                      git --version
+                    run:
+                      - [git, --version]
                 """
             : $"""
                 name: probe
@@ -310,8 +310,8 @@ public sealed class ActionVocabularyGuardTests
                     default: something
                 steps:
                   - name: measure
-                    run: |
-                      git --version
+                    run:
+                      - [git, --version]
                 """));
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
@@ -336,8 +336,8 @@ public sealed class ActionVocabularyGuardTests
                 default: real-examples/c
             steps:
               - name: measure
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
             """);
 
         Assert.Equal(name, Assert.Single(file.Inputs).Name);
@@ -361,8 +361,8 @@ public sealed class ActionVocabularyGuardTests
             name: probe
             steps:
               - name: "{name}"
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
             """));
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);

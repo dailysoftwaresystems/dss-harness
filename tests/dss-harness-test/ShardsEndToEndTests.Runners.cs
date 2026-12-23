@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -87,7 +88,7 @@ public sealed partial class ShardsEndToEndTests
             ShardProjects.Playwright,
             "playwright-shard.json",
             InstalledAsync,
-            (harness, caches) => Node(harness, new Dictionary<string, string> { [ToolCaches.PlaywrightVariable] = caches.Playwright }, "@playwright/test/cli.js", "test"),
+            (harness, caches) => Node(harness, new EnvironmentVariables { [ToolCaches.PlaywrightVariable] = caches.Playwright }, "@playwright/test/cli.js", "test"),
             whole: "whole.json",
             again: ShardProjects.NeededByOthers,
             keeps: caches => caches.Playwright);
@@ -101,7 +102,7 @@ public sealed partial class ShardsEndToEndTests
             (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "dart"), [Unreported, "pub", "get", Locked, .. Offline]),
             (harness, caches) => new TestInvocation
             {
-                Runner = Found(harness, "dart"),
+                Runner = Named(harness, "dart"),
                 Args = [Unreported, "test", "--file-reporter=json:{resultsDir}/dart.jsonl"],
                 Env = new() { [ToolCaches.PubVariable] = caches.PubCache },
                 SuccessPattern = "All tests",
@@ -116,7 +117,7 @@ public sealed partial class ShardsEndToEndTests
             (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "flutter", "flutter.bat"), [.. FlutterQuiet, "pub", "get", Locked, .. Offline]),
             (harness, caches) => new TestInvocation
             {
-                Runner = Found(harness, "flutter", "flutter.bat"),
+                Runner = Named(harness, "flutter", "flutter.bat"),
                 Args = [.. FlutterQuiet, "test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
                 Env = new() { [ToolCaches.PubVariable] = caches.PubCache },
                 SuccessPattern = "All tests",
@@ -129,7 +130,7 @@ public sealed partial class ShardsEndToEndTests
             ShardProjects.PhpUnit,
             "junit.xml",
             (harness, temp, _) => RanAsync(harness, temp, NoCache, Found(harness, "php"), PhpUnit(harness), "--atleast-version", "11.5"),
-            (harness, _) => new TestInvocation { Runner = Found(harness, "php"), Args = [PhpUnit(harness), "--log-junit", "{resultsDir}/junit.xml"], SuccessPattern = "OK" });
+            (harness, _) => new TestInvocation { Runner = Named(harness, "php"), Args = [PhpUnit(harness), "--log-junit", "{resultsDir}/junit.xml"], SuccessPattern = "OK" });
 
     /// <summary>
     /// Runs <paramref name="project"/> whole, in four shards, and in two run alone, one after the other: each runs every
@@ -493,16 +494,27 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
-    private static string Found(HarnessFactory harness, params string[] names)
-    {
-        var found = names.Select(harness.ProcessRunner.FindExecutable).FirstOrDefault(program => program is not null);
+    private static string Found(HarnessFactory harness, params string[] names) => Located(harness, names).Path;
 
-        if (found is null)
+    /// <summary>
+    /// The first of <paramref name="names"/> this machine has, by that name, as a runner is declared: one word, which a
+    /// program's whole path is not where a directory on its way holds a space, as Node.js's own on Windows does.
+    /// </summary>
+    private static string Named(HarnessFactory harness, params string[] names) => Located(harness, names).Name;
+
+    /// <summary>The first of <paramref name="names"/> this machine has, and its whole path; the test ends where it has none.</summary>
+    private static (string Name, string Path) Located(HarnessFactory harness, string[] names)
+    {
+        foreach (var name in names)
         {
-            BuildTools.LacksRunner($"This machine lacks {names[0]}.");
+            if (harness.ProcessRunner.Locate(name).Path is { } path)
+            {
+                return (name, path);
+            }
         }
 
-        return found;
+        BuildTools.LacksRunner($"This machine lacks {names[0]}.");
+        throw new InvalidOperationException("a runner this machine lacks ends its test");
     }
 
     /// <summary>PHPUnit, in one file of its own.</summary>
@@ -512,8 +524,8 @@ public sealed partial class ShardsEndToEndTests
     private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments) => Node(harness, null, module, arguments);
 
     /// <summary>A project's runner, started by Node.js from its packages, with <paramref name="env"/> in its process's environment.</summary>
-    private static TestInvocation Node(HarnessFactory harness, Dictionary<string, string>? env, string module, params string[] arguments)
-        => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], Env = env, SuccessPattern = "passed" };
+    private static TestInvocation Node(HarnessFactory harness, EnvironmentVariables? env, string module, params string[] arguments)
+        => new() { Runner = Named(harness, "node"), Args = [$"node_modules/{module}", .. arguments], Env = env, SuccessPattern = "passed" };
 
     /// <summary>No cache of the test's own: what a program is started with where it writes into none.</summary>
     private static readonly IReadOnlyDictionary<string, string?> NoCache = new Dictionary<string, string?>();

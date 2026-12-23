@@ -26,6 +26,14 @@ public interface IFilePermissions
     bool IsExecutable(string path);
 
     /// <summary>
+    /// Whether git records the file at <paramref name="path"/> as one that can be run: on Unix by its owner's execute bit alone,
+    /// where <see cref="IsExecutable"/>, which asks whether anyone may run it, takes any. A file one of the two would run and
+    /// the other not is ordinary. Never on Windows.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    bool IsRecordedExecutable(string path);
+
+    /// <summary>
     /// Makes the file at <paramref name="path"/> one that can be run, or one that cannot, where the platform keeps that
     /// with the file: on Unix its execute bits, set for whoever may read it, or cleared for everyone. On Windows nothing
     /// is changed, since what runs there is decided by a file's name.
@@ -33,6 +41,14 @@ public interface IFilePermissions
     /// <param name="path">The file.</param>
     /// <param name="executable">Whether it is to be one that can be run.</param>
     void SetExecutable(string path, bool executable);
+
+    /// <summary>
+    /// Marks the file at <paramref name="path"/> as one no one writes, as the platform keeps that with a file: on Unix every
+    /// write bit cleared, its other bits kept; on Windows its read-only attribute set. Its directory is left as it is, so
+    /// whoever removes the directory removes the file, as this tool's own removal does (<see cref="FileSystem.IFileSystem.DeleteDirectory"/>).
+    /// </summary>
+    /// <param name="path">The file.</param>
+    void SetReadOnly(string path);
 
     /// <summary>
     /// Gives the file at <paramref name="to"/> the mode of the one at <paramref name="from"/>, where one is there, as the

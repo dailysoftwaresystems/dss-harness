@@ -120,7 +120,7 @@ internal sealed class PytestNaming
 
     /// <summary>
     /// Whether <paramref name="pattern"/>, a <c>python_files</c> pattern, is one the reader cannot match to a path of the tree:
-    /// one written from the root of a disk - a <c>/</c> or a drive first - which no path of the tree is below; and one that holds a
+    /// one written from a root of the machine (<see cref="CodeGraphTreeRoot.IsRooted"/>), which no path of the tree is below; and one that holds a
     /// <c>\</c>, a separator of the path where pytest runs on Windows and a character of a name elsewhere.
     /// </summary>
     /// <param name="pattern">The pattern.</param>
@@ -128,9 +128,7 @@ internal sealed class PytestNaming
     {
         ArgumentNullException.ThrowIfNull(pattern);
 
-        return pattern.Contains('\\', StringComparison.Ordinal)
-            || (pattern.Length > 0 && pattern[0] == '/')
-            || (pattern.Length > 1 && pattern[1] == ':' && char.IsAsciiLetter(pattern[0]));
+        return pattern.Contains('\\', StringComparison.Ordinal) || CodeGraphTreeRoot.IsRooted(pattern);
     }
 
     /// <summary>

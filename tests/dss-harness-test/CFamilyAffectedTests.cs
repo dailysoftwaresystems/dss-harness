@@ -222,8 +222,8 @@ public sealed class CFamilyAffectedTests
 
         Assert.Equal(
             [
-                Path("a/a.json", 2), Path("b", 3, within: "**/b.json"), Path("c", 4, within: "**/*.json"), Path(".", 5, beside: true, within: "**/*_d.json"),
-                Path("e", 6, within: "**"), Path("g/g.json", 8), Path("h.json", 9),
+                Path("a/a.json", 2, open: true), Path("b", 3, within: "**/b.json"), Path("c", 4, within: "**/*.json"), Path(".", 5, beside: true, within: "**/*_d.json"),
+                Path("e", 6, within: "**"), Path("g/g.json", 8, open: true), Path("h.json", 9, open: true),
             ],
             extract.Paths);
         Assert.Equal(
@@ -233,7 +233,7 @@ public sealed class CFamilyAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, bool beside = false, string? within = null) => new(names, line) { Node = "cpp:computed()", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, bool beside = false, string? within = null, bool open = false) => new(names, line) { Node = "cpp:computed()", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>
@@ -353,7 +353,7 @@ public sealed class CFamilyAffectedTests
 
         Assert.Equal(
             [
-                Path("config.json", 1, "cpp:src/load.cpp:CONFIG"), Path("a/a.json", 2, "cpp:src/load.cpp:names"), Path("d.json", 5, "cpp:Loader._data"),
+                Path("config.json", 1, "cpp:src/load.cpp:CONFIG", open: true), Path("a/a.json", 2, "cpp:src/load.cpp:names"), Path("d.json", 5, "cpp:Loader._data", open: true),
                 Path("c/c.json", 4, "cpp:Loader.Loader()"), Path("e/e.json", 9, "cpp:texts()"), Path("f/f.json", 10, "cpp:texts()"), Path("g/g.json", 11, "cpp:texts()"),
                 Path("h/h.json", 12, "cpp:texts()"),
             ],
@@ -361,7 +361,7 @@ public sealed class CFamilyAffectedTests
         Assert.Equal(["b"], Joined(extract).Where(literal => !literal.Joined).Select(literal => literal.Value));
         Assert.DoesNotContain(Joined(extract), literal => literal.Value == "C");
 
-        static ExtractPath Path(string names, int line, string node) => new(names, line) { Node = node };
+        static ExtractPath Path(string names, int line, string node, bool open = false) => new(names, line) { Node = node, Open = open };
     }
 
     /// <summary>
@@ -390,7 +390,7 @@ public sealed class CFamilyAffectedTests
 
         Assert.Equal(
             [
-                Path("a/a.json", 2), Path("b", 3, within: "**/b.json"), Path("c", 4, within: "**/*.json"), Path("d/d.json", 5), Path("e.json", 6, beside: true),
+                Path("a/a.json", 2, open: true), Path("b", 3, within: "**/b.json"), Path("c", 4, within: "**/*.json"), Path("d/d.json", 5), Path("e.json", 6, beside: true),
                 Path("f/f.json", 7), Path("g", 8, within: "**"), Path("h", 9, within: "*.json"),
             ],
             extract.Paths);
@@ -401,7 +401,7 @@ public sealed class CFamilyAffectedTests
             ],
             Joined(extract));
 
-        static ExtractPath Path(string names, int line, bool beside = false, string? within = null) => new(names, line) { Node = "c:computed", Beside = beside, Within = within };
+        static ExtractPath Path(string names, int line, bool beside = false, string? within = null, bool open = false) => new(names, line) { Node = "c:computed", Beside = beside, Within = within, Open = open };
     }
 
     /// <summary>What an <c>#embed</c> takes in is an import, as what an <c>#include</c> does.</summary>
@@ -1349,12 +1349,12 @@ public sealed class CFamilyAffectedTests
                 node => node.WithProject));
 
     /// <summary>
-    /// A class with a pure virtual member of its own is one no value is made of: one its own body says is virtual, or
+    /// A member of a class is pure where its own body says it is virtual, or
     /// overrides another, its <c>= 0</c> under no condition - no member of a class it holds or is built on, no field a
     /// macro names, and no comparison with a 0.
     /// </summary>
     [Fact]
-    public void AClassWithAPureMemberOfItsOwn_IsOneNoValueIsMadeOf()
+    public void AMemberIsPure_WhereItsOwnClassSaysSo()
     {
         var extract = Read("src/shapes.hpp", """
             class Shape { public: virtual double area() const = 0; };
@@ -1382,7 +1382,6 @@ public sealed class CFamilyAffectedTests
             struct Named { int FIELD(count) = 0; virtual void run(int size = 0); virtual void stop() = delete; };
             """);
 
-        Assert.Equal(["cpp:Shape", "cpp:Base", "cpp:Visitor", "cpp:Outer.Inner", "cpp:Late"], Ids(extract, node => node.Unmade));
         Assert.Equal(
             [
                 "cpp:Shape.area()const", "cpp:Base.~Base()~2", "cpp:Visitor.visit(T&)", "cpp:Outer.Inner.run()", "cpp:Late.area()const", "cpp:Some.run()", "cpp:Some.stop()",
@@ -1727,5 +1726,5 @@ public sealed class CFamilyAffectedTests
 
     /// <summary>The files linked together, each read by C++'s implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "cpp", Read(file.Path, file.Text)))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "cpp", Read(file.Path, file.Text)))], TreeRoots.Any);
 }

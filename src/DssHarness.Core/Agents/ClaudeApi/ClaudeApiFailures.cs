@@ -8,8 +8,8 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Agents.ClaudeApi;
 
 /// <summary>
-/// What each failure of the Claude API is, as the loop acts on it (part 03, "The loop for the two APIs" and "The engine's
-/// fallback"): the one table of its statuses and its errors' types, said in the API's own words with the request it
+/// What each failure of the Claude API is, as the loop and the engine's fallback act on it:
+/// the one table of its statuses and its errors' types, said in the API's own words with the request it
 /// names.
 /// </summary>
 /// <remarks>
@@ -17,11 +17,14 @@ namespace DssHarness.Core.Agents.ClaudeApi;
 /// workspace set, a 400 that says so - is the key's limit at once, lifting when the API says access resumes; a 401 is a
 /// key the provider refuses; a 402 the key's limit, its balance spent; a 429 a limit of the request's model on its key,
 /// waited out within the client's tries and its longest wait; a 413 or a prompt too long the context full; a
-/// 403 or a 404 - and a 400 answering a conversation's first request, which a model the key's organization is not set
-/// up for is refused with - a model the provider will not serve the account; a 400 for a thinking block bound to another
+/// 403 or a 404 - and a 400 that says the model needs data retention its organization does not keep
+/// (<see cref="RetentionNeeded"/>), or any other answering a conversation's first request, which a model the key's
+/// organization is not set up for is refused with - a model the provider will not serve the account; a 400 for a thinking block bound to another
 /// conversation a defect of this tool's, never sent again; a 400 for a format more than structured outputs compile - its
 /// grammar too large, more optional or union-typed properties than they take, a schema too complex, a conversation's first
 /// request among them - the schema refused (<see cref="RefusesTheFormat"/>), which the loop answers by asking without it;
+/// a 400 of the credit a declined request left (<see cref="OfTheCredit"/>), answering any request, the credit refused, which
+/// the loop answers by asking without it, and a 529 of it the credit not read, the service failing for now;
 /// any other 400 a request no try mends;
 /// and an overload, a server's error, a request timed out or a conflict, a network that failed and a stream cut, the
 /// service failing for now.
@@ -45,6 +48,15 @@ public static class ClaudeApiFailures
 
     /// <summary>What the API says of a request it refused because the conversation's history changed under a thinking block.</summary>
     public const string BoundElsewhere = "bound to a different conversation";
+
+    /// <summary>What the API says of a request for a model that needs 30-day data retention, where the key's organization or workspace keeps less.</summary>
+    public const string RetentionNeeded = "must have data retention enabled";
+
+    /// <summary>
+    /// How the API begins everything it says of the credit a declined request left - expired, of another model, of a request
+    /// not the declined one: a 400 without it is of the request itself.
+    /// </summary>
+    public const string OfTheCredit = "fallback_credit_token:";
 
     /// <summary>What the API says of a request whose prompt its model's context cannot hold.</summary>
     public const string PromptTooLong = "prompt is too long";
@@ -126,6 +138,7 @@ public static class ClaudeApiFailures
         {
             _ when code == SpendCapCode || (message.StartsWith(SetSpendLimit, StringComparison.Ordinal) && message.Contains(UsageLimits, StringComparison.Ordinal))
                 => new(ChatFailureKind.AccountLimit, said, Lifts: Resumes(message)),
+            (400, _) or (null, "invalid_request_error") when message.StartsWith(OfTheCredit, StringComparison.Ordinal) => new(ChatFailureKind.CreditRefused, said),
             (401, _) or (null, "authentication_error") => new(ChatFailureKind.KeyRefused, said),
             (402, _) or (null, "billing_error") => new(ChatFailureKind.AccountLimit, said, BalanceSpent: true),
             (429, _) or (null, "rate_limit_error") => new(ChatFailureKind.RateLimited, said, retryAfter),
@@ -136,11 +149,14 @@ public static class ClaudeApiFailures
             (400, _) or (null, "invalid_request_error") when message.Contains(BoundElsewhere, StringComparison.OrdinalIgnoreCase) => new(
                 ChatFailureKind.Fatal,
                 $"{said} - this tool changed the conversation's history under a thinking block, which is a defect of its own: the request is not sent again, nor its thinking dropped"),
+            (400, _) or (null, "invalid_request_error") when message.Contains(RetentionNeeded, StringComparison.OrdinalIgnoreCase) => new(
+                ChatFailureKind.Unserved,
+                $"{said}; the organization this key belongs to is not given '{model}', which needs 30-day data retention - turn it on for the key's workspace, or put another model first under its tier in tierConfig, or name one on the step"),
             (400, _) or (null, "invalid_request_error") when first => new(
                 ChatFailureKind.Unserved,
-                $"{said}; if the request itself is not at fault, the organization this key belongs to is not given '{model}' - a model that needs 30-day data retention is refused this way where the organization keeps less - and another model can be put first under its tier in tierConfig, or named on the step"),
-            ({ } failing, _) when ApiAnswers.FailsForNow(failing) => new(ChatFailureKind.Transient, said, retryAfter),
-            (null, "overloaded_error" or "api_error" or "timeout_error") => new(ChatFailureKind.Transient, said, retryAfter),
+                $"{said}; if the request itself is not at fault, the organization this key belongs to is not given '{model}', and another model can be put first under its tier in tierConfig, or named on the step"),
+            ({ } failing, _) when ApiAnswers.FailsForNow(failing) => new(ChatFailureKind.Transient, said, retryAfter, CreditUnread: message.StartsWith(OfTheCredit, StringComparison.Ordinal)),
+            (null, "overloaded_error" or "api_error" or "timeout_error") => new(ChatFailureKind.Transient, said, retryAfter, CreditUnread: message.StartsWith(OfTheCredit, StringComparison.Ordinal)),
             _ => new(ChatFailureKind.Fatal, said),
         };
 

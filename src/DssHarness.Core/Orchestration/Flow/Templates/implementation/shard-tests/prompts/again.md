@@ -8,7 +8,9 @@ What the machine check said of your items. While it finds a problem, none of the
 {previous.check.problems}
 
 What the legs came to with your form, where it was run: each red one with what it printed, digested - the first error
-whole, the next distinct to four, and where its whole output is. Where every shard of a leg passed and its whole
+whole, a short row for every item it holds, and in `log` what its whole output is read by - a file's path, or an id
+`read_result` gives it by; null where it is not here or your policy keeps you from it. `read_result` gives each item of a
+digest whole, asked with an item's id and the entry's: the id in `read`, or the one in `log` where that is an id. Where every shard of a leg passed and its whole
 command did not run the same tests, its `whole` holds each one the shards missed, and each they added:
 
 {previous.form.red}

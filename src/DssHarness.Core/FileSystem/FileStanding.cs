@@ -10,7 +10,10 @@ namespace DssHarness.Core.FileSystem;
 /// <remarks>
 /// The times are compared for equality alone, never ordered: one host this tool serves has a clock that steps
 /// forward by about 25 seconds every few seconds, and the steps reach file times. What equality cannot see is a
-/// rewrite of the same length that puts the old times back, which only reading the bytes again would.
+/// rewrite of the same length that puts the old times back, or one within the same tick of the clock the times are kept
+/// by - a file made under a name another left a moment before takes, on Windows, that one's creation time - which only
+/// reading the bytes again would. A record whose writings must never be taken for each other names each writing in its
+/// content instead, as the graph's manifest does (<see cref="Orchestration.OrchestrationStore.GraphManifestStands"/>).
 /// </remarks>
 public sealed record FileStanding(long Length, DateTime? Written, DateTime? Created)
 {

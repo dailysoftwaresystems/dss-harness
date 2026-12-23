@@ -28,15 +28,27 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="warn">Says that what was written and not kept could not be removed, and why.</param>
 /// <param name="main">The main checkout's root.</param>
 /// <param name="layout">The run's layout.</param>
+/// <param name="alone">
+/// Whether nothing is kept in the run's records, for a reader that may write nothing of a run: what would be is written where
+/// what is read and not kept is, gone with this, and what the run keeps already is found there still.
+/// </param>
 internal sealed class OwnContents(
     IGitClient git,
     IFileSystem fileSystem,
     IFilePermissions permissions,
     Action<string> warn,
     string main,
-    OrchestratorLayout layout) : IDisposable
+    OrchestratorLayout layout,
+    bool alone = false) : IDisposable
 {
+    /// <summary>What the run keeps.</summary>
     private readonly KeptContents _kept = new(fileSystem, permissions, layout.OwnContentFile);
+
+    /// <summary>Where a side is kept: the run's records, or the scratch where nothing is to be written there.</summary>
+    private KeptContents Keeping => alone ? InScratch : _kept;
+
+    /// <summary>What is written and gone with this.</summary>
+    private KeptContents InScratch => field ??= new(fileSystem, permissions, InScratchFile);
 
     /// <summary>Each content kept or looked for: where it is, or why it is not to be used, so one that many changes name is read once.</summary>
     private readonly Dictionary<string, (string? File, string? Why)> _found = new(StringComparer.Ordinal);
@@ -46,6 +58,12 @@ internal sealed class OwnContents(
 
     /// <inheritdoc/>
     public void Dispose() => _scratch?.Dispose();
+
+    /// <summary>Where the content of <paramref name="digest"/> is written where it is not kept.</summary>
+    private string InScratchFile(string digest) => Path.Combine((_scratch ??= new ScratchDirectory(fileSystem, "changes", warn)).Path, digest);
+
+    /// <summary>Where the content of <paramref name="digest"/> is once a side of it was kept: where it was found before, if it was.</summary>
+    private string FileOf(string digest) => _found.TryGetValue(digest, out var found) && found.File is { } file ? file : alone ? InScratchFile(digest) : layout.OwnContentFile(digest);
 
     /// <summary>Where the tree at <paramref name="root"/> holds <paramref name="path"/>.</summary>
     /// <param name="root">The tree.</param>
@@ -80,7 +98,7 @@ internal sealed class OwnContents(
                     break;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             why = $"the copy kept of what both trees held could not be read: {ex.Message.TrimEnd('.')}";
         }
@@ -110,12 +128,9 @@ internal sealed class OwnContents(
             return found;
         }
 
-        var scratch = _scratch ??= new ScratchDirectory(fileSystem, "changes", warn);
-        var copies = new KeptContents(fileSystem, permissions, digest => Path.Combine(scratch.Path, digest));
-
-        return await copies.KeepAsync(held.Digest, root, In(root, path), cancellationToken).ConfigureAwait(false) is { } why
+        return await InScratch.KeepAsync(held.Digest, root, In(root, path), cancellationToken).ConfigureAwait(false) is { } why
             ? (null, $"it could not be read as it was weighed: {why}")
-            : (Path.Combine(scratch.Path, held.Digest), null);
+            : (InScratchFile(held.Digest), null);
     }
 
     /// <summary>
@@ -140,11 +155,9 @@ internal sealed class OwnContents(
             return found;
         }
 
-        var scratch = _scratch ??= new ScratchDirectory(fileSystem, "changes", warn);
-        var copies = new KeptContents(fileSystem, permissions, name => Path.Combine(scratch.Path, name));
-        var (_, why) = await copies.KeepAsync(contents, cancellationToken).ConfigureAwait(false);
+        var (_, why) = await InScratch.KeepAsync(contents, cancellationToken).ConfigureAwait(false);
 
-        return why is null ? (Path.Combine(scratch.Path, digest), null) : (null, $"it could not be written as it was weighed: {why}");
+        return why is null ? (InScratchFile(digest), null) : (null, $"it could not be written as it was weighed: {why}");
     }
 
     /// <summary>
@@ -257,7 +270,7 @@ internal sealed class OwnContents(
 
                 return held.Content == digest ? held.Lines : null;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return null;
             }
@@ -265,8 +278,8 @@ internal sealed class OwnContents(
 
         // What it holds is what both held, and only whether it can be run moved.
         return theirs.Digest != before.Digest
-            && (Lines(root: null, layout.OwnContentFile(before.Digest), before.Digest) is not { } was
-                || (after is null ? [] : Lines(root: null, layout.OwnContentFile(after.Digest), after.Digest)) is not { } made
+            && (Lines(root: null, FileOf(before.Digest), before.Digest) is not { } was
+                || (after is null ? [] : Lines(root: null, FileOf(after.Digest), after.Digest)) is not { } made
                 || Lines(main, In(main, path.Path), theirs.Digest) is not { } others
                 || !SequenceApart.Of(was, made, others).All);
     }
@@ -330,7 +343,7 @@ internal sealed class OwnContents(
                     },
                     cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 foreach (var (path, _) in files)
                 {
@@ -373,7 +386,7 @@ internal sealed class OwnContents(
 
             return await KeepFileAsync(new FileIdentity(content.Content, executable), root: null, written, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return Kept.Not(ex.Message);
         }
@@ -390,12 +403,12 @@ internal sealed class OwnContents(
             link: false,
             _found.TryGetValue(file.Digest, out var found) && found.File is not null
                 ? null
-                : await _kept.KeepAsync(file.Digest, root, holding, cancellationToken).ConfigureAwait(false));
+                : await Keeping.KeepAsync(file.Digest, root, holding, cancellationToken).ConfigureAwait(false));
 
     /// <summary>Keeps <paramref name="contents"/>, bytes no file holds.</summary>
     private async Task<Kept> KeepBytesAsync(byte[] contents, bool executable, bool link, CancellationToken cancellationToken)
     {
-        var (digest, why) = await _kept.KeepAsync(contents, cancellationToken).ConfigureAwait(false);
+        var (digest, why) = await Keeping.KeepAsync(contents, cancellationToken).ConfigureAwait(false);
 
         return KeptAs(digest, executable, link, why);
     }
@@ -408,7 +421,7 @@ internal sealed class OwnContents(
             return Kept.Not(why);
         }
 
-        _found[digest] = (layout.OwnContentFile(digest), null);
+        _found[digest] = (FileOf(digest), null);
 
         return new Kept(new FlowOwnSide(digest, executable ? true : null, link ? true : null), null);
     }
@@ -427,7 +440,7 @@ internal sealed class OwnContents(
                     var content => (content.File, null),
                 };
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 found = (null, $"the content kept of it could not be read: {ex.Message.TrimEnd('.')}");
             }

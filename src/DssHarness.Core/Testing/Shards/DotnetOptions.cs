@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -45,7 +46,7 @@ internal static class DotnetOptions
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        return command with { Environment = new Dictionary<string, string>(command.Environment) { ["DOTNET_CLI_UI_LANGUAGE"] = "en" } };
+        return command with { Environment = new EnvironmentVariables(command.Environment) { ["DOTNET_CLI_UI_LANGUAGE"] = "en" } };
     }
 
     /// <summary>Whether <paramref name="argument"/> is one of <paramref name="spellings"/>, alone or with its value in it.</summary>

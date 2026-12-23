@@ -45,6 +45,129 @@ public sealed class CommandInterruptsTests
         Assert.Equal($"{CommandName}: WARN - {CommandInterrupts.StoppingLine}\n", twice.Error);
     }
 
+    /// <summary>
+    /// The line an interrupt says is dropped where the terminal no longer takes it, however the system ends the write - it is
+    /// said on a thread of the system's, before the command is cancelled, which a raise would end the process on.
+    /// </summary>
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("denied")]
+    [InlineData("aborted")]
+    public void TheInterruptsLine_IsDropped_WhereTheTerminalNoLongerTakesIt(string how)
+    {
+        using var taken = new StringWriter();
+
+        CommandInterrupts.Say(taken, CommandName, [CommandInterrupts.StoppingLine]);
+        CommandInterrupts.Say(new Unwritten(RaisingStream.Raised(how)), CommandName, [CommandInterrupts.StoppingLine]);
+
+        Assert.Equal($"{CommandName}: WARN - {CommandInterrupts.StoppingLine}", taken.ToString().TrimEnd());
+    }
+
+    /// <summary>A terminal whose every write ends as <paramref name="raised"/> says.</summary>
+    private sealed class Unwritten(Exception raised) : TextWriter
+    {
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+        public override void Write(char value) => throw raised;
+    }
+
+    /// <summary>
+    /// The hard stop says each thing the command may leave up as the process ends, with how it is taken down, and nothing of
+    /// what is down by then (LeftByAHardStop); it ends the process all the same. Red where what it leaves is said by nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheHardStop_SaysWhatTheCommandMayLeaveUp_ThenEndsIt()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var answer = await ChildRun.MethodAsync(typeof(CommandInterruptsTests), nameof(InterruptedTwiceWithServicesUpAsync), cancellationToken).WaitAsync(Bound, cancellationToken);
+
+        Assert.SkipWhen(
+            answer.Output.Contains("not interrupted", StringComparison.Ordinal),
+            "this process was started with the console's interruption turned off, which its children inherit, so no child can interrupt itself.");
+        Assert.NotEqual(0, answer.Exit);
+        Assert.Equal(string.Empty, answer.Output);
+        Assert.Equal(
+            $"{CommandName}: WARN - {CommandInterrupts.StoppingLine}\n"
+                + $"{CommandName}: WARN - interrupted again: it ends where it stands, and the first may stay up - 'down first' brings it down\n"
+                + $"{CommandName}: WARN - interrupted again: it ends where it stands, and the last may stay up - 'down last' brings it down\n",
+            answer.Error);
+    }
+
+    /// <summary>
+    /// How each interrupt of a command that does not count its own is answered (TerminalSignals.StoppingAtTheFirst): the
+    /// first told, then the command stopped, the process kept; the second told, then left to the system; every later one left
+    /// to it, nothing told. While the first is still being told - a terminal that takes no line - the second tells nothing,
+    /// so the hard stop waits behind no line. Red where the second is not told, where a later one is, or where the second is
+    /// told while the first still is.
+    /// </summary>
+    [Fact]
+    public async Task TheSecondInterrupt_IsToldOnce_AndNeverWhileTheFirstStillIs()
+    {
+        var told = new List<string>();
+        using var stop = new CancellationTokenSource();
+        var interrupted = TerminalSignals.StoppingAtTheFirst(stop, () => told.Add($"stopping, stopped {stop.IsCancellationRequested}"), () => told.Add("ending"));
+
+        Assert.Equal([true, false, false], Enumerable.Range(0, 3).Select(_ => Kept(interrupted)).ToList());
+        Assert.Equal(["stopping, stopped False", "ending"], told);
+        Assert.True(stop.IsCancellationRequested);
+
+        told.Clear();
+
+        using var behind = new CancellationTokenSource();
+        var telling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var lineTaken = new ManualResetEventSlim();
+        var slow = TerminalSignals.StoppingAtTheFirst(
+            behind,
+            () =>
+            {
+                telling.SetResult();
+                lineTaken.Wait(TestContext.Current.CancellationToken);
+            },
+            () => told.Add("ending"));
+        var first = Task.Run(() => Kept(slow), TestContext.Current.CancellationToken);
+
+        await telling.Task.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.False(Kept(slow));
+        Assert.Empty(told);
+
+        lineTaken.Set();
+
+        Assert.True(await first);
+        Assert.True(behind.IsCancellationRequested);
+    }
+
+    /// <summary>Whether <paramref name="interrupted"/>, given one Ctrl+C, keeps the process.</summary>
+    private static bool Kept(Action<PosixSignalContext> interrupted)
+    {
+        var signal = new PosixSignalContext(PosixSignal.SIGINT);
+
+        interrupted(signal);
+
+        return signal.Cancel;
+    }
+
+    /// <summary>The child's side of the hard stop's lines: interrupted twice with two services up, a third down by then.</summary>
+    internal static Task<string> InterruptedTwiceWithServicesUpAsync()
+        => InvokedAsync(async cancellationToken =>
+        {
+            using var first = LeftByAHardStop.Told(() => ["the first may stay up - 'down first' brings it down"]);
+
+            using (LeftByAHardStop.Told(() => ["the second may stay up - 'down second' brings it down"]))
+            {
+                if (!await InterruptedAsync(cancellationToken))
+                {
+                    return "not interrupted";
+                }
+            }
+
+            using var last = LeftByAHardStop.Told(() => ["the last may stay up - 'down last' brings it down"]);
+
+            InterruptThisProcess();
+            await Task.Delay(Bound, CancellationToken.None);
+            return "finished";
+        });
+
     /// <summary>The child's side of the first case: interrupted once, its work goes on for three seconds past it.</summary>
     internal static Task<string> InterruptedOnceAsync()
         => InvokedAsync(async cancellationToken =>

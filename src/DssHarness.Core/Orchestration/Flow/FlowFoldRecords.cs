@@ -8,19 +8,30 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// The run's write-ahead ledger of its folds, <c>folds.json</c>: each fold a <c>fold</c> or a <c>delete-agent</c> step
+/// The run's write-ahead ledger of its folds, <c>folds.jsonl</c>: each fold a <c>fold</c> or a <c>delete-agent</c> step
 /// made, every path it meant to write with the digest the main tree held there before, written before the verb is called,
 /// and the digest it left there after - so nothing reaches the main tree unrecorded, and a crash between the two leaves an
 /// intent the next attempt settles - and each commit a <c>commit</c> step made of them, its staged set written before the
 /// first <c>git add</c> and marked committed after; and each time an agent's own change left it otherwise. What an entry
 /// took of its agent's own change is kept in a file of its own by the entry's id (<see cref="FlowOwnChanges"/>), so the
-/// ledger stays as small as the paths it names. Written whole each time, inside the run's own section.
+/// ledger stays as small as the paths it names. Written a line for each change (<see cref="FlowFoldChange"/>), inside the
+/// run's own section, and read as what its lines come to (<see cref="EntryLog{TFile, TLine}"/>). An earlier release kept it
+/// whole in <c>folds.json</c>, in schema 1, which is read as it stands until a change of it is written.
 /// </summary>
-/// <param name="Schema">The file's schema, 1.</param>
+/// <param name="Schema">The schema of the ledger whole, 1, which a document of an earlier release says; a log of its changes says its own.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="Folds">Every fold the run made or meant to make, in the order intended.</param>
-public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<FlowFoldEntry> Folds)
+public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<FlowFoldEntry> Folds) : ILoggedRecord<FlowFoldLedgerFile, FlowFoldChange>
 {
+    /// <summary>The ledger's folds, by the place each one's id says.</summary>
+    internal static readonly NumberedEntries<FlowFoldEntry> FoldsById = new(FlowFoldEntry.IdPrefix);
+
+    /// <summary>The ledger's commits, by the place each one's id says.</summary>
+    internal static readonly NumberedEntries<FlowCommitEntry> CommitsById = new(FlowCommitEntry.IdPrefix);
+
+    /// <summary>The ledger's moves, by the place each one's id says.</summary>
+    internal static readonly NumberedEntries<FlowOwnMove> MovesById = new(FlowOwnMove.IdPrefix);
+
     /// <summary>Every commit a <c>commit</c> step of the run staged, in the order staged; none in a ledger written before there were any.</summary>
     public IReadOnlyList<FlowCommitEntry> Commits { get; init; } = [];
 
@@ -30,51 +41,288 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
     /// </summary>
     public IReadOnlyList<FlowOwnMove> Moves { get; init; } = [];
 
-    /// <summary>What is wrong with this file; null when nothing is.</summary>
+    /// <summary>What is wrong with a ledger read whole, its entries held as one change of a ledger before any (<see cref="FlowFoldChange.Problem"/>); null when nothing is.</summary>
     public string? Problem()
-        => Schema != 1 ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads 1"
-            : string.IsNullOrWhiteSpace(Run) ? "it names no run"
-            : Folds.FirstOrDefault(fold => fold.Problem() is not null) is { } wrong ? $"its fold '{wrong.Id}': {wrong.Problem()}"
-            : Folds.Select((fold, at) => (fold, at)).FirstOrDefault(pair => !string.Equals(pair.fold.Id, FlowFoldEntry.IdOf(pair.at + 1), StringComparison.Ordinal)) is { fold: { } misnumbered }
-                ? $"its fold '{misnumbered.Id}' is out of order: ids are f<n>, in the order intended"
-            : Commits.FirstOrDefault(commit => commit.Problem() is not null) is { } faulty ? $"its commit '{faulty.Id}': {faulty.Problem()}"
-            : Commits.Select((commit, at) => (commit, at)).FirstOrDefault(pair => !string.Equals(pair.commit.Id, FlowCommitEntry.IdOf(pair.at + 1), StringComparison.Ordinal)) is { commit: { } outOfOrder }
-                ? $"its commit '{outOfOrder.Id}' is out of order: ids are c<n>, in the order staged"
-            : Commits.SelectMany(commit => commit.Folds.Select(fold => (commit, fold))).FirstOrDefault(pair => Of(pair.fold) is null) is { commit: { } naming } unknown
-                ? $"its commit '{naming.Id}' names the fold '{unknown.fold}', which it holds none of"
-            : Folds.SelectMany(fold => fold.Paths.Select(path => (fold, path))).FirstOrDefault(pair => pair.path.Committed is { } id && Commits.FirstOrDefault(commit => commit.Id == id) is not { State: FlowCommitEntry.Committed }) is { fold: { } marked } untaken
-                ? $"its fold '{marked.Id}' says '{untaken.path.Path}' was committed by '{untaken.path.Committed}', which it holds as no commit made"
-            : Moves.FirstOrDefault(move => move.Problem() is not null) is { } unsound ? $"its move '{unsound.Id}': {unsound.Problem()}"
-            : Moves.Select((move, at) => (move, at)).FirstOrDefault(pair => !string.Equals(pair.move.Id, FlowOwnMove.IdOf(pair.at + 1), StringComparison.Ordinal)) is { move: { } astray }
-                ? $"its move '{astray.Id}' is out of order: ids are m<n>, in the order written"
-            : Moves.Select(move => move.After).OfType<string>().Except(Folds.Select(fold => fold.Id), StringComparer.Ordinal).FirstOrDefault() is { } absent
-                ? $"a move of it comes after the fold '{absent}', which it holds none of"
-            : ToldAgainProblem();
+        => new SchemaAlone(Schema).Problem(WholeSchema)
+            ?? (string.IsNullOrWhiteSpace(Run) ? "it names no run"
+            : Whole()?.Problem(Begun(Run)));
 
-    /// <summary>What is wrong with what its folds told again of another; null when nothing is.</summary>
-    private string? ToldAgainProblem()
+    /// <summary>What the folds found by each of these keys are found for: nothing the ledger is asked each step looks through it whole, whose work they hold among it (<see cref="FoldsOfWork"/>).</summary>
+    private enum FoundFor
     {
-        var before = new Dictionary<string, FlowFoldEntry>(StringComparer.Ordinal);
+        /// <summary>Every fold of the agent.</summary>
+        Agent,
 
-        foreach (var fold in Folds)
-        {
-            foreach (var again in fold.Again ?? [])
-            {
-                if (!before.TryGetValue(again.Fold, out var first) || first.Began != true || first.Agent != fold.Agent)
-                {
-                    return $"its fold '{fold.Id}' told '{again.Path}' again of '{again.Fold}', which is no fold of its agent's before it whose write began";
-                }
-            }
+        /// <summary>Every fold the step's instance made.</summary>
+        Step,
 
-            before.Add(fold.Id, fold);
-        }
+        /// <summary>Every settled fold the run's graph has not taken.</summary>
+        Ungraphed,
 
-        return null;
+        /// <summary>Every settled fold that names the path.</summary>
+        Settled,
+
+        /// <summary>Every fold a commit owes the path of (<see cref="FlowFoldPath.Owed"/>).</summary>
+        Owed,
+
+        /// <summary>Every fold whose change of the path no commit of the run took, and git ignored when last asked: apart from those owed, so one more of a path git ignores reads none of them.</summary>
+        Ignored,
+
+        /// <summary>Every fold that may have changed the path in the main tree (<see cref="FlowFoldEntry.MayHaveChanged"/>).</summary>
+        Changed,
     }
 
-    /// <summary>The entry named, or null where the ledger holds none.</summary>
-    /// <param name="id">The entry's id.</param>
-    public FlowFoldEntry? Of(string id) => Folds.FirstOrDefault(fold => string.Equals(fold.Id, id, StringComparison.Ordinal));
+    private KeptIndex<FlowFoldEntry, (FoundFor For, string Key)> _folds;
+    private KeptIndex<FlowCommitEntry, (string? State, string? Of)> _commits;
+    private KeptIndex<FlowOwnMove, (string Path, string? Agent)> _moves;
+
+    /// <summary>The folds by whose work each may hold: the carrier of the work item its step stands in, and the agent.</summary>
+    private KeptIndex<FlowFoldEntry, (string? Carrier, string? Agent)> _foldsOfWork;
+
+    /// <summary>The moves by whose work each may hold, as the folds are.</summary>
+    private KeptIndex<FlowOwnMove, (string? Carrier, string? Agent)> _movesOfWork;
+
+    private EntryIndex<FlowFoldEntry, (FoundFor For, string Key)> FoldsFound => _folds.Of(Folds, KeysOf);
+
+    private EntryIndex<FlowCommitEntry, (string? State, string? Of)> CommitsFound => _commits.Of(Commits, KeysOf);
+
+    private EntryIndex<FlowOwnMove, (string Path, string? Agent)> MovesFound => _moves.Of(Moves, KeysOf);
+
+    private static IEnumerable<(FoundFor, string)> KeysOf(FlowFoldEntry fold)
+        =>
+        [
+            (FoundFor.Agent, fold.Agent),
+            (FoundFor.Step, fold.Instance),
+            .. fold.Settled && fold.Graphed != true ? [(FoundFor.Ungraphed, string.Empty)] : Array.Empty<(FoundFor, string)>(),
+            .. fold.Settled ? fold.Paths.Select(path => (FoundFor.Settled, path.Path)) : [],
+            .. fold.Paths.Where(path => path.Uncommitted).Select(path => (path.Owed ? FoundFor.Owed : FoundFor.Ignored, path.Path)),
+            .. fold.Paths.Where(fold.MayHaveChanged).Select(path => (FoundFor.Changed, path.Path)),
+        ];
+
+    /// <summary>A commit is found by its state, by that of its step's alone, and by each fold it took, whatever its state.</summary>
+    private static IEnumerable<(string?, string?)> KeysOf(FlowCommitEntry commit) => [(commit.State, null), (commit.State, commit.Instance), .. commit.Folds.Select(fold => ((string?)null, (string?)fold))];
+
+    /// <summary>What an entry of the ledger is found by for whose work it may hold: the carrier of the work item the step that made it stands in, where one did, and its agent.</summary>
+    private static IEnumerable<(string?, string?)> WorkOf(FlowInstanceTree ids, string? instance, string agent)
+        => instance is null ? [(null, agent)] : [(FlowItems.CarrierOf(ids, instance), null), (null, agent)];
+
+    /// <summary>The keys <see cref="WorkOf(FlowInstanceTree, string?, string)"/> gives the entries of any of <paramref name="carriers"/> or <paramref name="agents"/>.</summary>
+    private static IEnumerable<(string?, string?)> WorkOf(IEnumerable<string> carriers, IEnumerable<string> agents)
+        => carriers.Select(carrier => ((string?)carrier, (string?)null)).Concat(agents.Select(agent => ((string?)null, (string?)agent)));
+
+    /// <summary>A move after a fold is found by each path it names, with the agent a step of the run made it of; with none where a command run by hand did.</summary>
+    private static IEnumerable<(string, string?)> KeysOf(FlowOwnMove move)
+        => move.After is null ? [] : move.Paths.Select(path => (path, move.Instance is null ? null : move.Agent));
+
+    /// <summary>Every fold of <paramref name="agent"/>, in the order intended.</summary>
+    /// <param name="agent">The agent.</param>
+    internal IReadOnlyList<FlowFoldEntry> FoldsOfAgent(string agent) => FoldsFound.Of([(FoundFor.Agent, agent)]);
+
+    /// <summary>Every fold of <paramref name="agent"/>, the newest first.</summary>
+    /// <param name="agent">The agent.</param>
+    internal IEnumerable<FlowFoldEntry> NewestFoldsOfAgent(string agent) => FoldsFound.NewestFirst((FoundFor.Agent, agent));
+
+    /// <summary>Every fold the steps of the instances <paramref name="steps"/> made, in the order intended.</summary>
+    /// <param name="steps">The instances.</param>
+    internal IReadOnlyList<FlowFoldEntry> FoldsOfSteps(params IEnumerable<string> steps) => FoldsFound.Of(steps.Select(step => (FoundFor.Step, step)));
+
+    /// <summary>
+    /// Every fold that may hold work of the work items <paramref name="carriers"/> carry, in the order intended: each a step
+    /// made that stands in one of them, and each of one of <paramref name="agents"/>. However many others the run folded,
+    /// none of them is looked at.
+    /// </summary>
+    /// <param name="ids">The run's instances, which say whose item a step stands in.</param>
+    /// <param name="carriers">Each instance that carries one of those items (<see cref="FlowItems.CarriersOf"/>).</param>
+    /// <param name="agents">Each agent their steps worked in (<see cref="FlowItems.AgentsOf"/>).</param>
+    internal IReadOnlyList<FlowFoldEntry> FoldsOfWork(FlowInstanceTree ids, IEnumerable<string> carriers, IEnumerable<string> agents)
+        => _foldsOfWork.Of(Folds, fold => WorkOf(ids, fold.Instance, fold.Agent), ids).Of(WorkOf(carriers, agents));
+
+    /// <summary>Every move that may hold work of the work items <paramref name="carriers"/> carry, in the order written, as <see cref="FoldsOfWork"/> finds the folds.</summary>
+    /// <param name="ids">The run's instances, which say whose item a step stands in.</param>
+    /// <param name="carriers">Each instance that carries one of those items.</param>
+    /// <param name="agents">Each agent their steps worked in.</param>
+    internal IReadOnlyList<FlowOwnMove> MovesOfWork(FlowInstanceTree ids, IEnumerable<string> carriers, IEnumerable<string> agents)
+        => _movesOfWork.Of(Moves, move => WorkOf(ids, move.Instance, move.Agent), ids).Of(WorkOf(carriers, agents));
+
+    /// <summary>Every commit that took any of <paramref name="folds"/>, in the order staged, whatever became of it.</summary>
+    /// <param name="folds">The folds' ids.</param>
+    internal IReadOnlyList<FlowCommitEntry> CommitsThatTook(IEnumerable<string> folds) => CommitsFound.Of(folds.Select(fold => ((string?)null, (string?)fold)));
+
+    /// <summary>Every settled fold the run's graph has not taken yet, in the order intended.</summary>
+    internal IReadOnlyList<FlowFoldEntry> UngraphedFolds => FoldsFound.Of([(FoundFor.Ungraphed, string.Empty)]);
+
+    /// <summary>
+    /// Every fold that says otherwise of a path than git answers now, in the order intended: each that a commit owes one of
+    /// <paramref name="ignored"/>, and each that says one of <paramref name="others"/>, which no commit took, is ignored.
+    /// </summary>
+    /// <param name="ignored">The paths git ignores.</param>
+    /// <param name="others">The paths it does not.</param>
+    internal IReadOnlyList<FlowFoldEntry> FoldsMarkedOtherwise(IEnumerable<string> ignored, IEnumerable<string> others)
+        => FoldsFound.Of([.. ignored.Select(path => (FoundFor.Owed, path)), .. others.Select(path => (FoundFor.Ignored, path))]);
+
+    /// <summary>
+    /// What tells what a commit owes at each of <paramref name="paths"/>, in the order intended: every fold it owes one of,
+    /// and the newest settled fold that names each.
+    /// </summary>
+    /// <param name="paths">The paths.</param>
+    internal IReadOnlyList<FlowFoldEntry> FoldsThatOwe(IReadOnlyCollection<string> paths)
+        => FoldsFound.Of(paths.Select(path => (FoundFor.Owed, path)), newestOf: paths.Select(path => (FoundFor.Settled, path)));
+
+    /// <summary>The newest fold that may have changed <paramref name="path"/> in the main tree (<see cref="FlowFoldEntry.MayHaveChanged"/>); null where none may.</summary>
+    /// <param name="path">The path.</param>
+    internal FlowFoldEntry? NewestFoldThatChanged(string path) => FoldsFound.NewestFirst((FoundFor.Changed, path)).FirstOrDefault();
+
+    /// <summary>
+    /// The newest fold a move of <paramref name="path"/> comes after, that a command run by hand made, or a step of
+    /// <paramref name="agent"/>: null where there is none. Folds are only added, so the newest move of them comes after the
+    /// newest fold any of them does.
+    /// </summary>
+    /// <param name="path">The path.</param>
+    /// <param name="agent">The agent.</param>
+    internal string? NewestFoldMovedAfter(string path, string agent)
+        => new[] { null, agent }
+            .Select(by => MovesFound.NewestFirst((path, by)).FirstOrDefault()?.After)
+            .OfType<string>()
+            .MaxBy(id => OrchestrationRules.PlaceOf(id, FlowFoldEntry.IdPrefix));
+
+    /// <summary>The staged sets the commit step <paramref name="instance"/> made that nothing settled yet, in the order staged.</summary>
+    /// <param name="instance">The step's instance.</param>
+    internal IReadOnlyList<FlowCommitEntry> StagedBy(string instance) => CommitsFound.Of([(FlowCommitEntry.Staged, instance)]);
+
+    /// <summary>Every commit made, or only those of the commit step <paramref name="instance"/>, the newest first.</summary>
+    /// <param name="instance">The step's instance; null for every one of the run's.</param>
+    internal IEnumerable<FlowCommitEntry> NewestCommits(string? instance = null) => CommitsFound.NewestFirst((FlowCommitEntry.Committed, instance));
+
+    /// <summary>The fold named, or null where the ledger holds none.</summary>
+    /// <param name="id">The fold's id.</param>
+    public FlowFoldEntry? Of(string id) => FoldsById.Of(Folds, id);
+
+    /// <summary>The commit named, or null where the ledger holds none.</summary>
+    /// <param name="id">The commit's id.</param>
+    public FlowCommitEntry? CommitOf(string id) => CommitsById.Of(Commits, id);
+
+    /// <summary>The schema the log of a ledger's changes says.</summary>
+    static int ILoggedRecord<FlowFoldLedgerFile, FlowFoldChange>.LogSchema => WholeSchema + 1;
+
+    private const int WholeSchema = 1;
+
+    /// <summary>The ledger of a run before any fold of it.</summary>
+    /// <param name="run">The run's name.</param>
+    public static FlowFoldLedgerFile Begun(string run) => new(WholeSchema, run, []);
+
+    /// <summary>The ledger with <paramref name="line"/> taken in: each entry it names over the one of its id, or after the last.</summary>
+    /// <param name="line">The change, which may follow what the ledger holds (<see cref="FlowFoldChange.Problem"/>).</param>
+    public FlowFoldLedgerFile With(FlowFoldChange line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        IReadOnlyList<FlowFoldEntry> putFolds = line.Folds ?? [];
+        IReadOnlyList<FlowCommitEntry> putCommits = line.Commits ?? [];
+        IReadOnlyList<FlowOwnMove> putMoves = line.Moves ?? [];
+        var folds = FoldsById.With(Folds, putFolds);
+        var commits = CommitsById.With(Commits, putCommits);
+        var moves = MovesById.With(Moves, putMoves);
+
+        return this with
+        {
+            Folds = folds,
+            Commits = commits,
+            Moves = moves,
+            _folds = _folds.With(Folds, folds, FoldsById.PlacesOf(putFolds)),
+            _commits = _commits.With(Commits, commits, CommitsById.PlacesOf(putCommits)),
+            _moves = _moves.With(Moves, moves, MovesById.PlacesOf(putMoves)),
+            _foldsOfWork = _foldsOfWork.With(Folds, folds, FoldsById.PlacesOf(putFolds)),
+            _movesOfWork = _movesOfWork.With(Moves, moves, MovesById.PlacesOf(putMoves)),
+        };
+    }
+
+    /// <summary>Every entry of the ledger as one change; null where it holds none.</summary>
+    public FlowFoldChange? Whole()
+        => Folds.Count + Commits.Count + Moves.Count == 0 ? null
+            : new(Held(Folds), Held(Commits), Held(Moves));
+
+    private static IReadOnlyList<T>? Held<T>(IReadOnlyList<T> entries) => entries.Count == 0 ? null : entries;
+}
+
+/// <summary>
+/// One change of the run's ledger of its folds, as a line of <c>folds.jsonl</c> holds it: each fold, commit and move it
+/// makes or changes, whole, by its id - so what belongs together is there together or not at all, a commit made and each
+/// path of each fold it took among it.
+/// </summary>
+/// <param name="Folds">The folds made or changed; null where none was.</param>
+/// <param name="Commits">The commits made or changed; null where none was.</param>
+/// <param name="Moves">The moves made; null where none was.</param>
+public sealed record FlowFoldChange(
+    IReadOnlyList<FlowFoldEntry>? Folds = null,
+    IReadOnlyList<FlowCommitEntry>? Commits = null,
+    IReadOnlyList<FlowOwnMove>? Moves = null) : ILoggedLine<FlowFoldLedgerFile>
+{
+    /// <summary>
+    /// Why this change may not follow what <paramref name="file"/> holds, said of the ledger as its subject; null where it
+    /// may: each entry right by itself and numbered where it stands, and each one it names there once the change is made.
+    /// What an entry it changes said for good it says still - whose fold it is, that its write began, the commit made - for
+    /// entries before it were held to that.
+    /// </summary>
+    /// <param name="file">The ledger as the changes before this one left it.</param>
+    public string? Problem(FlowFoldLedgerFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+
+        IReadOnlyList<FlowFoldEntry> folds = Folds ?? [];
+        IReadOnlyList<FlowCommitEntry> commits = Commits ?? [];
+        IReadOnlyList<FlowOwnMove> moves = Moves ?? [];
+
+        var entry = folds.Count + commits.Count + moves.Count == 0 ? "it makes and changes nothing"
+            : folds.FirstOrDefault(fold => fold.Problem() is not null) is { } wrong ? $"its fold '{wrong.Id}': {wrong.Problem()}"
+            : FlowFoldLedgerFile.FoldsById.OutOfOrder(file.Folds, folds) is { } misnumbered ? $"its fold '{misnumbered.Id}' is out of order: ids are f<n>, in the order intended"
+            : commits.FirstOrDefault(commit => commit.Problem() is not null) is { } faulty ? $"its commit '{faulty.Id}': {faulty.Problem()}"
+            : FlowFoldLedgerFile.CommitsById.OutOfOrder(file.Commits, commits) is { } outOfOrder ? $"its commit '{outOfOrder.Id}' is out of order: ids are c<n>, in the order staged"
+            : moves.FirstOrDefault(move => move.Problem() is not null) is { } unsound ? $"its move '{unsound.Id}': {unsound.Problem()}"
+            : FlowFoldLedgerFile.MovesById.OutOfOrder(file.Moves, moves) is { } astray ? $"its move '{astray.Id}' is out of order: ids are m<n>, in the order written"
+            : null;
+
+        if (entry is not null)
+        {
+            return entry;
+        }
+
+        var after = file.With(this);
+
+        foreach (var commit in commits)
+        {
+            if (file.CommitOf(commit.Id)?.State == FlowCommitEntry.Committed)
+            {
+                return $"its commit '{commit.Id}' was made, and nothing changes it after";
+            }
+
+            if (commit.Folds.FirstOrDefault(fold => after.Of(fold) is null) is { } unknown)
+            {
+                return $"its commit '{commit.Id}' names the fold '{unknown}', which it holds none of";
+            }
+        }
+
+        foreach (var fold in folds)
+        {
+            if (file.Of(fold.Id) is { } was && (was.Agent != fold.Agent || (was.Began == true && fold.Began != true)))
+            {
+                return $"its fold '{fold.Id}' says no more whose it is, or that its write began";
+            }
+
+            if (fold.Paths.FirstOrDefault(path => path.Committed is { } id && after.CommitOf(id)?.State != FlowCommitEntry.Committed) is { } untaken)
+            {
+                return $"its fold '{fold.Id}' says '{untaken.Path}' was committed by '{untaken.Committed}', which it holds as no commit made";
+            }
+
+            if (fold.Again?.FirstOrDefault(told => !FlowFoldEntry.IsBefore(told.Fold, fold.Id) || after.Of(told.Fold) is not { Began: true } first || first.Agent != fold.Agent) is { } again)
+            {
+                return $"its fold '{fold.Id}' told '{again.Path}' again of '{again.Fold}', which is no fold of its agent's before it whose write began";
+            }
+        }
+
+        return moves.FirstOrDefault(move => move.After is { } before && after.Of(before) is null) is { } nowhere
+            ? $"a move of it comes after the fold '{nowhere.After}', which it holds none of"
+            : null;
+    }
 }
 
 /// <summary>
@@ -106,7 +354,7 @@ public sealed record FlowCommitEntry(
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset StagedAt,
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? SettledAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Sha = null,
-    FlowCommitStray? Strayed = null)
+    FlowCommitStray? Strayed = null) : IRecordEntry
 {
     /// <summary>The state an entry is written in before its first <c>git add</c>.</summary>
     public const string Staged = "staged";
@@ -120,18 +368,21 @@ public sealed record FlowCommitEntry(
     /// <summary>The states an entry stands in.</summary>
     public static readonly IReadOnlyList<string> States = [Staged, Committed, Unstaged];
 
+    /// <summary>What a commit's id begins with, before its place.</summary>
+    internal const string IdPrefix = "c";
+
     /// <summary>The id the <paramref name="n"/>-th commit of a run takes.</summary>
     /// <param name="n">Its place, from 1.</param>
-    public static string IdOf(int n) => OrchestrationRules.Numbered('c', n);
+    public static string IdOf(int n) => OrchestrationRules.Numbered(IdPrefix, n);
 
     /// <summary>Whether <paramref name="id"/> is a commit's id, <c>c&lt;n&gt;</c> from 1.</summary>
     /// <param name="id">The id, as a ledger writes it.</param>
-    public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, 'c');
+    public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, IdPrefix);
 
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => !IsId(Id) ? $"'{Id}' is not a commit's id"
-            : !FlowInstanceId.IsWellFormed(Instance) ? $"'{Instance}' is not an instance id"
+            : !FlowInstanceId.IsId(Instance) ? $"'{Instance}' is not an instance id"
             : Attempt < 1 ? $"its attempt is {Attempt.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
             : !States.Contains(State, StringComparer.Ordinal) ? $"'{State}' is not a state a commit stands in"
             : (OrchestrationRules.CommitProblem(Head, "head") ?? OrchestrationRules.CommitProblem(Sha, "commit")) is { } commit ? commit
@@ -248,7 +499,7 @@ public sealed record FlowFoldEntry(
     bool? RecordsWrite = null,
     bool? Told = null,
     bool? Began = null,
-    IReadOnlyList<FlowToldAgain>? Again = null)
+    IReadOnlyList<FlowToldAgain>? Again = null) : IRecordEntry
 {
     /// <summary>The state an entry is written in before its verb is called.</summary>
     public const string Intended = "intended";
@@ -290,21 +541,40 @@ public sealed record FlowFoldEntry(
     [JsonIgnore]
     public bool WrittenUnrecorded => State == Writing || (State == Intended && RecordsWrite != true);
 
+    /// <summary>
+    /// Whether this fold may have changed <paramref name="path"/>, one of its own, in the main tree: it did, or only the
+    /// tree tells whether it did, before it is settled or after.
+    /// </summary>
+    /// <param name="path">The path, as this fold names it.</param>
+    internal bool MayHaveChanged(FlowFoldPath path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return Unsettled ? WrittenUnrecorded : ReadFromTree == true || path.Changed == true;
+    }
+
     /// <summary>The step types that fold through the ledger.</summary>
     public static readonly IReadOnlyList<string> Types = ["fold", "delete-agent"];
 
+    /// <summary>What a fold's id begins with, before its place.</summary>
+    internal const string IdPrefix = "f";
+
     /// <summary>The id the <paramref name="n"/>-th fold of a run takes.</summary>
     /// <param name="n">Its place, from 1.</param>
-    public static string IdOf(int n) => OrchestrationRules.Numbered('f', n);
+    public static string IdOf(int n) => OrchestrationRules.Numbered(IdPrefix, n);
 
     /// <summary>Whether <paramref name="id"/> is a fold's id, <c>f&lt;n&gt;</c> from 1.</summary>
     /// <param name="id">The id, as a ledger writes it.</param>
-    public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, 'f');
+    public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, IdPrefix);
+
+    /// <summary>Whether the fold <paramref name="one"/> was intended before the fold <paramref name="other"/>.</summary>
+    /// <param name="one">The one's id.</param>
+    /// <param name="other">The other's id.</param>
+    internal static bool IsBefore(string one, string other) => OrchestrationRules.PlaceOf(one, IdPrefix) < OrchestrationRules.PlaceOf(other, IdPrefix);
 
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => !IsId(Id) ? $"'{Id}' is not a fold's id"
-            : !FlowInstanceId.IsWellFormed(Instance) ? $"'{Instance}' is not an instance id"
+            : !FlowInstanceId.IsId(Instance) ? $"'{Instance}' is not an instance id"
             : Attempt < 1 ? $"its attempt is {Attempt.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
             : !Types.Contains(Type, StringComparer.Ordinal) ? $"'{Type}' is not a step that folds"
             : OrchestrationRules.NameProblem(Agent) is { } name ? $"its agent: {name}"
@@ -452,7 +722,7 @@ public sealed record FlowFoldRecord(
 
     /// <summary>What is wrong with this record; null when nothing is.</summary>
     public string? Problem()
-        => !FlowInstanceId.IsWellFormed(Instance) ? $"'{Instance}' is not an instance id"
+        => !FlowInstanceId.IsId(Instance) ? $"'{Instance}' is not an instance id"
             : Attempt < 1 ? $"its attempt is {Attempt.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
             : OrchestrationRules.NameProblem(Agent) is { } name ? $"its agent: {name}"
             : !Types.Contains(Type, StringComparer.Ordinal) ? $"'{Type}' is not a step of the fold family"
@@ -548,7 +818,8 @@ public sealed record FlowFoldGrant(string Kind, IReadOnlyList<string> Named, str
 /// <param name="Error">Why it ended as it did, where the code alone cannot say.</param>
 /// <param name="Cause">
 /// What its code alone cannot say of a failed turn, one of <see cref="OutcomeCause"/>'s names exactly: <c>LockHeld</c> for a
-/// refusal whose only obstacle was a lock another run held; null for every other ending.
+/// refusal whose only obstacle was a lock another run held, <c>FilesHeld</c> for one whose only obstacle was files another
+/// program held open; null for every other ending.
 /// </param>
 /// <param name="EndedByQuestion">The kind of the question whose <c>fail</c> answer ended its turn, where one did.</param>
 public sealed record FlowTargetRecord(string Agent, string State, int Attempts, int? Exit = null, string? Error = null, string? Cause = null, string? EndedByQuestion = null)

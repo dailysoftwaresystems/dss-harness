@@ -85,25 +85,6 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.GoogleTest];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Read as an entry's own filter is (<see cref="NamedByFilter"/>): given alone after <c>--gtest_filter=</c>, a name chooses
-    /// what GoogleTest's filter of it does, its wildcards among it (<see cref="Choice"/>). Not read where it holds a <c>:</c>
-    /// or a <c>-</c>: the names given together are one filter with <c>:</c> between them, in which either parts it otherwise
-    /// than it alone.
-    /// </remarks>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name)
-    {
-        ArgumentNullException.ThrowIfNull(name);
-
-        return name.AsSpan().IndexOfAny(':', '-') >= 0
-            ? NamedChoice.Unread($"'{name}' holds a ':' or a '-', which part the names given together otherwise than it alone, so what it chooses is not read here")
-            : NamedByFilter.Of(this, tests, listing, name);
-    }
-
-    /// <inheritdoc/>
     /// <remarks>
     /// A test of one suite, both named whole: the unit <c>Suite.Test</c>; and of a test a runner makes cases of - typed or
     /// parameterized - every unit its listing prints for it, <c>[prefix/]Suite[/n].Test[/n or name]</c>: the name split at
@@ -164,10 +145,6 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
-
-    /// <inheritdoc/>
-    /// <remarks>None: GoogleTest's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
-    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -255,10 +232,10 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
         {
             var file = Path.Combine(tests.Results, AskedName);
 
-            tests.Files.WriteAllTextAtomic(file, $"{Filter}=-*\n");
+            tests.Files.WriteAllTextAtomic(file, $"{Filter}=-*\n", cancellationToken);
 
             return (await AskedAsync($"{FlagFile}={file}").ConfigureAwait(false)).ExitCode == 0
-                && tests.Files.FileExists(list)
+                && tests.Files.IsFileOrUnlooked(list)
                 && Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), out var problem).Count == 0
                 && problem is null;
         }
@@ -280,7 +257,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
             }
 
             string? problem;
-            var written = tests.Files.FileExists(list);
+            var written = tests.Files.IsFileOrUnlooked(list);
             var found = written
                 ? Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), out problem)
                 : Printed(answer.Output, out problem);
@@ -318,7 +295,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
         var run = next();
 
-        tests.Files.WriteAllTextAtomic(run.Given, $"{Filter}={string.Join(':', units.Select(unit => unit.Name))}\n");
+        tests.Files.WriteAllTextAtomic(run.Given, $"{Filter}={string.Join(':', units.Select(unit => unit.Name))}\n", CancellationToken.None);
 
         return [Reported(tests, run, $"{FlagFile}={run.Given}")];
     }
@@ -371,7 +348,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
                 ?? tests.Variable("TESTBRIDGE_TEST_ONLY")
                 ?? "*";
 
-            if (tests.Platform == PlatformNames.Windows && filter.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F))
+            if (PlatformNames.Same(tests.Platform, PlatformNames.Windows) && filter.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F))
             {
                 return null;
             }
@@ -589,7 +566,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
         var printed = new List<string>();
         string? suite = null;
 
-        foreach (var line in output.Split('\n').Select(line => line.TrimEnd('\r')))
+        foreach (var line in Processes.LineSplitter.LinesOf(output))
         {
             if (suite is not null && TestLine.Match(line) is { Success: true } test)
             {
@@ -644,7 +621,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
         string? suite = null;
         problem = null;
 
-        foreach (var line in output.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0))
+        foreach (var line in Processes.LineSplitter.LinesOf(output).Where(line => line.Length > 0))
         {
             if (TestLine.Match(line) is { Success: true } test)
             {

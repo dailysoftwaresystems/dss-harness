@@ -116,6 +116,8 @@ public sealed class CypressShards : ITestShardStrategy
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set("--config --config-file --browser --spec --reporter --reporter-options --tag --key --ci-build-id --group --env --port --host --project"),
         Flags = RunnerOptions.Set("--headed --no-exit --dev --headless --record --parallel --quiet --e2e --component"),
         Lists = RunnerOptions.Set("--env"),
@@ -145,12 +147,6 @@ public sealed class CypressShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Cypress];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Cypress reads a name as a glob of spec files, which is not read here");
-
-    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -158,10 +154,6 @@ public sealed class CypressShards : ITestShardStrategy
         // Known by how it is started, whatever its command: one that is not `run` is refused by Problem, naming why.
         return StartOf(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Cypress's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsNode(program, Program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -226,10 +218,12 @@ public sealed class CypressShards : ITestShardStrategy
                 var words = Options.Read(start.Own);
 
                 // Its targets begin with its command, `run`, and come before its options as the command gives them; the
-                // spec is given by its option, written so Cypress finds that file alone (Glob.Spec).
+                // spec is given by its option, written so Cypress finds that file alone (Glob.Spec), and from ./ where it
+                // begins with '-': its server reads the word after --spec as an option of its own then (minimist), and
+                // resolves ./ to the same file.
                 return run with
                 {
-                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, Glob.Spec(unit.Given!), "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
+                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, Glob.Spec(RunnerOptions.FromHere(unit.Given!)), "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
                     Report = ShardReports.At(tests, report, tests.Start),
                     Source = unit.Given,
                 };
@@ -242,6 +236,10 @@ public sealed class CypressShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <summary>How <paramref name="command"/> starts Cypress, read in <paramref name="tree"/>; null where it does not.</summary>
     /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
@@ -257,7 +255,7 @@ public sealed class CypressShards : ITestShardStrategy
     /// <param name="tests">The leg's tests.</param>
     private static (Glob.Specs? Specs, string? Unread) PatternsOf(SplitTests tests)
     {
-        var found = Codebase.CodeTestFrameworks.CypressConfigurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
+        var found = Codebase.CodeTestFrameworks.CypressConfigurations.Where(name => tests.Files.IsFileOrUnlooked(Path.Combine(tests.Start, name))).ToList();
 
         if (found.Count != 1)
         {
@@ -311,7 +309,7 @@ public sealed class CypressShards : ITestShardStrategy
         foreach (var (name, value) in tests.Variables())
         {
             if (value is not { Length: > 0 } || (first is not null && string.CompareOrdinal(name, first) >= 0)
-                || !name.StartsWith(PrefixLetters, StringComparison.OrdinalIgnoreCase))
+                || !name.StartsWith(PrefixLetters, EnvironmentVariables.ConfiguredComparison))
             {
                 continue;
             }
@@ -320,7 +318,7 @@ public sealed class CypressShards : ITestShardStrategy
             {
                 (first, why) = (name, $"its environment sets '{name}', a name beyond ASCII that begins as those Cypress reads as options of its configuration do, and is not read here as Cypress reads one, so whether it sets the pattern its spec files are found by is not known: unset it for the leg, or {SplitIt}");
             }
-            else if (name.StartsWith(EnvironmentPrefix, StringComparison.OrdinalIgnoreCase) && OptionOf(name[EnvironmentPrefix.Length..]) is { } option)
+            else if (name.StartsWith(EnvironmentPrefix, EnvironmentVariables.ConfiguredComparison) && OptionOf(name[EnvironmentPrefix.Length..]) is { } option)
             {
                 (first, why) = (name, $"its environment sets '{name}', which Cypress reads as its {option} over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}");
             }
@@ -1173,8 +1171,6 @@ public sealed class CypressShards : ITestShardStrategy
         /// <summary>What a spec file's path holds that <see cref="Spec"/> gives Cypress in a class of its own.</summary>
         private const string Classed = "*?[{()|+\"'`,\\";
 
-        /// <summary>What a name on this machine cannot hold: nothing is ever at a name that holds one (<see cref="Followed"/>).</summary>
-        private static readonly System.Buffers.SearchValues<char> Unheld = System.Buffers.SearchValues.Create(Path.GetInvalidFileNameChars());
 
         /// <summary>
         /// What <c>--spec</c> gives Cypress the spec file at <paramref name="path"/> - from where the tests start, with
@@ -1246,7 +1242,7 @@ public sealed class CypressShards : ITestShardStrategy
         /// <param name="leftOut">The patterns that leave some of them out.</param>
         public static (Specs? Specs, string? Unread) Read(SplitTests tests, string file, IReadOnlyList<string> patterns, IReadOnlyList<string> leftOut)
         {
-            var windows = tests.Platform == PlatformNames.Windows;
+            var windows = PlatformNames.Same(tests.Platform, PlatformNames.Windows);
             var separator = windows ? '\\' : '/';
             var start = tests.Start.TrimEnd(separator) + separator;
             var walked = new List<Walk>();
@@ -1256,7 +1252,7 @@ public sealed class CypressShards : ITestShardStrategy
             foreach (var written in patterns)
             {
                 var pattern = written.StartsWith(start, StringComparison.Ordinal) ? written[start.Length..] : written;
-                var (alternatives, why) = Alternatives(tests, file, written, windows ? pattern.Replace('\\', '/') : pattern, windows);
+                var (alternatives, why) = Alternatives(tests, file, written, SpeltPath.ForwardOn(pattern, windows), windows);
 
                 if (alternatives is null)
                 {
@@ -1370,7 +1366,7 @@ public sealed class CypressShards : ITestShardStrategy
         {
             var patterns = walk.Patterns.Select(pattern => LinearRegex.Compile(Expression(pattern, dot: false))).ToList();
             var deep = walk.Patterns.Select(DeepPattern.Of).ToList();
-            var windows = tests.Platform == PlatformNames.Windows;
+            var windows = PlatformNames.Same(tests.Platform, PlatformNames.Windows);
             var pending = new Stack<(string Directory, string Path, List<string> Above)>();
 
             pending.Push((Path.Combine(tests.Start, walk.Root), walk.Root, []));
@@ -1390,7 +1386,7 @@ public sealed class CypressShards : ITestShardStrategy
                     files = [.. tests.Files.EnumerateFiles(at.Directory, recursive: false, hidden.Add)];
                     directories = [.. tests.Files.EnumerateDirectories(at.Directory)];
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     return $"its search cannot read the directory {(at.Path.Length == 0 ? "where the tests start" : $"'{at.Path}'")}, and fails there";
                 }
@@ -1429,7 +1425,7 @@ public sealed class CypressShards : ITestShardStrategy
                     {
                         met = Met(tests, path, file, passable: !lists);
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
                         return Unseen(path);
                     }
@@ -1465,7 +1461,7 @@ public sealed class CypressShards : ITestShardStrategy
                         met = Met(tests, path, directory, passable: false);
                         above = met.Target is null || !enters ? at.Above : [.. at.Above, Resolved(tests, at.Directory)];
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
                         return Unseen(path);
                     }
@@ -1493,8 +1489,8 @@ public sealed class CypressShards : ITestShardStrategy
         }
 
         /// <summary>
-        /// Why a search is not read where what is at <paramref name="path"/> cannot be looked at here, or is a link it looks
-        /// for, through or past that cannot be followed here but for leading round to itself, to end a sentence: what the
+        /// Why a search is not read where what is at <paramref name="path"/>, or where a link it looks for, through or past
+        /// leads, cannot be looked at here, to end a sentence: what the
         /// system answers Cypress's own search there is not told by what this machine answers here.
         /// </summary>
         private static string Unseen(string path)
@@ -1523,12 +1519,15 @@ public sealed class CypressShards : ITestShardStrategy
         /// which fast-glob neither walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default,
         /// @nodelib/fs.scandir keeps a link whose stat fails, whatever the failure, as the link it is, no file and no
         /// directory (<c>src/providers/async.ts</c>, read), and fast-glob's <c>onlyFiles</c>, its default, lists files alone.
-        /// That stat fails where the link leads round to itself (Windows' Node and Linux's, asked), nowhere, below a file or
-        /// past what may be looked at, as a look here fails. A link this machine's walk cannot follow - one whose bytes of
-        /// where it leads are no UTF-8, which Linux follows as they are (<see cref="LinkPaths.Resolve(string)"/>) - is raised,
-        /// never read as one whose stat fails: the leg's system may follow it where this cannot, and what it finds there
-        /// cannot be told (<see cref="Unseen"/>). So is an entry the directory read gave that cannot be looked at here by its
-        /// own name: one the system takes for another where it is asked for (<see cref="SpeltPath.TakesForAnother(string)"/>)
+        /// That stat fails where the link leads round to itself (Windows' Node and Linux's, asked), nowhere, below a file or,
+        /// outside Windows, past a directory this process may not search, where the walk of links is denied as the stat is.
+        /// On a Windows leg a walk denied on the way is raised, never read as a failed stat: Windows passes a directory no
+        /// handle here holds where the account may bypass traverse checking, so what the stat finds past it cannot be told
+        /// (<see cref="UntoldPathException"/>). A link this machine's walk cannot follow - one whose bytes of
+        /// where it leads are no UTF-8, which Linux follows as they are (<see cref="LinkPaths.Resolve(string)"/>) - is raised
+        /// so too, never read as one whose stat fails: the leg's system may follow it where this cannot, and what it finds
+        /// there cannot be told. Refused by its name (<see cref="Unseen"/>) is an entry the directory read gave that cannot be
+        /// looked at here by its own name: one the system takes for another where it is asked for (<see cref="SpeltPath.TakesForAnother(string)"/>)
         /// - on Windows one that ends in a dot or a space, or a device's name, before Windows 11 with any extension, which a
         /// look here takes for another entry, and Node's look, by the whole name, does not - asked of nothing; one this
         /// machine hides (<see cref="Unhidden"/>); and
@@ -1551,9 +1550,12 @@ public sealed class CypressShards : ITestShardStrategy
         /// link followed on the way to it is of another kind than what it leads to (<see cref="Crossed"/>).
         /// </returns>
         /// <exception cref="IOException">
-        /// The system takes its name for another; it is hidden here; nothing is there to look at, but where
-        /// <paramref name="passable"/>; what is there cannot be asked; or it is a link that cannot be followed here, but for
-        /// leading round to itself.
+        /// The system takes its name for another; it is hidden here, or whether it is cannot be told; nothing is there to look at, but where
+        /// <paramref name="passable"/>; or what is there cannot be asked.
+        /// </exception>
+        /// <exception cref="UntoldPathException">
+        /// Where it leads cannot be told past a place the walk of links could not see past - the link itself, where it cannot be
+        /// followed here, among them - but for one it was denied outside Windows: let through as itself, to end the command naming the place.
         /// </exception>
         /// <exception cref="UnauthorizedAccessException">This process may not look at it.</exception>
         private static (PathKind Kind, string? Target, string? Crossed) Met(SplitTests tests, string path, string entry, bool passable)
@@ -1587,6 +1589,12 @@ public sealed class CypressShards : ITestShardStrategy
                 // Round to itself: its stat fails, and fast-glob keeps it as the link it is.
                 return (PathKind.None, null, null);
             }
+            catch (UntoldPathException untold) when (untold.Denied && !PlatformNames.Same(tests.Platform, PlatformNames.Windows))
+            {
+                // Past what this process may not look at: the walk is denied where the system's stat is, and fast-glob keeps
+                // the link as the link it is.
+                return (PathKind.None, null, null);
+            }
 
             return (Led(tests, target), target, Crossed(tests, path, followed));
         }
@@ -1597,16 +1605,21 @@ public sealed class CypressShards : ITestShardStrategy
         /// The one reading of where a followed link leads, for what is met (<see cref="Met"/>) and for each link on the way to
         /// it (<see cref="Crossed"/>).
         /// </summary>
-        /// <exception cref="IOException">It is hidden here.</exception>
+        /// <exception cref="IOException">It is hidden here, or whether it is cannot be told.</exception>
+        /// <exception cref="UntoldPathException">Whether it is hidden here cannot be told past a place the walk of links could not see past: let through as itself.</exception>
+        /// <exception cref="UnauthorizedAccessException">Whether it is hidden here cannot be told: this process may not ask the name a directory keeps for an entry on the way.</exception>
         private static PathKind Led(SplitTests tests, string end)
             => Unhidden(tests, end, tests.Files.FileExists(end) ? PathKind.File : tests.Files.DirectoryExists(end) ? PathKind.Directory : PathKind.None);
 
         /// <summary>
         /// <paramref name="kind"/>, what is at <paramref name="at"/> was taken for, but raised where that is nothing and this
-        /// machine hides it (<see cref="IFileSystem.IsHidden"/>): the leg's system meets there what cannot be looked at here
-        /// - a denial on macOS and Windows - never nothing, so the leg is refused (<see cref="Unseen"/>), never passed over.
+        /// machine hides it, or whether it does cannot be told (<see cref="IFileSystem.IsHidden"/>): the leg's system meets
+        /// there what cannot be looked at here - a denial on macOS and Windows - never nothing, so the leg is refused
+        /// (<see cref="Unseen"/>), never passed over.
         /// </summary>
-        /// <exception cref="IOException">It is hidden here.</exception>
+        /// <exception cref="IOException">It is hidden here, or whether it is cannot be told.</exception>
+        /// <exception cref="UntoldPathException">Whether it is hidden here cannot be told past a place the walk of links could not see past: let through as itself.</exception>
+        /// <exception cref="UnauthorizedAccessException">Whether it is hidden here cannot be told: this process may not ask the name a directory keeps for an entry on the way.</exception>
         private static PathKind Unhidden(SplitTests tests, string at, PathKind kind)
             => kind == PathKind.None && tests.Files.IsHidden(at) ? throw new IOException("What is there is hidden here, and nothing of it is told.") : kind;
 
@@ -1639,7 +1652,7 @@ public sealed class CypressShards : ITestShardStrategy
         /// </summary>
         private static string? Crossed(SplitTests tests, string path, List<(string Link, string To)> followed)
         {
-            if (tests.Platform != PlatformNames.Windows)
+            if (!PlatformNames.Same(tests.Platform, PlatformNames.Windows))
             {
                 return null;
             }
@@ -1687,8 +1700,8 @@ public sealed class CypressShards : ITestShardStrategy
         {
             var start = Resolved(tests, tests.Start);
 
-            return link.Length > start.Length && Holds(start, link, tests.Platform == PlatformNames.Windows)
-                ? Path.GetRelativePath(start, link).Replace(Path.DirectorySeparatorChar, '/')
+            return link.Length > start.Length && Holds(start, link, PlatformNames.Same(tests.Platform, PlatformNames.Windows))
+                ? PathContainment.Forward(Path.GetRelativePath(start, link))
                 : link;
         }
 
@@ -1703,7 +1716,7 @@ public sealed class CypressShards : ITestShardStrategy
         /// </summary>
         private static (PathKind Kind, string? Fails) Look(SplitTests tests, string path)
         {
-            var windows = tests.Platform == PlatformNames.Windows;
+            var windows = PlatformNames.Same(tests.Platform, PlatformNames.Windows);
 
             for (var slash = path.IndexOf('/'); ; slash = path.IndexOf('/', slash + 1))
             {
@@ -1739,13 +1752,15 @@ public sealed class CypressShards : ITestShardStrategy
         /// one it leads through, is of another kind than what it leads to (<see cref="Crossed"/>). Nothing is there only where
         /// the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) says so: a path this process may not look at is no
         /// path not there, as fast-glob's error filter lets a path not there alone pass, and nor is one this machine hides, or
-        /// one a link there leads to that it hides (<see cref="Unhidden"/>).
+        /// one a link there leads to that it hides (<see cref="Unhidden"/>). A place the walk of links could not see past on the
+        /// way is no look that fails here: it is let through as itself (<see cref="UntoldPathException"/>), to end the command
+        /// naming the place.
         /// </summary>
         private static (PathKind Kind, string? Fails) Followed(SplitTests tests, string path, bool onTheWay, bool windows)
         {
             // A name this machine cannot hold is nowhere here, as Windows answers a look for one (libuv's ENOENT): asked of
             // nothing, as the ask of what is there raises for it.
-            if (path.AsSpan(path.LastIndexOf('/') + 1).IndexOfAny(Unheld) >= 0)
+            if (HeldDirectory.NotOneNameHere(path.AsSpan(path.LastIndexOf('/') + 1)))
             {
                 return (PathKind.None, null);
             }
@@ -1780,7 +1795,7 @@ public sealed class CypressShards : ITestShardStrategy
             {
                 return (PathKind.None, windows && onTheWay ? null : $"the link '{path}' leads round to itself, and its search fails there");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return (PathKind.None, Unseen(path));
             }

@@ -406,11 +406,11 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     {
         var linked = Link(("base.scss", ".base { color: red; }\n%raised { x: y; }\n"), ("child.scss", ".child {\n  @extend .base;\n  @extend %raised;\n}\n"));
 
-        // Neither sheet imports the other: the repository's rule, found by its name alone.
+        // Neither sheet imports the other: the repository's rule, by its name alone, a doubt at the site and no link.
         Assert.Equal(
             [
-                new CodeEdge("css:child.scss#.child", "css:base.scss#.base", CodeEdgeKinds.Inherits, 2, CodeConfidences.Unique),
-                new CodeEdge("css:child.scss#.child", "css:base.scss#%raised", CodeEdgeKinds.Inherits, 3, CodeConfidences.Unique),
+                new CodeEdge("css:child.scss#.child", "css:base.scss#%raised", CodeEdgeKinds.Inherits, 3, CodeConfidences.Doubted),
+                new CodeEdge("css:child.scss#.child", "css:base.scss#.base", CodeEdgeKinds.Inherits, 2, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
     }
@@ -536,7 +536,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             new CodeGraphFile("a.css", "css", extract),
             new CodeGraphFile("spin.css", "css", Read("spin.css", "spin { a: b; }\n")),
             new CodeGraphFile("spin.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("spin.js", "export const spin = 1;\n"))),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [new CodeEdge("css:a.css#.spinner", "css:a.css#@keyframes spin", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact)],
@@ -561,16 +561,16 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         [
             new CodeGraphFile("src/Button.module.css", "css", module),
             new CodeGraphFile("src/app.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("src/app.js", "import styles from './Button.module.css';\nimport { btn, btnPrimary as primary, main } from './Button.module.css';\nexport function f() {\n  return styles.btn + styles.btnPrimary;\n}\nexport function g() {\n  return btn + primary + main;\n}\n"))),
-        ]);
+        ], TreeRoots.Any);
 
         // A named import binds as the default import's member does, by a name the module exports the node by.
         Assert.Equal(
             [
                 new CodeEdge("javascript:src/app.js.f", "css:src/Button.module.css#.btn", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
                 new CodeEdge("javascript:src/app.js.f", "css:src/Button.module.css#.btn-primary", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
+                new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css##main", CodeEdgeKinds.Uses, 7, CodeConfidences.Unique),
                 new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css#.btn", CodeEdgeKinds.Uses, 7, CodeConfidences.Unique),
                 new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css#.btn-primary", CodeEdgeKinds.Uses, 7, CodeConfidences.Exact),
-                new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css##main", CodeEdgeKinds.Uses, 7, CodeConfidences.Unique),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
     }
@@ -586,7 +586,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         var sheet = Read("src/Button.css", "button { a: b; }\n.button { a: b; }\n");
         var script = new JavaScriptExtractor().Extract(new CodeFileInput("src/app.js", "import styles from './Button.css';\nexport function f() {\n  return styles.button;\n}\n"));
 
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.css", "css", sheet), new CodeGraphFile("src/app.js", "javascript", script)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.css", "css", sheet), new CodeGraphFile("src/app.js", "javascript", script)], TreeRoots.Any);
 
         Assert.Equal(
             [new CodeEdge(CodeGraphIds.FileId("src/app.js"), CodeGraphIds.FileId("src/Button.css"), CodeEdgeKinds.Imports, 1, CodeConfidences.Exact)],
@@ -617,7 +617,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal(
             [
                 new CodeEdge("css:a.scss#.q", "css:a.scss#.card&__title&--big", CodeEdgeKinds.Inherits, 7, CodeConfidences.Exact),
-                new CodeEdge("css:b.scss#.z", "css:a.scss#.card&__title", CodeEdgeKinds.Inherits, 1, CodeConfidences.Unique),
+                new CodeEdge("css:b.scss#.z", "css:a.scss#.card&__title", CodeEdgeKinds.Inherits, 1, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
     }
@@ -655,7 +655,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.All(extract.Nodes.Skip(4), node => Assert.Equal(2, node.SuffixOf!.Count));
         Assert.Empty(extract.Dynamic);
         Assert.Equal(
-            [new CodeEdge("css:b.scss#.z", Assert.Single(extract.Nodes, node => node.Name == $"&-y{Levels - 1}").Id.Whole(), CodeEdgeKinds.Inherits, 1, CodeConfidences.Unique)],
+            [new CodeEdge("css:b.scss#.z", Assert.Single(extract.Nodes, node => node.Name == $"&-y{Levels - 1}").Id.Whole(), CodeEdgeKinds.Inherits, 1, CodeConfidences.Doubted)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
 
         Assert.Equal([".a", ".a-x"], Read("a.scss", ".a, .a { &-x, &-x { c: d; } }\n").Nodes.Select(node => node.Name));
@@ -688,7 +688,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
               return q;
             }
             """));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.module.scss", "css", module), new CodeGraphFile("src/app.js", "javascript", script)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.module.scss", "css", module), new CodeGraphFile("src/app.js", "javascript", script)], TreeRoots.Any);
 
         Assert.Equal(
             [
@@ -775,8 +775,8 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             extract.Nodes.Select(node => (node.Id.Whole(), node.SubKind!)));
         Assert.Equal(
             [
-                new CodeEdge("css:a.scss#@mixin fade-in", "css:a.scss#@keyframes fade-in", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("css:a.scss#.modal", "css:a.scss#@mixin fade-in", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact),
+                new CodeEdge("css:a.scss#@mixin fade-in", "css:a.scss#@keyframes fade-in", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("css:a.scss#button", "css:a.scss#@mixin button", CodeEdgeKinds.Uses, 5, CodeConfidences.Exact),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
@@ -821,8 +821,8 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
 
         Assert.Equal(
             [
-                new CodeEdge("css:src/Button.module.css#.btn", "css:src/base.module.css#.base", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact),
                 new CodeEdge("css:src/Button.module.css#.btn", "css:src/Button.module.css#.own", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact),
+                new CodeEdge("css:src/Button.module.css#.btn", "css:src/base.module.css#.base", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact),
                 new CodeEdge("file:src/Button.module.css", "file:src/base.module.css", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
             ],
             composed.Edges.Where(edge => edge.Kind is CodeEdgeKinds.Uses or CodeEdgeKinds.Imports));
@@ -840,7 +840,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             new CodeGraphFile("src/x.module.css", "css", module),
             new CodeGraphFile("Card.vue", "vue", Component("Card.vue")),
             new CodeGraphFile("Other.vue", "vue", Component("Other.vue")),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [("vue:Card.vue#.box", "vue:Card.vue#.box"), ("vue:Other.vue#.box", "vue:Other.vue#.box")],
@@ -974,5 +974,5 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         => Linked([.. files.Select(file => (file.Path, Read(file.Path, file.Text)))]);
 
     private static CodeGraphLinked Linked(params (string Path, FileExtract Extract)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "css", file.Extract))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "css", file.Extract))], TreeRoots.Any);
 }

@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
+using DssHarness.Core.Results;
+using static DssHarness.Core.Platform.UnixErrors;
+using static DssHarness.Core.Platform.UnixFileTypes;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -11,16 +14,20 @@ namespace DssHarness.Core.FileSystem;
 /// Linux, <c>renameatx_np</c>'s <c>RENAME_EXCL</c> on macOS, where a rename is to replace nothing) - and what a descriptor
 /// holds read by the runtime's own System.Native (<c>SystemNative_FStat</c>), whose status keeps the type's bits as POSIX
 /// writes them. What a walk passes through is opened for that alone - on Linux by <c>O_PATH</c>, which opens nothing of
-/// it - an entry is asked how it stands without being opened (<see cref="UnixFiles.StandingAt(string)"/>, and
-/// <c>fstatat</c> on macOS), a link read by <c>readlinkat</c>, and a directory listed by the runtime's own listing, no
-/// entry of it asked anything. An entry is told by its inode, its device and inode read without opening it, and linked
-/// as itself into a mirror, a link made again by <c>symlinkat</c> (<see cref="TreeMirror"/>).
+/// it, and on macOS, where this process may not read it, by <c>O_SEARCH</c>, which asks to search it alone - an entry is
+/// asked how it stands without being opened (<see cref="UnixFiles.StandingAt(SafeFileHandle, string, string)"/>), a
+/// link read by <c>readlinkat</c>, and a directory listed through the descriptor held itself, no name looked up in it to
+/// list it and no entry of it asked anything - on Linux by the runtime's own listing of the descriptor's link under
+/// <c>/proc</c>, on macOS by a duplicate of the descriptor read by <c>fdopendir</c> - so one this process may list and not
+/// search is listed alike on both. An
+/// entry is told by its inode, its device and inode read without opening it, and linked as itself into a mirror, a link
+/// made again by <c>symlinkat</c> (<see cref="TreeMirror"/>).
 /// </summary>
 /// <remarks>
 /// The flags of <c>open</c> differ between the systems and, on Linux, between architectures: ARM's and POWER's
 /// <c>O_DIRECTORY</c> and <c>O_NOFOLLOW</c> are not the generic ones. <c>openat</c> takes the mode of a file it makes as a
-/// C variadic argument, which a P/Invoke cannot pass on Apple's arm64 calling convention, so on macOS a file made is given
-/// its mode through its descriptor once it is made (<c>fchmod</c>); nothing is written to it before.
+/// C variadic argument, which Apple's arm64 calling convention reads from the stack and not from a register as every other
+/// does: <see cref="MadeAt"/> alone passes one, where each reads it, so a file has its mode from the moment it is made.
 /// </remarks>
 [UnsupportedOSPlatform("windows")]
 internal sealed class UnixHeld : IHeldNative
@@ -35,22 +42,8 @@ internal sealed class UnixHeld : IHeldNative
     private const int LockAtOnce = 4;
     private const int LockLetGo = 8;
 
-    /// <summary>EINTR, the same on Linux and macOS: a call a signal ended before it was done.</summary>
-    private const int Interrupted = 4;
-
-    private const int NoSuchEntry = 2;
-    private const int NoAccess = 13;
-    private const int NotPermitted = 1;
-    private const int Exists = 17;
-    private const int NotADirectory = 20;
-    private const int IsADirectory = 21;
-    private const int Invalid = 22;
-
-    /// <summary>S_IFMT and S_IFREG, S_IFDIR and S_IFLNK: the bits of a mode that say a file's type, the one this reads, and two an open says itself.</summary>
-    private const int TypeBits = 0xF000;
-    private const int RegularType = 0x8000;
-    private const int DirectoryType = 0x4000;
-    private const int LinkType = 0xA000;
+    /// <summary>SEEK_SET as System.Native takes it (<c>PAL_SEEK_SET</c>): an offset from the start.</summary>
+    private const int FromStart = 0;
 
     private static readonly bool OnMac = OperatingSystem.IsMacOS();
 
@@ -73,20 +66,23 @@ internal sealed class UnixHeld : IHeldNative
 
     private static readonly int RemoveDirectoryFlag = OnMac ? 0x80 : 0x200;
 
-    private static readonly int Loop = OnMac ? 62 : 40;
+    /// <summary>AT_EACCESS: <c>faccessat</c> checks by the effective ids, as an open is checked.</summary>
+    private static readonly int EffectiveIds = OnMac ? 0x10 : 0x200;
 
-    private static readonly int NotEmpty = OnMac ? 66 : 39;
-
-    private static readonly int NotImplemented = OnMac ? 78 : 38;
-
-    /// <summary>EWOULDBLOCK: a lock asked for at once that another holds.</summary>
-    private static readonly int WouldWait = OnMac ? 35 : 11;
+    /// <summary>F_OK: <c>faccessat</c> asks only that the name be reached.</summary>
+    private const int Reachable = 0;
 
     /// <summary>O_PATH, Linux's, the same on every architecture .NET runs on: a descriptor that names a place and opens nothing of it.</summary>
     private const int OnlyPath = 0x200000;
 
     /// <summary>O_EVTONLY, macOS's: a descriptor that reads nothing, and keeps no volume from being unmounted.</summary>
     private const int EventsOnly = 0x8000;
+
+    /// <summary>
+    /// O_SEARCH, macOS's - O_EXEC (0x40000000) with O_DIRECTORY (0x00100000), as its <c>fcntl.h</c> spells it: a directory
+    /// opened to look names up in alone, which asks the right to search it and not to read it.
+    /// </summary>
+    private const int SearchOnly = 0x40000000 | 0x00100000;
 
     /// <summary>The size of Linux's struct statx, the same on every architecture.</summary>
     private const int StatxSize = 256;
@@ -97,9 +93,6 @@ internal sealed class UnixHeld : IHeldNative
     /// <summary>STATX_ATTR_MOUNT_ROOT: the directory is the root of a mount.</summary>
     private const ulong MountRootAttribute = 0x2000;
 
-    /// <summary>The mode a file this process makes is given, its umask applied: read once, from a file made as the runtime makes one.</summary>
-    private static readonly Lazy<UnixFileMode> NewFileMode = new(MadeFileMode);
-
     /// <inheritdoc/>
     public SafeFileHandle OpenAnchor(string path)
     {
@@ -109,7 +102,10 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path)
+    public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => OpenDirectory(parent, name, WalkedPath.Whole(path));
+
+    /// <inheritdoc/>
+    public HeldOpen OpenDirectory(SafeFileHandle parent, string name, WalkedPath path)
     {
         var descriptor = At(parent, name, ReadOnly | OnlyDirectory | NoFollow | CloseOnExec | NonBlocking);
 
@@ -121,7 +117,7 @@ internal sealed class UnixHeld : IHeldNative
         var error = Marshal.GetLastPInvokeError();
 
         // Linux answers ENOTDIR for a link opened as a directory not to be followed, macOS ELOOP: either way, what is there is
-        // told by opening it as itself.
+        // told by how it stands itself, the path made where a fault names it alone: a way made is missing at each step of it.
         return NotOpened(error, StandingAt(parent, name, path), path);
     }
 
@@ -148,13 +144,22 @@ internal sealed class UnixHeld : IHeldNative
     /// <param name="error">The error the system set.</param>
     /// <param name="standing">How the entry stands itself, where anything is there.</param>
     /// <param name="path">The entry, as a fault names it.</param>
-    private static HeldOpen NotOpened(int error, HeldStanding? standing, string path)
+    private static HeldOpen NotOpened(int error, HeldStanding? standing, string path) => NotOpened(error, standing, WalkedPath.Whole(path));
+
+    /// <summary><see cref="NotOpened(int, HeldStanding?, string)"/>, the entry as a walk made it: its text made only where a fault names it.</summary>
+    /// <param name="error">The error the system set.</param>
+    /// <param name="standing">How the entry stands itself, where anything is there.</param>
+    /// <param name="path">The entry, as a fault names it.</param>
+    private static HeldOpen NotOpened(int error, HeldStanding? standing, WalkedPath path)
         => error == NoSuchEntry ? HeldOpen.Missing
             : error == NotADirectory || error == Loop ? HeldOpen.Not(HeldStanding.KindOf(standing))
-            : throw Failed(error, path);
+            : throw Failed(error, path.Text);
 
     /// <inheritdoc/>
-    public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path)
+    public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => MakeDirectory(parent, name, WalkedPath.Whole(path));
+
+    /// <inheritdoc/>
+    public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, WalkedPath path)
     {
         if (MakeDirectoryAt(parent, name, 0x1FF) != 0)
         {
@@ -162,14 +167,14 @@ internal sealed class UnixHeld : IHeldNative
 
             if (error != Exists)
             {
-                throw Failed(error, path);
+                throw Failed(error, path.Text);
             }
         }
 
         // Made, or made by someone else in the meantime: opened as any directory on the way is, a link put there refused.
         var opened = OpenDirectory(parent, name, path);
 
-        return opened.Handle ?? throw HeldDirectory.NotADirectory(opened.Kind, path, path);
+        return opened.Handle ?? throw HeldDirectory.NotADirectory(opened.Kind, path.Text, path.Text);
     }
 
     /// <inheritdoc/>
@@ -182,9 +187,11 @@ internal sealed class UnixHeld : IHeldNative
     /// <inheritdoc/>
     public IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path)
     {
-        // On Linux the descriptor's own link under /proc names the directory it holds, whatever was put at its path since,
-        // in a path as short however deep it is. On macOS, whose descriptors have no such link and whose path for one is
-        // bounded by MAXPATHLEN, the directory is read by a descriptor of its own, opened from the one held.
+        // Through the descriptor held, never a name looked up in the directory - which needs the right to search it, where a
+        // listing needs the right to read it alone. On Linux the descriptor's own link under /proc names the directory it
+        // holds, whatever was put at its path since, in a path as short however deep it is - and opens one held by O_PATH,
+        // which reads nothing, to read it. On macOS, whose descriptors have no such link and whose path for one is bounded
+        // by MAXPATHLEN, the descriptor held is read itself, by a duplicate of it.
         return OperatingSystem.IsLinux() ? LinuxEntries(directory, path) : MacEntries(directory, path);
     }
 
@@ -193,10 +200,11 @@ internal sealed class UnixHeld : IHeldNative
     /// under <c>/proc</c> by the runtime's own listing, each with the type the listing gives - or, where the file system
     /// gives none, how it stands itself (<see cref="StandingAt(SafeFileHandle, string, string)"/>), asked by its name only where that is UTF-8, as the
     /// system takes it (<see cref="HeldName.Of(byte[], PathKind)"/>). Nothing is asked of a link in it: the runtime's own
-    /// enumeration would ask the system what each leads to, following it.
+    /// enumeration would ask the system what each leads to, following it. The link opens the directory the descriptor holds
+    /// again, by no name in it, so one this process may list and not search is listed; a fault names the directory.
     /// </summary>
     private List<HeldName> LinuxEntries(SafeFileHandle directory, string path)
-        => [.. UnixFiles.Listed(OpenedFiles.DescriptorPath(directory)).Select(entry => HeldName.Of(entry.Name, entry.Type switch
+        => [.. UnixFiles.Listed(OpenedFiles.DescriptorPath(directory), path).Select(entry => HeldName.Of(entry.Name, entry.Type switch
         {
             4 => PathKind.Directory,
             10 => PathKind.Link,
@@ -208,12 +216,20 @@ internal sealed class UnixHeld : IHeldNative
     /// <inheritdoc/>
     /// <remarks>
     /// On Linux by <c>O_PATH</c>, which opens nothing of it: a directory this process may pass through and not list is held
-    /// too. On macOS, which has no such open, as a directory is held to list it, a pipe never waited on. What is there
-    /// instead is asked how it stands, never opened: <c>O_DIRECTORY</c> refuses it before anything of it is.
+    /// too. On macOS as a directory is held to list it, a pipe never waited on - and where this process may not read it,
+    /// by <c>O_SEARCH</c>, which asks the right to search it alone (<c>KAUTH_VNODE_SEARCH</c>), as the system passes
+    /// through it: so a directory this process may search and not list - mode 0111 - is held, its names looked up as the
+    /// system looks them up. What is there instead is asked how it stands, never opened: <c>O_DIRECTORY</c> refuses it
+    /// before anything of it is.
     /// </remarks>
-    public HeldOpen OpenToPass(SafeFileHandle parent, string name, string path)
+    public HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path)
     {
         var descriptor = At(parent, name, (OperatingSystem.IsLinux() ? OnlyPath : ReadOnly | NonBlocking) | OnlyDirectory | NoFollow | CloseOnExec);
+
+        if (descriptor < 0 && OnMac && Marshal.GetLastPInvokeError() == NoAccess)
+        {
+            descriptor = At(parent, name, SearchOnly | NoFollow | CloseOnExec);
+        }
 
         if (descriptor >= 0)
         {
@@ -222,7 +238,8 @@ internal sealed class UnixHeld : IHeldNative
 
         var error = Marshal.GetLastPInvokeError();
 
-        // Linux answers ENOTDIR for a link opened as a directory not to be followed, macOS ELOOP.
+        // Linux answers ENOTDIR for a link opened as a directory not to be followed, macOS ELOOP. The path is made where a
+        // fault names it alone, as a link met at every step is asked how it stands here.
         return NotOpened(error, StandingAt(parent, name, path), path);
     }
 
@@ -231,14 +248,17 @@ internal sealed class UnixHeld : IHeldNative
     /// By <c>readlinkat</c>, what the link says byte for byte, read again with more room where it fills what it was given;
     /// read as <see cref="LinkPaths.TargetFrom"/> reads it.
     /// </remarks>
-    public LinkTarget? LinkAt(SafeFileHandle parent, string name, string path)
+    public LinkTarget? LinkAt(SafeFileHandle parent, string name, WalkedPath path)
         => LinkSays(parent, name, path) is { } said ? LinkPaths.TargetFrom(said) : null;
 
     /// <summary>
     /// What the link <paramref name="name"/> of <paramref name="parent"/> says, byte for byte; null where no link is there,
     /// or nothing is.
     /// </summary>
-    private byte[]? LinkSays(SafeFileHandle parent, string name, string path)
+    private byte[]? LinkSays(SafeFileHandle parent, string name, string path) => LinkSays(parent, name, WalkedPath.Whole(path));
+
+    /// <summary><see cref="LinkSays(SafeFileHandle, string, string)"/>, the link as a walk made it: its text made only where a fault names it.</summary>
+    private byte[]? LinkSays(SafeFileHandle parent, string name, WalkedPath path)
     {
         var added = false;
 
@@ -256,7 +276,7 @@ internal sealed class UnixHeld : IHeldNative
                     var error = Marshal.GetLastPInvokeError();
 
                     // EINVAL: what is there is no link.
-                    return error is Invalid or NoSuchEntry ? null : throw Failed(error, path);
+                    return error is Invalid or NoSuchEntry ? null : throw Failed(error, path.Text);
                 }
 
                 if (read < buffer.Length)
@@ -317,7 +337,10 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => UnixFiles.EntryIdentityAt(parent, name, path);
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, WalkedPath path) => UnixFiles.EntryIdentityAt(parent, name, path);
+
+    /// <inheritdoc/>
+    public ReadOnlySpan<byte> ToldAtOnce(byte[] identity) => UnixFiles.DeviceAndInodeOf(identity);
 
     /// <inheritdoc/>
     public SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path)
@@ -358,7 +381,7 @@ internal sealed class UnixHeld : IHeldNative
 
         using var opened = Owned(descriptor);
 
-        return IdentityOf(opened, path);
+        return IdentityOf(opened, WalkedPath.Whole(path));
     }
 
     /// <inheritdoc/>
@@ -466,7 +489,7 @@ internal sealed class UnixHeld : IHeldNative
     {
         RefuseUnopened(parent, System.Text.Encoding.UTF8.GetBytes(name), path);
 
-        var descriptor = At(parent, name, ReadWrite | Create | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec, 0x180);
+        var descriptor = MadeAt(parent, name, ReadWrite | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec, 0x180);
 
         if (descriptor < 0)
         {
@@ -480,13 +503,6 @@ internal sealed class UnixHeld : IHeldNative
         try
         {
             UnixFiles.RequireRegular(handle, path);
-
-            // macOS on Apple's processors reads openat's mode from where its variadic arguments are not passed: set after.
-            if (OnMac)
-            {
-                File.SetUnixFileMode(handle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-
             return handle;
         }
         catch
@@ -565,12 +581,13 @@ internal sealed class UnixHeld : IHeldNative
     /// <inheritdoc/>
     /// <remarks>
     /// On Linux by the runtime's own lstat of the name below the descriptor's link under <c>/proc</c>, which is the directory
-    /// held whatever was put at its path since; on macOS by <c>fstatat</c> (<see cref="UnixFiles.StandingAt(SafeFileHandle, string, string)"/>).
+    /// held whatever was put at its path since; on macOS by <c>fstatat</c> (<see cref="UnixFiles.StandingAt(SafeFileHandle, string, string)"/>,
+    /// the one owner of both) - a fault named by the entry's own path on each, never by that link.
     /// </remarks>
-    public HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
-        => OperatingSystem.IsLinux()
-            ? UnixFiles.StandingAt(OpenedFiles.DescriptorPath(parent) + "/" + name)
-            : UnixFiles.StandingAt(parent, name, path);
+    public HeldStanding? StandingAt(SafeFileHandle parent, string name, string path) => StandingAt(parent, name, WalkedPath.Whole(path));
+
+    /// <summary><see cref="StandingAt(SafeFileHandle, string, string)"/>, the entry as a walk made it: its text made only where a fault names it.</summary>
+    private static HeldStanding? StandingAt(SafeFileHandle parent, string name, WalkedPath path) => UnixFiles.StandingAt(parent, name, path);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -603,15 +620,16 @@ internal sealed class UnixHeld : IHeldNative
 
     /// <inheritdoc/>
     /// <remarks>
-    /// On Linux, which takes a name as it is spelt, the name below where the directory held stands. On macOS, which takes one
-    /// in another letter case or with an accent written apart, by a descriptor of its own that reads nothing and never waits
+    /// On Linux the name below where the directory held stands, as it was asked: a folded directory (<c>chattr +F</c>) takes
+    /// other spellings of it, which a check that refuses covers by its key (<see cref="PathCase.Refusing"/>). On macOS, which
+    /// takes one in another letter case or with an accent written apart, by a descriptor of its own that reads nothing and never waits
     /// on a pipe; a link there, which no such descriptor opens as itself, is named below where the directory stands.
     /// </remarks>
     public string NameAt(SafeFileHandle parent, string name, string path)
     {
         if (OperatingSystem.IsLinux())
         {
-            return Path.Join(OpenedFiles.FinalPath(parent), name);
+            return Path.Join(OpenedFiles.FinalPath(parent, Path.GetDirectoryName(path) ?? path), name);
         }
 
         var descriptor = At(parent, name, EventsOnly | NonBlocking | NoFollow | CloseOnExec);
@@ -620,16 +638,24 @@ internal sealed class UnixHeld : IHeldNative
         {
             var error = Marshal.GetLastPInvokeError();
 
-            return error == Loop ? Path.Join(OpenedFiles.FinalPath(parent), name) : throw Failed(error, path);
+            return error == Loop ? Path.Join(OpenedFiles.FinalPath(parent, Path.GetDirectoryName(path) ?? path), name) : throw Failed(error, path);
         }
 
         using var opened = Owned(descriptor);
 
-        return OpenedFiles.FinalPath(opened);
+        return OpenedFiles.FinalPath(opened, path);
     }
 
     /// <inheritdoc/>
-    public string FinalPathOf(SafeFileHandle handle, string path) => OpenedFiles.FinalPath(handle);
+    /// <remarks>
+    /// On Linux the name as it was asked: a folded directory (<c>chattr +F</c>) takes other spellings of it, which a check
+    /// that refuses covers by its key (<see cref="PathCase.Refusing"/>). On macOS, which takes one in another letter case or
+    /// with its accents written otherwise, as its volume keeps it (<see cref="UnixFiles.MacName"/>).
+    /// </remarks>
+    public string KeptNameAt(SafeFileHandle parent, string name, WalkedPath path) => OnMac ? UnixFiles.MacName(parent, name, path) : name;
+
+    /// <inheritdoc/>
+    public string FinalPathOf(SafeFileHandle handle, WalkedPath path) => OpenedFiles.FinalPath(handle, path.Text);
 
     /// <inheritdoc/>
     /// <remarks>Never: Linux and macOS remove an entry whatever holds it open.</remarks>
@@ -639,20 +665,41 @@ internal sealed class UnixHeld : IHeldNative
     public bool TellsHolds => false;
 
     /// <inheritdoc/>
-    public byte[]? IdentityOf(SafeFileHandle directory, string path) => UnixFiles.HeldIdentity(directory, path);
+    public bool IsOnAWindowsMount(SafeFileHandle directory, WalkedPath path) => OperatingSystem.IsLinux() && UnixFiles.IsOnAWindowsMount(directory, path);
+
+    /// <inheritdoc/>
+    public bool RefusesName(IOException refusal) => false;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// .NET gives an error it raises no type of its own for as the system's error itself (<see cref="Exception.HResult"/>),
+    /// so ELOOP is read as the system numbers it (<see cref="Platform.UnixErrors.Loop"/>).
+    /// </remarks>
+    public bool LeadsRound(IOException met)
+    {
+        ArgumentNullException.ThrowIfNull(met);
+
+        return met.HResult == Loop;
+    }
+
+    /// <inheritdoc/>
+    public byte[]? IdentityOf(SafeFileHandle directory, WalkedPath path) => UnixFiles.HeldIdentity(directory, path);
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => OpenAbove(child, identity, WalkedPath.Whole(path));
 
     /// <inheritdoc/>
     /// <remarks>
     /// By <c>..</c> of the directory below, which names the directory it stands in now: where it was moved into another,
     /// that one answers, which <paramref name="identity"/> tells apart.
     /// </remarks>
-    public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path)
+    public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, WalkedPath path)
     {
         var descriptor = At(child, "..", ReadOnly | OnlyDirectory | NoFollow | CloseOnExec | NonBlocking);
 
         if (descriptor < 0)
         {
-            throw Failed(Marshal.GetLastPInvokeError(), path);
+            throw Failed(Marshal.GetLastPInvokeError(), path.Text);
         }
 
         var above = Owned(descriptor);
@@ -663,75 +710,103 @@ internal sealed class UnixHeld : IHeldNative
         }
 
         above.Dispose();
-        throw new IOException($"'{path}' is no longer the directory a directory walked below it stood in: it was moved while that was walked, so nothing more is done through it");
+        throw new IOException($"'{path.Text}' is no longer the directory a directory walked below it stood in: it was moved while that was walked, so nothing more is done through it");
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// By <c>faccessat</c> of <c>..</c> in it, by this process's effective ids (<c>AT_EACCESS</c>): the very name
+    /// <see cref="OpenAbove(SafeFileHandle, byte[], WalkedPath)"/> looks up there, which the system looks up only where this process may search it.
+    /// </remarks>
+    public bool ClimbsOutOf(SafeFileHandle directory) => Kept(directory, descriptor => AccessAt(descriptor, "..", Reachable, EffectiveIds)) == 0;
+
     /// <summary>
-    /// The entries of the directory <paramref name="directory"/> holds, on macOS: read by a descriptor of its own, opened
-    /// from the one held (<c>openat</c> of <c>.</c>, <c>fdopendir</c>, <c>readdir</c>), each with what it is itself - by the
-    /// type the listing gives, or by how it stands itself where the listing gives none (<see cref="StandingAt(SafeFileHandle, string, string)"/>).
+    /// The entries of the directory <paramref name="directory"/> holds, on macOS: read through the descriptor held itself -
+    /// a duplicate of it, close-on-exec from the start (<c>SystemNative_Dup</c>), the open directory the two share rewound
+    /// to its first entry (<c>SystemNative_LSeek</c>), then <c>fdopendir</c>, <c>readdir</c> and <c>closedir</c>, which
+    /// closes the duplicate - no name looked up in it, not even <c>.</c>. So a directory this process may list and not
+    /// search (mode <c>r--</c>) is listed as the whole file system and Linux list it. Each entry with what it is itself - by
+    /// the type the listing gives, or by how it stands itself where the listing gives none (<see cref="StandingAt(SafeFileHandle, string, string)"/>).
     /// </summary>
+    /// <remarks>
+    /// The duplicate shares where it reads with the descriptor held, so a listing is read whole from the first entry, one
+    /// of a held directory at a time (<see cref="HeldDirectory.Entries"/>). Nothing else done through a held descriptor
+    /// reads where it stands - every other call names an entry in it, or asks of the descriptor itself. A descriptor held to
+    /// search alone (<c>O_SEARCH</c>, <see cref="OpenToPass"/>) reads nothing, so the system answers its duplicate
+    /// <c>EBADF</c>: that is the system's word that this process may not list the directory, refused as a listing of it by
+    /// path is refused, its access denied (<see cref="Listing"/>).
+    /// </remarks>
     private List<HeldName> MacEntries(SafeFileHandle directory, string path)
     {
-        var descriptor = At(directory, ".", ReadOnly | OnlyDirectory | CloseOnExec);
+        var duplicate = Kept(directory, held => Duplicate(held));
 
-        if (descriptor < 0)
+        if (duplicate < 0)
         {
             throw Failed(Marshal.GetLastPInvokeError(), path);
         }
 
-        var stream = OpenDirectoryStream(descriptor);
+        var stream = Seek(duplicate, 0, FromStart) < 0 ? IntPtr.Zero : OpenDirectoryStream((int)duplicate);
 
         if (stream == IntPtr.Zero)
         {
             var error = Marshal.GetLastPInvokeError();
-            Owned(descriptor).Dispose();
-            throw Failed(error, path);
+            Owned((int)duplicate).Dispose();
+            throw Failed(Listing(error), path);
         }
 
         try
         {
-            var entries = new List<HeldName>();
-
-            while (true)
-            {
-                // errno cleared, since readdir leaves it as it was at the listing's end and sets it only on a fault.
-                Marshal.SetLastSystemError(0);
-                var entry = ReadDirectoryStream(stream);
-
-                if (entry == IntPtr.Zero)
-                {
-                    var error = Marshal.GetLastPInvokeError();
-                    return error == 0 ? entries : throw Failed(error, path);
-                }
-
-                // struct dirent with 64-bit inodes, as macOS lays it out: d_ino and d_seekoff, d_reclen, d_namlen at 18,
-                // d_type at 20, d_name at 21. The name is taken as the bytes the system gave it (<see cref="HeldName.Of(byte[], PathKind)"/>).
-                var length = (ushort)Marshal.ReadInt16(entry, 18);
-                var name = new byte[length];
-                Marshal.Copy(entry + 21, name, 0, length);
-                var told = HeldName.Of(name, PathKind.File);
-
-                if (told is { Told: true, Name: "." or ".." })
-                {
-                    continue;
-                }
-
-                entries.Add(told with
-                {
-                    Kind = Marshal.ReadByte(entry, 20) switch
-                    {
-                        4 => PathKind.Directory,
-                        10 => PathKind.Link,
-                        0 when told.Told => HeldStanding.KindOf(StandingAt(directory, told.Name, Path.Join(path, told.Name))),
-                        _ => PathKind.File,
-                    },
-                });
-            }
+            return MacListed(directory, stream, path);
         }
         finally
         {
             _ = CloseDirectoryStream(stream);
+        }
+    }
+
+    /// <summary>What <c>fdopendir</c> or <c>readdir</c> of a duplicate just made answered, as a listing's fault: <c>EBADF</c>, the descriptor held reading nothing, is <see cref="Platform.UnixErrors.NoAccess"/>.</summary>
+    /// <param name="error">The error the system set.</param>
+    private static int Listing(int error) => error == BadDescriptor ? NoAccess : error;
+
+    /// <summary>Every entry of the open directory stream <paramref name="stream"/> over <paramref name="directory"/>, <c>.</c> and <c>..</c> left out (<see cref="MacEntries"/>).</summary>
+    private List<HeldName> MacListed(SafeFileHandle directory, IntPtr stream, string path)
+    {
+        var entries = new List<HeldName>();
+
+        while (true)
+        {
+            // errno cleared, since readdir leaves it as it was at the listing's end and sets it only on a fault.
+            Marshal.SetLastSystemError(0);
+            var entry = ReadDirectoryStream(stream);
+
+            if (entry == IntPtr.Zero)
+            {
+                var error = Marshal.GetLastPInvokeError();
+                return error == 0 ? entries : throw Failed(Listing(error), path);
+            }
+
+            // struct dirent with 64-bit inodes, as macOS lays it out: d_ino and d_seekoff, d_reclen, d_namlen at 18,
+            // d_type at 20, d_name at 21. The name is taken as the bytes the system gave it (<see cref="HeldName.Of(byte[], PathKind)"/>).
+            var length = (ushort)Marshal.ReadInt16(entry, 18);
+            var name = new byte[length];
+            Marshal.Copy(entry + 21, name, 0, length);
+            var told = HeldName.Of(name, PathKind.File);
+
+            if (told is { Told: true, Name: "." or ".." })
+            {
+                continue;
+            }
+
+            entries.Add(told with
+            {
+                Kind = Marshal.ReadByte(entry, 20) switch
+                {
+                    4 => PathKind.Directory,
+                    10 => PathKind.Link,
+                    0 when told.Told => HeldStanding.KindOf(StandingAt(directory, told.Name, Path.Join(path, told.Name))),
+                    _ => PathKind.File,
+                },
+            });
         }
     }
 
@@ -766,7 +841,7 @@ internal sealed class UnixHeld : IHeldNative
             {
                 type = UnixFiles.MacTypeAt(parent, name, path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return;
             }
@@ -774,7 +849,7 @@ internal sealed class UnixHeld : IHeldNative
 
         if (type is { } told && told is not (RegularType or DirectoryType or LinkType))
         {
-            throw new IOException($"'{path}' is {UnixFiles.TypeOf(told)}, which is no file to read");
+            throw new IOException($"'{path}' is {TypeOf(told)}, which is no file to read");
         }
     }
 
@@ -818,23 +893,16 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path)
+    public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone)
     {
-        var descriptor = At(parent, name, WriteOnly | Create | Exclusive | NoFollow | NoControllingTerminal | CloseOnExec, 0x1B6);
+        var descriptor = MadeAt(parent, name, WriteOnly | Exclusive | NoFollow | NoControllingTerminal | CloseOnExec, ownersAlone ? 0x180 : 0x1B6);
 
         if (descriptor < 0)
         {
             throw Failed(Marshal.GetLastPInvokeError(), path);
         }
 
-        var handle = Owned(descriptor);
-
-        if (OnMac)
-        {
-            File.SetUnixFileMode(handle, NewFileMode.Value);
-        }
-
-        return handle;
+        return Owned(descriptor);
     }
 
     /// <inheritdoc/>
@@ -867,12 +935,16 @@ internal sealed class UnixHeld : IHeldNative
 
     /// <inheritdoc/>
     public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+        => Rename(fromParent, fromName, toParent, toName, replace, WalkedPath.Whole(from), WalkedPath.Whole(to));
+
+    /// <inheritdoc/>
+    public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, WalkedPath from, WalkedPath to)
     {
         if (replace)
         {
             if (RenameAt(fromParent, fromName, toParent, toName) != 0)
             {
-                throw Failed(Marshal.GetLastPInvokeError(), from);
+                throw Failed(Marshal.GetLastPInvokeError(), from.Text);
             }
 
             return;
@@ -880,19 +952,46 @@ internal sealed class UnixHeld : IHeldNative
 
         if (RenameExclusive(fromParent, fromName, toParent, toName) is { } error and not 0)
         {
-            throw error == Exists ? new IOException($"'{to}' is there already, and it is not replaced") : Failed(error, from);
+            throw error == Exists ? new IOException($"'{to.Text}' is there already, and it is not replaced") : Failed(error, from.Text);
         }
     }
 
     /// <inheritdoc/>
-    public void Remove(SafeFileHandle parent, string name, bool directory, string path)
+    public HeldOpen OpenToRename(SafeFileHandle parent, string name, WalkedPath path) => OpenDirectory(parent, name, path);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// By its name (<c>renameat</c>), as these systems rename nothing by a descriptor; then the entry at the new name, a link
+    /// never followed, is told by its device and inode (with the handle its file system names it by, on Linux) against the
+    /// directory held: another, put at <paramref name="name"/> since it was held and renamed in its place, is refused naming
+    /// both - a link as one on the way (<see cref="LinkOnTheWayException"/>), anything else as not the directory held
+    /// (<see cref="NotTheHeldDirectoryException"/>) - so a sync refuses the copy for it (13) as for the same link met at the hold;
+    /// nothing there, moved or removed since, is the machine's, run again (<see cref="HeldDirectory.NotRenamedAsHeld"/>).
+    /// </remarks>
+    public void RenameHeld(SafeFileHandle parent, string name, SafeFileHandle held, string newName, bool replace, WalkedPath from, WalkedPath to)
+    {
+        Rename(parent, name, parent, newName, replace, from, to);
+
+        if (EntryIdentityOf(parent, newName, to) is { } renamed && renamed.AsSpan().SequenceEqual(IdentityOf(held, from)))
+        {
+            return;
+        }
+
+        throw HeldDirectory.NotRenamedAsHeld(KindOf(parent, newName, to.Text), to, from);
+    }
+
+    /// <inheritdoc/>
+    public void Remove(SafeFileHandle parent, string name, bool directory, string path) => Remove(parent, name, directory, WalkedPath.Whole(path));
+
+    /// <inheritdoc/>
+    public void Remove(SafeFileHandle parent, string name, bool directory, WalkedPath path)
     {
         if (UnlinkAt(parent, name, directory ? RemoveDirectoryFlag : 0) == 0)
         {
             return;
         }
 
-        throw NotRemoved(Marshal.GetLastPInvokeError(), directory, () => KindOf(parent, name, path), path);
+        throw NotRemoved(Marshal.GetLastPInvokeError(), directory, () => KindOf(parent, name, path.Text), path.Text);
     }
 
     /// <inheritdoc/>
@@ -936,6 +1035,33 @@ internal sealed class UnixHeld : IHeldNative
         }
 
         return UnixFiles.DeviceOf(child, path) != UnixFiles.DeviceOf(parent, path);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// On Linux by a descriptor opened with <c>O_PATH</c>, which asks no right to the directory itself, and
+    /// <see cref="IsMountedOn"/> of it; on macOS, which opens nothing so, by the device <c>fstatat</c> says the name is on
+    /// beside its parent's, the one thing that tells a mount there.
+    /// </remarks>
+    public bool IsMountedAt(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return UnixFiles.MacDeviceAt(parent, name, path) is { } device && device != UnixFiles.DeviceOf(parent, path.Text);
+        }
+
+        var descriptor = At(parent, name, OnlyPath | OnlyDirectory | NoFollow | CloseOnExec);
+
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            return error == NoSuchEntry || error == NotADirectory || error == Loop ? false : throw Failed(error, path.Text);
+        }
+
+        using var passed = Owned(descriptor);
+
+        return IsMountedOn(parent, passed, path.Text);
     }
 
     /// <summary>
@@ -982,26 +1108,9 @@ internal sealed class UnixHeld : IHeldNative
     /// </summary>
     private int RenameExclusive(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName)
     {
-        try
+        if (RenamedReplacingNothing(Descriptor(fromParent), fromName, Descriptor(toParent), toName) is { } answered)
         {
-            var done = OnMac
-                ? RenameX(Descriptor(fromParent), fromName, Descriptor(toParent), toName, 0x4)
-                : Rename2(Descriptor(fromParent), fromName, Descriptor(toParent), toName, 1);
-
-            if (done == 0)
-            {
-                return 0;
-            }
-
-            var error = Marshal.GetLastPInvokeError();
-
-            if (error != Invalid && error != NotImplemented)
-            {
-                return error;
-            }
-        }
-        catch (EntryPointNotFoundException)
-        {
+            return answered;
         }
 
         if (KindOf(toParent, toName, toName) != PathKind.None)
@@ -1012,17 +1121,60 @@ internal sealed class UnixHeld : IHeldNative
         return RenameAt(fromParent, fromName, toParent, toName) == 0 ? 0 : Marshal.GetLastPInvokeError();
     }
 
+    /// <summary>
+    /// <c>AT_FDCWD</c>: the directory a path a call is given is read from where it names none - the process's own, which a
+    /// whole path never reads.
+    /// </summary>
+    internal static readonly int CurrentDirectory = OnMac ? -2 : -100;
+
+    /// <summary>
+    /// Renames <paramref name="from"/> in <paramref name="fromDirectory"/> as <paramref name="to"/> in
+    /// <paramref name="toDirectory"/>, replacing nothing: by <c>renameat2</c>'s <c>RENAME_NOREPLACE</c> on Linux and
+    /// <c>renameatx_np</c>'s <c>RENAME_EXCL</c> on macOS, one step no other process takes beside it. 0 where it was renamed;
+    /// the error where it was not - EEXIST where something stands there; <see langword="null"/> where no such rename is had:
+    /// the C library has no such call, or the kernel or the file system takes no such flag (<see cref="RenameFlagRefused"/>).
+    /// </summary>
+    /// <param name="fromDirectory">The directory <paramref name="from"/> is read from, or <see cref="CurrentDirectory"/>.</param>
+    /// <param name="from">What is renamed.</param>
+    /// <param name="toDirectory">The directory <paramref name="to"/> is read from, or <see cref="CurrentDirectory"/>.</param>
+    /// <param name="to">Its new name.</param>
+    internal static int? RenamedReplacingNothing(int fromDirectory, string from, int toDirectory, string to)
+    {
+        try
+        {
+            if ((OnMac ? RenameX(fromDirectory, from, toDirectory, to, RenameExcl) : Rename2(fromDirectory, from, toDirectory, to, RenameNoReplace)) == 0)
+            {
+                return 0;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+
+        return RenameFlagRefused(error) ? null : error;
+    }
+
+    /// <summary><c>RENAME_NOREPLACE</c>, <c>renameat2</c>'s flag that it replace nothing (Linux's uapi linux/fs.h).</summary>
+    private const uint RenameNoReplace = 0x1;
+
+    /// <summary><c>RENAME_EXCL</c>, <c>renameatx_np</c>'s flag that it replace nothing (XNU's bsd/sys/stdio.h).</summary>
+    private const uint RenameExcl = 0x4;
+
     /// <summary>The mode of what <paramref name="handle"/> is open on.</summary>
     private static int Mode(SafeFileHandle handle, string path)
         => UnixFiles.StatusOf(handle) is { } mode ? mode : throw Failed(Marshal.GetLastPInvokeError(), path);
 
     /// <summary>
     /// What a failed call on <paramref name="path"/> raises, as the runtime's own file calls raise it: not found, refused, or
-    /// any other fault with the system's own words.
+    /// any other fault with the system's own words - a name longer than an entry's can be, by which nothing is there, told
+    /// apart from the others (<see cref="NoPathException"/>).
     /// </summary>
     internal static Exception Failed(int error, string path)
     {
-        var words = Marshal.GetPInvokeErrorMessage(error);
+        var words = Said(error);
 
         return error switch
         {
@@ -1030,42 +1182,39 @@ internal sealed class UnixHeld : IHeldNative
             NotADirectory => new DirectoryNotFoundException($"Could not find a part of the path '{path}': {words}."),
             NoAccess or NotPermitted => new UnauthorizedAccessException($"Access to the path '{path}' is denied: {words}."),
             _ when error == Loop => new LinkOnTheWayException(path, path),
+            _ when error == NameTooLong => new NoPathException($"'{path}': {words}"),
             _ => new IOException($"'{path}': {words}", error),
         };
-    }
-
-    /// <summary>The mode the runtime gives a file it makes here, the umask applied: a file made in the temporary directory, read and removed.</summary>
-    private static UnixFileMode MadeFileMode()
-    {
-        var probe = Path.Combine(Path.GetTempPath(), "dssharness-mode-" + Guid.NewGuid().ToString("N"));
-
-        try
-        {
-            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write))
-            {
-            }
-
-            return File.GetUnixFileMode(probe);
-        }
-        finally
-        {
-            File.Delete(probe);
-        }
     }
 
     private static SafeFileHandle Owned(int descriptor) => new((IntPtr)descriptor, ownsHandle: true);
 
     private static int Descriptor(SafeFileHandle handle) => handle.DangerousGetHandle().ToInt32();
 
-    /// <summary>openat on <paramref name="parent"/>, holding it open through the call.</summary>
-    private static int At(SafeFileHandle parent, string name, int flags, int mode = 0)
+    /// <summary>
+    /// openat on <paramref name="parent"/> of a file made where none stands, given <paramref name="mode"/> less this process's
+    /// umask as it is made; the descriptor, or -1 with the error set. Apple's arm64 passes a variadic argument on the stack,
+    /// each in eight bytes, and the first eight arguments in registers: there five of nothing fill the registers left, and
+    /// the mode, the ninth, stands where <c>openat</c> reads it. Everywhere else it goes in the register it would as a named one.
+    /// </summary>
+    /// <param name="parent">The directory held.</param>
+    /// <param name="name">The file's name in it.</param>
+    /// <param name="flags">What else it is opened by.</param>
+    /// <param name="mode">Its mode, before the umask.</param>
+    internal static int MadeAt(SafeFileHandle parent, string name, int flags, int mode)
+        => Kept(parent, at => OnMac && RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? OpenMakingOnApple(at, name, flags | Create, 0, 0, 0, 0, 0, mode)
+            : OpenMaking(at, name, flags | Create, mode));
+
+    /// <summary>openat on <paramref name="parent"/> of what stands there, holding it open through the call; it makes nothing (<see cref="MadeAt"/>).</summary>
+    private static int At(SafeFileHandle parent, string name, int flags)
     {
         var added = false;
 
         try
         {
             parent.DangerousAddRef(ref added);
-            return OpenAt(Descriptor(parent), name, flags, mode);
+            return OpenAt(Descriptor(parent), name, flags);
         }
         finally
         {
@@ -1080,14 +1229,14 @@ internal sealed class UnixHeld : IHeldNative
     /// <see cref="At"/>, with the name as the listing gave it (<see cref="HeldName.Bytes"/>): its bytes ended by a NUL, the
     /// same <c>openat</c> taking it.
     /// </summary>
-    private static int AtBytes(SafeFileHandle parent, byte[] name, int flags, int mode = 0)
+    private static int AtBytes(SafeFileHandle parent, byte[] name, int flags)
     {
         var added = false;
 
         try
         {
             parent.DangerousAddRef(ref added);
-            return OpenAtByBytes(Descriptor(parent), UnixFiles.Spoken(name), flags, mode);
+            return OpenAtByBytes(Descriptor(parent), UnixFiles.Spoken(name), flags);
         }
         finally
         {
@@ -1111,16 +1260,31 @@ internal sealed class UnixHeld : IHeldNative
 
     [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int OpenAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags, int mode);
+    private static extern int OpenAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
+
+    /// <summary>openat with the mode of the file it makes, passed as every calling convention but Apple's arm64 passes a variadic argument (<see cref="MadeAt"/>).</summary>
+    [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int OpenMaking(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags, int mode);
+
+    /// <summary><see cref="OpenMaking"/> on Apple's arm64: the five between fill the registers left, so the mode is on the stack (<see cref="MadeAt"/>).</summary>
+    [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int OpenMakingOnApple(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags, nint fourth, nint fifth, nint sixth, nint seventh, nint eighth, nint mode);
 
     /// <summary>openat with the name as the listing gave it: its bytes ended by a NUL (<see cref="UnixFiles.Spoken(byte[])"/>), the same call and the same arguments as <see cref="OpenAt"/>.</summary>
     [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int OpenAtByBytes(int directory, byte[] name, int flags, int mode);
+    private static extern int OpenAtByBytes(int directory, byte[] name, int flags);
 
     [DllImport("libc", EntryPoint = "readlinkat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern nint ReadLinkAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] buffer, nuint size);
+
+    /// <summary><c>faccessat(int fd, const char *path, int mode, int flag)</c>: whether this process may reach the name below the directory, as the mode asks.</summary>
+    [DllImport("libc", EntryPoint = "faccessat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int AccessAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int mode, int flags);
 
     /// <summary>linkat with no flag: the entry itself is linked, a link not followed.</summary>
     [DllImport("libc", EntryPoint = "linkat", SetLastError = true)]
@@ -1221,6 +1385,20 @@ internal sealed class UnixHeld : IHeldNative
     [DllImport("libc", EntryPoint = "readdir", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern IntPtr ReadDir(IntPtr stream);
+
+    /// <summary>
+    /// SystemNative_Dup: a new descriptor of the open file <paramref name="descriptor"/> holds, close-on-exec from the start
+    /// (<c>fcntl</c>'s <c>F_DUPFD_CLOEXEC</c>, its EINTR retried), so no program started meanwhile inherits it; or -1 with the
+    /// error set. An export of the runtime's <c>libSystem.Native</c>, as <see cref="UnixFiles"/> names its others.
+    /// </summary>
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Dup", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern nint Duplicate(nint descriptor);
+
+    /// <summary>SystemNative_LSeek: where the open file <paramref name="descriptor"/> holds is read from, set (<see cref="FromStart"/>); the new offset, or -1 with the error set.</summary>
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LSeek", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern long Seek(nint descriptor, long offset, int whence);
 
     [DllImport("libc", EntryPoint = "closedir", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

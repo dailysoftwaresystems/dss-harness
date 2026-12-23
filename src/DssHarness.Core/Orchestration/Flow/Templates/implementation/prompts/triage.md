@@ -29,7 +29,7 @@ Where a line says that a step left no output, that thing was not read or did not
 1. Say what kind of work this is, and name it in one line: that line becomes the title of the pull request.
 2. Say what the work will touch, from reading the code.
 3. Say whether the request brings an implementation plan, and where it is: in the request's own text, in a file the
-   request names, or in the plan file given to the run. Copy a plan that is in the request's text word for word.
+   request names, or in the plan file given to the run.
 4. Say whether the request itself asks for something that exists to be refactored, rewritten or created again, and
    list each such thing with where it lives. List only what the request asks for; where it asks for none, the list is
    empty, and the run then builds on what the repository has.
@@ -41,7 +41,8 @@ Where a line says that a step left no output, that thing was not read or did not
    assumption.
 7. Name the blockers and the stops you find, as your instructions say; report any other red leg of CI in
    `preExisting`. What the prioritiser named reaches the planner beside yours, so do not repeat it. Write each stop
-   as a question to the person who has to lift it, with its choices and the one you recommend.
+   as a question to the person who has to lift it, with its choices, the one you recommend and its days, and a quick win
+   beside them only where a sensible one exists.
 
 ## How recommendations are made in this repository
 
@@ -51,7 +52,8 @@ Where a line says that a step left no output, that thing was not read or did not
 
 The title, the kind, your summary of the request, what it touches, the plan it brings, what it asks to have rebuilt,
 whether it approves its plan beforehand and in which words, what is still ambiguous after your questions and
-assumptions, the blockers and the stops.
+assumptions, the blockers and the stops. The planner is given each of these with your assumptions, so say a thing once,
+where it belongs.
 
 Done is when a planner could begin from your answer and the request without asking what was meant.
 

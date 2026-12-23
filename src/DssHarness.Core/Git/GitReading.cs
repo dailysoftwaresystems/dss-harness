@@ -15,6 +15,11 @@ public sealed record GitCommitEntry(string Hash, IReadOnlyList<string> Parents, 
 /// <param name="Path">The path, as git holds it.</param>
 public sealed record GitChange(char Kind, GitName Path);
 
+/// <summary>One ref of a repository's, as <see cref="IGitClient.ListRefsAsync"/> lists it.</summary>
+/// <param name="Name">Its full name, as git lists it (<c>refs/heads/main</c>).</param>
+/// <param name="Object">The full id of the object it names - for a tag's own object, the object the tag names.</param>
+public sealed record GitRef(string Name, string Object);
+
 /// <summary>One line of a file as blame tells it (<see cref="IGitClient.BlameAsync"/>).</summary>
 /// <param name="Line">Its number in the file, from 1.</param>
 /// <param name="Commit">The full id of the commit that last changed it.</param>

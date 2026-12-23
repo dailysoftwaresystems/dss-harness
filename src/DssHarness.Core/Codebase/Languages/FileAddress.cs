@@ -55,7 +55,7 @@ internal readonly record struct FileAddress(string Names, bool Rooted, bool Fold
 
         var path = written.Trim();
 
-        return path.Contains("://", StringComparison.Ordinal) || (path.Length > 1 && path[1] == ':' && char.IsAsciiLetter(path[0])) ? null : Read(path, path);
+        return path.Contains("://", StringComparison.Ordinal) || CodeGraphTreeRoot.IsOnDisk(path) ? null : Read(path, path);
     }
 
     /// <summary>What <paramref name="path"/>, written as <paramref name="written"/>, says: a separator is one only where it is written as one.</summary>
@@ -68,14 +68,13 @@ internal readonly record struct FileAddress(string Names, bool Rooted, bool Fold
             return null;
         }
 
-        var rooted = written[0] is '/' or '\\';
-
         // Two separators begin another host's address, or a share's path.
-        if (rooted && written.Length > 1 && written[1] is '/' or '\\')
+        if (CodeGraphTreeRoot.IsNetwork(written))
         {
             return null;
         }
 
+        var rooted = written[0] is '/' or '\\';
         var names = ExtractText.Whole(CodeGraphIds.Clean(path));
 
         if (rooted)

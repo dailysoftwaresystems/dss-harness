@@ -1,6 +1,7 @@
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Runtime;
 
@@ -13,8 +14,10 @@ namespace DssHarness.Core.Agents.Runtime;
 /// the roots is the policy's.
 /// </summary>
 /// <remarks>
-/// Each root is compared as its own file system names it (<see cref="PathCase.In"/>), by its real path - the place a link
-/// to it, or a link along the path asked, leads - so no spelling reaches past a root. A link put in place between this
+/// Each root is compared as a check that lets a path through compares it (<see cref="PathCase.Permitting"/>): as each
+/// directory that looks up a name of its real path - the place a link to it, or a link along the path asked, leads - and
+/// the root itself find it, exactly where one cannot say, so no spelling reaches past a root; and the roots are told apart, and made
+/// writable, by their very spelling, so two a volume tells apart are two whatever the platform's own rule. A link put in place between this
 /// check and the tool's own act reaches nothing at the act: a file is read through the file as it was opened, where the
 /// open file stands decided again before a byte is read (<see cref="AgentFiles.ReadAsync"/>), and a file written, a
 /// directory made, and an entry moved or deleted is acted on relative to its directory held from the writable root it
@@ -38,16 +41,39 @@ public sealed class ConfinedPaths
          .. Enumerable.Range(0, 10).Select(digit => $"COM{digit}"), "COM¹", "COM²", "COM³",
          .. Enumerable.Range(0, 10).Select(digit => $"LPT{digit}"), "LPT¹", "LPT²", "LPT³"];
 
+    /// <summary>
+    /// The device a file named <paramref name="name"/> reaches on Windows in every directory, as the name spells it - its
+    /// part before the first <c>.</c>, the spaces Windows drops after it left off - or null where it reaches none
+    /// (<see cref="DeviceNames"/>, whatever the case): the one reading of a device's name, for a path's every part, an
+    /// action's name and path values and the agent's policy alike.
+    /// </summary>
+    /// <param name="name">One name of a path, with no separator.</param>
+    public static string? DeviceStem(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        var dot = name.IndexOf('.', StringComparison.Ordinal);
+        var stem = (dot < 0 ? name : name[..dot]).TrimEnd(' ');
+
+        return DeviceNames.Contains(stem, StringComparer.OrdinalIgnoreCase) ? stem : null;
+    }
+
     private readonly IFileSystem _fileSystem;
     private readonly IHostPlatform _platform;
     private readonly string _workingDirectory;
     private readonly IReadOnlyList<Root> _roots;
 
-    /// <summary>Reads the ground's roots once, each by its real path and as its file system compares names.</summary>
+    /// <summary>Reads the ground's roots once, each by its real path and as a check that permits compares it.</summary>
     /// <param name="fileSystem">Resolves the links, and says how each root compares names.</param>
     /// <param name="platform">The platform, whose spellings are refused.</param>
     /// <param name="ground">The agent's ground: its working directory and its roots.</param>
     public ConfinedPaths(IFileSystem fileSystem, IHostPlatform platform, AgentPolicyGround ground)
+        : this(fileSystem, platform, ground, new PathCase.Asking(fileSystem))
+    {
+    }
+
+    /// <summary>As the roots of the ground alone, asking how each compares names through <paramref name="asking"/>, so a directory another part of one decision asked is not asked again.</summary>
+    internal ConfinedPaths(IFileSystem fileSystem, IHostPlatform platform, AgentPolicyGround ground, PathCase.Asking asking)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(platform);
@@ -57,23 +83,22 @@ public sealed class ConfinedPaths
         _platform = platform;
         _workingDirectory = Whole(ground.WorkingDirectory);
 
-        var comparer = StringComparer.FromComparison(platform.PathComparison);
-        var writable = ground.WritableRoots.Select(Whole).ToHashSet(comparer);
+        var writable = ground.WritableRoots.Select(Whole).ToHashSet(StringComparer.Ordinal);
 
         _roots =
         [
-            .. ground.Roots(platform.PathComparison).Select(Whole).Distinct(comparer).Select(root =>
+            .. ground.Roots(StringComparison.Ordinal).Select(Whole).Distinct(StringComparer.Ordinal).Select(root =>
             {
                 var real = Whole(fileSystem.ResolveLinks(root));
-                return new Root(root, real, ComparisonIn(real), writable.Contains(root), new Lazy<string?>(() => FinalOf(fileSystem, real)));
+                return new Root(root, real, asking.Permitting(real), writable.Contains(root), new Lazy<string?>(() => FinalOf(fileSystem, real)));
             }),
         ];
     }
 
     /// <summary>
-    /// Where a tool that serves one tree alone may reach - the <c>graph</c> tool where no agent's roots are handed it, as
-    /// the <c>query-codebase-graph</c> verb runs it: <paramref name="tree"/> its one root, read and written, and the place a
-    /// relative path is read against.
+    /// Where a tool that serves one tree alone may reach - every <c>graph</c> tool, a step's, a side-task's and the
+    /// <c>query-codebase-graph</c> verb's alike (<see cref="Codebase.CodebaseGraphService.PlacesOf"/>): <paramref name="tree"/> its
+    /// one root, read and written, and the place a relative path is read against.
     /// </summary>
     /// <param name="fileSystem">Resolves the links, and says how the tree compares names.</param>
     /// <param name="platform">The platform, whose spellings are refused.</param>
@@ -82,7 +107,7 @@ public sealed class ConfinedPaths
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
 
-        return new ConfinedPaths(fileSystem, platform, new AgentPolicyGround(tree, [], [tree], [], [], [], [], [], null, null, null, WorktreeRules: false, ProtectedPaths: false, []));
+        return new ConfinedPaths(fileSystem, platform, new AgentPolicyGround(tree, [], [tree], [], Isolation.HiddenGround.None, [], [], null, null, null, WorktreeRules: false, ProtectedPaths: false, []));
     }
 
     /// <summary>
@@ -148,16 +173,39 @@ public sealed class ConfinedPaths
         return holding ?? throw new ArgumentException($"'{full}' lies in no writable root of this agent as it is spelt.", nameof(full));
     }
 
-    /// <summary>Whether <paramref name="path"/>, absolute, is one of the agent's roots itself, as asked or as it resolves.</summary>
+    /// <summary>
+    /// Why no tool may act on <paramref name="path"/>, absolute, as a whole - delete it or move it: it is one of the agent's
+    /// roots itself, as asked or as it resolves; or, not one as asked, where it leads could not be told, so whether it is
+    /// one is not known, and so not decided, as <see cref="Read"/> and <see cref="Write"/> call what they cannot follow.
+    /// <see langword="null"/> where it is no root.
+    /// </summary>
     /// <param name="path">The path, absolute.</param>
-    public bool IsRoot(string path)
+    /// <param name="act">What the tool would do to it, as a verb after "no tool": <c>deletes</c>, <c>moves</c>.</param>
+    public AgentPolicyAnswer.Denied? RefusedAsARoot(string path, string act)
     {
         ArgumentNullException.ThrowIfNull(path);
+        ArgumentException.ThrowIfNullOrWhiteSpace(act);
 
         var whole = Whole(path);
-        var real = Whole(_fileSystem.ResolveLinks(whole));
+        var refused = ConfinedPath.Refused(RootsRule, $"'{path}' is one of this agent's roots, which no tool {act}").Denied;
 
-        return _roots.Any(root => PathContainment.AreSame(root.Given, whole, root.Comparison) || PathContainment.AreSame(root.Real, real, root.Comparison));
+        if (_roots.Any(root => PathContainment.AreSame(root.Given, whole, root.Comparison)))
+        {
+            return refused;
+        }
+
+        string real;
+
+        try
+        {
+            real = Whole(_fileSystem.ResolveLinks(whole));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return Unfollowed(path, ex).Denied;
+        }
+
+        return _roots.Any(root => PathContainment.AreSame(root.Real, real, root.Comparison)) ? refused : null;
     }
 
     /// <summary>The path decided, read or write.</summary>
@@ -192,19 +240,26 @@ public sealed class ConfinedPaths
                 return ConfinedPath.Refused(LinksRule, $"'{full}' leads to '{reached}' through a link: no tool writes through a link below its root");
             }
 
-            return ConfinedPath.Of(full);
+            // Spelt from the root, which may hold it in another letter case of its own name, so it is walked from there by its names.
+            return ConfinedPath.Of(full, within.Real + real[within.Real.Length..], within.Real);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
             return ConfinedPath.Refused(SpellingRule, $"'{path}' names no place this tool can tell ({ex.Message.TrimEnd('.')})");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            // Spelled well, but its links could not be followed - a cycle, a directory this user may not search, a share
-            // gone: where it leads is not known, and so not decided, as the policy calls what it cannot decide.
-            return ConfinedPath.Refused(AgentPolicy.UndecidedRule, $"'{path}' could not be followed to where it leads: {ex.Message.TrimEnd('.')}");
+            return Unfollowed(path, ex);
         }
     }
+
+    /// <summary>
+    /// The refusal of <paramref name="path"/>, spelled well, whose links could not be followed - a cycle, a share gone, a
+    /// place the walk could not see past (<see cref="UntoldPathException"/>), which <paramref name="ex"/> names: where it
+    /// leads is not known, and so not decided, as the policy calls what it cannot decide.
+    /// </summary>
+    private static ConfinedPath Unfollowed(string path, Exception ex)
+        => ConfinedPath.Refused(AgentPolicy.UndecidedRule, $"'{path}' could not be followed to where it leads: {ex.Message.TrimEnd('.')}");
 
     /// <summary>
     /// Where <paramref name="full"/> leads through a link below <paramref name="root"/> - itself one among them - by the one
@@ -263,9 +318,7 @@ public sealed class ConfinedPaths
 
         foreach (var part in path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
         {
-            var name = part.Split('.')[0].TrimEnd(' ');
-
-            if (DeviceNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+            if (DeviceStem(part) is { } name)
             {
                 return $"names the device '{name}', which Windows reaches by that name in every directory";
             }
@@ -274,12 +327,12 @@ public sealed class ConfinedPaths
         return null;
     }
 
-    /// <summary>How names compare under <paramref name="directory"/>, as its own file system says; the platform's where it is not there yet.</summary>
+    /// <summary>
+    /// How names compare under <paramref name="directory"/>, as the file system of the nearest directory of it that exists
+    /// says (<see cref="PathCase.Nearest"/>) - not a check that lets a path through, which each root's comparison is.
+    /// </summary>
     /// <param name="directory">The directory, absolute.</param>
-    internal StringComparison ComparisonIn(string directory)
-        => !_fileSystem.DirectoryExists(directory) ? _platform.PathComparison
-            : ReferenceEquals(PathCase.In(_fileSystem, directory), StringComparer.OrdinalIgnoreCase) ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+    internal StringComparison ComparisonIn(string directory) => PathCase.ComparisonOf(PathCase.Nearest(_fileSystem, directory));
 
     /// <summary>The path made absolute as the runtime makes it, its trailing separator gone.</summary>
     private static string Whole(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -291,23 +344,25 @@ public sealed class ConfinedPaths
         {
             return fileSystem.DirectoryExists(real) ? Whole(fileSystem.FinalPathAt(real)) : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
     }
 
-    /// <summary>One root: as given, where it resolves, how its names compare, whether a write may fall in it, and its name as an open file's is given.</summary>
+    /// <summary>One root: as given, where it resolves, how a path is compared with it, whether a write may fall in it, and its name as an open file's is given.</summary>
     private sealed record Root(string Given, string Real, StringComparison Comparison, bool Writable, Lazy<string?> Final);
 }
 
 /// <summary>Where a path given a tool leads, absolute, or why it may not be reached - one or the other.</summary>
 public sealed record ConfinedPath
 {
-    private ConfinedPath(string? full, AgentPolicyAnswer.Denied? denied)
+    private ConfinedPath(string? full, AgentPolicyAnswer.Denied? denied, string? real = null, string? root = null)
     {
         Full = full;
         Denied = denied;
+        Real = real;
+        Root = root;
     }
 
     /// <summary>The place, absolute, as the tool acts on it; null where it is refused.</summary>
@@ -315,6 +370,15 @@ public sealed record ConfinedPath
 
     /// <summary>Why it is refused; null where it is not.</summary>
     public AgentPolicyAnswer.Denied? Denied { get; }
+
+    /// <summary>
+    /// Where its links led as it was decided, every one followed: the place itself, reached from <see cref="Root"/> through no
+    /// link unless one was put there since; null where it is refused, or was decided by no root.
+    /// </summary>
+    internal string? Real { get; }
+
+    /// <summary>The root <see cref="Real"/> lies in, where that root itself resolves; null where <see cref="Real"/> is.</summary>
+    internal string? Root { get; }
 
     /// <summary>
     /// This place, where <paramref name="policy"/> allows it as well: refused where it is refused already, else as the
@@ -331,7 +395,10 @@ public sealed record ConfinedPath
     }
 
     /// <summary>A place the tool may act on.</summary>
-    internal static ConfinedPath Of(string full) => new(full, null);
+    /// <param name="full">The place, absolute, as the tool acts on it.</param>
+    /// <param name="real">Where its links led as it was decided; null where it was decided by no root.</param>
+    /// <param name="root">The root that place lies in, where it resolves; null where <paramref name="real"/> is.</param>
+    internal static ConfinedPath Of(string full, string? real = null, string? root = null) => new(full, null, real, root);
 
     /// <summary>A place refused by <paramref name="rule"/>, for <paramref name="reason"/>.</summary>
     internal static ConfinedPath Refused(string rule, string reason) => new(null, new AgentPolicyAnswer.Denied(rule, AgentPolicySource.Builtin, reason));

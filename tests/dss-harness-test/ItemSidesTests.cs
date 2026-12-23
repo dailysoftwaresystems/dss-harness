@@ -15,7 +15,7 @@ namespace DssHarness.Tests;
 /// before it, each content once, and given by the one call that tells what the item changed - so its change can be taken
 /// out of a tree and everyone else's left there.
 /// </summary>
-public sealed class ItemSidesTests
+public sealed class ItemSidesTests : AsTheEngineRuns
 {
     /// <summary>How the kit's files are checked out, whatever this machine's git is set to: one with carriage returns git stores without.</summary>
     private const string Attributes = "*.txt text eol=lf\n*.sh text eol=lf\ncrlf.txt text eol=crlf\n*.bin binary\n";
@@ -318,7 +318,7 @@ public sealed class ItemSidesTests
             Token)).Facts!.Planned!;
         OrchestrationKit.Write(kit.Main, Both, AgentFoldMergeTests.Text((6, "THEIRS 6")));
 
-        var told = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", "a1", planned, Token);
+        var told = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", items.Items, "a1", planned, Token);
 
         Assert.Equal([(Both, (bool?)true)], told.Sides.Select(sides => (sides.Path, sides.OwnerUnknown)));
         Assert.Equal([(Both, (bool?)true)], told.Files.Select(file => (file.Path, file.OwnerUnknown)));
@@ -417,7 +417,7 @@ public sealed class ItemSidesTests
             var objects = Objects();
             var before = processes!.Started.Count;
 
-            _ = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", "a1", planned, Token);
+            _ = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", items.Items, "a1", planned, Token);
 
             var told = processes.Started.Count;
             var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
@@ -457,12 +457,12 @@ public sealed class ItemSidesTests
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
         var files = new TouchedFileSystem(kit.Harness.FileSystem);
 
-        var changes = await Over(kit, files).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides, Token);
+        var changes = await Over(kit, files).Changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides, Token);
 
         Assert.Equal((2, sides ? 2 : 0, 0), (changes!.Files.Count, changes.Sides.Count, changes.Doubts.Count));
         Assert.Equal(
             [Path.Combine(mine, "a.txt"), Path.Combine(mine, Both)],
-            files.Opened.Where(file => file.StartsWith(mine, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+            files.OpenedFiles.Where(file => file.StartsWith(mine, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
 
         // The main tree's file is compared as the agent's is, and never kept.
         var compared = files.Put.Where(file => !file.StartsWith(kit.Main, StringComparison.Ordinal)).ToList();
@@ -493,7 +493,7 @@ public sealed class ItemSidesTests
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
         var linking = new LinkedAtOpen(kit.Harness.FileSystem, Path.Combine(mine, "docs"), outside.Path);
 
-        var changes = await Over(kit, linking).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides, Token);
+        var changes = await Over(kit, linking).Changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides, Token);
 
         Assert.Equal((0, 0), (changes!.Files.Count, changes.Sides.Count));
         Assert.NotEmpty(changes.Doubts);
@@ -526,7 +526,7 @@ public sealed class ItemSidesTests
         Assert.True(Assert.Single((await items.ChangesAsync(ItemSteps.One, sides: true)).Sides).OwnerKnown);
 
         var linking = new LinkedAtOpen(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"), outside.Path);
-        var changes = await Over(kit, linking).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
+        var changes = await Over(kit, linking).Changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides: true, Token);
 
         Assert.False(Assert.Single(changes!.Sides).OwnerKnown);
         Assert.All(changes.Files, file => Assert.False(file.OwnerKnown));
@@ -553,7 +553,7 @@ public sealed class ItemSidesTests
 
         // The copy of the main tree's side, made to compare it, opens the file here once; the link stands before the next.
         var later = new LinkedAtOpening(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"), outside.Path, at: 2);
-        var changes = await Over(kit, later).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
+        var changes = await Over(kit, later).Changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides: true, Token);
 
         Assert.Equal(["docs/both.txt"], changes!.Sides.Select(sides => sides.Path));
         Assert.False(Assert.Single(changes.Sides).OwnerKnown);
@@ -714,8 +714,8 @@ public sealed class ItemSidesTests
             new FoldAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), Apply: false) { ByRun = true },
             Token)).Facts!.Planned!;
 
-        var told = await changes.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", "a1", planned, Token);
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, $"{ItemSteps.One}.fold", 1, "fold", "a1", planned, told, Token);
+        var told = await changes.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", items.Items, "a1", planned, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, $"{ItemSteps.One}.fold", 1, "fold", "a1", planned, told, OrchestrationKit.Spelt, Token);
 
         string[] contents = [kit.Layout.OwnContentFile(Digest("one\n")), kit.Layout.OwnContentFile(Digest("mine\n")), kit.Layout.OwnContentFile(Digest("new"))];
         string[] records = [kit.Layout.OwnChangesFile(id), kit.Layout.FoldsFile];
@@ -740,10 +740,10 @@ public sealed class ItemSidesTests
 
         async Task TakeInAsync()
         {
-            var told = await changes.TakingInAsync(items.Place(), context, $"{ItemSteps.One}.rebase", "a1", ["a.txt", "b.txt"], Token);
+            var told = await changes.TakingInAsync(items.Place(), context, $"{ItemSteps.One}.rebase", "a1", ["a.txt", "b.txt"], items.Items, Token);
 
             Assert.Equal("a.txt", Assert.Single(told.Own!).Path);
-            _ = ledger.Move(kit.Layout, told.Instance, "a1", ["a.txt"], told.Changes);
+            _ = ledger.Move(kit.Layout, told.Instance, "a1", ["a.txt"], told.Changes is { } kept ? (kept, told.Ids) : null);
         }
 
         OrchestrationKit.Write(mine, "a.txt", "first\n");
@@ -815,10 +815,10 @@ public sealed class ItemSidesTests
 
         async Task<IEnumerable<string>> ReadAsync(bool sides)
         {
-            files.Opened.Clear();
-            _ = await changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides, Token);
+            files.OpenedFiles.Clear();
+            _ = await changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides, Token);
 
-            return files.Opened.Where(file => Path.GetDirectoryName(file) == ContentsDirectory(kit)).Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal);
+            return files.OpenedFiles.Where(file => Path.GetDirectoryName(file) == ContentsDirectory(kit)).Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal);
         }
 
         Assert.Empty(await ReadAsync(sides: false));
@@ -876,7 +876,7 @@ public sealed class ItemSidesTests
         var agents = what == "registries" ? kit.Harness.Agents(kit.Harness.FileSystem, new AgentRowsTests.UnreadableRegistries(kit.Harness.AnchorRegistryService)) : null;
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
 
-        var changes = await Over(kit, kit.Harness.FileSystem, agents: agents).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
+        var changes = await Over(kit, kit.Harness.FileSystem, agents: agents).Changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides: true, Token);
 
         // What else the agent changed is told beside it.
         Assert.Equal("a.txt", Assert.Single(changes!.Sides).Path);
@@ -995,7 +995,7 @@ public sealed class ItemSidesTests
         var agents = kit.Harness.Agents(new TargetNotRead(kit.Harness.FileSystem, link), kit.Harness.AnchorRegistryService);
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
 
-        var changes = await Over(kit, kit.Harness.FileSystem, agents: agents).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
+        var changes = await Over(kit, kit.Harness.FileSystem, agents: agents).Changes.OfAsync(items.Place(), context, ItemSteps.One, items.Items, reach: false, sides: true, Token);
 
         Assert.Empty(changes!.Sides);
         Assert.Equal("added.txt", Assert.Single(changes.Doubts).Path);
@@ -1340,22 +1340,22 @@ public sealed class ItemSidesTests
     private sealed class TouchedFileSystem(IFileSystem inner) : OpeningFileSystem(inner)
     {
         /// <summary>Every file opened, once for each time it was.</summary>
-        public List<string> Opened { get; } = [];
+        public List<string> OpenedFiles { get; } = [];
 
         /// <summary>Every file put in place: written whole, or made of one that was.</summary>
         public List<string> Put { get; } = [];
 
-        protected override void Opening(string path) => Opened.Add(path);
+        protected override void Opening(string path) => OpenedFiles.Add(path);
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
             Put.Add(path);
         }
 
-        public override void ReplaceFile(string source, string destination)
+        public override async Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
         {
-            base.ReplaceFile(source, destination);
+            await base.ReplaceFileAsync(source, destination, cancellationToken);
             Put.Add(destination);
         }
     }

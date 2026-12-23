@@ -259,6 +259,28 @@ public sealed class BuiltFromReaderTests
     }
 
     /// <summary>
+    /// A place a target's build reads that could not be looked at leaves the target with no table, saying why: never said to
+    /// be a directory, which a failed look does not tell, nor to be gone.
+    /// </summary>
+    [Fact]
+    public async Task APlaceABuildReadsThatCannotBeLookedAt_LeavesTheTargetNoTable_SayingWhy()
+    {
+        using var temp = new TempDirectory();
+        var worker = new Worker(temp, "w1");
+        var file = temp.Combine("sys", "libm.a");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "archive");
+
+        var read = await worker.Reader(files: new UnlookedAt(new PhysicalFileSystem(FilePermissionsFactory.Create()), file)).ReadAsync(
+            new BuiltFromSource("lib", [], [new BuiltFromPath(file, Produced: false)]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Null(read.Table);
+        Assert.Equal($"'{file}', which the build of 'lib' reads, could not be looked at: {UnlookedAt.Why}", read.Unread);
+    }
+
+    /// <summary>
     /// A file of the tree a phony line names - as CMake names each file its configure read - is read as the tree holds it:
     /// a phony line makes nothing, so the file is no file a build line makes, and is in the table.
     /// </summary>
@@ -480,7 +502,8 @@ public sealed class BuiltFromReaderTests
             NSubstitute.Substitute.For<IBuildService>(),
             harness.ProcessRunner,
             new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
-            harness.FileSystem);
+            harness.FileSystem,
+            harness.Platform);
         var graph = await builder.ReadGraphAsync(context.Config, request, token);
         var build = variant.DirectoryUnder(repository);
         var git = Path.Combine(repository, ".git");
@@ -537,9 +560,9 @@ public sealed class BuiltFromReaderTests
         }
 
         /// <summary>A reader of this worker's tables, given <paramref name="fetched"/>, its names compared as <paramref name="names"/> says.</summary>
-        public BuiltFromReader Reader(IReadOnlyList<FetchedReading>? fetched = null, StringComparer? names = null)
+        public BuiltFromReader Reader(IReadOnlyList<FetchedReading>? fetched = null, StringComparer? names = null, IFileSystem? files = null)
         {
-            var fileSystem = new PhysicalFileSystem(FilePermissionsFactory.Create());
+            var fileSystem = files ?? new PhysicalFileSystem(FilePermissionsFactory.Create());
 
             return new BuiltFromReader(fileSystem, new TreeFiles(new SyncManifest(Root, Reading), names ?? PathCase.In(fileSystem, Root)), fetched ?? [], Root, Build);
         }
@@ -552,7 +575,7 @@ public sealed class BuiltFromReaderTests
             File.WriteAllText(Path.Combine(Build, NinjaDependencyCheck.ManifestFileName), manifest);
 
             return new NinjaWorkerGraph(
-                new NinjaRebuildGraph(Build, NinjaManifest.Read(fileSystem, Build), NinjaRebuildGraph.ReadRecords(records), fileSystem, PathCase.In(fileSystem, Build)),
+                new NinjaRebuildGraph(Build, NinjaManifest.Read(fileSystem, Build, new HostPlatform().Current), NinjaRebuildGraph.ReadRecords(records), fileSystem, PathCase.In(fileSystem, Build)),
                 null);
         }
     }

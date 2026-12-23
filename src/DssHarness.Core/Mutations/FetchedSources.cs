@@ -88,7 +88,7 @@ internal static class FetchedSources
                 : record.FetchContentBaseDirectory is { Length: > 0 } fetchedInto ? Path.Combine(fetchedInto, name.ToLowerInvariant() + "-src")
                 : null;
 
-            if (source is not null && fileSystem.DirectoryExists(source))
+            if (source is not null && fileSystem.IsDirectoryOrUnlooked(source))
             {
                 found.Add(new FetchedSource(name, source));
             }
@@ -159,7 +159,7 @@ internal static class FetchedSources
 
         foreach (var source in fetched.Found)
         {
-            variables[BuildDirectoryGuard.FetchContentSource + source.Name] = where(source).Replace('\\', '/');
+            variables[BuildDirectoryGuard.FetchContentSource + source.Name] = PathContainment.Forward(where(source));
         }
 
         if (fetched.Every)

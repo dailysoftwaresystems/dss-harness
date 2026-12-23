@@ -1,0 +1,1064 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace DssHarness.Core.Codebase.Languages;
+
+/// <summary>
+/// Which files a compiler is asked about again where some files of a tree it bound changed: each that changed, and each other
+/// whose code may bind otherwise by what one of those shows (<see cref="CSharpSurface"/>). What a file shows is compared,
+/// declaration by declaration, with what it showed as it was last bound; where nothing it shows moved, no other file is asked.
+/// <para>
+/// A name decides no binding here: it says who is asked, and the compiler answers. The pick is only ever too wide:
+/// a file is asked where it writes the name of a declaration that moved, or has C# look one up by its own rules; where its
+/// last binding is of one that moved; where it declares a type built on, or under, a type of which something moved; where the
+/// compiler found it in error; and where a member it names is of a type or a value that itself is written with what moved, at any
+/// remove; where a structure may be <c>unmanaged</c> now, or no more, by which a call may take another method, it is asked too where it writes the name of
+/// anything written with that structure, at any remove, or is bound to a constructor that is; and where the compiler asks there what a type holds, with no name of it written, and what answers that moved
+/// (<see cref="CSharpQuestions"/>, the one table of such questions). And every file that may see the change is asked where no such rule is sure: a type's own head, a delegate, a
+/// conversion or an operator, a static constructor, an attribute's class, what a file says of its whole project, a type
+/// declared where the compiler looks for its own.
+/// </para>
+/// </summary>
+internal sealed class CSharpReach
+{
+    private readonly Dictionary<(string Kind, string In, string Name), Moving> _moving = [];
+    private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _shownBefore = new(StringComparer.Ordinal);
+    private readonly List<Moved> _moved = [];
+    private bool _all;
+
+    /// <summary>One file that changed: as it was when it was last bound, and as the compiler reads it now.</summary>
+    /// <param name="Path">Its path from the root.</param>
+    /// <param name="Was">Its extract as it was last bound; null where it was not there, or no build compiled it.</param>
+    /// <param name="Untold">Whether what it was is not told, though it was there: every file that may see it is asked.</param>
+    /// <param name="Now">What it shows each build that compiles it now, in their order; none where none does.</param>
+    /// <param name="Builds">The builds that compile it now (<see cref="ExtractSurface.Builds"/>).</param>
+    internal sealed record Moved(string Path, FileExtract? Was, bool Untold, IReadOnlyList<CSharpSurface> Now, IReadOnlyList<string> Builds);
+
+    /// <summary>A file of the tree, or a source no file of it is, as one build's compiler reads it now.</summary>
+    /// <param name="Path">Its path from the root; null of a source that is none of the repository's files.</param>
+    /// <param name="Surface">What it shows and asks.</param>
+    internal sealed record Seen(string? Path, CSharpSurface Surface);
+
+    /// <summary>One declaration that moved: what each part of it showed, and shows.</summary>
+    private sealed class Moving
+    {
+        public List<string> Before { get; } = [];
+
+        public List<string> Now { get; } = [];
+
+        public bool Extends { get; set; }
+
+        /// <summary>Whether what moved of it is no more than what a property or a field is of (<see cref="ExtractSurfaceRow.But"/>), in every file that shows it.</summary>
+        public bool TypeAlone { get; set; } = true;
+    }
+
+    /// <summary>Compares what each of <paramref name="moved"/> shows with what it showed.</summary>
+    /// <param name="moved">The files that changed: their text, or which builds compile them.</param>
+    public CSharpReach(IEnumerable<Moved> moved)
+    {
+        foreach (var file in moved)
+        {
+            Work.Step();
+            _moved.Add(file);
+
+            if (file.Untold)
+            {
+                _all = true;
+                continue;
+            }
+
+            var before = file.Was?.Surface;
+            var now = file.Now.Select(surface => surface.Rows).Aggregate((IReadOnlyList<ExtractSurfaceRow>?)null, (held, next) => held is null ? next : ExtractSurface.Joined(held, next)) ?? [];
+
+            foreach (var row in before?.Rows ?? [])
+            {
+                if (row.Kind == ExtractSurfaceKinds.Type)
+                {
+                    _shownBefore.Add(row.Whole);
+                }
+            }
+
+            // A file other builds compile now is another's in each: all it shows moved.
+            var alike = before is null || before.Builds.SequenceEqual(file.Builds, StringComparer.Ordinal);
+            var was = Grouped(before?.Rows ?? []);
+            var extends = file.Now.SelectMany(surface => surface.Declarations).Where(one => one.Extends).Select(one => one.Key).ToHashSet();
+            var keys = Grouped(now);
+
+            foreach (var key in was.Keys.Union(keys.Keys))
+            {
+                Work.Step();
+                var (old, next) = (was.GetValueOrDefault(key) ?? [], keys.GetValueOrDefault(key) ?? []);
+
+                if (alike && old.Select(row => row.Digest).SequenceEqual(next.Select(row => row.Digest), StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
+                var moving = _moving.TryGetValue(key, out var held) ? held : _moving[key] = new Moving();
+                moving.Before.AddRange(old.Select(row => row.Digest));
+                moving.Now.AddRange(next.Select(row => row.Digest));
+                moving.Extends |= extends.Contains(key);
+                moving.TypeAlone &= alike && old.Count == next.Count && old.Zip(next).All(pair => pair.First.But is { } but && but == pair.Second.But);
+
+                // What a structure holds moves nothing bound to it, but where that decides what it may be given for, nor does a class's code, but an attribute's (Files).
+                if (key.Kind is not (ExtractSurfaceKinds.Storage or ExtractSurfaceKinds.Code))
+                {
+                    _ids.UnionWith(IdsAt(file.Was, old));
+                }
+            }
+        }
+
+        static Dictionary<(string Kind, string In, string Name), List<ExtractSurfaceRow>> Grouped(IReadOnlyList<ExtractSurfaceRow> rows)
+            => Work.Each(rows).GroupBy(row => row.Key).ToDictionary(group => group.Key, group => group.OrderBy(row => row.At).ToList());
+    }
+
+    /// <summary>
+    /// Whether no other file is asked: nothing any of the files shows moved - or no more than the code of classes built on
+    /// others, none of which is an attribute's as <paramref name="compiled"/>, the builds that compile them, say.
+    /// </summary>
+    /// <param name="compiled">Each build that compiles one of the files, by its compilation.</param>
+    /// <param name="pathOf">The path from the root of a tree of theirs; null of one that is no file of the repository's.</param>
+    public bool Alone(IReadOnlyList<CSharpCompiled> compiled, Func<SyntaxTree, string?> pathOf)
+    {
+        if (_all || _moving.Keys.Any(key => key.Kind != ExtractSurfaceKinds.Code))
+        {
+            return false;
+        }
+
+        if (_moving.Count == 0)
+        {
+            return true;
+        }
+
+        var paths = _moved.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var compilation in compiled.Select(build => build.Compilation).OfType<CSharpCompilation>())
+        {
+            foreach (var tree in Work.Each(compilation.SyntaxTrees))
+            {
+                if (pathOf(tree) is not { } path || !paths.Contains(path))
+                {
+                    continue;
+                }
+
+                var model = compilation.GetSemanticModel(tree);
+
+                foreach (var type in TypesOf(tree))
+                {
+                    if (model.GetDeclaredSymbol(type) is INamedTypeSymbol declared && IsAttribute(declared) && _moving.ContainsKey(KeyOf(ExtractSurfaceKinds.Code, CSharpSurface.WholeOf(declared))))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The files asked again beside those that changed, among <paramref name="files"/>; null where every one is.
+    /// </summary>
+    /// <param name="compiled">Each build of each project that may see the change.</param>
+    /// <param name="seen">Each source those builds compile, as each reads it.</param>
+    /// <param name="files">The files of the repository's those projects compile.</param>
+    /// <param name="meeting">Of those, the files of the builds whose compiler reads what a file that changed declares: a file of another left in error is so by nothing the change can mend.</param>
+    /// <param name="held">The extract each holds of its last binding.</param>
+    public HashSet<string>? Files(IReadOnlyList<CSharpCompiled> compiled, IReadOnlyList<Seen> seen, IReadOnlyCollection<string> files, IReadOnlySet<string> meeting, Func<string, FileExtract?> held)
+    {
+        if (_all)
+        {
+            return null;
+        }
+
+        var changed = _moved.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+
+        // What stands in files that did not change, by which a part come or gone is told from a type or a namespace come or gone.
+        var standing = new Dictionary<(string Kind, string In, string Name), HashSet<string>>();
+        var declaring = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        foreach (var (path, surface) in seen)
+        {
+            foreach (var one in surface.Declarations)
+            {
+                Work.Step();
+
+                if (one.Kind == ExtractSurfaceKinds.Type && path is not null)
+                {
+                    (declaring.TryGetValue(Whole(one.In, one.Name), out var its) ? its : declaring[Whole(one.In, one.Name)] = new HashSet<string>(StringComparer.Ordinal)).Add(path);
+                }
+
+                if (one.Kind is ExtractSurfaceKinds.Type or ExtractSurfaceKinds.Head or ExtractSurfaceKinds.Space && (path is null || !changed.Contains(path)))
+                {
+                    (standing.TryGetValue(one.Key, out var digests) ? digests : standing[one.Key] = new HashSet<string>(StringComparer.Ordinal)).Add(one.Shown.Digest);
+                }
+            }
+        }
+
+        var types = TypesOf(compiled);
+
+        // What an alias stands for is written by another name: a member may be named as its type is, with no word of the type's saying so.
+        var aliased = seen.SelectMany(one => one.Surface.Aliases.Values).SelectMany(names => names).ToHashSet(StringComparer.Ordinal);
+        var walk = new Walk(seen, whole => Holders(types.GetValueOrDefault(whole), whole));
+        var putting = new Dictionary<string, CSharpQuestions>(StringComparer.Ordinal);
+        var touched = new HashSet<string>(StringComparer.Ordinal);
+        var making = new HashSet<string>(StringComparer.Ordinal);
+        var shared = false;
+
+        foreach (var (key, moving) in _moving)
+        {
+            Work.Step();
+            var (kind, within, name) = key;
+
+            if (kind == ExtractSurfaceKinds.Project)
+            {
+                return null;
+            }
+
+            if (kind == ExtractSurfaceKinds.Space)
+            {
+                if (!standing.ContainsKey(key) && (moving.Before.Count == 0 || moving.Now.Count == 0))
+                {
+                    walk.Type(name);
+                }
+
+                continue;
+            }
+
+            var type = kind == ExtractSurfaceKinds.Member ? CSharpSurface.Outer(within) : Whole(within, name);
+            var (before, now) = (Stood(type), Stands(type));
+
+            // A type the compiler may look for by itself, by where it is declared.
+            if (type.StartsWith("System.", StringComparison.Ordinal) || type.StartsWith("Microsoft.", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (kind == ExtractSurfaceKinds.Storage)
+            {
+                if (before && now)
+                {
+                    walk.Holds(type);
+                }
+
+                continue;
+            }
+
+            touched.Add(type);
+
+            if (before && now && (types.GetValueOrDefault(type)?.Any(IsAttribute) ?? false))
+            {
+                return null;
+            }
+
+            switch (kind)
+            {
+                case ExtractSurfaceKinds.Code:
+                    break;
+
+                case ExtractSurfaceKinds.Type or ExtractSurfaceKinds.Head when before && now:
+                    var parts = standing.GetValueOrDefault(key) ?? [];
+
+                    if (!moving.Before.Union(parts).ToHashSet(StringComparer.Ordinal).SetEquals(moving.Now.Union(parts)))
+                    {
+                        return null;
+                    }
+
+                    // A part of it moved from a file to another: what names it is bound to where it is declared now.
+                    walk.Type(CSharpSurface.Simple(name));
+                    break;
+
+                case ExtractSurfaceKinds.Type:
+                    walk.Type(CSharpSurface.Simple(name));
+                    break;
+
+                case ExtractSurfaceKinds.Head:
+                    shared = true;
+                    break;
+
+                // A member of a type that came is met by the type's name alone, and one of a type gone by what was bound to it -
+                // but an extension's, which is met on a value of another type.
+                case ExtractSurfaceKinds.Member when (before && now) || moving.Extends:
+                    if (!walk.Member(within, name, bound: before && now && !moving.Extends && moving.TypeAlone && !aliased.Contains(name) && IsFoundWhereItWas(types.GetValueOrDefault(type), name), bare: types.GetValueOrDefault(type)?.Any(one => one.GetMembers(name).Any(member => member.IsStatic)) != false))
+                    {
+                        return null;
+                    }
+
+                    break;
+
+                // One a collection is made by, gone with its type: an extension's was met on a value of another, and by no name.
+                case ExtractSurfaceKinds.Member when before && CSharpSurface.IsCollectingExtended(name):
+                    walk.Answers(within, name);
+                    break;
+            }
+        }
+
+        if (!walk.Run())
+        {
+            return null;
+        }
+
+        touched.UnionWith(walk.Touched);
+        making.UnionWith(walk.Making);
+
+        foreach (var type in making)
+        {
+            foreach (var path in declaring.GetValueOrDefault(type) ?? [])
+            {
+                _ids.UnionWith(IdsOf(held(path), type));
+            }
+        }
+
+        foreach (var file in _moved)
+        {
+            foreach (var type in making)
+            {
+                _ids.UnionWith(IdsOf(file.Was, type));
+            }
+        }
+
+        shared |= _moved.Any(file => file.Was?.Nodes.Any(node => node.SubKind == CodeSubKinds.Fixture) == true);
+
+        // What each name has asked by whatever file writes it: a declaration of the sources', and, where a constructor moved, a library's.
+        if (walk.Answered != CSharpQuestions.None)
+        {
+            foreach (var (name, put) in seen.SelectMany(one => one.Surface.Putting).Concat(walk.Answered.HasFlag(CSharpQuestions.New) ? CSharpLibraryQuestions.Of(compiled.Select(build => build.Compilation).OfType<CSharpCompilation>()) : []))
+            {
+                Work.Step();
+                putting[name] = putting.GetValueOrDefault(name) | put;
+            }
+        }
+
+        var collects = walk.Answered.HasFlag(CSharpQuestions.Params) && MayBe(types, walk, static symbol => symbol.AllInterfaces.Any(on => on.SpecialType is SpecialType.System_Collections_IEnumerable));
+        var handles = walk.Answered.HasFlag(CSharpQuestions.Handled) && MayBe(types, walk, static symbol => symbol.GetAttributes().Any(marked => marked.AttributeClass?.Name == "InterpolatedStringHandlerAttribute"));
+        var inferring = Putters(CSharpQuestions.New);
+        var written = Putters(CSharpQuestions.NewOfWritten);
+        var listing = Putters(CSharpQuestions.Params);
+
+        // A member found where it was, whatever writes its name, is asked of the files its last bindings say - but one a text names, which
+        // no binding says, one in code tried for several types, of which the binding taken alone is said, and one read for a compiler that is not C#'s own reading of the file.
+        bool Names(string? path, CSharpSurface surface)
+            => surface.Written.Overlaps(walk.Asked) || Answered(surface)
+                || (walk.Bound.Count > 0 && (path?.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) == true ? surface.Texts.Overlaps(walk.Bound) || surface.Tried.Overlaps(walk.Bound) || surface.TriedAlone.Overlaps(walk.Bare) : surface.Written.Overlaps(walk.Bound)));
+
+        // Whether a question put in the file is one what moved answers: of a type had there by a name written with it, where the question is of one had so.
+        bool Answered(CSharpSurface surface)
+            => (walk.Answered.HasFlag(CSharpQuestions.Made) && surface.Puts.HasFlag(CSharpQuestions.Made))
+                || (handles && surface.Puts.HasFlag(CSharpQuestions.Handled))
+                || (collects && (listing.Contains(string.Empty) || Puts(surface, CSharpQuestions.Params, listing)))
+                || (walk.Answered.HasFlag(CSharpQuestions.New)
+                    && ((collects && surface.Puts.HasFlag(CSharpQuestions.Collection) && surface.Written.Overlaps(walk.Given))
+                        || (Puts(surface, CSharpQuestions.New, inferring) && surface.Written.Overlaps(walk.Given))
+                        || (Puts(surface, CSharpQuestions.NewOfWritten, written) && surface.Written.Overlaps(walk.Kin))));
+
+        // By a call of what it alone declares, or by a name of one any file may call.
+        static bool Puts(CSharpSurface surface, CSharpQuestions question, HashSet<string> putters) => surface.Puts.HasFlag(question) || surface.Written.Overlaps(putters);
+
+        HashSet<string> Putters(CSharpQuestions question) => putting.Where(each => each.Value.HasFlag(question)).Select(each => each.Key).ToHashSet(StringComparer.Ordinal);
+
+        // A collection expression makes a type by the method its own attribute names, whatever that is: met as the one it is by default.
+        if (seen.Any(one => one.Surface.Builders.Overlaps(walk.Asked)))
+        {
+            walk.Asked.Add(CSharpSurface.Builder);
+        }
+
+        var asked = Related(types, touched, seen, held).SelectMany(type => declaring.GetValueOrDefault(type) ?? []).ToHashSet(StringComparer.Ordinal);
+        var writing = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (path, surface) in seen)
+        {
+            Work.Step();
+
+            if (path is not null && !asked.Contains(path) && Names(path, surface))
+            {
+                asked.Add(path);
+            }
+        }
+
+        foreach (var path in files)
+        {
+            Work.Step();
+
+            if (!asked.Contains(path) && (held(path) is not { } extract || Meets(extract, meeting.Contains(path), walk.Asked, shared)))
+            {
+                writing.Add(path);
+            }
+        }
+
+        asked.UnionWith(writing);
+        return asked;
+
+        bool Stood(string type) => _shownBefore.Contains(type) || standing.ContainsKey(KeyOf(ExtractSurfaceKinds.Type, type));
+
+        bool Stands(string type) => declaring.ContainsKey(type) || standing.ContainsKey(KeyOf(ExtractSurfaceKinds.Type, type));
+    }
+
+    /// <summary>Whether the last binding of <paramref name="extract"/>'s file may be another now: it is of a declaration that moved, names one found by a text (<paramref name="asked"/>), uses a test framework's collection where one may have moved (<paramref name="shared"/>), or was in error where its compiler reads the change (<paramref name="reads"/>).</summary>
+    private bool Meets(FileExtract extract, bool reads, IReadOnlySet<string> asked, bool shared)
+    {
+        foreach (var mark in reads ? extract.Dynamic : [])
+        {
+            Work.Step();
+
+            if (mark.Kind is CodeGraphResolverMarks.InError or CodeGraphResolverMarks.Unplaced or CodeGraphResolverMarks.Unbound)
+            {
+                return true;
+            }
+        }
+
+        foreach (var reference in extract.References)
+        {
+            Work.Step();
+
+            if (asked.Contains(reference.Name) || (shared && reference.Qualifier is { Kind: CodeQualifierKinds.Fixture })
+                || (reference.Targets ?? []).Any(_ids.Contains) || (reference.Constructor ?? []).Any(_ids.Contains))
+            {
+                return true;
+            }
+        }
+
+        return Work.Each(extract.Edges ?? []).Any(edge => _ids.Contains(edge.From) || _ids.Contains(edge.To));
+    }
+
+    /// <summary>
+    /// The types related to one of <paramref name="touched"/> by what they are built on: each built on one of them, at any
+    /// remove, and each type any of those is built on - whose members answer an interface's for it -; and of a type gone, what
+    /// it was built on, as its last binding says.
+    /// </summary>
+    private HashSet<string> Related(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types, HashSet<string> touched, IReadOnlyList<Seen> seen, Func<string, FileExtract?> held)
+    {
+        var up = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var down = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        foreach (var (whole, symbols) in types)
+        {
+            foreach (var on in symbols.SelectMany(symbol => symbol.Interfaces.Append(symbol.BaseType)).OfType<INamedTypeSymbol>().Where(on => !CSharpBinder.Outside(on.OriginalDefinition)))
+            {
+                Work.Step();
+                var name = CSharpSurface.WholeOf(on);
+                (up.TryGetValue(whole, out var those) ? those : up[whole] = new HashSet<string>(StringComparer.Ordinal)).Add(name);
+                (down.TryGetValue(name, out var its) ? its : down[name] = new HashSet<string>(StringComparer.Ordinal)).Add(whole);
+            }
+        }
+
+        var related = new HashSet<string>(touched, StringComparer.Ordinal);
+        Widen(related, down);
+        var gone = GoneOn();
+
+        if (gone.Count > 0)
+        {
+            foreach (var path in seen.Select(one => one.Path).OfType<string>().Distinct(StringComparer.Ordinal))
+            {
+                if (held(path) is { Surface: { } surface } extract)
+                {
+                    foreach (var row in surface.Rows.Where(row => row.Kind == ExtractSurfaceKinds.Type))
+                    {
+                        Work.Step();
+
+                        if (IdsAt(extract, [row]).Any(gone.Contains))
+                        {
+                            related.Add(row.Whole);
+                        }
+                    }
+                }
+            }
+        }
+
+        Widen(related, up);
+        return related;
+
+        static void Widen(HashSet<string> reached, Dictionary<string, HashSet<string>> next)
+        {
+            var open = new Queue<string>(reached);
+
+            while (open.TryDequeue(out var at))
+            {
+                foreach (var other in next.GetValueOrDefault(at) ?? [])
+                {
+                    Work.Step();
+
+                    if (reached.Add(other))
+                    {
+                        open.Enqueue(other);
+                    }
+                }
+            }
+        }
+
+        // The ids of what each type gone was built on.
+        HashSet<string> GoneOn()
+        {
+            var on = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var was in _moved.Select(file => file.Was).OfType<FileExtract>())
+            {
+                var those = IdsAt(was, [.. (was.Surface?.Rows ?? []).Where(row => row.Kind == ExtractSurfaceKinds.Type && !types.ContainsKey(row.Whole))]).ToHashSet(StringComparer.Ordinal);
+
+                foreach (var reference in those.Count == 0 ? [] : was.References)
+                {
+                    Work.Step();
+
+                    if (reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements && those.Contains(reference.From.Whole()))
+                    {
+                        on.UnionWith(reference.Targets ?? []);
+                    }
+                }
+            }
+
+            return on;
+        }
+    }
+
+    /// <summary>
+    /// The names that moved, followed through what each declaration of the sources seen is written with: a member whose
+    /// type, whose constraint or whose constant names what moved is another, though its text is the same.
+    /// </summary>
+    private sealed class Walk
+    {
+        private readonly Dictionary<string, List<CSharpSurface.Declared>> _byType = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<CSharpSurface.Declared>> _byValue = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<CSharpSurface>> _byUsing = new(StringComparer.Ordinal);
+        private readonly HashSet<CSharpSurface.Declared> _met = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<(string Name, bool Type)> _named = [];
+        private readonly Queue<(string Name, bool Type)> _open = [];
+        private readonly HashSet<string> _managed = new(StringComparer.Ordinal);
+        private readonly Queue<string> _openManaged = [];
+        private readonly HashSet<string> _made = new(StringComparer.Ordinal);
+        private readonly Queue<(string Name, bool Kin)> _openMade = [];
+        private readonly HashSet<string> _lookedAt = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<Holding>> _holding = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<string>> _global = new(StringComparer.Ordinal);
+        private readonly Func<string, IReadOnlyList<IReadOnlySet<string>>?> _holders;
+
+        /// <summary>A structure as one build has it, <paramref name="left"/> of what holds it out of <c>unmanaged</c> not moved yet.</summary>
+        private sealed class Holding(string whole, int left)
+        {
+            public string Whole => whole;
+
+            public int Left { get; set; } = left;
+        }
+
+        /// <summary>Reads what <paramref name="seen"/> are written with.</summary>
+        /// <param name="seen">The sources.</param>
+        /// <param name="holders">What holds the structure of a whole name out of <c>unmanaged</c>, a set each build that has it (<see cref="CSharpReach.Holders"/>).</param>
+        public Walk(IReadOnlyList<Seen> seen, Func<string, IReadOnlyList<IReadOnlySet<string>>?> holders)
+        {
+            _holders = holders;
+
+            foreach (var (_, surface) in seen)
+            {
+                foreach (var name in surface.UsingNames)
+                {
+                    Work.Step();
+                    Of(_byUsing, name).Add(surface);
+                }
+
+                foreach (var (alias, names) in surface.GlobalAliases)
+                {
+                    foreach (var name in names)
+                    {
+                        Work.Step();
+                        Of(_global, name).Add(alias);
+                    }
+                }
+
+                foreach (var one in surface.Declarations)
+                {
+                    foreach (var name in one.Shown.TypeNames)
+                    {
+                        Index(_byType, surface, name, one);
+                    }
+
+                    foreach (var name in one.Shown.ValueNames)
+                    {
+                        Index(_byValue, surface, name, one);
+                    }
+                }
+            }
+
+            static void Index(Dictionary<string, List<CSharpSurface.Declared>> by, CSharpSurface surface, string name, CSharpSurface.Declared one)
+            {
+                Work.Step();
+                Of(by, name).Add(one);
+
+                // One written by an alias of its file is written with what that stands for.
+                foreach (var meant in surface.Aliases.GetValueOrDefault(name) ?? [])
+                {
+                    Work.Step();
+                    Of(by, meant).Add(one);
+                }
+            }
+
+            static List<T> Of<T>(Dictionary<string, List<T>> by, string name) => by.TryGetValue(name, out var held) ? held : by[name] = [];
+        }
+
+        /// <summary>The names a file that writes one of them is asked by.</summary>
+        public HashSet<string> Asked { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The names of the members that are found wherever they were, though they are of another type: a file is asked for one by what its last binding is of (<see cref="Meets"/>).</summary>
+        public HashSet<string> Bound { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Of <see cref="Bound"/>, those a name written alone, on no value, may be bound to where its type is not at hand: a static one's, by a using directive of its type.</summary>
+        public HashSet<string> Bare { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Each type a member of which moved, by its whole name.</summary>
+        public HashSet<string> Touched { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Each type a constructor of which moved, by its whole name: met wherever a value of it is made or handed on, with no word of it.</summary>
+        public HashSet<string> Making { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The questions what moved answers (<see cref="CSharpQuestionsAsked.AnsweredBy"/>).</summary>
+        public CSharpQuestions Answered { get; private set; }
+
+        /// <summary>Each type a member of which moved that answers how a value of it is made with no name of it, by its whole name; null for a member met on values of other types, an extension's.</summary>
+        public HashSet<string?> Collecting { get; } = [];
+
+        /// <summary>Of those, each a member of which moved that C# takes an extension's for too: where the type is static, it may be one.</summary>
+        public HashSet<string> Extending { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The names a value of a type a constructor of which moved is had by: of what is written with the type, at any remove.</summary>
+        public HashSet<string> Given { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Of those, the names of the types themselves, of those built on them and of what stands for one: what writes one where a type is written.</summary>
+        public HashSet<string> Kin { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>A type or a namespace of the simple name <paramref name="name"/> came, went or moved.</summary>
+        public void Type(string name)
+        {
+            // An attribute is written with its ending or without it.
+            foreach (var one in CSharpSurface.AttributeNames(name))
+            {
+                Asked.Add(one);
+
+                if (_named.Add((one, true)))
+                {
+                    _open.Enqueue((one, true));
+                }
+            }
+        }
+
+        /// <summary>The member <paramref name="name"/> of <paramref name="within"/> came, went or moved; false where every file is asked for it.</summary>
+        /// <param name="within">What it is declared in.</param>
+        /// <param name="name">Its name.</param>
+        /// <param name="bound">Whether it is found wherever it was: the files bound to it are asked, not each that writes its name.</param>
+        /// <param name="bare">Whether one so found may be written alone where its type is not at hand (<see cref="Bare"/>).</param>
+        public bool Member(string within, string name, bool bound = false, bool bare = false)
+        {
+            if (name is CSharpSurface.Operator or CSharpSurface.StaticConstructor)
+            {
+                return false;
+            }
+
+            var type = CSharpSurface.Outer(within);
+            Touched.Add(type);
+            Answers(within, name);
+
+            if (name == CSharpSurface.Constructor)
+            {
+                Constructed(type);
+                Made(SimpleOf(type), kin: true);
+                return true;
+            }
+
+            // One found wherever it was, of no constant, changes no value written with it: a constant or an attribute's argument may hold its name alone.
+            if (bound)
+            {
+                Bound.Add(name);
+
+                if (bare)
+                {
+                    Bare.Add(name);
+                }
+
+                return true;
+            }
+
+            Asked.Add(name);
+
+            if (_named.Add((name, false)))
+            {
+                _open.Enqueue((name, false));
+            }
+
+            return true;
+        }
+
+        /// <summary>Counts the questions the member <paramref name="name"/> of <paramref name="within"/> answers, which moved, or went with its type.</summary>
+        public void Answers(string within, string name)
+        {
+            var answers = CSharpQuestionsAsked.AnsweredBy(ExtractSurfaceKinds.Member, name);
+            Answered |= answers;
+
+            if (answers.HasFlag(CSharpQuestions.Params))
+            {
+                var type = CSharpSurface.Outer(within);
+                Collecting.Add(name == CSharpSurface.Constructor || !CSharpSurface.IsExtension(within) ? type : null);
+
+                if (CSharpSurface.IsCollectingExtended(name))
+                {
+                    Extending.Add(type);
+                }
+            }
+        }
+
+        /// <summary>
+        /// What a value of the structure <paramref name="whole"/> holds moved, or what one of those types is: where that may make it <c>unmanaged</c>, or no more so, a call
+        /// given a value of it may take another method, so whatever writes the name of anything written with it is asked - for a value of it is had by no other name, but by a constructor
+        /// that gives one, which each file bound to it is asked for. A structure is looked at once: what holds it is told as each of those moves (<see cref="Came"/>).
+        /// </summary>
+        public void Holds(string whole)
+        {
+            if (!_lookedAt.Add(whole))
+            {
+                return;
+            }
+
+            if (_holders(whole) is not { } builds)
+            {
+                Managed(SimpleOf(whole));
+                return;
+            }
+
+            foreach (var build in builds)
+            {
+                var left = Work.Each(build).Where(name => !_managed.Contains(name) && !_named.Contains((name, true))).ToList();
+
+                if (left.Count == 0)
+                {
+                    Managed(SimpleOf(whole));
+                    return;
+                }
+
+                var holding = new Holding(whole, left.Count);
+
+                foreach (var name in left)
+                {
+                    (_holding.TryGetValue(name, out var those) ? those : _holding[name] = []).Add(holding);
+                }
+            }
+        }
+
+        /// <summary>The type <paramref name="name"/> moved: each structure nothing else holds may be otherwise too.</summary>
+        private void Came(string name)
+        {
+            if (!_holding.Remove(name, out var those))
+            {
+                return;
+            }
+
+            foreach (var holding in those)
+            {
+                Work.Step();
+
+                if (--holding.Left == 0)
+                {
+                    Managed(SimpleOf(holding.Whole));
+                }
+            }
+        }
+
+        private static string SimpleOf(string whole) => CSharpSurface.Simple(whole[(whole.LastIndexOf('.') + 1)..]);
+
+        /// <summary>Each file that makes a value of <paramref name="type"/> is asked: by the type's name, or bound to a constructor of it.</summary>
+        private void Constructed(string type)
+        {
+            Making.Add(type);
+            Asked.UnionWith(CSharpSurface.AttributeNames(SimpleOf(type)));
+        }
+
+        private void Made(string name, bool kin)
+        {
+            // One had by a value first, and as a type after, is followed as that too.
+            if (_made.Add(name) | (kin && Kin.Add(name)))
+            {
+                Given.Add(name);
+                _openMade.Enqueue((name, kin));
+            }
+        }
+
+        private void Managed(string name)
+        {
+            if (_managed.Add(name))
+            {
+                Asked.Add(name);
+                _openManaged.Enqueue(name);
+            }
+        }
+
+        /// <summary>Follows each name; false where every file is asked.</summary>
+        public bool Run()
+        {
+            while (_open.Count > 0 || _openManaged.Count > 0 || _openMade.Count > 0)
+            {
+                while (_openManaged.TryDequeue(out var name))
+                {
+                    Came(name);
+
+                    // What a whole project writes by another name is written with what that stands for.
+                    foreach (var alias in _global.GetValueOrDefault(name) ?? [])
+                    {
+                        Work.Step();
+                        Managed(alias);
+                    }
+
+                    foreach (var one in _byType.GetValueOrDefault(name) ?? [])
+                    {
+                        Work.Step();
+                        Had(one);
+                    }
+                }
+
+                while (_openMade.TryDequeue(out var made))
+                {
+                    foreach (var alias in _global.GetValueOrDefault(made.Name) ?? [])
+                    {
+                        Work.Step();
+                        Made(alias, made.Kin);
+                    }
+
+                    foreach (var one in _byType.GetValueOrDefault(made.Name) ?? [])
+                    {
+                        Work.Step();
+                        Asking(one, made.Kin);
+                    }
+                }
+
+                if (!_open.TryDequeue(out var at))
+                {
+                    break;
+                }
+
+                Work.Step();
+
+                IEnumerable<CSharpSurface.Declared> writing = _byValue.GetValueOrDefault(at.Name) ?? [];
+
+                if (at.Type)
+                {
+                    Came(at.Name);
+                    writing = writing.Concat(_byType.GetValueOrDefault(at.Name) ?? []).Concat((_byUsing.GetValueOrDefault(at.Name) ?? []).SelectMany(surface => surface.Declarations));
+                }
+
+                foreach (var one in writing)
+                {
+                    Work.Step();
+
+                    // What a structure holds is looked at each time: whether a type of it moved is known as each name comes.
+                    if (one.Kind == ExtractSurfaceKinds.Storage)
+                    {
+                        Holds(Whole(one.In, one.Name));
+                    }
+                    else if (_met.Add(one) && !Met(one))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+
+            bool Met(CSharpSurface.Declared one) => one.Kind switch
+            {
+                ExtractSurfaceKinds.Member => Member(one.In, one.Name),
+                ExtractSurfaceKinds.Space or ExtractSurfaceKinds.Code => true,
+                _ => false,
+            };
+
+            // What is written with a type a value may be had by: a member by its name; a constructor, an operator or an indexer by its type's; a delegate, or a type built on it, by its own and what is written with that.
+            void Asking(CSharpSurface.Declared one, bool kin)
+            {
+                switch (one.Kind)
+                {
+                    case ExtractSurfaceKinds.Member when one.Name is CSharpSurface.Operator or CSharpSurface.Indexer or CSharpSurface.Constructor:
+                        Made(SimpleOf(CSharpSurface.Outer(one.In)), kin: false);
+                        break;
+
+                    case ExtractSurfaceKinds.Member:
+                        Given.Add(one.Name);
+                        break;
+
+                    case ExtractSurfaceKinds.Type or ExtractSurfaceKinds.Head:
+                        Made(CSharpSurface.Simple(one.Name), kin);
+                        break;
+                }
+            }
+
+            // What is written with a structure that is unmanaged no more, or is now: it is found wherever it was, and a value of the structure may be had by it.
+            void Had(CSharpSurface.Declared one)
+            {
+                switch (one.Kind)
+                {
+                    case ExtractSurfaceKinds.Storage:
+                        Holds(Whole(one.In, one.Name));
+                        break;
+
+                    // An operator is met by no name: by one of the type it is in, of which one side is.
+                    case ExtractSurfaceKinds.Member when one.Name is CSharpSurface.Operator or CSharpSurface.Indexer:
+                        Managed(SimpleOf(CSharpSurface.Outer(one.In)));
+                        break;
+
+                    // One it gives a value of may be called with no word of its type: each file bound to it is asked.
+                    case ExtractSurfaceKinds.Member when one.Name is CSharpSurface.Constructor:
+                        Constructed(CSharpSurface.Outer(one.In));
+                        break;
+
+                    case ExtractSurfaceKinds.Member when one.Name is not CSharpSurface.StaticConstructor:
+                        Asked.Add(one.Name);
+                        break;
+
+                    // A delegate gives one, or a type built on it has members of it.
+                    case ExtractSurfaceKinds.Type or ExtractSurfaceKinds.Head:
+                        Managed(CSharpSurface.Simple(one.Name));
+                        break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the property or field <paramref name="name"/> of <paramref name="types"/>, one type as each build has it, is found wherever it was once it is
+    /// of another type: C# finds a member by its name and where it is looked for, by what it is of only where it is called - so
+    /// not one of a type that may be called, nor one looked up by a name no code writes, whose type decides whether it is taken.
+    /// </summary>
+    private static bool IsFoundWhereItWas(IReadOnlyList<INamedTypeSymbol>? types, string name)
+        => types is not null && !CSharpSurface.IsLookedUp(name) && types.All(type => type.GetMembers(name) is { Length: > 0 } members && members.All(member => (member switch
+        {
+            IPropertySymbol { IsIndexer: false } property => property.Type,
+            IFieldSymbol { IsConst: false } field => field.Type,
+            _ => null,
+        }) is { TypeKind: not (TypeKind.Delegate or TypeKind.Dynamic or TypeKind.Error or TypeKind.FunctionPointer or TypeKind.TypeParameter) }));
+
+    /// <summary>
+    /// What keeps the structure <paramref name="whole"/>, <paramref name="types"/> as each build has it, from being <c>unmanaged</c> where it was not, or the other way round: the
+    /// simple name of each class, interface or delegate it holds as it did - an array's none, which never moves -, a set each build where it is a structure. Where one is empty, or once
+    /// every type of one moved, it may be otherwise; null where no build has it, so nothing is told.
+    /// </summary>
+    /// <param name="types">The structure, as each build holds it.</param>
+    /// <param name="whole">Its whole name.</param>
+    private List<IReadOnlySet<string>>? Holders(IReadOnlyList<INamedTypeSymbol>? types, string whole)
+    {
+        return types?.Where(type => type.IsValueType)
+            .Select(IReadOnlySet<string> (type) => type.GetMembers().OfType<IFieldSymbol>().Where(field => !field.IsStatic && Holds(field)).Select(field => field.Type.Name).ToHashSet(StringComparer.Ordinal)).ToList();
+
+        bool Holds(IFieldSymbol field)
+        {
+            Work.Step();
+            var name = field.AssociatedSymbol?.Name ?? field.Name;
+
+            // A field only code makes - a parameter's the code keeps, a property's its accessors write - may be there now alone, though what it is of shows as it did.
+            var written = field.AssociatedSymbol is IPropertySymbol property
+                ? property.DeclaringSyntaxReferences.All(at => at.GetSyntax() switch
+                {
+                    ParameterSyntax => true,
+                    PropertyDeclarationSyntax { AccessorList.Accessors: var accessors } => accessors.Any(accessor => accessor.Body is null && accessor.ExpressionBody is null),
+                    _ => false,
+                })
+                : !field.IsImplicitlyDeclared;
+
+            return written && !_moving.ContainsKey((ExtractSurfaceKinds.Member, whole, name[(name.LastIndexOf('.') + 1)..]))
+                && field.Type is IArrayTypeSymbol or { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Delegate };
+        }
+    }
+
+    /// <summary>Whether <paramref name="kind"/> holds of a type a member of which moved that answers how a value of it is made, or of one built on it (<see cref="Walk.Collecting"/>): so wherever that is not told of each.</summary>
+    private static bool MayBe(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types, Walk walk, Func<INamedTypeSymbol, bool> kind)
+    {
+        // A static class may hold what is looked up on any other type, an extension's, and one gone may have been one.
+        if (walk.Collecting.Any(type => type is null || !types.ContainsKey(type)) || walk.Extending.Any(type => !types.TryGetValue(type, out var those) || those.Any(each => each.IsStatic)))
+        {
+            return true;
+        }
+
+        // Each type is looked at once, whatever many are built on it: whether one of its bases is one of those is told as its base is.
+        var built = new Dictionary<INamedTypeSymbol, bool>(SymbolEqualityComparer.Default);
+        return types.Values.SelectMany(symbols => symbols).Any(symbol => IsBuiltOnOne(symbol) && kind(symbol));
+
+        bool IsBuiltOnOne(INamedTypeSymbol symbol)
+        {
+            var above = new Stack<INamedTypeSymbol>();
+            var found = false;
+
+            for (var at = symbol; at is not null && !built.TryGetValue(at, out found); at = CSharpBinder.Outside(at) ? null : at.BaseType?.OriginalDefinition)
+            {
+                Work.Step();
+                above.Push(at);
+            }
+
+            while (above.TryPop(out var at))
+            {
+                built[at] = found |= walk.Collecting.Contains(CSharpSurface.WholeOf(at));
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>Whether <paramref name="type"/> is an attribute's class: one built on <c>System.Attribute</c>.</summary>
+    private static bool IsAttribute(INamedTypeSymbol type)
+    {
+        for (var at = type.BaseType; at is not null; at = at.BaseType)
+        {
+            Work.Step();
+
+            if (at is { Name: nameof(System.Attribute), ContainingNamespace: { Name: nameof(System), ContainingNamespace.IsGlobalNamespace: true } })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Each type the sources of <paramref name="compiled"/> declare, by its whole name, as each build's compiler holds it.</summary>
+    private static Dictionary<string, List<INamedTypeSymbol>> TypesOf(IReadOnlyList<CSharpCompiled> compiled)
+    {
+        var types = new Dictionary<string, List<INamedTypeSymbol>>(StringComparer.Ordinal);
+        var open = new Stack<INamespaceOrTypeSymbol>(compiled.Select(build => build.Compilation?.Assembly.GlobalNamespace).OfType<INamespaceOrTypeSymbol>());
+
+        while (open.TryPop(out var at))
+        {
+            Work.Step();
+
+            if (at is INamedTypeSymbol type)
+            {
+                var whole = CSharpSurface.WholeOf(type);
+                (types.TryGetValue(whole, out var held) ? held : types[whole] = []).Add(type);
+            }
+
+            foreach (var inner in at is INamespaceSymbol space ? space.GetMembers() : (IEnumerable<INamespaceOrTypeSymbol>)at.GetTypeMembers())
+            {
+                open.Push(inner);
+            }
+        }
+
+        return types;
+    }
+
+    /// <summary>Each class, structure, record and enum <paramref name="tree"/> declares, in its order: none in the code of a member.</summary>
+    internal static IEnumerable<BaseTypeDeclarationSyntax> TypesOf(SyntaxTree tree)
+        => tree.GetRoot().DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax)
+            .OfType<BaseTypeDeclarationSyntax>().Where(type => type is not ExtensionBlockDeclarationSyntax);
+
+    /// <summary>The ids of the nodes of <paramref name="extract"/> declared where <paramref name="rows"/> begin.</summary>
+    private static IEnumerable<string> IdsAt(FileExtract? extract, IReadOnlyCollection<ExtractSurfaceRow> rows)
+    {
+        if (extract is null || rows.Count == 0)
+        {
+            return [];
+        }
+
+        var at = rows.Select(row => row.At).ToHashSet();
+        return Work.Each(extract.Nodes).Where(node => node.At is { } start && at.Contains(start)).Select(node => node.Id.Whole())
+            .Concat((extract.Surface?.Also ?? []).Where(place => at.Contains(place.At)).Select(place => place.Id));
+    }
+
+    /// <summary>The ids of the type <paramref name="type"/> and of its constructors, as <paramref name="extract"/>, one of its files', holds them.</summary>
+    private static IEnumerable<string> IdsOf(FileExtract? extract, string type)
+        => IdsAt(extract, [.. (extract?.Surface?.Rows ?? []).Where(row => (row.Kind == ExtractSurfaceKinds.Type && row.Whole == type) || (row is { Kind: ExtractSurfaceKinds.Member, Name: CSharpSurface.Constructor } && row.In == type))]);
+
+    private static string Whole(string within, string name) => within.Length == 0 ? name : $"{within}.{name}";
+
+    private static (string Kind, string In, string Name) KeyOf(string kind, string whole)
+        => whole.LastIndexOf('.') is >= 0 and var at ? (kind, whole[..at], whole[(at + 1)..]) : (kind, string.Empty, whole);
+}

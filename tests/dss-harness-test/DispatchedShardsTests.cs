@@ -1,8 +1,11 @@
 using System.Threading.Channels;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing.Shards;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Tests;
 
@@ -156,7 +159,7 @@ public sealed class DispatchedShardsTests
         var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitedFor = new List<HostProcess>();
         var kit = new Kit(
-            agent =>
+            (agent, _) =>
             {
                 waitedFor.Add(agent);
                 return gone.Task;
@@ -185,6 +188,135 @@ public sealed class DispatchedShardsTests
     }
 
     /// <summary>
+    /// The wait for the process that served a leg, whose end nobody heard, gives back every turn held for the leg's asks
+    /// whatever it comes to, and raises nothing: it failed, before it began or as it went, or a line of it - its own, or that
+    /// of a wait deep below it - could not be told, after which it goes on. What was met ends the leg where nothing else did
+    /// (DispatchedShards.ThrowIfFailed), and is said beside whatever else did, whose code is kept (DispatchedShards.Beside).
+    /// Red where the failed wait leaves a turn held or is raised by the wait itself, where a line that cannot be told ends the
+    /// wait, or where Beside says nothing of it.
+    /// </summary>
+    [Theory]
+    [InlineData("at once")]
+    [InlineData("as it went")]
+    [InlineData("line")]
+    [InlineData("deep line")]
+    public async Task AWaitForTheLegsProcessThatMeetsAFailure_GivesEveryTurnBack_AndWhatItMetIsSaid(string how)
+    {
+        var failure = new HarnessException(HarnessExit.CommandFailed, "the line could not be written.");
+        var wentOn = false;
+        var kit = new Kit((_, saying) => how == "at once" ? throw failure : WaitsAsync(saying));
+
+        async Task WaitsAsync(Action<Action> saying)
+        {
+            await Task.Yield();
+
+            switch (how)
+            {
+                case "as it went":
+                    throw failure;
+                case "line":
+                    saying(() => throw failure);
+                    break;
+                default:
+                    Waits.Told(new WaitTold("what it started", TimeSpan.Zero, null, null));
+                    break;
+            }
+
+            wentOn = true;
+        }
+
+        kit.Ask(1, "first");
+        Assert.Equal(("first", new ShardsLet(1)), await kit.AnswerAsync());
+        kit.Ask(2, "second");
+        Assert.Equal(("second", new ShardsLet(2)), await kit.AnswerAsync());
+
+        using (Waits.TellingTo(_ => throw failure))
+        {
+            await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+        }
+
+        using var back = await kit.Turns.TakeAsync(3, null, Token).WaitAsync(Kit.Within, Token);
+
+        Assert.Equal((how.EndsWith("line", StringComparison.Ordinal), 3), (wentOn, back.Count));
+        Assert.Same(failure, Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed));
+        Assert.Null(kit.Shards.Unheard);
+
+        var both = Assert.IsType<HarnessException>(kit.Shards.Beside(new HarnessException(HarnessExit.HostUnavailable, "the connection was lost.")));
+
+        Assert.Equal(
+            (HarnessExit.HostUnavailable, "the connection was lost. Then, met beside it: the line could not be written."),
+            (both.ExitCode, both.Message));
+    }
+
+    /// <summary>
+    /// What a wait for the leg's process met, or holding for an ask met, however many things raised together - places and
+    /// failures among them - is kept in work linear in how many: gathered first, then the places as the one no process was
+    /// answered and the rest as the failures, each kept as it came and made once of all its parts, when read, by the one
+    /// maker of several raised together (DispatchedShards.Keep, DispatchedShards.Unheard, DispatchedShards.Meets). Red where
+    /// each is raised beside those before it, one at a time, all before it read again.
+    /// </summary>
+    /// <param name="met">Where it was met: the wait for the leg's process, or holding for an ask.</param>
+    [Theory]
+    [InlineData("wait")]
+    [InlineData("hold")]
+    public async Task WhatWasMet_HoweverManyRaisedTogether_IsKeptInWorkLinearInHowMany(string met)
+        => await LinearWork.HoldsAsync(
+            size =>
+            {
+                var raised = KnownCauses.Together([.. Enumerable.Range(0, size).Select(Exception (at) => at % 2 == 0
+                    ? new UntoldPathException($"/tree/locked{at}/x", $"/tree/locked{at}", "is a directory this process may not look in")
+                    : new HarnessException(HarnessExit.CommandFailed, $"line {at} could not be written."))]);
+                var kit = met == "wait" ? new Kit((_, _) => throw raised) : new Kit { Hold = (_, _) => Task.FromException<ShardsHeld>(raised) };
+
+                return async () =>
+                {
+                    kit.Ask(1, "first");
+                    _ = await kit.AnswerAsync();
+                    await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+                    Assert.NotNull(kit.Shards.Unheard);
+                    Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed);
+                };
+            },
+            20);
+
+    /// <summary>
+    /// Every slot and turn that lets a leg's shards run is given back, each once, whatever giving another back raises - a line
+    /// of it that could not be told - and what was met is raised once all are, the first first (ShardsHeld.Dispose,
+    /// EachPart.Done). Red where the first that raises leaves a slot or the turns held, or where a later one's is dropped.
+    /// </summary>
+    [Fact]
+    public async Task WhatLetsShardsRun_IsGivenBackWhole_WhateverGivingOneBackRaises()
+    {
+        var turns = new ShardTurns(3);
+        var given = new List<string>();
+        var held = new ShardsHeld(3) { Turns = await turns.TakeAsync(3, null, Token) };
+
+        foreach (var slot in new[] { "first", "second", "third" })
+        {
+            Assert.True(held.Took(Admission.Lent(new AdmissionFact(true, 0), () =>
+            {
+                given.Add(slot);
+
+                if (slot != "second")
+                {
+                    throw new HarnessException(HarnessExit.CommandFailed, $"the {slot} slot's line could not be told.");
+                }
+            })));
+        }
+
+        var raised = Assert.Throws<HarnessException>(held.Dispose);
+
+        held.Dispose();
+
+        using var back = await turns.TakeAsync(3, null, Token).WaitAsync(Kit.Within, Token);
+
+        Assert.Equal(["first", "second", "third"], given);
+        Assert.Equal(3, back.Count);
+        Assert.Equal("the first slot's line could not be told. Then, met beside it: the third slot's line could not be told.", raised.Message);
+    }
+
+    /// <summary>
     /// Where none of the leg's shards runs, or may, nothing is waited for as its dispatch ends: not where it asked nothing
     /// or still waits, whose wait is stopped, nor where its asks ended, its command finished, or none was let run.
     /// </summary>
@@ -196,7 +328,7 @@ public sealed class DispatchedShardsTests
     [InlineData("refused")]
     public async Task WhereNoShardMayRun_NoProcessIsWaitedFor_AsTheDispatchEnds(string what)
     {
-        var kit = new Kit(_ => throw new InvalidOperationException("No process was to be waited for."));
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
         var others = what == "waits" ? await kit.Turns.TakeAsync(3, null, Token) : null;
 
         if (what == "refused")
@@ -237,6 +369,7 @@ public sealed class DispatchedShardsTests
 
         Assert.Equal((false, 3), (kit.Answered, back.Count));
         kit.Shards.ThrowIfFailed();
+        Assert.Null(kit.Shards.Beside(new InvalidOperationException("what ended the leg's run there")));
     }
 
     /// <summary>
@@ -299,7 +432,7 @@ public sealed class DispatchedShardsTests
     public async Task AnAskThatWaitsAsTheRunIsStopped_WaitsNoMore()
     {
         using var stopping = new CancellationTokenSource();
-        var kit = new Kit(_ => throw new InvalidOperationException("No process was to be waited for."), stopping.Token);
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."), stopping.Token);
         using var others = await kit.Turns.TakeAsync(3, null, Token);
 
         kit.Ask(3);
@@ -318,7 +451,7 @@ public sealed class DispatchedShardsTests
     [Fact]
     public async Task WhatKeepsShardsFromBeingLetRun_IsToldToTheirProcess_AndThrownHere()
     {
-        var kit = new Kit(_ => throw new InvalidOperationException("No process was to be waited for."));
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
         var failure = new InvalidDataException("the record cannot be read");
 
         kit.Hold = (_, _) => Task.FromException<ShardsHeld>(failure);
@@ -329,6 +462,347 @@ public sealed class DispatchedShardsTests
         await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
 
         Assert.Same(failure, Assert.Throws<InvalidDataException>(kit.Shards.ThrowIfFailed));
+    }
+
+    /// <summary>
+    /// A place the walk could not see past, met holding what an ask asked for - this machine's slot records leading past one -
+    /// is answered to the process as that place, never as a refusal, and never thrown here once the leg has ended, in the place
+    /// of the line the process comes to; one whose answer reaches nobody - the process asked no more as it was met - is kept,
+    /// for the leg's line to be kept beside it. Red where the place is answered as a refusal and kept to be thrown
+    /// (DispatchedShards.ServeAsync), or one whose answer reaches nobody is lost (DispatchedShards.Unheard).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlaceMetHoldingWhatAnAskAsksFor_IsAnsweredAsThePlace_NeverThrownHere(bool heard)
+    {
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
+        var untold = new UntoldPathException(Path.Combine(Path.GetTempPath(), "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+
+        kit.Hold = heard
+            ? (_, _) => Task.FromException<ShardsHeld>(untold)
+            : async (_, stopped) =>
+            {
+                // Met only as the process stops waiting for its answer.
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(Timeout.Infinite, stopped));
+                throw untold;
+            };
+        kit.Ask(3);
+
+        if (heard)
+        {
+            Assert.Equal(("ask", new ShardsLet(Untold: UntoldPlace.Of(untold))), await kit.AnswerAsync());
+        }
+        else
+        {
+            await kit.HoldsAsync();
+            kit.Ended();
+        }
+
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        Assert.False(kit.Answered);
+        Assert.Equal(heard ? null : untold, kit.Shards.Unheard);
+        kit.Shards.ThrowIfFailed();
+    }
+
+    /// <summary>
+    /// A place met holding what one ask asked for whose answer reaches nobody - the process asked no more as it was met - is
+    /// said beside the failure another ask met holding what it asked for, never dropped for it: what is thrown once the leg
+    /// has ended is that failure in its words, the place said after them and carried, both kept as what was raised together,
+    /// in the failure's own code where it refuses the run itself - a configuration's (12) - as a refusal of the run beside a
+    /// place keeps it (DispatchedShards.ThrowIfFailed, KnownCauses.MeaningAmong). Where the leg's run there raised, both are
+    /// said beside that end, which is kept: the failure, then the place, the three refused (13) for the place where that end
+    /// refuses no run of itself (DispatchedShards.Beside). Red where the failure alone is thrown, the place said nowhere, or
+    /// where either is left unsaid beside the run's end.
+    /// </summary>
+    [Fact]
+    public async Task APlaceWhoseAnswerReachedNobody_IsSaidBesideAFailureAnotherAskMet_NeverDropped()
+    {
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
+        var untold = new UntoldPathException(Path.Combine(Path.GetTempPath(), "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var failure = new HarnessException(HarnessExit.ConfigInvalid, "this machine's settings file could not be read.");
+
+        kit.Hold = async (asked, stopped) =>
+        {
+            if (asked == 2)
+            {
+                throw failure;
+            }
+
+            // Met only as the process stops waiting for its answer.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(Timeout.Infinite, stopped));
+            throw untold;
+        };
+        kit.Ask(3, "first");
+        await kit.HoldsAsync();
+        kit.Ended("first");
+        kit.Ask(2, "second");
+
+        Assert.Equal(("second", new ShardsLet(Refused: failure.Message)), await kit.AnswerAsync());
+
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        var raised = Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed);
+
+        Assert.Equal(untold, kit.Shards.Unheard);
+        Assert.Equal(
+            (failure.ExitCode, KnownCauses.Then(failure.Message, KnownCauses.Refusal(untold).Message), untold),
+            (raised.ExitCode, raised.Message, raised.Untold));
+        Assert.Equal(new KnownCauses.EndBeside(failure, untold), KnownCauses.KeptBeside(raised));
+
+        var lost = new HarnessException(HarnessExit.HostUnavailable, "the connection was lost.");
+        var beside = Assert.IsType<HarnessException>(kit.Shards.Beside(lost));
+
+        Assert.Equal(
+            (HarnessExit.Refused, KnownCauses.Then(KnownCauses.Then(lost.Message, failure.Message), KnownCauses.Refusal(untold).Message), untold),
+            (beside.ExitCode, beside.Message, beside.Untold));
+    }
+
+    /// <summary>
+    /// Places met only giving back the slots an ask held - its process answered, and done with them - are no failure: none is
+    /// thrown in the place of the line the process came to, and both are kept for that line to be kept beside, the first first
+    /// (DispatchedShards.Keep, KnownCauses.PlaceAmong, as a slot ask's keeper asks it). A failure met giving another
+    /// back is still what ends the leg, the place said beside it, whichever came first. Red where what the slots met together
+    /// is read by the type it was raised as, the line lost to it, or where either is dropped for the other.
+    /// </summary>
+    [Theory]
+    [InlineData("places")]
+    [InlineData("a failure first")]
+    [InlineData("a failure last")]
+    public async Task PlacesMetGivingBackWhatAnAskHeld_LeaveTheLegItsLine_AFailureMetBesideThemEndsIt(string met)
+    {
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
+        var first = new UntoldPathException(Path.Combine(Path.GetTempPath(), "first", "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var second = new UntoldPathException(Path.Combine(Path.GetTempPath(), "second", "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var failure = new HarnessException(HarnessExit.CommandFailed, "the slot's line could not be told.");
+        Exception[] raises = met switch
+        {
+            "places" => [first, second],
+            "a failure first" => [failure, first],
+            _ => [first, failure],
+        };
+
+        kit.Hold = (asked, _) =>
+        {
+            var held = new ShardsHeld(asked);
+
+            Assert.All(raises, raised => Assert.True(held.Took(Admission.Lent(new AdmissionFact(true, 0), () => throw raised))));
+            return Task.FromResult(held);
+        };
+        kit.Ask(2);
+
+        Assert.Equal(("ask", new ShardsLet(2)), await kit.AnswerAsync());
+
+        kit.Ended();
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        Assert.False(kit.Answered);
+
+        if (met == "places")
+        {
+            kit.Shards.ThrowIfFailed();
+
+            var both = Assert.IsType<HarnessException>(kit.Shards.Unheard);
+
+            Assert.Equal(
+                (HarnessExit.Refused, KnownCauses.Then(KnownCauses.Refusal(first).Message, KnownCauses.Refusal(second).Message), first),
+                (both.ExitCode, both.Message, both.Untold));
+            return;
+        }
+
+        Assert.Same(first, kit.Shards.Unheard);
+        Assert.Equal(new KnownCauses.EndBeside(failure, first), KnownCauses.KeptBeside(Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed)));
+    }
+
+    /// <summary>
+    /// What two asks met giving back the slots each held - a place and a failure each - is every one kept, in the order met,
+    /// none dropped for the first: the places are what no process was answered, together, and what is thrown once the leg
+    /// has ended is both failures, then both places, raised together once (DispatchedShards.Keep, KnownCauses.Together).
+    /// Red where only the first failure or the first place an ask met is kept, a later ask's dropped.
+    /// </summary>
+    [Fact]
+    public async Task EveryFailureAndEveryPlaceTwoAsksMet_AreKeptInTheOrderMet_NoneDropped()
+    {
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
+        var firstPlace = new UntoldPathException(Path.Combine(Path.GetTempPath(), "first", "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var secondPlace = new UntoldPathException(Path.Combine(Path.GetTempPath(), "second", "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var firstFailure = new HarnessException(HarnessExit.CommandFailed, "the first slot's line could not be told.");
+        var secondFailure = new HarnessException(HarnessExit.CommandFailed, "the second slot's line could not be told.");
+
+        kit.Hold = (asked, _) =>
+        {
+            Exception[] raises = asked == 2 ? [firstPlace, firstFailure] : [secondPlace, secondFailure];
+            var held = new ShardsHeld(asked);
+
+            Assert.All(raises, raised => Assert.True(held.Took(Admission.Lent(new AdmissionFact(true, 0), () => throw raised))));
+            return Task.FromResult(held);
+        };
+        kit.Ask(2, "first");
+
+        Assert.Equal(("first", new ShardsLet(2)), await kit.AnswerAsync());
+
+        kit.Ended("first");
+        Assert.True(SpinWait.SpinUntil(() => kit.Shards.Unheard is not null, Kit.Within), "What giving back the first ask's slots met was never kept.");
+        kit.Ask(3, "second");
+
+        // Let as many as it holds slots, whatever it asked for.
+        Assert.Equal(("second", new ShardsLet(2)), await kit.AnswerAsync());
+
+        kit.Ended("second");
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        var places = Assert.IsType<HarnessException>(kit.Shards.Unheard);
+        var raised = Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed);
+
+        Assert.Equal<Exception>([firstPlace, secondPlace], KnownCauses.EachKept(places));
+        Assert.Equal<Exception>([firstFailure, secondFailure, firstPlace, secondPlace], KnownCauses.EachKept(raised));
+        Assert.Equal((HarnessExit.Refused, firstPlace), (raised.ExitCode, raised.Untold));
+    }
+
+    /// <summary>
+    /// What an ask met and what giving back what it held for it then met, raised together, are each answered and kept by what
+    /// they are (DispatchedShards.Meets, KnownCauses.EachKept): the stop of an ask nobody waits for is nothing, what was met
+    /// beside it kept; a place is answered as the place, what was met beside it kept to end the leg; a failure is answered in its
+    /// own words, what was met beside it kept after it. Red where the two are read as the one they were raised as: the stop said
+    /// as a failure, the place answered as a refusal, or either lost for the other.
+    /// </summary>
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("place")]
+    [InlineData("failure")]
+    public async Task WhatAnAskMet_IsToldAsWhatItIs_WithWhatGivingBackItsSlotsMetBesideIt(string met)
+    {
+        var kit = new Kit((_, _) => throw new InvalidOperationException("No process was to be waited for."));
+        var untold = new UntoldPathException(Path.Combine(Path.GetTempPath(), "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var failure = new HarnessException(HarnessExit.CommandFailed, "the memory's line could not be told.");
+        var unsaid = new HarnessException(HarnessExit.CommandFailed, "the slot's line could not be told.");
+
+        kit.Hold = async (_, stopped) =>
+        {
+            if (met == "stop")
+            {
+                var stop = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(Timeout.Infinite, stopped));
+
+                throw EachPart.Met(stop, () => throw unsaid)!;
+            }
+
+            throw EachPart.Met(met == "place" ? untold : failure, () => throw unsaid)!;
+        };
+        kit.Ask(3);
+
+        if (met == "stop")
+        {
+            await kit.HoldsAsync();
+            kit.Ended();
+        }
+        else
+        {
+            Assert.Equal(("ask", met == "place" ? new ShardsLet(Untold: UntoldPlace.Of(untold)) : new ShardsLet(Refused: failure.Message)), await kit.AnswerAsync());
+        }
+
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        var raised = Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed);
+
+        Assert.Equal((false, (Exception?)null), (kit.Answered, kit.Shards.Unheard));
+        Assert.Equal(met == "failure" ? KnownCauses.Then(failure.Message, unsaid.Message) : unsaid.Message, raised.Message);
+    }
+
+    /// <summary>
+    /// An answer that could not be sent to the process ends its ask, whose slots are given back; what giving them back met is
+    /// said after it, neither hiding the other (DispatchedShards.ServeAsync, EachPart.Met). Red where the giving back's failure
+    /// alone is kept.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerThatCouldNotBeSent_IsKept_WithWhatGivingBackItsSlotsMetAfterIt()
+    {
+        var kit = new Kit();
+        var unsent = new HarnessException(HarnessExit.CommandFailed, "the answer could not be sent.");
+        var unsaid = new HarnessException(HarnessExit.CommandFailed, "the slot's line could not be told.");
+        var tried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        kit.Hold = (asked, _) =>
+        {
+            var held = new ShardsHeld(asked);
+
+            Assert.True(held.Took(Admission.Lent(new AdmissionFact(true, 0), () => throw unsaid)));
+            return Task.FromResult(held);
+        };
+        kit.Shards.Told(
+            new ShardsNote("ask", 1, AskingHost.Agent).Write(),
+            (_, _) =>
+            {
+                tried.SetResult();
+                throw unsent;
+            });
+
+        // Once the answer was tried: an ask not answered yet as the dispatch ends is answered nothing.
+        await tried.Task.WaitAsync(Kit.Within, Token);
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        Assert.Equal(new KnownCauses.EndBeside(unsent, unsaid), KnownCauses.KeptBeside(Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed)));
+    }
+
+    /// <summary>
+    /// What holding for an ask met - a place the walk could not see past, or a failure - is kept where the answer that says it
+    /// could not be sent to its process either, and so is what sending it raised: the place, whose answer reached nobody, for
+    /// the leg's line to be kept beside, and the failure met sending it ending the leg, the place said after it; a failure
+    /// first, the sending's after it (DispatchedShards.Meets, EachPart.Met). Red where what sending raises leaves what was met
+    /// unkept - it escapes the serving of the ask before either is - or is dropped for it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatHoldingForAnAskMet_WhoseAnswerCouldNotBeSentEither_IsKept_WithWhatSendingItRaised(bool place)
+    {
+        var kit = new Kit();
+        var untold = new UntoldPathException(Path.Combine(Path.GetTempPath(), "slots.json"), Path.GetTempPath(), UntoldPast.Why);
+        var failure = new HarnessException(HarnessExit.CommandFailed, "the memory's line could not be told.");
+        var unsent = new HarnessException(HarnessExit.CommandFailed, "the answer could not be sent.");
+        var sent = new TaskCompletionSource<ShardsLet>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        kit.Hold = (_, _) => throw (place ? untold : failure);
+        kit.Shards.Told(
+            new ShardsNote("ask", 1, AskingHost.Agent).Write(),
+            (_, said) =>
+            {
+                sent.SetResult(ShardsLet.Read(said));
+                throw unsent;
+            });
+
+        // Once the answer was tried: an ask not answered yet as the dispatch ends is answered nothing.
+        var tried = await sent.Task.WaitAsync(Kit.Within, Token);
+
+        await kit.Shards.EndedAsync().WaitAsync(Kit.Within, Token);
+
+        Assert.Equal(place ? new ShardsLet(Untold: UntoldPlace.Of(untold)) : new ShardsLet(Refused: failure.Message), tried);
+        Assert.Same(place ? untold : null, kit.Shards.Unheard);
+        Assert.Equal(
+            place ? new KnownCauses.EndBeside(unsent, untold) : new KnownCauses.EndBeside(failure, unsent),
+            KnownCauses.KeptBeside(Assert.Throws<HarnessException>(kit.Shards.ThrowIfFailed)));
+    }
+
+    /// <summary>
+    /// An answer that carries a place the walk could not see past reads as it was written, the place whole; one that carries it
+    /// beside another answer, or carries less than the place, lets none run, and says what it was.
+    /// </summary>
+    [Fact]
+    public void AnAnswerOfAPlace_ReadsAsItWasWritten_AndOneThatIsNoneLetsNoneRun()
+    {
+        const string Place = """{"untold":{"path":"/r/slots.json","place":"/r","why":"is a directory this process may not look in"}}""";
+        const string Beside = """{"shards":2,"untold":{"path":"/r/slots.json","place":"/r","why":"is a directory this process may not look in"}}""";
+        const string Less = """{"untold":{"path":"/r/slots.json","place":"/r"}}""";
+        var let = new ShardsLet(Untold: new UntoldPlace("/r/slots.json", "/r", "is a directory this process may not look in"));
+
+        Assert.Equal(Place, let.Write());
+        Assert.Equal(let, ShardsLet.Read(Place));
+        Assert.Equal(
+            [
+                new ShardsLet(Refused: $"the machine that dispatched the leg did not say how many of its shards may run at once, but '{Beside}'"),
+                new ShardsLet(Refused: $"the machine that dispatched the leg did not say how many of its shards may run at once, but '{Less}'"),
+            ],
+            [ShardsLet.Read(Beside), ShardsLet.Read(Less)]);
     }
 
     /// <summary>A note that is none a process writes of its shards, as a damaged one is not, asks nothing and ends nothing.</summary>
@@ -391,7 +865,7 @@ public sealed class DispatchedShardsTests
         private readonly Channel<int> _holds = Channel.CreateUnbounded<int>();
         private int _asked;
 
-        public Kit(Func<HostProcess, Task>? agentEnded = null, CancellationToken cancellationToken = default)
+        public Kit(Func<HostProcess, Action<Action>, Task>? agentEnded = null, CancellationToken cancellationToken = default)
         {
             Hold = async (asked, stopped) => new ShardsHeld(asked) { Turns = await Turns.TakeAsync(asked, null, stopped) };
             Shards = new DispatchedShards(

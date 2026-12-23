@@ -84,7 +84,7 @@ public sealed class EmulatorProbe(
         ArgumentNullException.ThrowIfNull(emulator);
         ArgumentNullException.ThrowIfNull(found);
 
-        if (!Same(emulator.HostOs, _platform.PlatformKey) || !Same(emulator.HostProcessor, _platform.Processor))
+        if (!PlatformNames.Same(emulator.HostOs, _platform.PlatformKey) || !PlatformNames.Same(emulator.HostProcessor, _platform.Processor))
         {
             return EmulatorCheck.Unavailable(
                 $"it runs on {emulator.HostOs} {emulator.HostProcessor} hosts, and this one is {_platform.PlatformKey} {_platform.Processor}");
@@ -182,9 +182,9 @@ public sealed class EmulatorProbe(
     {
         if (ProcessRunner.IsPath(requirement))
         {
-            return _fileSystem.FileExists(requirement) || _fileSystem.DirectoryExists(requirement)
-                ? null
-                : $"{requirement} is missing";
+            return _fileSystem.IsFile(requirement, out var unlooked) || _fileSystem.IsDirectory(requirement, out unlooked) ? null
+                : !LookedFiles.MayBeThere(unlooked) ? $"{requirement} is missing"
+                : $"{requirement} could not be looked at: {unlooked.Message.TrimEnd('.')}";
         }
 
         if (!found.Found.TryGetValue(requirement, out var location))
@@ -196,11 +196,8 @@ public sealed class EmulatorProbe(
         {
             // There: one held to a declared tool's minimum version is the copy a leg starts as well, and is turned
             // away by the minimum only for a leg it is declared for, when that leg is placed.
-            { Present: true } or { HeldToFloor: true } => null,
-            { Found: ProgramFound.Unreadable } => location.Unestablished(),
-            _ => $"{requirement} is missing",
+            { There: true } => null,
+            _ => location.Unstarted($"{requirement} is missing"),
         };
     }
-
-    private static bool Same(string first, string second) => string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
 }

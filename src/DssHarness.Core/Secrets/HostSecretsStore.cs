@@ -1,7 +1,9 @@
 using System.Globalization;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Secrets;
 
@@ -151,6 +153,19 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
                     + $"port number; give it a number from 1 to 65535, or leave it out for {SshItem.DefaultPort}");
             }
 
+            // Handed to ssh as a word of its own, and by ssh to whatever its configuration runs with them - a ProxyCommand
+            // given %h or %r - where one that starts with '-' is read as an option: no address or user name starts with one.
+            foreach (var key in new[] { AddressKey, UserKey })
+            {
+                if (values[key].StartsWith('-'))
+                {
+                    return new SecretsRead<SshItem>(
+                        null,
+                        $"'{key}' in '{Show(layout, EnvironmentFile(directory))}' starts with '-', which ssh, or a command its "
+                        + "configuration runs with it, would read as an option of its own: no address or user name starts with one");
+                }
+            }
+
             // An ssh host may run Windows, so a drive or a share names its copy too, as in config.json.
             if (RepositoryPathProblem(layout, directory, values, allowWindowsPaths: true) is { } badPath)
             {
@@ -171,7 +186,7 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
                 },
                 string.Empty);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // This host's problem, not every host's: a file this user cannot read, or whose permissions
             // cannot be read, stops only the hosts that depend on it.
@@ -201,7 +216,7 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
                     new WslItem { Name = name, Distribution = values[DistributionKey], Superuser = Credential(values), RepositoryPath = RepositoryPath(values) },
                     string.Empty);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return new SecretsRead<WslItem>(null, $"'{Show(layout, directory)}' could not be read: {ex.Message}");
         }
@@ -225,10 +240,15 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
         IReadOnlyList<ItemKey> expected)
     {
         var file = EnvironmentFile(directory);
-        var required = string.Join(" and ", expected.Where(key => key.Required).Select(key => key.Name));
+        var required = ReportText.Listed(expected.Where(key => key.Required).Select(key => key.Name), "and");
 
-        if (!_fileSystem.DirectoryExists(directory))
+        if (!_fileSystem.IsDirectory(directory, out var unlooked))
         {
+            if (LookedFiles.MayBeThere(unlooked))
+            {
+                return (null, Unlooked(layout, directory, unlooked));
+            }
+
             // In a copy on a host it is absent by design, not left undone: connection data is gitignored and
             // never transferred, so that a host holds no key of its own. Telling the reader to create it there
             // would have the host reach a machine over ssh - itself, where it is the host the leg names. So
@@ -254,8 +274,15 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
             expected);
     }
 
+    /// <summary>Why the file at <paramref name="path"/> is none to read - not there, or not to be looked at, which is never said as not there; null where it is there.</summary>
     private string? Absent(HarnessLayout layout, string path, string purpose)
-        => _fileSystem.FileExists(path) ? null : $"'{Show(layout, path)}' does not exist; {purpose}";
+        => _fileSystem.IsFile(path, out var unlooked) ? null
+            : !LookedFiles.MayBeThere(unlooked) ? $"'{Show(layout, path)}' does not exist; {purpose}"
+            : $"{Unlooked(layout, path, unlooked)}; {purpose}";
+
+    /// <summary>That what is at <paramref name="path"/> could not be looked at, and why.</summary>
+    private static string Unlooked(HarnessLayout layout, string path, Exception unlooked)
+        => $"'{Show(layout, path)}' could not be looked at: {unlooked.Message.TrimEnd('.')}";
 
     private static HostCredential? Credential(IReadOnlyDictionary<string, string> values)
         => values.TryGetValue(SuperuserKey, out var value) && value.Length > 0 ? new HostCredential(value) : null;
@@ -289,7 +316,7 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
 
         // An item this machine does not hold declares nothing here, and its host's copies are where config.json says: a
         // host's own copy of the tree holds none, by design, and a host never reached from here has none to read.
-        if (!_fileSystem.FileExists(file))
+        if (!_fileSystem.IsFileOrUnlooked(file))
         {
             return new ItemFacts { File = shown };
         }
@@ -314,5 +341,5 @@ public sealed class HostSecretsStore(IFileSystem fileSystem, IFilePermissions fi
 
     /// <summary>A path as this repository spells it, which is where the reader has to go to fix it.</summary>
     private static string Show(HarnessLayout layout, string path)
-        => Path.GetRelativePath(layout.MainCheckoutRoot, path).Replace('\\', '/');
+        => PathContainment.Forward(Path.GetRelativePath(layout.MainCheckoutRoot, path));
 }

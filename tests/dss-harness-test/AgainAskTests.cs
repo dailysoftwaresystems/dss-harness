@@ -44,9 +44,11 @@ public sealed class AgainAskTests
 
     /// <summary>
     /// A leg whose one red test is the leg itself is asked again as the run that found it red ran it: the units it chose -
-    /// those named for its item given again by the names they were named by, whatever each listed - or, where it chose none,
-    /// the filter it was given; none where it ran whole for its item. The ask crosses to a host whole, and one that says
-    /// what that run ran beside red tests, or both its units and a filter, or a filter or a unit that is empty, is refused.
+    /// those named for its item given again by the names they were named by, whatever each listed, and those listed under a
+    /// filter as a person wrote it by that filter, given again as written, never looked up by their names - or, where it
+    /// chose none, the filter it was given; none where it ran whole for its item. The ask crosses to a host whole, and one
+    /// that says what that run ran beside red tests, or both its units and a filter, or a filter or a unit that is empty, is
+    /// refused; so is a choice that says units listed under a filter and no filter.
     /// </summary>
     [Fact]
     public void AWholeAsk_IsWhatItsRunRan_ItsChosenUnitsOrItsFilter_AndNothingElse()
@@ -54,16 +56,16 @@ public sealed class AgainAskTests
         var chose = new AffectedLeg(
             "linux",
             4,
-            [new AffectedUnit("U1", AffectedSources.Changes, [], [], []), new AffectedUnit("U2", AffectedSources.Named, [], [], [])],
+            [new AffectedUnit("U1", AffectedSources.Changes, [], [], []), new AffectedUnit("U2", AffectedSources.Named, [], [], []), new AffectedUnit("U3", AffectedSources.Filter, [], [], [])],
             [],
-            false,
-            [])
+            false)
         {
             NamedUnits = [new AffectedNamedUnits("n1", ["U2"])],
             Untold = [new AffectedUntold("n2", "not known")],
             Unlisted = ["n3"],
+            Filters = ["Smoke*"],
         };
-        var whole = new AffectedLeg("linux", 0, [], [], true, []) { WholeBecause = "a doubt" };
+        var whole = new AffectedLeg("linux", 0, [], [], true) { WholeBecause = "a doubt" };
 
         var unchosen = AgainAsk.AsRan(null, ["F"]);
         var ran = AgainAsk.AsRan(chose, ["F"]);
@@ -76,14 +78,19 @@ public sealed class AgainAskTests
         Assert.Empty(all.Filters);
         Assert.Equal(["U1"], ran.Ran!.Units);
         Assert.Equal(["n1", "n2", "n3"], ran.Ran.Named);
+        Assert.Equal(["Smoke*"], ran.Ran.Filters);
         Assert.Empty(ran.Filters);
         Assert.True(ran.Whole);
+        Assert.Null(chose.Problem());
+        Assert.Equal("leg 'linux' chose units its runner listed under a filter as a person wrote it, and says no such filter", (chose with { Filters = [] }).Problem());
+        Assert.Equal("leg 'linux' says it listed under a filter as a person wrote it that is empty", (chose with { Filters = [" "] }).Problem());
 
         var read = AgainAsk.OfCarried(Convert.ToBase64String(ran.Carried()));
         var filtered = AgainAsk.OfCarried(Convert.ToBase64String(unchosen.Carried()));
 
         Assert.Equal(ran.Ran.Units, read.Ran!.Units);
         Assert.Equal(ran.Ran.Named, read.Ran.Named);
+        Assert.Equal(["Smoke*"], read.Ran.Filters);
         Assert.Equal(["F"], filtered.Filters);
 
         static string Refused(AgainAsk ask) => Assert.Throws<HarnessException>(() => AgainAsk.OfCarried(Convert.ToBase64String(ask.Carried()))).Message;
@@ -190,7 +197,7 @@ public sealed class AgainAskTests
     [Fact]
     public void HowANameCameOut_IsRedOverPassedOverSkipped()
     {
-        var asked = new HashSet<string>(["a", "b", "c", "d"], StringComparer.Ordinal);
+        var asked = AskedTests.Reported(new HashSet<string>(["a", "b", "c", "d"], StringComparer.Ordinal));
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
 
         AgainOutcomes.Tell(came, asked, new ReportedTest("a", null, null, Ran: false));
@@ -212,6 +219,81 @@ public sealed class AgainAskTests
     }
 
     /// <summary>
+    /// Tests named to run are told as the leg's listing names them: a test a report names by the name its runner lists it by,
+    /// and its unit's, where that was named - a source file's word that it loaded tells nothing of the file unless it is red,
+    /// for a file that loaded ran none of its tests by that word - and a test no unit of the listing holds tells nothing.
+    /// </summary>
+    [Fact]
+    public void TestsNamedToRun_AreToldAsTheListingNamesThem_AFileThatOnlyLoadedTellingNothing()
+    {
+        IReadOnlyList<string> names = ["src/cart.test.js", "src/order.test.js", "src/box.test.js"];
+        var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))]);
+        var asked = AskedTests.Listed(new JestShards(), listing, names);
+        var came = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        AgainOutcomes.Tell(came, asked, new ReportedTest("adds", "Cart", null) { Source = "src/cart.test.js" });
+        AgainOutcomes.Tell(came, asked, new ReportedTest("src/order.test.js", null, null) { Source = "src/order.test.js", Loaded = true });
+        AgainOutcomes.Tell(came, asked, new ReportedTest("src/box.test.js", null, null) { Source = "src/box.test.js", Loaded = true, Red = true });
+        AgainOutcomes.Tell(came, asked, new ReportedTest("elsewhere", null, null) { Source = "src/gone.test.js", Red = true });
+
+        Assert.Equal(
+            [new LegAgainTest("src/cart.test.js", null, AgainOutcomes.Passed), new LegAgainTest("src/order.test.js", null, AgainOutcomes.Unreported), new LegAgainTest("src/box.test.js", null, AgainOutcomes.Red)],
+            LegAgainTest.Of(names, null, came));
+    }
+
+    /// <summary>
+    /// A test a report names is found among the tests named to run by the one rule a red test is found by: the first name its
+    /// runner lists it by that a unit lists - here its class and method, before its method alone, which another unit lists -
+    /// so how it came out is told of the name and the unit that rule finds, as a red test of it is kept under that unit, and
+    /// never of the unit that lists its later name.
+    /// </summary>
+    [Fact]
+    public void ATestNamedToRun_IsFoundByTheRuleARedTestIs_ItsFirstListedNameAUnitLists()
+    {
+        IReadOnlyList<string> names = ["Shop.CartTests.Adds", "Shop.CartTests", "Adds", "Loose"];
+        var listing = new TestListing([new TestUnit("Shop.CartTests", [new ListedTest("Shop.CartTests.Adds", "1")]), new TestUnit("Loose", [new ListedTest("Adds", "2")])]);
+        var strategy = new XunitShards();
+        var reported = new ReportedTest("Adds", "Shop.CartTests", null) { Red = true };
+        var asked = AskedTests.Listed(strategy, listing, names);
+        var came = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        AgainOutcomes.Tell(came, asked, reported);
+
+        Assert.Equal<(string Name, string Unit)?>(("Shop.CartTests.Adds", "Shop.CartTests"), ShardedTests.UnitOf(strategy, ShardedTests.UnitsOf(listing), reported));
+        Assert.Equal(
+            [new LegAgainTest("Shop.CartTests.Adds", null, AgainOutcomes.Red), new LegAgainTest("Shop.CartTests", null, AgainOutcomes.Red), new LegAgainTest("Adds", null, AgainOutcomes.Unreported), new LegAgainTest("Loose", null, AgainOutcomes.Unreported)],
+            LegAgainTest.Of(names, null, came));
+    }
+
+    /// <summary>
+    /// Tests named to run are found in the listing once for the listing - a step for each unit - however many units it holds,
+    /// and each test a report names is told in one look: linear in the units and the tests reported.
+    /// </summary>
+    [Fact]
+    public void TestsNamedToRun_AreFoundInTheListing_Linearly()
+        => LinearWork.Holds(
+            count =>
+            {
+                var listing = new TestListing([.. Enumerable.Range(0, count).Select(at => new TestUnit($"src/u{at}.test.js", []))]);
+                IReadOnlyList<string> names = [.. listing.Units.Select(unit => unit.Name)];
+
+                return () =>
+                {
+                    var asked = AskedTests.Listed(new JestShards(), listing, names);
+                    var came = new Dictionary<string, string>(StringComparer.Ordinal);
+
+                    foreach (var name in names)
+                    {
+                        AgainOutcomes.Tell(came, asked, new ReportedTest("adds", null, null) { Source = name });
+                    }
+
+                    Assert.Equal(count, came.Count);
+                };
+            },
+            16,
+            "tests named found in a listing");
+
+    /// <summary>
     /// Each red test asked of is told on the leg's line in the order it was asked, with the unit that held it: absent where
     /// none did, what the reports said of it, or unreported where none said anything.
     /// </summary>
@@ -219,7 +301,7 @@ public sealed class AgainAskTests
     public void EachRedTestAsked_IsToldInTheOrderAsked()
     {
         var again = new AgainAsk([new LegRedTest("a"), new LegRedTest("b"), new LegRedTest("c")]);
-        var choice = new AffectedLeg("linux", 3, [new AffectedUnit("U", AffectedSources.Again, ["a", "b"], [], [])], [], false, []) { Again = true, Absent = ["c"] };
+        var choice = new AffectedLeg("linux", 3, [new AffectedUnit("U", AffectedSources.Again, ["a", "b"], [], [])], [], false) { Again = true, Absent = ["c"] };
 
         Assert.Equal(
             [new LegAgainTest("a", "U", AgainOutcomes.Red), new LegAgainTest("b", "U", AgainOutcomes.Unreported), new LegAgainTest("c", null, AgainOutcomes.Absent)],
@@ -235,10 +317,10 @@ public sealed class AgainAskTests
     [Fact]
     public void AChoiceOfRedTestsThatIsNoRunAgain_CannotBe()
     {
-        var absent = new AffectedLeg("linux", 1, [], [], false, []) { Absent = ["a"] };
-        var held = new AffectedLeg("linux", 1, [new AffectedUnit("U", AffectedSources.Again, ["a"], [], [])], [], false, []);
-        var asRan = new AffectedLeg("linux", 1, [], [], false, []) { Again = true, AsRan = true, Gone = ["U"] };
-        var kept = new AffectedLeg("linux", 1, [], [], false, []) { ByItems = true, Gone = ["U"] };
+        var absent = new AffectedLeg("linux", 1, [], [], false) { Absent = ["a"] };
+        var held = new AffectedLeg("linux", 1, [new AffectedUnit("U", AffectedSources.Again, ["a"], [], [])], [], false);
+        var asRan = new AffectedLeg("linux", 1, [], [], false) { Again = true, AsRan = true, Gone = ["U"] };
+        var kept = new AffectedLeg("linux", 1, [], [], false) { ByItems = true, Gone = ["U"] };
 
         Assert.Equal("leg 'linux' says red tests absent from its listing, and is no run of them again", absent.Problem());
         Assert.Equal("leg 'linux' says a unit holds red tests it runs again, and is no run of them again, or the reverse", held.Problem());
@@ -250,20 +332,24 @@ public sealed class AgainAskTests
     }
 
     /// <summary>
-    /// The leg's line keeps how each red test came out: listed beneath the ledger's table, carried in the document as
-    /// again, and read back as a host's line is; a line an earlier release wrote, which ran nothing again, reads as none.
+    /// The leg's line keeps how each red test run again came out, and how each test named to run came out: each listed
+    /// beneath the ledger's table, carried in the document as again and asked, and read back as a host's line is; a line an
+    /// earlier release wrote, which ran nothing again and said nothing of tests named, reads as none.
     /// </summary>
     [Fact]
     public void TheLegsLine_KeepsHowEachCameOut_AndIsReadBackWithIt()
     {
         IReadOnlyList<LegAgainTest> came = [new LegAgainTest("Shop.CartTests.Adds", "Shop.CartTests", AgainOutcomes.Passed), new LegAgainTest("Gone", null, AgainOutcomes.Absent)];
-        var entry = new LegEntry { Leg = "linux", Verdict = LegVerdict.Passed, Detail = string.Empty, Duration = TimeSpan.FromSeconds(9), Again = came };
+        IReadOnlyList<LegAgainTest> named = [new LegAgainTest("Shop.BoxTests", "Shop.BoxTests", AgainOutcomes.Skipped)];
+        var entry = new LegEntry { Leg = "linux", Verdict = LegVerdict.Passed, Detail = string.Empty, Duration = TimeSpan.FromSeconds(9), Again = came, Asked = named };
         var report = LedgerReport.From([entry], durationWarningFactor: 0);
         var rows = report.Render().ToList();
         var at = rows.IndexOf("linux: 2 red test(s) run again");
+        var asked = rows.IndexOf("linux: 1 test(s) named to run");
 
         Assert.True(at > 0, "the block stands below the table");
-        Assert.Equal(["  Shop.CartTests.Adds (unit 'Shop.CartTests'): passed", "  Gone: absent"], rows.Skip(at + 1).Take(2));
+        Assert.Equal(["  Shop.CartTests.Adds (unit 'Shop.CartTests'): passed", "  Gone: absent", string.Empty], rows.Skip(at + 1).Take(3));
+        Assert.Equal((at + 4, "  Shop.BoxTests (unit 'Shop.BoxTests'): skipped"), (asked, rows[asked + 1]));
 
         var document = report.ToJson(cancelled: false, unfinished: []);
 
@@ -272,13 +358,54 @@ public sealed class AgainAskTests
             Assert.Equal(
                 """[{"name":"Shop.CartTests.Adds","unit":"Shop.CartTests","came":"passed"},{"name":"Gone","came":"absent"}]""",
                 JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("again")));
+            Assert.Equal(
+                """[{"name":"Shop.BoxTests","unit":"Shop.BoxTests","came":"skipped"}]""",
+                JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("asked")));
         }
 
-        Assert.Equal(came, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Again);
+        var line = LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text);
+
+        Assert.Equal(came, line.Again);
+        Assert.Equal(named, line.Asked);
 
         var earlier = System.Text.Json.Nodes.JsonNode.Parse(document)!.AsObject();
 
         Assert.True(earlier["legs"]![0]!.AsObject().Remove("again"), "the line said what it ran again before that was taken out");
-        Assert.Null(LedgerDocument.Read(earlier.ToJsonString())!.Legs!.Single().Entry(text => text).Again);
+        Assert.True(earlier["legs"]![0]!.AsObject().Remove("asked"), "the line said how each test named came out before that was taken out");
+
+        var older = LedgerDocument.Read(earlier.ToJsonString())!.Legs!.Single().Entry(text => text);
+
+        Assert.Equal(((IReadOnlyList<LegAgainTest>?)null, (IReadOnlyList<LegAgainTest>?)null), (older.Again, older.Asked));
+    }
+
+    /// <summary>
+    /// A title is told alone only where one file of a whole run gives it; where two do, or tests were chosen, it is told only red,
+    /// for another file may hold the same. Red where a title one file's test passed under shows another file's.
+    /// </summary>
+    /// <param name="tests">Each test reported, <c>file title outcome</c>, a part of the run each, by a <c>|</c>.</param>
+    /// <param name="whole">Whether they are every test of the leg.</param>
+    /// <param name="came">What the title comes to; null where it is not told.</param>
+    [Theory]
+    [InlineData("a.js +|a.js -", true, "passed")]
+    [InlineData("a.js +|b.js -", true, null)]
+    [InlineData("a.js +|b.js +", true, null)]
+    [InlineData("a.js +|b.js !", true, "red")]
+    [InlineData("a.js +", false, null)]
+    [InlineData("a.js !", false, "red")]
+    public void ATitleAlone_IsToldOnlyWhereOneFileOfAWholeRunGivesIt(string tests, bool whole, string? came)
+    {
+        List<NamesCame> parts = [];
+
+        foreach (var test in tests.Split('|').Select(test => test.Split(' ')))
+        {
+            var part = new NamesCame(new JestShards(), unitOf: null, filtered: false);
+            part.Tell(new ReportedTest("rounds", null, null, Ran: test[1] != "-") { Source = test[0], Red = test[1] == "!" });
+            parts.Add(part);
+        }
+
+        var told = NamesCame.Together(parts, whole);
+
+        Assert.Equal(came, told.GetValueOrDefault("rounds"));
+        Assert.Equal(tests.Contains("a.js !", StringComparison.Ordinal) ? "red" : "passed", told["a.js"]);
     }
 }

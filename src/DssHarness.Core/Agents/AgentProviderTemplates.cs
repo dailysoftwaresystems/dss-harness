@@ -9,8 +9,8 @@ namespace DssHarness.Core.Agents;
 /// and sizes it holds are data with their date, the one file of the tool that holds a price. Three things read it,
 /// each through <see cref="Read"/>: <c>init</c>, which writes the sections into a new config;
 /// <c>list-agent-providers --template</c>, which prints them serialized by the writer that writes a config, so what is
-/// pasted is what <c>init</c> wrote; and <c>help agent-clients</c>, whose sample file for the key slot names the keys
-/// the template's providers appoint.
+/// pasted is what <c>init</c> wrote; and the help, whose sample file for the key slot names the keys the template's
+/// providers appoint, and which names a tier's models as the template seeds them (<see cref="TierSaid"/>).
 /// </summary>
 public static class AgentProviderTemplates
 {
@@ -29,6 +29,16 @@ public static class AgentProviderTemplates
             ?? throw new InvalidOperationException("the agent providers template does not read back");
 
         return (template.Defaults?.AgentTier, template.Providers, template.TierConfig);
+    }
+
+    /// <summary>The models <c>init</c> seeds <paramref name="tier"/> with, by name, in the order they are tried: <c>A, then B</c>.</summary>
+    /// <param name="tier">A tier the template's <c>tierConfig</c> names.</param>
+    public static string TierSaid(string tier)
+    {
+        var (_, providers, tiers) = Read();
+        var models = providers.SelectMany(provider => provider.Models).ToDictionary(model => model.Code, StringComparer.Ordinal);
+
+        return string.Join(", then ", tiers[tier].Select(code => models[code].Name));
     }
 
     private sealed class AgentSections

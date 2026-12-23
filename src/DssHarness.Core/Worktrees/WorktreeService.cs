@@ -7,7 +7,6 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
-using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -59,6 +58,10 @@ public interface IWorktreeService : IUseCase
     /// The mutation workers kept in the worktree go first, and those kept in each host's copy of it: one a sweep still
     /// running holds keeps the worktree, nothing of it removed, unless <paramref name="force"/> deletes it with that
     /// worker in it, as far as either can be removed.
+    /// A link at the worktree's name is no worktree, wherever it leads: it is refused, saying where, and
+    /// <paramref name="force"/> removes the link alone, so nothing it leads to - another worktree's work - is ever looked
+    /// through, given to git or removed. A link at the directory an orchestrator's agent's is in is refused, forced or not:
+    /// only the worktrees root itself may be one.
     /// </summary>
     /// <remarks>
     /// <paramref name="name"/> is an address: a plain worktree's name, or <c>orchestrator/agent</c>. A plain address with
@@ -90,6 +93,26 @@ public interface IWorktreeService : IUseCase
     /// <param name="deleteEvidence">Whether the evidence roots it holds are deleted with it.</param>
     /// <param name="discardUncommitted">Whether its uncommitted changes are deleted with it.</param>
     /// <param name="asItsAgent">Whether delete-agent asks, deleting the worktree as part of deleting its agent.</param>
+    /// <param name="taking">
+    /// What the caller decides once every check of the deletion has passed and right before its first write - delete-agent's
+    /// sweep of what its orchestrator's steps left running, so a deletion refused by its checks ends nothing; null where nothing
+    /// is. It runs once at most: before the first removal of a tree that is there, before git's record of one gone already is
+    /// cleared, and, where git holds no record of it either, before the commit it stood on is forgotten and its host copies
+    /// removed - even where the deletion then answers that no worktree goes by the name. A copy a run or a sweep takes in
+    /// the tree between the check and the removal still keeps the tree, after it ran: the deletion is then refused with what
+    /// it ended already ended.
+    /// </param>
+    /// <param name="records">
+    /// What the deletion this is one tree's part of reads once for all its trees - the copies hosts keep, and git's records of
+    /// its worktrees, asked of a tree gone already; null where this tree is all it deletes.
+    /// </param>
+    /// <param name="within">
+    /// The run of the caller's that holds the worktree already, as delete-agent's does, whose hold is not in the way of the
+    /// deletion's own (<see cref="LockRequest.Within"/>); null where the caller holds nothing. Once every check has passed the
+    /// deletion takes the worktree's run lock as the removal it is (<see cref="RunLock.RemovalCommand"/>) where no run holds it;
+    /// not forced, a run at work in it, or a sweep of it, refuses it (<see cref="HarnessExit.Refused"/>), named, with nothing
+    /// removed; forced, it goes on without the lock, saying which run held it or why that could not be told.
+    /// </param>
     /// <param name="cancellationToken">Stops the deletion before its point of no return.</param>
     /// <exception cref="HarnessException">
     /// As for <see cref="CreateAsync"/>, or the path resolved outside the worktrees directory.
@@ -101,6 +124,9 @@ public interface IWorktreeService : IUseCase
         bool deleteEvidence,
         bool discardUncommitted = false,
         bool asItsAgent = false,
+        Action? taking = null,
+        RemovalRecords? records = null,
+        RunId? within = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -121,7 +147,8 @@ public interface IWorktreeService : IUseCase
     /// <paramref name="commit"/> in place - what git tracks checked out as the commit holds it, whatever the copy held,
     /// what git ignores, its builds' outputs among it, left where it is - so builds run in it after stay incremental. What
     /// git does not track and does not ignore is left too, for its caller to put back. Where git cannot move it, nothing is
-    /// made in its place: it says why, and its caller makes it again.
+    /// made in its place: it says why, and its caller makes it again. A link at its place is no copy, and nothing is checked
+    /// out through it.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout, whose worktree the copy is.</param>
     /// <param name="path">The copy's directory.</param>
@@ -131,9 +158,10 @@ public interface IWorktreeService : IUseCase
 
     /// <summary>
     /// Takes away the copy at <paramref name="path"/> a <see cref="CreateCopyAsync"/> made, whatever it holds: its
-    /// directory and git's record of it, forced, the record cleared where git cannot remove it, and looked for after -
-    /// never interrupted, for a copy taken away part way is one the next making meets. What could not be taken away is
-    /// said, with how to finish.
+    /// directory and git's record of it, forced, the record cleared where git cannot remove it, and looked for after - in
+    /// the directory git's records kept it in, read before, or among git's records where none named it - never interrupted, for
+    /// a copy taken away part way is one the next making meets. What could not be taken away is said, with how to finish. A
+    /// link at its place is removed as itself before git is asked anything, and nothing it leads to.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout, whose worktree the copy is.</param>
     /// <param name="path">The copy's directory.</param>
@@ -143,41 +171,90 @@ public interface IWorktreeService : IUseCase
     /// Takes away, as <see cref="RemoveCopyAsync"/> takes one, every copy git records strictly inside
     /// <paramref name="directory"/>: what a run that was cut off before it took its copies away left, so deleting the run
     /// leaves no record of git's naming a directory that is gone. Never interrupted. Each copy that could not be taken
-    /// away is said, one line each; none where every one was, or there was none.
+    /// away is said, one line each; none where every one was, or there was none - and a list git could not give is said,
+    /// every copy left. A worktree git lists that no reader can tell, which may be inside, is said by name and remedy, one
+    /// line each, and left (<see cref="GitWorktreeList.Unplaced"/>): every other copy inside is still taken away. A copy
+    /// whose taking away a place the walk could not see past stopped part way is said as every copy left is, every other
+    /// copy still taken away, and the first such place answered beside the lines (<see cref="CopiesLeft.Untold"/>).
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout, whose worktrees the copies are.</param>
     /// <param name="directory">The directory the copies were made in.</param>
-    Task<IReadOnlyList<string>> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory);
+    /// <exception cref="UntoldPathException">
+    /// Where <paramref name="directory"/> itself leads cannot be told past a place the harness cannot look into: nothing is
+    /// looked for or removed, and the command ends 13 naming the place.
+    /// </exception>
+    Task<CopiesLeft> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory);
 
     /// <summary>
     /// git's record of a worktree at <paramref name="path"/> - a copy a <see cref="CreateCopyAsync"/> made, the commit it
-    /// stands on among it - whether or not its directory is there still; null where git records none there. Nothing is
+    /// stands on among it - whether or not its directory is there still; null where git records none there, and where a link
+    /// stands there, which is no copy whatever worktree it leads to. Nothing is
     /// written: a copy kept between uses is asked whether it is still the one it was made as before it is used again.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout, whose list of worktrees is read.</param>
     /// <param name="path">Where the copy is, or was.</param>
     /// <param name="cancellationToken">Stops the question.</param>
-    /// <exception cref="HarnessException">git's list could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// git's list could not be read, or names the copy in a way no reader can tell; another worktree it names so keeps the copy
+    /// from nothing (<see cref="WorktreeInspector.ListedAsync"/>; <see cref="HarnessExit.CommandFailed"/>).
+    /// </exception>
     Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default);
 
     /// <summary>Lists existing worktrees with the commit each was made from.</summary>
-    /// <exception cref="HarnessException">The repository is not initialised.</exception>
+    /// <exception cref="HarnessException">
+    /// The repository is not initialised, or git's list could not be read or names a worktree no reader can tell
+    /// (<see cref="GitWorktreeList.EachPlaced"/>), or the worktrees root or git's records could not be read. One directory below
+    /// the root that could not be told is said with why, and the rest listed.
+    /// </exception>
     Task<IReadOnlyList<WorktreeListing>> ListAsync(
         string startDirectory,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// What removing the copies kept in the worktree at <paramref name="path"/> - the mutation workers its sweeps made,
-    /// and the copies of it its legs work in - would leave, each line in its family's own words and with what it is to
+    /// the copies of it its legs work in, and the copies hosts keep that lie in it - would leave, each line in its family's
+    /// own words and with what it is to
     /// the removal - a copy a run or a sweep holds, what the removal cannot take as it stands, or what is only said -
-    /// asked only to measure: nothing is removed, written or reclaimed. What its deletion asks before it removes anything,
-    /// asked by a dry run of the deletion.
+    /// asked only to measure: nothing is removed, written or reclaimed. Where none of them keeps the worktree, the run that
+    /// holds the worktree itself, or a sweep of it that has made no worker yet, is a line as well. What its deletion asks
+    /// before it removes anything, asked by a dry run of the deletion, and by one whose removal stopped, for who holds them.
+    /// The families are asked in the removal's own order, and where it ends - a family that could not be looked for, or a place
+    /// a look cannot see past, a line of its own (<see cref="KeptCopyLine.PastSeeing"/>), never raised - is that removal's own
+    /// end (<see cref="KeptCopiesAsked.Stop"/>); a family it would not reach then is asked all the same, for who holds its copies
+    /// alone (<see cref="KeptCopiesAsked.Past"/>), as a holder it names is one all the same.
     /// </summary>
     /// <param name="name">The worktree's address, for the command that removes what was left.</param>
-    /// <param name="layout">The repository, whose run lock says whether a run holds a leg copy.</param>
+    /// <param name="layout">The repository, whose run lock says whether a run holds a leg copy, or the worktree.</param>
     /// <param name="path">The worktree's directory.</param>
+    /// <param name="within">The run of the caller's that holds the worktree already, whose hold is none (<see cref="DeleteAsync"/>); null where it holds nothing.</param>
     /// <param name="cancellationToken">Stops the asking between copies.</param>
-    Task<IReadOnlyList<KeptCopyLine>> CopiesHeldAsync(string name, HarnessLayout layout, string path, CancellationToken cancellationToken = default);
+    Task<KeptCopiesAsked> CopiesHeldAsync(string name, HarnessLayout layout, string path, RunId? within = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What would stop <see cref="DeleteAsync"/>, not forced, of worktree <paramref name="name"/> now, before anything of it
+    /// goes: each check of a deletion asked as the deletion asks it, by the same code and in the same order - of a worktree
+    /// that is there, and of one gone already, whose record git may still keep, alike - and nothing taken, written or removed.
+    /// Answers in the words, the code and the cause of the check that would refuse or fail the deletion, or nothing where every
+    /// one passes. What a dry run of a deletion asks of its removal; who holds a copy kept in the worktree beside what refuses
+    /// it is <see cref="CopiesHeldAsync"/>'s to say. Of the copies hosts keep, those that lie in the worktree are asked here as
+    /// every copy kept in it is, by the measure of their removal; those kept elsewhere, which a deletion deals with after its
+    /// checks, are not.
+    /// </summary>
+    /// <param name="startDirectory">A directory in the repository.</param>
+    /// <param name="name">The worktree's address.</param>
+    /// <param name="deleteEvidence">Whether the deletion would take the evidence roots it holds with it.</param>
+    /// <param name="discardUncommitted">Whether the deletion would take its uncommitted changes with it.</param>
+    /// <param name="asItsAgent">Whether delete-agent asks, of the worktree of the agent it deletes.</param>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    /// <returns>What the deletion would end with; <see langword="null"/> where every check of it passes.</returns>
+    /// <exception cref="HarnessException">As for <see cref="DeleteAsync"/>.</exception>
+    Task<CommandOutcome?> MeasureDeletionAsync(
+        string startDirectory,
+        string name,
+        bool deleteEvidence,
+        bool discardUncommitted,
+        bool asItsAgent,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>One existing worktree.</summary>
@@ -211,6 +288,15 @@ public sealed record WorktreeListing(string Name, string? BaseCommit)
         => BaseCommit is null ? Name : $"{Name}  base {ReportText.Commit(BaseCommit)}";
 }
 
+/// <summary>What <see cref="IWorktreeService.RemoveCopiesUnderAsync"/> left of the copies inside a directory.</summary>
+/// <param name="Lines">Each copy that could not be taken away, or could not be looked for, one line each; none where every one was, or there was none.</param>
+/// <param name="Untold">
+/// The place the first copy's taking away stopped part way at, which the walk could not see past
+/// (<see cref="CommandOutcome.Untold"/>), for its caller to say beside what it did through the owner its rule names
+/// (<see cref="KnownCauses.AfterWhole"/>, where its own work was whole first); null where none was met.
+/// </param>
+public sealed record CopiesLeft(IReadOnlyList<string> Lines, UntoldPathException? Untold);
+
 /// <summary>
 /// What a worktree command did. The name is returned as its own value rather than
 /// packed into a message, so a caller never has to parse it back out.
@@ -229,9 +315,49 @@ public sealed record WorktreeOutcome(CommandOutcome Outcome, string Name, string
     /// </summary>
     public string? BaseCommit { get; init; }
 
+    /// <summary>
+    /// Whether a deletion found nothing of the worktree anywhere - no directory, no record of git's, no copy a host keeps of
+    /// it - and so had nothing to remove (<see cref="NothingOf"/>): refused to whoever asked to delete a worktree by that
+    /// name, which is not there, and read as nothing left by a caller removing whatever may be left of one, as deleting an
+    /// agent does (<see cref="Orchestration.AgentService.StoppedBy"/>). False for every other answer.
+    /// </summary>
+    public bool NothingLeft { get; private init; }
+
+    /// <summary>
+    /// Each copy of the worktree on a host, or in one there, that the host itself answered a sweep or a run there holds
+    /// (<see cref="HostCopyRemoval.Held"/>), whatever else stopped the deletion: whoever asks who holds the worktree is told of
+    /// it, as no lock of this machine's names it. Empty where none did, and for anything but a deletion.
+    /// </summary>
+    public IReadOnlyList<HostHeldCopy> HeldOnHosts { get; init; } = [];
+
+    /// <summary>
+    /// Each ref of the main checkout that keeps the commit the worktree stood on alive and that a deletion, the worktree gone,
+    /// could not have git remove (<see cref="WorktreeKeepalive.ForgetAsync"/>), with why: warned of here, and what is left of an
+    /// agent's tree to the deletion of that agent. Empty where each went, and for anything but a deletion.
+    /// </summary>
+    public IReadOnlyList<(string Ref, string Why)> Unforgotten { get; init; } = [];
+
+    /// <summary>
+    /// What giving back the holds of a deletion met once the deletion was done - a claim left, by its own holds of the worktree,
+    /// by the locks of the copies hosts kept of it once each was dealt with (<see cref="HostCopyRemoval.ClaimLeft"/>), or by both,
+    /// raised together - which its outcome says after its own words, in that failure's code: the worktree is gone all the same, so
+    /// whoever composes the deletion into work of its own goes on with that work and says this beside it, as the deletion of an
+    /// agent does (<see cref="Orchestration.AgentService.StoppedBy"/>). Null where nothing was met, where the deletion was not
+    /// done, whose own end it was said beside, and for anything but a deletion.
+    /// </summary>
+    public Exception? MetOnceDone { get; init; }
+
     /// <summary>A failure carrying no worktree.</summary>
     public static WorktreeOutcome Failed(CommandOutcome outcome)
         => new(outcome, string.Empty, string.Empty);
+
+    /// <summary>
+    /// A deletion that found nothing of the worktree anywhere (<see cref="NothingLeft"/>): refused as <paramref name="message"/>
+    /// says, carrying no worktree.
+    /// </summary>
+    /// <param name="message">What the refusal says: no worktree by that name is here, in git's record, or kept on a host.</param>
+    public static WorktreeOutcome NothingOf(string message)
+        => Failed(CommandOutcome.Refused(message)) with { NothingLeft = true };
 }
 
 /// <inheritdoc cref="IWorktreeService"/>
@@ -271,8 +397,8 @@ public sealed class WorktreeService(
     private readonly IHostCopyRemover _hostCopies = hostCopies;
 
     /// <summary>
-    /// This machine's own transport, which removes the copies kept in a worktree here: its mutation workers, and the
-    /// copies of it its legs work in.
+    /// This machine's own transport, which removes the copies kept in a worktree here: its mutation workers, the copies of
+    /// it its legs work in, and the copies hosts keep that lie in it.
     /// </summary>
     private readonly LocalSyncTransport _local = local;
 
@@ -336,7 +462,7 @@ public sealed class WorktreeService(
             {
                 generated = WorktreeName.Generate(length, TakenNames(layout, settings.Root));
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 return WorktreeOutcome.Failed(CommandOutcome.Failed(ex.ExitCode, ex.Message));
             }
@@ -433,7 +559,28 @@ public sealed class WorktreeService(
         var worktreeName = address.Name;
         var path = address.PathUnder(worktreesDirectory);
 
-        if (_fileSystem.DirectoryExists(path))
+        // A link at the directory named for its orchestrator is asked first: what stands at the tree's name is then looked at
+        // through it, and would be said there already where what the link leads to holds that name. One made through a link
+        // would be another name's, which no deletion of this one reaches. A link at the tree's own name is refused below, as a
+        // directory or a link standing there is.
+        if (WorktreeInspector.LinkOnTheWayToldTo(_fileSystem, address, path) is { Above: true, Path: var above })
+        {
+            return Refused(
+                $"A worktree named '{worktreeName}' cannot be made: '{ReportText.Printable(above)}' is {WorktreeInspector.SaidLink(_fileSystem, above)}, and no worktree is made through a link. "
+                + "Remove the link, or name the orchestrator otherwise.");
+        }
+
+        // What stands at the name is asked, not where it leads: a link there, one that leads to nothing too, is in the way, and
+        // git would make the worktree through it.
+        var standing = _fileSystem.KindAtName(path);
+
+        if (standing == PathKind.Link && !_fileSystem.IsDirectoryOrRaise(path))
+        {
+            return WorktreeOutcome.Failed(CommandOutcome.Refused(
+                $"A worktree named '{worktreeName}' cannot be made: '{ReportText.Printable(path)}' is a link that leads to no directory. Remove the link, or choose another name."));
+        }
+
+        if (standing is PathKind.Directory or PathKind.Link)
         {
             return WorktreeOutcome.Failed(
                 CommandOutcome.Refused($"A worktree named '{worktreeName}' already exists."));
@@ -471,20 +618,22 @@ public sealed class WorktreeService(
                 ? await WorktreeRoom.ForFilesAsync(_gitClient, layout.MainCheckoutRoot, head, cancellationToken).ConfigureAwait(false)
                 : 0;
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return WorktreeOutcome.Failed(CommandOutcome.Failed(ex.ExitCode, ex.Message));
         }
 
-        var budget = _pathBudget.Check(
+        PathBudgetResult Budget(int reserve) => _pathBudget.Check(
             path,
-            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey)),
+            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
             settings.PathBudgetMargin,
             settings.PathLimit);
 
+        var budget = Budget(settings.PathBudgetReserve);
+
         if (!budget.IsWithinBudget)
         {
-            return WorktreeOutcome.Failed(CommandOutcome.Refused(budget.Describe(path)));
+            return WorktreeOutcome.Failed(CommandOutcome.Refused(budget.Describe(path) + PathReserve.Mend(settings, budget, Budget)));
         }
 
         _fileSystem.CreateDirectory(parent);
@@ -523,13 +672,13 @@ public sealed class WorktreeService(
             {
                 return WorktreeOutcome.Failed(CommandOutcome.Failed(
                     HarnessExit.CommandFailed,
-                    $"git refused to create the worktree: {result.FailureMessage}"));
+                    $"git refused to create the worktree: {result.FailureSentence}"));
             }
 
             // git's exit code is not taken as proof the tree exists. A hook, a filter
             // driver or a scanner can remove it between git's success and this line, and
             // reporting a path that is not there sends the user somewhere unrelated.
-            if (!_fileSystem.DirectoryExists(path))
+            if (!_fileSystem.IsDirectoryOrRaise(path))
             {
                 return WorktreeOutcome.Failed(CommandOutcome.Failed(
                     HarnessExit.CommandFailed,
@@ -593,13 +742,18 @@ public sealed class WorktreeService(
         return commit;
     }
 
-    /// <summary>Removes the records of the commit a worktree that no longer exists stood on (<see cref="WorktreeKeepalive.ForgetAsync"/>).</summary>
-    private async Task ForgetBaseCommitAsync(
+    /// <summary>
+    /// Removes the records of the commit a worktree that no longer exists stood on (<see cref="WorktreeKeepalive.ForgetAsync"/>),
+    /// warning of each that could not be, which are what is returned.
+    /// </summary>
+    private async Task<IReadOnlyList<(string Ref, string Why)>> ForgetBaseCommitAsync(
         HarnessLayout layout,
         string worktreeName,
         CancellationToken cancellationToken)
     {
-        foreach (var (reference, why) in await WorktreeKeepalive.ForgetAsync(_gitClient, layout.MainCheckoutRoot, worktreeName, cancellationToken).ConfigureAwait(false))
+        var unforgotten = await WorktreeKeepalive.ForgetAsync(_gitClient, layout.MainCheckoutRoot, worktreeName, cancellationToken).ConfigureAwait(false);
+
+        foreach (var (reference, why) in unforgotten)
         {
             // Said rather than swallowed. The deletion itself succeeded, so this is not a failure of
             // the command; what is left is a stale record that will answer for the next worktree of
@@ -607,10 +761,12 @@ public sealed class WorktreeService(
             _output.Warn(
                 DeleteCommand,
                 $"'{worktreeName}' was deleted, and the commit it stood on is still recorded at "
-                + $"'{reference}': {why.TrimEnd('.')}. Remove it with "
+                + $"'{reference}': {ReportText.Sentence(why)} Remove it with "
                 + $"'git update-ref -d {reference}', or the next worktree of this name "
                 + "inherits it.");
         }
+
+        return unforgotten;
     }
 
     public async Task<WorktreeOutcome> DeleteAsync(
@@ -620,8 +776,41 @@ public sealed class WorktreeService(
         bool deleteEvidence,
         bool discardUncommitted = false,
         bool asItsAgent = false,
+        Action? taking = null,
+        RemovalRecords? records = null,
+        RunId? within = null,
         CancellationToken cancellationToken = default)
+        => (await DeletionAsync(startDirectory, name, force, deleteEvidence, discardUncommitted, asItsAgent, taking, records, within, measureOnly: false, cancellationToken).ConfigureAwait(false))!;
+
+    public async Task<CommandOutcome?> MeasureDeletionAsync(
+        string startDirectory,
+        string name,
+        bool deleteEvidence,
+        bool discardUncommitted,
+        bool asItsAgent,
+        CancellationToken cancellationToken = default)
+        => (await DeletionAsync(startDirectory, name, force: false, deleteEvidence, discardUncommitted, asItsAgent, taking: null, records: null, within: null, measureOnly: true, cancellationToken).ConfigureAwait(false))?.Outcome;
+
+    /// <summary>
+    /// The deletion of worktree <paramref name="name"/> (<see cref="DeleteAsync"/>), or, asked only to measure, its checks
+    /// alone (<see cref="MeasureDeletionAsync"/>): what would refuse it, or nothing where every one passes. Always an end where
+    /// it is the deletion.
+    /// </summary>
+    private async Task<WorktreeOutcome?> DeletionAsync(
+        string startDirectory,
+        string name,
+        bool force,
+        bool deleteEvidence,
+        bool discardUncommitted,
+        bool asItsAgent,
+        Action? taking,
+        RemovalRecords? records,
+        RunId? within,
+        bool measureOnly,
+        CancellationToken cancellationToken)
     {
+        records ??= new RemovalRecords();
+
         // Only the shape is checked, not the length: a worktree created under a longer
         // limit must stay deletable after the limit is lowered.
         if (!WorktreeAddress.TryParse(name, out var address, out var error))
@@ -653,6 +842,29 @@ public sealed class WorktreeService(
             return agents;
         }
 
+        // What stands at each name of the address is asked before anything is looked through, asked of git or removed: what is
+        // reached through a link is no worktree of this name, and every look and removal below would go through it, git's own
+        // among them, which deletes the worktree a link leads to with all of its work. The root above them may be a link.
+        try
+        {
+            switch (WorktreeInspector.LinkOnTheWayToldTo(_fileSystem, address, path))
+            {
+                case { Above: true, Path: var above }:
+                    return Refused(
+                        $"Worktree '{worktreeName}' was not deleted, --force or not: '{ReportText.Printable(above)}', the directory it would be in, is {WorktreeInspector.SaidLink(_fileSystem, above)}, "
+                        + "and nothing reached through a link is deleted as the worktree of its name. Nothing was removed; "
+                        + $"'{ToolPackage.Command} {DeleteCommand} {Path.GetFileName(above)} --force' removes that link alone.");
+                case { Above: false }:
+                    return force
+                        ? RemoveLinkAtItsName(worktreeName, path, taking, cancellationToken)
+                        : RefuseALink(worktreeName, path);
+            }
+        }
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
+        {
+            return Failed(ex.ExitCode, $"{ReportText.Sentence(ex.Message)} Nothing was deleted.");
+        }
+
         var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
 
         // A directory holding worktrees below it - an orchestrator's, holding its agents' - is never deleted as one,
@@ -661,17 +873,19 @@ public sealed class WorktreeService(
         // worktree holds none, and a worktree's submodules and nested repositories, a husk's included, are its own
         // contents, which the checks below weigh: below it count the worktrees git records, and, in the directory named
         // for an orchestrator, every one holding a .git of its own. Where that cannot be told, nothing is deleted.
-        if (!address.IsNested && _fileSystem.DirectoryExists(path) && !WorktreeInspector.HoldsOwnGit(_fileSystem, path))
+        if (!address.IsNested && _fileSystem.IsDirectoryOrUnlooked(path))
         {
             WorktreesBelow below;
 
             try
             {
-                below = await inspector.FindWorktreesBelowAsync(layout.MainCheckoutRoot, worktreesDirectory, path, IsOrchestrators(layout, worktreeName), cancellationToken).ConfigureAwait(false);
+                below = WorktreeInspector.HoldsOwnGit(_fileSystem, path)
+                    ? WorktreesBelow.None
+                    : await inspector.FindWorktreesBelowAsync(layout.MainCheckoutRoot, worktreesDirectory, path, IsOrchestrators(layout, worktreeName), cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {
-                return Failed($"{ex.Message} Nothing was deleted: whether '{ReportText.Printable(path)}' holds worktrees below it could not be told.");
+                return Failed(ex.ExitCode, $"{ReportText.Sentence(ex.Message)} Nothing was deleted: whether '{ReportText.Printable(path)}' holds worktrees below it could not be told.");
             }
 
             if (below.Worktrees.Count > 0)
@@ -698,27 +912,57 @@ public sealed class WorktreeService(
             }
         }
 
-        if (!_fileSystem.DirectoryExists(path))
+        if (!_fileSystem.IsDirectoryOrUnlooked(path))
         {
+            // Something else there - a file - is no worktree gone already, and nothing
+            // says whose it is: said for what it is before git is asked anything, and never cleared round.
+            if (RefuseNoDirectory(worktreeName, path) is { } taken)
+            {
+                return taken;
+            }
+
             // Gone already - deleted by hand, or by a deletion before - and so no tree the session knows.
             SessionTrees.Forget(path);
 
-            var cleared = await ClearRecordAsync(layout, worktreeName, path, force, inspector, cancellationToken)
+            var (record, unclearable) = await RecordToClearAsync(layout, worktreeName, path, force, inspector, records, cancellationToken)
                 .ConfigureAwait(false);
+
+            if (unclearable is not null)
+            {
+                return unclearable;
+            }
+
+            // Every check of clearing it has passed: all that is asked where it is only measured.
+            if (measureOnly)
+            {
+                return null;
+            }
+
+            var cleared = record is null
+                ? null
+                : await ClearRecordAsync(layout, worktreeName, path, record, force, taking, records, cancellationToken).ConfigureAwait(false);
 
             if (cleared is { Succeeded: false })
             {
                 return cleared;
             }
 
+            // Where git held no record of it either, the clearing took nothing, so what the caller decides comes here, right
+            // before this deletion's first write - the commit it stood on forgotten, its host copies removed - once at most.
+            if (cleared is null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                taking?.Invoke();
+            }
+
             // Nothing of the worktree is left for its keepalive to keep - an agent's repository deleted by hand leaves no
             // record of git's at all - so the commit it stood on is forgotten either way.
-            await ForgetBaseCommitAsync(layout, worktreeName, CancellationToken.None).ConfigureAwait(false);
+            var unforgotten = await ForgetBaseCommitAsync(layout, worktreeName, CancellationToken.None).ConfigureAwait(false);
 
             // Nothing here, and nothing in git's record any more: deleted already, cleared just now, or never made. Copies
             // of it on hosts that could not be asked to remove them when it was deleted can still be there, and dealing
             // with them is what deleting it again is for. Its mutation workers went with it: they were kept in it.
-            return await AndItsHostCopiesAsync(context, address, path, treeConfig: null, cleared, cancellationToken).ConfigureAwait(false);
+            return (await AndItsHostCopiesAsync(context, address, path, treeConfig: null, cleared, records, cancellationToken).ConfigureAwait(false)) with { Unforgotten = unforgotten };
         }
 
         // Before git is asked anything, because it is about files git was never told about. Asked
@@ -738,21 +982,38 @@ public sealed class WorktreeService(
         {
             identity = await inspector.IdentifyAsync(layout.MainCheckoutRoot, address, path, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed && force)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode) && force)
         {
             // Forced, the deletion does not wait on git's answer; only finding git's record does.
             identity = new WorktreeIdentity(WorktreeMembership.NotAWorktree, null);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return Unchecked(worktreeName, ex.Message);
+            return Unchecked(worktreeName, ex.ExitCode, ex.Message);
         }
 
         // The copies kept in it are asked about before anything of it is looked through for what another program holds:
         // a mutation worker a sweep still running holds, or a leg copy a run does, is said as that, with what holds it,
         // never as files held. Asked about before any goes, so a deletion refused for one has removed nothing, a copy no
-        // run or sweep holds included.
-        if (!force && Kept(await RemoveCopiesAsync(worktreeName, layout, path, measureOnly: true, cancellationToken).ConfigureAwait(false), "Nothing was removed") is { } kept)
+        // run or sweep holds included. One only held is waited for, so it ends the deletion only where none of the checks
+        // below, which waiting does not change, refuses it. Where none keeps it, the worktree's own run lock is asked, as the
+        // take of it below asks it: a run at work in the worktree itself, or a sweep of it that has made no worker yet - by
+        // the one rule its measure asks it by too (OwnLockAsked).
+        WorktreeOutcome? kept = null;
+
+        // The copies hosts keep in it that the measure's walk found: no work of the worktree's, left out of its checks.
+        IReadOnlyList<string> hostCopies = [];
+
+        if (!force)
+        {
+            var measured = Raising(await RemoveCopiesAsync(worktreeName, layout, path, within: null, measureOnly: true, cancellationToken).ConfigureAwait(false));
+
+            hostCopies = measured.HostCopies;
+
+            kept = Kept(worktreeName, measured, "Nothing was removed") ?? RefusedWhereHeld(worktreeName, OwnLockAsked(layout, path, within, measured));
+        }
+
+        if (kept is { Outcome.Cause: var cause } && !cause.IsWaited())
         {
             return kept;
         }
@@ -767,12 +1028,12 @@ public sealed class WorktreeService(
             switch (identity.Membership)
             {
                 case WorktreeMembership.NotAWorktree:
-                    return await RefuseNotAWorktreeAsync(layout, worktreeName, path, inspector, cancellationToken).ConfigureAwait(false);
+                    return BesideKept(await RefuseNotAWorktreeAsync(layout, worktreeName, path, inspector, cancellationToken).ConfigureAwait(false));
 
                 case WorktreeMembership.OfAnotherRepository:
-                    return Refused(
+                    return BesideKept(Refused(
                         $"'{worktreeName}' is not a worktree of this repository: '{ReportText.Printable(path)}' belongs to another repository, whose history would be deleted with it. "
-                        + "Move it elsewhere, or pass --force to delete it anyway.");
+                        + "Move it elsewhere, or pass --force to delete it anyway."));
             }
 
             WorktreeFindings findings;
@@ -780,12 +1041,12 @@ public sealed class WorktreeService(
             try
             {
                 findings = await inspector
-                    .FindAsync(layout.MainCheckoutRoot, path, identity, cancellationToken)
+                    .FindAsync(layout.MainCheckoutRoot, path, identity, hostCopies, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {
-                return Unchecked(worktreeName, ex.Message);
+                return BesideKept(Unchecked(worktreeName, ex.ExitCode, ex.Message));
             }
 
             holdsSubmodules = findings.HoldsSubmodules;
@@ -800,13 +1061,16 @@ public sealed class WorktreeService(
 
             if (findings.StopsDeletion)
             {
-                return Refused(Describe(worktreeName, path, layout.MainCheckoutRoot, findings));
+                return BesideKept(Refused(Describe(worktreeName, path, layout.MainCheckoutRoot, findings)));
+            }
+
+            // Nothing but the run or the sweep that holds the worktree, or a copy kept in it, is in the way, so it is all that
+            // is waited for; what holds the worktree's files meanwhile is that run as well, and is asked once it has ended.
+            if (kept is not null)
+            {
+                return kept;
             }
         }
-
-        // Read while the worktree is still there: its branch may declare a host the configuration
-        // this command runs in does not, and its copy there is reached through it.
-        var treeConfig = await OwnConfigurationAsync(layout, path, cancellationToken).ConfigureAwait(false);
 
         // On Windows, the removal stops at the first entry another program holds, with some of the worktree's files
         // already gone. So each entry is opened first as the removal will open it, and a worktree anything holds is
@@ -820,21 +1084,319 @@ public sealed class WorktreeService(
             {
                 held = _fileSystem.FindHeld(path, cancellationToken);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                return Unchecked(worktreeName, $"'{ReportText.Printable(path)}' could not be looked through for what another program holds in it: {ex.Message.TrimEnd('.')}.");
+                return Unchecked(worktreeName, KnownCauses.UnplacedCode(ex), $"'{ReportText.Printable(path)}' could not be looked through for what another program holds in it: {ReportText.Sentence(ex.Message)}");
             }
 
             if (held.Count > 0)
             {
-                return Refused(DescribeHeld(worktreeName, held));
+                // Another program's hold on its files is waited out, as a run's on a copy is: nothing of the request changes it.
+                return WorktreeOutcome.Failed(CommandOutcome.Refused(DescribeHeld(worktreeName, held)) with { Cause = OutcomeCause.FilesHeld });
             }
         }
+
+        // Every check of the deletion has passed: all that is asked where it is only measured.
+        if (measureOnly)
+        {
+            return null;
+        }
+
+        // Read while the worktree is still there: its branch may declare a host the configuration
+        // this command runs in does not, and its copy there is reached through it.
+        var treeConfig = await OwnConfigurationAsync(layout, path, cancellationToken).ConfigureAwait(false);
+
+        // The worktree's own run lock, as the removal of it and of everything kept in it, before anything goes: a run that took
+        // it since it was asked for refuses the deletion with nothing removed, and none starts in it until it has gone.
+        var own = RunId.New();
+        var (handles, refusal, over, lockMet) = await TakenAsync(layout, worktreeName, path, own, within, force, cancellationToken).ConfigureAwait(false);
+
+        // The worktree's hold, and each the removal takes as it goes - the worktree's own place in the record of the places of
+        // hosts' copies - given up once the worktree has gone or the deletion has ended, read when it ends.
+        var holding = new List<RunLockHandle>(handles);
+
+        var removing = new TreeRemoval(layout, worktreeName, path, identity, discarded, holdsSubmodules, inspector);
+
+        // What letting the lock file go met where a run held the worktree - a claim left at its place - goes out by the one way
+        // out of work done under a lock (RunLockHandle.WhileHeldAsync), as what giving the lock up meets does: said beside
+        // whatever the deletion answered, its refusal or, forced, the deletion done over that run, in that failure's own code
+        // where it was done (KnownCauses.MetOnTheWayOut), never 0 with it unsaid; and raised beside whatever it raised - an
+        // interruption, a place that could not be told - never lost to it.
+        return await RunLockHandle.WhileHeldAsync(
+            holding,
+            () => refusal is not null ? Task.FromResult(refusal) : RemovedAsync(context, address, removing, treeConfig, own, holding, over, force, taking, records, cancellationToken),
+            (ended, met) => ended with
+            {
+                Outcome = KnownCauses.MetOnTheWayOut(ended.Outcome, met),
+                MetOnceDone = ended.MetOnceDone is { } before ? KnownCauses.Together([before, met]) : ended.Succeeded ? met : null,
+            },
+            lockMet).ConfigureAwait(false);
+
+        // A refusal waiting does not change, said with every line of the copy a run or a sweep holds beside it; who holds it is
+        // asked apart (CopiesHeldAsync), and only measured, so are its lines.
+        WorktreeOutcome BesideKept(WorktreeOutcome refused)
+            => kept is null || measureOnly
+                ? refused
+                : refused with { Outcome = refused.Outcome with { Details = [.. refused.Outcome.Details ?? [], .. kept.Outcome.Details ?? []] } };
+    }
+
+    /// <summary>
+    /// The measure of removing the copies kept in a worktree, as the deletion's own check reads it: a place the look could not
+    /// see past ends it raised, as their removal raises it, for whoever deletes the worktree to say naming it.
+    /// </summary>
+    /// <param name="measured">What the measure found.</param>
+    private static WorkersGone Raising(WorkersGone measured)
+    {
+        if (measured.Place is { } place)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(place);
+        }
+
+        return measured;
+    }
+
+    /// <summary>
+    /// What keeps the worktree, of what became of the copies kept in it - one a sweep or a run holds, one that could
+    /// not be removed or told, or a family that could not be looked for - or null: the one that ends the deletion by the
+    /// one ranking of them (<see cref="WorkersGone.End"/>), which the message, the cause and the code all read, so a held copy
+    /// beside a family a full disk kept from being looked for is never said as a wait in 16. Each is said as what it is, in the
+    /// words a host's copy kept says it in (<see cref="KeptCopyLine.Keeping"/>): only one a run still holds ends by waiting, and
+    /// that one says so to a caller that can wait (<see cref="OutcomeCause.LockHeld"/>) only where nothing beside it keeps the
+    /// worktree that waiting does not change, by the one rule of it (<see cref="WorkersGone.Waits"/>) - one held beside a copy
+    /// that cannot be removed or told is waited for and put right alike, never a wait alone. Either way every line of what
+    /// became of the copies is said with it - one held beside the failure that ranks first, the workers that went before it - as
+    /// the asking and the removal alike say them. Where what holds a place in it held the removal of its host copies off - the
+    /// deletion's own take says so (<paramref name="taken"/>), or where nothing is taken the measure
+    /// (<see cref="WorkersRemoval.HeldOff"/>) - the worktree is kept forced too, and no force is offered: a force never takes
+    /// another's hold. Where who holds a place in it could not be told (<see cref="TreeTaken.Untaken"/>,
+    /// <see cref="WorkersRemoval.PlacesUntold"/>), a force is offered as the way past it, saying that a sync writing there could
+    /// not be ruled out.
+    /// </summary>
+    /// <param name="worktreeName">The worktree's address.</param>
+    /// <param name="gone">What became of the copies kept in it.</param>
+    /// <param name="nothing">What is said of what was removed.</param>
+    /// <param name="taken">What the deletion's hold of the worktree came to; the default where none was asked.</param>
+    private static WorktreeOutcome? Kept(string worktreeName, WorkersGone gone, string nothing, TreeTaken taken = default)
+    {
+        var unruled = taken.Untaken is not null || gone.Removal.PlacesUntold ? ", though a sync writing there could not be ruled out" : string.Empty;
+        var ends = gone.Kept is { } left
+            ? CommandOutcome.Failed(
+                gone.ExitCode!.Value,
+                $"Worktree '{worktreeName}' was not deleted: {KeptCopyLine.Keeping(left)}. "
+                    + (gone.Waits ? "Wait for it to end"
+                        : left.Verdict == LegVerdict.RefusedLocked ? "Wait for it to end, and put right what else keeps it, said above"
+                        : "Put that right and try again")
+                    + (taken.Holder is not null || gone.Removal.HeldOff
+                        ? $"; --force does not delete it either, as what holds a place in it holds the removal of its host copies off. {nothing}."
+                        : $", or pass --force to delete the worktree with that copy in it{unruled}. {nothing}."),
+                gone.Lines) with
+            {
+                Cause = gone.Waits ? OutcomeCause.LockHeld : OutcomeCause.None,
+            }
+            : gone.FailureEnds && gone.Failure is { } failure
+                ? CommandOutcome.Failed(
+                    gone.ExitCode!.Value,
+                    $"The copies kept in worktree '{worktreeName}' could not be removed: {ReportText.Sentence(failure.Message)} Nothing of the worktree "
+                    + $"was removed: put that right and try again, or pass --force to delete the worktree with them in it{unruled}.",
+                    gone.Lines)
+                : null;
+
+        return ends is null ? null : WorktreeOutcome.Failed(ends);
+    }
+
+    /// <summary>
+    /// What the deletion of the worktree at <paramref name="path"/> asks of its run lock, and takes: the worktree whole with
+    /// everything kept inside it, as the removal of a host's copy does of that copy (<see cref="RunLock.RemovalCommand"/>),
+    /// in the one spelling of a tree of this machine taken whole (<see cref="RunLock.LocalTreesWhole"/>).
+    /// </summary>
+    /// <param name="path">The worktree's directory.</param>
+    /// <param name="own">The run of the deletion's that takes it.</param>
+    /// <param name="within">The run of the caller's that holds it already, or null.</param>
+    private LockRequest OwnTree(string path, RunId own, RunId? within)
+        => _runLock.LocalTreesWhole(RunLock.RemovalCommand, own, path)[0] with { Within = within };
+
+    /// <summary>
+    /// Which run holds the worktree at <paramref name="path"/>, or something kept in it, as its deletion asks it
+    /// (<see cref="OwnTree"/>), as the lock's refusal says it; or why that cannot be told; or neither, where none does. Only read.
+    /// What cannot be told is the lock's one rule of it (<see cref="RunLock.AskHolder(HarnessLayout, LockRequest)"/>) - a tree an entry names whose way
+    /// cannot be walked, above all (<see cref="TreeHeld.Failed"/>) - said in its own code and words, a place carried on the
+    /// refusal it comes to, in the one wording of what the reading of who holds met (<see cref="HeldFailure.Worded"/>), so a
+    /// place it and that reading both met is said alike and named once; a stop or a defect is raised.
+    /// </summary>
+    private (string? Said, HarnessException? Untold) HolderOf(HarnessLayout layout, string path, RunId? within)
+    {
+        var asked = _runLock.AskHolder(layout, () => OwnTree(path, RunId.New(), within));
+
+        return asked.Untold is { } failed ? (null, UntoldOf(failed)) : (asked.Said, null);
+    }
+
+    /// <summary>
+    /// Why who holds the worktree cannot be told, as its deletion says it: a lock file that does not read in the lock's own
+    /// refusal (<see cref="RunLock.Unread"/>), and anything else that reading met in the one wording of it
+    /// (<see cref="HeldFailure.Worded"/>).
+    /// </summary>
+    /// <param name="failed">What reading who holds it met.</param>
+    private static HarnessException UntoldOf(Exception failed)
+        => failed is HarnessException unread && KnownCauses.Answerable(unread) && RunLock.Unread(unread) ? unread : HeldFailure.Worded(failed);
+
+    /// <summary>
+    /// What the worktree's own run lock answers its deletion, asked only where the worktree is there - a tree gone already holds
+    /// nothing to hold, and its deletion takes no lock of it (<see cref="DeleteAsync"/>) - and none of the copies kept in it keeps
+    /// it (<see cref="WorkersGone.KeepsTheWorktree"/>), as the measure of their removal says them: whoever holds such a copy is the
+    /// holder the deletion names, never said twice. The one rule of when the lock is asked and what it answered, which the
+    /// deletion maps to its refusal (<see cref="RefusedWhereHeld"/>) and its measure to its line (<see cref="CopiesHeldAsync"/>),
+    /// so a dry run and its --apply - a deletion's of an agent whose tree is gone, which takes no hold, among them - never ask it
+    /// apart. Neither holder nor reason where it was not asked.
+    /// </summary>
+    private (string? Said, HarnessException? Untold) OwnLockAsked(HarnessLayout layout, string path, RunId? within, WorkersGone measured)
+        => measured.KeepsTheWorktree || !_fileSystem.IsDirectoryOrUnlooked(path) ? (null, null) : HolderOf(layout, path, within);
+
+    /// <summary>
+    /// The refusal of a worktree's deletion by what its own run lock answered (<see cref="OwnLockAsked"/>): a run or a sweep holds
+    /// it, which ends by waiting and says so to a caller that can (<see cref="OutcomeCause.LockHeld"/>); or whether one does
+    /// cannot be told, in the code of what kept it from being - a place its way could not be seen past carried on, by the one
+    /// owner of a stop part way (<see cref="KnownCauses.PartWay(Exception, int)"/>), as the measure of the removal keeps it
+    /// (<see cref="KeptCopiesEnd.Of"/>), so a dry run and its --apply end alike. Null where none holds it.
+    /// </summary>
+    private static WorktreeOutcome? RefusedWhereHeld(string worktreeName, (string? Said, HarnessException? Untold) holder) => holder switch
+    {
+        ({ } said, _) => WorktreeOutcome.Failed(CommandOutcome.Refused(
+            $"Worktree '{worktreeName}' was not deleted: {said} Wait for it to end, or pass --force to delete the worktree under it. Nothing was removed.",
+            [HeldLine(said)]) with
+        {
+            Cause = OutcomeCause.LockHeld,
+        }),
+        (_, { } unread) => WorktreeOutcome.Failed(KnownCauses.PartWay(unread, unread.ExitCode).Outcome(
+            $"Worktree '{worktreeName}' was not deleted: whether a run is at work in it cannot be told. {ReportText.Sentence(unread.Message)} "
+            + "Put that right and try again, or pass --force to delete it all the same. Nothing was removed.")),
+        _ => null,
+    };
+
+    /// <summary>The line a deletion says of the run that holds the worktree, or of the sweep of it that does, as the lock's refusal says it.</summary>
+    private static string HeldLine(string said) => $"a run or a sweep is at work in the worktree: {said.TrimEnd('.')}";
+
+    /// <summary>
+    /// Takes the worktree's own run lock for its deletion (<see cref="OwnTree"/>), or says what ends it there with nothing
+    /// removed: a run holds it, or the lock could not be taken. Two go on without it. A lock file there was no room to write
+    /// (<see cref="FileHolds.NoRoom"/>) is no reason to keep what frees the disk: who holds the worktree is read then, by the lock's own
+    /// asking of it (<see cref="RunLock.AskHolder(HarnessLayout, LockRequest)"/>), writing nothing, as a clean asks (<see cref="RunLock.HeldBy"/>) - held, it is refused as ever; by nobody, it goes on, warned that it did so
+    /// unheld and why. And forced, nothing the lock says ends it: what it answered is a line of the deletion
+    /// (<c>Over</c>), as a leg copy a run holds is. Either way what letting the lock file go met beside the run that holds the
+    /// worktree - a claim left at its place (<see cref="LockAttempts.Met"/>) - is handed back (<c>Met</c>), for the deletion to
+    /// say beside whatever it comes to, its refusal or the deletion done over that run.
+    /// </summary>
+    private async Task<(IReadOnlyList<RunLockHandle> Handles, WorktreeOutcome? Refused, IReadOnlyList<string> Over, Exception? Met)> TakenAsync(
+        HarnessLayout layout,
+        string worktreeName,
+        string path,
+        RunId own,
+        RunId? within,
+        bool force,
+        CancellationToken cancellationToken)
+    {
+        (string? Said, HarnessException? Untold) holder;
+        Exception? met = null;
+
+        try
+        {
+            // The lock, or on a disk with no room to record it who holds the worktree, by the lock's one rule of that.
+            var asked = await _runLock.TakenOrAskedAsync(
+                layout,
+                OwnTree(path, own, within),
+                said => $"worktree '{worktreeName}' is deleted without its run lock, which no run holds and the disk has no room to record: {said} "
+                    + "A run that starts in it meanwhile is not held off.",
+                cancellationToken).ConfigureAwait(false);
+
+            if (asked.Handle is { } handle)
+            {
+                return ([handle], null, [], null);
+            }
+
+            if (asked.Unrecorded is not null)
+            {
+                return ([], null, [], null);
+            }
+
+            holder = asked.Untold is { } untold ? (null, UntoldOf(untold)) : (asked.HeldBy, null);
+            met = asked.Met;
+        }
+        catch (HarnessException unwritten) when (KnownCauses.Answerable(unwritten))
+        {
+            // The take failed, not the telling of who holds the worktree: said as its own, forced or not.
+            var untaken = $"its run lock could not be taken: {ReportText.Sentence(unwritten.Message)}";
+
+            return force
+                ? ([], null, [untaken.TrimEnd('.')], null)
+                : ([], Failed(
+                    unwritten.ExitCode,
+                    $"Worktree '{worktreeName}' was not deleted: {untaken} Put that right and try again, or pass --force to delete it all the same. Nothing was removed."), [], null);
+        }
+        catch (UntoldPathException place) when (force)
+        {
+            holder = (null, KnownCauses.Refusal(place));
+        }
+
+        if (force)
+        {
+            return ([], null, [holder.Said is { } held ? HeldLine(held) : $"whether a run is at work in the worktree could not be told: {holder.Untold!.Message.TrimEnd('.')}"], met);
+        }
+
+        return ([], RefusedWhereHeld(worktreeName, holder)!, [], met);
+    }
+
+    /// <summary>
+    /// The removal of a worktree every check of its deletion has passed, and the copies kept in it, done under the worktree's
+    /// own run lock (<see cref="TakenAsync"/>): the copies first, then the worktree, then what is kept of it elsewhere - the
+    /// commit it stood on, and its copies on hosts.
+    /// </summary>
+    /// <param name="context">The repository.</param>
+    /// <param name="address">The worktree's address.</param>
+    /// <param name="removing">The worktree, and what its checks found.</param>
+    /// <param name="treeConfig">Its own configuration, read while it was there, or null.</param>
+    /// <param name="own">The run its lock is held by, whose hold keeps no copy kept in it.</param>
+    /// <param name="holding">Where each hold the removal takes as it goes is added, given up with the worktree's own.</param>
+    /// <param name="over">What its lock answered a forced deletion: said whatever the deletion comes to, and that --force deleted it all the same only where it did.</param>
+    /// <param name="force">Whether every check was skipped.</param>
+    /// <param name="taking">What the caller decides right before the first removal, or null.</param>
+    /// <param name="records">What the deletion of many trees reads once.</param>
+    /// <param name="cancellationToken">Stops it before its point of no return.</param>
+    private async Task<WorktreeOutcome> RemovedAsync(
+        HarnessContext context,
+        WorktreeAddress address,
+        TreeRemoval removing,
+        HarnessConfig? treeConfig,
+        RunId own,
+        ICollection<RunLockHandle> holding,
+        IReadOnlyList<string> over,
+        bool force,
+        Action? taking,
+        RemovalRecords records,
+        CancellationToken cancellationToken)
+    {
+        var (layout, worktreeName, path, identity, discarded, _, inspector) = removing;
+
+        // What the caller decides once every check has passed comes now, right before the first removal.
+        taking?.Invoke();
 
         // The copies kept in it go first, each as a copy is removed, by its marker and its claim: one still in use - a
         // sweep still running holds a worker, a run a leg copy - says the tree is, and keeps it; forced, the worktree goes
         // with what of it can be removed, that copy's files among them, and what is left is said.
-        var workers = await RemoveCopiesAsync(worktreeName, layout, path, measureOnly: false, cancellationToken).ConfigureAwait(false);
+        // The worktree's place is taken once, before any copy kept in it is looked for: nothing is made in it from then on, and
+        // whether anything holds the removal off is that take's alone to say, whatever the look for the copies then meets.
+        var taken = await _local.TreeHeldAsync(path, own, holding, cancellationToken).ConfigureAwait(false);
+        var workers = await RemoveCopiesAsync(worktreeName, layout, path, own, measureOnly: false, cancellationToken, (own, taken)).ConfigureAwait(false);
+
+        // A place the walk could not see past ended their removal once something had gone: the deletion ends on it, forced
+        // or not, as it does where nothing had, and says which went first.
+        if (workers.Removal.Untold is { } place)
+        {
+            var ended = KnownCauses.PartWay(place.Raised(), HarnessExit.Refused);
+
+            return WorktreeOutcome.Failed(ended.Outcome(
+                $"Worktree '{worktreeName}' was not deleted: the removal of the copies kept in it stopped part way. {ReportText.Sentence(ended.Why)} Nothing "
+                + $"else of the worktree was removed: once that is put right, run '{ToolPackage.Command} {DeleteCommand} {worktreeName}' again to delete it.",
+                [.. over, .. workers.Lines]));
+        }
 
         // The last moment an interruption can stop this cleanly: the worktree itself is whole. One that came as its
         // copies went, or just after, is said with those that went - a copy gone is gone whoever is told, and nothing
@@ -849,37 +1411,25 @@ public sealed class WorktreeService(
                     HarnessExit.Cancelled,
                     $"Deleting worktree '{worktreeName}' was interrupted as the copies kept in it were being removed. Nothing else of the "
                     + $"worktree was removed: run '{ToolPackage.Command} {DeleteCommand} {worktreeName}' again to delete it.",
-                    workers.Lines));
+                    [.. over, .. workers.Lines]));
         }
 
         // A sweep or a run that took one between the asking and the removal keeps the worktree as well, and so does one
-        // that could not be removed: the others are gone by then, which what is said of it says.
-        if (!force && Kept(workers, "Nothing of the worktree was removed") is { } late)
+        // that could not be removed: the others are gone by then, which what is said of it says. What holds a place in it
+        // that held its removal off keeps it forced too, whatever else was met: a force never takes another's hold.
+        if ((!force || taken.Holder is not null) && Kept(worktreeName, workers, "Nothing of the worktree was removed", taken) is { } late)
         {
-            return late;
+            return late with { Outcome = late.Outcome with { Details = [.. over, .. late.Outcome.Details ?? []] } };
         }
 
-        // What keeps the worktree, of what became of the copies kept in it - one a sweep or a run holds, one that could
-        // not be removed or told, or none that could be looked for - or null. Each is said as what it is, in the words a
-        // host's copy kept says it in (KeptCopyLine.Keeping): only one a run still holds ends by waiting, and that one
-        // alone says so to a caller that can wait (OutcomeCause.LockHeld).
-        WorktreeOutcome? Kept(WorkersGone gone, string nothing)
-            => gone.Kept is { } kept
-                ? WorktreeOutcome.Failed(CommandOutcome.Failed(
-                    gone.ExitCode!.Value,
-                    $"Worktree '{worktreeName}' was not deleted: {KeptCopyLine.Keeping(kept, gone.KeptMember)}. "
-                        + (kept.Verdict == LegVerdict.RefusedLocked ? "Wait for it to end" : "Put that right and try again")
-                        + $", or pass --force to delete the worktree with that copy in it. {nothing}.",
-                    gone.Lines) with
-                {
-                    Cause = kept.Verdict == LegVerdict.RefusedLocked ? OutcomeCause.LockHeld : OutcomeCause.None,
-                })
-                : gone.Failure is { } failure
-                    ? WorktreeOutcome.Failed(CommandOutcome.Failed(
-                        gone.ExitCode!.Value,
-                        $"The copies kept in worktree '{worktreeName}' could not be removed: {failure.TrimEnd('.')}. Nothing of the worktree "
-                        + "was removed: put that right and try again, or pass --force to delete the worktree with them in it."))
-                    : null;
+        // Its place could not be taken, and nothing keeps it: it goes unheld, said, copies or none.
+        if (taken.Untaken is { } unheld)
+        {
+            _runLock.SayUnheld(
+                RunLock.RemovalCommand,
+                $"'{path}' goes without its hold in the record of the places of hosts' copies, which could not be taken: {ReportText.Sentence(unheld.Message)} "
+                + "Whether a sync is writing in it could not be ruled out, and one that writes there meanwhile is not held off.");
+        }
 
         WorktreeOutcome outcome;
 
@@ -888,17 +1438,15 @@ public sealed class WorktreeService(
         // interruption, the hard stop, ends it - the process with it.
         using (WarnIfInterrupted(worktreeName, cancellationToken))
         {
-            var removal = new TreeRemoval(layout, worktreeName, path, identity, discarded, holdsSubmodules, inspector);
-
             outcome = await FinishedAsync(
                     worktreeName,
                     () => ForgettingAsync(
                         path,
                         () => identity.Membership == WorktreeMembership.AgentRepository
-                            ? RemoveRepositoryAsync(removal, checksRan: !force)
+                            ? RemoveRepositoryAsync(removing with { HostCopies = workers.HostCopies }, checksRan: !force)
                             : force
                             ? RemoveForcedAsync(layout.MainCheckoutRoot, worktreeName, path, identity.AdministrativeDirectory, inspector, $"run '{ToolPackage.Command} {DeleteCommand} {worktreeName} --force'")
-                            : RemoveCheckedAsync(removal)))
+                            : RemoveCheckedAsync(removing with { HostCopies = workers.HostCopies })))
                 .ConfigureAwait(false);
         }
 
@@ -907,7 +1455,9 @@ public sealed class WorktreeService(
         // where the worktree is gone, and is said so; where it is not, it is still there.
         WorktreeOutcome WithWorkers(WorktreeOutcome said)
         {
-            IReadOnlyList<string> lines = said.Succeeded ? workers.WentWithIt : workers.Lines;
+            IReadOnlyList<string> lines = said.Succeeded
+                ? [.. over.Select(line => $"{line}; --force deletes it all the same"), .. workers.WentWithIt]
+                : [.. over, .. workers.Lines];
 
             return lines.Count == 0 ? said : said with { Outcome = said.Outcome with { Details = [.. said.Outcome.Details ?? [], .. lines] } };
         }
@@ -935,8 +1485,8 @@ public sealed class WorktreeService(
         // Only once the worktree is really gone. Forgetting it earlier would lose the record of a
         // worktree a failed removal left in place. Not cancelled: the removal is past its point of
         // no return, and a record left behind would answer for a later worktree of the same name.
-        await ForgetBaseCommitAsync(layout, worktreeName, CancellationToken.None).ConfigureAwait(false);
-        return await AndItsHostCopiesAsync(context, address, path, treeConfig, outcome, cancellationToken).ConfigureAwait(false);
+        var forgotten = await ForgetBaseCommitAsync(layout, worktreeName, CancellationToken.None).ConfigureAwait(false);
+        return (await AndItsHostCopiesAsync(context, address, path, treeConfig, outcome, records, cancellationToken).ConfigureAwait(false)) with { Unforgotten = forgotten };
     }
 
     /// <summary>What removing the copies kept in a worktree did, as its deletion says it.</summary>
@@ -948,125 +1498,401 @@ public sealed class WorktreeService(
     /// The same, said once the worktree is gone: each copy left in it - held, not removed, nobody's the harness made,
     /// or not looked for at all - went with it.
     /// </param>
-    /// <param name="Removal">What became of them, or <see langword="null"/> where they could not be looked for.</param>
-    /// <param name="Failure">Why they could not be looked for at all, or <see langword="null"/>.</param>
-    private sealed record WorkersGone(IReadOnlyList<KeptCopyLine> Told, IReadOnlyList<string> WentWithIt, WorkersRemoval? Removal, string? Failure)
+    /// <param name="Removal">
+    /// What became of those that were looked for: none (<see cref="WorkersRemoval.None"/>) where none could be, which
+    /// <paramref name="Failure"/> then says - so what became of them is never unsaid.
+    /// </param>
+    /// <param name="Failure">What kept them, or a family of them, from being looked for at all, or <see langword="null"/>.</param>
+    private sealed record WorkersGone(IReadOnlyList<KeptCopyLine> Told, IReadOnlyList<string> WentWithIt, WorkersRemoval Removal, Exception? Failure)
     {
+        /// <summary>
+        /// The place the look at a family of the copies could not see past, met while they were only measured: it ends the measure
+        /// naming that place, whatever else it met, as it ends their removal, which raises it. <see langword="null"/> otherwise.
+        /// </summary>
+        public UntoldPathException? Place { get; init; }
+
+        /// <summary>
+        /// What a family asked past where the measure ends says (<see cref="Told"/> holds what the removal meets): measured for
+        /// who holds its copies alone, which the removal never reaches. Empty where nothing was asked past it.
+        /// </summary>
+        public IReadOnlyList<KeptCopyLine> Past { get; init; } = [];
+
+        /// <summary>
+        /// The copies hosts keep in the worktree that the walk of their family found (<see cref="LocalSyncTransport.HostCopiesIn"/>,
+        /// <see cref="WorkersRemoval.Found"/>), each that would go or went and each left: no work of the worktree's, so its checks and their second look leave each
+        /// out of what would be lost (<see cref="WorktreeInspector.FindAsync"/>). Empty where that family was not looked for.
+        /// </summary>
+        public IReadOnlyList<string> HostCopies { get; init; } = [];
+
         /// <summary>The lines of <see cref="Told"/>, as the deletion says them.</summary>
         public IReadOnlyList<string> Lines => [.. Told.Select(told => told.Line)];
 
-        /// <summary>The copy that keeps the worktree, or <see langword="null"/> where none does (<see cref="WorkersRemoval.Kept"/>).</summary>
-        public WorkerLeft? Kept => Removal?.Kept;
-
-        /// <summary>What a line calls one copy of the family of the copy that keeps the worktree, in the singular: <c>mutation worker</c>, <c>leg copy</c>.</summary>
-        public string KeptMember { get; init; } = MutationWorkers.Member;
-
-        /// <summary>Whether the removal was stopped before every copy had been dealt with.</summary>
-        public bool Interrupted => Removal is { Interrupted: true };
+        /// <summary>
+        /// Whether the measure ends before the next family: one could not be looked for, a place stopped the look, their
+        /// removal met a place once something had gone, or it was stopped - so no family after a stop is looked for.
+        /// </summary>
+        public bool EndsTheAsking => Failure is not null || Removal.Untold is not null || Place is not null || Removal.Interrupted;
 
         /// <summary>
-        /// The exit code a copy not yet removed leaves a deletion with - its removal's verdict's: refused where a sweep or
-        /// a run holds one, which ends by waiting, failed where one could not be removed - and failed where they could not
-        /// be looked for; or <see langword="null"/> where none is left that asking again would remove.
+        /// Where removing them ends, as the dry run of a deletion foretells it: a place the look could not see past naming it
+        /// (13), else what ends the deletion (<see cref="ExitCode"/>); <see langword="null"/> where none is left that asking
+        /// again would remove.
         /// </summary>
-        public int? ExitCode
-            => Failure is not null ? HarnessExit.CommandFailed
-                : Removal is { Kept: not null } ? Verdicts.ExitCodeFor(Removal.Verdict)
-                : null;
+        public KeptCopiesEnd? Ends => Place is { } place ? KeptCopiesEnd.At(place) : ExitCode is { } code ? KeptCopiesEnd.Coded(code) : null;
+
+        /// <summary>
+        /// Where removing them ends where no waiting changes it, by the one rule of whether the copies kept in a worktree wait or
+        /// stop (<see cref="KeptCopiesAsked.StopOf"/>) over what ends the deletion (<see cref="Ends"/>): delete-worktree reads it
+        /// (<see cref="Waits"/>), and so does who holds them (<see cref="CopiesHeldAsync"/>, through <see cref="KeptCopiesAsked.Of"/>),
+        /// and through that a deletion's dry run and its stopped --apply.
+        /// </summary>
+        public KeptCopiesEnd? Stop => KeptCopiesAsked.StopOf(Told, Ends);
+
+        /// <summary>
+        /// Whether what keeps the worktree ends by waiting: a copy a run or a sweep holds keeps it (<see cref="Kept"/>), and
+        /// nothing that waiting does not change stops the removal beside it (<see cref="Stop"/>).
+        /// </summary>
+        public bool Waits => Kept is { Verdict: LegVerdict.RefusedLocked } && Stop is null;
+
+        /// <summary>
+        /// What measuring a family says where the look at it met <paramref name="place"/>, which it could not see past: a line
+        /// that says so (<see cref="KeptCopyLine.PastSeeing"/>), carrying the place, and nothing else of that family.
+        /// </summary>
+        /// <param name="place">The place.</param>
+        public static WorkersGone PastSeeing(UntoldPathException place)
+            => new([KeptCopyLine.PastSeeing(place)], [], WorkersRemoval.None, Failure: null) { Place = place };
+
+        /// <summary>
+        /// The copy that keeps the worktree, or <see langword="null"/> where none does, or where the failure that kept a family
+        /// of them from being looked for ranks first (<see cref="End"/>).
+        /// </summary>
+        public WorkerLeft? Kept => End.KeptAt is { } at && at < Removal.Left.Count ? Removal.Left[at] : null;
+
+        /// <summary>Whether the failure that kept a family of the copies from being looked for is what ends the deletion (<see cref="End"/>).</summary>
+        public bool FailureEnds => Failure is not null && End.KeptAt == Removal.Left.Count;
+
+        /// <summary>
+        /// Whether something kept in the worktree keeps it, so that its deletion names that and asks its own run lock nothing: a
+        /// copy that keeps it (<see cref="Kept"/>), the failure that kept a family of them from being looked for
+        /// (<see cref="FailureEnds"/>), or a place the look could not see past (<see cref="Place"/>).
+        /// </summary>
+        public bool KeepsTheWorktree => Place is not null || Kept is not null || FailureEnds;
+
+        /// <summary>Whether the removal was stopped before every copy had been dealt with.</summary>
+        public bool Interrupted => Removal.Interrupted;
+
+        /// <summary>
+        /// The exit code what ends the deletion leaves it with (<see cref="End"/>): the code the copy that keeps it carries -
+        /// refused where a sweep or a run holds one, which ends by waiting, and where one could not be removed or told, the
+        /// code of what left it so, a file the system would not let go or a marker the disk would not give
+        /// <see cref="HarnessExit.FileFailed"/> - or, where the failure that kept a family of them from being looked for ranks
+        /// first, the code of what kept them from it (<see cref="KnownCauses.CodeOfWhatStopped(Exception)"/>: a file's
+        /// <see cref="HarnessExit.FileFailed"/>, git's <see cref="HarnessExit.CommandFailed"/>, a refusal's own) - but a
+        /// stop's, a copy a stop left part way (130, or the stopped verdict's 21), which the removal ends in as the stopped
+        /// verdict's code (<see cref="HarnessExit.Incomplete"/>, <see cref="Verdicts.OfARemoval"/>): 21 for a stop on a host or
+        /// part way, while a deletion that was itself interrupted ends 130, said by its own word
+        /// (<see cref="WorkersRemoval.ExitCode"/>); or <see langword="null"/> where none is left that asking again would remove.
+        /// </summary>
+        public int? ExitCode => End.ExitCode;
+
+        /// <summary>
+        /// What ends the deletion, by the one ranking of a removal that leaves copies (<see cref="WorkersRemoval.EndBeside"/>):
+        /// each copy left by its verdict and code, then the failure that kept a family of them from being looked for - a
+        /// file failure or a refusal, each named: a place the listing could not look in
+        /// (<see cref="WorktreeInspector.CouldNotBeLookedIn"/>) - in the code of what kept them (<see cref="KnownCauses.CodeOfWhatStopped(Exception)"/>),
+        /// weighed by the one map of the code copies were left with (<see cref="Verdicts.OfACopyLeft"/>), as a copy left so
+        /// is: so a full disk (file-failed, 16) ends it before a copy a run holds (refused-locked, 13), one held before a
+        /// failure of git's (failed, 20), and a family the listing could not look in (file-failed, 16) before a worker left
+        /// for a refusal (failed, 13); poisoned only for a defect's code. The message, the cause and the code all read it.
+        /// </summary>
+        private RemovalEnd End
+            => Removal.EndBeside(Failure is { } failure
+                ? [(Verdicts.OfACopyLeft(KnownCauses.CodeOfWhatStopped(failure)), KnownCauses.CodeOfWhatStopped(failure))]
+                : []);
     }
 
     /// <summary>
     /// What removing the copies kept in the worktree at <paramref name="path"/> - the mutation workers its sweeps made,
-    /// and the copies of it its legs work in - would leave, each line in its family's own words and with what it is to
+    /// the copies of it its legs work in, and the copies hosts keep that lie in it - would leave, each line in its family's
+    /// own words and with what it is to
     /// the removal - a copy a run or a sweep holds, what the removal cannot take as it stands, or what is only said -
     /// asked only to measure: nothing is removed, written or reclaimed. What its deletion asks before it removes anything,
-    /// asked by a dry run of the deletion.
+    /// asked by a dry run of the deletion, and by one whose removal stopped, for who holds them. The measure of their removal
+    /// says them (<see cref="RemoveCopiesAsync"/>), and where that removal ends: the one owner of the families' order and of
+    /// what ends the asking. A family it would not reach is asked all the same, for who holds its copies alone.
     /// </summary>
     /// <param name="name">The worktree's address, for the command that removes what was left.</param>
     /// <param name="layout">The repository, whose run lock says whether a run holds a leg copy.</param>
     /// <param name="path">The worktree's directory.</param>
+    /// <param name="within">The run of the caller's that holds the worktree already, whose hold is none (<see cref="DeleteAsync"/>); null where it holds nothing.</param>
     /// <param name="cancellationToken">Stops the asking between copies.</param>
-    public async Task<IReadOnlyList<KeptCopyLine>> CopiesHeldAsync(string name, HarnessLayout layout, string path, CancellationToken cancellationToken = default)
-        => (await RemoveCopiesAsync(name, layout, path, measureOnly: true, cancellationToken).ConfigureAwait(false)).Told;
+    public async Task<KeptCopiesAsked> CopiesHeldAsync(string name, HarnessLayout layout, string path, RunId? within = null, CancellationToken cancellationToken = default)
+    {
+        // Nothing is kept where no directory is - a tree gone, a file or a dead link at its place, which its removal refuses for what
+        // it is before it asks for any copy (RefuseNoDirectory): looked in, it would end the dry run in the code of that look.
+        if (!_fileSystem.MayBeADirectory(path))
+        {
+            return KeptCopiesAsked.None;
+        }
+
+        var measured = await RemoveCopiesAsync(name, layout, path, within, measureOnly: true, cancellationToken).ConfigureAwait(false);
+        var told = measured.Told;
+
+        // The worktree's own lock as its deletion asks it (OwnLockAsked), each answer a line: none where what is kept keeps it.
+        // One that does not read, or whose reading met anything else that keeps who holds from being told - a tree an entry
+        // names whose way cannot be walked - is why its line is said, in the words the one reader of who holds says it in
+        // (HolderOf), so whoever says it says it once.
+        return OwnLockAsked(layout, path, within, measured) switch
+        {
+            ({ } said, _) => KeptCopiesAsked.Of([.. told, KeptCopyLine.Held(path, HeldLine(said), new LockAsked(layout, OwnTree(path, RunId.New(), within)))], measured.Past, measured.Ends),
+            (_, { } unread) => KeptCopiesAsked.Of(
+                [.. told, KeptCopyLine.Stopping($"whether a run is at work in the worktree cannot be told: {unread.Message.TrimEnd('.')}", unread.ExitCode, unread.Message.TrimEnd('.'))],
+                measured.Past,
+                KeptCopiesEnd.Of(unread)),
+            _ => KeptCopiesAsked.Of(told, measured.Past, measured.Ends),
+        };
+    }
 
     /// <summary>
     /// Removes the copies kept in the worktree at <paramref name="path"/> - the mutation workers its sweeps made, and the
-    /// copies of it its legs work in, each of whichever variant - and says what it did: what was removed, and each left,
-    /// with why. Asked only to measure, it removes none, and says each that would be left.
+    /// copies of it its legs work in, each of whichever variant, and the copies hosts keep that lie in it - and says what it
+    /// did: what was removed, and each left,
+    /// with why. Asked only to measure, it removes none, and says each that would be left - and where the removal ends: a place
+    /// a look cannot see past is then a line of its own that ends it naming the place (<see cref="WorkersGone.Place"/>), where
+    /// the removal raises it; and a family the removal would not reach is asked all the same, for who holds its copies alone
+    /// (<see cref="WorkersGone.Past"/>). A removal has taken the worktree's own place in the record of the places of hosts'
+    /// copies before any family is asked (<see cref="RemovedAsync"/>): held off - a sync writes into a copy in it,
+    /// or another removal holds one - no copy of any family is removed, and what holds it off is on the answer
+    /// (<see cref="WorkersRemoval.HeldOff"/>) whatever the look for the host copies then meets, so a force never goes past it.
+    /// The one owner of the families' order and of what ends the asking, for the removal and for every measure of it.
     /// </summary>
     /// <param name="name">The worktree's address, for the command that removes what was left.</param>
     /// <param name="layout">The repository, whose run lock says whether a run holds a leg copy.</param>
     /// <param name="path">The worktree's directory.</param>
+    /// <param name="within">
+    /// The run asking within the worktree's hold, whose hold keeps none of them: the deletion's own where it holds the worktree,
+    /// or the caller's that holds it already (<see cref="DeleteAsync"/>); null where none does.
+    /// </param>
     /// <param name="measureOnly">Whether to say what would be left, and remove nothing.</param>
     /// <param name="cancellationToken">Stops the removal between copies.</param>
-    private async Task<WorkersGone> RemoveCopiesAsync(string name, HarnessLayout layout, string path, bool measureOnly, CancellationToken cancellationToken)
+    /// <param name="holding">
+    /// The deletion's run and what its hold of the worktree came to, for the worktree's own place in the record of the places of hosts'
+    /// copies, held from before any copy kept in it is looked for until the worktree has gone (<see cref="LocalSyncTransport.TreeHeldAsync"/>);
+    /// null where it is only measured.
+    /// </param>
+    private async Task<WorkersGone> RemoveCopiesAsync(
+        string name,
+        HarnessLayout layout,
+        string path,
+        RunId? within,
+        bool measureOnly,
+        CancellationToken cancellationToken,
+        (RunId Run, TreeTaken Took)? holding = null)
     {
         // The workers first: a sweep's are asked about as they always were, through the transport - which on a host
         // serving a removal is that host's own. The leg copies never leave this machine, so they are asked of the local
         // slot directly, by the run lock that holds them - a sweep in one holding it whole - and each goes whole, with
         // whatever it keeps: so the workers asked about here are the worktree's own, and a leg copy that cannot be looked
         // for is said as the leg copies.
-        var workers = await RemoveWorkersAsync(name, path, measureOnly, cancellationToken).ConfigureAwait(false);
+        // Then the copies hosts keep that lie in the worktree - in a slot too, under a name no family there claims - which a
+        // host's repositoryPath may name: a run
+        // another machine sent works in one holding it in its own lock alone, which is asked as each goes, before the worktree
+        // takes it with everything else it holds.
+        // Held off, only the host copies are asked, which are left with what holds them: no copy of any family goes.
+        Task<WorkersGone> HostCopiesFamily(bool measuring) => RemoveHostCopiesAsync(name, path, holding, measuring, cancellationToken);
 
-        if (workers.Failure is not null)
+        Func<bool, Task<WorkersGone>>[] families = holding is { Took.Holder: not null }
+            ? [HostCopiesFamily]
+            :
+            [
+                measuring => RemoveWorkersAsync(name, path, measuring, cancellationToken),
+                measuring => RemoveLegCopiesAsync(name, layout, path, within, measuring, cancellationToken),
+                HostCopiesFamily,
+            ];
+
+        WorkersGone? gone = null;
+
+        for (var at = 0; at < families.Length; at++)
         {
-            return workers;
+            WorkersGone family;
+
+            try
+            {
+                family = await FamilyAsync(families[at], measureOnly).ConfigureAwait(false);
+            }
+            catch (UntoldPathException untold) when (!measureOnly && gone is { Removal.Removed.Count: > 0 })
+            {
+                // Met before any copy of this family went, once one of a family before it had: kept beside those that went, as
+                // a family's own removal keeps one met after the first of them (WorkersRemoval.Untold).
+                return gone with { Removal = gone.Removal with { Untold = UntoldPlace.Of(untold) } };
+            }
+
+            // The families' removals as one (WorkersRemoval.And): which copy keeps the worktree, and the code it keeps it in,
+            // decided across all of them by the one owner of it inside one removal (WorkersRemoval.Kept, ExitCode) - the kind
+            // the verdict ranks first, the highest code among those - never by which family was asked first; and stopped
+            // where any was. The copy that keeps it says which family's it is (WorkerLeft.Copy).
+            gone = gone is null
+                ? family
+                : new WorkersGone(
+                    [.. gone.Told, .. family.Told],
+                    [.. gone.WentWithIt, .. family.WentWithIt],
+                    gone.Removal.And(family.Removal),
+                    family.Failure) with
+                {
+                    Place = family.Place,
+                    HostCopies = [.. gone.HostCopies, .. family.HostCopies],
+                };
+
+            if (family.EndsTheAsking)
+            {
+                // Measured only, each family the removal would not reach is asked all the same, for who holds its copies alone.
+                if (measureOnly)
+                {
+                    var past = new List<KeptCopyLine>();
+                    var found = new List<string>(gone.HostCopies);
+
+                    foreach (var rest in families[(at + 1)..])
+                    {
+                        var asked = await FamilyAsync(rest, measuring: true).ConfigureAwait(false);
+
+                        past.AddRange(asked.Told);
+                        found.AddRange(asked.HostCopies);
+                    }
+
+                    return gone with { Past = past, HostCopies = found };
+                }
+
+                return gone;
+            }
         }
 
+        return gone!;
+
+        // One family asked: measured only, a place the look at it could not see past is a line of it that carries the place,
+        // never raised; asked to go, it is raised as it came, for the removal to end on.
+        static async Task<WorkersGone> FamilyAsync(Func<bool, Task<WorkersGone>> family, bool measuring)
+        {
+            try
+            {
+                return await family(measuring).ConfigureAwait(false);
+            }
+            catch (UntoldPathException place) when (measuring)
+            {
+                return WorkersGone.PastSeeing(place);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes the copies of the worktree at <paramref name="path"/> its legs work in, kept in it, and says what it did: what
+    /// was removed, and each left, with why. Asked only to measure, it removes none, and says each that would be left.
+    /// </summary>
+    /// <param name="name">The worktree's address, for the command that removes what was left.</param>
+    /// <param name="layout">The repository, whose run lock says whether a run holds a leg copy.</param>
+    /// <param name="path">The worktree's directory.</param>
+    /// <param name="within">
+    /// The run asking within the worktree's hold, whose hold keeps none of them: the deletion's own where it holds the worktree,
+    /// or the caller's that holds it already (<see cref="DeleteAsync"/>); null where none does.
+    /// </param>
+    /// <param name="measureOnly">Whether to say what would be left, and remove nothing.</param>
+    /// <param name="cancellationToken">Stops the removal between copies.</param>
+    private async Task<WorkersGone> RemoveLegCopiesAsync(string name, HarnessLayout layout, string path, RunId? within, bool measureOnly, CancellationToken cancellationToken)
+    {
         WorkersRemoval copies;
 
         try
         {
-            copies = await _local.RemoveInSlotAsync(path, HarnessLayout.LegsDirectoryName, LegCopies.Claims(_runLock, layout, DeleteCommand), measureOnly, cancellationToken).ConfigureAwait(false);
+            copies = await _local.RemoveInSlotAsync(path, HarnessLayout.LegsDirectoryName, LegCopies.Claims(_runLock, layout, DeleteCommand, within), measureOnly, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
-            return workers with
-            {
-                Told = [.. workers.Told, KeptCopyLine.Stopping($"the leg copies kept in it could not be removed: {ex.Message.TrimEnd('.')}")],
-                WentWithIt = [.. workers.WentWithIt, $"the leg copies kept in it could not be looked for, and went with it: {ex.Message.TrimEnd('.')}"],
-                Failure = ex.Message,
-            };
+            return Unlooked("leg copies", ex, again: null);
         }
 
+        // A leg copy a run holds is held by the lock, which is asked for its holder as its removal asks it.
+        return Told(copies, LegCopies.Member, name, measureOnly, copy => new LockAsked(layout, LegCopies.Whole(copy.Path, DeleteCommand) with { Within = within }), cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes the copies hosts keep that lie in the worktree at <paramref name="path"/> - in a slot too, under a name no family
+    /// there claims - a host's
+    /// repositoryPath may name a directory in it, and a run another machine sent works in its copy there, holding it in the
+    /// copy's own lock alone - each as a host removes one (<see cref="LocalSyncTransport.RemoveHostCopiesInTreeAsync(string, bool, CancellationToken)"/>), and
+    /// says what it did: what was removed, and each left, with why. Asked only to measure, it removes none, and says each that
+    /// would be left.
+    /// </summary>
+    /// <param name="name">The worktree's address, for the command that removes what was left.</param>
+    /// <param name="path">The worktree's directory.</param>
+    /// <param name="holding">The deletion's run and what its hold of the worktree's own place came to, held until it has gone; null where none was asked.</param>
+    /// <param name="measureOnly">Whether to say what would be left, and remove nothing.</param>
+    /// <param name="cancellationToken">Stops the removal between copies.</param>
+    private async Task<WorkersGone> RemoveHostCopiesAsync(string name, string path, (RunId Run, TreeTaken Took)? holding, bool measureOnly, CancellationToken cancellationToken)
+    {
+        WorkersRemoval copies;
+
+        try
+        {
+            // Removed, the worktree's place is held by the deletion's own run until the worktree has gone (the caller gives the
+            // holds up).
+            copies = holding is { } hold && !measureOnly
+                ? await _local.RemoveHostCopiesInTreeAsync(path, hold.Run, hold.Took, cancellationToken).ConfigureAwait(false)
+                : await _local.RemoveHostCopiesInTreeAsync(path, measureOnly, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+        {
+            return Unlooked("host copies", ex, again: $"'{ToolPackage.Command} {DeleteCommand} {name}'");
+        }
+
+        // A host copy a run holds is held by the copy's own lock, which no lock of the repository's names: its line names the run.
+        // Every copy the walk found - to go, gone or left - is no work of the worktree's (WorkersGone.HostCopies).
+        return Told(copies, HostCopies.Member, name, measureOnly, asked: null, cancellationToken) with { HostCopies = copies.Found };
+    }
+
+    /// <summary>
+    /// What a deletion says of what removing one family of the copies kept in the worktree did - what was removed, and each
+    /// left, with why, in the family's own words (<see cref="KeptCopyLine.Left"/>): the one wording of it, for every family.
+    /// </summary>
+    /// <param name="removal">What the removal did, or would do.</param>
+    /// <param name="member">What a line calls one copy of the family (<see cref="KeptCopyLine.Called"/>).</param>
+    /// <param name="name">The worktree's address, for the command that removes what was left.</param>
+    /// <param name="measureOnly">Whether it was asked only to measure: an interruption then is the command's own, raised.</param>
+    /// <param name="asked">
+    /// What a lock is asked for the holder of a copy left, and which lock, where the repository's lock holds the family's
+    /// copies; null where a claim does, or where each copy left says it (<see cref="WorkerLeft.Asked"/>), as a host copy does.
+    /// </param>
+    /// <param name="cancellationToken">The stop an interruption is raised for.</param>
+    private static WorkersGone Told(WorkersRemoval removal, string member, string name, bool measureOnly, Func<WorkerLeft, LockAsked>? asked, CancellationToken cancellationToken)
+    {
         // Asked only to measure, nothing went: an interruption then has nothing to say first, and is the command's own.
-        if (measureOnly && copies.Interrupted)
+        if (measureOnly && removal.Interrupted)
         {
             throw new OperationCanceledException(cancellationToken);
         }
 
         var again = $"'{ToolPackage.Command} {DeleteCommand} {name}'";
-        IReadOnlyList<KeptCopyLine> went = !measureOnly && copies.Removed.Count > 0
-            ? [KeptCopyLine.Said($"removed {ReportText.Counted(copies.Removed.Count, LegCopies.Member)} kept in it, {DiskSpace.Size(copies.Bytes)}: "
-                + string.Join(", ", copies.Removed.Select(copy => $"'{copy.Path}'")))]
+        IReadOnlyList<KeptCopyLine> went = !measureOnly && removal.Removed.Count > 0
+            ? [KeptCopyLine.Said($"removed {ReportText.Counted(removal.Removed.Count, member)} kept in it, {DiskSpace.Size(removal.Bytes)}: "
+                + string.Join(", ", removal.Removed.Select(copy => $"'{copy.Path}'")))]
             : [];
+        var left = removal.Left.Select(copy => KeptCopyLine.Left(copy, again, asked?.Invoke(copy))).ToList();
 
-        // A leg copy a run holds is held by the lock, which is asked for its holder as its removal asks it.
-        var left = copies.Left.Select(copy => KeptCopyLine.Left(copy, LegCopies.Member, again, LegCopies.Whole(copy.Path, DeleteCommand))).ToList();
-        var said = new WorkersGone(
+        return new WorkersGone(
             [.. went, .. left.Select(copy => copy.Told)],
             [.. went.Select(line => line.Line), .. left.Select(copy => copy.WentWithIt)],
-            copies,
+            removal,
             Failure: null);
-
-        return workers with
-        {
-            Told = [.. workers.Told, .. said.Told],
-            WentWithIt = [.. workers.WentWithIt, .. said.WentWithIt],
-
-            // Whichever copy keeps the worktree keeps it: one a run holds ends by waiting, as one a sweep holds does.
-            Removal = workers.Kept is not null ? workers.Removal
-                : copies.Kept is not null ? copies
-                : Merge(workers.Removal, copies),
-            KeptMember = workers.Kept is not null ? workers.KeptMember
-                : copies.Kept is not null ? LegCopies.Member
-                : workers.KeptMember,
-        };
-
-        // Neither keeps the worktree: the two removals' verdicts apart, their counts and what went merge, so what the
-        // deletion says covers both families.
-        static WorkersRemoval? Merge(WorkersRemoval? workers, WorkersRemoval copies) => workers is null ? copies : workers.And(copies);
     }
+
+    /// <summary>What a deletion says of a family of the copies kept in the worktree that could not be looked for, over <paramref name="met"/>.</summary>
+    /// <param name="members">What the family's copies are called, in the plural.</param>
+    /// <param name="met">What kept them from being looked for.</param>
+    /// <param name="again">The command that removes them once that is put right, where the line names it.</param>
+    private static WorkersGone Unlooked(string members, Exception met, string? again)
+        => new(
+            [KeptCopyLine.Unlooked($"the {members} kept in it could not be removed: {met.Message.TrimEnd('.')}{(again is null ? string.Empty : $"; {again} removes them once that is put right")}", met)],
+            [$"the {members} kept in it could not be looked for, and went with it: {met.Message.TrimEnd('.')}"],
+            WorkersRemoval.None,
+            met);
 
     /// <summary>
     /// Removes the mutation workers kept in the worktree at <paramref name="path"/> - each a copy of it a sweep made, of
@@ -1079,41 +1905,19 @@ public sealed class WorktreeService(
     /// <param name="cancellationToken">Stops the removal between workers.</param>
     private async Task<WorkersGone> RemoveWorkersAsync(string name, string path, bool measureOnly, CancellationToken cancellationToken)
     {
-        var again = $"'{ToolPackage.Command} {DeleteCommand} {name}'";
         WorkersRemoval removal;
 
         try
         {
             removal = await _local.RemoveWorkersInTreeAsync(path, measureOnly, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
-            return new WorkersGone(
-                [KeptCopyLine.Stopping($"the mutation workers kept in it could not be removed: {ex.Message.TrimEnd('.')}; {again} removes them once that is put right")],
-                [$"the mutation workers kept in it could not be looked for, and went with it: {ex.Message.TrimEnd('.')}"],
-                Removal: null,
-                ex.Message);
+            return Unlooked("mutation workers", ex, again: $"'{ToolPackage.Command} {DeleteCommand} {name}'");
         }
-
-        // Asked only to measure, nothing went: an interruption then has nothing to say first, and is the command's own.
-        if (measureOnly && removal.Interrupted)
-        {
-            throw new OperationCanceledException(cancellationToken);
-        }
-
-        IReadOnlyList<KeptCopyLine> went = !measureOnly && removal.Removed.Count > 0
-            ? [KeptCopyLine.Said($"removed {ReportText.Counted(removal.Removed.Count, "mutation worker")} kept in it, {DiskSpace.Size(removal.Bytes)}: "
-                + string.Join(", ", removal.Removed.Select(worker => $"'{worker.Path}'")))]
-            : [];
 
         // A worker a sweep holds is held by that sweep's claim, which names its holder on the line.
-        var left = removal.Left.Select(worker => KeptCopyLine.Left(worker, MutationWorkers.Member, again)).ToList();
-
-        return new WorkersGone(
-            [.. went, .. left.Select(worker => worker.Told)],
-            [.. went.Select(line => line.Line), .. left.Select(worker => worker.WentWithIt)],
-            removal,
-            Failure: null);
+        return Told(removal, Mutations.MutationWorkers.Member, name, measureOnly, asked: null, cancellationToken);
     }
 
     public async Task<IReadOnlyList<WorktreeListing>> ListAsync(
@@ -1123,7 +1927,8 @@ public sealed class WorktreeService(
         var context = await _contextLoader.LoadAsync(startDirectory, cancellationToken).ConfigureAwait(false);
         var worktreesDirectory = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
 
-        if (!_fileSystem.DirectoryExists(worktreesDirectory))
+        // A root that could not be looked at is listed, and raises what kept it: never taken for one that holds none.
+        if (!_fileSystem.IsDirectoryOrUnlooked(worktreesDirectory))
         {
             return [];
         }
@@ -1134,7 +1939,7 @@ public sealed class WorktreeService(
         // record rather than guessed from a directory's contents, and matched by resolved path, the
         // way git lists them: if the record cannot be read, the command fails rather than listing
         // directories nobody checked.
-        var registered = (await _gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false))
+        var registered = (await _gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false)).EachPlaced()
             .Where(worktree => !worktree.IsMain)
             .ToList();
 
@@ -1161,7 +1966,7 @@ public sealed class WorktreeService(
             {
                 children = Directories(directory, $"'{name}' under the worktrees root");
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 _output.Warn(ListCommand, $"{ex.Message.TrimEnd('.')}, so no worktree below it is listed.");
                 continue;
@@ -1186,25 +1991,45 @@ public sealed class WorktreeService(
         }
 
         // Whether the directory is a worktree git records, or an agent's repository, listed under its address; one holding
-        // a .git entry that is neither is said, and taken as dealt with, since it is nobody's orchestrator.
+        // a .git entry that is neither is said, and taken as dealt with, since it is nobody's orchestrator. So is one that
+        // cannot be told - it cannot be looked in, its .git or the configuration there does not read, or what its .git or
+        // git's record of it names cannot be looked at, or leads where nothing can tell: said with why, nothing below it
+        // listed, and the rest listed, for one directory is never the end of every other's listing. What git fails at, and
+        // git's own records unread, are no directory's and end it.
         async Task<bool> TakeListedAsync(string directory, string name, string? orchestrator)
         {
             var address = orchestrator is null ? WorktreeAddress.Plain(name) : WorktreeAddress.Nested(orchestrator, name);
-            var resolved = _fileSystem.ResolveLinks(directory);
+            string? recorded;
 
-            if (inspector.RecordAt(registered, resolved) is not null)
+            try
             {
-                names.Add((address.Name, resolved, WorktreeListing.WorktreeKind));
-                return true;
+                var resolved = Followed(directory);
+
+                if (inspector.RecordAt(registered, resolved) is not null)
+                {
+                    names.Add((address.Name, resolved, WorktreeListing.WorktreeKind));
+                    return true;
+                }
+
+                if (!WorktreeInspector.HoldsOwnGit(_fileSystem, directory))
+                {
+                    return false;
+                }
+
+                if (await repositories.IsAtAsync(context.Layout.MainCheckoutRoot, address, directory, cancellationToken).ConfigureAwait(false))
+                {
+                    names.Add((address.Name, resolved, WorktreeListing.RepositoryKind));
+                    return true;
+                }
+
+                recorded = await inspector.MovedFromAsync(context.Layout.MainCheckoutRoot, directory, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex) && IsThatDirectorys(ex))
+            {
+                return SaidUntold(address, ex);
             }
 
-            if (await repositories.IsAtAsync(context.Layout.MainCheckoutRoot, address, directory, cancellationToken).ConfigureAwait(false))
-            {
-                names.Add((address.Name, resolved, WorktreeListing.RepositoryKind));
-                return true;
-            }
-
-            if (await inspector.MovedFromAsync(context.Layout.MainCheckoutRoot, directory, cancellationToken).ConfigureAwait(false) is { } recorded)
+            if (recorded is not null)
             {
                 // Said without being asked, and never as a directory to delete: a worktree whose checkout was moved by hand
                 // is still one, its work all in it, and git's record of it names where it was.
@@ -1214,7 +2039,7 @@ public sealed class WorktreeService(
                 return true;
             }
 
-            if (WorktreeInspector.HoldsOwnGit(_fileSystem, directory))
+            if (WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, directory))
             {
                 // Said without being asked. A directory holding a .git entry that git no longer
                 // records is what a removal leaves when git's record went and a file in use did not,
@@ -1228,6 +2053,34 @@ public sealed class WorktreeService(
             }
 
             return false;
+        }
+
+        // Whether what kept a directory from being told is its own: a place a look could not see past, or a failure its look
+        // or its reader marks as the directory's (HarnessException.OneDirectorys) where it met it - never by the code, nor by
+        // a failure being one of a file's, which git failing shares: its output that can no longer be read among them.
+        static bool IsThatDirectorys(Exception met)
+            => KnownCauses.Meaning(met).Untold is not null || met is HarnessException { OneDirectorys: true };
+
+        // The directory's links followed, which is its own look: one that fails is the directory's.
+        string Followed(string directory)
+        {
+            try
+            {
+                return _fileSystem.ResolveLinks(directory);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw KnownCauses.OfADirectory(ex, why => $"'{directory}' could not be followed: {why}");
+            }
+        }
+
+        // A directory that cannot be told, said as one not listed - nor what is below it, where it may be an orchestrator's.
+        bool SaidUntold(WorktreeAddress address, Exception why)
+        {
+            _output.Warn(
+                ListCommand,
+                $"'{address.Name}' is not listed{(address.IsNested ? string.Empty : ", nor any worktree below it")}: {ReportText.Sentence(KnownCauses.Meaning(why).Message)}");
+            return true;
         }
 
         var listings = new List<WorktreeListing>();
@@ -1247,22 +2100,34 @@ public sealed class WorktreeService(
     }
 
     /// <summary>The directories directly in <paramref name="directory"/>; one that cannot be looked in raises, named as <paramref name="what"/>.</summary>
-    /// <exception cref="HarnessException">It could not be looked in (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">It could not be looked in (<see cref="HarnessExit.FileFailed"/>).</exception>
     private IReadOnlyList<string> Directories(string directory, string what)
     {
         try
         {
             return [.. _fileSystem.EnumerateDirectories(directory)];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"{what}, '{ReportText.Printable(directory)}', could not be looked in: {ex.Message.TrimEnd('.')}");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"{what}, '{ReportText.Printable(directory)}', could not be looked in: {why.TrimEnd('.')}");
         }
     }
 
     /// <summary>Whether <paramref name="name"/> is an orchestrator's: a directory of that name is kept among the orchestrators'.</summary>
+    /// <exception cref="HarnessException">It could not be looked at (<see cref="HarnessExit.FileFailed"/>): never read as an orchestrator's name, nor as none's.</exception>
     private bool IsOrchestrators(HarnessLayout layout, string name)
-        => _fileSystem.DirectoryExists(Orchestration.OrchestratorLayout.Of(layout, name).Directory);
+    {
+        var directory = Orchestration.OrchestratorLayout.Of(layout, name).Directory;
+
+        try
+        {
+            return _fileSystem.IsDirectoryOrRaise(directory);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"Whether '{name}' is an orchestrator's name could not be told: '{ReportText.Printable(directory)}' could not be looked at: {why}");
+        }
+    }
 
     /// <summary>
     /// The refusal of an address that is a live agent's worktree, or that may be; <see langword="null"/> where it is no
@@ -1286,10 +2151,10 @@ public sealed class WorktreeService(
         {
             record = new Orchestration.OrchestrationStore(_fileSystem, _output).ReadAgent(Orchestration.OrchestratorLayout.Of(layout, orchestrator), agent);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return Refused(
-                $"Whether worktree '{address.Name}' is the worktree of a live agent of orchestrator '{orchestrator}' cannot be told: {ex.Message.TrimEnd('.')}. "
+                $"Whether worktree '{address.Name}' is the worktree of a live agent of orchestrator '{orchestrator}' cannot be told: {ReportText.Sentence(ex.Message)} "
                 + $"Nothing was deleted: a live agent's worktree is deleted with the agent, by {Orchestration.OrchestrationReports.DeleteAgentLine(orchestrator, agent, string.Empty)}; "
                 + "put its record right, or pass --force to delete the worktree anyway.");
         }
@@ -1316,15 +2181,15 @@ public sealed class WorktreeService(
         WorktreeInspector inspector,
         CancellationToken cancellationToken)
     {
-        GitWorktree? record;
+        string? record;
 
         try
         {
-            record = await inspector.FindRecordAsync(layout.MainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
+            record = await inspector.RecordDirectoryAsync(layout.MainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return Unchecked(name, ex.Message);
+            return Unchecked(name, ex.ExitCode, ex.Message);
         }
 
         if (record is not null)
@@ -1341,9 +2206,9 @@ public sealed class WorktreeService(
         {
             moved = await inspector.MovedFromAsync(layout.MainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return Unchecked(name, ex.Message);
+            return Unchecked(name, ex.ExitCode, ex.Message);
         }
 
         if (moved is not null)
@@ -1370,7 +2235,46 @@ public sealed class WorktreeService(
         => WorktreeOutcome.Failed(CommandOutcome.Refused(message));
 
     private static WorktreeOutcome Failed(string message)
-        => WorktreeOutcome.Failed(CommandOutcome.Failed(HarnessExit.CommandFailed, message));
+        => Failed(HarnessExit.CommandFailed, message);
+
+    /// <summary>A deletion failed in <paramref name="exitCode"/>: the code of what failed - git's failing, or a file's (<see cref="HarnessExit.Failed"/>).</summary>
+    private static WorktreeOutcome Failed(int exitCode, string message)
+        => WorktreeOutcome.Failed(CommandOutcome.Failed(exitCode, message));
+
+    /// <summary>
+    /// A removal <paramref name="stop"/> stopped part way, said by <paramref name="said"/> from why it stopped: a file
+    /// failure fails it in its own code (<see cref="HarnessExit.FileFailed"/>), and a place the walk could not see past ends
+    /// it refused, naming the place - either way with what is left and how to finish it said, through the one owner of a
+    /// stop part way (<see cref="KnownCauses.PartWay(Exception)"/>).
+    /// The place is carried on the outcome (<see cref="CommandOutcome.Untold"/>) by the one maker of such an outcome
+    /// (<see cref="KnownCauses.PartWayOf.Outcome"/>), for every caller that composes the removal into work of its own to hand
+    /// to its owner.
+    /// </summary>
+    private static WorktreeOutcome StoppedPartWay(Exception stop, Func<string, string> said)
+    {
+        var partWay = KnownCauses.PartWay(stop);
+
+        return WorktreeOutcome.Failed(partWay.Outcome(said(partWay.Why)));
+    }
+
+    /// <summary>
+    /// The failure of a removal that left <paramref name="directory"/>, gone once it is whole: said by
+    /// <paramref name="there"/> where one is still there, and by <paramref name="untold"/>, given why, where it could not be
+    /// looked at - in that failure's own code, never said to be there nor taken for gone; null where none is. The one answer
+    /// of every removal to whether what it removed is gone.
+    /// </summary>
+    private WorktreeOutcome? Left(string directory, Func<WorktreeOutcome> there, Func<string, string> untold)
+    {
+        try
+        {
+            // What stands at the name, as the removal itself asks it: a link left there, wherever it leads, is not gone.
+            return WorktreeInspector.StandsAt(_fileSystem, directory) ? there() : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return Failed(KnownCauses.UnplacedCode(ex), untold(ReportText.Sentence(ex.Message)));
+        }
+    }
 
     private static WorktreeOutcome Removed(string name, string path)
         => new(CommandOutcome.Ok($"removed worktree '{name}'", [path]), name, path);
@@ -1380,8 +2284,10 @@ public sealed class WorktreeService(
     /// and --force is not offered as the way forward, because it would destroy exactly what could
     /// not be seen.
     /// </summary>
-    private static WorktreeOutcome Unchecked(string name, string reason)
+    /// <summary>A deletion that could not check what worktree <paramref name="name"/> holds, in the code of what stopped the check (<paramref name="exitCode"/>).</summary>
+    private static WorktreeOutcome Unchecked(string name, int exitCode, string reason)
         => Failed(
+            exitCode,
             $"{reason} Nothing was deleted: what worktree '{name}' holds could not be checked. "
             + "Fix the cause and try again; --force would delete it unchecked.");
 
@@ -1440,7 +2346,14 @@ public sealed class WorktreeService(
         WorktreeIdentity Identity,
         IReadOnlyList<WorktreeChange> Discarded,
         bool HoldsSubmodules,
-        WorktreeInspector Inspector);
+        WorktreeInspector Inspector)
+    {
+        /// <summary>
+        /// The copies hosts keep in it that the removal of them found (<see cref="WorkersGone.HostCopies"/>) - one it took over
+        /// among them, which goes with the worktree - left out of the second look as its checks left them out: no work of its.
+        /// </summary>
+        public IReadOnlyList<string> HostCopies { get; init; } = [];
+    }
 
     /// <summary>
     /// The look a checked removal takes just before any file of the worktree goes (<see cref="WorktreeInspector.LookAgainAsync"/>):
@@ -1456,11 +2369,12 @@ public sealed class WorktreeService(
 
         try
         {
-            late = await removal.Inspector.LookAgainAsync(removal.Path, removal.Identity, CancellationToken.None).ConfigureAwait(false);
+            late = await removal.Inspector.LookAgainAsync(removal.Path, removal.Identity, removal.HostCopies, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             return Failed(
+                ex.ExitCode,
                 $"{ex.Message} Nothing of worktree '{removal.Name}' was removed: whether anything changed in it since it was checked could not be told. "
                 + "Fix the cause and try again; --force would delete it unchecked.");
         }
@@ -1506,19 +2420,21 @@ public sealed class WorktreeService(
             files = false;
             _fileSystem.DeleteDirectory(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            return Failed(
-                $"Worktree '{name}', an agent's repository, was not deleted whole: {ex.Message.TrimEnd('.')}. "
+            return StoppedPartWay(ex, why =>
+                $"Worktree '{name}', an agent's repository, was not deleted whole: {ReportText.Sentence(why)} "
                 + (files
                     ? "Some of its files may already be gone, and its own git directory, every commit made in it with it, is still there. "
                     : "Its files are gone, and part of its own git directory may be. ")
                 + $"Close whatever holds its files open, then {char.ToLowerInvariant(finish[0])}{finish[1..]}.");
         }
 
-        return _fileSystem.DirectoryExists(path)
-            ? Failed($"Worktree '{name}', an agent's repository, was deleted, but '{ReportText.Printable(path)}' still exists. {finish}.")
-            : Removed(name, path);
+        return Left(
+                path,
+                () => Failed($"Worktree '{name}', an agent's repository, was deleted, but '{ReportText.Printable(path)}' still exists. {finish}."),
+                why => $"Worktree '{name}', an agent's repository, was deleted, but whether '{ReportText.Printable(path)}' still exists could not be told: {why} {finish}.")
+            ?? Removed(name, path);
     }
 
     /// <summary>
@@ -1566,48 +2482,58 @@ public sealed class WorktreeService(
                     ? "Nothing of it was removed"
                     : $"Only the {ReportText.Counted(ex.Removed.Count, "junction")} before it were removed, as links, and what each led to is untouched: {Names.All(ex.Removed)}";
 
+                // A junction the system would not remove, or a volume mounted there that is never unmounted here: a file
+                // failure the harness met, in its own code - as the walk's own stop at a mount on Linux and macOS is.
+                var what = ex.IsMount ? "mounted volume" : "junction";
+
                 return Failed(
-                    $"Worktree '{name}' was not deleted: its directory junction {ex.Message.TrimEnd('.')}. {before}; git was not run. "
-                    + $"Deal with that junction, then run '{ToolPackage.Command} {DeleteCommand} {name}' again.");
+                    KnownCauses.UnplacedCode(ex),
+                    $"Worktree '{name}' was not deleted: {(ex.IsMount ? "the directory" : "its directory junction")} {ReportText.Sentence(ex.Message)} {before}; git was not run. "
+                    + $"Deal with that {what}, then run '{ToolPackage.Command} {DeleteCommand} {name}' again.");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return Failed(
+                    KnownCauses.UnplacedCode(ex),
                     $"Worktree '{name}' was not deleted: '{ReportText.Printable(path)}' could not be looked through for its directory junctions, "
-                    + $"which go first, as links: {ex.Message.TrimEnd('.')}. Nothing of it was removed; git was not run.");
+                    + $"which go first, as links: {ReportText.Sentence(ex.Message)} Nothing of it was removed; git was not run.");
             }
 
             try
             {
                 _fileSystem.EmptyDirectory(path, [GitDirectoryName], CancellationToken.None);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
             {
-                return Failed(
-                    $"Worktree '{name}' was not deleted whole: {ex.Message.TrimEnd('.')}; git was not run. "
+                return StoppedPartWay(ex, why =>
+                    $"Worktree '{name}' was not deleted whole: {why.TrimEnd('.')}; git was not run. "
                     + DescribeWhatRemains(name, path, administrativeDirectory, checksRan: true, filesBegun: true, removal.HoldsSubmodules)
                     + Unlinked(unlinked));
             }
 
             // Its files are gone; git is left its record to clear, and the .git file naming it, which goes with the directory.
             var gitRemoval = await _gitClient
-                .RunAsync(layout.MainCheckoutRoot, ["worktree", "remove", "--force", path], cancellationToken: CancellationToken.None)
+                .RunAsync(layout.MainCheckoutRoot, GitsRemoval(path, "--force"), cancellationToken: CancellationToken.None)
                 .ConfigureAwait(false);
 
             if (!gitRemoval.Succeeded)
             {
                 return Failed(
-                    $"git could not remove worktree '{name}': {gitRemoval.FailureMessage.TrimEnd('.')}. "
+                    $"git could not remove worktree '{name}': {gitRemoval.FailureSentence} "
                     + DescribeWhatRemains(name, path, administrativeDirectory, checksRan: true, filesBegun: true, removal.HoldsSubmodules)
                     + Unlinked(unlinked));
             }
 
-            if (_fileSystem.DirectoryExists(path))
-            {
-                return Failed(
+            if (Left(
+                path,
+                () => Failed(
                     $"git reported worktree '{name}' removed, but '{path}' still exists. "
                     + DescribeWhatRemains(name, path, administrativeDirectory, checksRan: true, filesBegun: true, removal.HoldsSubmodules)
-                    + Unlinked(unlinked));
+                    + Unlinked(unlinked)),
+                why => $"git reported worktree '{name}' removed, but whether '{path}' still exists could not be told: {why} "
+                    + $"{FinishingWith(name, checksRan: true)}{Unlinked(unlinked)}") is { } left)
+            {
+                return left;
             }
 
             var verified = Verified(name, path, administrativeDirectory, gitFailure: null);
@@ -1633,7 +2559,8 @@ public sealed class WorktreeService(
     /// that finishes it. Where git deleted it (a forced removal), git deletes the .git file and the record even when it
     /// fails on a file under it, and can delete files before failing at all, so a removal once started is never reported
     /// as having deleted nothing. Finishing with --force is only called safe where the checks ran, since a forced removal
-    /// never made any.
+    /// never made any. Where its directory, its record or its .git could not be looked at, that is said with why, and none of
+    /// them is said to be there or gone.
     /// </summary>
     /// <param name="name">The worktree's address.</param>
     /// <param name="path">Its directory.</param>
@@ -1643,11 +2570,29 @@ public sealed class WorktreeService(
     /// <param name="holdsSubmodules">Whether git counts it as holding submodules.</param>
     private string DescribeWhatRemains(string name, string path, string? administrativeDirectory, bool checksRan, bool filesBegun, bool holdsSubmodules = false)
     {
-        var finish = $"'{ToolPackage.Command} {DeleteCommand} {name} --force'";
-        var safe = checksRan ? "Every check passed before removal began, so run" : "Run";
-        var directory = _fileSystem.DirectoryExists(path);
-        var gitFile = directory && WorktreeInspector.HoldsOwnGit(_fileSystem, path);
-        var record = administrativeDirectory is not null && _fileSystem.DirectoryExists(administrativeDirectory);
+        var (finish, safe) = (Finish(name), Safe(checksRan));
+        var directory = _fileSystem.IsDirectory(path, out var unlooked);
+
+        if (LookedFiles.MayBeThere(unlooked))
+        {
+            return Untold(path, unlooked);
+        }
+
+        var record = administrativeDirectory is not null && _fileSystem.IsDirectory(administrativeDirectory, out unlooked);
+
+        if (LookedFiles.MayBeThere(unlooked))
+        {
+            return Untold(administrativeDirectory!, unlooked);
+        }
+
+        Exception? gitUnlooked = null;
+        var gitFile = directory && WorktreeInspector.HoldsOwnGit(_fileSystem, path, out gitUnlooked);
+
+        if (gitUnlooked is not null)
+        {
+            return Untold(Path.Combine(path, GitDirectoryName), gitUnlooked);
+        }
+
         var gone = new List<string>();
 
         if (!directory)
@@ -1682,9 +2627,9 @@ public sealed class WorktreeService(
 
         if (gone.Count > 0)
         {
-            var listed = gone.Count == 1 ? gone[0] : $"{string.Join(", ", gone[..^1])} and {gone[^1]}";
+            var listed = ReportText.Listed(gone, "and");
 
-            return $"It stopped part way: {listed} {(gone is ["its files"] || gone.Count > 1 ? "are" : "is")} already gone{stillAWorktree}. {safe} {finish} to finish deleting it.";
+            return $"It stopped part way: {listed} {(gone is ["its files"] || gone.Count > 1 ? "are" : "is")} already gone{stillAWorktree}. {FinishingWith(name, checksRan)}";
         }
 
         if (stillAWorktree.Length > 0)
@@ -1705,7 +2650,19 @@ public sealed class WorktreeService(
 
         return $"{remaining} still there, but git may already have deleted some files, which would now stop a checked delete as changes. "
             + $"Close whatever holds its files open, look at what is left with 'git -C {ReportText.Printable(path)} status', then run {finish} to finish deleting it.";
+
+        string Untold(string place, Exception why)
+            => $"What is left of it could not be told: '{ReportText.Printable(place)}' could not be looked at: {ReportText.Sentence(why.Message)} {FinishingWith(name, checksRan)}";
     }
+
+    /// <summary>What finishes the deletion of worktree <paramref name="name"/>, said to be safe only where its checks ran.</summary>
+    private static string FinishingWith(string name, bool checksRan) => $"{Safe(checksRan)} {Finish(name)} to finish deleting it.";
+
+    /// <summary>The forced deletion that finishes one of worktree <paramref name="name"/>, as a sentence quotes it.</summary>
+    private static string Finish(string name) => $"'{ToolPackage.Command} {DeleteCommand} {name} --force'";
+
+    /// <summary>What a sentence that names the forced deletion begins with: that it is safe, only where the checks ran.</summary>
+    private static string Safe(bool checksRan) => checksRan ? "Every check passed before removal began, so run" : "Run";
 
     /// <summary>
     /// Whether <paramref name="directory"/> holds no entry but the one named <paramref name="kept"/>; false where it holds
@@ -1718,7 +2675,7 @@ public sealed class WorktreeService(
             return _fileSystem.EnumerateDirectories(directory).Concat(_fileSystem.EnumerateFiles(directory, recursive: false))
                 .All(entry => string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(entry)), kept, StringComparison.Ordinal));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return false;
         }
@@ -1731,8 +2688,8 @@ public sealed class WorktreeService(
     /// <param name="mainCheckoutRoot">The main checkout, whose worktree it is.</param>
     /// <param name="name">What the worktree is called where its removal is said.</param>
     /// <param name="path">Its directory.</param>
-    /// <param name="administrativeDirectory">Its record's directory, where git named one; null where git's list is to be asked.</param>
-    /// <param name="inspector">Asks git's list for its record.</param>
+    /// <param name="administrativeDirectory">Its record's directory, where git or its records named one; null where git's records are to be asked after.</param>
+    /// <param name="inspector">Asks git's records for its record.</param>
     /// <param name="finish">What finishes a removal that could not delete its directory, said after closing what holds it.</param>
     private async Task<WorktreeOutcome> RemoveForcedAsync(
         string mainCheckoutRoot,
@@ -1742,32 +2699,38 @@ public sealed class WorktreeService(
         WorktreeInspector inspector,
         string finish)
     {
+        // Asked right before git is: it deletes the worktree a link leads to, never the link.
+        if (UnlinkedAt(path, finish) is { } kept)
+        {
+            return kept;
+        }
+
         // Forced twice, git removes a locked worktree as well.
         var removal = await _gitClient
-            .RunAsync(mainCheckoutRoot, ["worktree", "remove", "--force", "--force", path], cancellationToken: CancellationToken.None)
+            .RunAsync(mainCheckoutRoot, GitsRemoval(path, "--force", "--force"), cancellationToken: CancellationToken.None)
             .ConfigureAwait(false);
 
         // git leaves the directory when it cannot treat it as a worktree at all, and can report
-        // success while leaving part of it behind, so what remains is deleted here.
-        if (_fileSystem.DirectoryExists(path))
+        // success while leaving part of it behind, so what remains is deleted here: nothing where nothing is left.
+        try
         {
-            try
-            {
-                _fileSystem.DeleteDirectory(path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return Failed(
-                    $"Could not finish deleting '{path}'; part of it may already be gone: {ex.Message.TrimEnd('.')}. "
-                    + $"Close whatever is using it, then {finish}.");
-            }
+            _fileSystem.DeleteDirectory(path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return StoppedPartWay(ex, why =>
+                $"Could not finish deleting '{path}'; part of it may already be gone: {ReportText.Sentence(why)} "
+                + $"Close whatever is using it, then {finish}.");
         }
 
-        if (_fileSystem.DirectoryExists(path))
-        {
-            return Failed(removal.Succeeded
+        if (Left(
+            path,
+            () => Failed(removal.Succeeded
                 ? $"'{path}' still exists after it was deleted."
-                : $"'{path}' still exists after removal: {removal.FailureMessage}");
+                : $"'{path}' still exists after removal: {removal.FailureSentence}"),
+            why => $"Whether '{path}' still exists after it was deleted could not be told: {why} Once it can be looked at, {finish}.") is { } left)
+        {
+            return left;
         }
 
         string? clearingFailure = null;
@@ -1777,14 +2740,14 @@ public sealed class WorktreeService(
             // With the directory gone, git clears the record it could not remove before, locked
             // or not. Its answer is not taken on trust: the record is looked for below.
             var clearing = await _gitClient
-                .RunAsync(mainCheckoutRoot, ["worktree", "remove", "--force", "--force", path], cancellationToken: CancellationToken.None)
+                .RunAsync(mainCheckoutRoot, GitsRemoval(path, "--force", "--force"), cancellationToken: CancellationToken.None)
                 .ConfigureAwait(false);
 
             clearingFailure = clearing.Succeeded ? null : clearing.FailureMessage;
         }
 
         return administrativeDirectory is null
-            ? await VerifiedByListAsync(mainCheckoutRoot, name, path, clearingFailure, inspector).ConfigureAwait(false)
+            ? await VerifiedByRecordsAsync(mainCheckoutRoot, name, path, clearingFailure, inspector).ConfigureAwait(false)
             : Verified(name, path, administrativeDirectory, clearingFailure);
     }
 
@@ -1800,32 +2763,41 @@ public sealed class WorktreeService(
     /// <summary>Makes the copy <see cref="CreateCopyAsync"/> is asked for.</summary>
     private async Task<WorktreeOutcome> MakeCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken)
     {
+        if (StoppedByALinkAbove(mainCheckoutRoot, path, $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made") is { } refused)
+        {
+            return refused;
+        }
+
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
 
         // A copy an earlier attempt left - its directory, or git's record of it with the directory gone - is taken away
         // first: git refuses to make a worktree where a directory is, whatever --force says, and where its record names a
         // directory that is gone.
-        GitWorktree? recorded;
+        string? recorded;
 
         try
         {
-            recorded = await inspector.FindRecordAsync(mainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
+            recorded = await inspector.RecordDirectoryAsync(mainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return Failed($"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: whether git records one there already could not be told: {ex.Message.TrimEnd('.')}. Nothing was made.");
+            return Failed(ex.ExitCode, $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: whether git records one there already could not be told: {ReportText.Sentence(ex.Message)} Nothing was made.");
         }
 
-        if (recorded is not null || _fileSystem.DirectoryExists(path))
+        if (recorded is not null || _fileSystem.StandsAtNameOrUnlooked(path))
         {
             var left = await RemoveCopyAsync(mainCheckoutRoot, path).ConfigureAwait(false);
 
             if (!left.Succeeded)
             {
-                return Failed(
+                // A place the walk could not see past that stopped the taking away part way ends the making refused,
+                // naming it, through the one owner of a stop part way, and goes on with the answer for its caller.
+                var stopped = KnownCauses.PartWay(left.Outcome, KnownCauses.CodeOfWhatStopped(left.Outcome));
+
+                return WorktreeOutcome.Failed(stopped.Outcome(
                     $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: the copy an earlier attempt left there "
-                    + $"could not be taken away: {left.Outcome.Message.TrimEnd('.')}. Nothing was made.");
+                    + $"could not be taken away: {ReportText.Sentence(left.Outcome.Message)} Nothing was made."));
             }
         }
 
@@ -1837,13 +2809,17 @@ public sealed class WorktreeService(
 
         if (!made.Succeeded)
         {
-            return Failed($"git could not make the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}': {made.FailureMessage.TrimEnd('.')}.");
+            return Failed($"git could not make the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}': {made.FailureSentence}");
         }
 
         // git's exit code is not taken as proof the copy exists: a hook, a filter or a scanner can take it away between
         // git's success and here.
-        return _fileSystem.DirectoryExists(path)
+        return _fileSystem.IsDirectory(path, out var unlooked)
             ? new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), name, path) { BaseCommit = commit }
+            : LookedFiles.MayBeThere(unlooked)
+            ? Failed(
+                KnownCauses.UnplacedCode(unlooked),
+                $"git reported the copy of commit {ReportText.Commit(commit)} made, but whether '{ReportText.Printable(path)}' is there could not be told: {ReportText.Sentence(unlooked.Message)}")
             : Failed($"git reported the copy of commit {ReportText.Commit(commit)} made, but '{ReportText.Printable(path)}' does not exist.");
     }
 
@@ -1853,12 +2829,23 @@ public sealed class WorktreeService(
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
 
-        return ForgettingAsync(path, () => MovedCopyAsync(path, commit, cancellationToken));
+        return ForgettingAsync(path, () => MovedCopyAsync(mainCheckoutRoot, path, commit, cancellationToken));
     }
 
     /// <summary>Moves the copy <see cref="MoveCopyAsync"/> is asked to move.</summary>
-    private async Task<WorktreeOutcome> MovedCopyAsync(string path, string commit, CancellationToken cancellationToken)
+    private async Task<WorktreeOutcome> MovedCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken)
     {
+        // git would check the commit out over the work of whatever tree a link leads to.
+        if (StoppedByALinkAbove(mainCheckoutRoot, path, $"The copy at '{ReportText.Printable(path)}' was not moved to commit {ReportText.Commit(commit)}") is { } refused)
+        {
+            return refused;
+        }
+
+        if (WorktreeInspector.IsLinkAt(_fileSystem, path))
+        {
+            return Failed($"git was not asked to move the copy at '{ReportText.Printable(path)}' to commit {ReportText.Commit(commit)}: a link stands there, and nothing it leads to is the copy's.");
+        }
+
         var moved = await _gitClient.RunAsync(path, ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return moved.Succeeded
@@ -1872,15 +2859,44 @@ public sealed class WorktreeService(
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         // Never interrupted, as a worktree's forced removal is not: a copy taken away part way is one the next making meets.
-        return ForgettingAsync(
-            path,
-            () => RemoveForcedAsync(
-                mainCheckoutRoot,
-                Path.GetFileName(Path.TrimEndingDirectorySeparator(path)),
-                path,
-                administrativeDirectory: null,
-                new WorktreeInspector(_gitClient, _fileSystem, _platform, _output),
-                $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}' and run 'git worktree prune'"));
+        return ForgettingAsync(path, async () =>
+        {
+            if (StoppedByALinkAbove(mainCheckoutRoot, path, $"The copy at '{ReportText.Printable(path)}' was not taken away") is { } refused)
+            {
+                return refused;
+            }
+
+            var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
+            var finish = $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}' and run 'git worktree prune'";
+
+            // A link goes before git's record is looked for, which would be that of the worktree it leads to.
+            return UnlinkedAt(path, finish) ?? await RemoveForcedAsync(
+                    mainCheckoutRoot,
+                    Path.GetFileName(Path.TrimEndingDirectorySeparator(path)),
+                    path,
+                    await CopyRecordAsync(inspector, mainCheckoutRoot, path).ConfigureAwait(false),
+                    inspector,
+                    finish)
+                .ConfigureAwait(false);
+        });
+    }
+
+    /// <summary>
+    /// The directory git keeps its record of the copy at <paramref name="path"/> in, read from git's records before the copy
+    /// is taken away (<see cref="WorktreeInspector.RecordDirectoryAsync"/>), so whether git cleared it is asked of that
+    /// directory alone - a worktree git lists that no reader can tell never keeping a copy taken away from being said so;
+    /// null where no record names the copy, or whether one does could not be told, and the records are asked again after.
+    /// </summary>
+    private static async Task<string?> CopyRecordAsync(WorktreeInspector inspector, string mainCheckoutRoot, string path)
+    {
+        try
+        {
+            return await inspector.RecordDirectoryAsync(mainCheckoutRoot, path, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
+        {
+            return null;
+        }
     }
 
     public Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default)
@@ -1888,16 +2904,45 @@ public sealed class WorktreeService(
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        return new WorktreeInspector(_gitClient, _fileSystem, _platform, _output).FindRecordAsync(mainCheckoutRoot, path, cancellationToken);
+        return StoppedByALinkAbove(mainCheckoutRoot, path, string.Empty) is not null || WorktreeInspector.IsLinkAt(_fileSystem, path) ? Task.FromResult<GitWorktree?>(null) : new WorktreeInspector(_gitClient, _fileSystem, _platform, _output).ListedAsync(mainCheckoutRoot, path, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<string>> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory)
+    /// <summary>Where a copy git records that no reader can tell sits against a directory, weighed under every reading of it.</summary>
+    private enum UnplacedCopy
+    {
+        /// <summary>Outside it under every reading: no copy there.</summary>
+        Outside,
+
+        /// <summary>Inside it under every reading.</summary>
+        Inside,
+
+        /// <summary>Its readings part, or none can be told.</summary>
+        Untold,
+    }
+
+    /// <summary>
+    /// Where the copy git records as <paramref name="spelled"/>, which no reader can tell, sits against
+    /// <paramref name="directory"/>, weighed under every reading of it (<see cref="PlatformPaths.Readings"/>).
+    /// </summary>
+    private UnplacedCopy Weighed(string directory, string spelled)
+    {
+        if (PlatformPaths.Readings(spelled, OperatingSystem.IsWindows(), directory: true) is not { Count: > 0 } readings)
+        {
+            return UnplacedCopy.Untold;
+        }
+
+        var inside = readings.Count(reading => PathContainment.IsStrictlyInside(directory, reading, _platform.PathComparison));
+
+        return inside == 0 ? UnplacedCopy.Outside : inside == readings.Count ? UnplacedCopy.Inside : UnplacedCopy.Untold;
+    }
+
+    public async Task<CopiesLeft> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
         var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
-        IReadOnlyList<GitWorktree> listed;
+        GitWorktreeList listed;
         string resolved;
 
         try
@@ -1905,71 +2950,243 @@ public sealed class WorktreeService(
             resolved = inspector.ResolveLinks(directory);
             listed = await _gitClient.ListWorktreesAsync(mainCheckoutRoot, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return [$"the copies git records inside '{ReportText.Printable(directory)}' could not be looked for, and any is left: {ex.Message.TrimEnd('.')}"];
+            // Nothing removed: git's list could not be read, and what stopped it is named. Where the directory leads past a
+            // place the harness cannot look into is raised, naming the place - never then looked in by its spelling.
+            return new CopiesLeft([$"the copies git records inside '{ReportText.Printable(directory)}' could not be looked for, and any is left: {ex.Message.TrimEnd('.')}"], null);
         }
 
+        // A worktree git lists that no reader can tell is weighed under every reading of it (PlatformPaths.Readings): one inside
+        // under each, or of which the readings part or none can be told, is said, by name and remedy, and left - never
+        // trimmed into another place, and never keeping the rest from being taken away; one outside under each is no copy here.
         var left = new List<string>();
 
-        foreach (var copy in listed.Where(worktree => !worktree.IsMain && PathContainment.IsStrictlyInside(resolved, worktree.Path, _platform.PathComparison)))
+        foreach (var untold in listed.Unplaced)
+        {
+            var weighed = Weighed(resolved, untold.Spelled);
+
+            if (weighed == UnplacedCopy.Outside)
+            {
+                continue;
+            }
+
+            var copy = $"the copy git records as '{ReportText.Printable(untold.Spelled)}'";
+            var inside = $"inside '{ReportText.Printable(directory)}'";
+
+            left.Add($"{(weighed == UnplacedCopy.Inside ? $"{copy} is {inside}" : $"whether {copy} is {inside} cannot be told")}, and it is left: {untold.Said(mainCheckoutRoot).TrimEnd('.')}");
+        }
+
+        // A copy whose taking away a place the walk could not see past stopped part way is said as every copy left is, and
+        // the first such place goes back beside the lines, never in their stead: every other copy is still taken away.
+        UntoldPathException? untoldPlace = null;
+
+        foreach (var copy in listed.Placed.Where(worktree => !worktree.IsMain && PathContainment.IsStrictlyInside(resolved, worktree.Path, _platform.PathComparison)))
         {
             var removed = await RemoveCopyAsync(mainCheckoutRoot, copy.Path).ConfigureAwait(false);
 
             if (!removed.Succeeded)
             {
                 left.Add($"the copy '{ReportText.Printable(copy.Path)}' is left: {removed.Outcome.Message.TrimEnd('.')}");
+                untoldPlace ??= removed.Outcome.Untold;
             }
         }
 
-        return left;
+        return new CopiesLeft(left, untoldPlace);
     }
 
     /// <summary>
-    /// Clears git's record of a worktree whose directory is already gone, as an interrupted delete
-    /// or a directory removed by hand leaves it. The record alone keeps the name from ever being
-    /// created again, and its git directory can still hold the only copy of some work.
+    /// What stops any work on the copy at <paramref name="path"/> where a link stands on the way to it below the orchestrators'
+    /// directory, which itself may be one: what is reached through it is another run's, or whatever else it leads to. A way
+    /// that could not be looked along stops it too, in that failure's code. Null where neither is so.
     /// </summary>
-    /// <returns>What clearing it did, or <see langword="null"/> when git holds no record of it either.</returns>
-    private async Task<WorktreeOutcome?> ClearRecordAsync(
+    /// <param name="mainCheckoutRoot">The main checkout.</param>
+    /// <param name="path">The copy's place.</param>
+    /// <param name="what">What was not done, as a sentence without its stop.</param>
+    private WorktreeOutcome? StoppedByALinkAbove(string mainCheckoutRoot, string path, string what)
+    {
+        var root = new HarnessLayout(mainCheckoutRoot, mainCheckoutRoot).OrchestratorsDirectory;
+
+        if (!PathContainment.IsStrictlyInside(root, path, _platform.PathComparison))
+        {
+            return null;
+        }
+
+        try
+        {
+            return UnfollowedFiles.LinkOnTheWay(_fileSystem, root, path, itself: false) is { } link
+                ? Refused(
+                    $"{what}: '{ReportText.Printable(link)}', on the way to it, is {WorktreeInspector.SaidLink(_fileSystem, link)}, and no copy is made, moved or taken away through a link. "
+                    + "Nothing was changed; remove the link, then run again.")
+                : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return Failed(KnownCauses.UnplacedCode(ex), $"{what}: whether a link stands on the way to it could not be told: {ReportText.Sentence(ex.Message)} Nothing was changed.");
+        }
+    }
+
+    /// <summary>
+    /// Removes the link at the name <paramref name="path"/> itself, where one stands there, and nothing it leads to: null
+    /// where none stands there any more, else what kept it. Nothing but a link is ever removed here.
+    /// </summary>
+    /// <param name="path">The worktree's or the copy's place.</param>
+    /// <param name="finish">What finishes the removal once what kept it is put right.</param>
+    private WorktreeOutcome? UnlinkedAt(string path, string finish)
+    {
+        try
+        {
+            if (_fileSystem.KindAtName(path) != PathKind.Link)
+            {
+                return null;
+            }
+
+            // As a file is deleted, which passes over a directory come there since: that would go with all it holds.
+            _fileSystem.DeleteFile(path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return StoppedPartWay(ex, why =>
+                $"Whether a link stands at '{ReportText.Printable(path)}' could not be told, or it could not be removed: {ReportText.Sentence(why)} "
+                + $"Nothing else was removed. Once that is put right, {finish}.");
+        }
+
+        return Left(
+            path,
+            () => Failed($"The link at '{ReportText.Printable(path)}' was removed, and something stands there again. Nothing else was removed. Deal with it, then {finish}."),
+            why => $"The link at '{ReportText.Printable(path)}' was removed, but whether anything stands there still could not be told: {why} Nothing else was removed. Once it can be looked at, {finish}.");
+    }
+
+    /// <summary>
+    /// The forced deletion of a worktree at whose name a link stands: the link goes as itself, and nothing else does - not
+    /// what it leads to, nor what git or a host keeps under the worktree's name, which deleting it again deals with, now that
+    /// nothing is there.
+    /// </summary>
+    /// <param name="name">The worktree's address.</param>
+    /// <param name="path">Its path, at which the link stands.</param>
+    /// <param name="taking">What the caller decides right before the deletion's first write (<see cref="IWorktreeService.DeleteAsync"/>).</param>
+    /// <param name="cancellationToken">Stops the deletion before it removes the link.</param>
+    private WorktreeOutcome RemoveLinkAtItsName(string name, string path, Action? taking, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        taking?.Invoke();
+
+        var kept = UnlinkedAt(path, $"run '{ToolPackage.Command} {DeleteCommand} {name} --force' again");
+        SessionTrees.Forget(path);
+
+        return kept ?? new WorktreeOutcome(
+            CommandOutcome.Ok(
+                $"removed the link at '{ReportText.Printable(path)}', where worktree '{name}' would be, and nothing it led to",
+                [$"what git or a host may still keep of a worktree '{name}' is left: '{ToolPackage.Command} {DeleteCommand} {name}' deals with it"]),
+            name,
+            path);
+    }
+
+    /// <summary>
+    /// The refusal of the deletion of a worktree at whose name a link stands, saying where it leads: what is there belongs to
+    /// another name - another worktree's, with its work, where it leads to one.
+    /// </summary>
+    /// <param name="name">The worktree's address.</param>
+    /// <param name="path">Its path, at which the link stands.</param>
+    /// <exception cref="UntoldPathException">Where the link leads cannot be told past a place: nothing was removed, and the command ends 13 naming the place.</exception>
+    private WorktreeOutcome RefuseALink(string name, string path)
+        => Refused(
+            $"Worktree '{name}' was not deleted: '{ReportText.Printable(path)}' is {WorktreeInspector.SaidLink(_fileSystem, path)}, and nothing a link leads to is deleted as the worktree of its name. "
+            + $"Nothing was removed; '{ToolPackage.Command} {DeleteCommand} {name} --force' removes the link alone.");
+
+    /// <summary>
+    /// The refusal of a deletion at whose worktree's path something is that is no directory - a file, or a link come there
+    /// since it was asked - or <see langword="null"/> where nothing is: no worktree is there, and what is was put there by no harness, so it
+    /// is never removed, --force or not, nor passed over as a worktree gone already.
+    /// </summary>
+    /// <param name="name">The worktree's address.</param>
+    /// <param name="path">Its path, at which no directory is.</param>
+    private WorktreeOutcome? RefuseNoDirectory(string name, string path)
+    {
+        PathKind kind;
+
+        try
+        {
+            kind = _fileSystem.KindOf(path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // A path the system takes nothing by holds nothing, for any process.
+            return KnownCauses.TheAskersPath(ex)
+                ? null
+                : Unchecked(name, KnownCauses.UnplacedCode(ex), $"whether anything is at '{ReportText.Printable(path)}' could not be told: {ReportText.Sentence(ex.Message)}");
+        }
+
+        return kind == PathKind.None
+            ? null
+            : Refused(
+                $"Worktree '{name}' was not deleted, --force or not: '{ReportText.Printable(path)}' is {(kind == PathKind.Link ? "a link" : "a file")}, "
+                + "where the worktree would be, and it is nothing the harness made. Nothing was written or removed: move it away, then delete the worktree again.");
+    }
+
+    /// <summary>
+    /// git's record of a worktree whose directory is already gone, as an interrupted delete or a directory removed by hand
+    /// leaves it, every check of clearing it passed - or what refuses or fails the clearing: a lock, commits nothing else
+    /// reaches, submodules' work in its git directory, or a git that cannot tell. Found among git's records themselves, never
+    /// in git's whole list, so another worktree's fault keeps it from nothing (<see cref="WorktreeInspector.RecordDirectoryAsync"/>).
+    /// Nothing is written: asked alike by the deletion, right before it clears, and by its measure.
+    /// </summary>
+    /// <returns>The directory the record is kept in, <see langword="null"/> where git holds none; and what stopped it, null where nothing does.</returns>
+    private async Task<(string? Record, WorktreeOutcome? Stopped)> RecordToClearAsync(
         HarnessLayout layout,
         string name,
         string path,
         bool force,
         WorktreeInspector inspector,
+        RemovalRecords records,
         CancellationToken cancellationToken)
     {
-        GitWorktree? record;
+        string? record;
         WorktreeFindings? findings = null;
 
         try
         {
-            // With no directory to ask in, git's list is the only place the record can be found.
-            record = await inspector.FindRecordAsync(layout.MainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
+            // With no directory to ask in, git's records are the only place it can be found.
+            record = await inspector.RecordDirectoryAmongAsync(layout.MainCheckoutRoot, path, records, cancellationToken).ConfigureAwait(false);
 
             if (record is not null && !force)
             {
                 findings = await inspector.FindForRecordAsync(layout.MainCheckoutRoot, record, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return force
-                ? Failed($"{ex.Message} Nothing was deleted: git's record of worktree '{name}' could not be looked up.")
-                : Unchecked(name, ex.Message);
+            return (null, force
+                ? Failed(ex.ExitCode, $"{ex.Message} Nothing was deleted: git's record of worktree '{name}' could not be looked up.")
+                : Unchecked(name, ex.ExitCode, ex.Message));
         }
 
-        if (record is null)
-        {
-            return null;
-        }
+        return findings is { StopsDeletion: true }
+            ? (null, Refused(Describe(name, path, layout.MainCheckoutRoot, findings)))
+            : (record, null);
+    }
 
-        if (findings is { StopsDeletion: true })
-        {
-            return Refused(Describe(name, path, layout.MainCheckoutRoot, findings));
-        }
-
+    /// <summary>
+    /// Clears git's record of a worktree whose directory is already gone, every check of it passed
+    /// (<see cref="RecordToClearAsync"/>), and confirms it cleared by the directory it was kept in. The record alone keeps the
+    /// name from ever being created again, and its git directory can still hold the only copy of some work. What the caller
+    /// decides at the deletion (<see cref="IWorktreeService.DeleteAsync"/>'s taking) comes right before it clears.
+    /// </summary>
+    private async Task<WorktreeOutcome> ClearRecordAsync(
+        HarnessLayout layout,
+        string name,
+        string path,
+        string record,
+        bool force,
+        Action? taking,
+        RemovalRecords records,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
+        taking?.Invoke();
+
+        // git writes its records here, whatever it answers: what was read of them is asked for no other tree.
+        records.GitWritten();
 
         // Past its point of no return as a deletion is: an interruption is said, and the clearing goes on to its end.
         using var interruption = WarnIfInterrupted(name, cancellationToken);
@@ -1977,19 +3194,16 @@ public sealed class WorktreeService(
         return await FinishedAsync(name, async () =>
             {
                 string[] arguments = force
-                    ? ["worktree", "remove", "--force", "--force", path]
-                    : ["worktree", "remove", path];
+                    ? GitsRemoval(path, "--force", "--force")
+                    : GitsRemoval(path);
 
                 var removal = await _gitClient
                     .RunAsync(layout.MainCheckoutRoot, arguments, cancellationToken: CancellationToken.None)
                     .ConfigureAwait(false);
 
-                if (!removal.Succeeded)
-                {
-                    return Failed($"git could not clear its record of worktree '{name}', whose directory is gone: {removal.FailureMessage}");
-                }
-
-                return await VerifiedByListAsync(layout.MainCheckoutRoot, name, path, gitFailure: null, inspector).ConfigureAwait(false);
+                return removal.Succeeded
+                    ? Verified(name, path, record, gitFailure: null)
+                    : Failed($"git could not clear its record of worktree '{name}', whose directory is gone: {removal.FailureSentence}");
             })
             .ConfigureAwait(false);
     }
@@ -2003,6 +3217,7 @@ public sealed class WorktreeService(
     /// <param name="path">The worktree's directory, whose copies these are.</param>
     /// <param name="treeConfig">The configuration it ran on, read before it was deleted, where it could be.</param>
     /// <param name="deleted">What deleting it here did, or <see langword="null"/> when it was gone already.</param>
+    /// <param name="records">What the deletion has read already of the copies hosts keep.</param>
     /// <param name="cancellationToken">Stops the asking; a copy not yet asked about stays recorded.</param>
     /// <remarks>
     /// The worktree stays deleted whatever the hosts answer. A copy not dealt with - its host cannot be asked, a run
@@ -2015,33 +3230,36 @@ public sealed class WorktreeService(
         string path,
         HarnessConfig? treeConfig,
         WorktreeOutcome? deleted,
+        RemovalRecords records,
         CancellationToken cancellationToken)
     {
         var name = address.Name;
         var done = deleted is null ? $"Worktree '{name}' is gone already" : $"Worktree '{name}' was deleted";
         var again = $"'{ToolPackage.Command} {DeleteCommand} {name}'";
         IReadOnlyList<string> before = [.. deleted?.Outcome.Details ?? []];
-        HostCopyRemoval removal;
+        HostCopyRemoval? removal = null;
 
         try
         {
-            removal = await _hostCopies.RemoveAsync(context, address.CopyName, path, treeConfig, cancellationToken).ConfigureAwait(false);
+            removal = await _hostCopies.RemoveAsync(context, address.CopyName, path, treeConfig, records, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             // With no record to read there is no telling whether a worktree of this name ever had a copy on a
             // host, so one that is gone already is not said to have been deleted: it may never have existed.
             return Deleted(CommandOutcome.Failed(
                 ex.ExitCode,
                 deleted is null
-                    ? $"No worktree named '{name}' is here or in git's record, and whether a host holds a copy of one cannot be told: {ex.Message}"
-                    : $"{done}, and none of its copies on hosts was removed: {ex.Message}",
+                    ? $"No worktree named '{name}' is here or in git's record, and whether a host holds a copy of one cannot be told: {ReportText.Sentence(ex.Message)}"
+                    : $"{done}, and none of its copies on hosts was removed: {ReportText.Sentence(ex.Message)}",
                 before));
         }
 
         if (removal.Lines.Count == 0 && !removal.Interrupted)
         {
-            return deleted ?? Refused(removal.LeftFor is [var other, ..]
+            // Gone already with no record of git's and no copy of its own on any host: nothing of it is left anywhere, a
+            // meaning of its own (NothingLeft) that a caller removing what may be left of one reads as removed.
+            return deleted ?? WorktreeOutcome.NothingOf(removal.LeftFor is [var other, ..]
                 ? $"No worktree named '{name}' is here or in git's record. The copies kept under that name on hosts are the "
                     + $"worktree's at '{other}', which still exists, so they were left for it."
                 : $"No worktree named '{name}'.");
@@ -2049,51 +3267,72 @@ public sealed class WorktreeService(
 
         IReadOnlyList<string> details = [.. before, .. removal.Lines];
 
+        // Named last beside what ends the deletion otherwise, and said as its end where every copy was dealt with. Weighed as a
+        // copy left with its code would be where copies are left (HostCopyRemoval.ExitCode); an interruption keeps its own code.
+        IReadOnlyList<string> andTheClaim = removal.ClaimLeft is { } claim ? [.. details, claim.Message] : details;
+
         return Deleted(removal switch
         {
             { Interrupted: true } => CommandOutcome.Failed(
                 HarnessExit.Cancelled,
                 $"{done}, and the interruption came before every host holding a copy of it had been asked to remove it: "
                 + $"run {again} to ask the rest.",
-                details),
+                andTheClaim),
             { Unfinished.Count: > 0 } => CommandOutcome.Failed(
                 removal.ExitCode,
                 $"{done}, and {removal.Unfinished.Count} of its copies on hosts are not yet dealt with: run {again} once "
                 + "what keeps each is gone.",
+                andTheClaim) with
+            {
+                // Copies a run or a sweep holds, and nothing else, are waited for: asked again once each has ended, it goes
+                // through.
+                Cause = removal.ClaimLeft is null && removal.Unfinished.All(copy => copy.Verdict == LegVerdict.RefusedLocked) ? OutcomeCause.LockHeld : OutcomeCause.None,
+            },
+            { ClaimLeft: { } left } => CommandOutcome.Failed(
+                left.ExitCode,
+                $"{done}, and each copy of it left on a host is dealt with, but giving back their locks met this: {ReportText.Sentence(left.Message)}",
                 details),
             _ when deleted is null => CommandOutcome.Ok($"{done}; each copy of it left on a host is dealt with.", details),
             _ => deleted.Outcome with { Details = details },
         });
 
-        WorktreeOutcome Deleted(CommandOutcome outcome) => new(outcome, name, deleted?.Path ?? string.Empty);
+        WorktreeOutcome Deleted(CommandOutcome outcome) => new(outcome, name, deleted?.Path ?? string.Empty)
+        {
+            HeldOnHosts = removal?.Held ?? [],
+
+            // Every copy dealt with, the deletion is done: what giving back their locks met stopped nothing of it.
+            MetOnceDone = removal is { Interrupted: false, Unfinished.Count: 0 } ? removal.ClaimLeft : null,
+        };
     }
 
     /// <summary>Confirms git's record is gone, by the administrative directory the record lives in.</summary>
     private WorktreeOutcome Verified(string name, string path, string administrativeDirectory, string? gitFailure)
-        => _fileSystem.DirectoryExists(administrativeDirectory)
-            ? StillRegistered(name, path, gitFailure)
-            : Removed(name, path);
+        => Left(administrativeDirectory, () => StillRegistered(name, path, gitFailure), why => RegistrationUntold(name, why)) ?? Removed(name, path);
+
+    /// <summary>What is said of a deleted worktree whose record could not be looked for, as <paramref name="why"/> says: never that git still has it, nor that it is gone.</summary>
+    private static string RegistrationUntold(string name, string why)
+        => $"Worktree '{name}' is deleted, but whether git still has it registered could not be confirmed: {why}";
 
     /// <summary>
-    /// Confirms git's record is gone by looking for it in git's list. Used only where git could not
-    /// name the record's directory beforehand.
+    /// Confirms git's record is gone by looking for it among git's records (<see cref="WorktreeInspector.RecordDirectoryAsync"/>).
+    /// Used only where neither git nor its records named the record's directory beforehand.
     /// </summary>
-    private async Task<WorktreeOutcome> VerifiedByListAsync(
+    private async Task<WorktreeOutcome> VerifiedByRecordsAsync(
         string mainCheckoutRoot,
         string name,
         string path,
         string? gitFailure,
         WorktreeInspector inspector)
     {
-        GitWorktree? remaining;
+        string? remaining;
 
         try
         {
-            remaining = await inspector.FindRecordAsync(mainCheckoutRoot, path, CancellationToken.None).ConfigureAwait(false);
+            remaining = await inspector.RecordDirectoryAsync(mainCheckoutRoot, path, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return Failed($"Worktree '{name}' is deleted, but whether git still has it registered could not be confirmed: {ex.Message}");
+            return Failed(ex.ExitCode, RegistrationUntold(name, ReportText.Sentence(ex.Message)));
         }
 
         return remaining is not null
@@ -2101,10 +3340,18 @@ public sealed class WorktreeService(
             : Removed(name, path);
     }
 
+    /// <summary>
+    /// git's removal of the worktree at <paramref name="path"/>, written with <c>/</c> as git records it: where the
+    /// directory it is in is gone too - an orchestrator's, with the copies its runs left - some gits resolve no path there,
+    /// and know the worktree by its text alone, in which a <c>\</c> of Windows is no <c>/</c>.
+    /// </summary>
+    private static string[] GitsRemoval(string path, params ReadOnlySpan<string> forced)
+        => ["worktree", "remove", .. forced, PathContainment.Forward(path)];
+
     private static WorktreeOutcome StillRegistered(string name, string path, string? gitFailure)
         => Failed(gitFailure is null
             ? $"Worktree '{name}' is deleted, but git still has it registered, which keeps the name from being used again; "
-                + $"run 'git worktree remove --force --force {ReportText.Printable(path)}' to clear it."
+                + $"run 'git worktree remove --force --force {ReportText.Printable(PathContainment.Forward(path))}' to clear it."
             : $"Worktree '{name}' is deleted, but git still has it registered, which keeps the name from being used again, "
                 + $"and could not clear it: {gitFailure}");
 
@@ -2164,7 +3411,7 @@ public sealed class WorktreeService(
                 : $"git's record of it names '{ReportText.Printable(recorded)}', as after moving it by hand ({repair})");
         }
 
-        return $"Worktree '{name}' was not deleted, because {string.Join("; ", reasons)}; fix that, or pass --force to delete it anyway.";
+        return $"Worktree '{name}' was not deleted, because {ReportText.Apart(reasons)}; fix that, or pass --force to delete it anyway.";
     }
 
     /// <summary>
@@ -2175,7 +3422,7 @@ public sealed class WorktreeService(
     private string DescribeHeld(string name, IReadOnlyList<HeldEntry> held)
     {
         var again = $"'{ToolPackage.Command} {DeleteCommand} {name}'";
-        var own = held.Any(entry => PathsEqual(entry.Path, _processContext.CurrentDirectory));
+        var own = CurrentDirectory.OrNone(() => _processContext.CurrentDirectory) is { } here && held.Any(entry => PathsEqual(entry.Path, here));
         var remedy = !own ? $"Close what holds it, then run {again} again."
             : held.Count == 1 ? $"It is this command's own current directory: run {again} again from outside the worktree."
             : $"One is this command's own current directory: close what holds the rest, then run {again} again from outside the worktree.";
@@ -2225,7 +3472,7 @@ public sealed class WorktreeService(
     /// the orchestrators', compared as this machine's file system compares names - so a random name is drawn from outside
     /// them (<see cref="WorktreeName.Generate(int, IReadOnlySet{string})"/>), never tried against them a set number of times.
     /// </summary>
-    /// <exception cref="HarnessException">Either directory could not be listed (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">Either directory could not be listed (<see cref="HarnessExit.FileFailed"/>).</exception>
     private HashSet<string> TakenNames(HarnessLayout layout, string root)
     {
         var taken = new HashSet<string>(StringComparer.FromComparison(_platform.PathComparison));
@@ -2234,7 +3481,7 @@ public sealed class WorktreeService(
         {
             try
             {
-                if (!_fileSystem.DirectoryExists(directory))
+                if (!_fileSystem.IsDirectoryOrUnlooked(directory))
                 {
                     continue;
                 }
@@ -2244,11 +3491,9 @@ public sealed class WorktreeService(
                     taken.Add(Path.GetFileName(Path.TrimEndingDirectorySeparator(entry)));
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"'{ReportText.Printable(directory)}' could not be listed for the names already taken, so no random name was drawn: {ex.Message.TrimEnd('.')}.");
+                throw KnownCauses.UnplacedInOtherWords(ex, why => $"'{ReportText.Printable(directory)}' could not be listed for the names already taken, so no random name was drawn: {why}");
             }
         }
 
@@ -2273,7 +3518,7 @@ public sealed class WorktreeService(
 
             return PathsEqual(own.Layout.MainCheckoutRoot, layout.MainCheckoutRoot) ? own.Config : null;
         }
-        catch (Exception ex) when (ex is HarnessException or ConfigException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is ConfigException)
         {
             return null;
         }

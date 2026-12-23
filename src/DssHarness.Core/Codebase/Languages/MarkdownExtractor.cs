@@ -18,6 +18,9 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
     public string Language => "markdown";
 
     /// <inheritdoc/>
+    public bool Documents => true;
+
+    /// <inheritdoc/>
     public int Version => 4;
 
     /// <inheritdoc/>
@@ -27,8 +30,11 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
     public bool Outlines => true;
 
     /// <inheritdoc/>
+    public bool LinksAlone => true;
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Markdown (.md): each heading, marked with # or underlined, as a section holding its lines up to the next heading of its level or above; and what it links by CommonMark's rules - an inline link's and an image's destination, in angle brackets or with parentheses that balance to any depth, each link reference definition's, used or not, and the files the HTML in it names by an attribute, as an HTML page does - each an import of the file it names on the line the link begins on, or, where that is a folder, a read of every file in it: a destination beside the document's own folder, or from the tree's root where a / begins it, its query and fragment taken off, its escapes, character references and percent-escapes read, and one with a scheme or that begins with // none; nothing in a code span, a fenced block, indented code or an HTML comment is a link",
+        "Markdown (.md): each heading, marked with # or underlined, as a section holding its lines up to the next heading of its level or above; and what it links by CommonMark's rules - an inline link's and an image's destination, in angle brackets or with parentheses that balance to any depth, each link reference definition's, used or not, and the files the HTML in it names by an attribute, as an HTML page does - each an import of the file it names on the line the link begins on - a link alone, which no reader of the document's text follows, so a change of the file it names reaches none of them - or, where that is a folder, a read of every file in it: a destination beside the document's own folder, or from the tree's root where a / begins it, its query and fragment taken off, its escapes, character references and percent-escapes read, and one with a scheme or that begins with // none; nothing in a code span, a fenced block, indented code or an HTML comment is a link",
         [
             ("fenced-headings", "a heading inside a fenced block, which is code"),
             ("html-headings", "a heading written in HTML (<h1>)"),

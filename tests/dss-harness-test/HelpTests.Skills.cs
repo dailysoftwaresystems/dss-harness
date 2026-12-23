@@ -71,14 +71,14 @@ public sealed partial class HelpTests
         Assert.Contains(
             "capability (Read: read, Edit: write; an MCP tool, the sub-agent tool and the skill tool are named by none). It grants "
                 + "nothing: what an agent may do is its definition's and the policy's. Bash, bare or narrowed, is refused wherever the "
-                + "skill is read: no agent runs a command - the leg tools, measure, build_leg and run_runner, build, test and run what "
+                + "skill is read: no agent runs a command - the leg tools, measure, list_tests, build_leg and run_runner, build, test and run what "
                 + "config.json declares",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             "`allowed-tools` is honoured as what the skill needs, each tool it names held to the one table of Claude Code's tools for "
                 + "each capability and the step's agent's - and it grants nothing; `Bash`, bare or narrowed, is refused wherever the skill "
-                + "is read, for no agent runs a command - the leg tools, `measure`, `build_leg` and `run_runner`, build, test and run what "
+                + "is read, for no agent runs a command - the leg tools, `measure`, `list_tests`, `build_leg` and `run_runner`, build, test and run what "
                 + "`config.json` declares;",
             Prose.Document("README.md"),
             StringComparison.Ordinal);

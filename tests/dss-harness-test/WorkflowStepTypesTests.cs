@@ -30,16 +30,17 @@ public sealed class WorkflowStepTypesTests
                 ("run", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync"),
                 ("check-mutations", "SweepStepRunner: IMutationLegs through MutationService, over LegRunService, IAgentIsolation.ForExecutionAsync"),
                 ("shard-form", "ShardFormStepRunner: ITestLegs over LegRunService, FlowShards, ShardForms, IConfigStore, IAgentIsolation.ForExecutionAsync"),
-                ("create-agent", "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync"),
+                ("create-agent", "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync, FlowIssues"),
                 ("fold", "FoldStepRunner: IAgentService.FoldAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges"),
                 ("delete-agent", "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges, RerunTree.TakeAwayAsync"),
                 ("refresh", "RefreshStepRunner: IAgentService.RefreshAsync, ItemChanges"),
                 ("rebase", "RebaseStepRunner: IAgentService.RebaseAsync, ItemChanges"),
                 ("validate-plan", "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget"),
-                ("anchor-balance", "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorReports.BalanceFindings"),
+                ("anchor-balance", "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorBalanceReport.LettingWaiting, AnchorReports.BalanceFindings"),
                 ("anchor-citations", "AnchorCitationsStepRunner: IAnchorCitationService.CheckAsync, AnchorCitationReport.HeldTo, AnchorCitationReports.Line"),
-                ("class-closure", "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync"),
+                ("class-closure", "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync, AgentValuePlaces.In"),
                 ("route-findings", "RouteFindingsStepRunner: FlowClosureLedgerFile over OrchestrationStore"),
+                ("review-delta", "ReviewDeltaStepRunner: IGitClient.ListNamesChangedBetweenAsync, ICodebaseGraphService.CompareAsync, OrchestrationStore.ReadAgent"),
                 ("ci-read", "CiReadStepRunner: ICiLegsService.CheckAsync over GhCiJobSource and GhProcess"),
                 ("ci-wait", "CiWaitStepRunner: ICiChecksService over GhCiJobSource and GhProcess, ICiLegsService.ClassifyRunAsync"),
                 ("commit", "CommitStepRunner: FoldLedger.Owed, CommitTemplate, IGitPublisher over IGitClient.RunWithinAsync and RunWithHooksAsync, IAgentIsolation.ForExecutionAsync"),
@@ -60,7 +61,7 @@ public sealed class WorkflowStepTypesTests
             [
                 ("orient", "read main"),
                 ("graphify-codebase", "read main, read the agent's tree where in names one"),
-                ("reason", "read main, write the tree of the agent it works in"),
+                ("reason", "read main where it names no commit, write the tree of the agent it works in"),
                 ("build", "run(tree)"),
                 ("test", "run(tree)"),
                 ("run", "run(tree), write(tree) where its runner says writesTree"),
@@ -76,6 +77,7 @@ public sealed class WorkflowStepTypesTests
                 ("anchor-citations", "read main"),
                 ("class-closure", "read main, read the agent's tree where in names one"),
                 ("route-findings", "read main"),
+                ("review-delta", "read main"),
                 ("ci-read", ""),
                 ("ci-wait", ""),
                 ("commit", "write main"),
@@ -116,6 +118,7 @@ public sealed class WorkflowStepTypesTests
                 ("anchor-citations", null),
         ("class-closure", null),
         ("route-findings", null),
+                ("review-delta", null),
                 ("ci-read", null),
                 ("ci-wait", null),
                 ("commit", null),
@@ -170,7 +173,7 @@ public sealed class WorkflowStepTypesTests
         Assert.Equal(
             [
                 ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, ciConfigured, hasMutations, tests, unsharded, dirtyPaths, openAgents, inFlight"),
-                ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, languages, skipped, seconds"),
+                ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, edgeKinds, languages, skipped, notes, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("test", "passed, exitCode, verdicts, red, runDirectory, isolation, proof"),
@@ -185,8 +188,9 @@ public sealed class WorkflowStepTypesTests
                 ("validate-plan", "ok, problems, items, existingTests"),
                 ("anchor-balance", "passed, findings"),
                 ("anchor-citations", "passed, findings"),
-                ("class-closure", "passed, problems, hotspots, touches, record"),
+                ("class-closure", "passed, problems, hotspots, touches, untold, record"),
                 ("route-findings", "rework, homeAudit, reopened"),
+                ("review-delta", "first, commit, aspects, asks, left, untold, read"),
                 ("ci-read", "passed, branch, matrixRan, legs, red"),
                 ("ci-wait", "passed, commit, checks, red, pending, unsettled"),
                 ("commit", "committed, sha, paths, ignored, isolation"),
@@ -261,7 +265,7 @@ public sealed class WorkflowStepTypesTests
 
             foreach (var (key, _, _, yields) in FlowCoordinator.StartReadsOf(new WorkflowStep { Name = "step", Type = type.Type }))
             {
-                var expected = yields == FlowCoordinator.StartRead.Names ? KeyReading.ListOrExpression : KeyReading.Expression;
+                var expected = yields is FlowCoordinator.StartRead.Names or FlowCoordinator.StartRead.Paths ? KeyReading.ListOrExpression : KeyReading.Expression;
 
                 Assert.Equal((type.Type, key, expected), (type.Type, key, declared.GetValueOrDefault(key)));
             }

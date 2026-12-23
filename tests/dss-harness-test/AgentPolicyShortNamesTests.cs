@@ -44,6 +44,19 @@ public sealed class AgentPolicyShortNamesTests
     }
 
     /// <summary>
+    /// The names a short name may shorten are each kept once by their very spelling: two alike but for letter case are two
+    /// places a check that lets something through may tell apart, as a directory that tells case does, so both are read;
+    /// the very same spelling given twice is read once.
+    /// </summary>
+    [Fact]
+    public void NamesAShortNameMayShorten_AlikeButForCase_AreEachRead_TheSameSpellingOnce()
+    {
+        Assert.Equal(
+            ["C:", "/", "r", "/", "GIT~1 .git .GIT", "/", "x"],
+            WindowsNames.Lengthenings("C:/r/GIT~1/x", [".git", ".GIT", ".git"]).Select(part => string.Join(' ', part)));
+    }
+
+    /// <summary>
     /// A directory Windows keeps a short name for, by both its names: one made here where the volume makes short names,
     /// else the program files directory, which keeps one where any does; the test is skipped where there is neither.
     /// </summary>

@@ -1,5 +1,6 @@
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Repository;
@@ -47,7 +48,7 @@ public static class SlotIgnored
             throw new HarnessException(
                 HarnessExit.HostUnavailable,
                 $"git could not say whether it ignores '{probe}' in '{tree}', so whether {what} would be committed is unknown. "
-                + $"Nothing has run. {ex.Message}");
+                + $"Nothing has run. {ReportText.Sentence(ex.Message)}");
         }
     }
 

@@ -18,28 +18,28 @@ public sealed class StepSelectionTests
         name: corpus
         steps:
           - name: fetch
-            run: |
-              git status
+            run:
+              - [git, status]
           - name: build
             needs: [fetch]
-            run: |
-              cmake --build build
+            run:
+              - [cmake, --build, build]
           - name: prepare
             manual: true
             successPattern: '^prepared'
-            run: |
-              python3 prepare.py
+            run:
+              - [python3, prepare.py]
           - name: bench
             manual: true
             needs: [build, prepare]
             successPattern: '^markdown : '
-            run: |
-              python3 bench.py
+            run:
+              - [python3, bench.py]
           - name: profile
             manual: true
             successPattern: '^profiled'
-            run: |
-              python3 profile.py
+            run:
+              - [python3, profile.py]
         """;
 
     /// <summary>A run that names no step runs every step that is not manual, and lists the manual ones it left out.</summary>
@@ -132,17 +132,17 @@ public sealed class StepSelectionTests
             name: census
             steps:
               - name: fetch
-                run: |
-                  git status
+                run:
+                  - [git, status]
               - name: census
-                run: |
-                  python3 census.py
+                run:
+                  - [python3, census.py]
               - name: self-test
                 manual: true
                 needs: [fetch]
                 successPattern: '^ok'
-                run: |
-                  python3 self_test.py
+                run:
+                  - [python3, self_test.py]
             """);
 
         var alone = Assert.Throws<HarnessException>(
@@ -188,8 +188,8 @@ public sealed class StepSelectionTests
               - name: bench
                 manual: true
                 successPattern: '^done'
-                run: |
-                  python3 bench.py
+                run:
+                  - [python3, bench.py]
             """)));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
@@ -230,15 +230,15 @@ public sealed class StepSelectionTests
             name: corpus
             steps:
               - name: build
-                run: |
-                  cmake --build build
+                run:
+                  - [cmake, --build, build]
               - name: bench
                 manual: true
                 runOn: [linux]
                 needs: [build]
                 successPattern: '^markdown : '
-                run: |
-                  python3 bench.py
+                run:
+                  - [python3, bench.py]
             """);
 
         var selection = onTheCommandLine ? new StepSelection { ManualSteps = ["bench"] } : new StepSelection { RunnerSteps = ["bench"] };

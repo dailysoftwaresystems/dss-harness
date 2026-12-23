@@ -69,6 +69,7 @@ public sealed class GitLocalVariables
     /// <exception cref="HarnessException">
     /// git could not answer, or its answer did not name GIT_DIR (<see cref="HarnessExit.CommandFailed"/>).
     /// </exception>
+    /// <exception cref="ProgramMissingException">Its start found no git, said in git's words for it missing (<see cref="GitClient.StartedAsync"/>).</exception>
     public async Task<IReadOnlyList<string>> NamesAsync(Action<string> say, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(say);
@@ -95,6 +96,7 @@ public sealed class GitLocalVariables
     /// <param name="say">As <see cref="NamesAsync"/>.</param>
     /// <param name="cancellationToken">Stops the question, when it has not been answered yet.</param>
     /// <exception cref="HarnessException">As <see cref="NamesAsync"/>.</exception>
+    /// <exception cref="ProgramMissingException">As <see cref="NamesAsync"/>.</exception>
     public async Task ClearAsync(IDictionary<string, string?> environment, Action<string> say, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(environment);
@@ -110,13 +112,15 @@ public sealed class GitLocalVariables
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
         GitOwnSettings.Untranslated(environment, QueryArguments, hooksRun: false);
 
-        var result = await _processRunner!
-            .RunAsync(new ProcessRequest { FileName = "git", Arguments = QueryArguments, Environment = environment }, cancellationToken)
-            .SayingUnreached($"'git {string.Join(' ', QueryArguments)}'", say)
+        // A start of git's like each the client makes, so git it finds none of is missing in git's words for it.
+        var result = await GitClient.StartedAsync(
+                _processRunner!,
+                () => _processRunner!
+                    .RunAsync(new ProcessRequest { FileName = GitClient.GitExecutable, Arguments = QueryArguments, Environment = environment }, cancellationToken)
+                    .SayingUnreached($"'git {string.Join(' ', QueryArguments)}'", say))
             .ConfigureAwait(false);
 
-        var names = result.StandardOutput
-            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var names = GitLines.Of(result.StandardOutput);
 
         if (!result.Succeeded || !names.Contains(RequiredName, StringComparer.Ordinal))
         {

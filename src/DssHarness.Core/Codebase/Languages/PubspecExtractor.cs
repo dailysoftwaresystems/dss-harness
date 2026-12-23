@@ -66,6 +66,13 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
         ]);
 
     /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Yaml(input.Text);
+    }
+
+    /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);

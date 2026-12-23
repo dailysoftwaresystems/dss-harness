@@ -467,8 +467,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 new("php:Tests.Unit.UserTest.testName", "php:App.Mail.Mailer", CodeEdgeKinds.Instantiates, 12, CodeConfidences.Exact),
                 new("php:Tests.Unit.UserTest.testName", "php:App.Models.User.name", CodeEdgeKinds.Calls, 13, CodeConfidences.Exact),
                 new("php:Tests.Unit.UserTest.testName", "php:App.Models.User.name", CodeEdgeKinds.Tests, 13, CodeConfidences.Exact),
-                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Calls, 19, CodeConfidences.Unique),
-                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Tests, 19, CodeConfidences.Unique),
+                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Calls, 19, CodeConfidences.Doubted),
+                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Tests, 19, CodeConfidences.Doubted),
             ],
         },
         new("tests/Feature/StrTest.php", Pest)
@@ -518,7 +518,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             Nodes = [new("php:resources/views/home.phtml.(script)", CodeNodeKinds.Member, (1, 6))],
             Edges =
             [
-                new("php:resources/views/home.phtml.(script)", "php:App.Models.User.name", CodeEdgeKinds.Calls, 3, CodeConfidences.Candidates),
+                new("php:resources/views/home.phtml.(script)", "php:App.Models.User.name", CodeEdgeKinds.Calls, 3, CodeConfidences.Doubted),
                 new("php:resources/views/home.phtml.(script)", "php:app_path", CodeEdgeKinds.Calls, 5, CodeConfidences.Exact),
             ],
         },
@@ -790,7 +790,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             ("src/g.php", "<?php\nfunction top() {\n    local();\n}\n"));
 
         Assert.Equal(
-            [("php:App.go", "php:helper", 4), ("php:App.go", "php:App.local", 5), ("php:top", "php:local", 3)],
+            [("php:App.go", "php:App.local", 5), ("php:App.go", "php:helper", 4), ("php:top", "php:local", 3)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => (edge.From, edge.To, edge.Line)));
         Assert.All(linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls), edge => Assert.Equal(CodeConfidences.Exact, edge.Confidence));
     }
@@ -852,7 +852,9 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     /// <summary>
     /// What a reader cannot bind is marked dynamic, and not linked: a method or a function the code names by a variable,
     /// call_user_func and its array form, eval, a <c>new</c> and a static call of a class the code computes, and an
-    /// inclusion of a path it computes.
+    /// inclusion of a path it computes. Each that may reach any function or method by a name the code computes, or by a
+    /// text made anywhere, says so - but a new, and call_user_func given texts alone - and the member a static call of a
+    /// class the code computes names is found by its name alone, as a value's is.
     /// </summary>
     [Fact]
     public void WhatCannotBeBound_IsMarkedDynamic()
@@ -881,13 +883,16 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
         Assert.Equal(Enumerable.Repeat(PhpReading.VariableCall, 8).Append(PhpReading.UnfollowedInclude), extract.Dynamic.Select(dynamic => dynamic.Kind));
         CodeGraphContract.Signed(new PhpExtractor(), extract, "src/d.php");
-        Assert.Empty(extract.References);
+        Assert.Equal(
+            [("make", (int?)0, CodeQualifierKinds.Value, 10)],
+            extract.References.Select(reference => (reference.Name, reference.Arity, reference.Qualifier?.Kind, reference.Line)));
     }
 
     /// <summary>
     /// <c>require</c>, <c>include</c> and their <c>_once</c> forms of a path the code writes - a text, or one joined to
     /// <c>__DIR__</c> or to <c>dirname(__DIR__)</c> - import it once, by its path from the file's directory, a text's end
-    /// of a path standing in for it; a URL or an absolute path is no file of the tree; one interpolated is dynamic.
+    /// of a path standing in for it; a URL is no file of the tree, nor a path from a disk's own directory; a text alone that
+    /// is absolute is the machine's path, the tree's file there; one interpolated is dynamic.
     /// </summary>
     [Fact]
     public void AnInclusion_OfAPathTheCodeWrites_IsAnImportOfIt()
@@ -903,20 +908,26 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             require '/abs/y.php';
             require "e{$x}.php";
             $v = include 'f.php';
+            require 'C:\\w\\z.php';
+            require 'C:z.php';
             """);
 
         Assert.Equal(
             [
                 ("lib/a.php", 2, CodeImportForms.Relative, false), ("lib/a.php", 2, CodeImportForms.Ending, true), ("b.php", 3, CodeImportForms.Relative, false),
-                ("../c.php", 4, CodeImportForms.Relative, false), ("../../d.php", 5, CodeImportForms.Relative, false),
-                ("f.php", 10, CodeImportForms.Relative, false), ("f.php", 10, CodeImportForms.Ending, true),
+                ("../c.php", 4, CodeImportForms.Relative, false), ("../../d.php", 5, CodeImportForms.Relative, false), ("/abs/y.php", 8, CodeImportForms.Machine, false),
+                ("f.php", 10, CodeImportForms.Relative, false), ("f.php", 10, CodeImportForms.Ending, true), ("C:/w/z.php", 11, CodeImportForms.Machine, false),
             ],
             extract.Imports.Select(import => (import.Target, import.Line, import.Form, import.Fallback)));
         Assert.Equal([9], extract.Dynamic.Select(dynamic => dynamic.Line));
 
         var linked = Link(("src/boot/start.php", "<?php\nrequire __DIR__ . '/../lib/x.php';\n"), ("src/lib/x.php", "<?php\nfunction x() {}\n"));
 
-        Assert.Contains(new CodeEdge("file:src/boot/start.php", "file:src/lib/x.php", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:src/boot/start.php", "file:src/lib/x.php", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked);
+        Assert.Equal(
+            [("file:src/boot/start.php", "file:src/lib/x.php", 2)],
+            Link(("src/boot/start.php", "<?php\nrequire '/tree/src/lib/x.php';\nrequire '/elsewhere/src/lib/x.php';\n"), ("src/lib/x.php", "<?php\nfunction x() {}\n"))
+                .Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)));
     }
 
     /// <summary>
@@ -1051,7 +1062,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             ("src/A.php", "<?php\nclass A { public function m(): void {} }\n"),
             ("src/B.php", "<?php\nclass B extends A {\n    #[\\Override]\n    public function m(): void {}\n}\n"));
 
-        Assert.Contains(new CodeEdge("php:B.m", "php:A.m", CodeEdgeKinds.Overrides, 4, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("php:B.m", "php:A.m", CodeEdgeKinds.Overrides, 4, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -1374,6 +1385,33 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     }
 
     /// <summary>
+    /// A name a <c>use</c> or a <c>use function</c> declaration gives is reached by PHP's one rule of such names, the case of the
+    /// letters A to Z alone: <c>ÄPFEL</c> reaches the <c>Äpfel</c> a <c>use</c> names and <c>äpfel</c> does not, <c>öLEN</c> the
+    /// function <c>ölen</c> and <c>ÖLEN</c> not - else the file's imports would be found by a rule PHP's names of them are not.
+    /// </summary>
+    [Fact]
+    public void AUsesName_IsReachedByTheCaseOfTheLettersAToZAlone()
+    {
+        var extract = Read("src/u.php", """
+            <?php
+            namespace App;
+            use Fruit\Äpfel;
+            use function Fruit\ölen;
+            function f() {
+                new äpfel();
+                new ÄPFEL();
+                ÖLEN();
+                öLEN();
+            }
+            """);
+
+        Assert.Equal(
+            [(CodeEdgeKinds.Instantiates, "Äpfel", 7), (CodeEdgeKinds.Calls, "ölen", 9)],
+            extract.References.Where(reference => string.Equals(extract.Written(reference.Qualifier), "Fruit", StringComparison.Ordinal))
+                .Select(reference => (reference.Kind, reference.Name, reference.Line)));
+    }
+
+    /// <summary>
     /// A visibility of setting - <c>private(set)</c> - is one modifier of a property, or of a promoted parameter, its type
     /// still the value's; and what follows <c>__halt_compiler();</c> is no code.
     /// </summary>
@@ -1489,7 +1527,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         var linked = Link((path, text), ("root.php", "<?php\nfunction root() {}\n"));
 
-        Assert.Contains(new CodeEdge($"file:{path}", "file:root.php", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge($"file:{path}", "file:root.php", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact), linked);
     }
 
     /// <summary>
@@ -2134,7 +2172,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 """));
         var calls = linked.Edges.Where(edge => edge is { From: "php:App.Box.go", Kind: CodeEdgeKinds.Calls }).ToList();
 
-        Assert.Equal([(10, "php:Clock.tick"), (11, "php:Clock.make"), (14, "php:App.Clock.make")], calls.Select(edge => (edge.Line, edge.To)));
+        Assert.Equal([(14, "php:App.Clock.make"), (11, "php:Clock.make"), (10, "php:Clock.tick")], calls.Select(edge => (edge.Line, edge.To)));
         Assert.All(calls, edge => Assert.Equal(CodeConfidences.Exact, edge.Confidence));
     }
 
@@ -2183,5 +2221,5 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
     /// <summary>The files linked together, each read by PHP's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))]));
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))], TreeRoots.Any));
 }

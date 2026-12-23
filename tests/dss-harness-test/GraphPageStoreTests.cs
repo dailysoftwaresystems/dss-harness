@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Pages;
 
 namespace DssHarness.Tests;
 
@@ -264,6 +265,127 @@ public sealed class GraphPageStoreTests
         Assert.Null(GraphPageStore.PutAway(directory, Disk));
     }
 
+    /// <summary>
+    /// The directories of a step's own earlier visits, read once for all of them as each is added the nearest
+    /// (<see cref="GraphPageStore.Nearer"/>), answer every ask as the same directories handed as a list do: the nearest result
+    /// under the digest asked, the graph moved where one is kept under another alone, why the nearest that does not read
+    /// does not where none reads, nothing where none was kept - and a further directory after them still read; and what it
+    /// found is the store's own. Red where the thread answers otherwise than the list.
+    /// </summary>
+    [Fact]
+    public void AThreadOfVisitsReadOnce_AnswersAsItsDirectoriesListedDo()
+    {
+        using var temp = new TempDirectory();
+        var visits = Enumerable.Range(1, 4).Select(at => temp.Combine($"review#{at}", "graph-pages")).ToList();
+        var resumed = temp.Combine("plan", "graph-pages");
+        var (other, moved) = (new string('c', 64), new string('d', 64));
+        new GraphPageStore(visits[0], Disk).Keep(Kept("find M") with { Leading = ["the first's"] });
+        new GraphPageStore(visits[1], Disk).Keep(Kept("find M") with { Digest = other, Leading = ["the second's"] });
+        new GraphPageStore(visits[2], Disk).Keep(Kept("find N") with { Digest = moved });
+        new GraphPageStore(visits[3], Disk).Keep(Kept("find O"));
+        new GraphPageStore(visits[3], Disk).Keep(Kept("find M") with { Leading = ["the fourth's"] });
+        new GraphPageStore(resumed, Disk).Keep(Kept("find P"));
+        new GraphPageStore(visits[0], Disk, reads: new string('e', 16)).Keep(Kept("find Q") with { Reads = new string('e', 16) });
+        File.WriteAllText(Path.Combine(visits[3], Kept("find Q").Key + GraphPageStore.Extension), "not packed");
+        var thread = visits.Aggregate(KeptEarlier<GraphPageKept>.None, (kept, visit) => GraphPageStore.Nearer(kept, visit, Disk, reads: null));
+        var digest = Kept("find M").Digest;
+
+        foreach (var (asked, under) in new[] { ("find M", digest), ("find M", other), ("find N", digest), ("find O", digest), ("find P", digest), ("find Q", digest), ("find R", digest) })
+        {
+            var key = Kept(asked).Key;
+            var listed = new GraphPageStore(temp.Combine("listed", asked, "graph-pages"), Disk, earlier: [.. Enumerable.Reverse(visits), resumed]).Find(key, under);
+            var threaded = new GraphPageStore(temp.Combine("threaded", asked, "graph-pages"), Disk, earlier: [resumed], thread: thread).Find(key, under);
+
+            Assert.Equal((listed.Kept is null ? null : Json(listed.Kept), listed.Why, listed.Moved), (threaded.Kept is null ? null : Json(threaded.Kept), threaded.Why, threaded.Moved));
+
+            // What either found is its own from then on, read back by a store made again over its directory alone.
+            var (listedOwn, threadedOwn) = (new GraphPageStore(temp.Combine("listed", asked, "graph-pages"), Disk).Find(key, under).Kept, new GraphPageStore(temp.Combine("threaded", asked, "graph-pages"), Disk).Find(key, under).Kept);
+            Assert.Equal(listedOwn is null ? null : Json(listedOwn), threadedOwn is null ? null : Json(threadedOwn));
+        }
+    }
+
+    /// <summary>
+    /// A step that goes on over 10, 100 and 1,000 rounds reads each earlier visit's pages once: every visit kept the same
+    /// ask under the digest of its own round, and each round finds the first round's - two reads a round, however many
+    /// rounds came before. Red where a round reads every earlier visit's directory again.
+    /// </summary>
+    [Fact]
+    public void AStepGoingOnOverManyRounds_ReadsEachEarlierVisitsPagesOnce()
+    {
+        foreach (var rounds in new[] { 10, 100, 1_000 })
+        {
+            using var temp = new TempDirectory();
+            var counted = new ReadsCounted(Disk);
+            var kept = Kept("find M");
+            var directories = Enumerable.Range(1, rounds).Select(at => temp.Combine($"review#{at}", "graph-pages")).ToList();
+            var thread = KeptEarlier<GraphPageKept>.None;
+
+            for (var at = 0; at < rounds; at++)
+            {
+                if (at > 0)
+                {
+                    thread = GraphPageStore.Nearer(thread, directories[at - 1], counted, reads: null);
+                    Assert.Equal(Json(kept), Json(new GraphPageStore(directories[at], counted, thread: thread).Find(kept.Key, kept.Digest).Kept!));
+                }
+
+                new GraphPageStore(directories[at], Disk).Keep(kept with { Digest = at == 0 ? kept.Digest : at.ToString("D64", System.Globalization.CultureInfo.InvariantCulture) });
+            }
+
+            Assert.Equal(2 * (rounds - 1), counted.Reads);
+        }
+    }
+
+    /// <summary>
+    /// A visit of the thread whose page the file system failed to read, or whose pages it failed to list, is never folded
+    /// with what that failure said: it is held unfolded in its place, nearer than the visits before it, and read again by
+    /// each store that looks at it - the nearest result under the digest asked answering once it reads - and the failure
+    /// never reaches the step whose pages they are. Red where a failed read is kept as what the visit holds, or the visit is
+    /// dropped, or the listing's failure is raised.
+    /// </summary>
+    [Fact]
+    public void AVisitWhoseReadFails_IsLeftUnfolded_AndReadAgainByEachStoreThatLooksAtIt()
+    {
+        using var temp = new TempDirectory();
+        var visits = Enumerable.Range(1, 3).Select(at => temp.Combine($"review#{at}", "graph-pages")).ToList();
+        new GraphPageStore(visits[0], Disk).Keep(Kept("find M") with { Leading = ["the first's"] });
+        new GraphPageStore(visits[1], Disk).Keep(Kept("find M") with { Leading = ["the second's"] });
+        new GraphPageStore(visits[2], Disk).Keep(Kept("find N"));
+        var (m, n, digest) = (Kept("find M").Key, Kept("find N").Key, Kept("find M").Digest);
+
+        // The second visit's page fails as the thread reads it, and once more as the first store looks at it.
+        var failing = new ReadsFailing(Disk, Path.Combine(visits[1], m + GraphPageStore.Extension)) { Failures = 2 };
+        var thread = visits.Aggregate(KeptEarlier<GraphPageKept>.None, (kept, visit) => GraphPageStore.Nearer(kept, visit, failing, reads: null));
+
+        Assert.Equal(1, failing.Failures);
+        Assert.Equal(["the first's"], new GraphPageStore(temp.Combine("first", "graph-pages"), failing, thread: thread).Find(m, digest).Kept!.Leading);
+        Assert.Equal(0, failing.Failures);
+        Assert.Equal(["the second's"], new GraphPageStore(temp.Combine("second", "graph-pages"), failing, thread: thread).Find(m, digest).Kept!.Leading);
+        Assert.Equal(Json(Kept("find N")), Json(new GraphPageStore(temp.Combine("third", "graph-pages"), failing, thread: thread).Find(n, digest).Kept!));
+
+        // The last visit's pages cannot be listed: it is held unfolded all the same, and what it keeps is found.
+        var unlisted = new ReadsFailing(Disk, visits[2]) { Failures = 1 };
+        var listed = visits.Aggregate(KeptEarlier<GraphPageKept>.None, (kept, visit) => GraphPageStore.Nearer(kept, visit, unlisted, reads: null));
+
+        Assert.Equal(0, unlisted.Failures);
+        Assert.Equal(Json(Kept("find N")), Json(new GraphPageStore(temp.Combine("unlisted", "graph-pages"), unlisted, thread: listed).Find(n, digest).Kept!));
+        Assert.Equal(["the second's"], new GraphPageStore(temp.Combine("unlisted-m", "graph-pages"), unlisted, thread: listed).Find(m, digest).Kept!.Leading);
+
+        // A store keeps no failed read of a visit's page, or of its own, as what is there: its next ask reads it again.
+        var settled = visits.Aggregate(KeptEarlier<GraphPageKept>.None, (kept, visit) => GraphPageStore.Nearer(kept, visit, Disk, reads: null));
+        var own = temp.Combine("own", "graph-pages");
+        new GraphPageStore(own, Disk).Keep(Kept("find O"));
+
+        foreach (var (directory, failed, key) in new[] { (temp.Combine("again", "graph-pages"), Path.Combine(visits[2], n + GraphPageStore.Extension), n), (own, Path.Combine(own, Kept("find O").Key + GraphPageStore.Extension), Kept("find O").Key) })
+        {
+            var store = new GraphPageStore(directory, new ReadsFailing(Disk, failed) { Failures = 1 }, thread: settled);
+
+            var first = store.Find(key, digest);
+
+            Assert.Equal(((GraphPageKept?)null, "its file does not read: the file system failed reading it (code 0x80131620)"), (first.Kept, first.Why));
+            Assert.Equal(Json(Kept(key == n ? "find N" : "find O")), Json(store.Find(key, digest).Kept!));
+        }
+    }
+
     /// <summary>A result of <paramref name="asked"/>, of two pages' worth, under no read rules: its members left null - its read rules, a section's caption - read back as null.</summary>
     private static GraphPageKept Kept(string asked)
         => new(
@@ -314,6 +436,39 @@ public sealed class GraphPageStoreTests
         {
             _standings[path] = Standings(path) + 1;
             return base.StandingOf(path);
+        }
+    }
+
+    /// <summary>A file system that counts the files it opens to read.</summary>
+    /// <summary>Fails the next <see cref="Failures"/> reads of <paramref name="path"/> - a file's opening, or a directory's listing - as the disk would.</summary>
+    private sealed class ReadsFailing(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        public int Failures { get; set; }
+
+        public override Stream OpenRead(string path1) => Failed(path1) ? throw new IOException("the disk failed") : base.OpenRead(path1);
+
+        public override IEnumerable<string> EnumerateFiles(string path1, bool recursive) => Failed(path1) ? throw new IOException("the disk failed") : base.EnumerateFiles(path1, recursive);
+
+        private bool Failed(string asked)
+        {
+            if (!string.Equals(asked, path, StringComparison.Ordinal) || Failures == 0)
+            {
+                return false;
+            }
+
+            Failures--;
+            return true;
+        }
+    }
+
+    private sealed class ReadsCounted(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public int Reads { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            Reads++;
+            return base.OpenRead(path);
         }
     }
 }

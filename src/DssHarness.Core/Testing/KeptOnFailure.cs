@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -13,7 +14,10 @@ namespace DssHarness.Core.Testing;
 /// Evidence, never an output: a later step reads nothing from it, and the runners' rule that a failed step keeps
 /// nothing stands. A file the next run overwrites in the build directory is gone for good, and the one failure that
 /// could not be reproduced is exactly the one whose evidence nobody can ask for again - so the copy is made beside the
-/// leg's log, in the run's own directory, where nothing overwrites it.
+/// leg's log, in the run's own directory, where nothing overwrites it. Wherever it is read back - a ledger's line among them
+/// (<see cref="Execution.LedgerDocument"/>) - each member but <see cref="Unnamed"/> and <see cref="PartCopiesLeft"/> must be
+/// there, as every release that wrote one wrote each; those two, which an earlier release did not write, read as none
+/// where they are not there.
 /// </remarks>
 /// <param name="Directory">
 /// Where the evidence is kept: <c>&lt;run&gt;/&lt;leg&gt;/kept-on-failure</c>, as the machine that ran the invocation
@@ -33,18 +37,19 @@ namespace DssHarness.Core.Testing;
 /// Each declared entry that names nothing: said, not refused, because the failure may have been before it was written.
 /// </param>
 public sealed record KeptOnFailure(
-    string Directory,
-    long Bytes,
-    IReadOnlyList<string> Kept,
-    IReadOnlyList<string> RefusedOverCap,
-    IReadOnlyList<string> Unreadable,
-    IReadOnlyList<string> NamedNothing)
+    [property: JsonRequired] string Directory,
+    [property: JsonRequired] long Bytes,
+    [property: JsonRequired] IReadOnlyList<string> Kept,
+    [property: JsonRequired] IReadOnlyList<string> RefusedOverCap,
+    [property: JsonRequired] IReadOnlyList<string> Unreadable,
+    [property: JsonRequired] IReadOnlyList<string> NamedNothing)
 {
     /// <summary>
     /// Each file or directory an entry named that is a link, or lies beneath one, from the build directory down, left as it
     /// is: nothing is kept through a link - what it leads to may be outside the build directory, or of any size - and what
     /// it leads to is kept where an entry names that.
     /// </summary>
+    [JsonRequired]
     public IReadOnlyList<string> Links { get; init; } = [];
 
     /// <summary>
@@ -52,13 +57,30 @@ public sealed record KeptOnFailure(
     /// beneath a directory an entry names, or one a pattern could reach - named as <see cref="Kept"/> names one: what it
     /// holds is evidence asked for and not kept, and the files beside it are kept all the same.
     /// </summary>
+    [JsonRequired]
     public IReadOnlyList<string> UnreadableDirectories { get; init; } = [];
+
+    /// <summary>
+    /// Each path the walk for a pattern met that no pattern reads - a name of white space alone in it - with why
+    /// (<see cref="DeclaredFiles.Unnamed"/>), named as <see cref="Kept"/> names one: whether an entry names it cannot be
+    /// asked, so it is not kept, and said.
+    /// </summary>
+    public IReadOnlyList<UnreadName> Unnamed { get; init; } = [];
 
     /// <summary>
     /// Each file a stop left uncopied: the keep ends between one file and the next, and mid-file, when its run is stopped,
     /// keeping what it already kept, and what it had still to copy is named here rather than nowhere.
     /// </summary>
+    [JsonRequired]
     public IReadOnlyList<string> LeftAtStop { get; init; } = [];
+
+    /// <summary>
+    /// Each file whose copy ended before it was kept - refused over the cap, unreadable, or stopped mid-file - and whose
+    /// part-copy could not be removed, named as <see cref="Kept"/> names one: the part-copy stays in the evidence directory
+    /// beside where the file would have been kept, under the file's name with <c>.tmp-</c> and eight hexadecimal digits
+    /// after it, said here rather than left unsaid.
+    /// </summary>
+    public IReadOnlyList<string> PartCopiesLeft { get; init; } = [];
 
     /// <summary>What the leg's run directory calls the evidence: <c>kept-on-failure</c>, below the leg's own directory.</summary>
     public const string DirectoryName = "kept-on-failure";
@@ -79,7 +101,7 @@ public sealed record KeptOnFailure(
     /// <param name="paths">The leg's directories, which fill the names an entry may use.</param>
     /// <param name="buildDirectory">The leg's build directory, the root every entry is relative to.</param>
     /// <param name="destination">Where the evidence is kept; the leg's own <see cref="DirectoryName"/> directory below it.</param>
-    /// <param name="cancellationToken">Stops between files and within one, keeping what is already kept whole and naming what was left.</param>
+    /// <param name="cancellationToken">Stops between files and within one - its copy, or its put in place where it waits on a holder - keeping what is already kept whole and naming what was left.</param>
     /// <returns>What was kept and what was not, or <see langword="null"/> where nothing was asked for.</returns>
     /// <remarks>
     /// Never throws, and never changes a verdict: the evidence is beside it, and a keep that failed would trade a leg
@@ -117,6 +139,7 @@ public sealed record KeptOnFailure(
         var unreadable = new List<string>(found.Unreadable);
         var links = new List<string>(found.Links);
         var leftAtStop = new List<string>();
+        var partCopiesLeft = new List<string>();
         long bytes = 0;
 
         var waiting = found.Files;
@@ -161,23 +184,27 @@ public sealed record KeptOnFailure(
 
                     fileSystem.WriteAtomic(
                         Path.Combine(destination, relative),
-                        write => copied = CopyAtMost(read, write, room, cancellationToken));
+                        write => copied = CopyAtMost(read, write, room, cancellationToken),
+                        cancellationToken);
                 }
 
                 kept.Add(relative);
                 bytes += copied;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested)
             {
+                PartCopyLeft(stopped, relative, partCopiesLeft);
                 leftAtStop.AddRange(waiting.Skip(next));
                 break;
             }
-            catch (PastTheCapException)
+            catch (IOException raised) when (TemporaryBeside.Ending(raised) is PastTheCapException)
             {
+                PartCopyLeft(raised, relative, partCopiesLeft);
                 overCap.Add(relative);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
+                PartCopyLeft(ex, relative, partCopiesLeft);
                 unreadable.Add(relative);
             }
         }
@@ -186,8 +213,22 @@ public sealed record KeptOnFailure(
         {
             Links = links,
             UnreadableDirectories = found.UnreadableDirectories,
+            Unnamed = found.Unnamed,
             LeftAtStop = leftAtStop,
+            PartCopiesLeft = partCopiesLeft,
         };
+    }
+
+    /// <summary>
+    /// Names <paramref name="relative"/> among <paramref name="left"/> where the copy of it that <paramref name="raised"/>
+    /// ended left its part-copy in the evidence directory, unremovable (<see cref="TemporaryBeside.Left"/>).
+    /// </summary>
+    private static void PartCopyLeft(Exception raised, string relative, List<string> left)
+    {
+        if (TemporaryBeside.Left(raised) is not null)
+        {
+            left.Add(relative);
+        }
     }
 
     /// <summary>
@@ -221,8 +262,10 @@ public sealed record KeptOnFailure(
         return copied;
     }
 
-    /// <summary>A file that held more, as it was read, than the cap had left: refused over the cap, its part-copy gone.</summary>
-    private sealed class PastTheCapException : Exception
-    {
-    }
+    /// <summary>
+    /// A file that held more, as it was read, than the cap had left: refused over the cap, its part-copy gone. A file
+    /// failure, as a file that cannot be read whole is, so a part-copy its write cannot take back is said beside it as
+    /// beside any of them (<see cref="TemporaryBeside.TakeBack"/>).
+    /// </summary>
+    private sealed class PastTheCapException() : IOException("the file held more, as it was read, than the cap had left");
 }

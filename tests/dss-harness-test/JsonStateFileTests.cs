@@ -1,6 +1,20 @@
+using System.Globalization;
 using System.Text.Json;
+using DssHarness.Core;
+using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Agents.SideTasks;
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Json;
+using DssHarness.Core.Mutations;
+using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Runners;
+using DssHarness.Core.Runs;
+using DssHarness.Core.Web.Search;
 
 namespace DssHarness.Tests;
 
@@ -21,13 +35,177 @@ public sealed class JsonStateFileTests
         var indented = temp.Combine("nested", "indented.json");
         var line = temp.Combine("line.json");
 
-        JsonStateFile.Write(fileSystem, indented, record);
-        JsonStateFile.Write(fileSystem, line, record, JsonStateFile.LineOptions);
+        JsonStateFile.Write(fileSystem, indented, record, TestContext.Current.CancellationToken);
+        JsonStateFile.Write(fileSystem, line, record, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
 
         Assert.Equal(JsonSerializer.Serialize(record, JsonStateFile.Options) + "\n", File.ReadAllText(indented));
         Assert.Equal(JsonSerializer.Serialize(record, JsonStateFile.LineOptions) + "\n", File.ReadAllText(line));
         Assert.Equivalent(record, JsonStateFile.Read<Named>(fileSystem, indented), strict: true);
         Assert.Equivalent(record, JsonStateFile.Read<Named>(fileSystem, line), strict: true);
+    }
+
+    /// <summary>
+    /// A whole write through a helper over it - a text, a record, a record's lines - hands on its caller's stop: stopped
+    /// while its put in place waits on a holder (<see cref="StoppedWhileHeld"/>), it ends as asked, the file it was to write
+    /// not made - never a wait its caller cannot end. Red where a helper hands the write no stop (WholeFiles.WriteAllTextAtomic,
+    /// JsonStateFile.Write, JsonStateFile.WriteLines).
+    /// </summary>
+    /// <param name="helper">The helper written through: <c>text</c>, <c>record</c> or <c>lines</c>.</param>
+    [Theory]
+    [InlineData("text")]
+    [InlineData("record")]
+    [InlineData("lines")]
+    public void AWholeWriteThroughAHelper_HandsOnItsCallersStop(string helper)
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("record.json");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var files = new StoppedWhileHeld(new HarnessFactory().FileSystem, nameof(IFileSystem.WriteAtomic), stop);
+        Action write = helper switch
+        {
+            "text" => () => files.WriteAllTextAtomic(path, "the text\n", stop.Token),
+            "record" => () => JsonStateFile.Write(files, path, new Named(["a record"], 1), stop.Token),
+            _ => () => JsonStateFile.WriteLines(files, path, lines => lines.Write(new Named(["a line"], 1)), stop.Token),
+        };
+
+        var ended = Record.Exception(write);
+
+        Assert.IsAssignableFrom<OperationCanceledException>(ended);
+        Assert.Equal((path, true, false), (files.Held, files.Stopped, File.Exists(path)));
+    }
+
+    /// <summary>
+    /// The records the tool keeps by a state file's rules, each file's own, and each line's of a log - those of every part of
+    /// the core (<see cref="CoreParts.All"/>), each record a resolver keeps among them (<see cref="RunRecordShapeTests.RecordsResolversKeep"/>).
+    /// </summary>
+    private static readonly IReadOnlyList<Type> Kept =
+    [
+        typeof(AgentEvent), typeof(AgentRecord), typeof(AgentRunResult), typeof(AppliedRowsRecord), typeof(BuiltFromTable), typeof(ChildSessionRecord),
+        typeof(CodebaseWorkingSet), typeof(CodeGraphManifest), typeof(CodeGraphStoredExtract), typeof(CodeGraphSyncLine), typeof(CodeGraphView), typeof(DispatchRecord),
+        typeof(FlowAffectedTestsFile), typeof(FlowClosureLedgerFile), typeof(FlowEvent), typeof(FlowFile), typeof(FlowFoldRecord), typeof(FlowFoldWrite), typeof(FlowInboxFile),
+        typeof(FlowOwnChanges), typeof(FlowProof), typeof(FlowQuestionsFile), typeof(FlowStepRecord), typeof(FlowStepsLine), typeof(FlowStopFile), typeof(FlowUpdatesChange),
+        typeof(FlowUpdatesFile), typeof(GitWorkRecordFile), typeof(GraphStepLine), typeof(HoldAwakeState), typeof(LogOwner), typeof(NotedArm), typeof(NotedVerified),
+        typeof(OrchestratorRecord), typeof(RunOwner), typeof(RunSegmentRecord), typeof(RunStopRequest), typeof(RunStopTaken), typeof(SeedRecord), typeof(SideTaskRecord),
+        typeof(UnitHistory), typeof(WebSearchRunLine), typeof(WorkflowCacheEntry), typeof(WorkflowCacheResolution), typeof(WorkflowStatus),
+        .. RunRecordShapeTests.RecordsResolversKeep(),
+        .. CoreParts.All.SelectMany(part => part.GetTypes()).Where(type => type is { IsClass: true, IsAbstract: false }
+            && type.GetInterfaces().Any(held => held.IsGenericType && held.GetGenericTypeDefinition() == typeof(ILoggedLine<>))),
+    ];
+
+    /// <summary>
+    /// A member a type declares and never writes - made of its others, or kept beside the record - is no member of what is
+    /// read: a file or an answer naming it is refused as one naming any member no type declares is, by every reader that
+    /// refuses those, never read with the value dropped unsaid - an earlier release refuses that file, and what it says is
+    /// not what is kept. Red where a reader leaves such a member in what it knows of a type (IgnoredMembers.Remove).
+    /// </summary>
+    /// <param name="reader">Whose options read it.</param>
+    [Theory]
+    [InlineData("a state file")]
+    [InlineData("a log's line")]
+    [InlineData("a frozen definition")]
+    [InlineData("the configuration")]
+    [InlineData("a host agent's request")]
+    [InlineData("a sync's answer")]
+    [InlineData("a copy's marker")]
+    public void AMemberNeverWritten_IsRefusedWhereAFileNamesIt(string reader)
+    {
+        var options = reader switch
+        {
+            "a state file" => JsonStateFile.Options,
+            "a log's line" => JsonStateFile.LineOptions,
+            "a frozen definition" => FrozenDefinition.ReadOptions,
+            "the configuration" => DssHarness.Core.Configuration.JsonConfigOptions.Default,
+            "a host agent's request" => DssHarness.Core.Hosts.HostAgentProtocol.JsonOptions,
+            "a sync's answer" => DssHarness.Core.Sync.SyncServe.JsonOptions,
+            _ => DssHarness.Core.Sync.LocalSyncTransport.MarkerOptions,
+        };
+        var written = JsonSerializer.Serialize(new KeptBeside { Name = "one", Beside = "two", Said = "four" }, options);
+        var read = JsonSerializer.Deserialize<KeptBeside>(written, options)!;
+
+        Assert.DoesNotContain("two", written, StringComparison.Ordinal);
+
+        // One left out only where it is null is written, and read.
+        Assert.Equal(("one", "four"), (read.Name, read.Said));
+
+        foreach (var member in new[] { nameof(KeptBeside.Beside), nameof(KeptBeside.Nowhere) })
+        {
+            var named = options.PropertyNamingPolicy?.ConvertName(member) ?? member;
+
+            Assert.Contains(
+                $"'{named}'",
+                Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<KeptBeside>(written.Insert(written.IndexOf('{') + 1, $"\"{named}\": \"three\","), options)).Message,
+                StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A record that keeps one of its members beside it, and makes another of those it holds.</summary>
+    private sealed record KeptBeside
+    {
+        public string? Name { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Said { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? Beside { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string Nowhere => $"{Name} made";
+    }
+
+    /// <summary>
+    /// No member that may be null is needed by the read of a record: the rules leave each that is null out as it is written,
+    /// so one needed would be a record the tool wrote and refuses to read - at any level of any record the tool keeps. Red
+    /// where one is needed, naming the record and the member.
+    /// </summary>
+    [Fact]
+    public void AMemberThatMayBeNull_LeftOutWhereItIs_IsNeededByNoRead()
+    {
+        var waiting = new Stack<Type>(Kept);
+        var seen = new HashSet<Type>();
+        var needed = new List<string>();
+
+        while (waiting.TryPop(out var type))
+        {
+            if (!seen.Add(type))
+            {
+                continue;
+            }
+
+            foreach (var held in type.IsArray ? [type.GetElementType()!] : type.GetGenericArguments())
+            {
+                waiting.Push(held);
+            }
+
+            // A record of any part of the core is the core's own (CoreParts.All): the C# part's records are held to the rule too.
+            if (!CoreParts.All.Contains(type.Assembly))
+            {
+                continue;
+            }
+
+            var read = JsonStateFile.Options.GetTypeInfo(type);
+
+            foreach (var derived in read.PolymorphismOptions?.DerivedTypes ?? [])
+            {
+                waiting.Push(derived.DerivedType);
+            }
+
+            foreach (var member in read.Properties.Where(member => member.Get is not null))
+            {
+                waiting.Push(member.PropertyType);
+
+                if (member is { IsRequired: true, IsSetNullable: true })
+                {
+                    needed.Add($"{type.Name}.{member.Name}");
+                }
+            }
+        }
+
+        Assert.Contains(typeof(FlowInstanceLink), seen);
+        Assert.Contains(typeof(GitWorkRecord), seen);
+        Assert.Contains(typeof(DssHarness.Core.Codebase.Languages.CSharpIndexedBind), seen);
+        Assert.Contains(typeof(DssHarness.Core.Codebase.Languages.CSharpIndexedUnits), seen);
+        Assert.Empty(needed);
     }
 
     /// <summary>A file that does not read as the record is refused as JSON that does not, and one that holds null reads as null.</summary>
@@ -53,11 +231,11 @@ public sealed class JsonStateFileTests
         var fileSystem = new HarnessFactory().FileSystem;
         var path = temp.Combine("large.json");
         var record = new Flags([.. Enumerable.Repeat(false, 1 << 20)]);
-        JsonStateFile.Write(fileSystem, temp.Combine("warm.json"), new Flags([true]));
+        JsonStateFile.Write(fileSystem, temp.Combine("warm.json"), new Flags([true]), TestContext.Current.CancellationToken);
         _ = JsonStateFile.Read<Flags>(fileSystem, temp.Combine("warm.json"));
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        JsonStateFile.Write(fileSystem, path, record);
+        JsonStateFile.Write(fileSystem, path, record, TestContext.Current.CancellationToken);
         var written = GC.GetAllocatedBytesForCurrentThread() - before;
 
         before = GC.GetAllocatedBytesForCurrentThread();
@@ -86,7 +264,7 @@ public sealed class JsonStateFileTests
             {
                 lines.Write(new Named([$"line {at}"], at));
             }
-        });
+        }, TestContext.Current.CancellationToken);
         var read = new List<Named>();
 
         var failed = Assert.Throws<IOException>(() => JsonStateFile.ReadLines<object>(new FailsPast(harness.FileSystem, 64 << 10), path, lines =>
@@ -100,6 +278,44 @@ public sealed class JsonStateFileTests
         Assert.Equal(FailsPast.Why, failed.Message);
         Assert.InRange(read.Count, 1, 19_999);
         Assert.Equal(["line 0"], read[0].Names);
+    }
+
+    /// <summary>
+    /// A line of a file of lines its record's own reading refuses - a list's null item, whose place the serializer does not
+    /// say in its words - is refused by its number with where in it (<see cref="JsonStateFile.Placed"/>), as a whole
+    /// record's refusal says it.
+    /// </summary>
+    [Fact]
+    public void ALineOfAFileOfLinesItsRecordsReadingRefuses_IsRefusedByItsNumber_SayingWhereInIt()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var path = temp.WriteFile("lines.jsonl", "{\"names\":[\"a\"],\"count\":1}\n{\"names\":[\"a\",null],\"count\":2}\n");
+
+        var refused = Assert.Throws<JsonException>(() => JsonStateFile.ReadLines(fileSystem, path, lines => (lines.Next<Named>("the first"), lines.Next<Named>("the second"))));
+
+        Assert.Equal("line 2, the second, does not read: Item 1 of a list is null; a list in this file cannot contain null, at $.names[1]", refused.Message);
+    }
+
+    /// <summary>
+    /// A line of a log its record's own reading refuses - a list's null item, whose place the serializer does not say in its
+    /// words - is refused by its number with where in it (<see cref="JsonStateFile.Placed"/>), as a whole record's refusal
+    /// says it.
+    /// </summary>
+    [Fact]
+    public void ALineOfALogItsRecordsReadingRefuses_IsRefusedByItsNumber_SayingWhereInIt()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var path = temp.WriteFile("log.jsonl", "{\"names\":[\"a\"],\"count\":1}\n{\"names\":[\"a\",null],\"count\":2}\n");
+
+        var refused = Assert.Throws<InvalidDataException>(() => JsonStateFile.ReadLog<Named>(
+            fileSystem,
+            path,
+            (_, _) => null,
+            (line, why) => new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"line {line}: {why}"))));
+
+        Assert.Equal("line 2: Item 1 of a list is null; a list in this file cannot contain null, at $.names[1]", refused.Message);
     }
 
     /// <summary>How deep the deep value a state file and a file of lines hold nests: objects in objects, a number at the bottom.</summary>
@@ -127,8 +343,8 @@ public sealed class JsonStateFileTests
         var state = temp.Combine("state.json");
         var lines = temp.Combine("lines.jsonl");
 
-        JsonStateFile.Write(fileSystem, state, deep.RootElement);
-        JsonStateFile.WriteLines(fileSystem, lines, writer => writer.Write(deep.RootElement));
+        JsonStateFile.Write(fileSystem, state, deep.RootElement, TestContext.Current.CancellationToken);
+        JsonStateFile.WriteLines(fileSystem, lines, writer => writer.Write(deep.RootElement), TestContext.Current.CancellationToken);
 
         var read = JsonStateFile.Read<JsonElement>(fileSystem, state);
         var line = JsonStateFile.ReadLines(fileSystem, lines, reader => reader.Next<JsonElement>("the deep value"));

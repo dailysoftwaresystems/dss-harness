@@ -56,6 +56,38 @@ public sealed class CodebaseGraphFilesTests
             => [.. (tree ?? Tree).Queries.Steps(id, GraphRelations.Edges(relation)).Select(step => $"{step.To} {step.Confidence}")];
     }
 
+    /// <summary>
+    /// The files of a set a view of a tree linked in this run holds are found by the lookups of the join its link made - the
+    /// places below the directory the set begins with - in as many steps however many other files the tree holds: trees of
+    /// a hundred, two hundred and three hundred files besides two in the set; a view read back from the store, which keeps
+    /// no join, finds the same.
+    /// </summary>
+    [Fact]
+    public void TheFilesOfASet_AreFoundByTheJoinsLookups_InStepsHoweverManyFilesTheTreeHolds()
+    {
+        List<long> steps = [];
+
+        foreach (var size in (int[])[100, 200, 300])
+        {
+            var tree = AffectedTree.Of(
+            [
+                ("data/a.json", "{}\n"),
+                ("data/b.json", "{}\n"),
+                ("app/Lister.cs", "using System.IO;\n\npublic static class Lister { public static string[] Listed() => Directory.GetFiles(\"data\", \"*.json\"); }\n"),
+                .. Enumerable.Range(0, size).Select(at => ($"other/f{at}.txt", "f\n")),
+            ]);
+            var queries = tree.Joined;
+            IReadOnlyList<string> files = [];
+
+            steps.Add(DssHarness.Core.Work.Counted(() => files = queries.FilesOf(Set)));
+            Assert.Equal(["data/a.json", "data/b.json"], files);
+            Assert.Equal(["data/a.json", "data/b.json"], tree.Queries.FilesOf(Set));
+        }
+
+        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(steps[0], steps[2]);
+    }
+
     /// <summary>A file a project copies is in the sets of where its copy stands, and what reads one of those reads the file.</summary>
     [Fact]
     public void ACopiedFile_IsReadByWhatReadsWhereItsCopyStands()
@@ -142,21 +174,19 @@ public sealed class CodebaseGraphFilesTests
     }
 
     /// <summary>
-    /// A node's edges group what reads it, what it reads, and - with what it imports and what imports it - what takes it
-    /// in. A read is recall, as a use is, and how sure it is says nothing of how sure the graph is of the node.
+    /// What reads a file and what imports it are its references, each of its relation; what it reads is a group of its edges.
     /// </summary>
     [Fact]
     public void ANodesEdges_GroupItsReadersAndWhatItReads()
     {
         var file = Tree.Queries.Edges("file:data/a.json");
 
-        Assert.Equal([All, One], file.Readers.Select(edge => edge.Card.Id));
-        Assert.Equal(["file:docs/guide.md"], file.Includes.Select(edge => edge.Card.Id));
+        Assert.Equal([One, All], Tree.Queries.ReferencesTo("file:data/a.json", GraphRelations.Edges(GraphRelations.Readers)).Select(reference => reference.Holder.Id));
+        Assert.Equal(["file:docs/guide.md"], Tree.Queries.ReferencesTo("file:data/a.json", GraphRelations.Edges(GraphRelations.IncludedBy)).Select(reference => reference.Holder.Id));
+        Assert.Empty(file.Includes);
         Assert.Empty(file.Reads);
         Assert.Equal(["file:data/a.json", "file:data/b.json"], Tree.Queries.Edges(All).Reads.Select(edge => edge.Card.Id));
-        Assert.Contains(("readers", file.Readers), file.Groups);
         Assert.Contains(("reads", file.Reads), file.Groups);
-        Assert.Equal([true, true, false], file.Readers.Concat(file.Includes).Select(edge => edge.Recall));
     }
 
     /// <summary>
@@ -204,19 +234,19 @@ public sealed class CodebaseGraphFilesTests
     }
 
     /// <summary>
-    /// The relations the tests a change affects are reached by are those of its impact and, after them, what uses a node,
-    /// what makes or names it and its other parts; and a file's are its readers and what imports it or takes it in.
+    /// A change's impact follows what tests, calls or makes, reads or writes and names a node, and the tests it affects are reached by the same
+    /// relations with its other parts; and a file's are its readers and what imports it or takes it in.
     /// </summary>
     [Fact]
     public void TheRelationsOfAChange_AreItsImpacts_WithWhatTestsAreReachedBy()
     {
         Assert.Equal(
             [
-                GraphRelations.Tests, GraphRelations.Callers, GraphRelations.Overrides, GraphRelations.OverriddenBy, GraphRelations.Implementations,
+                GraphRelations.Tests, GraphRelations.Callers, GraphRelations.Users, GraphRelations.References, GraphRelations.Overrides, GraphRelations.OverriddenBy, GraphRelations.Implementations,
                 GraphRelations.Dispatchers, GraphRelations.Derived, GraphRelations.Readers, GraphRelations.IncludedBy,
             ],
             GraphRelations.Impact);
-        Assert.Equal([.. GraphRelations.Impact, GraphRelations.Users, GraphRelations.References, GraphRelations.Parts], GraphRelations.Affected);
+        Assert.Equal([.. GraphRelations.Impact, GraphRelations.Parts], GraphRelations.Affected);
         Assert.Equal([(GraphSide.In, CodeEdgeKinds.Reads)], GraphRelations.Edges(GraphRelations.Readers));
         Assert.Equal([(GraphSide.Out, CodeEdgeKinds.Reads)], GraphRelations.Edges(GraphRelations.Reads));
         Assert.Equal(

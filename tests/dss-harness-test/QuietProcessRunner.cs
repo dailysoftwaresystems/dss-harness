@@ -42,7 +42,9 @@ internal sealed class QuietProcessRunner(TimeSpan life, bool speaks = true) : IP
         return new ProcessResult(0, Said(speaks, Line), string.Empty, watch.Elapsed, TimedOut: false);
     }
 
-    public string? FindExecutable(string command) => command;
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
     private static string Said(bool speaks, string line) => speaks ? line + "\n" : string.Empty;
 }

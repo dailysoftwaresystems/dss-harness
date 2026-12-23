@@ -115,6 +115,27 @@ public sealed class AnchorRegistryServiceTests
         Assert.Equal(before, File.ReadAllText(PendingPath(temp)));
     }
 
+    /// <summary>
+    /// A set that changes nothing is refused naming every cell it could change, as one list with or before the last
+    /// (<see cref="DssHarness.Core.Output.ReportText.Listed"/>), and writes nothing.
+    /// </summary>
+    [Fact]
+    public async Task SetAsync_ThatChangesNothing_IsRefused_NamingEveryCellItCouldChange()
+    {
+        using var temp = new TempDirectory();
+        var harness = await PrepareAsync(temp);
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(One), dryRun: false, cancellationToken);
+        var before = File.ReadAllText(PendingPath(temp));
+
+        var exception = await Assert.ThrowsAsync<HarnessException>(() => harness.AnchorRegistryService.SetAsync(
+            temp.Path, new AnchorSetRequest(One), dryRun: false, cancellationToken));
+
+        Assert.Equal(HarnessExit.UsageError, exception.ExitCode);
+        Assert.Equal("Nothing to change. Give at least one of --priority, --status, --trigger, --closing or --cross-refs.", exception.Message);
+        Assert.Equal(before, File.ReadAllText(PendingPath(temp)));
+    }
+
     [Fact]
     public async Task WriteAsync_WithADryRun_ReportsTheChange_AndWritesNothing()
     {
@@ -998,6 +1019,7 @@ public sealed class AnchorRegistryServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var harness = await PrepareAsync(temp);
         await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(One), dryRun: false, cancellationToken);
+        await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(Two) with { Status = "closed" }, dryRun: false, cancellationToken);
         File.WriteAllBytes(PendingPath(temp), [.. System.Text.Encoding.UTF8.Preamble, .. File.ReadAllBytes(PendingPath(temp))]);
         var pending = File.ReadAllBytes(PendingPath(temp));
         var done = File.ReadAllBytes(DonePath(temp));
@@ -1008,9 +1030,10 @@ public sealed class AnchorRegistryServiceTests
             harness.AnchorRegistryLock,
             new FailingWriteFileSystem(harness.FileSystem, failOnWrite: 3));
 
+        // One row closed and one reopened: the done registry is written with both, the pending one, and the done one again.
         var batch = await crashing.ApplyAsync(
             temp.Path,
-            new AnchorBatchRequest([Declared(Three, "open", "work") with { Priority = "P2" }, Declared(One, "closed", "work")]) { New = [Three] },
+            new AnchorBatchRequest([Declared(Three, "open", "work") with { Priority = "P2" }, Declared(One, "closed", "work"), Declared(Two, "open", "work")]) { New = [Three] },
             AnchorBatchMode.Apply,
             cancellationToken);
 
@@ -1021,6 +1044,56 @@ public sealed class AnchorRegistryServiceTests
         Assert.Empty(batch.Registries);
         Assert.Equal(pending, File.ReadAllBytes(PendingPath(temp)));
         Assert.Equal(done, File.ReadAllBytes(DonePath(temp)));
+    }
+
+    /// <summary>
+    /// A batch reads and writes each registry a set number of times however many rows it holds, and passes over the rows they
+    /// hold once: each row is weighed against what was read, the rows before it placed there, never against files parsed
+    /// again. Rows that move both ways stand in both registries after every write but the last, never in neither. Red where
+    /// a row costs a parse or a write of the registries (AnchorRegistryService.ApplyAsync).
+    /// </summary>
+    [Fact]
+    public async Task ApplyAsync_ReadsAndWritesEachRegistryOnce_HoweverManyRowsItHolds()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        async Task<(long Read, long Written, long Held)> CostAsync(int size)
+        {
+            using var temp = new TempDirectory();
+            var harness = await PrepareAsync(temp);
+            string Id(int n) => $"D-AREA-ROW-{(1000 + n).ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            var made = await harness.AnchorRegistryService.ApplyAsync(
+                temp.Path,
+                new AnchorBatchRequest([.. Enumerable.Range(0, size).Select(n => Declared(Id(n), n % 2 == 0 ? "open" : "closed", "work") with { Priority = "P2" })]) { New = [.. Enumerable.Range(0, size).Select(Id)] },
+                AnchorBatchMode.Apply,
+                cancellationToken);
+            Assert.True(made.Succeeded, string.Join("; ", made.Problems));
+
+            var files = new CountedFiles(harness.FileSystem);
+            var service = new AnchorRegistryService(harness.ContextLoader, harness.AnchorRegistryLocator, harness.AnchorRegistryLock, files);
+            var turned = await service.ApplyAsync(
+                temp.Path,
+                new AnchorBatchRequest([.. Enumerable.Range(0, size).Select(n => Declared(Id(n), n % 2 == 0 ? "closed" : "open", "work"))]),
+                AnchorBatchMode.Apply,
+                cancellationToken);
+
+            Assert.True(turned.Succeeded, turned.Failure ?? string.Join("; ", turned.Problems));
+            Assert.Equal(size / 2, Rows(harness, PendingPath(temp)).Count);
+            Assert.Equal(size / 2, Rows(harness, DonePath(temp)).Count);
+            string[] names = [Path.GetFileName(PendingPath(temp)), Path.GetFileName(DonePath(temp))];
+            var bytes = File.ReadAllBytes(PendingPath(temp)).Length + File.ReadAllBytes(DonePath(temp)).Length;
+
+            return (names.Sum(files.ReadFrom), names.Sum(files.WrittenTo), bytes);
+        }
+
+        foreach (var size in new[] { 10, 60 })
+        {
+            var (read, written, held) = await CostAsync(size);
+
+            // Read to weigh, to say each change, to keep what was there and to check the rows; written done, pending, done.
+            Assert.InRange(read, 1, 5 * held);
+            Assert.InRange(written, 1, 3 * held);
+        }
     }
 
     /// <summary>
@@ -1823,14 +1896,14 @@ public sealed class AnchorRegistryServiceTests
     {
         private int _writes;
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _writes) == failOnWrite)
             {
                 throw new IOException("Simulated failure on the second write of a move.");
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 }

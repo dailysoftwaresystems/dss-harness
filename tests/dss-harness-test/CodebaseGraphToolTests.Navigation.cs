@@ -130,12 +130,12 @@ public sealed partial class CodebaseGraphToolTests
             outline of tests/ (3 file(s)):
             tests/ (2 file(s)):
             aa81d6 file tests/ChainTests.cs | tests/ChainTests.cs:1-10 | csharp | test
-              3aeb5f type public sealed class ChainTests | tests/ChainTests.cs:3-10 #f890c714 | tests Top (be96ab)
+              a2601f type public sealed class ChainTests | tests/ChainTests.cs:3-10 #f890c714 | tests Top (1cba4a)
             aef0d1 file tests/GeometryTests.cs | tests/GeometryTests.cs:1-10 | csharp | test
-              f58ed5 type public sealed class GeometryTests | tests/GeometryTests.cs:3-10 #49da99d3 | tests Total (bc11b2)
+              896438 type public sealed class GeometryTests | tests/GeometryTests.cs:3-10 #49da99d3 | tests Total (c9e2b2)
             tests/Support/ (1 file(s)):
             2f02e7 file tests/Support/Builders.cs | tests/Support/Builders.cs:1-9 | csharp
-              08985a type public static class Builders | tests/Support/Builders.cs:3-9 #d50c6992
+              9a124e type public static class Builders | tests/Support/Builders.cs:3-9 #d50c6992
             """.ReplaceLineEndings("\n"),
             answer.Text);
 
@@ -159,7 +159,11 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal(named, CodebaseGraphQueries.DirectoryNamed(written));
     }
 
-    /// <summary>The repository's <c>outline</c> outlines the root's own files as a directory's are, after its projects, directories and namespaces.</summary>
+    /// <summary>
+    /// The repository's <c>outline</c> outlines the root's own files as a directory's are, after its projects, directories and
+    /// namespaces: the Demo tree's project at its root (<see cref="DemoProject"/>) first, and among the root's files, with
+    /// each property its PropertyGroup declares beneath it, its value the key's summary.
+    /// </summary>
     [Fact]
     public async Task Outline_OfTheRepository_OutlinesTheRootsOwnFiles()
     {
@@ -168,17 +172,22 @@ public sealed partial class CodebaseGraphToolTests
 
         var lines = (await AskAsync(tool, """{"op":"outline"}""")).Text.Split('\n');
 
-        Assert.Matches("^base at [0-9a-f]{40}: 6 file\\(s\\)$", lines[0]);
+        Assert.Matches("^base at [0-9a-f]{40}: 7 file\\(s\\)$", lines[0]);
         Assert.Equal(
             [
-                "directory . (1 file(s))",
+                "project 104ca5 project <Project Sdk=\"Microsoft.NET.Sdk\"> | Demo.csproj:1-10 #7ea9f9de",
+                "directory . (2 file(s))",
                 "directory docs/ (1 file(s))",
                 "directory src/ (3 file(s))",
                 "directory tests/ (1 file(s))",
                 "namespace Demo (3 declaration(s))",
                 "namespace Demo.Generated (1 declaration(s))",
                 "namespace Demo.Tests (1 declaration(s))",
-                "./ (1 file(s)):",
+                "./ (2 file(s)):",
+                "972a59 file Demo.csproj | Demo.csproj:1-10 | msbuild",
+                "  81598e member TargetFramework | Demo.csproj:3-3 #e447717b | net10.0",
+                "  8cd585 member Nullable | Demo.csproj:4-4 #0d436529 | enable",
+                "  25bfa4 member ImplicitUsings | Demo.csproj:5-5 #cddd3b56 | enable",
                 "42c59a file README.md | README.md:1-1 | markdown",
             ],
             lines[1..]);
@@ -200,24 +209,24 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
         Assert.Equal(
             """
-            8c3027 member public static int Middle() | src/Chain.cs:10-13 #89fe2d65 | 1 caller(s), 1 callee(s)
+            6bd0ba member public static int Middle() | src/Chain.cs:10-13 #89fe2d65 | 1 caller(s), 1 callee(s)
             declared in:
               4b5f67 file src/Chain.cs | src/Chain.cs:1-19
               1c3a49 namespace namespace Demo.Chain | src/Chain.cs:1-19 #baffda06
-              35c93f type public static class Chain | src/Chain.cs:3-19 #98f7aaa4
+              8d4711 type public static class Chain | src/Chain.cs:3-19 #98f7aaa4 | 1 caller(s)
             siblings (2):
-              414b55 member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
-              be96ab member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)
+              e51bda member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
+              1cba4a member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)
             beside it:
-              before: 414b55 member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
-              after: be96ab member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)
+              before: e51bda member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
+              after: 1cba4a member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)
             callers (1):
-              be96ab member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)
+              1cba4a member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)
             callees (1):
-              414b55 member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
+              e51bda member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
             """.ReplaceLineEndings("\n"),
             answer.Text);
-        Assert.Equal(["csharp:Demo.Chain.Chain.Middle()"], answer.Facts.Asked);
+        Assert.Equal(["csharp:/Demo/Demo.Chain.Chain.Middle()"], answer.Facts.Asked);
     }
 
     /// <summary><c>around</c> a type gives its members too: what is declared inside it, every part of it.</summary>
@@ -232,8 +241,8 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal(
             [
                 "members (2):",
-                "  ea4dae member private int _count | src/Counter.cs:5-5 #d7aa9f15",
-                "  080dc8 member public void Bump() | src/Counter.cs:7-10 #863e7490",
+                "  b2232b member private int _count | src/Counter.cs:5-5 #d7aa9f15",
+                "  0f3297 member public void Bump() | src/Counter.cs:7-10 #863e7490",
             ],
             lines.SkipWhile(line => line != "members (2):"));
     }
@@ -253,22 +262,20 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
         Assert.StartsWith(
             """
-            414b55 member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
+            e51bda member public static int Leaf() | src/Chain.cs:5-8 #157a08bf | 1 caller(s), 0 callee(s)
             callers (2):
-              1: 8c3027 member public static int Middle() | src/Chain.cs:10-13 #89fe2d65 | 1 caller(s), 1 callee(s) | calls Leaf (414b55)
-              2: be96ab member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s) | calls Middle (8c3027), which calls Leaf (414b55)
+              1: 6bd0ba member public static int Middle() | src/Chain.cs:10-13 #89fe2d65 | 1 caller(s), 1 callee(s) | calls Leaf (e51bda)
+              2: 1cba4a member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s) | calls Middle (6bd0ba), which calls Leaf (e51bda)
             tests (1):
-              3: 9a9fa5 member public void TopAddsTwo() | tests/ChainTests.cs:5-9 #c5bdbaa4 | 0 caller(s), 1 callee(s) | tests Top (be96ab), which calls Middle (8c3027), which calls Leaf (414b55)
-            text: lines that hold 'Leaf'
+              3: d41406 member public void TopAddsTwo() | tests/ChainTests.cs:5-9 #c5bdbaa4 | 0 caller(s), 1 callee(s) | tests Top (1cba4a), which calls Middle (6bd0ba), which calls Leaf (e51bda)
 
-            """.ReplaceLineEndings("\n"),
+            """.ReplaceLineEndings("\n").TrimEnd(),
             answer.Text,
             StringComparison.Ordinal);
 
-        // The test it reaches names an attribute the graph does not hold, so the graph is not sure: the lines that hold the
-        // name are added, as related adds them.
-        Assert.Matches("\ntext: lines that hold 'Leaf'\n  src/Chain\\.cs:5 public static int Leaf\\(\\)\n  src/Chain\\.cs:12 return Leaf\\(\\) \\+ 1;\n\\[[0-9]+ file\\(s\\) you may not read were left out\\]$", answer.Text);
-        Assert.Equal(["csharp:Demo.Chain.Chain.Leaf()"], answer.Facts.Asked);
+        // The test it reaches names an attribute no file here declares: no line of text beside what is bound.
+        Assert.DoesNotContain("text:", answer.Text, StringComparison.Ordinal);
+        Assert.Equal(["csharp:/Demo/Demo.Chain.Chain.Leaf()"], answer.Facts.Asked);
     }
 
     /// <summary>
@@ -285,14 +292,14 @@ public sealed partial class CodebaseGraphToolTests
 
         Assert.Equal(
             """
-            8f60f9 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
+            83a0d4 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
             overrides (3):
-              1: cbf653 member public override int Go() | src/Levels.cs:15-15 #333f5045 | overridden by Go (8f60f9)
-              2: dc545a member public override int Go() | src/Levels.cs:10-10 #bfa49a5a | overridden by Go (cbf653), which is overridden by Go (8f60f9)
-              3: 984f29 member public virtual int Go() | src/Levels.cs:5-5 #a46d557d | overridden by Go (dc545a), which is overridden by Go (cbf653), which is overridden by Go (8f60f9)
+              1: df4c25 member public override int Go() | src/Levels.cs:15-15 #333f5045 | overridden by Go (83a0d4)
+              2: cd891f member public override int Go() | src/Levels.cs:10-10 #bfa49a5a | overridden by Go (df4c25), which is overridden by Go (83a0d4)
+              3: 08eee5 member public virtual int Go() | src/Levels.cs:5-5 #a46d557d | overridden by Go (cd891f), which is overridden by Go (df4c25), which is overridden by Go (83a0d4)
             overriddenBy (2):
-              1: c30b0d member public override int Go() | src/Levels.cs:25-25 #abddf906 | overrides Go (8f60f9)
-              2: fddd7a member public override int Go() | src/Levels.cs:30-30 #c07a5810 | overrides Go (c30b0d), which overrides Go (8f60f9)
+              1: a0d8d6 member public override int Go() | src/Levels.cs:25-25 #abddf906 | overrides Go (83a0d4)
+              2: c51e2b member public override int Go() | src/Levels.cs:30-30 #c07a5810 | overrides Go (a0d8d6), which overrides Go (83a0d4)
             """.ReplaceLineEndings("\n"),
             answer.Text);
     }
@@ -313,19 +320,19 @@ public sealed partial class CodebaseGraphToolTests
 
         Assert.Equal(
             """
-            1: c30b0d member public override int Go() | src/Levels.cs:25-25 #abddf906
-            2: 8f60f9 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
-            3: cbf653 member public override int Go() | src/Levels.cs:15-15 #333f5045
-            4: dc545a member public override int Go() | src/Levels.cs:10-10 #bfa49a5a
+            1: a0d8d6 member public override int Go() | src/Levels.cs:25-25 #abddf906
+            2: 83a0d4 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
+            3: df4c25 member public override int Go() | src/Levels.cs:15-15 #333f5045
+            4: cd891f member public override int Go() | src/Levels.cs:10-10 #bfa49a5a
             """.ReplaceLineEndings("\n"),
             up);
-        Assert.Equal([.. up.Split('\n'), "5: 984f29 member public virtual int Go() | src/Levels.cs:5-5 #a46d557d"], further);
+        Assert.Equal([.. up.Split('\n'), "5: 08eee5 member public virtual int Go() | src/Levels.cs:5-5 #a46d557d"], further);
         Assert.Equal(
             """
-            1: dc545a member public override int Go() | src/Levels.cs:10-10 #bfa49a5a
-            2: cbf653 member public override int Go() | src/Levels.cs:15-15 #333f5045
-            3: 8f60f9 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
-            4: c30b0d member public override int Go() | src/Levels.cs:25-25 #abddf906
+            1: cd891f member public override int Go() | src/Levels.cs:10-10 #bfa49a5a
+            2: df4c25 member public override int Go() | src/Levels.cs:15-15 #333f5045
+            3: 83a0d4 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
+            4: a0d8d6 member public override int Go() | src/Levels.cs:25-25 #abddf906
             """.ReplaceLineEndings("\n"),
             down);
     }
@@ -346,13 +353,13 @@ public sealed partial class CodebaseGraphToolTests
         var uses = (await AskAsync(tool, """{"op":"related","symbol":"Bump","relation":"uses"}""")).Text;
         var users = (await AskAsync(tool, """{"op":"related","symbol":"_count","relation":"users"}""")).Text;
         var tested = (await AskAsync(tool, """{"op":"related","symbol":"TopAddsTwo","relation":"tested"}""")).Text.Split('\n');
-        var parts = (await AskAsync(tool, """{"op":"related","symbol":"csharp:Shop.Cart","relation":"parts"}""")).Text;
+        var parts = (await AskAsync(tool, """{"op":"related","symbol":"csharp:/Demo/Shop.Cart","relation":"parts"}""")).Text;
 
-        Assert.Equal(["1: a7ae0e type public class L4 : L3", "2: 294cb1 type public class L3 : L2", "3: eb0abc type public class L2 : L1", "4: adf2ce type public class L1 : L0"], bases.Select(line => line[..line.IndexOf(" | ", StringComparison.Ordinal)]));
-        Assert.Equal("1: dff23b member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)", dispatchers);
-        Assert.Equal("1: ea4dae member private int _count | src/Counter.cs:5-5 #d7aa9f15", uses);
-        Assert.Equal("1: 080dc8 member public void Bump() | src/Counter.cs:7-10 #863e7490", users);
-        Assert.Equal("1: be96ab member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)", tested[0]);
+        Assert.Equal(["1: 6cad2d type public class L4 : L3", "2: 4deac3 type public class L3 : L2", "3: 3683c1 type public class L2 : L1", "4: c18d20 type public class L1 : L0"], bases.Select(line => line[..line.IndexOf(" | ", StringComparison.Ordinal)]));
+        Assert.Equal("1: bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)", dispatchers);
+        Assert.Equal("1: b2232b member private int _count | src/Counter.cs:5-5 #d7aa9f15", uses);
+        Assert.StartsWith("users of 'Demo.Counting.Counter._count': 1 reference(s) in 1 file(s): src/ 1\nsrc/Counter.cs\n  0f3297 Counter.Bump\n    9 ", users, StringComparison.Ordinal);
+        Assert.Equal("1: 1cba4a member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)", tested[0]);
         Assert.Equal("1: 517bd8 type Shop.Cart | Views/Cart.xaml:1-5 #5463169e", parts);
     }
 
@@ -409,8 +416,8 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Contains(Prose.Words($"`impact` gives what a change of a node reaches, by the one walk of a change's impact the change-first pack leads with (`{nameof(CodebaseContextPack)}.{nameof(CodebaseContextPack.Impact)}`, over `{nameof(CodebaseContextPack)}.{nameof(CodebaseContextPack.Impacted)}`, the edges of `{nameof(GraphRelations)}.{nameof(GraphRelations.Impact)}`)"), architecture, StringComparison.Ordinal);
         Assert.Contains(Prose.Words("`--outline` (a file the view holds; a path that names no node and is written as a file is, or is a directory the view holds files under; a symbol else), `--around`, `--impact`, `--body` and `--sites`"), architecture, StringComparison.Ordinal);
         Assert.Contains(Prose.Words("\\| --outline [<path, directory or symbol>] \\| --around <symbol> \\| --impact <symbol> \\| --body <symbol>..."), readme, StringComparison.Ordinal);
-        Assert.Contains(Prose.Words("`--impact` gives what a change of a node reaches - its callers at every distance, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with the path it reaches by, by the walk the change-first pack leads with;"), readme, StringComparison.Ordinal);
-        Assert.Contains(Prose.Words($"`--related` follows any relation of `help codebase-graph`, {string.Join(", ", GraphRelations.All.Skip(9).SkipLast(1).Select(relation => $"`{relation}`"))} and `{GraphRelations.All[^1]}` among them, to any depth;"), readme, StringComparison.Ordinal);
+        Assert.Contains(Prose.Words("`--impact` gives what a change of a node reaches - what calls or makes it at every distance, what reads, writes or names it, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, of a type with what reaches each member it declares, each with the path it reaches by, by the walk the change-first pack leads with;"), readme, StringComparison.Ordinal);
+        Assert.Contains(Prose.Words($"`--related` gives one relation of them so, one hop off, and follows any relation of `help codebase-graph`, {string.Join(", ", GraphRelations.All.Skip(9).SkipLast(1).Select(relation => $"`{relation}`"))} and `{GraphRelations.All[^1]}` among them, to any depth - what calls, uses, names or tests a member it overrides, an interface's member it answers or a member a type declares listed with its callers, users, references and tests, each line ending `| through` and that member;"), readme, StringComparison.Ordinal);
     }
 
     /// <summary>A XAML view and the C# type its <c>x:Class</c> names: two parts of one declaration.</summary>

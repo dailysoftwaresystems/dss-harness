@@ -27,6 +27,7 @@ public sealed class HostExecService(
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly IHostInspector _inspector = inspector;
     private readonly IHostCommandRunner _hostCommands = hostCommands;
+    private readonly HostToolRun _tool = new(hostCommands, output);
     private readonly IHostPlatform _platform = platform;
     private readonly IHarnessOutput _output = output;
     private readonly SyncedCopyRefusals _copyRefusals = copyRefusals;
@@ -42,7 +43,9 @@ public sealed class HostExecService(
     /// <param name="cancellationToken">Stops the command, on the host as well as here.</param>
     /// <returns>
     /// An outcome carrying the command's own exit code, unchanged, or <see cref="HarnessExit.HostUnavailable"/>
-    /// when the host cannot run DssHarness, or the command never reported how it finished.
+    /// when the host cannot run DssHarness, or the command never reported how it finished; or, nothing run,
+    /// <see cref="HarnessExit.FileFailed"/> where the host could not look at its copy of the tree and
+    /// <see cref="HarnessExit.Refused"/> where a link leads the copy past a place the host cannot look in, as the host said it.
     /// </returns>
     public async Task<CommandOutcome> RunAsync(
         string directory,
@@ -119,81 +122,24 @@ public sealed class HostExecService(
             return CommandOutcome.Failed(HarnessExit.HostUnavailable, $"{host} cannot run {ToolPackage.Id}: {report.Reason}");
         }
 
-        var nonce = HostAgentProtocol.NewNonce();
-
-        var request = new HostAgentRequest
-        {
-            Kind = HostAgentRequestKind.Run,
-            // Where the host keeps this tree's copy for this machine, as every reader of its copies asks it.
-            Directory = HostCopies.Of(context, host, context.Layout.RepositoryRoot, _platform.PathComparison),
-            Arguments = [.. arguments],
-
-            // As a sync's own requests carry it: a command run here is the host's work for as long as it
-            // takes, and a host that sleeps part way through leaves the reader a command that never said
-            // how it finished. Read from this machine's configuration, which is the one that has it.
-            KeepAwake = [.. report.KeepAwake],
-            KeepAwakeEnvironment = new(report.KeepAwakeEnvironment, StringComparer.Ordinal),
-            KeepAwakeDirectories = [.. report.ProgramDirectories.All],
-            Nonce = nonce,
-        };
-
-        var lines = new HostAgentLines(nonce);
-
-        var result = await _hostCommands.RunAsync(
-            session.Connection,
-            new HostCommand
-            {
-                Program = session.ToolPath,
-                Arguments = _output.IsVerbose
-                    ? [HostAgentProtocol.CommandName, HostAgentProtocol.VerboseOption]
-                    : [HostAgentProtocol.CommandName],
-
-                // One line, with the input then held open while the command runs: stopping this process ends the
-                // input on the host, which cancels the command there instead of leaving it running.
-                StandardInput = HostAgentProtocol.Input(request),
-                HoldStandardInputOpen = true,
-                StandardInputBeat = HostAgentProtocol.BeatOf(request),
-
-                // Both streams are shown line by line as they arrive, and are as long as what the command prints:
-                // the end of each is all the result keeps, for the message that says how the command ended.
-                OutputKept = StreamKept.Tail,
-                ErrorKept = StreamKept.Tail,
-                OnOutputLine = line =>
-                {
-                    if (lines.Output(line))
-                    {
-                        // Under the name the configuration declares, as every line a host writes is shown.
-                        _output.Raw(HostProbes.AsConfigured(line, session.Connection));
-                    }
-                },
-                OnErrorLine = line =>
-                {
-                    if (!lines.Error(line))
-                    {
-                        return;
-                    }
-
-                    // ssh writes here too, and names the address it dialled - one the host's name resolved
-                    // to - rather than the one the configuration declares.
-                    _output.RawError(HostProbes.AsConfigured(line, session.Connection));
-                },
-            },
-            cancellationToken).SayingUnreached($"{host}", line => _output.Warn(CommandName, line)).ConfigureAwait(false);
-
-        if (HostProbes.BeatLost(result) is { } unheard)
-        {
-            _output.Warn(CommandName, $"{host}: {unheard}");
-        }
-
+        // Under the names the configuration declares, as every line a host writes is shown.
+        var ended = await _tool
+            .RunAsync(
+                CommandName,
+                report,
+                session,
+                // Where the host keeps this tree's copy for this machine, as every reader of its copies asks it.
+                HostCopies.Of(context, host, context.Layout.RepositoryRoot, _platform.PathComparison),
+                arguments,
+                _output.Raw,
+                _output.RawError,
+                cancellationToken)
+            .ConfigureAwait(false);
         var shown = string.Join(' ', arguments);
 
-        // The command's exit code comes from its completion line, never from the transport: ssh exits 255, and
-        // wsl.exe with codes of its own, when the connection fails, and neither is the command's result.
-        if (lines.Finished is not { } exitCode)
+        if (ended.ExitCode is not { } exitCode)
         {
-            return CommandOutcome.Failed(
-                HarnessExit.HostUnavailable,
-                $"{host}: {HostProbes.NeverFinished($"'{shown}'", result, session.Connection)}");
+            return CommandOutcome.Failed(HarnessExit.HostUnavailable, ended.Unfinished!);
         }
 
         return exitCode == HarnessExit.Success
@@ -230,8 +176,9 @@ public sealed class HostExecService(
         }
 
         // wsl.exe that would not start - not installed, or mid-update - is raised by the runner that
-        // starts it, as WSL not being reachable, in the words the system gave. One that is slow to answer - a
-        // distribution starting cold - is waited for, and told while it lasts.
+        // starts it, as WSL not being reachable: one it finds none of as WSL not installed (HostCommandRunner.TransportMissing),
+        // any other in the words the system gave. One that is slow to answer - a distribution starting cold - is waited for,
+        // and told while it lasts.
         var result = await ProgramWait
             .ToItsEndAsync(
                 token => _hostCommands

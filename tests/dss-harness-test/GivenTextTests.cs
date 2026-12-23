@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -15,7 +16,7 @@ public sealed class GivenTextTests
     [InlineData("runner.cmd", false, GivenText.LongestForAShell)]
     [InlineData("C:/tools/runner.BAT", false, GivenText.LongestForAShell)]
     public void A_line_a_shell_reads_holds_less(string program, bool shell, int room)
-        => Assert.Equal(room, GivenText.RoomOf(new TestCommand(program, [], new Dictionary<string, string>()), shell));
+        => Assert.Equal(room, GivenText.RoomOf(new TestCommand(program, [], new EnvironmentVariables()), shell));
 
     /// <summary>An argument takes its own length, what stands around it, and what a shell's escapes add to each character it reads as its own.</summary>
     [Fact]
@@ -57,7 +58,7 @@ public sealed class GivenTextTests
             given =>
             {
                 made.Add(string.Join(' ', given));
-                return new ShardRun(new TestCommand("runner", given, new Dictionary<string, string>()), made.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                return new ShardRun(new TestCommand("runner", given, new EnvironmentVariables()), made.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
             },
             joined: ("--filter=", given => given.Length));
 
@@ -72,7 +73,7 @@ public sealed class GivenTextTests
         ShardRun Run(IReadOnlyList<string> given)
         {
             made.Add(string.Join(' ', given));
-            return new ShardRun(new TestCommand("runner", given, new Dictionary<string, string>()), string.Empty);
+            return new ShardRun(new TestCommand("runner", given, new EnvironmentVariables()), string.Empty);
         }
     }
 
@@ -91,7 +92,7 @@ public sealed class GivenTextTests
             given =>
             {
                 made++;
-                return new ShardRun(new TestCommand("runner", given, new Dictionary<string, string>()), string.Empty);
+                return new ShardRun(new TestCommand("runner", given, new EnvironmentVariables()), string.Empty);
             });
 
         Assert.Equal(2, made);

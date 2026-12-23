@@ -38,6 +38,13 @@ public sealed class RunStopService(
     /// <summary>The command's name.</summary>
     public const string CommandName = "stop-run";
 
+    /// <summary>How a run is named.</summary>
+    internal const string RunNamed = "a run is named as the line its command began with names it, 'run 20261022-035935-e6571255'";
+
+    /// <summary>What is said of a text given as a run that names none.</summary>
+    /// <param name="run">What was given.</param>
+    internal static string NoRun(string run) => $"'{run}' is no run: {RunNamed}";
+
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly LogOwnership _logOwnership = logOwnership;
     private readonly RunStops _stops = stops;
@@ -59,7 +66,7 @@ public sealed class RunStopService(
         if (!RunId.TryParse(run, out var id))
         {
             return RunStopReports.Render(
-                CommandOutcome.Usage($"'{run}' is no run: a run is named as the line its command began with names it, 'run 20261022-035935-e6571255'"),
+                CommandOutcome.Usage(NoRun(run)),
                 report: null,
                 json);
         }
@@ -74,7 +81,7 @@ public sealed class RunStopService(
             _stops.Forget(runDirectory, CommandName);
 
             return RunStopReports.Render(
-                _fileSystem.DirectoryExists(runDirectory)
+                _fileSystem.IsDirectoryOrUnlooked(runDirectory)
                     ? CommandOutcome.Refused($"run {id.Value} has ended: nothing holds '{runDirectory}', so there is nothing to stop")
                     : CommandOutcome.Refused(
                         $"no run {id.Value} was begun in '{context.Layout.RunsDirectory}': a run's records are kept in the tree it ran in, so stop it from there ('--directory')"),
@@ -82,9 +89,10 @@ public sealed class RunStopService(
                 json);
         }
 
-        report = report with { Dispatcher = owner.Describe(_identity) };
+        // stop has no --force-lock: an older build's dispatcher is named with the owner file whose removal frees the run's directory.
+        report = report with { Dispatcher = owner.Describe(_identity, DirectoryClaims.WayOutOf(LockForce.Unoffered, LogOwnership.OwnerFile(runDirectory))) };
 
-        if (!_identity.Stands(owner.Machine, owner.ProcessId, owner.ProcessStamp))
+        if (!_identity.Stands(owner))
         {
             return Abandoned(report, json);
         }
@@ -141,7 +149,7 @@ public sealed class RunStopService(
         var file = RunStops.FileOf(runDirectory);
         report = report with { Record = file };
 
-        // Waited for while its dispatcher lives, however long its stop takes - a set-up's down line, a build's last step,
+        // Waited for while its dispatcher lives, however long its stop takes - a set-up's down command, a build's last step,
         // among what it waits for - and said every five minutes it lasts: only the caller's interrupt ends the wait, and
         // --now ends a dispatcher that no longer answers.
         var waited = await Waits.ForAsync(
@@ -189,7 +197,7 @@ public sealed class RunStopService(
         {
             var owner = _logOwnership.Owner(runDirectory);
 
-            if (owner is not null && !_identity.Stands(owner.Machine, owner.ProcessId, owner.ProcessStamp))
+            if (owner is not null && !_identity.Stands(owner))
             {
                 // Ended without giving its records up - killed, or stopped with its machine - while it was waited for: its
                 // claim is released here, as the next run in its tree would release it, and it stopped only where it took
@@ -229,7 +237,7 @@ public sealed class RunStopService(
 
                 return RunStopReports.Render(
                     CommandOutcome.Refused(
-                        $"run {report.Run} ended before its dispatcher ({report.Dispatcher}) took the stop, so nothing was stopped; "
+                        $"run {report.Run} ended on its own, so the stop asked of its dispatcher ({report.Dispatcher}) stopped nothing; "
                             + (left.Record is null ? "the stop was taken back" : "the stop could not be taken back, as said above"),
                         left.Record is { } request ? [$"logs: {runDirectory}", $"stop: {request}"] : [$"logs: {runDirectory}"]),
                     left,
@@ -241,7 +249,7 @@ public sealed class RunStopService(
     }
 
     /// <summary>
-    /// <c>--now</c>: the dispatcher's process ended where it stands, with all it started (<see cref="ProcessHolders.EndWhereItStandsAsync"/>),
+    /// <c>--now</c>: the dispatcher's process ended where it stands, with all it started (<see cref="ProcessHolders.EndWhereItStandsAsync(IProcessIdentity, IRecordedProcess, TimeSpan, CancellationToken)"/>),
     /// then its claim released, as the next run in its tree would release it.
     /// </summary>
     private async Task<CommandOutcome> EndNowAsync(LogOwner owner, RunStopReport report, bool json, CancellationToken cancellationToken)
@@ -249,7 +257,7 @@ public sealed class RunStopService(
         // Ended with its tree, then the dispatcher alone waited for until it has gone, however long its system takes to end
         // it, and said every five minutes it lasts: only the caller's interrupt ends the wait, thrown as one.
         var waited = await Waits.ForAsync(
-                token => _identity.EndWhereItStandsAsync(owner.Machine, owner.ProcessId, owner.ProcessStamp, Timeout.InfiniteTimeSpan, token),
+                token => _identity.EndWhereItStandsAsync(owner, Timeout.InfiniteTimeSpan, token),
                 new WaitWatch($"run {report.Run}'s dispatcher ({report.Dispatcher}) to go", told => _output?.Info(CommandName, told.Line()), Bound: null, _clock),
                 cancellationToken)
             .ConfigureAwait(false);

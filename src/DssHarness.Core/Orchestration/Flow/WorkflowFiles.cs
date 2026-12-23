@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -14,15 +15,15 @@ public static class WorkflowFiles
 {
     /// <summary>One file a definition names.</summary>
     /// <param name="File">The file, as the definition names it, relative to the workflow's directory.</param>
-    /// <param name="What">What names it, as a problem about it says it.</param>
+    /// <param name="What">What names it, as a problem about it says it: made only where one does.</param>
     /// <param name="IsSchema">Whether it is a step's schema, which is held to the subset the engine reads as well as found.</param>
-    public sealed record Named(string File, string What, bool IsSchema);
+    public sealed record Named(string File, Said What, bool IsSchema);
 
     /// <summary>A use whose workflow sits beyond the directory of the workflow that uses it.</summary>
-    /// <param name="Path">The use step's path, dotted from the flow's root.</param>
+    /// <param name="Step">The use step at its place: its path is made where a refusal says it.</param>
     /// <param name="Source">The use as written.</param>
     /// <param name="Remote">Whether it names a remote workflow; otherwise a local one outside the directory.</param>
-    public sealed record Beyond(string Path, string Source, bool Remote);
+    public sealed record Beyond(FlowScope.Placed Step, string Source, bool Remote);
 
     /// <summary>Every file a resolved definition names under its own directory, and every use whose workflow sits beyond it.</summary>
     /// <param name="Files">Each file, relative to the workflow's directory with '/', once, in the order they are named.</param>
@@ -99,14 +100,14 @@ public static class WorkflowFiles
 
         if (definition.Recommendations is not null)
         {
-            named.Add(new Named(definition.Recommendations, "the bar for recommendations", IsSchema: false));
+            named.Add(new Named(definition.Recommendations, Said.Of("the bar for recommendations"), IsSchema: false));
         }
 
         if (definition.Texts is { } texts)
         {
             foreach (var (name, file) in texts)
             {
-                named.Add(new Named(file, $"the text '{name}'", IsSchema: false));
+                named.Add(new Named(file, Said.Of($"the text '{name}'"), IsSchema: false));
             }
         }
 
@@ -126,36 +127,37 @@ public static class WorkflowFiles
 
     /// <summary>The files one step names: its agent, its prompt, its resume prompt, its schema and a pull request's body.</summary>
     /// <param name="step">A step of the definition.</param>
-    /// <param name="where">The step, as a problem about one of its files names it.</param>
-    public static IReadOnlyList<Named> OfStep(WorkflowStep step, string where)
+    /// <param name="where">The step, as a problem about one of its files names it: made only where a problem says it.</param>
+    public static IReadOnlyList<Named> OfStep(WorkflowStep step, Said where)
     {
         ArgumentNullException.ThrowIfNull(step);
+        ArgumentNullException.ThrowIfNull(where);
 
         var named = new List<Named>();
 
         if (step.Agent is not null)
         {
-            named.Add(new Named(AgentFile(step.Agent), $"{where}'s agent", IsSchema: false));
+            named.Add(new Named(AgentFile(step.Agent), new Said(() => $"{where}'s agent"), IsSchema: false));
         }
 
         if (step.Prompt is { } prompt && !prompt.Contains('{'))
         {
-            named.Add(new Named(prompt, $"{where}'s prompt", IsSchema: false));
+            named.Add(new Named(prompt, new Said(() => $"{where}'s prompt"), IsSchema: false));
         }
 
         if (step.ResumePrompt is { } resumePrompt && !resumePrompt.Contains('{'))
         {
-            named.Add(new Named(resumePrompt, $"{where}'s resume prompt", IsSchema: false));
+            named.Add(new Named(resumePrompt, new Said(() => $"{where}'s resume prompt"), IsSchema: false));
         }
 
         if (step.Outputs is not null)
         {
-            named.Add(new Named(step.Outputs, $"{where}'s outputs", IsSchema: true));
+            named.Add(new Named(step.Outputs, new Said(() => $"{where}'s outputs"), IsSchema: true));
         }
 
         if (step.Body is not null)
         {
-            named.Add(new Named(step.Body, $"{where}'s body", IsSchema: false));
+            named.Add(new Named(step.Body, new Said(() => $"{where}'s body"), IsSchema: false));
         }
 
         return named;
@@ -168,10 +170,11 @@ public static class WorkflowFiles
     /// used workflow declares; none for a step that uses nothing.
     /// </summary>
     /// <param name="step">A step of the resolved definition.</param>
-    /// <param name="path">The step's path, as a problem about one of its files names it.</param>
-    public static IReadOnlyList<Named> OfUse(WorkflowStep step, string path)
+    /// <param name="where">The step, as a problem about one of its files names it: made only where a problem says it.</param>
+    public static IReadOnlyList<Named> OfUse(WorkflowStep step, Said where)
     {
         ArgumentNullException.ThrowIfNull(step);
+        ArgumentNullException.ThrowIfNull(where);
 
         if (step.Use is not { } use)
         {
@@ -188,14 +191,14 @@ public static class WorkflowFiles
             {
                 named.Add(new Named(
                     filled,
-                    given ? $"the input '{input.Name}' of '{use.Name}', as step '{path}' fills it" : $"the input '{input.Name}' of '{use.Name}', by its default",
+                    given ? new Said(() => $"the input '{input.Name}' of '{use.Name}', as {where} fills it") : Said.Of($"the input '{input.Name}' of '{use.Name}', by its default"),
                     IsSchema: false));
             }
         }
 
         foreach (var (name, file) in use.Texts ?? new Dictionary<string, string>())
         {
-            named.Add(new Named(file, $"the text '{name}' of '{use.Name}'", IsSchema: false));
+            named.Add(new Named(file, Said.Of($"the text '{name}' of '{use.Name}'"), IsSchema: false));
         }
 
         if (use.Own?.Advisor is { } advisor)
@@ -213,13 +216,13 @@ public static class WorkflowFiles
     }
 
     /// <summary>
-    /// Every step of the definition with its path, a group before its members - the flow's, the recovery's under
-    /// <c>recover</c>, and each used workflow's recovery under the step that uses it: the steps whose files the
-    /// definition names, walked by the one owner of every declared step (<see cref="FlowScope.Declared"/>), so no step a
-    /// run can reach is left out of a check.
+    /// Every step of the definition at its place - its path made where it is asked for - a group before its members: the
+    /// flow's, the recovery's under <c>recover</c>, and each used workflow's recovery under the step that uses it: the
+    /// steps whose files the definition names, walked by the one owner of every declared step
+    /// (<see cref="FlowScope.Declared"/>), so no step a run can reach is left out of a check.
     /// </summary>
     /// <param name="definition">A workflow's parsed definition.</param>
-    public static IEnumerable<(string Path, WorkflowStep Step)> Steps(WorkflowDefinition definition)
+    public static IEnumerable<FlowScope.Placed> Steps(WorkflowDefinition definition)
         => FlowScope.Declared(definition);
 
     /// <summary>
@@ -232,7 +235,11 @@ public static class WorkflowFiles
     /// </summary>
     /// <param name="resolved">The definition as the resolver placed every use in.</param>
     /// <param name="textOf">Reads a file of the set, named as the list names it; null where there is none to read.</param>
-    public static Placed AllUnder(WorkflowDefinition resolved, Func<string, string?> textOf)
+    /// <param name="under">
+    /// The workflow whose directory's files are asked for, where that is another than the definition's own: what a workflow
+    /// that uses it, or one in its folder, reads there; null for the definition's own.
+    /// </param>
+    public static Placed AllUnder(WorkflowDefinition resolved, Func<string, string?> textOf, string? under = null)
     {
         ArgumentNullException.ThrowIfNull(resolved);
         ArgumentNullException.ThrowIfNull(textOf);
@@ -240,24 +247,35 @@ public static class WorkflowFiles
         var files = new List<string>();
         var beyond = new List<Beyond>();
 
-        files.AddRange(OfDefinition(resolved).Select(named => named.File));
+        var root = under ?? resolved.Name;
 
-        foreach (var (path, step) in Steps(resolved))
+        if (PlaceOf(root, resolved.Name) is { } own)
         {
-            // A step of a workflow beyond the directory is none of the set: the use that placed it is said apart.
-            if (PlaceOf(resolved.Name, step.WorkflowOf) is not { } place)
+            files.AddRange(OfDefinition(resolved).Select(named => Joined(own, named.File)));
+        }
+
+        foreach (var placed in Steps(resolved))
+        {
+            var step = placed.Step;
+
+            var where = new Said(() => $"step '{placed.Path}'");
+
+            if (PlaceOf(root, step.WorkflowOf ?? resolved.Name) is { } place)
             {
+                files.AddRange(OfStep(step, where).SelectMany(named =>
+                    named.IsSchema ? [Joined(place, named.File), .. TakenIn(Joined(place, named.File), textOf)] : new[] { Joined(place, named.File) }));
+            }
+            else if (under is null)
+            {
+                // A step of a workflow beyond the directory is none of the set: the use that placed it is said apart.
                 continue;
             }
-
-            files.AddRange(OfStep(step, $"step '{path}'").SelectMany(named =>
-                named.IsSchema ? [Joined(place, named.File), .. TakenIn(Joined(place, named.File), textOf)] : new[] { Joined(place, named.File) }));
 
             // A use left as written - a remote one that a resolution of the repository's own files did not fetch -
             // names no file under the directory.
             if (step.UseSource is { } source)
             {
-                beyond.Add(new Beyond(path, source, Remote: !string.IsNullOrWhiteSpace(source) && WorkflowRemote.Source(source) is not null));
+                beyond.Add(new Beyond(placed, source, Remote: !string.IsNullOrWhiteSpace(source) && WorkflowRemote.Source(source) is not null));
             }
 
             if (step.Use is not { } use)
@@ -265,15 +283,15 @@ public static class WorkflowFiles
                 continue;
             }
 
-            if (PlaceOf(resolved.Name, use.Name) is not { } used)
+            if (PlaceOf(root, use.Name) is not { } used)
             {
-                beyond.Add(new Beyond(path, use.Source, WorkflowRemote.Is(use.Name)));
+                beyond.Add(new Beyond(placed, use.Source, WorkflowRemote.Is(use.Name)));
                 continue;
             }
 
             // The used workflow's own yml, under its place by the file name its source ends in.
             files.Add(Joined(used, use.Source[(use.Source.LastIndexOf('/') + 1)..]));
-            files.AddRange(OfUse(step, path).Select(named => Joined(used, named.File)));
+            files.AddRange(OfUse(step, where).Select(named => Joined(used, named.File)));
         }
 
         return new Placed([.. files.Distinct(StringComparer.Ordinal)], beyond);
@@ -323,7 +341,7 @@ public static class WorkflowFiles
     private static string Joined(string place, string file) => place.Length == 0 ? file : $"{place}/{file}";
 
     private static IReadOnlyList<Named> AgentAndPrompt(string agent, string prompt, string what)
-        => [new Named(AgentFile(agent), $"the agent {what} runs", IsSchema: false), new Named(prompt, $"{what}'s prompt", IsSchema: false)];
+        => [new Named(AgentFile(agent), Said.Of($"the agent {what} runs"), IsSchema: false), new Named(prompt, Said.Of($"{what}'s prompt"), IsSchema: false)];
 
     private static string AgentFile(string agent) => $"{HarnessLayout.WorkflowAgentsDirectoryName}/{agent}.md";
 }

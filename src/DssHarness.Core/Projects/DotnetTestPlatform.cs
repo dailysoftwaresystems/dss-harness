@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 
@@ -11,9 +12,6 @@ namespace DssHarness.Core.Projects;
 /// </summary>
 internal static class DotnetTestPlatform
 {
-    /// <summary>The .NET SDK's file of settings.</summary>
-    private const string GlobalJson = "global.json";
-
     /// <summary>The <c>test.runner</c> that puts <c>dotnet test</c> on Microsoft.Testing.Platform.</summary>
     private const string TestingPlatform = "Microsoft.Testing.Platform";
 
@@ -24,9 +22,9 @@ internal static class DotnetTestPlatform
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        var path = Path.Combine(directory, GlobalJson);
+        var path = Path.Combine(directory, UpwardLookups.GlobalJson);
 
-        if (!fileSystem.FileExists(path))
+        if (!fileSystem.IsFileOrUnlooked(path))
         {
             return false;
         }
@@ -57,17 +55,22 @@ internal static class DotnetTestPlatform
     /// <param name="fileSystem">What the file is read through.</param>
     /// <param name="directory">Where <c>dotnet test</c> starts.</param>
     public static bool IsTestingPlatformFrom(IFileSystem fileSystem, string directory)
+        => SettingsFrom(fileSystem, directory) is { } settings && IsTestingPlatformIn(fileSystem, Path.GetDirectoryName(settings)!);
+
+    /// <summary>
+    /// The <c>global.json</c> a <c>dotnet</c> that starts in <paramref name="directory"/> reads: the nearest at or above the
+    /// folder it finds itself in (<see cref="LinkPaths.StartedIn(IFileSystem, string)"/>, <see cref="UpwardLookups.FoldersFrom"/>),
+    /// the only one the SDK does; none where there is none. One that cannot be looked at is the one named, never taken for none
+    /// there (<see cref="LookedFiles.IsFileOrUnlooked"/>): its read raises what kept it.
+    /// </summary>
+    /// <param name="fileSystem">What is asked whether it is there, and where a link on the way leads.</param>
+    /// <param name="directory">Where <c>dotnet</c> starts.</param>
+    public static string? SettingsFrom(IFileSystem fileSystem, string directory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        for (var at = directory; at is not null; at = Path.GetDirectoryName(at))
-        {
-            if (fileSystem.FileExists(Path.Combine(at, GlobalJson)))
-            {
-                return IsTestingPlatformIn(fileSystem, at);
-            }
-        }
-
-        return false;
+        return UpwardLookups.FoldersFrom(LinkPaths.StartedIn(fileSystem, directory))
+            .Select(at => Path.Combine(at, UpwardLookups.GlobalJson))
+            .FirstOrDefault(fileSystem.IsFileOrUnlooked);
     }
 }

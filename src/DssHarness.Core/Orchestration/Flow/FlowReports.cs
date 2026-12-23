@@ -26,15 +26,24 @@ public static class FlowExit
 public sealed record FlowAnswered(string Question, string Answer, string? By, string? Through, string? Did);
 
 /// <summary>One handoff a safe pause left: the step that handed off, who wrote it, and its file.</summary>
-/// <param name="Instance">The step instance that handed off.</param>
+/// <param name="Instance">The step instance that handed off, by its id, as the run's records name it.</param>
 /// <param name="By">Who wrote it: <c>agent</c> or <c>engine</c>.</param>
-/// <param name="File">The handoff's file, in the step's own directory.</param>
-public sealed record FlowHandoffNamed(string Instance, string By, string File);
+/// <param name="File">The handoff's file, in the step's own directory; null where a link stands on the way to its agent's place.</param>
+/// <param name="Spelling">The step instance's whole spelling, as every document and line names it (<see cref="FlowInstanceTree.Spelt"/>).</param>
+/// <param name="Behind">The refusal of the link that stands on the way to its agent's place, nothing looked at through it (<see cref="OrchestratorLayout.InstanceNamed"/>); null where none does.</param>
+public sealed record FlowHandoffNamed(string Instance, string By, string? File, string Spelling, string? Behind = null);
 
 /// <summary>One record a run's command wrote or took, by what it is and where it lands.</summary>
 /// <param name="What">What it is, as the document's <c>records</c> member names it: <c>state</c>, <c>status</c>, <c>report</c>, <c>stop</c> and the rest.</param>
 /// <param name="Path">Where it is.</param>
-public sealed record FlowRecordPath(string What, string Path);
+public sealed record FlowRecordPath(string What, string Path)
+{
+    /// <summary>
+    /// The line that names it, as every command's text names a record - a session's end, a command's end over a run, an
+    /// analysis's records: the one spelling of it.
+    /// </summary>
+    public string Line => $"{What}: {Path}";
+}
 
 /// <summary>
 /// What one command of a run ended with, as the run's front end reads it and <c>--json</c> answers it - a session's
@@ -81,14 +90,40 @@ public sealed record FlowRunResult(
     /// <param name="list">The list's name, as <see cref="Named"/> keys it.</param>
     public static string WholeIn(string list) => $"--json named.{list}";
 
+    /// <summary>Each older issue that holds a step of the run as it stands (<see cref="FlowBlocker.Holding"/>); null where the command read none of the run's steps.</summary>
+    public IReadOnlyList<FlowBlocker>? Blocking { get; init; }
+
+    /// <summary>Each older issue the run is fixing at once because it is critical, that holds no step (<see cref="FlowBlocker.Critical"/>); null where the command read none of the run's steps.</summary>
+    public IReadOnlyList<FlowBlocker>? Critical { get; init; }
+
     /// <summary>A command of a run that reached no run's state: its code and its line, and nothing else.</summary>
     /// <param name="exitCode">The code it exits with.</param>
     /// <param name="summary">The line it ends on.</param>
     public static FlowRunResult Empty(int exitCode, string summary) => new(null, null, summary, [], [], [], [], [], null, exitCode, []);
 
     /// <summary>The lines that name each record, as the command's text names them.</summary>
-    public IEnumerable<string> RecordLines => Records.Select(record => $"{record.What}: {record.Path}");
+    public IEnumerable<string> RecordLines => Records.Select(record => record.Line);
 }
+
+/// <summary>A fix plan a question of a run was answered with, as every reader of the run names it.</summary>
+/// <param name="Question">The question, by its id.</param>
+/// <param name="Kind">The question's kind.</param>
+/// <param name="File">The plan's file, its whole path.</param>
+public sealed record FlowPlanNamed(string Question, string Kind, string File)
+{
+    /// <summary>It as a person reads it.</summary>
+    public string Said => $"fix plan made for question {Question} ({Kind}): {File}";
+
+    /// <summary>It as every document holds it.</summary>
+    public JsonObject ToJson() => new() { ["question"] = Question, ["kind"] = Kind, ["plan"] = File };
+}
+
+/// <summary>What the two ask commands answer from: the facts as a person reads them, and what of them a document types.</summary>
+/// <param name="Text">The facts as text.</param>
+/// <param name="Blocking">Each older issue that holds a step of the run (<see cref="FlowBlocker.Holding"/>); null where no run was read.</param>
+/// <param name="Critical">Each older issue the run is fixing at once because it is critical (<see cref="FlowBlocker.Critical"/>); null where no run was read.</param>
+/// <param name="Plans">Each fix plan of the run (<see cref="FlowReports.PlansOf"/>); null where no run was read.</param>
+public sealed record FlowAskedFacts(string Text, IReadOnlyList<FlowBlocker>? Blocking = null, IReadOnlyList<FlowBlocker>? Critical = null, IReadOnlyList<FlowPlanNamed>? Plans = null);
 
 /// <summary>A session's own end, where the command that began it ends otherwise (<see cref="FlowRunResult.Session"/>): its line and its code.</summary>
 /// <param name="Summary">The session's end in words, as it would have been the command's line.</param>
@@ -115,7 +150,11 @@ public static class FlowReports
     /// <summary>The member of a command's document that names every record it wrote or took, by what it is (<see cref="FlowRecordPath.What"/>).</summary>
     public const string RecordsMember = "records";
 
-    /// <summary>Writes the report of a session, markdown and one JSON document beside it.</summary>
+    /// <summary>
+    /// Writes the report of a session, markdown and one JSON document beside it: the markdown first and the JSON last, so
+    /// the machine record is never newer than its markdown - where the markdown cannot be written neither is new, and where
+    /// the JSON cannot be written after it the markdown says this session's end while the JSON says the one before.
+    /// </summary>
     /// <param name="fileSystem">Writes the two files, atomically.</param>
     /// <param name="source">The run's records as the session left them, and the thresholds every report of the run is computed by - read by the one place that reads them for every report of a run.</param>
     /// <param name="summary">The session in words.</param>
@@ -135,7 +174,7 @@ public static class FlowReports
         var (layout, flow, questions, updates) = (source.Layout, source.Flow, source.Questions, source.Updates);
         var report = FlowRunReport.Of(source);
         var left = LeftForAPerson(layout, flow, questions, source.EngineOrNone, updates);
-        var handoffs = HandoffsOf(layout, flow);
+        var handoffs = HandoffsOf(fileSystem, layout, flow);
 
         report["session"] = new JsonObject
         {
@@ -145,8 +184,9 @@ public static class FlowReports
             ["handoffs"] = new JsonArray([.. handoffs.Select(HandoffOf)]),
         };
 
-        JsonStateFile.Write(fileSystem, layout.ReportJsonFile, report);
-        fileSystem.WriteAllTextAtomic(layout.ReportFile, MarkdownOf(report, flow, questions, handoffs, summary, exitCode, left, updates) + "\n");
+        // The markdown first, the machine record last: the machine record never newer than its markdown.
+        fileSystem.WriteAllTextAtomic(layout.ReportFile, MarkdownOf(report, layout, flow, questions, handoffs, summary, exitCode, left, updates) + "\n", CancellationToken.None);
+        JsonStateFile.Write(fileSystem, layout.ReportJsonFile, report, CancellationToken.None);
 
         return left;
     }
@@ -187,7 +227,9 @@ public static class FlowReports
                     : null,
                 ["run"] = result.Run,
                 ["status"] = result.Status,
-                ["questions"] = new JsonArray([.. result.Questions.Select(QuestionOf)]),
+                ["blocking"] = result.Blocking is { } blocking ? new JsonArray([.. blocking.Select(blocker => blocker.ToJson())]) : null,
+                ["critical"] = result.Critical is { } critical ? new JsonArray([.. critical.Select(issue => issue.ToJson())]) : null,
+                ["questions"] = new JsonArray([.. result.Questions.Select(question => QuestionOf(question, question.Plan is { } plan ? result.Records.FirstOrDefault(record => record.What == plan)?.Path : null))]),
                 ["answered"] = new JsonArray([.. result.Answered.Select(answered => new JsonObject
                 {
                     ["question"] = answered.Question,
@@ -232,37 +274,39 @@ public static class FlowReports
     /// <summary>
     /// The <c>--json</c> document of the two ask commands - <c>ask-orchestrator-status</c> and <c>ask-orchestrator</c> -
     /// with the facts and the answer apart, so a caller that wants no model's words reads the facts alone: the facts as
-    /// text, the answer where a model worded them and why not where none did, what the answer cost, and where the call's
-    /// own record is.
+    /// text, with each issue that blocks the work, each critical one being fixed and each fix plan typed beside them, the answer where a model worded them and why not where none did, what the answer cost - only where a run of
+    /// its reporter was made, as the analysis's document says its cost (<see cref="FlowAskedCost.Ran"/>) - and where the
+    /// call's own record is.
     /// </summary>
-    /// <param name="facts">The engine's facts, as text.</param>
+    /// <param name="facts">The engine's facts.</param>
     /// <param name="answer">The reporter's answer; null where none worded them.</param>
     /// <param name="whyNot">Why no model worded them; null where one did.</param>
-    /// <param name="model">The model that served the reporter, where one did.</param>
-    /// <param name="dollars">What the answer cost, as far as it was counted, with why the rest is not known where a turn's cost could not be; null where nothing is known.</param>
-    /// <param name="tokens">The tokens its clients reported; null where nothing is known.</param>
+    /// <param name="cost">What the reporter's run cost, as its one reader says it; null where no reporter was asked.</param>
     /// <param name="record">Where the call's own record is, under the run's <c>asks/</c>.</param>
-    public static JsonObject AskDocument(string facts, string? answer, string? whyNot, string? model, FlowDollars? dollars, long? tokens, string record)
+    public static JsonObject AskDocument(FlowAskedFacts facts, string? answer, string? whyNot, FlowAskedCost? cost, string record)
     {
         ArgumentNullException.ThrowIfNull(facts);
         ArgumentNullException.ThrowIfNull(record);
 
         return new JsonObject
         {
-            ["facts"] = facts,
+            ["facts"] = facts.Text,
+            ["blocking"] = facts.Blocking is { } blocking ? new JsonArray([.. blocking.Select(blocker => blocker.ToJson())]) : null,
+            ["critical"] = facts.Critical is { } critical ? new JsonArray([.. critical.Select(issue => issue.ToJson())]) : null,
+            ["plans"] = facts.Plans is { } plans ? new JsonArray([.. plans.Select(plan => plan.ToJson())]) : null,
             ["worded"] = answer is not null,
             ["answer"] = answer,
             ["whyNot"] = whyNot,
-            ["cost"] = model is null && dollars is null && tokens is null
+            ["cost"] = cost is not { Ran: true } made
                 ? null
                 : WithUncounted(
                     new JsonObject
                     {
-                        ["model"] = model,
-                        ["usd"] = dollars?.Counted,
-                        ["tokens"] = tokens,
+                        ["model"] = made.Model,
+                        ["usd"] = made.Usd,
+                        ["tokens"] = made.Tokens,
                     },
-                    dollars?.Uncounted),
+                    made.Uncounted),
             ["record"] = record,
         };
     }
@@ -290,7 +334,7 @@ public static class FlowReports
     /// <param name="exitCode">The code the command exits with.</param>
     /// <param name="summary">The line it ends on.</param>
     public static string AskStopped(int exitCode, string summary)
-        => ReportJson.Stopped(exitCode, summary, AskDocument(string.Empty, null, null, null, null, null, string.Empty));
+        => ReportJson.Stopped(exitCode, summary, AskDocument(new FlowAskedFacts(string.Empty), null, null, null, string.Empty));
 
     /// <summary>
     /// The report document a stopped-early read holds: the same members, holding nothing but the code it exits with
@@ -315,12 +359,14 @@ public static class FlowReports
     /// where it is kept - the report it read named by its hash, what the analyst's run spent (the person's, never the
     /// run's) and the analysis's own directory.
     /// </summary>
+    /// <param name="exitCode">The code the command exits with.</param>
+    /// <param name="summary">The line the command ends on.</param>
     /// <param name="analysis">The analysis.</param>
     /// <param name="reportHash">The hash of the report it read.</param>
     /// <param name="analysed">What the analyst's run answered and spent.</param>
-    /// <param name="directory">Where the analysis is kept, under the run's <c>analysis/</c>.</param>
-    public static string AnalysisDocument(FlowAnalysis analysis, string reportHash, FlowAnalysed analysed, string directory)
-        => ReportJson.Stopped(0, "the run's report was analysed", AnalysisObject(analysis, reportHash, analysed, directory));
+    /// <param name="directory">Where the analysis is kept, under the run's <c>analysis/</c>; empty where it could not be.</param>
+    public static string AnalysisDocument(int exitCode, string summary, FlowAnalysis analysis, string reportHash, FlowAnalysed analysed, string directory)
+        => ReportJson.Stopped(exitCode, summary, AnalysisObject(analysis, reportHash, analysed, directory));
 
     /// <summary>
     /// The <c>--json</c> document of an <c>analyze-orchestrator-report</c> that gave no analysis: its code and its line,
@@ -335,23 +381,26 @@ public static class FlowReports
     public static string AnalysisRefused(int exitCode, string summary, string reportHash, FlowAnalysed analysed, string directory)
         => ReportJson.Stopped(exitCode, summary, AnalysisObject(null, reportHash, analysed, directory));
 
-    /// <summary>The analysis document's own members, held apart from the stopped wrapper.</summary>
-    private static JsonObject AnalysisObject(FlowAnalysis? analysis, string reportHash, FlowAnalysed analysed, string directory)
+    /// <summary>
+    /// The analysis document's own members, held apart from the stopped wrapper: no cost where no analyst was asked
+    /// (<paramref name="analysed"/> null, a command stopped before it) or its run reported none.
+    /// </summary>
+    private static JsonObject AnalysisObject(FlowAnalysis? analysis, string reportHash, FlowAnalysed? analysed, string directory)
     {
         return new JsonObject
         {
             ["analysis"] = analysis?.Document(),
             ["reportHash"] = reportHash,
-            ["cost"] = analysed.Model is null && analysed.Usd is null && analysed.Tokens is null
+            ["cost"] = analysed?.Cost is not { Ran: true } cost
                 ? null
                 : WithUncounted(
                     new JsonObject
                     {
-                        ["model"] = analysed.Model,
-                        ["usd"] = analysed.Usd,
-                        ["tokens"] = analysed.Tokens,
+                        ["model"] = cost.Model,
+                        ["usd"] = cost.Usd,
+                        ["tokens"] = cost.Tokens,
                     },
-                    analysed.Uncounted),
+                    cost.Uncounted),
             ["record"] = directory,
         };
     }
@@ -363,24 +412,31 @@ public static class FlowReports
     /// <param name="exitCode">The code the command exits with.</param>
     /// <param name="summary">The line the command ends on.</param>
     public static string AnalysisStopped(int exitCode, string summary)
-        => ReportJson.Stopped(exitCode, summary, AnalysisObject(null, string.Empty, new FlowAnalysed(null), string.Empty));
+        => ReportJson.Stopped(exitCode, summary, AnalysisObject(null, string.Empty, analysed: null, string.Empty));
 
     /// <summary>Every handoff a run's steps hold, each by its step, who wrote it and its file in the step's own directory.</summary>
+    /// <param name="fileSystem">Tells which directory is each step's.</param>
     /// <param name="layout">The run's layout.</param>
-    /// <param name="flow">The run's state in one file.</param>
-    public static IReadOnlyList<FlowHandoffNamed> HandoffsOf(OrchestratorLayout layout, FlowFile flow)
+    /// <param name="flow">The run's state whole.</param>
+    public static IReadOnlyList<FlowHandoffNamed> HandoffsOf(IFileSystem fileSystem, OrchestratorLayout layout, FlowFile flow)
     {
+        ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(flow);
+
+        var ids = FlowInstanceTree.Of(flow);
 
         return
         [
             .. flow.Steps
                 .Where(step => step.Handoff is not null)
-                .Select(step => new FlowHandoffNamed(
-                    step.Instance,
-                    step.Handoff!.By,
-                    layout.InstanceHandoffFile(step.Instance, step.Agent))),
+                .Select(step => (Step: step, Named: layout.InstanceNamed(fileSystem, step.Instance, step.Agent)))
+                .Select(named => new FlowHandoffNamed(
+                    named.Step.Instance,
+                    named.Step.Handoff!.By,
+                    named.Named.Directory is { } directory ? Path.Combine(directory, OrchestratorLayout.HandoffFileName) : null,
+                    ids.Spelt(named.Step.Instance),
+                    named.Named.Behind)),
         ];
     }
 
@@ -395,7 +451,7 @@ public static class FlowReports
     /// refused, so what became of a change a person asked for is never lost; and what each of the run's loops left.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
-    /// <param name="flow">The run's state in one file.</param>
+    /// <param name="flow">The run's state whole.</param>
     /// <param name="questions">The run's questions and answers.</param>
     /// <param name="engine">What the run's engine is doing: none for the report a session's end writes, for that session is leaving the run.</param>
     /// <param name="updates">The run's plan updates.</param>
@@ -406,6 +462,8 @@ public static class FlowReports
         ArgumentNullException.ThrowIfNull(engine);
 
         var left = new List<string>();
+        var ids = FlowInstanceTree.Of(flow, updates);
+        left.AddRange(FlowBlocker.Holding(flow, ids).Concat(FlowBlocker.Critical(flow)).Select(issue => issue.Whole()));
 
         foreach (var url in flow.Steps
             .Where(step => step.Type == "pull-request")
@@ -432,23 +490,33 @@ public static class FlowReports
         foreach (var question in questions?.Open ?? [])
         {
             left.Add(
-                $"question {question.Id} ({question.Kind}) is open: {question.ProblemShown?.Happened ?? question.Kind}; {RecommendationOf(question)} - "
+                $"question {question.Id} ({question.Kind}) is open: {string.Concat(question.IdeasSaid.Take(1).Select(said => $"{said}; {(question.AskedAgain ? "asked again: " : string.Empty)}"))}{question.ProblemShown?.Happened ?? question.Kind}; {(question.Recommendation ?? FlowRecommendation.NotSought).Said()} - "
                 + FlowAnswerRules.NextStepSaid(FlowAnswerRules.NextStepOf(question, engine), layout.Name, question.Id));
+        }
+
+        foreach (var (question, chosen) in (questions?.Questions ?? []).SelectMany(question => question.Answers.Where(answer => answer is { Leaves: not null, ReplacedAt: null }).Select(answer => (question, answer))))
+        {
+            left.Add($"a workaround was chosen for question {question.Id} ({question.Kind}), and leaves unsolved: {chosen.Leaves}");
+        }
+
+        foreach (var planned in (questions?.Questions ?? []).Where(question => question.Plan is not null))
+        {
+            left.Add($"the fix plan question {planned.Id} was answered with is made, no code changed for it: {PlanOf(planned, layout)}");
         }
 
         foreach (var update in updates?.Updates.Where(update => update.State is FlowUpdateStates.Refused or FlowUpdateStates.Queued or FlowUpdateStates.UnderWay) ?? [])
         {
             left.Add(update.State switch
             {
-                FlowUpdateStates.Queued => $"plan update {update.Id} ({(update.Cause == FlowUpdateCauses.ChangedAnswer ? "a changed answer" : "an amendment")}) is recorded and waits for the run to be gone on with",
-                FlowUpdateStates.UnderWay => $"plan update {update.Id} ({(update.Cause == FlowUpdateCauses.ChangedAnswer ? "a changed answer" : "an amendment")}) is under way: the run is held while '{update.Step ?? "its planning step"}' plans it",
-                _ => $"plan update {update.Id} ({(update.Cause == FlowUpdateCauses.ChangedAnswer ? "a changed answer" : "an amendment")}) was refused: {update.Why}",
+                FlowUpdateStates.Queued => $"plan update {update.Id} ({RaisedSaidOf(ids, update)}) is recorded and waits for the run to be gone on with",
+                FlowUpdateStates.UnderWay => $"plan update {update.Id} ({RaisedSaidOf(ids, update)}) is under way: {update.HoldSaid(ids)}",
+                _ => $"plan update {update.Id} ({RaisedSaidOf(ids, update)}) was refused: {update.Why}",
             });
         }
 
         foreach (var step in flow.Steps.Where(step => step.Leftover is not null))
         {
-            left.Add($"loop {step.Instance} left: {FlowValue.Of(step.Leftover!.DeepClone()).AsTemplateText()}");
+            left.Add($"loop {ids.Spelt(step.Instance)} left: {FlowValue.Of(step.Leftover!.DeepClone()).AsTemplateText()}");
         }
 
         return left;
@@ -459,15 +527,6 @@ public static class FlowReports
         => list is JsonArray texts
             ? texts.OfType<JsonValue>().Where(text => text.GetValueKind() == JsonValueKind.String).Select(text => text.GetValue<string>())
             : [];
-
-    /// <summary>A question's recommendation in words: the answer recommended and why, or that none was sought and why.</summary>
-    private static string RecommendationOf(FlowQuestionEntry question)
-        => question.Recommendation switch
-        {
-            { State: "given", Answer: { } answer } given => $"recommended: '{answer}'{(given.Why is { } why ? $", {why}" : string.Empty)}",
-            { Why: { } why } => why,
-            _ => "no recommendation was sought",
-        };
 
     /// <summary>A value of a record as text; "none" where it is none - a report line never shows a null. A number is its own text.</summary>
     private static string TextOf(JsonNode? node)
@@ -489,139 +548,268 @@ public static class FlowReports
         },
         spent.Uncounted);
 
-    /// <summary>One handoff, as the documents hold it.</summary>
-    private static JsonObject HandoffOf(FlowHandoffNamed handoff) => new()
+    /// <summary>One handoff, as the documents hold it: where its step is behind a link, that link's refusal too.</summary>
+    private static JsonObject HandoffOf(FlowHandoffNamed handoff)
     {
-        ["instance"] = handoff.Instance,
-        ["by"] = handoff.By,
-        ["file"] = handoff.File,
-    };
+        var node = new JsonObject
+        {
+            ["instance"] = handoff.Spelling,
+            ["by"] = handoff.By,
+            ["file"] = handoff.File,
+        };
 
-    /// <summary>One plan update as the report's JSON document holds it: what raised it, word for word, and where it stands.</summary>
-    internal static JsonObject UpdateOf(FlowUpdateEntry update) => new()
+        if (handoff.Behind is { } behind)
+        {
+            node["behind"] = behind;
+        }
+
+        return node;
+    }
+
+    /// <summary>
+    /// One plan update as the report's JSON document holds it: what raised it, word for word, and where it stands - every
+    /// instance it names by its spelling (<paramref name="ids"/>), as every answer of the run names one; what a told
+    /// piece's <c>for</c> names, as the planning step gave it.
+    /// </summary>
+    /// <param name="update">The update's entry.</param>
+    /// <param name="ids">The run's instances, which spell what the update names (<see cref="FlowInstanceTree.Of"/>).</param>
+    internal static JsonObject UpdateOf(FlowUpdateEntry update, FlowInstanceTree ids)
     {
-        ["id"] = update.Id,
-        ["cause"] = update.Cause,
-        ["state"] = update.State,
-        ["takenAt"] = FlowTimeConverter.Written(update.TakenAt),
-        ["amendment"] = update.Amendment,
-        ["through"] = update.Through,
-        ["question"] = update.Question,
-        ["fromAnswer"] = update.FromAnswer,
-        ["toAnswer"] = update.ToAnswer,
-        ["text"] = update.Text,
-        ["check"] = update.Check,
-        ["problems"] = update.Problems is { Count: > 0 } found ? new JsonArray([.. found.Select(problem => (JsonNode?)problem)]) : null,
-        ["step"] = update.Step,
-        ["then"] = update.Then,
-        ["why"] = update.Why,
-        ["pieces"] = update.ThePieces.Count == 0 ? null : new JsonArray([.. update.ThePieces.Select(PieceOf)]),
-        ["told"] = update.Told is { Count: > 0 } told ? new JsonArray([.. told.Select(one => new JsonObject
-        {
-            ["who"] = one.Who,
-            ["what"] = one.What,
-            ["how"] = one.How,
-        })]) : null,
-        ["notConcerned"] = update.NotConcerned is { Count: > 0 } concerned ? new JsonArray([.. concerned.Select(one => (JsonNode?)one)]) : null,
-        ["notDelivered"] = update.NotDelivered is { Count: > 0 } not ? new JsonArray([.. not.Select(one => new JsonObject
-        {
-            ["for"] = one.For,
-            ["why"] = one.Why,
-        })]) : null,
-        ["addedIteration"] = update.AddedIteration,
-        ["askedAtBound"] = update.AskedAtBound,
-        ["addedWithdrawnBy"] = update.AddedWithdrawnBy,
-        ["checkedAgain"] = update.CheckedAgain,
-    };
+        string? Spelt(string? id) => id is null ? null : ids.Spelt(id);
 
-    /// <summary>One piece of a plan update as the report's JSON document holds it: its kind, its work item, and where it stands.</summary>
-    private static JsonObject PieceOf(FlowUpdatePiece piece) => new()
+        return new()
+        {
+            ["id"] = update.Id,
+            ["cause"] = update.Cause,
+            ["state"] = update.State,
+            ["takenAt"] = FlowTimeConverter.Written(update.TakenAt),
+            ["amendment"] = update.Amendment,
+            ["through"] = update.Through,
+            ["question"] = update.Question,
+            ["fromAnswer"] = update.FromAnswer,
+            ["toAnswer"] = update.ToAnswer,
+            ["text"] = update.Text,
+            ["idea"] = update.Idea,
+            ["because"] = update.Because,
+            ["check"] = Spelt(update.Check),
+            ["problems"] = update.Problems is { Count: > 0 } found ? new JsonArray([.. found.Select(problem => (JsonNode?)problem)]) : null,
+            ["step"] = Spelt(update.Step),
+            ["then"] = update.Then,
+            ["why"] = update.Why,
+            ["pieces"] = update.ThePieces.Count == 0 ? null : new JsonArray([.. update.ThePieces.Select(piece => PieceOf(piece, ids))]),
+            ["told"] = update.Told is { Count: > 0 } told ? new JsonArray([.. told.Select(one => new JsonObject
+            {
+                ["who"] = ids.Spelt(one.Who),
+                ["what"] = one.What,
+                ["how"] = one.How,
+            })]) : null,
+            ["notConcerned"] = update.NotConcerned is { Count: > 0 } concerned ? new JsonArray([.. concerned.Select(one => (JsonNode?)ids.Spelt(one))]) : null,
+            ["notDelivered"] = update.NotDelivered is { Count: > 0 } not ? new JsonArray([.. not.Select(one => new JsonObject
+            {
+                ["for"] = one.For,
+                ["why"] = one.Why,
+            })]) : null,
+            ["addedIteration"] = Spelt(update.AddedIteration),
+            ["askedAtBound"] = Spelt(update.AskedAtBound),
+            ["addedWithdrawnBy"] = update.AddedWithdrawnBy,
+            ["disagreement"] = update.Disagreement is { } held ? new JsonObject
+            {
+                ["item"] = held.Item,
+                ["instance"] = held.Instance,
+                ["question"] = held.Question,
+                ["idea"] = held.Idea,
+                ["against"] = held.Against,
+                ["verdict"] = held.Verdict,
+                ["why"] = held.Why,
+                ["shown"] = held.Shown is { Count: > 0 } shown ? new JsonArray([.. shown.Select(place => (JsonNode?)place)]) : null,
+                ["keepDays"] = held.KeepDays,
+                ["mineDays"] = held.MineDays,
+            } : null,
+            ["checkedAgain"] = Spelt(update.CheckedAgain),
+        };
+    }
+
+    /// <summary>One piece of a plan update as the report's JSON document holds it: its kind, its work item, and where it stands, each instance by its spelling.</summary>
+    private static JsonObject PieceOf(FlowUpdatePiece piece, FlowInstanceTree ids) => new()
     {
         ["kind"] = piece.Kind,
         ["item"] = piece.ItemName(),
         ["for"] = piece.For,
-        ["placed"] = piece.Placed,
+        ["placed"] = piece.Placed is { } placed ? ids.Spelt(placed) : null,
         ["owedTo"] = piece.OwedTo,
-        ["carriedBy"] = piece.CarriedBy,
-        ["again"] = piece.Again,
+        ["carriedBy"] = piece.CarriedBy is { } carried ? ids.Spelt(carried) : null,
+        ["again"] = piece.Again is { } again ? ids.Spelt(again) : null,
         ["ended"] = piece.Ended,
         ["withdrawal"] = piece.Withdrawal,
+    };
+
+    /// <summary>
+    /// What raised a plan update, as the report - its updates, and what it leaves a person - and <c>list-orchestrator</c> say
+    /// it: the answer a person changed, with what it was and is; the check that opens a round, by its spelling; or a
+    /// person's amendment of the request.
+    /// </summary>
+    /// <param name="ids">The run's instances, which hold the check an update names (<see cref="FlowInstanceTree.Of"/>).</param>
+    /// <param name="update">The update.</param>
+    internal static string RaisedSaidOf(FlowInstanceTree ids, FlowUpdateEntry update) => update.Cause switch
+    {
+        FlowUpdateCauses.ChangedAnswer => $"changed answer of {update.Question}, '{update.FromAnswer}' to '{update.ToAnswer}'",
+        FlowUpdateCauses.PlanCheck => $"plan check of {(update.Check is { } check ? ids.Spelt(check) : null)}",
+        _ => "amendment",
     };
 
     /// <summary>
     /// That an iteration or a round an update added was taken back before it opened, as the report and
     /// <c>list-orchestrator</c> say it: a later update's withdrawal left the update owing nothing, so it is never made.
     /// </summary>
+    /// <param name="ids">The run's instances, which hold what the update added (<see cref="FlowInstanceTree.Of"/>).</param>
     /// <param name="iteration">The iteration's id, as the update's entry holds it.</param>
     /// <param name="update">The update that added it.</param>
     /// <param name="by">The update that took it back.</param>
-    internal static string TakenBackSaidOf(string iteration, string update, string by)
-        => $"{IterationSaidOf(iteration)} was added for update {update}, and taken back by update {by} before it opened: nothing was owed it any more";
+    internal static string TakenBackSaidOf(FlowInstanceTree ids, string iteration, string update, string by)
+        => $"{IterationSaidOf(ids, iteration)} was added for update {update}, and taken back by update {by} before it opened: nothing was owed it any more";
 
     /// <summary>
-    /// That a check that opens a round was drawn again for an update, as the report and <c>list-orchestrator</c> say it:
-    /// the work updates owe its round, which it had joined, changed before the round opened.
+    /// That a check that opens a round was drawn again for an update, as the report and <c>list-orchestrator</c> say it,
+    /// the check named by its spelling: the work updates owe its round, which it had joined, changed before the round
+    /// opened.
     /// </summary>
+    /// <param name="ids">The run's instances, which spell the check.</param>
     /// <param name="check">The visit of the check, as the update's entry names it.</param>
     /// <param name="update">The update that changed the work it joined.</param>
-    internal static string CheckedAgainSaidOf(string check, string update)
-        => $"'{check}' is drawn again for update {update}: the work updates owe its round, which it had joined, changed before the round opened";
+    internal static string CheckedAgainSaidOf(FlowInstanceTree ids, string check, string update)
+        => $"'{ids.Spelt(check)}' is drawn again for update {update}: the work updates owe its round, which it had joined, changed before the round opened";
+
+    /// <summary>What a run says where a stay kept the list <paramref name="check"/> made, its round taking what updates owe it now on that list.</summary>
+    /// <param name="ids">The run's instances.</param>
+    /// <param name="check">The check's visit, by its id.</param>
+    internal static string KeptItsListSaidOf(FlowInstanceTree ids, string check)
+        => $"'{ids.Spelt(check)}' is not drawn again: a stay kept the list it made, and its round takes the work updates owe it now on that list";
 
     /// <summary>
-    /// That a loop's bound was asked for the work an update owes it, as the report and <c>list-orchestrator</c> say it:
-    /// the run had been given every iteration <c>amend.maxAddedIterations</c> allows, and the answer to the bound's
-    /// question decides whether the loop runs on to carry the work.
+    /// That a loop's bound was asked for the work an update owes it, as the report and <c>list-orchestrator</c> say it,
+    /// the loop named by its spelling: the run had been given every iteration <c>amend.maxAddedIterations</c> allows, and
+    /// the answer to the bound's question decides whether the loop runs on to carry the work.
     /// </summary>
+    /// <param name="ids">The run's instances, which spell the loop.</param>
     /// <param name="loop">The loop's instance, as the update's entry names it.</param>
     /// <param name="update">The update's id.</param>
-    internal static string AskedAtBoundSaidOf(string loop, string update)
-        => $"'{loop}' asked at its bound for the work update {update} owes it: the run had been given every iteration amend.maxAddedIterations allows";
+    internal static string AskedAtBoundSaidOf(FlowInstanceTree ids, string loop, string update)
+        => $"'{ids.Spelt(loop)}' asked at its bound for the work update {update} owes it: the run had been given every iteration amend.maxAddedIterations allows";
 
     /// <summary>
-    /// An iteration or a round an update added, as the report says it - <c>round 3 of 'rounds'</c> - read of its own id:
-    /// an iteration of a loop names the loop and the iteration (<c>rounds#3</c>), and a round added to a work-item group
-    /// with no loop around it is the group's visit that runs it (<c>build.items+2</c>, round 2 of <c>build.items</c>).
+    /// An iteration or a round an update added, as the report says it - <c>round 3 of 'rounds'</c> - as the run's
+    /// instances hold it (<see cref="FlowInstanceTree"/>): an iteration of a loop names the loop's visit by its spelling and
+    /// the iteration (<c>rounds#3</c>), a round added to a work-item group with no loop around it is the group's visit that
+    /// runs it (<c>build.items+2</c>, round 2 of <c>build.items</c>), and anything else is named by its spelling.
     /// </summary>
+    /// <param name="ids">The run's instances, which hold what the update added (<see cref="FlowInstanceTree.Of"/>).</param>
     /// <param name="iteration">The iteration's id, as the update's entry holds it.</param>
-    internal static string IterationSaidOf(string iteration)
+    internal static string IterationSaidOf(FlowInstanceTree ids, string iteration)
     {
-        var segment = iteration.LastIndexOf('.') + 1;
-        var at = iteration.LastIndexOf('#');
-        var visit = iteration.LastIndexOf('+');
+        ArgumentNullException.ThrowIfNull(ids);
 
-        return at >= segment && at > 0 && int.TryParse(iteration[(at + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var round)
-            ? $"round {round.ToString(CultureInfo.InvariantCulture)} of '{iteration[..at]}'"
-            : at < segment && visit >= segment && visit > 0 && int.TryParse(iteration[(visit + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var run)
-                ? $"round {run.ToString(CultureInfo.InvariantCulture)} of '{iteration[..visit]}'"
-                : $"'{iteration}'";
+        if (ids.IterationOf(iteration) is { } round)
+        {
+            return $"round {round.ToString(CultureInfo.InvariantCulture)} of '{ids.Spelt(ids.LoopOf(iteration)!)}'";
+        }
+
+        var (scope, name, visit) = ids.MemberOf(iteration);
+
+        return ids.LoopOf(iteration) is null && visit > 1
+            ? $"round {visit.ToString(CultureInfo.InvariantCulture)} of '{(scope.Length == 0 ? name : $"{ids.Spelt(scope)}.{name}")}'"
+            : $"'{ids.Spelt(iteration)}'";
     }
 
+    /// <summary>The path of the fix plan <paramref name="question"/> was answered with, whole; null where none was made. The one place a reader of a run's questions says it by.</summary>
+    /// <param name="question">The question.</param>
+    /// <param name="layout">The run's layout.</param>
+    public static string? PlanOf(FlowQuestionEntry question, OrchestratorLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        ArgumentNullException.ThrowIfNull(layout);
+        return question.Plan is { } plan ? layout.FixPlanFile(plan) : null;
+    }
+
+    /// <summary>Each fix plan the run's questions were answered with, in the order the questions were raised; none where none was made.</summary>
+    /// <param name="questions">The run's questions; null where it holds none.</param>
+    /// <param name="layout">The run's layout.</param>
+    public static IReadOnlyList<FlowPlanNamed> PlansOf(FlowQuestionsFile? questions, OrchestratorLayout layout)
+        => [.. (questions?.Questions ?? []).Select(question => PlanOf(question, layout) is { } file ? new FlowPlanNamed(question.Id, question.Kind, file) : null).OfType<FlowPlanNamed>()];
+
     /// <summary>One question as the documents hold it: its problem, its options, its recommendation and every answer it was given.</summary>
-    private static JsonObject QuestionOf(FlowQuestionEntry question) => new()
+    /// <param name="question">The question.</param>
+    /// <param name="plan">The path of the plan it was answered with; null for none.</param>
+    private static JsonObject QuestionOf(FlowQuestionEntry question, string? plan) => new()
     {
         ["id"] = question.Id,
         ["state"] = question.State,
         ["kind"] = question.Kind,
+        ["type"] = question.Type ?? FlowQuestions.How,
         ["problem"] = question.ProblemShown?.Happened,
+        ["questions"] = new JsonArray([.. (question.Questions ?? []).Select(asked => new JsonObject
+        {
+            ["question"] = asked.Question,
+            ["problem"] = asked.Problem,
+            ["type"] = asked.Type ?? FlowQuestions.How,
+            ["options"] = new JsonArray([.. (asked.Options ?? []).Select(option => (JsonNode?)option)]),
+            ["recommended"] = asked.Recommended,
+            ["why"] = asked.Why,
+            ["days"] = asked.Estimated,
+            ["workaround"] = asked.Workaround is { } quick ? new JsonObject { ["does"] = quick.Does, ["days"] = quick.Days, ["leaves"] = quick.Leaves } : null,
+        })]),
         ["options"] = new JsonArray([.. question.Options.Select(option => new JsonObject
         {
             ["answer"] = option.Answer,
             ["does"] = option.Does,
             ["text"] = option.Text,
+            ["textOptional"] = option.TextOptional,
+            ["days"] = option.Days,
+            ["workaround"] = option.Leaves is not null,
+            ["leaves"] = option.Leaves,
         })]),
+        ["plan"] = plan,
+        ["blocks"] = question.Blocks?.ToJson(),
         ["recommendation"] = question.Recommendation is { } recommendation
             ? new JsonObject
             {
                 ["state"] = recommendation.State,
                 ["answer"] = recommendation.Answer,
+                ["text"] = recommendation.Text,
                 ["why"] = recommendation.Why,
+                ["days"] = recommendation.Days,
                 ["by"] = recommendation.By,
             }
             : null,
+        ["ideas"] = new JsonArray([.. (question.Ideas ?? []).Select(idea => new JsonObject
+        {
+            ["words"] = idea.Words,
+            ["changes"] = idea.Changes,
+            ["at"] = FlowTimeConverter.Written(idea.At),
+            ["state"] = idea.State,
+            ["why"] = idea.Why,
+            ["shown"] = idea.Shown is { } shown ? new JsonArray([.. shown.Select(place => (JsonNode?)place)]) : null,
+            ["answer"] = idea.Answer,
+            ["text"] = idea.Text,
+            ["through"] = idea.Through,
+            ["advice"] = idea.Advice,
+        })]),
+        ["askings"] = new JsonArray([.. (question.Askings ?? []).Select(asking => WithUncounted(
+            new JsonObject
+            {
+                ["advice"] = asking.Advice,
+                ["idea"] = asking.Idea,
+                ["usd"] = asking.Usd,
+                ["tokens"] = asking.Tokens,
+            },
+            asking.Uncounted))]),
         ["answers"] = new JsonArray([.. question.Answers.Select(answer => new JsonObject
         {
-            ["answer"] = answer.Answer,
+            ["answer"] = answer.Shown,
+            ["carriedOutAs"] = answer.Answer,
             ["text"] = answer.Text,
+            ["idea"] = answer.Idea,
+            ["because"] = answer.Because,
+            ["leaves"] = answer.Leaves,
             ["by"] = answer.By?.Who,
             ["through"] = answer.By?.Through,
             ["where"] = answer.By?.Where,
@@ -631,7 +819,7 @@ public static class FlowReports
     };
 
     /// <summary>The report as a person reads it: the run's report - the sections every form holds - with the session's own words at its head, and its questions, its plan updates, its handoffs and what is left for a person said in full.</summary>
-    private static string MarkdownOf(JsonNode report, FlowFile flow, FlowQuestionsFile? questions, IReadOnlyList<FlowHandoffNamed> handoffs, string summary, int exitCode, IReadOnlyList<string> left, FlowUpdatesFile? updates = null)
+    private static string MarkdownOf(JsonNode report, OrchestratorLayout layout, FlowFile flow, FlowQuestionsFile? questions, IReadOnlyList<FlowHandoffNamed> handoffs, string summary, int exitCode, IReadOnlyList<string> left, FlowUpdatesFile? updates = null)
     {
         var text = new List<string>
         {
@@ -645,7 +833,7 @@ public static class FlowReports
         {
             text.Add(string.Empty);
             text.Add("## Handoffs");
-            text.AddRange(handoffs.Select(handoff => $"- {handoff.Instance}, written by the {handoff.By}: {handoff.File}"));
+            text.AddRange(handoffs.Select(handoff => $"- {handoff.Spelling}, written by the {handoff.By}: {handoff.File ?? $"not looked at: {handoff.Behind}"}"));
         }
 
         if (questions?.Questions.Count > 0)
@@ -656,14 +844,20 @@ public static class FlowReports
             foreach (var question in questions.Questions)
             {
                 text.Add($"- {question.Id} ({question.Kind}, {question.State}): {question.ProblemShown?.Happened ?? question.Kind}");
-                text.Add($"  - {RecommendationOf(question)}");
+                text.Add($"  - {(question.Recommendation ?? FlowRecommendation.NotSought).Said()}");
+                text.AddRange((question.Ideas ?? []).Where(idea => idea.State != FlowIdea.Taken).Select(idea => $"  - {idea.Said()}"));
 
                 foreach (var answer in question.Answers)
                 {
                     var replaced = answer.ReplacedAt is { } at ? $" (replaced at {FlowTimeConverter.Written(at)})" : string.Empty;
                     var did = answer.Did is { } done ? $"; {done}" : string.Empty;
                     var update = answer.Update is { } named ? $"; {named}" : string.Empty;
-                    text.Add($"  - answered '{answer.Answer}' by {QuestionsText.Who(answer.By)}{(answer.Text is { } given ? $": \"{given}\"" : string.Empty)}{did}{update}{replaced}");
+                    text.Add($"  - {QuestionsText.AnswerOf(answer)}{did}{update}{replaced}");
+                }
+
+                if (PlanOf(question, layout) is { } plan)
+                {
+                    text.Add($"  - fix plan: {plan}");
                 }
             }
         }
@@ -673,24 +867,33 @@ public static class FlowReports
             text.Add(string.Empty);
             text.Add("## Plan updates");
 
+            // Every instance an update names is said by its whole spelling, the run's instances - and what the updates
+            // link - read once.
+            var ids = FlowInstanceTree.Of(flow, updates);
+
             foreach (var update in updates.Updates)
             {
                 var why = update.Why is { } held ? $" - {held}" : string.Empty;
-                var step = update.State == FlowUpdateStates.UnderWay && update.Step is { } planning ? $" by '{planning}'" : string.Empty;
+                var step = update.State == FlowUpdateStates.UnderWay && update.Step is { } planning ? $" by '{ids.Spelt(planning)}'" : string.Empty;
 
-                text.Add(update.Cause == FlowUpdateCauses.ChangedAnswer
-                    ? $"- {update.Id} (changed answer of {update.Question}, '{update.FromAnswer}' to '{update.ToAnswer}'), taken at {FlowTimeConverter.Written(update.TakenAt)}: {update.State}{step}{why}"
-                    : update.Cause == FlowUpdateCauses.PlanCheck
-                    ? $"- {update.Id} (plan check of {update.Check}), taken at {FlowTimeConverter.Written(update.TakenAt)}: {update.State}{step}{why}{(update.Problems is { Count: > 0 } found ? $"\n  > {string.Join("\n  > ", found)}" : string.Empty)}"
-                    : $"- {update.Id} (amendment), taken at {FlowTimeConverter.Written(update.TakenAt)}: {update.State}{step}{why}{(update.Amendment is { } amendment ? $"\n  > {amendment.Replace("\n", "\n  > ")}" : string.Empty)}");
+                var said = update.Problems is { Count: > 0 } found ? $"\n  > {string.Join("\n  > ", found)}"
+                    : update.Amendment is { } amendment ? $"\n  > {amendment.Replace("\n", "\n  > ")}"
+                    : string.Empty;
+
+                text.Add($"- {update.Id} ({RaisedSaidOf(ids, update)}), taken at {FlowTimeConverter.Written(update.TakenAt)}: {update.State}{step}{why}{said}");
+
+                if (update.Disagreement is { } disagreement)
+                {
+                    text.Add($"  - {disagreement.Said()}");
+                }
 
                 foreach (var piece in update.ThePieces.Where(piece => piece.Kind != FlowUpdatePieceKinds.Told))
                 {
                     // Each piece that carries work out: where it was carried out, and how that ended - or that no
                     // instance carried it, where it needed none.
-                    var where = piece.CarriedBy is { } carried ? $"carried out by '{carried}'"
-                        : piece.Again is { } again ? $"visited again in '{again}'"
-                        : piece.Placed is { } placed ? $"placed in '{placed}'"
+                    var where = piece.CarriedBy is { } carried ? $"carried out by '{ids.Spelt(carried)}'"
+                        : piece.Again is { } again ? $"visited again in '{ids.Spelt(again)}'"
+                        : piece.Placed is { } placed ? $"placed in '{ids.Spelt(placed)}'"
                         : piece is { Withdrawal: true, OwedTo: { } from } ? $"taken out of the work items of {from}"
                         : piece.OwedTo is { } owed ? $"owed to {owed}"
                         : "carried by no instance";
@@ -699,27 +902,27 @@ public static class FlowReports
 
                 if (update.AddedIteration is { } added)
                 {
-                    text.Add(update.AddedWithdrawnBy is { } by ? $"  - {TakenBackSaidOf(added, update.Id, by)}" : $"  - {IterationSaidOf(added)} was added for update {update.Id}");
+                    text.Add(update.AddedWithdrawnBy is { } by ? $"  - {TakenBackSaidOf(ids, added, update.Id, by)}" : $"  - {IterationSaidOf(ids, added)} was added for update {update.Id}");
                 }
 
                 if (update.AskedAtBound is { } asked)
                 {
-                    text.Add($"  - {AskedAtBoundSaidOf(asked, update.Id)}");
+                    text.Add($"  - {AskedAtBoundSaidOf(ids, asked, update.Id)}");
                 }
 
                 if (update.CheckedAgain is { } drawnAgain)
                 {
-                    text.Add($"  - {CheckedAgainSaidOf(drawnAgain, update.Id)}");
+                    text.Add($"  - {CheckedAgainSaidOf(ids, drawnAgain, update.Id)}");
                 }
 
                 foreach (var one in update.Told ?? [])
                 {
-                    text.Add($"  - told '{one.Who}' {one.What}, {one.How}");
+                    text.Add($"  - told '{ids.Spelt(one.Who)}' {one.What}, {one.How}");
                 }
 
                 if (update.NotConcerned is { Count: > 0 } concerned)
                 {
-                    text.Add($"  - not concerned: {string.Join(", ", concerned.Select(id => $"'{id}'"))}");
+                    text.Add($"  - not concerned: {string.Join(", ", concerned.Select(id => $"'{ids.Spelt(id)}'"))}");
                 }
 
                 foreach (var not in update.NotDelivered ?? [])

@@ -23,7 +23,7 @@ internal static class WorkflowCacheCommands
     {
         var list = new Command(
             "list",
-            "List each entry the workflow cache holds - where it came from, its commit, its files and bytes, when it was last used and the refs whose newest resolution it is - and every file of the cache's own that could not be read, naming the cache's directory.");
+            "List each entry the workflow cache holds - where it came from, its commit, its files and bytes, when it was last used and the refs whose newest resolution it is - and every file of the cache's own that does not read as it writes it, ending incomplete where one does not, naming the cache's directory.");
 
         list.Options.Add(JsonOption);
         GlobalOptions.AddTo(list);
@@ -34,7 +34,7 @@ internal static class WorkflowCacheCommands
 
         var prune = new Command(
             "prune",
-            "Remove the entries no run used for the days --unused-days names, the resolutions that named them, and the blobs no entry left holds, naming the cache's directory; a file it could not remove or read is said, and the pruning ends incomplete.")
+            "Remove the entries no run used for the days --unused-days names, the resolutions that named them, and the blobs no entry left holds, naming the cache's directory; a file it could not remove, or one that does not read, is said, and the pruning ends as a file failure where one could not be removed, else incomplete.")
         {
             UnusedDaysOption,
             JsonOption,

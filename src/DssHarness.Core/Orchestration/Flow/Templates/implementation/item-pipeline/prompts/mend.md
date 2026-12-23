@@ -4,18 +4,23 @@ The engine built your work and ran its tests, and the result is red. Repair it.
 
 {source.red}
 
-The whole logs are under `{source.runDirectory}`. This is visit {visit} of this repair.
+This is visit {visit} of this repair.
 
 Each entry names a leg, the phase that did not pass - the build, or the tests - and what that phase printed,
 digested: in `digest`, the first error whole - its stack rendered to the frames inside the tree, its `log` naming the
-lines it was read from, as the entry's own `log` file numbers them - the next distinct errors to four as one line
-each, every test failure of the four with its stack, and the rest - what the four do not say - counted by code and by
-file, a count of none and an empty list left out. Each line reaches you once: where the digest holds an error or a
-failure and the entry names its `log`, its `unparsed` holds the lines no parser held - the last ones, nearest the
-failure, `unparsedLeftOut` saying how many more there were - and the `tail` is empty; otherwise the `tail` holds the
-phase's last lines and `unparsed` those lines no parser held that the `tail` does not. The entry's `log` is the file
-that phase wrote, on this machine - a leg another machine ran has its log brought back here - and null only where it
-could not be brought back.
+lines it was read from, as the log the entry names numbers them, `item` its id, its `message` - and in `items` one short row for
+every other error, warning, test failure and line no parser held, none left out: its `id`, its `kind`, what it `said`
+in one line and the `log` lines it came from, a count of none and an empty list left out. Each line reaches you once: where the digest
+holds an error or a failure and the entry names its `log`, which opens and reads, `items` holds a row for every line no
+parser held and the `tail` is empty; otherwise - or where the log it names does not open or read - the `tail` holds the
+phase's last lines and `items` rows for those lines no parser held that the `tail` does not; and where the whole log says all the digest does and costs less, the `tail` holds the whole log
+and there is no `digest`. The entry's `log` names the log that phase wrote, on this machine - a leg another machine ran has
+its log brought back here: its path, where you can open it; else an id, which `read_result` gives the log by, a page at a
+time; and null where it could not be brought back, or your policy keeps you from it, the `tail` holding the phase's last
+lines beside the `digest` then, as it does where the log it names does not open or read. `read_result` gives each item
+of a `digest` too, by the id in `read` - or by the one in `log` where that is an id, the entry holding no `read` then:
+asked with it and an item's id - the first's `item`, or a row's `id` - it answers the item whole, every frame and every
+level of its error, then the lines of the log it was read from, where the log is yours to read.
 
 Before you were asked, the engine ran each red test again, with no model: once more in your tree, then twice in a copy
 of it with your item's own changes taken out. Each entry's `tests` says, test by test - or the leg itself, where its run
@@ -59,7 +64,8 @@ while one of its sites is left.
 ## What to do
 
 1. Start from the digest's `first`: it is the first thing that went wrong, in the order the tool met it. The lines
-   its `log` names are one read away in the entry's `log` file, where the cause needs more than the digest says.
+   its `log` names are one read away where the cause needs more than the digest says: in the file the entry's `log` names,
+   or with the item, by the entry's id.
 2. Find the cause in your change. Put the cause right; do not make the test pass by weakening it.
 3. Where a leg says it found no test to run, a unit your task gave or your answer added names tests that are not
    there: where your work was to write them, write them; a unit your answer added that names none, leave out of your
@@ -71,8 +77,8 @@ Keep to the paths your task allows. Where your change is not the cause of a red 
 there before this run - a test red before its changes, a missing tool - report it in `preExisting`, quoting the line
 that has you say so, with `blocks` true where it stops your work, unless your item was set to fix it. That is a claim,
 and the triage proves it on the run's base commit: a red baseline is a reason to make it, and never the proof. With
-nothing to quote the red result is yours. So is one marked `unproven` among the issues given at the end of this
-prompt, where the run has taken any: do not report that one again, even where it stops your work.
+nothing to quote the red result is yours. So is one marked `unproven` among the issues `search_issues`
+finds: do not report that one again, even where it stops your work.
 
 ## What to return
 

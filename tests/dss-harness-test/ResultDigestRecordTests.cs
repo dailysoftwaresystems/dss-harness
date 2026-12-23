@@ -1,4 +1,10 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
@@ -6,13 +12,20 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The digest as a record: made in one place, a finding at a time, folding a repeat where it stands so the first error is
-/// the first the tool met; holding each severity, the failures and the unparsed lines to their bound with the rest counted
-/// over the whole output; holding every stack and cause chain to its bound with the cut said; saying a finding it cannot
-/// hold rather than dropping it; reading every place against the tree once; masking every text it holds; and rendering
-/// for a model the first problem once with its causes, the next three, and the raw lines only where it holds a problem.
+/// the first the tool met; holding every diagnostic, every failure and every unparsed line, each counted over the
+/// whole output; keeping every frame of every stack and every cause of every chain, each cause a row with its
+/// level; saying a finding it cannot hold rather than dropping it; reading every place against the tree once; masking every
+/// text it holds; and rendering for a model the first problem once with its causes, a row for every other item, and the raw lines
+/// only where it holds no problem or the phase's log is not one read away.
 /// </summary>
 public sealed class ResultDigestRecordTests
 {
+    /// <summary>
+    /// A log on this machine far longer than anything a digest's root costs: what goes beside it is never the whole log, which
+    /// is never read - its lines refuse to be.
+    /// </summary>
+    internal static readonly WholeLog LongLog = new(long.MaxValue, () => throw new InvalidOperationException("the log's lines were read"), static () => { });
+
     /// <summary>
     /// A diagnostic printed again is folded into the one held where it stands, its count grown by the printings it
     /// carries: the first error is the first the tool met, never one printed after it, and a digest gathered from digests
@@ -34,23 +47,23 @@ public sealed class ResultDigestRecordTests
     }
 
     /// <summary>
-    /// Each severity is held to its bound apart, so no number of warnings displaces an error: sixty warnings then one error
-    /// hold fifty warnings and the error, the first error is held, and the counts by severity, code and file are over all
-    /// sixty-one - the ten left out said as left out.
+    /// Every diagnostic of every severity is held, so no number of warnings displaces an error: sixty warnings then one
+    /// error hold all sixty-one, the first error is the one met, and the counts by severity, code and file are over all
+    /// sixty-one - none left out, and the document says no left out.
     /// </summary>
     [Fact]
-    public void AnErrorIsNeverDisplacedByWarnings_AndTheRestIsCountedOverTheWhole()
+    public void AnErrorIsNeverDisplacedByWarnings_AndEveryDiagnosticIsHeldAndCounted()
     {
         var warnings = Enumerable.Range(1, 60).Select(at => new Diagnostic("msbuild", "warning", "CS8618", $"field {at} is null", $"src/W{at % 3}.cs", at));
         var error = new Diagnostic("msbuild", "error", "CS0103", "The name 'x' does not exist", "src/E.cs", 4);
 
         var digest = ResultDigest.Of([.. warnings, error], [], []);
 
-        Assert.Equal(51, digest.Diagnostics.Count);
-        Assert.Equal(50, digest.Diagnostics.Count(diagnostic => diagnostic.Severity == "warning"));
+        Assert.Equal(61, digest.Diagnostics.Count);
+        Assert.Equal(60, digest.Diagnostics.Count(diagnostic => diagnostic.Severity == "warning"));
         Assert.Same(digest.Diagnostics[^1], digest.First);
         Assert.Equal((1, 60, 0), (digest.Errors, digest.Warnings, digest.Notes));
-        Assert.Equal(10, digest.DiagnosticsLeftOut);
+        Assert.Equal(0, digest.DiagnosticsLeftOut);
         Assert.Equal([new Counted("CS8618", 60), new Counted("CS0103", 1)], digest.ByCode);
         Assert.Equal([new Counted("src/W1.cs", 20), new Counted("src/W2.cs", 20), new Counted("src/W0.cs", 20), new Counted("src/E.cs", 1)], digest.ByFile);
         Assert.Null(digest.Problem());
@@ -58,31 +71,70 @@ public sealed class ResultDigestRecordTests
         var document = digest.Document();
 
         Assert.Equal("msbuild CS0103 src/E.cs(4): The name 'x' does not exist", document["first"]!.GetValue<string>());
-        Assert.Equal(10, document["leftOut"]!["diagnostics"]!.GetValue<int>());
+        Assert.False(document.ContainsKey("leftOut"));
+        Assert.Equal(61, document["diagnostics"]!.AsArray().Count);
         Assert.Equal(60, document["byCode"]![0]!["count"]!.GetValue<int>());
     }
 
     /// <summary>
-    /// The failures are held to their bound with every one counted by its outcome - the first met held - and the unparsed
-    /// lines to theirs with every one counted - the last met held, the nearest the failure, as a tail is: what the bound
-    /// left out is said, never silent, to a model as much as in the record.
+    /// Five hundred failures and seventy unparsed lines are all held, every one counted by its outcome, in the order met;
+    /// the document holds every one and says nothing left out; and a model is handed the root - the first said whole as f1,
+    /// and one short row for every other item, its id by its kind and place (f2 to f500, u1 to u70), its kind and its one
+    /// line - none left out, and nothing said left out.
     /// </summary>
     [Fact]
-    public void FailuresAndUnparsedLines_AreHeldToTheirBound_EveryOneCounted()
+    public void FiveHundredFailures_AreAllHeld_AndAModelIsHandedARowForEach()
     {
-        var failures = Enumerable.Range(1, 120).Select(at => new TestFailure("trx", $"T{at}", Outcome: at % 2 == 0 ? "failed" : "errored"));
-        var unparsed = Enumerable.Range(1, 70).Select(at => $"error line {at}");
+        var failures = Enumerable.Range(1, 500).Select(at => new TestFailure("trx", $"T{at}", Outcome: at % 2 == 0 ? "failed" : "errored")).ToList();
+        var unparsed = Enumerable.Range(1, 70).Select(at => $"error line {at}").ToList();
 
         var digest = ResultDigest.Of([], failures, unparsed);
 
-        Assert.Equal((ResultDigest.Bound, ResultDigest.Bound), (digest.Failures.Count, digest.Unparsed.Count));
-        Assert.Equal((60, 60, 70), (digest.Failed, digest.Errored, digest.UnparsedCount));
-        Assert.Equal((70, 20), (digest.FailuresLeftOut, digest.UnparsedLeftOut));
-        Assert.Equal("T1", digest.Failures[0].Id);
-        Assert.Equal(("error line 21", "error line 70"), (digest.Unparsed[0], digest.Unparsed[^1]));
-        Assert.Equal(20, ResultDigest.Handed(digest, [], PhaseParsers.AsRead, logHere: true).Digest!["unparsedLeftOut"]!.GetValue<int>());
-        Assert.Equal(20, digest.Document()["leftOut"]!["unparsed"]!.GetValue<int>());
+        Assert.Equal(failures.Select(failure => failure.Id), digest.Failures.Select(failure => failure.Id));
+        Assert.Equal(unparsed, digest.Unparsed);
+        Assert.Equal((250, 250, 70), (digest.Failed, digest.Errored, digest.UnparsedCount));
+        Assert.Equal((0, 0), (digest.FailuresLeftOut, digest.UnparsedLeftOut));
+        Assert.Equal((500, 70), (digest.Document()["failures"]!.AsArray().Count, digest.Document()["unparsed"]!.AsArray().Count));
+        Assert.False(digest.Document().ContainsKey("leftOut"));
+
+        var model = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!;
+
+        Assert.Equal(
+            [
+                .. failures.Skip(1).Select((failure, at) => $"f{(at + 2).ToString(CultureInfo.InvariantCulture)} {failure.Outcome} trx {failure.Id}"),
+                .. unparsed.Select((line, at) => $"u{(at + 1).ToString(CultureInfo.InvariantCulture)} unparsed {line}"),
+            ],
+            model["items"]!.AsArray().Select(row => $"{row!["id"]!.GetValue<string>()} {row["kind"]!.GetValue<string>()} {row["said"]!.GetValue<string>()}"));
+        Assert.Equal(("f1", "T1"), (model["first"]!["item"]!.GetValue<string>(), model["first"]!["id"]!.GetValue<string>()));
+        Assert.False(model.ContainsKey("leftOut"));
+        Assert.Equal(["errored", "failed", "first", "items"], model.Select(member => member.Key).Order(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// The root a model is handed is made in work linear in the items the digest holds: one row each, however many
+    /// failures and unparsed lines it holds - never a walk of the items before each one - and weighed against a whole log
+    /// that costs less, which then goes alone, in work linear in it too.
+    /// </summary>
+    [Fact]
+    public void TheRootsWork_IsLinearInTheItems()
+        => LinearWork.Holds(
+            count =>
+            {
+                var digest = ResultDigest.Of(
+                    [.. Enumerable.Range(1, count).Select(at => new Diagnostic("gcc", "error", null, $"error {at.ToString(CultureInfo.InvariantCulture)}", "a.c", at))],
+                    [.. Enumerable.Range(1, count).Select(at => new TestFailure("trx", $"T{at.ToString(CultureInfo.InvariantCulture)}"))],
+                    [.. Enumerable.Range(1, count).Select(at => $"line {at.ToString(CultureInfo.InvariantCulture)}")]);
+                var tail = Enumerable.Range(1, count).Select(at => $"line {at.ToString(CultureInfo.InvariantCulture)}").ToList();
+                var shortLog = WholeLog.OfText(string.Join("\n", tail), (_, line) => line);
+
+                return () =>
+                {
+                    _ = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog);
+                    _ = ResultDigest.Handed(digest, tail, PhaseParsers.AsRead, log: null);
+                    _ = ResultDigest.Handed(digest, tail, PhaseParsers.AsRead, shortLog);
+                };
+            },
+            100);
 
     /// <summary>
     /// The first failure is the first the runner met whatever its outcome: a digest whose only failure timed out says it
@@ -101,10 +153,36 @@ public sealed class ResultDigestRecordTests
 
         Assert.Equal("ctest store_times_out timedOut: Test timeout", digest.FirstSaid());
 
-        var model = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, logHere: true).Digest!;
+        var model = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!;
 
-        Assert.Equal(("store_times_out", "timedOut", "ctest store_times_out timedOut: Test timeout"), (model["first"]!["id"]!.GetValue<string>(), model["first"]!["outcome"]!.GetValue<string>(), model["first"]!["said"]!.GetValue<string>()));
-        Assert.Equal(["demo_test"], model["failures"]!.AsArray().Select(failure => failure!["id"]!.GetValue<string>()));
+        Assert.Equal(("store_times_out", "timedOut", "Test timeout"), (model["first"]!["id"]!.GetValue<string>(), model["first"]!["outcome"]!.GetValue<string>(), model["first"]!["message"]!.GetValue<string>()));
+        Assert.Equal(["f2 ctest demo_test: exit 1"], model["items"]!.AsArray().Select(row => $"{row!["id"]!.GetValue<string>()} {row["said"]!.GetValue<string>()}"));
+        Assert.Equal("f1", model["first"]!["item"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A root says each fact once, in one member: a row whose kind is how its test failed says it in its line nowhere
+    /// again, and the first problem's facts are each a member of their own, its message alone its line - never a line that
+    /// says them all beside them. Red where a timed-out test's row said "timedOut" twice, or the first said its tool, code
+    /// and place in its members and again in a line.
+    /// </summary>
+    [Fact]
+    public void ARootSaysEachFactOnce_ItsRowsKindNeverAgainInItsLine()
+    {
+        var digest = ResultDigest.Of(
+            [new Diagnostic("msbuild", "error", "CS1", "one\nmore", "a.cs", 1, Count: 2)],
+            [new TestFailure("ctest", "slow", Message: "Test timeout", Outcome: "timedOut"), new TestFailure("ctest", "crash", Outcome: "crashed")],
+            []);
+
+        var model = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!;
+
+        Assert.Equal(
+            """{"kind":"diagnostic","tool":"msbuild","code":"CS1","severity":"error","file":"a.cs","line":1,"count":2,"message":"one","item":"d1"}""",
+            model["first"]!.ToJsonString());
+        Assert.Equal(
+            ["""{"id":"f1","kind":"timedOut","said":"ctest slow: Test timeout"}""", """{"id":"f2","kind":"crashed","said":"ctest crash"}"""],
+            model["items"]!.AsArray().Select(row => row!.ToJsonString()));
+        Assert.Equal("msbuild CS1 a.cs(1): one (printed twice)", digest.FirstSaid());
     }
 
     /// <summary>
@@ -123,99 +201,203 @@ public sealed class ResultDigestRecordTests
     }
 
     /// <summary>
-    /// A stack past the frame bound is held to its first frames and its last with the cut counted, where every record of
-    /// the digest is held - a diagnostic's chain, a failure's stack, an exception's and each cause's - and the cut is said
-    /// to a model where it was made and kept in the document.
+    /// A stack of any length is kept whole, every frame of it, where every record of the digest is kept - a diagnostic's
+    /// chain, an exception's - in the record, in the document and read back from it, and said to a model frame by frame;
+    /// no cut is made and none is said, as the log the stack came from holds every frame.
     /// </summary>
     [Fact]
-    public void AStackPastTheBound_IsHeldWithItsCutSaid_InTheRecordTheDocumentAndToAModel()
+    public void AStackOfAnyLength_IsKeptWhole_InTheRecordTheDocumentAndToAModel()
     {
-        var frames = Enumerable.Range(0, 100).Select(at => new StackFrame($"at Frame{at}()")).ToList();
+        IReadOnlyList<StackFrame> frames = [.. Enumerable.Range(0, 200).Select(at => new StackFrame($"at Frame{at.ToString(CultureInfo.InvariantCulture)}()", InTree: true))];
         var digest = ResultDigest.Of(
             [new Diagnostic("gcc", "error", null, "deep", Stack: frames)],
             [new TestFailure("dotnet", "Thrown", Exception: new ExceptionRecord("System.Exception", "boom", frames, []))],
             []);
+        var document = digest.Document();
+        var read = ResultDigest.Read(document)!;
 
-        Assert.Equal((StackTrace.FrameBound, 36), (digest.First!.Stack.Count, digest.First.StackCut));
-        Assert.Equal((StackTrace.FrameBound, 36), (digest.Failures[0].Exception!.Stack.Count, digest.Failures[0].Exception!.StackCut));
-        Assert.Equal(36, digest.Document()["diagnostics"]![0]!["stackCut"]!.GetValue<int>());
+        Assert.Equal(frames, digest.First!.Stack);
+        Assert.Equal(frames, digest.Failures[0].Exception!.Stack);
+        Assert.Equal((200, 200), (document["diagnostics"]![0]!["stack"]!.AsArray().Count, document["failures"]![0]!["exception"]!["stack"]!.AsArray().Count));
+        Assert.Equal((false, false), (document["diagnostics"]![0]!.AsObject().ContainsKey("stackCut"), document["failures"]![0]!["exception"]!.AsObject().ContainsKey("stackCut")));
+        Assert.Equal(frames.Select(frame => frame.Text), read.Diagnostics[0].Stack.Select(frame => frame.Text));
+        Assert.Equal(frames.Select(frame => frame.Text), read.Failures[0].Exception!.Stack.Select(frame => frame.Text));
+        Assert.Equal((0, 0), (read.Diagnostics[0].StackCut, read.Failures[0].Exception!.StackCut));
 
-        var rendered = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, logHere: true).Digest!["first"]!["stack"]!.AsArray().Select(line => line!.GetValue<string>()).ToList();
+        var rendered = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!["first"]!["stack"]!.AsArray().Select(line => line!.GetValue<string>());
 
-        Assert.Equal(
-            ["at Frame0()", "... 46 frames outside the tree", "at Frame47()", "... 36 frames left out of the record; the log holds them", "at Frame84()", "... 14 frames outside the tree", "at Frame99()"],
-            rendered);
+        Assert.Equal(frames.Select(frame => frame.Text), rendered);
     }
 
     /// <summary>
-    /// A cause chain is followed eight deep below its outermost record, the records below counted on the eighth cause,
-    /// never left out unsaid; the document keeps the chain whole down to its cut, each cause beneath the one it caused; a
-    /// model reads each cause under its error.
+    /// A cause chain of any depth is kept as level rows: the error itself level 0, each cause a flat row after the one it
+    /// caused, carrying its level, its type, its message and its own frames - fifty causes are fifty rows, written so in the
+    /// document with no row holding another, so the document is no deeper for fifty causes than for one, read back whole,
+    /// and each said to a model under its error.
     /// </summary>
     [Fact]
-    public void ACauseChain_IsFollowedToItsBound_TheRestCounted_AndRenderedUnderItsError()
+    public void ACauseChainOfAnyDepth_IsKeptAsLevelRows_WrittenFlatAndReadBackWhole()
     {
-        var chain = new ExceptionRecord("Cause12", "the deepest", [], []);
-
-        for (var depth = 11; depth >= 1; depth--)
-        {
-            chain = new ExceptionRecord($"Cause{depth}", $"cause {depth}", [new StackFrame($"at C{depth}()")], [chain]);
-        }
-
+        var chain = Chain(50);
         var digest = ResultDigest.Of([], [new TestFailure("jvm", "Chained", Exception: chain)], []);
         var held = digest.Failures[0].Exception!;
-        var eighth = held;
-
-        for (var depth = 1; depth <= ExceptionRecord.CauseBound; depth++)
-        {
-            eighth = Assert.Single(eighth.CausedBy);
-        }
-
-        Assert.Equal(("Cause9", 3), (eighth.Type, eighth.CausesCut));
-        Assert.Empty(eighth.CausedBy);
-        Assert.Null(held.Problem());
-
-        var document = digest.Document()["failures"]![0]!["exception"]!;
-
-        Assert.Equal("Cause2", document["causedBy"]![0]!["type"]!.GetValue<string>());
-        Assert.Equal("Cause3", document["causedBy"]![0]!["causedBy"]![0]!["type"]!.GetValue<string>());
-
-        var rendered = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, logHere: true).Digest!["first"]!["stack"]!.AsArray().Select(line => line!.GetValue<string>()).ToList();
 
         Assert.Equal(
-            ["at C1()", "caused by Cause2: cause 2", "at C2()", "caused by Cause3: cause 3", "at C3()", "caused by Cause4: cause 4", "at C4()",
-                "caused by Cause5: cause 5", "at C5()", "caused by Cause6: cause 6", "at C6()", "caused by Cause7: cause 7", "at C7()",
-                "caused by Cause8: cause 8", "at C8()", "caused by Cause9: cause 9", "at C9()", "... 3 causes deeper, left out of the record"],
+            Enumerable.Range(1, 50).Select(level => (level, $"Cause{level.ToString(CultureInfo.InvariantCulture)}", $"at C{level.ToString(CultureInfo.InvariantCulture)}()")),
+            held.Causes.Select(cause => (cause.Level, cause.Type, cause.Stack.Single().Text)));
+        Assert.Null(held.Problem());
+
+        var document = digest.Document();
+        var rows = document["failures"]![0]!["exception"]!["causes"]!.AsArray();
+
+        Assert.Equal(
+            Enumerable.Range(1, 50).Select(level => $"{level.ToString(CultureInfo.InvariantCulture)} Cause{level.ToString(CultureInfo.InvariantCulture)} cause {level.ToString(CultureInfo.InvariantCulture)} 1"),
+            rows.Select(row => $"{row!["level"]!.GetValue<int>().ToString(CultureInfo.InvariantCulture)} {row["type"]!.GetValue<string>()} {row["message"]!.GetValue<string>()} {row["stack"]!.AsArray().Count.ToString(CultureInfo.InvariantCulture)}"));
+
+        // No row holds another: the document's depth is the same for one cause as for fifty.
+        Assert.All(rows, row => Assert.Equal(["level", "type", "message", "stack"], row!.AsObject().Select(member => member.Key)));
+        Assert.Equal(DepthOf(ResultDigest.Of([], [new TestFailure("jvm", "Chained", Exception: Chain(1))], []).Document()), DepthOf(document));
+
+        var read = ResultDigest.Read(document)!.Failures[0].Exception!;
+
+        Assert.Equal(
+            held.Levels().Select(level => (level.Type, level.Message, level.Stack.Single().Text)),
+            read.Levels().Select(level => (level.Type, level.Message, level.Stack.Single().Text)));
+        Assert.Equal(Enumerable.Range(1, 50), read.Causes.Select(cause => cause.Level));
+        Assert.Equal(document.ToJsonString(), ResultDigest.Read(document)!.Document().ToJsonString());
+
+        var rendered = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!["first"]!["stack"]!.AsArray().Select(line => line!.GetValue<string>());
+
+        Assert.Equal(
+            ["at C0()", .. Enumerable.Range(1, 50).SelectMany(level => new[] { $"caused by Cause{level.ToString(CultureInfo.InvariantCulture)}: cause {level.ToString(CultureInfo.InvariantCulture)}", $"at C{level.ToString(CultureInfo.InvariantCulture)}()" })],
             rendered);
     }
 
     /// <summary>
-    /// A record whose chain is deeper than its bound says so - eight causes below the outermost record are within it, a
-    /// ninth is not: a cause depth is checked, never a count of siblings.
+    /// An item's detail, asked by the id its root's row gave, is the item whole as the digest's document holds it - a
+    /// failure's thrown error of fifty causes every level row and every frame, a diagnostic's every member, a line no
+    /// parser held its line - its id and kind first; an id the digest holds no item of, or no item's id at all, is none.
     /// </summary>
     [Fact]
-    public void ARecordPastItsCauseDepth_SaysItsProblem_ManySiblingsDoNot()
+    public void AnItemsDetail_IsTheItemWhole_AChainOfFiftyEveryRow()
     {
-        var siblings = new ExceptionRecord("System.AggregateException", "many", [], [.. Enumerable.Range(0, 20).Select(at => new ExceptionRecord("Inner", $"inner {at}", [], []))]);
-        var deep = new ExceptionRecord("Cause10", "ten", [], []);
+        var digest = ResultDigest.Of(
+            [new Diagnostic("gcc", "warning", "-Wunused", "unused x", "a.c", 3)],
+            [new TestFailure("trx", "Ok"), new TestFailure("jvm", "Chained", Exception: Chain(50), Outcome: "errored")],
+            ["error: stray"]);
+        var document = digest.Document();
 
-        for (var depth = 9; depth >= 1; depth--)
+        var chained = digest.Item("f2")!;
+
+        Assert.Equal(["item", "kind"], chained.Select(member => member.Key).Take(2));
+        Assert.Equal(("f2", "errored", "Chained"), (chained["item"]!.GetValue<string>(), chained["kind"]!.GetValue<string>(), chained["id"]!.GetValue<string>()));
+        Assert.Equal(Enumerable.Range(1, 50), chained["exception"]!["causes"]!.AsArray().Select(row => row!["level"]!.GetValue<int>()));
+        chained.Remove("item");
+        chained.Remove("kind");
+        Assert.Equal(document["failures"]![1]!.ToJsonString(), chained.ToJsonString());
+
+        var warning = digest.Item("d1")!;
+
+        warning.Remove("item");
+        warning.Remove("kind");
+        Assert.Equal(document["diagnostics"]![0]!.ToJsonString(), warning.ToJsonString());
+        Assert.Equal("""{"item":"u1","kind":"unparsed","line":"error: stray"}""", digest.Item("u1")!.ToJsonString());
+
+        foreach (var none in new[] { "f3", "d2", "u2", "f0", "f01", "x1", "f", "F1", "f1 ", "f99999999999" })
         {
-            deep = new ExceptionRecord($"Cause{depth}", $"cause {depth}", [], [deep]);
+            Assert.Null(digest.Item(none));
         }
-
-        Assert.Null(siblings.Problem());
-        Assert.Equal("its cause chain is over 8 deep", deep.Problem());
-        Assert.Null(deep.CausedBy[0].Problem());
-        Assert.Null(deep.Held().Problem());
     }
 
     /// <summary>
-    /// The engine's own error is kept as the runtime gave it: each inner exception nested under the one it caused, every one
-    /// of an aggregate's, the stack's frames with the file and line the runtime printed.
+    /// A thrown error is written by one writer wherever a record keeps it: a step attempt's exception, written as the
+    /// engine's records are, is the digest's own shape - "causes" only where there are any, none at all for an error that
+    /// names none, each cause a level row where it names some - and is read back whole, a record whose levels tell no chain
+    /// refused as it is read.
     /// </summary>
     [Fact]
-    public void TheEnginesOwnError_IsKeptNested_ItsFramesPlaced()
+    public void AStepAttemptsException_IsWrittenByTheDigestsOneWriter_ItsCausesOnlyWhereAny()
+    {
+        var alone = new ExceptionRecord("InvalidOperationException", "the node has a parent", [new StackFrame("at Rows.Keep()", File: "src/Rows.cs", Line: 12)], []);
+        var written = JsonSerializer.SerializeToNode(new FlowStepAttempt(1, Exception: alone), JsonStateFile.Options)!["exception"]!;
+
+        Assert.Equal(
+            """{"type":"InvalidOperationException","message":"the node has a parent","stack":[{"text":"at Rows.Keep()","file":"src/Rows.cs","line":12,"column":null,"module":null,"symbol":null,"kind":"call","inTree":false}]}""",
+            written.ToJsonString());
+
+        var chained = Chain(2);
+        var attempt = JsonSerializer.SerializeToNode(new FlowStepAttempt(1, Exception: chained), JsonStateFile.Options)!;
+        var digest = ResultDigest.Of([], [new TestFailure("jvm", "Chained", Exception: chained)], []).Document()["failures"]![0]!["exception"]!;
+
+        Assert.Equal(digest.ToJsonString(), attempt["exception"]!.ToJsonString());
+        Assert.Equal([1, 2], attempt["exception"]!["causes"]!.AsArray().Select(row => row!["level"]!.GetValue<int>()));
+
+        var read = JsonSerializer.Deserialize<FlowStepAttempt>(attempt.ToJsonString(), JsonStateFile.Options)!.Exception!;
+
+        Assert.Equal(
+            chained.Levels().Select(level => (level.Type, level.Message, level.Stack.Single().Text)),
+            read.Levels().Select(level => (level.Type, level.Message, level.Stack.Single().Text)));
+        Assert.Equal([1, 2], read.Causes.Select(cause => cause.Level));
+
+        // Read as a digest reads it: a record whose levels tell no chain is refused as it is read.
+        var skipping = """{"n":1,"exception":{"type":"T","message":"m","stack":[],"causes":[{"level":2,"type":"T","message":"m","stack":[]}]}}""";
+
+        Assert.Equal(
+            "a cause at level 2 follows a row at level 0, where a cause stands at level 1 or more and at most one below the row before it",
+            Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<FlowStepAttempt>(skipping, JsonStateFile.Options)).Message);
+    }
+
+    /// <summary>
+    /// A cause chain's work is linear in its depth: kept by the digest, checked, written as rows and read back, each cause
+    /// a constant number of steps however deep the chain goes - never a walk of the causes below each one.
+    /// </summary>
+    [Fact]
+    public void ACauseChainsWork_IsLinearInItsDepth()
+        => LinearWork.Holds(
+            depth =>
+            {
+                var chain = Chain(depth);
+
+                return () =>
+                {
+                    var digest = ResultDigest.Of([], [new TestFailure("jvm", "Chained", Exception: chain)], []);
+                    var read = ResultDigest.Read(digest.Document())!;
+
+                    Assert.Equal(depth, read.Failures[0].Exception!.Causes.Count);
+                };
+            },
+            50,
+            "steps to keep, check, write and read a cause chain");
+
+    /// <summary>
+    /// A record's levels tell a chain: an aggregate's many causes side by side at one level, and a cause a level below the
+    /// one before it, are; a cause at level 0, or one that skips a level, is not, and says so - a cause's level checked
+    /// against the row before it, never a count of rows.
+    /// </summary>
+    [Fact]
+    public void ARecordsCauseLevels_TellAChain_ACauseThatSkipsALevelSaysItsProblem()
+    {
+        var siblings = new ExceptionRecord("System.AggregateException", "many", [], [.. Enumerable.Range(0, 20).Select(at => new ExceptionCause(1, "Inner", $"inner {at.ToString(CultureInfo.InvariantCulture)}", []))]);
+        var stepping = new ExceptionRecord("Outer", "outer", [], [new ExceptionCause(1, "A", "a", []), new ExceptionCause(2, "B", "b", []), new ExceptionCause(1, "C", "c", []), new ExceptionCause(2, "D", "d", [])]);
+
+        Assert.Null(siblings.Problem());
+        Assert.Null(stepping.Problem());
+        Assert.Equal(
+            "a cause at level 3 follows a row at level 1, where a cause stands at level 1 or more and at most one below the row before it",
+            (stepping with { Causes = [new ExceptionCause(1, "A", "a", []), new ExceptionCause(3, "B", "b", [])] }).Problem());
+        Assert.Equal(
+            "a cause at level 0 follows a row at level 0, where a cause stands at level 1 or more and at most one below the row before it",
+            (stepping with { Causes = [new ExceptionCause(0, "A", "a", [])] }).Problem());
+        Assert.Equal("an exception names no type", (stepping with { Causes = [new ExceptionCause(1, " ", "a", [])] }).Problem());
+    }
+
+    /// <summary>
+    /// The engine's own error is kept as the runtime gave it, as level rows: each inner exception a row after the one it
+    /// caused, an aggregate's every one side by side at one level, a chain fifty deep as fifty rows; the stack's frames with
+    /// the file and line the runtime printed.
+    /// </summary>
+    [Fact]
+    public void TheEnginesOwnError_IsKeptAsLevelRows_ItsFramesPlaced()
     {
         Exception thrown;
 
@@ -232,13 +414,55 @@ public sealed class ResultDigestRecordTests
         var record = ExceptionRecord.Of(thrown);
 
         Assert.Equal(("System.InvalidOperationException", "outer"), (record.Type, record.Message));
-
-        var aggregate = Assert.Single(record.CausedBy);
-
-        Assert.Equal("System.AggregateException", aggregate.Type);
-        Assert.Equal(["System.ArgumentException", "System.FormatException"], aggregate.CausedBy.Select(cause => cause.Type));
+        Assert.Equal(
+            [(1, "System.AggregateException"), (2, "System.ArgumentException"), (2, "System.FormatException")],
+            record.Causes.Select(cause => (cause.Level, cause.Type)));
         Assert.Contains(record.Stack, frame => frame.Symbol is { } symbol && symbol.Contains(nameof(Throws), StringComparison.Ordinal));
         Assert.All(record.Stack.Where(frame => frame.File is not null), frame => Assert.NotNull(frame.Line));
+
+        Exception deep = new FormatException("cause 50");
+
+        for (var level = 49; level >= 0; level--)
+        {
+            deep = new InvalidOperationException(level == 0 ? "the error" : $"cause {level.ToString(CultureInfo.InvariantCulture)}", deep);
+        }
+
+        var deepRecord = ExceptionRecord.Of(deep);
+
+        Assert.Equal(
+            Enumerable.Range(1, 50).Select(level => (level, $"cause {level.ToString(CultureInfo.InvariantCulture)}")),
+            deepRecord.Causes.Select(cause => (cause.Level, cause.Message)));
+        Assert.Null(deepRecord.Problem());
+    }
+
+    /// <summary>A chain of <paramref name="depth"/> causes below its error, each a level below the one before it, each with a frame of its own.</summary>
+    private static ExceptionRecord Chain(int depth)
+        => ExceptionRecord.Chained([("Error", "the error", [new StackFrame("at C0()")]), .. Enumerable.Range(1, depth).Select(level => ($"Cause{level.ToString(CultureInfo.InvariantCulture)}", $"cause {level.ToString(CultureInfo.InvariantCulture)}", (IReadOnlyList<StackFrame>)new[] { new StackFrame($"at C{level.ToString(CultureInfo.InvariantCulture)}()") }))]);
+
+    /// <summary>How deep <paramref name="node"/> nests: 1 for a value, one more for each object or list around it - counted on a stack of its own.</summary>
+    private static int DepthOf(JsonNode? node)
+    {
+        var deepest = 0;
+        var waiting = new Stack<(JsonNode? Node, int Depth)>([(node, 1)]);
+
+        while (waiting.TryPop(out var next))
+        {
+            deepest = Math.Max(deepest, next.Depth);
+
+            IEnumerable<JsonNode?> inner = next.Node switch
+            {
+                JsonObject members => members.Select(member => member.Value),
+                JsonArray items => items,
+                _ => [],
+            };
+
+            foreach (var child in inner)
+            {
+                waiting.Push((child, next.Depth + 1));
+            }
+        }
+
+        return deepest;
     }
 
     /// <summary>Throws an error wrapping an aggregate of two, as an engine's step might.</summary>
@@ -351,7 +575,7 @@ public sealed class ResultDigestRecordTests
 
         masking.Add(new Diagnostic("csc", "error", "CS1", $"key {Secret} leaked", Stack: [frame]));
         masking.Add(new TestFailure("trx", $"Login({Secret})", Message: $"saw {Secret}", Expected: Secret, Actual: Secret, Stack: [frame]));
-        masking.Add(new TestFailure("dotnet", "Thrown", Exception: new ExceptionRecord("E", $"outer {Secret}", [frame], [new ExceptionRecord("I", $"inner {Secret}", [frame], [])])));
+        masking.Add(new TestFailure("dotnet", "Thrown", Exception: new ExceptionRecord("E", $"outer {Secret}", [frame], [new ExceptionCause(1, "I", $"inner {Secret}", [frame])])));
         masking.Unparsed($"line {Secret}");
 
         var masked = gathering.Digest().Document().ToJsonString();
@@ -377,24 +601,30 @@ public sealed class ResultDigestRecordTests
         var errors = ResultDigest.Of([new Diagnostic("gcc", "error", null, "x undeclared")], [], ["error: odd"]);
         var failed = ResultDigest.Of([], [new TestFailure("ctest", "t")], ["error: odd"]);
 
-        var beside = ResultDigest.Handed(warnings, tail, PhaseParsers.AsRead, logHere: true);
+        var beside = ResultDigest.Handed(warnings, tail, PhaseParsers.AsRead, LongLog);
 
         Assert.Same(tail, beside.Lines);
-        Assert.Equal(["error: early"], beside.Digest!["unparsed"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Equal(["u1 error: early"], Unparsed(beside.Digest!));
 
         foreach (var holding in new[] { errors, failed })
         {
-            var handed = ResultDigest.Handed(holding, tail, PhaseParsers.AsRead, logHere: true);
+            var handed = ResultDigest.Handed(holding, tail, PhaseParsers.AsRead, LongLog);
 
             Assert.Empty(handed.Lines);
-            Assert.Equal(["error: odd"], handed.Digest!["unparsed"]!.AsArray().Select(line => line!.GetValue<string>()));
+            Assert.Equal(["u1 error: odd"], Unparsed(handed.Digest!));
         }
 
-        var none = ResultDigest.Handed(null, tail, PhaseParsers.AsRead, logHere: true);
+        var none = ResultDigest.Handed(null, tail, PhaseParsers.AsRead, LongLog);
 
         Assert.Null(none.Digest);
         Assert.Same(tail, none.Lines);
     }
+
+    /// <summary>The root's rows of lines no parser held, each as its id and its line.</summary>
+    private static IEnumerable<string> Unparsed(System.Text.Json.Nodes.JsonObject root)
+        => root["items"]!.AsArray()
+            .Where(row => row!["kind"]!.GetValue<string>() == ResultDigest.ItemIds.UnparsedKind)
+            .Select(row => $"{row!["id"]!.GetValue<string>()} {row["said"]!.GetValue<string>()}");
 
     /// <summary>
     /// Where no log of the phase is on this machine to read - a host's that could not be brought back - nothing the phase
@@ -409,11 +639,147 @@ public sealed class ResultDigestRecordTests
         IReadOnlyList<string> tail = ["Start 3: folds_duplicates", "check.c:9: expected 2 records, found 3", "\u001b[31merror: odd\u001b[0m"];
         var failed = ResultDigest.Of([], [new TestFailure("ctest", "folds_duplicates")], ["error: early", "error: odd"]);
 
-        var handed = ResultDigest.Handed(failed, tail, PhaseParsers.AsRead, logHere: false);
+        var handed = ResultDigest.Handed(failed, tail, PhaseParsers.AsRead, log: null);
 
         Assert.Same(tail, handed.Lines);
-        Assert.Equal(["error: early"], handed.Digest!["unparsed"]!.AsArray().Select(line => line!.GetValue<string>()));
-        Assert.Equal("ctest folds_duplicates", handed.Digest["first"]!["said"]!.GetValue<string>());
+        Assert.Equal(["u1 error: early"], Unparsed(handed.Digest!));
+        Assert.Equal(["kind", "framework", "id", "outcome", "count", "item"], handed.Digest!["first"]!.AsObject().Select(member => member.Key));
+    }
+
+    /// <summary>
+    /// What a red entry hands a model never costs more than the log it stands for: where the root beside the tail - or the
+    /// root alone - would cost more than the whole log said line by line, the whole log goes alone, every line of it once,
+    /// and no digest; where the log costs more, its lines are never read and the root goes as it would. Red where the root
+    /// went beside a short log's whole tail, a model paying for each warning twice and the counts on top.
+    /// </summary>
+    [Fact]
+    public void ARedEntry_HandsTheWholeLogAlone_WhereTheRootWouldCostMore()
+    {
+        IReadOnlyList<string> tail = ["warning: unused x", "warning: unused y", "make: *** [all] Error 1"];
+        var warnings = ResultDigest.Of([new Diagnostic("gcc", "warning", null, "unused x") { Log = (1, 1) }, new Diagnostic("gcc", "warning", null, "unused y") { Log = (2, 2) }], [], []);
+        var errors = ResultDigest.Of([new Diagnostic("gcc", "error", null, "x undeclared") { Log = (1, 1) }], [], []);
+        var shortLog = WholeLog.OfText(string.Join("\n", tail), (_, line) => line);
+        var oneLine = WholeLog.OfText("x.c:1: error: x undeclared", (_, line) => line);
+
+        var whole = ResultDigest.Handed(warnings, tail, PhaseParsers.AsRead, shortLog);
+        var alone = ResultDigest.Handed(errors, [], PhaseParsers.AsRead, oneLine);
+        var beside = ResultDigest.Handed(warnings, tail, PhaseParsers.AsRead, LongLog);
+
+        Assert.Null(whole.Digest);
+        Assert.Equal(tail, whole.Lines);
+        Assert.Null(alone.Digest);
+        Assert.Equal(["x.c:1: error: x undeclared"], alone.Lines);
+        Assert.Same(tail, beside.Lines);
+        Assert.Equal(2, beside.Digest!["warnings"]!.GetValue<int>());
+    }
+
+    /// <summary>
+    /// A log whose lines do not read as they are weighed against the root is as one not here: the root goes with the tail whole
+    /// beside it, as it would of a phase whose log could not be brought back, and nothing is raised - a log that does not read
+    /// is no failure of whatever hands the entry. Red where the read's failure ends the entry's making (ResultDigest.Handed).
+    /// </summary>
+    [Fact]
+    public void ALogWhoseLinesDoNotRead_IsHandedAsOneNotHere_TheRootBesideTheTail()
+    {
+        IReadOnlyList<string> tail = ["x.c:1: error: x undeclared"];
+        var errors = ResultDigest.Of([new Diagnostic("gcc", "error", null, "x undeclared") { Log = (1, 1) }], [], []);
+        var denied = new WholeLog(1, () => throw new UnauthorizedAccessException("Access to the path 'x.build.log' is denied."), static () => { });
+
+        var handed = ResultDigest.Handed(errors, tail, PhaseParsers.AsRead, denied);
+
+        Assert.Same(tail, handed.Lines);
+        Assert.Equal(ResultDigest.Handed(errors, tail, PhaseParsers.AsRead, log: null).Digest!.ToJsonString(), handed.Digest!.ToJsonString());
+
+        // A log that cannot even be looked at is none at hand, never a failure raised to whoever names it.
+        using var temp = new TempDirectory();
+        var log = temp.WriteFile("x.build.log", "x.c:1: error: x undeclared\n");
+
+        Assert.Null(WholeLog.Of(new UnlookedAt(new PhysicalFileSystem(FilePermissionsFactory.Create()), log), log));
+        Assert.Equal(27, WholeLog.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), log)!.Bytes);
+    }
+
+    /// <summary>
+    /// A log that is there but does not open - this user may not read it - is a log at hand all the same, its size told, so
+    /// whatever names it names it; where the root would go alone, the rest of the log's lines read from it, the log is opened
+    /// first and read nothing of, and one that does not open is handed as one not here: the root with the last lines beside it,
+    /// as a log whose lines do not read is, never the root alone beside a log no reader can open - of a digest that holds an
+    /// item of another source too, whose root goes whatever the log costs. A log that opens has the root go alone. Red where a
+    /// log that does not open is taken as none at hand (WholeLog.Of), or the root goes alone beside it unopened
+    /// (ResultDigest.Handed).
+    /// </summary>
+    [Fact]
+    public void ALogSeenThatDoesNotOpen_IsAtHandAllTheSame_AndHandedAsOneNotHere_WhereTheRootWouldGoAlone()
+    {
+        using var temp = new TempDirectory();
+        var log = temp.WriteFile("x.build.log", new string('x', 4096) + "\nx.c:1: error: x undeclared\n");
+        IReadOnlyList<string> tail = ["x.c:1: error: x undeclared"];
+        var errors = ResultDigest.Of([new Diagnostic("gcc", "error", null, "x undeclared") { Log = (2, 2) }], [], []);
+        var filed = PhaseDigest.Of(PhaseOutput.Of("x.c:1: error: x undeclared"), 1, PhaseParsers.ForRun(new HarnessConfig(), new RunnerConfig()), new DigestTree(Path.GetFullPath("tree"), null, new Holding()), gathering =>
+        {
+            gathering.Add(new TestFailure("junit", "parses_input", Message: "expected 1"));
+            return true;
+        })!;
+        var whole = WholeLog.Of(new Held(new PhysicalFileSystem(FilePermissionsFactory.Create()), log, denied: true), log)!;
+
+        Assert.Equal(new FileInfo(log).Length, whole.Bytes);
+        Assert.True(filed.BeyondItsLog);
+
+        foreach (var digest in (ResultDigest[])[errors, filed])
+        {
+            var handed = ResultDigest.Handed(digest, tail, PhaseParsers.AsRead, whole);
+
+            Assert.Same(tail, handed.Lines);
+            Assert.Equal(ResultDigest.Handed(digest, tail, PhaseParsers.AsRead, log: null).Digest!.ToJsonString(), handed.Digest!.ToJsonString());
+        }
+
+        Assert.Empty(ResultDigest.Handed(errors, tail, PhaseParsers.AsRead, WholeLog.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), log)).Lines);
+    }
+
+    /// <summary>
+    /// A digest that holds what a results file gave is handed as its root whatever the log beside it costs, for the log holds
+    /// no line of that item; it says so in its document, which a host's is read back from, so a leg a host ran is handed as
+    /// one this machine ran; and one its log alone gave says nothing of it. Red where the log's cost alone decided
+    /// (ResultDigest.Handed), where the files' findings were not marked (PhaseDigest) or where the mark was not read back.
+    /// </summary>
+    [Fact]
+    public void ADigestHoldingWhatItsLogDoesNot_IsHandedAsItsRoot_HoweverShortTheLog()
+    {
+        var output = PhaseOutput.Of("x.c:1: error: x undeclared");
+        var tree = new DigestTree(Path.GetFullPath("tree"), null, new Holding());
+        var parsers = PhaseParsers.ForRun(new HarnessConfig(), new RunnerConfig());
+        var shortLog = WholeLog.OfText("x.c:1: error: x undeclared", (_, line) => line);
+
+        var filed = PhaseDigest.Of(output, 1, parsers, tree, gathering =>
+        {
+            gathering.Add(new TestFailure("junit", "parses_input", Message: "expected 1"));
+            return true;
+        })!;
+        var unfiled = PhaseDigest.Of(output, 1, parsers, tree, _ => false)!;
+        var read = ResultDigest.Read(filed.Document())!;
+
+        Assert.Equal((true, true, false), (filed.BeyondItsLog, read.BeyondItsLog, unfiled.BeyondItsLog));
+        Assert.False(unfiled.Document().ContainsKey("beyondItsLog"));
+
+        foreach (var digest in (ResultDigest[])[filed, read])
+        {
+            var handed = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, shortLog);
+
+            Assert.Empty(handed.Lines);
+            Assert.Equal(1, handed.Digest!["failed"]!.GetValue<int>());
+        }
+    }
+
+    /// <summary>
+    /// A log in hand is said line by line as its reader is given each line, by its number from 1 and its text; its bytes are
+    /// the text's, so what is said of a log needs none of its lines read.
+    /// </summary>
+    [Fact]
+    public void ALogInHand_IsSaidLineByLine_AndItsSizeIsItsTexts()
+    {
+        var log = WholeLog.OfText("a\r\nbé\nc", (number, line) => $"{number.ToString(CultureInfo.InvariantCulture)}:{line}");
+
+        Assert.Equal(8, log.Bytes);
+        Assert.Equal(["1:a", "2:bé", "3:c"], log.Lines());
     }
 
     /// <summary>
@@ -639,12 +1005,12 @@ public sealed class ResultDigestRecordTests
 
     /// <summary>
     /// What a model is handed says each thing once and nothing that says nothing: the first error whole with its message
-    /// said once, in its saying; the next three as their lines; the rest - the printings the four do not say, a warning's
-    /// among them - counted by code and by file; and no count of none, no empty list and no null at any depth. The record
-    /// keeps everything, its counts by code and by file over the whole output.
+    /// said once, in its saying, named by its id; every other item as its row, in the digest's order, a warning's among
+    /// them; no count by code or by file, which the rows already say; and no count of none, no empty list and no null at
+    /// any depth. The record keeps everything, its counts by code and by file over the whole output.
     /// </summary>
     [Fact]
-    public void WhatAModelIsHanded_SaysEachThingOnce_TheRestCounted_AndNothingThatSaysNothing()
+    public void WhatAModelIsHanded_SaysEachThingOnce_EveryItemARow_AndNothingThatSaysNothing()
     {
         var digest = ResultDigest.Of(
             [
@@ -658,16 +1024,15 @@ public sealed class ResultDigestRecordTests
             [],
             []);
 
-        var model = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, logHere: true).Digest!;
+        var model = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!;
 
-        Assert.Equal(["errors", "warnings", "first", "diagnostics", "byCode", "byFile"], model.Select(member => member.Key));
-        Assert.Equal(["kind", "tool", "code", "severity", "file", "line", "count", "said"], model["first"]!.AsObject().Select(member => member.Key));
-        Assert.Equal("msbuild CS1 a.cs(1): one", model["first"]!["said"]!.GetValue<string>());
+        Assert.Equal(["errors", "warnings", "first", "items"], model.Select(member => member.Key));
+        Assert.Equal(["kind", "tool", "code", "severity", "file", "line", "count", "message", "item"], model["first"]!.AsObject().Select(member => member.Key));
+        Assert.Equal("one", model["first"]!["message"]!.GetValue<string>());
         Assert.Equal(
-            ["msbuild CS1 a.cs(2): two", "msbuild CS2 b.cs(3): three", "msbuild CS2 b.cs(4): four"],
-            model["diagnostics"]!.AsArray().Select(item => item!["said"]!.GetValue<string>()));
-        Assert.Equal([("CS9", 1), ("CS3", 1)], Counts(model["byCode"]!));
-        Assert.Equal([("b.cs", 1), ("c.cs", 1)], Counts(model["byFile"]!));
+            ["d2 error msbuild CS1 a.cs(2): two", "d3 error msbuild CS2 b.cs(3): three", "d4 warning msbuild CS9 c.cs(1): unused", "d5 error msbuild CS2 b.cs(4): four", "d6 error msbuild CS3 b.cs(5): five"],
+            model["items"]!.AsArray().Select(row => $"{row!["id"]!.GetValue<string>()} {row["kind"]!.GetValue<string>()} {row["said"]!.GetValue<string>()}"));
+        Assert.All(model["items"]!.AsArray(), row => Assert.Equal(["id", "kind", "said"], row!.AsObject().Select(member => member.Key)));
         Assert.Equal([("CS1", 2), ("CS2", 2), ("CS9", 1), ("CS3", 1)], Counts(digest.Document()["byCode"]!));
         Assert.Equal(0, digest.Document()["notes"]!.GetValue<int>());
 

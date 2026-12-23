@@ -1,4 +1,5 @@
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Testing;
 
@@ -52,7 +53,7 @@ public static class DefaultConfigFactory
         };
 
         AddToolchains(config, detected);
-        AddProjects(config, detected);
+        AddProjects(config, detected, os);
         AddLegs(config, os, processor);
 
         return config;
@@ -104,7 +105,7 @@ public static class DefaultConfigFactory
         };
     }
 
-    private static void AddProjects(HarnessConfig config, IReadOnlyList<DetectedProject> detected)
+    private static void AddProjects(HarnessConfig config, IReadOnlyList<DetectedProject> detected, string os)
     {
         if (detected.Count == 0)
         {
@@ -131,11 +132,11 @@ public static class DefaultConfigFactory
             // project's assembly where the build's artifacts layout puts it, its configuration's directory left to the
             // leg ({configDir}).
             BuildOutputs = [.. primary.BuildOutputs.Select(BuildOutput.Everywhere)],
-            Test = CreateTestConfig(primary),
+            Test = CreateTestConfig(primary, os),
         });
     }
 
-    private static TestConfig CreateTestConfig(DetectedProject project) => new()
+    private static TestConfig CreateTestConfig(DetectedProject project, string os) => new()
     {
         All = project.Type switch
         {
@@ -184,10 +185,11 @@ public static class DefaultConfigFactory
                 Runner = "dotnet",
 
                 // On the build the leg made, whole: given nothing that names it, dotnet test builds again, in its default
-                // configuration, and tests that.
+                // configuration, and tests that. The file named as what MSBuild takes it for on the system the seeded legs
+                // run on.
                 Args = project.TestingPlatform
-                    ? ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: true), "--results-directory", "{resultsDir}"]
-                    : ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: false), "--logger", "trx", "--results-directory", "{resultsDir}"],
+                    ? ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: true, os), "--results-directory", "{resultsDir}"]
+                    : ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: false, os), "--logger", "trx", "--results-directory", "{resultsDir}"],
                 Results = project.TestingPlatform ? null : ["{resultsDir}/*.trx"],
 
                 // Both platforms read --filter as one VSTest filter expression: on Microsoft.Testing.Platform each
@@ -196,7 +198,7 @@ public static class DefaultConfigFactory
 
                 // The summary is matched as text, and dotnet otherwise translates it into the
                 // machine's language: the same run would be witnessed on one host and not another.
-                Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                Env = new EnvironmentVariables
                 {
                     ["DOTNET_CLI_UI_LANGUAGE"] = "en",
                 },

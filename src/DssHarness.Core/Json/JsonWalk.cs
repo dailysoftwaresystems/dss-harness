@@ -281,7 +281,9 @@ public static class JsonWalk
     /// <summary>
     /// Whether <paramref name="left"/> and <paramref name="right"/> are the same JSON, as <see cref="JsonNode.DeepEquals"/>
     /// says - an object's members by name, in any order, an array's items in order, and two values as .NET compares them -
-    /// compared on a stack of its own, so documents of any depth are compared.
+    /// compared on a stack of its own, so documents of any depth are compared, one counted step a pair of nodes: the one
+    /// likeness of JSON values (<see cref="BySaid"/>), so every look a reader makes through values by it is counted, a scan
+    /// among them as much as a set's look at a value's like.
     /// </summary>
     /// <param name="left">One node; <see langword="null"/> for JSON's null.</param>
     /// <param name="right">The other.</param>
@@ -292,6 +294,8 @@ public static class JsonWalk
 
         while (pairs.TryPop(out var pair))
         {
+            Work.Step();
+
             switch (pair)
             {
                 case (JsonObject one, JsonObject other):
@@ -343,38 +347,78 @@ public static class JsonWalk
     }
 
     /// <summary>
-    /// Tells nodes apart by what they say, as <see cref="Same"/> does, so a set or a lookup of any number of them finds the
-    /// same JSON in time linear in what they hold.
+    /// Tells nodes apart by what they say, as <see cref="Same"/> does, each hashed by its structure (<see cref="HashOf"/>), so
+    /// a set or a lookup of any number of them finds the same JSON in time linear in what they hold, every node it hashes or
+    /// compares one counted step: the one likeness of JSON values - what <c>union</c> keeps each value once by, and a flow's
+    /// places group their values by.
     /// </summary>
     public static IEqualityComparer<JsonNode?> BySaid { get; } = EqualityComparer<JsonNode?>.Create(Same, HashOf);
 
     /// <summary>
-    /// A hash any two nodes <see cref="Same"/> finds alike share: each place's own name or index and what stands there,
-    /// added up, for an object's members stand in any order and a number is the same however it is written.
+    /// A hash any two nodes <see cref="Same"/> finds alike share, of the node's structure: an object's members added up by
+    /// their names and their values' hashes, for they stand in any order; an array's items folded in their order; a number
+    /// by its value however it is written - so values that hold the same scalars in other places, as two lists of the same
+    /// objects in another order, hash apart. Worked out on a stack of its own, one counted step each time a node is met.
     /// </summary>
     private static int HashOf(JsonNode? root)
     {
-        var sum = 0;
+        // Each container is met twice: once to put its members on the stack, once - they being worked out - to fold their
+        // hashes, which stand on their own stack in the order the container holds them.
+        var hashes = new Stack<int>();
+        var pending = new Stack<(JsonNode? Node, bool Folded)>();
+        pending.Push((root, false));
 
-        foreach (var (place, node) in Descendants(root))
+        while (pending.TryPop(out var at))
         {
-            var said = node switch
-            {
-                null => -1,
-                JsonObject => 1,
-                JsonArray => 2,
-                _ => node.GetValueKind() switch
-                {
-                    JsonValueKind.String => node.Deserialize<string>()!.GetHashCode(StringComparison.Ordinal),
-                    JsonValueKind.Number => double.Parse(node.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture).GetHashCode(),
-                    var kind => kind.GetHashCode(),
-                },
-            };
+            Work.Step();
 
-            sum = unchecked(sum + HashCode.Combine(place.Name, place.Index, said));
+            switch (at.Node)
+            {
+                case JsonObject or JsonArray when !at.Folded:
+                    pending.Push((at.Node, true));
+
+                    foreach (var member in at.Node is JsonObject held ? held.Select(member => member.Value) : at.Node.AsArray())
+                    {
+                        pending.Push((member, false));
+                    }
+
+                    break;
+                case JsonObject held:
+                    var sum = held.Count;
+
+                    foreach (var (name, _) in held)
+                    {
+                        sum = unchecked(sum + HashCode.Combine(StringComparer.Ordinal.GetHashCode(name), hashes.Pop()));
+                    }
+
+                    hashes.Push(HashCode.Combine(1, sum));
+                    break;
+                case JsonArray list:
+                    var hash = new HashCode();
+                    hash.Add(2);
+
+                    for (var item = 0; item < list.Count; item++)
+                    {
+                        hash.Add(hashes.Pop());
+                    }
+
+                    hashes.Push(hash.ToHashCode());
+                    break;
+                case JsonValue scalar:
+                    hashes.Push(scalar.GetValueKind() switch
+                    {
+                        JsonValueKind.Number => HashCode.Combine(3, double.Parse(scalar.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture)),
+                        JsonValueKind.String => HashCode.Combine(4, scalar.Deserialize<string>()),
+                        var kind => HashCode.Combine(5, kind),
+                    });
+                    break;
+                default:
+                    hashes.Push(0);
+                    break;
+            }
         }
 
-        return sum;
+        return hashes.Pop();
     }
 
     /// <summary>

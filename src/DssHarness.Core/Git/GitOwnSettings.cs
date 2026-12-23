@@ -4,7 +4,8 @@ namespace DssHarness.Core.Git;
 
 /// <summary>
 /// What every git of this tool's own runs with, the one owner of it: no file-system monitor - a program the repository's
-/// configuration names, which git would run at every look at the work tree - none of the repository's hooks but where a
+/// configuration names, which git would run at every look at the work tree - no bare repository it was not named
+/// (<see cref="NoBareDiscovery"/>), none of the repository's hooks but where a
 /// command runs them on purpose (<see cref="GitHooks"/>), and, but for those, no recursion into a submodule, each set
 /// through <c>GIT_CONFIG_PARAMETERS</c>, as git's own <c>-c</c> is and as git hands it on to every git it starts, once the
 /// inherited variables are gone; no replacement of an object by a ref under <c>refs/replace/</c>
@@ -66,6 +67,18 @@ public static class GitOwnSettings
 
     /// <summary>The setting that keeps git from starting the file-system monitor a repository's configuration names.</summary>
     public const string NoMonitor = "core.fsmonitor=false";
+
+    /// <summary>
+    /// The setting that has git take a bare repository only where its command names one (<c>GIT_DIR</c>,
+    /// <c>--git-dir</c>), never one it finds as it looks for the repository a directory is in: a directory without a
+    /// <c>.git</c> whose files make a bare repository - one an agent's file tools may write anywhere in its tree, with a
+    /// configuration of its own that names a program for git to run - is then no repository to any git of the tool's.
+    /// Read from <see cref="ParametersVariable"/>, a command line's scope, which git trusts for it as it trusts no
+    /// repository's own configuration. So the rule that no tool of an agent's writes a <c>.git</c> is the whole guard of
+    /// what git finds in a tree an agent writes, as the launch's own <c>safe.bareRepository=explicit</c> is for the gits an
+    /// agent's commands start (<see cref="Agents.Isolation.AgentIsolation.GitVariablesOver"/>).
+    /// </summary>
+    public const string NoBareDiscovery = "safe.bareRepository=explicit";
 
     /// <summary>
     /// The settings that keep housekeeping from starting in a git directory a mirror holds: no <c>gc --auto</c> after a
@@ -282,7 +295,8 @@ public static class GitOwnSettings
 
     /// <summary>
     /// Sets in <paramref name="environment"/>, the inherited git variables already cleared, the tool's own settings for the
-    /// command <paramref name="arguments"/> run - no file-system monitor, no object replaced, and no way of reading every
+    /// command <paramref name="arguments"/> run - no file-system monitor, no bare repository it is not named
+    /// (<see cref="NoBareDiscovery"/>), no object replaced, and no way of reading every
     /// pathspec the person's environment names (<see cref="PathspecVariables"/>); where <paramref name="hooksRun"/> is
     /// false, no recursion into a submodule, and no hook where the command is no question (<see cref="GitHooks.Off"/>), while a
     /// command that runs the hooks, inside the isolation, runs as the user's configuration says; on Windows, long paths
@@ -303,8 +317,8 @@ public static class GitOwnSettings
         ArgumentNullException.ThrowIfNull(arguments);
 
         IEnumerable<string> settings = hooksRun
-            ? [NoMonitor]
-            : [NoMonitor, NoRecursion, .. GitHooks.Off(system, arguments) is { } off ? [off] : Array.Empty<string>()];
+            ? [NoMonitor, NoBareDiscovery]
+            : [NoMonitor, NoBareDiscovery, NoRecursion, .. GitHooks.Off(system, arguments) is { } off ? [off] : Array.Empty<string>()];
 
         if (system == PlatformId.Windows)
         {

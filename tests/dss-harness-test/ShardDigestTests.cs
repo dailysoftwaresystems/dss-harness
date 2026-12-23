@@ -4,7 +4,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The digests of the processes a leg's tests ran in are one digest, the same as though one process had met it all: each
-/// finding counted once over every one of them, past the digest's bounds alike.
+/// finding held and counted once over every one of them.
 /// </summary>
 public sealed class ShardDigestTests
 {

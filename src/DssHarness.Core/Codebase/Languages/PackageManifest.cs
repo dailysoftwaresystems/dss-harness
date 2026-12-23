@@ -12,8 +12,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>description</c>; a <c>projectReference</c> to each package its sections of dependencies name, by that package's
 /// name, which links where the repository holds a package of that name; an import of each file the package is built or
 /// tested with (<see cref="ProjectFiles"/>): what its tools look for by names of their own, and what a script gives one
-/// of them by an option; and, where the file is no JSON object, the line it stops at marked dynamic - a doubt of every change
-/// below its project (<see cref="ExtractDynamic.ProjectWide"/>), for what its tools load first is not read. What can be no name
+/// of them by an option; and, where the file is no JSON object, the line it stops at marked dynamic,
+/// for what its tools load first is not read. What can be no name
 /// (<see cref="ProjectFiles.Name"/>) is none: a package called so is named by its file, and a dependency is no reference.
 /// </summary>
 internal static class PackageManifest
@@ -47,6 +47,8 @@ internal static class PackageManifest
     /// <param name="tools">The tools the package is built and tested with.</param>
     /// <param name="says">Gathers what the manifest itself says of other files; not called where the file is no JSON object.</param>
     /// <param name="roots">The address roots the package of a name declares, where its manager's imports resolve by them.</param>
+    /// <param name="directory">What the manifest says its directory is loaded as by a path that names it (<see cref="FileExtract.DirectoryFiles"/>), where its manager's imports ask one.</param>
+    /// <param name="own">What the manifest gives the names of the package's own (<see cref="FileExtract.OwnNames"/>), where its manager's files import by them; a manifest that is no JSON object gives none.</param>
     public static FileExtract Read(
         string language,
         CodeFileInput input,
@@ -54,7 +56,9 @@ internal static class PackageManifest
         Func<string, bool> depends,
         PackageTools tools,
         Action<JsonOutlineValue, ProjectFiles> says,
-        Func<string, JsonOutlineValue, IReadOnlyList<ExtractAddressRoot>>? roots = null)
+        Func<string, JsonOutlineValue, IReadOnlyList<ExtractAddressRoot>>? roots = null,
+        Func<JsonOutlineValue, IReadOnlyList<ExtractDirectoryFiles>?>? directory = null,
+        Func<JsonOutlineValue, IReadOnlyList<ExtractExport>>? own = null)
     {
         var lines = input.Lines;
         var id = $"{language}:{input.Path}";
@@ -99,9 +103,11 @@ internal static class PackageManifest
             References = references,
             Imports = files.Imports,
             AddressRoots = name is not null && roots is not null ? roots(name, root!) : [],
+            DirectoryFiles = stop is null && root is not null ? directory?.Invoke(root) : null,
+            OwnNames = own is null ? null : stop is null && root is not null ? own(root) : [],
             // Nothing of it read, what its sections have its tools load first - a runner's set-up files, an autoload's files - may be
             // any file of the project: a doubt of every change below it.
-            Dynamic = stop is null ? files.Doubts : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true, ProjectWide = true }, .. files.Doubts],
+            Dynamic = stop is null ? files.Doubts : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true }, .. files.Doubts],
             Items = files.Items,
         };
     }
@@ -149,9 +155,13 @@ internal static class PackageManifest
         }
     }
 
-    /// <summary>Whether <paramref name="text"/> may be the path of one file: it holds nothing a pattern, an address or a command does.</summary>
-    /// <param name="text">A text the manifest writes where a path may stand.</param>
-    public static bool IsPath(string text) => text.Length > 0 && !text.AsSpan().ContainsAny(NoPath);
+    /// <summary>
+    /// Whether <paramref name="text"/> may be the path of one file: it holds nothing a pattern, an address or a command does,
+    /// past the disk an absolute path of the machine begins with (<see cref="CodeGraphTreeRoot.IsAbsolute"/>).
+    /// </summary>
+    /// <param name="text">A text the manifest writes where a path may stand, its separators forward ones.</param>
+    public static bool IsPath(string text)
+        => text.Length > 0 && !text.AsSpan(char.IsAsciiLetter(text[0]) && CodeGraphTreeRoot.IsAbsolute(text) ? "C:".Length : 0).ContainsAny(NoPath);
 
     /// <summary>
     /// The paths a program tries <paramref name="path"/>, a module it loads, as: as written, then with each extension one
@@ -188,7 +198,7 @@ internal static class PackageManifest
 
                 var equals = word.StartsWith('-') ? word.IndexOf('=', StringComparison.Ordinal) : -1;
                 var option = equals < 0 ? before : word[..equals];
-                var value = word[(equals + 1)..].Trim('"', '\'').Replace('\\', '/');
+                var value = CodeGraphIds.Slashed(word[(equals + 1)..].Trim('"', '\''));
 
                 builds |= compiles && (equals < 0 ? word : option) is "-b" or "--build";
 

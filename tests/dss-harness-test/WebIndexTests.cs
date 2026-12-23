@@ -144,6 +144,53 @@ public sealed class WebIndexTests
         Assert.Equal($"{Site}/b", Hits(index, "second", 5).Single().Address);
     }
 
+    /// <summary>
+    /// A file written anew with no generation to say so - longer than what a searcher read, no line of it ending where the
+    /// searcher stopped - is read again from its start, never from the middle of a line. Red where it is read on from there.
+    /// </summary>
+    [Fact]
+    public void AFileWrittenAnewUntold_IsReadAgainFromItsStart()
+    {
+        using var directory = new TempDirectory();
+        Append(directory, Page("/a", "Alpha", [], "first"));
+
+        var index = Index(directory);
+        index.Refresh();
+
+        File.WriteAllText(Path.Combine(directory.Path, WebIndex.PagesFileName), Page("/b", "Beta", [], "a second page, longer than the first page was") + "\n");
+        index.Refresh();
+
+        Assert.Equal([$"{Site}/b"], index.Pages().Keys);
+        Assert.Equal(1, index.Lines);
+        Assert.Equal($"{Site}/b", Hits(index, "longer", 5).Single().Address);
+    }
+
+    /// <summary>
+    /// A line something other than its writer changed - a NUL in it, a whole line after it - and every line from it on are
+    /// none of the index's, which says so, until the file is written anew; and a hit's snippet is read from its page's own
+    /// line. Red where a damaged line is passed over and the lines after it read.
+    /// </summary>
+    [Fact]
+    public void ADamagedLine_AndThoseAfterIt_AreNoneOfIts_UntilTheFileIsWrittenAnew()
+    {
+        using var directory = new TempDirectory();
+        var alpha = Page("/a", "Alpha", [], "first words");
+        Append(directory, alpha);
+        File.AppendAllText(Path.Combine(directory.Path, WebIndex.PagesFileName), $"{alpha[..10]}\0{alpha[11..]}\n");
+        Append(directory, Page("/c", "Gamma", [], "third words"));
+
+        var index = Index(directory);
+        index.Refresh();
+
+        Assert.Equal((1, 1, true), (index.Held, index.Lines, index.Damaged));
+        Assert.Equal("first words", Hits(index, "words", 5).Single().Snippet);
+
+        index.Compact();
+
+        Assert.Equal((1, 1, false), (index.Held, index.Lines, index.Damaged));
+        Assert.Equal([alpha], File.ReadAllLines(Path.Combine(directory.Path, WebIndex.PagesFileName)));
+    }
+
     /// <summary>A later line of an address replaces the earlier; a line that says it is gone drops it; a page of another site is none of this one's.</summary>
     [Fact]
     public void ALaterLine_Replaces_AndGoneDrops()

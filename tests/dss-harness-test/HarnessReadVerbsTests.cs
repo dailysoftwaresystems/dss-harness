@@ -68,7 +68,7 @@ public sealed class HarnessReadVerbsTests
             .Where(line => line.StartsWith("  ", StringComparison.Ordinal) && line.Trim().Length > 0)
             .Select(line => line.Trim().Split(' ')[0])
             .ToList();
-        IReadOnlyList<string> hidden = ["host-agent", "sync-serve", "host-hold", "contain-exec", "isolate-exec"];
+        IReadOnlyList<string> hidden = ["host-agent", "sync-serve", "host-hold", "host-keeper", "contain-exec", "isolate-exec"];
         var served = HarnessReadVerbs.Served.Select(verb => verb.Name).ToList();
         var leftOut = HarnessReadVerbs.LeftOut.Select(left => left.Verb).ToList();
 
@@ -92,7 +92,7 @@ public sealed class HarnessReadVerbsTests
                 "stop-orchestrator", "ask-orchestrator-status", "ask-orchestrator", "analyze-orchestrator-report", "create-agent", "seed-agent", "refresh-agent",
                 "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "update-tool", "sync", "build", "test",
                 "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
-                "contain-exec", "isolate-exec", "workflow-cache",
+                "host-keeper", "contain-exec", "isolate-exec", "workflow-cache",
             ],
             HarnessReadVerbs.SlotOrStateVerbs);
 

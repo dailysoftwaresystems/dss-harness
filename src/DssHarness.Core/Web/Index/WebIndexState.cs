@@ -91,7 +91,7 @@ public sealed record WebIndexState(
 
         try
         {
-            if (fileSystem.FileExists(path)
+            if (fileSystem.IsFileOrUnlooked(path)
                 && JsonSerializer.Deserialize<WebIndexState>(fileSystem.ReadAllText(path), Options) is { } state
                 && string.Equals(state.Site, site, StringComparison.Ordinal))
             {
@@ -112,7 +112,7 @@ public sealed record WebIndexState(
     public void Write(IFileSystem fileSystem, string directory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
-        fileSystem.WriteAllTextAtomic(Path.Combine(directory, FileName), JsonSerializer.Serialize(this, Options));
+        fileSystem.WriteAllTextAtomic(Path.Combine(directory, FileName), JsonSerializer.Serialize(this, Options), CancellationToken.None);
     }
 
     /// <summary>

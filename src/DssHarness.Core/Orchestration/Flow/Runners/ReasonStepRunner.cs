@@ -1,9 +1,11 @@
+using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
@@ -11,6 +13,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -45,6 +48,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// Asks git, for the paths an agent's worktree holds that no fold has taken, and for what it holds untracked as a step whose
 /// writes narrow it first starts (<see cref="AgentStepStart"/>).
 /// </param>
+/// <param name="local">Finds the copies hosts keep in an agent's worktree, which are none of the paths it changed.</param>
 /// <param name="updates">Makes the Claude Code a run needs ready, where the step's order holds the client that starts one.</param>
 /// <param name="graphService">
 /// The one graph service every graph is read and written by, for the step's serving of the run's graph; null where none is
@@ -57,6 +61,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// (<see cref="FlowGraphSyncs.ReadiedAsync"/>); null where none is given, and no such view is synced.
 /// </param>
 /// <param name="itemChanges">What the step's work item changed itself, for a pack that starts from it; given with <paramref name="graphService"/>.</param>
+/// <param name="issues">Gives a step that files issues those the repository keeps for later; null where none is given, and no step is.</param>
 /// <param name="legTools">Builds the leg tools the step's agent is given where the repository declares legs and the agent runs.</param>
 public sealed class ReasonStepRunner(
     IHarnessContextLoader contextLoader,
@@ -72,14 +77,80 @@ public sealed class ReasonStepRunner(
     Agents.Isolation.IAgentIsolation isolation,
     FlowLegTools legTools,
     Git.IGitClient gitClient,
+    Sync.LocalSyncTransport local,
     ClaudeCodeUpdateService? updates = null,
     Codebase.ICodebaseGraphService? graphService = null,
     TimeProvider? graphClock = null,
     FlowGraphSyncs? graphSyncs = null,
-    ItemChanges? itemChanges = null) : IFlowStepTypeRunner, IFlowHandoffRunner
+    ItemChanges? itemChanges = null,
+    FlowIssues? issues = null) : IFlowStepTypeRunner, IFlowHandoffRunner
 {
     /// <inheritdoc/>
     public string Type => "reason";
+
+    /// <summary>
+    /// The red legs of <paramref name="agent"/>'s newest red build or test (<see cref="FlowRunHeld.NewestRedLegsOf"/>), each
+    /// as the step's conversation is handed it (<see cref="RedHands.Legs"/>), what its record says is not read of one
+    /// (<see cref="AgentRedLeg.Unread"/>) said on the step too, as its warning: for the record of the attempt's
+    /// <paramref name="own"/> work, or of the work it goes on with.
+    /// </summary>
+    private IReadOnlyList<AgentRedLeg> RedLegsOf(FlowStepRun run, OrchestratorLayout layout, string agent, AgentPolicyGround ground, bool own)
+    {
+        if (run.Held.NewestRedLegsOf(agent) is not { Count: > 0 } red)
+        {
+            return [];
+        }
+
+        var legs = HandsOf(run, layout, agent, ground).Legs(red, agent, own);
+
+        foreach (var leg in legs)
+        {
+            if (leg.Unread is { } unread)
+            {
+                harnessOutput.Warn("reason", $"'{run.Spelling}', of the red leg '{leg.Leg}' it goes on with: {unread}.");
+            }
+        }
+
+        return legs;
+    }
+
+    /// <summary>
+    /// The step's look at issues: the run's own (<paramref name="held"/>), then those the repository keeps for later where
+    /// the step files them (<paramref name="kept"/>); null where it has neither.
+    /// </summary>
+    private static Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? SearchOf(Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? held, IAgentIssues? kept)
+        => kept is null
+            ? held
+            : async (text, cancellationToken) =>
+            [
+                .. held is null ? [] : await held(text, cancellationToken).ConfigureAwait(false),
+                .. await kept.LinesAsync(text, cancellationToken).ConfigureAwait(false),
+            ];
+
+    /// <summary>
+    /// What is found wrong with the step's answer for its agent to put right in its own conversation: what the checks that read
+    /// it find (<paramref name="found"/>), and, of a triage that asks a person about its issue, why the issue could not be filed
+    /// were the person to answer so (<see cref="FlowStepRun.MayFile"/>), by the registries' own door. Null where nothing judges it.
+    /// </summary>
+    private static Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? CorrectionsOf(
+        FlowStepRun run,
+        Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? found,
+        IAgentIssues? registries,
+        CancellationToken cancellationToken)
+        => run.MayFile is not { } mayFile || registries is null
+            ? found
+            : async answer =>
+            [
+                .. found is null ? [] : await found(answer).ConfigureAwait(false),
+                .. mayFile(answer) is { } issue
+                    ? (await registries.RefusalsAsync(issue.Filed, cancellationToken).ConfigureAwait(false))
+                        .Select(refused => $"the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: {refused}")
+                    : [],
+            ];
+
+    /// <summary>How the conversation of the step working as <paramref name="agent"/> is handed red entries.</summary>
+    private RedHands HandsOf(FlowStepRun run, OrchestratorLayout layout, string agent, AgentPolicyGround ground)
+        => new(fileSystem, platform, layout, layout.InstanceDirectory(fileSystem, run.Instance, agent), ground);
 
     /// <summary>
     /// Works the step: the agent made where the step names none, the request resolved - the definition read, the model
@@ -95,13 +166,13 @@ public sealed class ReasonStepRunner(
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
-        var launch = new ReasonLaunch(fileSystem, platform, keys, updates, isolation);
+        var launch = new ReasonLaunch(fileSystem, keys, updates, isolation);
 
         var promptFile = run.Step.Prompt;
 
         if (promptFile is null || run.Prompts?.TryGetValue("prompt", out var readPrompt) is not true)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Instance}' is a reason step whose prompt file '{promptFile ?? "none"}' the engine did not read for it");
+            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Spelling}' is a reason step whose prompt file '{promptFile ?? "none"}' the engine did not read for it");
         }
 
         // The agent the step works as: the one its `in` names or the work it goes on with - or the engine's own
@@ -109,9 +180,7 @@ public sealed class ReasonStepRunner(
         // stores it as the agent it works in, so its name on the run says which agent is to be made - and an agent
         // already live (an earlier attempt of this visit made it, or a visit before it) is never made again, the making
         // answering it as already made.
-        string? working = run.WorksIn;
-
-        if (run.Made is { } own && (working is null || string.Equals(working, own.Name, StringComparison.Ordinal)))
+        if (run.Made is { } own && string.Equals(run.WorksAs, own.Name, StringComparison.Ordinal))
         {
             var making = await create.MakeAsync(run, readsOnly: true, cancellationToken).ConfigureAwait(false);
 
@@ -119,15 +188,11 @@ public sealed class ReasonStepRunner(
             {
                 return making;
             }
-
-            working = own.Name;
         }
 
-        working ??= run.Made?.Name;
-
-        if (working is not { } agent)
+        if (run.WorksAs is not { } agent)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Instance}' is a reason step that names no agent, and the engine named none for it");
+            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Spelling}' is a reason step that names no agent, and the engine named none for it");
         }
 
         if (store.ReadAgent(layout, agent) is not { State: AgentStates.Live } agentRecord)
@@ -148,15 +213,22 @@ public sealed class ReasonStepRunner(
         // above (CreateAgentRunner.MakeAsync) - an attempt starts once - and brings it nowhere again.
         var goingOn = GoingOnOf(run);
         string? broughtAgain = null;
+        string? movedTo = null;
 
         if (agentRecord.Reads && agentRecord.ReadiedFor != CreateAgentRunner.ReadiedFor(run))
         {
+            var stoodAt = agentRecord.Base;
+
             if (await create.ReadyAsync(run, agent, cancellationToken).ConfigureAwait(false) is { } unready)
             {
                 return unready;
             }
 
             agentRecord = store.ReadAgent(layout, agent)!;
+
+            // Whether the files are still those the work before read: an attempt after the first is never sure of it, for the
+            // one before it may have been cut off once it had moved them.
+            movedTo = run.Attempt > 1 || !string.Equals(stoodAt, agentRecord.Base, StringComparison.Ordinal) ? agentRecord.Base : null;
 
             if (goingOn is not null)
             {
@@ -182,7 +254,7 @@ public sealed class ReasonStepRunner(
         // going on, and names none of them. The definition, read as the definition's check reads it, is the one the step
         // works by everywhere: its system prompt sent as written, its capabilities, restrictions and writes on the
         // ground, its limits, and the level below the step's own for the model, the effort and the client.
-        var root = ResumeChain.Root(place.Definition, run.DeclarationPath, run.Step);
+        var root = ResumeChain.Root(place.Definition, run.DeclaredIn(place.Definition), run.Step);
         var definition = DefinitionOf(files, context.Layout, root.WorkflowOf ?? place.Definition.Name, root.Agent);
         var step = ReferenceEquals(root, run.Step) ? run.Step : run.Step with { Writes = root.Writes };
 
@@ -193,7 +265,7 @@ public sealed class ReasonStepRunner(
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.ConfigInvalid,
-                $"'{run.Instance}' has no model to run on: name a tier or a model on the step, or a tier under defaults.agentTier");
+                $"'{run.Spelling}' has no model to run on: name a tier or a model on the step, or a tier under defaults.agentTier");
         }
 
         // The running order: the resolution's entries with their credentials, and - where the configuration balances
@@ -202,13 +274,17 @@ public sealed class ReasonStepRunner(
         // step starts and kept for it; what each entry spends is recorded for the next step's choice.
         var spend = new AgentKeySpend(fileSystem, store, clock);
         var spent = context.Config.BalanceKeyUsage == true ? spend.Spent(context.Layout) : null;
-        var order = launch.Order(providers, resolution, context.Layout, spent);
+
+        // A key a provider refused to an earlier step of this session of the run is passed over, never asked again.
+        var refusedKeys = new FlowRefusedKeys(fileSystem, store, clock);
+        var holder = store.ReadOwner(layout);
+        var order = launch.Order(providers, resolution, context.Layout, spent, refusedKeys.Of(layout, holder));
 
         // Where the order holds the client that starts a program, the program is found ready here - installed and
         // brought up to date where it must be - and the run starts what was found, never a launcher of its own: a
         // program not ready refuses the step where the entry that would serve first needs it, and where only a
         // fallback does, the order the step runs by passes that fallback over, the finder's words as why.
-        var program = await launch.ProgramAsync(context.Layout, providers, order, ClaudeCodeAsker.Run($" (step '{run.Instance}')"), change: true, cancellationToken).ConfigureAwait(false);
+        var program = await launch.ProgramAsync(context.Layout, providers, order, ClaudeCodeAsker.Run($" (step '{run.Spelling}')"), change: true, cancellationToken).ConfigureAwait(false);
 
         if (program.Refusal is { } notReady)
         {
@@ -217,13 +293,13 @@ public sealed class ReasonStepRunner(
 
         order = program.Order;
 
-        var workspace = launch.Workspace(agentRecord, context.Layout, layout.WorkDirectory(agent), layout.Directory);
+        var workspace = launch.Workspace(agentRecord, context.Layout, layout.AgentPlaceAt(fileSystem, agent).WorkDirectory, layout.Directory);
         var sources = Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild);
 
         // The step's search names what it asks: an edit of the configuration that takes a source it names away refuses
         // the step's start with V55's words, as a configuration that no longer reads does - the step does not start on
         // it, and the run goes on once the configuration names the source again or the step's search names what reads.
-        if (sources.ListProblems(root.Search, $"the search of '{run.Instance}'", $"'{run.Instance}' searches") is [_, ..] noLongerReads)
+        if (sources.ListProblems(root.Search, new Said(() => $"the search of '{run.Spelling}'"), new Said(() => $"'{run.Spelling}' searches")) is [_, ..] noLongerReads)
         {
             return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, string.Join("; ", noLongerReads));
         }
@@ -232,16 +308,16 @@ public sealed class ReasonStepRunner(
 
         // What the step's agent is handed to read - its skills, its continuation record's copies - the tool writes in the
         // launch's own directory, which no command of the agent's writes, and the agent reads as a root of its own.
-        var handed = OrchestratorLayout.HandedDirectory(StepDirectoryOf(layout, run.Instance, agent));
+        var handed = OrchestratorLayout.HandedDirectory(layout.InstanceDirectory(fileSystem, run.Instance, agent));
         var ground = AgentStepGround.Of(
             context.Config,
             definition,
             step,
             workspace,
             webSearch is not null,
-            launch.ClaudeDirectories(context.Config, context.Layout),
-            launch.CredentialPlaces(context.Config),
-            handed: handed);
+            await launch.HiddenAsync(context.Config, context.Layout, cancellationToken).ConfigureAwait(false),
+            handed: handed,
+            earlierVisits: VisitsFolderOf(run, place.Definition, layout, agent));
 
         // A step's writes are read against the run's start tree, as the plan's check, the holds and the folds read theirs:
         // never the worktree, which the run's own folds rewrite.
@@ -262,26 +338,61 @@ public sealed class ReasonStepRunner(
                     gitClient,
                     ground,
                     workspace.Worktree,
-                    StepDirectoryOf(layout, run.Instance, agent),
+                    layout.InstanceDirectory(fileSystem, run.Instance, agent),
                     platform.PathComparison,
                     cancellationToken).ConfigureAwait(false),
             };
         }
-        catch (HarnessException untold)
+        catch (HarnessException untold) when (KnownCauses.Answerable(untold))
         {
-            return FlowStepResult.Ended(passed: false, untold.ExitCode, $"'{run.Instance}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {untold.Message}");
+            return FlowStepResult.Refused(untold, $"'{run.Spelling}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {ReportText.Sentence(untold.Message)}");
         }
 
         // The operating system's isolation the launch runs under, decided before anything of the step is handed over: a
         // launch that starts Claude Code's process starts it inside the mechanism, or with none where this machine has
         // none - said as the launch starts, under either mode, for nothing it writes is built, tested or run without one
         // under required; one on an API client starts none, and nothing is probed.
-        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, StepDirectoryOf(layout, run.Instance, agent), order, cancellationToken).ConfigureAwait(false);
+        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, layout.InstanceDirectory(fileSystem, run.Instance, agent), order, cancellationToken).ConfigureAwait(false);
 
         // The policy the step runs under, kept in its records as the configuration stood when it started: the agents'
         // configuration is read when each step starts, as its prompts are, so an edit of config.json - a side-task's
         // among them - reaches the steps that start after it and never one under way.
         KeptPolicy(fileSystem, layout, run.Instance, agent, ground, webSearch, order);
+
+        // A compaction reduces the attempt's whole conversation, which its stream is read whole for, its own work: the first
+        // message of the new conversation is its record, and the prompt is sent only where it comes to none.
+        AgentCompacted? compaction = null;
+
+        if (goingOn is { Compact: true })
+        {
+            IReadOnlyList<AgentEvent> stream;
+
+            try
+            {
+                stream = StreamOf(layout, agent, run.Instance);
+            }
+            catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+            {
+                return FlowStepResult.Refused(unread);
+            }
+
+            compaction = CompactedFrom(stream, run.Attempt, context, ground, Agents.Runtime.KeptResults.Of(fileSystem, layout.InstanceDirectory(fileSystem, run.Instance, agent)));
+        }
+
+        // The red entries the prompt hands, told as this step may be told them - which its policy, read here, decides: each log
+        // named as the step reaches it, or by nothing and its text with it - and the digest of each whole under the id the prompt
+        // names it by, before an agent that may ask for one is launched. An attempt that goes on in its own conversation, or
+        // in one begun from its compaction, is sent no prompt, and is handed nothing again: what it holds is what its prompt
+        // handed it, whatever became since of the records that was read from.
+        IReadOnlyList<string> unreadReds = [];
+
+        if (goingOn is null or { Prompt: null })
+        {
+            var hands = HandsOf(run, layout, agent, ground);
+            run = hands.Told(run);
+            readPrompt = run.Prompts!["prompt"];
+            unreadReds = compaction is null ? hands.Keep(run.RedReads) : [];
+        }
 
         // The prompt with each skill it names handed over: the folder copied into what the step's agent is handed, the
         // block put in the prompt's place, and what cannot be handed refused here - the step-start half of the skill's
@@ -329,6 +440,14 @@ public sealed class ReasonStepRunner(
             }
 
             (filled, skills) = (given.Prompt!, given.Skills);
+
+            // The prompt gives an id for each red entry's items, and reads what the step is told of the run: an id that gives
+            // none, and a value told as null for what the step is not told (FlowStepRun.PromptUntold), are each said once, after
+            // its words, and as the step's warning.
+            filled = RedHands.Said(
+                filled,
+                [.. unreadReds, .. compaction is null ? run.PromptUntold.GetValueOrDefault(prompted) ?? [] : []],
+                why => harnessOutput.Warn("reason", $"'{run.Spelling}': {why}"));
         }
 
         // An attempt that goes on in a tree brought there again since it waited is told so first, before what it goes on
@@ -339,8 +458,10 @@ public sealed class ReasonStepRunner(
         }
 
         // The handoff the attempt is given - a stop wrote it, or a limit the attempt before this one reached - stands
-        // at the head of its prompt, and is spent once the prompt holds it.
-        filled = WithHandoff(run.Handoff, filled);
+        // at the head of its prompt, and is spent once a launch was begun on the prompt that holds it.
+        // One a failure ended left none, and is told here, as is what a person answered this step's earlier attempts: neither is
+        // in anything else the attempt is given.
+        filled = WithHandoff(goingOn is null ? HandoffOf(run, movedTo) : run.Handoff, filled);
 
         // The step's serving of the run's codebase graph: its pack made from what the run handed the prompt, the graph tool
         // offered where its step says tools - which asks the tool's map and pack for their pages, pushed neither unless its
@@ -366,7 +487,8 @@ public sealed class ReasonStepRunner(
             (webSearch, mask) = webSearch.Renewing(began, logins, context.Layout);
         }
 
-        var stepGraph = graphService is null || itemChanges is null
+        // The step's graph holds the read its view was made from until the step ends.
+        using var stepGraph = graphService is null || itemChanges is null
             ? null
             : await FlowStepGraph.OfAsync(
                 graphService,
@@ -394,27 +516,68 @@ public sealed class ReasonStepRunner(
         // its conversations - Claude Code - is handed none, and the attempt's own continuation record stands in its
         // place. A compaction is the engine's reduction of the conversation so far, which every client begins a NEW
         // conversation from - the old one stays whole and is never sent again.
-        IReadOnlyList<AgentEvent> stream;
+        // What the stream holds is read from where the answer before read it to, for the thread of the step's visits
+        // (StepStreamSeen): never again whole for each answer.
+        StepStreamSeen seen;
 
         try
         {
-            stream = goingOn is null ? [] : StreamOf(layout, agent, run.Instance);
+            seen = goingOn is null ? StepStreamSeen.None : SeenOf(layout, agent, run);
         }
-        catch (HarnessException unread)
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread))
         {
-            return FlowStepResult.Ended(passed: false, unread.ExitCode, unread.Message);
+            return FlowStepResult.Refused(unread);
         }
 
-        var conversation = goingOn is null or { Compact: true } ? null : SessionIn(stream, layout, agent);
-        var ownContinuation = goingOn is null || conversation is not null ? null : await OwnContinuationOfAsync(layout, agent, run, handed, context, cancellationToken).ConfigureAwait(false);
-        var continuation = ownContinuation ?? await ContinuationOfAsync(run, layout, agent, handed, context, cancellationToken).ConfigureAwait(false);
-        var compaction = goingOn is { Compact: true } ? CompactedFrom(stream, run.Attempt, context) : null;
+        var conversation = goingOn is null or { Compact: true } ? null : SessionIn(seen.Session, layout, agent);
+
+        // An attempt that begins where the one before it was cut between an answer sent back and the next is told of both in its
+        // continuation, so what that answer may leave out is kept for it too; a stream that does not read keeps nothing.
+        var sentBack = seen.Given;
+
+        if (goingOn is null && run.Attempt > 1)
+        {
+            try
+            {
+                sentBack = SeenOf(layout, agent, run).Given;
+            }
+            catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+            {
+                sentBack = null;
+            }
+        }
+
+        // The calls a step's answer may cite, counted on from those of every step before it of the same agent's work, and the
+        // output its citations are filled in in. A step that answers nothing cites none, and its calls carry no number.
+        var output = OutputOf(files, context.Layout, run.Step.WorkflowOf ?? place.Definition.Name, run.Step, run);
+        var calls = output is null
+            ? null
+            : NumbersOf(layout, agent, layout.InstanceDirectory(fileSystem, run.Instance, agent));
+
+        // An answer that goes on with the step's own work is handed the record of that work, whatever conversation is
+        // stored: a launch that begins a conversation of its own - the stored one cannot be handed to its client or provider,
+        // a fallback among them - sends it. The continuation is made where a launch's first message sends it alone
+        // (AgentPromptParts.ContinuationSent): a launch that goes on in a stored conversation, which sends none of it, writes
+        // no record, copies no stream and appends no part of the step's own. A record it reads that does not read - a step's
+        // before it, a line of the log of the paths changed - raises its refusal out of the agent runner, which makes it
+        // before the run begins where its first launch sends it - no event, no stream and no result of the attempt - and the
+        // step is refused in its words as what its run raised is (FlowStepResult.Raised), as its stream's is. A compaction is
+        // the first message in its place, which the same gate keeps from making it; a step that goes on with no work is
+        // handed none.
+        var ownWork = goingOn is not null;
+        var task = filled;
+        var continuation = !ownWork && run.GoesOnWith is not [_, ..] ? null : AgentContinuationText.WhenRead(async made => ownWork
+            ? await OwnContinuationOfAsync(place.Definition, layout, agent, run, handed, context, ground, made).ConfigureAwait(false)
+            : await ContinuationOfAsync(run, place.Definition, layout, agent, task, calls, movedTo, handed, context, ground, made).ConfigureAwait(false));
 
         // The changes of the codebase the conversation this attempt goes on with is told: what its view changed since
         // what that conversation was told of it - its pack and every delta after it - and the nodes of its own pack it
         // was not given - in the one new user message, never a map or a pack again whole, for the conversation's prefix
         // is never changed.
-        var codebaseChanges = conversation is null ? null : stepGraph?.ChangesSince(CodebaseToldOf(stream));
+        var codebaseChanges = conversation is null ? null : stepGraph?.ChangesSince(seen.Told);
+
+        // The issues the repository keeps for later, given where the step the work began with files them.
+        var kept = root.FilesIssues is true && workspace.Worktree is { } filesFrom ? issues?.Of(context, layout, agent, filesFrom) : null;
 
         var request = new AgentStepRequest(
             place.Run,
@@ -432,7 +595,7 @@ public sealed class ReasonStepRunner(
             filled,
             ResumeTemplate: null,
             workspace,
-            OutputOf(files, context.Layout, run.Step.WorkflowOf ?? place.Definition.Name, run.Step, run),
+            output is null ? null : output with { Corrections = CorrectionsOf(run, output.Corrections, workspace.Worktree is { } reads ? issues?.Of(context, layout, agent, reads) : null, cancellationToken), Calls = calls, Given = new AgentAnswerGiven((System.Text.Json.Nodes.JsonObject?)DssHarness.Core.Json.JsonWalk.Copy(sentBack)) },
             Conversation: conversation,
             new AgentLimits(
                 definition?.MaxTurns,
@@ -442,8 +605,11 @@ public sealed class ReasonStepRunner(
                 place.Definition.HandoffSeconds),
             Mask: mask)
         {
-            RecordDirectory = StepDirectoryOf(layout, run.Instance, agent),
+            RecordDirectory = layout.InstanceDirectory(fileSystem, run.Instance, agent),
             Ground = ground,
+
+            // What the shipped prompts call the step's run context: whether it may ask, the legs, the anchor registry.
+            RunContext = StepRunContext.Of(context.Config, output, place.Definition),
             Isolation = isolated,
             Credential = order.FirstOrDefault(entry => entry.Usable)?.Credential,
             Withheld = [.. providers.Appointed().Select(appointed => appointed.Name)],
@@ -451,12 +617,13 @@ public sealed class ReasonStepRunner(
             Continuation = continuation,
             WebSearch = webSearch,
             Spend = spend.RecordingIn(context.Layout),
+            RefusedKeys = refusedKeys.RecordingIn(layout, holder),
             Compaction = compaction,
 
             // What the step falls back to where it says neither: the governing use's where one declares the key, else
             // the run's - the one rule the engine's retry table reads too.
-            Retries = FlowUse.RetriesOf(place.Definition, run.DeclarationPath, run.Step),
-            BackoffSeconds = FlowUse.BackoffSecondsOf(place.Definition, run.DeclarationPath, run.Step),
+            Retries = FlowUse.RetriesOf(place.Definition, run.DeclaredIn(place.Definition), run.Step),
+            BackoffSeconds = FlowUse.BackoffSecondsOf(place.Definition, run.DeclaredIn(place.Definition), run.Step),
             Program = program.Program,
             ProgramVersion = program.Version,
             Skills = skills,
@@ -473,23 +640,31 @@ public sealed class ReasonStepRunner(
             Graph = stepGraph?.Support,
             CodebaseGiven = stepGraph is null ? null : stepGraph.Given,
 
-            // The leg tools, where the repository declares legs and the step's agent runs: measure, build_leg and run_runner,
+            // The run's look at the issues it holds, where the engine gives the step one - a reason step that reports
+            // issues, and a triage - its agent's search_issues.
+            Issues = SearchOf(run.Issues, kept),
+            KeptIssues = kept,
+            Calls = calls,
+
+            // The leg tools, where the repository declares legs and the step's agent runs: measure, list_tests, build_leg and run_runner,
             // served on every client and each run where the agent works as a leg step's legs are - in its own tree, a
             // reader's among them; for an agent with no tree of its own, in a local copy of the main checkout, so no fold
             // in flight changes what it builds.
-            Legs = legTools.Of(
+            Legs = await legTools.OfAsync(
                 new FlowLegToolsGround(
                     context,
                     workspace.Worktree ?? place.Repository,
                     LocalCopy: workspace.Worktree is null,
                     ground,
-                    StepDirectoryOf(layout, run.Instance, agent),
-                    $"'{run.Instance}'",
+                    layout.InstanceDirectory(fileSystem, run.Instance, agent),
+                    layout.CommittedDirectory,
+                    $"'{run.Spelling}'",
                     Type,
                     RedLogs: workspace.Worktree is not null)
                 {
-                    Priority = FlowUse.PriorityOf(place.Definition, run.DeclarationPath),
-                }),
+                    Priority = FlowUse.PriorityOf(place.Definition, run.DeclaredIn(place.Definition)),
+                },
+                cancellationToken).ConfigureAwait(false),
 
             // What the engine tells the attempt's agent while it works - a plan update's message into the
             // conversation, its handoff where one ends the step in order - and what a plan update that told this
@@ -499,49 +674,84 @@ public sealed class ReasonStepRunner(
             PlanUpdates = run.PlanTold,
         };
 
+        // What the attempt spends is charged into its measure and the run's budget turn by turn, as its agent works,
+        // at the prices of the model serving it then: the run's reserve is reached while a long attempt runs, not only
+        // once it ends. The count also keeps the run's own account - what served it, the turns, the tools, the
+        // compactions - which the engine adds to the attempt's entry when this run of it ends.
+        var counter = new AgentRunSpend(providers, resolution.Serving.Model, run.Events, resolution.Serving.Effort);
+        AgentRunResult? result = null;
+        Exception? raised = null;
+        var stored = false;
+
         try
         {
-            // What the attempt spends is charged into its measure and the run's budget turn by turn, as its agent works,
-            // at the prices of the model serving it then: the run's reserve is reached while a long attempt runs, not only
-            // once it ends. The count also keeps the run's own account - what served it, the turns, the tools, the
-            // compactions - which the engine adds to the attempt's entry when this run of it ends.
-            var counter = new AgentRunSpend(providers, resolution.Serving.Model, run.Events, resolution.Serving.Effort);
-            var result = await runner.RunAsync(request, counter, cancellationToken).ConfigureAwait(false);
+            result = await runner.RunAsync(request, counter, cancellationToken).ConfigureAwait(false);
 
             // A limit's question says whether a stored conversation of the attempt can be handed, which is where the
             // answer `more` is offered; no other ending reads it.
-            var stored = result.Status is AgentRunStatus.MaxTurns or AgentRunStatus.BudgetSpent or AgentRunStatus.ContextExhausted
-                ? SessionIn(StreamOf(layout, agent, run.Instance), layout, agent) is not null
-                : false;
-
-            if (run.Handoff is not null && result.Status != AgentRunStatus.NotStarted)
-            {
-                // The prompt that holds the handoff is on the disk now, so the handoff is spent - never between the
-                // two. A run that never began leaves it standing for the retry that may follow.
-                run.Events.HandoffTaken();
-            }
-
-            // The skills the attempt's agent was given are the step's record's, however the attempt ended - but for an
-            // agent that never started, which was given nothing.
-            var ended = Ended(result, run.Instance, stored, FlowRunBudget.RunsShareBinds(definition?.MaxBudgetUsd, run.BudgetLeftUsd));
-
-            // The step's graph, where it was given one, ends with the step: its working set written beside its output,
-            // the seeds of the packs of the steps after it, and its figures gathered for its record. A step done whose
-            // work no later step's conversation goes on with puts away the pages its conversation kept - its graph answers'
-            // and its call results': none is asked again.
-            var graphUse = stepGraph?.Ended(graphService!, fileSystem, platform.PathComparison, layout, cancellationToken);
-
-            if (ended is { Passed: true, Asked: null } && !ResumeChain.GoneOnWith(place.Definition, run.DeclarationPath, run.Step))
-            {
-                FlowStepGraph.PutAwayPages(fileSystem, harnessOutput, StepDirectoryOf(layout, run.Instance, agent), run.Instance);
-            }
-
-            return result.Status == AgentRunStatus.NotStarted ? ended : ended with { Skills = skills, Graph = graphUse, Attempt = counter.Account() };
+            stored = result.Status is AgentRunStatus.MaxTurns or AgentRunStatus.BudgetSpent or AgentRunStatus.ContextExhausted
+                && SessionIn(SeenOf(layout, agent, run).Session, layout, agent) is not null;
         }
-        catch (HarnessException refused)
+        catch (Exception ex)
         {
-            return FlowStepResult.Ended(passed: false, refused.ExitCode, refused.Message);
+            // A stop, the step's time limit, a handoff past its bound, a refusal, a defect: what the run raised is answered
+            // here, as the engine answers what a runner raises, for what its attempt made before it to go with it.
+            raised = ex;
         }
+
+        if (run.Handoff is not null && counter.Began)
+        {
+            // A launch began, so the prompt that holds the handoff is on the disk and was given: the handoff is spent,
+            // whether its run answered or raised - the attempt after it is told what this one did, never the same handoff
+            // again in its place. A run no launch of which began, however it ended, leaves it standing for that attempt.
+            run.Events.HandoffTaken();
+        }
+
+        if (run.PlanTold is not null && counter.Began)
+        {
+            // A launch began on the prompt whose first message holds what plan updates told this work: the engine records
+            // them told the step in a prompt, on its loop - never where no launch began, for no prompt was sent then.
+            run.Events.PlanToldTaken();
+        }
+
+        // The step's graph, where it was given one, ends with the step, whatever its run came to: its working set written
+        // beside its output, the seeds of the packs of the steps after it, and its figures gathered for its record. A place
+        // met there hides nothing of how the run ended - what it raised, or the result it answered.
+        JsonObject? graphUse = null;
+        Exception? met = null;
+
+        try
+        {
+            graphUse = stepGraph?.Ended(graphService!, fileSystem, platform.PathComparison, layout);
+        }
+        catch (Exception ex)
+        {
+            met = ex;
+        }
+
+        var ended = (raised, met) switch
+        {
+            ({ } ending, { } beside) => FlowStepResult.Raised(KnownCauses.BesideFailure(ending, beside)),
+            ({ } ending, null) => FlowStepResult.Raised(ending),
+            (null, { } after) => MetAfter(Answered(), after),
+            _ => Answered(),
+        };
+
+        FlowStepResult Answered() => Ended(result!, run.Spelling, stored, FlowRunBudget.RunsShareBinds(definition?.MaxBudgetUsd, run.BudgetLeftUsd));
+
+        // A step done whose work no later step's conversation goes on with puts away the pages its conversation kept - its
+        // graph answers' and its call results': none is asked again.
+        if (ended is { Passed: true, Asked: null } && !ResumeChain.GoneOnWith(place.Definition, run.DeclaredIn(place.Definition), run.Step))
+        {
+            FlowStepGraph.PutAwayPages(fileSystem, harnessOutput, layout.InstanceDirectory(fileSystem, run.Instance, agent), () => run.Spelling);
+        }
+
+        // What the attempt made is the step's record's, however the attempt ended - the skills its agent was given, its graph's
+        // figures, its account - but for an agent that never started, which was given nothing and made nothing: the stream says
+        // whether any launch of it began, never how the last one ended.
+        return counter.Began
+            ? ended with { Skills = skills, Graph = graphUse, Attempt = counter.Account() }
+            : ended;
     }
 
     /// <summary>
@@ -562,24 +772,57 @@ public sealed class ReasonStepRunner(
             return Task.FromResult<string?>(null);
         }
 
-        var directory = StepDirectoryOf(OrchestratorLayout.Of(new HarnessLayout(place.Repository, place.Repository), place.Run), run.Instance, agent);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(place.Repository, place.Repository), place.Run);
+        var directory = layout.InstanceDirectory(fileSystem, run.Instance, agent);
         var resultFile = Path.Combine(directory, AgentRunner.ResultFileName);
 
-        if (!fileSystem.FileExists(resultFile))
+        if (!fileSystem.IsFileOrUnlooked(resultFile))
         {
             return Task.FromResult<string?>(null);
         }
 
         var result = JsonStateFile.Read<AgentRunResult>(fileSystem, resultFile);
 
-        return Task.FromResult(result?.Handoff is { Answered: true, Answer: { } answered } ? answered : null);
+        return Task.FromResult(result?.Handoff is { Answered: true, Answer: { } answered } ? WithCalls(answered) : null);
+
+        // The agent says where its work stands; what its calls came to that it does not name, the engine adds, said as its own.
+        string WithCalls(string handoff)
+        {
+            try
+            {
+                var calls = AgentWorkCalls.Of(store.ReadStepStream(directory), NumbersOf(layout, agent, directory));
+                var untold = calls.Untold(told: null, handoff);
+                AgentWorkCalls.Keep(untold, KeptResults.Of(fileSystem, directory));
+
+                var added = new[] { AgentWorkCalls.Said(untold, kept: true, calls.Wrote), calls.BegunSaid(handoff) }.OfType<string>().ToList();
+
+                return added.Count > 0 ? $"{handoff.TrimEnd()}\n\nAdded by the engine:\n{string.Join("\n", added)}" : handoff;
+            }
+            catch (Exception unread) when (KnownCauses.Unplaced(unread))
+            {
+                // The agent's own words stand alone where its records could not be read, or its answers not kept.
+                return handoff;
+            }
+        }
     }
+
+    /// <summary>The numbers the calls of <paramref name="agent"/>'s work were answered with, as the step kept at <paramref name="directory"/> reads and counts them.</summary>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="directory">The step's own directory.</param>
+    private AgentCallLog NumbersOf(OrchestratorLayout layout, string agent, string directory)
+        => new(fileSystem, layout.AgentPlaceAt(fileSystem, agent).Directory, Path.GetFileName(directory), clock);
 
     /// <summary>
     /// The engine's account of the step's stored stream - the body of the handoff it writes where the agent gave none:
-    /// what the newest attempt's events show (the files it wrote, every command and leg tool call it ran and how each ended, its last
-    /// messages word for word, as many as the continuation record keeps) beside the steps before it that left notes,
-    /// named by step and not by path. Null where the stream holds nothing to say, or a whole line of it does not read.
+    /// what the events show of the newest attempt and of each before it since the work was last told whole
+    /// (<see cref="AgentAttempt.SinceTold"/>) - the files written, what each call that ran or read something came to, what was cut
+    /// off before it answered, the last messages word for word - beside the steps before it that left notes, named by step and not by path. The answer of each
+    /// call it tells and each attempt's conversation are kept among the step's own results, where the next attempt's
+    /// <c>read_result</c> reads them; where they could not be, the account names none to read. Null where the stream holds nothing to say, or a whole line of
+    /// it does not read; where this process could not read it at all, or the records of the steps before it could not be read
+    /// or do not read, a line that says so in the account's place, in the refusal's own words - never taken for a stream that
+    /// holds nothing to say, and never raised out of the account.
     /// </summary>
     /// <param name="run">The step, the instance and its scope, as it was last asked.</param>
     string? IFlowHandoffRunner.Account(FlowStepRun run)
@@ -600,11 +843,17 @@ public sealed class ReasonStepRunner(
         {
             stream = StreamOf(layout, agent, run.Instance);
         }
-        catch (HarnessException)
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread) && unread.Unreadable)
         {
             // A stream whose whole lines do not all read gives no account: one written from part of it would say less
             // than the attempt did as though it were all, and the handoff stands on its first line alone.
             return null;
+        }
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
+        {
+            // One this process could not read at all is said where the account would stand: the handoff never reads as one
+            // of an attempt whose stream held nothing to say.
+            return $"Its stored stream {OrchestrationStore.HowUnread(refused)}, so the engine gives no account of it: {ReportText.Sentence(HarnessException.CauseOf(refused))}";
         }
 
         if (stream.Count == 0)
@@ -613,15 +862,95 @@ public sealed class ReasonStepRunner(
         }
 
         // The steps before it that left notes: each step of the work its conversation goes on with whose directory holds
-        // them, named by step and never by path, for the next attempt has their notes in its continuation record.
-        var before = run.GoesOnWith
-            .Where(source => fileSystem.KindOf(Path.Combine(DirectoryOf(layout, source), OrchestratorLayout.StepNotesFileName)) == PathKind.File)
-            .Select(source => new AgentContinuedStep(source.Instance, "done", string.Empty))
-            .ToList();
+        // them, named by step and never by path, for the next attempt has their notes in its continuation record - read,
+        // never written: the record's own render alone writes the file of the earlier visits.
+        List<string> before;
 
-        // Its last messages word for word, as many as the compaction keeps of its last iterations: every message is in
-        // the continuation record whole, which the account is a part of.
-        return AgentStreamAccount.Of(stream, before, AgentCompactionBounds.LastIterations);
+        try
+        {
+            var (head, visits) = StepsOf(run, layout);
+            before = [.. head.Concat(visits).Where(step => step.LeftNotes).Select(step => step.Spelling)];
+        }
+        catch (Exception unread) when (KnownCauses.Unplaced(unread))
+        {
+            // Records of the steps before it this process could not read, or that do not read, are said where the account
+            // would stand, as its stream's are.
+            return $"A record of a step before it {OrchestrationStore.HowUnread(unread)}, so the engine gives no account of it: {ReportText.Sentence(HarnessException.CauseOf(unread))}";
+        }
+
+        // Its last messages word for word, as many as the compaction keeps of its last iterations.
+        var directory = layout.InstanceDirectory(fileSystem, run.Instance, agent);
+        var work = AgentAttempt.SinceTold(stream);
+        IReadOnlyList<string>? conversations = null;
+        var calls = AgentWorkCalls.Of(work.Events, numbers: null);
+
+        try
+        {
+            calls = AgentWorkCalls.Of(work.Events, NumbersOf(layout, agent, directory));
+            AgentWorkCalls.Keep(calls.Calls, KeptResults.Of(fileSystem, directory));
+            var keeper = new AgentContinuation(fileSystem, harnessOutput, clock);
+            conversations = [.. work.Conversed.Select(attempt => keeper.KeepConversation(attempt.Attempt, attempt.Events, run.Spelling, directory))];
+        }
+        catch (Exception unkept) when (KnownCauses.Unplaced(unkept))
+        {
+            // What could not be kept is not said to be there: the account names no answer and no conversation to read.
+        }
+
+        return AgentStreamAccount.Of(work, calls, before, AgentCompactionBounds.LastIterations, conversations);
+    }
+
+    /// <summary>
+    /// The handoff an attempt that begins is given: the one it was handed - or, where the attempt before it failed and left
+    /// none, the engine's account of it, where that attempt did anything - then that the tree was moved since, where it was, and
+    /// what a person answered this step's earlier attempts, whatever became of them. Null where there is none of it.
+    /// </summary>
+    /// <param name="run">The step.</param>
+    /// <param name="movedTo">The commit the tree was brought to for this attempt; null where it stands as it stood.</param>
+    private string? HandoffOf(FlowStepRun run, string? movedTo)
+    {
+        if (run.Attempt <= 1 || run.Place is not { } place || (run.WorksIn ?? run.Made?.Name) is not { } agent)
+        {
+            return run.Handoff;
+        }
+
+        var said = new List<string>();
+
+        if (run.Handoff is { Length: > 0 } handoff)
+        {
+            said.Add(handoff.TrimEnd());
+        }
+        else if (Acted() && ((IFlowHandoffRunner)this).Account(run) is { } account)
+        {
+            said.Add(FlowHandoff.ByEngine("the attempt before this one failed", account).Text);
+        }
+
+        if (said.Count > 0 && movedTo is not null)
+        {
+            said.Add($"Your tree was brought to {movedTo} since: what is said here of the files is as they stood before.");
+        }
+
+        var decided = run.Held.DecidedIn(new HashSet<string>([run.Ids.MemberOf(run.Instance).Scope], StringComparer.Ordinal)).Where(one => one.Instance == run.Instance).ToList();
+
+        if (decided.Count > 0)
+        {
+            said.Add($"{FlowDecided.Heading}\n{string.Join('\n', decided.Select(one => one.Said(run.Spelling)))}");
+        }
+
+        return said.Count == 0 ? null : string.Join("\n\n", said);
+
+        // A stream that does not read is said by nobody here: a retry goes on without the account, as an engine's handoff stands on its first line.
+        bool Acted()
+        {
+            try
+            {
+                return StreamOf(OrchestratorLayout.Of(new HarnessLayout(place.Repository, place.Repository), place.Run), agent, run.Instance)
+                    .Any(@event => @event is ToolCallStarted or AssistantMessage { Text.Length: > 0 } or AssistantMessage { Calls.Count: > 0 });
+            }
+            catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+            {
+                return false;
+            }
+        }
     }
 
     /// <summary>
@@ -655,9 +984,9 @@ public sealed class ReasonStepRunner(
         {
             stream = StreamOf(layout, agent, run.Instance);
         }
-        catch (HarnessException unread)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
-            return FlowCutAttempt.NotRead($"its stream does not read whole, so what it spent past its record is not known: {unread.Message.TrimEnd('.')}");
+            return FlowCutAttempt.NotRead($"its stream {OrchestrationStore.HowUnread(refused)} whole, so what it spent past its record is not known: {HarnessException.CauseOf(refused).TrimEnd('.')}");
         }
 
         var window = AgentAttempt.Of(stream, run.Attempt);
@@ -679,13 +1008,15 @@ public sealed class ReasonStepRunner(
             _ = spend.EmitAsync(happened);
         }
 
-        return new FlowCutAttempt(spend.Account(), spend.Turns, window[^1].At);
+        return new FlowCutAttempt(spend.Account(), spend.Turns, window[^1].At) { LaunchBeganAt = spend.BeganAt };
     }
 
     /// <summary>
     /// The step's ending as its run's maps it: an answer that read against its schema is the step's output, with the
     /// issues it reports that were there before the run (<see cref="FlowPreExistingReport.In"/>); a stop is
-    /// incomplete, whatever it ended; the person asked is the step's question; a limit of the step's own asks, saying
+    /// incomplete, whatever it ended, and the stop's own answer (<see cref="FlowStepResult.AnswersTheStop"/>) - what it left
+    /// carried apart (<see cref="FlowStepResult.StopLeft"/>), so an end that replaces it says the stop once, never its words
+    /// again as something met beside it; the person asked is the step's question; a limit of the step's own asks, saying
     /// whether a stored conversation of the attempt can be handed, which is where the answer <c>more</c> is offered - save
     /// a budget the run's share of its own budget bounded, which is the run's reserve reached and pauses the run for its
     /// budget; every account at its limit, or the provider's service failing past the client's own tries, pauses the run
@@ -722,7 +1053,12 @@ public sealed class ReasonStepRunner(
                     Recommendation = new FlowRecommendation("given", Why: "each of its questions names the answer the agent recommends", By: "agent"),
                 })
                 with { Assumptions = result.Assumptions },
-            AgentRunStatus.Cancelled or AgentRunStatus.HandedOff => FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, result.Error ?? "the step was stopped before it ended") with { Assumptions = result.Assumptions },
+            AgentRunStatus.Cancelled or AgentRunStatus.HandedOff => FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, result.Error ?? "the step was stopped before it ended") with
+            {
+                Assumptions = result.Assumptions,
+                AnswersTheStop = true,
+                StopLeft = result.StopLeft,
+            },
             AgentRunStatus.NotStarted => FlowStepResult.Ended(passed: false, HarnessExit.Refused, result.Error ?? "the step's agent was not started"),
             AgentRunStatus.RateLimited => FlowStepResult.SafelyPausing(result.Error ?? $"'{instance}'s every account is at its limit"),
             AgentRunStatus.Failed or AgentRunStatus.Stalled when result.ServiceFailed
@@ -738,6 +1074,49 @@ public sealed class ReasonStepRunner(
 
         static FlowStepResult AtLimit(AgentRunResult result, string limit, string instance, bool stored)
             => FlowStepResult.AtLimit(limit, result.Error) with { StoredConversation = stored };
+    }
+
+    /// <summary>
+    /// The step's ending where its agent's run had ended as <paramref name="ended"/> says and <paramref name="met"/> was met on
+    /// the way out, as its graph's records were written: neither hides the other, by the rule an end in order and what was met
+    /// after it are said by (<see cref="KnownCauses.AfterTheEnd"/>). A step that passed ends as what was met does; every other
+    /// ending stands, its code and all it carries - a failure, a limit's question or its agent's, a pause of the run's, the
+    /// stop's own answer with what the stop left - what was met said after its words, and kept apart for an end that replaces
+    /// the answer to say (<see cref="FlowStepResult.BesideTheStop"/>). A defect met is never an end in order: the step ends as
+    /// the defect does, the run's words first.
+    /// </summary>
+    /// <param name="ended">The step's ending as its agent's run gave it.</param>
+    /// <param name="met">What was met after it: a place the walk could not see past, or a defect.</param>
+    private static FlowStepResult MetAfter(FlowStepResult ended, Exception met)
+    {
+        // What was met as the step would end with it, had nothing ended it before: its code, its words, its record.
+        var alone = FlowStepResult.Raised(met);
+        var answer = ended.Passed || KnownCauses.MeaningAmong(met).Defect
+            ? alone with
+            {
+                Error = After(ended.EndedIn),
+                Assumptions = ended.Assumptions,
+                StopLeft = ended.StopLeft,
+            }
+            : ended switch
+            {
+                { Asked: { } asked } => ended with
+                {
+                    Asked = new FlowQuestion(asked.Id, asked.Kind, asked.Instance, After(asked.Problem), asked.Options)
+                    {
+                        AgentQuestions = asked.AgentQuestions,
+                        RaisedBy = asked.RaisedBy,
+                        Recommendation = asked.Recommendation,
+                    },
+                },
+                { Pauses: { } why } => ended with { Pauses = After(why) },
+                { Limit: not null } => ended with { LimitDetail = After(ended.LimitDetail) },
+                _ => ended with { Error = After(ended.Error) },
+            };
+
+        return answer with { BesideTheStop = After(ended.BesideTheStop) };
+
+        string After(string? words) => words is null ? alone.Error! : KnownCauses.Then(words, alone.Error!);
     }
 
     /// <summary>
@@ -980,108 +1359,232 @@ public sealed class ReasonStepRunner(
             })]),
         };
 
-        fileSystem.WriteAllTextAtomic(Path.Combine(StepDirectoryOf(layout, instance, agent), OrchestratorLayout.PolicyFileName), policy.ToJsonString(JsonStateFile.Options));
+        fileSystem.WriteAllTextAtomic(Path.Combine(layout.InstanceDirectory(fileSystem, instance, agent), OrchestratorLayout.PolicyFileName), policy.ToJsonString(JsonStateFile.Options), CancellationToken.None);
     }
 
     /// <summary>
-    /// The continuation record of the work the step's conversation goes on with (<see cref="FlowStepRun.GoesOnWith"/>),
-    /// where it goes on with any: that work's instances rendered whole, oldest first - each as its own record says it
-    /// ended, the newest's last iterations word for word - the paths this agent's folds wrote and its worktree holds
-    /// unfolded, and the red legs of its newest red build or test, their copies put in what the step's agent is handed.
+    /// What the step is given of the work its conversation goes on with (<see cref="FlowStepRun.GoesOnWith"/>, <see cref="AgentContinuation.RenderOnAsync"/>),
+    /// where it goes on with any: that work's instances, oldest first - each as its own record says it ended, the step its
+    /// resume names said whole, the earlier visits named by the file the run keeps them in, each written there once for the
+    /// thread of them (<see cref="StepsOf"/>, <see cref="VisitsWrittenOf"/>), the newest's notes and answer whole - the paths this agent's folds wrote and its worktree holds
+    /// unfolded - where the visits are kept, by the log of their changes beside them, kept for the thread of them, which
+    /// gains each change once (<see cref="AgentChangedPaths"/>) - and the red legs of its newest red build or test, their
+    /// copies put in what the step's agent is handed.
+    /// The work is the agent's whole one, as the run did it in order (<see cref="FlowAgentWork"/>): the steps between those the
+    /// engine names - a mend, an unblock - are among it, whatever wrote in the tree since takes back what was read before, and
+    /// what a person decided of the scopes those steps stand in is told (<see cref="FlowAgentWork.Told"/>).
     /// Null where the step begins its own work, whatever steps it depends on.
     /// </summary>
     /// <param name="run">The step, with the work its conversation goes on with.</param>
+    /// <param name="definition">The run's workflow.</param>
     /// <param name="layout">The run's own paths.</param>
     /// <param name="agent">The agent the step works as.</param>
+    /// <param name="task">The task the step is given after it.</param>
+    /// <param name="calls">The numbers the agent's calls were answered with; null where the step's calls carry none.</param>
+    /// <param name="movedTo">The commit the tree was brought to for this attempt; null where it stands as it stood.</param>
     /// <param name="handed">Where the step's agent is handed what it reads, the copies put under it.</param>
     /// <param name="context">The repository's context.</param>
+    /// <param name="ground">The step's ground: how the step is told where each kept thing is (<see cref="Agents.Runtime.HandedPlaces"/>).</param>
     /// <param name="cancellationToken">Stops the reading of the worktree.</param>
-    private async Task<string?> ContinuationOfAsync(FlowStepRun run, OrchestratorLayout layout, string agent, string handed, HarnessContext context, CancellationToken cancellationToken)
+    private async Task<string?> ContinuationOfAsync(FlowStepRun run, WorkflowDefinition definition, OrchestratorLayout layout, string agent, string task, AgentCallLog? calls, string? movedTo, string handed, HarnessContext context, AgentPolicyGround ground, CancellationToken cancellationToken)
     {
         if (run.GoesOnWith is not [_, ..] worked)
         {
             return null;
         }
 
-        var steps = worked.Select(source => new AgentContinuedStep(
-                source.Instance,
-                EndedOf(RecordOf(layout, source)),
-                DirectoryOf(layout, source)))
-            .ToList();
+        var changed = await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false);
+        var folder = VisitsFolderOf(run, definition, layout, agent);
+        AgentContinuedVisits? visits;
+        IReadOnlyList<AgentContinuedStep> steps;
+        AgentContinuedStep? answered = null;
+        AgentWorkSince since;
+
+        if (run.Held.WorkOf(agent)?.Told(run, ReaderOf(run, definition, layout), calls, movedTo, cancellationToken) is { } told)
+        {
+            (visits, steps, answered, since) = (told.Ended.Steps.Count > 0 ? told.Ended : null, told.Open, told.Answered, told.Since);
+        }
+        else
+        {
+            // A run made outside the engine, which said none of its steps: the work is those it names.
+            (steps, var read) = StepsOf(run, layout);
+            visits = read.Count == 0 || folder is null ? null : VisitsWrittenOf(run, folder, read, cancellationToken);
+            since = movedTo is null ? AgentWorkSince.None : AgentWorkSince.None with { Changed = ["your tree was brought to the commit it stands at"], OthersWrote = DateTimeOffset.MaxValue };
+        }
 
         var work = new AgentContinuationWork(
-            worked[0].Instance,
+            visits?.Steps[0].Spelling ?? steps[0].Spelling,
             steps,
-            await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false),
-            RedLegsOf(layout, agent),
-            CutOff: run.Handoff is not null);
+            changed,
+            RedLegsOf(run, layout, agent, ground, own: false),
+            CutOff: run.Handoff is not null,
+            visits,
+            folder is null ? null : ChangesOf(run, definition, layout, agent, folder, changed, cancellationToken))
+        {
+            Answered = answered,
+        };
 
-        return await new AgentContinuation(fileSystem, harnessOutput).RenderAsync(
+        return await new AgentContinuation(fileSystem, harnessOutput, clock).RenderOnAsync(
             work,
+            since,
+            task,
+            calls,
             handed,
-            StepDirectoryOf(layout, run.Instance, agent),
+            layout.InstanceDirectory(fileSystem, run.Instance, agent),
+            ground,
             cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// The continuation record of the step's own work, for an answer that goes on with it on a client no conversation
-    /// can be handed to: what the step's own records hold - its iterations last, the agent's questions among them word
-    /// for word - with the paths this agent's folds wrote and its worktree holds unfolded, and the red legs of its
-    /// newest red build or test, rendered as a continuation record renders a step.
+    /// The continuation record of the step's own work, for an answer that goes on with it, sent where its launch begins a
+    /// conversation of its own (a client no conversation can be handed to, or a fallback to another client or provider): what the step's own records hold - its iterations last, the agent's questions among them word
+    /// for word - with the paths this agent's folds wrote and its worktree holds unfolded, named by the log of their
+    /// changes the work keeps (<see cref="ChangesOf"/>) - the one beside the earlier visits it goes on with, where it goes on
+    /// with them, else the one in the step's own <c>handed/</c>, made by the first change written - which gains each change once,
+    /// so an answer's record says what changed since the answer before alone, and the red legs of its newest red build or
+    /// test - written whole at its first answer, as a continuation record renders a step, and each answer after it appending
+    /// its own part alone, the step's stream copied from where the copy before ended and read from there alone (<see cref="AgentContinuation.RenderOwnAsync"/>).
     /// </summary>
+    /// <param name="definition">The run's workflow.</param>
     /// <param name="layout">The run's own paths.</param>
     /// <param name="agent">The agent the step works as.</param>
     /// <param name="run">The step.</param>
     /// <param name="handed">Where the step's agent is handed what it reads, the copies put under it.</param>
     /// <param name="context">The repository's context.</param>
+    /// <param name="ground">The step's ground: how the step is told where each kept thing is (<see cref="Agents.Runtime.HandedPlaces"/>).</param>
     /// <param name="cancellationToken">Stops the reading of the worktree.</param>
-    private async Task<string?> OwnContinuationOfAsync(OrchestratorLayout layout, string agent, FlowStepRun run, string handed, HarnessContext context, CancellationToken cancellationToken)
+    private async Task<string> OwnContinuationOfAsync(WorkflowDefinition definition, OrchestratorLayout layout, string agent, FlowStepRun run, string handed, HarnessContext context, AgentPolicyGround ground, CancellationToken cancellationToken)
     {
+        var directory = layout.InstanceDirectory(fileSystem, run.Instance, agent);
+        var changed = await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false);
         var work = new AgentContinuationWork(
-            run.Instance,
-            [new AgentContinuedStep(run.Instance, "done", StepDirectoryOf(layout, run.Instance, agent))],
-            await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false),
-            RedLegsOf(layout, agent),
-            CutOff: false);
+            run.Spelling,
+            [AgentContinuedStep.Read(fileSystem, run.Instance, run.Spelling, "done", directory)],
+            changed,
+            RedLegsOf(run, layout, agent, ground, own: true),
+            CutOff: false,
+            Changes: ChangesOf(run, definition, layout, agent, VisitsFolderOf(run, definition, layout, agent) ?? AgentContinuedVisits.FolderOf(directory), changed, cancellationToken));
 
-        return await new AgentContinuation(fileSystem, harnessOutput).RenderAsync(
+        return await new AgentContinuation(fileSystem, harnessOutput, clock).RenderOwnAsync(
             work,
+            next => run.Earlier.Kept(nameof(AgentOwnRecord), AgentOwnRecord.None, next),
             handed,
-            StepDirectoryOf(layout, run.Instance, agent),
+            directory,
+            ground,
             cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Where one source of the work the step goes on with keeps its records.</summary>
-    /// <param name="layout">The run's own paths.</param>
-    /// <param name="source">The source, as the engine named it.</param>
-    private static string DirectoryOf(OrchestratorLayout layout, FlowWorkedFrom source)
-        => layout.InstanceDirectory(source.Instance, source.Agent);
-
     /// <summary>
-    /// Where the step keeps its records - its stream, its result, its first message, its notes - as the one owner of
-    /// where a step instance is kept spells it (<see cref="OrchestratorLayout.InstanceDirectory"/>): the runner's request
-    /// names it, and every read of what the step recorded reads it there.
+    /// The log of the changes of the paths this agent changed that a work keeps as it goes, with <paramref name="changed"/>
+    /// in it (<see cref="AgentChangedPaths.With"/>): kept for the thread of the step's visits (<see cref="FlowStepRun.Earlier"/>)
+    /// - one part for the records of the visits and the records of each visit's own answers alike, so each change is
+    /// appended once whichever record meets it first, and the log is read back only where nothing of it is kept in this
+    /// session, or what is kept is of another folder or another length.
     /// </summary>
+    /// <param name="run">The step, whose work keeps the log.</param>
+    /// <param name="definition">The run's workflow.</param>
     /// <param name="layout">The run's own paths.</param>
-    /// <param name="instance">The step instance's id, as <see cref="FlowInstanceId"/> spells it.</param>
-    /// <param name="agent">The agent the step works as, whose directory keeps the step's records.</param>
-    private static string StepDirectoryOf(OrchestratorLayout layout, string instance, string agent)
-        => layout.InstanceDirectory(instance, agent);
+    /// <param name="agent">The agent the step works as.</param>
+    /// <param name="folder">The folder the log is kept in (<see cref="AgentContinuedVisits.FolderOf"/>).</param>
+    /// <param name="changed">The paths the agent has changed now, each once.</param>
+    /// <param name="cancellationToken">The stop of the work: it ends a wait for a holder of the log.</param>
+    private AgentChangedPaths ChangesOf(FlowStepRun run, WorkflowDefinition definition, OrchestratorLayout layout, string agent, string folder, IReadOnlyList<string> changed, CancellationToken cancellationToken)
+    {
+        return run.Held.WorkOf(agent)?.Changed(run, ReaderOf(run, definition, layout), With) ?? run.Earlier.Kept(nameof(AgentChangedPaths), AgentChangedPaths.None, With);
+
+        AgentChangedPaths With(AgentChangedPaths kept) => kept.With(fileSystem, folder, changed, clock, cancellationToken);
+    }
+
+    /// <summary>What the agent's work is read with for <paramref name="run"/> (<see cref="FlowAgentWork"/>).</summary>
+    private FlowAgentWorkReader ReaderOf(FlowStepRun run, WorkflowDefinition definition, OrchestratorLayout layout)
+        => new(store, fileSystem, layout, definition, step => ContinuedStepOf(run, layout, step), clock);
 
     /// <summary>One source's own record, where its directory holds one; null where none was written.</summary>
     /// <param name="layout">The run's own paths.</param>
     /// <param name="source">The source, as the engine named it.</param>
     private FlowStepRecord? RecordOf(OrchestratorLayout layout, FlowWorkedFrom source)
     {
-        var record = Path.Combine(DirectoryOf(layout, source), OrchestratorLayout.StepRecordFileName);
+        var record = Path.Combine(layout.InstanceDirectory(fileSystem, source.Instance, source.Agent), OrchestratorLayout.StepRecordFileName);
 
         return fileSystem.KindOf(record) == PathKind.File ? store.ReadStepRecord(record) : null;
     }
 
+    /// <summary>
+    /// The steps of the work the step's conversation goes on with (<see cref="FlowStepRun.GoesOnWith"/>), oldest first, each
+    /// read once (<see cref="AgentContinuedStep.Read"/>) and nothing written: the step its resume names read now, which the
+    /// record says itself, and its own earlier visits, as read for the
+    /// thread of them (<see cref="FlowStepRun.Earlier"/>) - how each one's own record says it ended, its notes and its
+    /// output, the newest after the ones before it - so a step that goes on over many rounds reads each visit at the first
+    /// round after it alone, never again for each round after that. Every step of the work is read now, and said by the
+    /// record itself, where the work does not end with the visits. What the record's render writes of the visits is
+    /// <see cref="VisitsWrittenOf"/>'s; the engine's account of a stream reads them here alone.
+    /// </summary>
+    /// <param name="run">The step.</param>
+    /// <param name="layout">The run's own paths.</param>
+    private (IReadOnlyList<AgentContinuedStep> Head, IReadOnlyList<AgentContinuedStep> Visits) StepsOf(FlowStepRun run, OrchestratorLayout layout)
+    {
+        IReadOnlyList<AgentContinuedStep> visits = run.Earlier.EndOf(run.GoesOnWith, newestLast: true) is not > 0
+            ? []
+            : run.Earlier.Read(nameof(AgentContinuedStep), ImmutableList<AgentContinuedStep>.Empty, (kept, added) => kept.AddRange(added.Select(visit => ContinuedStepOf(run, layout, visit))));
+
+        return ([.. run.GoesOnWith.Take(run.GoesOnWith.Count - visits.Count).Select(source => ContinuedStepOf(run, layout, source))], visits);
+    }
+
+    /// <summary>
+    /// The earlier visits <paramref name="read"/> as the continuation record's render writes them, kept for the thread of
+    /// them (<see cref="AgentContinuedVisits.With"/>): each visit's part appended to the file in the first visit's
+    /// <c>handed/</c> and its copies written beside it once, the newest after the ones before it - nothing opened where every
+    /// visit read is written already - so a step that goes on over many rounds writes each visit at the first round after it
+    /// alone. The one writer of the file: the engine's account of a stream only reads them (<see cref="StepsOf"/>).
+    /// </summary>
+    /// <param name="run">The step.</param>
+    /// <param name="folder">Where the visits are kept (<see cref="VisitsFolderOf"/>).</param>
+    /// <param name="read">The visits as read, oldest first (<see cref="StepsOf"/>).</param>
+    /// <param name="cancellationToken">The stop of the work: it ends a wait for a holder of the file.</param>
+    private AgentContinuedVisits VisitsWrittenOf(FlowStepRun run, string folder, IReadOnlyList<AgentContinuedStep> read, CancellationToken cancellationToken)
+        => run.Earlier.Kept(
+            nameof(AgentContinuedVisits),
+            AgentContinuedVisits.None,
+            kept =>
+            {
+                if (!ReferenceEquals(kept, AgentContinuedVisits.None) && kept.Steps.Count == read.Count)
+                {
+                    return kept;
+                }
+
+                // What is kept is of the visits read, the first of them: the rest are appended after it.
+                var from = kept.Steps.Count < read.Count ? kept : AgentContinuedVisits.None;
+                return from.With(fileSystem, folder, [.. read.Skip(from.Steps.Count)], clock, cancellationToken);
+            });
+
+    /// <summary>
+    /// Where the steps of the work the step's conversation goes on with are kept (<see cref="AgentContinuedVisits.FolderOf"/>):
+    /// in the first one's own <c>handed/</c>, which the step's agent reads as a root of its own - the agent's whole work
+    /// (<see cref="FlowAgentWork.FolderOf"/>), or, of a run made outside the engine, its own earlier visits. Null where there are
+    /// none to keep.
+    /// </summary>
+    /// <param name="run">The step.</param>
+    /// <param name="definition">The run's workflow.</param>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="agent">The agent the step works as.</param>
+    private string? VisitsFolderOf(FlowStepRun run, WorkflowDefinition definition, OrchestratorLayout layout, string agent)
+        => run.GoesOnWith is not [_, ..] ? null
+            : run.Held.WorkOf(agent)?.FolderOf(run, ReaderOf(run, definition, layout)) is { } kept ? kept
+            : run.Earlier.EndOf(run.GoesOnWith, newestLast: true) is > 0 && run.Earlier.Visits[0] is var first
+                ? AgentContinuedVisits.FolderOf(layout.InstanceDirectory(fileSystem, first.Instance, first.Agent))
+                : null;
+
+    /// <summary>One step of the work the step's conversation goes on with, read: how its own record says it ended, its notes and its output.</summary>
+    /// <param name="run">The step, whose run spells the instance.</param>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="source">The step of the work, as the engine named it.</param>
+    private AgentContinuedStep ContinuedStepOf(FlowStepRun run, OrchestratorLayout layout, FlowWorkedFrom source)
+        => AgentContinuedStep.Read(fileSystem, source.Instance, run.Ids.Spelt(source.Instance), EndedOf(RecordOf(layout, source)?.State), layout.InstanceDirectory(fileSystem, source.Instance, source.Agent));
+
     /// <summary>How a step's own record says it ended, in the record's own words; <c>done</c> where no record was written.</summary>
-    /// <param name="record">The step's own record; null where none was written.</param>
-    private static string EndedOf(FlowStepRecord? record)
-        => record?.State switch
+    /// <param name="state">The state the step's own record says; null where none was written.</param>
+    private static string EndedOf(string? state)
+        => state switch
         {
             nameof(FlowInstanceState.Done) => "done",
             nameof(FlowInstanceState.Stopped) => "stopped by a pause",
@@ -1104,80 +1607,20 @@ public sealed class ReasonStepRunner(
     /// <param name="cancellationToken">Stops the reading of the worktree.</param>
     private async Task<IReadOnlyList<string>> ChangedPathsOfAsync(OrchestratorLayout layout, string agent, HarnessContext context, CancellationToken cancellationToken)
     {
-        var folded = FoldLedger.Changed(
-            (store.ReadFolds(layout)?.Folds ?? []).Where(entry => string.Equals(entry.Agent, agent, StringComparison.Ordinal)));
+        var folded = FoldLedger.Changed(store.ReadFolds(layout)?.FoldsOfAgent(agent) ?? []);
 
         // The worktree as the repository holds it, resolved from the record's path under the worktrees root: the paths
         // it holds that no fold has taken are what a fold of the agent would weigh.
-        if (store.ReadAgent(layout, agent) is not { Reads: false } record || record.WorktreePath(context.Layout) is not { } worktree)
+        if (store.ReadAgent(layout, agent) is not { Reads: false } record || AgentWorktrees.WorkedIn(fileSystem, record, context.Layout) is not { } worktree)
         {
             return folded;
         }
 
-        var held = await new AgentFold(gitClient, fileSystem, FilePermissionsFactory.Create(), platform)
+        var held = await new AgentFold(gitClient, fileSystem, FilePermissionsFactory.Create(), platform, local)
             .WeighedAsync(worktree, store.ReadSeed(layout, agent), TreeFloor.OfAgentMoves(context.Config.Worktrees.Root), cancellationToken)
             .ConfigureAwait(false);
 
         return [.. folded.Concat(held).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-    }
-
-    /// <summary>
-    /// The red legs of the agent's newest build or test that was red, as the record says them: each red leg, its phase,
-    /// the ledger's line for it, what the phase printed digested - so the step that goes on starts from the first error -
-    /// the raw lines the entry carries beside it, and the log the phase wrote as the entry names it, which the record
-    /// copies. Empty where none was red.
-    /// </summary>
-    /// <param name="layout">The run's own paths.</param>
-    /// <param name="agent">The agent the step works as, whose steps ran them.</param>
-    private IReadOnlyList<AgentRedLeg> RedLegsOf(OrchestratorLayout layout, string agent)
-    {
-        if (store.ReadFlow(layout)?.Steps is not [_, ..] steps)
-        {
-            return [];
-        }
-
-        // A step whose output the engine wrote of the legs it ran, never one a model answered: the log a red entry names is
-        // copied for the record, and a path a model wrote there would hand the agent a file its policy never let it read.
-        foreach (var step in steps
-            .Where(step => string.Equals(step.Agent, agent, StringComparison.Ordinal)
-                && step.FinishedAt is not null
-                && step.Type is { } type && WorkflowStepTypes.Find(type) is { AnswersLegs: true }
-                && step.Output?["red"] is JsonArray { Count: > 0 })
-            .OrderByDescending(step => step.FinishedAt))
-        {
-            var legs = new List<AgentRedLeg>();
-
-            foreach (var red in step.Output!["red"]!.AsArray().OfType<JsonObject>())
-            {
-                if (red["leg"] is JsonValue leg && leg.GetValueKind() == JsonValueKind.String
-                    && red["detail"] is JsonValue detail && detail.GetValueKind() == JsonValueKind.String)
-                {
-                    var phase = red["phase"] is JsonValue named && named.GetValueKind() == JsonValueKind.String ? named.GetValue<string>() : null;
-
-                    // What a red result printed, typed and said for a model, so the step that goes on starts from the
-                    // first error - written as every JSON an agent reads is (AgentEnvelope.Written), so what the tool
-                    // printed reads as it printed it; the raw lines beside it, so a leg no parser read is never said by
-                    // its line alone.
-                    var digest = red["digest"] is { } typed && typed.GetValueKind() == JsonValueKind.Object ? typed.ToJsonString(AgentEnvelope.Written) : null;
-                    IReadOnlyList<string> tail = red["tail"] is JsonArray lines
-                        ? [.. lines.OfType<JsonValue>().Where(line => line.GetValueKind() == JsonValueKind.String).Select(line => line.GetValue<string>())]
-                        : [];
-
-                    // Its log, whose lines the digest's ranges number, as the entry names it - the copy the step kept beside
-                    // its ledger in an agent's worktree; the record copies it, so it points into no run's records.
-                    var log = red["log"] is JsonValue file && file.GetValueKind() == JsonValueKind.String ? file.GetValue<string>() : null;
-
-                    legs.Add(new AgentRedLeg(leg.GetValue<string>(), phase ?? string.Empty, detail.GetValue<string>(), digest, tail, log));
-                }
-            }
-
-            if (legs is [_, ..])
-            {
-                return legs;
-            }
-        }
-
-        return [];
     }
 
     /// <summary>
@@ -1190,7 +1633,23 @@ public sealed class ReasonStepRunner(
     /// <param name="agent">The agent the step works as, whose directory keeps the step's records.</param>
     /// <param name="instance">The step instance's name.</param>
     private IReadOnlyList<AgentEvent> StreamOf(OrchestratorLayout layout, string agent, string instance)
-        => store.ReadStepStream(StepDirectoryOf(layout, instance, agent));
+        => store.ReadStepStream(layout.InstanceDirectory(fileSystem, instance, agent));
+
+    /// <summary>
+    /// What the step's own stream holds of the session it names last and of the codebase its conversation was told, read
+    /// from where the reading kept for the thread of the step's visits reached (<see cref="StepStreamSeen.Read"/>), the
+    /// reading after it kept in its place: each answer reads what its stream gained since the answer before alone.
+    /// </summary>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="agent">The agent the step works as, whose directory keeps the step's records.</param>
+    /// <param name="run">The step, whose thread keeps the reading.</param>
+    /// <exception cref="HarnessException">A whole line of the stream does not read as an event (<see cref="HarnessExit.Refused"/>).</exception>
+    private StepStreamSeen SeenOf(OrchestratorLayout layout, string agent, FlowStepRun run)
+    {
+        var directory = layout.InstanceDirectory(fileSystem, run.Instance, agent);
+
+        return run.Earlier.Kept(nameof(StepStreamSeen), StepStreamSeen.None, before => before.Read(store, directory));
+    }
 
     /// <summary>
     /// The stored conversation the step's own stream names last, where the engine holds one it can hand: the session's
@@ -1198,71 +1657,19 @@ public sealed class ReasonStepRunner(
     /// that renders its conversations, Claude Code among them, names a session of its own that no conversation can be
     /// handed to. Null where none is.
     /// </summary>
-    /// <param name="stream">The step's own events.</param>
+    /// <param name="last">The session the step's own stream names last (<see cref="StepStreamSeen.Session"/>); null where it names none.</param>
     /// <param name="layout">The run's own paths.</param>
     /// <param name="agent">The agent the step works as, whose sessions directory keeps its conversations.</param>
-    private AgentSessionRef? SessionIn(IReadOnlyList<AgentEvent> stream, OrchestratorLayout layout, string agent)
+    private AgentSessionRef? SessionIn(SessionStarted? last, OrchestratorLayout layout, string agent)
     {
-        var last = stream.OfType<SessionStarted>().LastOrDefault(started => started.SessionId is { Length: > 0 });
-
         if (last?.SessionId is not { } id)
         {
             return null;
         }
 
-        return fileSystem.FileExists(Path.Combine(OrchestratorLayout.SessionDirectoryIn(layout.AgentSessionsDirectory(agent), id), "conversation.jsonl"))
+        return fileSystem.IsFileOrUnlooked(Path.Combine(OrchestratorLayout.SessionDirectoryIn(layout.AgentPlaceAt(fileSystem, agent).SessionsDirectory, id), "conversation.jsonl"))
             ? new AgentSessionRef(last.Client, last.Provider ?? string.Empty, id)
             : null;
-    }
-
-    /// <summary>
-    /// The codebase parts the conversation the step's own stream last began holds, in order - the pack its first message
-    /// was given, then each delta a launch that went on with it was told - read from the stream's first messages as they
-    /// were sent; empty where it was given none. Every launch that begins a conversation of its own begins what a
-    /// conversation holds of the codebase afresh, whether or not its first message holds a pack - a pack that held
-    /// nothing, a graph not served, a compaction's record - so nothing an earlier conversation was told counts.
-    /// </summary>
-    /// <remarks>
-    /// A first message goes on with the conversation only where the launch it begins said so: a session that was handed the
-    /// stored conversation, started since the first message before it. The API clients say their session before their
-    /// first message, and Claude Code, whose every launch begins a conversation of its own, after it.
-    /// </remarks>
-    /// <param name="stream">The step's own events, every attempt's.</param>
-    private static IReadOnlyList<string> CodebaseToldOf(IReadOnlyList<AgentEvent> stream)
-    {
-        var told = new List<string>();
-        var handed = false;
-
-        foreach (var happened in stream)
-        {
-            switch (happened)
-            {
-                case SessionStarted started:
-                    handed = started.HandedConversation;
-                    break;
-
-                case MessageSent { Which: AgentMessageKind.FirstPrompt } sent when handed:
-                    if (AgentPromptParts.PartOf(sent.Text, AgentPromptParts.CodebaseChangesTag) is { Length: > 0 } changes)
-                    {
-                        told.Add(changes);
-                    }
-
-                    handed = false;
-                    break;
-
-                case MessageSent { Which: AgentMessageKind.FirstPrompt } sent:
-                    told.Clear();
-
-                    if (AgentPromptParts.PartOf(sent.Text, AgentPromptParts.CodebaseTag) is { Length: > 0 } pack)
-                    {
-                        told.Add(pack);
-                    }
-
-                    break;
-            }
-        }
-
-        return told;
     }
 
     /// <summary>
@@ -1275,11 +1682,13 @@ public sealed class ReasonStepRunner(
     /// <param name="stream">The step's own events.</param>
     /// <param name="attempt">The attempt the compaction answers.</param>
     /// <param name="context">The repository's context, whose configuration bounds the record and the reduction.</param>
-    private static AgentCompacted? CompactedFrom(IReadOnlyList<AgentEvent> stream, int attempt, HarnessContext context)
+    /// <param name="ground">The step's ground: how the step is told where each kept thing is (<see cref="Agents.Runtime.KeptPlaces"/>).</param>
+    /// <param name="kept">The results of the step's conversation, where each message the record gives by reference is kept.</param>
+    private static AgentCompacted? CompactedFrom(IReadOnlyList<AgentEvent> stream, int attempt, HarnessContext context, AgentPolicyGround ground, Agents.Runtime.KeptResults kept)
     {
         var window = AgentAttempt.Of(stream, attempt);
 
-        return window.Count == 0 ? null : AgentCompaction.Reduce(window, AgentCompactionBounds.Of(context.Config.AgentContext?.Compaction));
+        return window.Count == 0 ? null : AgentCompaction.Reduce(window, AgentCompactionBounds.Of(context.Config.AgentContext?.Compaction), ground, kept);
     }
 
     /// <summary>
@@ -1325,15 +1734,15 @@ public sealed class ReasonStepRunner(
 
             if (AgentSkills.NameIn(piece.Name, out var unnamed) is not { } name)
             {
-                return HandedSkills.RefusedFor($"'{run.Instance}' prompt names {unnamed}");
+                return HandedSkills.RefusedFor($"'{run.Spelling}' prompt names {unnamed}");
             }
 
             if (skills.Find(name) is not { } found)
             {
-                return HandedSkills.RefusedFor($"'{run.Instance}' prompt names {{{piece.Name}}}, and {skills.Missing(name)}");
+                return HandedSkills.RefusedFor($"'{run.Spelling}' prompt names {{{piece.Name}}}, and {skills.Missing(name)}");
             }
 
-            if (found.ProblemsFor(run.Instance, agent, may) is [_, ..] refused)
+            if (found.ProblemsFor(new Said(() => run.Spelling), agent, may) is [_, ..] refused)
             {
                 return HandedSkills.RefusedFor(string.Join(" ", refused));
             }
@@ -1377,7 +1786,10 @@ public interface IFlowHandoffRunner
 
     /// <summary>
     /// The engine's account of the step's stored stream - the body of the handoff it writes where the agent gave none
-    /// - or null where the stream holds nothing to say, for the handoff to stand on its first line alone.
+    /// - or null where the stream holds nothing to say, for the handoff to stand on its first line alone; where the stream
+    /// could not be read at all, or the records of the steps before it could not be read or do not read, a line that says
+    /// so in the account's place. It
+    /// reads, and writes nothing.
     /// </summary>
     /// <param name="run">The step, the instance and its scope, as it was last asked.</param>
     string? Account(FlowStepRun run);
@@ -1402,8 +1814,10 @@ public interface IFlowStreamAccount
 {
     /// <summary>
     /// The engine's account of the step's stored stream, or null where it holds nothing to say: the files the newest
-    /// attempt wrote, every command and leg tool call it ran and how each ended, its last messages word for word, and the steps
-    /// before it that left notes.
+    /// attempt wrote, what its calls came to, its last messages word for word, and the steps
+    /// before it that left notes - or, where the stream could not be read at all, or the records of those steps could not be
+    /// read or do not read, a line that says so in its place. It writes nothing but
+    /// what the step's next attempt reads of it, among the step's own results.
     /// </summary>
     /// <param name="run">The step, the instance and its scope, as it was last asked.</param>
     string? Account(FlowStepRun run);

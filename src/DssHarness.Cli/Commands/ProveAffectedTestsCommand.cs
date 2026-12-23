@@ -25,7 +25,7 @@ internal static class ProveAffectedTestsCommand
 
     private static readonly Option<bool> ForceLockOption = new("--force-lock")
     {
-        Description = "Take a lock another run holds. Always a human decision.",
+        Description = "Take a lock another run held as this command began; one taken since is met as without it. Always a human decision.",
     };
 
     internal static Command Create()
@@ -58,7 +58,7 @@ internal static class ProveAffectedTestsCommand
                         ArmNames = arguments.GetResult(ArmsOption) is { Implicit: false }
                             ? arguments.GetValue(ArmsOption) ?? []
                             : null,
-                        ForceLock = arguments.GetValue(ForceLockOption),
+                        ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                         Json = context.Json,
                         Here = arguments.GetValue(DispatchOptions.Here),
                     },

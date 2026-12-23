@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Json;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Results;
@@ -28,6 +31,34 @@ public static class PhaseParsers
         "cc", "msbuild", "ld", "cmake", "ninja", "tsc", "eslint", "dart",
         .. StackPlan,
     ];
+
+    /// <summary>
+    /// The parsers a test phase's log is read by, by the row of the table of programs its runner is read by
+    /// (<see cref="ForTests"/>): each runner named here by one name of its row, which every name of that row, its version
+    /// after it and the batch file that launches it are read as (<see cref="Processes.ProgramTable.RowOfProgram"/>) - never
+    /// a list of names kept here beside the table's.
+    /// </summary>
+    private static readonly Dictionary<Processes.ProgramRow, string[]> RunnersPlans = ByRow(
+    [
+        ("ctest", ["ctest", "gtest", "sanitizer", "backtrace", "cmake"]),
+        ("dotnet", ["dotnet-test", "dotnet-stack", "msbuild"]),
+        ("dart", ["dart-test", "dart-stack", "dart"]),
+        ("flutter", ["dart-test", "dart-stack", "dart"]),
+        ("python", ["python-stack"]),
+        ("py", ["python-stack"]),
+        ("pytest", ["python-stack"]),
+        ("node", ["jest", "vitest", "v8-stack", "tsc", "eslint"]),
+        ("npm", ["jest", "vitest", "v8-stack", "tsc", "eslint"]),
+        ("pnpm", ["jest", "vitest", "v8-stack", "tsc", "eslint"]),
+        ("yarn", ["jest", "vitest", "v8-stack", "tsc", "eslint"]),
+        ("jest", ["jest", "vitest", "v8-stack", "tsc", "eslint"]),
+        ("vitest", ["jest", "vitest", "v8-stack", "tsc", "eslint"]),
+        ("go", ["go-panic"]),
+        ("cargo", ["rust-panic"]),
+        ("mvn", ["jvm-stack"]),
+        ("gradle", ["jvm-stack"]),
+        ("java", ["jvm-stack"]),
+    ]);
 
     /// <summary>
     /// The parsers a build phase's log is read by: MSBuild's for a .NET build, the Dart tools' for a Dart one - each its
@@ -62,9 +93,12 @@ public static class PhaseParsers
     /// stack form of the runtime its tests run on - CTest's with GoogleTest's console, the sanitizers' reports and
     /// CMake's (which CTest prints where a test's script fails); <c>dotnet test</c>'s with .NET's stacks and MSBuild's,
     /// for it builds before it runs; <c>dart test</c>'s and <c>flutter test</c>'s with Dart's stacks and its compiler's;
-    /// Python's, Node's (jest, vitest, V8's stacks, tsc, eslint), Go's, Rust's and the JVM's. A runner none of these is
-    /// - a test binary started directly, a script - is read by GoogleTest's console and every runtime's stack form. The
-    /// configured matchers the invocation names, and those no runner or invocation names.
+    /// Python's and pytest's, Node's and its package managers' and test runners' (jest, vitest, V8's stacks, tsc, eslint),
+    /// Go's, Rust's and the JVM's and its build tools' - each runner by the row of the table of programs its name is read by
+    /// once, every name of that row, its version after it too, and the batch file that launches it the same
+    /// (<see cref="Processes.ProgramTable.RowOfProgram"/>, <see cref="RunnersPlans"/>). A runner none of these is - a test
+    /// binary started directly, a script, a program another row reads - is read by GoogleTest's console and every runtime's
+    /// stack form. The configured matchers the invocation names, and those no runner or invocation names.
     /// </summary>
     /// <param name="config">The configuration the tests run under.</param>
     /// <param name="runner">The runner the invocation started, as a path or a name.</param>
@@ -74,18 +108,9 @@ public static class PhaseParsers
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(runner);
 
-        string[] plan = ProgramOf(runner) switch
-        {
-            "ctest" => ["ctest", "gtest", "sanitizer", "backtrace", "cmake"],
-            "dotnet" => ["dotnet-test", "dotnet-stack", "msbuild"],
-            "dart" or "flutter" => ["dart-test", "dart-stack", "dart"],
-            "python" or "py" or "pytest" => ["python-stack"],
-            "node" or "npm" or "npx" or "yarn" or "pnpm" or "jest" or "vitest" => ["jest", "vitest", "v8-stack", "tsc", "eslint"],
-            "go" => ["go-panic"],
-            "cargo" => ["rust-panic"],
-            "mvn" or "mvnw" or "gradle" or "gradlew" or "java" => ["jvm-stack"],
-            _ => ["gtest", .. StackPlan],
-        };
+        string[] plan = Processes.ProgramTable.RowOfProgram(runner) is { } row && RunnersPlans.TryGetValue(row, out var read)
+            ? read
+            : ["gtest", .. StackPlan];
 
         return Chosen(plan, MatchersFor(config, matchers ?? []));
     }
@@ -151,6 +176,90 @@ public static class PhaseParsers
             return null;
         }
 
+        return PassOver(lines, parsers, unparsed).Finish(exit());
+    }
+
+    /// <summary>
+    /// The tests <paramref name="lines"/> tell, counted by the parsers chosen for them in the one pass that reads a log
+    /// (<see cref="FindingsOf"/>): those of the first parser chosen that a test was told to, so a runner's tests are
+    /// counted and never the tests its own tests printed - a <c>ctest</c>'s, and no GoogleTest program's it ran. Where
+    /// none was told of, every count is untold, saying why. Read while the phase still runs, the log is read as far as it
+    /// goes: what is open there is what runs now.
+    /// </summary>
+    /// <param name="lines">The log's lines, in the order printed, each with the numbers its file gives it.</param>
+    /// <param name="parsers">The parsers chosen for it.</param>
+    /// <param name="ended">Whether the phase has ended, so a test that never ended ended with it.</param>
+    /// <param name="cut">Why the phase ended before its program did by itself - it was stopped - so its log says no more than it did by then; <see langword="null"/> where it did not.</param>
+    public static TalliedTests CountsOf(IEnumerable<NumberedLine> lines, IReadOnlyList<IResultParser> parsers, bool ended, string? cut = null)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        ArgumentNullException.ThrowIfNull(parsers);
+
+        var pass = PassOver(lines, parsers, _ => { });
+
+        if (ended)
+        {
+            pass.Finish(exit: null);
+        }
+
+        var telling = parsers
+            .Select((parser, at) => (Tells: (parser as IBuiltInParser)?.Tells, Tally: pass.TallyOf(at)))
+            .Where(read => read.Tells is not null)
+            .ToList();
+
+        return telling.FirstOrDefault(read => read.Tally.Any) is { Tells: { } tells, Tally: { } tally } ? tally.Told(tells, ended, cut)
+            : TalliedTests.None(telling.Count == 0
+                ? "nothing here reads the tests its console prints"
+                : $"its output holds no test as {string.Join(" or ", telling.Select(read => read.Tells!.Runner))} prints one{(ended ? string.Empty : ", so far")}");
+    }
+
+    /// <summary>
+    /// The parsers a phase's log is read by, as the record of the phase keeps them for whoever reads its log later
+    /// (<see cref="Named"/>): a built-in one by its name, a configured matcher by its whole definition, so a
+    /// configuration changed since changes nothing of how the log is read.
+    /// </summary>
+    /// <param name="parsers">The parsers chosen for it, in their order.</param>
+    public static JsonArray Said(IReadOnlyList<IResultParser> parsers)
+    {
+        ArgumentNullException.ThrowIfNull(parsers);
+
+        return [.. parsers.Select(parser => parser is MatcherParser configured
+            ? JsonSerializer.SerializeToNode(configured.Matcher, Options)
+            : JsonValue.Create(parser.Name))];
+    }
+
+    /// <summary>The parsers <paramref name="said"/> names, as <see cref="Said"/> wrote them.</summary>
+    /// <param name="said">What the record keeps.</param>
+    /// <exception cref="JsonException">It is no list of parsers, names one this build has none of, or holds a matcher that does not read.</exception>
+    public static IReadOnlyList<IResultParser> Named(JsonNode? said)
+    {
+        if (said is not JsonArray named)
+        {
+            throw new JsonException("the parsers a phase's log is read by are no list");
+        }
+
+        return [.. named.Select(each => each switch
+        {
+            JsonValue value when value.TryGetValue<string>(out var name)
+                => ResultParsers.Of(name) ?? throw new JsonException($"a phase's log is read by '{name}', a parser this build has none of"),
+            JsonObject definition => Configured(definition),
+            _ => throw new JsonException("a parser a phase's log is read by is neither a name nor a matcher"),
+        })];
+    }
+
+    private static readonly JsonSerializerOptions Options = JsonDepth.Serializer(JsonConfigOptions.OnOneLine);
+
+    private static MatcherParser Configured(JsonObject definition)
+    {
+        var matcher = definition.Deserialize<ProblemMatcher>(Options)!;
+
+        matcher.Compile();
+
+        return matcher.Problem() is { } problem ? throw new JsonException($"a matcher a phase's log is read by does not read: {problem}") : new MatcherParser(matcher);
+    }
+
+    private static OnePass PassOver(IEnumerable<NumberedLine> lines, IReadOnlyList<IResultParser> parsers, Action<NumberedLine> unparsed)
+    {
         var pass = new OnePass(parsers, unparsed);
 
         foreach (var line in lines)
@@ -158,7 +267,7 @@ public static class PhaseParsers
             pass.Read(line with { Text = AsRead(line.Text) });
         }
 
-        return pass.Finish(exit());
+        return pass;
     }
 
     /// <summary>
@@ -201,26 +310,20 @@ public static class PhaseParsers
     }
 
     /// <summary>
-    /// The program a runner starts, as its name is matched: the last part of its path, either separator, lower-cased,
-    /// with a launcher's extension (<c>.exe</c>, <c>.cmd</c>, <c>.bat</c>, <c>.ps1</c>, <c>.sh</c>) taken off and a
-    /// Python's version (<c>python3.12</c>) read as <c>python</c>, as the one reading of a program named with its version
-    /// reads it (<see cref="Agents.Policy.CommandAnalysis.IsVersionOf"/>).
+    /// The plans <paramref name="plans"/> names, each by the row of the table of programs its runner's name is read by
+    /// (<see cref="Processes.ProgramTable.RowOf"/>), a row named twice refused as the dictionary refuses a key twice.
     /// </summary>
-    /// <param name="runner">The runner as an invocation names it.</param>
-    internal static string ProgramOf(string runner)
+    /// <param name="plans">Each runner, by one name of its row, and its plan.</param>
+    private static Dictionary<Processes.ProgramRow, string[]> ByRow(IReadOnlyList<(string Runner, string[] Plan)> plans)
     {
-        var name = runner[(runner.LastIndexOfAny(['/', '\\']) + 1)..].ToLowerInvariant();
+        var byRow = new Dictionary<Processes.ProgramRow, string[]>(ReferenceEqualityComparer.Instance);
 
-        foreach (var extension in (string[])[".exe", ".cmd", ".bat", ".ps1", ".sh"])
+        foreach (var (runner, plan) in plans)
         {
-            if (name.EndsWith(extension, StringComparison.Ordinal))
-            {
-                name = name[..^extension.Length];
-                break;
-            }
+            byRow.Add(Processes.ProgramTable.RowOf(runner)!, plan);
         }
 
-        return Agents.Policy.CommandAnalysis.IsVersionOf(name, "python") ? "python" : name;
+        return byRow;
     }
 
     /// <summary>
@@ -279,6 +382,9 @@ public static class PhaseParsers
             _sinks = [.. parsers.Select(_ => new ResultSink(_shared))];
             _unparsed = unparsed;
         }
+
+        /// <summary>The tests told to the reading of the parser chosen <paramref name="at"/>, from 0.</summary>
+        public TestTally TallyOf(int at) => _sinks[at].Tally;
 
         /// <summary>Reads the next line of the log.</summary>
         public void Read(NumberedLine line)
@@ -469,6 +575,9 @@ public sealed record PrintedTest(string Test, int From, int Through);
 internal sealed class MatcherParser(ProblemMatcher matcher) : IResultParser
 {
     public string Name => matcher.Name;
+
+    /// <summary>The matcher, as the configuration defines it.</summary>
+    public ProblemMatcher Matcher => matcher;
 
     public IResultReading Begin() => new Reading(matcher);
 

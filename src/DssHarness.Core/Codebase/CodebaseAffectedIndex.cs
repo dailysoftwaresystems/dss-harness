@@ -1,27 +1,23 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Globalization;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// What the walk of what changes affect (<see cref="CodebaseAffected"/>) asks of a view besides its edges: which tests a
-/// type runs and which types run a test, what is declared in what, the projects and the tests of a folder, what code the
-/// graph does not link may find, and where code finds declarations as it runs. Each is made once a view, the first time it
+/// type runs and which types run a test, what is declared in what, the projects and the tests of a folder, and which edges
+/// are references bound to one declaration (<see cref="Sure"/>). Each is made once a view, the first time it
 /// is asked for, in one pass over the view's nodes and extracts - each node, file and mark it goes through a counted step
 /// (<see cref="Work"/>) - and knows no language: it reads the marks each implementation makes (<see cref="ExtractNode"/>)
 /// and nothing else of them.
 /// </summary>
 internal sealed class CodebaseAffectedIndex
 {
-    /// <summary>What a type is built on.</summary>
-    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Bases = GraphRelations.Edges(GraphRelations.Bases);
-
     /// <summary>What is built on a type and given its members: what inherits it or mixes it in.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Derived = GraphRelations.Edges(GraphRelations.Derived);
-
-    /// <summary>What is built on a type at all.</summary>
-    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Built = [.. Derived, (GraphSide.In, CodeEdgeKinds.Implements)];
 
     /// <summary>What gives a type the members of another: what it inherits and what it mixes in.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Given = [(GraphSide.Out, CodeEdgeKinds.Inherits), (GraphSide.Out, CodeEdgeKinds.MixesIn)];
@@ -34,11 +30,7 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>What calls, uses or names a declaration: what a function that makes tests for its caller may be run from.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Calling =
-    [
-        .. GraphRelations.Edges(GraphRelations.Callers),
-        .. GraphRelations.Edges(GraphRelations.Users),
-        .. GraphRelations.Edges(GraphRelations.References),
-    ];
+        [.. new[] { GraphRelations.Callers, GraphRelations.Users, GraphRelations.References }.SelectMany(GraphRelations.Edges).Distinct()];
 
     /// <summary>What a declaration calls, uses or names: those of <see cref="Calling"/> the other way.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Called = [.. Calling.Select(edge => (edge.Side == GraphSide.In ? GraphSide.Out : GraphSide.In, edge.Kind))];
@@ -46,43 +38,39 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>What a member overrides.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Overridden = GraphRelations.Edges(GraphRelations.Overrides);
 
-    /// <summary>What makes or names a declaration, or is built on it.</summary>
-    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Naming =
-    [
-        .. GraphRelations.Edges(GraphRelations.Tests),
-        .. GraphRelations.Edges(GraphRelations.Callers),
-        .. GraphRelations.Edges(GraphRelations.Users),
-        .. GraphRelations.Edges(GraphRelations.References),
-        .. Built,
-    ];
+    /// <summary>What imports a file.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Importers = [(GraphSide.In, CodeEdgeKinds.Imports)];
 
     private readonly CodebaseGraphQueries _queries;
     private readonly ConcurrentDictionary<string, bool> _code = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _above = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<(string Folder, string Id)>> _above = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Folders> _byLanguage = new(StringComparer.Ordinal);
+
+    /// <summary>Of each kind of project, the files with tests of a language it builds by standing above them (<see cref="TestsBuiltUnder"/>).</summary>
+    private readonly ConcurrentDictionary<string, Folders> _builtBy = new(StringComparer.Ordinal);
+
+    /// <summary>What of the code below each project file its items make its own (<see cref="CodeOf"/>), read once; none where they say all of it is.</summary>
+    private readonly ConcurrentDictionary<string, HeldCode?> _held = new(StringComparer.Ordinal);
+
+    /// <summary>The tests below each project file that says which of the code there is its own, that its code holds, by the file's path (<see cref="TestsHeldBy"/>).</summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _heldTests = new(StringComparer.Ordinal);
+
+    /// <summary>Whether each file is built only where what is not seen takes it in (<see cref="IsBuiltUntold"/>), by its path, told once.</summary>
+    private readonly ConcurrentDictionary<string, bool> _builtUntold = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ExtractDynamic[]> _unread = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, ImmutableSortedSet<string>> _callingFiles = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Of each set of candidates whose files callers inside its members bring (<see cref="CallingFiles"/>): for each such
-    /// member, each file that only such callers bring, with every member a caller that brings it is inside.
-    /// </summary>
-    private readonly Dictionary<string, Dictionary<string, List<(string File, HashSet<string> Within)>>> _inside = new(StringComparer.Ordinal);
     private readonly Lock _calling = new();
     private readonly Lazy<Dictionary<string, List<string>>> _projects;
     private readonly Lazy<Tests> _tests;
     private readonly Lazy<HashSet<string>> _withTests;
     private readonly Lazy<Folders> _tested;
-    private readonly Lazy<HashSet<string>> _handedOn;
-    private readonly Lazy<HashSet<string>> _marked;
     private readonly Lazy<HashSet<string>> _making;
-    private readonly Lazy<Reflection> _reflection;
-    private readonly Lazy<ILookup<string, string>> _generated;
-    private readonly Lazy<GeneratedReads> _generatedReads;
-    private readonly Lazy<ILookup<string, WideMark>> _wide;
-    private readonly Lazy<ILookup<string, WideMark>> _wideIn;
-    private readonly Lazy<ILookup<string, (string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)>> _programRunners;
+
+    /// <summary>The files that import one that may say which of the code below a project is its own, at any remove (<see cref="CodeSaid"/>).</summary>
+    private readonly Lazy<HashSet<string>> _codeSaid;
+    private readonly Lazy<Unsaid> _unsaid;
+    private readonly Lazy<List<(string Path, ExtractDynamic Mark)>> _unbound;
 
     /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
     private readonly (Narrowed All, Narrowed TestTypes) _runners;
@@ -100,6 +88,7 @@ internal sealed class CodebaseAffectedIndex
         ArgumentNullException.ThrowIfNull(queries);
 
         _queries = queries;
+        Definitions = new CodebaseAffectedDefinitions(queries);
         _projects = new(ProjectsByFolder);
         _tests = new(TestsDeclared);
         _runners = (Narrow(Derived, type => !RunsNone(type)), Narrow(Derived, type => !RunsNone(type) && IsTestType(type)));
@@ -107,16 +96,14 @@ internal sealed class CodebaseAffectedIndex
         _marking = Narrow(Overridden, member => MarkOf(member) is not null);
         _withTests = new(WithTests);
         _tested = new(() => new Folders(_withTests.Value));
-        _handedOn = new(HandedOn);
-        _marked = new(Marked);
+        _codeSaid = new(CodeSaid);
         _making = new(Making);
-        _reflection = new(() => new Reflection(_queries));
-        _generated = new(NamesInGenerated);
-        _generatedReads = new(() => new GeneratedReads(_queries));
-        _wide = new(WideByFolder);
-        _wideIn = new(() => WideMarks().ToLookup(mark => mark.Path, StringComparer.Ordinal));
-        _programRunners = new(ProgramRunners);
+        _unsaid = new(UnsaidMakings);
+        _unbound = new(UnboundFiles);
     }
+
+    /// <summary>The definitions of one name that several files each hold, a program's own each.</summary>
+    public CodebaseAffectedDefinitions Definitions { get; }
 
     // ---- What a file is ----
 
@@ -132,10 +119,31 @@ internal sealed class CodebaseAffectedIndex
                 && part.Node.Kind is CodeNodeKinds.Type or CodeNodeKinds.Member
                 && !CodeSubKinds.IsData(part.Node.SubKind)));
 
+    /// <summary>
+    /// Whether what the file at <paramref name="path"/> imports it only links to (<see cref="ICodeGraphExtractor.LinksAlone"/>):
+    /// what reads it reads its own text alone.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public bool LinksAlone(string path) => ReadersOf(path).Any(reader => reader.LinksAlone);
+
     /// <summary>Whether what the file at <paramref name="path"/> imports is its importers' too: it exports what it imports, or shares it.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     public bool HandsOn(string path)
         => (_queries.ExtractOf(path)?.Imports ?? []).Any(import => import.Export || import.Reexports || import.Shares);
+
+    /// <summary>
+    /// Each file its language's resolver bound to nothing (<see cref="CodeGraphResolverMarks.Unbound"/>), by path in order,
+    /// with the first mark that says why: one pass over the view's files, each a counted step.
+    /// </summary>
+    public IReadOnlyList<(string Path, ExtractDynamic Mark)> Unbound => _unbound.Value;
+
+    private List<(string Path, ExtractDynamic Mark)> UnboundFiles()
+        =>
+        [
+            .. Work.Each(_queries.Files.Keys.Order(StringComparer.Ordinal))
+                .Select(path => (Path: path, Mark: _queries.ExtractOf(path)?.Dynamic.FirstOrDefault(mark => mark.Kind == CodeGraphResolverMarks.Unbound)!))
+                .Where(file => file.Mark is not null),
+        ];
 
     /// <summary>
     /// What was not read of the file at <paramref name="path"/> (<see cref="ExtractDynamic.Unread"/>) on its lines from
@@ -153,111 +161,6 @@ internal sealed class CodebaseAffectedIndex
         return new ArraySegment<ExtractDynamic>(marks, from, Bisect.First(marks.Length, at => marks[at].Line > end) - from);
     }
 
-    /// <summary>
-    /// The marks that say what their code loads or runs may be any file of their projects (<see cref="ExtractDynamic.ProjectWide"/>)
-    /// filed under <paramref name="folder"/>, one of their projects' folders - the tree's root, where its file is built with
-    /// none: a change of a file below it, at any depth, may be of each. Found by the folder, at a step, and each mark read a
-    /// step, so a batch of changes asks it once of each folder its files stand in or below (<see cref="CodebaseAffected"/>),
-    /// never once a change.
-    /// </summary>
-    /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
-    public IEnumerable<WideMark> WideAt(string folder)
-    {
-        Work.Step();
-        return Work.Each(_wide.Value[folder]);
-    }
-
-    /// <summary>Every mark of <see cref="WideAt"/>, each once, a counted step each, whatever folders it is filed under.</summary>
-    public IEnumerable<WideMark> WideMarks() => Work.Each(_wide.Value.SelectMany(folder => folder).Distinct<WideMark>(ReferenceEqualityComparer.Instance));
-
-    /// <summary>The marks of <see cref="WideAt"/> the file at <paramref name="path"/> holds, found at a step, each read a step.</summary>
-    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
-    public IEnumerable<WideMark> WideIn(string path)
-    {
-        Work.Step();
-        return Work.Each(_wideIn.Value[path]);
-    }
-
-    /// <summary>
-    /// The marks of <see cref="WideAt"/>, by each folder of their file's projects: one pass over the files the view lists with
-    /// such a mark (<see cref="CodebaseGraphQueries.WideFiles"/>) and their marks, each a counted step. Each is a doubt of its
-    /// file's projects' tests, but one that names a folder (<see cref="ExtractDynamic.Folder"/>), which is of those below that
-    /// folder (<see cref="TestedBelow"/>) - told once a folder, however many marks name it.
-    /// </summary>
-    private ILookup<string, WideMark> WideByFolder()
-    {
-        var told = new Dictionary<string, ImmutableSortedSet<string>?>(StringComparer.Ordinal);
-
-        return Work.Each(_queries.WideFiles)
-            .SelectMany(path => Work.Each(_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.ProjectWide).Select(mark => (Path: path, Mark: mark)))
-            .Select(marked => (marked.Path, marked.Mark, Projects: ProjectsOf(marked.Path)))
-            .Select(marked => new WideMark(
-                marked.Path,
-                marked.Mark,
-                marked.Mark.Folder is { } folder ? TestedBelow(folder, told) : marked.Projects,
-                [.. marked.Projects.SelectMany(FoldersOf).DefaultIfEmpty(string.Empty).Distinct(StringComparer.Ordinal)]))
-            .SelectMany(marked => marked.Folders.Select(folder => (Folder: folder, Marked: marked)))
-            .ToLookup(one => one.Folder, one => one.Marked, StringComparer.Ordinal);
-    }
-
-    /// <summary>
-    /// The projects of the tests the view sees below <paramref name="folder"/>, by id in order: of each file with tests there,
-    /// at any depth, its projects (<see cref="ProjectsOf"/>). None - so every test is in doubt - where it sees no test there,
-    /// as of a folder outside the tree, or a file of tests there is built with none: which tests are there is not told by any
-    /// project. Each folder's are told once into <paramref name="told"/>, after the folders in it - the most of theirs and its
-    /// own files' kept whole and the others added to them - so marks that name one folder, or folders one inside another, go
-    /// through what is below it once: a step for each folder, each file and each project added, never one a mark.
-    /// </summary>
-    /// <param name="folder">A folder, by its path from the tree's root.</param>
-    /// <param name="told">What each folder told before holds below it: its projects, none where it holds no test, and null where a test there is built with none.</param>
-    private IReadOnlyList<string> TestedBelow(string folder, Dictionary<string, ImmutableSortedSet<string>?> told)
-    {
-        // A folder is opened, and told once each folder in it is.
-        var left = new Stack<(string Folder, bool Opened)>([(folder, false)]);
-
-        while (left.TryPop(out var at))
-        {
-            if (told.ContainsKey(at.Folder))
-            {
-                continue;
-            }
-
-            var (files, folders) = TestsUnder(at.Folder);
-
-            if (!at.Opened)
-            {
-                left.Push((at.Folder, true));
-
-                foreach (var inner in Work.Each(folders))
-                {
-                    left.Push((inner, false));
-                }
-
-                continue;
-            }
-
-            told[at.Folder] = Together(
-            [
-                .. folders.Select(inner => told[inner]),
-                .. Work.Each(files).Select(file => ProjectsOf(file) is { Count: > 0 } of ? ImmutableSortedSet.CreateRange<string>(StringComparer.Ordinal, of) : null),
-            ]);
-        }
-
-        return told[folder] is { Count: > 0 } projects ? [.. projects] : [];
-
-        // A file of tests built with no project leaves every test in doubt; else the largest kept whole, each other's project added a step each.
-        static ImmutableSortedSet<string>? Together(List<ImmutableSortedSet<string>?> sets)
-        {
-            if (sets.Exists(set => set is null))
-            {
-                return null;
-            }
-
-            var largest = sets.MaxBy(set => set!.Count) ?? ImmutableSortedSet<string>.Empty.WithComparer(StringComparer.Ordinal);
-            return sets.Where(set => !ReferenceEquals(set, largest)).Aggregate(largest, (whole, set) => whole.Union(Work.Each(set!)));
-        }
-    }
-
     /// <summary>The name of the implementation that made the node <paramref name="id"/>, which its id begins with.</summary>
     /// <param name="id">A declaration's id.</param>
     public static string LanguageOf(string id) => id[..Math.Max(id.IndexOf(':', StringComparison.Ordinal), 0)];
@@ -266,23 +169,163 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>
     /// The projects the file at <paramref name="path"/> is built with, by id: of each kind of project that builds files of
-    /// its language (<see cref="ICodeGraphExtractor.BuiltBy"/>) the nearest above it, and each project that takes it in,
-    /// wherever it stands. None where the graph reads none.
+    /// its language (<see cref="ICodeGraphExtractor.BuiltBy"/>) the nearest above it whose code holds it - past one whose
+    /// items keep it out (<see cref="FileExtract.Code"/>) - and each project that takes it in, wherever it stands. None where
+    /// the graph reads none.
     /// </summary>
     /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
     public IReadOnlyList<string> ProjectsOf(string path)
-    {
-        var readers = ReadersOf(path);
-        var any = readers.Count == 0 || readers.Any(reader => reader.BuiltBy is null);
+        => [.. Nearest(path, ReadersOf(path)).Concat(Takes(path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
-        return
-        [
-            .. _above.GetOrAdd(CodeGraphIds.DirectoryOf(path), Above)
-                .Where(id => any || readers.Any(reader => reader.BuiltBy!.Contains(LanguageOf(id), StringComparer.Ordinal)))
-                .Concat(Takes(path))
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal),
-        ];
+    /// <summary>
+    /// Of each kind of project that builds files of the language of the file at <paramref name="path"/>, read by
+    /// <paramref name="readers"/>, the nearest at or above it whose code holds it (<see cref="Holds"/>): those of the kind in
+    /// the nearest folder that holds any, and, where none of them does, those of the kind nearest above that folder - a
+    /// step for each folder so gone through.
+    /// </summary>
+    private IEnumerable<string> Nearest(string path, IReadOnlyList<ICodeGraphExtractor> readers)
+    {
+        var nearest = _above.GetOrAdd(CodeGraphIds.DirectoryOf(path), Above).Where(project => Builds(readers, LanguageOf(project.Id)));
+
+        foreach (var kind in nearest.GroupBy(project => LanguageOf(project.Id), StringComparer.Ordinal))
+        {
+            for (List<(string Folder, string Id)> at = [.. kind]; at.Count > 0;)
+            {
+                Work.Step();
+
+                if (at.Where(project => Holds(project.Id, project.Folder, path, readers)).Select(project => project.Id).ToList() is { Count: > 0 } holding)
+                {
+                    foreach (var id in holding)
+                    {
+                        yield return id;
+                    }
+
+                    break;
+                }
+
+                at = at[0].Folder.Length == 0 ? [] : [.. _above.GetOrAdd(CodeGraphIds.DirectoryOf(at[0].Folder), Above).Where(project => LanguageOf(project.Id) == kind.Key)];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a project of <paramref name="kind"/> builds a file read by <paramref name="readers"/> by standing above it
+    /// (<see cref="ICodeGraphExtractor.BuiltBy"/>): one of a language its kind builds, and one read as data or by none.
+    /// </summary>
+    private static bool Builds(IReadOnlyList<ICodeGraphExtractor> readers, string kind)
+        => readers.Count == 0 || readers.Any(reader => reader.BuiltBy is null || reader.BuiltBy.Contains(kind, StringComparer.Ordinal));
+
+    /// <summary>
+    /// Whether the project <paramref name="id"/>, declared in <paramref name="folder"/>, holds the file at
+    /// <paramref name="path"/> below it, read by <paramref name="readers"/>, by where it stands: where a file that declares it
+    /// there says nothing of which of the code below it is its own, or the file is of no language it says so of, or its code
+    /// holds the file (<see cref="FileExtract.Code"/>).
+    /// </summary>
+    private bool Holds(string id, string folder, string path, IReadOnlyList<ICodeGraphExtractor> readers)
+        => _queries.PartsOf(id).Select(part => part.Path).Where(file => CodeGraphIds.DirectoryOf(file) == folder).Distinct(StringComparer.Ordinal)
+            .Any(file => IsCodeOf(CodeOf(file), folder, path, readers));
+
+    /// <summary>
+    /// Whether <paramref name="code"/>, what of the code below <paramref name="folder"/> a project file there makes its
+    /// own, holds the file at <paramref name="path"/> below it, read by <paramref name="readers"/>: where it says nothing,
+    /// where what it imports may say more (<see cref="HeldCode.Untold"/>), where the file is of no language it says of, and
+    /// where it takes the file in.
+    /// </summary>
+    private static bool IsCodeOf(HeldCode? code, string folder, string path, IReadOnlyList<ICodeGraphExtractor> readers)
+        => code is null || code.Untold || IsToldCodeOf(code, folder, path, readers);
+
+    /// <summary>
+    /// Whether <paramref name="code"/> holds the file at <paramref name="path"/> below <paramref name="folder"/> by what its
+    /// project's own items say, whatever it imports may say more: where the file is of no language it says of, and where it
+    /// takes the file in.
+    /// </summary>
+    private static bool IsToldCodeOf(HeldCode code, string folder, string path, IReadOnlyList<ICodeGraphExtractor> readers)
+        => !readers.Any(reader => code.Languages.Contains(reader.Language, StringComparer.Ordinal))
+            || code.Holds(folder.Length == 0 ? path : path[(folder.Length + 1)..]);
+
+    /// <summary>
+    /// What of the code below it the project file at <paramref name="path"/> makes its own, read once; none where it says nothing
+    /// of it. Where what it imports may say more of it than its items do (<see cref="ExtractCode.Untold"/>), or a file it
+    /// imports, at any remove, may (<see cref="FileExtract.SaysOfCode"/>, <see cref="CodeSaid"/>), every file below it is its
+    /// code (<see cref="HeldCode.Untold"/>), and its items say only which of them they take in themselves.
+    /// </summary>
+    private HeldCode? CodeOf(string path)
+        => _held.GetOrAdd(path, of => _queries.ExtractOf(of)?.Code is { } code ? new HeldCode(code, code.Untold || _codeSaid.Value.Contains(CodeGraphIds.FileId(of))) : null);
+
+    /// <summary>
+    /// Whether the file at <paramref name="path"/> is built only where what is not seen takes it in: a project of a kind that
+    /// builds its language stands at or above it, no project takes it in by name, and of each such kind the nearest that
+    /// holds it does so only as what it imports may say more of its code than its items do (<see cref="HeldCode.Untold"/>),
+    /// which leave the file out - or none holds it, each above it leaving it out by its own items, as a test project leaves
+    /// out the fixtures below it. A runner's listing then says whether it is built: a test of it no unit holds is built by
+    /// none, never a reason to run a leg whole, as a test of one a project's own items hold is. False where no project of
+    /// such a kind stands above it - a test built by none the graph sees.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public bool IsBuiltUntold(string path)
+        => _builtUntold.GetOrAdd(path, of =>
+        {
+            var readers = ReadersOf(of);
+            var nearest = Nearest(of, readers).ToList();
+            var above = nearest.Count > 0 || _above.GetOrAdd(CodeGraphIds.DirectoryOf(of), Above).Any(project => Builds(readers, LanguageOf(project.Id)));
+
+            return above && !Takes(of).Any() && !nearest.Exists(id => HoldsTold(id, of, readers));
+        });
+
+    /// <summary>
+    /// Whether a file above the file at <paramref name="path"/> that declares the project <paramref name="id"/> holds it by
+    /// what the project's own items say (<see cref="IsToldCodeOf"/>), or says nothing of which of the code below it is its own.
+    /// </summary>
+    private bool HoldsTold(string id, string path, IReadOnlyList<ICodeGraphExtractor> readers)
+        => _queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal)
+            .Select(file => (File: file, Folder: CodeGraphIds.DirectoryOf(file)))
+            .Where(of => of.Folder.Length == 0 || path.StartsWith(of.Folder + "/", StringComparison.Ordinal))
+            .Any(of => CodeOf(of.File) is not { } code || IsToldCodeOf(code, of.Folder, path, readers));
+
+    /// <summary>
+    /// The files, by id, that import one that may say which of the code below a project is its own
+    /// (<see cref="FileExtract.SaysOfCode"/>), at any remove - found by one walk from those, back along every import, each file
+    /// once.
+    /// </summary>
+    private HashSet<string> CodeSaid()
+        => Walk.Visit(
+                Work.Each(_queries.Files.Keys).Where(path => !_queries.IsKeptOut(path) && _queries.ExtractOf(path) is { SaysOfCode: true }).Select(CodeGraphIds.FileId),
+                id => id,
+                id => Sure(id, Importers).Select(step => step.To),
+                comparer: StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The project <paramref name="id"/>'s own tests by where they stand, by the folder of each file that declares it: every
+    /// file with tests below it of a language its kind builds (<see cref="TestsBuiltUnder"/>) - none told here where that
+    /// file says nothing of which of the code below it is its own, so a walk goes through them by the folder and the kind,
+    /// once for every project of the kind there - or, where it says which (<see cref="FileExtract.Code"/>), those of them its
+    /// code holds (<see cref="IsCodeOf"/>), told once a project file, each a counted step.
+    /// </summary>
+    /// <param name="id">A project's id, the view's.</param>
+    public IEnumerable<(string Folder, IReadOnlyList<string>? Held)> TestsHeldBy(string id)
+        => _queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal)
+            .Select(file => (File: file, Folder: CodeGraphIds.DirectoryOf(file), Code: CodeOf(file)))
+            .Select(of => (of.Folder, of.Code is { Untold: false } code ? _heldTests.GetOrAdd(of.File, _ => HeldBelow(LanguageOf(id), of.Folder, code)) : null));
+
+    /// <summary>The files with tests below <paramref name="folder"/>, at any depth, of a language a project of <paramref name="kind"/> builds, that <paramref name="code"/> holds, in order.</summary>
+    private IReadOnlyList<string> HeldBelow(string kind, string folder, HeldCode code)
+    {
+        var held = new List<string>();
+        var left = new Stack<string>([folder]);
+
+        while (left.TryPop(out var at))
+        {
+            var (files, folders) = TestsBuiltUnder(kind, at);
+            held.AddRange(Work.Each(files).Where(file => IsCodeOf(code, folder, file, ReadersOf(file))));
+
+            foreach (var inner in Work.Each(folders))
+            {
+                left.Push(inner);
+            }
+        }
+
+        return [.. held.Order(StringComparer.Ordinal)];
     }
 
     /// <summary>Whether the project <paramref name="id"/> names only names others, and builds nothing itself.</summary>
@@ -294,13 +337,23 @@ internal sealed class CodebaseAffectedIndex
     public IEnumerable<string> FoldersOf(string id)
         => _queries.PartsOf(id).Select(part => CodeGraphIds.DirectoryOf(part.Path)).Distinct(StringComparer.Ordinal);
 
-    /// <summary>Whether the file at <paramref name="path"/> declares a test in no type, or a type that runs one.</summary>
+    /// <summary>Whether the file at <paramref name="path"/> declares a test in no type, or a type that runs one - a project's, where its own code does (<see cref="GeneratedRunnersOf"/>).</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     public bool HasTests(string path) => _withTests.Value.Contains(path);
 
     /// <summary>The files with tests directly in <paramref name="folder"/>, and the folders directly in it that hold some at any depth.</summary>
     /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
     public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) TestsUnder(string folder) => _tested.Value.In(folder);
+
+    /// <summary>
+    /// The files with tests directly in <paramref name="folder"/> of a language a project of <paramref name="kind"/> builds by
+    /// standing above them (<see cref="ICodeGraphExtractor.BuiltBy"/>), and the folders directly in it that hold some at any
+    /// depth: what of the tests below a project of the kind standing there are its own by where they stand.
+    /// </summary>
+    /// <param name="kind">The name of the implementation that reads a kind of project.</param>
+    /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
+    public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) TestsBuiltUnder(string kind, string folder)
+        => _builtBy.GetOrAdd(kind, of => new Folders(Work.Each(_withTests.Value).Where(file => Builds(ReadersOf(file), of)))).In(folder);
 
     /// <summary>The files of <paramref name="language"/> directly in <paramref name="folder"/>, and the folders directly in it that hold some at any depth.</summary>
     /// <param name="language">An implementation's name.</param>
@@ -317,11 +370,11 @@ internal sealed class CodebaseAffectedIndex
     private IEnumerable<string> Takes(string path)
         => _queries.Steps(CodeGraphIds.FileId(path), Takers).Select(step => step.To).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project);
 
-    /// <summary>Of each kind of project, the nearest in <paramref name="folder"/> or above it: every one of that kind in the nearest folder that holds any.</summary>
-    private IReadOnlyList<string> Above(string folder)
+    /// <summary>Of each kind of project, the nearest in <paramref name="folder"/> or above it, with the folder it stands in: every one of that kind in the nearest folder that holds any.</summary>
+    private IReadOnlyList<(string Folder, string Id)> Above(string folder)
     {
         var kinds = new HashSet<string>(StringComparer.Ordinal);
-        var above = new List<string>();
+        var above = new List<(string Folder, string Id)>();
 
         for (var at = folder; ; at = CodeGraphIds.DirectoryOf(at))
         {
@@ -329,7 +382,7 @@ internal sealed class CodebaseAffectedIndex
 
             // Every project of a kind there, and none of that kind further up.
             var found = (_projects.Value.GetValueOrDefault(at) ?? []).Where(id => !kinds.Contains(LanguageOf(id))).ToList();
-            above.AddRange(found);
+            above.AddRange(found.Select(id => (at, id)));
             kinds.UnionWith(found.Select(LanguageOf));
 
             if (at.Length == 0)
@@ -337,75 +390,6 @@ internal sealed class CodebaseAffectedIndex
                 return above;
             }
         }
-    }
-
-    /// <summary>
-    /// The projects that build what the project <paramref name="id"/> names builds to run it, rather than to call its code
-    /// (<see cref="FileExtract.Runs"/>), each once by id, with each key of its own a path to that is given under, by id:
-    /// none where it gives none, so what finds the program is not seen; and why it cannot be told that a task of it that names
-    /// no target builds the program, each once - its project's default targets as that project's file says them build no
-    /// path of it, or are not to be told (<see cref="FileExtract.DefaultTargets"/>, which its implementation gives only
-    /// then) - none where every task that builds it does.
-    /// </summary>
-    /// <param name="id">A project's id, the view's.</param>
-    public IEnumerable<(string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)> ProgramRunnersOf(string id) => _programRunners.Value[id];
-
-    /// <summary>
-    /// What <see cref="ProgramRunnersOf"/> answers, of every project at once: each project file's programs, each found by the
-    /// file its path names from the project file's folder, and each key by its name among the file's keys in no scope - in
-    /// one pass over the projects and the declarations of their files.
-    /// </summary>
-    private ILookup<string, (string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)> ProgramRunners()
-    {
-        var runs = new Dictionary<(string Program, string Runner), List<string>>();
-        var untold = new Dictionary<(string Program, string Runner), List<string>>();
-
-        foreach (var runner in Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project))
-        {
-            foreach (var path in _queries.PartsOf(runner).Select(part => part.Path).Distinct(StringComparer.Ordinal))
-            {
-                if (_queries.ExtractOf(path)?.Runs is not { } programs)
-                {
-                    continue;
-                }
-
-                var keys = Work.Each(_queries.InFile(path))
-                    .SelectMany(held => _queries.PartsOf(held).Where(part => part.Path == path && part.Node is { SubKind: CodeSubKinds.Key, Scope: null }).Select(part => (part.Node.Name, Id: held)))
-                    .ToLookup(key => key.Name, key => key.Id, StringComparer.Ordinal);
-
-                foreach (var run in Work.Each(programs))
-                {
-                    var file = CodeGraphIds.Normalize(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), run.Project));
-
-                    foreach (var program in (file is null ? [] : _queries.InFile(file)).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project && id != runner))
-                    {
-                        var given = runs.TryGetValue((program, runner), out var held) ? held : runs[(program, runner)] = [];
-                        given.AddRange(run.Key is { } key ? keys[key] : []);
-
-                        // A task that names no target builds what the program's project builds by default, as its own file says:
-                        // an SDK's, or targets that give its path, build it; anything else cannot be told to, and is in doubt.
-                        if (run.ByDefault && _queries.ExtractOf(file!)?.DefaultTargets is { } defaults)
-                        {
-                            var why = defaults.Count == 0
-                                ? "its task names no target, and what the program's project builds by default is not to be told from its file"
-                                : $"its task names no target, and the program's project builds {string.Join(";", defaults)} by default, which gives no path of what it builds";
-                            var whys = untold.TryGetValue((program, runner), out var said) ? said : untold[(program, runner)] = [];
-                            whys.Add(why);
-                        }
-                    }
-                }
-            }
-        }
-
-        return runs
-            .OrderBy(run => run.Key.Runner, StringComparer.Ordinal)
-            .ToLookup(
-                run => run.Key.Program,
-                run => (
-                    Runner: run.Key.Runner,
-                    Keys: (IReadOnlyList<string>)[.. run.Value.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
-                    Untold: (IReadOnlyList<string>)[.. (untold.GetValueOrDefault(run.Key) ?? []).Distinct(StringComparer.Ordinal)]),
-                StringComparer.Ordinal);
     }
 
     /// <summary>Each project that builds something, rather than only naming others, by the folder of each file that declares it.</summary>
@@ -443,7 +427,7 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>What the declaration <paramref name="id"/> names declares itself, by id.</summary>
     /// <param name="id">A declaration's id, the view's.</param>
-    public IEnumerable<string> HeldBy(string id) => _queries.StepsBySet(id, Held).Select(step => step.To);
+    public IEnumerable<string> HeldBy(string id) => Sure(id, Held).Select(step => step.To);
 
     /// <summary>
     /// What <paramref name="changes"/> may have changed, by id, each once: the declaration one names, or its file and all
@@ -477,16 +461,22 @@ internal sealed class CodebaseAffectedIndex
 
     // ---- The tests ----
 
-    /// <summary>Whether a runner runs no test of the type <paramref name="type"/> names itself.</summary>
-    /// <param name="type">A type's id, the view's.</param>
-    public bool RunsNone(string type) => _queries.PartsOf(type).Any(part => part.Node.RunsNone);
-
-    /// <summary>Whether no value is made of the type <paramref name="type"/> names itself.</summary>
-    private bool IsUnmade(string type) => _queries.PartsOf(type).Any(part => part.Node.Unmade);
+    /// <summary>
+    /// Whether a runner runs no test of the type <paramref name="type"/> names itself: no value of it can be made. Of one only generated code
+    /// declares, as that says it (<see cref="CodebaseGraphQueries.GeneratedType"/>); any other declaration of such code - a
+    /// constructor, which is built on what its type is - is no type, and runs none.
+    /// </summary>
+    /// <param name="type">The view's id of a type, or of what is built on one.</param>
+    public bool RunsNone(string type)
+        => CodeGraphGeneratedMember.Is(type) ? _queries.GeneratedType(type) is not { Type.RunsNone: false } : _queries.PartsOf(type).Any(part => part.Node.RunsNone);
 
     /// <summary>Whether the type <paramref name="type"/> names is a test type: its file marks it one, or the types it is built on make it one.</summary>
     /// <param name="type">A type's id, the view's.</param>
-    public bool IsTestType(string type) => _queries.IsTestByType(type) || _queries.PartsOf(type).Any(part => part.Node.Test);
+    public bool IsTestType(string type) => _queries.IsTestByType(type) || _queries.GeneratedType(type) is { Type.Test: true } || _queries.PartsOf(type).Any(part => part.Node.Test);
+
+    /// <summary>The types only the own code of the project whose file is at <paramref name="path"/> declares that run a test, by id: no other file holds one.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public IEnumerable<string> GeneratedRunnersOf(string path) => _queries.GeneratedTypesOf(path).Where(RunsTests);
 
     /// <summary>Whether the type <paramref name="type"/> names runs a test: one it declares, or one a type it is built on does.</summary>
     /// <param name="type">A type's id, the view's.</param>
@@ -551,16 +541,14 @@ internal sealed class CodebaseAffectedIndex
     /// tests or groups to run where it is called (<see cref="CalledIn"/>) is reached - such a function, or one that calls such
     /// a function in turn - by id, each once: none where it calls none. What each makes is its own place of the walk of what
     /// changes affect, so each function is gone through once however many call it, and a caller steps to the functions it
-    /// calls alone (<see cref="MadeBy"/>). A set of candidates it calls one of whose members is such a function is one of
-    /// them (<see cref="CallsThrough"/>), whose place goes on to those members, so many that call a set of many take a step
-    /// each and the set's members one each, never each of them each member.
+    /// calls alone (<see cref="MadeBy"/>).
     /// </summary>
-    /// <param name="id">A declaration's id, the view's: a group, a test, a file's top, such a function or such a set.</param>
+    /// <param name="id">A declaration's id, the view's: a group, a test, a file's top or such a function.</param>
     public IEnumerable<string> MakingCalled(string id)
     {
         var making = _making.Value;
 
-        return making.Count == 0 ? [] : _queries.StepsWalked(id, Called).Select(step => step.To).Where(making.Contains).Distinct(StringComparer.Ordinal);
+        return making.Count == 0 ? [] : Sure(id, Called).Select(step => step.To).Where(making.Contains).Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -600,16 +588,10 @@ internal sealed class CodebaseAffectedIndex
     /// The files of the code that calls <paramref name="function"/>, through each function that calls that one in turn, as
     /// <see cref="CalledIn"/> says them, by path in order. Each function's are made once a view, after those of every function
     /// that calls it: functions that call one another are one set, gone through once, whose files are those of the code
-    /// that is no function calling any of them, and those of each set that calls one of them - the largest of those kept
+    /// that is no function calling any of them, and those of each function that calls one of them - the largest of those kept
     /// whole and the others' added to it, so a function that one function alone calls, and no other code, shares that one's
-    /// files, the same set. A set of candidates one of whose members it is goes as a function does (<see cref="CallsThrough"/>):
-    /// its files are told once, those of what calls the set, and each member shares them - but for what calls the set from
-    /// inside one member, a test or a group that member makes: the link cannot tell which member it calls, so it calls every
-    /// other, and is the own of the one it is inside, as a caller a function declares itself is never its caller - so a file
-    /// only such callers bring is taken out for the members they are all inside alone. A set that calls a function that
-    /// calls it in turn is one with those, whose files they share whole. So the work is a step for each function and each
-    /// set, each way between two, each file added and each file a caller inside a member brings, however many functions
-    /// that make tests a function calls, or a set holds, never a walk of every caller for each of them.
+    /// files, the same set. So the work is a step for each function, each way between two and each file added, however many
+    /// functions that make tests a function calls, never a walk of every caller for each of them.
     /// </summary>
     private ImmutableSortedSet<string> CallingFiles(string function)
     {
@@ -620,55 +602,28 @@ internal sealed class CodebaseAffectedIndex
                 return known;
             }
 
-            // A set is closed after every set that calls it, so what each of those is called in is known.
-            foreach (var alike in Components.Of([function], one => Callers(one).Where(caller => CallsThrough(caller) && !_callingFiles.ContainsKey(caller)), StringComparer.Ordinal))
+            // A set is closed after every one that calls it, so what each of those is called in is known.
+            foreach (var alike in Components.Of([function], one => Callers(one).Where(caller => IsFunction(caller) && !_callingFiles.ContainsKey(caller)), StringComparer.Ordinal))
             {
                 var members = alike.ToHashSet(StringComparer.Ordinal);
                 var own = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
-                var called = new List<ImmutableSortedSet<string>>();
-
-                // A set alone: its members, and each file a caller inside some of them brings, with those it is inside.
-                var held = alike is [var set] && _queries.IsCandidates(set) ? _queries.StepsWalked(set, Called).Select(step => step.To).ToHashSet(StringComparer.Ordinal) : null;
-                var inside = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                var through = new HashSet<string>(StringComparer.Ordinal);
 
                 foreach (var caller in alike.SelectMany(Callers))
                 {
                     Work.Step();
 
-                    if (!CallsThrough(caller))
+                    if (!IsFunction(caller))
                     {
-                        IEnumerable<string> paths = CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path);
-                        List<string> within = held is null ? [] : [.. Around(caller).Where(held.Contains)];
-
-                        if (within.Count == 0)
-                        {
-                            own.UnionWith(paths);
-                            continue;
-                        }
-
-                        foreach (var one in paths)
-                        {
-                            Work.Step();
-                            (inside.TryGetValue(one, out var those) ? those : inside[one] = new(StringComparer.Ordinal)).UnionWith(within);
-                        }
+                        own.UnionWith(CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path));
                     }
                     else if (!members.Contains(caller))
                     {
-                        called.Add(Taken(caller, members));
+                        through.Add(caller);
                     }
                 }
 
-                var files = Together([.. called, own.ToImmutable()]);
-
-                // A file only callers inside members bring is the set's, and theirs to take out (Taken).
-                if (held is not null && inside.Where(file => !files.Contains(file.Key)).ToList() is { Count: > 0 } only)
-                {
-                    files = files.Union(only.Select(file => file.Key));
-                    _inside[alike[0]] = only
-                        .SelectMany(file => file.Value.Select(member => (Member: member, File: file.Key, Within: file.Value)))
-                        .GroupBy(one => one.Member, StringComparer.Ordinal)
-                        .ToDictionary(member => member.Key, member => member.Select(one => (one.File, one.Within)).ToList(), StringComparer.Ordinal);
-                }
+                var files = Together([.. through.Select(one => _callingFiles[one]), own.ToImmutable()]);
 
                 foreach (var one in alike)
                 {
@@ -679,23 +634,8 @@ internal sealed class CodebaseAffectedIndex
             return _callingFiles[function];
         }
 
-        // What it declares itself names it - a test it makes refers to it - and is run where it is. A set of candidates it is
-        // one of calls it, and is called by what names the set, once a set: what names it from inside one of its members
-        // may name another, so it calls each.
-        IEnumerable<string> Callers(string one) => _queries.StepsWalked(one, Calling).Select(step => step.To).Where(caller => !Around(caller).Contains(one, StringComparer.Ordinal));
-
-        // What calls the set from inside its own members alone - every one it is inside among them - calls none of them:
-        // the set's files but those, each a step; the same set where none is.
-        ImmutableSortedSet<string> Taken(string caller, HashSet<string> members)
-        {
-            if (!_inside.TryGetValue(caller, out var byMember))
-            {
-                return _callingFiles[caller];
-            }
-
-            List<string> gone = [.. Work.Each(members.Where(byMember.ContainsKey).SelectMany(member => byMember[member])).Where(one => one.Within.IsSubsetOf(members)).Select(one => one.File)];
-            return gone.Count == 0 ? _callingFiles[caller] : _callingFiles[caller].Except(gone);
-        }
+        // What it declares itself names it - a test it makes refers to it - and is run where it is.
+        IEnumerable<string> Callers(string one) => Sure(one, Calling).Select(step => step.To).Where(caller => !Around(caller).Contains(one, StringComparer.Ordinal));
 
         // The largest kept whole, each other's file added to it a step each, each set once: one alone is itself, the same set.
         static ImmutableSortedSet<string> Together(List<ImmutableSortedSet<string>> sets)
@@ -722,17 +662,9 @@ internal sealed class CodebaseAffectedIndex
                     .OfType<string>()
                     .Where(IsFunction),
                 one => one,
-                one => _queries.StepsWalked(one, Calling).Select(step => step.To).Where(CallsThrough),
+                one => Sure(one, Calling).Select(step => step.To).Where(IsFunction),
                 comparer: StringComparer.Ordinal)
             .ToHashSet(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Whether what calls the node <paramref name="id"/> names calls on through it, as the functions that make tests where
-    /// they are called are told (<see cref="MakingCalled"/>, <see cref="CalledIn"/>): a function, or a set of candidates
-    /// (<see cref="CodeCandidateSet"/>) - a node of those walks of its own, what names it calling each member, gone through
-    /// once however many of its members they reach.
-    /// </summary>
-    private bool CallsThrough(string id) => IsFunction(id) || _queries.IsCandidates(id);
 
     /// <summary>Whether the node <paramref name="id"/> names is a function: a member that is no test, no group and no file's top, nor a data file's key.</summary>
     private bool IsFunction(string id)
@@ -749,17 +681,11 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>The declaration of the member <paramref name="member"/> names that says it is a test or is run with what holds it; null where none does.</summary>
     private ExtractNode? MarkOf(string member) => _queries.PartsOf(member).Select(part => part.Node).FirstOrDefault(node => node.Listed is not null || node.WithHolder);
 
-    /// <summary>
-    /// The declarations <paramref name="keeps"/> takes of those one edge of <paramref name="edges"/> after another reaches
-    /// (<see cref="Narrowed"/>): a set of candidates among them a node of its own (<see cref="Next"/>), gone through once
-    /// however many of its members lead to it or it leads to, and never one taken - so the types built on a name m types
-    /// share, n of them, are m + n steps from those m, never m x n.
-    /// </summary>
-    private Narrowed Narrow(IReadOnlyList<(GraphSide Side, string Kind)> edges, Func<string, bool> keeps)
-        => new(id => Next(id, edges), id => !_queries.IsCandidates(id) && keeps(id));
+    /// <summary>The declarations <paramref name="keeps"/> takes of those one edge of <paramref name="edges"/> after another reaches (<see cref="Narrowed"/>, <see cref="Sure"/>).</summary>
+    private Narrowed Narrow(IReadOnlyList<(GraphSide Side, string Kind)> edges, Func<string, bool> keeps) => new(id => Next(id, edges), keeps);
 
-    /// <summary>What one edge of <paramref name="edges"/> reaches from <paramref name="id"/>: a set of candidates a node of its own, which reaches its members.</summary>
-    private IEnumerable<string> Next(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => _queries.StepsWalked(id, edges).Select(step => step.To);
+    /// <summary>What one edge of <paramref name="edges"/> reaches from <paramref name="id"/>.</summary>
+    private IEnumerable<string> Next(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => Sure(id, edges).Select(step => step.To);
 
     private Tests TestsDeclared()
     {
@@ -779,235 +705,200 @@ internal sealed class CodebaseAffectedIndex
     private HashSet<string> WithTests()
         => _tests.Value.InNone.Select(tests => tests.Key)
             .Concat(Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && RunsTests(id)).SelectMany(_queries.PartsOf).Select(part => part.Path))
+            .Concat(Work.Each(_queries.GeneratedTypeFiles).Where(path => GeneratedRunnersOf(path).Any()))
             .ToHashSet(StringComparer.Ordinal);
 
-    // ---- What the graph does not link ----
+    // ---- What an edge says ----
 
     /// <summary>
-    /// Whether code the graph does not link may call or make what the type <paramref name="type"/> names declares: it, or a
-    /// type it is built on, is marked found (<see cref="ExtractNode.Found"/>) or is built on something the tree does not
-    /// hold, whose own code may.
+    /// Each step over <paramref name="edges"/> from the node <paramref name="id"/> names that is a reference bound to one
+    /// declaration, a set of files a node of its own (<see cref="CodebaseGraphQueries.StepsWalked"/>): never one of several
+    /// declarations a name may be of, nor one its reader could not bind (<see cref="CodeConfidences.Unsure"/>), so nothing is
+    /// reached by a name alone. The one owner of which edges what changes affect is followed by.
     /// </summary>
-    /// <param name="type">A type's id, the view's.</param>
-    public bool IsHandedOn(string type) => _handedOn.Value.Contains(type);
+    /// <param name="id">A node's id, the view's, a set of files' among them - or the id of a file it holds no more.</param>
+    /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
+    public IEnumerable<GraphStep> Sure(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges)
+        => _queries.StepsWalked(id, edges).Where(IsSure);
+
+    /// <summary><see cref="Sure"/>, each step with the lines of the edges it is (<see cref="GraphStep.Lines"/>).</summary>
+    /// <param name="id">A node's id, the view's.</param>
+    /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
+    public IEnumerable<GraphStep> SureAt(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges)
+        => _queries.StepsWalked(id, edges, lines: true).Where(IsSure);
+
+    private bool IsSure(GraphStep step) => !CodeConfidences.Unsure(step.Confidence) && !_queries.IsCandidates(step.To);
+
+    /// <summary>Whether the node <paramref name="id"/> names is declared in a file its language's resolver bound (<see cref="FileExtract.Bound"/>), whose references say what they reach.</summary>
+    /// <param name="id">A node's id, the view's.</param>
+    public bool IsBound(string id) => _queries.PartsOf(id).FirstOrDefault() is { } part && _queries.ExtractOf(part.Path) is { Bound: true };
 
     /// <summary>
-    /// Why something the graph does not link may be what makes or calls the declaration <paramref name="id"/> names, as a
-    /// doubt says it: of a type that may be made, runs no tests and is no program's own, where nothing linked makes or
-    /// names it and it is handed on (<see cref="IsHandedOn"/>) or its language's code finds declarations as it runs - and,
-    /// where a mark of its own says what finds it, where nothing but tests does; of a member in no type, where such a mark
-    /// is on it and nothing but tests names it; and of a use of a macro where a declaration stands
-    /// (<see cref="ExtractNode.TestByMacro"/>) that the link finds writes no test, for what it declares is not read. Null for
-    /// any other.
+    /// Whether the code of the node <paramref name="from"/> names, which makes a value of the type <paramref name="type"/>, says
+    /// of each place it makes one the constructor it runs, as its compiler binds it (<see cref="ExtractReference.Constructor"/>)
+    /// - a <c>with</c>, its copy constructor: false where a place of it says none, and of a file no compiler binds.
     /// </summary>
-    /// <param name="id">A type's or a member's id, the view's.</param>
-    public string? Unlinked(string id)
+    /// <param name="from">The id of the node whose code makes one.</param>
+    /// <param name="type">The type's id.</param>
+    public bool SaysConstructor(string from, string type) => IsBound(from) && !_unsaid.Value.Makes.Contains((from, type));
+
+    /// <summary>
+    /// Whether the code of the node <paramref name="from"/> names, which names the type <paramref name="type"/>, names it only as
+    /// the type a declaration is of, as its compiler binds it (<see cref="ExtractReference.MakesNone"/>) - a parameter's, a
+    /// return's, a field's, a variable's, a cast's, a pattern's - and so makes no value of it by naming it: false where a place
+    /// names it otherwise - a type argument, a <c>typeof</c> - and of a file no compiler binds.
+    /// </summary>
+    /// <param name="from">The id of the node whose code names it.</param>
+    /// <param name="type">The type's id.</param>
+    public bool NamesOnlyAsDeclared(string from, string type) => IsBound(from) && !_unsaid.Value.Names.Contains((from, type));
+
+    /// <summary>
+    /// Whether the call of the member <paramref name="to"/> from <paramref name="from"/> only says that making a value runs the
+    /// member's initializer (<see cref="ExtractEdge.Initializes"/>): false where the code of <paramref name="from"/> calls it too,
+    /// as one that invokes the delegate it holds does.
+    /// </summary>
+    /// <param name="from">The id of the node that runs it.</param>
+    /// <param name="to">The member's id.</param>
+    public bool OnlyInitializes(string from, string to) => _unsaid.Value.Runs.Contains((from, to));
+
+    /// <summary>
+    /// The nodes of bound files that make a value of a type at a place that says no constructor, those that name a type
+    /// otherwise than as a declaration's, each with the type, and those that only run a member's initializer, each with the
+    /// member: one pass over the files' edges and one over their references, each a counted step.
+    /// </summary>
+    private Unsaid UnsaidMakings()
     {
-        // A use of a macro where a declaration stands that the link finds writes no test: what it declares is not read.
-        if (_queries.PartsOf(id).Any(part => part.Node is { TestByMacro: true, Listed: null }))
+        var unsaid = new Unsaid([], [], []);
+        var called = new HashSet<(string From, string To)>();
+
+        foreach (var (path, extract) in Work.Each(_queries.Files.Keys).Select(path => (path, _queries.ExtractOf(path))))
         {
-            return "it is a use of a macro where a declaration stands, which is not expanded, and the link finds no test its macro writes, so what it declares is not known";
-        }
-
-        var marked = _marked.Value.Contains(id);
-
-        if (_queries.KindOfNode(id) == CodeNodeKinds.Type
-            ? IsUnmade(id) || RunsTests(id) || IsTestType(id) || HeldBy(id).Any(held => _queries.PartsOf(held).Any(part => part.Node.Top)) || !(marked || IsHandedOn(id) || _reflection.Value.Languages.Contains(LanguageOf(id)))
-            : !marked || _queries.PartsOf(id).Any(part => part.Node.Test || part.Node.Listed is not null || Holder(part.Node) is not null))
-        {
-            return null;
-        }
-
-        var own = _queries.OneDeclaration(id).ToHashSet(StringComparer.Ordinal);
-        var test = IsTestCode(id);
-        var tested = false;
-
-        foreach (var step in own.Concat(own.SelectMany(HeldBy).Where(held => _queries.KindOfNode(held) == CodeNodeKinds.Member)).SelectMany(of => _queries.StepsWalked(of, Naming)))
-        {
-            // An edge of candidates, and a set of them, which is one step however many name it, may be of another
-            // declaration of its name, which says nothing of this one.
-            if (step.Confidence == CodeConfidences.Candidates || _queries.IsCandidates(step.To) || Around(step.To).Any(own.Contains))
+            foreach (var edge in Work.Each(extract?.SaidEdges(path) ?? []).Where(edge => edge.Kind == CodeEdgeKinds.Calls))
             {
-                continue;
+                (edge.Initializes ? unsaid.Runs : called).Add((edge.From, edge.To));
+            }
+        }
+
+        foreach (var reference in Work.Each(_queries.Files.Keys).Select(_queries.ExtractOf).Where(extract => extract is { Bound: true }).SelectMany(extract => Work.Each(extract!.References)))
+        {
+            var pairs = reference.Kind == CodeEdgeKinds.Instantiates && reference.Constructor is not { Count: > 0 } ? unsaid.Makes
+                : reference is { Kind: CodeEdgeKinds.References, MakesNone: false } ? unsaid.Names
+                : null;
+
+            foreach (var target in pairs is null ? [] : reference.SureTargets())
+            {
+                Work.Step();
+                pairs!.Add((reference.From.Whole(), target));
             }
 
-            if (!marked || test || !IsTestCode(step.To))
+            foreach (var target in reference.Kind == CodeEdgeKinds.Calls ? reference.SureTargets() : [])
             {
-                return null;
+                Work.Step();
+                unsaid.Runs.Remove((reference.From.Whole(), target));
             }
-
-            tested = true;
         }
 
-        return tested ? "nothing but tests makes or names it, and a mark on it says code that does not name it may find it"
-            : "nothing linked makes or names it, and code that does not name it may find it";
+        unsaid.Runs.ExceptWith(called);
+        return unsaid;
     }
 
-    /// <summary>
-    /// What the marks on <paramref name="ids"/>, and what those are built on, say how other code may find, by id, each
-    /// once: each of them, what each member among them is declared in, and every type built on one of those.
-    /// </summary>
-    /// <param name="ids">Declarations, by id, of the view or not.</param>
-    public IEnumerable<string> FoundWith(IEnumerable<string> ids)
-        => AndBuilt(ids.SelectMany(id => _queries.PartsOf(id)
-            .Where(part => part.Node.Kind == CodeNodeKinds.Member)
-            .Select(part => Holder(part.Node))
-            .OfType<string>()
-            .Prepend(id)));
-
-    /// <summary>The code that finds declarations as it runs and holds <paramref name="name"/> in one of its strings, by id.</summary>
-    /// <param name="name">A declaration's simple name.</param>
-    public IEnumerable<string> FindingByName(string name) => _reflection.Value.Named[name];
-
-    /// <summary>Whether the code of the node <paramref name="id"/> names finds declarations as it runs.</summary>
-    /// <param name="id">A node's id, the view's.</param>
-    public bool Finds(string id) => _reflection.Value.Ids.Contains(id);
-
-    /// <summary>The generated files the view keeps out of its links whose code holds <paramref name="name"/>, by path.</summary>
-    /// <param name="name">A declaration's simple name.</param>
-    public IEnumerable<string> GeneratedHolding(string name) => _generated.Value[name];
-
-    /// <summary>
-    /// What the generated files the view keeps out of its links read the file at <paramref name="path"/> by, as the
-    /// files' join finds it (<see cref="CodeFileJoin"/>): the file, and each set of files it is in, by id.
-    /// </summary>
-    /// <param name="path">A file's path, relative to the tree with forward separators: one it holds, or held.</param>
-    public IEnumerable<string> ReadInGenerated(string path) => _generatedReads.Value.Of(path);
-
-    /// <summary>The generated files that read what <paramref name="id"/> names, by path; none where no such file does.</summary>
-    /// <param name="id">A file's id, or a set's.</param>
-    public IEnumerable<string> GeneratedReading(string id) => _generatedReads.Value.Reading(id);
+    /// <summary>What bound references leave unsaid of what they name (<see cref="UnsaidMakings"/>), each pair the node that names one and the type or the member.</summary>
+    /// <param name="Makes">Those that make a value and say no constructor.</param>
+    /// <param name="Names">Those that name it otherwise than as the type a declaration is of.</param>
+    /// <param name="Runs">Those that only run its initializer, of a member.</param>
+    private sealed record Unsaid(HashSet<(string From, string Type)> Makes, HashSet<(string From, string Type)> Names, HashSet<(string From, string To)> Runs);
 
     /// <summary>The declaration <paramref name="id"/> names and each it is declared in, from it out.</summary>
     private IEnumerable<string> Around(string id)
         => Walk.Visit([id], at => at, at => _queries.PartsOf(at).Select(part => Holder(part.Node)).OfType<string>(), comparer: StringComparer.Ordinal);
 
-    /// <summary>Whether the node <paramref name="id"/> names is in a file that declares tests.</summary>
-    private bool IsTestCode(string id)
-        => CodeGraphIds.PathOf(id) is { } path ? _queries.TestFile(path) : _queries.PartsOf(id).Any(part => _queries.TestFile(part.Path));
-
-    /// <summary>The types and the members marked found, with the type each such member is declared in and every type built on one.</summary>
-    private HashSet<string> Marked() => FoundWith(Work.Each(_queries.Nodes).Where(id => _queries.PartsOf(id).Any(part => part.Node.Found))).ToHashSet(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Each of <paramref name="ids"/> and every type built on one, once - a set of candidates of the bases a type may be
-    /// built on gone through once, however many of its members the walk reaches, and no type itself.
-    /// </summary>
-    private IEnumerable<string> AndBuilt(IEnumerable<string> ids)
-        => Walk.Visit(ids, id => id, id => _queries.StepsWalked(id, Built).Select(step => step.To), comparer: StringComparer.Ordinal).Where(id => !_queries.IsCandidates(id));
-
-    private HashSet<string> HandedOn()
-    {
-        // The names each type writes of what it is built on: one that none of its linked bases has is of something outside.
-        var written = Work.Each(_queries.Files.Keys)
-            .Where(path => !_queries.IsKeptOut(path))
-            .SelectMany(path => Work.Each(_queries.ExtractOf(path)?.References ?? []))
-            .Where(reference => !reference.Probe && reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements or CodeEdgeKinds.MixesIn)
-            .ToLookup(reference => reference.From.Whole(), reference => reference.Name, StringComparer.Ordinal);
-
-        // The names of the members of each set of candidates of bases, told once a set however many types may be built on it.
-        var named = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-
-        var itself = Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && (_queries.PartsOf(id).Any(part => part.Node.Found) || BuiltOutside(id)));
-
-        return AndBuilt(itself).ToHashSet(StringComparer.Ordinal);
-
-        // A set of candidates it may be built on is one step, its members' names looked up in the set's own: so a type costs
-        // what it writes and links itself, never what each set holds.
-        bool BuiltOutside(string type)
-        {
-            var bases = _queries.StepsWalked(type, Bases).Select(step => step.To).ToList();
-            var linked = bases.Where(to => !_queries.IsCandidates(to)).SelectMany(Names).ToHashSet(StringComparer.Ordinal);
-            var sets = bases.Where(_queries.IsCandidates).Select(NamesIn).ToList();
-
-            return written[type].Any(name => !linked.Contains(name) && !sets.Exists(set => set.Contains(name)));
-        }
-
-        HashSet<string> NamesIn(string set)
-            => named.TryGetValue(set, out var known) ? known : named[set] = _queries.StepsWalked(set, Bases).SelectMany(step => Names(step.To)).ToHashSet(StringComparer.Ordinal);
-
-        IEnumerable<string> Names(string id) => _queries.PartsOf(id).Select(part => part.Node.Name);
-    }
-
-    private ILookup<string, string> NamesInGenerated()
-        => Work.Each(_queries.KeptOutFiles)
-            .Select(path => (Path: path, Extract: _queries.ExtractOf(path)))
-            .SelectMany(file => Work.Each((file.Extract?.Nodes ?? []).Select(node => node.Name)
-                .Concat((file.Extract?.References ?? []).Select(reference => reference.Name)))
-                .Distinct(StringComparer.Ordinal)
-                .Select(name => (Name: name, file.Path)))
-            .ToLookup(named => named.Name, named => named.Path, StringComparer.Ordinal);
-
-    /// <summary>
-    /// What the generated files a view keeps out of its links read: their strings and the paths their code makes, joined
-    /// to the tree as those of the files it links are. Where the view keeps the join its link made
-    /// (<see cref="CodebaseGraphQueries.Join"/>), they are read against that, and the tree is not joined again - the
-    /// kept-out files the view lists as it is indexed (<see cref="CodebaseGraphQueries.KeptOutFiles"/>) gone through alone,
-    /// and of the sets their reading leads to those they read alone indexed, each a counted step, however many files the view
-    /// holds and however many sets the rest of its code reads - a set the join holds none of the reading's own
-    /// (<see cref="CodeFileJoin.ReadsOf"/>), so the join, which views over it ask from any number of threads at once, is never
-    /// changed; where it does not, a view read back from the store, the tree is joined once for them.
-    /// </summary>
-    private sealed class GeneratedReads
-    {
-        private readonly CodeFileSets _sets;
-        private readonly IReadOnlyDictionary<string, CodeFileNames> _names;
-        private readonly ILookup<string, string> _readers;
-
-        public GeneratedReads(CodebaseGraphQueries queries)
-        {
-            var kept = queries.KeptOutFiles;
-            IReadOnlyList<CodeEdge> edges = [];
-            Func<string, CodeFileSet?>? sets = null;
-            IReadOnlyDictionary<string, CodeFileNames>? names = null;
-
-            if (kept.Count > 0 && queries.Join is { } join)
-            {
-                var (read, own) = join.ReadsOf(Work.Each(kept).Select(path => new CodeGraphFile(path, queries.Files[path].Language, Read(path))));
-                edges = read;
-                sets = id => own.GetValueOrDefault(id) ?? join.Joined.Sets.GetValueOrDefault(id);
-                names = join.Joined.Names;
-            }
-            else if (kept.Count > 0)
-            {
-                var whole = CodeFileJoin.Of([.. Work.Each(queries.Files).Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))]);
-                edges = whole.Edges;
-                sets = id => whole.Sets.GetValueOrDefault(id);
-                names = whole.Names;
-            }
-
-            _names = names ?? new Dictionary<string, CodeFileNames>(StringComparer.Ordinal);
-            _readers = Work.Each(edges)
-                .Where(edge => edge.Kind == CodeEdgeKinds.Reads)
-                .Select(edge => (edge.To, Path: CodeGraphIds.PathOf(edge.From)!))
-                .Distinct()
-                .ToLookup(read => read.To, read => read.Path, StringComparer.Ordinal);
-
-            // Of the sets the generated files' reading leads to - the view's join's, or that reading's own - those the generated
-            // files read alone: what any other file reads is no answer here.
-            _sets = new CodeFileSets(sets is null ? [] : Work.Each(_readers).Select(read => sets(read.Key)).OfType<CodeFileSet>());
-
-            // Of a generated file, what it reads, each the file's own; of any other, what its project takes in.
-            FileExtract? Read(string path)
-                => queries.ExtractOf(path) is not { } extract ? null
-                    : !queries.IsKeptOut(path) ? extract with { Literals = null, Paths = null }
-                    : new FileExtract([])
-                    {
-                        Literals = extract.Literals is null ? null : [.. extract.Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place with { Node = null })] })],
-                        Paths = extract.Paths is null ? null : [.. extract.Paths.Select(made => made with { Node = null })],
-                    };
-        }
-
-        public IEnumerable<string> Of(string path)
-            => _sets.Holding(path, _names.GetValueOrDefault(path)).Prepend(CodeGraphIds.FileId(path)).Where(_readers.Contains);
-
-        public IEnumerable<string> Reading(string id) => _readers[id].Order(StringComparer.Ordinal);
-    }
-
     /// <summary>The tests of a view.</summary>
     /// <param name="Of">Those each type declares, each with whether only a test type runs it, and whether only one built on it does.</param>
     /// <param name="InNone">Those each file declares in no type.</param>
     private sealed record Tests(ILookup<string, (string Id, bool ByType, bool BuiltOn)> Of, ILookup<string, string> InNone);
+
+    /// <summary>
+    /// What of the files below a project file its items make its code (<see cref="ExtractCode"/>), read once: each step's
+    /// paths by their text, and its globs by the folder each begins in (<see cref="CodeFileSet.Begins"/>), so a file is
+    /// matched against those that may name it alone - those of its own path, and the globs that begin in a folder above it -
+    /// and the last of them that takes it in or out decides, each a counted step.
+    /// </summary>
+    private sealed class HeldCode
+    {
+        private readonly ExtractCode _code;
+
+        /// <summary>Whether what its project imports may say more of its code than its items do: every file below it is its code then.</summary>
+        public bool Untold { get; }
+
+        /// <summary>The steps that name each path, by their order.</summary>
+        private readonly Dictionary<string, List<int>> _paths = new(StringComparer.Ordinal);
+
+        /// <summary>The globs of the steps, by the folder each begins in, each with its step's order.</summary>
+        private readonly Dictionary<string, List<(int Step, GlobPattern Glob)>> _globs = new(StringComparer.Ordinal);
+
+        /// <summary>What each step leaves out of the files it takes in - its paths and its globs - by its order; none where it leaves nothing out.</summary>
+        private readonly List<(HashSet<string> Paths, List<GlobPattern> Globs)?> _except = [];
+
+        public HeldCode(ExtractCode code, bool untold)
+        {
+            _code = code;
+            Untold = untold;
+
+            for (var at = 0; at < code.Steps.Count; at++)
+            {
+                foreach (var file in Work.Each(code.Steps[at].Files))
+                {
+                    if (GlobPattern.IsPattern(file))
+                    {
+                        var begins = CodeFileSet.Begins(file);
+                        (_globs.TryGetValue(begins, out var globs) ? globs : _globs[begins] = []).Add((at, GlobPattern.OfFiles(file)));
+                    }
+                    else
+                    {
+                        (_paths.TryGetValue(file, out var steps) ? steps : _paths[file] = []).Add(at);
+                    }
+                }
+
+                _except.Add(code.Steps[at].Except is { } except
+                    ? (except.Where(file => !GlobPattern.IsPattern(file)).ToHashSet(StringComparer.Ordinal), [.. Work.Each(except).Where(GlobPattern.IsPattern).Select(GlobPattern.OfFiles)])
+                    : null);
+            }
+        }
+
+        /// <summary>The languages whose files it says of.</summary>
+        public IReadOnlyList<string> Languages => _code.Languages;
+
+        /// <summary>Whether the file at <paramref name="below"/>, from the project file's folder, is the project's code: as the last step that names it says - one that takes files in naming it only where it does not leave it out - and as where it stands says where none does.</summary>
+        public bool Holds(string below)
+        {
+            var named = new List<int>(_paths.GetValueOrDefault(below) ?? []);
+
+            for (var folder = CodeGraphIds.DirectoryOf(below); ; folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                named.AddRange(Work.Each(_globs.GetValueOrDefault(folder) ?? []).Where(glob => CodeFileSets.Matches(glob.Glob, below)).Select(glob => glob.Step));
+
+                if (folder.Length == 0)
+                {
+                    break;
+                }
+            }
+
+            foreach (var at in Work.Each(named.OrderDescending()))
+            {
+                if (_code.Steps[at].Out)
+                {
+                    return false;
+                }
+
+                if (_except[at] is not { } except || !(except.Paths.Contains(below) || except.Globs.Exists(glob => CodeFileSets.Matches(glob, below))))
+                {
+                    return true;
+                }
+            }
+
+            return _code.ByPlace;
+        }
+    }
 
     /// <summary>Files by the folder each is in, and folders by the one each is in, so what is below a folder is gone through once.</summary>
     private sealed class Folders
@@ -1095,92 +986,4 @@ internal sealed class CodebaseAffectedIndex
             public IReadOnlyList<Group> Next { get; } = next;
         }
     }
-
-    /// <summary>Where a view's code finds declarations as it runs (<see cref="ExtractDynamic.Reflects"/>).</summary>
-    private sealed class Reflection
-    {
-        public Reflection(CodebaseGraphQueries queries)
-        {
-            var named = new HashSet<(string Name, string Id)>();
-
-            foreach (var (path, entry) in Work.Each(queries.Files).Where(file => !queries.IsKeptOut(file.Key)))
-            {
-                if (queries.ExtractOf(path) is not { } extract || !Work.Each(extract.Dynamic).Any(mark => mark.Reflects))
-                {
-                    continue;
-                }
-
-                // The code each mark stands in: what it finds by a name holds that in a string of its own, or one on the mark's line.
-                var itself = CodeGraphIds.FileId(path);
-                var finding = Work.Each(extract.Dynamic).Where(mark => mark.Reflects).Select(mark => mark.Line).Distinct().ToDictionary(line => line, line => queries.IdAtLine(path, line) ?? itself);
-                var ids = finding.Values.ToHashSet(StringComparer.Ordinal);
-
-                Ids.UnionWith(ids);
-                Languages.Add(entry.Language ?? string.Empty);
-
-                foreach (var literal in Work.Each(extract.Literals ?? []))
-                {
-                    var holding = Work.Each(literal.Places)
-                        .Select(place => (Node: place.Node?.Whole() ?? itself, place.Line))
-                        .Select(place => ids.Contains(place.Node) ? place.Node : finding.GetValueOrDefault(place.Line))
-                        .OfType<string>()
-                        .Distinct(StringComparer.Ordinal)
-                        .ToList();
-
-                    if (holding.Count > 0)
-                    {
-                        named.UnionWith(Words(literal.Value).SelectMany(word => holding.Select(id => (word, id))));
-                    }
-                }
-            }
-
-            Named = named.OrderBy(one => one.Id, StringComparer.Ordinal).ToLookup(one => one.Name, one => one.Id, StringComparer.Ordinal);
-        }
-
-        /// <summary>What finds them, by id: each declaration, and each file for what it does outside every one.</summary>
-        public HashSet<string> Ids { get; } = new(StringComparer.Ordinal);
-
-        /// <summary>Those by each name one of their strings holds.</summary>
-        public ILookup<string, string> Named { get; }
-
-        /// <summary>The implementations that read them.</summary>
-        public HashSet<string> Languages { get; } = new(StringComparer.Ordinal);
-
-        /// <summary>The names <paramref name="text"/> holds, each once: its runs of the characters a name is of.</summary>
-        private static HashSet<string> Words(string text)
-        {
-            var words = new HashSet<string>(StringComparer.Ordinal);
-
-            for (int at = 0, from = 0; at <= text.Length; at++)
-            {
-                if (at < text.Length && CodebaseGraphQueries.WordCharacter(text[at]))
-                {
-                    continue;
-                }
-
-                if (at > from)
-                {
-                    words.Add(text[from..at]);
-                }
-
-                from = at + 1;
-            }
-
-            return words;
-        }
-    }
 }
-
-/// <summary>
-/// A mark that says what its code loads or runs may be any file of its projects (<see cref="ExtractDynamic.ProjectWide"/>),
-/// as a change of a file below their folders meets it (<see cref="CodebaseAffectedIndex.WideAt"/>) - and one that names a
-/// folder (<see cref="ExtractDynamic.Folder"/>) as whatever reaches its file meets it too (<see cref="CodebaseAffectedIndex.WideIn"/>).
-/// </summary>
-/// <param name="Path">The file it is in, relative to the tree with forward separators.</param>
-/// <param name="Mark">The mark.</param>
-/// <param name="Projects">
-/// The projects whose tests it is a doubt of, by id: those its file is built with, or of the tests below the folder it names
-/// (<see cref="ExtractDynamic.Folder"/>); none where that is none, and every test is in doubt.
-/// </param>
-/// <param name="Folders">The folders a change of a file below meets it at: its file's projects', or the tree's root where it is built with none.</param>
-internal sealed record WideMark(string Path, ExtractDynamic Mark, IReadOnlyList<string> Projects, IReadOnlyList<string> Folders);

@@ -166,6 +166,170 @@ public sealed class RoomFloorTests
     }
 
     /// <summary>
+    /// A build's file failure is explained by the room it wanted where the filesystem it fills is under its floor, and where it
+    /// has room, the failure is raised as it came - the same failure, never one the room made up. A path whose destination
+    /// could not be told is no file failure, and never asks the room: that is the harness unable to look, raised naming its
+    /// place, whatever room there is.
+    /// </summary>
+    [Fact]
+    public async Task AFileFailure_IsExplainedByWantOfRoom_UnderTheFloor_AndRaisedAsItCameWhereThereIsRoom()
+    {
+        using var temp = new TempDirectory();
+        var room = new Room(new HarnessFactory().FileSystem) { Free = 10L << 30 };
+        var floor = RoomFloor.Of("native", 2L << 30);
+
+        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), _ => { }, TestContext.Current.CancellationToken);
+        var began = watch.Mark;
+        var refused = new IOException("Access to the path '/data/x' is denied.");
+
+        Assert.Same(refused, Assert.Throws<IOException>(() => watch.Explains(refused, began)));
+
+        room.Free = 1L << 30;
+
+        Assert.Equal(
+            "stopped with 1 GiB free on '/data', under the 2 GiB admission.minFreeGiB keeps free for every leg there; what it built is left for "
+                + "'dssharness clean --legs native'",
+            watch.Explains(new IOException("There is not enough space on the disk."), began));
+    }
+
+    /// <summary>
+    /// A watch's first reading, of a room whose path leads past a place the walk could not see past, raises that place - never
+    /// a room that could not be read, which builds on unwatched: no build is watched, and nothing is said.
+    /// </summary>
+    [Fact]
+    public void AWatchsFirstReading_PastAnUntoldPlace_IsRaised_NeverReadAsARoomThatCouldNotBeRead()
+    {
+        using var temp = new TempDirectory();
+        var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
+        var room = new Room(new HarnessFactory().FileSystem) { Free = 10L << 30, Untold = untold };
+        var said = new List<string>();
+
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => DiskSpace.Measure(room, temp.Path)));
+        Assert.Same(
+            untold,
+            Assert.Throws<UntoldPathException>(() => RoomFloorWatch.Start(
+                room,
+                RoomFloor.Of("native", 2L << 30),
+                temp.Path,
+                (_, cancel) => Task.Delay(Timeout.Infinite, cancel),
+                said.Add,
+                TestContext.Current.CancellationToken)));
+        Assert.Empty(said);
+    }
+
+    /// <summary>
+    /// A reading in the background, where nothing raised reaches the build, that meets a place the walk could not see past
+    /// keeps it - stopping nothing and saying nothing - and the build's next question raises it, naming the place, though
+    /// the room reads well since: the mark its next work begins at, and the judgement of its failure, by its code or by room.
+    /// </summary>
+    [Fact]
+    public async Task AReadingInTheBackground_PastAnUntoldPlace_IsKept_AndRaisedByTheBuildsNextQuestion()
+    {
+        using var temp = new TempDirectory();
+        var room = new Room(new HarnessFactory().FileSystem) { Free = 10L << 30 };
+        var ticks = new Ticks();
+        var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
+        var said = new List<string>();
+
+        await using var watch = RoomFloorWatch.Start(room, RoomFloor.Of("native", 2L << 30), temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+        var began = watch.Mark;
+
+        await ticks.Waiting(1);
+        room.Untold = untold;
+        ticks.Go();
+        await ticks.Waiting(2);
+
+        // Read again, the room is told: what is raised is what the reading in the background kept.
+        room.Untold = null;
+
+        Assert.Null(watch.Why);
+        Assert.False(watch.Stopping.IsCancellationRequested);
+        Assert.Empty(said);
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => watch.Mark));
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => watch.Now(began)));
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => watch.Explains(new IOException("There is not enough space on the disk."), began)));
+    }
+
+    /// <summary>
+    /// Room made in the background whose making meets a place the walk could not see past is said as made, and the place is
+    /// kept - the build neither stopped for a room no reading could tell nor left to build on as though one had - and raised
+    /// by the build's next question.
+    /// </summary>
+    [Fact]
+    public async Task RoomMadeInTheBackground_PastAnUntoldPlace_IsSaid_AndThePlaceKept()
+    {
+        using var temp = new TempDirectory();
+        var room = new Room(new HarnessFactory().FileSystem) { Free = 10L << 30 };
+        var ticks = new Ticks();
+        var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
+        const string Made = "removed ~7 GiB of other trees' idle builds";
+        var floor = RoomFloor.Of("native", 2L << 30) with
+        {
+            MakeRoom = (_, _, _) =>
+            {
+                room.Untold = untold;
+                return new MadeRoom(7L << 30, Made);
+            },
+        };
+        var said = new List<string>();
+
+        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+
+        await ticks.Waiting(1);
+        room.Free = 1L << 30;
+        ticks.Go();
+        await ticks.Waiting(2);
+
+        Assert.Equal([Made], said);
+        Assert.Null(watch.Why);
+        Assert.False(watch.Stopping.IsCancellationRequested);
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => watch.Mark));
+    }
+
+    /// <summary>
+    /// A place that ended the making of room part way is raised once what went is said: by the watch's first reading there and
+    /// then, and, met in the background, by the build's next question. Red where the place is dropped, or hides what went.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlaceThatEndedTheMakingOfRoom_IsRaised_OnceWhatWentIsSaid(bool background)
+    {
+        using var temp = new TempDirectory();
+        var room = new Room(new HarnessFactory().FileSystem) { Free = (background ? 10L : 1L) << 30 };
+        var ticks = new Ticks();
+        var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
+        const string Made = "removed ~7 GiB of other trees' idle builds";
+        var floor = RoomFloor.Of("native", 2L << 30) with
+        {
+            MakeRoom = (_, _, _) =>
+            {
+                room.Free += 7L << 30;
+                return new MadeRoom(7L << 30, Made) { Untold = untold };
+            },
+        };
+        var said = new List<string>();
+
+        if (!background)
+        {
+            Assert.Same(untold, Assert.Throws<UntoldPathException>(() => RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken)));
+            Assert.Equal([Made], said);
+            return;
+        }
+
+        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+
+        await ticks.Waiting(1);
+        room.Free = 1L << 30;
+        ticks.Go();
+        await ticks.Waiting(2);
+
+        Assert.Equal([Made], said);
+        Assert.False(watch.Stopping.IsCancellationRequested);
+        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => watch.Mark));
+    }
+
+    /// <summary>
     /// A failure of work that ran while the watch's own reading found its filesystem under the floor is stopped, though that
     /// reading made room there since and the room is back: the failure overlapped the want of it. Work begun after the room
     /// was made is judged by the room as it is, and the build itself is never stopped for a shortage room was made for.
@@ -290,7 +454,7 @@ public sealed class RoomFloorTests
         {
             lock (_counting)
             {
-                return Begun(wait).Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+                return Begun(wait).Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
             }
         }
 
@@ -307,13 +471,19 @@ public sealed class RoomFloorTests
         }
     }
 
-    /// <summary>A file system whose every filesystem has <see cref="Free"/> bytes free, counting how often it was asked.</summary>
+    /// <summary>
+    /// A file system whose every filesystem has <see cref="Free"/> bytes free - or whose every path leads past
+    /// <see cref="Untold"/>'s place, where one is set - counting how often it was asked.
+    /// </summary>
     private sealed class Room(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         private int _asked;
 
         /// <summary>The room free on every filesystem.</summary>
         public long Free { get; set; }
+
+        /// <summary>The place every path leads past, which the walk could not see past; none where null.</summary>
+        public UntoldPathException? Untold { get; set; }
 
         /// <summary>How many times the room was read.</summary>
         public int Asked => Volatile.Read(ref _asked);
@@ -322,7 +492,7 @@ public sealed class RoomFloorTests
         {
             Interlocked.Increment(ref _asked);
 
-            return new DiskSpace(Free, 200L << 30, "/data");
+            return Untold is { } untold ? throw untold : new DiskSpace(Free, 200L << 30, "/data");
         }
     }
 }

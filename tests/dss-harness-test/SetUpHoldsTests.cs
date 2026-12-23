@@ -48,12 +48,12 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.Joined, await holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "a", Never, Token));
         Assert.Equal(3, holds.HeldOn("e2e", Tree).Count);
 
-        Assert.False(holds.Leave("e2e", Tree, "run-1", "a"), "two legs still use it");
-        Assert.False(holds.Leave("e2e", Tree, "run-2", "a"), "one leg still uses it");
-        Assert.True(holds.Leave("e2e", Tree, "run-1", "b"), "the last to let go brings it down");
+        Assert.False(holds.Leave("e2e", Tree, "run-1", "a", Never), "two legs still use it");
+        Assert.False(holds.Leave("e2e", Tree, "run-2", "a", Never), "one leg still uses it");
+        Assert.True(holds.Leave("e2e", Tree, "run-1", "b", Never), "the last to let go brings it down");
         Assert.Equal(SetUpPhase.Falling, Assert.Single(holds.HeldOn("e2e", Tree)).Phase);
 
-        holds.Gone("e2e", Tree, "run-1", "b");
+        holds.Gone("e2e", Tree, "run-1", "b", Never);
 
         Assert.Empty(holds.HeldOn("e2e", Tree));
     }
@@ -90,13 +90,13 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.Joined, await holds.TakeAsync("e2e", NoInputs, other, "run-2", "b", Never, Token, Machine));
         Assert.Equal(["a", "b"], holds.HeldOn("e2e", other, Machine).Select(hold => hold.Leg));
         Assert.Equal(["a", "b"], holds.HeldOn("e2e", other, ByTree).Select(hold => hold.Leg));
-        Assert.False(holds.Leave("e2e", Tree, "run-1", "a"), "a leg in another tree still uses it");
+        Assert.False(holds.Leave("e2e", Tree, "run-1", "a", Never), "a leg in another tree still uses it");
 
-        holds.Gone("e2e", Tree, "run-1", "a");
+        holds.Gone("e2e", Tree, "run-1", "a", Never);
 
-        Assert.True(holds.Leave("e2e", other, "run-2", "b"), "the last to let go, in its own tree, brings it down");
+        Assert.True(holds.Leave("e2e", other, "run-2", "b", Never), "the last to let go, in its own tree, brings it down");
 
-        holds.Gone("e2e", other, "run-2", "b");
+        holds.Gone("e2e", other, "run-2", "b", Never);
 
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("db", NoInputs, Tree, "run-3", "c", Never, Token));
         holds.Stood("db", Tree, "run-3", "c");
@@ -116,10 +116,10 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-1", "a", Never, Token));
         holds.Stood("e2e", Tree, "run-1", "a");
         Assert.Equal(SetUpTurn.Joined, await holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "b", Never, Token));
-        holds.Gone("e2e", Tree, "run-1", "a");
+        holds.Gone("e2e", Tree, "run-1", "a", Never);
 
-        Assert.False(holds.Leave("e2e", Tree, "run-1", "a"), "a leg in its tree still uses it");
-        Assert.True(holds.Leave("e2e", Tree, "run-2", "b"));
+        Assert.False(holds.Leave("e2e", Tree, "run-1", "a", Never), "a leg in its tree still uses it");
+        Assert.True(holds.Leave("e2e", Tree, "run-2", "b", Never));
     }
 
     /// <summary>
@@ -137,7 +137,7 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "b", Never, Token, Machine));
 
         Assert.Equal(["b"], holds.HeldOn("e2e", Tree + "-worktree", Machine).Select(hold => hold.Leg));
-        Assert.True(holds.Leave("e2e", Tree, "run-2", "b"), "no leg of this repository still uses it");
+        Assert.True(holds.Leave("e2e", Tree, "run-2", "b", Never), "no leg of this repository still uses it");
     }
 
     /// <summary>
@@ -157,11 +157,11 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.Joined, await holds.TakeAsync("e2e", NoInputs, third, "run-2", "b", Never, Token, Machine));
         Assert.Equal(SetUpTurn.Joined, await holds.TakeAsync("e2e", NoInputs, second, "run-3", "d", Never, Token, ByTree));
 
-        Assert.False(holds.Leave("e2e", third, "run-2", "b"), "two legs still hold it");
-        holds.Gone("e2e", third, "run-2", "b");
-        Assert.False(holds.Leave("e2e", Tree, "run-1", "a"), "the leg in the second tree still holds it, though it shares it with no leg here");
-        holds.Gone("e2e", Tree, "run-1", "a");
-        Assert.True(holds.Leave("e2e", second, "run-3", "d"));
+        Assert.False(holds.Leave("e2e", third, "run-2", "b", Never), "two legs still hold it");
+        holds.Gone("e2e", third, "run-2", "b", Never);
+        Assert.False(holds.Leave("e2e", Tree, "run-1", "a", Never), "the leg in the second tree still holds it, though it shares it with no leg here");
+        holds.Gone("e2e", Tree, "run-1", "a", Never);
+        Assert.True(holds.Leave("e2e", second, "run-3", "d", Never));
     }
 
     /// <summary>
@@ -182,8 +182,8 @@ public sealed class SetUpHoldsTests
         {
             if (++waits == 2)
             {
-                Assert.True(holds!.Leave("e2e", second, "run-2", "d"));
-                holds.Gone("e2e", second, "run-2", "d");
+                Assert.True(holds!.Leave("e2e", second, "run-2", "d", Never));
+                holds.Gone("e2e", second, "run-2", "d", Never);
             }
 
             return Task.CompletedTask;
@@ -202,7 +202,7 @@ public sealed class SetUpHoldsTests
         Assert.StartsWith("waiting for set-up 'e2e' to be let go of: it is up apart for leg 'a' (", Assert.Single(said), StringComparison.Ordinal);
         Assert.Contains($") in '{Tree}' and for leg 'd' (", said[0], StringComparison.Ordinal);
         Assert.EndsWith($") in '{second}', and this leg, sharing it with both, can join neither", said[0], StringComparison.Ordinal);
-        Assert.False(holds.Leave("e2e", Tree, "run-1", "a"), "the leg that joined still holds it");
+        Assert.False(holds.Leave("e2e", Tree, "run-1", "a", Never), "the leg that joined still holds it");
     }
 
     /// <summary>
@@ -250,7 +250,7 @@ public sealed class SetUpHoldsTests
 
         holds = Holds(harness, state, (_, _) =>
         {
-            holds!.Gone("e2e", Tree, "run-1", "a");
+            holds!.Gone("e2e", Tree, "run-1", "a", Never);
             return Task.CompletedTask;
         });
 
@@ -258,7 +258,7 @@ public sealed class SetUpHoldsTests
 
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-1", "a", Never, Token));
         holds.Stood("e2e", Tree, "run-1", "a");
-        Assert.True(holds.Leave("e2e", Tree, "run-1", "a"));
+        Assert.True(holds.Leave("e2e", Tree, "run-1", "a", Never));
 
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "b", said.Add, Token));
         Assert.EndsWith(") is bringing it down", Assert.Single(said), StringComparison.Ordinal);
@@ -305,10 +305,40 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.BringUp, await killed.TakeAsync("e2e", NoInputs, Tree, "run-1", "a", Never, Token));
         killed.Stood("e2e", Tree, "run-1", "a");
 
+        var told = new List<string>();
+
         Assert.Empty(holds.HeldOn("e2e", Tree));
-        Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "b", Never, Token));
-        Assert.Contains("Reclaimed set-up 'e2e' in '", harness.StandardOutput.ToString() + harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "b", told.Add, Token));
+        Assert.StartsWith("Reclaimed set-up 'e2e' in '", Assert.Single(told), StringComparison.Ordinal);
+        Assert.Empty(harness.StandardOutput.ToString() + harness.StandardError.ToString());
         Assert.Equal("b", Assert.Single(holds.HeldOn("e2e", Tree)).Leg);
+    }
+
+    /// <summary>
+    /// A hold taken whose line about the hold it was reclaimed from cannot be told - the leg's output failing - is let go of
+    /// as that failure is raised: its leg never learns it is the one to bring the set-up up, and this process runs on, so
+    /// the next leg brings it up (SetUpHolds.TakeAsync). Red where the failure alone is raised: the set-up is held rising by
+    /// nobody, and every later leg waits for it until this process ends.
+    /// </summary>
+    [Fact]
+    public async Task AHoldTakenWhoseReclaimCannotBeTold_IsLetGo_SoTheNextLegBringsItUp()
+    {
+        using var state = new TempDirectory();
+        var harness = new HarnessFactory();
+        var ended = Substitute.For<IProcessIdentity>();
+        var unwritable = new IOException("There is not enough space on the disk.");
+
+        ended.CurrentMachine.Returns(Environment.MachineName);
+        ended.CurrentId.Returns(int.MaxValue - 1);
+        ended.Current.Returns("a-process-that-has-gone");
+
+        var killed = new SetUpHolds(harness.FileSystem, harness.Output, ended, harness.Platform, () => state.Combine("setups.json"));
+        var holds = Holds(harness, state);
+
+        Assert.Equal(SetUpTurn.BringUp, await killed.TakeAsync("e2e", NoInputs, Tree, "run-1", "a", Never, Token));
+        Assert.Same(unwritable, await Assert.ThrowsAsync<IOException>(() => holds.TakeAsync("e2e", NoInputs, Tree, "run-2", "b", _ => throw unwritable, Token)));
+        Assert.Empty(holds.HeldOn("e2e", Tree));
+        Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", NoInputs, Tree, "run-3", "c", Never, Token));
     }
 
     /// <summary>
@@ -327,8 +357,8 @@ public sealed class SetUpHoldsTests
 
         holds = Holds(harness, state, (_, _) =>
         {
-            Assert.True(holds!.Leave("e2e", Tree, "run-1", "a"));
-            holds.Gone("e2e", Tree, "run-1", "a");
+            Assert.True(holds!.Leave("e2e", Tree, "run-1", "a", Never));
+            holds.Gone("e2e", Tree, "run-1", "a", Never);
             return Task.CompletedTask;
         });
 
@@ -337,7 +367,7 @@ public sealed class SetUpHoldsTests
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", ci, Tree, "run-1", "a", Never, Token));
         holds.Stood("e2e", Tree, "run-1", "a");
         Assert.Equal(SetUpTurn.Joined, await holds.TakeAsync("e2e", new Dictionary<string, string> { ["Profile"] = "ci" }, Tree, "run-1", "same", Never, Token));
-        Assert.False(holds.Leave("e2e", Tree, "run-1", "same"));
+        Assert.False(holds.Leave("e2e", Tree, "run-1", "same", Never));
 
         Assert.Equal(SetUpTurn.BringUp, await holds.TakeAsync("e2e", dev, Tree, "run-2", "b", said.Add, Token));
 
@@ -346,7 +376,7 @@ public sealed class SetUpHoldsTests
         Assert.Equal("dev", Assert.Single(holds.HeldOn("e2e", Tree)).Values["profile"]);
     }
 
-    private static void Never(string message) => Assert.Fail($"no leg was to wait, and one said: {message}");
+    private static void Never(string message) => Assert.Fail($"nothing was to be told, and this was: {message}");
 
     private static IReadOnlyDictionary<string, string> NoInputs { get; } = new Dictionary<string, string>();
 

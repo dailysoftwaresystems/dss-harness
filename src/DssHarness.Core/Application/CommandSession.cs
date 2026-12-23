@@ -9,6 +9,7 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,8 +49,15 @@ public sealed class CommandSession : IAsyncDisposable
     /// </summary>
     private bool _endHandedOn;
 
-    /// <summary>Whether the operation's end met a defect, once it has run; <see langword="null"/> until it has.</summary>
-    private bool? _defective;
+    /// <summary>
+    /// Each defect of this tool the operation's ends, and the writing of its output logs, met, in the order met: which of them
+    /// met it, and its words. The operation ends with the code a defect has where there is any, and says each in what it says
+    /// after it (<see cref="Concluded(string)"/>).
+    /// </summary>
+    private readonly List<(string Where, string Words)> _defects = [];
+
+    /// <summary>Whether the operation's end has run, or was handed on.</summary>
+    private bool _ended;
 
     /// <summary>
     /// Whether the end ran before the operation said how it ended - where a document or the output logs are asked for -
@@ -62,9 +70,6 @@ public sealed class CommandSession : IAsyncDisposable
 
     /// <summary>The operation's output logs, where its front end asked for them; <see langword="null"/> where it asked for none.</summary>
     private FlowOutputLogs? _logs;
-
-    /// <summary>Whether writing the operation's output logs met a defect of this tool, which the operation then ends with.</summary>
-    private bool _logsDefect;
 
     /// <summary>The operation's id.</summary>
     public OperationId Id { get; }
@@ -85,8 +90,8 @@ public sealed class CommandSession : IAsyncDisposable
         _services = services;
 
         // The one service resolved as the session begins, since everything it says goes through it. What it is built
-        // from asks nothing of a machine this build cannot run on (HomeShorthand), so even that machine is told why it
-        // was refused; everything else is resolved inside the lifecycle, where a failure to build it is reported.
+        // from asks nothing of a machine this build cannot run on, and raises for no home whose links cannot be told
+        // (HomeShorthand), so even that machine is told why it was refused; everything else is resolved inside the lifecycle, where a failure to build it is reported.
         _output = services.GetRequiredService<IHarnessOutput>();
         _stopped = frontEnd?.Stopped;
 
@@ -121,6 +126,24 @@ public sealed class CommandSession : IAsyncDisposable
         // program holds - is said as the operation's lines are, for the whole of it: its ends wait as its body does, the
         // output logs replaced as it stops or fails among them, and a wait told to nobody is one that looks like a hang.
         using var telling = Waits.TellingTo(told => _output.Info(_options.Command, told.Line()));
+
+        // A wait for a program that holds a file the operation reads or writes, made with no stop of its own - a record of a
+        // run's, a ledger's line - ends at the operation's own stop, wherever below it the wait is: no command waits past it,
+        // save at a put its caller hands no stop, which stands whatever stop came - a record of what already happened, put
+        // as it is (IFileSystem.WriteAtomic) - and a wait whose caller chose so (FileHolds.GivenNone.Stands). A command past
+        // a point of no return has the hard stop alone for its work's, as the command line chose for it.
+        using var stopping = FileHolds.StoppedBy(CommandInterrupts.WorkStopOf(cancellationToken));
+
+        // Where a tree is, git is asked once for the command, whichever of its services asks: to load it, to check it, to
+        // work in it.
+        using var trees = SessionTrees.BeginCommand();
+
+        // Every line from here on writes this machine's home as it could: where its links lead could not be told, its
+        // reader is told once why a path may still spell it.
+        if (_services.GetService<HomeShorthand>()?.Unfollowed is { } unfollowed)
+        {
+            _output.Detail(_options.Command, $"a path spelt by where this machine's home leads is written as it stands, and its home as ~ only as its system names it: {unfollowed}");
+        }
 
         if (Run is not null)
         {
@@ -159,7 +182,7 @@ public sealed class CommandSession : IAsyncDisposable
                 }
                 else if (!resolved.Holds)
                 {
-                    completion = await StopAsync(HarnessExit.UsageError, resolved.Problem!).ConfigureAwait(false);
+                    completion = await StopAsync(resolved.Problem!.Code, resolved.Problem.Message).ConfigureAwait(false);
                 }
                 else
                 {
@@ -169,21 +192,22 @@ public sealed class CommandSession : IAsyncDisposable
                     using var commits = CommitIds.Use(Commits(resolved.Directory!));
                     var outcome = await body(scope, cancellationToken).ConfigureAwait(false);
 
-                    if (await EndedDefectiveAsync().ConfigureAwait(false))
-                    {
-                        outcome = DefectiveEnd(outcome);
-                    }
+                    await EndBeforeItIsSaidAsync().ConfigureAwait(false);
 
                     // Its body answers with its document exactly where a stop would: the stopped form read once, here. Either
                     // says what the operation did that every document says.
-                    var answered = outcome;
                     var reported = (CommandReported)await ReportAsync(
-                        () => new CommandReported(
-                            _options.Command,
-                            answered.Data.Count == 0 ? answered : answered with { Data = [.. answered.Data.Select(Documented)] },
-                            _stopped is not null && answered.Data.Count == 0 ? Documented(_stopped(Context(), answered.ExitCode, answered.Message)) : null),
-                        answered.ExitCode,
-                        answered.Message).ConfigureAwait(false);
+                        () =>
+                        {
+                            var answered = Concluded(outcome);
+
+                            return new CommandReported(
+                                _options.Command,
+                                answered.Data.Count == 0 ? answered : answered with { Data = [.. answered.Data.Select(Documented)] },
+                                _stopped is not null && answered.Data.Count == 0 ? Documented(_stopped(Context(), answered.ExitCode, answered.Message)) : null);
+                        },
+                        outcome.ExitCode,
+                        outcome.Message).ConfigureAwait(false);
 
                     completion = new(reported.Outcome.ExitCode, reported.Outcome, Run);
                 }
@@ -197,9 +221,9 @@ public sealed class CommandSession : IAsyncDisposable
         {
             // However the operation ended - its body returning, an exception, a cancellation - what it leaves is
             // said, and its end is awaited or handed to the operation it is a step of, once.
-            if (_defective is null)
+            if (!_ended)
             {
-                _defective = await EndAsync().ConfigureAwait(false);
+                await EndAsync().ConfigureAwait(false);
             }
             else if (_endedUnsaid)
             {
@@ -208,43 +232,51 @@ public sealed class CommandSession : IAsyncDisposable
             }
         }
 
-        return _defective is true || _logsDefect ? completion with { ExitCode = HarnessExit.InternalError } : completion;
+        return completion with { ExitCode = Concluded(completion.ExitCode) };
     }
 
     /// <summary>
-    /// Where a document or the output logs are asked for, runs the end now - once - and says whether it met a defect: a
-    /// document says the code the process exits with, and the zip's manifest that code and every line the command wrote,
-    /// and nothing can be taken back once written, so a defect the end meets is their code too, and the lines its end says
-    /// are among the zip's. Where neither is asked for, the end runs after the operation has said how it ended, and nothing
-    /// is said here.
+    /// Where a document or the output logs are asked for, runs the end now, once: a document says the code the process exits
+    /// with, and the zip's manifest that code and every line the command wrote, and nothing can be taken back once written,
+    /// so a defect the end meets is their code too, said in the line the operation ends on, and the lines its end says are
+    /// among the zip's. Where neither is asked for, the end runs after the operation has said how it ended.
     /// </summary>
-    private async Task<bool> EndedDefectiveAsync()
+    private async Task EndBeforeItIsSaidAsync()
     {
-        if (_options.Document == DocumentKind.None && _logs is not { HasAny: true })
+        if (_ended || (_options.Document == DocumentKind.None && _logs is not { HasAny: true }))
         {
-            return false;
+            return;
         }
 
-        if (_defective is null)
-        {
-            _defective = await EndAsync(sayEnded: false).ConfigureAwait(false);
-            _endedUnsaid = !_endHandedOn;
-        }
-
-        return _defective is true;
+        await EndAsync(sayEnded: false).ConfigureAwait(false);
+        _endedUnsaid = !_endHandedOn;
     }
 
     /// <summary>
-    /// <paramref name="outcome"/> as an operation whose end met a defect answers it: the code a defect has, in the outcome
-    /// and in each document it carries that says a code - its other members as the body gave them, the failure itself
-    /// already said where the end met it.
+    /// <paramref name="outcome"/> as the operation answers it, whatever its ends have met by now: as the body gave it where
+    /// they met no defect, and else with the code a defect has, in the outcome and in each document it carries that says a
+    /// code - that document's other members as the body gave them - and the defect after its message.
     /// </summary>
-    private static CommandOutcome DefectiveEnd(CommandOutcome outcome)
-        => outcome with
-        {
-            ExitCode = HarnessExit.InternalError,
-            Data = [.. outcome.Data.Select(Recoded)],
-        };
+    private CommandOutcome Concluded(CommandOutcome outcome)
+        => _defects.Count == 0
+            ? outcome
+            : outcome with
+            {
+                ExitCode = Concluded(outcome.ExitCode),
+                Message = Concluded(outcome.Message),
+                Data = [.. outcome.Data.Select(Recoded)],
+            };
+
+    /// <summary>The code the operation exits with where it ended with <paramref name="exitCode"/>: that of a defect, where its ends have met one by now.</summary>
+    private int Concluded(int exitCode) => _defects.Count == 0 ? exitCode : HarnessExit.InternalError;
+
+    /// <summary>
+    /// The line the operation ends on: <paramref name="message"/>, then each defect its ends have met by now as what was met
+    /// beside it (<see cref="KnownCauses.ThenEach"/>). Each was said on a line of its own as it was met, which this one
+    /// follows; and who reads how a command ended off its last failure line - a machine that ran it on this one, for a leg's
+    /// row - would otherwise find there what its body came to, beside a code that says the tool failed.
+    /// </summary>
+    private string Concluded(string message) => KnownCauses.ThenEach(message, _defects.Select(defect => $"{defect.Where}: {defect.Words}"));
 
     /// <summary>
     /// The ids this operation shows commits at: git's own abbreviation in the repository <paramref name="directory"/> is
@@ -274,28 +306,11 @@ public sealed class CommandSession : IAsyncDisposable
 
             return asked.Succeeded && asked.StandardOutput.Trim() is { Length: > 0 } shown ? shown.Length : null;
         }
-        catch (Exception ex) when (ex is ProgramStartException or HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
             return null;
         }
     }
-
-    /// <summary>The event an operation ends with, its code and every document it carries saying the code a defect has.</summary>
-    private static RunEvent Recoded(RunEvent told)
-        => told switch
-        {
-            CommandReported reported => reported with
-            {
-                Outcome = DefectiveEnd(reported.Outcome),
-                Stopped = reported.Stopped is { } stopped ? Recoded(stopped) : null,
-            },
-            CommandFailed failed => failed with
-            {
-                ExitCode = HarnessExit.InternalError,
-                StoppedDocument = failed.StoppedDocument is { } document ? Recoded(document) : null,
-            },
-            _ => told,
-        };
 
     /// <summary>A document whose root says an <c>exitCode</c>, saying the code a defect has; any other, as it was.</summary>
     private static string Recoded(string document)
@@ -361,10 +376,10 @@ public sealed class CommandSession : IAsyncDisposable
                 $"'{options.Command}' answers with a document of its own, and its front end supplies no stopped form ({nameof(SessionFrontEnd.Stopped)}) to answer a stop with.");
         }
 
-        if (options.Document == DocumentKind.None && frontEnd?.Stopped is not null)
+        if (options.Document != DocumentKind.Own && frontEnd?.Stopped is not null)
         {
             throw new InvalidOperationException(
-                $"'{options.Command}' answers with no document ({nameof(DocumentKind)}.{nameof(DocumentKind.None)}), and its front end supplies a stopped form "
+                $"'{options.Command}' answers with no document ({nameof(DocumentKind)}.{options.Document}), and its front end supplies a stopped form "
                 + $"({nameof(SessionFrontEnd.Stopped)}) it would answer a stop with all the same: a document nobody asked for.");
         }
 
@@ -387,33 +402,39 @@ public sealed class CommandSession : IAsyncDisposable
     /// What the operation leaves when it ends: its own end - unless this operation is a step of a run, whose end the
     /// run awaits, on this operation's services - and every end an operation of its own handed to this one, each even
     /// where the one before it threw. A step whose run has already taken its ends runs its own at once, since nothing
-    /// else ever would.
+    /// else ever would. A defect an end run here meets is among <see cref="_defects"/>, which the operation then ends with.
     /// </summary>
-    /// <returns>Whether an end this operation ran met a defect of this tool, which the operation then ends with.</returns>
     /// <param name="sayEnded">Whether the event that says the operation ended is published when its own end has run.</param>
-    private async Task<bool> EndAsync(bool sayEnded = true)
+    private async Task EndAsync(bool sayEnded = true)
     {
         if (_options.DefersCommandEnd && _host.Defer(_options.Parent!.Value, HandedEndAsync))
         {
             _endHandedOn = true;
-            return false;
+        }
+        else
+        {
+            await OwnEndAsync(sayEnded).ConfigureAwait(false);
         }
 
-        return await OwnEndAsync(sayEnded).ConfigureAwait(false);
+        _ended = true;
     }
 
     /// <summary>
     /// This operation's end, as the operation it is a step of runs it: on this operation's services, which it then
     /// disposes - they are kept until now for it. A defect it met is said on this operation's own output and ends the
-    /// operation it was handed to as a defect ends one (<see cref="DefectSaid"/>).
+    /// operation it was handed to as a defect ends one (<see cref="DefectSaid"/>): only what the end met, from its start
+    /// on - one this operation met before, as its zip was written, ended this operation already, and is no end's.
     /// </summary>
     private async Task HandedEndAsync()
     {
         try
         {
-            if (await OwnEndAsync().ConfigureAwait(false))
+            var before = _defects.Count;
+            await OwnEndAsync().ConfigureAwait(false);
+
+            if (_defects.Count > before)
             {
-                throw new DefectSaid(_options.Command);
+                throw new DefectSaid(_options.Command, [.. _defects.Skip(before).Select(defect => defect.Words)]);
             }
         }
         finally
@@ -424,11 +445,8 @@ public sealed class CommandSession : IAsyncDisposable
 
     /// <summary>This operation's own end, then every end handed to it, then the event that says it ended.</summary>
     /// <param name="sayEnded">Whether the event that says it ended is published here, or left to the one who ran it early.</param>
-    /// <returns>Whether any of them met a defect of this tool.</returns>
-    private async Task<bool> OwnEndAsync(bool sayEnded = true)
+    private async Task OwnEndAsync(bool sayEnded = true)
     {
-        var defective = false;
-
         try
         {
             // However the operation ended: after each host's own refusal and the operation's conclusion, and with each
@@ -438,24 +456,21 @@ public sealed class CommandSession : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            defective = Said("this operation's own end could not run", ex);
+            Say("this operation's own end could not run", ex);
         }
 
-        defective |= await RunHandedEndsAsync().ConfigureAwait(false);
+        await RunHandedEndsAsync().ConfigureAwait(false);
 
         if (sayEnded)
         {
             _output.Publish(new CommandEnded(_options.Command));
         }
-
-        return defective;
     }
 
     /// <summary>Runs every end an operation of its own handed to this one, in the order they were handed, each even where the one before it threw.</summary>
-    /// <returns>Whether any of them met a defect of this tool.</returns>
-    private async Task<bool> RunHandedEndsAsync()
+    private async Task RunHandedEndsAsync()
     {
-        var defective = false;
+        const string Handed = "an end this operation was handed could not run";
 
         foreach (var deferred in _host.TakeDeferred(Id))
         {
@@ -463,56 +478,51 @@ public sealed class CommandSession : IAsyncDisposable
             {
                 await deferred().ConfigureAwait(false);
             }
-            catch (DefectSaid)
+            catch (DefectSaid met)
             {
-                // Said already, on the output of the operation whose end it was.
-                defective = true;
+                // Said already, on the output of the operation whose end it was: here in the line this one ends on, where that is
+                // still to be said; else in its code alone.
+                _defects.AddRange(met.Words.Select(words => (Handed, words)));
             }
             catch (Exception ex)
             {
                 // One unfinished end never stops the rest from running.
-                defective |= Said("an end this operation was handed could not run", ex);
+                Say(Handed, ex);
             }
         }
-
-        return defective;
     }
 
     /// <summary>
-    /// Says each failure an end met, as what it means (<see cref="KnownCauses.Meaning"/>): one an end is expected to meet
-    /// as a warning that changes no exit code, since the operation's work is done - a host or a stream gone
-    /// (<see cref="IOException"/>, <see cref="UnauthorizedAccessException"/>), or a cause this tool already names, a
-    /// refusal it worded, a program that would not start and a cancellation among them; and a defect of this tool as a
-    /// failure, its trace under verbose where someone is actually diagnosing it, as a command's own failure shows it. The
-    /// failures of several hosts at once are said one by one.
+    /// Says each failure an end met - each of what it raised together (<see cref="KnownCauses.EachKept"/>), one by one, the
+    /// failures of several hosts at once among them - as the one reader of what work raised reads it
+    /// (<see cref="KnownCauses.MeaningAmong"/>), as the operation's own end is read: one an end is expected to meet as a
+    /// warning that changes no exit code, since the operation's work is done - a host or a stream gone, a failure of a file
+    /// in its own words, or a cause this tool already names, a refusal it worded, a program that would not start and a
+    /// cancellation among them; and a defect of this tool as a failure, its trace under verbose where someone is actually
+    /// diagnosing it, as a command's own failure shows it.
     /// </summary>
     /// <param name="what">Which end could not run, as the line begins.</param>
-    /// <param name="exception">What it threw.</param>
-    /// <returns>Whether any of it was a defect, which the operation then ends with.</returns>
-    private bool Said(string what, Exception exception)
+    /// <param name="exception">What it threw, each defect among it kept for how the operation ends (<see cref="_defects"/>).</param>
+    private void Say(string what, Exception exception)
     {
-        var defective = false;
-
-        foreach (var failure in exception is AggregateException several ? several.Flatten().InnerExceptions : [exception])
+        foreach (var failure in KnownCauses.EachKept(exception))
         {
-            var meaning = KnownCauses.Meaning(failure);
+            var meaning = KnownCauses.MeaningAmong(failure);
 
-            if (failure is IOException or UnauthorizedAccessException || !meaning.Defect)
+            if (!meaning.Defect)
             {
-                _output.Warn(_options.Command, $"{what}: {meaning.Message}");
+                _output.Warn(_options.Command, $"{what}: {ReportText.Sentence(meaning.Message)}");
                 continue;
             }
 
-            defective = true;
-            _output.Fail(_options.Command, $"{what}: {meaning.Message}");
+            _defects.Add((what, meaning.Message));
+            _output.Fail(_options.Command, $"{what}: {ReportText.Sentence(meaning.Message)}");
 
             if (_output.IsVerbose)
             {
                 _output.RawError(_output.Shown(failure.ToString()));
             }
         }
-
-        return defective;
     }
 
     private async ValueTask DisposeServicesAsync()
@@ -539,29 +549,54 @@ public sealed class CommandSession : IAsyncDisposable
     /// </summary>
     private async Task<CommandCompletion> StopAsync(int exitCode, string message)
     {
-        var said = await EndedDefectiveAsync().ConfigureAwait(false) ? HarnessExit.InternalError : exitCode;
+        await EndBeforeItIsSaidAsync().ConfigureAwait(false);
 
         _ = await ReportAsync(
-            () => new CommandFailed(_options.Command, exitCode, message, Defect: false, StoppedDocument: _stopped is not null ? Documented(_stopped(Context(), said, message)) : null),
-            said,
+            () =>
+            {
+                var (code, said) = (Concluded(exitCode), Concluded(message));
+
+                return new CommandFailed(_options.Command, code, said, Defect: false, StoppedDocument: _stopped is not null ? Documented(_stopped(Context(), code, said)) : null);
+            },
+            exitCode,
             message).ConfigureAwait(false);
 
         return new(exitCode, null, Run);
     }
 
     /// <summary>
-    /// Reports the exception that ended the operation: what it means, read from the one table that owns the answer,
-    /// and the defect's trace there under verbose where someone is actually diagnosing it.
+    /// Reports the exception that ended the operation: what it means, read by the one reader of what work raised
+    /// (<see cref="KnownCauses.MeaningAmong"/>), alone or with others - of several raised together
+    /// (<see cref="KnownCauses.KeptBeside"/>) what they mean together, each in its own words, never the type they were raised
+    /// as; one alone what it means, a failure of a file in its own code and words (<see cref="KnownCauses.UnplacedCode"/>),
+    /// so the same failure ends the command in the same code alone or beside another - and the defect's trace there under
+    /// verbose where someone is actually diagnosing it. Its document, where one was
+    /// asked for, is the stopped form the exception carries for this command, saying what the work did before it
+    /// (<see cref="RaisedDocuments"/>), else the one its front end supplies.
     /// </summary>
     private async Task<CommandCompletion> FailAsync(Exception exception)
     {
-        var meaning = KnownCauses.Meaning(exception);
-        var said = await EndedDefectiveAsync().ConfigureAwait(false) ? HarnessExit.InternalError : meaning.ExitCode;
+        var meaning = KnownCauses.MeaningAmong(exception);
         var trace = meaning.Defect ? _output.Shown(exception.ToString()) : null;
 
+        await EndBeforeItIsSaidAsync().ConfigureAwait(false);
+
         _ = await ReportAsync(
-            () => new CommandFailed(_options.Command, meaning.ExitCode, meaning.Message, meaning.Defect, trace, _stopped is not null ? Documented(_stopped(Context(), said, meaning.Message)) : null),
-            said,
+            () =>
+            {
+                var (code, said) = (Concluded(meaning.ExitCode), Concluded(meaning.Message));
+
+                return new CommandFailed(
+                    _options.Command,
+                    code,
+                    said,
+                    meaning.Defect,
+                    trace,
+                    _stopped is not null
+                        ? Documented(RaisedDocuments.Of(exception, _options.Command, code, said) ?? _stopped(Context(), code, said))
+                        : null);
+            },
+            meaning.ExitCode,
             meaning.Message).ConfigureAwait(false);
 
         return new(meaning.ExitCode, null, Run);
@@ -574,12 +609,12 @@ public sealed class CommandSession : IAsyncDisposable
     /// operation's output as it ends: the zip named in its documents, and in the last of the lines that name its records -
     /// a line of its own before the line it ends on, where it stopped before its body answered. Where the zip could not be
     /// written, that is said in its place - a cause this tool knows as a warning, the code standing as a run's log stands
-    /// where it could not take a line; a defect as a failure, which the operation ends with - and the report is built
-    /// again naming none.
+    /// where it could not take a line; a defect as a failure, which the operation ends with and the event then says - and the
+    /// report is built again naming none.
     /// </summary>
-    /// <param name="report">Builds the event, as the operation's facts stand when it is called.</param>
-    /// <param name="exitCode">The code the event says the operation exits with.</param>
-    /// <param name="summary">The line it ends on.</param>
+    /// <param name="report">Builds the event, as the operation's facts and the defects its ends met stand when it is called.</param>
+    /// <param name="exitCode">The code the operation's work ended with, the defects apart (<see cref="Concluded(int)"/>).</param>
+    /// <param name="summary">What that work ended on, the defects apart (<see cref="Concluded(string)"/>).</param>
     /// <returns>The event published.</returns>
     private async Task<RunEvent> ReportAsync(Func<RunEvent> report, int exitCode, string summary)
     {
@@ -599,14 +634,14 @@ public sealed class CommandSession : IAsyncDisposable
         try
         {
             // Apart from the operation's own token, as its end is: an interrupted command still leaves its zip.
-            await logs.WriteAsync(_options.Command, exitCode, summary, named, _options.Document != DocumentKind.None, CancellationToken.None).ConfigureAwait(false);
+            await logs.WriteAsync(_options.Command, Concluded(exitCode), Concluded(summary), named, _options.Document != DocumentKind.None, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             logs.Unnamed();
-            _logsDefect = Said($"the output logs '{logs.Target}' could not be written", ex);
+            Say($"the output logs '{logs.Target}' could not be written", ex);
 
-            var unnamed = _logsDefect ? Recoded(report()) : report();
+            var unnamed = report();
             _output.Publish(unnamed);
             return unnamed;
         }
@@ -625,9 +660,10 @@ public sealed class CommandSession : IAsyncDisposable
     /// <summary>
     /// <paramref name="document"/> as the operation answers with it: with what it did that every document it answers with
     /// says (<see cref="IDocumentFacts"/>) written into its root where there is any - its own document's and the stopped
-    /// form's alike, however the operation ended, so no command answers without it - and exactly as written otherwise: where
-    /// the operation answers with no document, where it did nothing a document says, and where the root is no object, which
-    /// has no member to hold it.
+    /// form's alike, however the operation ended, so no command answers without it - and, where its ends have met a defect of
+    /// this tool by now and the root says a code, each such defect in a member of its own (<see cref="MetAtItsEnd"/>); and
+    /// exactly as written otherwise: where the operation answers with no document, where it did nothing a document says and
+    /// met no defect, and where the root is no object, which has no member to hold either.
     /// </summary>
     /// <param name="document">A document the operation answers with, as its command wrote it.</param>
     private string Documented(string document)
@@ -640,7 +676,7 @@ public sealed class CommandSession : IAsyncDisposable
         // Asked of the operation's own services, which hold what it alone did; a provider that registers none says nothing.
         var facts = (_services.GetService(typeof(IEnumerable<IDocumentFacts>)) as IEnumerable<IDocumentFacts> ?? []).Where(fact => fact.HasAny).ToList();
 
-        if (facts.Count == 0)
+        if (facts.Count == 0 && _defects.Count == 0)
         {
             return document;
         }
@@ -661,21 +697,49 @@ public sealed class CommandSession : IAsyncDisposable
             return document;
         }
 
+        // A defect is said where the document says the code it made the operation's: a machine that ran the command on this
+        // one reads it there, beside a leg's line its code cannot tell it from - a poisoned leg's 70 is the same code.
+        var met = _defects.Count > 0 && root.ContainsKey("exitCode");
+
+        if (facts.Count == 0 && !met)
+        {
+            return document;
+        }
+
         foreach (var fact in facts)
         {
             fact.WriteInto(root);
+        }
+
+        if (met)
+        {
+            root[MetAtItsEnd] = new JsonArray([.. _defects.Select(defect => (JsonNode?)_output.Shown(ReportText.Sentence($"{defect.Where}: {defect.Words}")))]);
         }
 
         return root.ToJsonString(ReportJson.Options);
     }
 
     /// <summary>
+    /// The member of a document's root that says each defect of this tool the operation's ends met, in the order met, each as
+    /// the line the operation ends on says it after what its work came to (<see cref="Concluded(string)"/>): left out where
+    /// they met none. Its code says a defect either way; this says which, so a machine that ran the command on another tells
+    /// a defect its end met from one a leg's own line reports (<see cref="LedgerDocument.MetAtItsEnd"/>).
+    /// </summary>
+    internal const string MetAtItsEnd = "metAtItsEnd";
+
+    /// <summary>
     /// A defect an operation's handed end met, said on that operation's own output, carried to the operation it was
-    /// handed to: that one ends as a defect ends one, and says nothing of it twice.
+    /// handed to: that one ends as a defect ends one, with no line of its own for it - in the line it ends on alone, where
+    /// that is still to be said.
     /// </summary>
     /// <param name="command">The operation whose end it was.</param>
-    private sealed class DefectSaid(string command)
-        : Exception($"'{command}' met a defect of this tool at its end, said in its own output.");
+    /// <param name="words">Each defect's own words, in the order met.</param>
+    private sealed class DefectSaid(string command, IReadOnlyList<string> words)
+        : Exception($"'{command}' met a defect of this tool at its end, said in its own output.")
+    {
+        /// <summary>Each defect's own words, in the order met.</summary>
+        public IReadOnlyList<string> Words { get; } = words;
+    }
 }
 
 /// <summary>

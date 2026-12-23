@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 using DssHarness.Core.Testing;
 
 namespace DssHarness.Core.Runs;
@@ -15,9 +16,9 @@ internal static class LegTestRun
     /// <summary>
     /// <paramref name="request"/> - a leg's tests as its place gives them - with what <paramref name="asked"/> asks of the
     /// tests of <paramref name="leg"/>: what they leave out and their labels, their shards, the work item's ask, what the
-    /// run's work items kept on that leg, and that leg's red tests to run again. The one owner of what a leg's tests take of
-    /// what the test was asked, here as a host is carried it (<see cref="TestLegs.HostArgumentsFor"/>), so none of it is
-    /// lost on the way.
+    /// run's work items kept on that leg, that leg's red tests to run again, the tests named to run, whether it is asked for
+    /// its listing, and whether its line keeps every test its reports named. The one owner of what a leg's tests take of what the test was asked, here as a host is carried it
+    /// (<see cref="TestLegs.HostArgumentsFor"/>), so none of it is lost on the way.
     /// </summary>
     /// <param name="request">The leg's tests, as its place gives them.</param>
     /// <param name="asked">What the test was asked.</param>
@@ -32,9 +33,12 @@ internal static class LegTestRun
             Excludes = asked.Excludes,
             Labels = asked.Labels,
             Split = asked.Split,
-            Affected = asked.Affected,
+            Affected = asked.AskOn(leg),
             Together = asked.Together?.Invoke(leg),
             Again = asked.Again?.Invoke(leg),
+            Tests = asked.Tests,
+            ListTests = asked.ListTests,
+            EachTest = asked.EachTest,
         };
     }
 
@@ -87,13 +91,23 @@ internal static class LegTestRun
             // Read only once the leg is built, and only where the invocation names a compiler: under --no-build, from
             // the build already in its directory, which is what made the binaries it tests.
             Compilers = toolchains.NamedFor(leg.Project, leg.BuildDirectory),
+
+            // Read only once the leg is built, and only where its runner's units start programs a change may come to.
+            Programs = configuration => toolchains.Programs(leg.BuildDirectory, configuration),
+            Compiled = token => builds.CompiledAsync(config, work.BuildRequest(), token),
             HostTestCores = leg.HostSettings.TestCores,
-            HostEnvironment = leg.Environment,
+            LegEnvironment = leg.LegEnvironment,
             Filters = filters,
 
             // By the host the dispatching machine named, where this machine runs a leg for another: a host
             // reached through a transport runs it in a copy of its own.
             InCopy = leg.InCopy,
+
+            // A leg tool's run reads the commit the tree's HEAD named as its call began, before its check, as its leg's context
+            // holds it (HarnessContext.Committed), as a runner's leg and a build do: in the tree, from its copy in the run's own
+            // place; in a copy, from the copy, which its sync gave the commit's files, and whose context holds none
+            // (IHarnessContextLoader.ForCopy).
+            Committed = work.Context.Committed,
             Emulated = leg.Emulated,
             Time = work.Time,
             Turns = work.Turns,
@@ -111,8 +125,8 @@ internal static class LegTestRun
         // tests a build it does not make - what its directory was last configured with.
         IReadOnlyList<CompilerFact> compilers;
 
-        // What the build says beyond its verdict, which the leg's line carries as the build's own does.
-        IReadOnlyList<string> built = [];
+        // The leg's build, what it says beyond its verdict carried by the leg's line as the build's own does.
+        BuildResult? built = null;
 
         if (!asked.SkipBuild)
         {
@@ -121,7 +135,7 @@ internal static class LegTestRun
                 .ConfigureAwait(false);
 
             compilers = build.Compilers;
-            built = build.Notes;
+            built = build;
 
             if (build.Verdict.Verdict != LegVerdict.Passed)
             {
@@ -144,6 +158,7 @@ internal static class LegTestRun
                     Verdict = held.Verdict,
                     Detail = held.Detail,
                     Named = held.Named,
+                    Lacks = held.Lacks,
                     Duration = Stopwatch.GetElapsedTime(started),
                     Emulated = leg.Emulated,
                     Compilers = compilers,
@@ -160,17 +175,17 @@ internal static class LegTestRun
         // Whoever built it: what it made outside its directory, any other build can have made again since.
         if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _) && builds.NotKept(work.BuildRequest()) is { } notKept)
         {
-            request = request with { Unproved = request.Unproved is { } unproved ? $"{unproved}; and {notKept}" : notKept };
+            request = request with { Unproved = request.Unproved is { } unproved ? ReportText.Clauses([unproved, notKept]) : notKept };
         }
 
         var result = await tests.RunAsync(config, request, cancellationToken).ConfigureAwait(false);
 
         // The leg's whole duration, not the runner's: the build, the fingerprints and the sampling
         // are what the ledger reports as overhead, and leaving them out would hide them.
-        return result.Entry with
+        return (built?.SaidOn(result.Entry) ?? result.Entry) with
         {
             Duration = Stopwatch.GetElapsedTime(started),
-            TimingNotes = [.. built, .. result.Entry.TimingNotes],
+            TimingNotes = [.. built?.Notes ?? [], .. result.Entry.TimingNotes],
             Compilers = compilers,
         };
     }

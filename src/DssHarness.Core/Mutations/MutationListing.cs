@@ -230,7 +230,7 @@ internal static class MutationListing
             Last = verdictShown.Entry,
             Files = verdictShown.Files,
             CausesMoved = causesMoved,
-            Though = string.Join(", and ", though),
+            Though = ReportText.Clauses(though, "and"),
         };
 
         if (verdictShown.Unmoved)

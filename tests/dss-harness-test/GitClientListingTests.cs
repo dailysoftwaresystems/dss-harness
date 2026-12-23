@@ -313,7 +313,9 @@ public sealed class GitClientListingTests
             return inner.RunAsync(request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>Two names that are no UTF-8, alike once decoded, are each listed: told apart by their bytes.</summary>
@@ -340,7 +342,7 @@ public sealed class GitClientListingTests
         Assert.Equal(2, listed.Where(entry => !entry.Name.IsUtf8).Select(entry => entry.Name.Quoted).Distinct(StringComparer.Ordinal).Count());
     }
 
-    private static GitClient Git(HarnessFactory harness, CountingProcesses processes) => new(processes, harness.Output, localVariables: harness.LocalVariables);
+    private static GitClient Git(HarnessFactory harness, CountingProcesses processes) => new(processes, harness.Output, harness.Windows, localVariables: harness.LocalVariables);
 
     /// <summary>How many paths a <c>hash-object --stdin-paths</c> was given on its standard input.</summary>
     private static int PathsGiven(DssHarness.Core.Processes.ProcessRequest request)

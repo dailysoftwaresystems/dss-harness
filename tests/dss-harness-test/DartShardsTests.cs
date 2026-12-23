@@ -118,6 +118,26 @@ public sealed class DartShardsTests : IDisposable
     }
 
     /// <summary>
+    /// A target named by what the system takes no file by - a '?' on Windows - is none here for any process: Dart's runner is
+    /// asked about it, as about one that is not there, never a look that failed taken for a directory whose listing raises
+    /// it. Windows' alone: Linux and macOS take '?' in a name, and <see cref="A_target_only_the_runner_reads_is_asked_about"/>
+    /// holds a target that is not there on every system.
+    /// </summary>
+    [Fact]
+    public async Task A_target_named_by_what_the_system_takes_no_file_by_is_asked_about()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses '?' in a name.");
+
+        Write("test/a_test.dart");
+
+        var asked = new List<string>();
+        var listing = await new DartShards().ListAsync(Tests("dart|test|test|te?st", Loading(asked, "test/a_test.dart")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["test/a_test.dart"], listing.Units.Select(unit => unit.Name));
+        Assert.Equal([$"dart test {Asking} test te?st"], asked);
+    }
+
+    /// <summary>
     /// Dart's runner follows a link to a directory, and on Windows takes a file whatever the case of its name, so it is
     /// asked where there is either; Flutter's does neither, and is asked nothing.
     /// </summary>
@@ -175,7 +195,7 @@ public sealed class DartShardsTests : IDisposable
             TestContext.Current.CancellationToken));
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, "Which files dart test would test could not be told: The directory is held. No test was run."),
+            (HarnessExit.FileFailed, "Which files dart test would test could not be told: The directory is held. No test was run."),
             (refused.ExitCode, refused.Message));
     }
 

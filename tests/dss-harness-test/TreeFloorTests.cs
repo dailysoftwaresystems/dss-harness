@@ -102,6 +102,7 @@ public sealed class TreeFloorTests
             ".harness-config/deps",
             ".harness-config/sync-pieces",
             ".harness-config/builds-said",
+            ".harness-config/graph",
             ".harness-config/lock.json",
             ".harness-config/synced-copy.json",
         ],

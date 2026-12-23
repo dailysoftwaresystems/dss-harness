@@ -60,7 +60,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     public string Language => "pyproject";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new(
@@ -81,10 +81,17 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             ("computed-roots", "a root a value computes - a setup.cfg's interpolation, a setup.py's code - and a directory package-dir maps one package to, which is no root and not where its package-data is looked for"),
             ("packed-files", "what include-package-data and MANIFEST.in, or a setup.py's code, pack, and what any tool's exclude leaves out"),
             ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name but those modules and its pythonpath, such as another configuration; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
-            new CodeGraphLimit("unread-naming", "a python_files, python_classes or python_functions value the reader cannot read - a quote that never closes, which pytest refuses - and a python_files pattern it cannot match to a path of the tree - one written from a disk's root, or one holding a backslash, a separator on Windows alone: which files and names pytest collects tests by is not told, so the line is marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a test out") { Signs = [UnreadNaming] },
-            new CodeGraphLimit("tests-outside", "a testpaths entry that leaves the configuration's directory - by .., or written from the root of the disk: pytest collects tests there that run with what the configuration loads, which the file's place does not tell, so the line is marked dynamic with the folder it names, a doubt met by every change below the file's projects - by every change where it is in none - of the projects of the tests below that folder, and of every test where the graph sees none there or one there is built with none, as outside the tree, which never leaves a test out") { Signs = [Outside] },
-            new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic, where it is the rest of the file a doubt of every change below the file's projects - of every test where it is in none, which never leaves a test out - for pytest's options there, which may load any file of them, are not read") { Signs = [PytestConfiguration.Unclosed] },
+            new CodeGraphLimit("unread-naming", "a python_files, python_classes or python_functions value the reader cannot read - a quote that never closes, which pytest refuses - and a python_files pattern it cannot match to a path of the tree - one written from a disk's root, or one holding a backslash, a separator on Windows alone: which files and names pytest collects tests by is not told, so the line is marked dynamic") { Signs = [UnreadNaming] },
+            new CodeGraphLimit("tests-outside", "a testpaths entry that leaves the configuration's directory - by .., or written from the root of the disk: pytest collects tests there that run with what the configuration loads, which the file's place does not tell, so the line is marked dynamic, naming the entry") { Signs = [Outside] },
+            new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic") { Signs = [PytestConfiguration.Unclosed] },
         ]);
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Written(input.Text, "#");
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
@@ -124,16 +131,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
                 foreach (var outside in PytestOutside(option, entry))
                 {
-                    dynamic.Add(new ExtractDynamic(entry.Line, $"the testpaths entry {outside}, outside the configuration's directory, whose tests run with what it loads", Outside)
-                    {
-                        ProjectWide = true,
-                        Folder = OutsideFolder(input.Path, outside),
-                    });
+                    dynamic.Add(new ExtractDynamic(entry.Line, $"the testpaths entry {outside}, outside the configuration's directory, whose tests run with what it loads", Outside));
                 }
 
                 if (!PytestNamed(option, entry, naming))
                 {
-                    dynamic.Add(new ExtractDynamic(entry.Line, $"a {option} the reader cannot read or apply, so what pytest collects tests by is not told", UnreadNaming) { ProjectWide = true });
+                    dynamic.Add(new ExtractDynamic(entry.Line, $"a {option} the reader cannot read or apply, so what pytest collects tests by is not told", UnreadNaming));
                 }
 
                 options.AddRange((PytestWords(option, entry) ?? []).Select(word => (word, entry.Line)));
@@ -234,7 +237,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
     /// <summary>
     /// Of pytest's option <paramref name="option"/>, where it is its <c>testpaths</c>, each directory <paramref name="entry"/>
-    /// names outside the configuration's own - one whose <c>..</c> climbs above it, or one written from the root of a disk -
+    /// names outside the configuration's own - one whose <c>..</c> climbs above it, or one written from a root of the machine
+    /// (<see cref="CodeGraphTreeRoot.IsRooted"/>), which pytest joins to the directory it runs in as Python joins paths: as it is -
     /// where pytest collects tests that run with what the configuration loads, as written: an element of an array as
     /// written, and each word a string writes (<see cref="PytestConfiguration.ShellWords"/>). A path inside it, a pattern's among them, is a
     /// place of the tests below it.
@@ -242,20 +246,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     private static IEnumerable<string> PytestOutside(string option, Entry entry)
         => option != "testpaths" ? []
             : (PytestConfiguration.ArgsWords(entry) ?? []).Select(path => path.Trim())
-                .Where(written => written.Length > 0 && (Rooted(written) || CodeGraphIds.Normalize(written) is null));
-
-    /// <summary>Whether <paramref name="written"/>, a path, is written from the root of a disk: a separator first, or a drive.</summary>
-    private static bool Rooted(string written) => written[0] is '/' or '\\' || (written.Length > 1 && written[1] == ':');
-
-    /// <summary>
-    /// The folder of the tests a <c>testpaths</c> entry <paramref name="written"/> outside the directory of the configuration at
-    /// <paramref name="path"/> names (<see cref="ExtractDynamic.Folder"/>), by its path from the tree's root: one that climbs
-    /// out of the tree with its <c>..</c> kept, and one written from a disk's root as written - neither holds a test of the
-    /// tree.
-    /// </summary>
-    private static string OutsideFolder(string path, string written)
-        => Rooted(written) ? written
-            : CodeGraphIds.Beside(path, written) ?? CodeGraphIds.Clean(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), written));
+                .Where(written => written.Length > 0 && (CodeGraphTreeRoot.IsRooted(written) || CodeGraphIds.Normalize(written) is null));
 
     /// <summary>
     /// Keeps in <paramref name="naming"/> the words of pytest's option <paramref name="option"/> where it is one of its naming's

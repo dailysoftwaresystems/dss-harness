@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -33,6 +34,9 @@ internal static class TestHost
     /// Being short, it also helps the Windows path budget.
     /// </remarks>
     internal static string TemporaryRoot { get; } = CreateTemporaryRoot();
+
+    /// <summary>The system this machine is, as the platform seam says it: what a reader handed the system it runs on is given where a test runs it here.</summary>
+    internal static PlatformId System { get; } = new HostPlatform().Current;
 
     /// <summary>
     /// The directory this test process keeps this tool's per-user state in, below <see cref="TemporaryRoot"/> and of this
@@ -114,6 +118,7 @@ internal static class TestHost
 
         IsolateGitConfiguration();
         IsolateUserState();
+        WithholdTheMachinesClaude();
 
         // Threads at once for the work the suite's many tests hand the pool, so a test that blocks one - a double that
         // sleeps, a sync wait - never leaves a timer's callback queued behind the pool's slow growth: on a busy runner
@@ -217,20 +222,47 @@ internal static class TestHost
             // A process given no home names no state of the machine user's: nothing of theirs is read either way.
         }
 
+        // Below the temporary root, which goes with all it holds as the process ends.
         Directory.CreateDirectory(UserStateDirectory);
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try
-            {
-                Directory.Delete(UserStateDirectory, recursive: true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A CLI still ending holds a file of it: the temporary root keeps it, as it keeps what any test left.
-            }
-        };
-
         Environment.SetEnvironmentVariable(UserState.Variable, UserStateDirectory);
+    }
+
+    /// <summary>The variable that names npm's global place, over the machine's own and its user's settings.</summary>
+    internal const string NpmPrefixVariable = "npm_config_prefix";
+
+    /// <summary>The global place every npm this test process or a child of it asks is given: this process's own, with <see cref="NoClaude"/> for its Claude Code.</summary>
+    internal static string NpmGlobal => Path.Combine(UserStateDirectory, "npm-global");
+
+    /// <summary>What stands where a Claude Code's version does in the one a test finds: what the tool says of it, in a refusal, is the test's own fault.</summary>
+    internal const string NoClaude =
+        "none - this is a test that reached for the machine's own Claude Code, which signs in as its user and is paid for: give what it runs a double, or no advisor and no reason step; "
+        + "only a live test, by the variable that names its program, starts the real one";
+
+    /// <summary>
+    /// Keeps the machine's Claude Code from everything a test runs: the tool finds that program by npm's global place alone
+    /// (<see cref="DssHarness.Core.Agents.ClaudeCode.NpmClient"/>), or by a key slot that names one, and this process and every
+    /// child of it are given a global place of this process's own, whose Claude Code has no program and says why
+    /// (<see cref="NoClaude"/>) - a package the tool refuses, and never one it installs or updates, as it would where none was
+    /// there. So a test that has a real advisor sought, or a reason step, a reporter or a side-task started, by a mistake of
+    /// its scene, fails by those words and spends nothing. A live test names the program it starts and asks npm nothing.
+    /// </summary>
+    private static void WithholdTheMachinesClaude()
+    {
+        // npm keeps its global packages in lib/ below the prefix, but on Windows.
+        var root = Path.Combine([NpmGlobal, .. OperatingSystem.IsWindows() ? Array.Empty<string>() : ["lib"], "node_modules"]);
+        var package = Directory.CreateDirectory(DssHarness.Core.Agents.ClaudeCode.ClaudeCodeInstall.PackageDirectory(root)).FullName;
+
+        File.WriteAllText(
+            Path.Combine(package, "package.json"),
+            global::System.Text.Json.JsonSerializer.Serialize(new { name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeInstall.PackageId, version = NoClaude }));
+
+        // npm reads the name in any case, and of two that differ in it no rule says which it takes.
+        foreach (var name in Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(name => string.Equals(name, NpmPrefixVariable, StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
+
+        Environment.SetEnvironmentVariable(NpmPrefixVariable, NpmGlobal);
     }
 
     /// <summary>
@@ -266,14 +298,46 @@ internal static class TestHost
 
     private static string CreateTemporaryRoot()
     {
+        // A child of a test works below its parent's, which outlives it and removes it.
+        if (ChildMode is not null && Environment.GetEnvironmentVariable(RootVariable) is { Length: > 0 } parents)
+        {
+            return parents;
+        }
+
+        // Named by this process's id, which no other living process has: one that stands is of a run that was ended before it
+        // could remove it. Short, as every path below it is held to a budget on Windows.
         var root = Path.Combine(
             Environment.GetEnvironmentVariable("RUNNER_TEMP") is { Length: > 0 } runnerTemp
                 ? runnerTemp
                 : Path.GetTempPath(),
-            "dh-test");
+            "dht",
+            Environment.ProcessId.ToString("x", CultureInfo.InvariantCulture));
 
+        RemoveRoot(root);
         Directory.CreateDirectory(root);
-        return ResolveLinks(root);
+        root = ResolveLinks(root);
+        Environment.SetEnvironmentVariable(RootVariable, root);
+
+        // What a test made and its own end did not remove goes with the process: a run leaves nothing on its machine.
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RemoveRoot(root);
+
+        return root;
+    }
+
+    /// <summary>The variable that tells a child of a test where its parent's temporary root is (<see cref="TemporaryRoot"/>).</summary>
+    private const string RootVariable = "DSSHARNESS_TESTS_ROOT";
+
+    /// <summary>Removes <paramref name="root"/> and all it holds, the read only files git leaves among it, where it is there.</summary>
+    private static void RemoveRoot(string root)
+    {
+        try
+        {
+            new PhysicalFileSystem(FilePermissionsFactory.Create()).DeleteDirectory(root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A program a test started still holds a file of it: the next process of this id takes it away.
+        }
     }
 
     /// <summary>Follows every symbolic link along <paramref name="path"/>, which must exist.</summary>

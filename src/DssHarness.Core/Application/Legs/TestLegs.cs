@@ -58,10 +58,28 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     public AffectedAsk? Affected { get; init; }
 
     /// <summary>
+    /// What a person asked by <c>--affected [ref]</c>: the tests what the checkout changed affects, asked of the checkout
+    /// before any leg is placed (<see cref="AffectedByLeg"/>) and given each leg as an ask (<see cref="AffectedOf"/>). Never
+    /// given to a host, which is given its leg's ask. <see langword="null"/> where nobody asked.
+    /// </summary>
+    public AffectedSince? Since { get; init; }
+
+    /// <summary>
+    /// Each leg's ask, by its name, where the legs may act on trees that changed apart (<see cref="AffectedByLeg"/>);
+    /// <see langword="null"/> where every leg takes <see cref="Affected"/>.
+    /// </summary>
+    public Func<string, AffectedAsk>? AffectedOf { get; init; }
+
+    /// <summary>The ask <paramref name="leg"/> chooses its tests by, whoever gave it; <see langword="null"/> where nothing changed is asked of.</summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    public AffectedAsk? AskOn(string leg) => AffectedOf?.Invoke(leg) ?? Affected;
+
+    /// <summary>
     /// What each leg runs, by its name, where the run's work items are run together (a <c>test</c> step's
-    /// <c>filterFrom: items</c>): the units they kept on it and the units every leg is given, which the test service finds in
-    /// what its runner lists and gives it as a shard of them is given (<see cref="TestRequest.Together"/>) - never as its
-    /// filter; every test of it where it runs whole, which its line says with why; none for a leg the items kept nothing on,
+    /// <c>filterFrom: items</c>), or the names a test step's expression read (<see cref="AffectedTogether.Given"/>): the units
+    /// they kept on it and the names every leg is given, which the test service finds in what its runner lists, and the
+    /// filters a person wrote, which its runner lists under as written - each given it as a shard of them is given
+    /// (<see cref="TestRequest.Together"/>), never as its filter; every test of it where it runs whole, which its line says with why; none for a leg the items kept nothing on,
     /// which runs no test (<see cref="AffectedTogether"/>). Given to a host for each leg it runs as the bytes it is kept as.
     /// <see cref="Filters"/> is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
     /// </summary>
@@ -74,18 +92,53 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     /// the ask is kept as. <see langword="null"/> where nothing is run again.
     /// </summary>
     public Func<string, AgainAsk?>? Again { get; init; }
+
+    /// <summary>
+    /// The tests to run on each leg it runs, each as the leg's own listing names it (<see cref="TestRequest.Tests"/>): the leg
+    /// lists its tests on its own build and runs only the units that hold them, or none where its listing holds a name neither
+    /// as a unit's nor as a test's. Given to a host for the leg it runs as the bytes the ask is kept as. <see cref="Filters"/>
+    /// is empty then. <see langword="null"/> where no test is named.
+    /// </summary>
+    public NamedTestsAsk? Tests { get; init; }
+
+    /// <summary>
+    /// Whether each leg it runs is asked for its listing (<see cref="TestRequest.ListTests"/>): listed on its own build and
+    /// kept on its line, none of its tests run. Given to a host for the leg it runs as the hidden option alone.
+    /// </summary>
+    public bool ListTests { get; init; }
+
+    /// <summary>
+    /// Whether each leg it runs keeps on its line every test its reports named, whatever chooses its tests
+    /// (<see cref="TestRequest.EachTest"/>): set by a work item's own run of its test step, whatever it chose. Given to a host
+    /// for the leg it runs as the hidden option alone, beside whatever else it is given.
+    /// </summary>
+    public bool EachTest { get; init; }
 }
 
 /// <summary>
 /// Builds and tests every selected leg, with a witness for each verdict: a zero exit code with no match, a tree that
 /// moved, or another run in the build directory each report as themselves.
 /// </summary>
-public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeToolchainReader toolchains, LegRunService runs) : ITestLegs
+public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeToolchainReader toolchains, LegRunService runs, AffectedByLeg affected) : ITestLegs
 {
     private readonly IBuildService _builds = builds;
     private readonly ITestService _tests = tests;
     private readonly CMakeToolchainReader _toolchains = toolchains;
     private readonly LegRunService _runs = runs;
+    private readonly AffectedByLeg _affected = affected;
+
+    /// <summary>What a leg asked by <paramref name="request"/> runs, as the history of its memory names it: which tests, and whether it builds first.</summary>
+    internal static string WorkOf(TestLegsRequest request)
+    {
+        var tests = request.ListTests ? "listed"
+            : request.Tests is not null ? "named"
+            : request.AffectedOf is not null || request.Affected is not null || request.Together is not null ? "affected"
+            : request.Again is not null ? "again"
+            : request.Filters.Count > 0 || request.Excludes.Count > 0 || request.Labels.Count > 0 ? "filtered"
+            : "whole";
+
+        return request.SkipBuild ? $"{tests}, unbuilt" : tests;
+    }
 
     /// <inheritdoc/>
     public async Task<LegRunResult> RunAsync(TestLegsRequest request, RunId run, CancellationToken cancellationToken = default)
@@ -93,12 +146,21 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(run);
 
+        // About the command line alone: said before anything is read.
+        var localTrees = LegTrees.Asked(request.LocalCopy, request.InPlace);
+
+        var forcing = await _runs.ForcingAsync(request.Directory, request.ForceLock, run, cancellationToken).ConfigureAwait(false);
+
+        if (request.Since is { } since)
+        {
+            request = await _affected.AskedAsync(request, since, cancellationToken).ConfigureAwait(false);
+        }
+
         // Read once, for the legs run here and the hosts given theirs alike: which tests run is one
         // choice, and a host told something else would report another suite under the same leg. Where the run's work items
         // run together, no leg is given a filter: each is given what they kept on it, a host carried it (HostArgumentsFor).
         IReadOnlyList<string> filters = request.Together is null ? request.Filters : [];
         var together = request.Together;
-        var hostArguments = request.Affected is not null || request.Again is not null || together is not null;
 
         return await _runs.ExecuteAsync(
             TestService.CommandName,
@@ -106,7 +168,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             new LegRunRequest(
                 request.Directory,
                 request.LegNames,
-                request.ForceLock,
+                forcing,
                 request.Json,
                 request.UseStaged,
                 request.Time,
@@ -117,29 +179,51 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 ShardsAtOnce = request.ShardsAtOnce,
 
                 // A host's leg chooses its units by the same ask, after its own build, finds its red tests to run again, or
-                // finds what was kept on it there - each carried as the bytes it is kept as.
-                RemoteArgumentsOf = hostArguments ? leg => HostArgumentsFor(request, leg.Name) : null,
+                // finds what was kept on it there - each carried as the bytes it is kept as - and keeps every test its reports
+                // named where it is asked to: what it is given beside every leg's arguments is HostArgumentsFor's alone to say.
+                RemoteArgumentsOf = leg => HostArgumentsFor(request, leg.Name),
                 Together = together is null ? null : leg => together(leg.Name),
 
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },
-                LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
+                Committed = request.Committed,
+                LocalTrees = localTrees,
                 Watch = request.Watch,
+                WaitsForLocks = request.WaitsForLocks,
+                WorkOf = WorkOf(request),
+                CountsMemory = !request.ListTests,
                 Isolation = request.Isolation,
                 TreeHold = request.TreeHold,
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },
-            (work, token) => LegTestRun.RunAsync(_builds, _tests, _toolchains, work, filters, request, token),
+            (work, token) => request.AskOn(work.Leg.Name) is { } nothing && _affected.SelectsNothing(nothing, work.Context.Config, work.Leg.HostTreeRoot, work.Leg.Leg)
+                ? Task.FromResult(NothingRuns(work, nothing))
+                : LegTestRun.RunAsync(_builds, _tests, _toolchains, work, filters, request, token),
             cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
+    /// The line of a leg whose ask selects nothing, here or on a host: skipped, before it is built, for a build no test runs
+    /// of proves nothing the changes reach - as a work item's test step is skipped before any of its legs starts.
+    /// </summary>
+    private static LegEntry NothingRuns(LegWork work, AffectedAsk ask)
+    {
+        var chose = AffectedTests.Nothing(work.Leg.Name, ask);
+        work.Chose(chose);
+
+        return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.SkippedNotSelected, Detail = "it was not built", Affected = chose, Emulated = work.Leg.Emulated };
+    }
+
+    /// <summary>
     /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask; the
-    /// leg's red tests to run again (<see cref="TestLegsRequest.Again"/>); or, where the run's work items run together, what
-    /// they kept on the leg (<see cref="TestLegsRequest.Together"/>) - each carried as the bytes it is kept as, which the
-    /// host's leg chooses or finds its units by after its own build; none otherwise. Never a filter: a unit's name is its
-    /// listing's key, which a runner reads in another language after its filter option.
+    /// leg's red tests to run again (<see cref="TestLegsRequest.Again"/>); the tests named to run (<see cref="TestLegsRequest.Tests"/>);
+    /// that it is asked for its listing (<see cref="TestLegsRequest.ListTests"/>, the option alone);
+    /// or, where the run's work items run together, what they kept on the leg (<see cref="TestLegsRequest.Together"/>) - each
+    /// carried as the bytes it is kept as, which the host's leg chooses or finds its units by after its own build; none
+    /// otherwise. Never a filter: a unit's name is its listing's key, which a runner reads in another language after its
+    /// filter option. And beside any of them, that its line keeps every test its reports named
+    /// (<see cref="TestLegsRequest.EachTest"/>, the option alone).
     /// </summary>
     /// <param name="request">The test's request.</param>
     /// <param name="leg">The leg, as the configuration names it.</param>
@@ -147,9 +231,13 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return request.Affected?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
+        IReadOnlyList<HostArgument> chosen = request.AskOn(leg)?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
             : request.Again?.Invoke(leg)?.Carried() is { } again ? [AgainAsk.Option, HostArgument.Carrying(again)]
+            : request.Tests?.Carried() is { } named ? [NamedTestsAsk.Option, HostArgument.Carrying(named)]
+            : request.ListTests ? [HostArgument.Of(LegListedUnit.Option)]
             : request.Together is { } together ? [AffectedTogether.Option, HostArgument.Carrying(together(leg).Carried())]
             : [];
+
+        return request.EachTest ? [.. chosen, HostArgument.Of(LegReported.Option)] : chosen;
     }
 }

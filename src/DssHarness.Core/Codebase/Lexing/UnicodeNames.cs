@@ -25,6 +25,9 @@ internal static class UnicodeNames
     /// <summary>The table's name among the core's embedded resources (<c>DssHarness.Core.csproj</c>).</summary>
     private const string Resource = "DssHarness.Core.UnicodeNames";
 
+    /// <summary>What the table is, as what is said where it does not read back names it (<see cref="UnicodeTableReading"/>).</summary>
+    private const string Named = "the table of Unicode's character names";
+
     /// <summary>What a Hangul syllable's name begins with, its blank included: the first prefix CPython looks for, in any case.</summary>
     private const string Hangul = "HANGUL SYLLABLE ";
 
@@ -196,20 +199,15 @@ internal static class UnicodeNames
     /// </summary>
     private static Table Read()
     {
-        using var stream = typeof(UnicodeNames).Assembly.GetManifestResourceStream(Resource)
-            ?? throw new InvalidOperationException("the table of Unicode's character names is not embedded in this build");
-
-        var bytes = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(bytes);
-        var reading = new Reading(bytes);
+        var reading = UnicodeTableReading.Embedded(Resource, Named);
 
         if (!reading.Is("DSUN"u8) || reading.Byte() != 2)
         {
-            throw Malformed("its magic or its format byte is not the generator's");
+            throw reading.Malformed("its magic or its format byte is not the generator's");
         }
 
         var version = reading.Text();
-        var words = new string[reading.Number()];
+        var words = new string[reading.Count(eachAtLeast: 1)];
 
         for (var at = 0; at < words.Length; at++)
         {
@@ -219,26 +217,26 @@ internal static class UnicodeNames
         // The names are by code point, each the difference from the one before; an alias's code is written whole, then its kind.
         var named = new Dictionary<string, int>(AsciiCase.Alone);
         var joined = new StringBuilder();
-        var names = reading.Number();
+        var names = reading.Count(eachAtLeast: 2);
         var code = 0;
 
         for (var at = 0; at < names; at++)
         {
-            code += reading.Number();
-            named.Add(Joined(ref reading, words, joined), code);
+            code = reading.After(code, first: at == 0, "a name");
+            reading.Once(named, Joined(ref reading, words, joined), code, "the name");
         }
 
-        var aliases = reading.Number();
+        var aliases = reading.Count(eachAtLeast: 3);
 
         for (var at = 0; at < aliases; at++)
         {
-            code = reading.Number();
+            code = reading.CodePoint("an alias's code is");
             _ = reading.Byte();
-            named.Add(Joined(ref reading, words, joined), code);
+            reading.Once(named, Joined(ref reading, words, joined), code, "the name");
         }
 
         // The prefixes whose names are computed from a code, in CPython's order: each its name, then its ranges.
-        var computed = new UnicodeComputed[reading.Number()];
+        var computed = new UnicodeComputed[reading.Count(eachAtLeast: 2)];
 
         for (var at = 0; at < computed.Length; at++)
         {
@@ -246,14 +244,14 @@ internal static class UnicodeNames
 
             if (prefix.Length == 0)
             {
-                throw Malformed("a prefix is written with no name");
+                throw reading.Malformed("a prefix is written with no name");
             }
 
-            var ranges = new (int First, int Last)[reading.Number()];
+            var ranges = new (int First, int Last)[reading.Count(eachAtLeast: 2)];
 
             for (var range = 0; range < ranges.Length; range++)
             {
-                ranges[range] = (reading.Number(), reading.Number());
+                ranges[range] = (reading.CodePoint("a range's first code is"), reading.CodePoint("a range's last code is"));
             }
 
             computed[at] = new UnicodeComputed(prefix, ranges);
@@ -261,14 +259,14 @@ internal static class UnicodeNames
 
         if (!reading.Ended)
         {
-            throw Malformed("bytes stand past its last range");
+            throw reading.Malformed("bytes stand past its last range");
         }
 
         return new Table(version, named, names, aliases, computed);
     }
 
     /// <summary>The name the next record of the table writes: how many words it is made of, then each one's place among <paramref name="words"/>.</summary>
-    private static string Joined(ref Reading reading, string[] words, StringBuilder joined)
+    private static string Joined(ref UnicodeTableReading reading, string[] words, StringBuilder joined)
     {
         joined.Clear();
         var count = reading.Number();
@@ -279,7 +277,7 @@ internal static class UnicodeNames
 
             if (index >= words.Length)
             {
-                throw Malformed($"a name is made of word {index}, past the table's {words.Length}");
+                throw reading.Malformed($"a name is made of word {index}, past the table's {words.Length}");
             }
 
             if (at > 0)
@@ -292,9 +290,6 @@ internal static class UnicodeNames
 
         return joined.ToString();
     }
-
-    /// <summary>What a read past the table's end, or a byte no record should hold, throws.</summary>
-    private static InvalidOperationException Malformed(string why) => new($"the table of Unicode's character names embedded in this build does not read back: {why}");
 
     /// <summary>
     /// The table the generator wrote: the names and the aliases by their name in upper case, one namespace - Unicode lets no two
@@ -361,77 +356,5 @@ internal static class UnicodeNames
             });
 
         private static char Upper(char character) => character is >= 'a' and <= 'z' ? (char)(character - 32) : character;
-    }
-
-    /// <summary>The table's bytes as they are read, in the generator's order: a byte, a number - each an LEB128 varint - or a text at a time.</summary>
-    private ref struct Reading(ReadOnlySpan<byte> bytes)
-    {
-        private ReadOnlySpan<byte> _rest = bytes;
-
-        /// <summary>Whether every byte is read.</summary>
-        public bool Ended => _rest.IsEmpty;
-
-        /// <summary>Whether what stands first is <paramref name="magic"/>, read past where it is.</summary>
-        public bool Is(ReadOnlySpan<byte> magic)
-        {
-            if (!_rest.StartsWith(magic))
-            {
-                return false;
-            }
-
-            _rest = _rest[magic.Length..];
-            return true;
-        }
-
-        /// <summary>The next byte.</summary>
-        public byte Byte()
-        {
-            if (_rest.IsEmpty)
-            {
-                throw Malformed("it ends before every record of it is read");
-            }
-
-            var first = _rest[0];
-            _rest = _rest[1..];
-            return first;
-        }
-
-        /// <summary>The next number: its low seven bits a byte, the next byte's high bit saying another follows.</summary>
-        public int Number()
-        {
-            var value = 0;
-
-            for (var shift = 0; ; shift += 7)
-            {
-                var next = Byte();
-
-                if (shift == 28 && next > 7)
-                {
-                    throw Malformed("a number is wider than an integer holds");
-                }
-
-                value |= (next & 0x7F) << shift;
-
-                if (next < 0x80)
-                {
-                    return value;
-                }
-            }
-        }
-
-        /// <summary>The next text: its length in bytes, then as many, ASCII.</summary>
-        public string Text()
-        {
-            var length = Number();
-
-            if (length > _rest.Length)
-            {
-                throw Malformed("a text ends past the table's end");
-            }
-
-            var text = Encoding.ASCII.GetString(_rest[..length]);
-            _rest = _rest[length..];
-            return text;
-        }
     }
 }

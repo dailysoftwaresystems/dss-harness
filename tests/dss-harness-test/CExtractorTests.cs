@@ -284,14 +284,14 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             File("src/a.h", "int shared(int);\nstatic inline int clampi(int x) { return x; }\n"),
             File("src/a.c", "#include \"a.h\"\nstatic int own(void);\nstatic int own(void) { return 0; }\nint shared(int x) { return own() + clampi(x); }\n"),
             File("src/b.c", "static int own(void) { return 1; }\nint main(void) { return shared(own()); }\n"),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(["src/a.c", "src/a.h"], linked.Symbols.Single(symbol => symbol.Id == "c:shared").Paths.Order());
-        Assert.Contains(new CodeEdge("c:src/b.c:main", "c:shared", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("c:src/b.c:main", "c:src/b.c:own", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("c:shared", "c:src/a.c:own", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("c:shared", "c:clampi", CodeEdgeKinds.Calls, 4, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("c:src/a.c:own~2", "c:src/a.c:own", CodeEdgeKinds.Declares, 2, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("c:src/b.c:main", "c:shared", CodeEdgeKinds.Calls, 2, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("c:src/b.c:main", "c:src/b.c:own", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("c:shared", "c:src/a.c:own", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
+        EdgeAssert.Held(new CodeEdge("c:shared", "c:clampi", CodeEdgeKinds.Calls, 4, CodeConfidences.Unique), linked);
+        EdgeAssert.Held(new CodeEdge("c:src/a.c:own~2", "c:src/a.c:own", CodeEdgeKinds.Declares, 2, CodeConfidences.Unique), linked);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == "c:src/b.c:main" && edge.To.StartsWith("c:src/a.c:", StringComparison.Ordinal));
     }
 
@@ -978,7 +978,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
                 new("c:lex_next", "c:src/lex.c:skip_ws", CodeEdgeKinds.Calls, 24, CodeConfidences.Exact),
                 new("c:lex_next", "c:IS_DIGIT", CodeEdgeKinds.Calls, 25, CodeConfidences.Unique),
                 new("c:lex_next", "c:src/lex.c:TWICE", CodeEdgeKinds.Calls, 27, CodeConfidences.Exact),
-                new("c:lex_next", "c:lex_name", CodeEdgeKinds.Calls, 32, CodeConfidences.Unique),
+                new("c:lex_next", "c:lex_name", CodeEdgeKinds.Calls, 32, CodeConfidences.Doubted),
                 new("c:src/lex.c:skip_ws~2", "c:src/lex.c:skip_ws", CodeEdgeKinds.Declares, 9, CodeConfidences.Unique),
             ],
         },

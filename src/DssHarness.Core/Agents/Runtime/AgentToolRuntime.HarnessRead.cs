@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Runtime;
 
@@ -15,7 +16,8 @@ public sealed partial class AgentToolRuntime
     /// <summary>
     /// <c>harness_read</c>: a verb this tool serves (<see cref="HarnessReadVerbs.Served"/>), held to the members it takes,
     /// run as a child of this tool - started as the tool starts itself (<see cref="AgentToolHost.Self"/>) with the verb, its
-    /// options, <c>--json</c> where it answers in a document, and its argument - in the agent's working directory, as a
+    /// options - a commit's as the id the harness resolved it to (<see cref="AgentCommit"/>) - <c>--json</c> where it
+    /// answers in a document, and its argument - in the agent's working directory, as a
     /// phase runs: contained and ended whole, its session recorded, its log kept beside its answer
     /// (<see cref="AgentCallRecords.PhaseLogFile"/>), its silence bounded by the step's stall bound. Its environment is every
     /// child of an agent's (<see cref="AgentChildEnvironment.Of"/>): the secret-shaped names gone but those given back, and
@@ -37,7 +39,28 @@ public sealed partial class AgentToolRuntime
             return Answer.NotRun(problem);
         }
 
-        var line = HarnessReadVerbs.Line(verb, input);
+        var commits = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Each commit the call names, resolved to its id in the repository the verb runs in before it runs: the id alone
+        // reaches its command line.
+        foreach (var member in verb.Members.Where(member => member.Kind == HarnessReadKind.Commit && input[member.Name] is JsonObject))
+        {
+            if (await HistoryRootAsync(cancellationToken).ConfigureAwait(false) is not { } root)
+            {
+                return Answer.NotRun($"{verb.Name}'s {member.Name} names a commit, and your working directory '{Said(_run.Ground!.WorkingDirectory)}' is in no git work tree");
+            }
+
+            var (id, refusal) = await AgentCommit.ResolveAsync(_host.Git, root, input[member.Name]!.AsObject(), cancellationToken).ConfigureAwait(false);
+
+            if (id is null)
+            {
+                return Answer.NotRun($"{verb.Name}'s {member.Name} {refusal}");
+            }
+
+            commits[member.Name] = id;
+        }
+
+        var line = HarnessReadVerbs.Line(verb, input, commits);
         var said = string.Join(' ', line);
 
         // The command line is written to its log, and nothing secret is: one the mask would change is refused before it runs.
@@ -92,17 +115,17 @@ public sealed partial class AgentToolRuntime
         {
             return Answer.NotRun($"'{verb.Name}' could not be started: {ex.Message.TrimEnd('.')}");
         }
-        catch (ProcessStoppedException ex) when (ex.Uncontained is { } unreached)
+        catch (Exception ex) when (KnownCauses.FirstEnd(ex) is ProcessStoppedException { Uncontained: { } unreached })
         {
             // Stopped by the run's own stop: what the stop could not reach or end may still run, which the run says however
             // it ended, so it is kept before the stop goes on.
-            Tally.LeftRunning($"{said}: {unreached}");
+            await LeftRunningAsync(said, unreached).ConfigureAwait(false);
             throw;
         }
 
         if (result.Uncontained is { } left)
         {
-            Tally.LeftRunning($"{said}: {left}");
+            await LeftRunningAsync(said, left).ConfigureAwait(false);
         }
 
         if (lines.Count == 0)
@@ -117,5 +140,19 @@ public sealed partial class AgentToolRuntime
             : null;
 
         return await EndedAsync(callId, lines, ended is null, cancellationToken, ended).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Says what the end of a verb's child could not reach or end, which may still run: kept for the run's result
+    /// (<see cref="AgentToolTally.Uncontained"/>) and said in the run's stream as what a launch left
+    /// (<see cref="Notice.SaysLeft"/>), here alone for every client the runtime serves.
+    /// </summary>
+    /// <param name="verb">The verb's command line, as its answer names it.</param>
+    /// <param name="unreached">What its child's end could not reach or end, and why.</param>
+    private async Task LeftRunningAsync(string verb, string unreached)
+    {
+        var said = _run.Mask.Redact($"{verb}: {unreached}");
+        Tally.LeftRunning(said);
+        await _events.EmitAsync(new Notice(said) { SaysLeft = true }).ConfigureAwait(false);
     }
 }

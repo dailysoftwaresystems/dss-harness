@@ -66,11 +66,56 @@ public sealed class AgentEventPumpTests
         Assert.Null(pump.RecordFailure);
     }
 
-    /// <summary>A record that holds every event until <paramref name="gate"/> is set, then keeps each it is handed.</summary>
-    private sealed class HeldSink(ManualResetEventSlim gate, ConcurrentQueue<AgentEvent> kept) : IAgentEventSink
+    /// <summary>
+    /// The runner's own event waits for room however the run stopped, where a producer's wait ends at the stop: the pump's
+    /// room filled and the run stopped, the producer's event is refused in the stop and the runner's is recorded once there
+    /// is room. Red where the runner's own is posted as a producer's is (AgentEventPump.PostOwnAsync).
+    /// </summary>
+    [Fact]
+    public async Task TheRunnersOwnEvent_WaitsForRoom_HoweverTheRunStopped()
+    {
+        using var gate = new ManualResetEventSlim();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var recorded = new ConcurrentQueue<AgentEvent>();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pump = new AgentEventPump(new HeldSink(gate, recorded, held), TimeProvider.System, stop.Token);
+
+        // The record holds the first, so the room is whole for what follows, and the first past it waits.
+        await pump.EmitAsync(new Notice("held"));
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        for (var count = 0; count < AgentEventPump.Capacity; count++)
+        {
+            await pump.EmitAsync(new Notice("filling"));
+        }
+
+        var waiting = pump.EmitAsync(new Notice("a producer's")).AsTask();
+
+        Assert.False(waiting.IsCompleted);
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+
+        var own = pump.PostOwnAsync(new Notice("the runner's")).AsTask();
+
+        Assert.False(own.IsCompleted);
+
+        gate.Set();
+        await own.WaitAsync(TimeSpan.FromSeconds(60), Token);
+        await pump.DisposeAsync();
+
+        Assert.Equal(["held", .. Enumerable.Repeat("filling", AgentEventPump.Capacity), "the runner's"], recorded.Cast<Notice>().Select(notice => notice.Text));
+    }
+
+    /// <summary>
+    /// A record that holds every event until <paramref name="gate"/> is set, then keeps each it is handed, telling
+    /// <paramref name="held"/>, where it is given one, that it holds the first.
+    /// </summary>
+    private sealed class HeldSink(ManualResetEventSlim gate, ConcurrentQueue<AgentEvent> kept, TaskCompletionSource? held = null) : IAgentEventSink
     {
         public ValueTask EmitAsync(AgentEvent @event)
         {
+            held?.TrySetResult();
             gate.Wait(TimeSpan.FromSeconds(60));
             kept.Enqueue(@event);
             return ValueTask.CompletedTask;

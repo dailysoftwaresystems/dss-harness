@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
 
@@ -19,7 +20,7 @@ public sealed class FlowReasonStepTests
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
     /// <summary>A runner that answers each step by its script, keeping every run it was asked.</summary>
-    private sealed class Runner : IFlowStepRunner
+    private sealed class Runner : IFlowStepRunner, IHoldsStepStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult>> _scripts = new(StringComparer.Ordinal);
 
@@ -32,8 +33,13 @@ public sealed class FlowReasonStepTests
             return this;
         }
 
+        /// <inheritdoc/>
+        public StepStarts Starts { get; } = new();
+
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
             Runs.Add(run);
             return Task.FromResult(_scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success))(run));
         }
@@ -47,10 +53,69 @@ public sealed class FlowReasonStepTests
         /// <summary>Every agent the engine asked to delete, in order.</summary>
         public List<string> Agents { get; } = [];
 
-        public Task<CommandOutcome> DeleteAsync(string run, string agent, CancellationToken cancellationToken)
+        /// <summary>What the deleter does with each agent before it answers deleted: nothing, save where a test makes it throw.</summary>
+        public Func<string, Task>? Before { get; init; }
+
+        public async Task<CommandOutcome> DeleteAsync(string run, string agent, CancellationToken cancellationToken)
         {
             Agents.Add(agent);
-            return Task.FromResult(new CommandOutcome(0, "deleted"));
+
+            if (Before is { } before)
+            {
+                await before(agent);
+            }
+
+            return new CommandOutcome(0, "deleted");
+        }
+    }
+
+    /// <summary>
+    /// The run's records as a test reads them: each change's kind in order and the standing the last one said - and, where a
+    /// test says, a write that throws in its place, once, the first made once <see cref="When"/> holds.
+    /// </summary>
+    private sealed class Written : IFlowRecords
+    {
+        private readonly StepsOwed _owed = new();
+        private bool _failed;
+
+        /// <inheritdoc/>
+        public bool Owes(string instance) => _owed.Owes(instance);
+
+        /// <summary>Every change written, in order.</summary>
+        public List<FlowChangeKind> Kinds { get; } = [];
+
+        /// <summary>The run's standing as the last change wrote it.</summary>
+        public FlowRunStatus? Status { get; private set; }
+
+        /// <summary>What a write throws in its place, where a test says.</summary>
+        public Exception? Fails { get; init; }
+
+        /// <summary>From when a write throws <see cref="Fails"/>.</summary>
+        public Func<bool> When { get; init; } = () => false;
+
+        public void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
+        {
+            if (Fails is { } failure && !_failed && When())
+            {
+                _failed = true;
+                throw _owed.Refused(instance, failure);
+            }
+
+            _owed.Written(instance);
+            Kinds.Add(kind);
+            Status = snapshot.Status;
+        }
+
+        public void Question(IReadOnlyList<FlowQuestionEntry> questions, IReadOnlyList<FlowRefusedAnswer>? refused)
+        {
+        }
+
+        public void Updates(FlowUpdatesFile updates)
+        {
+        }
+
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+        {
         }
     }
 
@@ -59,18 +124,24 @@ public sealed class FlowReasonStepTests
         Runner runner,
         IReadOnlyDictionary<string, string>? models = null,
         Func<string?, string, string>? workflowFile = null,
-        Deletions? deletions = null)
-        => new(
+        Deletions? deletions = null,
+        IFlowRecords? records = null,
+        Action? beforeTheDeletionsAreWaitedFor = null)
+        => TestAdvice.Held(runner, (held, looks) => new(
             definition,
-            runner,
+            held,
             new ConfiguredRunnerFacts(new HarnessConfig()),
             new JumpingClock(),
             inputs: null,
-            records: null,
+            records: records,
             runName: "r1",
-            agentModels: models,
+            agentModels: definition.ModelsOf(models),
             workflowFile: workflowFile,
-            deleteAgent: deletions is null ? null : (run, agent, token) => deletions.DeleteAsync(run, agent, token));
+            deleteAgent: deletions is null ? null : (run, agent, token) => deletions.DeleteAsync(run, agent, token))
+        {
+            Looks = looks,
+            BeforeTheDeletionsAreWaitedFor = beforeTheDeletionsAreWaitedFor,
+        });
 
     /// <summary>
     /// A reason step that names no agent is given the engine's own read-only one - named a1, with the model resolved
@@ -90,7 +161,7 @@ public sealed class FlowReasonStepTests
         var runner = new Runner();
         var coordinator = Coordinator(definition, runner, new Dictionary<string, string>(StringComparer.Ordinal) { ["plan"] = "model-one" });
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(new FlowMadeAgent("a1", "model-one"), runner.Runs.Single().Made);
@@ -118,7 +189,7 @@ public sealed class FlowReasonStepTests
         var runner = new Runner().On("work", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["agent"] = run.Made!.Name }));
         var coordinator = Coordinator(definition, runner);
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var think = runner.Runs.Single(asked => asked.Step.Name == "think");
@@ -152,7 +223,7 @@ public sealed class FlowReasonStepTests
         var runner = new Runner();
         var coordinator = Coordinator(definition, runner);
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("a1", runner.Runs.Single(asked => asked.Step.Name == "check").WorksIn);
@@ -182,7 +253,7 @@ public sealed class FlowReasonStepTests
             runner,
             workflowFile: (owner, named) => named == "prompts/plan.md" ? "Plan the work for run {run.name} with {skill.planning}." : throw new ArgumentException(named));
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var prompts = runner.Runs.Single().Prompts!;
@@ -254,7 +325,7 @@ public sealed class FlowReasonStepTests
                 "prompts/implement.md" => "Close the classes:\n{input.item.classes}\n",
                 "prompts/summarise.md" => "Summarise {input.item.title}.\n",
                 _ => throw new ArgumentException(named),
-            }).RunAsync(Token);
+            }).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
 
@@ -293,7 +364,7 @@ public sealed class FlowReasonStepTests
             runner,
             workflowFile: (owner, named) => named == "prompts/plan.md" ? "First attempt."
                 : named == "prompts/again.md" ? "Going on with {run.name}."
-                : throw new ArgumentException(named)).RunAsync(Token);
+                : throw new ArgumentException(named)).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("First attempt.", FlowTemplate.Joined(runner.Runs.Single(asked => asked.Step.Name == "plan").Prompts!["prompt"]));
@@ -335,7 +406,7 @@ public sealed class FlowReasonStepTests
             runner,
             workflowFile: (owner, named) => named == "prompts/plan.md" ? "First."
                 : named == "prompts/again.md" ? "{previous.review} | {previous.review.findings} | {review.findings}"
-                : throw new ArgumentException(named)).RunAsync(Token);
+                : throw new ArgumentException(named)).EndsAsync(Token);
 
         const string Skipped = "skipped: its when read false";
         const string NoneBefore = "there is no iteration before this one";
@@ -389,7 +460,7 @@ public sealed class FlowReasonStepTests
                 outputs: schemas/plan.schema.json
             """);
         var aloneDeletions = new Deletions();
-        var end = await Coordinator(alone, new Runner(), deletions: aloneDeletions).RunAsync(Token);
+        var end = await Coordinator(alone, new Runner(), deletions: aloneDeletions).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["a1"], aloneDeletions.Agents);
@@ -410,7 +481,7 @@ public sealed class FlowReasonStepTests
                 dependsOn: [plan]
             """);
         var resumedDeletions = new Deletions();
-        var endTwo = await Coordinator(resumed, new Runner(), deletions: resumedDeletions).RunAsync(Token);
+        var endTwo = await Coordinator(resumed, new Runner(), deletions: resumedDeletions).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, endTwo.Status);
         Assert.Equal(["a1"], resumedDeletions.Agents);
@@ -443,10 +514,336 @@ public sealed class FlowReasonStepTests
             """);
         var deletions = new Deletions();
 
-        var end = await Coordinator(definition, new Runner(), deletions: deletions).RunAsync(Token);
+        var end = await Coordinator(definition, new Runner(), deletions: deletions).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["a1", "a2", "a3"], deletions.Agents);
+    }
+
+    /// <summary>
+    /// A place a read-only agent's deletion could not see past goes beside the session's end once its last record is
+    /// written, which says how the run ended - the end standing, for its caller to say the place after it, ending 13 -
+    /// never passed over as a failure of the deletion's, nor thrown over the end.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceAReadOnlyAgentsDeletionMeets_GoesBesideTheSessionsEnd_OnceItsLastRecordIsWritten()
+    {
+        var untold = Untold();
+        var deletions = new Deletions
+        {
+            Before = async _ =>
+            {
+                await Task.Yield();
+                throw untold;
+            },
+        };
+        var records = new Written();
+        var coordinator = Coordinator(Planned(), new Runner(), deletions: deletions, records: records);
+
+        var end = await coordinator.EndsAsync(Token);
+
+        Assert.Same(untold, end.MetOnTheWayOut);
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal(["a1"], deletions.Agents);
+        Assert.Equal((FlowChangeKind.SessionEnded, FlowRunStatus.Done), (records.Kinds[^1], records.Status));
+    }
+
+    /// <summary>
+    /// Every place the read-only agents' deletions could not see past goes beside the session's end once its last record is
+    /// written, in the order met, each in the words of the refusal that carried it - never the first alone, a later
+    /// deletion's dropped (FlowCoordinator.KeepOnTheWayOut, KnownCauses.Together). Red where only the first place the
+    /// session's way out met is kept.
+    /// </summary>
+    [Fact]
+    public async Task EveryPlaceTheDeletionsMet_GoesBesideTheSessionsEnd_InTheOrderMet()
+    {
+        var firstUntold = Untold();
+        var secondUntold = new UntoldPathException("/repo/.orchestrators/r1/agents/a2/tree/x", "/repo/.orchestrators/r1/agents/a2/tree", "is a directory this process may not look in");
+        var first = KnownCauses.RefusalOf(
+            KnownCauses.PartWay(firstUntold, HarnessExit.Incomplete).Outcome("stopped part way"),
+            "Agent 'a1' of 'r1' is not deleted yet: its tree could not be looked into");
+        var second = KnownCauses.RefusalOf(
+            KnownCauses.PartWay(secondUntold, HarnessExit.Incomplete).Outcome("stopped part way"),
+            "Agent 'a2' of 'r1' is not deleted yet: its tree could not be looked into");
+        var deletions = new Deletions { Before = agent => Task.FromException(agent == "a1" ? first : second) };
+        var records = new Written();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: one
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+              - name: two
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [one]
+            """);
+
+        var end = await Coordinator(definition, new Runner(), deletions: deletions, records: records).EndsAsync(Token);
+        var met = Assert.IsType<HarnessException>(end.MetOnTheWayOut);
+
+        Assert.Equal(["a1", "a2"], deletions.Agents);
+        Assert.Equal<Exception>([first, second], KnownCauses.EachKept(met));
+        Assert.Same(firstUntold, KnownCauses.PlaceAmong(met));
+        Assert.Equal((FlowChangeKind.SessionEnded, FlowRunStatus.Done), (records.Kinds[^1], records.Status));
+    }
+
+    /// <summary>
+    /// A deletion under way as the run pauses is seen to before the session ends, as on every other end: the session waits
+    /// for it, writes its last record - paused - and only then answers, the place the deletion could not see past beside
+    /// its end.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionUnderWayAsTheRunPauses_IsSeenToBeforeTheSessionEnds_ThePlaceItMetBesideItsEnd()
+    {
+        var untold = Untold();
+        var runner = new Runner();
+        var gate = new StepStarts.Gate(runner.Starts);
+        var waited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        FlowCoordinator? coordinator = null;
+        var deletions = new Deletions
+        {
+            Before = async _ =>
+            {
+                coordinator!.RequestPause("command");
+                await gate.Hand();
+                throw untold;
+            },
+        };
+        var records = new Written();
+        coordinator = Coordinator(Planned(), runner, deletions: deletions, records: records, beforeTheDeletionsAreWaitedFor: () => waited.TrySetResult());
+
+        var session = coordinator.RunAsync(Token);
+        await runner.Starts.Until(waited.Task, "the session's end never waited for the deletion under way");
+        gate.SetResult();
+        var end = await coordinator.Ends(session);
+
+        Assert.Same(untold, end.MetOnTheWayOut);
+        Assert.Equal((FlowChangeKind.SessionEnded, FlowRunStatus.Paused), (records.Kinds[^1], records.Status));
+    }
+
+    /// <summary>
+    /// Where a defect is already ending the session as a deletion meets a place it could not see past, neither hides the
+    /// other: both are raised together, which ends the command as the defect it is (70), saying both.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceADeletionMeetsAsADefectEndsTheSession_IsRaisedBesideTheDefect_NeitherHidden()
+    {
+        var untold = Untold();
+        var broke = new InvalidOperationException("the records broke");
+        var deletions = new Deletions { Before = _ => throw untold };
+        var records = new Written { Fails = broke, When = () => deletions.Agents.Count > 0 };
+        var coordinator = Coordinator(Planned(), new Runner(), deletions: deletions, records: records);
+
+        var both = await Assert.ThrowsAsync<AggregateException>(async () => await coordinator.EndsAsync(Token));
+        var meaning = KnownCauses.Meaning(both);
+
+        Assert.Equal<Exception>([broke, untold], both.InnerExceptions);
+        Assert.Equal((HarnessExit.InternalError, true), (meaning.ExitCode, meaning.Defect));
+        Assert.Contains("the records broke", meaning.Message, StringComparison.Ordinal);
+        Assert.Contains(untold.Message.TrimEnd('.'), meaning.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Where an end that is no defect is already ending the session - a write of its records failed, a failure of a file and
+    /// no refusal of the run, which would keep its own code - as a read-only agent's deletion raises a refusal in words of
+    /// its own that carries a place, neither hides the other: the end keeps its words, the place it carries makes the code a
+    /// refusal's (13), and the refusal is said whole after them in the one sentence of an end and what was met
+    /// beside it, its capital as it is - never spliced in mid-sentence - the place carried on.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalInWordsOfItsOwn_ADeletionRaisesAsAnotherEndEndsTheSession_IsSaidWholeAfterThatEnd_InOneSentence()
+    {
+        var untold = Untold();
+        var refused = KnownCauses.RefusalOf(
+            KnownCauses.PartWay(untold, HarnessExit.Incomplete).Outcome("stopped part way"),
+            "Agent 'a1' of 'r1' is not deleted yet: its tree could not be looked into");
+        var deletions = new Deletions { Before = _ => throw refused };
+        var records = new Written { Fails = new HarnessException(HarnessExit.FileFailed, "the run's records could not be written"), When = () => deletions.Agents.Count > 0 };
+        var coordinator = Coordinator(Planned(), new Runner(), deletions: deletions, records: records);
+
+        var said = await Assert.ThrowsAsync<HarnessException>(async () => await coordinator.EndsAsync(Token));
+
+        // A place among what ends the session ends it refused, whatever it was met beside (KnownCauses.MeaningAmong): the
+        // end's words kept first, its code the place's.
+        Assert.Equal(
+            (HarnessExit.Refused, "the run's records could not be written. Then, met beside it: Agent 'a1' of 'r1' is not deleted yet: its tree could not be looked into."),
+            (said.ExitCode, said.Message));
+        Assert.Same(untold, said.Untold);
+    }
+
+    /// <summary>
+    /// A defect a read-only agent's deletion raises past its deleter's own log stops nothing of the run as it goes, and is
+    /// never dropped: raised as it came once the session's last record is written, which says how the run ended.
+    /// </summary>
+    [Fact]
+    public async Task ADefectAReadOnlyAgentsDeletionRaises_IsRaisedOnceTheSessionsLastRecordIsWritten_NeverDropped()
+    {
+        var broke = new InvalidOperationException("the deleter broke");
+        var deletions = new Deletions
+        {
+            Before = async _ =>
+            {
+                await Task.Yield();
+                throw broke;
+            },
+        };
+        var records = new Written();
+        var coordinator = Coordinator(Planned(), new Runner(), deletions: deletions, records: records);
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(async () => await coordinator.EndsAsync(Token));
+
+        Assert.Same(broke, raised);
+        Assert.Equal(["a1"], deletions.Agents);
+        Assert.Equal((FlowChangeKind.SessionEnded, FlowRunStatus.Done), (records.Kinds[^1], records.Status));
+    }
+
+    /// <summary>
+    /// Where a defect is already ending the session as a deletion raises a defect past its deleter's own log, neither hides
+    /// the other: both are raised together, the session's first, which ends the command as the defect it is (70).
+    /// </summary>
+    [Fact]
+    public async Task ADefectADeletionRaisesAsADefectEndsTheSession_IsRaisedBesideIt_NeitherHidden()
+    {
+        var broke = new InvalidOperationException("the deleter broke");
+        var writes = new InvalidOperationException("the records broke");
+        var deletions = new Deletions { Before = _ => throw broke };
+        var records = new Written { Fails = writes, When = () => deletions.Agents.Count > 0 };
+        var coordinator = Coordinator(Planned(), new Runner(), deletions: deletions, records: records);
+
+        var both = await Assert.ThrowsAsync<AggregateException>(async () => await coordinator.EndsAsync(Token));
+        var meaning = KnownCauses.Meaning(both);
+
+        Assert.Equal<Exception>([writes, broke], both.InnerExceptions);
+        Assert.Equal((HarnessExit.InternalError, true), (meaning.ExitCode, meaning.Defect));
+    }
+
+    /// <summary>
+    /// Where a defect is already ending the session, one agent's deletion met a place and another's raised a defect past its
+    /// deleter's own log, all three are raised together once - the session's end, then the place, then the deletion's
+    /// defect - none hiding another, the place carried on, ending the command as the defect it is (70). Red where any of
+    /// them is dropped, or the three are raised out of the order met (FlowCoordinator.RunAsync, KnownCauses.Together).
+    /// </summary>
+    [Fact]
+    public async Task AnEndAPlaceAndADeletionsDefect_AreRaisedTogetherOnce_InTheOrderMet()
+    {
+        var untold = Untold();
+        var refused = KnownCauses.RefusalOf(
+            KnownCauses.PartWay(untold, HarnessExit.Incomplete).Outcome("stopped part way"),
+            "Agent 'a1' of 'r1' is not deleted yet: its tree could not be looked into");
+        var broke = new InvalidOperationException("the deleter broke");
+        var writes = new InvalidOperationException("the records broke");
+        var deletions = new Deletions { Before = agent => Task.FromException(agent == "a1" ? refused : broke) };
+        var records = new Written { Fails = writes, When = () => deletions.Agents.Count > 1 };
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: one
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+              - name: two
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [one]
+            """);
+        var coordinator = Coordinator(definition, new Runner(), deletions: deletions, records: records);
+
+        var all = await Assert.ThrowsAsync<AggregateException>(async () => await coordinator.EndsAsync(Token));
+        var meaning = KnownCauses.Meaning(all);
+
+        Assert.Equal(["a1", "a2"], deletions.Agents);
+        Assert.Equal<Exception>([writes, refused, broke], KnownCauses.EachKept(all));
+        Assert.Equal((HarnessExit.InternalError, true), (meaning.ExitCode, meaning.Defect));
+        Assert.Same(untold, KnownCauses.PlaceAmong(all));
+    }
+
+    /// <summary>
+    /// A session that ends in order while two read-only agents' deletions each raise a defect past their deleter's own log
+    /// and a third's meets a place raises every one once its last record is written - the defects in the order met, then
+    /// the place - none dropped, ending the command as the defect it is (70), the place carried on. Red where the session's
+    /// end in order raises its first kept failure alone (FlowCoordinator.RunAsync, KnownCauses.Together).
+    /// </summary>
+    [Fact]
+    public async Task TwoDeletionsDefectsAndAPlace_OfASessionEndingInOrder_AreRaisedTogetherOnce_NoneDropped()
+    {
+        var untold = Untold();
+        var refused = KnownCauses.RefusalOf(
+            KnownCauses.PartWay(untold, HarnessExit.Incomplete).Outcome("stopped part way"),
+            "Agent 'a2' of 'r1' is not deleted yet: its tree could not be looked into");
+        var first = new InvalidOperationException("the first deleter broke");
+        var second = new InvalidOperationException("the second deleter broke");
+        var deletions = new Deletions { Before = agent => Task.FromException(agent switch { "a1" => first, "a2" => refused, _ => second }) };
+        var records = new Written();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: one
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+              - name: two
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [one]
+              - name: three
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [two]
+            """);
+        var coordinator = Coordinator(definition, new Runner(), deletions: deletions, records: records);
+
+        var all = await Assert.ThrowsAsync<AggregateException>(async () => await coordinator.EndsAsync(Token));
+        var meaning = KnownCauses.MeaningAmong(all);
+
+        Assert.Equal(["a1", "a2", "a3"], deletions.Agents);
+        Assert.Equal<Exception>([first, second, refused], KnownCauses.EachKept(all));
+        Assert.Equal((HarnessExit.InternalError, true), (meaning.ExitCode, meaning.Defect));
+        Assert.Same(untold, KnownCauses.PlaceAmong(all));
+        Assert.Equal((FlowChangeKind.SessionEnded, FlowRunStatus.Done), (records.Kinds[^1], records.Status));
+    }
+
+    /// <summary>One reason step, whose read-only agent's work is over once it ends done.</summary>
+    private static WorkflowDefinition Planned()
+        => Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+            """);
+
+    /// <summary>A place inside the agent's tree the deletion could not see past.</summary>
+    private static UntoldPathException Untold()
+        => new("/repo/.orchestrators/r1/agents/a1/tree/x", "/repo/.orchestrators/r1/agents/a1/tree", "is a directory this process may not look in");
+
+    /// <summary>
+    /// A step whose done record meets a full disk begins no deletion of the read-only agent it worked in: the session ends
+    /// on the disk's failure in its own code (16), its last record written, and the agent is left live for the run taken up,
+    /// for what the deletion was begun for may not be on the disk. Red where a deletion is begun past a write that failed
+    /// earlier in the change (FlowCoordinator.ReadOnlyAgentsOver's StartsNothing).
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseDoneRecordMetAFullDisk_BeginsNoDeletionOfItsReadOnlyAgent()
+    {
+        var full = new IOException("There is not enough space on the disk.");
+        FlowCoordinator? coordinator = null;
+        var deletions = new Deletions();
+        var records = new Written { Fails = full, When = () => coordinator!.Instances.GetValueOrDefault("plan") is { State: FlowInstanceState.Done } };
+        coordinator = Coordinator(Planned(), new Runner(), deletions: deletions, records: records);
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(async () => await coordinator.EndsAsync(Token));
+
+        Assert.Contains(full, KnownCauses.EachKept(raised));
+        Assert.Equal(HarnessExit.FileFailed, KnownCauses.MeaningAmong(raised).ExitCode);
+        Assert.Empty(deletions.Agents);
+        Assert.Equal(FlowChangeKind.SessionEnded, records.Kinds[^1]);
     }
 
     /// <summary>A step that fails keeps its agent live, for its work may yet be gone on with.</summary>
@@ -462,7 +859,7 @@ public sealed class FlowReasonStepTests
                 outputs: schemas/plan.schema.json
             """);
         var deletions = new Deletions();
-        var end = await Coordinator(definition, new Runner().On("plan", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it failed")), deletions: deletions).RunAsync(Token);
+        var end = await Coordinator(definition, new Runner().On("plan", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it failed")), deletions: deletions).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Failed, end.Status);
         Assert.Empty(deletions.Agents);
@@ -494,7 +891,7 @@ public sealed class FlowReasonStepTests
         var runner = new Runner().On("think", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["done"] = ++rounds == 2 }));
         var coordinator = Coordinator(definition, runner, new Dictionary<string, string>(StringComparer.Ordinal) { ["loop.think"] = "model-one" });
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.All(runner.Runs, run => Assert.Equal(("a1", "model-one"), (run.Made!.Name, run.Made.Model)));
@@ -532,7 +929,7 @@ public sealed class FlowReasonStepTests
                     dependsOn: [check]
             """);
         var deletions = new Deletions();
-        var end = await Coordinator(definition, new Runner(), deletions: deletions).RunAsync(Token);
+        var end = await Coordinator(definition, new Runner(), deletions: deletions).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["a1"], deletions.Agents);
@@ -559,7 +956,7 @@ public sealed class FlowReasonStepTests
             """);
         var runner = new Runner();
         var coordinator = Coordinator(definition, runner);
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.DoesNotContain(runner.Runs, asked => asked.Step.Name == "check");

@@ -7,8 +7,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>What a commit owes, as <see cref="FoldLedger.Owed"/> reads it from the run's ledger.</summary>
 /// <param name="Paths">Each path it owes, once, in the order the ledger first names it.</param>
+/// <param name="Ignored">Each path its folds changed that no commit took and git ignored when last asked, once, in that order: git is asked of each again, and one it ignores no more is owed from then on (<see cref="FoldLedger.Ignored"/>).</param>
 /// <param name="Unsettled">Each fold it commits that nobody settled - an intent, or a write begun that recorded nothing: what they wrote cannot be told.</param>
-public sealed record FoldOwed(IReadOnlyList<FoldOwedPath> Paths, IReadOnlyList<FlowFoldEntry> Unsettled);
+public sealed record FoldOwed(IReadOnlyList<FoldOwedPath> Paths, IReadOnlyList<string> Ignored, IReadOnlyList<FlowFoldEntry> Unsettled);
 
 /// <summary>
 /// One path a commit owes: what the main tree must hold there, what it held before the folds that owe it, the step whose
@@ -17,8 +18,8 @@ public sealed record FoldOwed(IReadOnlyList<FoldOwedPath> Paths, IReadOnlyList<F
 /// <param name="Path">The path, relative to the tree and spelt with forward slashes.</param>
 /// <param name="Digest">What the newest settled fold that names it left there; null where it left no file - a deletion.</param>
 /// <param name="Before">What the main tree held there before the oldest fold that owes it; null where it held no file.</param>
-/// <param name="LeftBy">The instance of the newest fold's step.</param>
-/// <param name="Folds">Every fold of the ledger, of any step, that leaves it uncommitted, by id: a commit that takes the path settles it for each.</param>
+/// <param name="LeftBy">The instance of the newest fold's step, by its id, as the ledger keeps it; a message says it by its spelling (<see cref="FlowInstanceTree.Said"/>).</param>
+/// <param name="Folds">Every fold of the ledger, of any step, a commit owes it of, by id: a commit that takes the path settles it for each.</param>
 public sealed record FoldOwedPath(string Path, string? Digest, string? Before, string LeftBy, IReadOnlyList<string> Folds);
 
 /// <summary>
@@ -82,6 +83,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <param name="agent">The agent whose work it folds.</param>
     /// <param name="planned">What its dry run named, which its apply is held to.</param>
     /// <param name="changes">What its agent changed itself, as <paramref name="planned"/> weighed it (<see cref="ItemChanges"/>).</param>
+    /// <param name="ids">The run's instances, as the engine holds them: what its agent changed is kept as one of the work item it names (<see cref="FlowOwnChanges.Problem(FlowInstanceTree)"/>).</param>
     /// <param name="cancellationToken">Cancels the reads before anything is written.</param>
     /// <returns>The id of the entry written.</returns>
     public async Task<string> IntendAsync(
@@ -93,11 +95,13 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         string agent,
         AgentPlanned planned,
         FlowOwnChanges changes,
+        FlowInstanceTree ids,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(planned);
         ArgumentNullException.ThrowIfNull(changes);
+        ArgumentNullException.ThrowIfNull(ids);
 
         var paths = new List<FlowFoldPath>();
 
@@ -109,16 +113,9 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         var written = store.UpdateFolds(layout, ledger =>
         {
             var id = FlowFoldEntry.IdOf(ledger.Folds.Count + 1);
-            store.WriteOwnChanges(layout, id, changes);
+            store.WriteOwnChanges(layout, id, changes, ids);
 
-            return ledger with
-            {
-                Folds =
-                [
-                    .. ledger.Folds,
-                    new FlowFoldEntry(id, instance, attempt, type, agent, FlowFoldEntry.Intended, clock.GetUtcNow(), paths, planned.Rows, RecordsWrite: true, Told: true),
-                ],
-            };
+            return new FlowFoldChange(Folds: [new FlowFoldEntry(id, instance, attempt, type, agent, FlowFoldEntry.Intended, clock.GetUtcNow(), paths, planned.Rows, RecordsWrite: true, Told: true)]);
         });
 
         return written.Folds[^1].Id;
@@ -133,9 +130,13 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <param name="instance">The step instance that takes it; null for a command run by hand.</param>
     /// <param name="agent">The agent.</param>
     /// <param name="paths">The paths, at least one.</param>
-    /// <param name="told">What it changed there, as a step told it; null for a command run by hand, which told none, and where a step could not weigh it.</param>
+    /// <param name="told">
+    /// What it changed there, as a step told it, with the run's instances as the engine holds them, which it is kept as one
+    /// of the work item it names among (<see cref="FlowOwnChanges.Problem(FlowInstanceTree)"/>); null for a command run by
+    /// hand, which told none, and where a step could not weigh it.
+    /// </param>
     /// <returns>The id of the entry written.</returns>
-    public string Move(OrchestratorLayout layout, string? instance, string agent, IReadOnlyList<string> paths, FlowOwnChanges? told)
+    public string Move(OrchestratorLayout layout, string? instance, string agent, IReadOnlyList<string> paths, (FlowOwnChanges Changes, FlowInstanceTree Ids)? told)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(paths);
@@ -144,15 +145,12 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         {
             var id = FlowOwnMove.IdOf(ledger.Moves.Count + 1);
 
-            if (told is not null)
+            if (told is { } kept)
             {
-                store.WriteOwnChanges(layout, id, told);
+                store.WriteOwnChanges(layout, id, kept.Changes, kept.Ids);
             }
 
-            return ledger with
-            {
-                Moves = [.. ledger.Moves, new FlowOwnMove(id, instance, agent, clock.GetUtcNow(), ledger.Folds.LastOrDefault()?.Id, paths, told is null ? null : true)],
-            };
+            return new FlowFoldChange(Moves: [new FlowOwnMove(id, instance, agent, clock.GetUtcNow(), ledger.Folds is [.., var last] ? last.Id : null, paths, told is null ? null : true)]);
         });
 
         return written.Moves[^1].Id;
@@ -181,7 +179,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
             var intended = Standing(ledger, id, FlowFoldEntry.Intended);
             var again = intended.Told == true ? ToldAgain.Of(store, layout, ledger, intended.Agent, () => store.ReadOwnChanges(layout, id)) : [];
 
-            return Replaced(ledger, intended with { State = FlowFoldEntry.Writing, Began = intended.Told, Again = again.Count > 0 ? again : null });
+            return new FlowFoldChange(Folds: [intended with { State = FlowFoldEntry.Writing, Began = intended.Told, Again = again.Count > 0 ? again : null }]);
         });
     }
 
@@ -284,8 +282,8 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        var left = (store.ReadFolds(layout)?.Folds ?? [])
-            .Where(entry => entry.State is (FlowFoldEntry.Intended or FlowFoldEntry.Writing or FlowFoldEntry.Written) && string.Equals(entry.Instance, instance, StringComparison.Ordinal))
+        var left = (store.ReadFolds(layout)?.FoldsOfSteps(instance) ?? [])
+            .Where(entry => entry.State is FlowFoldEntry.Intended or FlowFoldEntry.Writing or FlowFoldEntry.Written)
             .ToList();
         var settled = new List<FlowFoldEntry>();
 
@@ -313,19 +311,28 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         => [.. entries.SelectMany(entry => entry.Paths).Where(path => path.Changed == true).Select(path => path.Path).Distinct(StringComparer.Ordinal)];
 
     /// <summary>
-    /// Each commit <paramref name="ledger"/> holds that was made and took a fold of a step <paramref name="by"/> holds for,
-    /// oldest first. A staged set, or one git refused, names none: a commit entry names its commit exactly where it is
-    /// committed (<see cref="FlowCommitEntry.Problem"/>), which is all that is read here.
+    /// Each commit <paramref name="ledger"/> holds that was made and took a fold of a step of the work item
+    /// <paramref name="instance"/> is a step of - of <paramref name="instance"/> itself, for a step of none - oldest first. A
+    /// staged set, or one git refused, names none: a commit entry names its commit exactly where it is committed
+    /// (<see cref="FlowCommitEntry.Problem"/>), which is all that is read here.
     /// </summary>
     /// <param name="ledger">The run's ledger; null where it holds none.</param>
-    /// <param name="by">Whether a fold of that step's instance counts.</param>
-    public static IReadOnlyList<string> CommitsOf(FlowFoldLedgerFile? ledger, Func<string, bool> by)
+    /// <param name="items">The run's work items.</param>
+    /// <param name="instance">The step's instance.</param>
+    /// <param name="known">Whether only a step known to be of that item counts (<see cref="FlowItems.KnownItemOf"/>), rather than each that may be (<see cref="FlowItems.ItemOf"/>).</param>
+    public static IReadOnlyList<string> CommitsOf(FlowFoldLedgerFile? ledger, FlowItems items, string instance, bool known)
     {
-        ArgumentNullException.ThrowIfNull(by);
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(instance);
 
-        var folds = (ledger?.Folds ?? []).Where(fold => by(fold.Instance)).Select(fold => fold.Id).ToHashSet(StringComparer.Ordinal);
+        if (ledger is null)
+        {
+            return [];
+        }
 
-        return [.. (ledger?.Commits ?? []).Where(commit => commit.Folds.Any(folds.Contains)).Select(commit => commit.Sha).OfType<string>()];
+        var folds = ledger.FoldsOfWork(items.Ids, items.CarriersOf(instance, known), []);
+
+        return [.. ledger.CommitsThatTook(folds.Select(fold => fold.Id)).Select(commit => commit.Sha).OfType<string>()];
     }
 
     /// <summary>
@@ -333,8 +340,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// sync of them failed, was stopped, or was never reached for a crash or a throw: what the next sync of the folds takes.
     /// </summary>
     /// <param name="ledger">The run's ledger; null where it holds none.</param>
-    public static IReadOnlyList<FlowFoldEntry> Ungraphed(FlowFoldLedgerFile? ledger)
-        => [.. (ledger?.Folds ?? []).Where(entry => entry.Settled && entry.Graphed != true)];
+    public static IReadOnlyList<FlowFoldEntry> Ungraphed(FlowFoldLedgerFile? ledger) => ledger?.UngraphedFolds ?? [];
 
     /// <summary>Records that the run's codebase graph took the paths each fold of <paramref name="ids"/> changed.</summary>
     /// <param name="layout">The run's orchestrator.</param>
@@ -344,10 +350,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(ids);
 
-        store.UpdateFolds(layout, ledger => ledger with
-        {
-            Folds = [.. ledger.Folds.Select(fold => ids.Contains(fold.Id, StringComparer.Ordinal) ? fold with { Graphed = true } : fold)],
-        });
+        store.UpdateFolds(layout, ledger => Changing([.. ids.Distinct(StringComparer.Ordinal).Select(ledger.Of).OfType<FlowFoldEntry>().Where(fold => fold.Graphed != true).Select(fold => fold with { Graphed = true })]));
     }
 
     /// <summary>
@@ -383,10 +386,11 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
     /// <summary>
     /// What a commit of the folds of the step instances <paramref name="upstream"/> weighs: each path one of their settled
-    /// folds changed that no commit of the run took - one git ignored when last asked among them, which the commit asks
-    /// again - once, in the order the ledger first names it, with what the newest settled fold that names it, of any step,
-    /// left there, so a registry two work items' folds both wrote is taken whole, as the newer left it, and settled for
-    /// each, and what the oldest that owes it found there; and each intent of theirs nobody settled.
+    /// folds changed that no commit of the run took (<see cref="FlowFoldPath.Owed"/>), once, in the order the ledger first
+    /// names it, with what the newest settled fold that names it, of any step, left there, so a registry two work items'
+    /// folds both wrote is taken whole, as the newer left it, and settled for each, and what the oldest that owes it found
+    /// there; apart from them, each path git ignored when last asked, which the commit asks again - by its name alone, so
+    /// the folds before that changed it are read only once git answers otherwise; and each intent of theirs nobody settled.
     /// Nothing is read but the ledger.
     /// </summary>
     /// <param name="ledger">The run's ledger; null where it holds none.</param>
@@ -395,24 +399,38 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     {
         ArgumentNullException.ThrowIfNull(upstream);
 
-        var folds = ledger?.Folds ?? [];
-        var ours = folds.Where(entry => upstream.Contains(entry.Instance, StringComparer.Ordinal)).ToList();
-        var owed = new List<FoldOwedPath>();
-
-        foreach (var path in ours.Where(entry => entry.Settled).SelectMany(entry => entry.Paths).Where(path => path.Uncommitted).Select(path => path.Path).Distinct(StringComparer.Ordinal))
+        if (ledger is null)
         {
-            var newest = folds.Last(entry => entry.Settled && entry.Paths.Any(named => named.Path == path && named.Changed is not null));
-            var owing = folds.Where(entry => entry.Settled && entry.Paths.Any(named => named.Path == path && named.Uncommitted)).ToList();
-
-            owed.Add(new FoldOwedPath(
-                path,
-                newest.Paths.First(named => named.Path == path).Left,
-                owing[0].Paths.First(named => named.Path == path).Before,
-                newest.Instance,
-                [.. owing.Select(entry => entry.Id)]));
+            return new FoldOwed([], [], []);
         }
 
-        return new FoldOwed(owed, [.. ours.Where(entry => entry.Unsettled)]);
+        var ours = ledger.FoldsOfSteps(upstream);
+        var paths = ours.Where(entry => entry.Settled).SelectMany(entry => entry.Paths).Where(path => path.Owed).Select(path => path.Path).Distinct(StringComparer.Ordinal).ToList();
+
+        // Of each path they owe, the folds that owe it and the newest to name it, each read once: those a commit took
+        // before say nothing of it, and are not read.
+        var naming = paths.ToDictionary(path => path, _ => new List<(FlowFoldEntry Fold, FlowFoldPath Path)>(), StringComparer.Ordinal);
+
+        foreach (var entry in ledger.FoldsThatOwe(paths))
+        {
+            foreach (var named in entry.Paths)
+            {
+                if (naming.TryGetValue(named.Path, out var by))
+                {
+                    by.Add((entry, named));
+                }
+            }
+        }
+
+        return new FoldOwed([.. paths.Select(path => OwedAt(path, naming[path]))], IgnoredAmong(ours), [.. ours.Where(entry => entry.Unsettled)]);
+    }
+
+    /// <summary>What a commit owes at <paramref name="path"/>, which each of <paramref name="by"/> - every settled fold it owes it of, one at least, and the newest that names it, oldest first - says what it did to.</summary>
+    private static FoldOwedPath OwedAt(string path, List<(FlowFoldEntry Fold, FlowFoldPath Path)> by)
+    {
+        var owing = by.Where(named => named.Path.Owed).ToList();
+
+        return new(path, by[^1].Path.Left, owing[0].Path.Before, by[^1].Fold.Instance, [.. owing.Select(named => named.Fold.Id)]);
     }
 
     /// <summary>
@@ -426,16 +444,24 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     {
         ArgumentNullException.ThrowIfNull(upstream);
 
-        return
-        [
-            .. (ledger?.Folds ?? [])
-                .Where(entry => entry.Settled && upstream.Contains(entry.Instance, StringComparer.Ordinal))
+        return IgnoredAmong(ledger?.FoldsOfSteps(upstream) ?? []);
+    }
+
+    /// <summary>
+    /// Each path one of <paramref name="folds"/>, once settled, changed that no commit of the run took and git ignored when
+    /// last asked, once, in their order (<see cref="IgnoredOf"/>): read of the folds already found, so what a commit weighs
+    /// (<see cref="Owed"/>) finds its steps' folds once.
+    /// </summary>
+    /// <param name="folds">The folds of the steps upstream of the commit, in the order intended.</param>
+    private static IReadOnlyList<string> IgnoredAmong(IReadOnlyList<FlowFoldEntry> folds)
+        => [
+            .. folds
+                .Where(entry => entry.Settled)
                 .SelectMany(entry => entry.Paths)
                 .Where(path => path.Uncommitted && path.Ignored == true)
                 .Select(path => path.Path)
                 .Distinct(StringComparer.Ordinal),
         ];
-    }
 
     /// <summary>
     /// Appends a commit's staged set - the paths it stages with what the main tree holds at each, the folds they settle
@@ -453,21 +479,16 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        var written = store.UpdateFolds(layout, ledger => ledger with
-        {
-            Commits =
-            [
-                .. ledger.Commits,
-                new FlowCommitEntry(FlowCommitEntry.IdOf(ledger.Commits.Count + 1), instance, attempt, FlowCommitEntry.Staged, head, paths, folds, clock.GetUtcNow()),
-            ],
-        });
+        var written = store.UpdateFolds(layout, ledger => new FlowFoldChange(
+            Commits: [new FlowCommitEntry(FlowCommitEntry.IdOf(ledger.Commits.Count + 1), instance, attempt, FlowCommitEntry.Staged, head, paths, folds, clock.GetUtcNow())]));
 
         return written.Commits[^1].Id;
     }
 
     /// <summary>
     /// Records that the commit <paramref name="sha"/> took the staged set <paramref name="id"/>: the entry is committed,
-    /// and each of its paths is marked taken by it in every fold it names that owes it.
+    /// and each of its paths is marked taken by it in every fold it names that owes it - one change of the ledger, so a
+    /// crash never leaves a commit made with a fold it took still owed.
     /// </summary>
     /// <param name="layout">The run's orchestrator.</param>
     /// <param name="id">The staged set's id, as <see cref="Staging"/> gave it.</param>
@@ -481,14 +502,13 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         {
             var entry = StagedOf(ledger, id);
             var paths = entry.Paths.Select(path => path.Path).ToHashSet(StringComparer.Ordinal);
+            var taken = entry.Folds.Select(ledger.Of).OfType<FlowFoldEntry>().Where(fold => fold.Paths.Any(Takes)).ToList();
 
-            return ledger with
-            {
-                Folds = [.. ledger.Folds.Select(fold => entry.Folds.Contains(fold.Id, StringComparer.Ordinal)
-                    ? fold with { Paths = [.. fold.Paths.Select(path => path.Owed && paths.Contains(path.Path) ? path with { Committed = id } : path)] }
-                    : fold)],
-                Commits = [.. ledger.Commits.Select(commit => commit.Id == id ? commit with { State = FlowCommitEntry.Committed, SettledAt = clock.GetUtcNow(), Sha = sha } : commit)],
-            };
+            return new FlowFoldChange(
+                taken.Count == 0 ? null : [.. taken.Select(fold => fold with { Paths = [.. fold.Paths.Select(path => Takes(path) ? path with { Committed = id } : path)] })],
+                [entry with { State = FlowCommitEntry.Committed, SettledAt = clock.GetUtcNow(), Sha = sha }]);
+
+            bool Takes(FlowFoldPath path) => path.Owed && paths.Contains(path.Path);
         });
     }
 
@@ -505,15 +525,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(stray);
 
-        store.UpdateFolds(layout, ledger =>
-        {
-            _ = StagedOf(ledger, id);
-
-            return ledger with
-            {
-                Commits = [.. ledger.Commits.Select(commit => commit.Id == id ? commit with { Strayed = stray } : commit)],
-            };
-        });
+        store.UpdateFolds(layout, ledger => new FlowFoldChange(Commits: [StagedOf(ledger, id) with { Strayed = stray }]));
     }
 
     /// <summary>Records that the staged set <paramref name="id"/> was unstaged, no commit having taken it: what it would have taken is owed still.</summary>
@@ -523,15 +535,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        store.UpdateFolds(layout, ledger =>
-        {
-            _ = StagedOf(ledger, id);
-
-            return ledger with
-            {
-                Commits = [.. ledger.Commits.Select(commit => commit.Id == id ? commit with { State = FlowCommitEntry.Unstaged, SettledAt = clock.GetUtcNow() } : commit)],
-            };
-        });
+        store.UpdateFolds(layout, ledger => new FlowFoldChange(Commits: [StagedOf(ledger, id) with { State = FlowCommitEntry.Unstaged, SettledAt = clock.GetUtcNow() }]));
     }
 
     /// <summary>
@@ -548,25 +552,24 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         ArgumentNullException.ThrowIfNull(asked);
         ArgumentNullException.ThrowIfNull(ignored);
 
-        var file = store.ReadFolds(layout);
+        var paths = asked.ToHashSet(StringComparer.Ordinal);
 
-        if (file is null || !file.Folds.SelectMany(fold => fold.Paths).Any(path => path.Uncommitted && asked.Contains(path.Path) && (path.Ignored == true) != ignored.Contains(path.Path)))
-        {
-            return;
-        }
+        // Only the folds git's answer changes are found and written; most commits are asked of paths it answers as before, and write nothing.
+        store.UpdateFolds(layout, ledger => Changing(
+        [
+            .. ledger.FoldsMarkedOtherwise(paths.Where(ignored.Contains), paths.Where(path => !ignored.Contains(path)))
+                .Select(fold => fold with { Paths = [.. fold.Paths.Select(path => Changes(path) ? path with { Ignored = ignored.Contains(path.Path) ? true : null } : path)] }),
+        ]));
 
-        store.UpdateFolds(layout, ledger => ledger with
-        {
-            Folds = [.. ledger.Folds.Select(fold => fold with
-            {
-                Paths = [.. fold.Paths.Select(path => path.Uncommitted && asked.Contains(path.Path) ? path with { Ignored = ignored.Contains(path.Path) ? true : null } : path)],
-            })],
-        });
+        bool Changes(FlowFoldPath path) => path.Uncommitted && paths.Contains(path.Path) && (path.Ignored == true) != ignored.Contains(path.Path);
     }
+
+    /// <summary>The change that writes <paramref name="folds"/> over the entries of their ids; none where there is none to write.</summary>
+    private static FlowFoldChange? Changing(IReadOnlyList<FlowFoldEntry> folds) => folds.Count == 0 ? null : new(folds);
 
     /// <summary>The staged set <paramref name="id"/>, which a commit settles once.</summary>
     private static FlowCommitEntry StagedOf(FlowFoldLedgerFile ledger, string id)
-        => ledger.Commits.FirstOrDefault(commit => commit.Id == id) is { State: FlowCommitEntry.Staged } staged
+        => ledger.CommitOf(id) is { State: FlowCommitEntry.Staged } staged
             ? staged
             : throw new HarnessException(HarnessExit.InternalError, $"the run's ledger of its folds holds no staged commit '{id}' to settle");
 
@@ -626,7 +629,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     }
 
     /// <summary>Every path <paramref name="status"/> names - both of a rename's - each once: each change status says the tree holds, staged or not.</summary>
-    /// <param name="status">The main tree's status, as <see cref="IGitClient.ReadStatusAsync"/> reads it.</param>
+    /// <param name="status">The main tree's status, as <see cref="IGitClient.ReadStatusAsync(string, CancellationToken)"/> reads it.</param>
     public static IReadOnlySet<string> DifferingOf(IEnumerable<GitStatusEntry> status)
     {
         ArgumentNullException.ThrowIfNull(status);
@@ -686,9 +689,5 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         => path with { Left = digest, Changed = !string.Equals(digest, path.Before, StringComparison.Ordinal) };
 
     /// <summary>Writes <paramref name="entry"/> over the one of its id, inside the run's own section.</summary>
-    private void Replace(OrchestratorLayout layout, FlowFoldEntry entry) => store.UpdateFolds(layout, ledger => Replaced(ledger, entry));
-
-    /// <summary><paramref name="ledger"/> with <paramref name="entry"/> in place of the one of its id.</summary>
-    private static FlowFoldLedgerFile Replaced(FlowFoldLedgerFile ledger, FlowFoldEntry entry)
-        => ledger with { Folds = [.. ledger.Folds.Select(fold => string.Equals(fold.Id, entry.Id, StringComparison.Ordinal) ? entry : fold)] };
+    private void Replace(OrchestratorLayout layout, FlowFoldEntry entry) => store.UpdateFolds(layout, _ => new FlowFoldChange(Folds: [entry]));
 }

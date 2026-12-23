@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -49,7 +50,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
     private const string Output = "--output";
     private const string Reporter = "--reporter";
     private const string Json = "json";
-    private const string Parts = " › ";
+    private const string Parts = ReportedTest.Parts;
 
     /// <summary>The first Playwright that reads the tests it runs from a file.</summary>
     private static readonly Version ReadsAFile = new(1, 56);
@@ -62,6 +63,8 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
     private static readonly RunnerOptions Options = new()
     {
+        // Handed no name in place of its command's own targets: a shard's tests are chosen inside an option's value or a file.
+        Place = TargetPlace.Unsaid,
         Valued = RunnerOptions.Set(
             "--add-reporter --browser --config -c --debug --global-timeout --grep -g --grep-invert -G --last-failed-file --max-failures "
             + "--only-changed --output --repeat-each --reporter --retries --run-agents --shard --shuffle --test-list --test-list-invert "
@@ -90,14 +93,12 @@ public sealed class PlaywrightShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Playwright];
 
     /// <inheritdoc/>
-    public bool RunsPrograms => false;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Playwright reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
-
-    /// <inheritdoc/>
     /// <remarks>Each unit of its file, one for each project that runs the file (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A unit that names no file (<see cref="SourceFiles.MayHold"/>): a test whose file no unit is, no unit holds.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)
@@ -106,10 +107,6 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
         return StartOf(tests, tests.Command) is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Playwright's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
-    public bool Reads(string program) => RunnerStart.ReadsNode(program, "playwright");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -145,7 +142,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
             foreach (var one in projects)
             {
-                tests.Files.WriteAllTextAtomic(list, one.Lines() + "\n");
+                tests.Files.WriteAllTextAtomic(list, one.Lines() + "\n", cancellationToken);
                 needed.UnionWith((await FilesAsync([$"{TestList}={list}"]).ConfigureAwait(false)).Select(file => file.Project).Where(project => project != one.Project));
             }
         }
@@ -165,10 +162,10 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
             tests.Files.DeleteFile(list);
 
-            var asked = Reporting(start, tests.Command, words.With([.. added, "--list", $"{Reporter}={Json}"], TargetsOf(words), Reporter, "--add-reporter"), list);
+            var asked = Reporting(start, tests.Command, words.With([.. added, "--list", $"{Reporter}={Json}"], null, Reporter, "--add-reporter"), list);
             var answer = await tests.Ask(asked, cancellationToken).ConfigureAwait(false);
 
-            if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
+            if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
             {
                 throw Unlisted($"could not list its tests as JSON: {answer.Said}");
             }
@@ -214,7 +211,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
         var report = Path.Combine(run.Results, ReportName);
 
         // Each test is read against every line, so one that several files share is given once.
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.SelectMany(unit => unit.Given!.Split('\n')).Distinct(StringComparer.Ordinal).Select(line => line + "\n")));
+        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.SelectMany(unit => unit.Given!.Split('\n')).Distinct(StringComparer.Ordinal).Select(line => line + "\n")), CancellationToken.None);
 
         return
         [
@@ -225,7 +222,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
                     run.Command,
                     words.With(
                         [$"{TestList}={run.Given}", .. output, $"{Reporter}={string.Join(',', (reporters.Count == 0 ? ["list"] : reporters).Append(Json).Distinct(StringComparer.Ordinal))}"],
-                        TargetsOf(words),
+                        null,
                         Reporter),
                     report),
                 Report = report,
@@ -257,9 +254,6 @@ public sealed class PlaywrightShards : ITestShardStrategy
     private static RunnerStart? Started(RunnerStart? start)
         => start is { Own: [Test, ..] } ? start with { Before = [.. start.Before, Test], Own = [.. start.Own.Skip(1)] } : null;
 
-    /// <summary>What the command is told to test, after a <c>--</c> where its options are ended by one.</summary>
-    private static IReadOnlyList<string> TargetsOf(RunnerWords words) => words.Ended ? [RunnerOptions.Ends, .. words.Targets] : words.Targets;
-
     /// <summary>
     /// <paramref name="command"/> with the arguments given, its JSON report written to <paramref name="report"/>: both
     /// variables that name it, for the first is the later, and is the one read where there are both.
@@ -267,7 +261,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
     private static TestCommand Reporting(RunnerStart start, TestCommand command, IReadOnlyList<string> own, string report)
         => start.Giving(command, own) with
         {
-            Environment = new Dictionary<string, string>(command.Environment)
+            Environment = new EnvironmentVariables(command.Environment)
             {
                 ["PLAYWRIGHT_JSON_OUTPUT_FILE"] = report,
                 ["PLAYWRIGHT_JSON_OUTPUT_NAME"] = report,

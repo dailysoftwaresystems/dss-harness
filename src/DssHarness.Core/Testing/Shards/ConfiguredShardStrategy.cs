@@ -2,6 +2,7 @@ using System.Globalization;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -44,16 +45,6 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     public string Runner => "the invocation's shard form";
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Its units are what the repository's own list says, run by its own command: nothing says what they start, so a program
-    /// the changes reach may be run by any of them, and the leg runs whole for it - more, never fewer.
-    /// </remarks>
-    public bool RunsPrograms => true;
-
-    /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("nothing says how the invocation's own runner reads a name given after its filter option");
-
-    /// <inheritdoc/>
     public string? Untold => "its runner is known only by the invocation's own shard form, which says nothing of what that runner ends with or reports beside its tests";
 
     /// <inheritdoc/>
@@ -63,10 +54,6 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
 
         return tests.Invocation.Shard is not null;
     }
-
-    /// <inheritdoc/>
-    /// <remarks>None: the invocation's own shard form says its runs, whatever program it starts.</remarks>
-    public bool Reads(string program) => false;
 
     /// <summary>
     /// What is wrong with the form <paramref name="invocation"/> declares, as the configuration's reader says it: a form
@@ -140,7 +127,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         }
 
         var sources = new SourceFiles(tests.Files, tests.Start);
-        var listed = answer.Output.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => !string.IsNullOrWhiteSpace(line)).Select(ReadLine).ToList();
+        var listed = Processes.LineSplitter.LinesOf(answer.Output).Where(line => !string.IsNullOrWhiteSpace(line)).Select(ReadLine).ToList();
         var unitOf = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var (unit, test, _) in listed)
@@ -155,14 +142,12 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
 
         // A unit's files are each that a line of it names, once; its one Source is left to the runners whose unit is a file,
         // so a form's units are held to their tests as before, and its files say only which unit holds a test (Holding). A
-        // line that names no file leaves its test's file unknown, which may be any unit's: then no unit is given one.
-        var placed = listed.TrueForAll(test => test.Source is not null);
-
+        // line that names no file leaves its test's file unknown, which may be any: its unit is given none, and is untold.
         return new TestListing([.. listed
             .GroupBy(test => test.Unit, StringComparer.Ordinal)
             .Select(unit => new TestUnit(unit.Key, [.. unit.Select(test => new ListedTest(test.Test, test.Test))])
             {
-                Sources = placed ? [.. unit.Select(test => test.Source!).Distinct(StringComparer.Ordinal)] : [],
+                Sources = unit.All(test => test.Source is not null) ? [.. unit.Select(test => test.Source!).Distinct(StringComparer.Ordinal)] : [],
             })])
         {
             MayBeGone = $"what its {Key} form's list prints for a test must be the name its report gives it",
@@ -201,7 +186,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         var run = next();
 
         // A file holds them all, however many they are.
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")));
+        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
 
         return [Formed(form, run, form.Run ?? [], _ => true)];
     }
@@ -220,16 +205,20 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return [test.Full];
+        return [test.Joined];
     }
 
     /// <inheritdoc/>
     /// <remarks>
     /// By the file a test is in, which the graph and the form's list both know: the units any of whose lines name the test's
-    /// file. A form whose list leaves any test's file unnamed holds no test - that test may be of any file, and its unit
-    /// hold a test of a file only others' lines name - a doubt the selection runs the whole leg for, never a wrong pass.
+    /// file. A unit a line of which names no file is told to hold none - that line's test may be of any file - and is
+    /// said with why, chosen for no change (<see cref="MayHold"/>); the others are told by theirs.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
+    /// <remarks>A unit whose lines do not each name a file (<see cref="SourceFiles.MayHold"/>): a test whose file no line names is in none but those.</remarks>
+    public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => SourceFiles.MayHold(listing);
 
     /// <summary>
     /// <paramref name="run"/> as <paramref name="form"/> has it run: its report's arguments, then <paramref name="chosen"/>,
@@ -244,7 +233,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
             [ShardsName] = run.Shards.ToString(CultureInfo.InvariantCulture),
             [LegPathNames.ResultsDirectory] = run.Results,
         };
-        var environment = new Dictionary<string, string>(run.Command.Environment, StringComparer.OrdinalIgnoreCase);
+        var environment = new EnvironmentVariables(run.Command.Environment);
 
         foreach (var (name, value) in (form.Env ?? []).Where(variable => set(variable.Value)))
         {

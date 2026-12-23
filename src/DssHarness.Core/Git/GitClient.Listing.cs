@@ -1,4 +1,5 @@
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -140,7 +141,7 @@ public sealed partial class GitClient
         const string What = "hash the working tree's files";
         var ids = new List<string?>(paths.Count);
 
-        bool There(string path) => _fileSystem.FileExists(Path.Combine(directory, path));
+        bool There(string path) => _fileSystem.IsFileOrRaise(Path.Combine(directory, path));
 
         foreach (var batch in paths.Chunk(HashBatch))
         {
@@ -149,7 +150,7 @@ public sealed partial class GitClient
                 ids.AddRange(await HashAsync(directory, batch, how, What, cancellationToken).ConfigureAwait(false));
                 continue;
             }
-            catch (HarnessException) when (!batch.All(There))
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught) && !batch.All(There))
             {
                 // git stops at the first file it cannot open, and says nothing of the rest.
             }
@@ -168,7 +169,7 @@ public sealed partial class GitClient
                     found[there[at]] = blobs[at];
                 }
             }
-            catch (HarnessException) when (!there.All(There))
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught) && !there.All(There))
             {
                 foreach (var path in there)
                 {
@@ -176,7 +177,7 @@ public sealed partial class GitClient
                     {
                         found[path] = (await HashAsync(directory, [path], how, What, cancellationToken).ConfigureAwait(false))[0];
                     }
-                    catch (HarnessException) when (!There(path))
+                    catch (HarnessException unhashed) when (KnownCauses.Answerable(unhashed) && !There(path))
                     {
                         found[path] = null;
                     }

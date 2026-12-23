@@ -27,8 +27,12 @@ internal sealed class ScriptedVisualStudio : IProcessRunner, IDisposable
     /// <summary>The C++ tools version vcvarsall.bat sets up.</summary>
     public const string ToolsVersion = "14.50.35717";
 
-    /// <summary>The PATH cmd.exe starts with where the request sets none.</summary>
-    public const string ShellPath = @"C:\Windows\system32";
+    /// <summary>
+    /// The PATH cmd.exe starts with where the request sets none: a whole path on the system the suite runs on, as cmd.exe's
+    /// is on Windows, so a walk of it looks in it there - never one read from where a command starts, which a walk that
+    /// does not know that passes by (ProcessRunner.WholeDirectories) - and holds none of the programs a row asks for.
+    /// </summary>
+    public static string ShellPath { get; } = OperatingSystem.IsWindows() ? @"C:\Windows\system32" : "/absent/windows/system32";
 
     private readonly TempDirectory _instance = new();
     private readonly List<ProcessRequest> _captures = [];
@@ -224,7 +228,9 @@ internal sealed class ScriptedVisualStudio : IProcessRunner, IDisposable
         return new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
     }
 
-    public string? FindExecutable(string command) => command;
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
     public void Dispose() => _instance.Dispose();
 

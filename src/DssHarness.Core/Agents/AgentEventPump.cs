@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents;
 
@@ -20,7 +21,9 @@ namespace DssHarness.Core.Agents;
 /// record is lost is not one to go on with; what a callback on that stop raises is held in <see cref="StopFailure"/>.
 /// A listener that throws gets no more events, and its exception is held in
 /// <see cref="ListenerFailure"/> for after the run - the rule a line handler of a phase already has: what the child said
-/// is not lost to what a listener did. A listener still holding an event when the hard stop comes is let go: it gets no
+/// is not lost to what a listener did. A listener that refuses an event (<see cref="HarnessException"/>) - the run's own
+/// count refusing a turn it cannot count - stops the run besides, as the record lost does (<see cref="ListenerRefused"/>):
+/// a run that went on would spend turns nothing counts. A listener still holding an event when the hard stop comes is let go: it gets no
 /// more events, and the record goes on without waiting for it.
 /// </para>
 /// <para>
@@ -53,7 +56,8 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
 
     private readonly Task _draining;
 
-    private Task? _recordLost;
+    /// <summary>The run's stop the pump raised itself - the record lost, or a listener's refusal - until it has run its course.</summary>
+    private Task? _stopRaised;
 
     private volatile Func<Exception?, AgentEvent>? _last;
 
@@ -86,8 +90,16 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
     public Exception? ListenerFailure { get; private set; }
 
     /// <summary>
-    /// What a callback on the run's stop raised, where the pump raised that stop for the record lost: held until the run has
-    /// ended, as a listener's failure is. A stop the caller raised says its callbacks' failures to the caller.
+    /// Whether a listener refused an event (<see cref="HarnessException"/>, held in <see cref="ListenerFailure"/>), so the
+    /// pump stopped the run at once, as it does for the record lost: the run's stop is its own doing, and the refusal is what
+    /// the run raises.
+    /// </summary>
+    public bool ListenerRefused { get; private set; }
+
+    /// <summary>
+    /// What a callback on the run's stop raised, where the pump raised that stop - for the record lost, or a listener's
+    /// refusal: held until the run has ended, as a listener's failure is. A stop the caller raised says its callbacks' failures
+    /// to the caller.
     /// </summary>
     public Exception? StopFailure { get; private set; }
 
@@ -122,8 +134,9 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
     }
 
     /// <summary>
-    /// Posts the runner's own beginning of a run, waiting for room however the run stopped: the beginning of an attempt is
-    /// what tells it from the one before, and a stop is no reason to leave it out.
+    /// Posts an event of the runner's own, waiting for room however the run stopped: the beginning of an attempt is what
+    /// tells it from the one before, and what a key spent that could not be recorded is said of a run a stop ended as of any
+    /// other - a stop is no reason to leave either out, nor to raise in the place of what ended the run.
     /// </summary>
     /// <param name="event">The event.</param>
     internal ValueTask PostOwnAsync(AgentEvent @event) => PostAsync(@event, CancellationToken.None);
@@ -150,7 +163,7 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
         _incoming.Writer.TryComplete();
         await _draining.ConfigureAwait(false);
 
-        if (Interlocked.Exchange(ref _recordLost, null) is { } stopped)
+        if (Interlocked.Exchange(ref _stopRaised, null) is { } stopped)
         {
             try
             {
@@ -237,7 +250,7 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
             // and the run is stopped - its stop raised off this loop, so that nothing the stop sets going waits on the
             // loop that raised it.
             RecordFailure = ex;
-            _recordLost = _stopping.CancelAsync();
+            _stopRaised ??= _stopping.CancelAsync();
         }
     }
 
@@ -275,7 +288,7 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
             await taking.WaitAsync(_hardStop).ConfigureAwait(false);
             return true;
         }
-        catch (OperationCanceledException) when (taking is { IsCompleted: false })
+        catch (OperationCanceledException) when (_hardStop.IsCancellationRequested && taking is { IsCompleted: false })
         {
             // The hard stop came while it held the event: it is let go, and whatever it raises later is seen to so that
             // it is never raised unobserved.
@@ -288,8 +301,17 @@ public sealed class AgentEventPump : IAgentEventSink, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // It gets no more events, and its failure is the run's once the run has ended; the record is whole.
+            // It gets no more events, and its failure is the run's once the run has ended; the record is whole. A refusal -
+            // the run's own count that cannot count a turn - stops the run at once besides, as the record lost does, off this
+            // loop: a run that went on would spend turns nothing counts.
             ListenerFailure ??= ex;
+
+            if (KnownCauses.Answerable(ex) && !ListenerRefused)
+            {
+                ListenerRefused = true;
+                _stopRaised ??= _stopping.CancelAsync();
+            }
+
             return false;
         }
     }

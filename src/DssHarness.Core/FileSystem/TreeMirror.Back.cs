@@ -1,7 +1,8 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -14,7 +15,7 @@ namespace DssHarness.Core.FileSystem;
 internal sealed partial class TreeMirror
 {
     /// <summary>The journal of a sync back under way, in the mirror's place: its plan, written whole before its first write.</summary>
-    private const string Journal = "sync-back";
+    internal const string Journal = "sync-back";
 
     /// <summary>The pathspecs a command over the mirror is given to leave out what the mirror leaves out, in the mirror's place.</summary>
     private const string PathspecFile = "pathspecs";
@@ -72,12 +73,12 @@ internal sealed partial class TreeMirror
         {
             foreach (var (name, why) in at.Known.LeftOut)
             {
-                yield return (Joined(at.Prefix, at.Known.Untold.TryGetValue(name, out var bytes) ? bytes : Encoding.UTF8.GetBytes(name)), new LeftOutOf(System.IO.Path.Join(at.Said, name), why));
+                yield return (Joined(at.Prefix, at.Known.Untold.TryGetValue(name, out var bytes) ? bytes : Encoding.UTF8.GetBytes(name)), new LeftOutOf(BackRoots.Below(at.Said, name), why));
             }
 
             foreach (var (name, below) in at.Known.Below.Where(pair => !Names.Equals(pair.Key, GitFile.Name)))
             {
-                pending.Push((Joined(at.Prefix, Encoding.UTF8.GetBytes(name)), System.IO.Path.Join(at.Said, name), below));
+                pending.Push((Joined(at.Prefix, Encoding.UTF8.GetBytes(name)), BackRoots.Below(at.Said, name), below));
             }
         }
     }
@@ -176,7 +177,7 @@ internal sealed partial class TreeMirror
     /// </summary>
     private bool GitListed(string relative, HeldName entry)
     {
-        var inGit = relative.Replace(System.IO.Path.DirectorySeparatorChar, '/');
+        var inGit = PathContainment.Forward(relative);
 
         return entry.Told
             && !Passed(inGit, entry.Name, _gitMirrored)
@@ -231,7 +232,7 @@ internal sealed partial class TreeMirror
             var (prefix, toldOnTheWay, listed, again) = levels.Peek();
 
             // Parted by '/' on every system, as every step of the way back reads a path (InNestedGit, Carried, Depth).
-            var said = step.Relative.Length == 0 ? step.Entry.Said : step.Relative.Replace(System.IO.Path.DirectorySeparatorChar, '/') + "/" + step.Entry.Said;
+            var said = step.Relative.Length == 0 ? step.Entry.Said : PathContainment.Forward(step.Relative) + "/" + step.Entry.Said;
             var bytes = Joined(prefix, step.Entry.Bytes ?? Encoding.UTF8.GetBytes(step.Entry.Name));
             var told = toldOnTheWay && step.Entry.Told;
             var key = Keyed(said, told);
@@ -371,12 +372,12 @@ internal sealed partial class TreeMirror
             List<BackStep> steps = [.. Planned(treeChanges, _known, treeLinks, made), .. PlannedGit(gitChanges, _knownGit, links, gitMade)];
 
             // A file the tool made that git rewrote or removed is the tool's, never carried, and said.
-            var said = Roots.GitSaid;
+            var roots = Roots;
             List<LeftOutOf> left =
             [
                 .. made.Select(path => new LeftOutOf(path, MadeNotCarried)),
-                .. gitMade.Select(path => new LeftOutOf(System.IO.Path.Join(said, path), MadeNotCarried)),
-                .. links.OrderBy(one => one.Path, StringComparer.Ordinal).Select(one => one with { Path = System.IO.Path.Join(said, one.Path) }),
+                .. gitMade.Select(path => new LeftOutOf(roots.SaidInGit(path), MadeNotCarried)),
+                .. links.OrderBy(one => one.Path, StringComparer.Ordinal).Select(one => one with { Path = roots.SaidInGit(one.Path) }),
                 .. treeLinks.OrderBy(one => one.Path, StringComparer.Ordinal),
             ];
 
@@ -725,7 +726,7 @@ internal sealed partial class TreeMirror
     {
         using var read = directory.OpenRead(name);
 
-        return SHA256.HashData(read);
+        return FileContentHash.BytesOfStream(read);
     }
 
     /// <summary>
@@ -925,7 +926,7 @@ internal sealed partial class TreeMirror
                 : line.StartsWith(Symbolic, StringComparison.Ordinal) ? line[Symbolic.Length..].Trim()
                 : path;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is DecoderFallbackException)
         {
             return null;
         }
@@ -1016,7 +1017,7 @@ internal sealed partial class TreeMirror
                     }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return NotApplied(step, $"it could not be written: {ex.Message.TrimEnd('.')}");
         }
@@ -1038,8 +1039,18 @@ internal sealed partial class TreeMirror
     /// itself, weighed the same, and removed with its lock. What is written once is linked where nothing is there under its
     /// name - what is there holds the same by git's naming - and a directory made. A lock a crash left is told the tool's by
     /// the inode it is a link of, and the step finished; done already where the git directory holds what the step makes, so
-    /// a journal applied again repeats nothing. Each path said from the tree (<see cref="BackRoots.GitSaid"/>).
+    /// a journal applied again repeats nothing. Each path said from the tree (<see cref="BackRoots.SaidInGit"/>).
     /// </summary>
+    /// <remarks>
+    /// A rule of its own, never <see cref="Git.GitLockFile"/> - the one way the tool writes a file of a git directory whose
+    /// bytes it made itself: this carries back what git wrote in the mirror. What it puts is the very inode git wrote there,
+    /// linked from the mirror as the lock, never a staging the tool writes, so the journal's record of that inode proves a
+    /// lock a crash left the tool's, with no record of the write's own written into the git directory; under the lock it
+    /// weighs the file against the baseline, carrying nothing a git of the work's changed since, which a write of the
+    /// tool's own bytes never asks; and a step it cannot carry is said and the rest carried, never a refusal of the
+    /// command. The protocol both keep is git's own - a lock made where nothing is there alone, renamed over the file, or the
+    /// file removed under it and the lock let go - and neither writes past a lock another git holds.
+    /// </remarks>
     /// <param name="native">The handle operations every directory is held by.</param>
     /// <param name="anchor">What <paramref name="intoRoot"/> is held from where it is below it (<see cref="TreeMirror.Anchored"/>): the launch's tree.</param>
     /// <param name="intoRoot">The root the step's path is below on the real side: the pin's common directory, or the tree.</param>
@@ -1093,7 +1104,7 @@ internal sealed partial class TreeMirror
                     }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return notApplied($"it could not be written: {ex.Message.TrimEnd('.')}");
         }
@@ -1138,8 +1149,9 @@ internal sealed partial class TreeMirror
     /// <summary>
     /// A file of the git directory's that git locks to write, put in <paramref name="into"/> through its lock: the mirror's
     /// inode hard-linked as <c>&lt;name&gt;.lock</c>, which fails where anything is there - a lock a git holds - then the file
-    /// weighed against the baseline, and the lock renamed over it; the lock taken away where the file changed since, or
-    /// the rename failed.
+    /// weighed against the baseline, and the lock renamed over it. Whose the lock is is told once: the tool's where this
+    /// step linked it, or where one is there that is the mirror's inode, a crash's; from there it is let go where the file
+    /// changed since or the rename failed (<see cref="LetGo"/>), and said where it could not be.
     /// </summary>
     /// <returns>Why it was not carried; null where it was, or was already.</returns>
     private static string? Locked(HeldDirectory from, HeldDirectory into, HeldName entry, BackStep step)
@@ -1164,45 +1176,54 @@ internal sealed partial class TreeMirror
             {
                 from.Link(entry, into, locked);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return into.KindOf(locked) != PathKind.None ? LockHeld(locked) : $"it could not be locked: {ex.Message.TrimEnd('.')}";
             }
         }
 
+        // The lock is the tool's from here: whatever ends the step short of the rename lets it go, or says it was left.
         try
         {
             if (!AsAtBaseline(into, entry, into.KindOf(entry), step))
             {
-                return ChangedMeanwhile + Unlocked(into, locked, step.MirrorIdentity);
+                return ReportText.ClauseAfter(ChangedMeanwhile, LetGo(into, locked));
             }
 
             into.Move(locked, into, entry);
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return $"it could not be written: {ex.Message.TrimEnd('.')}{Unlocked(into, locked, step.MirrorIdentity)}";
+            return ReportText.ClauseAfter($"it could not be written: {ex.Message.TrimEnd('.')}", LetGo(into, locked));
         }
     }
 
     /// <summary>
     /// A file of the git directory's that git removed, removed from <paramref name="into"/> through its lock: the file itself
     /// hard-linked as <c>&lt;name&gt;.lock</c>, which fails where anything is there, then weighed against the baseline, and
-    /// the file and its lock removed; the lock taken away where the file changed since.
+    /// the file and its lock removed. Whose the lock is is told once: the tool's where this step linked it - the very file
+    /// as it stands, changed since or not - or where one is there that a crash left, told by the inode it is a link of: the
+    /// file's very own, changed since or not, or the baseline's file, as where the step removed the file; from there
+    /// it is let go however the step ends (<see cref="LetGo"/>) - the file changed since, the weighing or the removal
+    /// failed, or the file removed - and said where it could not be.
     /// </summary>
-    /// <returns>Why it was not removed; null where it was, or was already.</returns>
+    /// <returns>Why it was not removed, or what its removal left; null where it was, or was already, and left nothing.</returns>
     private static string? Unlinked(HeldDirectory into, HeldName entry, BackStep step)
     {
         var locked = entry.Name + LockSuffix;
-        var ours = Same(WeighedAs(into, locked, step.ExpectedIdentity), step.ExpectedIdentity);
+
+        // A lock of the tool's a crash left, told by the inode it is a link of - no git makes its lock a link of the file it
+        // locks: the file's very own, where the file is there, whether it changed since or not; or the baseline's file, as
+        // where the step removed the file after linking it.
+        var ours = Same(into.IdentityOf(locked), into.IdentityOf(entry)) || Same(WeighedAs(into, locked, step.ExpectedIdentity), step.ExpectedIdentity);
 
         if (into.KindOf(entry) == PathKind.None)
         {
             // Gone already; a lock of the tool's a crash left after the removal taken away.
-            var kept = ours ? Unlocked(into, locked, step.ExpectedIdentity) : string.Empty;
+            var kept = ours ? LetGo(into, locked) : null;
 
-            return kept.Length == 0 ? null : $"it was removed{kept}";
+            return kept is null ? null : ReportText.ClauseAfter("it was removed", kept);
         }
 
         if (!ours)
@@ -1211,51 +1232,62 @@ internal sealed partial class TreeMirror
             {
                 into.Link(entry, into, locked);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return into.KindOf(locked) != PathKind.None ? LockHeld(locked) : $"it could not be locked: {ex.Message.TrimEnd('.')}";
             }
         }
 
-        if (!AsAtBaseline(into, entry, into.KindOf(entry), step))
+        // The lock is the tool's from here - a link of the file as it stands, never weighed against the baseline again:
+        // whatever ends the step lets it go, or says it was left.
+        try
         {
-            return ChangedMeanwhile + Unlocked(into, locked, step.ExpectedIdentity);
+            if (!AsAtBaseline(into, entry, into.KindOf(entry), step))
+            {
+                return ReportText.ClauseAfter(ChangedMeanwhile, LetGo(into, locked));
+            }
+
+            into.DeleteFile(entry);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return ReportText.ClauseAfter($"it could not be removed: {ex.Message.TrimEnd('.')}", LetGo(into, locked));
         }
 
-        into.DeleteFile(entry);
-        into.DeleteFile(locked);
-        return null;
+        var left = LetGo(into, locked);
+
+        return left is null ? null : ReportText.ClauseAfter("it was removed", left);
     }
 
     /// <summary>
-    /// Takes away the lock <paramref name="locked"/> of <paramref name="into"/> where it is the tool's - a link of the file
-    /// <paramref name="identity"/> tells, weighed as it tells (<see cref="WeighedAs(HeldDirectory, HeldName, byte[])"/>) - and
-    /// nothing else.
+    /// Takes away <paramref name="locked"/>, a lock of <paramref name="into"/> known to be the tool's - told once, by the step
+    /// that took it (<see cref="Locked"/>, <see cref="Unlinked"/>), never by weighing it again: the one letting go of a lock
+    /// the way back took, however its step ended.
     /// </summary>
-    /// <returns>Nothing where it was taken away or was another's; where it could not be, what to add to why the step was not carried.</returns>
-    private static string Unlocked(HeldDirectory into, string locked, byte[]? identity)
+    /// <returns>Null where it was taken away; where it could not be, the clause said after what is said of the step.</returns>
+    private static string? LetGo(HeldDirectory into, string locked)
     {
         try
         {
-            if (Same(WeighedAs(into, locked, identity), identity))
-            {
-                into.DeleteFile(locked);
-            }
-
-            return string.Empty;
+            into.DeleteFile(locked);
+            return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return $"; and its lock '{locked}', the tool's, could not be taken away ({ex.Message.TrimEnd('.')}): git there waits on it until it is removed";
+            return LockLeft(locked, ex);
         }
     }
+
+    /// <summary>What is said of a lock of the tool's that <paramref name="ex"/> kept from being taken away: a clause after the step's own words.</summary>
+    private static string LockLeft(string locked, Exception ex)
+        => $"its lock '{locked}', the tool's, could not be taken away ({ex.Message.TrimEnd('.')}): git there waits on it until it is removed";
 
     /// <summary>Why a step of the git directory's whose lock is held is not carried.</summary>
     private static string LockHeld(string locked)
         => $"'{locked}' is there: a git of the work's holds the lock, or the work put something in its place, and git's own protocol carries nothing over it";
 
     /// <summary>A step of the git directory's not applied, said by its path from the tree and why.</summary>
-    private static LeftOutOf GitNotApplied(BackRoots roots, BackStep step, string why) => new(System.IO.Path.Join(roots.GitSaid, step.Path), why);
+    private static LeftOutOf GitNotApplied(BackRoots roots, BackStep step, string why) => new(roots.SaidInGit(step.Path), why);
 
     /// <summary>The names of a path's bytes, parted by <c>/</c>, each told where its bytes are UTF-8 and kept as bytes where not.</summary>
     private static List<HeldName> Named(byte[] path)
@@ -1332,37 +1364,38 @@ internal sealed partial class TreeMirror
         var temporary = Temporary(entry, step);
 
         // What a crash between this step's link and its rename left under the step's own name: the step's, made again below.
-        if (into.KindOf(temporary) is PathKind.File or PathKind.Link)
-        {
-            into.DeleteFile(temporary);
-        }
+        Swept(into, temporary);
 
         try
         {
-            if (link)
+            try
             {
-                from.CopyLink(entry, into, temporary);
+                if (link)
+                {
+                    from.CopyLink(entry, into, temporary);
+                }
+                else
+                {
+                    from.Link(entry, into, temporary);
+                }
             }
-            else
+            catch (Exception ex) when (!link && KnownCauses.FileFailure(ex))
             {
-                from.Link(entry, into, temporary);
+                // The system refused the link: the bytes, written as the step's own temporary itself - never through a
+                // whole write's file of its own, which a crash would leave under a name the finish never looks for - and
+                // renamed over the entry below.
+                from.CopyAs(entry, into, temporary);
             }
-        }
-        catch (Exception ex) when (!link && ex is IOException or UnauthorizedAccessException)
-        {
-            // The system refused the link: the bytes, written beside and renamed over it below.
-            from.CopyInto(entry, into, temporary);
-        }
 
-        try
-        {
             into.Move(temporary, into, entry);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            // The rename refused: what the step made under its own name goes. A fault of another kind leaves it, as a crash
-            // does, for the finish to find by that name.
-            Gone(into, temporary);
+            // Whatever ended the step before its rename - a refused rename, a copy that failed, a defect - what it made under
+            // its own name goes, by the one rule every whole write keeps (TemporaryBeside.TakeBack), and where it cannot, it
+            // is said beside why the step ended, never in its place, nor dropped. A crash runs none of this: what it leaves
+            // is found by that name at the finish (TemporariesSwept).
+            TemporaryBeside.TakeBack(ex, temporary, entry.Said, () => Swept(into, temporary));
             throw;
         }
 
@@ -1371,49 +1404,85 @@ internal sealed partial class TreeMirror
 
     /// <summary>
     /// The name a step that puts a file or a link in the tree (<see cref="Placed"/>) makes it under first, beside the entry,
-    /// before renaming it over the entry: the entry's name and a token of the step's own - what it does, its path's bytes
-    /// and the identity of git's entry in the mirror - the same each time the step is applied, so the finish of a sync back
-    /// a crash stopped between a step's link and its rename finds what it left by its name (<see cref="FinishPending"/>).
+    /// before renaming it over the entry: the one temporary name every whole write gives (<see cref="TemporaryBeside.For(string, ReadOnlySpan{byte})"/>),
+    /// beside the entry's name - <c>untold</c> for one that is no UTF-8 - and of the step's own seed - what it does, its
+    /// path's bytes and the identity of git's entry in the mirror - the same each time the step is applied, so the finish
+    /// of a sync back a crash stopped between a step's link and its rename finds what it left by its name
+    /// (<see cref="FinishPending"/>).
     /// </summary>
     private static string Temporary(HeldName entry, BackStep step)
-    {
-        var token = SHA256.HashData([.. Encoding.UTF8.GetBytes(step.Act.ToString()), 0, .. step.Bytes, 0, .. step.MirrorIdentity ?? []]);
+        => TemporaryBeside.For(entry.Told ? entry.Name : "untold", [.. Encoding.UTF8.GetBytes(step.Act.ToString()), 0, .. step.Bytes, 0, .. step.MirrorIdentity ?? []]);
 
-        return $"{(entry.Told ? entry.Name : "untold")}.dssharness-{Convert.ToHexString(token, 0, 8).ToLowerInvariant()}";
+    /// <summary>
+    /// Removes what stands in <paramref name="into"/> under <paramref name="temporary"/>, a step's own name
+    /// (<see cref="Temporary"/>), where it is a file or a link - never a directory, which no step makes there - nothing where
+    /// nothing is there: raises a file failure where it cannot be looked at or removed.
+    /// </summary>
+    private static void Swept(HeldDirectory into, string temporary)
+    {
+        if (into.KindOf(temporary) is PathKind.File or PathKind.Link)
+        {
+            into.DeleteFile(temporary);
+        }
     }
 
     /// <summary>
     /// Removes what a crash between the link and the rename of a step of <paramref name="steps"/> that puts a file or a link
-    /// in the tree left under the step's own name (<see cref="Temporary"/>) - a file or a link alone, never a directory - where
-    /// the step, applied again, did not rename it: it found its entry done already, changed since or gone from the mirror.
+    /// in the tree left under the step's own name (<see cref="Swept"/>) where the step, applied again, did not rename it: it
+    /// found its entry done already, changed since or gone from the mirror. Where the directory the step made it in is no
+    /// longer on the way - gone, a file or a link - nothing of the step's is left there; one that cannot be removed, or
+    /// looked for, the directory not entered, is said in the one sentence of a temporary left
+    /// (<see cref="TemporaryBeside.Unremoved"/>), its path from the tree. Never dropped silently.
     /// </summary>
-    private static void TemporariesSwept(IHeldNative native, BackRoots roots, IReadOnlyList<BackStep> steps)
+    /// <returns>Each that cannot be removed, said; empty where none is left.</returns>
+    private static List<LeftOutOf> TemporariesSwept(IHeldNative native, BackRoots roots, IReadOnlyList<BackStep> steps)
     {
+        var left = new List<LeftOutOf>();
+
         foreach (var step in steps.Where(step => step.Act is BackAct.Put or BackAct.Relink))
         {
             var names = Named(step.Bytes);
-            HeldDirectory? into = null;
+            var temporary = Temporary(names[^1], step);
+            HeldDirectory into;
 
             try
             {
                 into = Along(native, roots.Anchor ?? roots.Tree, roots.Tree, names);
-                var temporary = Temporary(names[^1], step);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or LinkOnTheWayException)
+            {
+                // The step's directory is gone, or no longer one: nothing of the step's is left where it made it.
+                continue;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                left.Add(Unswept(names, temporary, ex));
+                continue;
+            }
 
-                if (into.KindOf(temporary) is PathKind.File or PathKind.Link)
+            using (into)
+            {
+                try
                 {
-                    into.DeleteFile(temporary);
+                    Swept(into, temporary);
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    left.Add(Unswept(names, temporary, ex));
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // The step's directory is gone or no longer one: nothing of the step's is left in it.
-            }
-            finally
-            {
-                into?.Dispose();
-            }
         }
+
+        return left;
     }
+
+    /// <summary>
+    /// What is said of <paramref name="temporary"/>, a step's own name beside the last of <paramref name="names"/>, that
+    /// <paramref name="met"/> kept from being removed: its path from the tree, and the one sentence of a temporary left
+    /// (<see cref="TemporaryBeside.Unremoved"/>) by its name and the entry's.
+    /// </summary>
+    private static LeftOutOf Unswept(List<HeldName> names, string temporary, Exception met)
+        => new(string.Join('/', names.Take(names.Count - 1).Select(name => name.Said).Append(temporary)), TemporaryBeside.Unremoved(temporary, names[^1].Said, met));
 
     /// <summary>Whether the links named <paramref name="entry"/> of <paramref name="from"/> and <paramref name="into"/> say the same: as they lead, for a told name; byte for byte, for one that is no UTF-8.</summary>
     private static bool SameLink(HeldDirectory from, HeldDirectory into, HeldName entry)
@@ -1465,7 +1534,7 @@ internal sealed partial class TreeMirror
 
         var weighed = Weighed(identity, standing.Length, standing.Written)!;
 
-        if (!entry.Told || expected.Length != weighed.Length + SHA256.HashSizeInBytes || !expected.AsSpan(0, weighed.Length).SequenceEqual(weighed))
+        if (!entry.Told || expected.Length != weighed.Length + FileContentHash.ByteLength || !expected.AsSpan(0, weighed.Length).SequenceEqual(weighed))
         {
             return weighed;
         }
@@ -1474,7 +1543,7 @@ internal sealed partial class TreeMirror
         {
             return [.. weighed, .. Digest(directory, entry.Name)];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // What cannot be read is not what was copied: weighed so, it is left as it is, and said.
             return weighed;
@@ -1573,20 +1642,19 @@ internal sealed partial class TreeMirror
 
     /// <summary>The journal's lines, one a step: what it does, the bytes of its path in base 64, what the tree held, and the identities in hex.</summary>
     private static void Journaled(Stream stream, IReadOnlyList<BackStep> steps)
-    {
-        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true) { NewLine = "\n" };
-
-        foreach (var step in steps)
+        => TemporaryBeside.Written(new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true) { NewLine = "\n" }, writer =>
         {
-            writer.WriteLine(string.Join(
-                ' ',
-                step.Act.ToString(),
-                Convert.ToBase64String(step.Bytes),
-                step.Expected.ToString(),
-                step.ExpectedIdentity is { } expected ? Convert.ToHexString(expected) : "-",
-                step.MirrorIdentity is { } mirrored ? Convert.ToHexString(mirrored) : "-"));
-        }
-    }
+            foreach (var step in steps)
+            {
+                writer.WriteLine(string.Join(
+                    ' ',
+                    step.Act.ToString(),
+                    Convert.ToBase64String(step.Bytes),
+                    step.Expected.ToString(),
+                    step.ExpectedIdentity is { } expected ? Convert.ToHexString(expected) : "-",
+                    step.MirrorIdentity is { } mirrored ? Convert.ToHexString(mirrored) : "-"));
+            }
+        });
 
     /// <summary>The steps a journal holds (<see cref="Journaled"/>).</summary>
     /// <exception cref="FormatException">A line is none a journal holds.</exception>
@@ -1622,8 +1690,9 @@ internal sealed partial class TreeMirror
     /// Finishes the sync back a crash left part way in the mirror at <paramref name="place"/>, where its journal is there:
     /// each step applied again (<see cref="Applied"/>) to <paramref name="roots"/>, which repeats nothing done, from the mirror
     /// the crash left - kept until now - what a step left under its own name between its link and its rename removed
-    /// (<see cref="TemporariesSwept"/>), and the journal removed. Where the mirror's files are gone, each step that needed
-    /// one is said not applied; where the journal cannot be read, that is said. Never dropped silently.
+    /// (<see cref="TemporariesSwept"/>), one that cannot be said, and the journal removed. Where the mirror's files are gone,
+    /// each step that needed one is said not applied; where the journal cannot be read, that is said. Never dropped
+    /// silently.
     /// </summary>
     /// <returns>What was not applied; empty where nothing was pending.</returns>
     private static IReadOnlyList<LeftOutOf> FinishPending(IHeldNative native, BackRoots roots, string place)
@@ -1642,7 +1711,7 @@ internal sealed partial class TreeMirror
 
             own = above.Below(System.IO.Path.GetFileName(place), make: false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return [];
         }
@@ -1660,9 +1729,9 @@ internal sealed partial class TreeMirror
             {
                 var steps = Read(own);
                 left = AppliedAll(native, roots, steps);
-                TemporariesSwept(native, roots, steps);
+                left.AddRange(TemporariesSwept(native, roots, steps));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is FormatException)
             {
                 left = [new LeftOutOf(string.Empty, $"a sync back of the mirror stopped part way and its journal could not be read ({ex.Message.TrimEnd('.')}): what git wrote over the mirror may not all be in the tree")];
             }
@@ -1828,4 +1897,22 @@ internal readonly record struct BackRoots(string Tree, string Work, string? Comm
     public string GitSaid => Common is { } common && string.Equals(System.IO.Path.TrimEndingDirectorySeparator(common), System.IO.Path.Join(Tree, GitFile.Name), PathCase.Compared)
         ? GitFile.Name
         : Common ?? GitFile.Name;
+
+    /// <summary>How the way back says <paramref name="path"/> of the common directory (<see cref="GitSaid"/>), by <see cref="Below"/>.</summary>
+    /// <param name="path">A path from the common directory, as a step says it (<see cref="BackStep.Path"/>).</param>
+    public string SaidInGit(string path) => Below(GitSaid, path);
+
+    /// <summary>
+    /// How a mirror says <paramref name="name"/> below <paramref name="said"/>, the one owner of a mirror path's spelling,
+    /// what it leaves out, narrows or copies on the way there as on the way back (<see cref="TreeMirror"/>): from the tree -
+    /// a path of the tree, or of its <c>.git</c> - by its names parted by <c>/</c> on every system, as git names one; below
+    /// a directory said whole - a common directory apart from the tree, an object directory an alternates names - as the
+    /// system spells a whole path.
+    /// </summary>
+    /// <param name="said">The path above it as said: empty for the tree's root.</param>
+    /// <param name="name">The name, or a path of names parted by <c>/</c>.</param>
+    public static string Below(string said, string name)
+        => said.Length == 0 ? name
+            : System.IO.Path.IsPathFullyQualified(said) ? System.IO.Path.Join(said, name.Replace('/', System.IO.Path.DirectorySeparatorChar))
+            : $"{said}/{name}";
 }

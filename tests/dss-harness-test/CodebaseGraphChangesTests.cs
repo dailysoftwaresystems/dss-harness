@@ -3,6 +3,7 @@ using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -243,6 +244,46 @@ public sealed class CodebaseGraphChangesTests
         Assert.Equal([new CodeLineHunk(5, 1, 1, 5)], changes.Nodes.Single(node => node.Qualified == "Kept.One").Lines);
         Assert.Empty(changes.Uncompared);
         Assert.Equal(extracts, tree.Extracts());
+    }
+
+    /// <summary>
+    /// A tree held against its base with one file changed takes as many steps whatever the files it holds: which of them each
+    /// resolver binds is what the tree holds of them, never told by a look at every file. Red where it is told again.
+    /// </summary>
+    [Fact]
+    public async Task ATreeHeldAgainstItsBase_IsToldInAsManyStepsWhateverItHolds()
+    {
+        var measured = new List<long>();
+
+        foreach (var size in new[] { 10, 20, 30 })
+        {
+            using var tree = await CodebaseGraphTree.CreateAsync(new CodebaseGraphShape([], [], null, ExcludeGenerated: false, CodebaseGraphShape.DefaultMapTokens));
+            tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+
+            for (var at = 0; at < size; at++)
+            {
+                tree.Write($"src/m{at + 10}.py", "def one():\n    return 1\n");
+            }
+
+            await tree.CommitAsync();
+            await tree.SyncAsync();
+            var based = await tree.HeadAsync();
+            tree.Write("src/m10.py", "def one():\n    return 2\n");
+            await tree.SyncAsync();
+            var read = (await tree.CheckAsync(null, null)).Read;
+            var request = tree.Request();
+            CodebaseGraphChanges? changes = null;
+
+            // What the tree holds of its files is made once, however often it is asked.
+            _ = await tree.Service.ChangesAsync(request, read, based, _token);
+            measured.Add(await DssHarness.Core.Work.CountedAsync(async () => changes = await tree.Service.ChangesAsync(request, read, based, _token)));
+
+            Assert.Equal(["src/m10.py"], changes!.Files);
+        }
+
+        Assert.True(measured[0] > 0);
+        Assert.Equal(measured[0], measured[1]);
+        Assert.Equal(measured[0], measured[2]);
     }
 
     /// <summary>
@@ -745,7 +786,7 @@ public sealed class CodebaseGraphChangesTests
         tree.Write("src/New.cs", "public static class New\n{\n    public static int Use(Child child) => child.Size();\n}\n");
         File.Move(Path.Combine(tree.Tree, "src", "Mover.cs"), Path.Combine(tree.Tree, "src", "Moved.cs"));
         await tree.SyncAsync();
-        var (symbols, extracts) = (File.ReadAllBytes(tree.Run.GraphSymbolsFile), tree.Extracts());
+        var (symbols, extracts) = (File.ReadAllBytes(tree.LookupsFile), tree.Extracts());
         CodeFileSides[] sides =
         [
             .. paths.Select(path =>
@@ -762,19 +803,21 @@ public sealed class CodebaseGraphChangesTests
         var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
         var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
         var again = await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token);
-        List<GraphAffecting> changes = [.. compared.Files.SelectMany(file => file.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(file.Path)))];
+        List<GraphAffecting> changes = [.. compared.Before!.Changes.Select(was => was.Change)];
 
         Assert.Null(compared.Unheld);
         Assert.NotNull(compared.Before);
-        Assert.Equal(paths, compared.Before.Changes.Where(was => was.Change.Id is null).Select(was => was.Change.Path));
+
+        // What moved as it was is no change of the code, nor is a file's coming or going: each is told by what it declares, and
+        // what the one taken out answered is bound to another now.
+        Assert.Equal(["src/Child.cs csharp:/Repository/Child.Size()", "src/New.cs csharp:/Repository/New", "src/New.cs csharp:/Repository/New.Use(Child)", "src/User.cs csharp:/Repository/User.Use(Child)"], changes.Select(change => $"{change.Path} {change.Id}"));
         Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
         Assert.Equal(Json(compared.Before), Json(again.Before));
-        Assert.Equal(symbols, File.ReadAllBytes(tree.Run.GraphSymbolsFile));
+        Assert.Equal(symbols, File.ReadAllBytes(tree.LookupsFile));
         Assert.Equal(extracts, tree.Extracts());
 
         // What reached what was taken out is followed by what was kept; without it, the change reaches its file's text alone.
-        var size = new GraphAffecting("src/Child.cs") { Id = "csharp:Child.Size()" };
-        Assert.Contains(size, changes);
+        var size = Assert.Single(changes, change => change.Id == "csharp:/Repository/Child.Size()");
         Assert.Contains("User.Use", CodebaseAffected.Of(after, changes, [compared.Before]).ReachedBy(size).Select(step => step.Name));
         Assert.Equal(["src/Child.cs"], CodebaseAffected.Of(after, changes, []).ReachedBy(size).Select(step => step.Name));
 
@@ -782,10 +825,125 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
+    /// A comparison tells of the code what the code says: an edit of a comment is told as edited, and changes nothing of the
+    /// code; and a part added to a type says no other head than the parts the change did not touch say, read as the tree holds
+    /// them. Red where the changes are told by lines, and where the untouched part is not read.
+    /// </summary>
+    [Fact]
+    public async Task WhatChangedOfTheCode_IsToldByTheCode_AnUntouchedPartsHeadAmongIt()
+    {
+        const string Helper = "public static class Helper\n{\n    public static int Two() => 2;\n}\n";
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseContextPackTests.TreeAsync(
+            ("src/Helper.cs", Helper),
+            ("src/Cart.cs", "public sealed partial class Cart : System.IDisposable\n{\n    public void Dispose() { }\n}\n"));
+        var blob = (await tree.RunGitAsync("rev-parse", "HEAD:src/Helper.cs")).Trim();
+        const string Said = "// Two of them.\npublic static class Helper\n{\n    // Two.\n    public static int Two()\n        => 2;\n}\n";
+        const string Part = "public sealed partial class Cart\n{\n    public int Total() => 1;\n}\n";
+        tree.Write("src/Helper.cs", Said);
+        tree.Write("src/Cart.Total.cs", Part);
+        await tree.SyncAsync();
+
+        var compared = await tree.Service.CompareAsync(
+            tree.Request(),
+            [new CodeFileSides("src/Helper.cs", new CodeFileSide.Blob(blob), Held(kept, Said)), new CodeFileSides("src/Cart.Total.cs", CodeFileSide.Nothing, Held(kept, Part))],
+            reach: true,
+            _token);
+
+        Assert.Null(compared.Unheld);
+        Assert.Contains(compared.Files.Single(file => file.Path == "src/Helper.cs").Nodes, node => node.Qualified == "Helper.Two");
+        Assert.Equal([new GraphAffecting("src/Cart.Total.cs") { Id = "csharp:/Repository/Cart.Total()", Part = GraphAffecting.Own }], compared.Before!.Changes.Select(was => was.Change));
+    }
+
+    /// <summary>
+    /// A member a change takes out reaches what called it in a file the change never touched, as its compiler bound it before:
+    /// a member that hid a base's, an overload the code called where a wider one answers now, on a value whose type the code says
+    /// or on a lambda's parameter - never a call of a member of the same name on a value of another type, a lambda's parameter's
+    /// among them, nor one of the base's. Red where the files no change touched are read before it as they are after.
+    /// </summary>
+    [Fact]
+    public async Task AMemberAChangeTookOut_ReachesWhatCalledItInAnUntouchedFile_AsItsCompilerBoundItBefore()
+    {
+        using var kept = new TempDirectory();
+        const string Child = "public class Child : Base\n{\n    public new int Size() => 5;\n}\n";
+        const string Sums = "public static class Sums\n{\n    public static int Of(object one) => 1;\n    public static int Of(int one) => 2;\n    public static int By(int one) => 3;\n}\n";
+        using var tree = await CodebaseContextPackTests.TreeAsync(
+            ("src/Base.cs", "public class Base\n{\n    public int Size() => 1;\n}\n"),
+            ("src/Child.cs", Child),
+            ("src/Other.cs", "public class Other\n{\n    public int Size() => 7;\n}\n"),
+            ("src/Sums.cs", Sums),
+            ("src/User.cs", """
+                using System;
+
+                public static class User
+                {
+                    public static int OfChild(Child child) => child.Size();
+
+                    public static int OfBase(Base one) => one.Size();
+
+                    public static int OfOther(Other other) => other.Size();
+
+                    public static int EachChild() => Child(one => one.Size());
+
+                    public static int EachOther() => Other(one => one.Size());
+
+                    public static int Overload() => Sums.Of(3);
+
+                    public static int Renewed() => Sums.By(4);
+
+                    private static int Child(Func<Child, int> get) => get(new Child());
+
+                    private static int Other(Func<Other, int> get) => get(new Other());
+                }
+
+                """.ReplaceLineEndings("\n")));
+        var sides = new List<CodeFileSides>();
+
+        foreach (var (path, made) in new[]
+        {
+            ("src/Child.cs", Child.Replace("    public new int Size() => 5;\n", string.Empty, StringComparison.Ordinal)),
+            ("src/Sums.cs", Sums.Replace("    public static int Of(int one) => 2;\n", string.Empty, StringComparison.Ordinal).Replace("By(int one)", "By(long one)", StringComparison.Ordinal)),
+        })
+        {
+            sides.Add(new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), Held(kept, made)));
+            tree.Write(path, made);
+        }
+
+        await tree.SyncAsync();
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        List<GraphAffecting> changes = [.. compared.Before!.Changes.Select(was => was.Change)];
+        var affected = CodebaseAffected.Of(after, changes, [compared.Before!]);
+
+        Assert.Null(compared.Unheld);
+
+        // The premise: no call of the one gone is in what the tree's compiler binds now.
+        Assert.Empty(after.PartsOf("csharp:/Repository/Child.Size()"));
+
+        Assert.Equal(["User.EachChild", "User.OfChild"], Callers("Child.Size"));
+        Assert.Equal(["User.Overload"], Callers("Sums.Of"));
+
+        // What the change put in the place of one it took out is called now by what called that one before: each reaches it.
+        Assert.Equal(["added User.Renewed", "removed User.Renewed"], compared.Files.SelectMany(file => file.Nodes).Where(node => node.Qualified == "Sums.By")
+            .Select(node => $"{node.Change} {string.Join(',', Reached(node))}").Order(StringComparer.Ordinal));
+
+        // The members of User whose code, or a lambda's they hold, a change of a declaration of one name reaches.
+        string[] Callers(string qualified)
+            => [.. compared.Files.SelectMany(file => file.Nodes).Where(node => node.Qualified == qualified).SelectMany(Reached).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+        IEnumerable<string> Reached(CodeChangedNode node)
+            => affected.ReachedBy(changes.Single(change => change.Id == node.Id))
+                .Select(step => step.Name)
+                .Where(name => name.StartsWith("User.", StringComparison.Ordinal))
+                .Select(name => string.Join('.', name.Split('.').Take(2)))
+                .Distinct(StringComparer.Ordinal);
+    }
+
+    /// <summary>
     /// A side of a change is read with the settings the tree's own file was read with - what pytest collects tests by, which its
     /// configuration says, for a Python file - as this process last linked the tree, or as its records say in one begun again:
     /// what the changes changed was before them is told by views alike the tree's, so a test only that naming names, which a
-    /// change took out, is one as it was: bound to a value the reader does not read, it was a doubt, and is told as one.
+    /// change took out, is one as it was.
     /// </summary>
     [Fact]
     public async Task ASideOfAChange_IsReadWithTheSettingsTheTreesFileWasReadWith()
@@ -804,11 +962,10 @@ public sealed class CodebaseGraphChangesTests
         var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
         var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
         var again = await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token);
-        List<GraphAffecting> changes = [.. compared.Files.SelectMany(one => one.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(one.Path)))];
+        List<GraphAffecting> changes = [.. compared.Before!.Changes.Select(was => was.Change)];
 
         Assert.Contains(changes, change => change.Id == "python:check_cart.check_more");
         Assert.True(before.PartsOf("python:check_cart.check_more") is [{ Node.Test: true }]);
-        Assert.Equal([GraphAffectedDoubts.Unlinked], compared.Before!.Changes.SelectMany(was => was.Doubts).Select(doubt => doubt.Kind).Distinct());
         Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
         Assert.Equal(Json(compared.Before), Json(again.Before));
 
@@ -841,13 +998,296 @@ public sealed class CodebaseGraphChangesTests
         // The tree holds the file as it was again, after its sides were read.
         tree.Write("src/Child.cs", Child);
         var compared = await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("src/Child.cs", new CodeFileSide.Blob(blob), Held(kept, Made))], reach: true, _token);
-        List<GraphAffecting> changes = [.. compared.Files.SelectMany(file => file.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(file.Path)))];
-        var size = new GraphAffecting("src/Child.cs") { Id = "csharp:Child.Size()" };
+        List<GraphAffecting> changes = [.. compared.Before!.Changes.Select(was => was.Change)];
+        var size = Assert.Single(changes, change => change.Id == "csharp:/Repository/Child.Size()");
 
         Assert.Null(compared.Unheld);
-        Assert.Contains(size, changes);
         Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
         Assert.Contains("User.Use", CodebaseAffected.Of(after, changes, [compared.Before!]).ReachedBy(size).Select(step => step.Name));
+
+        static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
+    }
+
+    /// <summary>
+    /// Each side of a change is read under the build units the tree's graph names its file's declarations under - a C# file's
+    /// under the assembly its project's build compiles it into - so what a compare tells is the graph's own node, as this
+    /// process holds the graph and as its records say in one begun again: a change of each of two types of one full name in two
+    /// assemblies reaches its own project's tests alone; a file taken out is named under the assembly of the project whose
+    /// folder held it, and one added - in a project the change adds too - under the assembly whose build compiles it now; one
+    /// two projects compile is read under each of their assemblies, each a change of its own. Red where a side is read
+    /// alone: no declaration it tells is a node of the graph.
+    /// </summary>
+    [Fact]
+    public async Task EachSideOfAChange_IsNamedUnderTheAssemblyItsFileIsBuiltInto_SoEachOfTwoTypesOfOneNameReachesItsOwnTestsAlone()
+    {
+        static string Prices(int value) => $"public static class Prices\n{{\n    public static int Of() => {value};\n}}\n";
+        static string Money(int value) => $"public static class Money\n{{\n    public static int Of() => {value};\n}}\n";
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Retail/Retail.csproj", new MsbuildProject { Included = ["../Shared/Money.cs"] });
+        tree.Project("src/Wholesale/Wholesale.csproj", new MsbuildProject { Included = ["../Shared/Money.cs"] });
+        tree.Project("tests/Retail.Tests/Retail.Tests.csproj", new MsbuildProject { References = ["../../src/Retail/Retail.csproj"], Packages = ["xunit.v3"] });
+        tree.Project("tests/Wholesale.Tests/Wholesale.Tests.csproj", new MsbuildProject { References = ["../../src/Wholesale/Wholesale.csproj"], Packages = ["xunit.v3"] });
+        tree.Write("src/Retail/Prices.cs", Prices(1));
+        tree.Write("src/Retail/Gone.cs", "public static class Gone\n{\n    public static int Go() => Prices.Of();\n}\n");
+        tree.Write("src/Wholesale/Prices.cs", Prices(2));
+        tree.Write("src/Shared/Money.cs", Money(1));
+        tree.Write("tests/Retail.Tests/RetailTests.cs", "public class RetailTests\n{\n    [Fact] public void Priced() => Prices.Of();\n}\n");
+        tree.Write("tests/Wholesale.Tests/WholesaleTests.cs", "public class WholesaleTests\n{\n    [Fact] public void Priced() => Prices.Of();\n}\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        string[] paths = ["src/Outlet/Outlet.cs", "src/Retail/Gone.cs", "src/Retail/Prices.cs", "src/Shared/Money.cs", "src/Wholesale/Fresh.cs", "src/Wholesale/Prices.cs"];
+        var blobs = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var path in paths.Where(path => File.Exists(Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar)))))
+        {
+            blobs[path] = (await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim();
+        }
+
+        tree.Write("src/Retail/Prices.cs", Prices(10));
+        tree.Write("src/Wholesale/Prices.cs", Prices(20));
+        tree.Write("src/Shared/Money.cs", Money(2));
+        tree.Write("src/Wholesale/Fresh.cs", "public static class Fresh\n{\n    public static int Go() => Prices.Of();\n}\n");
+        File.Delete(Path.Combine(tree.Tree, "src", "Retail", "Gone.cs"));
+        tree.Project("src/Outlet/Outlet.csproj");
+        tree.Write("src/Outlet/Outlet.cs", "public static class Outlet\n{\n    public static int Go() => 3;\n}\n");
+        await tree.SyncAsync();
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        CodeFileSides[] sides =
+        [
+            .. paths.Select(path =>
+            {
+                var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
+
+                return new CodeFileSides(
+                    path,
+                    blobs.TryGetValue(path, out var blob) ? new CodeFileSide.Blob(blob) : CodeFileSide.Nothing,
+                    File.Exists(file) ? new CodeFileSide.Bytes(file, DssHarness.Core.FileSystem.FileContentHash.Of(File.ReadAllBytes(file))) : CodeFileSide.Nothing);
+            }),
+        ];
+
+        var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        var again = await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        var retail = new GraphAffecting("src/Retail/Prices.cs") { Id = "csharp:/Retail/Prices.Of()" };
+        var wholesale = new GraphAffecting("src/Wholesale/Prices.cs") { Id = "csharp:/Wholesale/Prices.Of()" };
+
+        Assert.Null(compared.Unheld);
+        Assert.All(compared.Files, file => Assert.Null(file.Uncompared));
+        Assert.Equal(
+            [
+                ("csharp:/Outlet/Outlet", CodeChanges.Added),
+                ("csharp:/Outlet/Outlet.Go()", CodeChanges.Added),
+                ("csharp:/Retail/Gone", CodeChanges.Removed),
+                ("csharp:/Retail/Gone.Go()", CodeChanges.Removed),
+                ("csharp:/Retail/Money.Of()", CodeChanges.Changed),
+                ("csharp:/Retail/Prices.Of()", CodeChanges.Changed),
+                ("csharp:/Wholesale/Fresh", CodeChanges.Added),
+                ("csharp:/Wholesale/Fresh.Go()", CodeChanges.Added),
+                ("csharp:/Wholesale/Money.Of()", CodeChanges.Changed),
+                ("csharp:/Wholesale/Prices.Of()", CodeChanges.Changed),
+            ],
+            compared.Files.SelectMany(file => file.Nodes).Select(node => (node.Id, node.Change)).OrderBy(node => node.Id, StringComparer.Ordinal));
+        Assert.Equal(Json(compared.Before), Json(again.Before));
+        Assert.Equal(["csharp:/Retail.Tests/RetailTests.Priced()"], AffectedTree.Named(CodebaseAffected.Of(after, [retail], [compared.Before!]).Tests));
+        Assert.Equal(["csharp:/Wholesale.Tests/WholesaleTests.Priced()"], AffectedTree.Named(CodebaseAffected.Of(after, [wholesale], [compared.Before!]).Tests));
+
+        static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
+    }
+
+    /// <summary>
+    /// A side's call is named only among what the assemblies its file's build sees declare, as its compiler binds it - its own
+    /// and those its build references, as the records of the last bind say: where its project compiles against what is not
+    /// seen - an assembly given by its path - so its folder keeps it from no code of the tree, a call to one of two types of one
+    /// full name in two assemblies, which the change takes out - of a file of the assembly that declares it, and of one of an
+    /// assembly that references that one - reaches the tests of its own assembly's type alone, and a change of the other's type
+    /// none of them. Red where a side's call is named among every declaration of its name, or among its own assembly's alone.
+    /// </summary>
+    [Fact]
+    public async Task ASidesCall_IsNamedOnlyAmongWhatTheAssembliesItsBuildSeesDeclare_SoItReachesItsOwnAssemblysTypesTestsAlone()
+    {
+        static string Prices(int value) => $"public static class Prices\n{{\n    public static int Of() => {value};\n}}\n";
+        static string Checkout(string body) => $"public static class Checkout\n{{\n    public static int Go() => {body};\n}}\n";
+        static string Helper(string body) => $"public static class Helper\n{{\n    public static int Go() => {body};\n}}\n";
+        using var outside = new TempDirectory();
+        var api = outside.Combine("Api.dll");
+        File.WriteAllBytes(api, MsbuildDouble.Emit("Api", "namespace Api { public static class Thing { public static int Hold() => 1; } }\n"));
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Retail/Retail.csproj", new MsbuildProject { Assemblies = [api] });
+        tree.Project("src/Wholesale/Wholesale.csproj");
+        tree.Project("tests/Retail.Tests/Retail.Tests.csproj", new MsbuildProject { References = ["../../src/Retail/Retail.csproj"], Packages = ["xunit.v3"], Assemblies = [api] });
+        tree.Project("tests/Wholesale.Tests/Wholesale.Tests.csproj", new MsbuildProject { References = ["../../src/Wholesale/Wholesale.csproj"], Packages = ["xunit.v3"] });
+        tree.Write("src/Retail/Prices.cs", Prices(1));
+        tree.Write("src/Retail/Checkout.cs", Checkout("Prices.Of()"));
+        tree.Write("src/Wholesale/Prices.cs", Prices(2));
+        tree.Write("tests/Retail.Tests/Helper.cs", Helper("Prices.Of()"));
+        tree.Write("tests/Retail.Tests/RetailTests.cs", "public class RetailTests\n{\n    [Fact] public void Checked() => Checkout.Go();\n\n    [Fact] public void Helped() => Helper.Go();\n}\n");
+        tree.Write("tests/Wholesale.Tests/WholesaleTests.cs", "public class WholesaleTests\n{\n    [Fact] public void Priced() => Prices.Of();\n}\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        string[] paths = ["src/Retail/Checkout.cs", "src/Retail/Prices.cs", "src/Wholesale/Prices.cs", "tests/Retail.Tests/Helper.cs"];
+        var blobs = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var path in paths)
+        {
+            blobs[path] = (await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim();
+        }
+
+        tree.Write("src/Retail/Checkout.cs", Checkout("0"));
+        tree.Write("tests/Retail.Tests/Helper.cs", Helper("0"));
+        tree.Write("src/Retail/Prices.cs", Prices(10));
+        tree.Write("src/Wholesale/Prices.cs", Prices(20));
+        await tree.SyncAsync();
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        CodeFileSides[] sides =
+        [
+            .. paths.Select(path =>
+            {
+                var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
+
+                return new CodeFileSides(path, new CodeFileSide.Blob(blobs[path]), new CodeFileSide.Bytes(file, DssHarness.Core.FileSystem.FileContentHash.Of(File.ReadAllBytes(file))));
+            }),
+        ];
+
+        var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        var retail = new GraphAffecting("src/Retail/Prices.cs") { Id = "csharp:/Retail/Prices.Of()" };
+        var wholesale = new GraphAffecting("src/Wholesale/Prices.cs") { Id = "csharp:/Wholesale/Prices.Of()" };
+
+        Assert.Null(compared.Unheld);
+        Assert.All(compared.Files, file => Assert.Null(file.Uncompared));
+        Assert.Equal(
+            ["csharp:/Retail.Tests/RetailTests.Checked()", "csharp:/Retail.Tests/RetailTests.Helped()"],
+            AffectedTree.Named(CodebaseAffected.Of(after, [retail], [compared.Before!]).Tests));
+        Assert.Equal(["csharp:/Wholesale.Tests/WholesaleTests.Priced()"], AffectedTree.Named(CodebaseAffected.Of(after, [wholesale], [compared.Before!]).Tests));
+    }
+
+    /// <summary>
+    /// A side whose build units are not known is not read, for what it declares cannot be named as the graph names it - never
+    /// a guess: a file added in a project no sync has read, whose record of what its build compiles is not written, and one
+    /// that no project of a tree that holds projects compiles or holds in its folder, are not compared, each with why - so
+    /// what each changed is in doubt. A file of a tree that holds no project is read alone, as its bind reads it.
+    /// </summary>
+    [Fact]
+    public async Task ASideWhoseBuildUnitsAreNotKnown_IsNotRead_AndItsFileNotCompared_WithWhy()
+    {
+        const string Outlet = "public static class Outlet\n{\n    public static int Go() => 1;\n}\n";
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Shop/Shop.csproj");
+        tree.Write("src/Shop/Prices.cs", "public static class Prices\n{\n    public static int Of() => 1;\n}\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        using var bare = await SidesTreeAsync();
+        bare.Write("src/Prices.cs", "public static class Prices\n{\n    public static int Of() => 1;\n}\n");
+        await bare.CommitAsync();
+        await bare.SyncAsync();
+        var project = new CodeFileSides("src/Outlet/Outlet.csproj", CodeFileSide.Nothing, Held(kept, new MsbuildProject().Text));
+        var added = new CodeFileSides("src/Outlet/Outlet.cs", CodeFileSide.Nothing, Held(kept, Outlet));
+        var loose = new CodeFileSides("tools/Loose.cs", CodeFileSide.Nothing, Held(kept, Outlet.Replace("Outlet", "Loose", StringComparison.Ordinal)));
+
+        var told = await tree.Service.CompareAsync(tree.Request(), [project, added, loose], reach: true, _token);
+        var alone = await bare.Service.CompareAsync(bare.Request(), [added], reach: true, _token);
+
+        Assert.Equal(
+            [
+                ("src/Outlet/Outlet.cs", CodeFileSides.AfterUnread("the build units its code is compiled into are not known: the project 'src/Outlet/Outlet.csproj' holds it in its folder, and has no record of what its build compiles: no sync has read it")),
+                ("tools/Loose.cs", CodeFileSides.AfterUnread("the build units its code is compiled into are not known: no build of a project's record compiles it, and no project holds it in its folder")),
+            ],
+            told.Files.Where(file => file.Uncompared is not null).Select(file => (file.Path, file.Uncompared!)));
+        Assert.Null(alone.Unheld);
+        Assert.Equal(
+            [("csharp:Outlet", CodeChanges.Added), ("csharp:Outlet.Go()", CodeChanges.Added)],
+            Assert.Single(alone.Files).Nodes.Select(node => (node.Id, node.Change)));
+    }
+
+    /// <summary>
+    /// A file added below a folder its project's builds write to - its <c>bin</c> or its <c>obj</c> - or below a folder whose
+    /// name begins with a dot is none of that project's, whose build's default globs leave it out: no other project holding
+    /// it, the build units its code is compiled into are not known, so it is not compared, with why; one added in a plain
+    /// folder below the project's, and one in a folder of a dot of a project below that folder, are read under their own
+    /// projects' assemblies. Red where such a folder's file is named under the project's assembly, or a dot above a project
+    /// keeps its own files from it.
+    /// </summary>
+    [Fact]
+    public async Task AFileAddedBelowItsProjectsOutputOrADotFolder_IsNoneOfThatProjects_AndOneInAPlainFolderIs()
+    {
+        const string Untold = "the build units its code is compiled into are not known: no build of a project's record compiles it, and no project holds it in its folder";
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Shop/Shop.csproj");
+        tree.Project("src/Shop/.tools/Kit/Kit.csproj");
+        tree.Write("src/Shop/Prices.cs", "public static class Prices\n{\n    public static int Of() => 1;\n}\n");
+        tree.Write("src/Shop/.tools/Kit/Tool.cs", "public static class Tool\n{\n    public static int Of() => 1;\n}\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        CodeFileSides Added(string path)
+        {
+            var name = Path.GetFileNameWithoutExtension(path);
+
+            return new(path, CodeFileSide.Nothing, Held(kept, $"public static class {name}\n{{\n    public static int Go() => 1;\n}}\n"));
+        }
+
+        var told = await tree.Service.CompareAsync(
+            tree.Request(),
+            [Added("src/Shop/.cache/Dot.cs"), Added("src/Shop/.tools/Kit/Deep/Kept.cs"), Added("src/Shop/Deep/Fresh.cs"), Added("src/Shop/bin/Stale.cs"), Added("src/Shop/obj/Made.cs")],
+            reach: true,
+            _token);
+
+        Assert.Null(told.Unheld);
+        Assert.Equal(
+            [
+                ("src/Shop/.cache/Dot.cs", CodeFileSides.AfterUnread(Untold)),
+                ("src/Shop/bin/Stale.cs", CodeFileSides.AfterUnread(Untold)),
+                ("src/Shop/obj/Made.cs", CodeFileSides.AfterUnread(Untold)),
+            ],
+            told.Files.Where(file => file.Uncompared is not null).Select(file => (file.Path, file.Uncompared!)).OrderBy(file => file.Path, StringComparer.Ordinal));
+        Assert.Equal(
+            [
+                ("csharp:/Kit/Kept", CodeChanges.Added),
+                ("csharp:/Kit/Kept.Go()", CodeChanges.Added),
+                ("csharp:/Shop/Fresh", CodeChanges.Added),
+                ("csharp:/Shop/Fresh.Go()", CodeChanges.Added),
+            ],
+            told.Files.Where(file => file.Uncompared is null).SelectMany(file => file.Nodes).Select(node => (node.Id, node.Change)).OrderBy(node => node.Id, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// What changes changed was before them is told of the tree as the sync before it links it, never as the store holds it
+    /// after: an extract there that does not read - here the bound extract of the file whose test the change reaches, in a
+    /// process that holds no link of the graph, whose sync changes nothing - is made again by that sync, so what reached the
+    /// change is told as it is where the extract reads, the extract reads again after, and nothing is said. Red where the
+    /// tree is read back from the store after the sync, which takes that file for one holding nothing: its test is missed.
+    /// </summary>
+    [Fact]
+    public async Task WhatChangesChangedWasBefore_IsToldOfTheTreeAsItsSyncLinksIt_AnExtractThatDoesNotReadMadeAgain()
+    {
+        const string Made = "public class Child : Base\n{\n}\n";
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseContextPackTests.TreeAsync(
+            ("src/Base.cs", "public class Base\n{\n    public virtual int Size() => 1;\n}\n"),
+            ("src/Child.cs", "public class Child : Base\n{\n    public override int Size() => Helper.Two();\n}\n"),
+            ("src/Helper.cs", "public static class Helper\n{\n    public static int Two() => 2;\n}\n"),
+            ("src/User.cs", "public static class User\n{\n    public static int Use(Child child) => child.Size();\n}\n"));
+        var blob = (await tree.RunGitAsync("rev-parse", "HEAD:src/Child.cs")).Trim();
+        CodeFileSides[] sides = [new CodeFileSides("src/Child.cs", new CodeFileSide.Blob(blob), Held(kept, Made))];
+        var told = Json((await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token)).Before);
+
+        // What the change took out was reached by what the file whose extract is made not to read declares.
+        Assert.Contains("User.Use", told, StringComparison.Ordinal);
+
+        var extract = tree.Run.GraphExtractFile(tree.Manifest().Files["src/User.cs"].Extract!);
+        CodebaseGraphTree.Unread(extract);
+
+        var compared = await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+
+        Assert.Null(compared.Unheld);
+        Assert.Equal(told, Json(compared.Before));
+        Assert.NotNull(tree.Store.ReadGraphExtract(extract, out var unread, out _));
+        Assert.Null(unread);
+        Assert.DoesNotContain(Path.GetFileName(extract), tree.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        tree.Output.DidNotReceive().Warn(Arg.Any<string>(), Arg.Is<string>(said => said.Contains(extract, StringComparison.Ordinal)));
 
         static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
     }
@@ -858,7 +1298,9 @@ public sealed class CodebaseGraphChangesTests
     /// steps it tells, the edges it looks at and what each view is asked - held by the steps it counts, never by a clock:
     /// views of n, 2n and 3n files with one batch, batches of n, 2n and 3n changes in one view, and a
     /// batch grown alike in a view twice as large. The view is a chain of classes, each calling the next, and each change
-    /// takes a method out of its file, so every batch is linked again.
+    /// takes a method out of its file, so every batch is linked again. Each operation of an ordered list or set is one step
+    /// (<see cref="DssHarness.Core.Work.Operation"/>): the files of one name - every class's <c>Go</c> - are a list as long as
+    /// the view, whose search is one operation however deep its halves go, so it is the operations that are linear.
     /// </summary>
     [Fact]
     public async Task WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch()
@@ -881,10 +1323,10 @@ public sealed class CodebaseGraphChangesTests
 
             var (ten, twenty) = (await ComparingAsync(200, 10), await ComparingAsync(200, 20));
 
-            _ = await LinearWork.HoldsAsync(view => views[view], 100);
-            var grown = await LinearWork.HoldsAsync(batch => batches[batch], 10);
+            _ = await LinearWork.HoldsAsync(view => views[view], 100, operations: true);
+            var grown = await LinearWork.HoldsAsync(batch => batches[batch], 10, operations: true);
 
-            Assert.Equal(grown[1] - grown[0], await DssHarness.Core.Work.CountedAsync(twenty) - await DssHarness.Core.Work.CountedAsync(ten));
+            Assert.Equal(grown[1] - grown[0], await DssHarness.Core.Work.CountedAsync(twenty, operations: true) - await DssHarness.Core.Work.CountedAsync(ten, operations: true));
         }
         finally
         {
@@ -918,6 +1360,37 @@ public sealed class CodebaseGraphChangesTests
             var request = tree.Request();
             return async () => Assert.NotNull((await tree.Service.CompareAsync(request, sides, reach: true, _token)).Before);
         }
+    }
+
+    /// <summary>
+    /// What changes changed was before them, where the sync it is told by fails on a record that could not be read, is said
+    /// with what failed alone - never that nothing was changed, for the changes stand and are told. Red where the refusal's
+    /// whole message is said.
+    /// </summary>
+    [Fact]
+    public async Task WhatChangesChangedWasBefore_WhereItsSyncFails_IsSaidWithWhatFailedAlone()
+    {
+        const string Two = "public static class Two\n{\n    public static int One() => 1;\n}\n";
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseContextPackTests.TreeAsync(("src/Two.cs", Two));
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
+        tree.WithFiles(files);
+        tree.Write("src/Two.cs", Two + "\n");
+        await tree.SyncAsync();
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] as string == tree.Run.GraphManifestFile)
+            {
+                throw new IOException("the disk is unwell");
+            }
+        };
+
+        var compared = await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("src/Two.cs", Held(kept, Two), Held(kept, Two.Replace("=> 1;", "=> 2;", StringComparison.Ordinal)))], reach: true, _token);
+        watch.Before = null;
+
+        Assert.Null(compared.Before);
+        Assert.Equal($"'{tree.Run.GraphManifestFile}', {OrchestrationStore.GraphManifestKind}, could not be read: the disk is unwell", compared.Unheld);
+        Assert.Equal(["Two.One"], Assert.Single(compared.Files).Nodes.Select(node => node.Qualified));
     }
 
     /// <summary>
@@ -956,11 +1429,15 @@ public sealed class CodebaseGraphChangesTests
         Assert.NotNull(told.Before);
         Assert.Equal((CodeChanges.Changed, CodeFileChanges.Binary), told.Files[1].Own);
         Assert.Equal(
-            [new GraphAffecting("src/Two.cs"), new GraphAffecting("src/Two.cs") { Id = "csharp:Two.One()" }, new GraphAffecting("data/blob.bin")],
+            [new GraphAffecting("src/Two.cs") { Id = "csharp:/Repository/Two.One()", Part = GraphAffecting.Own }, new GraphAffecting("data/blob.bin")],
             told.Before.Changes.Select(was => was.Change));
     }
 
-    /// <summary>A tree no graph was made of, read by every implementation of this build, that lists nothing under gen and keeps generated code out.</summary>
+    /// <summary>
+    /// A tree no graph was made of, read by every implementation of this build, that lists nothing under gen and keeps generated
+    /// code out. It holds no C# project on purpose: its rows tell declarations, which a file's own reading gives whether or not
+    /// a build compiles it, and assert nothing a C# file links to.
+    /// </summary>
     private static async Task<CodebaseGraphTree> SidesTreeAsync()
         => (await CodebaseGraphTree.CreateAsync(new CodebaseGraphShape([], [GlobPattern.Parse("gen/**")], null, ExcludeGenerated: true, CodebaseGraphShape.DefaultMapTokens)))
             .Over([.. CodeGraphExtractors.OfThisBuild.All]);

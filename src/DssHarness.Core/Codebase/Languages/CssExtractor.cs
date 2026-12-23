@@ -28,7 +28,15 @@ public sealed class CssExtractor : ICodeGraphExtractor
     public string Language => "css";
 
     /// <inheritdoc/>
-    public int Version => 3;
+    public int Version => Current;
+
+    /// <summary>
+    /// Its version (<see cref="Version"/>), which each implementation that reads a style sheet by its reading
+    /// (<see cref="Read"/>) and carries what it reads in its extracts holds in its own - HTML's
+    /// (<see cref="HtmlExtractor.Version"/>) and Vue's (<see cref="VueExtractor.Version"/>), as <see cref="ReadingVersions"/>
+    /// holds it - so a raise of it reaches theirs.
+    /// </summary>
+    internal const int Current = 3;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".css", ".scss", ".sass", ".less");
@@ -57,6 +65,13 @@ public sealed class CssExtractor : ICodeGraphExtractor
         ("sheet-addresses", "a file an address names by a variable's whole value (url($logo)), by a part a sum adds to it, or with no extension in SCSS, Sass or Less: the string that says it is a literal, a path where it stands alone; and one named by an alias a project declares of its own, any but ~/, ~~/, @/, @@/ and $lib/, one of those after a ~, and a package or an alias after a ~ (~shop/x, ~@shop/x): read as the file's own name"),
         ("sheet-tools", "a file a build tool reads by a directive or a function of its own - Tailwind's @source, @config, @plugin and @reference, PostCSS's globs, asset-url(), inline-svg(): its string is a literal, and no import"),
     ];
+
+    /// <inheritdoc/>
+    public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return CodeTokens.Css(input.Text, SyntaxOf(input.Path));
+    }
 
     /// <inheritdoc/>
     public FileExtract Extract(CodeFileInput input)
